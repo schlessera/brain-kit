@@ -1,13 +1,35 @@
 import { Database } from "bun:sqlite";
 import { existsSync } from "fs";
 import type { JobRow, ReviewStatus } from "./types.js";
-import { getReviewQueue, setReviewStatus, deleteJob, type ReviewOptions } from "./review.js";
+import { getReviewQueue, setReviewStatus, deleteJob, formatSalaryRange, parseTags, type ReviewOptions } from "./review.js";
 
-/** Open a URL in the default browser, detecting WSL2 and suppressing output. */
+/**
+ * Validate and open an HTTP(S) URL in the default browser, detecting WSL2 and
+ * suppressing output. Refuses malformed or non-HTTP(S) URLs before spawning.
+ *
+ * `xdg-open`, macOS `open`, and `wslview` do not uniformly accept `--` as an
+ * option terminator (`xdg-open` and `wslview` reject it; `open` treats it
+ * differently), so option injection is prevented by parsing with `new URL()`
+ * and passing the serialized `http://` or `https://` `href`, which can never
+ * begin with `-`.
+ */
 export function openUrl(url: string): void {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new Error(`Refusing to open invalid URL: ${url}`);
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error(`Refusing to open non-HTTP(S) URL (${parsed.protocol}): ${url}`);
+  }
+  const safeUrl = parsed.href;
+  if (safeUrl.startsWith("-")) {
+    throw new Error(`Refusing to open unsafe URL: ${url}`);
+  }
   const isWSL = existsSync("/proc/sys/fs/binfmt_misc/WSLInterop");
   const cmd = isWSL ? "wslview" : process.platform === "darwin" ? "open" : "xdg-open";
-  Bun.spawn([cmd, url], { stdout: "ignore", stderr: "ignore" });
+  Bun.spawn([cmd, safeUrl], { stdout: "ignore", stderr: "ignore" });
 }
 
 // ANSI escape helpers
@@ -156,9 +178,7 @@ function renderJobCard(
   if (job.salary_raw) {
     meta.push(`${GREEN}${job.salary_raw}${RESET}`);
   } else if (job.salary_min || job.salary_max) {
-    const min = job.salary_min ? `€${Math.round(job.salary_min / 100).toLocaleString()}` : "?";
-    const max = job.salary_max ? `€${Math.round(job.salary_max / 100).toLocaleString()}` : "?";
-    meta.push(`${GREEN}${min} - ${max}${RESET}`);
+    meta.push(`${GREEN}${formatSalaryRange(job, { suffix: false })}${RESET}`);
   }
   lines.push(meta.join(` ${DIM}|${RESET} `));
 
@@ -170,13 +190,9 @@ function renderJobCard(
   lines.push(`${DIM}${info.join(" | ")}${RESET}`);
 
   // Tags
-  if (job.tags) {
-    try {
-      const tags = JSON.parse(job.tags) as string[];
-      if (tags.length > 0) {
-        lines.push(`${DIM}Tags:${RESET} ${tags.slice(0, 12).join(", ")}${tags.length > 12 ? ` (+${tags.length - 12})` : ""}`);
-      }
-    } catch {}
+  const tags = parseTags(job);
+  if (tags.length > 0) {
+    lines.push(`${DIM}Tags:${RESET} ${tags.slice(0, 12).join(", ")}${tags.length > 12 ? ` (+${tags.length - 12})` : ""}`);
   }
 
   // URL
@@ -443,8 +459,12 @@ export async function runInteractiveReview(
           }
           const url = job.url || job.source_url;
           if (url) {
-            openUrl(url);
-            state.flash = `${CYAN}Opened in browser${RESET}`;
+            try {
+              openUrl(url);
+              state.flash = `${CYAN}Opened in browser${RESET}`;
+            } catch (err) {
+              state.flash = `${RED}${(err as Error).message}${RESET}`;
+            }
           } else {
             state.flash = `${DIM}No URL available${RESET}`;
           }

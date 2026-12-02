@@ -1,19 +1,24 @@
+import { diagnosticInterval } from "./startup-timing.js";
 import { isWithin } from "@schlessera/brain-common/internal/safe-path";
 import { maintenanceEnvMasks } from "./maintenance-env-masks.js";
 import { registerWorkerRtk } from "./worker-rtk.js";
-import { createWorkerStatusPipe, createWorkerStatusPipeSteps } from "./worker-status.js";
+import { createWorkerStatusPipe, createWorkerStatusPipeSteps, WorkerStatusInterrupted } from "./worker-status.js";
+import { WORKER_NAMESPACE_SEAL } from "./namespace-qualification.js";
+import { kernelRealpath, privateStateRefusalOf, qualifyWorkerNamespaceSteps } from "./worker-private-state.js";
 import { prepareWorkerIdentity, workerCleanupUnconfirmed, WorkerIdentityCleanupError, workerIdentityHelper } from "./worker-identity.js";
 import { registerIdentityReadRoot } from "./worker-identity-reader.js";
-import { chmodSync, chownSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, readSync,
+import { conformingPrivateSocket, createPrivateSocketDirectory, verifyPrivateSocketDirectory } from "./private-socket-dir.js";
+import { chmodSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, readSync,
   realpathSync, rmSync, statSync, statfsSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, normalize } from "node:path";
 import { BackendRequestError } from "./backend.js";
 import { createWorkerFreezer } from "./worker-freezer.js";
+import { readProcStat } from "./proc-identity.js";
 import { createWorkerFileObserver, type ObservedWorkerFile } from "./worker-file-observer.js";
 import { createWorkerPipes, createWorkerPipesSteps } from "./worker-pipes.js";
-import { runWorkerStepsAsync, runWorkerStepsSync, workerStepSleep, workerStepSpawn, type WorkerSteps } from "./worker-steps.js";
-import { hostOutputStagingLimits, DEFAULT_MAINTENANCE_TEMP_BYTES, type WorkerStateLimits, validWorkerStateBytes } from "./worker-state-limits.js";
+import { runWorkerStepsAsync, runWorkerStepsSync, workerStep, workerStepSleep, workerStepSpawn, type WorkerSteps } from "./worker-steps.js";
+import { DEFAULT_MAINTENANCE_TEMP_BYTES, validWorkerStateBytes } from "./worker-state-limits.js";
 import { WORKER_INFERENCE_DIR } from "./inference-relay.js";
 import { WORKER_EGRESS_DIR } from "./egress-proxy.js";
 import { FIRST_PARTY_FAILURE_CLASSES } from "../protocol.js";
@@ -23,18 +28,13 @@ import { WORKER_EMPTY_HOME, WORKER_XDG_HOME, WORKER_XDG_DIRS } from "./worker-xd
 import { limitFailureMessage, PRLIMIT_REQUIREMENT, prlimitArgs, WORKER_LIMITS_ENV, workerLimitsPlan,
   type WorkerLimitHit, type WorkerLimitReport, type WorkerLimitsPlan } from "./worker-limits.js";
 import { createWorkerCgroup, workerCgroupHostFailed, type WorkerCgroup } from "./worker-cgroup.js";
-import { processStateLedger } from "./worker-state-budget.js";
 import { TURN_TEMP_ROOT } from "./worker-turn-temp.js";
 import { dataTreeMounts, resolveWorkerProtection, protectedWorkerMounts, providerMaskMounts, verifyWorkerFolderMountsSteps } from "./worker-protection.js";
-import { prepareWorkerOutput } from "./worker-output.js";
-import { createWorkerStartupView, isNativeWorkerStartupRoot, type WorkerStartupView } from "./worker-startup-view.js";
+import { createWorkerStartupView, type WorkerStartupView } from "./worker-startup-view.js";
 import { consumeNativeMaintenanceMasks, transferNativeMaintenanceMasks, bindNativeMaintenanceExit, bindPreparedWorkerOutputExit, type PreparedWorkerOutput, type WorkerOutputStorage } from "./worker-native-output.js";
 import { workerFilesystemFilter, workerFilesystemFilterRefusal } from "./worker-filesystem-filter.js";
-import { HOST_GIT_CREDENTIAL_ENV, WORKER_PROVIDER_CREDENTIAL_ENV, isHostOnlyEnv, workerProviderCredentials } from "./subprocess-env.js";
-import { INFERENCE_RELAY_PLACEHOLDER, WITHHELD_KEYS_ENV } from "@schlessera/brain-common/internal/provider-unavailable";
-import { PROVIDER_RELAY_SOCKET_ENV } from "@schlessera/brain-common/internal/provider-relay";
+import { workerEnvironmentArgs } from "./worker-environment.js";
 import { PROVIDER_RELAY_KEYS_NAME, PROVIDER_RELAY_SOCKET_NAME, WORKER_PROVIDER_RELAY_SOCKET } from "./provider-relay.js";
-import { hostProviderCredentialNames } from "../config/env.js";
 
 /** Concrete first-party worker boundary; not an optional exec wrapper. */
 export const WORKER_SCRATCH = "/tmp/brain-worker-scratch";
@@ -68,6 +68,39 @@ const STATE_GATE = ["/bin/sh", "-c", 'IFS= read -r go && [ "$go" = go ] || exit 
  */
 const START_GATE = ["/bin/sh", "-c", 'IFS= read -r go <&4 && [ "$go" = go ] || exit 125; exec 4<&-; exec "$@"', "brain-worker-start-gate"];
 /**
+ * The start gate of a direct-spawn maintenance or transport launch (#4301,
+ * #5016). Fail-closed like START_GATE: EOF or any other line exits 125, so a
+ * server that dies before release never starts the payload (bubblewrap's
+ * `--block-fd` would, #3392). It sits before the rlimit prefix, so the
+ * payload keeps its limits and prlimit's own diagnostic.
+ *
+ * The shell starts from bubblewrap's cleared environment (only the `PWD` it
+ * sets): the caller's variables are not `--setenv` arguments of this launch
+ * but `NAME=VALUE` arguments here, so no loader or shell start-up reads them
+ * before release (F34). After release, `env -i` execs the command with
+ * exactly those assignments, in bubblewrap's order and with its `PWD` last,
+ * byte for byte (F29); they are never sourced or expanded.
+ *
+ * Arguments: the trusted `env`, the number of assignments, the assignments,
+ * then the command, whose first word is always absolute (`workerCommand`
+ * refuses any other). Where main's bubblewrap would fail its own `execvp`
+ * with ENOENT, the gate prints bubblewrap's diagnostic and exits 1 as it did
+ * (F30). Residual difference: any other exec failure of that first program
+ * (EACCES, ENOEXEC, ENOTDIR) reports `env`'s diagnostic and 126 or 127
+ * instead of bubblewrap's message and 1.
+ */
+const DIRECT_START_GATE_SCRIPT = [
+  "set -f",
+  '( IFS= read -r go <&4 && [ "$go" = go ] ) || exit 125',
+  "exec 4<&-",
+  'env=$1 count=$2; shift 2',
+  'seen=0 command=',
+  'for argument do if [ "$seen" -lt "$count" ]; then seen=$((seen + 1)); else command=$argument; break; fi; done',
+  '[ -e "$command" ] || { printf "bwrap: execvp %s: No such file or directory\\n" "$command" >&2; exit 1; }',
+  'exec "$env" -i -- "$@"',
+].join("\n");
+const DIRECT_START_GATE = ["/bin/sh", "-c", DIRECT_START_GATE_SCRIPT, "brain-worker-start-gate"];
+/**
  * A separate-identity payload's own start gate (#3402). The helper protocol
  * gates bubblewrap with `--block-fd` on a pipe whose only writer is the
  * same-UID coordinator, and bubblewrap starts the sandbox on that pipe's
@@ -91,6 +124,13 @@ export const WORKER_HOST_ROUTE = "Use a verified Linux or qualifying WSL2 host w
 
 export interface WorkerLaunch {
   brainPath: string;
+  /**
+   * A read-only consumer of the turn's view (#4325): no writable area,
+   * workspace or worktree is bound, and every bind that targets the brain or
+   * the turn's data tree, including protection pins and indexes, is
+   * read-only, whatever the sandbox profile would otherwise make writable.
+   */
+  readOnlyBrain?: boolean;
   /** Host-owned immutable execution view for snapshot consumers. */
   startupView?: WorkerStartupView;
   /** Async-acquired stage and its owned startup reference, consumed by this launch. */
@@ -195,6 +235,8 @@ export interface MaintenanceEnvelope {
   output?: { source: string; target: string; storage?: WorkerOutputStorage };
   /** Agent profiles make the empty host masks read-only. */
   readOnlyMasks?: boolean;
+  /** Mount the brain itself read-only: a consumer that only reads (#4325). */
+  readOnlyBrain?: boolean;
   /** One sized /tmp for all maintenance temporary writes; never agent turn temp. */
   tempBytes?: number;
   /** The host network namespace. Otherwise a private one with only loopback. */
@@ -229,7 +271,7 @@ export interface MaintenanceEnvelope {
    * credentialed worker gets it (the interim exposure the decision record
    * names): a read-only bind. Writable tool directories live in bounded /tmp.
    */
-  home?: { path: string; overlay: boolean };
+  home?: { path: string };
   /** Host files and directories bound back read-only after the masks: the runtime, the entry and its packages. */
   readPaths: readonly string[];
   /** Private host directories or regular files masked in addition to {@link HOST_MASKS}. */
@@ -319,19 +361,8 @@ function restrictedMounts(envelope: RestrictedEnvelope, brain: string): string[]
     seen.add(path);
     argv.push("--ro-bind", path, path);
   }
-  const separateIdentity = Boolean(workerIdentityHelper());
-  let inference = "", valid = false;
-  try {
-    inference = realpathSync(envelope.inferenceDir);
-    const directory = lstatSync(inference), socket = lstatSync(join(inference, "relay.sock"));
-    valid = inference === normalize(envelope.inferenceDir) && directory.isDirectory() && socket.isSocket()
-      && directory.uid === process.getuid?.() && socket.uid === process.getuid?.()
-      && (directory.mode & 0o7777) === (separateIdentity ? 0o750 : 0o700)
-      && (socket.mode & 0o7777) === (separateIdentity ? 0o660 : 0o600)
-      && (!separateIdentity || directory.gid === process.getgid?.() && socket.gid === process.getgid?.())
-      && !holds(brain, inference) && !holds(inference, brain);
-  } catch { /* Missing, aliased or unreadable IPC is never launch authority. */ }
-  if (!valid) throw new WorkerHostError("the inference relay requires its private directory and server-owned socket");
+  const inference = verifyPrivateSocketDirectory(envelope.inferenceDir, "relay.sock", brain, Boolean(workerIdentityHelper()));
+  if (!inference) throw new WorkerHostError("the inference relay requires its private directory and server-owned socket");
   argv.push("--ro-bind", inference, WORKER_INFERENCE_DIR);
   return argv;
 }
@@ -415,24 +446,14 @@ export const WORKER_PROVIDER_RELAY_DIR = "/run/brain-providers";
 /** Where a module cron job's worker reaches the host GitHub relay (#4259). */
 export const WORKER_MODULE_GITHUB_DIR = "/run/brain-github";
 /** The variable naming that relay's socket inside the worker. */
-export const MODULE_GITHUB_SOCKET_ENV = "BRAIN_MODULE_GITHUB_SOCKET";
+export { MODULE_GITHUB_SOCKET_ENV } from "./worker-environment.js";
 /**
  * A private server-owned directory holding one server-owned socket, outside
  * the brain: never a path a worker or the brain could have supplied.
  */
 function serverSocketDirectory(requested: string, socket: string, brain: string, purpose = "the provider relay"): string {
-  const separateIdentity = Boolean(workerIdentityHelper());
-  const serverUid = process.getuid?.(), serverGid = process.getgid?.();
-  try {
-    const directory = realpathSync(requested);
-    const directoryInfo = lstatSync(directory), socketInfo = lstatSync(join(directory, socket));
-    if (directory === normalize(requested) && directoryInfo.isDirectory() && socketInfo.isSocket()
-      && directoryInfo.uid === serverUid && socketInfo.uid === serverUid
-      && (directoryInfo.mode & 0o7777) === (separateIdentity ? 0o750 : 0o700)
-      && (socketInfo.mode & 0o7777) === (separateIdentity ? 0o660 : 0o600)
-      && (!separateIdentity || directoryInfo.gid === serverGid && socketInfo.gid === serverGid)
-      && !holds(brain, directory) && !holds(directory, brain)) return directory;
-  } catch { /* Missing, aliased or unreadable IPC is never launch authority. */ }
+  const directory = verifyPrivateSocketDirectory(requested, socket, brain, Boolean(workerIdentityHelper()));
+  if (directory) return directory;
   throw new WorkerHostError(`${purpose} requires its private server-owned directory and socket`);
 }
 
@@ -528,15 +549,15 @@ function maintenanceMounts(envelope: MaintenanceEnvelope, brain: string, egressM
     }
   };
   for (const path of envelope.readPaths) bindBack(path);
-  // The resolver configuration, when it links into a masked directory (a
-  // systemd-resolved `resolv.conf` under `/run`), stays readable for a
-  // networked command. Only that one regular file: any other link from
-  // `/etc` into a mask could re-expose a socket or a secret.
   if (envelope.providerRelay) {
     if (!envelope.credentials) throw new WorkerHostError("only a credentialed maintenance worker reaches the provider relay");
     argv.push("--ro-bind", serverSocketDirectory(envelope.providerRelay, "relay.sock", brain), WORKER_PROVIDER_RELAY_DIR);
   }
   if (envelope.githubRelay) argv.push("--ro-bind", serverSocketDirectory(envelope.githubRelay, "github.sock", brain, "the module GitHub relay"), WORKER_MODULE_GITHUB_DIR);
+  // The resolver configuration, when it links into a masked directory (a
+  // systemd-resolved `resolv.conf` under `/run`), stays readable for a
+  // networked command. Only that one regular file: any other link from
+  // `/etc` into a mask could re-expose a socket or a secret.
   if (envelope.network) {
     try {
       if (lstatSync("/etc/resolv.conf").isSymbolicLink() && statSync("/etc/resolv.conf").isFile()) bindBack("/etc/resolv.conf");
@@ -548,13 +569,12 @@ function maintenanceMounts(envelope: MaintenanceEnvelope, brain: string, egressM
     // `/` is refused for itself: a home that holds the brain is ordinary, but
     // one at `/` would bind the whole host back over the masks.
     if (home === "/" || holds(brain, home)) throw new WorkerHostError("the server's home must be a directory outside the brain");
-    if (envelope.home.overlay) throw new WorkerHostError("maintenance HOME overlays are not bounded; use read-only HOME and bounded XDG directories");
     argv.push("--ro-bind", home, home);
     // A mask inside the home (the UI database's directory below it) is laid
     // again over the home just bound back.
     for (const mask of resolved) if (mask !== home && within(home, mask)) { argv.push("--tmpfs", mask); readOnlyMasks.add(mask); }
   }
-  argv.push("--bind", brain, brain);
+  argv.push(envelope.readOnlyBrain ? "--ro-bind" : "--bind", brain, brain);
   if (!envelope.credentials) argv.push("--dir", MAINTENANCE_HOME);
   if (!envelope.credentials || envelope.maskEnvFiles) argv.push(...maintenanceEnvMasks(brain, brain));
   for (const requested of envelope.writeFiles ?? []) {
@@ -588,7 +608,15 @@ function maintenanceMounts(envelope: MaintenanceEnvelope, brain: string, egressM
 
 
 /** The only argv builder used by both live workers and the actual host probe. */
-export function workerCommand(input: WorkerLaunch): string[] {
+export function workerCommand(input: WorkerLaunch,
+  /**
+   * Given, the launch's variables are written here as `NAME=VALUE`, with
+   * bubblewrap's own `PWD` last, instead of as `--setenv` arguments: a direct
+   * start gate restores them after release (#5016 F34).
+   */
+  environment?: string[],
+  /** Mount the namespace seal: only a launch that is qualified gets it (#4973 r4 F51). */
+  seal = false): string[] {
   if (input.startupView && input.sandbox?.profile === "governed" && !input.restricted && !input.maintenance) {
     throw new WorkerHostError("governed workers require their shared live brain; an immutable startupView cannot be mounted over that writable root");
   }
@@ -598,7 +626,8 @@ export function workerCommand(input: WorkerLaunch): string[] {
   if (!isAbsolute(input.brainPath) || !input.command[0] || !isAbsolute(input.command[0])) {
     throw new WorkerHostError("an absolute brain path and worker executable are required");
   }
-  const brain = realpathSync(input.brainPath);
+  // The kernel's resolution, as qualification and the host boundary use (#4973 r4 F43).
+  const brain = kernelRealpath(input.brainPath);
   const scratch = input.scratchPath ? realpathSync(normalize(input.scratchPath)) : WORKER_SCRATCH;
   if (!isAbsolute(scratch) || holds(brain, scratch) || holds(scratch, brain) || brain === "/tmp") {
     throw new WorkerHostError("scratch must be a separate location outside the authoritative brain and its ancestors");
@@ -631,25 +660,13 @@ export function workerCommand(input: WorkerLaunch): string[] {
   let relayedKeyNames: string[] = [];
   if (input.egress) {
     const separateIdentity = Boolean(workerIdentityHelper());
-    const serverUid = process.getuid?.(), serverGid = process.getgid?.();
-    let directory = "", valid = false;
-    try {
-      directory = realpathSync(input.egress.proxyDir);
-      const directoryInfo = lstatSync(directory), socketInfo = lstatSync(join(directory, "proxy.sock"));
-      valid = directory === normalize(input.egress.proxyDir) && directoryInfo.isDirectory() && socketInfo.isSocket()
-        && directoryInfo.uid === serverUid && socketInfo.uid === serverUid
-        && (directoryInfo.mode & 0o7777) === (separateIdentity ? 0o750 : 0o700)
-        && (socketInfo.mode & 0o7777) === (separateIdentity ? 0o660 : 0o600)
-        && (!separateIdentity || directoryInfo.gid === serverGid && socketInfo.gid === serverGid)
-        && !holds(brain, directory) && !holds(directory, brain);
-    } catch { /* Missing, aliased or unreadable IPC is never launch authority. */ }
-    if (!valid) throw new WorkerHostError("egress transport requires its private server-owned proxy directory and socket");
+    const serverUid = process.getuid?.();
+    const directory = verifyPrivateSocketDirectory(input.egress.proxyDir, "proxy.sock", brain, separateIdentity);
+    if (!directory) throw new WorkerHostError("egress transport requires its private server-owned proxy directory and socket");
     egressMounts = ["--ro-bind", directory, WORKER_EGRESS_DIR];
+    // A non-conforming provider-relay socket withholds the relay; it does not refuse the launch.
     try {
-      const relayInfo = lstatSync(join(directory, PROVIDER_RELAY_SOCKET_NAME));
-      providerRelay = relayInfo.isSocket() && relayInfo.uid === serverUid
-        && (relayInfo.mode & 0o7777) === (separateIdentity ? 0o660 : 0o600)
-        && (!separateIdentity || relayInfo.gid === serverGid);
+      providerRelay = conformingPrivateSocket(lstatSync(join(directory, PROVIDER_RELAY_SOCKET_NAME)), separateIdentity);
     } catch { /* No relay: the CLI's providers stay withheld. */ }
     if (providerRelay) {
       try {
@@ -673,9 +690,20 @@ export function workerCommand(input: WorkerLaunch): string[] {
     if (!within(TURN_TEMP_ROOT, scratch) || scratch === TURN_TEMP_ROOT) throw new WorkerHostError("maintenance scratch must be inside its size-limited /tmp");
   }
   const sized = tempBytes !== undefined;
-  const dataTree = !maintenance && !transport ? input.sandbox?.dataTree : undefined;
+  const requestedDataTree = !maintenance && !transport ? input.sandbox?.dataTree : undefined;
+  // Both mask owners apply at the new read alias, even for a direct caller
+  // whose copied-tree descriptor omits the provider mask list.
+  const dataTree = requestedDataTree && input.sandbox?.providerMasks ? { ...requestedDataTree,
+    masked: [...new Set([...(requestedDataTree.masked ?? []), ...input.sandbox.providerMasks.folders])] } : requestedDataTree;
   if (input.sandbox?.dataTree && (maintenance || transport || workerProfile(input.sandbox) === "governed" || !input.startupView))
     throw new WorkerHostError("a turn data tree belongs only to a worker on an immutable startup view");
+  let workspaceSource: string | undefined;
+  if (dataTree && input.startupView && input.sandbox?.areas.some(area => area.name === "workspaces" && !area.mount.writable && area.mount.readOnlyPath)) {
+    const sealed = resolveWorkspacesMount(input.startupView.root);
+    if (sealed.writable || !sealed.readOnlyPath || sealed.readOnlyPath !== join(input.startupView.root, "workspaces"))
+      throw new WorkerHostError("The immutable workspace source is absent or unqualified; retry admission with a refreshed checkpoint.");
+    workspaceSource = sealed.readOnlyPath;
+  }
   const emptyHome = !input.restricted && input.env.HOME === WORKER_EMPTY_HOME;
   const reservedRuntimePaths = ["/proc", "/dev", scratch, WORKER_STATE, ...(emptyHome ? [WORKER_EMPTY_HOME] : []), WORKER_AREA_ROOT, WORKER_DATA_ROOT, WORKER_WORKTREE_ROOT, WORKER_REFERENCE_ROOT, WORKER_XDG_HOME, WORKER_INFERENCE_DIR, WORKER_EGRESS_DIR, WORKER_PROVIDER_RELAY_DIR, WORKER_MODULE_GITHUB_DIR,
     MAINTENANCE_HOME, ...Object.values(MAINTENANCE_XDG_DIRS), "/tmp/brain-maintenance-output",
@@ -689,12 +717,20 @@ export function workerCommand(input: WorkerLaunch): string[] {
     validateRuntimePlacement(path, reservedRuntimePaths);
   }
   const writable = sandboxMounts(input, brain, scratch, input.stateBytes !== undefined ? WORKER_STATE : undefined);
+  // A strict writer has a second alias for every staged writable area. Repeat
+  // folder masks there too, including a mask that covers the whole area.
+  const stagedProviderMaskRoots = input.areaOutput && input.sandbox && workerProfile(input.sandbox) === "strict"
+    ? [...new Set(input.sandbox.areas.filter(area => area.mount.writable).flatMap(area => {
+      const target = `${WORKER_AREA_ROOT}/${area.name}`;
+      return (input.sandbox?.providerMasks?.folders ?? []).flatMap(folder => isWithin(folder, area.rel) ? [target]
+        : isWithin(area.rel, folder) ? [join(target, folder.slice(area.rel.length + 1))] : []);
+    }))].filter((path, _at, roots) => !roots.some(other => other !== path && isWithin(other, path))) : [];
   const runtimeViewMounts = [
     ...(input.restricted ? restrictedMounts(input.restricted, brain) : []),
     ...(transport ? transportMounts(transport, brain) : maintenance ? maintenanceMounts(maintenance, brain) : input.sandbox?.profile ? maintenanceMounts({
-      network: true, credentials: false, readOnlyMasks: true,
+      network: true, credentials: false, readOnlyMasks: true, ...(input.readOnlyBrain ? { readOnlyBrain: true } : {}),
       readPaths: [...runtimePaths,
-        ...(input.egress ? restrictedReadPaths([process.execPath, Bun.resolveSync("./egress-worker-entry", import.meta.dir)]) : [])],
+        ...(input.egress ? egressWorkerReadPaths() : [])],
       maskPaths: input.sandbox.maskPaths,
     }, brain, egressMounts) : ["--ro-bind", brain, brain]),
   ];
@@ -732,25 +768,58 @@ export function workerCommand(input: WorkerLaunch): string[] {
         return existsSync(source) ? ["--ro-bind", source, target] : ["--tmpfs", target, "--remount-ro", target];
       }),
     ] : []),
-    ...(sized ? ["--dir", scratch] : ["--tmpfs", scratch]), ...writable.binds,
-    ...(input.sandbox?.profile === "governed" && input.sandbox.protection ? protectedWorkerMounts(brain, input.sandbox.protection, input.sandbox.retainedFolders) : []),
+    ...(sized ? ["--dir", scratch] : ["--tmpfs", scratch]), ...(input.readOnlyBrain ? [] : writable.binds),
+    ...writable.readOnlyBinds,
+    // Workspace ancestor pins stay read-only; quarantine child masks come last.
+    ...(input.sandbox?.profile === "governed" && input.sandbox.protection ? protectedWorkerMounts(brain, input.sandbox.protection, input.sandbox.retainedFolders,
+      writable.workspaceReadOnly ? ["workspaces"] : []) : []),
+    // Strict already mounts startup code read-only. Restore no live ancestors:
+    // only overlay failed checkout masks after its writable workspace bind.
+    ...(input.sandbox?.profile === "strict" && input.sandbox.protection ? protectedWorkerMounts(WORKER_AREA_ROOT, {
+      paths: input.sandbox.protection.paths.filter(path => path.mode === "mask_directory" && path.rel.startsWith("workspaces/")), ancestors: [],
+    }) : []),
     ...(input.sandbox?.providerMasks && !maintenance && !transport
       ? providerMaskMounts(brain, input.startupView?.root ?? brain, input.sandbox.providerMasks) : []),
+    ...stagedProviderMaskRoots.flatMap(path => ["--tmpfs", path, "--remount-ro", path]),
     // The turn's data tree: brain tools read documents and the index there,
     // configuration from the frozen view above (#2848).
-    ...(dataTree ? dataTreeMounts(brain, WORKER_DATA_ROOT, dataTree) : []),
+    ...(dataTree ? dataTreeMounts(brain, WORKER_DATA_ROOT, dataTree, workspaceSource) : []),
     "--clearenv"];
   // Last: neither a complete view nor a protected-path bind may restore a
   // secret over an earlier mask. The masks are about reads, not writes.
   if (!maintenance) {
     const clear = argv.pop();
-    const copies = input.areaOutput && input.sandbox?.profile === "strict"
+    const copies = input.areaOutput && input.sandbox && workerProfile(input.sandbox) === "strict"
       ? input.sandbox.areas.filter(area => area.mount.writable).map(area => ({ from: join(brain, area.rel), to: `${WORKER_AREA_ROOT}/${area.name}` })) : [];
+    if (workspaceSource) copies.push({ from: join(brain, "workspaces"), to: join(WORKER_DATA_ROOT, "workspaces") });
     // An agent worker's host view covers the host files too (#4259); a restricted or transport root has none of them.
     const hostFiles = input.restricted || transport ? [] : HOST_FILE_MASKS.flatMap(path => {
       try { return statSync(path).isFile() ? ["--ro-bind", "/dev/null", path] : []; } catch { return []; }
     });
-    argv.push(...maintenanceEnvMasks(input.startupView?.root ?? brain, brain, copies), ...hostFiles, clear!);
+    const envMasks = maintenanceEnvMasks(input.startupView?.root ?? brain, brain, copies);
+    const hidden = [...stagedProviderMaskRoots, ...(input.sandbox?.providerMasks?.folders ?? []).map(rel => join(brain, rel)),
+      ...(dataTree?.masked ?? []).map(rel => join(WORKER_DATA_ROOT, rel))];
+    // A provider mask already hides the target. Do not create a secret-mask
+    // mountpoint inside its empty read-only tree; every other alias is masked.
+    for (let at = 0; at < envMasks.length;) {
+      const directory = envMasks[at] === "--tmpfs", count = directory ? 4 : 3;
+      const target = envMasks[at + (directory ? 1 : 2)]!;
+      if (!hidden.some(root => isWithin(root, target))) argv.push(...envMasks.slice(at, at + count));
+      at += count;
+    }
+    argv.push(...hostFiles, clear!);
+  }
+  // A read-only consumer (#4325): whatever the mounts above made writable
+  // inside the brain or the turn's data tree (governed ancestor and
+  // retained-folder pins, writable indexes, any later helper) is read-only.
+  // This one pass over the finished mount section is the invariant.
+  if (input.readOnlyBrain) {
+    for (let at = 0; at < argv.length - 2; at++) {
+      if (argv[at] !== "--bind") continue;
+      const target = argv[at + 2]!;
+      if (target === brain || isWithin(brain, target) || target === WORKER_DATA_ROOT || isWithin(WORKER_DATA_ROOT, target)) argv[at] = "--ro-bind";
+      at += 2;
+    }
   }
 
   // A private tmpfs of exactly the allowance. Nothing on the host backs it,
@@ -759,35 +828,33 @@ export function workerCommand(input: WorkerLaunch): string[] {
   if (input.stateBytes !== undefined) argv.push("--size", String(input.stateBytes), "--tmpfs", WORKER_STATE);
   // HOME writes must fail with EROFS without consuming transcript/state space (#2984).
   if (emptyHome) argv.push("--tmpfs", WORKER_EMPTY_HOME, "--remount-ro", WORKER_EMPTY_HOME);
+  // The last mount option: once it is read-only in the sandbox's table,
+  // bubblewrap has built every bind, mask and HOME of this launch (#4301).
+  if (seal) argv.push("--tmpfs", WORKER_NAMESPACE_SEAL, "--remount-ro", WORKER_NAMESPACE_SEAL);
   // A governed or strict turn worker holds no provider credential its own
   // inference does not need (#1666); the CLI's providers name what is missing.
-  const turnProfile = !maintenance && !transport && !input.restricted
-    && (input.sandbox?.profile === "governed" || input.sandbox?.profile === "strict");
-  const credentials = turnProfile ? workerProviderCredentials(input.env, input.credentialEnv ?? []) : undefined;
-  for (const [key, value] of Object.entries(input.env)) {
-    if (credentials && (key === WITHHELD_KEYS_ENV || WORKER_PROVIDER_CREDENTIAL_ENV.includes(key) && !(input.credentialEnv ?? []).includes(key))) continue;
-    // Only the server's own relay may name the socket: never a value carried from the host environment.
-    if (key === PROVIDER_RELAY_SOCKET_ENV) continue;
-    // No worker of any kind, transports included, holds a host-only secret or a
-    // BRAIN_UI_GOOGLE_* or BRAIN_GOOGLE_* name (#4206), whatever its caller passed.
-    if (isHostOnlyEnv(key)) continue;
-    if (transport || !HOST_GIT_CREDENTIAL_ENV.includes(key)) argv.push("--setenv", key, value);
-  }
-  // Names only: what the host or this launch had that the worker does not.
-  // A relay placeholder is not a key: the CLI reaches that key through the
-  // provider relay instead of sending the placeholder (#1673).
-  const placeholders = credentials ? credentials.kept.filter(name => input.env[name] === INFERENCE_RELAY_PLACEHOLDER) : [];
-  const withheld = credentials && [...new Set([...credentials.withheld,
-    ...hostProviderCredentialNames(WORKER_PROVIDER_CREDENTIAL_ENV).filter(name => !credentials.kept.includes(name) || placeholders.includes(name)),
-    // An operator-listed custom key the relay holds, unless the worker was given it.
-    ...relayedKeyNames.filter(name => !input.env[name])])].sort();
-  if (dataTree) argv.push("--setenv", "BRAIN_ROOT", WORKER_DATA_ROOT, "--setenv", "BRAIN_WORKER_DATA_ROOT", WORKER_DATA_ROOT, "--setenv", "BRAIN_WORKER_CONFIG_ROOT", brain);
-  if (withheld?.length) argv.push("--setenv", WITHHELD_KEYS_ENV, withheld.join(","));
-  if (providerRelay) argv.push("--setenv", PROVIDER_RELAY_SOCKET_ENV, WORKER_PROVIDER_RELAY_SOCKET);
-  else if (maintenance?.providerRelay) argv.push("--setenv", PROVIDER_RELAY_SOCKET_ENV, `${WORKER_PROVIDER_RELAY_DIR}/relay.sock`);
-  if (maintenance?.githubRelay) argv.push("--setenv", MODULE_GITHUB_SOCKET_ENV, `${WORKER_MODULE_GITHUB_DIR}/github.sock`);
-  argv.push(...writable.env, "--setenv", "BRAIN_WORKER_SCRATCH", scratch,
-    "--chdir", transport ? transport.mirror : brain, "--", ...rlimitPrefix(launchLimits(input)), ...(gated(input) ? [...STATE_GATE] : []),
+  const setenv = [...workerEnvironmentArgs({ env: input.env, ...(input.credentialEnv ? { credentialEnv: input.credentialEnv } : {}),
+    turnProfile: !maintenance && !transport && !input.restricted && (input.sandbox?.profile === "governed" || input.sandbox?.profile === "strict"),
+    transport: Boolean(transport), relayedKeyNames,
+    ...(providerRelay ? { providerRelaySocket: WORKER_PROVIDER_RELAY_SOCKET }
+      : maintenance?.providerRelay ? { providerRelaySocket: `${WORKER_PROVIDER_RELAY_DIR}/relay.sock` } : {}),
+    ...(dataTree ? { dataTree: { root: WORKER_DATA_ROOT, configRoot: brain } } : {}),
+    ...(maintenance?.githubRelay ? { githubSocket: `${WORKER_MODULE_GITHUB_DIR}/github.sock` } : {}) }),
+    ...writable.env, "--setenv", "BRAIN_WORKER_SCRATCH", scratch];
+  const chdir = transport ? transport.mirror : brain;
+  if (environment) {
+    for (let at = 0; at < setenv.length; at += 3) {
+      if (setenv[at] !== "--setenv") throw new WorkerHostError("the worker environment is not a list of --setenv arguments");
+      // The one boundary for a variable's name: empty or holding "=", it has
+      // no NAME=VALUE form (main's bubblewrap refused it too) (#5016 r3 F56).
+      const name = setenv[at + 1]!;
+      if (!name || name.includes("=")) throw new WorkerHostError(`the worker environment names an invalid variable ${JSON.stringify(name)}: empty or containing "="`);
+      environment.push(`${name}=${setenv[at + 2]}`);
+    }
+    // bubblewrap sets PWD to its --chdir after every --setenv.
+    environment.push(`PWD=${chdir}`);
+  } else argv.push(...setenv);
+  argv.push("--chdir", chdir, "--", ...rlimitPrefix(launchLimits(input)), ...(gated(input) ? [...STATE_GATE] : []),
     ...payloadCommand(input));
   const outputStorage = input.areaOutput?.storage ?? maintenance?.output?.storage;
   if (outputStorage) {
@@ -915,7 +982,7 @@ const gated = (input: Pick<WorkerLaunch, "stateBytes" | "turnTempBytes">) => inp
  * `home` input does not select or validate it.
  */
 function sandboxMounts(input: WorkerLaunch, brain: string, scratch: string, state: string | undefined) {
-  const out = { binds: [] as string[], env: [] as string[] };
+  const out = { binds: [] as string[], readOnlyBinds: [] as string[], env: [] as string[], workspaceReadOnly: false };
   const sandbox = input.sandbox;
   if (!sandbox) return out;
   if (sandbox.brain !== brain || sandbox.restricted !== Boolean(input.restricted)) {
@@ -924,10 +991,27 @@ function sandboxMounts(input: WorkerLaunch, brain: string, scratch: string, stat
   if (sandbox.restricted && (sandbox.areas.length || sandbox.home)) {
     throw new WorkerHostError("a restricted worker has no writable areas or home");
   }
-  for (const { name, rel, mount } of sandbox.areas) {
+  // Direct callers must receive the same sealing as resolver-produced plans.
+  const areas = sandbox.profile === "governed" && !sandbox.areas.some(area => area.name === "workspaces")
+    ? [...sandbox.areas, { name: "workspaces" as const, rel: WORKER_AREAS.workspaces, mount: resolveWorkspacesMount(brain) }] : sandbox.areas;
+  for (const { name, rel, mount } of areas) {
     // The note names each area by `rel`; it must be the area's own path.
     if (rel !== WORKER_AREAS[name]) throw new WorkerHostError(`the ${name} area is not at ${WORKER_AREAS[name]}/`);
-    if (!mount.writable) continue;
+    if (!mount.writable) {
+      if (name === "workspaces" && sandbox.profile === "governed") {
+        const qualified = resolveWorkspacesMount(brain);
+        if (mount.missing) {
+          // Absence needs no overlay. Creation remains ordinary journaled content.
+          if (qualified.writable || !qualified.missing) throw new WorkerHostError("workspaces/ appeared before launch; retry admission");
+        } else {
+          if (!mount.readOnlyPath || qualified.writable || qualified.readOnlyPath !== mount.readOnlyPath)
+            throw new WorkerHostError("the read-only workspaces area could not be qualified at launch");
+          out.readOnlyBinds.push("--ro-bind", mount.readOnlyPath, join(brain, rel));
+          out.workspaceReadOnly = true;
+        }
+      }
+      continue;
+    }
     const path = mount.path;
     const info = lstatSync(path, { throwIfNoEntry: false });
     if (path !== join(brain, rel) || !info?.isDirectory() || realpathSync(path) !== path
@@ -946,13 +1030,19 @@ function sandboxMounts(input: WorkerLaunch, brain: string, scratch: string, stat
   // Managed worktrees (#2430): the whole access generation, so a grant appears
   // and a parked worktree disappears without a mount in the running namespace.
   // The generation is root-owned: the worker cannot add entries beside a grant.
-  if (sandbox.worktrees) {
-    const source = sandbox.worktrees.source, info = lstatSync(source, { throwIfNoEntry: false });
+  // A pool directory (a worktree generation or a reference view) binds only
+  // into an interactive governed or strict worker, and only from the pool.
+  const rootOwnedPoolDirectory = (source: string, noun: string): void => {
+    const info = lstatSync(source, { throwIfNoEntry: false });
     if (sandbox.restricted || input.restricted || input.maintenance || input.transport || workerProfile(sandbox) === "restricted")
-      throw new WorkerHostError("only an interactive governed or strict worker binds a managed worktree generation");
+      throw new WorkerHostError(`only an interactive governed or strict worker binds a ${noun}`);
     if (!isAbsolute(source) || !info?.isDirectory() || realpathSync(source) !== normalize(source) || info.uid !== 0 || (info.mode & 0o7777) !== 0o755
       || holds(brain, source) || holds(source, brain))
-      throw new WorkerHostError("a managed worktree generation must be its pool's root-owned directory outside the brain");
+      throw new WorkerHostError(`a ${noun} must be its pool's root-owned directory outside the brain`);
+  };
+  if (sandbox.worktrees) {
+    const source = sandbox.worktrees.source;
+    rootOwnedPoolDirectory(source, "managed worktree generation");
     out.binds.push("--bind", source, WORKER_WORKTREE_ROOT);
   }
   // Shared reference source (#2432): each domain's whole view, read-only, so a
@@ -960,18 +1050,15 @@ function sandboxMounts(input: WorkerLaunch, brain: string, scratch: string, stat
   for (const domain of ["public", "private"] as const) {
     const source = sandbox.references?.[domain];
     if (!source) continue;
-    const info = lstatSync(source, { throwIfNoEntry: false });
-    if (sandbox.restricted || input.restricted || input.maintenance || input.transport || workerProfile(sandbox) === "restricted")
-      throw new WorkerHostError("only an interactive governed or strict worker binds a reference source view");
-    if (!isAbsolute(source) || !info?.isDirectory() || realpathSync(source) !== normalize(source) || info.uid !== 0 || (info.mode & 0o7777) !== 0o755
-      || holds(brain, source) || holds(source, brain))
-      throw new WorkerHostError("a reference source view must be its pool's root-owned directory outside the brain");
+    rootOwnedPoolDirectory(source, "reference source view");
     out.binds.push("--ro-bind", source, `${WORKER_REFERENCE_ROOT}/${domain}`);
   }
   return out;
 }
 
 export interface PrepareWorkerSandboxOptions {
+  /** @internal Host-only admission diagnostic. */
+  timing?: (name: string) => () => void;
   profile?: "governed" | "strict";
   protectedPaths?: readonly string[];
   /** Literal existing provider folder roots to retain read-write, with every ancestor. */
@@ -981,10 +1068,12 @@ export interface PrepareWorkerSandboxOptions {
   maskPaths?: readonly string[];
   maintenance?: import("./maintenance-worker.js").MaintenanceHost;
   restricted?: boolean;
-  /** @deprecated XDG-only planning ignores this path; the backend selects runtime HOME. */
-  home?: string;
   /** Which writable areas this worker gets. Default: all of them. */
   areas?: readonly WorkerAreaName[];
+  /** Opt in to writable workspace mounts and their alias scan. Default: inspection only. */
+  codeChanges?: boolean;
+  /** Preserve separately qualified historical wording for toolless/read-only handoffs. */
+  legacyWorkspaceNote?: boolean;
 }
 
 /**
@@ -1014,33 +1103,79 @@ function* prepareWorkerSandboxSteps(brainPath: string, options: PrepareWorkerSan
       ...(options.restricted ? {} : { home: { mode: "xdg" } }) };
   }
   if (options.restricted) return { brain, restricted: true, areas: [], scratchAliasesRemoved: [] };
+  // Freeze the existing-directory qualification before protection can prepare parents.
+  let workspaceMount: ReturnType<typeof resolveWorkspacesMount>;
+  const step = (name: string) => diagnosticInterval(() => options.timing?.(name));
+  const workspacesChecked = step("sandbox_workspaces");
+  try { workspaceMount = resolveWorkspacesMount(brain); }
+  catch (error) { workspaceMount = { writable: false, reason: `workspaces/ could not be checked (${(error as Error).message})` }; }
+  workspacesChecked?.();
+  let preparedScratch: Awaited<ReturnType<typeof import("./worker-sandbox.js").resolveScratchMount>> | undefined;
+  const wantsScratch = options.areas?.includes("scratch") ?? true;
+  if (wantsScratch) {
+    const end = step("sandbox_scratch");
+    try { preparedScratch = yield* resolveScratchMountSteps(brain, options.maintenance); }
+    catch (error) {
+      // A launch refused for private state is the scratch check's verdict, not a read-only scratch (F40).
+      if (privateStateRefusalOf(error)) throw error;
+      preparedScratch = { mount: { writable: false, reason: `.brain/scratch/ could not be checked (${(error as Error).message})` }, removed: [] };
+    }
+    end?.();
+  }
+  // Qualification never creates its own prerequisite. Scratch cleanup precedes
+  // the original writer alias scan, as before inspection became the default.
+  if (options.codeChanges && !workspaceMount.writable && workspaceMount.readOnlyPath && (options.areas?.includes("workspaces") ?? true)) {
+    const end = step("sandbox_code_workspaces");
+    workspaceMount = resolveWorkspacesMount(brain, undefined, true);
+    end?.();
+  }
+  let legacyWorkspaces: typeof workspaceMount | undefined;
+  if (options.legacyWorkspaceNote) {
+    const end = step("sandbox_legacy_workspaces");
+    legacyWorkspaces = yield* workerStep(() => resolveWorkspacesMount(brain, undefined, true), async () => {
+      const module = Bun.resolveSync("./worker-sandbox", import.meta.dir);
+      const program = `import {resolveWorkspacesMount} from ${JSON.stringify(module)}; console.log(JSON.stringify(resolveWorkspacesMount(process.argv[1],undefined,true)));`;
+      const process = Bun.spawn([globalThis.process.execPath, "--no-env-file", "--eval", program, brain], { cwd: "/", env: {}, stdout: "pipe", stderr: "pipe" });
+      const [output, error, exit] = await Promise.all([new Response(process.stdout).text(), new Response(process.stderr).text(), process.exited]);
+      if (exit !== 0) throw new WorkerHostError(`Historical workspace qualification failed: ${error}`);
+      return JSON.parse(output) as typeof workspaceMount;
+    });
+    end?.();
+  }
+  const protectedMounts = options.profile === "governed" ? step("sandbox_protection") : undefined;
   const resolved = options.profile === "governed" ? resolveWorkerProtection(brain, {
     paths: options.protectedPaths, appeared: options.appearedPaths, folderPaths: options.folderPaths,
+    readOnlyRoots: workspaceMount.writable ? [] : ["workspaces"],
   }) : undefined;
+  protectedMounts?.();
   const areas: WorkerArea[] = [];
   let removed: string[] = [];
-  for (const name of options.areas ?? (Object.keys(WORKER_AREAS) as WorkerAreaName[])) {
-    // A check that fails unexpectedly (EACCES on the way, an unreadable mount
-    // table) leaves the area read-only for the turn rather than failing it.
-    try {
-      if (name === "scratch") {
-        const scratch = yield* resolveScratchMountSteps(brain, options.maintenance);
-        removed = scratch.removed;
-        areas.push({ name, rel: WORKER_AREAS[name], mount: scratch.mount });
-      } else areas.push({ name, rel: WORKER_AREAS[name], mount: resolveWorkspacesMount(brain) });
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code ?? (error instanceof Error ? error.message : String(error));
-      areas.push({ name, rel: WORKER_AREAS[name], mount: { writable: false, reason: `${WORKER_AREAS[name]}/ could not be checked (${code})` } });
-    }
+  const requestedAreas = options.areas ?? (Object.keys(WORKER_AREAS) as WorkerAreaName[]);
+  // A governed brain stays writable elsewhere even with an empty writable-area
+  // list. Always seal its workspace root unless that area was explicitly requested.
+  const areaNames = options.profile === "governed" && !requestedAreas.includes("workspaces")
+    ? [...requestedAreas, "workspaces" as const] : requestedAreas;
+  for (const name of areaNames) {
+    if (name === "scratch") {
+      const scratch = preparedScratch!;
+      removed = scratch.removed;
+      areas.push({ name, rel: WORKER_AREAS[name], mount: scratch.mount });
+    } else areas.push({ name, rel: WORKER_AREAS[name], mount: workspaceMount });
   }
   // No per-turn home overlay: bubblewrap resolves an overlay's upper
   // directory on the host, where no size-limited mount can hold it (#1703).
   const home: WorkerHome = { mode: "xdg" };
-  return { brain, restricted: false, areas, scratchAliasesRemoved: removed,
+  const workspace = areas.find(area => area.name === "workspaces");
+  // An unqualified root cannot be restored over a writable brain. Keep the
+  // entire immutable view when a symlink or mount topology prevents sealing it.
+  const workspaceFallback = options.profile === "governed" && workspace && !workspace.mount.writable
+    && !workspace.mount.missing && !workspace.mount.readOnlyPath ? workspace.mount.reason : undefined;
+  return { brain, restricted: false, codeChanges: options.codeChanges === true, areas, scratchAliasesRemoved: removed,
+    ...(legacyWorkspaces ? { noteFacts: { legacyWorkspaces } } : {}),
     ...(options.folderPaths?.length ? { retainedFolders: Object.freeze([...options.folderPaths]) } : {}),
-    ...(options.profile ? { profile: resolved?.reason ? "strict" as const : options.profile,
+    ...(options.profile ? { profile: resolved?.reason || workspaceFallback ? "strict" as const : options.profile,
       ...(resolved ? { protection: resolved.protection } : {}),
-      ...(resolved?.reason ? { fallbackReason: resolved.reason } : {}),
+      ...(resolved?.reason || workspaceFallback ? { fallbackReason: resolved?.reason ?? workspaceFallback } : {}),
       readPaths: options.readPaths, maskPaths: options.maskPaths } : {}),
     // Profile workers never restore the host home over its mask.
     home };
@@ -1051,11 +1186,21 @@ function* prepareWorkerSandboxSteps(brainPath: string, options: PrepareWorkerSan
  * Private trusted bootstrap. It validates/clears descriptors, joins the
  * worker's cgroup when it has one, then resets signal dispositions and execs the launcher.
  */
-export function workerBootstrap(input: WorkerLaunch, cgroup?: string, status?: { source: string; gateSource: string }): { command: string[]; env: Record<string, string> } {
+export function workerBootstrap(input: WorkerLaunch, cgroup?: string, status?: { source: string; gateSource: string },
+  /** A direct spawn's gate goes before the rlimit prefix (#4301). */
+  direct = false,
+  /**
+   * Whether the launch is qualified, and so carries the namespace seal: the
+   * agent launcher and the direct spawn. Synchronous maintenance and the
+   * fixed probes keep main's argv (#4973 r4 F51).
+   */
+  seal = direct): { command: string[]; env: Record<string, string>; payload: WorkerLaunchPayload } {
   // Resolve using this package's source/build output, never the brain's module resolver.
   const entry = Bun.resolveSync("./worker-entry", import.meta.dir);
   const { limits: _limits, populateState: _populate, ...launch } = input;
-  let argv = workerCommand(input);
+  // A direct gate restores the launch's variables itself after release (#5016 F34).
+  const environment = direct && status !== undefined && !gated(input) ? [] as string[] : undefined;
+  let argv = workerCommand(input, environment, seal);
   if (status !== undefined) {
     if (![status.source, status.gateSource].every(source => new RegExp(`^/proc/${process.pid}/fd/[0-9]+$`).test(source))) throw new WorkerHostError("invalid trusted worker status source");
     const bwrap = argv.indexOf(Bun.which("bwrap")!);
@@ -1066,7 +1211,15 @@ export function workerBootstrap(input: WorkerLaunch, cgroup?: string, status?: {
     // before verification and freezer setup: bubblewrap's reaper outlives
     // its blocked gate shell.
     const payloadStart = argv.length - payloadCommand(input).length;
-    if (gated(input)) argv.splice(payloadStart - STATE_GATE.length, STATE_GATE.length, ...START_GATE);
+    if (environment) {
+      const env = ["/usr/bin/env", "/bin/env"].find(path => existsSync(path));
+      if (!env) throw new WorkerHostError("GNU coreutils env is required for the direct start gate");
+      // `env` reads a first word holding "=" as one more assignment (#5016 r3 F55).
+      const first = argv[payloadStart - rlimitPrefix(launchLimits(input)).length]!;
+      if (first.includes("=")) throw new WorkerHostError(`the direct start gate cannot run ${JSON.stringify(first)}: a command whose first word contains "="`);
+      argv.splice(payloadStart - rlimitPrefix(launchLimits(input)).length, 0, ...DIRECT_START_GATE, env, String(environment.length), ...environment);
+    }
+    else if (gated(input)) argv.splice(payloadStart - STATE_GATE.length, STATE_GATE.length, ...START_GATE);
     else argv.splice(payloadStart, 0, ...START_GATE);
     // Bun execve closes descriptors above stdio. Reopen only these host-owned
     // FIFOs after the unchanged bootstrap filter. bubblewrap keeps the status
@@ -1074,31 +1227,246 @@ export function workerBootstrap(input: WorkerLaunch, cgroup?: string, status?: {
     // START_GATE, which closes it before the payload exec.
     argv = ["/bin/sh", "-c", 'exec 3>"$1"; exec 4<"$2"; shift 2; exec "$@"', "brain-worker-status", status.source, status.gateSource, ...argv];
   }
-  return { command: [process.execPath, entry], env: {
-    BRAIN_WORKER_LAUNCH: JSON.stringify({ ...launch, argv, ...(cgroup ? { cgroup } : {}) }),
-  } };
+  const payload: WorkerLaunchPayload = { ...launch, argv, ...(cgroup ? { cgroup } : {}) };
+  return { command: [process.execPath, entry], env: { BRAIN_WORKER_LAUNCH: JSON.stringify(payload) }, payload };
+}
+
+/** The identity helper's optional enrollment after its roots: the cgroup, the output stage and a retained brain view. */
+type IdentityEnrollment = Parameters<typeof prepareWorkerIdentity> extends [string, string[], unknown, ...infer Rest] ? Rest : never;
+
+/** What `workerBootstrap` serializes into `BRAIN_WORKER_LAUNCH`: the launch, its bubblewrap argv and its cgroup. */
+type WorkerLaunchPayload = Omit<WorkerLaunch, "limits" | "populateState"> & { argv: string[]; cgroup?: string };
+
+/**
+ * Hands a separate-UID launch to the identity helper: checks the start gate
+ * in the bubblewrap argv, enrolls the runtime-state and turn-temp roots, and
+ * rewrites the serialized launch so the bootstrap starts the helper's
+ * supervisor instead. The helper enrolls only the payload, so the payload's
+ * cgroup is left to the coordination outside it.
+ */
+function withIdentity(boot: ReturnType<typeof workerBootstrap>, helper: string, payloadArgv: readonly string[],
+  input: Pick<WorkerLaunch, "stateBytes" | "turnTempBytes">, ...enroll: IdentityEnrollment): ReturnType<typeof prepareWorkerIdentity> {
+  const { payload } = boot;
+  identityStartGate(payload.argv, payloadArgv, input);
+  const broker = prepareWorkerIdentity(helper, payload.argv, [
+    ...(input.stateBytes === undefined ? [] : [{ name: "state" as const, path: WORKER_STATE, bytes: input.stateBytes }]),
+    ...(input.turnTempBytes === undefined ? [] : [{ name: "temp" as const, path: TURN_TEMP_ROOT, bytes: input.turnTempBytes }]),
+  ], ...enroll);
+  payload.argv = broker.command;
+  delete payload.cgroup;
+  boot.env.BRAIN_WORKER_LAUNCH = JSON.stringify(payload);
+  return broker;
+}
+
+/** The spawned outer process, described without Bun's types so the published surface stays node-clean. */
+export interface SpawnedWorkerProcess {
+  readonly pid: number;
+  readonly exited: Promise<number>;
+  readonly exitCode: number | null;
+  readonly signalCode: NodeJS.Signals | null;
+  kill(signal?: number | NodeJS.Signals): void;
+}
+
+/** A direct-spawn launch held at its start gate, then released (#4301). */
+export interface GatedWorkerSpawn {
+  child: SpawnedWorkerProcess;
+  /** When the spawn happened, on the monotonic `performance.now()` clock; a caller's deadline counts from here (#5016 F33). */
+  spawnedAt: number;
+  /** The caller's deadline on the same clock (spawn plus the timeout as Bun's timers normalize it), or absent: a timeout of zero or none waits as long as the child runs. */
+  deadline?: number;
+  /** The sandbox's PID, absent when bubblewrap exited before reporting it: no payload started. */
+  pid?: number;
+  /** The caller's deadline passed before release: the launch was stopped unreleased. */
+  timedOut?: boolean;
+  /**
+   * Close the start-gate status channel. It also closes by itself once the
+   * child exits, whichever way the launch returned (#5016 F25); calling it
+   * again is harmless.
+   */
+  close(): void;
 }
 
 /**
- * Maintenance-only HOME overlay probe (#1648). Agent workers always use XDG
- * under their bounded /tmp (#1703); credentialed maintenance commands retain
- * their existing optional namespace-private home overlay.
+ * The delay Bun's `setTimeout` actually waits for `ms`: anything outside
+ * 1..2^31-1, NaN and Infinity included, is 1 ms (#5016 F32). A gated
+ * launch's deadline normalizes before it subtracts setup time, so the
+ * remaining timer is what main's would have been.
  */
-export function probeHomeOverlay(brain: string, home: string): true | string {
-  const marker = `.brain-home-overlay-probe-${process.pid}-${Date.now()}`;
-  const target = join(home, marker);
+export function workerTimerDelay(ms: number): number {
+  return ms >= 1 && ms <= 2_147_483_647 ? ms : 1;
+}
+
+/**
+ * An abort that stopped a gated launch before release. It carries the
+ * caller's reason, which the launcher rethrows as given once cleanup is
+ * done; no cleanup classifier ever reads the reason itself (#5016 F27).
+ */
+export class WorkerLaunchAborted extends Error {
+  constructor(readonly reason: unknown) { super("the worker launch was aborted before release"); this.name = "WorkerLaunchAborted"; }
+}
+
+/** How long a bubblewrap that stopped reporting is given to exit on its own before the gate failure is its host's. */
+const SUPERVISOR_EXIT_BOUND_MS = 250;
+/**
+ * Whether the spawned supervisor has exited, or does so within `boundMs`;
+ * "interrupted" once the caller's abort or deadline arrives first (#5016 F26).
+ */
+function* supervisorGoneSteps(child: SpawnedWorkerProcess, boundMs: number, interrupted: () => boolean): WorkerSteps<boolean | "interrupted"> {
+  const until = performance.now() + boundMs;
+  for (;;) {
+    // readProcStat treats ENOENT and ESRCH (reaped between open and read) as gone (#5016 r3 F59).
+    const stat = readProcStat(child.pid);
+    if (stat === undefined || ["Z", "X", "x"].includes(stat.state)) return true;
+    if (interrupted()) return "interrupted";
+    if (performance.now() >= until) return false;
+    yield* workerStepSleep(5);
+  }
+}
+
+/**
+ * Spawn a caller-command launch behind DIRECT_START_GATE and release it
+ * (#4301): the direct-spawn maintenance and transport launches. Every caller
+ * runs as the server, so the status pipe belongs to the spawning UID. A
+ * bubblewrap that exits before its PID is verified, or before its gate
+ * could be written, never opened the gate; its own exit code and stderr
+ * stand, as they did before the gate existed. A gate step that fails while
+ * bubblewrap is still alive stops the sandbox and throws `WorkerHostError`
+ * (#5016 F31); the gate shell exits 125 if the server dies first.
+ */
+export function* spawnQualifiedSteps(input: WorkerLaunch, stdio: { stdin: number; stdout: number; stderr: number },
+  onSpawn?: (child: SpawnedWorkerProcess) => void,
+  /**
+   * `timeoutMs` counts from the spawn on the monotonic clock, as Bun's timer
+   * would normalize it, and zero (or none) disables it: a launch whose setup
+   * outlasts it is stopped unreleased, as the caller's own timer would have,
+   * and reported `timedOut`. An abort seen before release stops the sandbox
+   * and throws `WorkerLaunchAborted` with its reason. Both are checked while
+   * the PID is awaited and while a silent supervisor is given time to exit.
+   * Neither ever starts the payload.
+   *
+   * `stop` is the caller's registered cancellation path, which freezes the
+   * supervisor and enumerates its children before it kills it (#5016 F28);
+   * without one, the status channel's own freeze-then-kill stops it.
+   */
+  options: { timeoutMs?: number; signal?: AbortSignal; stop?: (child: SpawnedWorkerProcess) => void } = {}): WorkerSteps<GatedWorkerSpawn> {
+  const status = yield* createWorkerStatusPipeSteps();
+  let child: ReturnType<typeof Bun.spawn> | undefined, stopped = false;
+  /**
+   * The one terminal close of the status channel: it never throws and never
+   * rejects, so no exit callback or cleanup path can leave an unhandled
+   * rejection, and a caller's own error is never replaced (#5016 r3 F61).
+   */
+  const closeStatus = (supervisor?: SpawnedWorkerProcess): Promise<void> => {
+    try { return status.close(supervisor).catch(() => undefined); } catch { return Promise.resolve(); }
+  };
+  const stop = (supervisor: SpawnedWorkerProcess) => { if (options.stop) options.stop(supervisor); else void closeStatus(supervisor); };
   try {
-    const argv = workerCommand({ brainPath: brain, env: { HOME: home },
-      command: ["/bin/sh", "-c", 'echo odysseus > "$HOME/$1" && test -s "$HOME/$1"', "sh", marker],
-      maintenance: { network: false, credentials: true, home: { path: home, overlay: true }, readPaths: [] } });
-    const result = Bun.spawnSync(argv, { env: {}, stdin: "ignore", stdout: "ignore", stderr: "pipe", timeout: 5_000 });
-    if (existsSync(target)) {
-      rmSync(target, { force: true });
-      return "an overlay write reached the host home";
+    const boot = workerBootstrap(input, undefined, status, true);
+    const delay = options.timeoutMs ? workerTimerDelay(options.timeoutMs) : undefined;
+    child = Bun.spawn(boot.command, { cwd: "/", env: boot.env, ...stdio });
+    const spawnedAt = performance.now();
+    const deadline = delay !== undefined ? spawnedAt + delay : undefined;
+    onSpawn?.(child);
+    const supervisor = child;
+    const close = () => { void closeStatus(supervisor); };
+    // Registered before any return: whoever drops the result, the channel closes with the child (F25).
+    void supervisor.exited.then(close, close);
+    const timedOut = () => deadline !== undefined && performance.now() >= deadline;
+    const interrupted = () => Boolean(options.signal?.aborted) || timedOut();
+    const result = (extra: Partial<GatedWorkerSpawn> = {}): GatedWorkerSpawn =>
+      ({ child: supervisor, spawnedAt, ...(deadline !== undefined ? { deadline } : {}), ...extra, close });
+    const interruption = (pid?: number): GatedWorkerSpawn => {
+      if (options.signal?.aborted) { stopped = true; throw new WorkerLaunchAborted(options.signal.reason); }
+      // Stopped as the caller's timer stops a running launch, never released.
+      stop(supervisor);
+      return result({ ...(pid ? { pid } : {}), timedOut: true });
+    };
+    /** Bubblewrap that is gone, or goes, failed its own setup: its exit stands. A live one is its host's failure. */
+    function* gateFailure(error: unknown): WorkerSteps<GatedWorkerSpawn> {
+      const gone = yield* supervisorGoneSteps(supervisor, SUPERVISOR_EXIT_BOUND_MS, interrupted);
+      if (gone === "interrupted") return interruption();
+      if (gone) { close(); return result(); }
+      stopped = true;
+      throw new WorkerHostError(error instanceof Error ? error.message : String(error));
     }
-    if (result.exitCode !== 0) return `bubblewrap could not overlay the home (${result.stderr.toString().trim().slice(0, 200)})`;
-    return true;
-  } catch (error) { return error instanceof Error ? error.message : String(error); }
+    let pid: number;
+    try { pid = yield* status.childPidSteps(child.pid, performance.now() + STATE_SETUP_MS, interrupted, () => performance.now()); }
+    catch (error) {
+      if (error instanceof WorkerStatusInterrupted) return interruption();
+      return yield* gateFailure(error);
+    }
+    status.closeWriter();
+    if (interrupted()) return interruption(pid);
+    // The caller's abort and deadline end the mount-table wait too, and win
+    // over anything it finds (#4973 r4 F46).
+    try {
+      yield* qualifyWorkerNamespaceSteps(pid, kernelRealpath(input.brainPath), Date.now() + Math.max(0, spawnedAt + STATE_SETUP_MS - performance.now()),
+        { site: input.transport ? "transport" : "maintenance", masked: launchMasked(input), ...launchDescription(input, boot.env), launcher: "spawnQualifiedSteps", interrupted });
+    } catch (error) {
+      if (interrupted()) return interruption(pid);
+      throw error;
+    }
+    if (interrupted()) return interruption(pid);
+    try { status.release(); } catch (error) { return yield* gateFailure(error); }
+    return result({ pid });
+  } catch (error) {
+    // Freeze and enumerate before any kill (F28); the fallback kill follows,
+    // so observing the gated tree never skips it.
+    // Nothing here replaces the original error (F61).
+    try { if (child) stop(child); } catch { /* The fallback kill and the close below still run. */ }
+    // An unreleased start gate closes only after its sandbox is dead (#3387).
+    const gateClosed = closeStatus(child);
+    if (child && child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    // An abort, a live gate failure or a private-state refusal leaves as
+    // itself once its sandbox is gone and, for an asynchronous caller, its
+    // gate descriptors are closed.
+    if (child && (stopped || privateStateRefusalOf(error))) {
+      yield* awaitWorkerExitSteps(child);
+      yield* workerStep(() => undefined, () => gateClosed);
+    }
+    throw error;
+  }
+}
+
+/** What a launch was given, for an exposure's diagnostic only (#4301). */
+function launchDescription(input: WorkerLaunch, env: Record<string, string>): { masks: readonly string[]; tmpfs: string[]; staged: boolean } {
+  let tmpfs: string[] = [];
+  try {
+    const argv = (JSON.parse(env.BRAIN_WORKER_LAUNCH ?? "{}") as { argv?: string[] }).argv ?? [];
+    tmpfs = argv.flatMap((arg, at) => arg === "--tmpfs" && argv[at + 1] ? [argv[at + 1]!] : []);
+  } catch { /* Diagnostic only. */ }
+  return { masks: input.maintenance?.maskPaths ?? input.sandbox?.maskPaths ?? [], tmpfs,
+    staged: Boolean(input.maintenance?.output?.storage || input.areaOutput?.storage) };
+}
+
+/** Whether a launch names private host paths to mask (#4301 Q1). */
+function launchMasked(input: WorkerLaunch): boolean {
+  return Boolean(input.maintenance?.maskPaths?.length || input.sandbox?.maskPaths?.length);
+}
+
+/**
+ * Wait for a spawned launch's outer process to exit. Only an asynchronous
+ * caller waits; a synchronous one returns at once and Bun's event loop
+ * observes the exit, as before the gate existed.
+ */
+export function awaitWorkerExitSteps(child: SpawnedWorkerProcess): WorkerSteps<{ exitCode: number | null }> {
+  return workerStep(() => ({ exitCode: child.exitCode }), async () => {
+    await child.exited.catch(() => undefined);
+    return { exitCode: child.exitCode };
+  });
+}
+
+/**
+ * A failed separate-UID supervisor/control path, which is never eligible for
+ * publication: independently authorized termination, then the broker close,
+ * both awaited off the event loop (#2854, #4894 round 8 F3). Always rejects,
+ * with the close's refusal or the original failure.
+ */
+export async function settleFailedSupervision(broker: { terminateSteps(): WorkerSteps<void> }, release: () => Promise<void>, error: unknown): Promise<never> {
+  await runWorkerStepsAsync(broker.terminateSteps());
+  try { await release(); }
+  catch (failure) { throw new WorkerIdentityCleanupError(`${(failure as Error).message}; original failure: ${String(error)}`); }
+  throw error;
 }
 
 /** How close to a worker's death its own memory limit and an OOM kill must be to have caused it. */
@@ -1139,9 +1507,15 @@ export type LaunchedWorker = ReturnType<ReturnType<typeof createWorkerPipes>["st
   /** Resolves once no descriptor of this worker's stdio remains open in this process, once its streams have ended (#2862). */
   released(): Promise<void>;
   kill(signal?: NodeJS.Signals): void;
-  /** Confirm the worker and all descendants are frozen before returning. */
-  freeze(): void;
-  resume(): void;
+  /**
+   * The same signal without blocking the event loop: a separate-UID worker is
+   * signalled through its broker's asynchronous request (#4894 round 5 F1).
+   */
+  killAsync?(signal?: NodeJS.Signals): Promise<void>;
+  /** True means the existing worker control acknowledged the stop; void has no timing confirmation. */
+  freeze(): boolean | void;
+  /** True means the existing worker control acknowledged the resume; void has no timing confirmation. */
+  resume(): boolean | void;
   /** The resource limits this launch was given (#1660). */
   limits: WorkerLimitsPlan;
   /** Which limits it has hit so far and, once it has exited, whether one ended it. */
@@ -1158,48 +1532,20 @@ export type LaunchedWorker = ReturnType<ReturnType<typeof createWorkerPipes>["st
 
 /** Whether a process has exited: gone, or a zombie its parent has not reaped yet. */
 function exited(pid: number): boolean {
-  try { return readFileSync(`/proc/${pid}/stat`, "utf8").replace(/^.*\) /s, "").startsWith("Z"); }
+  try { const stat = readProcStat(pid); return stat === undefined || stat.state === "Z"; }
   catch { return true; }
 }
 
 /**
- * The sandbox's first process: the only child bubblewrap forks. Read from
- * the kernel's own record of bubblewrap's children, so nothing inside the
- * sandbox can name it.
+ * Opens one of the worker's private tmpfs mounts from outside, through the
+ * sandbox's root. bubblewrap reports the sandbox before it mounts anything,
+ * so this waits until the path is a tmpfs of exactly the allowance that
+ * `accept` takes for the mount of its own; until then it would still name a
+ * host directory, or nothing. `noun` names the mount in every refusal.
  */
-function sandboxPid(bwrap: number, deadline: number): number {
-  for (;;) {
-    let children: string[] = [];
-    try { children = readFileSync(`/proc/${bwrap}/task/${bwrap}/children`, "utf8").trim().split(/\s+/).filter(Boolean); }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-      // Without CONFIG_PROC_CHILDREN, find it by parent process id.
-      for (const name of readdirSync("/proc")) {
-        if (!/^\d+$/.test(name)) continue;
-        try { if (readFileSync(`/proc/${name}/stat`, "utf8").replace(/^.*\) /s, "").split(" ")[1] === String(bwrap)) children.push(name); }
-        catch { /* gone meanwhile */ }
-      }
-    }
-    if (children.length === 1) return Number(children[0]);
-    if (children.length > 1) throw new WorkerHostError("bubblewrap started more than one sandbox process");
-    if (exited(bwrap)) throw new WorkerHostError("bubblewrap exited before it started its sandbox");
-    if (Date.now() > deadline) throw new WorkerHostError("bubblewrap did not start its sandbox in time");
-    Bun.sleepSync(1);
-  }
-}
-
-/**
- * Opens the worker's private tmpfs from outside, through the sandbox's root.
- * bubblewrap reports the sandbox before it mounts anything, so this waits
- * until the path is a mount of its own (a device other than its parent's), a
- * tmpfs of exactly the allowance, and empty. Until then it would still name
- * the host's directory, or nothing.
- */
-function openPrivateState(bwrap: number, pid: number, bytes: number, deadline: number, mount = WORKER_STATE, stagingDirectories = false): number {
-  return runWorkerStepsSync(openPrivateStateSteps(bwrap, pid, bytes, deadline, mount, stagingDirectories));
-}
-
-function* openPrivateStateSteps(bwrap: number, pid: number, bytes: number, deadline: number, mount = WORKER_STATE, stagingDirectories = false): WorkerSteps<number> {
+function* openPrivateTmpfsSteps(bwrap: number, pid: number, options: { mount: string; bytes: number; deadline: number;
+  accept: (root: string, dev: number) => boolean; noun: string }): WorkerSteps<number> {
+  const { mount, bytes, deadline, accept, noun } = options;
   const path = `/proc/${pid}/root${mount}`;
   let last = "it never appeared";
   for (;;) {
@@ -1208,56 +1554,41 @@ function* openPrivateStateSteps(bwrap: number, pid: number, bytes: number, deadl
       fd = openSync(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
       const root = `/proc/self/fd/${fd}`;
       const fs = statfsSync(root);
-      if (fs.type === TMPFS_MAGIC && fs.blocks * fs.bsize === bytes && fstatSync(fd).dev !== statSync(`${root}/..`).dev
-        && (stagingDirectories ? readdirSync(root).every(name => ["upper", "work", "merged"].includes(name)) : readdirSync(root).length === 0)) return fd;
+      const dev = fstatSync(fd).dev;
+      if (fs.type === TMPFS_MAGIC && fs.blocks * fs.bsize === bytes && accept(root, dev)) return fd;
       last = "it was not yet the private tmpfs";
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "EACCES" || (error as NodeJS.ErrnoException).code === "EPERM") {
         if (fd !== undefined) closeSync(fd);
-        throw new WorkerHostError("the server cannot reach its worker's private runtime state through /proc (is bubblewrap installed setuid, or /proc mounted with hidepid?)");
+        throw new WorkerHostError(`the server cannot reach its worker's private ${noun} through /proc (is bubblewrap installed setuid, or /proc mounted with hidepid?)`);
       }
       last = (error as Error).message;
     }
     if (fd !== undefined) closeSync(fd);
-    if (exited(pid) || exited(bwrap)) throw new WorkerHostError(`bubblewrap exited before it mounted the worker's private runtime-state tmpfs (${last})`);
-    if (Date.now() > deadline) throw new WorkerHostError(`the worker's private runtime-state tmpfs was not mounted in time (${last})`);
+    const tmpfs = `${noun.replaceAll(" ", "-")} tmpfs`;
+    if (exited(pid) || exited(bwrap)) throw new WorkerHostError(`bubblewrap exited before it mounted the worker's private ${tmpfs} (${last})`);
+    if (Date.now() > deadline) throw new WorkerHostError(`the worker's private ${tmpfs} was not mounted in time (${last})`);
     yield* workerStepSleep(1);
   }
 }
 
+/** The worker's runtime-state tmpfs: a mount of its own, and empty. */
+function openPrivateStateSteps(bwrap: number, pid: number, bytes: number, deadline: number): WorkerSteps<number> {
+  return openPrivateTmpfsSteps(bwrap, pid, { mount: WORKER_STATE, bytes, deadline, noun: "runtime state",
+    accept: (root, dev) => dev !== statSync(`${root}/..`).dev && readdirSync(root).length === 0 });
+}
+
 /**
- * Opens the worker's private turn-temp tmpfs from outside, through the
- * sandbox's root (#1703). Until bubblewrap has switched to the sandbox's root,
- * the path names the server's own `/tmp`, so it must be a tmpfs of exactly
- * the allowance on another device than that. Nothing in the worker has run
- * yet: its command waits behind the start gate.
+ * The worker's turn-temp tmpfs (#1703). Until bubblewrap has switched to the
+ * sandbox's root, the path names the server's own `/tmp`, so it must also be
+ * on another device than that. Nothing in the worker has run yet: its
+ * command waits behind the start gate.
  */
-function* openPrivateTurnTempSteps(bwrap: number, pid: number, bytes: number, deadline: number): WorkerSteps<number> {
-  const path = `/proc/${pid}/root${TURN_TEMP_ROOT}`;
+function openPrivateTurnTempSteps(bwrap: number, pid: number, bytes: number, deadline: number): WorkerSteps<number> {
   let hostTmp: number | undefined;
   try { hostTmp = statSync(TURN_TEMP_ROOT).dev; } catch { hostTmp = undefined; }
-  let last = "it never appeared";
-  for (;;) {
-    let fd: number | undefined;
-    try {
-      fd = openSync(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
-      const root = `/proc/self/fd/${fd}`;
-      const fs = statfsSync(root);
-      const dev = fstatSync(fd).dev;
-      if (fs.type === TMPFS_MAGIC && fs.blocks * fs.bsize === bytes && dev !== hostTmp && dev !== statSync(`${root}/..`).dev) return fd;
-      last = "it was not yet the private tmpfs";
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "EACCES" || (error as NodeJS.ErrnoException).code === "EPERM") {
-        if (fd !== undefined) closeSync(fd);
-        throw new WorkerHostError("the server cannot reach its worker's private turn temp through /proc (is bubblewrap installed setuid, or /proc mounted with hidepid?)");
-      }
-      last = (error as Error).message;
-    }
-    if (fd !== undefined) closeSync(fd);
-    if (exited(pid) || exited(bwrap)) throw new WorkerHostError(`bubblewrap exited before it mounted the worker's private turn-temp tmpfs (${last})`);
-    if (Date.now() > deadline) throw new WorkerHostError(`the worker's private turn-temp tmpfs was not mounted in time (${last})`);
-    yield* workerStepSleep(1);
-  }
+  return openPrivateTmpfsSteps(bwrap, pid, { mount: TURN_TEMP_ROOT, bytes, deadline, noun: "turn temp",
+    accept: (root, dev) => dev !== hostTmp && dev !== statSync(`${root}/..`).dev });
 }
 
 /**
@@ -1308,86 +1639,6 @@ function shareInitialWorkerState(root: string): void {
   visit(root, 0);
 }
 
-/**
- * A server-owned, kernel-bounded tmpfs, held by a trusted mount helper
- * until publication finishes. No host directory backs the stored bytes.
- * Only writable upper-layer bytes occupy this allowance. Immutable startup
- * inputs live separately and cannot be modified through this merged view.
- */
-export function createOutputStagingStorage(limits: WorkerStateLimits = hostOutputStagingLimits(), lowerRoot?: string) {
-  const reservation = processStateLedger().reserve(undefined, undefined, limits);
-  let mount: string;
-  try { mount = mkdtempSync("/tmp/brain-output-staging-"); } catch (error) { reservation.release(); throw error; }
-  let fd: number | undefined;
-  let child: ReturnType<typeof Bun.spawn> | undefined;
-  let pipes: ReturnType<typeof createWorkerPipes> | undefined;
-  try {
-    validWorkerStateBytes(limits.allowanceBytes, "output staging allowance");
-    const bwrap = Bun.which("bwrap");
-    if (!bwrap) throw new WorkerHostError("bubblewrap is missing");
-    if (lowerRoot && !isNativeWorkerStartupRoot(lowerRoot) && !/^\/tmp\/brain-startup-input-[A-Za-z0-9]+\/startup-[A-Za-z0-9]+\/brain$/.test(lowerRoot)) {
-      throw new WorkerHostError("output staging requires a server-owned immutable lower path");
-    }
-    if (lowerRoot && /[,:\\]/.test(lowerRoot)) throw new WorkerHostError("native output staging requires a managed store path without colon, comma or backslash mount-option delimiters");
-    if (lowerRoot && isNativeWorkerStartupRoot(lowerRoot)) throw new WorkerHostError("native output staging requires asynchronously prepared trusted OverlayFS through the configured native manager; userxattr fallback is unavailable");
-    const mountProgram = lowerRoot ? Bun.which("mount") : undefined;
-    if (lowerRoot && !mountProgram) throw new WorkerHostError("util-linux mount is required for bounded copy-on-write output staging");
-    pipes = createWorkerPipes();
-    // This helper executes only the literal shell below, never repository
-    // inputs. Preserve source mount writability so the final worker can
-    // rebind an explicitly allowed maintenance span sink. The final worker
-    // applies its own read-only root and complete boundary before agent code.
-    const setupScript = '"$4" -i -n -t tmpfs -o "size=$3,mode=700" tmpfs "$2" && mkdir "$2/upper" "$2/work" "$2/merged" && "$4" -i -n -t overlay overlay -o "lowerdir=$1,upperdir=$2/upper,workdir=$2/work,userxattr" "$2/merged" || exit 126; printf "ready\\n"; IFS= read -r go; exit 0';
-    const unshare = lowerRoot ? Bun.which("unshare") : undefined;
-    if (lowerRoot && !unshare) throw new WorkerHostError("util-linux unshare is required for bounded copy-on-write output staging");
-    const keeperCommand = lowerRoot
-      ? [unshare!, "--user", "--map-root-user", "--mount", "--net", "--ipc", "--uts", "--fork", "--kill-child=SIGKILL",
-        "/bin/sh", "-c", setupScript, "brain-output-keeper", lowerRoot, mount, String(limits.allowanceBytes), mountProgram!]
-      : [bwrap, "--unshare-user", "--unshare-net", "--unshare-ipc", "--unshare-uts",
-        "--die-with-parent", "--new-session", "--cap-drop", "ALL", "--bind", "/", "/", "--proc", "/proc",
-        ...["null", "zero", "full", "random", "urandom", "tty"].flatMap(name => ["--dev-bind", `/dev/${name}`, `/dev/${name}`]),
-        "--size", String(limits.allowanceBytes), "--tmpfs", mount,
-        "--clearenv", "--", "/bin/sh", "-c", 'printf "ready\\n"; IFS= read -r go; exit 0'];
-    child = Bun.spawn(keeperCommand, { env: {}, stdin: pipes.child[0], stdout: pipes.child[1], stderr: pipes.child[2] });
-    pipes.closeChild();
-    const deadline = Date.now() + STATE_SETUP_MS;
-    fd = openPrivateState(child.pid, sandboxPid(child.pid, deadline), limits.allowanceBytes, deadline, mount, Boolean(lowerRoot));
-    const namespacePid = sandboxPid(child.pid, deadline);
-    // Older bubblewrap switches user namespaces after mounting. Wait for
-    // the trusted shell itself before asking nsenter to join the finished pair.
-    const ready = openSync(`/proc/self/fd/${pipes.parent[1]}`, constants.O_RDONLY | constants.O_NONBLOCK);
-    try {
-      let received = "";
-      const buffer = Buffer.alloc(16);
-      while (received !== "ready\n") {
-        try { received += buffer.subarray(0, readSync(ready, buffer)).toString(); }
-        catch (error) { if ((error as NodeJS.ErrnoException).code !== "EAGAIN") throw error; }
-        if (received === "ready\n") break;
-        if (exited(child.pid) || Date.now() > deadline) throw new WorkerHostError("output-staging helper did not become ready");
-        Bun.sleepSync(1);
-      }
-    } finally { closeSync(ready); }
-    const owned = fd;
-    let refs = 0, closed = false;
-    // Only the server reads this descriptor alias. Worker mount sources are
-    // resolved inside the keeper namespace, then masked by their own /tmp.
-    const root = `/proc/${process.pid}/fd/${owned}`;
-    void child.exited.finally(() => pipes!.cleanup());
-    const namespaceStart = readFileSync(`/proc/${namespacePid}/stat`, "utf8").replace(/^.*\) /s, "").split(" ")[19]!;
-    return { root, mount, namespacePid, namespaceStart, allowanceBytes: reservation.outputStagingBytes,
-      retain() { if (closed) throw new Error("output staging is closed"); refs++; },
-      release() { if (closed || --refs > 0) return; closed = true; child!.kill("SIGKILL"); closeSync(owned); rmSync(mount, { recursive: true, force: true }); reservation.release(); },
-    };
-  } catch (error) {
-    child?.kill("SIGKILL");
-    if (fd !== undefined) closeSync(fd);
-    const detail = pipes ? launchDiagnostics(pipes.parent[2]) : "";
-    pipes?.cleanup(); rmSync(mount, { recursive: true, force: true }); reservation.release();
-    if (detail) throw new WorkerHostError(detail);
-    throw error;
-  }
-}
-
 /** What bubblewrap wrote to the worker's stderr so far, read without waiting. */
 function launchDiagnostics(stderr: number): string {
   let fd: number | undefined;
@@ -1423,11 +1674,18 @@ export function launchAgentWorkerAsync(input: WorkerLaunch): Promise<LaunchedWor
 /** The launch as steps, for a caller that drives it inside its own steps (#2790). */
 export function* launchAgentWorkerSteps(input: WorkerLaunch): WorkerSteps<LaunchedWorker> {
   let startupView = input.preparedOutput?.view ?? input.startupView;
-  let areaOutput: ReturnType<typeof prepareWorkerOutput> | PreparedWorkerOutput | undefined = input.preparedOutput;
+  const areaOutput: PreparedWorkerOutput | undefined = input.preparedOutput;
+  // The launch inputs: the area output, then the startup view unless the
+  // caller's prepared output owns it. The view is attempted even when the
+  // area cleanup rejects. Before launch the area output is the caller's
+  // prepared output too, so the two early refusals release the same way.
+  const releaseLaunchInputs = async (): Promise<void> => {
+    try { await areaOutput?.cleanup(); } finally { if (!input.preparedOutput) await startupView?.cleanup(); }
+  };
   let plan: WorkerLimitsPlan;
   try { plan = launchLimits(input); }
   catch (error) {
-    void Promise.resolve(input.preparedOutput?.cleanup() ?? startupView?.cleanup()).catch(() => { /* Native broker keeps the recoverable checkpoint identity. */ });
+    void releaseLaunchInputs().catch(() => { /* Native broker keeps the recoverable checkpoint identity. */ });
     throw error;
   }
   let cgroup: WorkerCgroup | undefined;
@@ -1437,7 +1695,7 @@ export function* launchAgentWorkerSteps(input: WorkerLaunch): WorkerSteps<Launch
       // them. Later plans, the status and the agent's note say they are absent.
       const reason = (error as NodeJS.ErrnoException).code ?? (error instanceof Error ? error.message : String(error));
       workerCgroupHostFailed(reason);
-      void Promise.resolve(input.preparedOutput?.cleanup() ?? startupView?.cleanup()).catch(() => { /* Native broker keeps the recoverable checkpoint identity. */ });
+      void releaseLaunchInputs().catch(() => { /* Native broker keeps the recoverable checkpoint identity. */ });
       throw new WorkerHostError(`the worker's cgroup could not be created (${reason}); the next turn runs without cgroup limits and says so`);
     }
   }
@@ -1478,7 +1736,9 @@ export function* launchAgentWorkerSteps(input: WorkerLaunch): WorkerSteps<Launch
     startupView ??= input.sandbox?.profile === "governed" ? undefined : createWorkerStartupView(realpathSync(input.brainPath), { omitGit: Boolean(input.restricted) });
     const configurationRoot = startupView?.root ?? realpathSync(input.brainPath);
     const areas = input.sandbox?.areas.filter(area => area.mount.writable).map(area => area.rel) ?? [];
-    if (startupView && areas.length && !areaOutput) areaOutput = prepareWorkerOutput(input.brainPath, { startupView, areas });
+    // Writable areas publish only through output the caller prepared; no
+    // host can stage it here, so the launch is refused before any spawn.
+    if (startupView && areas.length && !areaOutput) throw new WorkerHostError("a prepared output for the worker's writable areas (preparedOutput)");
     const resolvedInput = { ...input, ...(startupView ? { startupView } : {}), ...(areaOutput ? { areaOutput: areaOutput.output } : {}) };
     transferNativeMaintenanceMasks(input, resolvedInput);
     input = resolvedInput;
@@ -1500,20 +1760,10 @@ export function* launchAgentWorkerSteps(input: WorkerLaunch): WorkerSteps<Launch
     }
     const bootInput = { ...input, limits: plan };
     transferNativeMaintenanceMasks(input, bootInput);
-    const boot = workerBootstrap(bootInput, cgroup?.path, status);
-    if (helper) {
-      const payload = JSON.parse(boot.env.BRAIN_WORKER_LAUNCH!) as { argv: string[]; cgroup?: string };
-      identityStartGate(payload.argv, payloadCommand(input), input);
-      identityBroker = prepareWorkerIdentity(helper, payload.argv, [
-        ...(input.stateBytes === undefined ? [] : [{ name: "state" as const, path: WORKER_STATE, bytes: input.stateBytes }]),
-        ...(input.turnTempBytes === undefined ? [] : [{ name: "temp" as const, path: TURN_TEMP_ROOT, bytes: input.turnTempBytes }]),
-      ], cgroup?.path, input.areaOutput?.storage ?? input.maintenance?.output?.storage,
+    const boot = workerBootstrap(bootInput, cgroup?.path, status, false, true);
+    // The helper enrolls only the payload launch. Coordination stays outside its cgroup.
+    if (helper) identityBroker = withIdentity(boot, helper, payloadCommand(input), input, cgroup?.path, input.areaOutput?.storage ?? input.maintenance?.output?.storage,
       input.sandbox?.profile === "governed" && input.sandbox.retainedFolders?.length ? brain : undefined);
-      payload.argv = identityBroker.command;
-      // The helper enrolls only the payload launch. Coordination stays outside its cgroup.
-      delete payload.cgroup;
-      boot.env.BRAIN_WORKER_LAUNCH = JSON.stringify(payload);
-    }
     child = Bun.spawn(boot.command, { env: boot.env,
       stdin: pipes.child[0], stdout: pipes.child[1], stderr: pipes.child[2] });
     pipes.closeChild();
@@ -1531,10 +1781,10 @@ export function* launchAgentWorkerSteps(input: WorkerLaunch): WorkerSteps<Launch
     catch (error) { throw new WorkerHostError(error instanceof Error ? error.message : String(error)); }
     status?.closeWriter();
     const statusChannel = status, supervisor = child;
-    void child.exited.finally(() => statusChannel?.close(supervisor));
+    void child.exited.finally(() => { statusChannel?.killOrphan(); statusChannel?.close(supervisor); });
     const freezer = identityBroker ? {
-      freeze: () => identityBroker!.request("signal", { signal: "STOP" }),
-      resume: () => identityBroker!.request("signal", { signal: "CONT" }),
+      freeze: () => { identityBroker!.request("signal", { signal: "STOP" }); return true; },
+      resume: () => { identityBroker!.request("signal", { signal: "CONT" }); return true; },
     } : createWorkerFreezer(pid);
     const openIdentityRoot = (name: "state" | "temp") => {
       const receipt = identityReady!.roots[name]!;
@@ -1567,6 +1817,10 @@ export function* launchAgentWorkerSteps(input: WorkerLaunch): WorkerSteps<Launch
     if (input.sandbox?.profile === "governed")
       yield* verifyWorkerFolderMountsSteps(brain, input.sandbox.protection, input.sandbox.retainedFolders, pid, deadline, input.sandbox.providerMasks,
         identityBroker?.brainView());
+    // Every envelope, before release: no host private state reachable here (#4301).
+    // The registry's own key: Bun's realpathSync can name another path (F35).
+    yield* qualifyWorkerNamespaceSteps(pid, kernelRealpath(input.brainPath), deadline, { site: input.maintenance ? "maintenance" : "agent", masked: launchMasked(input),
+      ...launchDescription(input, boot.env), launcher: "launchAgentWorkerSteps" });
     // Release the gate: the worker's command starts only now.
     // A separate identity opens both keys: the coordinator's gate, then STATE_GATE's line.
     if (identityBroker) { yield* identityBroker.requestSteps("release"); writeSync(pipes.parent[0], STATE_GATE_OPEN); }
@@ -1615,12 +1869,7 @@ export function* launchAgentWorkerSteps(input: WorkerLaunch): WorkerSteps<Launch
     }).catch(async (error: unknown) => {
       // The worker exited and only its broker's close was refused.
       if (exitReleaseRefused) throw error;
-      // A failed supervisor/control path is never eligible for publication.
-      // Independently authorized termination precedes the broker close.
-      identityBroker!.terminate();
-      try { await releaseIdentityAsync(); }
-      catch (failure) { throw new WorkerIdentityCleanupError(`${(failure as Error).message}; original failure: ${String(error)}`); }
-      throw error;
+      return settleFailedSupervision(identityBroker!, releaseIdentityAsync, error);
     }) : spawned.exited;
     if (input.preparedOutput) bindPreparedWorkerOutputExit(input.preparedOutput, workerExit);
     void workerExit.then(() => completeMaintenanceSetup?.(), error => failMaintenanceSetup?.(error));
@@ -1633,15 +1882,14 @@ export function* launchAgentWorkerSteps(input: WorkerLaunch): WorkerSteps<Launch
         if (areaOutput && input.outputLock) await areaOutput.publishLocked(input.outputLock);
         else await areaOutput?.publish();
       }
-      finally { try { await areaOutput?.cleanup(); } finally { if (!input.preparedOutput) await startupView?.cleanup(); } }
+      finally { await releaseLaunchInputs(); }
       return code;
     }, async error => {
       clearInterval(memoryWatch);
       // A failed supervisor/control path is never eligible for publication; the
       // worker's exit has already terminated it and closed its broker.
       cgroup?.remove();
-      try { await areaOutput?.cleanup(); }
-      finally { if (!input.preparedOutput) await startupView?.cleanup(); }
+      await releaseLaunchInputs();
       throw error;
     });
     const launched = { ...streams, configurationRoot, observeFile, pid: spawned.pid, exited, released: pipes.released, limits: plan, limitReport: () => report(),
@@ -1649,6 +1897,10 @@ export function* launchAgentWorkerSteps(input: WorkerLaunch): WorkerSteps<Launch
       resume: () => cgroup ? cgroup.resume() : freezer.resume(),
       kill: (signal?: NodeJS.Signals) => { killed = true;
         if (identityBroker) identityBroker.request("signal", { signal: (signal ?? "SIGTERM").replace(/^SIG/, "") });
+        else spawned.kill(signal);
+      },
+      killAsync: async (signal?: NodeJS.Signals) => { killed = true;
+        if (identityBroker) await identityBroker.requestAsync("signal", { signal: (signal ?? "SIGTERM").replace(/^SIG/, "") });
         else spawned.kill(signal);
       }, ...(state ? { state } : {}),
       ...(turnTemp ? { turnTemp } : {}) };
@@ -1680,17 +1932,19 @@ export function* launchAgentWorkerSteps(input: WorkerLaunch): WorkerSteps<Launch
         else identityBroker?.discard();
         await child?.exited;
         cgroup?.remove();
+        // Not `releaseLaunchInputs`: this stops at the first rejection, so a
+        // retried close repeats the whole sequence.
         await areaOutput?.cleanup();
         if (!input.preparedOutput) await startupView?.cleanup();
       })().catch((failure: unknown) => { closing = undefined; throw failure; });
-      const failure = new WorkerIdentityCleanupError(`worker_identity_setup_cleanup_unconfirmed: ${String(cleanupFailure)}; original failure: ${String(error)}${detail ? ` (${detail})` : ""}`, close);
+      const failure = Object.assign(new WorkerIdentityCleanupError(`worker_identity_setup_cleanup_unconfirmed: ${String(cleanupFailure)}; original failure: ${String(error)}${detail ? ` (${detail})` : ""}`, close), { cause: error });
       failMaintenanceSetup?.(failure);
       throw failure;
     }
     completeMaintenanceSetup?.();
     cgroup?.remove();
-    if (child) void child.exited.finally(async () => { try { await areaOutput?.cleanup(); } finally { if (!input.preparedOutput) await startupView?.cleanup(); } }).catch(() => { /* Native broker retains unresolved release intent for recovery. */ });
-    else { void Promise.resolve(areaOutput?.cleanup()).finally(() => input.preparedOutput ? undefined : startupView?.cleanup()).catch(() => { /* No child ran; durable ownership retains unresolved release intent. */ }); }
+    if (child) void child.exited.finally(releaseLaunchInputs).catch(() => { /* Native broker retains unresolved release intent for recovery. */ });
+    else { void releaseLaunchInputs().catch(() => { /* No child ran; durable ownership retains unresolved release intent. */ }); }
     if (detail) {
       throw new WorkerHostError(NO_TMPFS_SIZE.test(diagnostics)
         ? `bubblewrap 0.7 or later, for the worker's size-limited tmpfs mounts (${diagnostics})`
@@ -1845,9 +2099,7 @@ function* probeWorkerHostSteps(brainPath: string, options: WorkerHostProbeOption
     } : undefined;
     let restricted: RestrictedEnvelope | undefined;
     if (options.restricted || identityHelper) {
-      relayDir = mkdtempSync(join(identityHelper ? realpathSync(tmpdir()) : tmpdir(), "brain-inference-probe-"));
-      if (identityHelper) chownSync(relayDir, process.getuid!(), process.getgid!());
-      chmodSync(relayDir, identityHelper ? 0o750 : 0o700);
+      relayDir = createPrivateSocketDirectory(join(identityHelper ? realpathSync(tmpdir()) : tmpdir(), "brain-inference-probe-"), Boolean(identityHelper));
       if (options.restricted) restricted = { readPaths: [process.execPath, ...(identitySentinel ? [identitySentinel] : [])], inferenceDir: relayDir };
       if (identityHelper) {
         const python = ["/usr/bin/python3", "/bin/python3"].find(existsSync);
@@ -1862,7 +2114,7 @@ function* probeWorkerHostSteps(brainPath: string, options: WorkerHostProbeOption
         const directoryInfo = lstatSync(relayDir), socketInfo = lstatSync(join(relayDir, "relay.sock"));
         if (realpathSync(relayDir) !== relayDir || !directoryInfo.isDirectory()
           || directoryInfo.uid !== process.getuid!() || directoryInfo.gid !== process.getgid!() || (directoryInfo.mode & 0o7777) !== 0o750
-          || !socketInfo.isSocket() || socketInfo.uid !== process.getuid!() || socketInfo.gid !== process.getgid!() || (socketInfo.mode & 0o7777) !== 0o660) {
+          || !conformingPrivateSocket(socketInfo, true)) {
           throw new WorkerHostError("worker_identity_relay_probe_invalid");
         }
         if (sandbox) (sandbox as { readPaths: readonly string[] }).readPaths = [...sandbox.readPaths!, relayDir];
@@ -1915,7 +2167,7 @@ function* probeWorkerHostSteps(brainPath: string, options: WorkerHostProbeOption
       // Opens the start gate up front; the probe has nothing to copy in.
       let child: { exitCode: number | null };
       if (identityHelper) {
-        const payload = JSON.parse(boot.env.BRAIN_WORKER_LAUNCH!) as { argv: string[] };
+        const { payload } = boot;
         if (!sandbox && !restricted) {
           // Only this minted qualification channel is restored over private /tmp.
           // Do not route it through installed-package closure discovery or change
@@ -1925,12 +2177,7 @@ function* probeWorkerHostSteps(brainPath: string, options: WorkerHostProbeOption
           if (separator < 0 || !relayDir) throw new WorkerHostError("worker_identity_relay_probe_invalid");
           payload.argv.splice(separator, 0, "--ro-bind", relayDir, relayDir);
         }
-        identityStartGate(payload.argv, probeCommand, options);
-        broker = prepareWorkerIdentity(identityHelper, payload.argv, [
-          ...(options.stateBytes === undefined ? [] : [{ name: "state" as const, path: WORKER_STATE, bytes: options.stateBytes }]),
-          ...(options.turnTempBytes === undefined ? [] : [{ name: "temp" as const, path: TURN_TEMP_ROOT, bytes: options.turnTempBytes }]),
-        ]);
-        payload.argv = broker.command; boot.env.BRAIN_WORKER_LAUNCH = JSON.stringify(payload);
+        broker = withIdentity(boot, identityHelper, probeCommand, options);
         const supervisor = Bun.spawn(boot.command, { env: boot.env, stdin: pipes.child[0], stdout: pipes.child[1], stderr: pipes.child[2] });
         const deadline = Date.now() + 10_000;
         verifiedWorkerUid = (yield* broker.readySteps(supervisor.pid, deadline)).workerUid; yield* broker.requestSteps("release");
@@ -2029,6 +2276,16 @@ export async function requireWorkerHostAsync(brainPath: string, options: WorkerH
  * and each entry's own package. No sibling file of an install root (for
  * example an `.env` beside `node_modules`) and no home directory is included.
  */
+let egressWorkerRuntime: readonly string[] | undefined;
+/**
+ * The egress wrapper's read envelope: this server's runtime and its egress
+ * entry, both fixed for the life of the process, so the install is walked
+ * once (#4861). Each call returns its own array.
+ */
+export function egressWorkerReadPaths(): string[] {
+  return [...(egressWorkerRuntime ??= restrictedReadPaths([process.execPath, Bun.resolveSync("./egress-worker-entry", import.meta.dir)]))];
+}
+
 export function restrictedReadPaths(entries: readonly string[]): string[] {
   const paths = new Set<string>([realpathSync(process.execPath)]);
   for (const entry of entries) {

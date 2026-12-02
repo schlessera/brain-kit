@@ -20,6 +20,133 @@ same-commit update of the index or relevant authoritative component. How they ar
 
 The reasoning is in [decisions/contract-versioning.md](decisions/contract-versioning.md).
 
+## Stable, scoped network approvals and truthful expiry attribution (additive, 0.45.0, #4966, #1763, #3595, #4967)
+
+Tainted-destination `Network` approval cards stay open across parallel
+connections and further occurrences of already-shown taint classes, update in
+place with a new `revision` digest and 500 ms arming window when a new taint
+class arrives, and expire with `operation_cancelled` if their waiting
+connection closes before the user answers. Approval expiry attribution now
+distinguishes `timeout`, `host_stopped` and safety/turn expiry from explicit
+user `denied` across `tool_resolution` (`outcome: "expired"`, optional
+`expiryCause`), Activity spans (`outcome: "timeout" | "cancelled"`) and
+roadblock accounting. Interactive `Network` cards support explicit
+`once`, `origin` and `session` scopes (managed GitHub acquisitions keep `once`
+only), backed by persisted per-session `network_grant` records that suspend on
+any new taint class and are inspectable/revocable via
+`GET /api/sessions/:id/network-grants` and
+`DELETE /api/sessions/:id/network-grants/:grantId`. Governance events add
+`network_grant` and `network_grant_revoked`, plus optional `approvalScope` on
+`egress_connection` and `operation_cancelled` on `safety_admission_expired`.
+`@schlessera/brain-ui-kit` adds `NetworkApprovalCard` and `ApprovalStack`.
+See [the wire component](integration-contract/wire.md#stable-scoped-network-approvals-and-expiry-attribution-additive-0450-4966-1763-3595),
+[the HTTP component](integration-contract/http.md#session-network-grants-additive-0450-3595)
+and [the package API](integration-contract/package-api.md#stable-scoped-network-approvals-additive-0450-4966-3595-4967).
+This ships in a minor.
+
+## Turn rule helpers (additive, 0.45.0, #4721)
+
+`@schlessera/brain-ui-sdk/server` exports the `@experimental` backend toolkit
+helpers `isSessionUuid(id)`, `autonomousYieldLatch(options)` and
+`usageTokenCount(value)`, which both
+first-party backends now use. The Pi backend refuses to save or append a
+transcript under a session id that is not a UUID. See
+[the package API](integration-contract/package-api.md#turn-rule-helpers-additive-0450-4721).
+This ships in a minor.
+
+## Content text helpers (additive, 0.45.0, #4720)
+
+`@schlessera/brain-ui-sdk/server` exports the `@experimental` backend toolkit
+helpers `textParts(content)` and `textOfParts(content, separator)`, which both
+first-party backends use to read the text parts of a runtime content array. A
+replayed Claude tool result of several text blocks now joins them with the
+newline it had live. See
+[the package API](integration-contract/package-api.md#content-text-helpers-additive-0450-4720).
+This ships in a minor.
+
+## Final tool-dispatch admission helper (additive, 0.45.0, #4767)
+
+`@schlessera/brain-ui-sdk/server` exports the `@experimental` backend toolkit
+helper `admitToolDispatch(admission)` and its input type
+`ToolDispatchAdmission`: the host's last admission step for one tool call over
+the bridge's `inputSafety`, which both first-party backends now call. See
+[the package API](integration-contract/package-api.md#final-tool-dispatch-admission-helper-additive-0450-4767).
+
+## Schema 16: an index on `documents(indexed_at)` (additive, 0.45.0, #4787)
+
+`schema_version` goes from 15 to 16. The migration adds only the index
+`idx_documents_indexed_at`, built from the rows already there, so the newest
+index run is a lookup instead of a read of every document body. No table or
+column changed: a direct SQL reader that accepts 15 reads 16 unchanged, and an
+upgraded brain needs no reindex. As with every bump, a reader from an older
+package refuses a database at the newer version. See
+[the index read contract](integration-contract/frontmatter.md#braindb-direct-sql-reads).
+This ships in a minor.
+
+## Robots.txt cache lifetime (additive, 0.45.0, #4813)
+
+`RobotsCacheOptions` gains optional `maxAgeMs` (default 24 hours),
+`failureMaxAgeMs` (default 5 minutes), `maxEntries` (default 1,000) and `now`.
+A `RobotsCache` fetches an origin's robots.txt again once its answer is older
+than its age, and drops the least recently used origin past `maxEntries`. A
+failed fetch stays permissive. See
+[the package API](integration-contract/package-api.md#robots-txt-cache-lifetime-additive-0450-4813).
+This ships in a minor.
+
+## Track coverage counts comparisons performed (additive, 0.45.0, #4814)
+
+`trackCoverage` finds each sample's candidate edges of B through a spatial grid,
+so the 5,000,000-comparison bound now counts comparisons performed and refuses
+only when that count is reached. Inputs that returned
+`unknown: ["analysis_limit_exceeded"]` for the product of samples and edges now
+return a ratio; wherever a result was returned before it is exactly the same.
+Both limit values, every output field and every reason are unchanged. See
+[the package API](integration-contract/package-api.md#shared-geo-library-additive-525).
+This ships in a minor.
+
+## Per-session fast output (additive, 0.45.0, #4310)
+
+`chat_message.outputSpeed?: "standard" | "fast"` chooses a NEW conversation's
+output speed. The host stores it with the session, and every turn of that
+session runs at it, resumes included. A resumed session ignores the field.
+`fast` is priced as real spend at the fast rate on every billing mode and is
+never priced from standard rates. A route, profile or backend that cannot
+serve it refuses the turn with failure class `fast_output_unavailable`; the
+route is the effective one the runtime uses: qualified by the relay on a
+relayed turn, and on a direct turn enforced by the runtime's own first-party
+provider policy, which must be proven in force. It never falls back to standard, and a turn the runtime dropped to standard
+speed mid-turn ends with that class instead of a plain success. The SDK gains `OutputSpeed`, `OUTPUT_SPEEDS`,
+`isOutputSpeed`, `StartTurnRequest.outputSpeed`,
+`BackendCapabilities.fastOutput` and `FastOutputUnavailableError`. See
+[the wire component](integration-contract/wire.md#per-session-output-speed-additive-4310)
+and [the package API](integration-contract/package-api.md#per-session-output-speed-additive-4310).
+
+## Coverage excerpt line ranges (additive, 0.45.0, #3683)
+
+A scoped `brain_context` coverage excerpt may carry `lines: [start, end]`,
+the 1-based source file lines it holds, both inclusive. Only a search excerpt
+widened to a folded chunk's span carries it: a hit whose best chunk is made of
+whole sections, a short one merged into its neighbour, and whose match no
+single section holds. The span is read from the chunk's source lines, which
+the index now records (`chunks.start_line`, `chunks.end_line`, schema 17,
+additive); a piece of a split section records none and keeps its snippet.
+Any search hit whose file changed since the last index run now keeps its
+snippet instead of growing from the changed file.
+Every other excerpt has no field, so a reader must treat it as optional.
+`budgetExhausted` is now also true when such a span, or a hit's section, did
+not fit and the hit kept its snippet. See
+[the MCP component](integration-contract/mcp.md#scoped-context-additive-0450-3644).
+This ships in a minor.
+
+## Storage events timeline (additive, 0.45.0, #4541)
+
+`GET /api/storage/events` returns a bounded, per-kind timeline of warning
+episodes, owner refusals, scope changes and the caller's own maintenance runs,
+paged by recording order with `since`. The SDK gains `StorageEventsResponse`
+and its event types. Existing storage shapes are unchanged. See
+[the HTTP component](integration-contract/http.md#storage-events-timeline-additive-0450-4541).
+This ships in a minor.
+
 ## Per-review line-comment counts (additive, 0.45.0, #4147)
 
 Each review in a `brain_github_issue_read` pull request result gains
@@ -487,8 +614,10 @@ Both first-party backends gain one host-executed bridge tool, `read_attachment`
 interactive session's fixed roster whether or not the session has
 attachments. It reads one original that a message of the calling session was
 sent: PDF text by page, at most 20 pages per call, or a text file by byte
-range, at most 65,536 bytes per call and 262,144 per turn, with a `next`
-cursor for the rest. Its result names its outcome (`read`, `partial`,
+range. Text-file pages on Claude allow 40,000 bytes per call to keep the
+cursor inline. Other reads allow 65,536 bytes per call. Both backends allow
+262,144 bytes per turn and return a `next` cursor for the rest. Its result
+names its outcome (`read`, `partial`,
 `no_text`, `encrypted`, `malformed`, `failed`, `unavailable`, `changed` or
 `refused`) and exactly what it covers; contents are quoted as data. New
 messages' `<brain-attachments>` block names the tool; messages recorded before
@@ -720,6 +849,29 @@ outcome as a finished `modules` job: one `cron_runs` row, so authenticated
 Activity. A skipped module cron is an `error` whose reason starts
 `module cron skipped:`; a successful discovery is a `success`. The crontab's
 bytes do not change. See [wire semantics](integration-contract/wire.md#module-discovery-outcome-additive-0450-3381).
+This ships in a minor; no breaking ruling is required.
+
+## Host stops (additive, 0.45.0, #4565)
+
+A turn the host itself stopped, because its safety checks, change journal, an
+approval's outcome, the chat's inbox shares or its network requests could not
+be recorded, now says
+so instead of reading as a timeout: `result.outcomeDetail: "host_stop:<cause>"`
+on its cancelled result, `detail: "Stopped by the host"` on its
+`status: cancelled`, and `tool_result.hostStop` on the result of a tool it cut
+short, whose `output` the model already received is unchanged. Its Activity
+run ends `error` with a reason naming the cause, and the interrupted tool's
+span records the cause's host-stop reason. A host stop no longer records `timeout`; the
+host's elapsed-time limit and a runtime's own max-turns or max-budget stop
+still do, and `timeout` keeps its meaning. A `policy_confirm` governance event
+pending when the host stopped the turn records the new `decision:
+"host_stopped"` (also on the SDK's `BackendActivityEvent`), not `timed_out`,
+and that kind's `schema_version` becomes 2. The SDK exports
+`HostStopCause`, `HOST_STOP_CAUSES`, `HOST_STOP_OUTCOME_DETAIL_PREFIX`,
+`hostStopOutcomeDetail` and `hostStopFromOutcomeDetail`;
+`@schlessera/brain-ui-react` adds `TurnNotice` cause `host_stop` with
+`hostStop`, `ToolCall.hostStop`, and `AskUserExchange.endedBy: "host_stop"`
+for a question the stop closed. See [wire](integration-contract/wire.md#host-stops-additive-in-0450).
 This ships in a minor; no breaking ruling is required.
 
 ## Turn timeouts and runtime stop notices (additive, 0.45.0, #3356)
@@ -1916,3 +2068,19 @@ archived discussion. Optional negotiated history paging/provenance fields are
 additive; the retention/privacy meaning change is a pre-1.0 breaking minor.
 See [durable dialogue](integration-contract/wire.md#durable-live-dialogue-breaking-retention-supersession-3177).
 Historical provider input remains separate #3178 work.
+
+
+## Collected search output status (additive, 0.45.0, #4275)
+
+The host input collector accepts optional, explicit completeness and process
+status for search output. Incomplete evidence remains restrictive without
+rewriting the result text. See the
+[package API](integration-contract/package-api.md#collected-search-output-status-additive-0450-4275).
+
+## Causal tool admission view (additive, 0.45.0, #4271)
+
+The SDK's optional host-owned causal view distinguishes an outward tool's own
+input and its exact pending reservations from independent evidence during
+final dispatch waits. Optional host-owned dispatch tickets separate asynchronous
+preparation from the synchronous final allowance. See
+[the package API contract](integration-contract/package-api.md#causal-tool-admission-view-additive-0450-4271).

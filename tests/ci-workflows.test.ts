@@ -6,6 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { CI_WORKFLOWS, checkCIWorkflows, publicationWorkflowProblems, workflowProblems } from "../scripts/check-ci-workflows.ts";
 import { ACTION_PINS, actionPinProblems, annotateActionPins, pinned } from "../scripts/action-pins.ts";
 import { BROWSER_DETERMINISM_PARTITIONS, DETERMINISM_PARTITIONS } from "../scripts/proof-shards.ts";
+import { git } from "../packages/core/tests/git-fixture";
 const ROOT = resolve(import.meta.dir, "..");
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 type Obj = { [key: string]: Json };
@@ -172,7 +173,7 @@ describe("runtime environment setup and proof budgets", () => {
     const job = ci.jobs[name]!;
     // Repeated changed tests share the unit job's prerequisites, not the native ones (#4109).
     const setup = job.steps.find(s => s.run === `bash scripts/ci-runtime-setup.sh${name === "unit" || name === "determinism" ? "" : " --native"}`)!;
-    const proof = job.steps.find(s => s.run === `bun scripts/ci-proof.ts ${name}` || s.run?.startsWith(`bun scripts/ci-proof.ts ${name} `))!;
+    const proof = job.steps.find(s => s.id === "runtime_proof")!;
     test(`${name} retains a full proof budget after bounded environment setup`, () => {
       expect(setup["timeout-minutes"]).toBe(12);
       expect(proof["timeout-minutes"]).toBe(proofMinutes);
@@ -517,6 +518,23 @@ describe("the workflow lint refuses unsafe or duplicate execution shapes", () =>
       expect(checkCIWorkflows(dir)).toContain("Active Depot CI workflow definitions must be removed");
     } finally { rmSync(dir,{recursive:true,force:true}); }
   });
+  test("the workflow directories are read from the shared tree listing: an ignored local file is not a workflow (#5064)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ci-workflow-tree-"));
+    try {
+      mkdirSync(join(dir, ".github/workflows"), { recursive: true }); mkdirSync(join(dir, ".depot/workflows"), { recursive: true });
+      for (const file of readdirSync(join(ROOT, ".github/workflows"))) writeFileSync(join(dir, ".github/workflows", file), read(file));
+      writeFileSync(join(dir, ".gitignore"), "*.local.yml\n");
+      git(dir, "init", "-q"); git(dir, "add", ".");
+      expect(checkCIWorkflows(dir), "TRACKED_WORKFLOWS_PASS").toEqual([]);
+      // GitHub never sees an ignored file, so neither does the gate.
+      writeFileSync(join(dir, ".github/workflows/odysseus.local.yml"), "name: scratch\non: push\njobs: {}\n");
+      writeFileSync(join(dir, ".depot/workflows/ithaca.local.yml"), original);
+      expect(checkCIWorkflows(dir), "IGNORED_WORKFLOW_FILES_ARE_NOT_ENTRIES").toEqual([]);
+      // An untracked file that is not ignored is in the listing, and is one.
+      writeFileSync(join(dir, ".github/workflows/odysseus.yml"), "name: scratch\non: push\njobs: {}\n");
+      expect(checkCIWorkflows(dir).some(problem => problem.startsWith("GitHub must contain only")), "UNTRACKED_WORKFLOW_IS_AN_ENTRY").toBe(true);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
 });
 
 
@@ -547,10 +565,10 @@ test("browser and layout matrices match the shared shard table (#2414)", () => {
   expect(workflowProblems(text, "ci.yml")).toEqual([]);
   expect(workflowProblems(text.replace("shard: [1, 2, 3]", "shard: [1, 2]"), "ci.yml").join("\n")).toContain("browser: matrix and shard divisor must match PROOF_SHARDS");
   expect(workflowProblems(text.replace("browser --shard=${{ matrix.shard }}/3", "browser --shard=${{ matrix.shard }}/2"), "ci.yml").join("\n")).toContain("browser: matrix and shard divisor must match PROOF_SHARDS");
-  expect(workflowProblems(text.replace("layout --shard=${{ matrix.shard }}/2", "layout --shard=${{ matrix.shard }}/3"), "ci.yml").join("\n")).toContain("layout: matrix and shard divisor must match PROOF_SHARDS");
-  const layoutMatrix = text.indexOf("shard: [1, 2]\n", text.indexOf("  layout:\n"));
+  expect(workflowProblems(text.replace("layout --shard=${{ matrix.shard }}/3", "layout --shard=${{ matrix.shard }}/2"), "ci.yml").join("\n")).toContain("layout: matrix and shard divisor must match PROOF_SHARDS");
+  const layoutMatrix = text.indexOf("shard: [1, 2, 3]\n", text.indexOf("  layout:\n"));
   expect(layoutMatrix).toBeGreaterThan(0);
-  expect(workflowProblems(text.slice(0, layoutMatrix) + "shard: [1, 2, 3]\n" + text.slice(layoutMatrix + "shard: [1, 2]\n".length), "ci.yml").join("\n")).toContain("layout: matrix and shard divisor must match PROOF_SHARDS");
+  expect(workflowProblems(text.slice(0, layoutMatrix) + "shard: [1, 2]\n" + text.slice(layoutMatrix + "shard: [1, 2, 3]\n".length), "ci.yml").join("\n")).toContain("layout: matrix and shard divisor must match PROOF_SHARDS");
 });
 
 test("small exact inventories wire bounded planner partitions into actual unit execution", () => {
@@ -575,6 +593,51 @@ test("a unit matrix or divisor that disagrees with the planner's partition set i
     expect(text.split(from), `ONE_SITE: ${label}`).toHaveLength(2);
     expect(workflowProblems(text.replace(from, to), "ci.yml"), label).toContain(`ci.yml: ${problem}`);
   }
+});
+
+describe("repeated ci.yml blocks stay equal (#4675)", () => {
+  // Edits one job's block of the workflow text, so the rule is proved on the file's own shape.
+  const inJob = (text: string, job: string, edit: (block: string) => string) => {
+    const start = text.indexOf(`\n  ${job}:\n`);
+    expect(start, `JOB_FOUND: ${job}`).toBeGreaterThan(0);
+    const next = text.slice(start + 1).search(/\n  [a-z_]+:\n/);
+    const end = next < 0 ? text.length : start + 1 + next;
+    const block = text.slice(start, end), edited = edit(block);
+    expect(edited, `EDIT_APPLIED: ${job}`).not.toBe(block);
+    return text.slice(0, start) + edited + text.slice(end);
+  };
+
+  test("the current ci.yml passes with no workflow edit", () => {
+    expect(workflowProblems(read("ci.yml"), "ci.yml")).toEqual([]);
+  });
+
+  test("a shared diagnostic path missing from one job fails naming the job and the path", () => {
+    const text = inJob(read("ci.yml"), "layout", block => block.replace("            packages/ui-react/.vitest-attachments/\n", ""));
+    expect(workflowProblems(text, "ci.yml")).toContain("ci.yml: layout: diagnostic upload lacks shared path packages/ui-react/.vitest-attachments/ (or lists it out of order)");
+  });
+
+  test("a path added to one job's list only fails", () => {
+    const text = inJob(read("ci.yml"), "captures", block => block.replace("            tmp/svg-proof/\n", "            tmp/svg-proof/\n            tmp/new-diagnostic/\n"));
+    expect(workflowProblems(text, "ci.yml").filter(problem => problem.startsWith("ci.yml: captures: diagnostic upload's own paths must be exactly []"))).toHaveLength(1);
+  });
+
+  test("a shared path moved out of order fails", () => {
+    const text = inJob(read("ci.yml"), "endurance", block => block.replace("            tmp/proof-checkout.json\n", "").replace("            tmp/svg-proof/\n", "            tmp/svg-proof/\n            tmp/proof-checkout.json\n"));
+    expect(workflowProblems(text, "ci.yml").some(problem => problem.startsWith("ci.yml: endurance: diagnostic upload lacks shared path"))).toBe(true);
+  });
+
+  test("a different retention in one copy fails", () => {
+    const text = inJob(read("ci.yml"), "browser", block => block.replace("          retention-days: 7\n", "          retention-days: 3\n"));
+    expect(workflowProblems(text, "ci.yml")).toContain("ci.yml: browser: diagnostic upload retention-days must be 7, as in every copy");
+  });
+
+  test("a recompute step without RED_MAIN_OID, or with a different value, fails naming the job", () => {
+    const line = "          RED_MAIN_OID: ${{ needs.changeset.outputs.red_main_oid }}\n";
+    const dropped = inJob(read("ci.yml"), "browser", block => block.replace(line, ""));
+    expect(workflowProblems(dropped, "ci.yml")).toContain("ci.yml: browser: planner recompute step lacks RED_MAIN_OID");
+    const respelled = inJob(read("ci.yml"), "verify", block => block.replace("BASE_SHA: ${{ github.event.pull_request.base.sha }}", "BASE_SHA: ${{ github.base_ref }}"));
+    expect(workflowProblems(respelled, "ci.yml")).toContain("ci.yml: verify: planner recompute step must set BASE_SHA to ${{ github.event.pull_request.base.sha }}, as every copy does");
+  });
 });
 
 test("all unit partitions upload incremental memory diagnostics even after proof failure", () => {

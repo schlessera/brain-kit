@@ -1,5 +1,64 @@
 # Integration contract — MCP tools
 
+The core definitions for `brain_search`, `brain_context`, `brain_read`,
+`brain_list` and `brain_read_many` include additive metadata
+`_meta: { "anthropic/alwaysLoad": true }`. This is the server's metadata
+guarantee. Whether those definitions are inline in a particular provider request
+depends on the client's support for the hint and when it loads the server;
+non-blocking startup can send a request before loading them. Names, input
+schemas, annotations and result envelopes are unchanged; other clients may
+ignore the metadata.
+
+New hosted Claude sessions with a proven core-only tool inventory register the six read definitions in an in-process
+`brain` bridge from the versioned definitions shipped with the core package.
+Their visible names remain `mcp__brain__brain_search`, `mcp__brain__brain_context`,
+`mcp__brain__brain_read`, `mcp__brain__brain_list`, `mcp__brain__brain_read_many`
+and `mcp__brain__brain_graph`. The first five are always loaded; graph is
+eligible for deferral. Existing host application, compute and Apify tools keep
+their names and authority routes. The runtime's project `brain` stdio entry is
+rejected through flag settings (`disabledMcpjsonServers: ["brain"]`) while the
+SDK bridge keeps that namespace. The effective-setting gate verifies the
+rejection before releasing a prompt, preventing a second brain server.
+
+The host forwards each read to one `brain mcp` worker started alongside runtime
+startup with the turn's sandbox, startup view, data tree and provider masks.
+It does not read brain content itself. Calls arriving before readiness wait up
+to 30 seconds; an individual forwarding request has the same 30-second bound.
+Failures return `isError: true` with `brain_tool_unavailable` or
+`brain_tool_timeout`, without disabling other tools or falling back to a host
+read. A timed-out early call may succeed later once startup finishes.
+The forwarder serves read tools only and runs read-only on every profile.
+The inventory helper and forwarder use the runtime's ordinary launch policy:
+its exec wrapper, worker PATH and shell-startup environment filtering. Runtime
+and forwarder divide one admitted turn-temp allowance between their private
+mounts; the runtime note and purge tool report its actual share. New sessions
+with less than two pages of turn temp preserve stdio and record
+`brain_bridge_fallback_temp_allowance`. Cleanup retains the shared reservation
+until both processes' storage has closed, including a rejected exit observer.
+
+Every new hosted session resolves `brain module list --json` in the turn
+sandbox before fixing its roster, and only when the project `brain` entry is
+exactly `bun node_modules/.bin/brain mcp` with no other option, not turned
+off by the project's Claude settings, and served by the host's own
+`@schlessera/brain` version; any other brain keeps that entry and search off. The host reads no brain bytes or resolves
+brain paths to select this verdict, and retains no inventory cache. The helper
+overlaps independent runtime-version and route-input preparation before
+`query()`; its verdict selects the SDK brain server, project-entry rejection
+and tool-search pin. Resumed sessions use their retained selection and skip
+the helper. Module tools, a helper failure, a timeout or malformed output keep
+the original project stdio entry and search off, with a named owner diagnostic
+outside provider history. Static module inventory is tracked by #4381.
+
+Only new first-party-origin relayed hosted sessions pin `ENABLE_TOOL_SEARCH`
+to `true`, in both environment and flag settings. Other routes pin it off.
+The effective-setting gate checks the runtime's selected value before releasing
+a prompt. Existing sessions retain their original stdio roster and tool-search
+selection; an internal retained bridge-version marker keeps resumes on the same
+execution path. A session that retained tool search on resumes only through its
+relay to the first-party origin; a resume without it is refused by name rather
+than run with a changed roster. Discovery may insert only a referenced deferred definition,
+with earlier definitions' bytes and relative order preserved.
+
 Authoritative component of the [integration contract](../integration-contract.md).
 Its [shared scope and versioning policy](../integration-contract.md) apply to every section below.
 
@@ -36,7 +95,7 @@ characters collapse to single spaces and it is capped at 80 characters, so a
 config value cannot add lines of its own. They point to `brain_search`,
 `brain_context`, `brain_read` and `brain_graph` for reading, and `brain_add`
 and `brain_update` for writing, and say that `brain.db` is never edited
-(`serverInstructions`, `packages/core/src/mcp-server.ts:95-109`). Since 0.45.0
+(`serverInstructions`, `packages/core/src/mcp-server.ts:85-99`). Since 0.45.0
 they add one sentence: the `brain_apify_*` tools reach Apify's paid remote
 extractors under the governance policy, are not web search, and discovering or
 inspecting an Actor never runs it. Tool descriptions are descriptive in the
@@ -131,9 +190,25 @@ which validates the scope (`parseContextScope`,
   leaves it out. The scope only narrows: it never makes readable what the
   index, policy or provider masks leave out.
 - **Coverage.** A scoped call returns `coverage`: `{ exhaustive: false,
-  include, exclude, excerpts: [{ path, lane, form }], omitted: [{ path, reason
+  include, exclude, excerpts: [{ path, lane, form, lines? }], omitted: [{ path, reason
   }], omittedMore, budgetExhausted }`. `lane` is `identity`, `focus`, `search`
   or `related`; `form` is `whole`, `cut`, `section`, `snippet` or `summary`.
+  `lines` (additive in 0.45.0, #3683) is present only on a `search` excerpt
+  widened to a folded chunk's span: a hit whose best chunk is made of whole
+  sections, a short one merged into its neighbour, and whose match no single
+  section holds becomes every section of that chunk, in source order, taken
+  whole or not at all. The span is read from the source lines the index
+  recorded for the chunk ([schema 17](frontmatter.md)), never inferred: it
+  widens only when those lines are exactly a run of whole sections. A piece
+  of a section the indexer split over several chunks records no lines and
+  keeps its snippet, and so does a chunk whose index predates the lines. Any
+  search hit whose file changed since the last index run (its SHA-256 is not
+  the indexed one) keeps its snippet: no text the index has not seen is
+  shown for it. `lines` is `[start, end]`, the 1-based
+  file lines from the span's first heading (or first line) to its last line.
+  `budgetExhausted` is true when an in-scope candidate was cut or left out for
+  lack of budget, including a hit that kept its snippet because its section
+  or span did not fit.
   `reason` is `budget` (an in-scope candidate with no room), `unavailable`
   (named or canonical but not indexed, missing, unreadable or outside the
   root), `not_ranked` (an exactly included path the query did not select) or
@@ -580,6 +655,12 @@ browser. `query_activity`
 (read-only) reads the host's activity record — scopes `running` | `recent` |
 `run` | `rollups` | `inbox` | `roadblocks` (additive in 0.42.0); results are wrapped in a data-only delimiter
 (nonce-suffixed per call) because they can contain free text from past runs.
+Host turn lifecycle envelopes are excluded from every `query_activity` result:
+their milestones, phase arrays, host events and missing-evidence diagnostics
+remain on the owner-facing Activity API and stream. A lifecycle-only run query
+returns its `runId` without the envelope. This also removes the pre-existing
+admission/journal lifecycle fields from recent, full and pruned run queries;
+already recorded provider messages are never rewritten.
 The `roadblocks` scope reads retained governance episodes rather than prunable
 Activity details. Optional `hoursBack` is an integer from 1 to 2160 (default
 24), and `limit` is an integer from 1 to 100 (default 20), applied separately
@@ -1248,7 +1329,7 @@ field is invalid. The result is the envelope `{ ok, operation, data }` or
 violation is an error result without it, as for every core tool. Discovered
 Actor schemas, READMEs and results are returned as data marked
 `untrusted: true`; no tool is ever added or removed for an Actor, and the
-roster is fixed for a server process and for a chat session.
+roster is fixed for a server process and for a chat session. Inspection includes declared input shapes, and the run or status returns an optional `results.bounded_cursor` for the byte-bounded pages, item fragments and omission warnings described in the [CLI contract](cli.md).
 
 On the core server the operator's own policy, `APIFY_TOKEN` and
 `BRAIN_APIFY_LEDGER` apply, as for the CLI; the session is `default` and
@@ -1459,8 +1540,9 @@ text was returned, by the text inside an
 
 Every outcome except `read` and `partial` is a tool error. Text pages open with
 `[page N]`, or `[page N, continued]` when a cursor resumes inside a page. Text
-is cut on a code-point boundary at 65,536 UTF-8 bytes per call and 262,144 per
-turn; past the turn's budget the result is `partial` with an empty text and a
+is cut on a code-point boundary. Claude text-file results allow 40,000 UTF-8
+bytes per call so that the cursor stays inline. Other reads allow 65,536
+bytes per call. All reads share the 262,144-byte turn budget. Past that budget the result is `partial` with an empty text and a
 `next` for a later turn.
 
 Only originals a **message of the calling session** references are readable:

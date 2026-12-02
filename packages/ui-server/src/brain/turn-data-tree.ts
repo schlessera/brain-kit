@@ -42,7 +42,7 @@ import { Database, constants as sqlite } from "bun:sqlite";
 import { parseFrontmatter } from "@schlessera/brain-common/internal/frontmatter";
 import { INDEX_DIR } from "@schlessera/brain-common/internal/index-location";
 import { isEnvName } from "@schlessera/brain-common/internal/protected-paths";
-import { envMaskedPaths, launchAgentWorker, nativeTurnTreeManager, prepareWorkerSandbox, PROVIDER_CACHE_DIR, PROVIDER_CACHE_FILES, retainWorkerStartupView, workerIdentityHelper, WORKER_DATA_ROOT,
+import { envMaskedPaths, launchAgentWorkerAsync, nativeTurnTreeManager, prepareWorkerSandbox, PROVIDER_CACHE_DIR, PROVIDER_CACHE_FILES, retainWorkerStartupView, workerIdentityHelper, WORKER_DATA_ROOT,
   type WorkerDataTree, type WorkerStartupView } from "@schlessera/brain-ui-sdk/internal";
 import { createIndexBatch, type IndexBatch } from "./index-batch.js";
 import { isProviderMasked } from "./provider-mask-refusal.js";
@@ -313,18 +313,26 @@ async function runOnTree(options: {
     dataTree: { ...options.tree, ...(options.writeIndex ? { indexWritable: true } : {}) },
     ...(options.masks ? { providerMasks: Object.freeze({ folders: Object.freeze([...options.masks.buildFolders]), index: options.tree.index }) } : {}) };
   const view = retainWorkerStartupView(options.view);
-  let worker: ReturnType<typeof launchAgentWorker>;
+  let worker: Awaited<ReturnType<typeof launchAgentWorkerAsync>>;
   try {
-    worker = launchAgentWorker({ brainPath: options.brainPath, startupView: view, sandbox,
+    // Awaited, so a loaded host's sandbox setup does not stall the event loop (#4862).
+    worker = await launchAgentWorkerAsync({ brainPath: options.brainPath, startupView: view, sandbox,
       env: { PATH: [dirname(process.execPath), "/usr/local/bin", "/usr/bin", "/bin"].join(":"), HOME: "/tmp", NO_COLOR: "1" },
       command: [process.execPath, MAINTENANCE_ENTRY] });
   } catch (error) { await view.cleanup(); throw error; }
   const timeoutMs = options.timeoutMs ?? PRIVATE_INDEX_BUILD_MS;
   const stop = () => worker.kill("SIGKILL");
+  // The request goes to a worker that may be gone: killed for an abort during
+  // its launch, or dead before it read. Its closed pipe fails the write with
+  // EPIPE, and an unheard stream error ends the host process (#5050). The
+  // abort or the worker's missing answer reports the run.
+  worker.stdin.on("error", () => {});
   let timedOut = false;
   const timer = setTimeout(() => { timedOut = true; stop(); }, timeoutMs);
   options.signal?.addEventListener("abort", stop, { once: true });
   try {
+    // An abort that landed while the launch was pending fired no listener.
+    if (options.signal?.aborted) stop();
     worker.stdin.end(JSON.stringify({ ...options.request, root: WORKER_DATA_ROOT }));
     const read = async (stream: unknown) => {
       const kept: Uint8Array[] = []; let length = 0;
@@ -410,6 +418,8 @@ export async function createTurnDataTree(options: {
   brainPath: string; view: WorkerStartupView; maskPaths: readonly string[];
   /** Mount it for the worker: false for a governed turn, which reads the live brain. */
   mount: boolean;
+  /** Qualified read-only source stays on its checkpoint, outside the note/index copy. */
+  inspectWorkspaces?: boolean;
   masks?: TurnTreeMasks; index?: string; pending?: readonly string[];
   /**
    * The turn is under provider rules (#2692, #2695): the legacy root-level
@@ -433,6 +443,7 @@ export async function createTurnDataTree(options: {
   const hidden = [...(masks?.buildFolders ?? []), ...envMaskedPaths(options.view.root, options.brainPath)];
   const copyPlan = planCopy(options.view.root, rel => {
     const top = !rel.includes("/");
+    if (options.inspectWorkspaces && isWithin("workspaces", rel)) return true;
     if (top && (OMITTED.has(rel) || isEnvName(rel) || (caches && PROVIDER_CACHE_FILES.includes(rel)) || (masks && rel === PROVIDER_CACHE_DIR))) return true;
     return hidden.some(folder => isWithin(folder, rel));
   });
@@ -450,6 +461,8 @@ export async function createTurnDataTree(options: {
       throw error;
     }
     copy.finish();
+    // A mountpoint on this private copy preserves repo-relative tool reads.
+    if (options.inspectWorkspaces && options.mount) mkdirSync(join(root, "workspaces"), { mode: 0o755 });
     settleIndex(index, separateIdentity);
   } catch (error) {
     await placed.remove();

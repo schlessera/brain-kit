@@ -3,7 +3,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { ALLOWLIST, SCANNED_PACKAGES, check, type CheckOptions } from "../scripts/check-unused-exports.ts";
+import { ALLOWLIST, REPORTED_ROOTS, SCANNED_PACKAGES, check, exitCode, isTestFile, type AllowlistEntry, type CheckOptions } from "../scripts/check-unused-exports.ts";
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
@@ -53,7 +53,7 @@ describe("unused exports gate", () => {
     expect(tree({
       "packages/ui-server/src/a.ts": "export const A = 1;\nexport type T = string;\nexport function f() {}\n",
       "packages/ui-server/src/b.ts": 'import { A, type T } from "./a.js";\nexport { };\nconsole.log(A as unknown as T);\n',
-      "packages/ui-server/tests/a.test.ts": 'import { f } from "../src/a.ts";\nf();\n',
+      "packages/core/src/use-a.ts": 'import { f } from "../../ui-server/src/a.ts";\nf();\n',
     }).findings).toEqual([]);
   });
 
@@ -153,5 +153,126 @@ describe("unused exports gate", () => {
       expect(entry.reason.length).toBeGreaterThan(20);
       expect(SCANNED_PACKAGES.some(pkg => entry.file.startsWith(`packages/${pkg}/src/`))).toBe(true);
     }
+  });
+});
+
+describe("unused exports gate: code only tests reach", () => {
+  const probe = { "packages/ui-server/src/probe.ts": "export function probeOnlyTests() {}\n" };
+  const testImporter = { "packages/ui-server/tests/probe.test.ts": 'import { probeOnlyTests } from "../src/probe.ts";\nprobeOnlyTests();\n' };
+  const testOnlyEntry: AllowlistEntry = { file: "packages/ui-server/src/probe.ts", name: "probeOnlyTests", kind: "test-only", reason: "a deliberate seam the fixture keeps" };
+
+  test("a value declaration only a test imports is reported as test-only with file, line and name", () => {
+    expect(tree({ ...probe, ...testImporter }).findings)
+      .toEqual([{ file: "packages/ui-server/src/probe.ts", line: 1, name: "probeOnlyTests", kind: "test-only" }]);
+  });
+
+  test("a non-test importer is a production use", () => {
+    expect(tree({ ...probe, ...testImporter,
+      "packages/ui-server/src/caller.ts": 'import { probeOnlyTests } from "./probe.ts";\nprobeOnlyTests();\nexport {};\n',
+    }).findings).toEqual([]);
+  });
+
+  test("a call inside the declaring file is a production use", () => {
+    expect(tree({ ...testImporter,
+      "packages/ui-server/src/probe.ts": "export function probeOnlyTests() {}\nexport const used = 1;\nprobeOnlyTests();\n",
+      "packages/ui-server/src/caller.ts": 'import { used } from "./probe.ts";\nconsole.log(used);\n',
+    }).findings).toEqual([]);
+  });
+
+  test("a type-only declaration and a re-export that only a test imports are not reported", () => {
+    expect(tree({
+      "packages/ui-server/src/types.ts": "export interface OnlyTests { a: number }\nexport type AlsoTests = string;\n",
+      "packages/ui-server/src/live.ts": "export const live = 1;\nconsole.log(live);\n",
+      "packages/ui-server/src/barrel.ts": 'export { live } from "./live.ts";\n',
+      "packages/ui-server/tests/a.test.ts": 'import type { OnlyTests, AlsoTests } from "../src/types.ts";\nimport { live } from "../src/barrel.ts";\nconsole.log(live as unknown as OnlyTests | AlsoTests);\n',
+    }).findings).toEqual([]);
+  });
+
+  test("a test file is any file under the test, fixture, story and eval roots", () => {
+    for (const file of ["tests/a.ts", "experiments/a.ts", "evals/x/run.ts", "packages/ui-react/tests/a.ts", "packages/ui-kit/stories/a.tsx",
+      "packages/core/fixtures/a.ts", "packages/ui-server/evals/triage/a.ts", "packages/ui-kit/.storybook/main.ts",
+      "scripts/skill-tests/a.ts", "scripts/fixtures/a.ts", "packages/ui-kit/src/a.stories.tsx", "packages/ui-kit/src/a.spec.ts"]) {
+      expect(isTestFile(file)).toBe(true);
+    }
+    for (const file of ["packages/ui-server/src/a.ts", "scripts/lint.ts", "website/scripts/a.ts", "packages/ui-react/src/tests.ts"]) {
+      expect(isTestFile(file)).toBe(false);
+    }
+  });
+
+  test("a test-only allowlist entry excuses its name and goes stale when a production importer appears or the name is deleted", () => {
+    const allowlist = [testOnlyEntry];
+    const excused = tree({ ...probe, ...testImporter }, { allowlist });
+    expect(excused.findings).toEqual([]);
+    expect(excused.allowlisted).toEqual(allowlist);
+    expect(excused.staleAllowlist).toEqual([]);
+
+    const imported = tree({ ...probe, ...testImporter,
+      "packages/ui-server/src/caller.ts": 'import { probeOnlyTests } from "./probe.ts";\nprobeOnlyTests();\nexport {};\n',
+    }, { allowlist });
+    expect(imported.findings).toEqual([]);
+    expect(imported.staleAllowlist).toEqual(allowlist);
+
+    const deleted = tree({ "packages/ui-server/src/probe.ts": "export {};\n" }, { allowlist });
+    expect(deleted.findings).toEqual([]);
+    expect(deleted.staleAllowlist).toEqual(allowlist);
+  });
+
+  test("a test-only entry does not excuse the name once its last test importer is gone", () => {
+    const report = tree(probe, { allowlist: [testOnlyEntry] });
+    expect(report.findings).toEqual([{ file: "packages/ui-server/src/probe.ts", line: 1, name: "probeOnlyTests", kind: "declaration" }]);
+    expect(report.staleAllowlist).toEqual([testOnlyEntry]);
+  });
+
+  test("every test-only entry is either a deliberate seam or names its owning issue", () => {
+    const owned = ALLOWLIST.filter(entry => entry.owner !== undefined);
+    expect(owned.length).toBeGreaterThan(0);
+    for (const entry of owned) {
+      expect(entry.owner).toMatch(/^#\d+$/);
+      expect(entry.reason).toContain(entry.owner!);
+    }
+    for (const entry of ALLOWLIST.filter(e => e.kind === undefined)) expect(entry.owner).toBeUndefined();
+  });
+});
+
+describe("unused exports gate: report-only roots (#4706)", () => {
+  test("scans scripts/ report-only", () => {
+    expect([...REPORTED_ROOTS]).toEqual(["scripts/"]);
+  });
+
+  test("an export under scripts/ that no file imports is listed report-only, and the exit code stays 0", () => {
+    const report = tree({ "scripts/probe.ts": "export const probe = 1;\n" });
+    expect(report.reportOnly.findings).toEqual([{ file: "scripts/probe.ts", line: 1, name: "probe", kind: "declaration" }]);
+    expect(report.findings).toEqual([]);
+    expect(exitCode(report)).toBe(0);
+  });
+
+  test("a failing package finding still fails beside report-only findings", () => {
+    const report = tree({ "scripts/probe.ts": "export const probe = 1;\n", "packages/ui-server/src/probe.ts": "export const probe = 1;\n" });
+    expect(report.findings.map(f => f.file)).toEqual(["packages/ui-server/src/probe.ts"]);
+    expect(report.reportOnly.findings.map(f => f.file)).toEqual(["scripts/probe.ts"]);
+    expect(exitCode(report)).toBe(1);
+  });
+
+  test("the test-only rule applies under scripts/ too", () => {
+    const report = tree({ "scripts/probe.ts": "export function probeOnlyTests() {}\n", "tests/probe.test.ts": 'import { probeOnlyTests } from "../scripts/probe.ts";\nprobeOnlyTests();\n' });
+    expect(report.reportOnly.findings).toEqual([{ file: "scripts/probe.ts", line: 1, name: "probeOnlyTests", kind: "test-only" }]);
+    expect(report.findings).toEqual([]);
+  });
+
+  test("a script run only by path is scanned and is never a finding by itself", () => {
+    // Run by a workflow step, a package.json script and Bun.spawn; nothing imports it.
+    const report = tree({
+      "scripts/run-me.ts": 'const main = () => console.log("Ithaca");\nif (import.meta.main) main();\n',
+      "package.json": JSON.stringify({ scripts: { voyage: "bun scripts/run-me.ts" } }),
+      ".github/workflows/ci.yml": "jobs:\n  voyage:\n    steps:\n      - run: bun scripts/run-me.ts\n",
+      "scripts/launch.ts": 'Bun.spawnSync(["bun", "scripts/run-me.ts"]);\n',
+    });
+    expect(report.reportOnly.scannedFiles).toBe(2);
+    expect(report.reportOnly.findings).toEqual([]);
+  });
+
+  test("fixtures and skill tests under scripts/ are not scanned", () => {
+    const report = tree({ "scripts/fixtures/probe.ts": "export const probe = 1;\n", "scripts/skill-tests/probe.ts": "export const probe = 1;\n" });
+    expect(report.reportOnly).toEqual({ roots: ["scripts/"], scannedFiles: 0, findings: [] });
   });
 });

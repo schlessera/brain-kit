@@ -1,3 +1,5 @@
+import { routineMaintenanceRequest, maintenanceResult, captureMaintenanceStdout, type MaintenanceGitPublication } from "./maintenance-git-publication.js";
+import { protectedPaths } from "@schlessera/brain-common/internal/protected-paths";
 /**
  * The host execution boundary (#1648; docs/decisions/governed-writable-workers.md,
  * "The host execution boundary").
@@ -23,26 +25,29 @@
  */
 import { isWithin } from "@schlessera/brain-common/internal/safe-path";
 import { brainWorkerPath } from "@schlessera/brain-common/internal/worker-areas";
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import type { Logger } from "@opentelemetry/api-logs";
+import { AsyncLocalStorage } from "node:async_hooks";
 import {
-  WorkerStateError, workerIdentityHelper, CREDENTIAL_FREE_ENV, HOST_GIT_CREDENTIAL_ENV, isHostOnlyEnv, execWrapperSpawnOptions, prepareMaintenanceWorker, launchMaintenanceWorkerAsync, probeNativeMaintenanceWorker, restrictedReadPaths, runMaintenanceWorker, workerHostBoundary,
+  diagnosticInterval, observeDiagnostic, WorkerStateError, workerIdentityHelper, CREDENTIAL_FREE_ENV, HOST_GIT_CREDENTIAL_ENV, isHostOnlyEnv, execWrapperSpawnOptions, prepareMaintenanceWorker, launchMaintenanceWorkerAsync, probeNativeMaintenanceWorker, restrictedReadPaths, runMaintenanceWorker, workerHostBoundary,
   type MaintenanceTempKind, runMaintenanceWorkerSync, workerHostProven, hostMaintenanceTempLimits, resolveMaintenanceTempLimits, type WorkerStateLimits, type MaintenanceCommand, type WorkerHostProbe,
   prepareNativeWorkerStartupView, hasManagedNativeStorage, type WorkerStartupView,
   acquireHostCredentialExclusion, type HostCredentialDomain,
   startProviderRelay, relayedProviderKeys, hostProviderCredential, FIRST_PARTY_PROVIDER_RECIPIENTS, type ProviderRelay, type ProviderRelayReceipt,
+  kernelRealpath, privateStateRefusalOf, registerWorkerPrivateState, walkForAdmission, type WorkerPrivateStateEvent, type WorkerPrivateStateProvider,
 } from "@schlessera/brain-ui-sdk/internal";
 import { createKeyedLock, type KeyedLock, killWrapped, wrapCommand, type ExecWrapperConfig } from "@schlessera/brain-ui-sdk/server";
 import { markUnpinnedHostWriter, refuseHostFallback, type GateHold, type GateMode, type WriterGate } from "./writer-gate.js";
-import { createGovernancePolicyReader } from "./governance-policy.js";
+import { governancePolicyReaderFor, retainedFolderRoots, providerTypeSelectors } from "./governance-policy.js";
 import type { GovernedStatus, GovernedUnavailableReason } from "@schlessera/brain-ui-sdk/protocol";
 import { runMirrorSync, syncMirrorPath } from "./sync-mirror.js";
 import { moduleRepositoryWorkerAccess, type ModuleRepositoryAccess } from "./module-repositories.js";
-import { resolveWorkerProtection } from "@schlessera/brain-ui-sdk/internal";
+import { resolveWorkspacesMount, resolveWorkerProtection } from "@schlessera/brain-ui-sdk/internal";
 import { prepareMaintenanceOutput } from "./maintenance-output.js";
-import { operationalStateMasks, operationalStateRefusal, workerIdentitySentinelDirectory, type OperationalStateLayout, type WorkerProbeState } from "./operational-state.js";
-import { prepareMaintenanceGit } from "./maintenance-git.js";
+import type { PhaseTimer } from "../activity/turn-lifecycle.js";
+import { operationalStateMasks, operationalStatePaths, operationalStateRefusal, workerIdentitySentinelDirectory, type OperationalStateLayout, type WorkerProbeState } from "./operational-state.js";
+import { prepareMaintenanceGit, prepareMaintenanceGitTargets } from "./maintenance-git.js";
 import { createScratchIgnoreQuery } from "./scratch-mask-query.js";
 
 /** Why `governed` cannot run on this server. */
@@ -119,6 +124,11 @@ export interface ExecutionResult {
   exitCode: number;
   /** A maintenance worker killed at its deadline (an abort throws instead). */
   timedOut?: boolean;
+  /** Host-owned routine-maintenance publication result; independent of output mode. */
+  gitPublication?: MaintenanceGitPublication;
+  /** The raw bytes each stream carried, counted before UTF-8 decoding, when the runner knows them (#5088). */
+  stdoutBytes?: number;
+  stderrBytes?: number;
 }
 
 export interface StreamingExecution {
@@ -133,6 +143,8 @@ export interface StreamingExecution {
    */
   settled?: Promise<void>;
   readonly signalCode: string | null;
+  /** Settled before exited; cron records this optional result in Activity. */
+  readonly gitPublication?: MaintenanceGitPublication;
   kill(signal?: NodeJS.Signals): void;
 }
 
@@ -161,7 +173,8 @@ export function brainCommandClass(args: readonly string[]): { credentials: boole
     }
     // Automatic plain index is keyword-only. Provider/flagged operations keep
     // the conservative credentialed exclusive envelope.
-    case "index": return args.length === 1 ? { credentials: false, gate: "shared" } : { credentials: true, gate: "exclusive" };
+    // `--json` only shapes its output (#5086).
+    case "index": return args.slice(1).every(arg => arg === "--json") ? { credentials: false, gate: "shared" } : { credentials: true, gate: "exclusive" };
     case "storage": return args.length === 3 && args[1] === "pack" && args[2] === "--json" ? { credentials: false, gate: "shared" } : { credentials: true, gate: "exclusive" };
     case "search": return { credentials: true, gate: "shared" };
     // A module action runs the module's own code, which may call out.
@@ -189,7 +202,8 @@ export const hostExecution = {
     return workerHostBoundary.probe(brainPath, directory ? { identitySentinelDirectory: directory } : undefined);
   },
   /** A credential-free maintenance worker, network namespace included, which the ordinary probe does not cover. */
-  maintenanceProbe: (brainPath: string, tempLimits: WorkerStateLimits, tempDomain: MaintenanceCommand["tempDomain"] | undefined, startupView: WorkerStartupView, signal?: AbortSignal): WorkerHostProbe | Promise<WorkerHostProbe> => probeNativeMaintenanceWorker(brainPath, tempLimits, tempDomain, startupView, signal),
+  maintenanceProbe: (brainPath: string, tempLimits: WorkerStateLimits, tempDomain: MaintenanceCommand["tempDomain"] | undefined, startupView: WorkerStartupView, signal?: AbortSignal,
+    maskPaths?: readonly string[]): WorkerHostProbe | Promise<WorkerHostProbe> => probeNativeMaintenanceWorker(brainPath, tempLimits, tempDomain, startupView, signal, maskPaths),
   cwd: () => process.cwd(),
 };
 
@@ -210,17 +224,24 @@ const maintenanceRelayedKeys = (origins?: ReadonlyMap<string, readonly string[]>
   relayedProviderKeys(origins).filter(name => name !== FIRST_PARTY_PROVIDER_RECIPIENTS.typesafe.key || Boolean(origins?.has(name)));
 /** Deny direction (#3422): whether `path` is `dir` or below it; a `dir` of `/` holds every absolute path. */
 export const within = (dir: string, path: string) => isWithin(dir, path, { trailingSeparator: "boundary" });
-const real = (path: string) => { try { return realpathSync(path); } catch { return resolve(path); } };
+/**
+ * The kernel's own resolution, as the launcher and qualification resolve the
+ * brain: Bun's realpathSync collapses `link/..` lexically (#4973 r4 F43).
+ */
+const real = (path: string) => { try { return kernelRealpath(path); } catch { return resolve(path); } };
+
+/** A verdict for one preparation only; never retained across turns. */
+type OperationalStateCheck = { refusal: ReturnType<typeof operationalStateRefusal> };
 
 /** Whether `governed` can run for this server and brain, and if not, why. */
-function governedAvailability(input: OperationalStateLayout & { workerHost: () => { ok: true } | { ok: false; requirement: string } }): GovernedAvailability {
+function governedAvailability(input: OperationalStateLayout & { workerHost: () => { ok: true } | { ok: false; requirement: string } }, checkedState?: OperationalStateCheck): GovernedAvailability {
   const brain = real(input.brainPath);
   const cwd = real(hostExecution.cwd());
   if (within(brain, cwd)) {
     return { available: false, reason: "server_cwd_in_brain",
       detail: `the server's working directory ${cwd} is inside the brain, so Bun loaded the brain's bunfig.toml and .env into the server itself; start the server from a directory outside the brain` };
   }
-  const refusal = operationalStateRefusal(input);
+  const refusal = checkedState ? checkedState.refusal : operationalStateRefusal(input);
   if (refusal) return refusal;
   const probe = input.workerHost();
   if (!probe.ok) return { available: false, reason: "worker_host_unavailable", detail: probe.requirement };
@@ -233,9 +254,22 @@ export interface HostBoundary {
   readonly brainPath: string;
   /** Whether brain execution runs in maintenance workers. */
   isolated(): boolean;
+  /** @internal Unregister this boundary's private-state layout from launch qualification (#4301). */
+  disposePrivateState?(): void;
+  /**
+   * @internal A check boot deferred because a launch was refused for private
+   * state (#4301): `prepare`, `run`, `launch` and `runSync` repeat it first,
+   * until it passes. It returns the refusal while still refused, and throws
+   * the version requirement error once the version is known and fails.
+   */
+  deferPreflight?(check: (gate: "shared" | "none", signal: AbortSignal) => Promise<Error | undefined>): void;
+  /** @internal Run a deferred boot check now, for a launch outside the boundary (an autonomous private index, F37). */
+  awaitPreflight?(signal?: AbortSignal): Promise<void>;
+  /** @internal Live launch-qualification diagnostics for status (#4301 F8). */
+  privateStateStatus?(): { stateBoundary: NonNullable<GovernedStatus["stateBoundary"]>; refusal?: { reason: GovernedUnavailableReason; detail: string }; diagnostic?: unknown };
   governed(startupView?: WorkerStartupView): GovernedAvailability;
   /** Qualifies maintenance with a fresh native input lease, then awaits release. */
-  prepare(signal?: AbortSignal, startupView?: WorkerStartupView): Promise<GovernedAvailability>;
+  prepare(signal?: AbortSignal, startupView?: WorkerStartupView, timing?: PhaseTimer): Promise<GovernedAvailability>;
   /** Both, as `/api/status` reports them. */
   status(): GovernedStatus;
   /** Runs one command to completion, inside a maintenance worker while the boundary is in force. */
@@ -287,6 +321,8 @@ export interface HostBoundaryOptions {
   gate?: () => WriterGate | null;
   /** Whether a governed turn has ever started on this brain: the durable record in the UI database. */
   history?: () => boolean;
+  /** Launch-qualification diagnostics for this brain's layout (#4301); never a verdict another launch reads. */
+  privateStateEvents?: (event: WorkerPrivateStateEvent) => void;
   /** The latest ordinary worker host probe the server recorded; absent, the boundary probes once itself. */
   workerHost?: () => WorkerHostProbe | undefined;
   /** Refuse gated work while no gate is attached, instead of running it ungated (the cron runner). */
@@ -359,7 +395,7 @@ function retainExecutionAdmission(execution: StreamingExecution,
   // Settled once this admission is released too, and whatever the launch itself still held.
   const settled = Promise.allSettled([released, execution.settled]).then(() => {});
   return { stdout: stdout.stream, stderr: stderr.stream, exited: execution.exited, settled,
-    get signalCode() { return execution.signalCode; }, kill: execution.kill };
+    get signalCode() { return execution.signalCode; }, get gitPublication(){return execution.gitPublication;}, kill: execution.kill };
 }
 /**
  * What a child of the boundary is handed: its run's environment without any
@@ -402,6 +438,11 @@ const probeSlot = globalThis as { [MAINTENANCE_PROBES]?: Map<string, Extract<Wor
 const passedMaintenanceProbes = probeSlot[MAINTENANCE_PROBES] ??= new Map();
 
 
+/** The longest a deferred boot check may wait for its gate and its probe (#4301 F38). */
+const PREFLIGHT_BOUND_MS = 30_000;
+/** Marks the executions a deferred boot check makes itself (#4301 F1). */
+const preflightContext = new AsyncLocalStorage<true>();
+
 export function createHostBoundary(options: HostBoundaryOptions): HostBoundary {
   const maintenanceTemp = options.maintenanceTemp ? resolveMaintenanceTempLimits(options.maintenanceTemp) : hostMaintenanceTempLimits();
   const brain = real(options.brainPath);
@@ -443,9 +484,11 @@ export function createHostBoundary(options: HostBoundaryOptions): HostBoundary {
     }
     return maintenance.probe;
   };
-  const governed = (startupView?: WorkerStartupView) => governedAvailability({ brainPath: brain, dbPath: options.dbPath, privateStatePaths: options.privateStatePaths, workerHost: () => workerHost(startupView) });
+  const layout = { brainPath: brain, dbPath: options.dbPath, privateStatePaths: options.privateStatePaths };
+  const governed = (startupView?: WorkerStartupView, checkedState?: OperationalStateCheck) => governedAvailability({ ...layout, workerHost: () => workerHost(startupView) }, checkedState);
   const prepareInput = (signal?: AbortSignal) => {
     if (!options.nativeManager) throw new Error("Maintenance execution requires the configured native managed-storage manager; full-copy fallback is unavailable.");
+    signal?.throwIfAborted();
     return prepareNativeWorkerStartupView(brain, options.nativeManager, signal);
   };
   // Sticky: a host whose worker boundary a real probe proved could have run a
@@ -461,6 +504,65 @@ export function createHostBoundary(options: HostBoundaryOptions): HostBoundary {
   };
 
   const maskPaths = [...operationalStateMasks({ brainPath: brain, dbPath: options.dbPath, privateStatePaths: options.privateStatePaths }), ...(options.nativeMaskPaths ?? [])];
+  // Every launch for this brain is qualified against the same layout, resolved per launch (#4301).
+  const stateLayout = { brainPath: brain, dbPath: options.dbPath, privateStatePaths: options.privateStatePaths };
+  // A boundary with no layout and no masks (a temporary CLI-version or planner
+  // boundary) declares nothing to qualify; equal layouts are one registry entry (F13).
+  const declaresState = Boolean(options.dbPath || options.privateStatePaths?.length || maskPaths.length);
+  // Kept: an admission's receipt skips this boundary's own layout, which its prepare walks itself (#4973 r7).
+  const ownPrivateState: WorkerPrivateStateProvider = {
+    roots: () => operationalStatePaths(stateLayout),
+    walk: () => {
+      const refusal = operationalStateRefusal(stateLayout);
+      return refusal ? { reason: refusal.reason as "private_state_in_brain" | "database_in_brain" | "private_state_unverified", detail: refusal.detail } : undefined;
+    },
+    report: event => {
+      if (event.kind === "refused") stateBoundary.lastRefusal = { at: Date.now(), reason: event.reason, ...(event.exposure ? { path: event.exposure.name } : {}) };
+      if (event.kind === "ownership_only") stateBoundary.ownershipOnly = [...new Set(event.entries.map(entry => entry.name))];
+      options.privateStateEvents?.(event);
+    },
+  };
+  const disposePrivateState = !declaresState ? () => {} : registerWorkerPrivateState(brain, ownPrivateState,
+    JSON.stringify([stateLayout.dbPath ?? null, stateLayout.privateStatePaths ?? []]));
+  // In memory only: what status reports. A launch's result changes nothing for any other turn (#4301).
+  const stateBoundary: { checkedAt: number | null; lastRefusal?: { at: number; reason: string; path?: string }; ownershipOnly?: string[] } = { checkedAt: null };
+  const boundaryStatus = () => ({ stateBoundary: { mode: "walk" as const, ...stateBoundary } });
+  /**
+   * The admission probe's last private-state refusal, for status only (F14):
+   * no admission reads it, and a passing probe clears it.
+   */
+  let probeRefusal: { reason: GovernedUnavailableReason; detail: string } | undefined;
+  /** The refused probe's evidence, for diagnosis only: never served by status (#4301). */
+  let probeDiagnostic: unknown;
+  let deferredPreflight: ((gate: "shared" | "none", signal: AbortSignal) => Promise<Error | undefined>) | undefined, pendingPreflight: Promise<void> | undefined;
+  /**
+   * Repeat a deferred boot check before any execution. A caller that holds no
+   * writer gate (`gate: "none"`, such as a revert under its own exclusive hold)
+   * runs its own ungated check and never joins a pending gated one, which
+   * would wait on the hold it keeps (F19). Gated callers share one check at
+   * `gate: "shared"` (F1); only the check's own executions, marked by its async
+   * context, pass through. A pass clears it, a version failure keeps it.
+   */
+  async function preflight(gate: GateUse, signal?: AbortSignal): Promise<void> {
+    if (!deferredPreflight || preflightContext.getStore()) return;
+    signal?.throwIfAborted();
+    const check = deferredPreflight;
+    // Bounded: a gated probe never waits forever behind a writer's hold (F38).
+    const run = (mode: "shared" | "none", probeSignal: AbortSignal) => preflightContext.run(true, async () => {
+      const refused = await check(mode, probeSignal);
+      if (refused) throw refused;
+      if (deferredPreflight === check) deferredPreflight = undefined;
+    });
+    if (gate === "none") return run("none", signal ? AbortSignal.any([signal, AbortSignal.timeout(PREFLIGHT_BOUND_MS)]) : AbortSignal.timeout(PREFLIGHT_BOUND_MS));
+    const pending = pendingPreflight ??= run("shared", AbortSignal.timeout(PREFLIGHT_BOUND_MS)).finally(() => { pendingPreflight = undefined; });
+    // Each caller waits only as long as its own signal allows.
+    if (!signal) return pending;
+    await new Promise<void>((resolve, reject) => {
+      const abort = () => reject(signal.reason);
+      signal.addEventListener("abort", abort, { once: true });
+      pending.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+    });
+  }
   /**
    * A credentialed run's own CLI provider relay (#1673), where the host relays
    * providers; the caller stops it once the worker has exited.
@@ -546,7 +648,7 @@ export function createHostBoundary(options: HostBoundaryOptions): HostBoundary {
   // A gated host writer is refused inside its gate transaction. An ungated
   // one (`gate: none`, runSync) still checks every active writer's retained
   // plan when a gate exists; with no gate at all, only the policy is known.
-  const policyReader = createGovernancePolicyReader(brain);
+  const policyReader = governancePolicyReaderFor(brain);
   // Each settles once its check has committed (#2850); nothing spawns before.
   const admitHost = async (hold: GateHold | null) => {
     if (hold) return markUnpinnedHostWriter(hold);
@@ -583,58 +685,130 @@ export function createHostBoundary(options: HostBoundaryOptions): HostBoundary {
       scratchIgnoreQuery: createScratchIgnoreQuery({ brainPath: brain, nativeManager: options.nativeManager, lock: outputLock,
         maintenance: { tempLimits: maintenanceTemp, maskPaths, ...(tempDomain ? { tempDomain } : {}) } }) },
     isolated,
+    disposePrivateState,
+    privateStateStatus: () => ({ ...boundaryStatus(), ...(probeRefusal && !passedMaintenanceProbes.has(maintenanceKey) ? { refusal: probeRefusal, diagnostic: probeDiagnostic } : {}) }),
+    deferPreflight(check) { deferredPreflight = check; },
+    awaitPreflight: (signal) => preflight("shared", signal),
     governed,
-    async prepare(signal, preparedView) {
+    async prepare(signal, preparedView, timing) {
       signal?.throwIfAborted();
+      try { await preflight("shared", signal); }
+      catch (error) {
+        const refusal = privateStateRefusalOf(error);
+        if (refusal) return { available: false as const, reason: refusal.reason, detail: refusal.message };
+        throw error;
+      }
+      const checkState = (name: string) => {
+        const aliasScan = timing ? { scans: 0, entries: 0 } : undefined;
+        let end: ReturnType<PhaseTimer> | undefined;
+        observeDiagnostic(() => end = timing?.(name));
+        const refusal = operationalStateRefusal(layout, aliasScan);
+        stateBoundary.checkedAt = Date.now();
+        if (aliasScan) observeDiagnostic(() => end?.annotate?.({ aliasScan }));
+        observeDiagnostic(() => end?.());
+        return { refusal };
+      };
+      /**
+       * The walk that decides this return passed: every other layout of the
+       * brain is walked too, and the admission's view gets a one-shot receipt
+       * its first synchronous launch redeems instead of walking (#4973 r7).
+       */
+      const admitted = (decision: GovernedAvailability): GovernedAvailability => {
+        if (!preparedView) return decision;
+        try { walkForAdmission(preparedView, brain, ownPrivateState); }
+        catch (error) {
+          const refusal = privateStateRefusalOf(error);
+          if (refusal) return { available: false as const, reason: refusal.reason, detail: refusal.message };
+          throw error;
+        }
+        return decision;
+      };
+      const checkedState = checkState("boundary_private_state");
+      // Private-state refusal precedes the cwd shortcut. Only the synchronous
+      // warm return may reuse this verdict; cold returns must recheck.
+      if (checkedState.refusal) return checkedState.refusal;
       // Capability proof is already complete. A maintenance output operation
       // has its own lease and must not delay this cached admission fact.
-      if (passedMaintenanceProbes.has(maintenanceKey)) return governed();
+      if (passedMaintenanceProbes.has(maintenanceKey)) return admitted(governed(undefined, checkedState));
+      const recheck = () => {
+        const fresh = checkState("boundary_recheck");
+        return fresh.refusal ?? admitted(governed(undefined, fresh));
+      };
+      const acquired = diagnosticInterval(() => timing?.("boundary_output_lock"));
       return outputLock.withLock(brain, async () => {
+      acquired?.();
       signal?.throwIfAborted();
       const ordinary = options.workerHost?.() ?? (probed ??= hostExecution.probe(brain, options));
-      if (!ordinary.ok) return governed();
-      if (passedMaintenanceProbes.has(maintenanceKey) || (maintenance && !maintenanceResourceRefused && !maintenance.probe.ok && Date.now() - maintenance.at <= 60_000)) return governed();
+      if (!ordinary.ok) return recheck();
+      if (passedMaintenanceProbes.has(maintenanceKey) || (maintenance && !maintenanceResourceRefused && !maintenance.probe.ok && Date.now() - maintenance.at <= 60_000)) return recheck();
       const view = preparedView ?? await prepareInput(signal);
+      let endProbe: (() => void) | undefined;
       try {
         signal?.throwIfAborted();
-        const checked = await hostExecution.maintenanceProbe(brain, maintenanceTemp, tempDomain, view, signal);
+        endProbe = diagnosticInterval(() => timing?.("boundary_maintenance_probe"));
+        const checked = await hostExecution.maintenanceProbe(brain, maintenanceTemp, tempDomain, view, signal, maskPaths);
+        endProbe(); endProbe = undefined;
         maintenanceResourceRefused = false; maintenance = { probe: checked, at: Date.now() };
-        if (checked.ok) passedMaintenanceProbes.set(maintenanceKey, checked);
-        return governed();
+        if (checked.ok) { passedMaintenanceProbes.set(maintenanceKey, checked); probeRefusal = undefined; }
+        return recheck();
       } catch (error) {
+        // A private-state refusal answers this admission only; nothing is stored (#4301).
+        const refusal = privateStateRefusalOf(error);
+        if (refusal) { endProbe?.(); probeRefusal = { reason: refusal.reason, detail: refusal.message }; probeDiagnostic = refusal.diagnostic; return { available: false as const, ...probeRefusal }; }
         if (!(error instanceof WorkerStateError)) throw error;
         signal?.throwIfAborted();
+        endProbe?.();
         // A transient resource refusal keeps the UI available and execution
         // isolated. The next explicit preparation retries immediately.
         maintenanceResourceRefused = true;
         maintenance = { probe: { ok: false, requirement: error.message }, at: Date.now() };
-        return governed();
+        return recheck();
       }
       finally { if (!preparedView) await view.cleanup(); }
       }, { signal });
     },
     status: () => {
       const availability = governed();
+      if (!availability.available && availability.reason === "private_state_unverified") return { hostExecution: "worker", ...availability, ...boundaryStatus() };
+      // Refused for exposure and never qualified since: that cause, and no strict fallback (F14).
+      if (probeRefusal && !passedMaintenanceProbes.has(maintenanceKey)) return { hostExecution: "worker", available: false, ...probeRefusal, ...boundaryStatus() };
       const ordinary = options.workerHost?.() ?? (probed ??= hostExecution.probe(brain, options));
       let configuredIdentity = false;
       try { configuredIdentity = Boolean(workerIdentityHelper()); } catch { configuredIdentity = true; }
       const identity = ordinary.ok && ordinary.identity === "separate_uid"
         ? { identity: "separate_uid" as const, workerUid: ordinary.workerUid }
         : configuredIdentity ? {} : { identity: "shared_uid" as const };
-      const protection = resolveWorkerProtection(brain);
-      const profile = options.profile === "strict" || !availability.available || protection.reason ? "strict" : "governed";
-      return { hostExecution: isolated() ? "worker" : "host", ...availability, profile,
+      const policy = policyReader.load();
+      const folderPaths = retainedFolderRoots(policy.policy).filter(path => {
+        if (![".brain-index", ".brain-cache"].includes(path)) return true;
+        try { return lstatSync(join(brain, path), { throwIfNoEntry: false }) !== undefined; } catch { return true; }
+      });
+      const protection = resolveWorkerProtection(brain, { paths: protectedPaths(policy.policy), readOnlyRoots: ["workspaces"], folderPaths, prepare: false });
+      let workspaceFallback: string | undefined;
+      try {
+        const workspace = resolveWorkspacesMount(brain);
+        if (!workspace.writable && !workspace.missing && !workspace.readOnlyPath) workspaceFallback = workspace.reason;
+      } catch { workspaceFallback = "workspaces/ could not be qualified"; }
+      const fallback = protection.reason ?? workspaceFallback;
+      const unresolvedTypes = providerTypeSelectors(policy.policy).length > 0;
+      const profile = options.profile === "strict" || policy.policy.profiles.interactive === "strict" || !availability.available || fallback ? "strict" : "governed";
+      const qualifiedProfile = profile === "strict" || !unresolvedTypes ? profile : undefined;
+      return { hostExecution: isolated() ? "worker" : "host", ...availability, ...(qualifiedProfile ? { profile: qualifiedProfile } : {}),
         protectedPaths: protection.protection.paths.map(({ rel, mode, reason }) => ({ path: rel, mode, reason })),
-        ...(protection.reason ? { profileFallback: protection.reason } : {}),
-        ...identity, configurationView: profile === "governed" ? "live" : "startup",
+        ...(fallback ? { profileFallback: fallback } : unresolvedTypes && !qualifiedProfile ? { profileFallback: "Provider type folder qualification is unresolved in read-only status; each admission resolves it on its checkpoint." } : {}),
+        ...identity, ...(qualifiedProfile ? { configurationView: qualifiedProfile === "governed" ? "live" as const : "startup" as const } : {}),
         egress: hasManagedNativeStorage(brain) ? { active: true, detail: `${TURN_EGRESS_ACTIVE} ${options.providerRelay ? PROVIDERS_RELAYED : PROVIDERS_NOT_RELAYED}` }
-          : { active: false, detail: TURN_EGRESS_INACTIVE } };
+          : { active: false, detail: TURN_EGRESS_INACTIVE }, ...boundaryStatus() };
     },
     withGate,
     async run(execution) {
       const admissionSignal = execution.admissionSignal
         ? execution.signal ? AbortSignal.any([execution.signal, execution.admissionSignal]) : execution.admissionSignal
         : execution.signal;
+      // Cancellation and authority first: a refused or cancelled call never waits on the deferred check (F38).
+      admissionSignal?.throwIfAborted();
+      execution.assertAuthorized?.();
+      await preflight(execution.gate, admissionSignal);
       const admission = { ...execution, signal: admissionSignal };
       admissionSignal?.throwIfAborted();
       execution.assertAuthorized?.();
@@ -653,11 +827,12 @@ export function createHostBoundary(options: HostBoundaryOptions): HostBoundary {
             execution.assertAuthorized?.();
             execution.onExecute?.();
             const proc = hostSpawn(execution);
-            const completion = [new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited] as const;
+            const completion = [new Response(proc.stdout).arrayBuffer(), new Response(proc.stderr).arrayBuffer(), proc.exited] as const;
             try {
-              const [stdout, stderr, exitCode] = await Promise.all(completion);
+              const [out, err, exitCode] = await Promise.all(completion);
               execution.signal?.throwIfAborted();
-              return { stdout, stderr, exitCode };
+              const decode = (bytes: ArrayBuffer) => new TextDecoder().decode(bytes);
+              return { stdout: decode(out), stderr: decode(err), exitCode, stdoutBytes: out.byteLength, stderrBytes: err.byteLength };
             } catch (error) {
               // A read can reject without a caller signal. Kill the command and
               // settle every native pipe/exit before releasing credential access;
@@ -675,6 +850,7 @@ export function createHostBoundary(options: HostBoundaryOptions): HostBoundary {
           const run = async () => {
             admissionSignal?.throwIfAborted();
             execution.assertAuthorized?.();
+            prepareMaintenanceGitTargets(brain);
             const view = await prepareInput(execution.signal);
             let outputs: Awaited<ReturnType<typeof prepareMaintenanceOutput>> | undefined;
             let relay: ProviderRelay | undefined;
@@ -682,18 +858,25 @@ export function createHostBoundary(options: HostBoundaryOptions): HostBoundary {
               execution.signal?.throwIfAborted();
               outputs = await prepareMaintenanceOutput(brain, { startupView: view, folderPaths: hold?.folderPaths, signal: execution.signal, areas: execution.outputAreas });
               relay = providerRelayFor(execution);
-              const launch = command(execution, undefined, relay);
+              const routine = routineMaintenanceRequest(execution.argv);
+              const launch = command(routine ? {...execution,argv:routine.argv} : execution, undefined, relay);
               const git = await prepareMaintenanceGit(launch, outputs, execution.signal, options.log);
               execution.signal?.throwIfAborted(); execution.assertAuthorized?.();
               const result = await runMaintenanceWorker({ ...launch, startupView: outputs.view, output: outputs.output, ...(git ? { git } : {}), stdin: execution.stdin,
                 ...(execution.signal ? { signal: execution.signal } : {}), ...(execution.timeoutMs ? { timeoutMs: execution.timeoutMs } : {}), ...(execution.outputBytes ? { outputBytes: execution.outputBytes } : {}) },
               () => { execution.assertAuthorized?.(); execution.onExecute?.(); });
+              const report=routine?maintenanceResult(result.exitCode,result.stdout,routine.human):undefined;
+              const reason=result.killed?"maintenance_interrupted":execution.publish===false?"publication_disabled":report?.reason??null;
+              if (report ? reason!==null : execution.maintenanceKind === "git" && result.exitCode !== 0) outputs.discardGit();
               if (!result.killed && execution.publish !== false) {
                 execution.assertAuthorized?.();
                 if (execution.lock) await outputs.publishLocked(execution.lock.keyed);
                 else await outputs.publish();
               }
-              return { stdout: result.stdout, stderr: result.stderr, exitCode: result.exitCode, ...(result.killed ? { timedOut: true } : {}) };
+              return { stdout: report?.stdout??result.stdout, stderr: result.stderr, exitCode: result.exitCode, ...(result.killed ? { timedOut: true } : {}),
+                // Raw byte counts describe what the worker printed; a routine report rewrites stdout.
+                ...(report ? {} : { ...(result.stdoutBytes !== undefined ? { stdoutBytes: result.stdoutBytes } : {}), ...(result.stderrBytes !== undefined ? { stderrBytes: result.stderrBytes } : {}) }),
+                ...(report?{gitPublication:{state:reason?"discarded" as const:"published" as const,reason}}:{}) };
             } finally { await relay?.stop(); try { await outputs?.cleanup(); } finally { await view.cleanup(); } }
           };
           return outputLock.withLock(brain, () => execution.lock
@@ -702,6 +885,9 @@ export function createHostBoundary(options: HostBoundaryOptions): HostBoundary {
       });
     },
     async launch(execution) {
+      execution.signal?.throwIfAborted();
+      execution.assertAuthorized?.();
+      await preflight(execution.gate, execution.signal);
       execution.signal?.throwIfAborted();
       const hold = execution.gate === "none" ? null : await holdGate(execution.gate, execution.purpose, execution.signal);
       let hostFallback: boolean;
@@ -761,20 +947,23 @@ export function createHostBoundary(options: HostBoundaryOptions): HostBoundary {
             kill(signal: NodeJS.Signals = "SIGTERM") { signalCode = signal; abort.abort(new Error(`sync killed by ${signal}`)); } };
         } catch (error) { try { releaseOutput(); } finally { try { credential?.release(); } finally { hold?.release(); } } throw error; }
       }
+      const routine = routineMaintenanceRequest(execution.argv);
       let worker: Awaited<ReturnType<typeof launchMaintenanceWorkerAsync>>;
       let outputs: Awaited<ReturnType<typeof prepareMaintenanceOutput>> | undefined;
       let view: WorkerStartupView | undefined;
       let relay: ProviderRelay | undefined;
       try {
         execution.signal?.throwIfAborted();
+        prepareMaintenanceGitTargets(brain);
         view = await prepareInput(execution.signal);
         execution.signal?.throwIfAborted();
         outputs = await prepareMaintenanceOutput(brain, { startupView: view, folderPaths: hold?.folderPaths, signal: execution.signal, areas: execution.outputAreas });
         relay = providerRelayFor(execution);
-        const launch = command(execution, undefined, relay);
+        const launch = command(routine ? {...execution,argv:routine.argv} : execution, undefined, relay);
         const git = await prepareMaintenanceGit(launch, outputs, execution.signal, options.log);
         execution.signal?.throwIfAborted();
-        const maintenance = { ...launch, startupView: outputs.view, output: outputs.output, ...(git ? { git } : {}) };
+        // The caller's abort reaches the closed start gate too (#4301): a cancelled command never starts.
+        const maintenance = { ...launch, startupView: outputs.view, output: outputs.output, ...(git ? { git } : {}), ...(execution.signal ? { signal: execution.signal } : {}) };
         await prepareMaintenanceWorker(maintenance, execution.signal);
         execution.signal?.throwIfAborted();
         worker = await launchMaintenanceWorkerAsync(maintenance);
@@ -783,14 +972,20 @@ export function createHostBoundary(options: HostBoundaryOptions): HostBoundary {
       catch (error) { await relay?.stop(); try { await outputs?.cleanup(); } finally { try { await view?.cleanup(); } finally { try { releaseOutput(); } finally { try { credential?.release(); } finally { hold?.release(); } } } } throw error; }
       void worker.input(execution.stdin ?? "");
       let signalCode: string | null = null;
+      const report = routine ? captureMaintenanceStdout(worker.stdout) : undefined;
+      let gitPublication:MaintenanceGitPublication|undefined;
       const exited = worker.exited.then(async code => {
+        const completed=await report?.finish(code,routine!.human);
+        const reason=signalCode?"maintenance_interrupted":execution.publish===false?"publication_disabled":completed?.reason??null;
+        if (completed ? reason!==null : execution.maintenanceKind === "git" && code !== 0) outputs!.discardGit();
         if (!signalCode && execution.publish !== false) {
           if (execution.lock) await outputs!.publishLocked(execution.lock.keyed);
           else await outputs!.publish();
         }
+        if(completed){gitPublication={state:reason?"discarded":"published",reason};report!.send(completed.stdout);}
         return code;
-      })
-        .finally(async () => { await relay?.stop(); try { await outputs!.cleanup(); } finally { await view!.cleanup(); } });
+      }).catch(error=>{report?.fail(error);throw error;})
+        .finally(async () => { report?.cancel(); await relay?.stop(); try { await outputs!.cleanup(); } finally { await view!.cleanup(); } });
       // The launch settles, freeing its output slot and gate hold, only once no
       // descriptor on the worker's stdio is open here, Bun's own duplicates
       // included (#2863). That waits behind `exited`, never inside it: a caller
@@ -802,9 +997,11 @@ export function createHostBoundary(options: HostBoundaryOptions): HostBoundary {
       execution.signal?.addEventListener("abort", () => kill("SIGKILL"), { once: true });
       // An abort accepted while the launch was awaited still stops the worker.
       if (execution.signal?.aborted) kill("SIGKILL");
-      return retainExecutionAdmission({ stdout: worker.stdout, stderr: worker.stderr, exited, settled, get signalCode() { return signalCode; }, kill }, credential);
+      return retainExecutionAdmission({ stdout: report?.stream ?? worker.stdout, stderr: worker.stderr, exited, settled, get signalCode() { return signalCode; }, get gitPublication(){return gitPublication;}, kill }, credential);
     },
     async runSync(execution) {
+      // Synchronous maintenance holds no writer gate of its own.
+      await preflight("none");
       if (execution.credentials) throw new Error("Credentialed maintenance requires asynchronous execution.");
       if (!isolated()) {
         if (execution.publish === false) throw Error("A discarded read requires the qualified worker boundary");

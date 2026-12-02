@@ -25,10 +25,12 @@ export { attachmentFileSchema, sharedFileMetaSchema } from "./track-schemas.js";
 // ============================================================
 
 import { z } from "zod";
-import { CONVERSATION_LIMITS, LIVE_PERSONA_LIMITS, isThinkingLevel, PILL_LABEL_MAX_CHARS, SESSION_NOT_FOUND, SHARE_MAX_FILES } from "./protocol.js";
-import type { ThinkingLevel, StateRoomObservation } from "./protocol.js";
+import { isMcpTimingServerName } from "./protocol-helpers.js";
+import { CONVERSATION_LIMITS, HOST_STOP_CAUSES, LIVE_PERSONA_LIMITS, isOutputSpeed, isThinkingLevel, PILL_LABEL_MAX_CHARS, SESSION_NOT_FOUND, SHARE_MAX_FILES } from "./protocol.js";
+import type { OutputSpeed, ThinkingLevel, StateRoomObservation } from "./protocol.js";
 
 const thinkingLevelSchema = z.custom<ThinkingLevel>(isThinkingLevel, "Invalid thinking level");
+const outputSpeedSchema = z.custom<OutputSpeed>(isOutputSpeed, "Invalid output speed");
 
 import { ASK_USER_FORM_INPUT_SCHEMA, ASK_USER_FORM_ANSWER_SCHEMA, type AskUserFormNode, type AskUserFormAnswers } from "./tool-contracts/form.js";
 import { BLOCK_SCHEMA } from "./tool-contracts/blocks.js";
@@ -138,6 +140,12 @@ import type {
   ApprovalChannel,
   ClientToolApproval,
   ClientToolDenial,
+  NetworkApprovalOffer,
+  NetworkApprovalScope,
+  NetworkGrantView,
+  ServerNetworkGrants,
+  SessionNetworkGrantsResponse,
+  ToolResolutionExpiryCause,
   ClientActivitySubscribe,
   ClientActivityUnsubscribe,
   ClientLocalExchange,
@@ -181,6 +189,8 @@ import {
 
 /** Cap on one client→server WS frame (must fit a max-attachment chat message). */
 export const MAX_CLIENT_FRAME_BYTES = 12_000_000;
+/** Receipt routing has a small bounded discriminator probe and an independent meter. */
+export const MAX_CLIENT_TURN_RECEIPT_BYTES = 4096;
 /** Cap on a chat message's text (characters). */
 export const MAX_PROMPT_CHARS = 200_000;
 /** Cap on any short id (sessionId, toolUseId, requestId, turnId, providerId). */
@@ -421,6 +431,7 @@ export const clientChatMessageSchema = z
     text: z.string().max(MAX_PROMPT_CHARS),
     sessionId: id.optional(),
     providerId: id.optional(),
+    outputSpeed: outputSpeedSchema.optional(),
     draftId: id.optional(),
     requestId: id.optional(),
     thinkingLevel: thinkingLevelSchema.optional(),
@@ -443,6 +454,42 @@ export const clientChatMessageSchema = z
   .refine(m => !(m.shareId && m.handoff), { message: "A share start cannot also create a handoff" }) satisfies z.ZodType<ClientChatMessage>;
 
 const approvalChannelSchema = z.enum(["card", "voice"]) satisfies z.ZodType<ApprovalChannel>;
+export const networkApprovalScopeSchema = z.enum(["once", "origin", "session"]) satisfies z.ZodType<NetworkApprovalScope>;
+export const toolResolutionExpiryCauseSchema = z.enum(["safety_changed", "turn_ended", "grant_storage_failed", "operation_cancelled"]) satisfies z.ZodType<ToolResolutionExpiryCause>;
+export const networkApprovalOfferSchema = z.looseObject({
+  transport: z.enum(["http", "connect"]),
+  scheme: z.enum(["http", "https", "connect"]),
+  host: z.string().min(1).max(255),
+  port: z.number().int().min(1).max(65535),
+  managedReference: z.boolean().optional(),
+  scopes: z.array(networkApprovalScopeSchema).max(8),
+  suspendedGrant: z.boolean().optional(),
+  classes: z.array(z.string().min(1).max(64)).max(32).optional(),
+}) satisfies z.ZodType<NetworkApprovalOffer>;
+
+export const networkGrantViewSchema = z.looseObject({
+  grantId: id,
+  scope: z.enum(["origin", "session"]),
+  origin: z.string().min(1).max(512).optional(),
+  transport: z.enum(["http", "connect"]).optional(),
+  scheme: z.enum(["http", "https", "connect"]).optional(),
+  host: z.string().min(1).max(255).optional(),
+  port: z.number().int().min(1).max(65535).optional(),
+  grantedClasses: z.array(z.string().min(1).max(64)).max(32),
+  suspended: z.boolean(),
+  createdAt: z.number().int().nonnegative(),
+}) satisfies z.ZodType<NetworkGrantView>;
+
+export const sessionNetworkGrantsResponseSchema = z.looseObject({
+  sessionId: id,
+  grants: z.array(networkGrantViewSchema).max(256),
+}) satisfies z.ZodType<SessionNetworkGrantsResponse>;
+
+export const serverNetworkGrantsSchema = z.looseObject({
+  type: z.literal("network_grants"),
+  sessionId: id,
+  grants: z.array(networkGrantViewSchema).max(256),
+}) satisfies z.ZodType<ServerNetworkGrants>;
 
 export const clientToolApprovalSchema = z.looseObject({
   type: z.literal("tool_approval"),
@@ -470,6 +517,8 @@ export const clientToolApprovalSchema = z.looseObject({
   always: z.boolean().optional(),
   channel: approvalChannelSchema.optional(),
   turnId: id.optional(),
+  revision: id.optional(),
+  networkScope: networkApprovalScopeSchema.optional(),
 }) satisfies z.ZodType<ClientToolApproval>;
 
 export const clientToolDenialSchema = z.looseObject({
@@ -478,6 +527,7 @@ export const clientToolDenialSchema = z.looseObject({
   message: z.string().max(MAX_ANSWER_CHARS),
   channel: approvalChannelSchema.optional(),
   turnId: id.optional(),
+  revision: id.optional(),
 }) satisfies z.ZodType<ClientToolDenial>;
 
 export const clientCancelSchema = z.looseObject({
@@ -768,7 +818,7 @@ export const hygieneMediaReceiptSchema = z.strictObject({
   copySha256: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   undo: z.strictObject({ available: z.boolean(), reason: z.string().max(4096).optional(), path: mediaPath.optional() }),
 }) satisfies z.ZodType<HygieneMediaReceipt>;
-export const hygieneOutcomeSchema = z.strictObject({ version: z.literal(1), status: z.enum(["applying", "fixed", "stale", "refused", "check_failed", "still_detected", "not_detected", "undone", "dismissed", "snoozed", "superseded", "deferred", "kept"]), supersededBy: id.optional(), reason: z.string().max(4096).optional(), code: z.string().max(4096).optional(), undoToken: z.string().regex(/^[a-f0-9]{32}$/).optional(), fieldError: z.strictObject({ field: id, message: z.string().max(4096) }).optional(), media: hygieneMediaReceiptSchema.optional() });
+export const hygieneOutcomeSchema = z.strictObject({ version: z.literal(1), status: z.enum(["applying", "fixed", "stale", "refused", "check_failed", "still_detected", "not_detected", "undone", "dismissed", "snoozed", "superseded", "deferred", "kept"]), supersededBy: id.optional(), reason: z.string().max(4096).optional(), code: z.string().max(4096).optional(), undoToken: z.string().regex(/^[a-f0-9]{32}$/).optional(), fieldError: z.strictObject({ field: id, message: z.string().max(4096) }).optional(), media: hygieneMediaReceiptSchema.optional() }) satisfies z.ZodType<NonNullable<HygieneAction["outcome"]>>;
 export const hygieneActionSchema = z.strictObject({ findingId: id, fingerprint: id, finding: z.record(z.string(), z.unknown()), outcome: hygieneOutcomeSchema.optional() }) satisfies z.ZodType<HygieneAction>;
 export const hygieneReviewStateSchema = z.strictObject({ version: z.literal(1), status: z.enum(["idle", "active", "paused", "complete", "blocked"]), position: inboxSeq, fixed: inboxSeq, dismissed: inboxSeq, snoozed: inboxSeq, pendingActionId: id.optional(), pauseReason: z.strictObject({ kind: z.literal("actions-limit"), retiredActionId: id, retirementReceiptId: id }).optional(), counts: z.strictObject({ eligibleRemaining: inboxSeq, fixed: inboxSeq, dismissed: inboxSeq, snoozed: inboxSeq, nextSnoozeDueAt: z.string().nullable(), informationalNotShown: inboxSeq, kept: inboxSeq.default(0) }).optional(), blocker: z.record(z.string(), z.unknown()).optional(),
   // Additive in #2780: a row stored before these fields parses with their defaults.
@@ -931,8 +981,18 @@ export const clientConversationStopSchema = z.looseObject({
 
 const clientScopeDecisionSchema = z.strictObject({ type: z.literal("scope_decision"), sessionId: id, turnId: id,
   eventId: id, submissionId: id, action: z.enum(["continue", "stop", "readback"]) }) satisfies z.ZodType<import("./protocol.js").ClientScopeDecision>;
+export const clientTurnTimingSchema = z.strictObject({
+  sendToFirstHostFrameMs: z.number().nonnegative(),
+  sendToFirstContentFrameMs: z.number().nonnegative().optional(),
+  lastContentFrameToIdleMs: z.number().nonnegative().optional(),
+  sendToFirstPhaseStatusFrameMs: z.number().nonnegative().optional(),
+}) satisfies z.ZodType<import("./protocol.js").ClientTurnTiming>;
+const clientTurnReceiptSchema = z.strictObject({
+  type: z.literal("client_turn_receipt"), turnId: id, timing: clientTurnTimingSchema,
+}) satisfies z.ZodType<import("./protocol.js").ClientTurnReceipt>;
 export const clientMessageSchema = z.discriminatedUnion("type", [
   clientScopeDecisionSchema,
+  clientTurnReceiptSchema,
   clientRetryTurnSchema,
   clientRetryStatusSchema,
   clientHelloSchema,
@@ -987,7 +1047,7 @@ function utf8ByteLength(text: string): number {
 
 export type ParseFrameResult<T> =
   | { ok: true; message: T }
-  | { ok: false; error: string };
+  | { ok: false; error: string; frameType?: "client_turn_receipt" };
 
 /**
  * Parse + validate one inbound client frame. The single entry point a server
@@ -1020,11 +1080,15 @@ export function parseClientMessage(
   } catch {
     return { ok: false, error: "Frame is not valid JSON" };
   }
+  const frameType = json && typeof json === "object" && (json as { type?: unknown }).type === "client_turn_receipt"
+    ? { frameType: "client_turn_receipt" as const } : {};
+  if (frameType.frameType && utf8ByteLength(text) > MAX_CLIENT_TURN_RECEIPT_BYTES)
+    return { ok: false, error: `Receipt exceeds ${MAX_CLIENT_TURN_RECEIPT_BYTES} bytes`, ...frameType };
   // Bun's JSON.parse is iterative, so a 500k-deep document parses fine and
   // only explodes later when something re-serializes it (unknown keys are
   // RETAINED by looseObject, so depth survives the boundary).
   if (exceedsDepth(json, MAX_JSON_DEPTH)) {
-    return { ok: false, error: `Frame nesting exceeds ${MAX_JSON_DEPTH} levels` };
+    return { ok: false, error: `Frame nesting exceeds ${MAX_JSON_DEPTH} levels`, ...frameType };
   }
   const parsed = clientMessageSchema.safeParse(json);
   if (!parsed.success) {
@@ -1035,6 +1099,7 @@ export function parseClientMessage(
     return {
       ok: false,
       error: `Invalid frame${first ? `: ${where} ${first.message}` : ""}`,
+      ...frameType,
     };
   }
   return { ok: true, message: parsed.data as ClientMessage };
@@ -1125,11 +1190,12 @@ export const turnBudgetReceiptSchema = z.looseObject({
 
 const scopeAmount = z.number().finite().nonnegative();
 export const turnScopeSummarySchema = z.looseObject({
+  indexBytes: scopeAmount.nullable().optional(), indexLimitBytes: scopeAmount.optional(),
   policySource: z.enum(["policy", "default"]),
   limits: z.looseObject({ files_changed: scopeAmount, minutes: scopeAmount, tool_calls: scopeAmount, turn_bytes: scopeAmount }),
   hardTimeoutMs: scopeAmount, calls: scopeAmount, minutes: scopeAmount, changedPaths: scopeAmount.nullable(), observedBytes: scopeAmount.nullable(),
   coverage: z.enum(["observed_versions", "partial"]), observedAt: scopeAmount,
-  receipts: z.array(z.looseObject({ eventId: id, dimension: z.enum(["files_changed", "minutes", "tool_calls", "turn_bytes", "free_space_floor"]),
+  receipts: z.array(z.looseObject({ measurement: z.literal("unknown").optional(), result: z.literal("index_capacity").optional(), eventId: id, dimension: z.enum(["files_changed", "minutes", "tool_calls", "turn_bytes", "free_space_floor"]),
     count: scopeAmount, cap: scopeAmount, overshoot: scopeAmount, newCap: scopeAmount.optional(), observedAt: scopeAmount, frozen: z.boolean(),
     state: z.enum(["paused", "continued", "stopped", "voice_stopped", "ended_before_answer"]), submissionId: id.optional(), reason: z.string().optional() })),
 }) satisfies z.ZodType<import("./protocol.js").TurnScopeSummary>;
@@ -1376,6 +1442,8 @@ export const serverToolResultSchema = z.looseObject({
   toolUseId: z.string().max(MAX_ID_CHARS),
   output: z.string(),
   isError: z.boolean(),
+  // Display-only (#4565): an unreadable cause drops, the result stays.
+  hostStop: z.enum(HOST_STOP_CAUSES).optional().catch(undefined),
   ...sessionScoped,
 }) satisfies z.ZodType<ServerToolResult>;
 
@@ -1400,6 +1468,9 @@ export const serverToolApprovalRequestSchema = z.looseObject({
   kind: z.enum(["tool", "command", "policy", "actor"]).optional(),
   rememberable: z.boolean().optional(),
   display: approvalDisplaySchema.optional().catch(undefined),
+  revision: z.string().max(MAX_ID_CHARS).optional().catch(undefined),
+  origin: z.string().max(512).optional().catch(undefined),
+  network: networkApprovalOfferSchema.optional().catch(undefined),
   ...sessionScoped,
 }) satisfies z.ZodType<ServerToolApprovalRequest>;
 
@@ -1449,6 +1520,7 @@ export const serverErrorSchema = z.looseObject({
 }) satisfies z.ZodType<ServerError>;
 
 export const serverStatusSchema = z.looseObject({
+  hostTurnComplete: z.literal(true).optional(),
   type: z.literal("status"),
   status: z.enum(["thinking", "tool_executing", "idle", "cancelled", "queued"]),
   detail: z.string().optional(),
@@ -1468,7 +1540,7 @@ export const sessionWorkerProfileSchema = z.object({
   actualProfile: z.enum(["governed", "strict"]).optional(),
   origin: z.enum(["interactive", "voice"]),
   limits: z.array(z.object({ name: z.string(), value: z.string(), onHit: z.string().optional() })),
-});
+}) satisfies z.ZodType<import("./protocol.js").SessionWorkerProfile>;
 
 export const serverSessionInfoSchema = z.looseObject({
   type: z.literal("session_info"),
@@ -1570,6 +1642,10 @@ export const serverMaskRequestSchema = z.looseObject({
   ...sessionScoped,
 }) satisfies z.ZodType<ServerMaskRequest>;
 
+const aliasScan = z.object({ scans: z.number().int().nonnegative(), entries: z.number().int().nonnegative() });
+const queueAhead = z.object({ count: z.number().int().nonnegative(), kinds: z.array(z.enum(["begin", "finish", "tool", "periodic", "scope", "refresh", "worktree", "memory"])).max(8) });
+const hostLoadSample = z.object({ load1: z.number().nonnegative().optional(), cpuCount: z.number().int().positive().optional() });
+
 export const serverMarkupRequestSchema = z.looseObject({
   type: z.literal("markup_request"),
   requestId: z.string().max(MAX_ID_CHARS),
@@ -1621,10 +1697,23 @@ const activitySpanEventSchema = z.looseObject({
 }) satisfies z.ZodType<ActivitySpanEvent>;
 
 const activityTurnLifecycleSchema = z.looseObject({
+  stoppedTime: z.object({ totalMs: z.number().nonnegative(), intervals: z.number().int().nonnegative(),
+    sharedHolds: z.number().int().nonnegative(), openHolds: z.number().int().nonnegative(),
+    inferenceMs: z.number().nonnegative(), noInferenceMs: z.number().nonnegative(), unknownMs: z.number().nonnegative() }).optional(),
+  admissionLoad: z.object({ atDequeue: hostLoadSample.optional(), atBackendStart: hostLoadSample.optional(),
+    eventLoopMaxMs: z.number().nonnegative().optional(), eventLoopP99Ms: z.number().nonnegative().optional() }).optional(),
+  holds: z.array(z.looseObject({ holdId: id, cause: z.enum(["begin", "finish", "tool", "periodic", "scope"]), causeTurnId: id.nullable(),
+    toolUseId: id.optional(), requestedAt: z.number(), stoppedAt: z.number().nullable(), resumedAt: z.number().nullable(),
+    changedPaths: z.number().nonnegative().nullable(), otherTurnsStopped: z.number().nonnegative(), inferenceInFlight: z.boolean().nullable() })).optional(),
+  packageVersion: z.string().optional(), buildRevision: z.string().regex(/^[A-Za-z0-9._+-]{1,64}$/).optional(),
+  runtimeVersion: z.string().optional(), recorderSettledAt: z.number().nullable().optional(), idleEmittedAt: z.number().nullable().optional(),
+  clientTiming: z.looseObject(clientTurnTimingSchema.shape).optional(),
+  clientTimingUnavailable: z.literal("invalid_receipt").optional(),
   hostEvents: z.array(z.looseObject({principalId: id, kind: z.enum(["turn_cancelled", "ask_user_cancelled", "principal_revoked", "follow_up"]), observedAt: z.number()})),
   skippedPhases: z.array(z.enum(["governed", "budget", "journal"])),
   lifecycleId: id, turnId: id, sessionId: id.nullable(), backendRunId: id.nullable(),
   acceptedAt: z.number(),
+  queuedAt: z.number().optional(),
   dequeuedAt: z.number().nullable(),
   governedStartedAt: z.number().nullable(),
   governedAcquiredAt: z.number().nullable(),
@@ -1633,6 +1722,11 @@ const activityTurnLifecycleSchema = z.looseObject({
   journalStartedAt: z.number().nullable(),
   journalBeganAt: z.number().nullable(),
   backendInvokedAt: z.number().nullable(),
+  firstRelayRequestAt: z.number().nullable().optional(),
+  backendEvidenceOmitted: z.number().int().nonnegative().optional(),
+  backendMcpInit: z.array(z.object({ name: z.string().max(48), status: z.enum(["connected", "failed", "needs-auth", "pending", "disabled", "other"]),
+    source: z.enum(["sdk", "plugin", "user", "project", "local", "dynamic", "managed", "enterprise", "claudeai", "agent", "other"]) }).refine(entry => isMcpTimingServerName(entry.name, entry.source))).max(8).optional(),
+  backendMissingEvidence: z.array(z.string()).optional(),
   firstFrameAt: z.number().nullable(),
   failureObservedAt: z.number().nullable(),
   endedAt: z.number().nullable(),
@@ -1643,8 +1737,13 @@ const activityTurnLifecycleSchema = z.looseObject({
   budgetAdmissionMs: z.number().nullable(),
   journalBeginMs: z.number().nullable(),
   backendStartupMs: z.number().nullable(),
-  subPhases: z.array(z.looseObject({ phase: z.enum(["governed", "journal"]), name: z.string(), startedAt: z.number(),
+  subPhases: z.array(z.looseObject({ queueAhead: queueAhead.optional(), aliasScan: aliasScan.optional(), phase: z.enum(["governed", "journal"]), name: z.string(), startedAt: z.number(),
     endedAt: z.number().nullable(), elapsedMs: z.number().nullable() })).optional(),
+  openSubPhases: z.array(z.looseObject({ aliasScan: aliasScan.optional(), queueAhead: queueAhead.optional(), phase: z.string(), name: z.string(), startedAt: z.number(),
+    endedAt: z.number().nullable(), elapsedMs: z.number().nullable(), pending: z.boolean().optional(),
+    indexSettle: z.object({ queuedPaths: z.number().int().nonnegative(), updates: z.number().int().nonnegative(),
+      firstAlreadyRunning: z.boolean(), updateMs: z.number().nonnegative(), lastOutcome: z.enum(["complete", "failed", "index_capacity", "cancelled"]).nullable() }).optional(),
+    timeBase: z.literal("worker").optional(), workerElapsedMs: z.number().nonnegative().optional() })).optional(),
   outcome: z.enum(["success", "error", "timeout", "cancelled", "denied", "interrupted"]).nullable(), reason: z.string().nullable(),
 });
 
@@ -2026,7 +2125,12 @@ export const conversationLimitsSchema = z.looseObject({
   maxConversationsPerConnection: limitValue,
 }) satisfies z.ZodType<ConversationLimits>;
 
-export const dialogueEvidenceSchema = z.discriminatedUnion("kind", [
+/**
+ * The union `dialogueEvidenceSchema` refines. It stays unexported so the
+ * published type remains `ZodType<DialogueEvidence>`; its parity with that
+ * type is asserted where it is declared (#4896).
+ */
+const dialogueEvidenceUnion = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("voice"), conversationId: id, epoch: conversationEpoch, providerId: id, model:z.string().max(256).optional(),api:z.string().max(256).optional(),
     event: z.discriminatedUnion("kind", [
       z.object({kind:z.literal("input_fragment"),utteranceId:id,sequence:conversationSequence,text:z.string().max(2000),interval:conversationIntervalSchema.transform(i=>({startMs:i.startMs,endMs:i.endMs})).optional(),finalization:z.enum(["interim","final","unknown"]),certainty:z.enum(["known","unknown"]),confidence:z.number().min(0).max(1).optional(),origin:z.enum(["user","assistant","unknown"])}),
@@ -2038,7 +2142,17 @@ export const dialogueEvidenceSchema = z.discriminatedUnion("kind", [
     .refine(e => e.endedAt >= e.startedAt, "A conversation cannot end before it started"),
   z.object({ kind: z.literal("request"), turnId: id, requestId: id.optional() }),
   z.object({ kind: z.literal("backend"), turnId: id, start: conversationSequence, end: conversationSequence, digest: z.string().regex(/^[a-f0-9]{64}$/), text: z.string().max(2000) }),
-]).refine(e => e.kind !== "voice" || (e.event.kind === "input_fragment" ? (e.event.certainty === "known") === (e.event.confidence !== undefined)
+]);
+/** `true` only when both types are the same, so a key one of them adds or drops makes it `false`. */
+type SameType<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2)
+  ? (<T>() => T extends B ? 1 : 2) extends (<T>() => T extends A ? 1 : 2) ? true : false : false;
+type Assert<T extends true> = T;
+/**
+ * Fails `tsc --noEmit` unless the union is exactly `DialogueEvidence`. The
+ * cast below hides it from the schema parity map (#4896).
+ */
+type _DialogueEvidenceParity = Assert<SameType<z.infer<typeof dialogueEvidenceUnion>, DialogueEvidence>>;
+export const dialogueEvidenceSchema = dialogueEvidenceUnion.refine(e => e.kind !== "voice" || (e.event.kind === "input_fragment" ? (e.event.certainty === "known") === (e.event.confidence !== undefined)
   : e.event.kind !== "unassigned_input_fragment" || !!e.event.sessionInterval !== !!e.event.timing), "Invalid dialogue evidence certainty or timing") as z.ZodType<DialogueEvidence>;
 export const dialogueRecordSchema = z.object({ sequence: conversationEpoch, identity: z.string().min(1).max(2048), evidence: dialogueEvidenceSchema }) satisfies z.ZodType<DialogueRecord>;
 export const dialoguePageSchema = z.object({ cursor:z.string().max(2048).optional(), ownerId: id, sessionId: id.optional(), generation: conversationEpoch,
@@ -2104,6 +2218,9 @@ export const serverToolResolutionSchema = z.looseObject({
   outcome: z.enum(["granted", "denied", "expired", "unknown"]),
   channel: approvalChannelSchema.optional().catch(undefined),
   reason: z.string().max(500).optional(),
+  expiryCause: toolResolutionExpiryCauseSchema.optional().catch(undefined),
+  networkScope: networkApprovalScopeSchema.optional().catch(undefined),
+  grantedByGrant: z.boolean().optional().catch(undefined),
   ...sessionScoped,
 }) satisfies z.ZodType<ServerToolResolution>;
 
@@ -2173,7 +2290,7 @@ const serverScopeDecisionReceiptSchema = z.looseObject({ type: z.literal("scope_
   state: z.enum(["accepted", "pending", "answered_elsewhere", "ended_before_answer", "refused", "failed"]), reason: z.string().optional() }) satisfies z.ZodType<import("./protocol.js").ServerScopeDecisionReceipt>;
 export const serverTurnJournalSchema = z.looseObject({
   type: z.literal("turn_journal"), sessionId: id, turnId: id, journal: turnJournalSummarySchema,
-});
+}) satisfies z.ZodType<import("./protocol.js").ServerTurnJournal>;
 
 export const serverMessageSchema = z.discriminatedUnion("type", [
   serverScopeDecisionReceiptSchema,
@@ -2224,6 +2341,7 @@ export const serverMessageSchema = z.discriminatedUnion("type", [
   serverConversationOutputSchema,
   serverConversationPermissionSchema,
   serverLiveSettingsSchema,
+  serverNetworkGrantsSchema,
 ]) satisfies z.ZodType<ServerMessage>;
 
 /**

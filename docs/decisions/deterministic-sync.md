@@ -171,6 +171,12 @@ Accepted pair decisions, by true label: same-fact 36 of 42, distinct 42 of
 cleared its line was harmful, meaning none dropped a passage that should have
 been kept.
 
+The judge's cost inside a whole sync is timed separately:
+`bun scripts/measure-sync-run.ts --repeat 20` runs the real `brain sync run`,
+keyless and with the judge off, over the four states it meets most (nothing to
+do, local edits only, two clones editing different files, two clones editing
+the same note) and prints each one's p50 and p95 wall time and per-step p50.
+
 ## What it says
 
 - **At these lines, Jev is safe to act on.** Every decision that cleared its
@@ -257,7 +263,7 @@ whole deterministic sync, including retries after a rejected push.
 
 A stopped rebase is aborted and the original HEAD and operation state checked
 before the existing merge path runs (`mergeOriginMain`,
-`packages/core/src/lib/sync/pull.ts:170-220`). Thus the resolver still sees
+`packages/core/src/lib/sync/pull.ts:200-266`). Thus the resolver still sees
 local OURS and remote THEIRS, rather than the reversed rebase stages. Pending
 merge/index state is handled before any attempt; #328 may conclude a
 sync-owned cache-only merge first. An existing rebase/apply operation is

@@ -29,14 +29,24 @@ public design or its fixtures. Fictional examples use the Odysseus world.
   their own event, never a complete history. Owner review transport and its
   mutation capability remain disabled by this foundation.
 - Tool ingestion collects input and output signals independently (`inputTaintSignals`,
-  `packages/ui-server/src/activity/ingestion-taint.ts:155`;
-  `outputTaintSignals`, `packages/ui-server/src/activity/ingestion-taint.ts:178`).
+  `packages/ui-server/src/activity/ingestion-taint.ts:164-184`;
+  `outputTaintSignals`, `packages/ui-server/src/activity/ingestion-taint.ts:244-377`).
   Workspace paths taint regardless of repository ownership. Awaited backend
-  hooks commit before tool dispatch/result delivery; display frames alone
-  never prove finalized delivery or complete coverage.
+  hooks commit before tool dispatch/result delivery. Normal Claude collection
+  uses the SDK PostToolUse structured tool_response; collector readiness disables
+  the display recorder fallback. That fallback treats display filenames literally,
+  checks adjacent-line joins for marks, and retains unknown coverage for all
+  nonempty text because filename boundaries are unverified. Display frames alone
+  never prove finalized delivery or complete coverage. Pi's shipped search
+  preserves filename boundaries with GNU grep's NUL filename separator and a
+  retained visible colon. New result data can therefore name POSIX filenames
+  containing newlines without inventing separate paths. Older unframed text
+  remains restrictive. This changes tool result data, not the provider-facing
+  tool definition or any previously delivered provider history.
 - The turn proxy records each admitted non-provider connection and terminal
   exposure observation (`prepareTurnEgress`,
   `packages/ui-server/src/brain/turn-egress.ts:94-389`). Relay admissions join
+
   this proxy's submitted terminal observations and its own announced session
   binding before reading fresh safety (`settleTurnSessionBinding`,
   `packages/ui-server/src/ws/bridge-session-binding.ts:15-32`), without excluding
@@ -323,7 +333,7 @@ Attach to the exact tool/message entry only with authoritative correlation;
 otherwise use a separate turn-scoped network event, without blaming the nearest
 message. Examples of accessible names are **Safety restrictions: 2 unresolved
 triggers** and **Marked safe by you: show details**. Reuse the kit's icon map
-(`ICONS`, `packages/ui-kit/src/primitives/Icon.tsx:145-207`).
+(`ICONS`, `packages/ui-kit/src/primitives/Icon.tsx:151-213`).
 
 The transcript uses a compact safety notice, not an assistant-generated message
 or modal interruption. It records every new trigger even when another trigger
@@ -375,6 +385,11 @@ A mid-turn human clear changes only later admissions; already
 denied, approved or in-flight operations are not replayed automatically. Stale
 pending approval cards are withdrawn/expired through the existing coordinator
 before a covered operation is retried, with a visible terminal receipt.
+Under the [#4966 ruling](../decisions/session-safety-reviews.md#stable-tainted-network-cards-and-session-scoped-grants-4966-3595),
+`toolName: "Network"` taint cards instead stay open across further occurrences
+of already-shown classes and update in place with a new `revision` and arming
+window when a new class arrives; outward, policy, actor and ordinary tool cards
+keep strict withdrawal unchanged.
 
 Keep all historical egress/approval decisions, journal taint attribution and
 policy hashes as facts at their original times. UI security annotations and

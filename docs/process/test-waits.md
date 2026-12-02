@@ -109,7 +109,7 @@ any reclassification and its mutation receipts.
 
 | Source / assertion | Attributed role and retained proof | Completion control / native boundary |
 | --- | --- | --- |
-| `private-index-cache.test.ts`, idle expiry and active-base skip | Registered idle timers, armed and delivered while a turn holds the base; expiry still applies once the turn finishes | `privateIndexClock` owns only the cache's timers and `Date.now`. Checkpoints, files and the held delta stay native. |
+| `private-index-cache.test.ts`, idle expiry and active-base skip | Registered idle timers, armed and delivered while a turn holds the base; expiry still applies once the turn finishes | `privateIndexClock` is passed to the cache as its `now` and `timers` options; nothing global is replaced. Checkpoints, files and the held delta stay native. |
 | Same file, advance/close ordering | The advance holds the base's queue before a turn arrives; close stops a delta or run that has actually started | The bench's `entered`/`running` signals replace 50–100 ms sleeps. Dropping either await reorders the outcome. |
 | `reference-source.test.ts` and `reference-tools.test.ts`, admission, eviction and exposure ordering | Each step starts after the scripted fetch, admission or held pool call it depends on; a cancelled fetch's reservation is released only after its teardown | Conditions on the scripted transport and pool replace 5–20 ms sleeps. A held teardown barrier replaces the 30 ms `settleDelayMs` latency. The collaborators are in memory, so one macrotask turn runs all work up to the held barrier. |
 | `application-index-timing.test.ts`, deferred index update | Twenty writes return before a slow index update; one targeted update covers them | The update is held until the writes are measured, instead of sleeping 1500 ms. On a route where a write waits for it, each update still takes 1500 ms and the median assertion fails. |
@@ -318,7 +318,7 @@ be added to these windows.
 
 For real IME start and commit, input also arms the **800 ms host debounce**
 (`SAVE_DELAY_MS`, `packages/ui-react/src/lib/draft-client.ts:36-38`;
-`schedule`, `packages/ui-react/src/lib/draft-client.ts:80-84`). The native horizon
+`schedule`, `packages/ui-react/src/lib/draft-client.ts:101-105`). The native horizon
 is 1000 ms: that 800 ms opportunity plus 200 ms (25%) dispatch/IO/render headroom
 and the original two frames. The parallel 250 ms device debounce is inside this
 horizon. The final exact committed draft still has to reach the host. Returning
@@ -1801,8 +1801,8 @@ intact. Extra same-stack registrations fail the ownership assertion; numeric
 matching or callback text is insufficient (`installReceiptWatchdogObserver`,
 `packages/ui-react/tests/fixtures/receipt-watchdog-observer.ts:2-88`). The actual
 manager arms after send and later probes liveness before asking for the same
-submission (`send`, `packages/ui-react/src/lib/answer-delivery/manager.ts:325-340`;
-`armWatchdog`, `packages/ui-react/src/lib/answer-delivery/manager.ts:248-258`).
+submission (`send`, `packages/ui-react/src/lib/answer-delivery/manager.ts:335-467`;
+`armWatchdog`, `packages/ui-react/src/lib/answer-delivery/manager.ts:258-268`).
 
 The candidate checks the independently required 5000 ms registration before
 pausing at its actual deadline minus one millisecond. It observes no callback,

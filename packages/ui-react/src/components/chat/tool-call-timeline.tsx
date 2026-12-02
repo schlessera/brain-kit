@@ -2,7 +2,7 @@ import { PolicyChangeCard } from "./policy-change-card.js";
 import { ToolSafetyIndicator } from "./safety-indicator.js";
 import { useBrainUiRoot } from "../../root-context.js";
 import { TextButton } from "@schlessera/brain-ui-kit";
-import { useState, useEffect, useRef, type CSSProperties } from "react";
+import { memo, useMemo, useState, useEffect, useRef, type CSSProperties } from "react";
 import {
   Check,
   X,
@@ -10,7 +10,7 @@ import {
   ChevronDown,
   ChevronRight,
   FileText,
-} from "lucide-react";
+} from "../icons.js";
 import { awaitsDecision, useChatStore, type ToolCall } from "../../stores/chat-store.js";
 import { restoredApprovalWord } from "../../lib/restored-approvals.js";
 import { cn } from "../../lib/utils.js";
@@ -18,6 +18,7 @@ import { motion, AnimatePresence, useReducedMotion } from "framer-motion";
 import { getToolLabel, getTouchedFile, formatTokenCount } from "./tool-views.js";
 import { formatDuration } from "../../lib/duration.js";
 import { registerBuiltinRenderers, GENERIC_RENDERER } from "./renderers/index.js";
+import { linkToolView } from "./renderers/payload-cache.js";
 import type { ToolRenderer } from "@schlessera/brain-ui-sdk/client";
 import { useShallow } from "zustand/react/shallow";
 import { ToolPermissionCard } from "./tool-permission-card.js";
@@ -27,6 +28,7 @@ import { useUIStore } from "../../stores/ui-store.js";
 import { useNow } from "../../hooks/use-now.js";
 import { SpanStatusDot } from "../activity/span-bits.js";
 import { CopyButton, EnclosingCopyControl } from "./copy-button.js";
+import { clockTime } from "../../lib/format-time.js";
 
 // Sessions that predate backend stamping (old servers, cleared stores) scope
 // to the shipped default backend.
@@ -80,7 +82,7 @@ export function ToolCallTimeline({
         toolCalls={toolCalls}
         backendId={backendId}
         onExpand={() => setCollapsed(false)}
-      /><ToolSafetyIndicator turnId={turnId} toolIds={toolCalls.map(t=>t.id)}/></div>
+      /><ToolSafetyIndicator turnId={turnId} toolCalls={toolCalls}/></div>
     );
   }
 
@@ -90,9 +92,9 @@ export function ToolCallTimeline({
         <TextButton tone="meta" label="Hide steps" glyph={<ChevronDown />} onClick={() => setCollapsed(true)} style={{ marginBottom: 4 }} />
       )}
       <div className="relative ml-1 border-l-2 border-border/40 pl-4 space-y-1.5">
-        {toolCalls.map((tool) => (
+        {toolCalls.map((tool, index) => (
           <ToolCallEntry
-            key={tool.id}
+            key={toolCalls.findIndex((t) => t.id === tool.id) === index ? `id:${tool.id}` : `repeat:${index}:${tool.id}`}
             toolCall={tool}
             backendId={backendId}
             onApproval={onApproval}
@@ -128,7 +130,7 @@ export function ToolCallTimelineCell({
       marginTop: first ? undefined : 0,
       marginBottom: toolIndex === toolCalls.length - 1 ? undefined : 0,
     }}>
-      {first && effectiveCollapsed && <div className="flex min-w-0 items-center"><TimelineSummaryRow toolCalls={toolCalls} backendId={backendId} onExpand={onExpand} /><ToolSafetyIndicator turnId={turnId} toolIds={toolCalls.map(t=>t.id)}/></div>}
+      {first && effectiveCollapsed && <div className="flex min-w-0 items-center"><TimelineSummaryRow toolCalls={toolCalls} backendId={backendId} onExpand={onExpand} /><ToolSafetyIndicator turnId={turnId} toolCalls={toolCalls}/></div>}
       {first && !effectiveCollapsed && !live && !hasPending && (
         <TextButton tone="meta" label="Hide steps" glyph={<ChevronDown />} onClick={onCollapse} style={{ marginBottom: 4 }} />
       )}
@@ -204,7 +206,12 @@ type EntryProps = {
   turnId?: string;
 };
 
-function ToolCallEntry(props: EntryProps) {
+/**
+ * Memoized (#4748): the store keeps a tool call's object identity until that
+ * call changes, and the other props are stable, so a frame that only grows
+ * the answer's text re-renders no completed row.
+ */
+const ToolCallEntry = memo(function ToolCallEntry(props: EntryProps) {
   const { toolCall } = props;
   // Above the boundary: a caught throw remounts the row, and the row a user
   // just opened should stay open in its generic view.
@@ -235,7 +242,7 @@ function ToolCallEntry(props: EntryProps) {
       )}
     </ToolRendererBoundary>
   );
-}
+});
 
 function ToolCallEntryView({
   toolCall,
@@ -253,13 +260,17 @@ function ToolCallEntryView({
   // span itself (a stable reference) rather than a derived timing object
   // keeps every other entry from re-rendering on every activity delta.
   const span = useActivityStore((s) => spanForTool(s, toolCall.id));
-  const timed: ToolCall = span
-    ? {
+  // Memoized with its source, so a re-render that changed nothing hands the
+  // renderer the same object; linked, so a payload parsed for the header is
+  // the one the expanded output reads from the store object.
+  const timed: ToolCall = useMemo(() => span
+    ? linkToolView({
         ...toolCall,
         startedAt: span.waitUntil ?? span.startedAt,
         ...(span.endedAt !== undefined ? { endedAt: span.endedAt } : {}),
-      }
-    : toolCall;
+      }, toolCall)
+    : toolCall, [toolCall, span]);
+  const ownCall = useMemo(() => [toolCall], [toolCall]);
   // Resolve the renderer for this tool (backend-scoped exact -> global exact ->
   // shape-sniffing predicate). Falls back to the generic renderer.
   const renderer: ToolRenderer = fallback
@@ -284,7 +295,7 @@ function ToolCallEntryView({
   const Input = renderer.Input;
   const Output = renderer.Output;
 
-  if (toolCall.policyChange) return <div data-tool-call={toolCall.id}><ToolSafetyIndicator turnId={turnId} toolIds={[toolCall.id]}/><PolicyChangeCard toolCall={toolCall} onApproval={onApproval} /></div>;
+  if (toolCall.policyChange) return <div data-tool-call={toolCall.id}><ToolSafetyIndicator turnId={turnId} toolCalls={ownCall}/><PolicyChangeCard toolCall={toolCall} onApproval={onApproval} /></div>;
   return (
     <div className="relative" data-tool-call={toolCall.id}>
       {/* Timeline dot: a bare mark with no content, so it takes the MARK
@@ -357,7 +368,7 @@ function ToolCallEntryView({
           )}
         </span>
       </button>
-      <ToolSafetyIndicator turnId={turnId} toolIds={[toolCall.id]}/>
+      <ToolSafetyIndicator turnId={turnId} toolCalls={ownCall}/>
       </div>
 
       {/* Why a restored card is read-only (D52 §4 R3), on its own line so the
@@ -371,7 +382,7 @@ function ToolCallEntryView({
         </p>
       )}
 
-      {toolCall.voicePermission?.word && <p data-voice-permission-receipt="" className="px-2 text-xs text-foreground">{toolCall.voicePermission.word}{toolCall.voicePermission.heardAt && <span> · heard “brain, stop” · {new Date(toolCall.voicePermission.heardAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>}</p>}
+      {toolCall.voicePermission?.word && <p data-voice-permission-receipt="" className="px-2 text-xs text-foreground">{toolCall.voicePermission.word}{toolCall.voicePermission.heardAt && <span> · heard “brain, stop” · {clockTime(toolCall.voicePermission.heardAt)}</span>}</p>}
 
       {/* Live subagent state for tool fan-outs, fed by the activity stream. */}
       {renderer.subagentRows && <SubagentEntryRows agentToolUseId={toolCall.id} />}

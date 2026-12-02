@@ -35,6 +35,7 @@
  */
 
 import type {
+  ActivityTurnLifecycle,
   AskUserAnnotation,
   AskUserListSpec,
   AskUserRankSpec,
@@ -106,15 +107,54 @@ export interface BackendCapabilities {
    * before it retires anything.
    */
   historyRemoval?: boolean;
+  /**
+   * Serves `outputSpeed: "fast"` (#4310). Absent or false: the host refuses a
+   * fast session for this backend before it starts, with
+   * `fast_output_unavailable`, instead of running it at standard speed.
+   */
+  fastOutput?: boolean;
 }
 
 export type PermissionDecision =
-  | { behavior: "allow"; updatedInput?: Record<string, unknown>; always?: boolean }
+  | { behavior: "allow"; updatedInput?: Record<string, unknown>; always?: boolean; networkScope?: import("../protocol.js").NetworkApprovalScope; grantedByGrant?: boolean }
   | { behavior: "deny"; message: string };
+
+/** @internal Host-only live update / expiry / grant-commit controller for Network taint cards (#4966, #3595). */
+export interface NetworkCardController {
+  /** Aborts when the waiting connection closes, expiring the card with `operation_cancelled`. */
+  readonly signal?: AbortSignal;
+  /** Re-evaluates what a safety or trust change means for this pending Network taint card. */
+  evaluateChange():
+    | "noop"
+    | { action: "update"; revision: string; description: string; network?: import("../protocol.js").NetworkApprovalOffer }
+    | { action: "withdraw"; reason: string }
+    | { action: "settle_allowed"; reason: string };
+  /** Final synchronous revalidation before settling a reply. */
+  revalidate(expectedRevision?: string): string | null;
+  /** Host-side grant persistence and sibling settlement for a chosen network scope (#3595). */
+  commitScope?(
+    scope: import("../protocol.js").NetworkApprovalScope | undefined,
+    principalId: string,
+    stillClaimed?: () => boolean
+  ): Promise<
+    | {
+        ok: true;
+        scope?: import("../protocol.js").NetworkApprovalScope;
+        grantedByGrant?: boolean;
+        onSettled?: () => void;
+        onAborted?: () => Promise<void> | void;
+      }
+    | { ok: false; reason: string; cause: "grant_storage_failed" | "safety_changed" | "operation_cancelled" }
+  >;
+  /** Called synchronously when this card is settled by a sibling or standing grant. */
+  onGrantedByGrant?(scope: import("../protocol.js").NetworkApprovalScope | undefined, grantedClasses?: readonly string[]): void;
+}
 
 export interface PermissionRequest {
   /** @internal Host snapshot for withdrawing stale cards; never client authority. */
   admissionSnapshot?: import("./admission-safety.js").AdmissionSafetySnapshot;
+  /** @internal Host-only live controller for Network taint cards (#4966, #3595). */
+  networkCard?: NetworkCardController;
   toolUseId: string;
   toolName: string;
   input: Record<string, unknown>;
@@ -144,6 +184,12 @@ export interface PermissionRequest {
    * never authority.
    */
   display?: import("../protocol.js").ApprovalDisplay;
+  /** Card revision hash for in-place Network card updates (#4966). */
+  revision?: string;
+  /** Canonical origin grouping key (`[managed:]scheme://host:port`, #4966). */
+  origin?: string;
+  /** Host-advertised scopes and destination tuple for a tainted Network card (#3595). */
+  network?: import("../protocol.js").NetworkApprovalOffer;
 }
 
 export interface AskUserResult {
@@ -167,6 +213,80 @@ export interface LocationFix {
   timestamp: number;
 }
 
+/** Synchronous final host check, run before an allowance becomes usable. */
+export type InputSafetyAdmissionCheck = () => string | null;
+/** Host-only single-use dispatch handoff; never serialized to workers. */
+export interface InputSafetyDispatchTicket {
+  commit(validate?: InputSafetyAdmissionCheck): void;
+  cancel(): Promise<void>;
+}
+
+/** @experimental Backend toolkit; may change before 1.0. Inputs of {@link admitToolDispatch}. */
+export interface ToolDispatchAdmission {
+  /** The bridge's `inputSafety`; absent on a host without one. */
+  inputSafety: BackendBridge["inputSafety"] | undefined;
+  toolUseId: string;
+  /** The call site's synchronous check: a refusal reason, or `null`. It may throw. */
+  validate: InputSafetyAdmissionCheck;
+  /** The safety recordings still pending for this call, read afresh at each wait. */
+  pending: () => Iterable<Promise<unknown>>;
+  /** False where the call does not dispatch yet and a later admission step
+   * takes its ticket (a Pi `bash` permission): no ticket, no `allowed`. */
+  dispatchesNow: boolean;
+  /** The call site's exposure step (publishing a grant), run synchronously
+   * right after `commit`, with no await in between. It cannot be async: the
+   * type admits no promise. A throw propagates and the committed ticket is
+   * not cancelled. */
+  expose?: () => undefined;
+}
+
+/**
+ * @experimental Backend toolkit; may change before 1.0.
+ *
+ * The host's final admission of one tool call, the last step before the
+ * backend lets it run: wait for pending safety recordings, validate, take a
+ * dispatch ticket (on a host without tickets, `allowed` with the validator),
+ * wait again, validate again, `commit(validate)`, then `expose`. When any step
+ * before the exposure throws, the ticket is cancelled and the error rethrown;
+ * how the refusal is recorded (`refused`, a deny answer) stays with the call
+ * site. A refusal reason is thrown as an `Error` carrying it.
+ */
+export async function admitToolDispatch(admission: ToolDispatchAdmission): Promise<void> {
+  const { inputSafety, toolUseId, validate, pending, dispatchesNow } = admission;
+  const check = () => { const refusal = validate(); if (refusal) throw new Error(refusal); };
+  let ticket: InputSafetyDispatchTicket | undefined;
+  try {
+    for (const recording of pending()) await recording;
+    check();
+    if (dispatchesNow) {
+      ticket = inputSafety?.prepareDispatch ? await inputSafety.prepareDispatch(toolUseId) : undefined;
+      if (!ticket) await inputSafety?.allowed?.(toolUseId, validate);
+    }
+    for (const recording of pending()) await recording;
+    check();
+    ticket?.commit(validate);
+  } catch (error) {
+    try { await ticket?.cancel(); } catch { /* The call site's refusal still denies dispatch. */ }
+    throw error;
+  }
+  admission.expose?.();
+}
+
+/** Host-owned causal view factory for an exact logical tool call. Never a grant. */
+export type InputSafetyAdmissionView = (
+  toolUseId: string,
+  toolName: string,
+  safety: import("./admission-safety.js").AdmissionSafety,
+) => import("./admission-safety.js").AdmissionSafety;
+
+/** Host-only collection status. This is evidence, never dispatch authority. */
+export interface InputSafetyOutputStatus {
+  readonly complete: boolean;
+  readonly exitCode?: number;
+  readonly stderr?: boolean;
+  readonly truncated?: boolean;
+}
+
 /**
  * Host plumbing handed to the backend for one turn. `emit` delivers protocol
  * frames to the client; the request/response methods resolve when the user
@@ -186,11 +306,19 @@ export interface BackendBridge {
   /** @internal Host-owned versioned input collection. Await before executing a
    * tool and before returning its result to the provider. Never a grant. */
   inputSafety?: {
+    /** Host-only causal view for this exact logical call. Cache it per id/tool.
+     * Exclude only its own recorded input, never decisions, results, other
+     * calls, pending/lost evidence or trust/authority changes. Never a grant. */
+    forAdmission?: InputSafetyAdmissionView;
     ready(backendId: string, detectorVersion: number): Promise<void>;
     /** @internal Persist collector loss before refusing unqualified input. */
     unavailable?(): Promise<void>;
     begin(toolUseId: string, toolName: string, input: Readonly<Record<string, unknown>>): Promise<void>;
-    result(toolUseId: string, toolName: string, output: string, finalized: boolean, segments?: readonly string[]): Promise<void>;
+    /** `outputStatus.complete:false` retains an unknown search remainder even when
+     * known rows were delivered. Omission grants no success exemption;
+     * process-qualified search without status remains unknown, and
+     * it is independent of the result's finalized exposure lifecycle. */
+    result(toolUseId: string, toolName: string, output: string, finalized: boolean, segments?: readonly string[], outputStatus?: InputSafetyOutputStatus): Promise<void>;
     /** @internal A tool ran, but its result report was refused before `result`
      * could record it: the turn's chat keeps a permanent gap. Resolves once
      * that gap is durable. */
@@ -219,8 +347,13 @@ export interface BackendBridge {
      * grant, a capability) until it resolves; a backend that calls `refused`
      * must call this too. Rejects when the call's id was refused or its
      * latest `begin` did not complete; the backend then refuses the call
-     * instead. */
-    allowed?(toolUseId: string): Promise<void>;
+     * instead. `validate` runs synchronously inside the serialized step,
+     * before the allowance is marked; a refusal never marks the call allowed. */
+    allowed?(toolUseId: string, validate?: InputSafetyAdmissionCheck): Promise<void>;
+    /** Prepare without recording dispatch. After every final wait/check, commit
+     * synchronously immediately before exposing allowance. Cancel an unused
+     * ticket on refusal; old hosts lacking this method retain conservative gaps. */
+    prepareDispatch?(toolUseId: string): Promise<InputSafetyDispatchTicket>;
   };
   /** Validated, exact-base policy proposal; the server owns its explicit approval and write. */
   proposePolicyChange?(requestId: string, input: import("../tool-contracts/policy.js").PolicyChangeInput): Promise<import("../tool-contracts/policy.js").PolicyChangeReview>;
@@ -486,7 +619,8 @@ export type BackendActivityEvent =
       kind: "policy_confirm";
       toolUseId: string;
       payload: PolicyCommandRecord<"commands.confirm"> & {
-        decision: "approved" | "declined" | "timed_out" | "cancelled";
+        /** `host_stopped`: the host itself stopped the turn while it waited (#4565). */
+        decision: "approved" | "declined" | "timed_out" | "cancelled" | "host_stopped";
       };
     }
   | {
@@ -605,16 +739,25 @@ export type TurnTempPromotionRefusal = "file_too_large" | "turn_too_large" | "no
   | "multiple_links" | "missing" | "io_error" | "scratch_unavailable";
 
 // The subscription auth actions are part of the wire (`TurnFailure.authAction`,
-// #575), so they live beside it; the server entry keeps exporting them.
-export {
-  SUBSCRIPTION_AUTH_INSTRUCTIONS,
-  SUBSCRIPTION_RELOGIN_PROCEDURE,
-  subscriptionAuthAction,
-} from "../protocol.js";
+// #575), so they live beside it; the server entry keeps exporting them, from
+// the protocol module directly, so this module loads no protocol value.
 export type { SubscriptionAuthAction } from "../protocol.js";
+// The failure-class leaf has no value imports of its own (#4310 uses one class).
+import { FIRST_PARTY_FAILURE_CLASSES } from "../failure-classes.js";
 
 /** @experimental Part of the `AgentBackend` seam. */
 export interface StartTurnRequest {
+  /** @internal Host-only startup observations; never serialized or sent to the provider. */
+  startupTiming?: {
+    start(name: string): () => void;
+    /** Duration from the worker's own clock, timestamped at host receipt. */
+    worker(name: string, durationMs: number): void;
+    /** A positive omitted count reports observations not retained by the SDK sampler. */
+    missing(name: string, omitted?: number): void;
+    mcpInit?(servers: NonNullable<ActivityTurnLifecycle["backendMcpInit"]>): void;
+    /** First authorized inference route received, before admission and upstream dispatch. */
+    received(): void;
+  };
   /** @internal Static configured limits, snapshotted once into the session append. */
   sessionBudgetLimits?: string;
   /** @internal Actionable threshold notices, delivered only as owned new tail context. */
@@ -622,7 +765,7 @@ export interface StartTurnRequest {
   /** @internal Host-prepared native immutable input owner; non-governed workers retain one reference per child. */
   workerStartupView?: import("./worker-startup-view.js").WorkerStartupView;
   /** @internal Parent-owned lifecycle control; never serialized into a worker. */
-  workerStarted?: (worker: Pick<import("./worker-launcher.js").LaunchedWorker, "freeze" | "resume" | "kill" | "exited">) => void;
+  workerStarted?: (worker: Pick<import("./worker-launcher.js").LaunchedWorker, "freeze" | "resume" | "kill" | "killAsync" | "exited">) => void;
   /**
    * @internal Server-only evidence of where one call actually ran, reported
    * before its `tool_result` and never serialized into a worker (#2834).
@@ -659,6 +802,15 @@ export interface StartTurnRequest {
    * pinned to their original profile.
    */
   profileId?: string;
+  /**
+   * The session's fixed output speed (#4310). The host chooses it when a
+   * session starts, stores it with the session and passes that same value on
+   * every turn, resumes included; absent is a session that predates the
+   * choice and keeps the runtime's own default. A backend that cannot serve
+   * `fast` refuses the turn with `fast_output_unavailable` and never runs it
+   * at another speed.
+   */
+  outputSpeed?: import("../protocol.js").OutputSpeed;
   /** One-turn effort override. Resumes re-read defaults; this does not pin effort to a session. */
   thinkingLevel?: ThinkingLevel;
   /** Host-owned cancellation (user cancel + host timeout). */
@@ -923,6 +1075,19 @@ export class BackendRequestError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "BackendRequestError";
+  }
+}
+
+/**
+ * A fast session that cannot be served at fast speed (#4310): an unsupported
+ * backend, profile, model or upstream. Thrown before any provider request;
+ * the turn is refused rather than run at standard speed.
+ */
+export class FastOutputUnavailableError extends BackendRequestError {
+  readonly errorClass: typeof FIRST_PARTY_FAILURE_CLASSES.fast_output_unavailable = FIRST_PARTY_FAILURE_CLASSES.fast_output_unavailable;
+  constructor(readonly reason: string) {
+    super(`fast_output_unavailable: ${reason}. This conversation was started with fast output; start a new standard-speed conversation, or use a profile and upstream that serve fast output.`);
+    this.name = "FastOutputUnavailableError";
   }
 }
 

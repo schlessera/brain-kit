@@ -73,7 +73,7 @@ prototype batch, each repeated five times:
   corpus. A recording wrapper on the client transport logs every JSON-RPC
   message. The prototype is not a served tool, so its response uses the
   framing the server's structured tools use (`structuredResult`,
-  `packages/core/src/mcp-server.ts:165-168`). Its latency is in-process.
+  `packages/core/src/mcp-server.ts:144-147`). Its latency is in-process.
 - **Pi**: `runAgentLoop` from `pi-agent-core` with `pi-ai`'s faux provider,
   executing the curated `brain_read` from `createBrainTools`. The faux provider
   is **scripted**. Its tool choices and request count show runtime mechanics
@@ -151,7 +151,7 @@ parallel default, with concurrency 1.
   proves only `read_file`, `write_file` and `edit_file`. So
   (`toolObservation`, `packages/ui-server/src/brain/tool-observation.ts:37-42`)
   calls it `unproven`, and
-  (`toolEnded`, `packages/ui-server/src/brain/turn-journal.ts:614-621`)
+  (`toolEnded`, `packages/ui-server/src/brain/turn-journal.ts:605-612`)
   observes every result and marks the turn lasting. Four reads made four
   observations, sequential or parallel. One batch call made one. That is a
   real host-side saving, small in time (8.3 ms against 1.4 ms on the fixture).

@@ -1,4 +1,6 @@
 /** One privileged Markdown application boundary, owned by the server. */
+import { isWithin } from "@schlessera/brain-common/internal/safe-path";
+import { WORKSPACES_WRITE_REFUSAL } from "@schlessera/brain-common/internal/worker-areas";
 import {
   closeSync, constants, existsSync, fchmodSync, fstatSync, fsyncSync, linkSync, lstatSync,
   mkdirSync, rmdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync,
@@ -12,6 +14,8 @@ import {
 import { BRAIN_LOCK_KEY } from "@schlessera/brain-ui-sdk/server";
 import { createHostBoundary, MAINTENANCE_ENTRY, type HostBoundary } from "./host-boundary.js";
 import { createIndexBatch, IndexFlushError, type IndexBatch } from "./index-batch.js";
+import { publishedIndexMiss } from "./client.js";
+import { allowedCode, IndexUnreadableError, runFacts } from "./index-failure.js";
 import { subprocessEnv } from "../config/env.js";
 import { createProtectedTargetCheck, PROTECTED_TARGET_REFUSAL } from "./protected-target.js";
 import { admitHeld, AuthorityHeld, retryHeld, type AuthorityHold } from "./authority-hold.js";
@@ -194,11 +198,15 @@ export function validatePlan(raw: unknown): CapturePlan {
 
 /** The planner behind a host boundary: in a maintenance worker while the boundary holds, in-process otherwise. */
 export function boundaryPlanner(boundary: HostBoundary, options: { afterIndex?: () => void } = {}): ApplicationPlanner {
-  const run = async (request: Record<string, unknown>, purpose: string, signal?: AbortSignal) => {
-    const result = await boundary.run({ argv: ["bun", MAINTENANCE_ENTRY], env: subprocessEnv("brainCli", { NO_COLOR: "1" }),
+  const execute = (request: Record<string, unknown>, purpose: string, signal?: AbortSignal) =>
+    boundary.run({ argv: ["bun", MAINTENANCE_ENTRY], env: subprocessEnv("brainCli", { NO_COLOR: "1" }),
       credentials: false, gate: "shared", purpose, stdin: JSON.stringify(request), ...(signal ? { signal } : {}), timeoutMs: PLAN_TIMEOUT_MS });
-    let answer: { ok?: boolean; error?: unknown; plan?: unknown } | undefined;
-    try { answer = JSON.parse(result.stdout.trim().split("\n").at(-1) ?? ""); } catch { /* reported below */ }
+  const answerOf = (stdout: string): { ok?: boolean; error?: unknown; plan?: unknown; code?: unknown } | undefined => {
+    try { return JSON.parse(stdout.trim().split("\n").at(-1) ?? ""); } catch { return undefined; }
+  };
+  const run = async (request: Record<string, unknown>, purpose: string, signal?: AbortSignal) => {
+    const result = await execute(request, purpose, signal);
+    const answer = answerOf(result.stdout);
     if (!answer || typeof answer !== "object") {
       throw new Error(`the maintenance worker gave no answer (${result.timedOut ? "timed out" : `exit ${result.exitCode}`}): ${result.stderr.trim().slice(-400)}`);
     }
@@ -214,7 +222,16 @@ export function boundaryPlanner(boundary: HostBoundary, options: { afterIndex?: 
       if (!boundary.isolated()) return inProcessPlanner.index(root, signal, paths);
       // Markdown has committed: the turn ending or being cancelled does not
       // stop the index refresh that follows it, as in-process indexing never did.
-      await run({ op: "index", root, ...(paths ? { paths: [...paths] } : {}) }, "application index", undefined);
+      // Its answer feeds receipts: a failure names facts, never worker text (#5088).
+      const result = await execute({ op: "index", root, ...(paths ? { paths: [...paths] } : {}) }, "application index");
+      const answer = answerOf(result.stdout);
+      const code = allowedCode(answer && typeof answer === "object" ? answer.code : undefined);
+      const facts = `application index; ${runFacts(result, code)}`;
+      // Success is an exit 0, no deadline kill (which skips publication), an
+      // `ok` answer, and a readable published index (#5086, #5088).
+      if (result.exitCode !== 0 || result.timedOut || !answer || typeof answer !== "object" || answer.ok !== true) throw new IndexUnreadableError("worker_failed", facts, code);
+      const miss = await publishedIndexMiss(root);
+      if (miss) throw new IndexUnreadableError(miss, facts, code);
       // The worker had no provider key, so new chunks wait for vectors; a
       // credentialed reindex runs once no writer holds the gate.
       options.afterIndex?.();
@@ -233,6 +250,8 @@ export function createBrainApplication(options: {
   policy: BrainApplicationPolicy;
   /** Captured host admission facts, never a worker-selected list. */
   protectedPaths?: readonly string[];
+  /** Frozen workspace inspection mode; privileged Markdown writes obey it too. */
+  workspaceReadOnly?: boolean;
   /** The admitted turn's provider masks (#2690); `tool` names an operation as the agent called it. */
   providerMasks?: { guard: ProviderMaskGuard; tool(operation: BrainApplicationInput["operation"]): string };
   signal: AbortSignal;
@@ -272,11 +291,15 @@ export function createBrainApplication(options: {
   beforeCommit?: () => void;
 }) {
   const root = realpathSync(options.root);
+  // Direct/approved host applications also need a frozen default when no
+  // governed bridge supplied mount facts. Absence stays ordinary this turn.
+  const workspaceReadOnly = options.workspaceReadOnly ?? Boolean(lstatSync(join(root, "workspaces"), { throwIfNoEntry: false }));
   // A protected path that is a link protects where it leads (#2876); a target
   // reached through a link refuses as an alias where it is opened.
   const isProtected = options.protectedPaths ? createProtectedTargetCheck(root, options.protectedPaths, { links: "refused" }) : undefined;
   const validateTarget = (path: string): void => {
     validatePath(path);
+    if (workspaceReadOnly && isWithin("workspaces", path)) refuse("policy_denied", WORKSPACES_WRITE_REFUSAL);
     if (isProtected?.(path)) refuse("policy_denied", PROTECTED_TARGET_REFUSAL);
   };
   const planner = options.planner ?? boundaryPlanner(createHostBoundary({ brainPath: root }));
@@ -314,7 +337,7 @@ export function createBrainApplication(options: {
       if (queued || !committed.length) return;
       queued = true;
       const applied = [...committed];
-      indexBatch.queue(applied.map(change => change.path), settled => receipt.report({ changes: applied, indexed: settled.indexed, ...(settled.indexError ? { indexError: settled.indexError } : {}) }));
+      indexBatch.queue(applied.map(change => change.path), settled => receipt.report({ changes: applied, indexed: settled.indexed, ...(settled.indexError ? { indexError: settled.indexError } : {}) }), request.turnId);
     };
     let result: BrainApplicationResult;
     // One wait bound for every hold this application meets.

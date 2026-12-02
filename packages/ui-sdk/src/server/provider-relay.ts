@@ -1,5 +1,5 @@
 import { chargeReceivedBytes, relayAllowance } from "./egress-accounting.js";
-import { readRelayResponse, readRelayRequestHead, relayHeaderBytes } from "./relay-response.js";
+import { readRelayResponse, readRelayRequestHead, relayHeaderBytes, RelayResponseRefused, RelayResponseTooLarge, RELAY_REQUEST_STRIPPED, RELAY_RESPONSE_STRIPPED } from "./relay-response.js";
 /**
  * The metered host relay for the `brain` CLI's paid providers (#1673).
  *
@@ -32,7 +32,8 @@ import { readRelayResponse, readRelayRequestHead, relayHeaderBytes } from "./rel
  * those requests (docs/decisions/governed-writable-workers.md, "Cost and
  * budgets").
  */
-import { chmodSync, mkdtempSync, rmSync } from "node:fs";
+import { rmSync } from "node:fs";
+import { createPrivateSocketDirectory, securePrivateSocket } from "./private-socket-dir.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -201,8 +202,12 @@ export interface ProviderRelayRefusal {
     /** A Files poll, delete or generation naming a handle this relay's uploads did not create (#2738). */
     | "file_not_owned"
     /** The provider named an upload URL off the authorized origin or upload path; nothing was registered (#2738). */
-    | "upload_url_rejected";
+    | "upload_url_rejected"
+    /** A Files lifecycle response exceeded the relay's response byte limit (#5136). */
+    | "response_too_large";
 }
+
+type ProviderAdmission = { allowed: true } | { allowed: false; message: string; cause?: "egress_unavailable" | "safety_changed" };
 
 export interface ProviderRelayOptions {
   /** Exact recipients the operator added: key variable → origins (`BRAIN_UI_CLI_PROVIDER_ORIGINS`). */
@@ -212,10 +217,9 @@ export interface ProviderRelayOptions {
   /** The concrete turn proxy: share its destination admission, byte ceiling and connection records. */
   egress?: Pick<Awaited<ReturnType<typeof startEgressProxy>>, "relayed"> & Partial<Pick<Awaited<ReturnType<typeof startEgressProxy>>, "remainingBytes">>;
   /**
-   * Called before each dispatch, and awaited. A refusal is answered with
-   * `budget_exceeded` and nothing is sent.
+   * Called before dispatch. Host recording refusals keep their egress cause.
    */
-  admit?(): { allowed: true } | { allowed: false; message: string } | Promise<{ allowed: true } | { allowed: false; message: string }>;
+  admit?(): ProviderAdmission | Promise<ProviderAdmission>;
   /** One receipt per dispatched attempt. A throw is reported through `failed`, never to the worker. */
   observe?(receipt: ProviderRelayReceipt): void;
   preparing?(attempt: Omit<ProviderRelayReceipt,"outcome">):void;
@@ -278,12 +282,9 @@ export function parseCliProviderOrigins(value: string | undefined): ReadonlyMap<
   return result;
 }
 
-const STRIPPED = new Set(["authorization", "x-api-key", "api-key", "x-goog-api-key", "cookie", "host",
-  "proxy-authorization", "proxy-connection", "connection", "keep-alive", "transfer-encoding", "te", "trailer",
-  "upgrade", "content-length", "forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto",
-  "accept-encoding", PROVIDER_RELAY_FAMILY_HEADER, PROVIDER_RELAY_KEY_HEADER, PROVIDER_RELAY_ORIGIN_HEADER]);
-const RESPONSE_STRIPPED = new Set(["connection", "keep-alive", "transfer-encoding", "content-length",
-  "content-encoding", "set-cookie"]);
+/** The relays' shared strip list plus this relay's own routing headers, which name the key and recipient. */
+const PROVIDER_REQUEST_STRIPPED: ReadonlySet<string> = new Set([...RELAY_REQUEST_STRIPPED, PROVIDER_RELAY_FAMILY_HEADER,
+  PROVIDER_RELAY_KEY_HEADER, PROVIDER_RELAY_ORIGIN_HEADER]);
 
 const count = (value: unknown): number | undefined =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
@@ -340,9 +341,8 @@ export function startProviderRelay(options: ProviderRelayOptions = {}): Provider
     return own.key === key && own.origin === origin || (options.origins?.get(key) ?? []).includes(origin);
   };
   // Private to this server user; a worker sees only the bound socket.
-  const dir = mkdtempSync(join(tmpdir(), "brain-providers-"));
   const separateIdentity = Boolean(workerIdentityHelper());
-  chmodSync(dir, separateIdentity ? 0o750 : 0o700);
+  const dir = createPrivateSocketDirectory(join(tmpdir(), "brain-providers-"), separateIdentity);
   const socketPath = join(dir, "relay.sock");
   let server: ReturnType<typeof Bun.serve>;
   let active = 0, buffered = 0;
@@ -434,15 +434,28 @@ export function startProviderRelay(options: ProviderRelayOptions = {}): Provider
     }
     // Polling is free and deletion is cleanup: neither waits on a budget.
     const budgeted = files?.step !== "poll" && files?.step !== "delete";
+    const admissionRefused = (decision: Extract<ProviderAdmission, { allowed: false }>) => decision.cause
+      ? refuse(decision.cause === "egress_unavailable" ? 503 : 403, "egress_refused", decision.message, { cause: decision.cause, message: decision.message })
+      : refuse(403, "budget_exceeded", decision.message);
     const budget = budgeted ? await options.admit?.() ?? { allowed: true as const } : { allowed: true as const };
-    if (!budget.allowed) return refuse(403, "budget_exceeded", budget.message);
+    if (!budget.allowed) return admissionRefused(budget);
     const operation = options.egress?.relayed(request.method, target, request.signal);
     const signal = operation ? AbortSignal.any([request.signal, operation.signal]) : request.signal;
     const allowance=relayAllowance(operation,options.egress?.remainingBytes?.bind(options.egress),MAX_PROVIDER_REQUEST_BYTES);
     const chargeFailure=allowance.charge;
     const receivedFailure=(count:number)=>chargeReceivedBytes(count,{charge:chargeFailure,remaining:allowance.remaining});
     const chargeDenied = (failure: EgressChargeFailure) => { const detail = egressChargeRefusal(failure,"Provider"); return refuse(detail.status,failure.reason==="cancelled"?"cancelled":"egress_refused",detail.message,operation?.refusal()); };
+    const waitPreDispatchRecording = async (): Promise<boolean> => {
+      try {
+        for (const pending of operation?.pendingRecording?.() ?? []) await pending;
+        return true;
+      } catch {
+        operation?.finish("denied", "egress_unavailable");
+        return false;
+      }
+    };
     if (operation && !await operation.admit()) return chargeDenied(operation.failure() ?? {ok:false,reason:"unavailable"});
+    if (!await waitPreDispatchRecording()) return chargeDenied(operation?.failure() ?? {ok:false,reason:"unavailable"});
     const initialDecision = operation?.charge(0);
     if (initialDecision && !initialDecision.ok) return chargeDenied(initialDecision);
     const denied = (reason: string, status = 403): Response => {
@@ -468,6 +481,10 @@ export function startProviderRelay(options: ProviderRelayOptions = {}): Provider
       if (reader) for (;;) {
         const next = await reader.read();
         if (next.done) break;
+        if (!await waitPreDispatchRecording()) {
+          await reader.cancel().catch(() => {});
+          return chargeDenied(operation?.failure() ?? { ok: false, reason: "unavailable" });
+        }
         length += next.value.byteLength;
         const failure = receivedFailure(next.value.byteLength + 16);
         if (length > MAX_PROVIDER_REQUEST_BYTES || failure) {
@@ -494,7 +511,7 @@ export function startProviderRelay(options: ProviderRelayOptions = {}): Provider
     let offset = 0;
     for (const chunk of chunks) { body.set(chunk, offset); offset += chunk.byteLength; }
     const headers = new Headers();
-    for (const [name, value] of request.headers) if (!STRIPPED.has(name.toLowerCase())) headers.set(name, value);
+    for (const [name, value] of request.headers) if (!PROVIDER_REQUEST_STRIPPED.has(name.toLowerCase())) headers.set(name, value);
     for (const [name, value] of Object.entries(PLACEMENT[family](secret))) headers.set(name, value);
     const { model, streaming } = files ? { model: null, streaming: false } : await requestFacts(family, path, headers.get("content-type"), body);
     // Streamed answers carry usage in events this relay does not read: refuse
@@ -514,37 +531,54 @@ export function startProviderRelay(options: ProviderRelayOptions = {}): Provider
       operation?.finish(cause.outcome,"client_disconnected");
       return chargeDenied(cause.failure ?? {ok:false,reason:"cancelled"});
     }
+    if (!await waitPreDispatchRecording()) return chargeDenied(operation?.failure() ?? {ok:false,reason:"unavailable"});
     const requestChargeFailure = requestHead.forward(`${request.method} ${target.pathname}${target.search} HTTP/1.1`,headers);
     if (requestChargeFailure) return chargeDenied(requestChargeFailure);
     // Admission again, after every wait: a scope may have blocked meanwhile.
     const now = budgeted ? await options.admit?.() ?? { allowed: true as const } : { allowed: true as const };
     if (!now.allowed) {
-      operation?.finish("denied", "budget_exceeded");
-      return refuse(403, "budget_exceeded", now.message);
+      operation?.finish("denied", now.cause ?? "budget_exceeded");
+      return admissionRefused(now);
     }
+    if (!await waitPreDispatchRecording()) return chargeDenied(operation?.failure() ?? {ok:false,reason:"unavailable"});
     const dispatchDecision = operation?.prepare();
     if (dispatchDecision && !dispatchDecision.ok) return chargeDenied(dispatchDecision);
     const attemptId = crypto.randomUUID();
-    let reported = false;
+    let reported = false, started = false, dispatched = false;
     let upstreamStatus=0;
     const observe = (outcome: ProviderRelayReceipt["outcome"], usage: ProviderUsage | null): void => {
+      if (outcome === "dispatched") { if (dispatched) return; dispatched = true; }
       try { options.observe?.({ attemptId, family, operation: route.operation, origin, key, model, outcome, status:upstreamStatus, usage, inlineMedia }); }
       catch { /* The host's own accounting reports its failure; the worker's answer is unaffected. */ }
     };
+    // Receipts belong to attempts that left the host (#4370): one refused
+    // before its upstream request started has only the caller's refusal.
     const report = (outcome: Exclude<ProviderRelayReceipt["outcome"], "dispatched">, usage: ProviderUsage | null): void => {
       if (reported) return;
       reported = true;
-      observe(outcome, usage);
+      if (started) { observe("dispatched", null); observe(outcome, usage); }
       done();
+    };
+    let recordingLost = false;
+    const waits = recordingWaits(operation?.pendingRecording, () => { recordingLost = true; });
+    /** A lost recording wait settles the attempt with one terminal receipt, if it started, and a 503 (#4370). */
+    const recordingLoss = (): Response => {
+      operation?.finish("denied", "egress_unavailable");
+      report("cancelled", null);
+      return chargeDenied(operation?.failure() ?? { ok: false, reason: "unavailable" });
     };
     try{options.preparing?.({attemptId,family,operation:route.operation,origin,key,model,status:0,usage:null,inlineMedia});}catch{/* Diagnostics do not authorize a send. */}
     let response: Response;
     try {
       // Never follow a redirect: the upstream must not choose another host.
+      // Before the send, a lost recording wait keeps its upstream-failure answer.
+      for (const pending of operation?.pendingRecording?.() ?? []) await pending;
       const finalFailure=chargeFailure(0) ?? captureEgressFailure(signal).failure;
       if(finalFailure){report("cancelled",null);return chargeDenied(finalFailure);}
       let pending!:Promise<Response>;
-      const send=()=>{pending=fetch(target,{method:request.method,headers,...(request.method==="POST"?{body}:{}),redirect:"manual",signal});};
+      // A dispatch that fails after the send aborts this request unawaited;
+      // its rejection is the attempt's failure, reported below, not a crash.
+      const send=()=>{pending=fetch(target,{method:request.method,headers,...(request.method==="POST"?{body}:{}),redirect:"manual",signal});pending.catch(()=>{});started=true;};
       const decision=operation?operation.dispatch(send):(send(),{ok:true as const});
       if(!decision.ok){report("cancelled",null);return chargeDenied(decision);}
       observe("dispatched",null);
@@ -558,7 +592,9 @@ export function startProviderRelay(options: ProviderRelayOptions = {}): Provider
       return cause.failure?chargeDenied(cause.failure):refuse(cause.status,"upstream_unreachable","Provider upstream unreachable");
     }
     free();
-    const incoming=readRelayResponse(response,{charge:chargeFailure,remaining:allowance.remaining,maxBytes:files?MAX_FILES_RESPONSE_BYTES:undefined});
+    try { for (const pending of waits()) await pending; }
+    catch { const refused = recordingLoss(); await response.body?.cancel().catch(() => {}); return refused; }
+    const incoming=readRelayResponse(response,{charge:chargeFailure,remaining:allowance.remaining,pendingRecording:waits,maxBytes:files?MAX_FILES_RESPONSE_BYTES:undefined});
     if(incoming.headerFailure){await incoming.cancel().catch(()=>{});report("cancelled",null);return chargeDenied(incoming.headerFailure);}
     if (response.status >= 300 && response.status < 400) {
       operation?.finish("failed", "upstream_redirected");
@@ -570,7 +606,7 @@ export function startProviderRelay(options: ProviderRelayOptions = {}): Provider
     // An upstream that echoes the key (a gateway's diagnostics) must not hand it to the worker.
     // The provider's own upload URL never reaches the worker either; the Files start below hands it a token.
     for (const [name, value] of response.headers) {
-      if (!RESPONSE_STRIPPED.has(name.toLowerCase()) && name.toLowerCase() !== "x-goog-upload-url" && !value.includes(secret)) out.set(name, value);
+      if (!RELAY_RESPONSE_STRIPPED.has(name.toLowerCase()) && name.toLowerCase() !== "x-goog-upload-url" && !value.includes(secret)) out.set(name, value);
     }
     const scrub = keyScrubber(secret);
     if (files) {
@@ -581,18 +617,36 @@ export function startProviderRelay(options: ProviderRelayOptions = {}): Provider
       let readCause:ReturnType<typeof captureEgressFailure>|undefined;
       try {
         for(;;){const next=await incoming.read();if(next.done)break;chunks.push(next.value);}
-      } catch { readCause=captureEgressFailure(signal,operation);failure=readCause.failure??"read"; }finally{incoming.release();}
+      } catch (error) {
+        if (!recordingLost) {
+          if (error instanceof RelayResponseTooLarge) {
+            failure = "large";
+          } else if (error instanceof RelayResponseRefused) {
+            failure = error.failure;
+          } else {
+            readCause = captureEgressFailure(signal, operation);
+            failure = readCause.failure ?? "read";
+          }
+        }
+      } finally{incoming.release();}
+      if (recordingLost) { const refused = recordingLoss(); await response.body?.cancel().catch(() => {}); return refused; }
       if (failure) {
-        const cause=readCause??captureEgressFailure(signal,operation);
         await response.body?.cancel().catch(() => {});
         if (typeof failure === "object") {
           report("cancelled", null);
           return chargeDenied(failure);
         }
+        if (failure === "large") {
+          operation?.finish("failed", "response_too_large");
+          report("failed", null);
+          return refuse(502, "response_too_large", "Provider Files response exceeded the relay size limit");
+        }
+        const cause=readCause??captureEgressFailure(signal,operation);
         operation?.finish(cause.outcome,"upstream_response_failed");
         report(cause.outcome,null);
         return cause.failure?chargeDenied(cause.failure):refuse(cause.status,"upstream_unreachable","Provider response interrupted");
       }
+      try { for (const pending of waits()) await pending; } catch { return recordingLoss(); }
       const finalFailure=incoming.fence();
       if(finalFailure){report("cancelled",null);return chargeDenied(finalFailure);}
       const answer = Buffer.concat(chunks);
@@ -634,6 +688,7 @@ export function startProviderRelay(options: ProviderRelayOptions = {}): Provider
       report(response.ok ? "completed" : "failed", usage);
     };
     if (!response.body) {
+      try { for (const pending of waits()) await pending; } catch { return recordingLoss(); }
       const finalFailure=incoming.fence();
       if(finalFailure){report("cancelled",null);return chargeDenied(finalFailure);}
       operation?.finish("completed");
@@ -643,6 +698,10 @@ export function startProviderRelay(options: ProviderRelayOptions = {}): Provider
     const upstreamReader = incoming;
     let released = false;
     const release = () => { if (!released) { released = true; upstreamReader.release(); } };
+    const streamRecordingLoss = (controller: ReadableStreamDefaultController<Uint8Array>) => {
+      operation?.finish("denied", "egress_unavailable"); report("cancelled", null);
+      release(); controller.error(new Error("Provider response recording unavailable"));
+    };
     const output = new ReadableStream<Uint8Array>({
       async pull(controller) {
         // Read until something is enqueued, the upstream ends or fails: a chunk
@@ -651,11 +710,13 @@ export function startProviderRelay(options: ProviderRelayOptions = {}): Provider
           let next:Awaited<ReturnType<typeof upstreamReader.read>>;
           try { next=await upstreamReader.read(); }
           catch {
+            if (recordingLost) { streamRecordingLoss(controller); return; }
             const cause=captureEgressFailure(signal,operation);
             operation?.finish(cause.outcome,"upstream_response_failed");
             report(cause.outcome,null);
             release();controller.error(new Error(cause.failure?egressChargeRefusal(cause.failure,"Provider").message:"Provider response interrupted"));return;
           }
+          try { for (const pending of waits()) await pending; } catch { streamRecordingLoss(controller); return; }
           let delivered=false;
           const failure=next.deliver(()=>{
             if(next.done){
@@ -694,8 +755,14 @@ export function startProviderRelay(options: ProviderRelayOptions = {}): Provider
     const operation = options.egress?.relayed("DELETE", target, timeout);
     const signal=operation?AbortSignal.any([timeout,operation.signal]):timeout;
     const attemptId = crypto.randomUUID();
-    let upstreamStatus=0;
+    let upstreamStatus=0, started=false, dispatched=false, recordingLost=false;
+    const waits = recordingWaits(operation?.pendingRecording, () => { recordingLost = true; });
+    // As for a worker's attempt (#4370): a DELETE refused before its request
+    // started leaves no receipt; one that started reports once it settles.
     const observe = (outcome: ProviderRelayReceipt["outcome"]): void => {
+      if (!started) return;
+      if (outcome === "dispatched") { if (dispatched) return; dispatched = true; }
+      else if (!dispatched) observe("dispatched");
       try { options.observe?.({ attemptId, family: "gemini", operation: "files", origin: entry.origin, key: entry.key, model: null, outcome, status:upstreamStatus, usage: null, inlineMedia: false }); }
       catch { /* The host's own accounting reports its failure. */ }
     };
@@ -704,31 +771,53 @@ export function startProviderRelay(options: ProviderRelayOptions = {}): Provider
     }
     const headers = new Headers(PLACEMENT.gemini(secret));
     const allowance=relayAllowance(operation,options.egress?.remainingBytes?.bind(options.egress),MAX_PROVIDER_REQUEST_BYTES);
+    // Before the send, fail closed if recording waits reject rather than escaping unhandled.
+    try {
+      for (const pending of operation?.pendingRecording?.() ?? []) await pending;
+    } catch {
+      operation?.finish("denied", "egress_unavailable");
+      observe("cancelled");
+      return;
+    }
     const cleanupCharge = allowance.charge(relayHeaderBytes(`DELETE ${target.pathname} HTTP/1.1`, headers));
     if (cleanupCharge) { observe("cancelled"); return; }
     const cleanupDecision = operation?.prepare();
     if (cleanupDecision && !cleanupDecision.ok) { observe("cancelled"); return; }
     try{options.preparing?.({attemptId,family:"gemini",operation:"files",origin:entry.origin,key:entry.key,model:null,status:0,usage:null,inlineMedia:false});}catch{/* Diagnostics only. */}
     try {
+      for (const pending of operation?.pendingRecording?.() ?? []) await pending;
       const finalFailure=allowance.charge(0)??captureEgressFailure(signal).failure;
       if(finalFailure){observe("cancelled");return;}
       let pending!:Promise<Response>;
-      const send=()=>{pending=fetch(target,{method:"DELETE",headers,redirect:"manual",signal});};
+      const send=()=>{pending=fetch(target,{method:"DELETE",headers,redirect:"manual",signal});pending.catch(()=>{});started=true;};
       const decision=operation?operation.dispatch(send):(send(),{ok:true as const});
       if(!decision.ok){observe("cancelled");return;}
       observe("dispatched");
       const response=await pending;
       upstreamStatus=response.status;
-      const incoming=readRelayResponse(response,{charge:allowance.charge,remaining:allowance.remaining});
+      for (const pending of waits()) await pending;
+      const incoming=readRelayResponse(response,{charge:allowance.charge,remaining:allowance.remaining,pendingRecording:waits});
       if(incoming.headerFailure){await incoming.cancel().catch(()=>{});observe("cancelled");return;}
-      try{for(;;){const next=await incoming.read();if(next.done){const failure=next.deliver(()=>{operation?.finish("completed");observe(response.ok?"completed":"failed");});if(failure)observe("cancelled");break;}}}finally{incoming.release();}
+      try {
+        for (;;) {
+          const next = await incoming.read();
+          if (!next.done) continue;
+          for (const pending of waits()) await pending;
+          const failure = next.deliver(() => { operation?.finish("completed"); observe(response.ok ? "completed" : "failed"); });
+          if (failure) observe("cancelled");
+          break;
+        }
+      } finally { incoming.release(); }
     } catch {
+      // A lost recording wait is not an upstream failure (#4370).
+      if (recordingLost) { operation?.finish("denied", "egress_unavailable"); observe("cancelled"); return; }
       const cause=captureEgressFailure(signal,operation);
       operation?.finish(cause.outcome,"upstream_unreachable");
       observe(cause.outcome);
     }
   }
-  chmodSync(socketPath, separateIdentity ? 0o660 : 0o600);
+  try { securePrivateSocket(dir, socketPath, separateIdentity); }
+  catch (error) { void server.stop(true); throw error; }
   let stopping: Promise<void> | undefined;
   return {
     dir,
@@ -758,6 +847,15 @@ export function startProviderRelay(options: ProviderRelayOptions = {}): Provider
  * Replace every occurrence of `secret` in a byte stream, including one split
  * across chunks: the tail that could start a match is held for the next chunk.
  */
+/**
+ * The host's recording waits for one attempt, each rejection marked as a
+ * recording loss (#4370). Callers wait on them inline, never through another
+ * async call: the last check and the charge after it then run in one
+ * synchronous segment, so no sibling reservation can slip between them.
+ */
+function recordingWaits(source: (() => Iterable<Promise<void>>) | undefined, lost: () => void): () => Generator<Promise<void>> {
+  return function* () { for (const pending of source?.() ?? []) yield pending.catch((error: unknown) => { lost(); throw error; }); };
+}
 function keyScrubber(secret: string): (chunk: Uint8Array, final: boolean) => Uint8Array {
   const needle = Buffer.from(secret), redacted = Buffer.from("[redacted]");
   let carry = Buffer.alloc(0);

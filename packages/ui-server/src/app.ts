@@ -1,3 +1,8 @@
+import { credentialedIndexRefresh } from "./brain/credentialed-index-refresh.js";
+import { indexFailureLog } from "./brain/index-failure.js";
+import { recordMaintenanceReceipt, startupReleaseFailure } from "./brain/host-maintenance-receipts.js";
+import { createNativeStartupReleases, setNativeStartupReleases } from "./brain/native-startup-releases.js";
+import type { IndexUpdateReceipt } from "./brain/index-update-receipt.js";
 import { CombinedSafetyReviews } from "./governance/combined-safety-reviews.js";
 import { createReferenceOwnerContinuity } from "./brain/reference-owner-resolution.js";
 import { createTrustSettings } from "./brain/trust-settings.js";
@@ -5,6 +10,7 @@ import { createTrustSettingsRoutes } from "./routes/trust-settings.js";
 import { createTrustGitHubIdentity } from "./brain/trust-github-identity.js";
 import { SafetyHistory } from "./governance/safety-history.js";
 import { createSessionSafetyRoutes } from "./routes/session-safety.js";
+import { createNetworkGrantRoutes } from "./routes/network-grants.js";
 import { createOwnerSafetyReviewRoutes } from "./routes/owner-safety-review.js";
 import { OwnerSafetyReviews } from "./governance/owner-safety-reviews.js";
 import { occurrence } from "./governance/occurrence.js";
@@ -37,17 +43,19 @@ import { HTTPException } from "hono/http-exception";
 import type { Database } from "bun:sqlite";
 import { cors } from "hono/cors";
 import { serveStatic } from "hono/bun";
-import { basename, dirname, join, resolve } from "path";
+import { dirname, join, resolve } from "path";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { createTurnScope } from "./brain/turn-scope.js";
+import { onUnqualifiedLaunch, prepareNativeWorkerStartupView, unqualifiedLaunches, type WorkerPrivateStateEvent } from "@schlessera/brain-ui-sdk/internal";
+import { createCodeChangeHistory } from "./brain/code-change-history.js";
 import { createTurnJournal } from "./brain/turn-journal.js";
 import { createJournalRoutes } from "./routes/journal.js";
 import { createTurnReverts } from "./brain/turn-revert.js";
 import { createTurnRevertRoutes } from "./routes/turn-revert.js";
 import { createGoogleCredential } from "./google/credential.js";
 import { googleHostLayout, googleWorkerMasks } from "./google/home.js";
-import { ambientExecConfig, apifyLedgerPath, apifyTokenSource, githubToolsTokenSource, googleHostEnv, referenceCredentialValues, resolveComputeConfig, resolveServerConfig, resolveWebSearchEnv, subprocessEnv, type ServerConfig } from "./config/env.js";
+import { ambientExecConfig, apifyLedgerPath, apifyTokenSource, computeConfigForDbPath, githubToolsTokenSource, googleHostEnv, referenceCredentialValues, resolveComputeConfig, resolveServerConfig, resolveWebSearchEnv, subprocessEnv, type ServerConfig } from "./config/env.js";
 import { createHostWebTools } from "./web-tools/host.js";
 import { APIFY_AUTHORITY_SETTING, apifyBrainId, createApifyAuthority, governanceApifyPolicy, openApifyLedger, type ApifyLedger } from "@schlessera/brain-common/internal/apify";
 import { createApifyRoutes } from "./routes/apify.js";
@@ -76,7 +84,7 @@ import { createDraftRoutes } from "./routes/drafts.js";
 import { createMarkupRoutes } from "./routes/markup.js";
 import { createSessionRecoveryRoutes } from "./routes/session-recovery.js";
 import { supportsSessionRecovery } from "./ws/recovery.js";
-import { createDraftStore } from "./drafts/store.js";
+import { createDraftWrites } from "./drafts/writes.js";
 import { createAttachmentRoutes } from "./attachments/routes.js";
 import { createAttachmentReadRoutes } from "./routes/attachment-reads.js";
 import { ATTACHMENT_SWEEP_INTERVAL_MS, reconcileAttachments, sweepAttachments } from "./attachments/sweep.js";
@@ -174,7 +182,7 @@ import { createBrainClient, probeBrainCliVersion, requeueWhenBusy } from "./brai
 import { boundaryPlanner } from "./brain/application.js";
 import { createIndexBatch } from "./brain/index-batch.js";
 import { INDEX_READ_ROUTES, indexReadBarrier } from "./routes/index-barrier.js";
-import { coalesced, createHostExecution } from "./brain/host-execution.js";
+import { createHostExecution } from "./brain/host-execution.js";
 import { ensureIndexDirectory, retireLegacyIndex } from "./brain/index-directory.js";
 import { createGovernedTurns } from "./brain/governed-turn.js";
 import { createProviderExposures } from "./brain/provider-exposure.js";
@@ -203,7 +211,7 @@ import { createComputeHost, readHostedComputeConfig } from "./brain/compute-host
 import { createReferenceTransport } from "./brain/reference-transport.js";
 import { createReferenceWorktreeHygiene } from "./brain/reference-worktree-hygiene.js";
 import { createReferenceWorktrees, forgetReferenceWorktreeCheckpoint, recordReferenceWorktreeCheckpoint, referenceWorktreeDependents, referenceWorktreeOwner } from "./brain/reference-worktrees.js";
-import { assertOperationalStateOutsideBrain, operationalStateMasks } from "./brain/operational-state.js";
+import { assertOperationalStateOutsideBrain, operationalStateMasks, privateStateLayout } from "./brain/operational-state.js";
 
 export type { AppRenderer };
 
@@ -234,10 +242,18 @@ export interface CreateAppOptions {
   versionRequirements?: HostVersionRequirements;
   /**
    * Fully-resolved configuration. When omitted, `createApp` resolves it from
-   * the process environment ONCE, here at the edge — nothing deeper in the
-   * package touches the ambient environment. Pass an explicit object (e.g. from
-   * `resolveServerConfig(customEnv)`) to run two differently-configured apps
-   * in one process or to vary configuration in tests without env mutation.
+   * the process environment ONCE, here at the edge. Pass an explicit object
+   * (e.g. from `resolveServerConfig(customEnv)`) to vary what
+   * `ServerConfig` holds without env mutation.
+   *
+   * It does not cover everything. Whatever `config` holds, these are still
+   * read from the process environment: child-process environments
+   * (`subprocessEnv`, at each spawn), the reference, Apify and GitHub-tools
+   * credentials (`referenceCredentialValues`, `apifyTokenSource`,
+   * `githubToolsTokenSource`, once per app), the Apify ledger path
+   * (`apifyLedgerPath`, once per app), the web-search provider keys
+   * (`resolveWebSearchEnv`) and the standalone pricing fallback
+   * (`resolveStandalonePricingConfig`). Two apps in one process share those.
    */
   config?: ServerConfig;
   /**
@@ -246,6 +262,15 @@ export interface CreateAppOptions {
    * has no client build of its own and no NODE_ENV heuristics.
    */
   staticRoot?: string;
+  /**
+   * A URL path prefix under `staticRoot`, such as `"/assets/"`, whose files
+   * the build names by content hash. A file found under it is served as
+   * `Cache-Control: public, max-age=31536000, immutable`; every other static
+   * response, the `index.html` fallback included, is `no-cache`. It must start
+   * and end with `/` and may not be `/` itself. No default: unset, nothing is
+   * immutable. No effect without `staticRoot`.
+   */
+  staticImmutablePrefix?: string;
   /** Display name used in connection/status copy. Default "Brain UI". */
   appName?: string;
   /**
@@ -372,6 +397,10 @@ function isWebSocketUpgradeAttempt(request: Request): boolean {
 }
 
 export async function createApp(options: CreateAppOptions = {}): Promise<BrainUiApp> {
+  const immutablePrefix = options.staticImmutablePrefix;
+  if (immutablePrefix !== undefined && (immutablePrefix === "/" || !immutablePrefix.startsWith("/") || !immutablePrefix.endsWith("/"))) {
+    throw new TypeError(`staticImmutablePrefix must start and end with "/" and name a directory below the root; got ${JSON.stringify(immutablePrefix)}.`);
+  }
   // The edge: ambient environment becomes explicit configuration exactly once.
   // options.dbPath folds into the config here, so the handle's `config` and
   // the database actually opened can never disagree.
@@ -384,7 +413,11 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
   // unwrapped. Resolved here, once; every spawn below uses `config.exec`.
   const config: ServerConfig & { exec: ExecWrapperConfig } = {
     ...resolved,
-    ...(options.dbPath !== undefined ? { dbPath: options.dbPath } : {}),
+    // A compute state directory derived from the resolved DB_PATH follows the
+    // folded path, like every other path derived from it below (#4821), and
+    // the handle reports the settings compute uses (#4904).
+    ...(options.dbPath !== undefined ? { dbPath: options.dbPath,
+      compute: resolved.compute ? computeConfigForDbPath(resolved.compute, resolved.dbPath, options.dbPath) : resolveComputeConfig({}, options.dbPath) } : {}),
     exec: resolved.exec ?? ambientExecConfig(),
   };
   const speechProviders = createSpeechProviderRegistry(config.voice, options);
@@ -398,30 +431,15 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
   if (realpathSync(config.brainPath) !== nativeReady.brainPath) throw new Error("The native storage manager serves a different brain. Correct the configured managed brain path before starting hosted workers.");
   const ephemeralJournal = config.dbPath === "" || config.dbPath === ":memory:";
   if (ephemeralJournal && !config.nativeBrain.leasePath) throw new Error("An ephemeral UI database requires BRAIN_UI_NATIVE_BRAIN_LEASE_PATH outside the brain for durable native checkpoint ownership.");
-  const nativeLeasePath = resolve(config.nativeBrain.leasePath ?? `${config.dbPath}.native-leases.sqlite`);
-  const journalRoot = ephemeralJournal ? mkdtempSync(join(tmpdir(), "brain-ui-journal-"))
-    : join(dirname(resolve(config.dbPath)), `${basename(config.dbPath)}.journal`);
-  const storageCacheRoot = `${journalRoot}.storage-cache`;
-  const privateStatePaths = config.inbox?.pokeTokenFile
-    ? [{ setting: "BRAIN_UI_INBOX_POKE_TOKEN_FILE", path: config.inbox.pokeTokenFile }] : [];
-  privateStatePaths.push({ setting: "Storage transfer cache", path: storageCacheRoot }, { setting: "turn journal", path: journalRoot }, { setting: "BRAIN_UI_NATIVE_BRAIN_LEASE_PATH", path: nativeLeasePath });
-  // The host web executor's per-session private directories (#3686): host
-  // operational state beside the journal, refused inside the brain and masked
-  // from workers like the rest.
-  const webExecutorRoot = `${journalRoot}.web-executor`;
-  privateStatePaths.push({ setting: "web executor state", path: webExecutorRoot });
-  // Hosted external compute state (#3108, ruling R5): host operational state
-  // beside the database, refused inside the brain and masked from workers.
-  // An ephemeral database has no durable place for it, so compute is off.
-  // An unconfigured host (no bound credential, no earlier state) creates and
-  // masks nothing, so it boots exactly as before hosted compute existed.
   const computeSettings = config.compute ?? resolveComputeConfig({}, config.dbPath);
-  const computeConfigured = Object.keys(computeSettings.keys).length > 0
-    || (computeSettings.stateDir !== null && existsSync(computeSettings.stateDir));
-  if (computeSettings.stateDir && computeConfigured) {
-    privateStatePaths.push({ setting: "BRAIN_UI_COMPUTE_STATE_DIR", path: computeSettings.stateDir });
-    mkdirSync(computeSettings.stateDir, { recursive: true, mode: 0o700 });
-  }
+  const layout = privateStateLayout({ dbPath: config.dbPath, nativeLeasePath: config.nativeBrain.leasePath, pokeTokenFile: config.inbox?.pokeTokenFile, compute: computeSettings,
+    ...(ephemeralJournal ? { ephemeralJournalRoot: mkdtempSync(join(tmpdir(), "brain-ui-journal-")) } : {}) });
+  const { nativeLeasePath, privateStatePaths } = layout, journalRoot = layout.journalRoot!;
+  const storageCacheRoot = `${journalRoot}.storage-cache`;
+  const webExecutorRoot = `${journalRoot}.web-executor`;
+  // Hosted compute is off for an ephemeral database: it has no durable place
+  // for the state directory. The directory is created here, not by the layout.
+  if (layout.computeStateDir) mkdirSync(layout.computeStateDir, { recursive: true, mode: 0o700 });
   // The manager verifies its fixed topology and root-private state. These are
   // exact masks, not app-owned directories to enumerate or mask by parent.
   // The Google home (#4206) is one too: the configured home as it resolves at
@@ -518,9 +536,21 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
   const providerRelay = nativeManager ? maintenanceProviderMeter({ brainPath: config.brainPath,
     ...(config.cliProviderOrigins ? { origins: config.cliProviderOrigins } : {}), budgets: () => relayBudgets,
     report: message => brainLog.emit({ severityText: "WARN", body: message }) }) : undefined;
+  // Bound once Activity exists: the durable record of a refused launch (#4301).
+  // Events before Activity exists are kept and recorded once it does (F9).
+  const bootPrivateStateEvents: { event: WorkerPrivateStateEvent; at: number }[] = [];
+  let onPrivateStateEvent: ((event: WorkerPrivateStateEvent, at?: number) => void) = event => { bootPrivateStateEvents.push({ event, at: Date.now() }); };
   const hostExecution = createHostExecution({ nativeManager, nativeMaskPaths, ...(providerRelay ? { providerRelay } : {}), profile: options.workerProfile, brainPath: config.brainPath, dbPath: config.dbPath, exec: config.exec, maintenanceTemp: config.maintenanceTemp, privateStatePaths,
-    ...(subprocessEnv("brainCli").HOME ? { home: subprocessEnv("brainCli").HOME! } : {}), log: brainLog, workerHost: latestOrdinary });
+    ...(subprocessEnv("brainCli").HOME ? { home: subprocessEnv("brainCli").HOME! } : {}), log: brainLog, workerHost: latestOrdinary,
+    privateStateEvents: event => onPrivateStateEvent(event) });
   bootCleanup.push(() => hostExecution.release());
+  // A masked launch for a brain with no registered layout runs unqualified, never silently (#4301 Q1 ruling).
+  // One WARN per site and brain: synchronous maintenance is never qualified and runs often (#4301 path O5).
+  const loggedUnqualified = new Set<string>();
+  const stopUnqualifiedLog = onUnqualifiedLaunch(launch => loggedUnqualified.has(`${launch.site} ${launch.brain}`) ? undefined : (loggedUnqualified.add(`${launch.site} ${launch.brain}`), brainLog.emit({ severityText: "WARN",
+    body: `a masked ${launch.site} launch skipped private-state qualification: ${launch.site === "synchronous-maintenance" ? `synchronous maintenance is not qualified and walks instead (brain ${launch.brain})` : `no private-state layout is registered for brain ${launch.brain} in this process`}`,
+    attributes: { "launch.site": launch.site, "launch.brain": launch.brain } })));
+  bootCleanup.push(stopUnqualifiedLog);
   const boundary = hostExecution.boundary;
   const reconciled = (results: ReturnType<typeof hostExecution.attach>) => {
     for (const result of results) {
@@ -533,7 +563,10 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
   // must still leave no new database behind.
   reconciled(hostExecution.reconcileExisting());
   await boundary.prepare();
-  await probeBrainCliVersion(config.brainPath, brainLog, { exec: config.exec, minimumVersion: brainCliMinimum, boundary });
+  // An exposure refuses no boot: the version check is then repeated before any later execution (#4301).
+  const probeVersion = (gate?: "shared" | "none", signal?: AbortSignal) => probeBrainCliVersion(config.brainPath, brainLog, { exec: config.exec, minimumVersion: brainCliMinimum, boundary,
+    ...(gate ? { gate } : {}), ...(signal ? { signal } : {}) });
+  if ((await probeVersion())?.deferred) boundary.deferPreflight?.(async (gate, signal) => (await probeVersion(gate, signal))?.deferred);
   // The CLI now keeps its index in .brain-index/. Delete the root-level copy
   // an earlier release left (it holds document bodies a provider-restricted
   // turn must not read); the index is rebuilt below, never moved (#1668).
@@ -577,7 +610,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
   // Worktree lifecycle (#2430); every grant is covered by the turn journal first.
   const referenceWorktrees = referenceSources ? createReferenceWorktrees({ db, pool: nativeManager, sources: referenceSources, log: brainLog,
     // Every grant is covered by the turn journal first; the journal exists once a turn can run.
-    coverage: (input, signal) => journal.attachWorktree(input.turnId, input.worktreeId, signal) }) : undefined;
+    coverage: (input, signal) => journal.attachWorktree(input.turnId, input.worktreeId, signal),
+    released: input => journal.releaseWorktree(input.turnId, input.worktreeId) }) : undefined;
   if (referenceSources) {
     bootCleanup.push(() => referenceSources.close());
     const recovered = await referenceSources.recover().catch((error: Error) => ({ released: [], retained: [error.message] }));
@@ -651,18 +685,21 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
   // A refresh cancelled by close(), or still pending for maintenance
   // admission when close() begins (#3461), is not a failure; every other
   // error still reports.
-  const ignoreShutdown = (error: unknown) => { if (error !== shutdown.signal.reason && error !== closeBegun.signal.reason) throw error; };
-  const keyedReindex = coalesced(() => brain.index(requeueWhenBusy({})).catch(ignoreShutdown), error => brainLog.emit({ severityText: "WARN",
-    body: `the keyed reindex after an application failed: ${error instanceof Error ? error.message : String(error)}` }));
+  const keyedReindex = credentialedIndexRefresh({ index: () => brain.index(requeueWhenBusy({})),
+    receipt: (receipt, turns) => indexReceipt(receipt, turns), cancellation: [closeBegun.signal, shutdown.signal],
+    report: error => brainLog.emit({ severityText: "WARN", body: indexFailureLog("the keyed reindex after an application failed", error) }) });
   bootCleanup.push(() => keyedReindex.idle());
   // A migrating brain rebuilds its index in the new directory once, at boot,
   // and that run moves root-level generated-text caches into `.brain-cache/`
   // (#2725): it keeps their lines, so the index run does the move, not the host.
   if (legacyIndex.removed.length || legacyCaches.length) keyedReindex();
-  const applicationPlanner = boundaryPlanner(boundary, { afterIndex: keyedReindex });
+  const applicationPlanner = boundaryPlanner(boundary);
   // Applications return after their Markdown commits; the paths they changed
   // are indexed together before the next read that needs them (#2835).
-  const indexBatch = createIndexBatch({ index: paths => applicationPlanner.index(config.brainPath, undefined, paths) });
+  const indexReceipt = async (receipt: IndexUpdateReceipt, turnIds: string[]) => {
+    await Promise.all(turnIds.map(turnId => recordMaintenanceReceipt(activity.store, turnId, "index_update", receipt, (db.query("SELECT session_id FROM turn_journal_turns WHERE turn_id=?").get(turnId) as { session_id: string | null } | null)?.session_id ?? undefined).catch(error => brainLog.emit({ severityText: "ERROR", body: `Index receipt could not be recorded: ${String(error)}` }))));
+  };
+  const indexBatch = createIndexBatch({ index: paths => applicationPlanner.index(config.brainPath, undefined, paths), receipt: indexReceipt, cancellation: [closeBegun.signal, shutdown.signal], afterIndex: keyedReindex });
   bootCleanup.push(() => indexBatch.idle());
   // Managed worktree findings (#2431) reuse core's hygiene rules; without core there is no review to join.
   const hygieneCore = referenceWorktrees ? await import("@schlessera/brain/internal").catch(() => undefined) : undefined;
@@ -686,14 +723,15 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     writer,
     pricingConfig: { brainPath: config.brainPath, enabled: config.pricing.enabled, ttlMs: config.pricing.ttlMs },
   });
+  onPrivateStateEvent = (event, at = Date.now()) => {
+    if (event.kind !== "refused" || event.reason !== "private_state_exposed" || !event.exposure) return;
+    activity.runtime.recordPrivateStateExposure({ at, reason: "private_state_exposed", setting: event.exposure.setting,
+      path: event.exposure.name, row: event.exposure.row, scope: "launch" });
+  };
+  for (const { event, at } of bootPrivateStateEvents.splice(0)) onPrivateStateEvent(event, at);
   bootCleanup.push(() => activity.close());
   activity.runtime.setBoot(runtimeProbes);
-  const cron = createCronScheduler({
-    db,
-    brain,
-    log: observability.logger("cron"),
-    activity: activity.store,
-  });
+  const cron = createCronScheduler({ db });
   const registry =
     options.registry ??
     createBackendRegistry({
@@ -739,7 +777,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
   });
   // Per-session composer drafts (#979): the UI's operational database, one
   // namespace for this host, shared by its principals.
-  const drafts = createDraftStore(db, { attachmentPoolBytes: config.attachmentPoolBytes }, writer);
+  const drafts = createDraftWrites(db, { attachmentPoolBytes: config.attachmentPoolBytes }, writer);
   // Composer originals (#3153): one instance id per process, so reservations
   // an earlier process left are discarded at boot.
   const attachmentInstanceId = crypto.randomUUID();
@@ -757,14 +795,21 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
   bootCleanup.push(stopAttachmentSweep);
   const turnMaskPaths = [...operationalStateMasks({ brainPath: config.brainPath, dbPath: config.dbPath, privateStatePaths }), ...nativeMaskPaths];
   const governedRecords = procedureCaller(db, governedTurnWrites, undefined, writer);
+  setNativeStartupReleases(nativeManager, createNativeStartupReleases(async result => {
+    await recordMaintenanceReceipt(activity.store, result.turnId, "startup_checkpoint_release", result).catch(error => brainLog.emit({ severityText: "ERROR", body: `Checkpoint release result could not be recorded: ${String(error)}` }));
+    if (result.outcome === "retry") {
+      brainLog.emit({ severityText: "WARN", body: `Startup checkpoint ${result.checkpointId} release failed; retrying`, attributes: { cause: result.cause ?? "unknown" } });
+      await Promise.resolve(settingsWrites.setSetting("journal.cleanup.lastFailure", startupReleaseFailure(result))).catch(() => {});
+    }
+  }));
   const governedTurns = createGovernedTurns({ nativeManager, brainPath: config.brainPath, execution: hostExecution,
       profile: options.workerProfile ?? "governed",
       // Admission records commit on the write worker before the turn goes on (#2850).
       recordPolicy: (turnId, origin, profile, policy) => governedRecords("recordPolicy", turnId, origin, profile, policy.hash, policy.source,
         JSON.stringify(policy.policy), JSON.stringify(policy.errors), Date.now()),
       maskPaths: turnMaskPaths,
-      index: lock => brain.index(requeueWhenBusy({ lock })).catch(ignoreShutdown), report: message => brainLog.emit({ severityText: "WARN", body: message }),
-      exposures: createProviderExposures(db, writer), ...(config.providerRecipientOrigins ? { recipientOrigins: config.providerRecipientOrigins } : {}), indexBatch });
+      index: lock => brain.index(requeueWhenBusy({ lock })), report: message => brainLog.emit({ severityText: "WARN", body: message }),
+      indexCancellation: [closeBegun.signal, shutdown.signal], indexReceipt, exposures: createProviderExposures(db, writer), ...(config.providerRecipientOrigins ? { recipientOrigins: config.providerRecipientOrigins } : {}), indexBatch });
   bootCleanup.push(() => governedTurns.close());
   // Budget writes commit on the write worker (#2850).
   // Apify (#3162, #3307): one ledger opener for the run service and the turn budgets. Until a run was ever
@@ -783,7 +828,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
   const sessionProfiles = createSessionProfiles(db, governedTurns, budgets, { hardTimeoutMs: () => host.turnTimeoutMs }, { writer, catalog });
   // Idle passes keep the observer initialized and current, and expire old
   // turns, off the next admission's path (#3355).
-  const journal = createTurnJournal(db, { nativeManager, brainPath: config.brainPath, dbPath: config.dbPath, objectsRoot: journalRoot, writer, idleObservationMs: 60_000, log: brainLog,
+  const journal = createTurnJournal(db, { codeChanges: { prepare: signal => prepareNativeWorkerStartupView(config.brainPath, nativeManager, signal), maintenance: { ...(config.maintenanceTemp ? { tempLimits: config.maintenanceTemp } : {}), ...(config.dbPath !== ":memory:" ? { tempDomain: { statePath: resolve(config.dbPath) } } : {}), maskPaths: turnMaskPaths } }, nativeManager, brainPath: config.brainPath, dbPath: config.dbPath, objectsRoot: journalRoot, writer, idleObservationMs: 60_000, log: brainLog,
     ...(referencePoolConfigured ? { referencePool: nativeManager, referenceCheckpoints: (() => {
       const owner = referenceWorktreeOwner();
       return { record: (id: string, worktreeId: string) => recordReferenceWorktreeCheckpoint(db, owner, id, worktreeId), forget: (id: string) => forgetReferenceWorktreeCheckpoint(db, id) };
@@ -803,11 +848,16 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     changed(turnId, sessionId) { host.clients.broadcast({ type: "turn_journal", sessionId, turnId, journal: { ...journal.summary(turnId), ...(host.budgets?.saved(turnId) ? { budget: host.budgets.saved(turnId) } : {}) } }); } });
   // Built before the host it is handed to, so the two share one worker lock.
   const workerLock = createKeyedLock();
+  const codeHistory = createCodeChangeHistory(db, { brainPath: config.brainPath, journal, gate: hostExecution.gate()!, lock: workerLock, boundary, nativeManager,
+    maintenance: { ...(config.maintenanceTemp ? { tempLimits: config.maintenanceTemp } : {}), ...(config.dbPath !== ":memory:" ? { tempDomain: { statePath: resolve(config.dbPath) } } : {}), maskPaths: turnMaskPaths },
+    ...(referenceWorktrees ? { worktrees: referenceWorktrees } : {}),
+    isAuthorized(id) { const principal = resolvePrincipal(db, id); return !!principal && ["owner", "ambient"].includes(principal.kind) && isUsablePrincipal(principal, Date.now()); } });
+  bootCleanup.push(() => codeHistory.settled());
   const reverts = createTurnReverts(db, { brainPath: config.brainPath, journal, gate: hostExecution.gate()!, lock: workerLock, governance: activity.governanceWrites,
     isAuthorized(id) { const principal = resolvePrincipal(db, id); return !!principal && ["owner", "ambient"].includes(principal.kind) && isUsablePrincipal(principal, Date.now()); },
-    refresh() { host.governedTurns?.refresh(host.workerLock); } });
+    refresh(turnId) { host.governedTurns?.refresh(host.workerLock, turnId); } });
   const computeHost = createComputeHost({ db, brainPath: config.brainPath, stateDir: computeSettings.stateDir,
-    stateMasked: computeConfigured && computeSettings.stateDir !== null && turnMaskPaths.includes(realpathSync(computeSettings.stateDir)),
+    stateMasked: layout.computeStateDir !== undefined && turnMaskPaths.includes(realpathSync(layout.computeStateDir)),
     keys: computeSettings.keys, workerEnvExtra: computeSettings.workerEnvExtra,
     readConfig: ctx => readHostedComputeConfig({ brainPath: config.brainPath, nativeManager, maskPaths: turnMaskPaths, policy: ctx.policy, signal: AbortSignal.timeout(60_000) }),
     budgets, activity, log: brainLog, ...options.computeOverrides });
@@ -836,7 +886,9 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
   const stopApifyReconciler = apifyHost.startReconciler();
   // Host GitHub tools (#3797): the dedicated credential only, never GITHUB_TOKEN.
   // The session's G6 taint commits before any GitHub text reaches a turn.
-  const githubTools = createGithubToolsHost({ token: githubToolsTokenSource(),
+  // One closure for the tools and the detail pages below: one read per app.
+  const githubToolsToken = githubToolsTokenSource();
+  const githubTools = createGithubToolsHost({ token: githubToolsToken,
     untrusted: async (turn, event) => {
       const collection=db.query("SELECT id,policy_hash FROM safety_collections WHERE turn_id=?").get(turn.turnId) as {id:string;policy_hash:string|null}|null;
       const observed=occurrence(collection?.id??crypto.randomUUID(),"compute_input",null,"finalized");
@@ -956,6 +1008,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         settingsWrites.addAutoAllowedTool(toolName),
     },
     activity: {
+      buildRevision: config.buildRevision,
       store: activity.store,
       stream: activity.stream,
       pushSender: activity.pushSender,
@@ -979,8 +1032,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     return result;
   };
   if (dispatchFixture && inboxBudget) dispatcher = createInboxDispatcher(db, { identitySentinelDirectory, brainRoot: config.brainPath, nativeManager,
-    privateIndex: { maskPaths: turnMaskPaths }, applicationPlanner: host.applicationPlanner, indexBatch,
-    select: () => dispatchFixture.select(registry), budget: inboxBudget, fetch: dispatchFixture.fetch, now: dispatchFixture.now,
+    privateIndex: { maskPaths: turnMaskPaths, preflight: signal => boundary.awaitPreflight?.(signal) ?? Promise.resolve() }, applicationPlanner: host.applicationPlanner, indexBatch,
+    select: () => dispatchFixture.select(registry), budget: inboxBudget, fetch: dispatchFixture.fetch, now: dispatchFixture.now, yieldAfterMs: config.inbox?.yieldAfterMs,
     classification: { apiKey: dispatchFixture.classificationKey ?? config.classification.apiKey },
     store: activity.store, runtime: activity.runtime, governanceWrites: activity.governanceWrites, onWrite: () => activity.stream.pump(), log: observability.logger("inbox") });
   // The agent worker boundary, probed now (#1632) so the server knows at boot
@@ -1195,7 +1248,15 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       // Chat's runtime beside what scheduled syncs ran (#290). A failed read
       // leaves the sync half out rather than failing the status.
       getRuntime: () => {
-        const snapshot = { ...activity.runtime.snapshot(), compute: computeHost.status() };
+        const recorded = activity.runtime.snapshot();
+        // Launch-qualification diagnostics are live, not the copy recorded at boot or recheck (#4301 F8).
+        const live = boundary.privateStateStatus?.(), governed = recorded.workerHost?.governed;
+        const current = !live || !governed ? governed : live.refusal ? (({ profile: _profile, profileFallback: _fallback, ...rest }) => ({ ...rest, available: false as const, ...live.refusal!, stateBoundary: live.stateBoundary }))(governed as typeof governed & { profileFallback?: string })
+          : governed.available === false && governed.reason === "private_state_exposed" ? { ...boundary.status(), stateBoundary: live.stateBoundary }
+            : { ...governed, stateBoundary: live.stateBoundary };
+        const skipped = unqualifiedLaunches();
+        const snapshot = { ...recorded, ...(current && recorded.workerHost ? { workerHost: { ...recorded.workerHost, governed: current } } : {}),
+          ...(skipped.count ? { unqualifiedLaunches: skipped } : {}), compute: computeHost.status() };
         try {
           return { ...snapshot, sync: readSyncRuntime(db) };
         } catch {
@@ -1231,7 +1292,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     settled: () => host.historySettled(), retired: target => host.catalog.chatRetired?.(target) === true }));
   // GitHub detail pages and avatars for the chat components (#3796): display
   // data under the tools' dedicated credential, never provider context.
-  app.route("/api", createGithubDetailRoutes({ details: createGithubDetails({ token: githubToolsTokenSource() }),
+  app.route("/api", createGithubDetailRoutes({ details: createGithubDetails({ token: githubToolsToken }),
     principalValid: principal => host.isPrincipalValid(principal),
     owns: (principal, sessionId) => { const chat = resolveChat(db, { sessionId }); return !("refused" in chat) && chatOwnedBy(db, chat, principal.id); },
     retired: sessionId => host.catalog.chatRetired?.({ sessionId }) === true,
@@ -1249,7 +1310,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     void chatDeletion.reconcile().catch(err => brainLog.emit({ severityText: "WARN", body: "chat deletion reconciliation failed",
       attributes: { error: err instanceof Error ? err.message : String(err) } }));
   }
-  app.route("/api", createJournalRoutes({ journal }));
+  app.route("/api", createJournalRoutes({ journal, codeHistory }));
   const storageHistory = createStorageHistory(db, config.brainPath, { writer });
   bootCleanup.push(() => storageHistory.close());
   const storageAuthorized = (id: string) => { const principal = resolvePrincipal(db, id); return !!principal && ["owner", "ambient"].includes(principal.kind) && isUsablePrincipal(principal, Date.now()); };
@@ -1325,6 +1386,12 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
   // which a client reads as a host too old to answer (#964).
   if (supportsSessionRecovery(host)) app.route("/api", createSessionRecoveryRoutes(host));
   app.route("/api", createSessionSafetyRoutes(safetyHistory,principal=>host.isPrincipalValid(principal)));
+  app.route("/api", createNetworkGrantRoutes({
+    db,
+    governanceWrites: activity.governanceWrites,
+    isPrincipalValid: (principal) => host.isPrincipalValid(principal),
+    onGrantsChanged: (sessionId) => host.broadcastNetworkGrants(sessionId),
+  }));
 
   app.route("/api", createPolicyProposalRoutes(host));
   app.route("/api", createAgentPolicyRoutes(host, () => activity.runtime.snapshot().workerHost?.limits ?? null));
@@ -1439,7 +1506,13 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
   // Static files: the deployment shell passes its built client explicitly.
   if (options.staticRoot) {
     const staticRoot = options.staticRoot;
-    app.use("/*", serveStatic({ root: staticRoot }));
+    // Only a file that exists gets a policy; a build's hashed directory may
+    // be cached for good, everything else is revalidated (#4815).
+    app.use("/*", serveStatic({ root: staticRoot, precompressed: true,
+      onFound: (_path, c) => {
+        c.header("Cache-Control", immutablePrefix !== undefined && c.req.path.startsWith(immutablePrefix)
+          ? "public, max-age=31536000, immutable" : "no-cache");
+      } }));
 
     // SPA fallback, served directly rather than through serveStatic({ path }).
     //
@@ -1455,7 +1528,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       const file = Bun.file(indexPath);
       if (!(await file.exists())) return c.notFound();
       return new Response(file, {
-        headers: { "Content-Type": "text/html; charset=utf-8" },
+        headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-cache" },
       });
     });
   }
@@ -1560,12 +1633,13 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       await attempt(() => storageHistory.close());
       await attempt(() => scratchPrune.close());
       await attempt(() => scratchPins.close());
+      await attempt(() => codeHistory.settled());
       await attempt(() => reverts.close());
       await attempt(() => keyedReindex.idle());
       await attempt(async () => { await host.governedTurns?.close(); });
       await attempt(() => journal.close());
       await attempt(async () => { await referenceWorktrees?.close(); });
-      await attempt(async () => { await referenceSources?.close(); });
+      await attempt(async () => { await referenceSources?.close(shutdown.signal); });
       await attempt(() => { stopApifyReconciler(); apifyHost.close(); apifyLedger?.close(); apifyLedger = undefined; });
       await attempt(() => nativeLeases.close());
       if (ephemeralJournal) await attempt(() => { rmSync(journalRoot, { recursive: true, force: true }); rmSync(storageCacheRoot, { recursive: true, force: true }); });
@@ -1574,6 +1648,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       await attempt(() => activity.close());
       await attempt(stopAttachmentSweep);
       await attempt(() => hostExecution.release());
+      await attempt(() => stopUnqualifiedLog());
       // Consumers have drained; close the shared write connection before its reader.
       await attempt(() => writer.close());
       await attempt(() => db.close());

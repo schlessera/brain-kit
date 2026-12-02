@@ -1,5 +1,5 @@
 /** Real cross-UID broker proof; fixture elevation exists only in this container. */
-import { chmodSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, mkdtempSync, mkdirSync, openSync, readFileSync, realpathSync, writeFileSync, writeSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { basename, dirname, join, resolve } from "node:path";
 import { applicationQualificationSelected, applicationQualificationScenario, APPLICATION_SKIPPED_CONTROLS } from "../packages/ui-sdk/tests/fixtures/application-qualification.js";
@@ -9,6 +9,28 @@ import { ownedPruneVariant, ownedPruneDiagnosticSelected, bootPruneCaptureVarian
 import { dbRepeatStageVariant } from "./native-proof/db-repeat-variant.js";
 import { NATIVE_PROOF_IMAGE } from "./prove-native-host.js";
 import { WORKER_FILESYSTEM_FILTER_PROGRAM } from "../packages/ui-sdk/src/server/worker-filesystem-filter.js";
+import { repoArtifactMask } from "./native-proof/repo-artifact-mask.js";
+
+/** Stream a child output channel to a sink and log file in O(N) incremental writes. */
+export async function streamChannelToLog(
+  stream: ReadableStream<Uint8Array>,
+  logPath: string,
+  sink: (text: string) => void,
+): Promise<void> {
+  const decoder = new TextDecoder();
+  const fd = openSync(logPath, "w");
+  try {
+    for await (const chunk of stream) {
+      if (chunk.byteLength > 0) writeSync(fd, chunk);
+      const text = decoder.decode(chunk, { stream: true });
+      if (text) sink(text);
+    }
+    const tail = decoder.decode();
+    if (tail) sink(tail);
+  } finally {
+    closeSync(fd);
+  }
+}
 
 /** Fixed, diagnostic-only source variant; never changes the checked-out product files. */
 export function collectorInventoryVariant(collectorSource: string, hostSource: string) {
@@ -73,6 +95,7 @@ export function workerIdentityDockerArgs(source: string, artifact: string, conta
     "--mount", `type=bind,source=${dirname(artifact)},target=/proof-runs`,
     "--mount", `type=bind,source=${dirname(artifact)},target=/fixture-runs,readonly`,
     "--mount", `type=bind,source=${source},target=/repo,readonly`,
+    ...repoArtifactMask(source, artifact),
     "--mount", `type=bind,source=${bun},target=/usr/local/bin/bun,readonly`,
     "--workdir=/repo", "--entrypoint=/bin/sh", image, "/repo/scripts/native-proof/stable-run.sh", basename(artifact), "identity",
     ...(variants.db ? ["db"] : []), ...(variants.boot ? ["boot"] : []), ...(variants.prune ? ["prune"] : []), ...(variants.inventory ? ["inventory"] : []), ...(variants.scratch ? ["scratch"] : []), "--", "/bin/sh", "/setup.sh"];
@@ -91,8 +114,13 @@ export function identityNativeFixture(fixture: string, options: { applicationTim
   applicationQualification: boolean; probeStatePlacement: boolean; applicationScenario?: string; bootPruneCapture: boolean; omitProbeStatePlacement: boolean }): string {
   const { applicationTimeoutMs, sharedGit, privateGitInputs, applicationQualification, probeStatePlacement, applicationScenario, bootPruneCapture, omitProbeStatePlacement } = options;
   let text = changed(fixture,
-    'run(["/usr/local/bin/bun", "run", "test", str(pathlib.Path(__file__).with_name("hosted-app.test.ts"))], timeout=HOSTED_TIMEOUT)',
+    'run(["/usr/local/bin/bun", "--no-env-file", "test", "--timeout", "30000", str(pathlib.Path(__file__).with_name("hosted-app.test.ts"))], timeout=HOSTED_TIMEOUT)',
     `run(["/usr/local/bin/bun", "--preload", "/repo/scripts/test-network-child-preload.ts", "/repo/scripts/native-proof/identity-manager.native.ts"], timeout=180)\n    run(["/usr/local/bin/bun", "--preload", "/repo/scripts/test-network-child-preload.ts", "/repo/packages/ui-sdk/tests/fixtures/ordinary-identity-root.ts"], timeout=${applicationTimeoutMs / 1000})\n    run(["/usr/local/bin/bun", "--preload", "/repo/scripts/test-network-child-preload.ts", "/repo/packages/ui-backend-claude/tests/fixtures/prepared-consumer-native-root.ts"], timeout=180)\n    run(["/usr/local/bin/bun", "--preload", "/repo/scripts/test-network-child-preload.ts", "/repo/packages/ui-backend-claude/tests/fixtures/prepared-consumer-native-root.ts", "--cleanup-failure"], timeout=180)`);
+  // Variants run without the native fixture's neighboring files. Embed the
+  // pure timeout module under its own name so its CLI entrypoint stays inert.
+  text = changed(text,
+    'limits_spec = importlib.util.spec_from_file_location("timing_limits", pathlib.Path(__file__).with_name("timing_limits.py"))\nlimits = importlib.util.module_from_spec(limits_spec)\nlimits_spec.loader.exec_module(limits)',
+    `limits = type(sys)("timing_limits")\nexec(${JSON.stringify(readFileSync(join(import.meta.dir, "native-proof/timing_limits.py"), "utf8"))}, limits.__dict__)`);
   if (sharedGit) {
     // A separate fresh-brain composition: the original default retains the
     // prior worker-private journal/recovery mutations and its failure evidence.
@@ -355,10 +383,10 @@ exit "$case_code"
     for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, forward);
     let code: number | undefined, cleanupFailure: Error | undefined, captureFailure: unknown;
     const timeout = setTimeout(() => child.kill("SIGTERM"), containerTimeoutMs);
-    const capture = async (stream: ReadableStream<Uint8Array>, channel: "stdout" | "stderr") => {
-      let text = "";
-      for await (const chunk of stream) { const current = new TextDecoder().decode(chunk); text += current; if (channel === "stdout") process.stdout.write(current); else process.stderr.write(current); writeFileSync(join(artifact, channel + ".log"), text); }
-    };
+    const capture = (stream: ReadableStream<Uint8Array>, channel: "stdout" | "stderr") =>
+      streamChannelToLog(stream, join(artifact, channel + ".log"), text => {
+        if (channel === "stdout") process.stdout.write(text); else process.stderr.write(text);
+      });
     try {
       const [, , exit] = await Promise.all([capture(child.stdout, "stdout"), capture(child.stderr, "stderr"), child.exited]); code = exit;
     } catch (error) { captureFailure = error; }
