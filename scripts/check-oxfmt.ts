@@ -1,5 +1,5 @@
 // Runs oxfmt (check-only by default, or --write via `bun run format`) with the
-// curated config in .oxfmtrc.json over the staged rollout scope (#5137).
+// curated config in .oxfmtrc.json over the staged rollout scope (#5233).
 //
 // Mirrors scripts/check-oxlint.ts: `bun x` resolves the oxfmt pinned in the
 // root package.json (spelled `bun x` rather than `bunx` so environments without
@@ -7,6 +7,7 @@
 // (#5064) rather than oxfmt's own directory walk so local runs and CI check
 // the exact same set.
 
+import { devNull } from "node:os";
 import { join, resolve } from "path";
 import { listTree } from "./lib/source";
 
@@ -15,22 +16,29 @@ export const FORMATTED = /\.[cm]?[jt]sx?$/;
 
 /**
  * Directories currently enrolled in the oxfmt gate (Option B staged rollout,
- * docs/decisions/code-formatting.md). New stages append prefixes here and
+ * docs/decisions/code-formatting.md). New stages append globs here and
  * record each bulk-format squash commit in .git-blame-ignore-revs.
  */
-export const OXFMT_SCOPE: ReadonlyArray<{ prefix: string; stage: string }> = [
-  { prefix: "packages/ui-server/src/governance/", stage: "stage-1 (#5137): security-critical governance modules" },
-  { prefix: "packages/ui-server/src/brain/", stage: "stage-1 (#5137): security-critical brain runtime modules" },
-  { prefix: "packages/ui-sdk/src/server/", stage: "stage-1 (#5137): security-critical server SDK modules" },
-];
+export const OXFMT_SCOPE = ["packages/*/src/**"] as const;
 
 /**
  * Listed files of a formatted extension excluded from the gate, each with its
- * reason. `.oxfmtrc.json`'s `ignorePatterns` says the same for editors, plus
- * build output and dependencies, which `listTree` never lists.
+ * reason. Keep the patterns aligned with `.oxfmtrc.json`'s `ignorePatterns`
+ * so a listed file the formatter would skip is explicitly excluded here.
  */
 export const OXFMT_EXCLUSIONS: ReadonlyArray<{ pattern: string; reason: string }> = [
-  { pattern: "**/fixtures/**", reason: "test inputs whose raw layout is part of the fixture under test" },
+  {
+    pattern: "**/dist/**",
+    reason: "generated distribution output is formatted through its source",
+  },
+  {
+    pattern: "**/node_modules/**",
+    reason: "installed dependency files belong to upstream packages",
+  },
+  {
+    pattern: "**/fixtures/**",
+    reason: "test inputs whose raw layout is part of the fixture under test",
+  },
 ];
 
 /** Argument bytes per oxfmt process: a quarter of macOS's 1 MiB limit and an eighth of Linux's 2 MiB. */
@@ -39,14 +47,15 @@ const BATCH_BYTES = 256 * 1024;
 /** The files the gate hands to oxfmt, in listing order. */
 export function oxfmtFiles(
   root: string,
-  scope = OXFMT_SCOPE,
+  scope: readonly string[] = OXFMT_SCOPE,
   exclusions = OXFMT_EXCLUSIONS,
 ): string[] {
   const excluded = exclusions.map((entry) => new Bun.Glob(entry.pattern));
+  const included = scope.map((pattern) => new Bun.Glob(pattern));
   return listTree(root).filter(
     (file) =>
       FORMATTED.test(file) &&
-      scope.some((entry) => file.startsWith(entry.prefix)) &&
+      included.some((glob) => glob.match(file)) &&
       !excluded.some((glob) => glob.match(file)),
   );
 }
@@ -72,24 +81,32 @@ export function runOxfmt(
   mode: "check" | "write",
   options: {
     binary?: string[];
-    scope?: ReadonlyArray<{ prefix: string; stage: string }>;
+    scope?: readonly string[];
     exclusions?: ReadonlyArray<{ pattern: string; reason: string }>;
   } = {},
 ): number {
-  const files = oxfmtFiles(root, options.scope ?? OXFMT_SCOPE, options.exclusions ?? OXFMT_EXCLUSIONS);
+  const files = oxfmtFiles(
+    root,
+    options.scope ?? OXFMT_SCOPE,
+    options.exclusions ?? OXFMT_EXCLUSIONS,
+  );
   if (files.length === 0) {
     console.error("check-oxfmt: no files matched OXFMT_SCOPE — refusing to pass an empty gate.");
     return 1;
   }
   const command = options.binary ?? ["bun", "x", "oxfmt"];
   const config = join(root, ".oxfmtrc.json");
+  // listTree already applies Git's selection rules. Keep local formatter
+  // ignore files from dropping an enrolled path from that list.
+  const configArgs = ["--config", config, "--disable-nested-config", "--ignore-path", devNull];
   const invoke = (flag: "--check" | "--write", quiet = false): number => {
     let code = 0;
     for (const batch of batches(files)) {
-      const run = Bun.spawnSync(
-        [...command, flag, "--config", config, "--disable-nested-config", ...batch],
-        { cwd: root, stdout: quiet ? "pipe" : "inherit", stderr: quiet ? "pipe" : "inherit" },
-      );
+      const run = Bun.spawnSync([...command, flag, ...configArgs, ...batch], {
+        cwd: root,
+        stdout: quiet ? "pipe" : "inherit",
+        stderr: quiet ? "pipe" : "inherit",
+      });
       if (run.exitCode !== 0) code = run.exitCode ?? 1;
     }
     return code;
