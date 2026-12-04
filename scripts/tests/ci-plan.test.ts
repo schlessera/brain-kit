@@ -38,7 +38,7 @@ function fixture() {
 /** The real planner executable inside a fixture repository whose HEAD changes one core source file. */
 function plannerFixture() {
   const f = fixture(); f.write("scripts/ci-plan.ts", readFileSync(join(import.meta.dir, "../ci-plan.ts"), "utf8").replace('"typescript"', JSON.stringify(import.meta.resolve("typescript"))));
-  for (const name of ["browser-input-closure", "unit-test-consumers", "integration-reservation", "red-main", "proof-shards", "determinism-plan", "browser-determinism-plan", "test-shards", "lib/git"]) f.write(`scripts/${name}.ts`, `export * from ${JSON.stringify(resolve(import.meta.dir, `../${name}.ts`))};\n`);
+  for (const name of ["browser-input-closure", "unit-test-consumers", "red-main-store", "red-main", "proof-shards", "determinism-plan", "browser-determinism-plan", "test-shards", "lib/git"]) f.write(`scripts/${name}.ts`, `export * from ${JSON.stringify(resolve(import.meta.dir, `../${name}.ts`))};\n`);
   f.write("packages/core/src/note.ts", "export const note = 2;\n");
   f.git("add", "."); f.git("commit", "-qm", "planner fixture");
   return f;
@@ -322,7 +322,7 @@ describe("file-reading invariant inputs", () => {
     ["packages/core/src/lib/registry.ts", ["tests/build-references.test.ts"]],
     ["packages/ui-sdk/src/types.ts", ["tests/seam-list.test.ts", "tests/env-parity.test.ts", "tests/public-docs.test.ts"]],
     ["api-report/ui-server.txt", ["tests/env-parity.test.ts"]],
-    [".github/workflows/ci.yml", ["scripts/tests/ci-workflows.test.ts", "tests/lockfile.test.ts", "scripts/tests/candidate-admission.test.ts"]],
+    [".github/workflows/ci.yml", ["scripts/tests/ci-workflows.test.ts", "tests/lockfile.test.ts", "scripts/tests/candidate-admission.test.ts", "scripts/tests/integration-proof.test.ts"]],
     [".github/workflows/project-sync.yml", ["scripts/tests/project-sync-main.test.ts"]],
     [".github/workflows/ci-timings.yml", ["scripts/tests/ci-timings.test.ts"]],
   ] as const)("selects file consumers of %s", (path, tests) => {
