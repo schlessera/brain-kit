@@ -69,6 +69,8 @@ export interface ActivityNotifier {
   acknowledgeAll(): number | Promise<number>;
   /** Retention: delete acknowledged intents untouched for longer than this. */
   pruneAcknowledged(olderThanMs: number): number | Promise<number>;
+  /** @internal How many still-stuck runs this notifier remembers flagging (#5263). */
+  flaggedStuckRuns?(): number;
 }
 
 /** Global cap on intents CREATED per hour — failure-storm circuit. */
@@ -89,7 +91,11 @@ const DEFAULT_STUCK_THRESHOLD_MS = 45 * 60 * 1000;
 export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNotifier {
   const { db, store, isWatched, log } = deps;
   const cursorKey = "activity.notify.cursor";
-  /** Runs already flagged as stuck this process lifetime (tag also guards). */
+  /**
+   * Runs flagged as stuck that are still stuck (tag also guards). A run that
+   * leaves the stuck scan has ended and is forgotten (#5263); the stored
+   * intent still refuses a second stuck notice for it.
+   */
   const stuckFlagged = new Set<string>();
 
   function latestCursor(database: Database): number {
@@ -226,6 +232,7 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
   }
 
   return {
+    flaggedStuckRuns: () => stuckFlagged.size,
     tick(tickAt) {
       const now = tickAt ?? Date.now();
       try {
@@ -268,7 +275,10 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
           (v): v is number => typeof v === "number" && v > 0
         );
         const scanThreshold = Math.min(defaultThreshold, ...overrideValues);
-        for (const span of store.findStuck(scanThreshold, now)) {
+        const stuck = store.findStuck(scanThreshold, now);
+        const stillStuck = new Set(stuck.map(span => span.runId));
+        for (const runId of stuckFlagged) if (!stillStuck.has(runId)) stuckFlagged.delete(runId);
+        for (const span of stuck) {
           if (stuckFlagged.has(span.runId) || isPillLabel(span)) continue;
           const threshold = span.jobName ? (overrides[span.jobName] ?? defaultThreshold) : defaultThreshold;
           if (now - span.startedAt < threshold) continue;
@@ -297,7 +307,7 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
           .query(
             "SELECT * FROM notification_intents WHERE acknowledged = 0 ORDER BY created_at DESC LIMIT ?"
           )
-          .all(limit) as any[]
+          .all(limit) as IntentDbRow[]
       ).map(rowToIntent);
     },
 
@@ -314,7 +324,7 @@ export function createActivityNotifier(deps: ActivityNotifierDeps): ActivityNoti
                     OR (status = 'send_failed' AND send_attempts < ? AND updated_at < ?))
              ORDER BY created_at LIMIT ?`
           )
-          .all(MAX_SEND_ATTEMPTS, Date.now() - SEND_RETRY_BACKOFF_MS, limit) as any[]
+          .all(MAX_SEND_ATTEMPTS, Date.now() - SEND_RETRY_BACKOFF_MS, limit) as IntentDbRow[]
       ).map(rowToIntent);
     },
 
@@ -359,7 +369,23 @@ function ageLabel(ms: number): string {
   return days === 1 ? "1 day" : `${days} days`;
 }
 
-function rowToIntent(r: any): NotificationIntent {
+/** One `notification_intents` row. */
+interface IntentDbRow {
+  id: number;
+  run_id: string;
+  span_id: string | null;
+  kind: IntentKind;
+  tag: string;
+  title: string;
+  body: string;
+  status: NotificationIntent["status"];
+  acknowledged: number;
+  created_at: number;
+  updated_at: number;
+  send_attempts: number;
+}
+
+function rowToIntent(r: IntentDbRow): NotificationIntent {
   return {
     id: r.id,
     runId: r.run_id,
