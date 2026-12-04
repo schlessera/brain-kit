@@ -220,6 +220,13 @@ function keepDrawnMessages(next: ChatMessage[], previous: Pick<SessionChat, "mes
  * The turn is the history's alone: only a host-proven turn may let the
  * reader's view clear a tracker (D52 §4). The frames' turn stays for
  * correlation.
+ *
+ * A pending card only the page's copy holds stays, marked restored and
+ * without the turn its request named, whichever copy is kept: it is
+ * revalidated before it can be answered (#1013). Until the host announces
+ * the request again, which gives the card its turn back and the client its
+ * echo, an answer names no turn, and the client refuses to send it: the card
+ * stays pending (#5404, #5391).
  */
 function mergeLive(old: ChatMessage, m: ChatMessage): ChatMessage {
   const thinkingSize = (message: ChatMessage) => message.parts.reduce((n, p) => n + (p.kind === "thinking" ? p.text.length : 0), 0);
