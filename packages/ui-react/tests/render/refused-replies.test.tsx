@@ -17,7 +17,7 @@ import { installSmokeHarness, PageSocket, flushPromises, render } from "./smoke-
 import { describe, expect, test } from "bun:test";
 import { act, fireEvent } from "@testing-library/react";
 import { BrainUiClient } from "@schlessera/brain-ui-sdk/client";
-import { PROTOCOL_REV, type ClientMessage, type ServerLocationRequest } from "@schlessera/brain-ui-sdk/protocol";
+import { ASK_RECEIPTS_CAPABILITY, PROTOCOL_REV, type ClientMessage, type ServerLocationRequest } from "@schlessera/brain-ui-sdk/protocol";
 import { ChatPage } from "../../src/components/chat/chat-page.js";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot } from "../../src/root.js";
@@ -59,8 +59,8 @@ function holdGeolocation() {
   return { calls, restore };
 }
 
-/** The chat page on a root whose socket is open to a current host. */
-async function page() {
+/** The chat page on a root whose socket is open to a current host, which may offer `capabilities`. */
+async function page(capabilities: Record<string, boolean> = {}) {
   globalThis.fetch = (async () =>
     Response.json({ entries: [], providers: [], backends: {}, slugs: {}, models: [], sessions: [] })) as unknown as typeof fetch;
   globalThis.WebSocket = PageSocket as unknown as typeof WebSocket;
@@ -71,7 +71,7 @@ async function page() {
   const deliver = (frame: Frame) => act(() => socket.deliver(frame));
   act(() => {
     socket.open();
-    socket.deliver(ECHO_HOST_HELLO);
+    socket.deliver({ ...ECHO_HOST_HELLO, capabilities });
     socket.deliver({ type: "text_delta", text: "Charting the course home." });
     root.connection.flushChatDeltas();
   });
@@ -165,6 +165,24 @@ describe("ask cancel (#5421)", () => {
       expect(p.frames("ask_user_cancel"), "nothing went out").toEqual([]);
       expect(exchange(p.root)?.cancelled, "the card is not dismissed").toBeUndefined();
       expect(dismiss(p.view), "the card still offers Dismiss").toBeDefined();
+    } finally { p.done(); }
+  });
+
+  test("a cancel the client does not send keeps an answer this device could not save", async () => {
+    // A host that sends answer receipts: an answer it cannot take now is kept as not saved, not as needing an update.
+    const p = await page({ [ASK_RECEIPTS_CAPABILITY]: true });
+    try {
+      p.deliver(ASK_REQUEST);
+      // This root keeps nothing on the device, so the answer is refused as not saved and waits for Try again.
+      const sessionId = p.root.stores.chat.getState().activeSessionId;
+      await act(async () => {
+        await p.root.answers.submit({ requestId: ASK_REQUEST.requestId, sessionId, payload: { kind: "ask_user", answers: { "Which harbour first?": "Ithaca" } } });
+      });
+      const delivery = () => p.root.stores.chat.getState().deliveries[ASK_REQUEST.requestId];
+      expect(delivery()?.state, "the answer was not saved").toBe("notSaved");
+      fireEvent.click(dismiss(p.view)!);
+      expect(p.frames("ask_user_cancel"), "nothing went out").toEqual([]);
+      expect(delivery()?.state, "the unsaved answer is kept for Try again").toBe("notSaved");
     } finally { p.done(); }
   });
 });
