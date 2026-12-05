@@ -218,7 +218,10 @@ const COPY = {
   forbidden: "You don't have access to this file any more. Nothing was marked.",
   owner: "Only the owner can clear this mark. Nothing changed.",
   gone: "There's no file at this path any more. Nothing was marked.",
+  /** A change never sent: the device was offline. */
   unreachable: "Couldn't reach your brain. Nothing has changed yet.",
+  /** A read just reached the host and found the change not made. Why it failed is not known. */
+  notApplied: "Couldn't make the change. Nothing has changed yet.",
   checking: "Couldn't confirm the change. Checking…",
   stillUnknown: "Still couldn't check. Try again.",
   proxy: RESTRICTION_EFFECTS[2],
@@ -247,8 +250,9 @@ async function settle(root: BrainUiRoot, intent: Intent, path: string, onCheckin
       const check = await readMark(root, path);
       if (!check.ok) return { done: false, phase: { kind: "still-unknown" } };
       const applied = intent === "mark" ? check.value.marked : !check.value.marked;
-      // The host shows the intent applied: that is the result. Otherwise nothing changed.
-      return applied ? { done: true, mark: check.value, already: false } : { done: false, phase: { kind: "failed", text: COPY.unreachable, retry: true } };
+      // The host shows the intent applied: that is the result. Otherwise nothing
+      // changed, and the read that says so just reached the host: the words name no cause.
+      return applied ? { done: true, mark: check.value, already: false } : { done: false, phase: { kind: "failed", text: COPY.notApplied, retry: true } };
     }
   }
 }

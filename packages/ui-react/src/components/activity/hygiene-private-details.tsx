@@ -124,7 +124,17 @@ export function HygienePrivateDetails({ item, controller: c }: { item: InboxActi
       // sign-in flow takes over. Only the root's own auth state says so
       // (#5429); an abort or a 401 alone does not.
       if (epoch !== root.authLock.epoch() || root.authLock.state.getState().phase !== "active") return clear(false);
-      const status = error instanceof Error && "status" in error ? (error as { status: unknown }).status : undefined;
+      let status: unknown;
+      // An abort the sign-in did not cause, or a reason that cannot be read: nothing names a cause.
+      let causeless: boolean;
+      try {
+        status = error instanceof Error && "status" in error ? (error as { status: unknown }).status : undefined;
+        causeless = error instanceof Error && error.name === "AbortError";
+      } catch {
+        // The reason throws as it is read, so it has no shape to go by.
+        status = undefined;
+        causeless = true;
+      }
       if (status === 403) {
         // Refused: collapse, let the next review read remove the toggle, and return to the card.
         clear(false);
@@ -132,9 +142,9 @@ export function HygienePrivateDetails({ item, controller: c }: { item: InboxActi
         void c.refresh();
         return;
       }
-      // An abort the sign-in did not cause, or a 401 that ended none, names no cause: `failed`.
-      const aborted = error instanceof Error && error.name === "AbortError";
-      next = { state: (status === undefined && !aborted) || !root.stores.inbox.getState().online ? "offline" : "failed" };
+      // `offline` only for another failure with no status, such as a network error, or
+      // an inbox that is itself offline. The rest, a 401 that ended no sign-in included, is `failed`.
+      next = { state: (status === undefined && !causeless) || !root.stores.inbox.getState().online ? "offline" : "failed" };
     }
     setView(next);
     setAnnouncement(next.state === "loaded" ? "Private details shown" : next.state in MESSAGES ? MESSAGES[next.state as keyof typeof MESSAGES] : "");
