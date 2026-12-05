@@ -1,7 +1,8 @@
 // `request_image_markup` in the app (#3975): the frame opens the editor, the
 // layer is uploaded rather than sent on the socket, closing declines, and the
 // transcript shows the receipt or the refusal in the result's own words.
-import { unregisterImageMarkupDom } from "./image-markup-dom.js";
+import { registerImageMarkupDom, unregisterImageMarkupDom } from "./image-markup-dom.js";
+registerImageMarkupDom();
 
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
