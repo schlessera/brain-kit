@@ -649,6 +649,22 @@ describe("a media finding's preview", () => {
     expect(phase(root), "SIGN_IN_ENDED").toBe("locked");
     expect(alert(page), "SIGNED_OUT_PREVIEW_SAYS_SIGNED_OUT").toBe("You're signed out or this device can't review. Nothing was changed.");
   });
+
+  test("the host's own review-authority 403 while the sign-in stays active names the authority, not a sign-out", async () => {
+    const root = boot({ request: transport({ [PREVIEW]: () => Response.json({ error: "Unauthorized" }, { status: 403 }) }) });
+    signIn(root);
+    const page = await preview(root);
+    expect(phase(root), "SIGN_IN_STAYS_ACTIVE").toBe("active");
+    expect(alert(page), "ROUTE_403_NAMES_REVIEW_AUTHORITY").toBe("This device can't review. Nothing was changed.");
+  });
+
+  test("a 403 without the host's own refusal names no cause", async () => {
+    const root = boot({ request: transport({ [PREVIEW]: () => new Response("Forbidden", { status: 403 }) }) });
+    signIn(root);
+    const page = await preview(root);
+    expect(phase(root), "SIGN_IN_STAYS_ACTIVE").toBe("active");
+    expect(alert(page), "UNNAMED_403_NAMES_NO_CAUSE").toBe("Couldn't prepare a preview. Nothing was changed.");
+  });
 });
 
 describe("the search panel", () => {

@@ -380,12 +380,17 @@ export function MediaFinding({ item, controller: c }: { item: InboxActionItem; c
         return;
       }
       // A 401 says the sign-in ended only when the root's own auth state agrees (#5467).
+      // A 403 names review authority only when it carries the review route's own refusal.
       const answered = error instanceof ApiRequestError ? error.status : undefined;
+      const refusal = error instanceof ApiRequestError && answered === 403 ? error.body : undefined;
+      const refusedAuthority = typeof refusal === "object" && refusal !== null && (refusal as { error?: unknown }).error === "Unauthorized";
       setPreview({
         state: "failed", requestId, row: target, text: input,
-        message: (answered === 401 && signedOut()) || answered === 403
+        message: answered === 401 && signedOut()
           ? "You're signed out or this device can't review. Nothing was changed."
-          : "Couldn't prepare a preview. Nothing was changed.",
+          : refusedAuthority
+            ? "This device can't review. Nothing was changed."
+            : "Couldn't prepare a preview. Nothing was changed.",
       });
     }
   }
