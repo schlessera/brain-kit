@@ -1,6 +1,5 @@
 ---
 "@schlessera/brain-ui-sdk": patch
-"@schlessera/brain-ui-react": patch
 ---
 
 More replies to a request that is still open keep the turn the request named (#5436).

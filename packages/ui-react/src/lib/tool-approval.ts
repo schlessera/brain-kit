@@ -2,12 +2,7 @@ import type { ClientMessage, NetworkApprovalScope } from "@schlessera/brain-ui-s
 import type { BrainUiRoot } from "../root.js";
 import { awaitsDecision, offersAlwaysAllow, type PendingNetworkApproval } from "../stores/chat-store.js";
 
-/**
- * Existing card reply, guarded by the current shared request state. A
- * restored card names the turn its request did, as the Actions pane's
- * `approvalOutcome` does: the SDK can echo only a request it saw on this
- * connection, and the host refuses a reply with no turn (#5404).
- */
+/** Existing card reply, guarded by the current shared request state. */
 export function replyToToolApproval(root: BrainUiRoot, sessionId: string | null,
   send: (message: ClientMessage) => boolean, toolUseId: string, approved: boolean, always?: boolean) {
   const chat = root.stores.chat.getState();
