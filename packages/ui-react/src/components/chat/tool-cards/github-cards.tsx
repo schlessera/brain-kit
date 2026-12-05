@@ -208,7 +208,8 @@ export function reportDetailAnswer(root: BrainUiRoot, cardPart: string, noun: st
  * appends the next page; `retry` repeats the last request. The pages are
  * display-only state of this card: nothing here reaches the chat store, the
  * socket or the model. Each answer is also told to `reportDetailAnswer`: a
- * failure after the card has drawn it, a served page as it arrives.
+ * failure after the card has drawn it, a served page as it arrives, and
+ * neither once the card is gone from the root that asked.
  */
 function useDetail(repository: string, number: number, part: GithubDetailPart, filter?: DetailFilter) {
   const root = useBrainUiRoot();
@@ -217,6 +218,15 @@ function useDetail(repository: string, number: number, part: GithubDetailPart, f
   const last = useRef<string | null>(null);
   const filtered = useRef(filter);
   filtered.current = filter;
+  // The root this card is mounted under now, or null once it is gone. An
+  // answer that arrives after its card unmounted, or after the card moved to
+  // another root, reports nothing and clears nothing: no card of the root
+  // that asked draws it.
+  const live = useRef<BrainUiRoot | null>(root);
+  useEffect(() => {
+    live.current = root;
+    return () => { live.current = null; };
+  }, [root]);
 
   const fetchPage = useCallback(
     async (cursor: string | null, append: boolean) => {
@@ -227,8 +237,12 @@ function useDetail(repository: string, number: number, part: GithubDetailPart, f
         setDetail((d) => ({ ...d, state: "error", refusal: "Open this chat again to load more from GitHub." }));
         return;
       }
-      const cardPart = JSON.stringify([sessionId, repository, number, part]);
-      const heard = (answer: GithubDetailResult) => reportDetailAnswer(root, cardPart, NOUN[part], answer);
+      // GitHub names a repository whatever its case, and the host's detail
+      // route looks it up lowercased: `Ithaca/Hall` and `ithaca/hall` are one object.
+      const cardPart = JSON.stringify([sessionId, repository.toLowerCase(), number, part]);
+      const heard = (answer: GithubDetailResult) => {
+        if (live.current === root) reportDetailAnswer(root, cardPart, NOUN[part], answer);
+      };
       // A new request starts clean: no earlier failure's status or reset time survives it.
       setDetail((d) => ({ ...d, state: "loading", refusal: undefined, errorStatus: undefined, resetAt: undefined, resetIn: undefined }));
       const filter = filtered.current;

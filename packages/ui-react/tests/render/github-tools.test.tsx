@@ -40,7 +40,7 @@ afterAll(async () => {
 });
 
 /** What the next detail-route call answers; the default is a 404 with no body. */
-let answer: (url: string) => Response = () => new Response("{}", { status: 404 });
+let answer: (url: string) => Response | Promise<Response> = () => new Response("{}", { status: 404 });
 
 function render(ui: ReactElement) {
   const root = createBrainUiRoot({
@@ -857,21 +857,24 @@ describe("a failed detail page reports its cause (#5457)", () => {
     roots.push(root);
     root.stores.chat.setState({ activeSessionId: "session-odysseus" });
     const reports = reportsOf(root);
-    const view = mount(
-      <BrainUiProvider root={root}>
-        {list.map(([key, result]) => (
+    const drawn = (keys: readonly string[], under: ReturnType<typeof createBrainUiRoot>) => (
+      <BrainUiProvider root={under}>
+        {list.filter(([key]) => keys.includes(key)).map(([key, result]) => (
           <div key={key} data-card={key}>
             <Output tool={call(name, result, { id: key })} />
           </div>
         ))}
-      </BrainUiProvider>,
+      </BrainUiProvider>
     );
+    const view = mount(drawn(list.map(([key]) => key), root));
+    /** Draw only these cards, under this root: a card left out unmounts, a card under another root moves there. */
+    const show = (keys: readonly string[], under = root) => act(async () => view.rerender(drawn(keys, under)));
     const box = (key: string) => view.container.querySelector<HTMLElement>(`[data-card='${key}']`)!;
     const tab = (key: string, label: RegExp) => within(box(key)).getByRole("tab", { name: label });
     const tryAgain = (key: string) => within(box(key)).getByRole("button", { name: /Try again/ });
     /** The detail states the card shows: a hidden tab's or section's are not drawn. */
     const stateOf = (key: string) => [...box(key).querySelectorAll("[data-github-detail]")].filter((n) => !n.closest("[hidden]")).map((n) => n.getAttribute("data-github-detail"));
-    return { root, view, box, tab, tryAgain, stateOf, reports };
+    return { root, view, show, box, tab, tryAgain, stateOf, reports };
   }
 
   const press = async (target: HTMLElement) => {
@@ -966,6 +969,73 @@ describe("a failed detail page reports its cause (#5457)", () => {
     await press(deck.tryAgain("second"));
     expect(deck.stateOf("second"), "the next load failed").toEqual(["refused"]);
     expect(deck.reports, "GITHUB_DETAIL_LOAD_LETS_IT_REPORT_AGAIN").toEqual([SHAPES.proxy.report, SHAPES.proxy.report]);
+  });
+
+  /** An answer the test hands over when it chooses: the card waits on it until then. */
+  function held() {
+    let settle: (response: Response) => void = () => {};
+    const reply = new Promise<Response>((resolve) => { settle = resolve; });
+    return { reply: () => reply, settle: async (response: Response) => { await act(async () => settle(response)); await act(async () => {}); await act(async () => {}); } };
+  }
+
+  test("an answer that arrives after its card is gone reports nothing and clears nothing", async () => {
+    const deck = cards([["first", envelope("read", pull())], ["second", envelope("read", pull())]]);
+    // A failure that arrives after its card unmounted: nothing draws it, so nothing reports it.
+    const late = held();
+    answer = late.reply;
+    await press(deck.tab("first", /Files/));
+    await deck.show(["second"]);
+    await late.settle(SHAPES.proxy.reply());
+    expect(deck.reports, "GITHUB_DETAIL_GONE_CARD_REPORTS_NOTHING").toEqual([]);
+    // Nor did it use up the report: the same failure under a card still shown reports.
+    answer = SHAPES.proxy.reply;
+    await press(deck.tab("second", /Files/));
+    expect(deck.reports, "the shown card's failure reports").toEqual([SHAPES.proxy.report]);
+    // A page that arrives after its card unmounted lets nothing report again.
+    await deck.show(["first", "second"]);
+    const served = held();
+    answer = served.reply;
+    await press(deck.tab("first", /Files/));
+    await deck.show(["second"]);
+    await served.settle(page("files", [FILE]));
+    answer = SHAPES.proxy.reply;
+    await press(deck.tryAgain("second"));
+    expect(deck.stateOf("second"), "the shown card failed again").toEqual(["refused"]);
+    expect(deck.reports, "GITHUB_DETAIL_GONE_CARD_CLEARS_NOTHING").toEqual([SHAPES.proxy.report]);
+  });
+
+  test("an answer that arrives after its card moved to another root reports to neither; the card's next failure reports to its new root", async () => {
+    const deck = cards([["pr", envelope("read", pull())]]);
+    const other = createBrainUiRoot({ storage: null, request: async (url) => (requested.push(String(url)), answer(String(url))) });
+    roots.push(other);
+    other.stores.chat.setState({ activeSessionId: "session-odysseus" });
+    const otherReports = reportsOf(other);
+    const late = held();
+    answer = late.reply;
+    await press(deck.tab("pr", /Files/));
+    await deck.show(["pr"], other);
+    await late.settle(SHAPES.proxy.reply());
+    expect([deck.reports, otherReports], "GITHUB_DETAIL_MOVED_CARD_REPORTS_NOTHING").toEqual([[], []]);
+    // The card now asks through its new root, and that root hears its next failure.
+    answer = SHAPES.proxy.reply;
+    await press(deck.tryAgain("pr"));
+    expect(files().length, "the retry asked").toBe(2);
+    expect([deck.reports, otherReports], "GITHUB_DETAIL_MOVED_CARD_REPORTS_TO_ITS_NEW_ROOT").toEqual([[], [SHAPES.proxy.report]]);
+  });
+
+  test("one repository spelled in two cases is one object: its failure reports once, and its page lets it report again", async () => {
+    const deck = cards([["lower", envelope("read", pull())], ["upper", envelope("read", pull({ repository: "Ithaca/Hall" }))]]);
+    answer = SHAPES.proxy.reply;
+    await press(deck.tab("lower", /Files/));
+    await press(deck.tab("upper", /Files/));
+    expect(files().length, "each card asked").toBe(2);
+    expect(deck.reports, "GITHUB_DETAIL_REPOSITORY_CASE_IS_ONE_OBJECT").toEqual([SHAPES.proxy.report]);
+    answer = () => page("files", [FILE]);
+    await press(deck.tryAgain("upper"));
+    expect(deck.stateOf("upper"), "the other spelling loaded").toEqual(["loaded"]);
+    answer = SHAPES.proxy.reply;
+    await press(deck.tryAgain("lower"));
+    expect(deck.reports, "GITHUB_DETAIL_REPOSITORY_CASE_SHARES_THE_RESET").toEqual([SHAPES.proxy.report, SHAPES.proxy.report]);
   });
 
   test("a report that throws leaves the drawn state as it is and does not escape the press", async () => {
