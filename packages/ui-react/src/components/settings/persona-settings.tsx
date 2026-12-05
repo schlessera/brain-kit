@@ -83,15 +83,18 @@ export function PersonaSettings({ active }: { active: boolean }) {
   const refresh = useCallback(async () => {
     const mine = ++generation.current;
     setLoad((current) => current === "idle" || current === "failed" ? "loading" : current);
+    // Both answers came back: a failure from here on is one of using them.
+    let answered = false;
     try {
       const [list, settings] = await Promise.all([api.livePersonas(), api.voiceSettings()]);
+      answered = true;
       if (mine !== generation.current) return;
       setPersonas(list.personas); setSelection(settings.persona); setStatus(settings.livePersona); setLoad("idle");
       if (live.current === root) LIST_REPORTS.loaded(root, LIST);
     } catch (error) {
       if (mine !== generation.current) return;
       setLoad(error instanceof ApiRequestError && error.status === 403 ? "forbidden" : "failed");
-      if (live.current === root) LIST_REPORTS.failed(root, LIST, requestFailure(error));
+      if (live.current === root) LIST_REPORTS.failed(root, LIST, answered ? { kind: "unreadable" } : requestFailure(error));
     }
   }, [api, root]);
 
@@ -140,13 +143,16 @@ export function PersonaSettings({ active }: { active: boolean }) {
       setView({ kind: "edit", base: null, draft: { name: "", voices, instructions: "" }, errors: [], conflict: null, saving: false, focusName: true });
       return;
     }
+    // The answer came back: a failure from here on is one of using it.
+    let answered = false;
     try {
       const base = await api.livePersona(summary.id);
+      answered = true;
       setView({ kind: "edit", base, draft: { name: base.name, voices: { ...base.voices }, instructions: base.instructions }, errors: [], conflict: null, saving: false, focusName });
       if (live.current === root) PERSONA_REPORTS.loaded(root, summary.id);
     } catch (error) {
       setFailure("Couldn't open that persona."); void refresh();
-      if (live.current === root) PERSONA_REPORTS.failed(root, summary.id, requestFailure(error));
+      if (live.current === root) PERSONA_REPORTS.failed(root, summary.id, answered ? { kind: "unreadable" } : requestFailure(error));
     }
   };
 

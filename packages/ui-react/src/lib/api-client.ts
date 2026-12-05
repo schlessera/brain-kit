@@ -36,9 +36,32 @@ async function requestResponse(request: Request, url: string, init?: RequestInit
   return res;
 }
 
+/**
+ * The errors thrown while reading the body of a 2xx answer (#5464). Each is
+ * thrown on as it is; only its stage is remembered here, so a caller can
+ * tell "answered, but the body could not be read" from "no answer", even
+ * when both are a `TypeError`.
+ */
+const bodyFailures = new WeakSet<object>();
+
+/** Whether `error` was thrown while reading the body of a 2xx answer, by `requestJson` or a `BrainApi` call. */
+export function isBodyFailure(error: unknown): boolean {
+  return typeof error === "object" && error !== null && bodyFailures.has(error);
+}
+
+/** The 2xx body as JSON. A failure to read it is thrown unchanged and remembered as a body failure. */
+async function readJson<T>(res: Response): Promise<T> {
+  try {
+    return await res.json();
+  } catch (error) {
+    if (typeof error === "object" && error !== null) bodyFailures.add(error);
+    throw error;
+  }
+}
+
 /** `requestResponse`, then the 2xx body as JSON. */
 export async function requestJson<T>(request: Request, url: string, init?: RequestInit): Promise<T> {
-  return (await requestResponse(request, url, init)).json();
+  return readJson(await requestResponse(request, url, init));
 }
 import type {
   VoiceKeytermsResponse,
@@ -373,7 +396,7 @@ export function createBrainApi(
   }
 
   async function fetchJson<T>(path: string, init?: RequestInit): Promise<T> {
-    return (await fetchResponse(path, init)).json();
+    return readJson(await fetchResponse(path, init));
   }
 
   async function safetyReview(body:SafetyReviewBody,requestId:string|null,signal:AbortSignal) {

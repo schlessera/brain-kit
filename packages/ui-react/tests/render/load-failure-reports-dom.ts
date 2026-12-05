@@ -5,11 +5,20 @@
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { act } from "react";
 
+const ACT_FLAG = "IS_REACT_ACT_ENVIRONMENT";
+/**
+ * React's act flag as the first registration found it, until the fixture is
+ * unregistered: its whole property descriptor, or `undefined` when there was
+ * none. A second registration keeps what the first one found.
+ */
+let found: { descriptor: PropertyDescriptor | undefined } | null = null;
+
 export function registerLoadReportsDom(): void {
   if (!GlobalRegistrator.isRegistered) {
     GlobalRegistrator.register({ url: "http://localhost/" });
   }
-  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  found ??= { descriptor: Object.getOwnPropertyDescriptor(globalThis, ACT_FLAG) };
+  Object.defineProperty(globalThis, ACT_FLAG, { value: true, writable: true, enumerable: true, configurable: true });
 }
 
 registerLoadReportsDom();
@@ -20,4 +29,9 @@ export async function unregisterLoadReportsDom(): Promise<void> {
     await act(async () => {});
     await GlobalRegistrator.unregister();
   }
+  if (!found) return;
+  // The flag goes back exactly as it was found, or goes if it was not there.
+  if (found.descriptor) Object.defineProperty(globalThis, ACT_FLAG, found.descriptor);
+  else delete (globalThis as Record<string, unknown>)[ACT_FLAG];
+  found = null;
 }
