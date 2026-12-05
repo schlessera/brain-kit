@@ -143,6 +143,12 @@ const torn: Cause = {
   reply: () => new Response(new ReadableStream({ start(controller) { controller.error(new TypeError("The scroll is torn.")); } })),
   kind: "UNREADABLE", words: "an answer could not be read",
 };
+/**
+ * A 200 whose body read fails with `reason` itself, as a transport of the
+ * host's own may hand it over. (A stream errored with `reason` will not do:
+ * the test DOM's `Response` rejects with an error of its own.)
+ */
+const tornWith = (reason: unknown) => () => Object.assign(new Response("{}"), { json: () => Promise.reject(reason) });
 /** The statuses whose meaning is known, and two that only say "answered with an error". */
 const STATUSES = [unauthorized, forbidden, timedOut, throttled];
 const reported = (prefix: string, subject: string, cause: Cause) => ({ code: `${prefix}_${cause.kind}`, message: `${subject} could not be loaded: ${cause.words}.` });
@@ -741,6 +747,16 @@ describe("the persona settings (PersonaSettings refresh and openEditor)", () => 
     expect(group.reports, "PERSONA_LIST_TYPE_ERRORS_REPORT_APART").toEqual([listReport(silent), listReport(torn)]);
   });
 
+  test("one reason, first breaking off a list body and then thrown with no answer, reports each failure as what it was", async () => {
+    // A transport may hand the same reason to more than one failure: its stage is the one it was last thrown from.
+    const lost = new TypeError("The ship is lost at sea.");
+    route = routes(tornWith(lost));
+    const group = await pane();
+    route = routes(() => { throw lost; });
+    await group.retry();
+    expect(group.reports, "PERSONA_LIST_REUSED_REASON_REPORTS_ITS_STAGE").toEqual([listReport(torn), listReport(silent)]);
+  });
+
   test("a repeated failure of the list and kind reports once", async () => {
     route = routes(broken.reply);
     const group = await pane();
@@ -824,6 +840,17 @@ describe("the persona settings (PersonaSettings refresh and openEditor)", () => 
     await group.open();
     expect(group.drawn().says, "both draw as not opened").toEqual([UNOPENED]);
     expect(group.reports, "PERSONA_TYPE_ERRORS_REPORT_APART").toEqual([personaReport(silent), personaReport(torn)]);
+  });
+
+  test("one reason, first breaking off a persona body and then thrown with no answer, reports each failure as what it was", async () => {
+    const lost = new TypeError("The ship is lost at sea.");
+    route = routes(listed, tornWith(lost));
+    const group = await pane();
+    await group.open();
+    route = routes(listed, () => { throw lost; });
+    await group.open();
+    expect(group.drawn().says, "both draw as not opened").toEqual([UNOPENED]);
+    expect(group.reports, "PERSONA_REUSED_REASON_REPORTS_ITS_STAGE").toEqual([personaReport(torn), personaReport(silent)]);
   });
 
   test("a repeated failure of one persona and kind reports once", async () => {
@@ -923,5 +950,22 @@ describe("loadReports", () => {
     expect(first.filter((made) => made !== 1), "each remembered loom reported once").toEqual([]);
     // loom-0 fails again, so loom-1 is now the one that failed longest ago: one more loom makes the root forget it.
     expect([fail(0), fail(FAILED_OBJECTS_KEPT), fail(0), fail(1)], "LOAD_REPORTS_FORGET_THE_LONGEST_FAILED").toEqual([0, 1, 0, 1]);
+  });
+
+  test("remembers 256 failed objects per root, shared by every kind of load", () => {
+    const { root, reports } = fixture();
+    const looms = loadReports("ITHACA_LOOM", "The loom");
+    const sails = loadReports("ITHACA_SAIL", "The sail");
+    const lost = { kind: "unreachable" } as const;
+    /** How many reports `fail` made. */
+    const made = (fail: () => void) => { const before = reports.length; fail(); return reports.length - before; };
+    // 128 looms, then 128 sails: 256 failed objects, loom-0 the one that failed longest ago.
+    for (let n = 0; n < 128; n++) looms.failed(root, `loom-${n}`, lost);
+    for (let n = 0; n < 128; n++) sails.failed(root, `sail-${n}`, lost);
+    expect(reports.length, "each object reported once").toBe(256);
+    expect(made(() => looms.failed(root, "loom-0", lost)), "LOAD_REPORTS_KEEP_256: the 256th object back is still remembered").toBe(0);
+    // loom-0 is now the newest; loom-1 failed longest ago. A 257th object, a sail, makes the root forget that loom.
+    expect(made(() => sails.failed(root, "sail-128", lost)), "a 257th object reports").toBe(1);
+    expect(made(() => looms.failed(root, "loom-1", lost)), "LOAD_REPORTS_SHARE_ONE_BOUND: a sail made the root forget a loom").toBe(1);
   });
 });
