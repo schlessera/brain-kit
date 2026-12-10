@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { route } from "../src/routing";
 import { availableModels } from "../src/providers/index";
 import { configSchema } from "../src/module";
-import type { ImageInput, ModelCapabilities } from "../src/types";
+import type { ImageInput, ImageRequest, ModelCapabilities } from "../src/types";
 import { png, rgbaMask } from "./image-bytes";
 
 const cfg = configSchema.parse({});
@@ -744,7 +744,7 @@ describe("SVG: layered on Nano Banana 3, static on GPT Image 2.6 (#5784)", () =>
   });
 
   test("an SVG from a reference narrows to Nano Banana 3, and a GPT Image pin is refused", () => {
-    const fromRef = { prompt: "x", format: "svg", references: [img()] } as const;
+    const fromRef: ImageRequest = { prompt: "x", format: "svg", references: [img()] };
     expect(picked(route({ request: fromRef, available: ALL })).model.id, "ROUTE_SVG_REF").toBe(NB3);
     expect(reason(route({ request: fromRef, available: ALL, pinnedModel: SUNBURST }))).toContain(
       `${SUNBURST} authors SVG on new images only`,

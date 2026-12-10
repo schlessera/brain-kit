@@ -9,7 +9,7 @@ import { openaiProvider } from "../src/providers/openai";
 import { route } from "../src/routing";
 import { availableModels } from "../src/providers/index";
 import { configSchema } from "../src/module";
-import type { ImageInput } from "../src/types";
+import type { ImageInput, ImageRequest } from "../src/types";
 import { INLINE_VIDEO_MAX_BYTES, uploadVideo } from "../src/video";
 
 const BASE = "https://generativelanguage.googleapis.com/v1beta";
@@ -162,14 +162,15 @@ describe("gemini provider — video references (#5790)", () => {
   });
 
   test("a clip on Pro, with SVG or with a mask, and on OpenAI, is refused before any request", async () => {
-    for (const [model, req, why] of [
+    const cases: [string, ImageRequest, RegExp][] = [
       ["gemini-3-pro-image", { prompt: "x", references: [clip(8)] }, /takes no video reference/],
       [
         NB3,
         { prompt: "x", references: [clip(8)], format: "svg" },
         /takes no mask, markup, SVG or upscale/,
       ],
-    ] as const) {
+    ];
+    for (const [model, req, why] of cases) {
       const calls = install(files());
       await expect(
         geminiProvider.generate(model, req, "k"),

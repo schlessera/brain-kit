@@ -999,7 +999,8 @@ describe("brain image — hard masks on Nano Banana 3 (#5786)", () => {
     expect(await masked("--model", SUNBURST)).toBe(0);
     expect(calls[0].url).toEndWith("/images/edits");
     const sent = (calls[0].init.body as FormData).get("mask") as Blob;
-    expect(new Uint8Array(await sent.arrayBuffer()), "IMAGE_MASK_OPENAI_UNCONVERTED").toEqual(MASK);
+    const sentMask: Uint8Array = new Uint8Array(await sent.arrayBuffer());
+    expect(sentMask, "IMAGE_MASK_OPENAI_UNCONVERTED").toEqual(MASK);
   });
 
   const refusals: [string, () => void, RegExp][] = [

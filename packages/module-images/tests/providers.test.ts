@@ -725,14 +725,15 @@ describe("gemini provider — hard masks on Nano Banana 3 (#5786)", () => {
   });
 
   test("a direct caller is refused a mask NB3 cannot take, or any mask on another Gemini model", async () => {
-    for (const [model, req, why] of [
+    const cases: [string, ImageRequest, RegExp][] = [
       [
         NB3,
         { prompt: "x", references: [base], mask: { ...mask, data: png(512, 512) } },
         /cannot be read as a mask/,
       ],
       ["gemini-3.1-flash-image", { prompt: "x", references: [base], mask }, /takes no mask/],
-    ] as const) {
+    ];
+    for (const [model, req, why] of cases) {
       const calls = stub(answer);
       await expect(
         geminiProvider.generate(model, req, "k"),
@@ -831,7 +832,7 @@ describe("gemini provider — upscale (#5785)", () => {
   });
 
   test("a direct caller is refused what the API would refuse, before any request", async () => {
-    for (const [label, model, req, why] of [
+    const cases: [string, string, Partial<ImageRequest>, RegExp][] = [
       [
         "another model",
         "gemini-3.1-flash-image",
@@ -842,10 +843,11 @@ describe("gemini provider — upscale (#5785)", () => {
       ["a ratio", NB3, { references: [ref(1024, 1024)], aspect: "16:9" }, /takes no aspect/],
       ["1K to 8K", NB3, { references: [ref(1024, 1024)], resolution: "8K" }, /below the 2K tier/],
       ["a 1:9 image", NB3, { references: [ref(900, 100)] }, /between 1:8 and 8:1/],
-    ] as const) {
+    ];
+    for (const [label, model, req, why] of cases) {
       const calls = stub(answer(1));
       await expect(
-        geminiProvider.generate(model, { prompt: "", upscale: true, ...req } as ImageRequest, "k"),
+        geminiProvider.generate(model, { prompt: "", upscale: true, ...req }, "k"),
         `GEMINI_UPSCALE_REFUSED_${label}`,
       ).rejects.toThrow(why);
       expect(calls).toHaveLength(0);
