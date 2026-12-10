@@ -1,47 +1,70 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test as bunTest } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
 
 const ROOT = join(import.meta.dir, "..");
-async function probe(scenario: string): Promise<any> {
-  const root = mkdtempSync(join(tmpdir(), "brain-pi-endpoints-"));
-  try {
-    const child = Bun.spawn(
-      [
-        "bwrap",
-        "--unshare-net",
-        "--bind",
-        "/",
-        "/",
-        "--proc",
-        "/proc",
-        "--dev",
-        "/dev",
-        process.execPath,
-        "--preload",
-        join(ROOT, "scripts/test-network-child-preload.ts"),
-        join(import.meta.dir, "fixtures/pi-endpoint-probe.ts"),
-        scenario,
-        root,
-      ],
-      {
-        cwd: ROOT,
-        env: { PATH: process.env.PATH!, LANG: "C.UTF-8" },
-        stdout: "pipe",
-        stderr: "pipe",
-      },
-    );
-    const [out, err, exit] = await Promise.all([
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-      child.exited,
-    ]);
-    expect(exit, err || out).toBe(0);
-    return JSON.parse(out.trim().split("\n").at(-1)!);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
+const MAX_CONCURRENT_PROBES = Math.min(6, Math.max(2, availableParallelism()));
+let activeProbes = 0;
+const probeWaiters: Array<() => void> = [];
+
+async function withProbeSlot<T>(body: () => Promise<T>): Promise<T> {
+  if (activeProbes >= MAX_CONCURRENT_PROBES) {
+    await new Promise<void>((resolve) => probeWaiters.push(resolve));
   }
+  activeProbes++;
+  try {
+    return await body();
+  } finally {
+    activeProbes--;
+    probeWaiters.shift()?.();
+  }
+}
+
+function test(name: string, fn: () => Promise<unknown> | void, timeout?: number) {
+  return bunTest.concurrent(name, fn, timeout);
+}
+
+async function probe(scenario: string): Promise<any> {
+  return withProbeSlot(async () => {
+    const root = mkdtempSync(join(tmpdir(), "brain-pi-endpoints-"));
+    try {
+      const child = Bun.spawn(
+        [
+          "bwrap",
+          "--unshare-net",
+          "--bind",
+          "/",
+          "/",
+          "--proc",
+          "/proc",
+          "--dev",
+          "/dev",
+          process.execPath,
+          "--preload",
+          join(ROOT, "scripts/test-network-child-preload.ts"),
+          join(import.meta.dir, "fixtures/pi-endpoint-probe.ts"),
+          scenario,
+          root,
+        ],
+        {
+          cwd: ROOT,
+          env: { PATH: process.env.PATH!, LANG: "C.UTF-8" },
+          stdout: "pipe",
+          stderr: "pipe",
+        },
+      );
+      const [out, err, exit] = await Promise.all([
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+        child.exited,
+      ]);
+      expect(exit, err || out).toBe(0);
+      return JSON.parse(out.trim().split("\n").at(-1)!);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 }
 function inference(r: any): string[] {
   return r.attempts.filter((a: any) => a.kind === "inference").map((a: any) => a.url);
