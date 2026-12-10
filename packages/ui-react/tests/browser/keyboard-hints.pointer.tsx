@@ -4,6 +4,7 @@ import { flushSync } from "react-dom";
 import type { Root } from "react-dom/client";
 import type { BrainUiRoot } from "../../src/root.js";
 import { verifyDesignFonts } from "../../../ui-kit/tests/visual/design-font-checks.js";
+import { watchdogMs } from "../../../../scripts/test-deadlines.js";
 import { mountKeyboardHints, renderStandaloneHintRail } from "./keyboard-hints-scene.js";
 
 let renderer: Root | undefined,
@@ -51,14 +52,18 @@ declare module "vitest" {
 }
 const live = inject("keyboardHintsLive") === true;
 if (live) {
-  test("1280: printed keys follow the real pointer while tap and keyboard actions work", async ({
-    task,
-  }) => {
-    const deadline =
-      Number.isFinite(task.timeout) && task.timeout > 0 ? Date.now() + task.timeout : null;
-    const verifiedFonts = await verifyDesignFonts();
-    await commands.keyboardHintsLive(Object.values(verifiedFonts).flat(), deadline);
-  });
+  // A watchdog, not a product timing (#5773): the live fixture mounts the app in its own browser context and runs
+  // 12-17 s on CI, past vitest's 15 s default, which tripped on main. Its deadline is derived from this timeout.
+  test(
+    "1280: printed keys follow the real pointer while tap and keyboard actions work",
+    async ({ task }) => {
+      const deadline =
+        Number.isFinite(task.timeout) && task.timeout > 0 ? Date.now() + task.timeout : null;
+      const verifiedFonts = await verifyDesignFonts();
+      await commands.keyboardHintsLive(Object.values(verifiedFonts).flat(), deadline);
+    },
+    watchdogMs(60_000),
+  );
 } else
   for (const width of [320, 600, 1280]) {
     test(`${width}: printed keys follow the real pointer while tap and keyboard actions work`, async () => {
