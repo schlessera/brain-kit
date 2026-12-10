@@ -28,9 +28,13 @@ import { createEffectiveSafety } from "../../governance/effective-safety.js";
  * The turn's check for each model request that would carry its chat's history (#5547): `admit` may wait for the
  * owner's card, `holds` answers synchronously at dispatch. A reason refuses the request. A refusal at dispatch hands
  * `recorded` its audit line, which never rejects, for the caller that answers the refusal to wait for (#5612 item 22).
+ * A refusal at `admit` waits for its own line, at most a bound and no longer than `signal` (the request) or the turn;
+ * one answered before its line settled calls `unsettled` (#5612 item 46). The model lent to pi's web search passes
+ * neither yet (part C1's review F2): its wait ends at the bound or with the turn, and only the host's log reports one
+ * answered first.
  */
 export interface GoogleInferenceGate {
-  admit(): Promise<string | null>;
+  admit(signal?: AbortSignal, unsettled?: () => void): Promise<string | null>;
   holds(recorded?: (line: Promise<void>) => void): string | null;
 }
 

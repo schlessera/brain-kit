@@ -212,6 +212,7 @@ export "." (./src/index.ts)
   GoogleDisconnectFlow
   type GoogleDisconnectFlowProps
   type GoogleDisconnectPreview
+  type GoogleDisconnectRecordView
   type GoogleEffect
   type GoogleEffectClassView
   type GoogleEndpointView
@@ -2040,6 +2041,7 @@ signatures (every public export and the types it is made of)
         write: boolean | null;
         policyWrites: boolean;
         revocation: GoogleRevocationView | null;
+        disconnect?: GoogleDisconnectRecordView | null;
     }
   GoogleAllowanceList (packages/ui-kit/src/google/GoogleAllowanceList.tsx)
     export function GoogleAllowanceList(p: GoogleAllowanceListProps): import("react").JSX.Element;
@@ -2108,6 +2110,7 @@ signatures (every public export and the types it is made of)
             store: string;
             outcome: "purged" | "failed";
         }[];
+        unrecordedWrites?: number;
         chats: {
             deleted: readonly string[];
             kept: readonly {
@@ -2148,6 +2151,13 @@ signatures (every public export and the types it is made of)
         purges: readonly string[];
         unreachable: readonly string[];
     }
+  GoogleDisconnectRecordView (packages/ui-kit/src/google/google-settings.ts)
+    export interface GoogleDisconnectRecordView {
+        phase: "started" | "ended" | null;
+        cause: "revocation_failed" | "token_not_removed" | "record_unreadable" | null;
+        at: GoogleHostTime | null;
+        manualStep?: string | null;
+    }
   GoogleEffect (packages/ui-kit/src/google/mail-approval.ts)
     export type GoogleEffect = "reversible" | "irreversible";
   GoogleEffectClassView (packages/ui-kit/src/google/google-settings.ts)
@@ -2158,6 +2168,7 @@ signatures (every public export and the types it is made of)
         url: string;
         state: "answering" | "not_answering" | "refused" | "unchecked";
         checkedAt?: GoogleHostTime | null;
+        missingTools?: readonly string[] | null;
     }
   GoogleHostTime (packages/ui-kit/src/google/shared.tsx)
     export interface GoogleHostTime {

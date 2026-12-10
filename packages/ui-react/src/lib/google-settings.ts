@@ -178,7 +178,7 @@ const time = (iso: string | null, now: number) => {
   return Number.isFinite(ms) ? sinceTime(ms, now) : null;
 };
 
-/** The account card, from the host's credential check. */
+/** The account card, from the host's credential check, with the owner's disconnect the host keeps (#5599 item 36). */
 export function accountView(account: GoogleSettingsAccountRead, now: number): GoogleAccountView {
   return {
     state: account.state,
@@ -196,6 +196,14 @@ export function accountView(account: GoogleSettingsAccountRead, now: number): Go
           kept: account.revocation.kept,
         }
       : null,
+    disconnect: account.disconnect
+      ? {
+          phase: account.disconnect.phase,
+          cause: account.disconnect.cause,
+          at: time(account.disconnect.at, now),
+          manualStep: account.disconnect.manualStep,
+        }
+      : null,
   };
 }
 
@@ -206,7 +214,7 @@ const ENDPOINT_STATE: Record<GoogleEndpointRead["state"], GoogleEndpointView["st
   unchecked: "unchecked",
 };
 
-/** Each endpoint and its last check; a check today reads as its time. */
+/** Each endpoint and its last check; a check today reads as its time, with the tools an answered catalog lacks (#5599 item 33). */
 export function endpointViews(
   endpoints: readonly GoogleEndpointRead[],
   now: number,
@@ -218,6 +226,7 @@ export function endpointViews(
       url: endpoint.url,
       state: ENDPOINT_STATE[endpoint.state] ?? "unchecked",
       checkedAt: Number.isFinite(at) ? untilTime(at, now) : null,
+      missingTools: Array.isArray(endpoint.missingTools) ? [...endpoint.missingTools] : null,
     };
   });
 }
@@ -311,7 +320,7 @@ export function previewView(
   };
 }
 
-/** What confirm answered, as the flow draws it. */
+/** What confirm answered, as the flow draws it, with the cancelled Gmail writes whose outcome is unknown (#5599 item 35). */
 export function answerView(read: GoogleDisconnectResultRead): GoogleDisconnectAnswer {
   return {
     status: read.status,
@@ -320,6 +329,7 @@ export function answerView(read: GoogleDisconnectResultRead): GoogleDisconnectAn
     intent: read.intent,
     home: { removed: [...read.home.removed], failed: read.home.failed.map((f) => ({ ...f })) },
     stores: read.stores.map((store) => ({ ...store })),
+    unrecordedWrites: typeof read.unrecordedWrites === "number" ? read.unrecordedWrites : 0,
     chats: {
       deleted: [...read.chats.deleted],
       kept: read.chats.kept.map((chat) => ({ ...chat })),

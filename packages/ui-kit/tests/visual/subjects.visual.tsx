@@ -918,6 +918,19 @@ const GOOGLE_SETTINGS: [story: unknown, name: string, width: 320 | 760 | 1280, h
   [gDisconnect.PurgeUnreadableNarrow, "google-disconnect-purge-unreadable-phone", 320, 700],
   [gDisconnect.UnfinishedNarrow, "google-disconnect-unfinished-phone", 320, 700],
   [gDisconnect.RecordFailedNarrow, "google-disconnect-record-failed-phone", 320, 900],
+  // #5599 part C: an endpoint that no longer offers tools Brain uses; a
+  // disconnect kept on the host after a restart; restricted, keeping the
+  // approvals and confirmations that take consent back; and the cancelled
+  // Gmail writes a disconnect could not account for.
+  [gSettings.EndpointMissingToolsNarrow, "google-settings-endpoint-missing-tools-phone", 320, 1100],
+  [gSettings.DisconnectUnfinishedNarrow, "google-settings-disconnect-unfinished-phone", 320, 900],
+  [
+    gSettings.RestrictedTakesConsentBackNarrow,
+    "google-settings-restricted-consent-phone",
+    320,
+    1700,
+  ],
+  [gDisconnect.UnrecordedWritesNarrow, "google-disconnect-unrecorded-writes-phone", 320, 700],
 ];
 // Brain's training warning (#5127), on the same matrix: the pending card for a
 // known provider on a subscription and an unknown gateway with a long address,
