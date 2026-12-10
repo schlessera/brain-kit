@@ -228,6 +228,53 @@ export const RestrictedUnreadable = meta.story({
 });
 export const RestrictedUnreadableNarrow = RestrictedUnreadable.extend({ ...narrow });
 
+/**
+ * Restricted, with what takes consent back in the section's other slot, as
+ * Settings draws it while no disconnect flow is open (#4218 review F6; #5599
+ * item 34): the remembered approvals, each revocable, and the training
+ * confirmations, each withdrawable. Neither sends Google anything, and
+ * nothing here extends consent: no voice provider is offered.
+ */
+export const RestrictedTakesConsentBack = meta.story({
+  ...desktop,
+  args: {
+    account: fx.restricted(),
+    disconnect: (
+      <>
+        <GoogleApprovalList state="ready" accounts={oneAccount()} onRevoke={unanswered()} />
+        <GoogleTrainingConfirmations
+          state="ready"
+          confirmations={[fx.claudeSubscription]}
+          onWithdraw={unanswered()}
+          policyAccount={fx.ODYSSEUS}
+        />
+      </>
+    ),
+  },
+  play: async (context) => {
+    // The purge, three remembered approvals and one Withdraw.
+    await holdsTogether(context, { controls: 5 });
+    const root = drawn(context.canvasElement);
+    const names = controlNames(root);
+    await expect(names[0], "the purge comes first").toBe("Purge and disconnect…");
+    await expect(
+      names.filter((name) => name.startsWith("Withdraw ")),
+      "each confirmation keeps its Withdraw",
+    ).toEqual([
+      `Withdraw the confirmation for Anthropic (Claude · subscription) and ${fx.ODYSSEUS}`,
+    ]);
+    await expect(
+      names.filter((name) => !/^(Purge and disconnect…|Revoke |Withdraw )/u.test(name)),
+      "nothing else: no Check again, no policy, no voice confirmation",
+    ).toEqual([]);
+    await expect(
+      within(root).getByRole("note", { name: "Access revoked" }).textContent,
+      "still honest about the restriction",
+    ).toContain("No Google call runs for this account.");
+  },
+});
+export const RestrictedTakesConsentBackNarrow = RestrictedTakesConsentBack.extend({ ...narrow });
+
 /** Restricted, with the purge open in the section's place: the open flow is the one thing drawn after the account. */
 export const PurgeOpen = meta.story({
   ...desktop,
@@ -273,6 +320,46 @@ export const Unavailable = meta.story({
   },
 });
 export const UnavailableNarrow = Unavailable.extend({ ...narrow });
+
+/**
+ * A disconnect kept on this host (#5571; #5599 item 36), as Settings reads it
+ * after a restart: it began on Saturday and didn't finish, because Google
+ * didn't take the revocation, so the host names the manual step. Disconnect…
+ * finishes it.
+ */
+export const DisconnectUnfinished = meta.story({
+  ...desktop,
+  args: {
+    account: fx.disconnectUnfinished(),
+    endpoints: fx.unchecked(),
+    onCheckEndpoints: undefined,
+  },
+  play: async (context) => {
+    await holdsTogether(context, { controls: 1 });
+    const root = drawn(context.canvasElement);
+    const record = root.querySelector<HTMLElement>("[data-google-disconnect-record]");
+    await expect(record, "the kept disconnect is drawn").not.toBeNull();
+    await expect(record).toHaveAttribute("data-google-disconnect-record", "started");
+    await expect(
+      [...record!.querySelectorAll("p")].map((p) => p.textContent),
+      "its phase, its date and the step that did not finish",
+    ).toEqual([
+      "A disconnect began on Sat 11 Jul and didn't finish.",
+      "Brain couldn't revoke its access at Google, so Google may still allow it.",
+      fx.MANUAL_STEP,
+      "Disconnect again to finish it.",
+    ]);
+    await expect(record!.querySelector("time")).toHaveAttribute("title", fx.SAT_11.full);
+    const before = callsOf(context.args.onOpenDisconnect).length;
+    await userEvent.click(within(root).getByRole("button", { name: `Disconnect ${fx.ODYSSEUS}…` }));
+    await expect(
+      callsOf(context.args.onOpenDisconnect).length,
+      "Disconnect… is how it is finished",
+    ).toBe(before + 1);
+    blurActive();
+  },
+});
+export const DisconnectUnfinishedNarrow = DisconnectUnfinished.extend({ ...narrow });
 
 /** No account is connected: how to connect one, and no endpoint in use. */
 export const NotConnected = meta.story({
@@ -359,6 +446,38 @@ export const EndpointRefused = meta.story({
   },
 });
 export const EndpointRefusedNarrow = EndpointRefused.extend({ ...narrow });
+
+/**
+ * The endpoint answered, but its catalog no longer offers two tools Brain
+ * uses (#5599 item 33): it still reads Answering, and a line under its name
+ * and state names the tools.
+ */
+export const EndpointMissingTools = meta.story({
+  ...desktop,
+  args: { endpoints: fx.answeringWithoutTools() },
+  play: async (context) => {
+    await holdsTogether(context, { controls: 2 });
+    const root = drawn(context.canvasElement);
+    const row = root.querySelector<HTMLElement>("[data-google-endpoint]")!;
+    await expect(row).toHaveAttribute("data-google-endpoint", "answering");
+    const missing = row.querySelector<HTMLElement>("[data-google-endpoint-missing]");
+    await expect(missing, "the line is inside its endpoint's row").not.toBeNull();
+    await expect(missing!.textContent).toBe(
+      "Doesn't offer 2 tools Brain uses: get_draft, send_message. The calls that need them fail.",
+    );
+    const state = row.querySelector("[data-google-endpoint-state]")!.getBoundingClientRect();
+    const line = missing!.getBoundingClientRect();
+    await expect(line.top, "under the endpoint's state, on its own line").toBeGreaterThanOrEqual(
+      state.bottom - 1,
+    );
+    await expect(
+      line.left >= row.getBoundingClientRect().left &&
+        line.right <= row.getBoundingClientRect().right,
+      "inside the row",
+    ).toBe(true);
+  },
+});
+export const EndpointMissingToolsNarrow = EndpointMissingTools.extend({ ...narrow });
 
 /** Loading, and a read that failed. */
 export const Loading = meta.story({

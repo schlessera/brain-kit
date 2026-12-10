@@ -880,23 +880,32 @@ payload contract changes here.
   `headingLevel` (2, 3 or 4; default 2), `children`, drawn after the
   account and endpoints, and `disconnect`, the open disconnect flow, drawn
   in place of `children`. `GoogleAccountView` is `{ state, reason, detail,
-  email, connectedAt, scopes, write, policyWrites, revocation }`: the host's
-  availability, the connected address, each `GoogleScopeView` (`{ scope,
-  granted, needed }`), whether the grant holds Gmail's write scope, whether
-  the policy lets Brain change mail, and `GoogleRevocationView` (`{ cause:
-  "refresh_refused" | "record_unreadable", at, kept }`) or `null`. A
-  revocation draws the restricted state, even when `email` is `null`. The
-  restricted state offers only the purge: its one control is "Purge and
+  email, connectedAt, scopes, write, policyWrites, revocation, disconnect? }`:
+  the host's availability, the connected address, each `GoogleScopeView`
+  (`{ scope, granted, needed }`), whether the grant holds Gmail's write
+  scope, whether the policy lets Brain change mail, `GoogleRevocationView`
+  (`{ cause: "refresh_refused" | "record_unreadable", at, kept }`) or `null`,
+  and, additively (#5599), the owner's disconnect kept on the host,
+  `GoogleDisconnectRecordView` (`{ phase: "started" | "ended" | null, cause,
+  at, manualStep? }`) or `null`. An `ended` record says the disconnect closed
+  Google on the host, never that it finished; `manualStep` is the host's
+  words for ending a grant it could not revoke. A revocation draws the
+  restricted state, even when `email` is `null`. The restricted state's
+  account offers only the purge: its one control there is "Purge and
   disconnect…" (`onOpenDisconnect`), Check again is not drawn whatever
   `onCheckEndpoints` is, and `children` are not drawn; `disconnect` is, as
-  the place the purge is confirmed. The restricted and unavailable states are
+  the place the purge is confirmed and, while no flow is open, where the host
+  draws only what takes consent back and sends Google nothing (the
+  remembered approvals' Revoke and, since #5599, the training confirmations'
+  Withdraw). The restricted and unavailable states are
   drawn first: only `reason: "token_missing"` with no revocation means no
   account is connected. The write line names the grant's write permission,
   never whether a change is allowed. `GoogleEndpointView` is `{ service,
   url, state: "answering" | "not_answering" | "refused" | "unchecked",
-  checkedAt? }`; `refused` (additive, #4218 wiring) is an endpoint, or the
-  host's credential, that refused the check's request, drawn apart from one
-  that did not answer.
+  checkedAt?, missingTools? }`; `refused` (additive, #4218 wiring) is an
+  endpoint, or the host's credential, that refused the check's request, drawn
+  apart from one that did not answer. `missingTools` (additive, #5599) names
+  the allow-listed tools an answering endpoint no longer offers.
 - `GooglePolicyControls` (`GooglePolicyControlsProps`,
   `packages/ui-kit/src/google/GooglePolicyControls.tsx`): `policy`
   (`GooglePolicyView`: `{ modes, operations, sendTo, hiddenLabels }`, where
@@ -946,7 +955,9 @@ payload contract changes here.
   `preview` (`GoogleDisconnectPreview`: `{ account, revoked, chats, purges,
   unreachable }`, each chat a `GoogleMarkedChatView`, `{ sessionId, title,
   markedAt }`), `answer` (`GoogleDisconnectAnswer`: `{ status, revocation,
-  token, home, stores, chats }`, as #5124's confirm answers), `error`,
+  token, home, stores, chats }`, as #5124's confirm answers, and additively
+  (#5599) `unrecordedWrites?`, the cancelled Gmail writes drawn under "What
+  didn't finish"), `error`,
   `onConfirm(choice): Promise<void>`, `onCancel()`, `onRetry()` and
   `onClose()`. Every chat is deleted unless the owner keeps it; Continue
   opens a confirmation step, and only that step calls `onConfirm` with
@@ -1616,7 +1627,10 @@ no compatibility guarantee; these exports type them.
 `GoogleSettingsPolicyRead`, `GooglePolicyModeRead`,
 `GooglePolicyProposalRead` (`{ turn_id, request_id, review }`), and the
 disconnect's `GoogleDisconnectPreviewRead` and `GoogleDisconnectResultRead`
-(#5124), all types only.
+(#5124), all types only. Additively (#5599), `GoogleEndpointRead` gains
+`missingTools` (`string[] | null`), `GoogleSettingsAccountRead.disconnect`
+gains `manualStep` (`string | null`), and `GoogleDisconnectResultRead` types
+the answer's `unrecordedWrites` (#5756).
 
 `@schlessera/brain-ui-sdk/tool-contracts` exports, from
 `packages/ui-sdk/src/tool-contracts/google.ts`:

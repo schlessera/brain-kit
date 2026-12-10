@@ -40,6 +40,16 @@ const env: Record<string, string | undefined> = {
 };
 delete env.BRAIN_RERANK_MODE;
 
+/**
+ * Runs probes together and fails only once every one has ended, with the first failure (#5804): no probe child
+ * outlives this script, or the core peer's rename it was started under.
+ */
+async function settled(probes: Promise<void>[]): Promise<void> {
+  const results = await Promise.allSettled(probes);
+  const failed = results.find((result) => result.status === "rejected");
+  if (failed) throw failed.reason;
+}
+
 async function run(args: string[]): Promise<void> {
   const child = Bun.spawn([process.execPath, ...args], {
     cwd: consumer,
@@ -131,7 +141,7 @@ console.log("packed ui-server: source/default Storage removal capability with co
   );
   renameSync(corePeer, heldCorePeer);
   try {
-    await Promise.all([run([policyProbe]), run([storageProbe, "absent"])]);
+    await settled([run([policyProbe]), run([storageProbe, "absent"])]);
   } finally {
     renameSync(heldCorePeer, corePeer);
   }
@@ -194,7 +204,7 @@ for (const variant of ["src", "dist"]) {
 console.log("packed ui-server: keyterms and source/default graph routes read through the core peer");
 `,
     );
-    await Promise.all([presentCheck, run([probe])]);
+    await settled([presentCheck, run([probe])]);
   } finally {
     await presentCheck.catch(() => {});
   }

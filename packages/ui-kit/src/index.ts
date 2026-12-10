@@ -659,6 +659,7 @@ export {
   type GoogleDisconnectAnswer,
   type GoogleDisconnectChoice,
   type GoogleDisconnectPreview,
+  type GoogleDisconnectRecordView,
   type GoogleEffectClassView,
   type GoogleEndpointView,
   type GoogleMarkedChatView,

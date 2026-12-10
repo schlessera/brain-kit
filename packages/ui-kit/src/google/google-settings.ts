@@ -151,6 +151,26 @@ export interface GoogleAccountView {
   /** Whether the policy lets Brain change mail at all, so a grant without the write scope matters. */
   policyWrites: boolean;
   revocation: GoogleRevocationView | null;
+  /** The owner's disconnect kept on this host (#5571), or null. Absent reads as null. */
+  disconnect?: GoogleDisconnectRecordView | null;
+}
+
+/**
+ * The owner's disconnect, kept on this host so that it outlives a restart
+ * (#5571; #5599 item 36). While it is kept no Google call runs, until a
+ * connect completes. `phase` is `started` (it began and did not reach its
+ * end) or `ended`: its steps in the Google home ended, which says nothing of
+ * the purge of the host's stores and chats that follows them. `cause` names
+ * the step that did not finish, or is null. A record Brain can't read is
+ * `{ phase: null, cause: "record_unreadable", at: null }`, and restricts all
+ * the same. `manualStep` says how to end a grant Brain could not revoke.
+ */
+export interface GoogleDisconnectRecordView {
+  phase: "started" | "ended" | null;
+  cause: "revocation_failed" | "token_not_removed" | "record_unreadable" | null;
+  at: GoogleHostTime | null;
+  /** The host's words for ending a grant at Google by hand; absent or null when none is needed. */
+  manualStep?: string | null;
 }
 
 /**
@@ -165,6 +185,12 @@ export interface GoogleEndpointView {
   url: string;
   state: "answering" | "not_answering" | "refused" | "unchecked";
   checkedAt?: GoogleHostTime | null;
+  /**
+   * For an endpoint that answered, the tools Brain uses that its catalog no
+   * longer offers, as Google names them (#5599 item 33): Brain can't make the
+   * calls that need them. Absent, null or empty: none.
+   */
+  missingTools?: readonly string[] | null;
 }
 
 const SCOPE_WORDS: Record<string, string> = {
@@ -333,6 +359,12 @@ export interface GoogleDisconnectAnswer {
   intent?: "kept" | "failed";
   home: { removed: readonly string[]; failed: readonly { name: string; code: string }[] };
   stores: readonly { store: string; outcome: "purged" | "failed" }[];
+  /**
+   * The Gmail writes the disconnect cancelled that may have reached Google
+   * and still ran when the purge began (#5756; #5599 item 35): whether Gmail
+   * made each is unknown, and none keeps an audit line. Absent reads as none.
+   */
+  unrecordedWrites?: number;
   chats: {
     deleted: readonly string[];
     kept: readonly { sessionId: string; holdsGoogleData: true }[];
