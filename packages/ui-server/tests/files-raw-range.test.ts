@@ -10,6 +10,7 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
+  appendFileSync,
   mkdirSync,
   openSync,
   closeSync,
@@ -467,6 +468,36 @@ describe("the raw file route answers a byte range", () => {
 });
 
 describe("over HTTP, through every middleware", () => {
+  test("an ignored Range serves the buffered file even if it grows before transmission", async () => {
+    const path = "ithaca-growing.mp4";
+    const absolute = join(app.brainPath, path);
+    const content = Buffer.alloc(200_000, "Ithaca");
+    writeFileSync(absolute, content);
+    const growingServer = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      async fetch(request, server) {
+        const response = await app.app.fetch(request, server as never);
+        // Grow the file after the route has fixed its body and headers, but
+        // before Bun can open a native file body to send it.
+        appendFileSync(absolute, "!");
+        return response;
+      },
+    });
+    try {
+      const response = await fetch(new URL(fileUrl(path), growingServer.url), {
+        headers: { Range: "bytes=0-1", "If-Range": '"ithaca"' },
+      });
+      expect(statSync(absolute).size).toBe(content.length + 1);
+      expect(response.status).toBe(200);
+      expect(response.headers.get("content-range")).toBeNull();
+      expect(response.headers.get("content-length")).toBe(String(content.length));
+      expect(Buffer.from(await response.arrayBuffer()).equals(content)).toBe(true);
+    } finally {
+      growingServer.stop(true);
+    }
+  });
+
   test("a range above 64 KiB is remeasured if the file shrinks before reading", async () => {
     const path = "ithaca-shrinking.mp4";
     const absolute = join(app.brainPath, path);

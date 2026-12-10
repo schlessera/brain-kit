@@ -215,9 +215,9 @@ async function rawFileResponse(
         body = snapshot.subarray(start, start + length);
       } else if (length === 0) {
         body = new Uint8Array();
-      } else if (
-        range ? length <= RAW_BUFFER_LIMIT_BYTES : requested !== null && length <= RAW_CHUNK_BYTES
-      ) {
+      } else if (length <= RAW_BUFFER_LIMIT_BYTES && (range || requested !== null)) {
+        // A file that grows before transmission can look like a whole native
+        // file body to Bun, which then applies the original ignored Range.
         const bytes =
           fd === undefined
             ? await Bun.file(abs)
