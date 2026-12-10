@@ -5,7 +5,9 @@
  * command until a connect completes: status reports it, and no read or write
  * reaches Google. So does a connect that started replacing the token and has
  * not published its connection (`connect_incomplete`, #5594), whichever grant
- * the file holds.
+ * the file holds, or one whose token another connect's marker does not name
+ * (#5612), and a connection marker that cannot be read
+ * (`connection_marker_unreadable`, #5612).
  */
 import {
   chmodSync,
@@ -50,7 +52,7 @@ import { acquireLock } from "../compute/lock.js";
 import {
   createGoogleTokenReader,
   createGoogleTokenSession,
-  googleConnectIncomplete,
+  googleConnectionProblem,
   GOOGLE_GMAIL_WRITE_SCOPE,
   googleGrantDigest,
   googleHomePurgeNames,
@@ -451,8 +453,9 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
         : intent?.state === "unknown"
           ? { phase: null, cause: "record_unreadable", at: null }
           : null;
-    // A connect that has not published its connection (#5594): its token, or the one before it, is not used yet.
-    const connecting = home.ok && googleConnectIncomplete(home.path);
+    // A connect that has not published its connection (#5594), or not for this token (#5612): its token, or the one
+    // before it, is not used yet. Neither is any token while the marker that would say so cannot be read (#5612).
+    const connection = home.ok ? googleConnectionProblem(home.path, record ?? undefined) : null;
     const required = googleReadScopes(policy.services),
       granted = record?.scopes ?? [];
     const { missing } = googleScopeDifference(granted, required),
@@ -476,7 +479,7 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
                     : null) ??
                   (revocation ? "revoked" : null) ??
                   (missing.length ? "scopes_missing" : null) ??
-                  (connecting ? "connect_incomplete" : null));
+                  connection);
     const data: GoogleStatus = {
       state: reason ? "unavailable" : "available",
       reason,

@@ -477,15 +477,25 @@ Starting a pending remote attempt does not change the generation. Before token
 publication, connect replaces the old generation with an invalid `connecting`
 marker; a failed token or generation publication leaves it there, so the host
 cannot reuse earlier cache state, and Google stays closed: until a connect
-completes, `brain google status` and the host report `connect_incomplete` and
-no read reaches Google, whichever token the home holds. A missing marker uses
+completes, no read reaches Google, whichever token the home holds, and
+`brain google status` and the host report `connect_incomplete`, unless a
+reason that already made Google unavailable comes first (a kept disconnect, a
+token file that does not open, a revocation, missing scopes). When the marker
+cannot be written once the token is stored, connect says the new token was
+stored and to connect again. The published generation names the token it
+completes, so a token file that another connect replaced reports
+`connect_incomplete` too. One connect publishes into a home at a time: a
+second one waits up to 30 seconds and otherwise stores nothing and refuses
+`connect_busy`. A missing marker uses
 a stable legacy generation: homes connected before this change retain caching
 and pagination, bound to the token's stored identity, until their next
 completed connect. Any other unreadable, malformed, symlinked or oversized
-marker keeps fresh reads available but reloads the MCP catalog and labels on
-every call and offers no cursor. The host warns once on entering that state,
-naming `brain google connect` as the repair. Completing connect restores caching and pagination without a
-server restart. When the host observes changed keys or a missing token, it drops
+marker cannot say whether a connect is in progress, so Google stays closed
+for that home and `brain google status` and the host report
+`connection_marker_unreadable`, unless a reason that already made Google
+unavailable comes first. Every read looks at the marker again: once it reads
+again, or a connect completes and replaces it, Google opens with no server
+restart. When the host observes changed keys or a missing token, it drops
 the previous account's page tokens immediately.
 The host never writes the generation file; only the owner's disconnect removes it. Replacing a token file by hand is
 unsupported: restart the server or wait for the five-minute label cache and
@@ -494,7 +504,8 @@ unsupported: restart the server or wait for the five-minute label cache and
 **Disconnect.** `brain google disconnect` asks Google to revoke the stored
 grant, then deletes the token file and every other Google file in the home:
 the connection generation, a pending remote attempt, a recorded revocation and
-leftovers of interrupted writes. It deletes them even when Google cannot be
+leftovers of interrupted writes. Connect's lock (`.connect-lock.sqlite`), an
+empty file that holds no data, stays. It deletes them even when Google cannot be
 reached or refuses; the answer then says `revocation_failed` and names the
 page where you remove brain-kit's access by hand. Before it runs, it lists the
 account and those files on the controlling terminal and asks you to type
