@@ -1100,37 +1100,58 @@ describe("immutable mount readers", () => {
 });
 
 // Match the process-wide 3-session output-staging budget (768 MiB / 256 MiB)
-// so concurrent boot scratchPrune / maintenance workers never contend on it.
+// so concurrent boot scratchPrune / maintenance workers never contend on it,
+// using a bounded sliding-window prefetcher with sequential tests so no queued
+// mount ever burns its 30s Bun timer waiting behind a semaphore.
 const FRESH_MOUNT_CONCURRENCY = 3;
-let activeFreshMounts = 0;
-const freshMountWaiters: Array<() => void> = [];
-
-async function withFreshMountSlot<T>(body: () => Promise<T>): Promise<T> {
-  if (activeFreshMounts >= FRESH_MOUNT_CONCURRENCY) {
-    await new Promise<void>((resolve) => freshMountWaiters.push(resolve));
-  }
-  activeFreshMounts++;
-  try {
-    return await body();
-  } finally {
-    activeFreshMounts--;
-    freshMountWaiters.shift()?.();
-  }
-}
+type SettledMount =
+  | { ok: true; value: { t: HttpContractApp; cookie: string } }
+  | { ok: false; error: unknown };
 
 describe("fresh mount handlers", () => {
-  for (const [operation, check] of Object.entries(checks).filter(
+  const freshEntries = Object.entries(checks).filter(
     ([operation]) => !mountLifetimes[operation]?.shared,
-  )) {
-    test.concurrent(`mounted supported handler: ${operation}`, () =>
-      withFreshMountSlot(async () => {
-        const { t, cookie } = await prepare(operation);
-        try {
-          await checkHandler(operation, check, t, cookie);
-        } finally {
-          await closeHttpMountFixture(t);
-        }
-      }));
+  );
+  const prefetched = new Map<string, Promise<SettledMount>>();
+
+  function startFreshMount(operation: string): Promise<SettledMount> {
+    let pending = prefetched.get(operation);
+    if (!pending) {
+      pending = prepare(operation).then(
+        (value): SettledMount => ({ ok: true, value }),
+        (error): SettledMount => ({ ok: false, error }),
+      );
+      prefetched.set(operation, pending);
+    }
+    return pending;
+  }
+
+  afterAll(async () => {
+    const remaining = [...prefetched.values()];
+    prefetched.clear();
+    await Promise.all(
+      remaining.map(async (pending) => {
+        const settled = await pending;
+        if (settled.ok) await closeHttpMountFixture(settled.value.t);
+      }),
+    );
+  });
+
+  for (const [index, [operation, check]] of freshEntries.entries()) {
+    test(`mounted supported handler: ${operation}`, async () => {
+      for (const [nextOp] of freshEntries.slice(index, index + FRESH_MOUNT_CONCURRENCY)) {
+        startFreshMount(nextOp);
+      }
+      const settled = await prefetched.get(operation)!;
+      prefetched.delete(operation);
+      if (!settled.ok) throw settled.error;
+      const { t, cookie } = settled.value;
+      try {
+        await checkHandler(operation, check, t, cookie);
+      } finally {
+        await closeHttpMountFixture(t);
+      }
+    });
   }
 });
 

@@ -10,7 +10,6 @@
  */
 import { expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
-import { availableParallelism } from "node:os";
 import { join } from "node:path";
 import {
   ARGUS,
@@ -38,9 +37,8 @@ import {
 } from "./helpers/media-flow.js";
 import { until } from "../../../tests/helpers/until";
 
-const MAX_CONCURRENT_FLOWS = Math.max(2, Math.min(4, availableParallelism()));
-let activeFlows = 0;
-const flowWaiters: Array<() => void> = [];
+// Keep at most two concurrent flows separated by sequential test barriers so
+// no queued flow burns its 30s Bun timer waiting behind a semaphore on CI.
 async function withFlow<T>(
   run: (f: MediaFlow) => Promise<T>,
   media?: readonly string[],
@@ -48,23 +46,12 @@ async function withFlow<T>(
   config?: string,
   bytes?: Record<string, Buffer>,
 ): Promise<T> {
-  if (activeFlows >= MAX_CONCURRENT_FLOWS) {
-    await new Promise<void>((resolve) => flowWaiters.push(resolve));
-  } else {
-    activeFlows++;
-  }
   const f = createMediaFlow({ media, config, bytes });
   try {
     await f.boot(boot);
     return await run(f);
   } finally {
-    try {
-      await f.close();
-    } finally {
-      const next = flowWaiters.shift();
-      if (next) next();
-      else activeFlows--;
-    }
+    await f.close();
   }
 }
 
@@ -296,6 +283,36 @@ test.concurrent("Persist here: the config tracks exactly the file, Undo restores
     [SHIELD, ARGUS],
   ));
 
+test("capacity: a capture that cannot fit the change journal refuses before any write, and nothing changes in either count", () =>
+  // A 1.4 MB sketch against a 1 MiB journal: its pre-image cannot be captured.
+  withFlow(
+    async (f) => {
+      const device = await f.device();
+      await f.command("start");
+      const before = f.bytes();
+      const card = await reach(f, device, SKETCH);
+      device.resolve(card.id, "media-delete");
+      const receipt = (
+        await f.until(
+          (r) => r.action?.hygiene?.outcome && r.action.hygiene.outcome.status !== "applying",
+          "a refused outcome",
+        )
+      ).action.hygiene.outcome;
+      expect(receipt, "MEDIA_FLOW_CAPACITY_REFUSED").toMatchObject({
+        status: "refused",
+        reason: "capture-capacity",
+        media: { outcome: "refused", reason: "capture-capacity" },
+      });
+      expect(f.bytes(), "MEDIA_FLOW_CAPACITY_NO_WRITE").toEqual(before);
+      agree(await f.parity({ sync: true, eligibility: true }), { pending: 2 }, "kept");
+      await device.close();
+    },
+    [SKETCH, ARGUS],
+    { capBytes: 1024 * 1024 },
+    undefined,
+    { [SKETCH]: noisePng(700) },
+  ));
+
 test.concurrent("Move into a tracked folder: the file and its reference move together, Undo restores both, and the next sync commits the moved file and the note", () => {
   // Move adds no rule: the destination is final because the brain already tracks it.
   const config = '{ "media": { "ignore": [".brain/scratch/**"], "track": ["places/**"] } }\n';
@@ -457,36 +474,6 @@ test.concurrent("Keep a permanent copy of linked, normally ignored scratch: the 
     [HARBOUR, ARGUS],
   ));
 
-test.concurrent("capacity: a capture that cannot fit the change journal refuses before any write, and nothing changes in either count", () =>
-  // A 1.4 MB sketch against a 1 MiB journal: its pre-image cannot be captured.
-  withFlow(
-    async (f) => {
-      const device = await f.device();
-      await f.command("start");
-      const before = f.bytes();
-      const card = await reach(f, device, SKETCH);
-      device.resolve(card.id, "media-delete");
-      const receipt = (
-        await f.until(
-          (r) => r.action?.hygiene?.outcome && r.action.hygiene.outcome.status !== "applying",
-          "a refused outcome",
-        )
-      ).action.hygiene.outcome;
-      expect(receipt, "MEDIA_FLOW_CAPACITY_REFUSED").toMatchObject({
-        status: "refused",
-        reason: "capture-capacity",
-        media: { outcome: "refused", reason: "capture-capacity" },
-      });
-      expect(f.bytes(), "MEDIA_FLOW_CAPACITY_NO_WRITE").toEqual(before);
-      agree(await f.parity({ sync: true, eligibility: true }), { pending: 2 }, "kept");
-      await device.close();
-    },
-    [SKETCH, ARGUS],
-    { capBytes: 1024 * 1024 },
-    undefined,
-    { [SKETCH]: noisePng(700) },
-  ));
-
 test.concurrent("stale premise: a config edited after the Move preview makes the apply stale, with nothing moved or rewritten", () => {
   const config = '{ "media": { "ignore": [".brain/scratch/**"], "track": ["places/**"] } }\n';
   return withFlow(
@@ -534,7 +521,7 @@ async function interrupted(f: MediaFlow, port: number, decide: () => void) {
   return written;
 }
 
-test.concurrent("interruption: a host killed between the copy and its kept entry is compensated at boot, and nothing is kept or committed", () =>
+test("interruption: a host killed between the copy and its kept entry is compensated at boot, and nothing is kept or committed", () =>
   withFlow(
     async (f) => {
       const port = Number(new URL(f.url).port);
@@ -663,7 +650,7 @@ test.concurrent("isolation: another owner device cannot undo Odysseus's effect, 
     [SKETCH, ARGUS],
   ));
 
-test.concurrent("in maintenance workers: the review's CLI runs behind the native manager boundary, Keep a permanent copy applies and Undo restores, and the counts agree", () =>
+test("in maintenance workers: the review's CLI runs behind the native manager boundary, Keep a permanent copy applies and Undo restores, and the counts agree", () =>
   // Every brain command the server issues runs in a credential-free maintenance
   // worker, with no host fallback; the copied checkpoints are the test-only broker's.
   withFlow(
