@@ -1,52 +1,75 @@
-import { expect, test } from "bun:test";
+import { expect, test as bunTest } from "bun:test";
 import { mkdtempSync, rmSync, readFileSync, readdirSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { availableParallelism, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 const ROOT = resolve(import.meta.dir, "..");
-async function probe(scenario: string) {
-  const root = mkdtempSync(join(tmpdir(), "claude-worker-runtime-"));
-  const before = processes();
-  try {
-    const child = Bun.spawn(
-      [
-        "bwrap",
-        "--unshare-net",
-        "--bind",
-        "/",
-        "/",
-        "--proc",
-        "/proc",
-        "--dev",
-        "/dev",
-        process.execPath,
-        "--preload",
-        join(ROOT, "scripts/test-network-child-preload.ts"),
-        join(ROOT, "tests/fixtures/claude-worker-probe.ts"),
-        scenario,
-        root,
-      ],
-      {
-        cwd: ROOT,
-        env: { PATH: "/usr/local/bin:/usr/bin:/bin", LANG: "C.UTF-8" },
-        stdout: "pipe",
-        stderr: "pipe",
-      },
-    );
-    const [exit, out, err] = await Promise.all([
-      child.exited,
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-    ]);
-    expect(exit, err || out).toBe(0);
-    const receipt = JSON.parse(out.trim().split("\n").at(-1)!);
-    receipt.survivors = [...processes()].filter(
-      ([pid, cmd]) =>
-        !before.has(pid) && (cmd.includes(root) || cmd.startsWith(receipt.childMarker + " ")),
-    );
-    return receipt;
-  } finally {
-    rmSync(root, { recursive: true, force: true });
+const MAX_CONCURRENT_PROBES = Math.min(4, Math.max(2, availableParallelism()));
+let activeProbes = 0;
+const probeWaiters: Array<() => void> = [];
+
+async function withProbeSlot<T>(body: () => Promise<T>): Promise<T> {
+  if (activeProbes >= MAX_CONCURRENT_PROBES) {
+    await new Promise<void>((resolve) => probeWaiters.push(resolve));
   }
+  activeProbes++;
+  try {
+    return await body();
+  } finally {
+    activeProbes--;
+    probeWaiters.shift()?.();
+  }
+}
+
+function test(name: string, fn: () => Promise<unknown> | void, timeout?: number) {
+  return bunTest.concurrent(name, fn, timeout);
+}
+
+async function probe(scenario: string) {
+  return withProbeSlot(async () => {
+    const root = mkdtempSync(join(tmpdir(), "claude-worker-runtime-"));
+    const before = processes();
+    try {
+      const child = Bun.spawn(
+        [
+          "bwrap",
+          "--unshare-net",
+          "--bind",
+          "/",
+          "/",
+          "--proc",
+          "/proc",
+          "--dev",
+          "/dev",
+          process.execPath,
+          "--preload",
+          join(ROOT, "scripts/test-network-child-preload.ts"),
+          join(ROOT, "tests/fixtures/claude-worker-probe.ts"),
+          scenario,
+          root,
+        ],
+        {
+          cwd: ROOT,
+          env: { PATH: "/usr/local/bin:/usr/bin:/bin", LANG: "C.UTF-8" },
+          stdout: "pipe",
+          stderr: "pipe",
+        },
+      );
+      const [exit, out, err] = await Promise.all([
+        child.exited,
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+      ]);
+      expect(exit, err || out).toBe(0);
+      const receipt = JSON.parse(out.trim().split("\n").at(-1)!);
+      receipt.survivors = [...processes()].filter(
+        ([pid, cmd]) =>
+          !before.has(pid) && (cmd.includes(root) || cmd.startsWith(receipt.childMarker + " ")),
+      );
+      return receipt;
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 }
 function processes(): Map<string, string> {
   const result = new Map<string, string>();
