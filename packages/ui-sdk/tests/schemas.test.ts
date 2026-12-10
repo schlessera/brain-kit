@@ -57,6 +57,7 @@ describe("clientMessageSchema", () => {
       { type: "cancel" },
       { type: "cancel", sessionId: "s1" },
       { type: "session_resume", sessionId: "s1" },
+      { type: "approval_resend", sessionId: "s1", toolUseId: "t1" },
       { type: "ask_user_response", requestId: "r1", answers: { Q: "A" } },
       { type: "ask_user_cancel", requestId: "r1" },
       { type: "ask_user_form_response", requestId: "r1", answers: { n: "Reason" } },
@@ -108,6 +109,10 @@ describe("clientMessageSchema", () => {
       { type: "tool_approval" }, // no toolUseId
       { type: "session_resume" }, // no sessionId
       { type: "session_resume", sessionId: "" },
+      // One pending request of one session: both are named (#5599).
+      { type: "approval_resend", sessionId: "s1" },
+      { type: "approval_resend", toolUseId: "t1" },
+      { type: "approval_resend", sessionId: "", toolUseId: "t1" },
       { type: "location_error", requestId: "r", code: 9, message: "m" },
       { type: "location_response", requestId: "r", coords: { latitude: "x" }, timestamp: 1 },
       { type: "mask_response", requestId: "r" }, // no mask

@@ -9,7 +9,8 @@
  * receipt it leaves undone; ReceiptRunning owns the receipt's Undoing… with
  * the reversible Undo held; ReceiptRefused owns the host's explanation under
  * a receipt; ReceiptStates owns a receipt's muted reasons; Unverified owns
- * the rows that keep their last word while Undo is held (#5599). Each story's play
+ * the rows that keep their last word while Undo is held (#5599). The focus
+ * stories (FocusAfterUndo, FocusAfterDropped) own no baseline. Each story's play
  * runs before its capture, so each baseline is the state the play ends in.
  * Review captures include every scenario at both widths.
  */
@@ -83,6 +84,8 @@ describe("baselines", () => {
 describe("review captures", () => {
   test("every scenario has both widths", () => {
     expect(STORIES.map(([name]) => name).sort()).toEqual([
+      "FocusAfterDropped",
+      "FocusAfterDroppedNarrow",
       "FocusAfterUndo",
       "FocusAfterUndoNarrow",
       "Receipt",

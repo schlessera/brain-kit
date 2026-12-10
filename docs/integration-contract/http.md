@@ -2060,9 +2060,12 @@ confirmation, or one that offers no Allow once, is declined
 approve a precondition read of the undo's own targets (each message the
 inverse names, the updated draft, and, while the policy hides labels, a
 target's own thread as that target's read names it), the host answers Allow
-once, once each, while the undo reads its precondition; any other read Google
-asks about during the undo, the draft's read-back after the write included, is
-declined (a precondition read so declined refuses `undo_read_not_approved`).
+once, once each, while the undo reads its precondition. Additively since
+#5599, when Google asks to approve a draft update's undo's read-back of its own
+draft after the write, the host answers Allow once, once, while the undo runs.
+Any other read Google asks about during the undo is declined (a precondition
+read so declined refuses `undo_read_not_approved`; a read-back so declined
+leaves the undo `unknown`).
 Nothing read this way reaches a model. Every request the undo sends (each
 read, each answer to Google, each write) passes the undo's live checks (the
 owner, write readiness, the inverse's expiry, the policy) immediately before it

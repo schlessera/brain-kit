@@ -12,10 +12,13 @@ import { useChatStore } from "../../stores/chat-store.js";
  * disconnected, so it never depends on a turn journal being open or still
  * kept. It reads the chat's listing of recorded inverses through the record
  * its journals share (`useGoogleUndo`): when the chat opens, after every
- * undo, and when a Gmail write in the chat has its result, since its outcome
- * may be the unknown one. Drawn only when there is a change: a chat with none,
- * a host that offers no undo here, or one whose listing was never read shows
- * nothing. A read that fails later keeps the list it last read.
+ * undo, and afresh when a Gmail write in the chat has its result, since its
+ * outcome may be the unknown one (#5599). Every opened chat is read: a Gmail
+ * write a subagent ran under policy leaves no row and no card in the chat, so
+ * nothing the client holds can tell a chat without one apart. Drawn only when
+ * there is a change: a chat with none, a host that offers no undo here, or one
+ * whose listing was never read shows nothing. A read that fails later keeps
+ * the list it last read.
  */
 export function GoogleUnknownChangesPanel() {
   const sessionId = useChatStore((s) => s.activeSessionId);
