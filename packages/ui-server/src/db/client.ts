@@ -4,13 +4,30 @@ import {
   recoverSafetyRecording,
 } from "../governance/safety-store.js";
 import { Database } from "bun:sqlite";
-import { readdirSync, readFileSync } from "fs";
-import { join } from "path";
+import {
+  closeSync,
+  constants,
+  fsyncSync,
+  linkSync,
+  lstatSync,
+  mkdtempSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  unlinkSync,
+  writeSync,
+} from "fs";
+import { tmpdir } from "os";
+import { basename, dirname, join, resolve } from "path";
 
 import type { Logger } from "@opentelemetry/api-logs";
 
 import {
   attachJournalDatabase,
+  journalDatabasePath,
   JOURNAL_MIGRATIONS_TABLE,
   JOURNAL_SPLIT_MIGRATION,
   journalMigrationReceipts,
@@ -46,6 +63,8 @@ export function openSharedUiDb(dbPath: string): Database {
 }
 
 function openUiDb(dbPath: string, options: CreateUiDbOptions, serverBoot: boolean): Database {
+  const migrationsDir = join(import.meta.dir, "../../migrations");
+  const templated = tryInitFreshDbFromTemplate(dbPath, migrationsDir);
   const db = new Database(dbPath, { create: true });
   // Server and cron can race WAL recovery or startup. Install the existing
   // timeout before journal_mode so that initialization waits for its lock.
@@ -58,6 +77,9 @@ function openUiDb(dbPath: string, options: CreateUiDbOptions, serverBoot: boolea
   // The journal has its own file (#2789). Migrations still create its tables
   // unqualified here; each start then moves whatever they created into it.
   attachJournalDatabase(db, dbPath);
+  if (templated) {
+    stampTemplateTimestamps(db, templated, options.log);
+  }
   runMigrations(db, options.log);
   if (serverBoot) recoverServerSafety(db, options);
   const moved = moveJournalTables(db);
@@ -91,6 +113,259 @@ function recoverServerSafety(db: Database, options: CreateUiDbOptions): void {
   }
 }
 
+interface MigrationEntry {
+  readonly file: string;
+  readonly sql: string;
+  readonly journal: boolean;
+  readonly afterSplit: boolean;
+}
+
+interface MigrationBatch {
+  readonly afterSplit: boolean;
+  readonly journal: boolean;
+  readonly entries: MigrationEntry[];
+}
+
+interface LoadedMigrations {
+  readonly signature: string;
+  readonly entries: readonly MigrationEntry[];
+  readonly batches: readonly MigrationBatch[];
+  readonly hasLegacySessionSetting: boolean;
+}
+
+interface FreshDbTemplate {
+  readonly signature: string;
+  readonly mainBytes: Uint8Array;
+  readonly journalBytes: Uint8Array;
+}
+
+const cachedMigrations = new Map<string, LoadedMigrations>();
+const freshBootCounts = new Map<string, number>();
+const cachedTemplates = new Map<string, FreshDbTemplate>();
+let tempFileCounter = 0;
+
+function writeAllSync(fd: number, bytes: Uint8Array): void {
+  let offset = 0;
+  while (offset < bytes.byteLength) {
+    const written = writeSync(fd, bytes, offset, bytes.byteLength - offset);
+    if (written <= 0) throw new Error("Short write while initializing SQLite database file.");
+    offset += written;
+  }
+}
+
+function writeTempDatabaseFile(path: string, bytes: Uint8Array, mode: number): number {
+  const fd = openSync(
+    path,
+    constants.O_CREAT | constants.O_EXCL | constants.O_RDWR | constants.O_NOFOLLOW,
+    mode,
+  );
+  try {
+    writeAllSync(fd, bytes);
+    fsyncSync(fd);
+    return statSync(path).mode & 0o666;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function buildFreshDbTemplate(migrationsDir: string, signature: string): FreshDbTemplate | null {
+  let templateDir: string | undefined;
+  try {
+    templateDir = mkdtempSync(join(tmpdir(), "brain-ui-db-template-"));
+    const templatePath = join(templateDir, "ui.db");
+    const db = new Database(templatePath, { create: true });
+    try {
+      db.exec("PRAGMA busy_timeout = 5000");
+      db.exec("PRAGMA journal_mode = WAL");
+      db.exec("PRAGMA foreign_keys = ON");
+      attachJournalDatabase(db, templatePath);
+      runMigrations(db, undefined);
+      moveJournalTables(db);
+    } finally {
+      db.close();
+    }
+    const mainBytes = readFileSync(templatePath);
+    const journalBytes = readFileSync(journalDatabasePath(templatePath));
+    if (mainBytes.byteLength === 0 || journalBytes.byteLength === 0) return null;
+    return { signature, mainBytes, journalBytes };
+  } catch {
+    return null;
+  } finally {
+    if (templateDir) rmSync(templateDir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Reuse a pristine migrated database image when one process initializes many
+ * brand-new databases from the same unchanged migrations directory (e.g. test
+ * suites). The first fresh boot in any process still runs every migration
+ * directly, and atomic `linkSync` + `O_EXCL` ensures an existing file or
+ * concurrent first boot is never overwritten.
+ */
+function tryInitFreshDbFromTemplate(
+  dbPath: string,
+  migrationsDir: string,
+): LoadedMigrations | null {
+  if (dbPath === "" || dbPath === ":memory:") return null;
+  const resolved = resolve(dbPath);
+  if (lstatSync(resolved, { throwIfNoEntry: false })) return null;
+  let realParent: string;
+  try {
+    realParent = realpathSync(dirname(resolved));
+  } catch {
+    return null;
+  }
+  const realDbPath = join(realParent, basename(resolved));
+  const journalPath = `${realDbPath}.journal.db`;
+  if (
+    lstatSync(realDbPath, { throwIfNoEntry: false }) ||
+    lstatSync(journalPath, { throwIfNoEntry: false })
+  ) {
+    return null;
+  }
+
+  let loaded: LoadedMigrations;
+  try {
+    loaded = loadMigrations(migrationsDir);
+  } catch {
+    return null;
+  }
+  if (loaded.entries.length === 0) return null;
+
+  const countKey = `${migrationsDir}\0${loaded.signature}`;
+  const seen = freshBootCounts.get(countKey) ?? 0;
+  if (seen === 0) {
+    freshBootCounts.set(countKey, 1);
+    return null;
+  }
+
+  let template = cachedTemplates.get(migrationsDir);
+  if (!template || template.signature !== loaded.signature) {
+    const built = buildFreshDbTemplate(migrationsDir, loaded.signature);
+    if (!built) return null;
+    cachedTemplates.set(migrationsDir, built);
+    template = built;
+  }
+
+  const nonce = `${process.pid}-${++tempFileCounter}`;
+  const tmpMain = join(realParent, `.${basename(realDbPath)}.init-${nonce}`);
+  const tmpJournal = join(realParent, `.${basename(journalPath)}.init-${nonce}`);
+  let mainWritten = false;
+  let journalWritten = false;
+  try {
+    const mode = writeTempDatabaseFile(tmpMain, template.mainBytes, 0o644);
+    mainWritten = true;
+    writeTempDatabaseFile(tmpJournal, template.journalBytes, mode);
+    journalWritten = true;
+    linkSync(tmpMain, realDbPath);
+    try {
+      linkSync(tmpJournal, journalPath);
+    } catch {
+      // If a journal file raced into place, openUiDb's attach/migrations path
+      // reconciles it cleanly without losing the main database file.
+    }
+    return loaded;
+  } catch {
+    return null;
+  } finally {
+    if (mainWritten) {
+      try {
+        unlinkSync(tmpMain);
+      } catch {
+        // Best-effort cleanup of staging file.
+      }
+    }
+    if (journalWritten) {
+      try {
+        unlinkSync(tmpJournal);
+      } catch {
+        // Best-effort cleanup of staging file.
+      }
+    }
+  }
+}
+
+function stampTemplateTimestamps(database: Database, loaded: LoadedMigrations, log?: Logger): void {
+  const now = Date.now();
+  database.transaction(() => {
+    database.query("UPDATE _migrations SET applied_at = ?").run(now);
+    if (loaded.hasLegacySessionSetting) {
+      database
+        .query("UPDATE settings SET updated_at = ? WHERE key = 'auth.sessionsEpoch'")
+        .run(now);
+    }
+  })();
+  database.transaction(() => {
+    database.query(`UPDATE ${JOURNAL_MIGRATIONS_TABLE} SET applied_at = ?`).run(now);
+  })();
+  if (log) {
+    const logged =
+      loaded.batches.length > 0 ? loaded.batches.flatMap((batch) => batch.entries) : loaded.entries;
+    for (const entry of logged) {
+      log.emit({
+        severityText: "INFO",
+        body: "applying migration",
+        attributes: { file: entry.file },
+      });
+    }
+  }
+}
+
+function loadMigrations(migrationsDir: string): LoadedMigrations {
+  const files = readdirSync(migrationsDir)
+    .filter((f) => f.endsWith(".sql"))
+    .sort();
+  const signature = files
+    .map((file) => {
+      const stats = statSync(join(migrationsDir, file));
+      return `${file}:${stats.size}:${stats.mtimeMs}`;
+    })
+    .join("\0");
+  const existing = cachedMigrations.get(migrationsDir);
+  if (existing && existing.signature === signature) return existing;
+  const entries: MigrationEntry[] = files.map((file) => ({
+    file,
+    sql: readFileSync(join(migrationsDir, file), "utf-8"),
+    journal: file.endsWith(".journal.sql"),
+    afterSplit: file.slice(0, JOURNAL_SPLIT_MIGRATION.length) > JOURNAL_SPLIT_MIGRATION,
+  }));
+  const preSplit: MigrationEntry[] = [];
+  const postSplitMain: MigrationEntry[] = [];
+  const postSplitJournal: MigrationEntry[] = [];
+  let hasPreSplitJournal = false;
+  for (const entry of entries) {
+    if (!entry.afterSplit) {
+      if (entry.journal) hasPreSplitJournal = true;
+      preSplit.push(entry);
+    } else if (entry.journal) {
+      postSplitJournal.push(entry);
+    } else {
+      postSplitMain.push(entry);
+    }
+  }
+  // Post-split migrations write exclusively to either `main` or `journal`
+  // (#2789), so a fresh empty database can apply them in three single-file
+  // transactions: pre-split `main`, then `moveJournalTables`, then post-split
+  // `main` and post-split `journal`. If any assumption ever fails, the batch
+  // rolls back and falls through to the per-migration sequential loop.
+  const batches: MigrationBatch[] = [];
+  if (!hasPreSplitJournal) {
+    if (preSplit.length > 0) batches.push({ afterSplit: false, journal: false, entries: preSplit });
+    if (postSplitMain.length > 0)
+      batches.push({ afterSplit: true, journal: false, entries: postSplitMain });
+    if (postSplitJournal.length > 0)
+      batches.push({ afterSplit: true, journal: true, entries: postSplitJournal });
+  }
+  const loaded: LoadedMigrations = {
+    signature,
+    entries,
+    batches,
+    hasLegacySessionSetting: files.includes("014_invalidate_legacy_sessions.sql"),
+  };
+  cachedMigrations.set(migrationsDir, loaded);
+  return loaded;
+}
+
 function runMigrations(database: Database, log?: Logger) {
   // Ensure _migrations table exists
   database.exec(`
@@ -105,36 +380,86 @@ function runMigrations(database: Database, log?: Logger) {
   // src/db/ and dist/db/ sit at the same depth, so the relative hop to the
   // package root resolves identically for the Bun (src) and Node (dist) paths.
   const migrationsDir = join(import.meta.dir, "../../migrations");
-  let files: string[];
+  let loaded: ReturnType<typeof loadMigrations>;
   try {
-    files = readdirSync(migrationsDir)
-      .filter((f) => f.endsWith(".sql"))
-      .sort();
+    loaded = loadMigrations(migrationsDir);
   } catch {
     log?.emit({ severityText: "WARN", body: "no migrations directory; skipping migrations" });
     return;
   }
 
-  const applied = new Set(
+  let applied = new Set(
     database
       .query("SELECT filename FROM _migrations")
       .all()
       .map((r: any) => r.filename),
   );
-  const journalApplied = journalMigrationReceipts(database);
+  let journalApplied = journalMigrationReceipts(database);
 
   let moved = false;
-  for (const file of files) {
+  // On a brand-new empty database, batch contiguous same-schema migrations into
+  // one transaction per contiguous main/journal run (preserving migration order,
+  // schema-isolation checks, and per-file commits while avoiding 100+ separate
+  // WAL fsyncs). On any error (such as a concurrent first-boot race), roll back
+  // the batch and fall through to per-migration recovery below.
+  if (applied.size === 0 && journalApplied.size === 0 && loaded.batches.length > 0) {
+    try {
+      const schemaVersion = database.query("PRAGMA main.schema_version");
+      const insertMain = database.query(
+        "INSERT INTO _migrations (filename, applied_at) VALUES (?, ?)",
+      );
+      const insertJournal = database.query(
+        `INSERT INTO ${JOURNAL_MIGRATIONS_TABLE} (filename, applied_at) VALUES (?, ?)`,
+      );
+      for (const batch of loaded.batches) {
+        if (!moved && batch.afterSplit) {
+          moveJournalTables(database);
+          moved = true;
+        }
+        database.transaction(() => {
+          const insert = batch.journal ? insertJournal : insertMain;
+          for (const entry of batch.entries) {
+            log?.emit({
+              severityText: "INFO",
+              body: "applying migration",
+              attributes: { file: entry.file },
+            });
+            const uiSchema = batch.journal
+              ? (schemaVersion.get() as { schema_version: number }).schema_version
+              : 0;
+            database.exec(entry.sql);
+            if (
+              batch.journal &&
+              (schemaVersion.get() as { schema_version: number }).schema_version !== uiSchema
+            )
+              throw new Error(
+                `Journal migration ${entry.file} changed the UI database; create journal objects as journal.<name>.`,
+              );
+            insert.run(entry.file, Date.now());
+          }
+        })();
+      }
+      return;
+    } catch {
+      applied = new Set(
+        database
+          .query("SELECT filename FROM _migrations")
+          .all()
+          .map((r: any) => r.filename),
+      );
+      journalApplied = journalMigrationReceipts(database);
+    }
+  }
+
+  for (const { file, sql, journal, afterSplit } of loaded.entries) {
     if (applied.has(file) || journalApplied.has(file)) continue;
     // Later migrations find the journal tables in the journal file (#2789).
-    if (!moved && file.slice(0, JOURNAL_SPLIT_MIGRATION.length) > JOURNAL_SPLIT_MIGRATION) {
+    if (!moved && afterSplit) {
       moveJournalTables(database);
       moved = true;
     }
-    const journal = file.endsWith(".journal.sql");
 
     log?.emit({ severityText: "INFO", body: "applying migration", attributes: { file } });
-    const sql = readFileSync(join(migrationsDir, file), "utf-8");
 
     try {
       database.transaction(() => {

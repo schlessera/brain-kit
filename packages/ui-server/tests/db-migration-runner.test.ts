@@ -7,11 +7,13 @@ import {
   mkdtempSync,
   copyFileSync,
   readFileSync,
+  statSync,
   writeFileSync,
   rmSync,
 } from "fs";
 import { join } from "path";
 import { createUiDb } from "../src/db/client";
+import { journalDatabasePath } from "../src/db/journal-database";
 import { beginSafetyCollection } from "../src/governance/safety-store";
 
 const TEST_DB = `/tmp/brain-ui-migration-runner-test-${process.pid}.db`;
@@ -306,5 +308,90 @@ describe("migration runner", () => {
       db.query("SELECT ended, gap FROM safety_collections WHERE turn_id='ithaca-turn'").get(),
       "MIGRATION_FACTORY_PRESERVES_SAFETY_STARTUP",
     ).toEqual({ ended: 1, gap: "host_restart_unknown" });
+  });
+
+  test("repeated fresh databases match direct migration output, timestamps, permissions, and logs", async () => {
+    const root = mkdtempSync("/tmp/brain-ui-fresh-parity-");
+    const firstPath = join(root, "first.db");
+    const secondPath = join(root, "second.db");
+    const thirdPath = join(root, "third.db");
+    const firstLogs: string[] = [];
+    const thirdLogs: string[] = [];
+    const collect = (bucket: string[]) => ({
+      emit(record: { body?: unknown; attributes?: Record<string, unknown> }) {
+        if (record.body === "applying migration" && typeof record.attributes?.file === "string") {
+          bucket.push(record.attributes.file);
+        }
+      },
+    });
+    const schemaSnapshot = (conn: Database, schema: "main" | "journal") =>
+      conn
+        .query(
+          `SELECT type, name, tbl_name, sql FROM ${schema}.sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name`,
+        )
+        .all();
+    // Fresh module instance guarantees the first call runs direct migrations
+    // while the second and third calls build and reuse the in-process template.
+    const freshClient = (await import(
+      `../src/db/client.js?fresh-parity=${Date.now()}`
+    )) as typeof import("../src/db/client");
+    const firstDb = freshClient.createUiDb(firstPath, { log: collect(firstLogs) as never });
+    const secondDb = freshClient.createUiDb(secondPath);
+    const beforeThird = Date.now();
+    const thirdDb = freshClient.createUiDb(thirdPath, { log: collect(thirdLogs) as never });
+    try {
+      expect(schemaSnapshot(thirdDb, "main"), "FRESH_TEMPLATE_MATCHES_MAIN_SCHEMA").toEqual(
+        schemaSnapshot(firstDb, "main"),
+      );
+      expect(schemaSnapshot(thirdDb, "journal"), "FRESH_TEMPLATE_MATCHES_JOURNAL_SCHEMA").toEqual(
+        schemaSnapshot(firstDb, "journal"),
+      );
+      expect(
+        thirdDb.query("SELECT id, filename FROM _migrations ORDER BY id").all(),
+        "FRESH_TEMPLATE_MATCHES_MAIN_MIGRATIONS",
+      ).toEqual(firstDb.query("SELECT id, filename FROM _migrations ORDER BY id").all());
+      expect(
+        thirdDb
+          .query("SELECT filename FROM journal.turn_journal_migrations ORDER BY filename")
+          .all(),
+        "FRESH_TEMPLATE_MATCHES_JOURNAL_MIGRATIONS",
+      ).toEqual(
+        firstDb
+          .query("SELECT filename FROM journal.turn_journal_migrations ORDER BY filename")
+          .all(),
+      );
+      expect(thirdDb.query("PRAGMA main.integrity_check").all()).toEqual([
+        { integrity_check: "ok" },
+      ]);
+      expect(thirdDb.query("PRAGMA journal.integrity_check").all()).toEqual([
+        { integrity_check: "ok" },
+      ]);
+      expect(thirdDb.query("PRAGMA main.journal_mode").get()).toEqual({ journal_mode: "wal" });
+      expect(thirdDb.query("PRAGMA journal.journal_mode").get()).toEqual({ journal_mode: "wal" });
+      expect(thirdDb.query("PRAGMA journal.auto_vacuum").get()).toEqual({ auto_vacuum: 2 });
+      expect(thirdDb.query("PRAGMA foreign_keys").get()).toEqual({ foreign_keys: 1 });
+      expect(statSync(journalDatabasePath(thirdPath)).mode & 0o777).toBe(
+        statSync(thirdPath).mode & 0o777,
+      );
+      const stamped = thirdDb
+        .query("SELECT MIN(applied_at) AS minAt, MAX(applied_at) AS maxAt FROM _migrations")
+        .get() as { minAt: number; maxAt: number };
+      expect(stamped.minAt).toBeGreaterThanOrEqual(beforeThird);
+      expect(stamped.maxAt).toBeLessThanOrEqual(Date.now());
+      const epoch = thirdDb
+        .query("SELECT value, updated_at FROM settings WHERE key = 'auth.sessionsEpoch'")
+        .get() as { value: string; updated_at: number };
+      expect(epoch.value).toBe("1");
+      expect(epoch.updated_at).toBeGreaterThanOrEqual(beforeThird);
+      expect(thirdLogs, "FRESH_TEMPLATE_EMITS_MIGRATION_LOGS").toEqual(firstLogs);
+      expect(secondDb.query("PRAGMA main.integrity_check").all()).toEqual([
+        { integrity_check: "ok" },
+      ]);
+    } finally {
+      firstDb.close();
+      secondDb.close();
+      thirdDb.close();
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

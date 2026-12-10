@@ -1,4 +1,4 @@
-import { safetyAdmissionSchema } from "@schlessera/brain-ui-sdk/internal";
+import { safetyAdmissionSchema } from "@schlessera/brain-ui-sdk/internal/safety";
 import type { Database } from "bun:sqlite";
 import { z } from "zod";
 import { appendSafetyEvent, bindSafetyCollection } from "./safety-store.js";
