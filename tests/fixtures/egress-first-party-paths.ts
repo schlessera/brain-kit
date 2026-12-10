@@ -193,13 +193,17 @@ try {
     let complete = true;
     const visit = (path, into, skip, bounded) => {
       if (bounded && Date.now() > deadline) { complete = false; return; }
-      let entries; try { entries = readdirSync(path); } catch { return; }
-      for (const name of entries) {
-        const child = path === "/" ? "/" + name : path + "/" + name;
+      let entries; try { entries = readdirSync(path, { withFileTypes: true }); } catch { return; }
+      for (const entry of entries) {
+        const child = path === "/" ? "/" + entry.name : path + "/" + entry.name;
         if (skip(child)) continue;
-        let info; try { info = lstatSync(child); } catch { continue; }
-        if (info.isSocket()) into.push(child);
-        else if (info.isDirectory()) visit(child, into, skip, bounded);
+        if (entry.isSocket()) into.push(child);
+        else if (entry.isDirectory()) visit(child, into, skip, bounded);
+        else if (!entry.isFile() && !entry.isSymbolicLink() && !entry.isFIFO() && !entry.isCharacterDevice() && !entry.isBlockDevice()) {
+          let info; try { info = lstatSync(child); } catch { continue; }
+          if (info.isSocket()) into.push(child);
+          else if (info.isDirectory()) visit(child, into, skip, bounded);
+        }
       }
     };
     result.masked = [];
@@ -211,9 +215,13 @@ try {
     result.reachable = {};
     for (const path of result.outside) result.reachable[path] = await reach(path);
     console.log(JSON.stringify(result));`;
-  for (const profile of ["governed", "strict"] as const) {
-    results[`socketWalk_${profile}`] = await worker(`socket-walk-${profile}`, [process.execPath, "-e", walk], { profile });
-  }
+  const [governedWalk, strictWalk] = await Promise.all(
+    (["governed", "strict"] as const).map((profile) =>
+      worker(`socket-walk-${profile}`, [process.execPath, "-e", walk], { profile }),
+    ),
+  );
+  results.socketWalk_governed = governedWalk;
+  results.socketWalk_strict = strictWalk;
 } finally {
   Object.defineProperty(Socket.prototype, "connect", connectDescriptor);
   proxy.stop(); origin.stop(true); daemon.kill(); relay.close();
