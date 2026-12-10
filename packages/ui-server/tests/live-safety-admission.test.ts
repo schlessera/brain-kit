@@ -1,4 +1,5 @@
 /** Real FULL SQLite writers, loopback transport and backend permission bindings. */
+import { GOOGLE_CARD } from "./helpers/google-write-fixture.js";
 import { expect, test as bunTest } from "bun:test";
 import { watchdogMs } from "../../../scripts/test-deadlines";
 import { holdSiblingEvidence } from "./helpers/pending-sibling-evidence";
@@ -1681,7 +1682,7 @@ for (const last of ["rtk", "agent", "native-read", "index"] as const) {
   }
 }
 
-for (const kind of ["tool", "command", "policy", "actor"] as const)
+for (const kind of ["tool", "command", "policy", "actor", "google"] as const)
   for (const change of ["healthy", "remove"] as const) {
     test(`direct host ${kind} approval: host-owned snapshot fences ${change}`, async () => {
       const f = await fixture(),
@@ -1707,7 +1708,7 @@ for (const kind of ["tool", "command", "policy", "actor"] as const)
             toolUseId: "direct-card",
             toolName: "OdysseyTool",
             kind,
-            input: {},
+            input: kind === "google" ? GOOGLE_CARD : {},
           });
           decision = result.behavior;
           if (result.behavior === "allow") await fetch(origin.url);
