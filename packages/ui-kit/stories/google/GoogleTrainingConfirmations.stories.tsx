@@ -35,6 +35,30 @@ const meta = preview.meta({
   },
 });
 
+/**
+ * The text before each line break inside `el`, measured where the browser laid
+ * it out: one entry per break, each the text so far.
+ */
+function textBeforeBreaks(el: HTMLElement): string[] {
+  const out: string[] = [];
+  let so = "",
+    top: number | null = null;
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const text = node.textContent ?? "";
+    for (let i = 0; i < text.length; i++) {
+      const range = document.createRange();
+      range.setStart(node, i);
+      range.setEnd(node, i + 1);
+      const at = range.getBoundingClientRect().top;
+      if (top !== null && at > top + 1) out.push(so);
+      top = at;
+      so += text[i];
+    }
+  }
+  return out;
+}
+
 const WITHDRAW = {
   claude: `Withdraw the confirmation for Anthropic (Claude · subscription) and ${fx.ODYSSEUS}`,
   openai: `Withdraw the confirmation for OpenAI (Pi · API key) and ${fx.ODYSSEUS}`,
@@ -218,6 +242,26 @@ export const OtherAccount = meta.story({
       "conf-claude-penelope",
     ]);
     await expect(callsOf(context.args.onWithdraw).length).toBe(before + 1);
+    // Withdrawing… is wider than Withdraw: each address still breaks only after a separator (#5599 item 38).
+    await expect(withdraw.textContent).toBe("Withdrawing…");
+    const breaks = [
+      ...root.querySelectorAll<HTMLElement>(
+        "[data-google-training-origin], [data-google-training-row] [data-google-address]",
+      ),
+    ].flatMap((el) => textBeforeBreaks(el));
+    await expect(
+      breaks.filter((before) => !/[.@:/]$/u.test(before)),
+      "every address breaks only after a separator",
+    ).toEqual([]);
+    if (context.parameters.googleWidth === 320)
+      await expect(
+        textBeforeBreaks(
+          root.querySelector<HTMLElement>(
+            "[data-google-target='conf-claude-penelope'] [data-google-training-origin]",
+          )!,
+        ).length,
+        "at 320px the withdrawing row's address does wrap, so the check above measured a break",
+      ).toBeGreaterThan(0);
     blurActive();
   },
 });

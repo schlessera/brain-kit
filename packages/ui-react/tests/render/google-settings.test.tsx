@@ -71,6 +71,7 @@ function status(over: Partial<GoogleSettingsRead["account"]> = {}): GoogleSettin
         url: "https://gmailmcp.googleapis.com/mcp/v1",
         state: "unchecked",
         reason: null,
+        missingTools: null,
         checkedAt: null,
       },
     ],
@@ -187,6 +188,7 @@ const RESULT: GoogleDisconnectResultRead = {
   intent: "kept",
   home: { removed: ["token.enc"], failed: [] },
   stores: [{ store: "google_read_grants", outcome: "purged" }],
+  unrecordedWrites: 0,
   chats: {
     deleted: ["chat-loom", "chat-untitled"],
     kept: [{ sessionId: "chat-suitors", holdsGoogleData: true }],
@@ -339,7 +341,7 @@ describe("the section's read", () => {
     expect(s.$("[data-google-settings] [data-google-approvals-section]")).toBeTruthy();
   });
 
-  test("restricted: the cause, only the purge, and nothing that would contact Google", async () => {
+  test("restricted: the cause, the purge and taking consent back, and nothing that would contact Google", async () => {
     answer("GET /api/google/status", () => ({ body: RESTRICTED }));
     const s = mount();
     await flush();
@@ -349,7 +351,86 @@ describe("the section's read", () => {
     const controls = [
       ...s.view.container.querySelectorAll("[data-google-settings] [role='button']"),
     ].map((el) => el.getAttribute("aria-label") ?? el.textContent?.trim());
-    expect(controls, "GOOGLE_SECTION_RESTRICTED_ONLY_PURGE").toEqual(["Purge and disconnect…"]);
+    expect(controls, "GOOGLE_SECTION_RESTRICTED_ONLY_PURGE").toEqual([
+      "Purge and disconnect…",
+      `Withdraw the confirmation for Anthropic (Claude · subscription) and ${ODYSSEUS}`,
+    ]);
+  });
+
+  test("restricted: the training confirmations stay listed, and each can be withdrawn (#5599 item 34)", async () => {
+    answer("GET /api/google/status", () => ({ body: RESTRICTED }));
+    answer("POST /api/google/training-confirmations/withdraw", () => ({
+      body: { withdrawn: true },
+    }));
+    answer("GET /api/google/training-confirmations", () => ({
+      body: { confirmations: CONFIRMATIONS },
+    }));
+    answer("GET /api/google/training-confirmations", () => ({ body: { confirmations: [] } }));
+    const s = mount();
+    await flush();
+    const list = s.view.container.querySelector(
+      "[data-google-settings] [data-google-training-confirmations='ready']",
+    );
+    expect(list, "GOOGLE_SECTION_RESTRICTED_TRAINING_LISTED").toBeTruthy();
+    // Restricted offers no way to give a confirmation: Settings takes consent back, never extends it.
+    expect(
+      list!.querySelector("[data-google-voice-give]"),
+      "GOOGLE_SECTION_RESTRICTED_NO_VOICE_CONFIRM",
+    ).toBeNull();
+    // Still honest: the restriction is drawn, and nothing that would contact Google is offered.
+    expect(s.$("[data-google-restricted]")).toBeTruthy();
+    expect(s.view.container.textContent).not.toContain("Check again");
+    expect(s.view.container.querySelector("[data-google-entries]")).toBeNull();
+    const before = sent.length;
+    await s.click(
+      s.named(`Withdraw the confirmation for Anthropic (Claude · subscription) and ${ODYSSEUS}`),
+    );
+    expect(after(before), "GOOGLE_SECTION_RESTRICTED_TRAINING_WITHDRAWN").toEqual([
+      ["POST", "/api/google/training-confirmations/withdraw", { id: "conf-claude" }],
+      ["GET", "/api/google/training-confirmations"],
+    ]);
+    expect(
+      s.view.container.querySelector("[data-google-training-row]"),
+      "GOOGLE_SECTION_RESTRICTED_TRAINING_WITHDRAWN",
+    ).toBeNull();
+  });
+
+  test("a disconnect kept on this host is drawn after a restart, with its phase, cause and date (#5599 item 36)", async () => {
+    answer("GET /api/google/status", () => ({
+      body: status({
+        state: "unavailable",
+        reason: "disconnected",
+        detail: "The owner disconnected Google on this host.",
+        scopes: null,
+        write: null,
+        disconnect: {
+          phase: "started",
+          cause: "revocation_failed",
+          at: new Date(2026, 6, 11, 9, 14).toISOString(),
+          manualStep:
+            "Remove brain-kit's access by hand at https://myaccount.google.com/connections.",
+        },
+      }),
+    }));
+    const s = mount();
+    await flush();
+    const records = [...s.view.container.querySelectorAll("[data-google-disconnect-record]")];
+    expect(
+      records.map((record) => [
+        record.getAttribute("data-google-disconnect-record"),
+        record.textContent,
+      ]),
+      "GOOGLE_SECTION_DISCONNECT_RECORD_DRAWN",
+    ).toEqual([
+      [
+        "started",
+        "A disconnect began on Sat 11 Jul and didn't finish.Brain couldn't revoke its access at Google, so Google may still allow it.Remove brain-kit's access by hand at https://myaccount.google.com/connections.Disconnect again to finish it.",
+      ],
+    ]);
+    expect(
+      records[0]?.querySelector("time")?.getAttribute("title"),
+      "GOOGLE_SECTION_DISCONNECT_RECORD_DATED",
+    ).toContain("11 July 2026");
   });
 
   test("restricted: the remembered approvals stay listed, and each can be revoked on its own (review F6)", async () => {
@@ -383,7 +464,12 @@ describe("the section's read", () => {
         ),
       ].map((h) => `${h.getAttribute("aria-level") ?? h.tagName.slice(1)} ${h.textContent}`),
       "GOOGLE_SECTION_RESTRICTED_OUTLINE",
-    ).toEqual(["2 Google", "3 Google's MCP endpoints", "3 Remembered Gmail approvals"]);
+    ).toEqual([
+      "2 Google",
+      "3 Google's MCP endpoints",
+      "3 Remembered Gmail approvals",
+      "3 Doesn't train on your data",
+    ]);
     expect(
       sent.map((r) => [r.method, r.path]),
       "GOOGLE_SECTION_RESTRICTED_APPROVALS_LISTED",
@@ -441,6 +527,7 @@ describe("the section's read", () => {
           url: "https://gmailmcp.googleapis.com/mcp/v1",
           state: "refused",
           reason: "http_403",
+          missingTools: null,
           checkedAt: new Date(NOW).toISOString(),
         },
       ],
@@ -449,6 +536,39 @@ describe("the section's read", () => {
     expect(s.$("[data-google-endpoint-state]").textContent, "GOOGLE_SECTION_CHECK_DRAWN").toBe(
       "Refused Brain's request · checked 18:30",
     );
+  });
+
+  test("Check again draws the tools Brain uses that an endpoint no longer offers (#5599 item 33)", async () => {
+    answer("POST /api/google/endpoints/check", () => ({
+      body: {
+        endpoints: [
+          {
+            service: "gmail",
+            url: "https://gmailmcp.googleapis.com/mcp/v1",
+            state: "answered",
+            reason: null,
+            missingTools: ["get_draft", "send_message"],
+            checkedAt: new Date(NOW).toISOString(),
+          },
+        ],
+      },
+    }));
+    const s = mount();
+    await flush();
+    expect(
+      s.view.container.querySelector("[data-google-endpoint-missing]"),
+      "nothing is named before the check",
+    ).toBeNull();
+    await s.click(s.named("Check again"));
+    expect(
+      [...s.view.container.querySelectorAll("[data-google-endpoint-missing]")].map(
+        (el) => el.textContent,
+      ),
+      "GOOGLE_SECTION_CHECK_NAMES_MISSING_TOOLS",
+    ).toEqual([
+      "Doesn't offer 2 tools Brain uses: get_draft, send_message. The calls that need them fail.",
+    ]);
+    expect(s.$("[data-google-endpoint-state]").textContent).toBe("Answering · checked 18:30");
   });
 
   test("a check this screen did not start is read again until it settles, then Check again comes back (#5599 item 26)", async () => {
@@ -969,6 +1089,23 @@ describe("disconnect", () => {
       unfinished("[data-google-disconnect-summary]"),
       "GOOGLE_DISCONNECT_UNFINISHED_CONFIRMED",
     ).toEqual(["Tries again to delete 1 chat an earlier disconnect started."]);
+  });
+
+  test("cancelled Gmail writes that may have reached Google are drawn under what didn't finish (#5599 item 35)", async () => {
+    answer("POST /api/google/disconnect", () => ({ body: { ...RESULT, unrecordedWrites: 2 } }));
+    const s = mount();
+    await flush();
+    await s.click(s.named(`Disconnect ${ODYSSEUS}…`));
+    await s.click(s.named("Continue"));
+    await s.click(s.named("Disconnect and delete 3 chats"));
+    expect(
+      [...s.view.container.querySelectorAll("[data-google-disconnect-retry] li")].map(
+        (li) => li.textContent,
+      ),
+      "GOOGLE_DISCONNECT_UNRECORDED_WRITES_DRAWN",
+    ).toEqual([
+      "2 Gmail writes the disconnect cancelled may have reached Google. Whether Gmail made each is unknown, and none keeps an audit line.",
+    ]);
   });
 
   test("a disconnect record that couldn't be kept is drawn as a step that didn't finish (#5599 item 28)", async () => {

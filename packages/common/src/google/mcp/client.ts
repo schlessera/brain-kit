@@ -14,6 +14,7 @@ import {
   type McpConnection,
 } from "./request.js";
 import {
+  catalogMissing,
   inputFor,
   isMcpWriteTool,
   mcpAllowedTools,
@@ -130,8 +131,12 @@ type McpWriteResult<T> =
   | { ok: true; value: T }
   | { ok: false; error: GoogleError; dispatched: boolean };
 export interface GoogleMcpClient {
-  /** Discover the catalog now. The first execute also discovers it if needed. */
-  start(signal?: AbortSignal): Promise<McpResult<void>>;
+  /**
+   * Discover the catalog now. The first execute also discovers it if needed.
+   * Answers the allow-listed tools the catalog lacks (`catalogMissing`, #5599
+   * item 33): absent from `tools/list`, or listed in a shape this client drops.
+   */
+  start(signal?: AbortSignal): Promise<McpResult<{ missing: string[] }>>;
   /**
    * Search omits target-dependent read failures while labels are hidden; this local policy is never sent to Google.
    * `hooks.admit` refusing answers its own error, and that request was never sent.
@@ -563,9 +568,9 @@ export function createGoogleMcpClient(options: GoogleMcpOptions): GoogleMcpClien
   return {
     start(signal = new AbortController().signal) {
       return result(() =>
-        accountCall(options.account, "read", signal, async () => {
-          await discover(signal);
-        }),
+        accountCall(options.account, "read", signal, async () => ({
+          missing: catalogMissing(options.server, await discover(signal)),
+        })),
       );
     },
     async execute<O extends McpReadOperation>(

@@ -241,7 +241,8 @@ interface GoogleDisconnectDeps {
   report?: (message: string) => void;
 }
 
-const manualStep = `Remove brain-kit's access by hand at ${GOOGLE_MANUAL_REVOKE_URL}.`;
+/** How the owner ends a grant Brain could not revoke: the disconnect's answer and the kept record's read both name it. */
+export const GOOGLE_DISCONNECT_MANUAL_STEP = `Remove brain-kit's access by hand at ${GOOGLE_MANUAL_REVOKE_URL}.`;
 
 export function createGoogleDisconnect(deps: GoogleDisconnectDeps) {
   const steps: readonly GooglePurgeStep[] = [
@@ -419,7 +420,7 @@ export function createGoogleDisconnect(deps: GoogleDisconnectDeps) {
             account: home.account,
             revocation: {
               ...home.revocation,
-              manualStep: home.revocation.state === "failed" ? manualStep : null,
+              manualStep: home.revocation.state === "failed" ? GOOGLE_DISCONNECT_MANUAL_STEP : null,
             },
             token: home.token,
             intent: home.intent,

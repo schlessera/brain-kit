@@ -5,8 +5,9 @@
  * column without widening the page, keep the outline its kit section draws,
  * propose a policy change only through the policy route and draw the review
  * in place; restricted, it offers the purge, which opens the disconnect
- * review, and keeps the remembered approvals revocable (#4218 review F6),
- * and nothing that would contact Google. Captures are review images for the
+ * review, and keeps the remembered approvals revocable (#4218 review F6)
+ * and the training confirmations withdrawable (#5599 item 34), and nothing
+ * that would contact Google. Captures are review images for the
  * placement sign-off, not baselines.
  */
 import { expect, test } from "vitest";
@@ -322,24 +323,42 @@ for (const width of [320, 1280])
           s.section.querySelector("[data-google-approvals]")?.getAttribute("data-google-approvals"),
         )
         .toBe("ready");
+      await expect
+        .poll(() =>
+          s.section
+            .querySelector("[data-google-training-confirmations]")
+            ?.getAttribute("data-google-training-confirmations"),
+        )
+        .toBe("ready");
       const controls = () =>
         [...s.section.querySelectorAll<HTMLElement>("[role='button']")].map(
           (el) => el.getAttribute("aria-label") ?? el.textContent?.trim(),
         );
       const [purge, ...rest] = controls();
       expect(purge, "GOOGLE_SECTION_BROWSER_RESTRICTED_PURGE_FIRST").toBe("Purge and disconnect…");
-      // The remembered approvals stay revocable; nothing beside them would contact Google.
-      expect(rest.length, "GOOGLE_SECTION_BROWSER_RESTRICTED_APPROVALS").toBe(APPROVALS.length);
+      // The approvals stay revocable and the confirmations withdrawable; nothing else, which would contact Google.
       expect(
-        rest.every((name) => name?.startsWith("Revoke ")),
+        rest.filter((name) => name?.startsWith("Revoke ")).length,
         "GOOGLE_SECTION_BROWSER_RESTRICTED_APPROVALS",
-      ).toBe(true);
+      ).toBe(APPROVALS.length);
+      expect(
+        rest.filter((name) => name?.startsWith("Withdraw ")).length,
+        "GOOGLE_SECTION_BROWSER_RESTRICTED_WITHDRAWALS",
+      ).toBe(CONFIRMATIONS.length);
+      expect(rest.length, "GOOGLE_SECTION_BROWSER_RESTRICTED_NOTHING_ELSE").toBe(
+        APPROVALS.length + CONFIRMATIONS.length,
+      );
       expect(
         [...s.section.querySelectorAll("h2, h3, [role='heading']")].map(
           (h) => `${h.getAttribute("aria-level") ?? h.tagName.slice(1)} ${h.textContent}`,
         ),
         "GOOGLE_SECTION_BROWSER_RESTRICTED_OUTLINE",
-      ).toEqual(["2 Google", "3 Google's MCP endpoints", "3 Remembered Gmail approvals"]);
+      ).toEqual([
+        "2 Google",
+        "3 Google's MCP endpoints",
+        "3 Remembered Gmail approvals",
+        "3 Doesn't train on your data",
+      ]);
       expect(s.section.textContent).toContain("Google refused to renew Brain's access");
       [...s.section.querySelectorAll<HTMLElement>("[role='button']")][0]!.click();
       await expect

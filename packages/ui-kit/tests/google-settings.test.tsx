@@ -1190,6 +1190,44 @@ describe("GoogleTrainingConfirmations", () => {
     ).toHaveLength(0);
   });
 
+  test("a row's address and account break only after their separators (#5599 item 38)", async () => {
+    await render(
+      <GoogleTrainingConfirmations
+        {...trainingProps({
+          confirmations: [fx.piGateway, fx.claudeForPenelope],
+          policyAccount: fx.ODYSSEUS,
+        })}
+      />,
+    );
+    /** An element's text in the parts its `<wbr>`s separate: where a line may break. */
+    const parts = (el: Element) => {
+      const out = [""];
+      for (const node of el.childNodes)
+        if (node.nodeName === "WBR") out.push("");
+        else out[out.length - 1] += node.textContent ?? "";
+      return out;
+    };
+    const origins = $$("[data-google-training-origin]");
+    expect(origins.map(parts), "TRAINING_ORIGIN_BREAKS_AT_SEPARATORS").toEqual([
+      ["https://", "inference-gateway.", "harbour-of-phorcys.", "ithaca.", "example:", "8443"],
+      ["https://", "api.", "anthropic.", "com"],
+    ]);
+    expect(
+      origins.map((el) => el.textContent),
+      "each address still reads as itself",
+    ).toEqual([
+      "https://inference-gateway.harbour-of-phorcys.ithaca.example:8443",
+      "https://api.anthropic.com",
+    ]);
+    expect(
+      $$("[data-google-training-row] [data-google-address]").map(parts),
+      "TRAINING_ACCOUNT_BREAKS_AT_SEPARATORS",
+    ).toEqual([
+      ["odysseus@", "example.", "com"],
+      ["penelope@", "example.", "com"],
+    ]);
+  });
+
   test("empty, loading and failed", async () => {
     await render(<GoogleTrainingConfirmations {...trainingProps({ confirmations: [] })} />);
     expect(document.body.textContent).toContain(
@@ -1572,6 +1610,45 @@ describe("GoogleDisconnectFlow", () => {
     await click(named("Preview again"));
     expect(calls(p.onRetry)).toHaveLength(1);
     expect(calls(p.onConfirm), "DISCONNECT_ANSWER_CONFIRMS_NOTHING").toHaveLength(0);
+  });
+
+  test("cancelled Gmail writes that may have reached Google are named under what didn't finish (#5599 item 35)", async () => {
+    await render(
+      <GoogleDisconnectFlow {...flowProps({ state: "done", answer: fx.unrecordedWrites() })} />,
+    );
+    expect(heading().textContent, "every other step finished").toBe(`Disconnected ${fx.ODYSSEUS}`);
+    expect(
+      $$("[data-google-disconnect-retry] li").map((li) => li.textContent),
+      "DISCONNECT_UNRECORDED_WRITES_NAMED",
+    ).toEqual([
+      "2 Gmail writes the disconnect cancelled may have reached Google. Whether Gmail made each is unknown, and none keeps an audit line.",
+    ]);
+    expect(
+      document.body.textContent,
+      "nothing is left to preview again when every other step finished",
+    ).not.toContain("Preview again");
+    await render(
+      <GoogleDisconnectFlow
+        {...flowProps({ state: "done", answer: { ...fx.partial(), unrecordedWrites: 1 } })}
+      />,
+    );
+    expect(
+      $$("[data-google-disconnect-retry] li").map((li) => li.textContent),
+      "DISCONNECT_UNRECORDED_WRITE_BESIDE_PARTIAL",
+    ).toEqual([
+      "1 Gmail write the disconnect cancelled may have reached Google. Whether Gmail made it is unknown, and it keeps no audit line.",
+      "The record of each Google call",
+      "“Voyage receipts from Phaeacia” · busy",
+    ]);
+    await render(
+      <GoogleDisconnectFlow
+        {...flowProps({ state: "done", answer: { ...fx.complete(), unrecordedWrites: 0 } })}
+      />,
+    );
+    expect(
+      $$("[data-google-disconnect-retry]"),
+      "DISCONNECT_NO_UNRECORDED_WRITES_SAYS_NOTHING",
+    ).toHaveLength(0);
   });
 
   test("an earlier disconnect's unfinished deletions are named in the review and the confirmation, and need no review (#5599 item 8)", async () => {
@@ -1997,6 +2074,148 @@ describe("GoogleSettingsSection", () => {
     expect($("[data-google-voice-give] > p").style.overflowWrap, "OVERFLOW_VOICE_ACCOUNT").toBe(
       "anywhere",
     );
+  });
+
+  test("an endpoint that answered without some of Brain's tools names them (#5599 item 33)", async () => {
+    await render(
+      <GoogleSettingsSection
+        state="ready"
+        account={fx.connected()}
+        endpoints={fx.answeringWithoutTools()}
+      />,
+    );
+    expect($("[data-google-endpoint]").getAttribute("data-google-endpoint"), "it answered").toBe(
+      "answering",
+    );
+    expect(
+      $$("[data-google-endpoint-missing]").map((el) => el.textContent),
+      "SECTION_ENDPOINT_NAMES_MISSING_TOOLS",
+    ).toEqual([
+      "Doesn't offer 2 tools Brain uses: get_draft, send_message. The calls that need them fail.",
+    ]);
+    await render(
+      <GoogleSettingsSection
+        state="ready"
+        account={fx.connected()}
+        endpoints={[{ ...fx.answering()[0]!, missingTools: ["get_draft"] }]}
+      />,
+    );
+    expect(
+      $$("[data-google-endpoint-missing]").map((el) => el.textContent),
+      "SECTION_ENDPOINT_NAMES_ONE_MISSING_TOOL",
+    ).toEqual(["Doesn't offer a tool Brain uses: get_draft. The calls that need it fail."]);
+    for (const missingTools of [[], null, undefined]) {
+      await render(
+        <GoogleSettingsSection
+          state="ready"
+          account={fx.connected()}
+          endpoints={[{ ...fx.answering()[0]!, missingTools }]}
+        />,
+      );
+      expect(
+        $$("[data-google-endpoint-missing]"),
+        `SECTION_ENDPOINT_EVERY_TOOL_SAYS_NOTHING ${JSON.stringify(missingTools)}`,
+      ).toHaveLength(0);
+    }
+  });
+
+  test("a disconnect kept on this host is drawn with its phase, its cause and its date (#5599 item 36)", async () => {
+    await render(
+      <GoogleSettingsSection
+        state="ready"
+        account={fx.disconnectUnfinished()}
+        endpoints={fx.unchecked()}
+        onOpenDisconnect={mock(() => {})}
+      />,
+    );
+    const lines = (selector: string) =>
+      $$(selector).flatMap((record) => $$("p", record).map((p) => p.textContent));
+    expect(
+      lines("[data-google-disconnect-record='started']"),
+      "SECTION_DISCONNECT_STARTED_DRAWN",
+    ).toEqual([
+      "A disconnect began on Sat 11 Jul and didn't finish.",
+      "Brain couldn't revoke its access at Google, so Google may still allow it.",
+      fx.MANUAL_STEP,
+      "Disconnect again to finish it.",
+    ]);
+    expect($("[data-google-disconnect-record] time").getAttribute("title")).toBe(fx.SAT_11.full);
+    await render(
+      <GoogleSettingsSection
+        state="ready"
+        account={fx.disconnectEnded()}
+        endpoints={fx.unchecked()}
+      />,
+    );
+    expect(
+      lines("[data-google-disconnect-record='ended']"),
+      "SECTION_DISCONNECT_ENDED_DRAWN",
+    ).toEqual([
+      "A disconnect closed Google on this host on Sat 11 Jul.",
+      "Brain couldn't remove the token from this host.",
+    ]);
+    // An ended record proves only the Google home's steps, never a finished disconnect (#5599 part C, review F1).
+    await render(
+      <GoogleSettingsSection
+        state="ready"
+        account={fx.disconnectEndedUnrevoked()}
+        endpoints={fx.unchecked()}
+        onOpenDisconnect={mock(() => {})}
+      />,
+    );
+    expect(
+      lines("[data-google-disconnect-record='ended']"),
+      "SECTION_DISCONNECT_ENDED_UNREVOKED_DRAWN",
+    ).toEqual([
+      "A disconnect closed Google on this host on Sat 11 Jul.",
+      "Brain couldn't revoke its access at Google, so Google may still allow it.",
+      fx.MANUAL_STEP,
+      "If a step on this host didn't finish, Disconnect again repeats it.",
+    ]);
+    // The manual step is the host's words: without them, none is invented.
+    await render(
+      <GoogleSettingsSection
+        state="ready"
+        account={{
+          ...fx.disconnectEndedUnrevoked(),
+          disconnect: { ...fx.disconnectEndedUnrevoked().disconnect!, manualStep: null },
+        }}
+        endpoints={fx.unchecked()}
+      />,
+    );
+    expect(
+      $$("[data-google-disconnect-manual-step]"),
+      "SECTION_DISCONNECT_NO_MANUAL_STEP_INVENTED",
+    ).toHaveLength(0);
+    await render(
+      <GoogleSettingsSection
+        state="ready"
+        account={fx.disconnectUnreadable()}
+        endpoints={fx.unchecked()}
+      />,
+    );
+    expect(
+      lines("[data-google-disconnect-record='unreadable']"),
+      "SECTION_DISCONNECT_UNREADABLE_DRAWN",
+    ).toEqual(["Brain kept a record of a disconnect and can't read it now."]);
+    // Restricted too: the record is drawn beside the restriction, and the purge stays the one control.
+    await render(
+      <GoogleSettingsSection
+        state="ready"
+        account={{ ...fx.restricted(), disconnect: fx.disconnectUnfinished().disconnect }}
+        endpoints={fx.unchecked()}
+        onOpenDisconnect={mock(() => {})}
+      />,
+    );
+    expect(
+      $$("[data-google-disconnect-record='started']"),
+      "SECTION_DISCONNECT_RECORD_WHILE_RESTRICTED",
+    ).toHaveLength(1);
+    expect(controlNames(document)).toEqual(["Purge and disconnect…"]);
+    await render(
+      <GoogleSettingsSection state="ready" account={fx.connected()} endpoints={fx.answering()} />,
+    );
+    expect($$("[data-google-disconnect-record]"), "SECTION_NO_DISCONNECT_RECORD").toHaveLength(0);
   });
 
   test("endpoints say whether they answer; Check again asks the host, once", async () => {

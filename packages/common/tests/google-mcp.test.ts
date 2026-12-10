@@ -346,6 +346,34 @@ test("extra live tools never enter the admitted catalog or receive calls", async
   expect([...readCatalog("gmail", tools).keys()]).not.toContain("unweave");
   expect(fake.calls).toEqual(["list_labels"]);
 });
+test("start answers the allow-listed tools the catalog lacks, in allow-list order (#5599 item 33)", async () => {
+  // get_draft is gone, and trash_message now requires an argument Brain never sends, so the reader drops it.
+  const tools = [
+    ...freshTools()
+      .filter((tool) => tool.name !== "get_draft")
+      .map((tool) =>
+        tool.name === "trash_message"
+          ? { ...tool, inputSchema: { ...tool.inputSchema, required: ["messageId", "oath"] } }
+          : tool,
+      ),
+    extra,
+  ];
+  const { fake, client } = setup({ tools });
+  expect(await client.start(), "MCP_START_NAMES_MISSING").toEqual({
+    ok: true,
+    value: { missing: ["get_draft", "trash_message"] },
+  });
+  expect(await setup().client.start(), "MCP_START_NOTHING_MISSING").toEqual({
+    ok: true,
+    value: { missing: [] },
+  });
+  const calendar = setup({ tools }, { server: "calendar" });
+  expect(await calendar.client.start(), "calendar has no allow-listed tool").toEqual({
+    ok: true,
+    value: { missing: [] },
+  });
+  expect(fake.calls, "only the catalog was listed").toEqual([]);
+});
 test("an unlisted operation is refused before discovery or dispatch", async () => {
   const { fake, client } = setup({ tools: [extra] });
   for (const name of ["unweave", "toString", "gmail.draft.send", ["gmail.labels.list"]]) {
