@@ -9,7 +9,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 
 import { PROVIDER_RESPONSE_LIMITS } from "../src/providers/bounded";
-import { estimateGeminiCost, geminiProvider } from "../src/providers/gemini";
+import { estimateGeminiCost, geminiCostFromUsage, geminiProvider } from "../src/providers/gemini";
 import {
   estimateOpenAiOutputCost,
   openAiCostFromUsage,
@@ -635,6 +635,203 @@ describe("gemini provider — Nano Banana 3 (#5779)", () => {
     for (const m of [...openaiProvider.models, ...geminiProvider.models]) {
       expect(m.qualityControl, m.id).toBe(m.provider === "openai");
     }
+  });
+});
+
+describe("gemini provider — thinking level (#5783)", () => {
+  const NB3 = "gemini-nano-banana-3";
+  const answer = {
+    steps: [
+      { type: "model_output", content: [{ type: "image", data: PNG_B64, mime_type: "image/png" }] },
+    ],
+  };
+
+  test("a stated level is sent as generation_config.thinking_level", async () => {
+    const calls = stub(answer);
+    await geminiProvider.generate(NB3, { prompt: "x", thinking: "high" }, "k");
+    expect(
+      JSON.parse(calls[0].init.body as string).generation_config,
+      "GEMINI_THINKING_SENT",
+    ).toEqual({
+      thinking_level: "high",
+    });
+  });
+
+  test("unset, no generation_config is sent and the API default stays", async () => {
+    const calls = stub(answer);
+    await geminiProvider.generate(NB3, { prompt: "x" }, "k");
+    expect(JSON.parse(calls[0].init.body as string), "GEMINI_THINKING_UNSET").not.toHaveProperty(
+      "generation_config",
+    );
+  });
+
+  test("a direct caller asking a model for a level it lacks is refused before any request", async () => {
+    for (const [model, thinking] of [
+      ["gemini-3.1-flash-image", "medium"],
+      ["gemini-3.1-flash-lite-image", "medium"],
+      ["gemini-3-pro-image", "high"],
+    ] as const) {
+      const calls = stub(answer);
+      await expect(
+        geminiProvider.generate(model, { prompt: "x", thinking }, "k"),
+        `GEMINI_THINKING_REFUSED_${model}`,
+      ).rejects.toThrow(/does not take thinking level/);
+      expect(calls).toHaveLength(0);
+    }
+    const calls = stub({ data: [{ b64_json: PNG_B64 }] });
+    await expect(
+      openaiProvider.generate("gpt-image-2.6-sunburst", { prompt: "x", thinking: "high" }, "k"),
+      "OPENAI_THINKING_REFUSED",
+    ).rejects.toThrow(/does not take a thinking level/);
+    expect(calls).toHaveLength(0);
+  });
+
+  test("the level lists match Google's table", () => {
+    const levels = Object.fromEntries(
+      [...openaiProvider.models, ...geminiProvider.models].map((m) => [m.id, m.thinkingLevels]),
+    );
+    expect(levels).toMatchObject({
+      [NB3]: ["minimal", "medium", "high"],
+      "gemini-3.1-flash-image": ["minimal", "high"],
+      "gemini-3.1-flash-lite-image": ["minimal", "high"],
+      "gemini-3-pro-image": [],
+      "gpt-image-2.6-sunburst": [],
+    });
+  });
+});
+
+describe("gemini provider — every image an interaction returns (#5782)", () => {
+  const NB3 = "gemini-nano-banana-3";
+  const b64 = (text: string) => Buffer.from(text).toString("base64");
+  const image = (text: string, mime = "image/png") => ({
+    type: "image",
+    data: b64(text),
+    mime_type: mime,
+  });
+  const decoded = (images: { data: Uint8Array; mime: string }[]) =>
+    images.map((i) => [Buffer.from(i.data).toString(), i.mime]);
+  // 1,000 input tokens, 760 text and 200 thinking tokens at $7.50/M, and
+  // 2,240 image tokens at $30/M.
+  const usage = {
+    total_input_tokens: 1000,
+    total_output_tokens: 3000,
+    total_thought_tokens: 200,
+    output_tokens_by_modality: [
+      { modality: "image", tokens: 2240 },
+      { modality: "text", tokens: 760 },
+    ],
+  };
+  const usageUsd = (1000 * 1.5 + 960 * 7.5 + 2240 * 30) / 1_000_000;
+
+  test("three image blocks across the model_output steps come back in order", async () => {
+    stub({
+      steps: [
+        { type: "model_output", content: [image("layer-1"), { type: "text", text: "the sky" }] },
+        { type: "model_output", content: [image("layer-2"), image("layer-3")] },
+      ],
+      usage,
+    });
+    const result = await geminiProvider.generate(NB3, { prompt: "split the loom" }, "k");
+    expect(decoded(result.images), "GEMINI_MULTI_IMAGE_ORDER").toEqual([
+      ["layer-1", "image/png"],
+      ["layer-2", "image/png"],
+      ["layer-3", "image/png"],
+    ]);
+    expect(result.note).toBe("the sky");
+  });
+
+  test("an SVG and its PNG preview keep their own mime types", async () => {
+    stub({
+      steps: [
+        {
+          type: "model_output",
+          content: [image("<svg/>", "image/svg+xml"), image("preview", "image/png")],
+        },
+      ],
+    });
+    const result = await geminiProvider.generate(NB3, { prompt: "the Ithaca crest" }, "k");
+    expect(decoded(result.images), "GEMINI_MULTI_IMAGE_MIMES").toEqual([
+      ["<svg/>", "image/svg+xml"],
+      ["preview", "image/png"],
+    ]);
+  });
+
+  test("an image inside a thought step is never returned", async () => {
+    stub({
+      steps: [
+        { type: "thought", content: [image("draft")] },
+        { type: "model_output", content: [image("final")] },
+      ],
+    });
+    const result = await geminiProvider.generate(NB3, { prompt: "x" }, "k");
+    expect(decoded(result.images), "GEMINI_THOUGHT_IMAGE_DROPPED").toEqual([
+      ["final", "image/png"],
+    ]);
+  });
+
+  test("a thought image alone is a refusal, not an answer", async () => {
+    stub({ steps: [{ type: "thought", content: [image("draft")] }] });
+    await expect(geminiProvider.generate(NB3, { prompt: "x" }, "k")).rejects.toThrow(/no image/);
+  });
+
+  test("a multi-image answer is priced from the reported tokens", async () => {
+    stub({ steps: [{ type: "model_output", content: [image("a"), image("b")] }], usage });
+    const result = await geminiProvider.generate(NB3, { prompt: "x", resolution: "4K" }, "k");
+    expect(result.costUsd, "GEMINI_MULTI_IMAGE_COST").toBeCloseTo(usageUsd, 10);
+    expect(result.costIsEstimate).toBe(true);
+  });
+
+  test("a multi-image answer without reported tokens has an unknown cost, not a per-image guess", async () => {
+    for (const reported of [undefined, { total_input_tokens: 10, total_output_tokens: 20 }]) {
+      stub({
+        steps: [{ type: "model_output", content: [image("a"), image("b")] }],
+        usage: reported,
+      });
+      const result = await geminiProvider.generate(NB3, { prompt: "x" }, "k");
+      expect(result.costUsd, "GEMINI_MULTI_IMAGE_COST_UNKNOWN").toBeUndefined();
+    }
+  });
+
+  test("a single image is priced from complete reported tokens, thinking included (#5783)", async () => {
+    // Measured live on 2026-12-10: one 1K image at --thinking high.
+    const high = {
+      total_input_tokens: 13,
+      total_output_tokens: 1120,
+      total_thought_tokens: 1639,
+      output_tokens_by_modality: [{ modality: "image", tokens: 1120 }],
+    };
+    stub({ steps: [{ type: "model_output", content: [image("one")] }], usage: high });
+    const result = await geminiProvider.generate(NB3, { prompt: "x", thinking: "high" }, "k");
+    expect(result.costUsd, "GEMINI_SINGLE_COST_FROM_USAGE").toBeCloseTo(
+      (13 * 1.5 + 1639 * 7.5 + 1120 * 30) / 1_000_000,
+      10,
+    );
+  });
+
+  test("a single image without complete tokens keeps its per-image price", async () => {
+    for (const reported of [undefined, { total_input_tokens: 13 }]) {
+      stub({ steps: [{ type: "model_output", content: [image("one")] }], usage: reported });
+      const result = await geminiProvider.generate(NB3, { prompt: "x", resolution: "2K" }, "k");
+      expect(result.images).toHaveLength(1);
+      expect(result.costUsd, "GEMINI_SINGLE_COST_FALLBACK").toBe(0.0504);
+    }
+  });
+
+  test("the token price needs every count it uses, and a model with no rate has none", () => {
+    expect(geminiCostFromUsage(NB3, usage)).toBeCloseTo(usageUsd, 10);
+    expect(geminiCostFromUsage(NB3, { ...usage, total_thought_tokens: undefined })).toBeCloseTo(
+      (1000 * 1.5 + 760 * 7.5 + 2240 * 30) / 1_000_000,
+      10,
+    );
+    expect(geminiCostFromUsage(NB3, { ...usage, total_input_tokens: undefined })).toBeUndefined();
+    expect(
+      geminiCostFromUsage(NB3, {
+        ...usage,
+        output_tokens_by_modality: [{ modality: "image", tokens: "2240" }],
+      }),
+    ).toBeUndefined();
+    expect(geminiCostFromUsage("gemini-3.1-flash-image", usage)).toBeUndefined();
+    expect(geminiCostFromUsage(NB3, null)).toBeUndefined();
   });
 });
 
