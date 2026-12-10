@@ -33,6 +33,7 @@ import { workerCommand, type WorkerLaunch } from "../src/server/worker-launcher.
 import {
   privateHomeMasks,
   registerWorkerPrivateHomes,
+  rootBindBarrier,
   workerPrivateHomeRefusal,
   WorkerPrivateHomeError,
 } from "../src/server/worker-private-homes.js";
@@ -1475,6 +1476,53 @@ describe("a separate worker identity and a home it cannot reach (#5565)", () => 
       workerPrivateHomeRefusal(refused.brain, refused.message ?? ""),
       "UNVERIFIED_BARRIER_REFUSAL_RECOGNIZED",
     ).toEqual({ subject: "A path this worker binds", home: CONFIGURED });
+  });
+
+  test("the root bind's search, which a Google home's check shares, finds a credited directory below an uncredited one, as the launcher does (#5612)", () => {
+    const f = layout();
+    // Two directories neither the shared group nor others may search: the outer one would hold the brain, the inner one the home.
+    const outer = join(f.root, "harbour"),
+      inner = join(outer, "storeroom"),
+      home = join(inner, "google-home");
+    mkdirSync(home, { recursive: true });
+    chmodSync(inner, 0o700);
+    chmodSync(outer, 0o700);
+    cleanups.push(
+      registerWorkerPrivateHomes(f.brain, { homes: [{ path: home, name: CONFIGURED }] }),
+    );
+    // Every directory but those named lies on an uncredited filesystem, so no ancestor of the fixture can be the barrier.
+    const creditedOnly = (...credited: string[]) => ({
+      statfs: (path: string) => ({
+        type: credited.includes(path) ? POSIX_FILESYSTEMS.ext4 : OTHER_FILESYSTEMS.fuse,
+      }),
+      mountinfo: () => "",
+    });
+    const rootBind = (reads: ReturnType<typeof creditedOnly>) => {
+      try {
+        return privateHomeMasks(f.brain, ["--ro-bind", "/", "/"], {
+          separateIdentity: true,
+          ...reads,
+        });
+      } catch (error) {
+        return error instanceof WorkerPrivateHomeError ? `refused: ${error.reason}` : String(error);
+      }
+    };
+    expect(
+      rootBindBarrier(home, creditedOnly(inner)),
+      "ROOT_BIND_BARRIER_FINDS_THE_CREDITED_DIRECTORY_BELOW",
+    ).toBe("barrier");
+    expect(
+      rootBind(creditedOnly(inner)),
+      "ROOT_BIND_BEHIND_THE_LOWER_BARRIER_NEEDS_NO_MASK",
+    ).toEqual([]);
+    // The controls: neither credited, the search finds only unverified directories, and the launch refuses.
+    expect(
+      rootBindBarrier(home, creditedOnly()),
+      "ROOT_BIND_BARRIER_UNVERIFIED_WHERE_NEITHER_IS_CREDITED_CONTROL",
+    ).toBe("unverified");
+    expect(rootBind(creditedOnly()), "ROOT_BIND_REFUSES_WHERE_NEITHER_IS_CREDITED_CONTROL").toBe(
+      "refused: unverified_barrier",
+    );
   });
 
   /**
