@@ -1,5 +1,3 @@
-import { runtimeHookPhases } from "./fixtures/runtime-hook-phases";
-import { runtimePackageBuild } from "./fixtures/runtime-package-build";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { statSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -65,6 +63,15 @@ import { expectRejectedValue } from "./fixtures/expect-rejected-value.js";
 //   is staged out of view a reload asks Chromium's leave confirmation, and
 //   once it is sent or removed neither a reload nor a waiting update asks
 //   (#1150).
+//
+// Three test files run this proof, one per mounted run, so the unit queue
+// runs them side by side (#5808): parallel-sessions-phone-runtime.test.ts,
+// parallel-sessions-desktop-runtime.test.ts and
+// parallel-sessions-wide-runtime.test.ts. Each cell names the file it runs in
+// (`Run.file`). Each file calls `parallelSessionsProof` with its own package
+// build and registers its own hooks. Bun evaluates this module once per
+// process and shares it between every test file that process runs, so each
+// file's setup starts from `resetState`.
 const candidates = [
   process.env.PUPPETEER_EXECUTABLE_PATH,
   "/usr/bin/google-chrome-stable",
@@ -103,6 +110,53 @@ const started: Array<{ sessionId: string; prompt: string; command: string }> = [
 const aborted: string[] = [];
 /** What the backend's tools were answered with, by prompt. */
 const answers = new Map<string, unknown>();
+
+/**
+ * Every binding above that setup, a hook or a cell changes. A binding added
+ * there belongs here and in `resetState`.
+ */
+const sharedState = () => ({
+  browser,
+  app,
+  server,
+  scratch,
+  config,
+  backend,
+  assets,
+  port,
+  origin,
+  sequence,
+  transcripts: [...transcripts],
+  titles: [...titles],
+  gates: [...gates.keys()],
+  started: [...started],
+  aborted: [...aborted],
+  answers: [...answers],
+});
+/** The state before any test file has run. */
+const PRISTINE = sharedState();
+/**
+ * Back to `PRISTINE`: a test file that ran earlier in this process leaves its
+ * closed browser and host, its port and every session it recorded here.
+ */
+function resetState() {
+  browser = undefined;
+  app = undefined;
+  server = undefined;
+  scratch = undefined;
+  config = undefined;
+  backend = undefined;
+  assets = "";
+  port = 0;
+  origin = "";
+  sequence = 0;
+  transcripts.clear();
+  titles.clear();
+  gates.clear();
+  started.length = 0;
+  aborted.length = 0;
+  answers.clear();
+}
 
 /** A long answer, so the transcript scrolls at every width. */
 const LOG = Array.from(
@@ -481,13 +535,15 @@ async function restartHost() {
   await startHost();
 }
 
-beforeAll(async () => {
+/** A test file's own `runtimePackageBuild`, whose hook receipts name that file. */
+export type ProofBuild = (repo: string) => Promise<[string, string, number]>;
+
+/** One test file's setup, from `PRISTINE`: its build, brain, client, host and browser. */
+async function setUp(build: ProofBuild) {
+  resetState();
+  expect(sharedState(), "FRESH_PARALLEL_SESSIONS_STATE").toEqual(PRISTINE);
   if (!executablePath) return;
-  const [out, err, code] = await runtimePackageBuild(
-    repo,
-    ["ui-react", "ui-server", "core"],
-    runtimeHookPhases("parallel-sessions-runtime.test.ts"),
-  );
+  const [out, err, code] = await build(repo);
   if (code !== 0)
     throw new Error(`Parallel-sessions fixture package build failed (${code}): ${out}\n${err}`);
   scratch = await mkdtemp(resolve(tmpdir(), "odysseus-parallel-"));
@@ -540,23 +596,16 @@ beforeAll(async () => {
     args: ["--no-sandbox", "--disable-dev-shm-usage"],
     timeout: 120_000,
   });
-}, 240_000);
+}
 
-// A result is visible before the host releases its turn. Closing a page does
-// not drain that turn, and a following page can receive its connect snapshot.
-// Await the real host's cancellation and close before another case connects.
-afterEach(async () => {
-  if (app) await restartHost();
-});
-
-afterAll(async () => {
+async function tearDown() {
   app?.cancelActiveTurns();
   for (const release of gates.values()) release("ok");
   await browser?.close();
   server?.stop(true);
   await app?.close();
   if (scratch) await rm(scratch, { recursive: true, force: true });
-});
+}
 
 type View = {
   sessionId: string;
@@ -652,11 +701,19 @@ async function clearHostDrafts() {
     });
 }
 
-type Run = { name: string; theme: "dark" | "light"; options: BrowserContextOptions };
+/** The test file a cell runs in: parallel-sessions-<file>-runtime.test.ts (#5808). */
+export type ProofFile = "phone" | "desktop" | "wide";
+type Run = {
+  name: string;
+  theme: "dark" | "light";
+  options: BrowserContextOptions;
+  file: ProofFile;
+};
 const runs: Run[] = [
   {
     name: "390 phone, light, coarse pointer, reduced motion",
     theme: "light",
+    file: "phone",
     options: {
       viewport: { width: 390, height: 844 },
       hasTouch: true,
@@ -667,11 +724,13 @@ const runs: Run[] = [
   {
     name: "1279 desktop, dark, fine pointer",
     theme: "dark",
+    file: "desktop",
     options: { viewport: { width: 1279, height: 800 } },
   },
   {
     name: "1440 desktop, light, fine pointer, reduced motion",
     theme: "light",
+    file: "wide",
     options: { viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" },
   },
 ];
@@ -1103,7 +1162,8 @@ async function neverDone(run: Run, page: Page, sessionIds: string[]) {
   }
 }
 
-describe.skipIf(!executablePath)("mounted parallel sessions", () => {
+/** The connectivity control's own cell, on the first run: it runs in that run's file. */
+function offlineDescriptorCell() {
   test("a failing staged-track upload restores the preceding offline descriptor", async () => {
     const a = await device(runs[0]!);
     const failure = new Error("the fixture deliberately stops before upload");
@@ -1130,7 +1190,12 @@ describe.skipIf(!executablePath)("mounted parallel sessions", () => {
       await clearHostDrafts();
     }
   }, 120_000);
-  for (const run of runs) {
+}
+
+/** The mounted cells of one test file, in their original order. */
+function mountedCells(file: ProofFile) {
+  if (runs[0]!.file === file) offlineDescriptorCell();
+  for (const run of runs.filter((cell) => cell.file === file)) {
     test(`${run.name}: Actor approvals offer once, always and deny with the full input`, async () => {
       for (const choice of ["Allow once", "Always allow", "Deny"] as const) {
         const a = await device(run);
@@ -2583,7 +2648,7 @@ describe.skipIf(!executablePath)("mounted parallel sessions", () => {
       }
     }, 120_000);
   }
-});
+}
 
 // Staged tracks live in this tab only (#1150): while any view holds one, a
 // manual reload asks Chromium's own leave confirmation; once the last is sent
@@ -2592,10 +2657,16 @@ describe.skipIf(!executablePath)("mounted parallel sessions", () => {
 // Playwright's control Chromium 152 asks even before any gesture; a user's
 // browser also needs one (sticky activation), which this harness cannot show,
 // so every cell presses something first, as a user would have.
+//
+// Each leave cell runs with the mounted run that shares its theme and its side
+// of the 1280 breakpoint (#5808). By width the 320 phone would join the 390
+// phone, but that file would then weigh more than half a determinism partition
+// (`weightBound`, scripts/tests/test-shards.test.ts).
 const leaveRuns: Run[] = [
   {
     name: "320 phone, dark, coarse pointer, reduced motion",
     theme: "dark",
+    file: "desktop",
     options: {
       viewport: { width: 320, height: 720 },
       hasTouch: true,
@@ -2606,173 +2677,192 @@ const leaveRuns: Run[] = [
   {
     name: "1280 desktop, light, fine pointer",
     theme: "light",
+    file: "wide",
     options: { viewport: { width: 1280, height: 800 } },
   },
 ];
 
-describe.skipIf(!executablePath)(
-  "on a host without composer files, a staged track guards the tab it lives in",
-  () => {
-    const name = "ithaca-to-pylos-coastal-route-day-3.geojson";
-    const route = Buffer.from(
-      JSON.stringify({
-        type: "FeatureCollection",
-        features: [
-          {
-            type: "Feature",
-            properties: { name: "Ithaca to Pylos" },
-            geometry: {
-              type: "LineString",
-              coordinates: [
-                [20.71, 38.37],
-                [20.95, 38.1],
-                [21.3, 37.6],
-                [21.69, 37.03],
-              ],
-            },
+/** The staged-track leave cells of one test file, in their original order. */
+function leaveCells(file: ProofFile) {
+  const name = "ithaca-to-pylos-coastal-route-day-3.geojson";
+  const route = Buffer.from(
+    JSON.stringify({
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          properties: { name: "Ithaca to Pylos" },
+          geometry: {
+            type: "LineString",
+            coordinates: [
+              [20.71, 38.37],
+              [20.95, 38.1],
+              [21.3, 37.6],
+              [21.69, 37.03],
+            ],
           },
-        ],
-      }),
+        },
+      ],
+    }),
+  );
+  const remove = (page: Page) => page.getByRole("button", { name: `Remove ${name}`, exact: true });
+  const loads = (page: Page) =>
+    page.evaluate(() => (window as unknown as { __loads: number }).__loads);
+
+  /** A browser reload: whether Chromium asked first, and whether a new document loaded. */
+  async function reload(a: Device): Promise<{ asked: boolean; reloaded: boolean }> {
+    const before = await loads(a.page);
+    const asked = a.dialogs.length;
+    // A refused confirmation leaves the reload waiting forever: bounded.
+    const done = a.page.reload({ timeout: 4_000 }).then(
+      () => true,
+      () => false,
     );
-    const remove = (page: Page) =>
-      page.getByRole("button", { name: `Remove ${name}`, exact: true });
-    const loads = (page: Page) =>
-      page.evaluate(() => (window as unknown as { __loads: number }).__loads);
+    const prompt = a.page.waitForEvent("dialog", { timeout: 4_000 }).then(
+      () => true,
+      () => false,
+    );
+    // Asked: wait out the bound, so a navigation the refusal failed to stop is seen.
+    if (await Promise.race([done.then(() => false), prompt])) await done;
+    else if (await done) await until(a.page, "p?.connected()");
+    return {
+      asked: a.dialogs.slice(asked).includes("beforeunload"),
+      reloaded: (await loads(a.page)) === before + 1,
+    };
+  }
 
-    /** A browser reload: whether Chromium asked first, and whether a new document loaded. */
-    async function reload(a: Device): Promise<{ asked: boolean; reloaded: boolean }> {
-      const before = await loads(a.page);
-      const asked = a.dialogs.length;
-      // A refused confirmation leaves the reload waiting forever: bounded.
-      const done = a.page.reload({ timeout: 4_000 }).then(
-        () => true,
-        () => false,
-      );
-      const prompt = a.page.waitForEvent("dialog", { timeout: 4_000 }).then(
-        () => true,
-        () => false,
-      );
-      // Asked: wait out the bound, so a navigation the refusal failed to stop is seen.
-      if (await Promise.race([done.then(() => false), prompt])) await done;
-      else if (await done) await until(a.page, "p?.connected()");
-      return {
-        asked: a.dialogs.slice(asked).includes("beforeunload"),
-        reloaded: (await loads(a.page)) === before + 1,
-      };
-    }
-
-    /** Session A, then a staged track in A's composer, then a new chat in view. Returns A. */
-    async function stageInA(run: Run, a: Device, tag: string): Promise<string> {
-      await send(run, a.page, `Plan: Route to Pylos ${tag}`);
-      await until(a.page, "p.activeSessionId() !== null");
-      await a.page.getByText("Noted: Route to Pylos").first().waitFor();
-      const id = (await probe(a.page, (p) => p.activeSessionId()))!;
-      expect(route.length, "the native picked track is nonempty").toBeGreaterThan(0);
-      await withTrackOnline(a.page, async () => {
-        await a.page
-          .locator('input[type="file"][accept*=".gpx"]')
-          .setInputFiles({ name, mimeType: "application/geo+json", buffer: route });
-        await remove(a.page).waitFor();
-        await a.page.waitForFunction(
-          (n) =>
-            /km/.test(
-              document
-                .querySelector(`[data-track-chip][aria-label^="${n}"]`)
-                ?.getAttribute("aria-label") ?? "",
-            ),
-          name,
-        );
-      });
-      await newChat(run, a.page);
-      expect(await remove(a.page).count(), "A is not in view").toBe(0);
-      expect(await probe(a.page, (p) => p.staged()), "A holds the track").toBe(true);
-      return id;
-    }
-
-    /** Back in A, its last track ends: removed by its chip, or sent with a message the host accepts. */
-    async function end(run: Run, a: Device, id: string, ending: "removed" | "sent", tag: string) {
-      await openFromSessions(run, a.page, id);
+  /** Session A, then a staged track in A's composer, then a new chat in view. Returns A. */
+  async function stageInA(run: Run, a: Device, tag: string): Promise<string> {
+    await send(run, a.page, `Plan: Route to Pylos ${tag}`);
+    await until(a.page, "p.activeSessionId() !== null");
+    await a.page.getByText("Noted: Route to Pylos").first().waitFor();
+    const id = (await probe(a.page, (p) => p.activeSessionId()))!;
+    expect(route.length, "the native picked track is nonempty").toBeGreaterThan(0);
+    await withTrackOnline(a.page, async () => {
+      await a.page
+        .locator('input[type="file"][accept*=".gpx"]')
+        .setInputFiles({ name, mimeType: "application/geo+json", buffer: route });
       await remove(a.page).waitFor();
-      if (ending === "removed") {
-        await press(run, remove(a.page));
-      } else {
-        const before = started.length;
-        await send(run, a.page, `Note: Which harbour on this route? ${tag}`);
-        await untilCondition(() => started.length !== before, "the message went to A", 10_000);
-        expect(started.at(-1)?.sessionId, "the message went to A").toBe(id);
-        expect(started.at(-1)?.prompt, "the track went with it").toStartWith(
-          `Note: Which harbour on this route? ${tag}\n\n<brain-track-files>`,
-        );
-      }
+      await a.page.waitForFunction(
+        (n) =>
+          /km/.test(
+            document
+              .querySelector(`[data-track-chip][aria-label^="${n}"]`)
+              ?.getAttribute("aria-label") ?? "",
+          ),
+        name,
+      );
+    });
+    await newChat(run, a.page);
+    expect(await remove(a.page).count(), "A is not in view").toBe(0);
+    expect(await probe(a.page, (p) => p.staged()), "A holds the track").toBe(true);
+    return id;
+  }
+
+  /** Back in A, its last track ends: removed by its chip, or sent with a message the host accepts. */
+  async function end(run: Run, a: Device, id: string, ending: "removed" | "sent", tag: string) {
+    await openFromSessions(run, a.page, id);
+    await remove(a.page).waitFor();
+    if (ending === "removed") {
+      await press(run, remove(a.page));
+    } else {
+      const before = started.length;
+      await send(run, a.page, `Note: Which harbour on this route? ${tag}`);
+      await untilCondition(() => started.length !== before, "the message went to A", 10_000);
+      expect(started.at(-1)?.sessionId, "the message went to A").toBe(id);
+      expect(started.at(-1)?.prompt, "the track went with it").toStartWith(
+        `Note: Which harbour on this route? ${tag}\n\n<brain-track-files>`,
+      );
     }
+  }
 
-    for (const run of leaveRuns)
-      for (const ending of ["removed", "sent"] as const) {
-        test(`${run.name}: a reload asks while A holds a staged track out of view, and not once it is ${ending}`, async () => {
-          const tag = `(${run.name}, leave, ${ending})`;
-          const a = await device(run, { update: true, legacyHost: true });
-          try {
-            // Nothing staged: nothing asked.
-            await press(run, composer(a.page));
-            expect(await reload(a), "no staged track: the reload proceeds").toEqual({
-              asked: false,
-              reloaded: true,
-            });
+  for (const run of leaveRuns.filter((cell) => cell.file === file))
+    for (const ending of ["removed", "sent"] as const) {
+      test(`${run.name}: a reload asks while A holds a staged track out of view, and not once it is ${ending}`, async () => {
+        const tag = `(${run.name}, leave, ${ending})`;
+        const a = await device(run, { update: true, legacyHost: true });
+        try {
+          // Nothing staged: nothing asked.
+          await press(run, composer(a.page));
+          expect(await reload(a), "no staged track: the reload proceeds").toEqual({
+            asked: false,
+            reloaded: true,
+          });
 
-            const id = await stageInA(run, a, tag);
-            expect(await reload(a), "Chromium asks, and the refusal keeps the page").toEqual({
-              asked: true,
-              reloaded: false,
-            });
-            expect(await probe(a.page, (p) => p.staged()), "A's track is still staged").toBe(true);
+          const id = await stageInA(run, a, tag);
+          expect(await reload(a), "Chromium asks, and the refusal keeps the page").toEqual({
+            asked: true,
+            reloaded: false,
+          });
+          expect(await probe(a.page, (p) => p.staged()), "A's track is still staged").toBe(true);
 
-            await end(run, a, id, ending, tag);
-            await until(a.page, "!p.staged()");
-            expect(
-              await reload(a),
-              `the track ${ending}: the reload proceeds without asking`,
-            ).toEqual({ asked: false, reloaded: true });
-            expect(a.dialogs, "one confirmation, for the staged track").toEqual(["beforeunload"]);
-            expect(await confirmations(a.page)).toBe(0);
-          } finally {
-            await a.context.close();
-            await clearHostDrafts();
-          }
-        }, 120_000);
+          await end(run, a, id, ending, tag);
+          await until(a.page, "!p.staged()");
+          expect(
+            await reload(a),
+            `the track ${ending}: the reload proceeds without asking`,
+          ).toEqual({ asked: false, reloaded: true });
+          expect(a.dialogs, "one confirmation, for the staged track").toEqual(["beforeunload"]);
+          expect(await confirmations(a.page)).toBe(0);
+        } finally {
+          await a.context.close();
+          await clearHostDrafts();
+        }
+      }, 120_000);
 
-        test(`${run.name}: a waiting update holds while A holds a staged track, then reloads once without asking when it is ${ending}`, async () => {
-          const tag = `(${run.name}, update, ${ending})`;
-          const a = await device(run, { update: true, legacyHost: true });
-          try {
-            const id = await stageInA(run, a, tag);
-            const before = await loads(a.page);
-            await a.page.evaluate(() =>
-              (window as unknown as { __worker: { takeover(): void } }).__worker.takeover(),
+      test(`${run.name}: a waiting update holds while A holds a staged track, then reloads once without asking when it is ${ending}`, async () => {
+        const tag = `(${run.name}, update, ${ending})`;
+        const a = await device(run, { update: true, legacyHost: true });
+        try {
+          const id = await stageInA(run, a, tag);
+          const before = await loads(a.page);
+          await a.page.evaluate(() =>
+            (window as unknown as { __worker: { takeover(): void } }).__worker.takeover(),
+          );
+          await a.page.waitForTimeout(500);
+          expect(await loads(a.page), "the update waits for the staged track").toBe(before);
+
+          await end(run, a, id, ending, tag);
+          // The takeover's own reload: a script navigation, which a stale guard would ask about and stop.
+          const loaded = () =>
+            loads(a.page).then(
+              (n) => n === before + 1,
+              () => false,
             );
-            await a.page.waitForTimeout(500);
-            expect(await loads(a.page), "the update waits for the staged track").toBe(before);
+          const deadline = Date.now() + watchdogMs(15_000);
+          while (a.dialogs.length === 0 && !(await loaded()) && Date.now() < deadline)
+            await Bun.sleep(25);
+          expect(a.dialogs, "the takeover's reload asks nothing").toEqual([]);
+          expect(await loaded(), "the update reloads once the track is gone").toBe(true);
+          await until(a.page, "p?.connected()");
+          await a.page.waitForTimeout(1_000);
+          expect(await loads(a.page), "exactly one reload").toBe(before + 1);
+          expect(a.dialogs, "nothing asked").toEqual([]);
+        } finally {
+          await a.context.close();
+          await clearHostDrafts();
+        }
+      }, 120_000);
+    }
+}
 
-            await end(run, a, id, ending, tag);
-            // The takeover's own reload: a script navigation, which a stale guard would ask about and stop.
-            const loaded = () =>
-              loads(a.page).then(
-                (n) => n === before + 1,
-                () => false,
-              );
-            const deadline = Date.now() + watchdogMs(15_000);
-            while (a.dialogs.length === 0 && !(await loaded()) && Date.now() < deadline)
-              await Bun.sleep(25);
-            expect(a.dialogs, "the takeover's reload asks nothing").toEqual([]);
-            expect(await loaded(), "the update reloads once the track is gone").toBe(true);
-            await until(a.page, "p?.connected()");
-            await a.page.waitForTimeout(1_000);
-            expect(await loads(a.page), "exactly one reload").toBe(before + 1);
-            expect(a.dialogs, "nothing asked").toEqual([]);
-          } finally {
-            await a.context.close();
-            await clearHostDrafts();
-          }
-        }, 120_000);
-      }
-  },
-);
+/**
+ * Registers one test file's part of the proof (#5808): its own hooks, then its
+ * cells in their original order. `build` is the file's own package build.
+ */
+export function parallelSessionsProof(file: ProofFile, build: ProofBuild) {
+  beforeAll(() => setUp(build), 240_000);
+  // A result is visible before the host releases its turn. Closing a page does
+  // not drain that turn, and a following page can receive its connect snapshot.
+  // Await the real host's cancellation and close before another case connects.
+  afterEach(async () => {
+    if (app) await restartHost();
+  });
+  afterAll(tearDown);
+  describe.skipIf(!executablePath)("mounted parallel sessions", () => mountedCells(file));
+  if (leaveRuns.some((run) => run.file === file))
+    describe.skipIf(!executablePath)(
+      "on a host without composer files, a staged track guards the tab it lives in",
+      () => leaveCells(file),
+    );
+}
