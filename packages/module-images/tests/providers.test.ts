@@ -1052,6 +1052,26 @@ describe("gemini provider — layered SVG on Nano Banana 3 (#5784)", () => {
     ).rejects.toThrow(/not static \(it contains a <script> element\); nothing was written/);
   });
 
+  test("an SVG under another type label is checked too, and written as image/svg+xml", async () => {
+    for (const label of ["image/svg", "IMAGE/SVG+XML", "image/svg+xml; charset=utf-8"]) {
+      const relabel = (svg: string) =>
+        JSON.parse(
+          JSON.stringify(layeredAnswer(svg)).replace(
+            '"mime_type":"image/svg+xml"',
+            `"mime_type":${JSON.stringify(label)}`,
+          ),
+        );
+      serveLayered(relabel(LAYERED_SVG("<script>alert(1)</script>")));
+      await expect(
+        geminiProvider.generate(NB3, { prompt: "x", format: "svg" }, "k"),
+        `GEMINI_SVG_LABEL_CHECKED_${label}`,
+      ).rejects.toThrow(/not static \(it contains a <script> element\)/);
+      serveLayered(relabel(LAYERED_SVG()));
+      const result = await geminiProvider.generate(NB3, { prompt: "x", format: "svg" }, "k");
+      expect(result.images[0].mime, `GEMINI_SVG_LABEL_NORMALISED_${label}`).toBe("image/svg+xml");
+    }
+  });
+
   test("a font that cannot be fetched is dropped and named, and the SVG is kept", async () => {
     const calls = serveLayered(layeredAnswer(LAYERED_SVG()));
     const served = globalThis.fetch;

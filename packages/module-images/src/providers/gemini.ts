@@ -547,9 +547,12 @@ export const geminiProvider: Provider = {
     const notes = text ? [text] : [];
     notes.push(...retained);
     for (const image of decoded) {
-      if (image.mime !== "image/svg+xml") continue;
+      // Any part labelled as SVG is checked, however Google spells the type,
+      // and is written as image/svg+xml: an unknown label never skips the check.
+      if (!/svg/i.test(image.mime)) continue;
       const checked = await staticLayeredSvg(image.data);
       image.data = checked.data;
+      image.mime = "image/svg+xml";
       if (checked.dropped.length) {
         notes.push(`web font not embedded, text falls back: ${checked.dropped.join("; ")}`);
       }
