@@ -1,71 +1,95 @@
-import { describe, expect, test as bunTest } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
 
 const ROOT = join(import.meta.dir, "..");
-const MAX_CONCURRENT_PROBES = Math.min(6, Math.max(2, availableParallelism()));
-let activeProbes = 0;
-const probeWaiters: Array<() => void> = [];
+const PREFETCH_WINDOW = Math.min(3, Math.max(2, Math.floor(availableParallelism() / 2)));
 
-async function withProbeSlot<T>(body: () => Promise<T>): Promise<T> {
-  if (activeProbes >= MAX_CONCURRENT_PROBES) {
-    await new Promise<void>((resolve) => probeWaiters.push(resolve));
-  }
-  activeProbes++;
+type Settled<T> = { ok: true; value: T } | { ok: false; error: unknown };
+const PROBE_ORDER: readonly string[] = [
+  "external-observer",
+  "ordinary",
+  "autonomous",
+  "invalid",
+  "unavailable-saved",
+  "auth-new",
+  "auth-autonomous",
+  "auth-resume",
+  "auth-matching",
+  "auth-default",
+  "auth-changed",
+  "auth-refreshed",
+];
+const prefetchedProbes = new Map<string, Promise<Settled<any>>>();
+
+async function runProbe(scenario: string): Promise<any> {
+  const root = mkdtempSync(join(tmpdir(), "brain-pi-endpoints-"));
   try {
-    return await body();
+    const child = Bun.spawn(
+      [
+        "bwrap",
+        "--unshare-net",
+        "--bind",
+        "/",
+        "/",
+        "--proc",
+        "/proc",
+        "--dev",
+        "/dev",
+        process.execPath,
+        "--preload",
+        join(ROOT, "scripts/test-network-child-preload.ts"),
+        join(import.meta.dir, "fixtures/pi-endpoint-probe.ts"),
+        scenario,
+        root,
+      ],
+      {
+        cwd: ROOT,
+        env: { PATH: process.env.PATH!, LANG: "C.UTF-8" },
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    );
+    const [out, err, exit] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ]);
+    expect(exit, err || out).toBe(0);
+    return JSON.parse(out.trim().split("\n").at(-1)!);
   } finally {
-    activeProbes--;
-    probeWaiters.shift()?.();
+    rmSync(root, { recursive: true, force: true });
   }
 }
 
-function test(name: string, fn: () => Promise<unknown> | void, timeout?: number) {
-  return bunTest.concurrent(name, fn, timeout);
+function startProbe(scenario: string): Promise<Settled<any>> {
+  let pending = prefetchedProbes.get(scenario);
+  if (!pending) {
+    pending = runProbe(scenario).then(
+      (value): Settled<any> => ({ ok: true, value }),
+      (error): Settled<any> => ({ ok: false, error }),
+    );
+    prefetchedProbes.set(scenario, pending);
+  }
+  return pending;
 }
 
 async function probe(scenario: string): Promise<any> {
-  return withProbeSlot(async () => {
-    const root = mkdtempSync(join(tmpdir(), "brain-pi-endpoints-"));
-    try {
-      const child = Bun.spawn(
-        [
-          "bwrap",
-          "--unshare-net",
-          "--bind",
-          "/",
-          "/",
-          "--proc",
-          "/proc",
-          "--dev",
-          "/dev",
-          process.execPath,
-          "--preload",
-          join(ROOT, "scripts/test-network-child-preload.ts"),
-          join(import.meta.dir, "fixtures/pi-endpoint-probe.ts"),
-          scenario,
-          root,
-        ],
-        {
-          cwd: ROOT,
-          env: { PATH: process.env.PATH!, LANG: "C.UTF-8" },
-          stdout: "pipe",
-          stderr: "pipe",
-        },
-      );
-      const [out, err, exit] = await Promise.all([
-        new Response(child.stdout).text(),
-        new Response(child.stderr).text(),
-        child.exited,
-      ]);
-      expect(exit, err || out).toBe(0);
-      return JSON.parse(out.trim().split("\n").at(-1)!);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
+  const index = PROBE_ORDER.indexOf(scenario);
+  const windowScenarios =
+    index >= 0 ? PROBE_ORDER.slice(index, index + PREFETCH_WINDOW) : [scenario];
+  for (const nextScenario of windowScenarios) startProbe(nextScenario);
+  const settled = await prefetchedProbes.get(scenario)!;
+  prefetchedProbes.delete(scenario);
+  if (!settled.ok) throw settled.error;
+  return settled.value;
 }
+
+afterAll(async () => {
+  await Promise.allSettled(prefetchedProbes.values());
+  prefetchedProbes.clear();
+});
 function inference(r: any): string[] {
   return r.attempts.filter((a: any) => a.kind === "inference").map((a: any) => a.url);
 }

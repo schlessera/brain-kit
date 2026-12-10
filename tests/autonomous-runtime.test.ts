@@ -1,82 +1,106 @@
-import { describe, expect, test as bunTest } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, existsSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
 
 const ROOT = join(import.meta.dir, "..");
-const MAX_CONCURRENT_PROBES = Math.min(4, Math.max(2, availableParallelism()));
-let activeProbes = 0;
-const probeWaiters: Array<() => void> = [];
+const PREFETCH_WINDOW = Math.min(3, Math.max(2, Math.floor(availableParallelism() / 2)));
 
-async function withProbeSlot<T>(body: () => Promise<T>): Promise<T> {
-  if (activeProbes >= MAX_CONCURRENT_PROBES) {
-    await new Promise<void>((resolve) => probeWaiters.push(resolve));
-  }
-  activeProbes++;
+type Settled<T> = { ok: true; value: T } | { ok: false; error: unknown };
+const PROBE_ORDER: readonly string[] = ["claude", "pi"].flatMap((backend) =>
+  [
+    "success",
+    "unreserved",
+    "permission",
+    "bridge-permission",
+    "revoked",
+    "question",
+    "unsupported",
+    "preaborted",
+    "ordinary",
+  ].map((scenario) => `${backend}:${scenario}`),
+);
+const prefetchedProbes = new Map<string, Promise<Settled<any>>>();
+
+async function runProbe(backend: string, scenario: string): Promise<any> {
+  const root = mkdtempSync(join(tmpdir(), "brain-autonomous-runtime-"));
   try {
-    return await body();
+    // Native Claude transport is outside the Bun preload's scope. Run the
+    // actual adapters and the fixture API together behind kernel network
+    // isolation. No skip/fallback can substitute a fake session manager.
+    const child = Bun.spawn(
+      [
+        "bwrap",
+        "--unshare-net",
+        "--bind",
+        "/",
+        "/",
+        "--proc",
+        "/proc",
+        "--dev",
+        "/dev",
+        process.execPath,
+        "--preload",
+        join(ROOT, "scripts/test-network-child-preload.ts"),
+        join(import.meta.dir, "fixtures/autonomous-runtime-probe.ts"),
+        backend,
+        scenario,
+        root,
+      ],
+      {
+        cwd: ROOT,
+        env: {
+          PATH: process.env.PATH!,
+          LANG: "C.UTF-8",
+          BRAIN_TEST_DEADLINE_FACTOR: process.env.BRAIN_TEST_DEADLINE_FACTOR ?? "1",
+          HOME: join(root, "home"),
+        },
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    );
+    const [out, err, exit] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ]);
+    expect(exit, err || out).toBe(0);
+    const receipt = JSON.parse(out.trim().split("\n").at(-1)!);
+    receipt.toolBodyRan = existsSync(join(root, "brain/unauthorized.md"));
+    return receipt;
   } finally {
-    activeProbes--;
-    probeWaiters.shift()?.();
+    rmSync(root, { recursive: true, force: true });
   }
 }
 
-function test(name: string, fn: () => Promise<unknown> | void, timeout?: number) {
-  return bunTest.concurrent(name, fn, timeout);
+function startProbe(key: string): Promise<Settled<any>> {
+  let pending = prefetchedProbes.get(key);
+  if (!pending) {
+    const [backend, scenario] = key.split(":") as [string, string];
+    pending = runProbe(backend, scenario).then(
+      (value): Settled<any> => ({ ok: true, value }),
+      (error): Settled<any> => ({ ok: false, error }),
+    );
+    prefetchedProbes.set(key, pending);
+  }
+  return pending;
 }
 
 async function probe(backend: string, scenario: string): Promise<any> {
-  return withProbeSlot(async () => {
-    const root = mkdtempSync(join(tmpdir(), "brain-autonomous-runtime-"));
-    try {
-      // Native Claude transport is outside the Bun preload's scope. Run the
-      // actual adapters and the fixture API together behind kernel network
-      // isolation. No skip/fallback can substitute a fake session manager.
-      const child = Bun.spawn(
-        [
-          "bwrap",
-          "--unshare-net",
-          "--bind",
-          "/",
-          "/",
-          "--proc",
-          "/proc",
-          "--dev",
-          "/dev",
-          process.execPath,
-          "--preload",
-          join(ROOT, "scripts/test-network-child-preload.ts"),
-          join(import.meta.dir, "fixtures/autonomous-runtime-probe.ts"),
-          backend,
-          scenario,
-          root,
-        ],
-        {
-          cwd: ROOT,
-          env: {
-            PATH: process.env.PATH!,
-            LANG: "C.UTF-8",
-            BRAIN_TEST_DEADLINE_FACTOR: process.env.BRAIN_TEST_DEADLINE_FACTOR ?? "1",
-            HOME: join(root, "home"),
-          },
-          stdout: "pipe",
-          stderr: "pipe",
-        },
-      );
-      const [out, err, exit] = await Promise.all([
-        new Response(child.stdout).text(),
-        new Response(child.stderr).text(),
-        child.exited,
-      ]);
-      expect(exit, err || out).toBe(0);
-      const receipt = JSON.parse(out.trim().split("\n").at(-1)!);
-      receipt.toolBodyRan = existsSync(join(root, "brain/unauthorized.md"));
-      return receipt;
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
+  const key = `${backend}:${scenario}`;
+  const index = PROBE_ORDER.indexOf(key);
+  const windowKeys = index >= 0 ? PROBE_ORDER.slice(index, index + PREFETCH_WINDOW) : [key];
+  for (const nextKey of windowKeys) startProbe(nextKey);
+  const settled = await prefetchedProbes.get(key)!;
+  prefetchedProbes.delete(key);
+  if (!settled.ok) throw settled.error;
+  return settled.value;
 }
+
+afterAll(async () => {
+  await Promise.allSettled(prefetchedProbes.values());
+  prefetchedProbes.clear();
+});
 
 for (const backend of ["claude", "pi"])
   describe(`${backend} real autonomous runtime`, () => {

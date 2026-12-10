@@ -1,76 +1,87 @@
-import { expect, test as bunTest } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, readFileSync, readdirSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 const ROOT = resolve(import.meta.dir, "..");
-const MAX_CONCURRENT_PROBES = Math.min(4, Math.max(2, availableParallelism()));
-let activeProbes = 0;
-const probeWaiters: Array<() => void> = [];
+const PREFETCH_WINDOW = Math.min(3, Math.max(2, Math.floor(availableParallelism() / 2)));
 
-async function withProbeSlot<T>(body: () => Promise<T>): Promise<T> {
-  if (activeProbes >= MAX_CONCURRENT_PROBES) {
-    await new Promise<void>((resolve) => probeWaiters.push(resolve));
-  }
-  activeProbes++;
+type Settled<T> = { ok: true; value: T } | { ok: false; error: unknown };
+const PROBE_ORDER: readonly string[] = ["ordinary", "abort", "read-base", "exceeded"];
+const prefetchedProbes = new Map<string, Promise<Settled<any>>>();
+
+async function runProbe(scenario: string) {
+  const root = mkdtempSync(join(tmpdir(), "claude-worker-runtime-"));
+  const before = processes();
   try {
-    return await body();
+    const child = Bun.spawn(
+      [
+        "bwrap",
+        "--unshare-net",
+        "--bind",
+        "/",
+        "/",
+        "--proc",
+        "/proc",
+        "--dev",
+        "/dev",
+        process.execPath,
+        "--preload",
+        join(ROOT, "scripts/test-network-child-preload.ts"),
+        join(ROOT, "tests/fixtures/claude-worker-probe.ts"),
+        scenario,
+        root,
+      ],
+      {
+        cwd: ROOT,
+        env: { PATH: "/usr/local/bin:/usr/bin:/bin", LANG: "C.UTF-8" },
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    );
+    const [exit, out, err] = await Promise.all([
+      child.exited,
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ]);
+    expect(exit, err || out).toBe(0);
+    const receipt = JSON.parse(out.trim().split("\n").at(-1)!);
+    receipt.survivors = [...processes()].filter(
+      ([pid, cmd]) =>
+        !before.has(pid) && (cmd.includes(root) || cmd.startsWith(receipt.childMarker + " ")),
+    );
+    return receipt;
   } finally {
-    activeProbes--;
-    probeWaiters.shift()?.();
+    rmSync(root, { recursive: true, force: true });
   }
 }
 
-function test(name: string, fn: () => Promise<unknown> | void, timeout?: number) {
-  return bunTest.concurrent(name, fn, timeout);
+function startProbe(scenario: string): Promise<Settled<any>> {
+  let pending = prefetchedProbes.get(scenario);
+  if (!pending) {
+    pending = runProbe(scenario).then(
+      (value): Settled<any> => ({ ok: true, value }),
+      (error): Settled<any> => ({ ok: false, error }),
+    );
+    prefetchedProbes.set(scenario, pending);
+  }
+  return pending;
 }
 
 async function probe(scenario: string) {
-  return withProbeSlot(async () => {
-    const root = mkdtempSync(join(tmpdir(), "claude-worker-runtime-"));
-    const before = processes();
-    try {
-      const child = Bun.spawn(
-        [
-          "bwrap",
-          "--unshare-net",
-          "--bind",
-          "/",
-          "/",
-          "--proc",
-          "/proc",
-          "--dev",
-          "/dev",
-          process.execPath,
-          "--preload",
-          join(ROOT, "scripts/test-network-child-preload.ts"),
-          join(ROOT, "tests/fixtures/claude-worker-probe.ts"),
-          scenario,
-          root,
-        ],
-        {
-          cwd: ROOT,
-          env: { PATH: "/usr/local/bin:/usr/bin:/bin", LANG: "C.UTF-8" },
-          stdout: "pipe",
-          stderr: "pipe",
-        },
-      );
-      const [exit, out, err] = await Promise.all([
-        child.exited,
-        new Response(child.stdout).text(),
-        new Response(child.stderr).text(),
-      ]);
-      expect(exit, err || out).toBe(0);
-      const receipt = JSON.parse(out.trim().split("\n").at(-1)!);
-      receipt.survivors = [...processes()].filter(
-        ([pid, cmd]) =>
-          !before.has(pid) && (cmd.includes(root) || cmd.startsWith(receipt.childMarker + " ")),
-      );
-      return receipt;
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
+  const index = PROBE_ORDER.indexOf(scenario);
+  const windowScenarios =
+    index >= 0 ? PROBE_ORDER.slice(index, index + PREFETCH_WINDOW) : [scenario];
+  for (const nextScenario of windowScenarios) startProbe(nextScenario);
+  const settled = await prefetchedProbes.get(scenario)!;
+  prefetchedProbes.delete(scenario);
+  if (!settled.ok) throw settled.error;
+  return settled.value;
 }
+
+afterAll(async () => {
+  await Promise.allSettled(prefetchedProbes.values());
+  prefetchedProbes.clear();
+});
 function processes(): Map<string, string> {
   const result = new Map<string, string>();
   for (const pid of readdirSync("/proc")) {

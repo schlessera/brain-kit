@@ -1,87 +1,107 @@
-import { afterAll, describe, expect, test as bunTest } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
 
 const ROOT = join(import.meta.dir, "..");
-const MAX_CONCURRENT_PROBES = Math.min(6, Math.max(2, availableParallelism()));
-let activeProbes = 0;
-const probeWaiters: Array<() => void> = [];
+// Keep bounded prefetch within per-worker CPU share so no sequential test's
+// 30s Bun timer ever burns waiting on a semaphore under CI worker contention.
+const PREFETCH_WINDOW = Math.min(3, Math.max(2, Math.floor(availableParallelism() / 2)));
 
-async function withProbeSlot<T>(body: () => Promise<T>): Promise<T> {
-  if (activeProbes >= MAX_CONCURRENT_PROBES) {
-    await new Promise<void>((resolve) => probeWaiters.push(resolve));
-  }
-  activeProbes++;
-  try {
-    return await body();
-  } finally {
-    activeProbes--;
-    probeWaiters.shift()?.();
-  }
-}
+type Settled<T> = { ok: true; value: T } | { ok: false; error: unknown };
+const prefetchedProbes = new Map<string, Promise<Settled<any>>>();
 
-const test = Object.assign(
-  (name: string, fn: () => Promise<unknown> | void, timeout?: number) =>
-    bunTest.concurrent(name, fn, timeout),
-  {
-    each: bunTest.concurrent.each.bind(bunTest.concurrent),
-  },
-);
+const STANDALONE_GROUPS: readonly (readonly string[])[] = [
+  ["default-home-state", "host-web", "inactive-extension", "attacks"],
+  [
+    "read-base-page",
+    "resume",
+    "cancel",
+    "cancel-application",
+    "mask-policy",
+    "mask-revoked",
+    "mask-positive",
+    "mask-no-route",
+    "mask-stale",
+    "mask-cancel-commit",
+  ],
+];
 
 async function runProbeCommand(probeArgs: readonly string[], defaultHome: boolean): Promise<any> {
-  return withProbeSlot(async () => {
-    const root = mkdtempSync(join(tmpdir(), "brain-pi-worker-"));
-    try {
-      const home = join(root, "home");
-      if (defaultHome) mkdirSync(home);
-      const child = Bun.spawn(
-        [
-          "bwrap",
-          "--unshare-net",
-          "--bind",
-          "/",
-          "/",
-          "--proc",
-          "/proc",
-          "--dev",
-          "/dev",
-          // Only the outer fixture can see this owned fictional default HOME.
-          // The actual Pi worker still masks /root read-only, as it normally does.
-          ...(defaultHome ? ["--tmpfs", "/root", "--bind", home, "/root"] : []),
-          process.execPath,
-          "--preload",
-          join(ROOT, "scripts/test-network-child-preload.ts"),
-          join(import.meta.dir, "fixtures/pi-worker-probe.ts"),
-          ...probeArgs.map((arg) => (arg === "__ROOT__" ? root : arg)),
-        ],
-        {
-          cwd: ROOT,
-          env: {
-            PATH: process.env.PATH!,
-            LANG: "C.UTF-8",
-            ...(defaultHome ? { HOME: "/root" } : {}),
-          },
-          stdout: "pipe",
-          stderr: "pipe",
+  const root = mkdtempSync(join(tmpdir(), "brain-pi-worker-"));
+  try {
+    const home = join(root, "home");
+    if (defaultHome) mkdirSync(home);
+    const child = Bun.spawn(
+      [
+        "bwrap",
+        "--unshare-net",
+        "--bind",
+        "/",
+        "/",
+        "--proc",
+        "/proc",
+        "--dev",
+        "/dev",
+        // Only the outer fixture can see this owned fictional default HOME.
+        // The actual Pi worker still masks /root read-only, as it normally does.
+        ...(defaultHome ? ["--tmpfs", "/root", "--bind", home, "/root"] : []),
+        process.execPath,
+        "--preload",
+        join(ROOT, "scripts/test-network-child-preload.ts"),
+        join(import.meta.dir, "fixtures/pi-worker-probe.ts"),
+        ...probeArgs.map((arg) => (arg === "__ROOT__" ? root : arg)),
+      ],
+      {
+        cwd: ROOT,
+        env: {
+          PATH: process.env.PATH!,
+          LANG: "C.UTF-8",
+          ...(defaultHome ? { HOME: "/root" } : {}),
         },
-      );
-      const [out, err, code] = await Promise.all([
-        new Response(child.stdout).text(),
-        new Response(child.stderr).text(),
-        child.exited,
-      ]);
-      expect(code, err || out).toBe(0);
-      return JSON.parse(out.trim().split("\n").at(-1)!);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    );
+    const [out, err, code] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ]);
+    expect(code, err || out).toBe(0);
+    return JSON.parse(out.trim().split("\n").at(-1)!);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 }
 
-function probe(scenario: string): Promise<any> {
-  const defaultHome = scenario === "default-home-state" || scenario.startsWith("cached-package-");
-  return runProbeCommand([scenario, "__ROOT__"], defaultHome);
+function startStandaloneProbe(scenario: string): Promise<Settled<any>> {
+  let pending = prefetchedProbes.get(scenario);
+  if (!pending) {
+    const defaultHome = scenario === "default-home-state" || scenario.startsWith("cached-package-");
+    pending = runProbeCommand([scenario, "__ROOT__"], defaultHome).then(
+      (value): Settled<any> => ({ ok: true, value }),
+      (error): Settled<any> => ({ ok: false, error }),
+    );
+    prefetchedProbes.set(scenario, pending);
+  }
+  return pending;
+}
+
+async function probe(scenario: string): Promise<any> {
+  const group = STANDALONE_GROUPS.find((entries) => entries.includes(scenario));
+  if (group) {
+    const index = group.indexOf(scenario);
+    for (const next of group.slice(index, index + PREFETCH_WINDOW)) {
+      startStandaloneProbe(next);
+    }
+  } else {
+    startStandaloneProbe(scenario);
+  }
+  const settled = await prefetchedProbes.get(scenario)!;
+  prefetchedProbes.delete(scenario);
+  if (!settled.ok) throw settled.error;
+  return settled.value;
 }
 
 // Pre-inference refusal scenarios share an outer bwrap + Bun process per small
@@ -160,8 +180,9 @@ function policyUnchanged(r: any): void {
 
 describe("ordinary pi isolated worker", () => {
   afterAll(async () => {
-    await Promise.allSettled(refusalChunks.values());
+    await Promise.allSettled([...refusalChunks.values(), ...prefetchedProbes.values()]);
     refusalChunks.clear();
+    prefetchedProbes.clear();
   });
   function unsupportedConfiguration(r: any): void {
     expect(r.failure, "PI_EXTERNAL_EXTENSION_REFUSED_BEFORE_INFERENCE").toContain(
