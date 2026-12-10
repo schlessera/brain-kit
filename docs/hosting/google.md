@@ -373,8 +373,11 @@ After Google announces a change:
    tools once through a fresh client and says whether each endpoint answered,
    did not answer or refused, with the host's reason code
    (`createGoogleEndpointCheck`, `packages/ui-server/src/google/settings.ts`).
-   It does not compare the tools with what the host sends;
-   `brain google status --catalog` does.
+   For an endpoint that answered, it also names the tools brain-kit calls that
+   the list no longer offers ("Doesn't offer 2 tools Brain uses: …"). The
+   operations that need them answer `transport_incompatible` until you upgrade
+   as in step 2. It does not check a listed tool's input against what the
+   host sends; `brain google status --catalog` does.
 4. Watch tool results for `transport_incompatible`.
 
 ## Revocation and an expired grant
