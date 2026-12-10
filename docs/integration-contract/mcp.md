@@ -2199,7 +2199,13 @@ malformed, symlinked or oversized marker cannot say whether a connect is in
 progress, so the credential answers `unavailable` /
 `connection_marker_unreadable` and no read runs (since #5612; before it, reads
 continued uncached). Every call reads the marker again, so one that reads
-again, or a completed connect, opens Google with no restart. A marker that
+again, or a completed connect, opens Google with no restart. A call whose
+credential check finds Google unavailable, for that reason or any other (a
+`connecting` marker, a missing token, a disconnect, another account, a failed
+check), drops every page cursor the host holds: once Google opens again, even
+under the same generation, a cursor from before refuses `unavailable` /
+`connection_changed`, and a search without it runs. A call that passes that
+check and fails later, when its token loads, keeps them. A marker that
 turns unreadable after the credential read it and before the host reads the
 generation is unknown for that call: the host reloads both the MCP catalog and
 label list, reuses no cached state, returns `next_cursor: null` and reports one

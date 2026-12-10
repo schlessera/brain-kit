@@ -578,8 +578,15 @@ disconnect }`. `state` is `available` or `unavailable`, `reason` why it is
 unavailable (for example `token_missing`, `revoked` or `disconnected`, or
 since #5612 `home_unverified_barrier`: the home lies behind a directory the
 separate worker identity may not search, on a filesystem the server cannot
-verify enforces that, where no worker mask can be laid, so every worker
-launch whose bind holds the home refuses `unverified_barrier`),
+verify enforces that, with no such directory on a filesystem it can verify
+anywhere on the home's path, where no worker mask can be laid; the check
+judges the path by the launcher's own search for a bind of `/`
+(`rootBindBarrier`), so it refuses where the root bind of a full worker view
+that holds the home refuses `unverified_barrier` for want of such a
+directory; a path whose mask cover the launcher refuses outright, an
+ancestor linked, changed or owned by another user, passes the check, as no
+worker reaches the home, while the launches that hold it refuse on their
+own),
 `revocation` the `{ cause, at, kept }` of a definite revocation, or `null`, and
 `disconnect` the owner's disconnect kept in the Google home, `{ phase, cause,
 at }`, or `null`, as `brain google status` reports them

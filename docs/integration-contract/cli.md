@@ -134,8 +134,11 @@ already makes Google unavailable, and reads and writes refuse `unavailable` /
 `connection_marker_unreadable` before any request. Every command reads the
 marker again, so a marker that reads again, or a completed connect, which
 replaces it, opens Google; a directory in its place is removed by hand, as
-connect cannot replace it. A missing marker is a home connected before markers
-existed, and does not close it.
+connect cannot replace it: connect refuses `connect_failed` with a message
+saying a directory occupies the marker's path and whether the new token was
+stored (since #5612), and leaves the directory, even an empty one, since
+removing it would leave the place empty for a moment. A missing marker is a
+home connected before markers existed, and does not close it.
 
 A `--remote` attempt is finished with the same `--write` choice; a finish that
 requests another set refuses `pending_changed`. A missing client answers

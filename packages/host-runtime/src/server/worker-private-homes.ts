@@ -513,6 +513,27 @@ function searchBarrier(
 }
 
 /**
+ * What keeps the separate worker identity from `path` in a bind of `/` that
+ * holds it, the launcher's own search (`searchBarrier`) over every directory
+ * from `/` down to it (#5612): a `barrier` where any of them denies that
+ * identity search on a filesystem whose kernel enforces it, wherever it lies
+ * on the path; `unverified` where only directories the launcher does not
+ * credit deny it; nothing where none does. With no verified uid, another
+ * user's directory counts as no barrier. A Google home's check judges the
+ * home by it (`separation`, `packages/ui-server/src/google/home.ts`), so the
+ * check refuses wherever the root bind of a full view that holds the home
+ * refuses.
+ *
+ * @internal First-party implementation; no compatibility guarantee.
+ */
+export function rootBindBarrier(
+  path: string,
+  reads: WorkerFilesystemReads = {},
+): "barrier" | "unverified" | undefined {
+  return searchBarrier("/", path, undefined, reads);
+}
+
+/**
  * How the filesystem a directory lies on is read (#5589): `statfs`, as
  * `statfs(2)`, whose `type` is its `f_type`; `stat`, as `stat(2)`, whose
  * `dev` is the device of the directory's own filesystem; `mountinfo`, the
