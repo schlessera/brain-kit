@@ -443,6 +443,164 @@ describe("live: gemini-nano-banana-3 answers (#5782, #5783)", () => {
   );
 });
 
+describe("live: gemini-nano-banana-3 layered SVG (#5784)", () => {
+  live(
+    "gemini-nano-banana-3 makes a layered SVG with its web fonts embedded, beside a PNG preview",
+    async () => {
+      const started = performance.now();
+      const result = await geminiProvider.generate(
+        "gemini-nano-banana-3",
+        {
+          prompt:
+            "A flat vector badge for the harbour of Ithaca: a small boat, waves, and the title 'ITHACA HARBOUR'.",
+          format: "svg",
+          aspect: "1:1",
+          resolution: "1K",
+        },
+        GEMINI_KEY,
+      );
+      const svgPart = result.images.find((i) => i.mime === "image/svg+xml");
+      const preview = result.images.find((i) => i.mime === "image/png");
+      expect(svgPart).toBeDefined();
+      expect(preview && isPng(preview.data)).toBe(true);
+      const svg = Buffer.from(svgPart!.data).toString();
+      console.log(
+        `layered SVG in ${Math.round(performance.now() - started)} ms: ${svg.length} chars, ` +
+          `${(svg.match(/<text\b/g) ?? []).length} <text>, ${(svg.match(/<g\b/g) ?? []).length} <g>, ` +
+          `${(svg.match(/data:font\//g) ?? []).length} embedded font(s); note: ${result.note ?? "none"}`,
+      );
+      expect(svg).not.toContain("@import");
+      expect(svg).toMatch(/<text\b/);
+    },
+    TIMEOUT * 2,
+  );
+});
+
+describe("live: gemini-nano-banana-3 from a video clip (#5790)", () => {
+  // No clip ships with the repository: set BRAIN_IMAGES_LIVE_VIDEO to a short
+  // one (a few seconds, .mp4, .mov or .webm) to run this case.
+  const clipPath = process.env.BRAIN_IMAGES_LIVE_VIDEO ?? "";
+  const withClip = LIVE && clipPath ? test : test.skip;
+  withClip(
+    "a clip goes inline, and through the Files API, and both answer with an image",
+    async () => {
+      const { uploadVideo } = await import("../src/video");
+      const data = new Uint8Array(await Bun.file(clipPath).arrayBuffer());
+      const mime = clipPath.endsWith(".mp4")
+        ? "video/mp4"
+        : clipPath.endsWith(".mov")
+          ? "video/quicktime"
+          : "video/webm";
+      const inline = await geminiProvider.generate(
+        "gemini-nano-banana-3",
+        { prompt: "A poster of this clip.", references: [{ data, mime }], resolution: "1K" },
+        GEMINI_KEY,
+      );
+      expect(isPng(inline.images[0].data)).toBe(true);
+      const uploaded = await uploadVideo(
+        { data, mime, label: "live-clip" },
+        "https://generativelanguage.googleapis.com/v1beta",
+        GEMINI_KEY,
+        fetch,
+      );
+      try {
+        expect(uploaded.uri).toStartWith("https://generativelanguage.googleapis.com/");
+      } finally {
+        await uploaded.remove();
+      }
+    },
+    TIMEOUT * 2,
+  );
+});
+
+describe("live: gemini-nano-banana-3 grounded in Google Search (#5789)", () => {
+  live(
+    "a grounded generation reports its searches, their count and Google's suggestions",
+    async () => {
+      const result = await geminiProvider.generate(
+        "gemini-nano-banana-3",
+        {
+          prompt: "Today's weather in Athens, Greece, as a flat poster with the temperature.",
+          resolution: "1K",
+          search: true,
+        },
+        GEMINI_KEY,
+      );
+      console.log(
+        `grounded: ${result.grounding?.searches} searches, ${result.grounding?.suggestions.length} suggestions`,
+      );
+      expect(isPng(result.images[0].data)).toBe(true);
+      expect(result.grounding?.queries.length).toBeGreaterThan(0);
+      expect(result.grounding?.searches).toBeGreaterThan(0);
+      expect(result.grounding?.suggestions.length).toBeGreaterThan(0);
+    },
+    TIMEOUT,
+  );
+});
+
+describe("live: gemini-nano-banana-3 kept and continued (#5788)", () => {
+  live(
+    "a kept answer reports an interaction ID that a second, unstored turn continues",
+    async () => {
+      const NB3 = "gemini-nano-banana-3";
+      const first = await geminiProvider.generate(
+        NB3,
+        { prompt: PROMPT, resolution: "1K", keep: true },
+        GEMINI_KEY,
+      );
+      expect(first.interactionId).toBeString();
+      const second = await geminiProvider.generate(
+        NB3,
+        { prompt: "The same banana, now peeled halfway.", continueFrom: first.interactionId },
+        GEMINI_KEY,
+      );
+      console.log(
+        `continued ${first.interactionId?.slice(0, 12)}…: ${
+          (second.usage as { total_input_tokens?: number })?.total_input_tokens
+        } input tokens, not stored`,
+      );
+      expect(isPng(second.images[0].data)).toBe(true);
+      expect(second.interactionId).toBeUndefined();
+    },
+    TIMEOUT * 2,
+  );
+});
+
+describe("live: gemini-nano-banana-3 upscale (#5785)", () => {
+  live(
+    "gemini-nano-banana-3 upscales a 1K image to 2K, keeping its ratio",
+    async () => {
+      const NB3 = "gemini-nano-banana-3";
+      const source = await geminiProvider.generate(
+        NB3,
+        { prompt: PROMPT, aspect: "1:1", resolution: "1K" },
+        GEMINI_KEY,
+      );
+      const started = performance.now();
+      const result = await geminiProvider.generate(
+        NB3,
+        {
+          prompt: "",
+          references: [{ data: source.images[0].data, mime: source.images[0].mime }],
+          upscale: true,
+          resolution: "2K",
+        },
+        GEMINI_KEY,
+      );
+      const before = pngSize(source.images[0].data);
+      const after = pngSize(result.images[0].data);
+      console.log(
+        `upscale ${before.w}x${before.h} → ${after.w}x${after.h} in ` +
+          `${Math.round(performance.now() - started)} ms, ~$${result.costUsd?.toFixed(4)}`,
+      );
+      expect(result.images).toHaveLength(1);
+      expect(after.w).toBeGreaterThan(before.w);
+      expect(ratio(after)).toBeCloseTo(ratio(before), 2);
+    },
+    TIMEOUT * 2,
+  );
+});
+
 describe("live: openai image models", () => {
   for (const model of [
     "gpt-image-2.6-sunburst",
