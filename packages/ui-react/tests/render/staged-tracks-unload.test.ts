@@ -11,7 +11,7 @@ import { moveTracks, subscribeAllTracks, trackKey, tracksFor } from "../../src/l
 // The leave guard for staged tracks (#1150), against happy-dom's window. It
 // belongs to the root, not to a mounted component: nothing is rendered here,
 // as when the login gate has replaced the app. Real Chromium's confirmation
-// is proved in `tests/parallel-sessions-proof.ts`.
+// is proved in `tests/parallel-sessions-drafts-runtime.test.ts`.
 afterAll(unregisterStagedTracksUnloadDom);
 
 /** The beforeunload listeners on the window right now. */
