@@ -1064,19 +1064,15 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
             : admitGoogleWriteRequest(reads, started);
         // Pass the search's hidden labels through, so per-hit omissions (#4553) still apply. A write call's read is
         // checked again at each of its requests, after discovery, the account's semaphore and the token (#5563). Every
-        // read's requests report reaching that point, so an answer chosen for it whose request never left is recorded
-        // withheld (#5576): refused there, or failed before it.
+        // read's requests report reaching that point, so an answer chosen for it passes its turn's final admission there
+        // (#5612 item 15) and is recorded as it leaves, or withheld (#5576): refused there, or failed before it.
         const continuation = googleReadContinuation();
         let ended: GoogleError = READ_ENDED;
         let answer: McpResult<McpValue<O>>;
         try {
           const send = () =>
             client.execute(operation, input, signal, hiddenLabels, {
-              admit: () => {
-                const refusal = admit();
-                continuation.request(refusal);
-                return refusal;
-              },
+              admit: () => continuation.request(admit()),
             });
           answer = await readScope.run(continuation, () =>
             undoRead ? approvalScope.run({ ...scope!, undoRead }, send) : send(),
@@ -1719,10 +1715,10 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         // The note rule's record of what the result returned (#5126 review F5): committed only for a result still
         // released, and taken back with the result whenever it is withheld after all (a fence, or a recipient
         // that changed while the record or the audit line was written).
-        let undo: (() => Promise<void>) | void = undefined;
+        let takeBackNote: (() => Promise<void>) | void = undefined;
         const takeBack = async (why: string) => {
-          const pending = undo;
-          undo = undefined;
+          const pending = takeBackNote;
+          takeBackNote = undefined;
           if (!pending) return;
           try {
             await pending();
@@ -1744,7 +1740,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         if (prints && options.noted && released(result) === result) {
           const delivered = result;
           try {
-            undo = await options.noted(turn, prints);
+            takeBackNote = await options.noted(turn, prints);
           } catch (error) {
             report(
               () =>

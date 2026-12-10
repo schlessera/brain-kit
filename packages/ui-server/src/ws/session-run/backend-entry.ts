@@ -766,7 +766,7 @@ function googleHistoryGate(
     refusal ? (refusal.reason ?? refusal.code) : null;
   return {
     admit: async () => reason(await history.admit(turn, historySessions(run))),
-    holds: () => reason(history.holds(turn, historySessions(run))),
+    holds: (recorded) => reason(history.holds(turn, historySessions(run), recorded)),
   };
 }
 

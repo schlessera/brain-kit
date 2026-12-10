@@ -1394,7 +1394,8 @@ without it the output is unchanged. Shapes are documented in
 `@schlessera/brain-ui-server`'s exported `GOVERNANCE_EVENT_SCHEMAS` gains the
 `google_call` kind and the `taint` source `google_result`
 ([governance events](../http-api.md)), and since #5537 and #5553 the
-`google_mark_unreadable` kind. No existing export changes.
+`google_mark_unreadable` kind, whose `read` gains `model_request`, `live_history` and
+`live_confirmation` additively since #5612. No existing export changes.
 
 ## Google read approvals
 

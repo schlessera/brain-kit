@@ -613,6 +613,8 @@ function hosted(
     /** Runs when the chat's runtime history is read, and when the host next looks up a session's backend (orientation reads it after the history). */
     onHistory?: () => void;
     onBackendLookup?: () => void;
+    /** The marker read, or the confirmation read, fails while set (#5612 item 20). */
+    failing?: { marks: boolean; confirmation: boolean };
   },
 ) {
   const db = createUiDb(":memory:");
@@ -655,6 +657,8 @@ function hosted(
     },
   });
   const asked: string[] = [];
+  // Each failed read's cause the conversation host keeps (#5612 item 20): which read, the chat and the error's name.
+  const unreadable: [string, string, string][] = [];
   const registry = createStaticBackendRegistry([backend], backend.id);
   const lookup = registry.getBackendForSession.bind(registry);
   registry.getBackendForSession = async (id) => {
@@ -665,15 +669,25 @@ function hosted(
     registry,
     catalog: createSessionCatalog(() => db),
     conversationProvider: provider,
-    googleVoiceConfirmed: (id: string, account?: string) => {
+    googleVoiceConfirmed: (id: string, account?: string, failed?: (error: unknown) => void) => {
       asked.push(id);
+      if (google?.failing?.confirmation) {
+        failed?.(new Error("the confirmations ledger is locked"));
+        return false;
+      }
       return google?.confirmedFor ? google.confirmedFor(account) : confirmed.value;
     },
     ...(google
       ? {
           googleHistory: {
-            accounts: (sessionId: string) => google.marks.get(sessionId) ?? [],
+            accounts: (sessionId: string) => {
+              if (google.failing?.marks) throw new Error("the marker ledger is locked");
+              return google.marks.get(sessionId) ?? [];
+            },
             admit: async () => null,
+            unreadable: (read: string, sessionId: string, error: unknown) => {
+              unreadable.push([read, sessionId, (error as Error).message]);
+            },
           },
         }
       : {}),
@@ -761,6 +775,7 @@ function hosted(
     turns,
     connect,
     asked,
+    unreadable,
     setNative: (messages: SessionHistoryMessage[]) => {
       native = messages;
     },
@@ -881,6 +896,67 @@ for (const providerId of ["gpt-live", "gemini-live"] as const) {
     );
   });
 }
+
+for (const providerId of ["gpt-live", "gemini-live"] as const)
+  test(`${providerId}: a marker or confirmation read that fails withholds the chat's Google text and keeps its cause (#5612 item 20)`, async () => {
+    const marks = new Map<string, string[]>(),
+      failing = { marks: false, confirmation: false };
+    const h = hosted(providerId, { value: true }, { marks, failing });
+    const client = await h.connect();
+    const c = await client.open();
+    // A first task binds the conversation to its chat.
+    await client.speak(c, "u1", "Plan the crossing.");
+    await until(() => h.turns.length === 1);
+    h.turns[0]!.answer("The crossing leaves at dawn.");
+    await until(() => c.session.returned.length === 1);
+    const session = h.turns[0]!.sessionId;
+    // The marker cannot be read: the next Google result is withheld, and the cause is kept for the chat.
+    failing.marks = true;
+    await client.speak(c, "u2", "What did Penelope write?");
+    await until(() => h.turns.length === 2);
+    h.turns[1]!.answer(`She wrote: ${MAIL}`, true);
+    await until(() => c.session.returned.length === 2);
+    expect(c.session.returned[1]!.result.facts, `LIVE_UNREADABLE_MARK_WITHHELD ${providerId}`).toBe(
+      GOOGLE_RESULT_WITHHELD,
+    );
+    expect(
+      h.unreadable.some(
+        ([read, id, message]) =>
+          read === "live_history" && id === session && message === "the marker ledger is locked",
+      ),
+      `LIVE_HISTORY_MARK_UNREADABLE_KEPT ${providerId}`,
+    ).toBe(true);
+    // The marker reads again; the provider's confirmation cannot be read: withheld, and that cause is kept too.
+    failing.marks = false;
+    failing.confirmation = true;
+    marks.set(session, [ACCOUNT]);
+    await client.speak(c, "u3", "Read it again.");
+    await until(() => h.turns.length === 3);
+    h.turns[2]!.answer(`Again: ${MAIL}`, true);
+    await until(() => c.session.returned.length === 3);
+    expect(
+      c.session.returned[2]!.result.facts,
+      `LIVE_UNREADABLE_CONFIRMATION_WITHHELD ${providerId}`,
+    ).toBe(GOOGLE_RESULT_WITHHELD);
+    expect(
+      h.unreadable.some(
+        ([read, id, message]) =>
+          read === "live_confirmation" &&
+          id === session &&
+          message === "the confirmations ledger is locked",
+      ),
+      `LIVE_CONFIRMATION_UNREADABLE_KEPT ${providerId}`,
+    ).toBe(true);
+    // Both read again at the next use: confirmed, the next result is sent.
+    failing.confirmation = false;
+    await client.speak(c, "u4", "Once more.");
+    await until(() => h.turns.length === 4);
+    h.turns[3]!.answer(`Once more: ${MAIL}`, true);
+    await until(() => c.session.returned.length === 4);
+    expect(c.session.returned[3]!.result.facts, `LIVE_REREAD_SENDS ${providerId}`).toBe(
+      `Once more: ${MAIL}`,
+    );
+  });
 
 /** A chat that is a handoff's destination: its first message is the reviewed summary, which quotes the source's mail. */
 function handoffChat(): SessionHistoryMessage[] {

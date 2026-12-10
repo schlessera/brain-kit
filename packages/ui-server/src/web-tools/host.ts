@@ -203,14 +203,18 @@ export async function admitInference(
   }
 }
 
-/** The same check, synchronously, at the lent model request's dispatch (#5547 review F4): the refusal, or null. */
+/**
+ * The same check, synchronously, at the lent model request's dispatch (#5547 review F4): the refusal, or null. A
+ * refusal hands `recorded` its audit line (#5612 item 22).
+ */
 function inferenceHolds(
   broker: WebBroker,
   owner: { principalId: string; sessionId: string },
+  recorded?: (line: Promise<void>) => void,
 ): WebCallRefusal | null {
   let refusal: WebCallRefusal | null;
   try {
-    refusal = lentModelCall(broker, owner).authority?.inferenceHolds?.() ?? null;
+    refusal = lentModelCall(broker, owner).authority?.inferenceHolds?.(recorded) ?? null;
   } catch (error) {
     refusal = {
       code: "unavailable",
@@ -327,18 +331,34 @@ export function createHostWebTools(options: HostWebToolsOptions): WebBroker {
         dir: egress.dir,
         remainingBytes: egress.remainingBytes,
         // Each lent model request is checked again at its dispatch, with nothing awaited after it (#5547 review F4).
+        // A refusal's audit line joins what the operation still records, which the relay waits for before it answers
+        // the refusal (#5612 item 22).
         inference: (method, target, signal) => {
           const operation = egress.inference(method, target, signal);
-          return {
+          const lent = {
             ...operation,
             dispatch: (send: () => void) => {
-              if (inferenceHolds(broker, owner)) {
+              let line: Promise<void> | undefined;
+              if (
+                inferenceHolds(broker, owner, (recorded) => {
+                  line = recorded;
+                })
+              ) {
                 operation.finish("denied", "google_retained_history");
+                if (line) {
+                  const own = operation.pendingRecording,
+                    audited = line;
+                  lent.pendingRecording = function* () {
+                    if (own) yield* own();
+                    yield audited;
+                  };
+                }
                 return { ok: false as const, reason: "policy_denied" as const };
               }
               return operation.dispatch(send);
             },
           };
+          return lent;
         },
       });
       try {

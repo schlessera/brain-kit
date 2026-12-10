@@ -152,9 +152,14 @@ export interface WsHostOptions {
   /**
    * @internal Whether a voice provider may receive a chat's Google results (#5127): the owner's training
    * confirmation for it and `account`, one the chat's marker names (#5547), or without one the policy's Google
-   * account. Absent or throwing: no, and the text is withheld.
+   * account. Absent or throwing: no, and the text is withheld. `failed` is told why a read behind the answer
+   * failed (#5612 item 20).
    */
-  googleVoiceConfirmed?: (providerId: string, account?: string) => boolean;
+  googleVoiceConfirmed?: (
+    providerId: string,
+    account?: string,
+    failed?: (error: unknown) => void,
+  ) => boolean;
   /**
    * @internal The one check before any model receives a chat's history (#5547): the Google accounts whose data
    * each chat holds, and whether a turn's recipient may receive them. Absent: no chat is known to hold any.
@@ -376,7 +381,11 @@ export class WsHost {
   readonly googleReadGrants?: import("../google/read-grants.js").GoogleReadGrants;
   readonly googleNoteGuard?: import("../google/note-guard.js").GoogleNoteGuard;
   /** @internal Whether a voice provider may receive a chat's Google results from an account (#5127, #5547). */
-  readonly googleVoiceConfirmed?: (providerId: string, account?: string) => boolean;
+  readonly googleVoiceConfirmed?: (
+    providerId: string,
+    account?: string,
+    failed?: (error: unknown) => void,
+  ) => boolean;
   /** @internal The one check before any model receives a chat's history (#5547). */
   readonly googleHistory?: import("../google/training.js").GoogleHistoryAdmission;
   /** @internal The open worker generation of each running turn. */

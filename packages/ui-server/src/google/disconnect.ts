@@ -326,6 +326,9 @@ export function createGoogleDisconnect(deps: GoogleDisconnectDeps) {
         const deleted: string[] = [],
           failed: GoogleDisconnectResult["chats"]["failed"] = [],
           kept: GoogleDisconnectResult["chats"]["kept"] = [];
+        // Chats the write worker could not settle because their mark could not be read (#5612 item 10): its own
+        // durable record is the `google_mark_unreadable` event; the WARN below names the cause and the count.
+        let unreadableMarks = 0;
         for (const chat of marked) {
           if (keep.has(chat.sessionId)) {
             kept.push({ sessionId: chat.sessionId, holdsGoogleData: true });
@@ -355,9 +358,10 @@ export function createGoogleDisconnect(deps: GoogleDisconnectDeps) {
               expected: { backendId: resolved.backendId, generation: resolved.generation },
               ...(deps.authMode ? { googleDisconnect: { authMode: deps.authMode } } : {}),
             });
-            if (answer.status === "refused")
+            if (answer.status === "refused") {
               failed.push({ sessionId: chat.sessionId, reason: answer.reason });
-            else if (answer.receipt.status === "removed") deleted.push(chat.sessionId);
+              if (answer.cause === "google_mark_unreadable") unreadableMarks++;
+            } else if (answer.receipt.status === "removed") deleted.push(chat.sessionId);
             else failed.push({ sessionId: chat.sessionId, reason: answer.receipt.status });
           } catch {
             failed.push({ sessionId: chat.sessionId, reason: "deletion_failed" });
@@ -392,7 +396,10 @@ export function createGoogleDisconnect(deps: GoogleDisconnectDeps) {
         if (status !== "complete")
           tell(
             `Google disconnect ended ${status}: the grant at Google is ${home.revocation.state}, the token file is ${home.token}, ` +
-              `the disconnect is ${home.intent} in the home, ${stores.filter((store) => store.outcome === "failed").length} store(s) and ${failed.length} chat(s) did not finish.`,
+              `the disconnect is ${home.intent} in the home, ${stores.filter((store) => store.outcome === "failed").length} store(s) and ${failed.length} chat(s) did not finish` +
+              (unreadableMarks > 0
+                ? `, ${unreadableMarks} of them because its Google data mark could not be read (recorded as google_mark_unreadable).`
+                : "."),
           );
         return {
           ok: true,

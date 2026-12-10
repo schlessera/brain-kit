@@ -643,6 +643,26 @@ test("a voice provider is confirmed only for itself and the policy's account", a
     ),
     "an unreadable store is no",
   ).toBe(false);
+  // The caller is told why (#5612 item 20), and the answer is still no.
+  const failures: unknown[] = [];
+  expect(
+    googleVoiceConfirmed(
+      {
+        find: () => {
+          throw new Error("the confirmations ledger is locked");
+        },
+      },
+      BRAIN,
+      "gpt-live",
+      "odysseus@example.com",
+      (error) => failures.push(error),
+    ),
+    "VOICE_UNREADABLE_STILL_NO",
+  ).toBe(false);
+  expect(
+    failures.map((error) => (error as Error).message),
+    "VOICE_UNREADABLE_CAUSE_TOLD",
+  ).toEqual(["the confirmations ledger is locked"]);
 });
 
 test("recipient keys differ in every identity field and ignore the vendor", () => {
@@ -1475,6 +1495,199 @@ test("the host's one check reads the chat's marker, refuses an unreadable one, a
       }),
     "HISTORY_AUDIT_LINE_VALID",
   ).not.toThrow();
+});
+
+test("a marker read that fails behind the host's one check keeps its cause once per chat and read, and the next request reads it again (#5612 item 20)", async () => {
+  const h = harness();
+  const create = (trainingModule as Record<string, unknown>).createGoogleHistoryAdmission as
+    | ((options: unknown) => {
+        admit(
+          turn: GoogleToolsTurn,
+          sessions: readonly string[],
+        ): Promise<{ reason: string | null } | null>;
+        holds(turn: GoogleToolsTurn, sessions: readonly string[]): { reason: string | null } | null;
+        unreadable(read: string, sessionId: string, error: unknown): void;
+      })
+    | undefined;
+  type Recorded = {
+    kind: string;
+    payload: { read: string; sessionId: string; errorClass: string; message: string };
+    sessionId: string | null;
+    turnId: string | null;
+    actor: string;
+  };
+  const recorded: Recorded[] = [];
+  let readable = false,
+    recordFails = false;
+  const locked = () =>
+    Object.assign(new Error("database is locked"), { name: "SQLiteError", code: "SQLITE_BUSY" });
+  const history = create?.({
+    gate: h.gate,
+    accounts: () => {
+      if (!readable) throw locked();
+      return [];
+    },
+    audit: () => {},
+    record: async (event: Recorded) => {
+      if (recordFails) throw new Error("the ledger is full");
+      recorded.push(event);
+    },
+  });
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+  // Every check of the chat refuses while its marker cannot be read: the turn's admission and its dispatch.
+  expect(await history!.admit(h.turn(), ["voyage"]), "HISTORY_UNREADABLE_REFUSES").toMatchObject({
+    reason: "training_record_unavailable",
+  });
+  expect(history!.holds(h.turn(), ["voyage"]), "HISTORY_UNREADABLE_HOLDS_REFUSES").toMatchObject({
+    reason: "training_record_unavailable",
+  });
+  await history!.admit(h.turn({ posture: "voice" }), ["voyage"]);
+  await history!.admit(h.turn(), ["ogygia"]);
+  await settle();
+  expect(
+    recorded.map((event) => [
+      event.kind,
+      event.payload.read,
+      event.payload.sessionId,
+      event.sessionId,
+      event.turnId,
+      event.actor,
+    ]),
+    "HISTORY_MARK_UNREADABLE_RECORDED_ONCE",
+  ).toEqual([
+    ["google_mark_unreadable", "model_request", "voyage", "voyage", "turn-ithaca", "interactive"],
+    ["google_mark_unreadable", "model_request", "ogygia", "ogygia", "turn-ithaca", "interactive"],
+  ]);
+  expect(recorded[0]!.payload, "HISTORY_MARK_UNREADABLE_CAUSE").toEqual({
+    read: "model_request",
+    sessionId: "voyage",
+    errorClass: "SQLiteError:SQLITE_BUSY",
+    message: "database is locked",
+  });
+  expect(
+    () => governanceEventRow({ ...recorded[0]!, model: null, profile: null } as never),
+    "HISTORY_MARK_UNREADABLE_VALID",
+  ).not.toThrow();
+  // The live conversation's reads keep theirs the same way, once per chat and read.
+  history!.unreadable("live_history", "voyage", locked());
+  history!.unreadable("live_history", "voyage", locked());
+  history!.unreadable("live_confirmation", "voyage", locked());
+  await settle();
+  expect(
+    recorded
+      .slice(2)
+      .map((event) => [event.payload.read, event.sessionId, event.turnId, event.actor]),
+    "LIVE_MARK_UNREADABLE_RECORDED_ONCE",
+  ).toEqual([
+    ["live_history", "voyage", null, "voice"],
+    ["live_confirmation", "voyage", null, "voice"],
+  ]);
+  // A record that fails is tried again at the chat's next failure.
+  recordFails = true;
+  await history!.admit(h.turn(), ["ithaca"]);
+  await settle();
+  recordFails = false;
+  await history!.admit(h.turn(), ["ithaca"]);
+  await settle();
+  expect(
+    recorded.slice(4).map((event) => event.sessionId),
+    "HISTORY_MARK_UNREADABLE_RETRIED",
+  ).toEqual(["ithaca"]);
+  // The automatic reread: a marker readable again admits the next request.
+  readable = true;
+  expect(await history!.admit(h.turn(), ["voyage"]), "HISTORY_REREAD_ADMITS").toBeNull();
+});
+
+test("a failed read's cause is kept once per chat and read only while that pair is among the 4,096 most recent; past them it is kept again (#5612 review F2)", async () => {
+  const h = harness();
+  const create = (trainingModule as Record<string, unknown>).createGoogleHistoryAdmission as
+    | ((options: unknown) => {
+        unreadable(read: string, sessionId: string, error: unknown): void;
+      })
+    | undefined;
+  const recorded: string[] = [];
+  const history = create?.({
+    gate: h.gate,
+    accounts: () => [],
+    audit: () => {},
+    record: (event: { payload: { read: string; sessionId: string } }) => {
+      recorded.push(`${event.payload.read}/${event.payload.sessionId}`);
+    },
+  });
+  const locked = () => new Error("database is locked");
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+  const RECENT = 4096;
+  history!.unreadable("live_history", "voyage", locked());
+  // 4,095 other pairs: the first is still among the 4,096 most recent, so it is not kept again.
+  for (let n = 1; n < RECENT; n++) history!.unreadable("live_history", `island-${n}`, locked());
+  history!.unreadable("live_history", "voyage", locked());
+  await settle();
+  expect(recorded.length, "UNREADABLE_KEPT_ONCE_WHILE_RECENT").toBe(RECENT);
+  // One pair more pushes it out, and its next failure is kept again: the memory stays bounded.
+  history!.unreadable("live_history", `island-${RECENT}`, locked());
+  history!.unreadable("live_history", "voyage", locked());
+  await settle();
+  expect(
+    [
+      recorded.length,
+      recorded.indexOf("live_history/voyage"),
+      recorded.lastIndexOf("live_history/voyage"),
+    ],
+    "UNREADABLE_KEPT_AGAIN_PAST_THE_RECENT",
+  ).toEqual([RECENT + 2, 0, RECENT + 1]);
+});
+
+test("a refusal at dispatch hands its caller the refusal's audit line, which settles once the line is recorded (#5612 item 22)", async () => {
+  const h = harness();
+  const create = (trainingModule as Record<string, unknown>).createGoogleHistoryAdmission as
+    | ((options: unknown) => {
+        holds(
+          turn: GoogleToolsTurn,
+          sessions: readonly string[],
+          recorded?: (line: Promise<void>) => void,
+        ): { reason: string | null } | null;
+      })
+    | undefined;
+  let commit: (() => void) | undefined;
+  const committed: string[] = [];
+  const history = create?.({
+    gate: h.gate,
+    accounts: () => ["odysseus@example.com"],
+    audit: (_scope: unknown, event: Record<string, unknown>) =>
+      new Promise<void>((resolve) => {
+        commit = () => {
+          committed.push(String(event.tool));
+          resolve();
+        };
+      }),
+  });
+  let line: Promise<void> | undefined;
+  expect(
+    history!.holds(h.turn(), ["voyage"], (recorded) => {
+      line = recorded;
+    }),
+    "DISPATCH_REFUSES",
+  ).toMatchObject({ reason: "training_unconfirmed" });
+  expect(line, "DISPATCH_REFUSAL_HANDS_ITS_LINE").toBeDefined();
+  let settled = false;
+  void line!.then(() => {
+    settled = true;
+  });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  expect(settled, "DISPATCH_LINE_WAITS_FOR_ITS_COMMIT").toBe(false);
+  commit!();
+  await line;
+  expect(committed, "DISPATCH_LINE_COMMITTED").toEqual(["google_retained_history"]);
+  // An admitted dispatch hands nothing.
+  let handed = false;
+  const admitted = create?.({ gate: h.gate, accounts: () => [], audit: () => {} });
+  expect(
+    admitted!.holds(h.turn(), ["voyage"], () => {
+      handed = true;
+    }),
+    "DISPATCH_ADMITS",
+  ).toBeNull();
+  expect(handed, "DISPATCH_ADMITTED_HANDS_NOTHING").toBe(false);
 });
 
 test("an account confirmed before a later account's warning, then withdrawn while it waits, refuses the inference (#5547 review F4)", async () => {

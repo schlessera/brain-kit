@@ -54,7 +54,12 @@ export interface ChatDeletionDeps {
 }
 
 export type ChatDeletionResult =
-  | { status: "refused"; reason: RetireRefusal }
+  | {
+      status: "refused";
+      reason: RetireRefusal;
+      /** Why the write worker could not settle the chat (#5612 item 10); never on the wire. */
+      cause?: "google_mark_unreadable";
+    }
   | { status: "retired"; receipt: ChatDeletionReceipt };
 
 /** The wire receipt: store categories and outcomes only. */
