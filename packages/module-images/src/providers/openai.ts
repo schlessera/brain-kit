@@ -21,6 +21,7 @@ import { providerRelayFetch } from "@schlessera/brain-common/internal/provider-r
 import { markupProblem } from "../markup.js";
 import { isRetiredModel, retiredModelMessage } from "../retired.js";
 import { staticSvgProblem } from "../svg.js";
+import { smallerRasters } from "../svg-rasters.js";
 import { jsonBody, providerCall } from "./bounded.js";
 import type { BoundedResponse } from "@schlessera/brain-common/internal/bounded-http";
 import {
@@ -303,7 +304,11 @@ interface OpenAiImageResponse {
   size?: string;
 }
 
-function decode(body: OpenAiImageResponse, model: string, req: ImageRequest): ImageResult {
+async function decode(
+  body: OpenAiImageResponse,
+  model: string,
+  req: ImageRequest,
+): Promise<ImageResult> {
   const images = (body.data ?? [])
     .map((d) => d.b64_json)
     .filter((b): b is string => typeof b === "string" && b.length > 0)
@@ -314,6 +319,7 @@ function decode(body: OpenAiImageResponse, model: string, req: ImageRequest): Im
   if (images.length === 0) {
     throw new ImageProviderError("OpenAI returned no image data", { retryable: false });
   }
+  const notes: string[] = [];
   if (req.format === "svg") {
     // The API's "static" is a claim; the bytes are checked before anyone
     // writes them (#3784). The call has been paid for either way.
@@ -334,6 +340,9 @@ function decode(body: OpenAiImageResponse, model: string, req: ImageRequest): Im
           { retryable: false },
         );
       }
+      const optimized = await smallerRasters(text, { model, provider: "OpenAI" });
+      image.data = new TextEncoder().encode(optimized.svg);
+      if (optimized.note) notes.push(optimized.note);
     }
   }
   return {
@@ -345,6 +354,7 @@ function decode(body: OpenAiImageResponse, model: string, req: ImageRequest): Im
     costUsd: req.format === "svg" ? undefined : openAiCostFromUsage(model, body.usage),
     costIsEstimate: true,
     usage: body.usage,
+    note: notes.length ? notes.join(" — ") : undefined,
   };
 }
 
