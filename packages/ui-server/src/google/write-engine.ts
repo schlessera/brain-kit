@@ -74,10 +74,14 @@ export const GOOGLE_WRITE_SURFACE: unique symbol = Symbol("google write surface"
  * cannot change refuses the call; null admits. `dispatched`: told each time
  * whether a request of the call may have reached Google: true once a dispatch
  * passed its final admission, false again when the factory proves none left.
+ * `live`: false once the disconnect fence took the call (#5604 B review F1),
+ * whatever ended its turn first, and from then on; read before each write to
+ * the Google stores the disconnect empties. Without it, no fence takes the call.
  */
 interface GoogleWriteCallHooks {
   training?(account: string): Promise<GoogleError | null>;
   dispatched?(sent: boolean): void;
+  live?(): boolean;
 }
 
 /**
@@ -272,6 +276,15 @@ const cancelledAfterChanges = error(
  */
 const unsentCancellation = (failure: GoogleError) =>
   failure.code === "upstream_error" && failure.reason === "cancelled";
+/**
+ * Google refused a dispatched write outright, so it cannot have happened (#5604 B item 7): the transport
+ * (`createRequester`, `packages/common/src/google/mcp/request.ts`) classes a 403 as `forbidden` and a 401, a
+ * rejected or revoked token included, as `unavailable`, and once a request has passed its admission it answers
+ * `unavailable` for nothing else. A cancellation that lands meanwhile makes it `outcome_unknown` instead. Every
+ * other failure after dispatch, a timeout, a lost connection, a 5xx and anything unclassified, may have run.
+ */
+const googleRefusedOutright = (failure: GoogleError) =>
+  failure.code === "forbidden" || failure.code === "unavailable";
 const changed = error(
   "policy_changed",
   "The Google policy changed during this turn. Nothing was changed; the current policy applies from the next message.",
@@ -454,6 +467,20 @@ export function createGoogleWriteEngine(
     if (!ctx) return refuse(error("no_write_surface", "This turn cannot authorize Google writes."));
     // The turn's card-less items are counted on its own surface, whichever call's view of it this is (#5756).
     const surface = ctx[GOOGLE_WRITE_SURFACE] ?? ctx;
+    /**
+     * Whether the disconnect fence took this call (#5604 B item 19): the host's own liveness of the call
+     * (`callHooks.live`), never inferred from the call's signal, which keeps the reason of whatever ended it first,
+     * a turn that ended before the fence included (review F1). From then on the engine adds and changes nothing in
+     * the Google stores the disconnect empties, so nothing lands after its purge: no decision event, no inverse
+     * mark, narrowing or confirmation. A withdrawal only deletes the call's own prepared inverse, so it still runs
+     * (Q2): one whose admission commit lands after the purge is removed all the same. The host answers such a call.
+     */
+    const fenced = (): boolean => callHooks?.live?.() === false;
+    /** A Google store write that runs, and on a retry runs again, only while the fence has not taken the call. */
+    const unlessFenced =
+      (work: () => unknown): (() => unknown) =>
+      () =>
+        fenced() ? undefined : work();
     const policy = turn.policy(),
       policyHash = hash(policy),
       callId = randomUUID(),
@@ -604,6 +631,8 @@ export function createGoogleWriteEngine(
     const record = async (
       verdict: "allowed" | "approved" | "declined" | "refused",
     ): Promise<boolean> => {
+      // A call the fence took records no decision (#5604 B item 19): it is not recorded, so it authorizes nothing.
+      if (fenced()) return false;
       const effect = decision?.effect === "reversible" ? "reversible" : "irreversible";
       const accepted = verdict === "allowed" || verdict === "approved";
       const target =
@@ -703,13 +732,15 @@ export function createGoogleWriteEngine(
         return false;
       }
     };
+    // A call the fence took keeps its refusal unrecorded; the host answers it (#5604 B item 19).
     const refused = async (failure: GoogleError, verdict: "declined" | "refused" = "refused") =>
-      refuse((await record(verdict)) ? failure : recordingUnavailable);
+      refuse(fenced() || (await record(verdict)) ? failure : recordingUnavailable);
     /** After the admission committed but before any dispatch: record the refusal and drop the inverse nothing can need. */
     const withdraw = async (failure: GoogleError) => {
       if (committedInverse) {
         const id = committedInverse;
         committedInverse = null;
+        // Only deletes the call's own prepared inverse: it runs whether or not the fence took the call (#5604 B Q2).
         await cleanup("Google undispatched inverse withdrawal", () =>
           options.state.withdrawInverse(sessionId, id),
         );
@@ -1034,6 +1065,7 @@ export function createGoogleWriteEngine(
         // The commit may have landed with its reply lost; nothing will dispatch, so nothing can need its inverse.
         if (inverseId) {
           const id = inverseId;
+          // A deletion only, so the fence does not stop it (#5604 B Q2).
           await cleanup("Google undispatched inverse withdrawal", () =>
             options.state.withdrawInverse(sessionId, id),
           );
@@ -1178,6 +1210,9 @@ export function createGoogleWriteEngine(
         changed: async (messageId) => {
           if (settled || !dispatched || operation !== "gmail.modify" || !inverseId)
             throw new Error("No prepared modify inverse records this change");
+          // The fence took the call: nothing is recorded, so the modify stops before its next call (#5604 B item 19).
+          if (fenced())
+            throw new Error("The disconnect took this call; its change is not recorded");
           await options.state.recordInverseChange(sessionId, inverseId, messageId);
         },
         ...googleWriteConfirmations({
@@ -1212,14 +1247,18 @@ export function createGoogleWriteEngine(
       if (!outcome.ok && outcome.partial) {
         // A modify that stopped at a failed call keeps the inverses it earned and only those.
         const partial = outcome.partial;
-        if (inverseId && partial.inverse) {
-          const id = inverseId;
+        if (inverseId && partial.inverse && !fenced()) {
+          const id = inverseId,
+            earned = partial.inverse;
           try {
-            await options.state.narrowInverse(sessionId, id, partial.inverse);
+            await options.state.narrowInverse(sessionId, id, earned);
           } catch (cause) {
+            // Not confirmed, so unknown, but with exactly what the modify earned and its own unknown set: the
+            // record of every change Google confirmed survives, and no message never sent reads unknown (#5604 B item 3).
             report(`Google partial inverse not kept: ${String(cause)}`);
-            await cleanup("Google inverse unknown marking", () =>
-              options.state.markInverseUnknown(sessionId, id),
+            await cleanup(
+              "Google inverse unknown marking",
+              unlessFenced(() => options.state.markInverseUnknown(sessionId, id, [], earned)),
             );
           }
         }
@@ -1245,22 +1284,37 @@ export function createGoogleWriteEngine(
       if (!outcome.ok) {
         // A draft Google answered with but could not be verified stays a known target, never executable.
         const known = operation === "gmail.draft.save" ? outcome.unverified : undefined;
+        const ambiguous =
+          outcome.error.code === "outcome_unknown" ||
+          outcome.error.code === "upstream_error" ||
+          ctx.signal.aborted;
+        // A draft write Google refused outright cannot have happened, so nothing can need its inverse (#5604 B item 7):
+        // withdrawn, it no longer stands in front of the draft's last confirmed fingerprint. Anything else keeps it.
+        const refusedOutright =
+          operation === "gmail.draft.save" &&
+          !known &&
+          !ambiguous &&
+          googleRefusedOutright(outcome.error);
         if (inverseId) {
           const id = inverseId;
-          await cleanup("Google inverse unknown marking", () =>
-            known
-              ? options.state.markInverseUnverified(sessionId, id, known.id)
-              : options.state.markInverseUnknown(sessionId, id),
+          // The withdrawal only deletes, so the fence does not stop it (#5604 B Q2); a mark is not written once fenced.
+          await cleanup(
+            refusedOutright
+              ? "Google refused inverse withdrawal"
+              : "Google inverse unknown marking",
+            refusedOutright
+              ? () => options.state.withdrawInverse(sessionId, id)
+              : unlessFenced(() =>
+                  known
+                    ? options.state.markInverseUnverified(sessionId, id, known.id)
+                    : options.state.markInverseUnknown(sessionId, id),
+                ),
           );
         }
         // A send factory owns every answer after dispatch: a failure proven
         // pre-request keeps its own, even if the turn was cancelled meanwhile,
         // and anything else already says the bytes stay pending.
         if (operation === "gmail.draft.send") return refuse(outcome.error);
-        const ambiguous =
-          outcome.error.code === "outcome_unknown" ||
-          outcome.error.code === "upstream_error" ||
-          ctx.signal.aborted;
         const failure = ambiguous
           ? writeError("outcome_unknown", outcome.error.reason ?? "dispatch_failed")
           : outcome.error;
@@ -1282,16 +1336,18 @@ export function createGoogleWriteEngine(
         result: outcome.result,
         ...(standingChoiceNotKept ? { standingChoice: "not_kept" } : {}),
       });
-      if (inverseId) {
+      // A call the fence took confirms nothing (#5604 B item 19); the host answers it.
+      if (inverseId && !fenced()) {
         const id = inverseId;
         try {
           await options.state.confirmInverse(sessionId, id, outcome.inverseResult);
         } catch (cause) {
           // A confirmation can commit before its reply is lost: a row read back confirmed is the success it is,
-          // a draft's with its fingerprint. Any other state, or a failed read, takes the fallback below (#5592).
+          // a draft's with this write's own fingerprint (#5604 B item 5). Any other state, or a failed read, takes
+          // the fallback below (#5592).
           if (
             await Promise.resolve()
-              .then(() => options.state.inverseState(sessionId, id))
+              .then(() => options.state.inverseState(sessionId, id, outcome.inverseResult))
               .then(
                 (state) => state === "confirmed",
                 () => false,
@@ -1307,10 +1363,13 @@ export function createGoogleWriteEngine(
           const draftId =
             result.operation === "gmail.draft.save" ? result.result.draft_id : undefined;
           const changed = result.operation === "gmail.modify" ? result.result.message_ids : [];
-          await cleanup("Google inverse unknown marking", () =>
-            draftId
-              ? options.state.markInverseUnverified(sessionId, id, draftId)
-              : options.state.markInverseUnknown(sessionId, id, changed),
+          await cleanup(
+            "Google inverse unknown marking",
+            unlessFenced(() =>
+              draftId
+                ? options.state.markInverseUnverified(sessionId, id, draftId)
+                : options.state.markInverseUnknown(sessionId, id, changed),
+            ),
           );
           return draftId
             ? {
@@ -1328,8 +1387,9 @@ export function createGoogleWriteEngine(
       if (dispatched) {
         if (inverseId) {
           const id = inverseId;
-          await cleanup("Google inverse unknown marking", () =>
-            options.state.markInverseUnknown(sessionId, id),
+          await cleanup(
+            "Google inverse unknown marking",
+            unlessFenced(() => options.state.markInverseUnknown(sessionId, id)),
           );
         }
         // A send's bytes stay pending: never suggest trying them again.

@@ -64,6 +64,7 @@ import { GOVERNANCE_EVENT_SCHEMAS } from "../src/governance/events.js";
 import { watchdogMs } from "../../../scripts/test-deadlines.js";
 import {
   GOOGLE_SAFETY,
+  engineRetries,
   googleModifyPrepared,
   googlePolicy,
 } from "./helpers/google-write-fixture.js";
@@ -180,10 +181,11 @@ function fixture(mode: "ask" | "allow" = "ask", options: FixtureOptions = {}) {
       ? { behavior: "allow", updatedInput: { choice: "ALLOW_ONCE" } }
       : { behavior: "allow" };
   const controller = new AbortController();
-  // The turn stays current until a test ends it; `onToken` runs before every access token the host asks for.
+  // The turn stays current until a test ends it; `onToken` runs before every access token the host asks for, and a
+  // promise it returns holds that token until it settles (#5604 B item 8).
   // Admission's routing is always allowed; the final dispatch boundary reads `routingNow`, which a test may change.
   let current = true,
-    onToken = () => {},
+    onToken: () => void | Promise<unknown> = () => {},
     routingNow: GoogleRoutingVerdict = "allowed";
   // Admission's routing, read before the first pre-read, after preparation and before recording; `routingNow` is the dispatch boundary's.
   let routing: () => "recipient_restricted" | "recipient_unproven" | null = () => null;
@@ -266,7 +268,8 @@ function fixture(mode: "ask" | "allow" = "ask", options: FixtureOptions = {}) {
     credential: {
       status: async () => structuredClone(status),
       accessToken: async (_signal, _account, issued) => {
-        onToken();
+        const held = onToken();
+        if (held) await held;
         if (identified)
           issued?.({ account: structuredClone(status.account!), connectedAt: status.connectedAt });
         return "loom";
@@ -342,7 +345,7 @@ function fixture(mode: "ask" | "allow" = "ask", options: FixtureOptions = {}) {
       current = false;
     },
     abort: () => controller.abort(),
-    beforeToken: (next: () => void) => {
+    beforeToken: (next: () => void | Promise<unknown>) => {
       onToken = next;
     },
     route: (next: GoogleRoutingVerdict) => {
@@ -936,6 +939,100 @@ test("host modify whose last message's record and then its confirmation fail kee
   ]);
 });
 
+test("host modify whose second message's record and then its narrowing fail keeps exactly what it earned: HALL and LOOM undone, SWINE neither changed nor unknown (#5604 B item 3)", async () => {
+  const f = fixture("allow");
+  // HALL and LOOM change; LOOM's own record fails, so SWINE is never sent; the narrowing to what changed fails too.
+  f.db.exec(`CREATE TRIGGER google_change_record_failure BEFORE UPDATE ON google_inverses
+    WHEN NEW.state='prepared' AND json_array_length(NEW.inverse_json,'$.changed_message_ids')=2 BEGIN SELECT RAISE(ABORT,'record failed'); END`);
+  f.db.exec(
+    `CREATE TRIGGER google_narrow_failure BEFORE UPDATE ON google_inverses WHEN NEW.state='confirmed' BEGIN SELECT RAISE(ABORT,'narrowing failed'); END`,
+  );
+  const result = await f.call({
+    tool: "brain_google_gmail_modify",
+    input: { message_ids: [HALL, LOOM, SWINE], remove_label_ids: ["INBOX"] },
+  });
+  expect(
+    [result as unknown, f.writes().map((request) => request.params.arguments?.messageId)],
+    "HOST_PARTIAL_FALLBACK_ANSWER",
+  ).toEqual([
+    {
+      ok: false,
+      tool: "brain_google_gmail_modify",
+      error: { code: "unavailable", reason: "state_unavailable", message: expect.any(String) },
+      partial: {
+        changed_message_ids: [HALL, LOOM],
+        unchanged_message_ids: [SWINE],
+        unknown_message_ids: [],
+      },
+    },
+    [HALL, LOOM],
+  ]);
+  // Unknown, since nothing confirmed it, with the partial's own inverse: both changes' undo, and no message unknown.
+  expect(
+    inverses(f.db).map((row) => [row.state, row.inverse]),
+    "HOST_PARTIAL_FALLBACK_KEEPS_EARNED",
+  ).toEqual([
+    [
+      "unknown",
+      {
+        kind: "gmail.modify",
+        changes: [undoArchive(HALL), undoArchive(LOOM)],
+        unknown_message_ids: [],
+      },
+    ],
+  ]);
+});
+
+test("host modify whose call failed ambiguously and whose narrowing then fails keeps exactly what it earned with its own unknown set: HALL undone, LOOM unknown, SWINE neither (#5604 B item 3)", async () => {
+  // HALL changes; LOOM's call fails as a tool error, so it may have run, and SWINE is never sent; the narrowing fails.
+  const narrowings: unknown[] = [];
+  const f = fixture("allow", {
+    state: (base) => ({
+      ...base,
+      narrowInverse: async (...[, , inverse]: Parameters<typeof base.narrowInverse>) => {
+        narrowings.push(inverse);
+        throw new Error("The narrowing could not be stored.");
+      },
+    }),
+  });
+  f.mailbox.script(`update_message_labels ${LOOM}`, { result: { isError: true } });
+  const result = await f.call({
+    tool: "brain_google_gmail_modify",
+    input: { message_ids: [HALL, LOOM, SWINE], remove_label_ids: ["INBOX"] },
+  });
+  const earned = {
+    kind: "gmail.modify",
+    changes: [undoArchive(HALL)],
+    unknown_message_ids: [LOOM],
+  };
+  expect(
+    [
+      result as unknown,
+      f.writes().map((request) => request.params.arguments?.messageId),
+      narrowings,
+    ],
+    "HOST_PARTIAL_UNKNOWN_FALLBACK_ANSWER",
+  ).toEqual([
+    {
+      ok: false,
+      tool: "brain_google_gmail_modify",
+      error: { code: "outcome_unknown", reason: "tool_error", message: expect.any(String) },
+      partial: {
+        changed_message_ids: [HALL],
+        unchanged_message_ids: [SWINE],
+        unknown_message_ids: [LOOM],
+      },
+    },
+    [HALL, LOOM],
+    [earned],
+  ]);
+  // The partial's own inverse, its unknown set included: LOOM stays unknown, and SWINE, never sent, is not.
+  expect(
+    inverses(f.db).map((row) => [row.state, row.inverse]),
+    "HOST_PARTIAL_UNKNOWN_FALLBACK_KEEPS_UNKNOWN",
+  ).toEqual([["unknown", earned]]);
+});
+
 test("host draft update escalates unless brain-kit created the draft and it is unchanged since brain-kit last wrote it", async () => {
   const f = fixture("allow");
   // Created here: a later card-less update is reversible.
@@ -1022,6 +1119,82 @@ test("host draft update escalates unless brain-kit created the draft and it is u
     subject: "Ithaca",
     body: "The ship is ready.",
   });
+});
+
+test("host draft write Google refuses outright (401, 403) withdraws its prepared inverse; an ambiguous failure keeps it unknown (#5604 B item 7)", async () => {
+  for (const [name, status, error, kept] of [
+    ["a 403", 403, { code: "forbidden", reason: "http_403" }, []],
+    ["a 401", 401, { code: "unavailable", reason: "revoked" }, []],
+    ["a 500", 500, { code: "outcome_unknown", reason: "transient_http" }, ["unknown"]],
+  ] as const) {
+    const f = fixture("allow");
+    f.mailbox.script("create_draft", { status });
+    const result = await f.call(DRAFT_CREATE);
+    expect(
+      [result, f.writes().map((request) => request.params.name)],
+      `HOST_DRAFT_REFUSAL_ANSWER ${name}`,
+    ).toEqual([
+      {
+        ok: false,
+        tool: "brain_google_gmail_draft",
+        error: { ...error, message: expect.any(String) },
+      },
+      ["create_draft"],
+    ]);
+    // Google refused it, so the write cannot have happened: nothing can need its inverse. Anything ambiguous keeps it.
+    expect(
+      inverses(f.db).map((row) => row.state),
+      `HOST_DRAFT_REFUSAL_INVERSE ${name}`,
+    ).toEqual([...kept]);
+  }
+});
+
+test("host draft write Google refused outright whose withdrawal is retried after the disconnect fence rose still withdraws it: a deletion passes the fence (#5604 B Q2)", async () => {
+  const f = fixture("allow");
+  f.db.exec(
+    "CREATE TRIGGER google_withdraw_failure BEFORE DELETE ON google_inverses BEGIN SELECT RAISE(ABORT, 'withdraw failed'); END",
+  );
+  const retries = engineRetries((restore) => cleanup.push(restore));
+  f.mailbox.script("create_draft", { status: 403 });
+  expect(await f.call(DRAFT_CREATE), "FENCED_REFUSED_WITHDRAWAL_ANSWER").toMatchObject({
+    ok: false,
+    error: { code: "forbidden", reason: "http_403" },
+  });
+  expect(
+    [inverses(f.db).map((row) => row.state), retries.pending()],
+    "FENCED_REFUSED_WITHDRAWAL_RETRY_REGISTERED",
+  ).toEqual([["prepared"], 1]);
+  f.db.exec("DROP TRIGGER google_withdraw_failure");
+  await f.host.fence();
+  await retries.run();
+  expect(inverses(f.db), "FENCED_REFUSED_WITHDRAWAL_RETRIED").toEqual([]);
+});
+
+test("host draft update Google refuses outright leaves the last confirmed fingerprint, so the same update runs again as it was classed before (#5604 B item 7)", async () => {
+  const f = fixture("allow");
+  const created = await f.call(DRAFT_CREATE);
+  expect(created, "HOST_REFUSED_UPDATE_CREATE").toMatchObject({ ok: true, admission: "policy" });
+  const id = (created as { result: { draft_id: string } }).result.draft_id;
+  const update: GoogleToolCall = {
+    tool: "brain_google_gmail_draft",
+    input: { action: "update", draft_id: id, body: "The ship sails at dawn." },
+  };
+  f.mailbox.script("update_draft", { status: 403 });
+  expect(await f.call(update), "HOST_REFUSED_UPDATE_ANSWER").toMatchObject({
+    ok: false,
+    error: { code: "forbidden", reason: "http_403" },
+  });
+  expect(
+    inverses(f.db).map((row) => [row.state, row.inverse.kind]),
+    "HOST_REFUSED_UPDATE_WITHDRAWN",
+  ).toEqual([["confirmed", "gmail.draft.delete"]]);
+  // The refused update left no record in front of the create's: the retry is still brain-kit's own, unchanged draft.
+  expect(await f.call(update), "HOST_REFUSED_UPDATE_RETRY_REVERSIBLE").toMatchObject({
+    ok: true,
+    admission: "policy",
+    effect: "reversible",
+  });
+  expect(f.cards, "HOST_REFUSED_UPDATE_RETRY_NO_CARD").toEqual([]);
 });
 
 test("host draft update that would clear a field or drop an HTML part or attachments refuses before any card or write", async () => {
@@ -1437,9 +1610,58 @@ test("host write whose confirmation committed before its reply was lost answers 
           },
           ...(name === "modify" ? {} : { draft_id: id }),
         });
+        // The confirmation had committed (#5604 B item 6): a modify's record is marked unknown and keeps the undo
+        // Google confirmed; a draft's stays confirmed, its fingerprint kept, since the unverified mark downgrades only
+        // a record that is not confirmed.
+        expect(
+          inverses(f.db).map((row) => [row.state, row.inverse]),
+          `HOST_LOST_REPLY_UNREAD_RECORD ${name}`,
+        ).toEqual([
+          name === "modify"
+            ? ["unknown", { kind: "gmail.modify", changes: [undoArchive(HALL)] }]
+            : [
+                "confirmed",
+                {
+                  kind: "gmail.draft.delete",
+                  created_by_brain_kit: true,
+                  result: { id, fingerprint: draft },
+                },
+              ],
+        ]);
       }
     }
   }
+});
+
+test("host write whose confirmation committed another fingerprint before its reply was lost is not read back as confirmed (#5604 B item 5)", async () => {
+  // The confirmation commits a fingerprint other than this write's, and its reply is lost.
+  const f = fixture("allow", {
+    state: (base) => ({
+      ...base,
+      confirmInverse: async (
+        ...[sessionId, inverseId, result]: Parameters<typeof base.confirmInverse>
+      ) => {
+        await base.confirmInverse(
+          sessionId,
+          inverseId,
+          result && { ...result, fingerprint: "0".repeat(64) },
+        );
+        throw new Error("confirmation reply lost");
+      },
+    }),
+  });
+  const result = await f.call(DRAFT_CREATE);
+  const id = [...f.mailbox.drafts.keys()][0];
+  expect(result, "HOST_LOST_REPLY_FINGERPRINT_MISMATCH").toEqual({
+    ok: false,
+    tool: "brain_google_gmail_draft",
+    error: {
+      code: "unavailable",
+      reason: "recording_unavailable",
+      message: "Gmail made this change, but its undo record could not be kept. Do not repeat it.",
+    },
+    draft_id: id,
+  });
 });
 
 // ------------------------------------------------------------------ Google's confirmation: the audit names what was sent
@@ -3605,6 +3827,38 @@ const DRAFT_CREATE: GoogleToolCall = {
   },
 };
 
+/**
+ * A token wait the turn's cancellation lands in while the token is genuinely pending (#5604 B item 8): the next token
+ * the host asks for once `armed` says so is held, the turn is aborted while it waits, and the token is released only
+ * when the test ends or, as a bound, after `TOKEN_HELD_MS`, so a call that waited for it is seen to have waited.
+ */
+const TOKEN_HELD_MS = 2_000;
+function heldToken(f: ReturnType<typeof fixture>, armed: () => boolean = () => true) {
+  const seen = { held: false, pendingAtAbort: false, settled: false };
+  let release = () => {};
+  cleanup.push(() => release());
+  f.beforeToken(() => {
+    if (seen.held || !armed()) return;
+    seen.held = true;
+    const token = new Promise<void>((resolve) => {
+      const bound = setTimeout(resolve, TOKEN_HELD_MS);
+      release = () => {
+        clearTimeout(bound);
+        resolve();
+      };
+    }).then(() => {
+      seen.settled = true;
+    });
+    // The cancellation lands after the wait began, while the token is still pending.
+    setTimeout(() => {
+      seen.pendingAtAbort = !seen.settled;
+      f.abort();
+    }, 0);
+    return token;
+  });
+  return seen;
+}
+
 test("host card-less draft create cancelled while it waits for its token answers policy_denied/cancelled: Google receives nothing, and its inverse is withdrawn (#5521)", async () => {
   // The first request of a fresh host is the catalog's; the second create's first request is its own.
   for (const when of ["first request", "own request"] as const) {
@@ -3619,8 +3873,13 @@ test("host card-less draft create cancelled while it waits for its token answers
       inverses: inverses(f.db),
       drafts: f.mailbox.drafts.size,
     };
-    f.beforeToken(() => f.abort());
+    const token = heldToken(f);
     const result = await f.call(DRAFT_CREATE);
+    // The cancellation reached the call while its token was still pending, and the call answered without it (#5604 B item 8).
+    expect(
+      [token.held, token.pendingAtAbort, token.settled],
+      `CANCELLED_CREATE_TOKEN_PENDING ${when}`,
+    ).toEqual([true, true, false]);
     expect(result, `CANCELLED_CREATE_ANSWER ${when}`).toEqual({
       ok: false,
       tool: "brain_google_gmail_draft",
@@ -3644,10 +3903,12 @@ test("host card-less modify whose second call is cancelled while it waits for it
       if (name === "update_message_labels") armed = true;
     },
   });
-  f.beforeToken(() => {
-    if (armed) f.abort();
-  });
+  const token = heldToken(f, () => armed);
   const result = await f.call(ARCHIVE_TWO);
+  expect(
+    [token.held, token.pendingAtAbort, token.settled],
+    "CANCELLED_MODIFY_TOKEN_PENDING",
+  ).toEqual([true, true, false]);
   expect(result, "CANCELLED_MODIFY_ANSWER").toEqual({
     ok: false,
     tool: "brain_google_gmail_modify",
@@ -3941,12 +4202,18 @@ const UNATTENDED: [string, Partial<GoogleToolsTurn>, GoogleToolCall][] = [
 ];
 for (const [unattended, turn, call] of UNATTENDED)
   test(`host ${call.tool} with no training confirmation and ${unattended} refuses training_unconfirmed before any Google request (#5756)`, async () => {
+    // The turn's own permission callback, which a training warning would be raised through: it never reaches
+    // `f.cards`, so it is spied on itself (#5604 B item 21).
+    const asked: PermissionRequest[] = [];
     const f = fixture("allow", {
       training: untrained,
       turn: {
         trainingRecipient: () => RECIPIENT,
         trainingGeneration: () => 1,
-        requestPermission: async () => ({ behavior: "allow", updatedInput: { choice: "PROCEED" } }),
+        requestPermission: async (request) => {
+          asked.push(request);
+          return { behavior: "allow", updatedInput: { choice: "PROCEED" } };
+        },
         ...turn,
       },
     });
@@ -3957,6 +4224,7 @@ for (const [unattended, turn, call] of UNATTENDED)
       error: { code: "policy_denied", reason: "training_unconfirmed" },
     });
     expect(f.cards, `UNTRAINED_WRITE_NO_CARD ${call.tool}`).toEqual([]);
+    expect(asked, `UNTRAINED_WRITE_NO_PERMISSION_ASKED ${call.tool}`).toEqual([]);
     expect(f.writes(), `UNTRAINED_WRITE_NO_WRITE ${call.tool}`).toEqual([]);
   });
 

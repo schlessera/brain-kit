@@ -2369,7 +2369,15 @@ one `{ code, reason }` per omitted hit, at most 25, with `count` equal to the
 number of causes. Codes and nullable reasons use the event's existing
 64-character bounds. This owner-only diagnostic stays outside the tool result
 and provider history; it is absent when no labels are hidden or no read failed.
-No Google message, question, label or target id enters this event. It holds no
+These read diagnostics (`approvals`, `confirmations`, `omitted`) are
+content-free: no Google message, question, label or target id enters them. A
+Gmail write's line also carries its write metadata as its decision receipt
+records it (`record`, `packages/ui-server/src/google/write-engine.ts`, #4211):
+`effect`, `decision`, `admission`, `decisionEventId` and `target`, which is
+the draft's id for a prepared draft update or send, null for a prepared draft
+create or reply, and the operation otherwise (#5604). An owner's undo's line
+has the undone write's `callId` as its `target` (#4217). No other Google id,
+and no message, question or label, enters this event. It holds no
 mail content, is never safety evidence, and a
 failure to record it changes no answer. A call the backend runtime or the
 toolkit handler refuses for its input never reaches the host and records
@@ -2749,7 +2757,15 @@ withdrawn; one cancelled once a request of it may have reached Google answers
 whichever step the fence takes it at (its requests, its note record or one of
 its lines): one content-free `google_call` line, or, once the disconnect's
 purge began, the disconnect answer's `unrecordedWrites`, never both
-([disconnect](http.md#google-disconnect)).
+([disconnect](http.md#google-disconnect)). Once the fence takes a write,
+whatever ended its turn first, the engine adds or changes nothing more of it
+in the Google stores the disconnect empties (#5604): no decision receipt, a
+refusal included, and no inverse narrowing, mark or confirmation, a cleanup
+retry's included. Withdrawing the write's own prepared inverse, which nothing
+can need once no request left or Google refused the write outright, only
+deletes, so it still runs: a row whose admission commit lands after the purge
+is removed all the same. Any other inverse recorded before the fence stays as
+it was, for the purge.
 
 - **Allow-list.** The transport calls `update_message_labels`, `create_draft`
   and `update_draft` with strict inputs: plain addresses only, no `htmlBody`,
@@ -2779,7 +2795,10 @@ purge began, the disconnect answer's `unrecordedWrites`, never both
   then `outcome_unknown`; otherwise it is the failed call's own, and that
   message is unchanged), and the inverse keeps only the changed messages:
   confirmed, or `unknown` when that message is in `unknown_message_ids`
-  (#5577).
+  (#5577). When that narrowing cannot be stored, the inverse is kept
+  `unknown` with exactly those changed messages and that `unknown_message_ids`
+  (#5604): a message never sent is never listed unknown, and the undo of
+  every message Google confirmed stays on record.
   Each message a call changed is recorded before the next call goes (#5520).
   If the host dies during a modify, its next start, before writes are ready
   and before expired inverses are pruned, makes that inverse `unknown`,
@@ -2799,13 +2818,21 @@ purge began, the disconnect answer's `unrecordedWrites`, never both
   exactly as stored, and the host log names its id once; it stops no other
   write's settlement and never keeps writes from becoming ready (#5592). A
   write Google confirmed whose inverse the host could not confirm reads the
-  inverse back: one already confirmed (the confirmation committed, its reply
-  was lost) answers the write's success (#5592). Otherwise it answers
-  `unavailable/recording_unavailable` (Gmail made the change, its undo
-  record could not be kept), not `outcome_unknown`, with a draft's
-  `draft_id`; its inverse is kept `unknown` with every message Google
-  confirmed the modify changed, the last one included when its own record
-  failed too (#5592), or the draft's id as `result: { id, verified: false }`. An inverse
+  inverse back: one already confirmed with this write's own result (the
+  confirmation committed, its reply was lost) answers the write's success
+  (#5592). A draft's record matches only with this write's draft id and
+  fingerprint, and a modify's only with no draft result; a confirmed record
+  that keeps another reads as unknown, never as this write's (#5604).
+  Otherwise it answers `unavailable/recording_unavailable` (Gmail made the
+  change, its undo record could not be kept), not `outcome_unknown`, with a
+  draft's `draft_id`. A record still prepared is kept `unknown` with every
+  message Google confirmed the modify changed, the last one included when
+  its own record failed too (#5592), or the draft's id as
+  `result: { id, verified: false }`. When the read-back itself fails after a
+  confirmation that did commit, a modify's record is marked `unknown` and
+  keeps the undo it was confirmed with, and a draft's stays confirmed with
+  its fingerprint, since that mark changes only a draft record that is not
+  confirmed (#5604). An inverse
   expires seven days after its write, and host start and, since #5128, every
   hour of a running host prune expired ones, each with its snapshot,
   except an `unknown` one (a modify whose outcome is unknown or that stopped
@@ -2872,7 +2899,15 @@ purge began, the disconnect answer's `unrecordedWrites`, never both
   answers `outcome_unknown/write_unconfirmed` and adds `draft_id`, the draft
   Google answered with: its inverse is kept `unknown` with that id as an
   unverified target (`result: { id, verified: false }`), never executable, and
-  a later update of the draft escalates.
+  a later update of the draft escalates. A `create_draft` or `update_draft`
+  Google refuses outright cannot have run (#5604): a 403
+  (`forbidden/http_403`) or a 401 (`unavailable`, with the credential's
+  reason, as the transport classes them) answers that refusal and withdraws
+  the write's inverse, so a refused update leaves the draft's last confirmed
+  fingerprint standing and the same update, tried again, is classed as it
+  was before. Every other failure after the request left (a timeout, a lost
+  connection, a 5xx, a cancellation, anything else) keeps the inverse
+  `unknown`.
 - **Google's confirmation** (#4211 scope 6). When Google answers a write with
   an `approval_choice` form, the host answers `ALLOW_ONCE` only for a call
   whose own card the owner approved unedited, re-checked immediately before
@@ -2901,8 +2936,9 @@ purge began, the disconnect answer's `unrecordedWrites`, never both
   live check stops a request (`unsentCancellation`,
   `packages/ui-server/src/google/write-engine.ts`). Nothing reached Google: a
   single-call write withdraws its inverse, and a modify or trash whose
-  earlier call changed a message lists that message unchanged and says no
-  further changes were made. A cancellation once a request may have left
+  earlier call changed a message lists that message changed, and the message
+  whose request was cancelled, with every one after it, unchanged, and says
+  no further changes were made. A cancellation once a request may have left
   stays `outcome_unknown/cancelled`.
 - **One request per admitted write** (#4657). Each write request the engine
   admits leaves once (a modify or trash makes one per message); when Google
