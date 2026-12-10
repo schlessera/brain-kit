@@ -659,8 +659,12 @@ export "./internal" (./src/internal.ts)
   TranscriptReadingScope
   TranscriptSymbols
   canvas
+  googleNoteCardName
+  googleNoteSettledName
   googleReadCardName
   googleReadSettledName
+  googleTrainingCardName
+  googleTrainingSettledName
   guardApprovalActivation
   mapViewBounds
   networkAllowKeyChoice
@@ -2385,6 +2389,9 @@ signatures (every public export and the types it is made of)
         tainted?: boolean;
         answer?: GoogleReadAnswer;
         closed?: GoogleReadClosure;
+        withheld?: {
+            reason: string;
+        };
         onAnswer?: (answer: GoogleReadAnswer) => void;
     }
   GoogleReadClosure (packages/ui-kit/src/google/GoogleReadApprovalCard.tsx)

@@ -4,9 +4,10 @@
  * opening the collapsed request, a tap's answer, geometry) is in the
  * stories' play functions under `stories/google/`.
  */
-import { describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { Window } from "happy-dom";
-import type { ReactElement } from "react";
+import { act, type ReactElement } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { GoogleReadApproval } from "@schlessera/brain-ui-sdk/tool-contracts";
 
@@ -34,9 +35,11 @@ import {
 import {
   GoogleReadApprovalCard,
   googleReadSettledName,
+  WITHHELD_NOTE,
   type GoogleReadItem,
   type GoogleReadRequest,
 } from "../src/google/GoogleReadApprovalCard.js";
+import { accent } from "../src/tokens.js";
 import { drawnText } from "./_drawn-text.js";
 
 function draw(element: ReactElement): Document {
@@ -347,6 +350,140 @@ describe("the taint banner and the answered line", () => {
       both.querySelector("[data-google-answered-line]")?.textContent,
       "an answer given here wins",
     ).toMatch(/^Allowed once · /);
+  });
+});
+
+describe("an answer chosen here that never left (#5604 item 9)", () => {
+  const CANCELLED = { reason: "cancelled" };
+  const line = (doc: Document) => doc.querySelector("[data-google-answered-line]")?.textContent;
+
+  test("the line says Withheld in red where it would say the choice, as an answered item's does", () => {
+    for (const answer of [{ choice: "ALLOW_ONCE" }, { choice: "ALLOW_ONCE", forSession: true }]) {
+      const doc = draw(
+        <GoogleReadApprovalCard request={threadRead} answer={answer} withheld={CANCELLED} />,
+      );
+      expect(line(doc), `CARD_WITHHELD_LINE ${JSON.stringify(answer)}`).toBe(
+        "Withheld · Read thread · Read the thread The loom, again · Penelope · 12 Jul",
+      );
+      expect(
+        doc.querySelector("[data-google-read-approval]")!.hasAttribute("data-withheld"),
+        "CARD_WITHHELD_MARKED",
+      ).toBe(true);
+      expect(
+        doc.querySelector<HTMLElement>("[data-google-answer-outcome]")!.style.color,
+        "CARD_WITHHELD_OUTCOME_INK",
+      ).toBe(accent.red.ink);
+    }
+    const sent = draw(
+      <GoogleReadApprovalCard request={threadRead} answer={{ choice: "ALLOW_ONCE" }} />,
+    );
+    expect(
+      [
+        line(sent),
+        sent.querySelector("[data-google-read-approval]")!.hasAttribute("data-withheld"),
+        sent.querySelector<HTMLElement>("[data-google-answer-outcome]")!.style.color,
+      ],
+      "CARD_SENT_NOT_WITHHELD",
+    ).toEqual([
+      "Allowed once · Read thread · Read the thread The loom, again · Penelope · 12 Jul",
+      false,
+      "",
+    ]);
+  });
+
+  test("a denial, or a card that closed, carries no mark: a denial is sent unchecked, and a closure chose nothing here", () => {
+    const denied = draw(
+      <GoogleReadApprovalCard
+        request={threadRead}
+        answer={{ choice: "DENY_ONCE" }}
+        withheld={CANCELLED}
+      />,
+    );
+    expect(line(denied), "CARD_DENIAL_NEVER_WITHHELD").toMatch(/^Not allowed · Read thread/);
+    const closed = draw(
+      <GoogleReadApprovalCard request={threadRead} closed="expired" withheld={CANCELLED} />,
+    );
+    expect(line(closed), "CARD_CLOSURE_NEVER_WITHHELD").toMatch(
+      /^Ended without an answer · Read thread/,
+    );
+    expect(
+      [denied, closed].map((doc) =>
+        doc.querySelector("[data-google-read-approval]")!.hasAttribute("data-withheld"),
+      ),
+      "CARD_DENIAL_AND_CLOSURE_UNMARKED",
+    ).toEqual([false, false]);
+  });
+
+  test("its name says withheld, and a denial's never does (#5588)", () => {
+    expect(
+      googleReadSettledName(threadRead, { choice: "ALLOW_ONCE" }, CANCELLED),
+      "CARD_WITHHELD_NAME",
+    ).toBe("Google read approval: withheld, read thread");
+    expect(
+      googleReadSettledName(searchRead, { choice: "ALLOW_ONCE", forSession: true }, CANCELLED),
+      "CARD_WITHHELD_SESSION_NAME",
+    ).toBe("Google read approval: withheld, mail search");
+    expect(
+      googleReadSettledName(threadRead, { choice: "DENY_ONCE" }, CANCELLED),
+      "CARD_DENIAL_NAME_NEVER_WITHHELD",
+    ).toBe("Google read approval: not allowed, read thread");
+    expect(
+      googleReadSettledName(threadRead, "expired", CANCELLED),
+      "CARD_CLOSURE_NAME_NEVER_WITHHELD",
+    ).toBe("Google read approval: ended without an answer, read thread");
+  });
+
+  describe("opened", () => {
+    const saved = new Map<string, PropertyDescriptor | undefined>();
+    let win: Window;
+    beforeAll(() => {
+      win = new Window();
+      for (const [key, value] of Object.entries({
+        window: win,
+        document: win.document,
+        navigator: win.navigator,
+        HTMLElement: win.HTMLElement,
+        IS_REACT_ACT_ENVIRONMENT: true,
+      })) {
+        saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+        Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
+      }
+    });
+    afterAll(() => {
+      for (const [key, descriptor] of saved) {
+        if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+        else Reflect.deleteProperty(globalThis, key);
+      }
+    });
+
+    test("the details keep what the owner chose, and say Google never received it, with the host's cause", () => {
+      const host = win.document.createElement("div") as unknown as HTMLElement;
+      win.document.body.appendChild(host as never);
+      const root = createRoot(host);
+      try {
+        act(() =>
+          root.render(
+            <GoogleReadApprovalCard
+              request={threadRead}
+              answer={{ choice: "ALLOW_ONCE" }}
+              withheld={{ reason: "recipient_restricted" }}
+            />,
+          ),
+        );
+        act(() => host.querySelector<HTMLElement>("[data-google-answered-line]")!.click());
+        expect(
+          [
+            host.querySelector("[data-google-answer]")?.textContent,
+            host.querySelector("[data-google-answer-withheld-note]")?.textContent,
+            host.querySelector("[data-google-answer-withheld]")?.textContent,
+          ],
+          "CARD_WITHHELD_DETAILS",
+        ).toEqual(["You chose: Allow once", WITHHELD_NOTE, "recipient_restricted"]);
+      } finally {
+        act(() => root.unmount());
+        host.remove();
+      }
+    });
   });
 });
 

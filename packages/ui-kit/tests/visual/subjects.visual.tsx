@@ -777,6 +777,16 @@ const GOOGLE_READ: [story: unknown, name: string, width: 320 | 760 | 1280, heigh
   [gReadApproval.GoogleRequestOpenNarrow, "google-read-request-open-phone", 320, 1200],
   [gReadApproval.AnsweredOnce, "google-read-answered", 760, 120],
   [gReadApproval.AnsweredOpenNarrow, "google-read-answered-open-phone", 320, 1200],
+  // #5604 item 9: an answer chosen on the card that never left, drawn as an answered item's (#5576).
+  [gReadApproval.AnsweredWithheld, "google-read-answered-withheld-card", 760, 120],
+  [gReadApproval.AnsweredWithheldNarrow, "google-read-answered-withheld-card-phone", 320, 120],
+  [gReadApproval.AnsweredWithheldOpen, "google-read-answered-withheld-card-open", 760, 760],
+  [
+    gReadApproval.AnsweredWithheldOpenNarrow,
+    "google-read-answered-withheld-card-open-phone",
+    320,
+    1240,
+  ],
   // #5268: the mail a read is for, named from this chat's own results.
   [gReadApproval.ItemThread, "google-read-item-thread", 760, 700],
   [gReadApproval.ItemThreadNarrow, "google-read-item-thread-phone", 320, 880],
@@ -816,7 +826,8 @@ const GOOGLE_READ: [story: unknown, name: string, width: 320 | 760 | 1280, heigh
 // the card's quieter siblings, on the same matrix: every state at both widths.
 // The answered line at rest and opened to Google's dialog, a long dialog
 // unfolded, hostile text in the dialog, a line whose grant ended, an answer
-// withheld before it left (#5576), alone and in a change's run; the grouped
+// withheld before it left (#5576), alone, in a change's run and in a grant's
+// run beside End grant (#5604, whose outcome wraps at 320px); the grouped
 // line for a search's reads (the design for records that carry an explicit
 // call identity: ui-react draws one line per record until they do); and the
 // grant list live, near its limit, with an ended row, unconfirmed after a
@@ -854,6 +865,14 @@ const GOOGLE_READ_ANSWERED: [
     "google-read-answered-change-reads-withheld-phone",
     320,
     840,
+  ],
+  // The longest outcome beside End grant (#5604): a grant's run with one of its two withheld, one row at desktop, the outcome on two lines at 320px.
+  [gReadAnswered.GrantReadsPartlyWithheld, "google-read-answered-grant-withheld", 760, 120],
+  [
+    gReadAnswered.GrantReadsPartlyWithheldNarrow,
+    "google-read-answered-grant-withheld-phone",
+    320,
+    120,
   ],
   [gReadGrants.Live, "google-read-grants", 760, 320],
   [gReadGrants.LiveNarrow, "google-read-grants-phone", 320, 360],
