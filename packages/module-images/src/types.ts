@@ -34,6 +34,26 @@ export interface ImageRequest {
    * else. Unset, nothing is sent and the API's own default applies.
    */
   thinking?: ImageThinkingLevel;
+  /**
+   * Upscale the `references` instead of generating (#5785): Nano Banana 3's
+   * `image_config.task: "upscale"`, one PNG per input at `resolution` (2K, 4K
+   * or 8K). The prompt is not sent; the API refuses text with this task.
+   */
+  upscale?: boolean;
+  /**
+   * Store this Gemini interaction at Google so it can be continued (#5788).
+   * Unset, the request sends `store: false`: by the maintainer's ruling of
+   * 2026-12-10 nothing is kept at Google unless asked for, because a stored
+   * interaction, images included, is retained for up to 55 days.
+   */
+  keep?: boolean;
+  /** Continue a kept Gemini interaction: `previous_interaction_id` (#5788). */
+  continueFrom?: string;
+  /**
+   * Ground the image in Google Search (#5789): the `google_search` tool, with
+   * Image Search on the models whose `searchTypes` list it.
+   */
+  search?: boolean;
   format?: ImageFormat;
   /**
    * Animated GIF frame count (`format: "gif"` only). Unset, nothing is sent
@@ -136,9 +156,32 @@ export interface ImageResult {
   usage?: Record<string, unknown>;
   /** Anything the provider said in words — Gemini returns text alongside the image. */
   note?: string;
+  /** A kept Gemini interaction's ID, which `continueFrom` takes (#5788). */
+  interactionId?: string;
+  /** What a grounded Gemini call searched for, and what Google requires shown (#5789). */
+  grounding?: Grounding;
 }
 
 export type ProviderId = "openai" | "gemini";
+
+export type SearchType = "web_search" | "image_search";
+
+/** A Google Search suggestion: the query and the Google Search link to show for it. */
+interface SearchSuggestion {
+  query: string;
+  url: string;
+}
+
+export interface Grounding {
+  /** The queries the model ran. */
+  queries: string[];
+  /** Billed search requests, from `usage.grounding_tool_count`; null when unreported. */
+  searches: number | null;
+  /** Google's terms require these be shown to the user. */
+  suggestions: SearchSuggestion[];
+  /** The `search_suggestions` HTML snippets, as Google returned them. */
+  suggestionsHtml: string[];
+}
 
 /**
  * What a model can actually do. These are the inputs to routing, and every
@@ -169,6 +212,17 @@ export interface ModelCapabilities {
    * the guide lists none (Nano Banana Pro) and on every OpenAI model.
    */
   thinkingLevels: readonly ImageThinkingLevel[];
+  /**
+   * Google Search grounding (#5789), from the image-generation guide (read
+   * 2026-12-10): web and image search on Nano Banana 3 and 3.1 Flash, web
+   * search on Pro, none on Flash Lite or any OpenAI model.
+   */
+  searchTypes: readonly SearchType[];
+  /**
+   * Takes a video clip as a reference (#5790): the guide lists Nano Banana 3
+   * and the 3.1 Flash and Flash Lite models; not Pro, not OpenAI.
+   */
+  videoReferences: boolean;
   /**
    * The `--resolution` buckets the model accepts. Nano Banana 3 has no 512px
    * (#5779) and is the only one with 8K (#5781); every other model takes
@@ -204,10 +258,16 @@ export interface ModelCapabilities {
   watermarked: boolean;
   /**
    * Formats the API will actually return. Verified against the live endpoints,
-   * not the docs: every Gemini image model rejects `image/png` on the
-   * Interactions API and serves JPEG only, which the published docs do not say.
+   * not the docs: the Nano Banana 2 and Pro models reject `image/png` on the
+   * Interactions API and serve JPEG only, which the published docs do not say.
    */
   outputFormats: ImageFormat[];
+  /**
+   * Makes an SVG from a reference image too, not only from a prompt: Nano
+   * Banana 3's `svg_layering` takes input images (checked live, #5784); GPT
+   * Image 2.6 authors SVG on new images only (#3784).
+   */
+  svgFromReferences: boolean;
   defaultFormat: ImageFormat;
   /**
    * Approximate USD for one image at ~1K, for cost reporting and tie-breaks.

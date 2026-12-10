@@ -151,16 +151,32 @@ async function savePending(home: string, pending: Pending, key: string): Promise
   }
 }
 
+/** A directory at the connection marker's path, which connect cannot replace with the marker (#5612). */
+class MarkerDirectoryError extends Error {}
+/** What a refusal over {@link MarkerDirectoryError} says: the directory and the marker's file name, never a path. */
+const MARKER_DIRECTORY = `a directory occupies the connection marker's path in the Google home (${GOOGLE_GENERATION_FILE}), so connect cannot put the marker there`;
+
 /**
  * Replace the marker atomically. `connecting` withdraws cache authority before token publication, and keeps
  * Google closed for the host and `brain google` until a connect publishes its connection (#5594).
+ *
+ * A directory in the marker's place (#5612), which a rename cannot replace, throws {@link MarkerDirectoryError}
+ * and stays: removing it, even empty, would leave the place empty until the next rename, and a missing marker
+ * opens Google as a home connected before markers existed. The directory keeps Google closed
+ * (`connection_marker_unreadable`) until the owner removes it.
  */
 function publishGeneration(home: string, value: string): void {
-  const temporary = join(home, `.generation-${randomBytes(12).toString("hex")}.tmp`);
+  const temporary = join(home, `.generation-${randomBytes(12).toString("hex")}.tmp`),
+    marker = join(home, GOOGLE_GENERATION_FILE);
   try {
     writeFileSync(temporary, `${value}\n`, { flag: "wx", mode: 0o600 });
     chmodSync(temporary, 0o600);
-    renameSync(temporary, join(home, GOOGLE_GENERATION_FILE));
+    try {
+      renameSync(temporary, marker);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "EISDIR") throw new MarkerDirectoryError();
+      throw error;
+    }
   } finally {
     try {
       unlinkSync(temporary);
@@ -618,7 +634,15 @@ export async function connectGoogleOAuth(
       // leave the previous generation authorizing cached labels or cursors. Closed too
       // (#5594): whichever grant the token file holds, the host and brain google use
       // none until the new connection is published, kept records or not.
-      publishGeneration(home, GOOGLE_CONNECTING_MARKER);
+      try {
+        publishGeneration(home, GOOGLE_CONNECTING_MARKER);
+      } catch (error) {
+        if (!(error instanceof MarkerDirectoryError)) throw error;
+        return refuse(
+          "connect_failed",
+          `Google connect stored nothing, because ${MARKER_DIRECTORY}. Remove that directory while no connect runs, then connect again.`,
+        );
+      }
       // The kept revocation and the owner's kept disconnect (#5124, #5571) stay in force until the new
       // connection is fully published: the token stored, the home's placement rechecked, the new marker
       // written. A failure or a crash at any of those steps leaves the home refusing, and the next connect
@@ -652,10 +676,12 @@ export async function connectGoogleOAuth(
       // Google closed, whichever connect wrote last.
       try {
         publishGeneration(home, googleConnectionMarker(record));
-      } catch {
+      } catch (error) {
         return refuse(
           "connect_failed",
-          `The new token was stored, but the connection marker in the Google home (${GOOGLE_GENERATION_FILE}) cannot be written, so Google stays closed. Check that the home is writable and has space, then connect again.`,
+          error instanceof MarkerDirectoryError
+            ? `The new token was stored, but ${MARKER_DIRECTORY}, so Google stays closed. Remove that directory while no connect runs, then connect again.`
+            : `The new token was stored, but the connection marker in the Google home (${GOOGLE_GENERATION_FILE}) cannot be written, so Google stays closed. Check that the home is writable and has space, then connect again.`,
         );
       }
       // A new grant is never restricted by the old one's revocation (#5124); one that cannot be read

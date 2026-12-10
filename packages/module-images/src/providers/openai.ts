@@ -78,6 +78,9 @@ const GPT_IMAGE = {
   approxCostUsd1K: null,
   qualityControl: true,
   thinkingLevels: [],
+  searchTypes: [],
+  videoReferences: false,
+  svgFromReferences: false,
   // Any bucket becomes exact pixels on the 16px grid (`aspectToOpenAiSize`).
   resolutions: STANDARD_RESOLUTIONS,
   // No aspect parameter: a ratio becomes exact pixels, up to 3:1.
@@ -371,6 +374,29 @@ export const openaiProvider: Provider = {
     // Highest quality and complexity unless the caller said otherwise (#3782).
     const quality = openAiRequestQuality(req);
     const complexity = openAiRequestComplexity(req, model);
+    if (req.references?.some((ref) => ref.mime.startsWith("video/"))) {
+      throw new ImageProviderError(
+        `${model} takes no video reference; the Gemini image models do.`,
+        { retryable: false },
+      );
+    }
+    if (req.search) {
+      throw new ImageProviderError(
+        `${model} takes no Google Search grounding; the Gemini image models do.`,
+        { retryable: false },
+      );
+    }
+    if (req.keep || req.continueFrom) {
+      throw new ImageProviderError(
+        `${model} keeps no interaction; --keep and --continue are Gemini settings.`,
+        { retryable: false },
+      );
+    }
+    if (req.upscale) {
+      throw new ImageProviderError(`${model} does not upscale; gemini-nano-banana-3 does.`, {
+        retryable: false,
+      });
+    }
     if (req.thinking) {
       throw new ImageProviderError(
         `${model} does not take a thinking level; the Gemini image models do.`,
