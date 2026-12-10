@@ -12,8 +12,10 @@ import type { GoogleTrainingWarning } from "@schlessera/brain-ui-sdk/tool-contra
 import {
   claudeSubscription,
   piGateway,
+  piOpenAiKey,
   trainingAccount,
 } from "../fixtures/google-training-warnings.js";
+import * as settings from "../src/google/google-settings.js";
 import {
   GoogleTrainingWarningCard,
   trainingRecipientName,
@@ -77,6 +79,21 @@ test("an address Brain does not know is named by its host, with no billing claim
   );
   const doc = draw(<GoogleTrainingWarningCard recipient={piGateway} account={trainingAccount} />);
   expect(text(doc, "route")).toBe("Pi");
+});
+
+test("the warning card and Settings' confirmations name a recipient from one table (#5599 item 9)", () => {
+  // One naming table: the card's name for a model provider is the confirmations list's own function.
+  expect(trainingRecipientName, "TRAINING_ONE_NAMING_TABLE").toBe(
+    (settings as Record<string, unknown>).trainingRecipientName as typeof trainingRecipientName,
+  );
+  for (const recipient of [claudeSubscription, piOpenAiKey, piGateway]) {
+    const doc = draw(<GoogleTrainingWarningCard recipient={recipient} account={trainingAccount} />);
+    const model = { kind: "model" as const, ...recipient };
+    expect(
+      [text(doc, "recipient"), text(doc, "route")],
+      `TRAINING_CARD_AND_LIST_AGREE ${recipient.origin}`,
+    ).toEqual([settings.trainingRecipientWords(model), settings.trainingRouteWords(model)]);
+  }
 });
 
 describe("answered, it is one line with no choices", () => {

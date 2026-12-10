@@ -1,4 +1,5 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
+import * as crypto from "node:crypto";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import {
@@ -17,19 +18,23 @@ import {
   GOOGLE_DISCONNECT_FILE,
   GOOGLE_GENERATION_FILE,
   GOOGLE_REVOCATION_FILE,
+  googleConnectionDigest,
+  googleConnectionMarker,
   openGoogleEnvelope,
   readGoogleGeneration,
   readGoogleTokenFile,
   sealGoogleEnvelope,
+  sealGoogleToken,
   writeGoogleDisconnectIntent,
   writeGoogleRevocation,
 } from "@schlessera/brain-common/internal/google-token";
 import {
+  GOOGLE_CONNECT_LOCK_FILE,
   GOOGLE_PENDING_FILE,
   googleConnectScopes,
   googleReadScopes,
 } from "../src/lib/google/oauth.ts";
-import { createStandaloneGoogle } from "../src/lib/google/standalone.ts";
+import { createStandaloneGoogle, type GoogleEnvelope } from "../src/lib/google/standalone.ts";
 import {
   googleFixture,
   GOOGLE_TEST_KEY,
@@ -128,6 +133,8 @@ function harness(
         now: () => GOOGLE_TEST_NOW,
         authorizationEndpoint: new URL("/authorize", server.url).href,
         tokenEndpoint: new URL("/token", server.url).href,
+        // A connect another one holds the home's lock from waits this long, not production's 30 seconds.
+        lockWaitMs: 250,
         ...(exchange ? { fetch: async () => exchange() } : {}),
       },
       stderr: (line) => {
@@ -1242,3 +1249,268 @@ test("connect whose home fails its check once the token is stored says the new t
   expect(await h.run(), "GOOGLE_PLACEMENT_AFTER_WRITE_NEXT_CONNECT").toMatchObject({ ok: true });
   expect(await reasons(h), "GOOGLE_PLACEMENT_AFTER_WRITE_NEXT_CONNECT_OPENS").toEqual([null, null]);
 });
+
+/** A token endpoint that gives each exchange its own grant, so two connects store different tokens. */
+function grants() {
+  let issued = 0;
+  return () =>
+    Response.json({
+      refresh_token: `1//ithaca-grant-${++issued}`,
+      access_token: "loom-access-token",
+      id_token: jwt(),
+      scope: GOOGLE_TEST_SCOPES.join(" "),
+    });
+}
+const MARKER = (home: string) => join(home, GOOGLE_GENERATION_FILE);
+
+test("two connects into one home: one held while its token is sealed cannot be overtaken by the other, and its failed publication keeps Google closed (#5612)", async () => {
+  const h = harness({ exchange: grants() });
+  const rename = fs.renameSync,
+    scrypt = crypto.scrypt;
+  let phase: "before" | "held" | "released" = "before",
+    failPublication = false;
+  let other: GoogleEnvelope | undefined;
+  // The review's sequence: connect A has written `connecting` and is sealing its token when connect B starts and runs to its end.
+  const renames = spyOn(fs, "renameSync").mockImplementation((from, to) => {
+    if (to === MARKER(h.home)) {
+      const text = readFileSync(from, "utf8");
+      if (text === "connecting\n" && phase === "before") phase = "held";
+      else if (text !== "connecting\n" && failPublication)
+        throw new Error("the loom cannot mark it");
+    }
+    return rename(from, to);
+  });
+  const seals = spyOn(crypto, "scrypt").mockImplementation(((...args: unknown[]) => {
+    if (phase !== "held") return Reflect.apply(scrypt, crypto, args);
+    phase = "released";
+    void h
+      .newService()
+      .connect({ write: false, remote: false, credentials: h.credentials })
+      .then((result) => {
+        other = structuredClone(result);
+        // A's own final publication then fails.
+        failPublication = true;
+        Reflect.apply(scrypt, crypto, args);
+      });
+  }) as typeof crypto.scrypt);
+  dispose.push(() => renames.mockRestore());
+  dispose.push(() => seals.mockRestore());
+  const held = structuredClone(await h.run());
+  renames.mockRestore();
+  seals.mockRestore();
+  // Set in the mocks' callbacks, which control-flow narrowing does not see.
+  expect(phase as string, "CONCURRENT_CONNECT_SEQUENCE_RAN").toBe("released");
+  // Whatever B did, A's token is in the file and no connection was published for it: Google stays closed.
+  expect(await reasons(h), "CONCURRENT_CONNECT_KEEPS_GOOGLE_CLOSED").toEqual([
+    "connect_incomplete",
+    "connect_incomplete",
+  ]);
+  expect(await refusedRead(h), "CONCURRENT_CONNECT_READ_SENDS_NOTHING").toEqual({
+    reason: "connect_incomplete",
+    sent: [],
+  });
+  expect(other, "CONCURRENT_CONNECT_OTHER_REFUSES_BUSY").toMatchObject({
+    ok: false,
+    error: { code: "unavailable", reason: "connect_busy" },
+  });
+  expect(held, "CONCURRENT_CONNECT_HELD_ONE_SAYS_TOKEN_STORED").toMatchObject({
+    ok: false,
+    error: {
+      reason: "connect_failed",
+      message: expect.stringContaining("The new token was stored"),
+    },
+  });
+  const stored = await readGoogleTokenFile(h.home, GOOGLE_TEST_KEY);
+  expect(stored.ok && stored.record.refreshToken, "CONCURRENT_CONNECT_HELD_TOKEN_STORED").toBe(
+    "1//ithaca-grant-1",
+  );
+  // The next connect completes it.
+  expect(await h.run(), "CONCURRENT_CONNECT_NEXT_CONNECT").toMatchObject({ ok: true });
+  expect(await reasons(h), "CONCURRENT_CONNECT_NEXT_CONNECT_OPENS").toEqual([null, null]);
+});
+
+test("a connect whose read-back fails for its own sake says so, not that another writer replaced it (#5612 part B1 review F1)", async () => {
+  const h = harness();
+  const rename = fs.renameSync,
+    token = join(h.home, "token.enc");
+  // The stored token cannot be read back: the file is there, unchanged, and unreadable.
+  const spy = spyOn(fs, "renameSync").mockImplementation((from, to) => {
+    rename(from, to);
+    if (to === token) chmodSync(token, 0o000);
+  });
+  dispose.push(() => {
+    spy.mockRestore();
+    try {
+      chmodSync(token, 0o600);
+    } catch {
+      /* Gone already. */
+    }
+  });
+  const failed = structuredClone(await h.run());
+  spy.mockRestore();
+  chmodSync(token, 0o600);
+  expect(failed, "CONNECT_READBACK_FAILED_NOT_OVERTAKEN").toMatchObject({
+    ok: false,
+    error: {
+      code: "unavailable",
+      reason: "connect_failed",
+      message: expect.stringContaining("reading it back failed"),
+    },
+  });
+  expect(readFileSync(MARKER(h.home), "utf8"), "CONNECT_READBACK_FAILED_PUBLISHES_NOTHING").toBe(
+    "connecting\n",
+  );
+  expect(await h.run(), "CONNECT_READBACK_FAILED_NEXT_CONNECT").toMatchObject({ ok: true });
+});
+
+test("a connect whose stored token another writer replaces before publication refuses, and that writer's token stays (#5612)", async () => {
+  const h = harness();
+  const theirs = await sealGoogleToken(
+    { ...GOOGLE_TEST_RECORD, refreshToken: "1//penelope-wove-this-grant" },
+    GOOGLE_TEST_KEY,
+  );
+  const rename = fs.renameSync,
+    token = join(h.home, "token.enc");
+  let replaced = false;
+  // A writer that takes no lock (an older release's connect) stores its own token right after this one's.
+  const spy = spyOn(fs, "renameSync").mockImplementation((from, to) => {
+    rename(from, to);
+    if (to === token && !replaced) {
+      replaced = true;
+      writeFileSync(join(h.home, ".penelope.tmp"), theirs, { mode: 0o600 });
+      rename(join(h.home, ".penelope.tmp"), token);
+    }
+  });
+  dispose.push(() => spy.mockRestore());
+  const overtaken = structuredClone(await h.run());
+  spy.mockRestore();
+  expect(overtaken, "CONNECT_OVERTAKEN_REFUSES").toMatchObject({
+    ok: false,
+    error: { code: "unavailable", reason: "connect_overtaken" },
+  });
+  const stored = await readGoogleTokenFile(h.home, GOOGLE_TEST_KEY);
+  expect(stored.ok && stored.record.refreshToken, "CONNECT_OVERTAKEN_KEEPS_OTHER_TOKEN").toBe(
+    "1//penelope-wove-this-grant",
+  );
+  expect(readFileSync(MARKER(h.home), "utf8"), "CONNECT_OVERTAKEN_PUBLISHES_NOTHING").toBe(
+    "connecting\n",
+  );
+  expect(await h.run(), "CONNECT_OVERTAKEN_NEXT_CONNECT").toMatchObject({ ok: true });
+  expect(await reasons(h), "CONNECT_OVERTAKEN_NEXT_CONNECT_OPENS").toEqual([null, null]);
+});
+
+for (const [label, spoil] of [
+  [
+    "a directory",
+    (path: string) => {
+      fs.rmSync(path);
+      fs.mkdirSync(path);
+    },
+  ],
+  [
+    "a link",
+    (path: string) => {
+      const target = `${path}.loom`;
+      writeFileSync(target, "22222222222222222222222222222222\n");
+      fs.rmSync(path);
+      symlinkSync(target, path);
+    },
+  ],
+  ["oversized", (path: string) => writeFileSync(path, "a".repeat(65_536))],
+  ["empty", (path: string) => writeFileSync(path, "")],
+  ["unrecognised", (path: string) => writeFileSync(path, "unravelled by night\n")],
+  ...(process.getuid?.() === 0
+    ? []
+    : [["unreadable by its owner", (path: string) => chmodSync(path, 0o000)] as const]),
+] as const)
+  test(`a connection marker that is ${label} keeps Google closed with its own reason, and reopens once it reads again (#5612)`, async () => {
+    const h = harness();
+    expect(await h.run()).toMatchObject({ ok: true });
+    const path = MARKER(h.home),
+      published = readFileSync(path, "utf8");
+    expect(await reasons(h), "MARKER_READABLE_CONTROL").toEqual([null, null]);
+    spoil(path);
+    expect(await reasons(h), "UNREADABLE_MARKER_KEEPS_GOOGLE_CLOSED").toEqual([
+      "connection_marker_unreadable",
+      "connection_marker_unreadable",
+    ]);
+    expect(await refusedRead(h), "UNREADABLE_MARKER_READ_SENDS_NOTHING").toEqual({
+      reason: "connection_marker_unreadable",
+      sent: [],
+    });
+    // Recovers by itself: every read looks at the marker again.
+    fs.rmSync(path, { recursive: true, force: true });
+    writeFileSync(path, published, { mode: 0o600 });
+    expect(await reasons(h), "READABLE_MARKER_REOPENS").toEqual([null, null]);
+  });
+
+test("a completed connect replaces a connection marker that cannot be read (#5612)", async () => {
+  const h = harness();
+  expect(await h.run()).toMatchObject({ ok: true });
+  writeFileSync(MARKER(h.home), "unravelled by night\n");
+  expect(await reasons(h), "UNREADABLE_MARKER_BEFORE_CONNECT").toEqual([
+    "connection_marker_unreadable",
+    "connection_marker_unreadable",
+  ]);
+  expect(await h.run(), "UNREADABLE_MARKER_CONNECT").toMatchObject({ ok: true });
+  expect(await reasons(h), "UNREADABLE_MARKER_CLEARED_BY_CONNECT").toEqual([null, null]);
+});
+
+test("a completed connect publishes a marker naming the token it stored, and a marker naming another token keeps Google closed (#5612)", async () => {
+  const h = harness();
+  expect(await h.run()).toMatchObject({ ok: true });
+  const stored = await readGoogleTokenFile(h.home, GOOGLE_TEST_KEY);
+  if (!stored.ok) throw new Error("the connect stored no token");
+  const published = readFileSync(MARKER(h.home), "utf8");
+  expect(published, "CONNECT_PUBLISHES_A_BOUND_MARKER").toBe(
+    `${readGoogleGeneration(h.home)} ${googleConnectionDigest(stored.record)}\n`,
+  );
+  expect(
+    statSync(join(h.home, GOOGLE_CONNECT_LOCK_FILE)).mode & 0o777,
+    "CONNECT_LOCK_PRIVATE",
+  ).toBe(0o600);
+  // The lock holds no data and leaves no journal beside it.
+  expect(
+    [fs.readdirSync(h.home).sort(), statSync(join(h.home, GOOGLE_CONNECT_LOCK_FILE)).size],
+    "CONNECT_LOCK_EMPTY_AND_ALONE",
+  ).toEqual([[GOOGLE_CONNECT_LOCK_FILE, GOOGLE_GENERATION_FILE, "token.enc"].sort(), 0]);
+  // Another connect's marker over this token: that connect completed, this token's did not.
+  writeFileSync(
+    MARKER(h.home),
+    `${googleConnectionMarker({ ...stored.record, refreshToken: "1//the-suitors-grant" })}\n`,
+  );
+  expect(await reasons(h), "MARKER_FOR_ANOTHER_TOKEN_KEEPS_GOOGLE_CLOSED").toEqual([
+    "connect_incomplete",
+    "connect_incomplete",
+  ]);
+  expect(await refusedRead(h), "MARKER_FOR_ANOTHER_TOKEN_READ_SENDS_NOTHING").toEqual({
+    reason: "connect_incomplete",
+    sent: [],
+  });
+  // A marker connect published before #5612 names no token, and keeps opening.
+  writeFileSync(MARKER(h.home), "22222222222222222222222222222222\n");
+  expect(await reasons(h), "PRE_BINDING_MARKER_OPENS").toEqual([null, null]);
+});
+
+for (const [label, spoil] of [
+  ["a directory", (path: string) => fs.mkdirSync(path)],
+  ["shared with the group", (path: string) => writeFileSync(path, "", { mode: 0o660 })],
+  ["not a lock", (path: string) => writeFileSync(path, "Penelope's loom", { mode: 0o600 })],
+] as const)
+  test(`a connect lock that is ${label} refuses the connect and stores nothing (#5612)`, async () => {
+    const h = harness();
+    spoil(join(h.home, GOOGLE_CONNECT_LOCK_FILE));
+    if (label === "shared with the group") chmodSync(join(h.home, GOOGLE_CONNECT_LOCK_FILE), 0o660);
+    expect(structuredClone(await h.run()), "CONNECT_LOCK_UNUSABLE_REFUSES").toMatchObject({
+      ok: false,
+      error: {
+        code: "unavailable",
+        reason: "connect_lock_unusable",
+        message: expect.stringContaining("Nothing was stored"),
+      },
+    });
+    expect(
+      [existsSync(join(h.home, "token.enc")), existsSync(MARKER(h.home))],
+      "CONNECT_LOCK_UNUSABLE_STORES_NOTHING",
+    ).toEqual([false, false]);
+  });

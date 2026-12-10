@@ -2925,7 +2925,8 @@ describe("a connect keeps the disconnect until it completes (#5571)", () => {
         ok: false,
         error: { reason: step === "removal" ? "disconnect_record" : "connect_failed" },
       });
-      // What the connect left (#5594): the new grant once its token was stored, and the new marker once it was published.
+      // What the connect left (#5594): the new grant once its token was stored, and the new marker, naming that token
+      // (#5612), once it was published.
       const stored = await createGoogleTokenReader().read(f.home, KEY);
       expect(stored.ok && stored.record.refreshToken, `${label}_STORED_GRANT`).toBe(
         step === "token" ? REFRESH : "1//odysseus-reconnected-grant",
@@ -2933,7 +2934,7 @@ describe("a connect keeps the disconnect until it completes (#5571)", () => {
       const marker = readFileSync(join(f.home, GOOGLE_GENERATION_FILE), "utf8");
       expect(
         step === "removal"
-          ? /^[a-f0-9]{32}\n$/.test(marker) && marker !== "11111111111111111111111111111111\n"
+          ? /^[a-f0-9]{32} [a-f0-9]{64}\n$/.test(marker)
           : marker === "connecting\n",
         `${label}_PUBLISHED_GENERATION`,
       ).toBe(true);

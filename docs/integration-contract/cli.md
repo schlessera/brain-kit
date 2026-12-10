@@ -88,17 +88,56 @@ invalid ID-token claims or another address refuse without storing a token. A
 kept revocation and a kept disconnect stay in force until the new connection
 is published (since #5571): connect stores the token, checks the home again
 and publishes the new connection marker, and only then removes the revocation
-and, last, the disconnect. A connect that fails at any of those steps leaves
-Google closed, and the next connect completes it. That holds whatever records
-the home keeps (since #5594): from the moment connect starts replacing the
-token until it publishes the new marker, Google is closed for whichever grant
-the token file holds, so `status` reports `connect_incomplete` unless another
-reason already makes Google unavailable, and reads and writes refuse
-`unavailable` / `connect_incomplete` before any request. A record it cannot
-remove refuses `revocation_record` or `disconnect_record`, and a home that
-fails its check again once the token is stored refuses with that check's
-reason; in each the new token was stored, and the message says so. A
-`--remote` attempt is finished with the same `--write` choice; a finish that
+and, last, the disconnect. From the moment connect starts replacing the token
+until it publishes the new marker, Google is closed for whichever grant the
+token file holds, whatever records the home keeps (since #5594): `status`
+reports `connect_incomplete` unless another reason already makes Google
+unavailable, and reads and writes refuse `unavailable` / `connect_incomplete`
+before any request.
+
+A failure while the connection is published leaves Google closed, and the next
+connect completes it. A token that cannot be stored refuses `connect_failed`
+and keeps the old token. Once the token is stored, a home that fails its check
+again refuses with that check's reason, and a marker that cannot be written
+refuses `connect_failed` (since #5612); in both the message says the new token
+was stored. The record removals come after publication: a record connect
+cannot remove refuses `revocation_record` or `disconnect_record`, names the
+file and says the new token was stored. A kept disconnect that stays keeps
+Google closed (`disconnected`). The old grant's revocation record restricts
+the new grant only while it cannot be read, so a readable one that stays
+leaves Google open.
+
+Since #5612 one connect publishes into a home at a time. From its `connecting`
+marker to its last record removal it holds the home's connect lock
+(`.connect-lock.sqlite`: an empty SQLite file whose lock the kernel releases
+when its holder ends; it holds no data, and disconnect leaves it). A connect
+that cannot take the lock within 30 seconds stores nothing and refuses
+`connect_busy`, so the other connect's token stays; one whose lock file is not
+a private regular file of the user's, or not a lock, refuses
+`connect_lock_unusable` and stores nothing. The marker a completed connect
+publishes names the token record it completes: a generation, a space and a
+digest of the record, never the token (`googleConnectionMarker`,
+`packages/common/src/google/token/generation.ts`). A token file that holds
+another record than the marker names did not complete its connect, so
+`status` reports `connect_incomplete` for it, as above; a marker published
+before #5612 holds the generation alone and names no record. A connect that
+finds, before it publishes, that its stored token was replaced (by a writer
+that takes no lock, such as an older release's connect, or by a disconnect)
+publishes nothing over it and refuses `connect_overtaken`: the home keeps what
+that writer left.
+
+While the connection marker cannot be read, or holds nothing connect writes
+(a link, a directory, an oversized, empty or unrecognised file), whether a
+connect is in progress is unknown, so Google is closed for that home (since
+#5612): `status` reports `connection_marker_unreadable` unless another reason
+already makes Google unavailable, and reads and writes refuse `unavailable` /
+`connection_marker_unreadable` before any request. Every command reads the
+marker again, so a marker that reads again, or a completed connect, which
+replaces it, opens Google; a directory in its place is removed by hand, as
+connect cannot replace it. A missing marker is a home connected before markers
+existed, and does not close it.
+
+A `--remote` attempt is finished with the same `--write` choice; a finish that
 requests another set refuses `pending_changed`. A missing client answers
 `credentials_required`; `--credentials` accepts only Desktop `installed` JSON.
 A reconnect may reuse the client in a record that opens. An invalid connect
