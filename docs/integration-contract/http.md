@@ -1149,7 +1149,10 @@ runtime never grants access to ordinary APIs or enables autonomous execution.
 The supported [file content route](../http-api.md#file-content) returns binary
 metadata at any size and previews up to 25 MiB of text. Raw GET and HEAD have
 no file-size limit. Raw GET can serve single byte ranges, including media
-seeks past the preview limit. Each transfer uses bounded server memory.
+seeks past the preview limit. A raw request with `download=1` sets attachment
+disposition with the requested filename. Oversized JSON text responses
+include the file size and modification time. Each transfer uses bounded
+server memory.
 
 <a id="interactive-html-preview-additive-1084"></a>
 

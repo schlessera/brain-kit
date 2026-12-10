@@ -9,7 +9,16 @@
 // every middleware has run.
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdirSync, openSync, closeSync, ftruncateSync, writeSync, writeFileSync } from "fs";
+import {
+  mkdirSync,
+  openSync,
+  closeSync,
+  ftruncateSync,
+  statSync,
+  truncateSync,
+  writeSync,
+  writeFileSync,
+} from "fs";
 import { readdir, readlink, rename, rm, symlink } from "node:fs/promises";
 import { join } from "path";
 
@@ -25,6 +34,7 @@ const LARGE_TAIL = Buffer.from("Ithaca beyond the horizon");
 const LARGE_OFFSET = LARGE_SIZE - LARGE_TAIL.length;
 const LARGE_PATH = "ithaca.png";
 const SCRATCH_PATH = ".brain/scratch/ithaca.png";
+const BOUNDED_SCRATCH = ".brain/scratch/ithaca-map.png";
 const OTHER_PATH = "suitors.png";
 
 let app: TestApp;
@@ -35,6 +45,7 @@ beforeAll(async () => {
   writeFileSync(join(app.brainPath, "clip.mp4"), BYTES);
   writeFileSync(join(app.brainPath, "empty.mp4"), new Uint8Array(0));
   mkdirSync(join(app.brainPath, ".brain/scratch"), { recursive: true });
+  writeFileSync(join(app.brainPath, BOUNDED_SCRATCH), Buffer.alloc(10 * MiB, "Ithaca"));
   for (const path of [LARGE_PATH, SCRATCH_PATH, OTHER_PATH]) {
     const fd = openSync(join(app.brainPath, path), "w");
     try {
@@ -54,11 +65,52 @@ beforeAll(async () => {
 const fileUrl = (path: string, raw = true) =>
   `/api/files/content?path=${encodeURIComponent(path)}${raw ? "&raw=1" : ""}`;
 
+const servedFile = (path: string, init?: RequestInit) =>
+  fetch(`http://127.0.0.1:${server.port}${path}`, init);
+
 async function digest(response: Response): Promise<string> {
   const hash = createHash("sha256");
   for await (const chunk of response.body!) hash.update(chunk);
   return hash.digest("hex");
 }
+
+test.each([
+  ["full", {}, 200],
+  ["range", { Range: `bytes=0-${10 * MiB - 2}` }, 206],
+] as const)(
+  "a 10 MiB scratch file keeps Content-Length for %s GET",
+  async (_label, headers, status) => {
+    const response = await servedFile(fileUrl(BOUNDED_SCRATCH), { headers });
+    const length = status === 206 ? 10 * MiB - 1 : 10 * MiB;
+    expect(response.status).toBe(status);
+    expect(response.headers.get("content-length")).toBe(String(length));
+    const expected = createHash("sha256").update(Buffer.alloc(length, "Ithaca")).digest("hex");
+    expect(await digest(response)).toBe(expected);
+  },
+);
+
+test("downloads send an attachment with an RFC 6266 filename while raw previews stay inline", async () => {
+  const name = "Ithaca's blue (map)*.pdf";
+  writeFileSync(join(app.brainPath, name), "Ithaca");
+  const download = await servedFile(`${fileUrl(name)}&download=1`);
+  expect(download.status).toBe(200);
+  expect(download.headers.get("content-disposition")).toBe(
+    "attachment; filename*=UTF-8''Ithaca%27s%20blue%20%28map%29%2A.pdf",
+  );
+  expect(await download.text()).toBe("Ithaca");
+  const preview = await servedFile(fileUrl(name));
+  expect(preview.headers.get("content-disposition")).toBe("inline");
+  expect(await preview.text()).toBe("Ithaca");
+});
+
+test.each([1024, 8192])("a sniffed %i-byte text preview starts at byte zero", async (length) => {
+  const path = `penelopes-weaving-${length}.memo`;
+  const text = "Penelope weaves by day.\n".repeat(length).slice(0, length);
+  writeFileSync(join(app.brainPath, path), text);
+  const response = await app.fetch(fileUrl(path, false));
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ kind: "text", size: length, content: text });
+});
 
 for (const path of [LARGE_PATH, SCRATCH_PATH]) {
   const request = (init?: RequestInit) =>
@@ -209,7 +261,11 @@ test("a 20 MiB markdown preview loads and a 26 MiB one reports its size", async 
       expect(body.content.startsWith("Ithaca\n")).toBe(true);
     } else {
       expect(response.status).toBe(413);
-      expect(await response.json()).toEqual({ error: "file_too_large", size });
+      expect(await response.json()).toEqual({
+        error: "file_too_large",
+        size,
+        mtime: Math.floor(statSync(join(app.brainPath, path)).mtimeMs),
+      });
     }
   }
 });
@@ -411,6 +467,39 @@ describe("the raw file route answers a byte range", () => {
 });
 
 describe("over HTTP, through every middleware", () => {
+  test("a range above 64 KiB is remeasured if the file shrinks before reading", async () => {
+    const path = "ithaca-shrinking.mp4";
+    const absolute = join(app.brainPath, path);
+    const content = Buffer.alloc(256 * 1024, "Ithaca");
+    const start = 32 * 1024;
+    const keep = 128 * 1024;
+    writeFileSync(absolute, content);
+    const realFile = Bun.file;
+    const fileSpy = spyOn(Bun, "file").mockImplementation(((path: string) => {
+      const file = realFile(path);
+      if (path !== absolute) return file;
+      return Object.assign(Object.create(file), {
+        slice: (start: number, end: number) => {
+          truncateSync(absolute, keep);
+          return file.slice(start, end);
+        },
+      });
+    }) as typeof Bun.file);
+    try {
+      const response = await servedFile(fileUrl(path), {
+        headers: { Range: `bytes=${start}-${224 * 1024 - 1}` },
+      });
+      expect(response.status).toBe(206);
+      expect(response.headers.get("content-range")).toBe(`bytes ${start}-${keep - 1}/${keep}`);
+      expect(response.headers.get("content-length")).toBe(String(keep - start));
+      expect(Buffer.from(await response.arrayBuffer()).equals(content.subarray(start, keep))).toBe(
+        true,
+      );
+    } finally {
+      fileSpy.mockRestore();
+    }
+  });
+
   test("Safari's two-byte probe gets a 206 with its length, and the frame headers", async () => {
     const response = await overHttp("bytes=0-1");
 

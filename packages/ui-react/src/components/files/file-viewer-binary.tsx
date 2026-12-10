@@ -145,7 +145,7 @@ export function FileDownload({
         {content.mime ?? "unknown"} · {formatSize(content.size)}
       </div>
       <a
-        href={rawUrl}
+        href={`${rawUrl}&download=1`}
         download={filename}
         target="_blank"
         rel="noopener noreferrer"

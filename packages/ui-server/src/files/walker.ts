@@ -1,4 +1,4 @@
-import { closeSync, constants, fstatSync, openSync, readSync, realpathSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, read, readSync, realpathSync } from "node:fs";
 import { readdir, stat, realpath } from "node:fs/promises";
 import { join, relative, resolve, sep, posix } from "node:path";
 import ignore, { type Ignore } from "ignore";
@@ -45,7 +45,10 @@ export class NotFoundError extends Error {
 }
 
 export class TooLargeError extends Error {
-  constructor(public size: number) {
+  constructor(
+    public size: number,
+    public mtime?: number,
+  ) {
     super(`file_too_large: ${size}`);
     this.name = "TooLargeError";
   }
@@ -167,6 +170,32 @@ function readPrefix(fd: number, size: number): Uint8Array<ArrayBuffer> {
     const read = readSync(fd, bytes, length, size - length, length);
     if (read === 0) break;
     length += read;
+  }
+  return bytes.subarray(0, length);
+}
+
+export function readDescriptor(
+  fd: number,
+  bytes: Uint8Array,
+  offset: number,
+  position: number,
+): Promise<number> {
+  return new Promise((resolve, reject) => {
+    read(fd, bytes, offset, bytes.length - offset, position, (error, count) => {
+      if (error) reject(error);
+      else resolve(count);
+    });
+  });
+}
+
+/** Read a bounded byte window from a known position on the open file. */
+export async function readDescriptorBytes(fd: number, start: number, size: number) {
+  const bytes = new Uint8Array(size);
+  let length = 0;
+  while (length < size) {
+    const count = await readDescriptor(fd, bytes, length, start + length);
+    if (count === 0) break;
+    length += count;
   }
   return bytes.subarray(0, length);
 }
@@ -479,8 +508,9 @@ export async function readFileContent(rel: string, root: string): Promise<FileCo
       mime: mimeFor(rel, kind),
     };
     if (kind === "binary") return metadata;
-    if (info.size > FILE_PREVIEW_LIMIT_BYTES) throw new TooLargeError(info.size);
-    const bytes = await file.slice(0, info.size).bytes();
+    if (info.size > FILE_PREVIEW_LIMIT_BYTES) throw new TooLargeError(info.size, metadata.mtime);
+    // The classification read can advance the fd's cursor. Start at byte zero.
+    const bytes = await readDescriptorBytes(fd, 0, info.size);
     return {
       ...metadata,
       size: bytes.length,

@@ -147,6 +147,7 @@ export function createFileStore(env: StoreEnvironment) {
   async function fetchOversized(
     path: string,
     signal: AbortSignal,
+    mtime: number,
   ): Promise<FileContentResponse | null> {
     const response = await fetch(
       `${apiBase()}/files/content?path=${encodeURIComponent(path)}&raw=1`,
@@ -164,7 +165,7 @@ export function createFileStore(env: StoreEnvironment) {
       kind: "text",
       mime: mime && mime !== "application/octet-stream" ? mime : "text/plain; charset=utf-8",
       size,
-      mtime: 0,
+      mtime,
     };
   }
 
@@ -173,15 +174,22 @@ export function createFileStore(env: StoreEnvironment) {
     try {
       return await requestJson(fetch, url, { signal });
     } catch (error) {
+      const metadata =
+        error instanceof ApiRequestError && error.status === 413
+          ? (error.body as { error?: unknown; mtime?: unknown } | null | undefined)
+          : null;
       if (
-        !(error instanceof ApiRequestError) ||
-        error.status !== 413 ||
-        (error.body as { error?: string } | undefined)?.error !== "file_too_large"
+        metadata?.error !== "file_too_large" ||
+        typeof metadata.mtime !== "number" ||
+        !Number.isFinite(metadata.mtime)
       )
         throw error;
       // The raw route can still describe a text file that exceeded the preview
       // bound. If it shrank after the JSON response, try the preview once more.
-      return (await fetchOversized(path, signal)) ?? (await requestJson(fetch, url, { signal }));
+      return (
+        (await fetchOversized(path, signal, metadata.mtime)) ??
+        (await requestJson(fetch, url, { signal }))
+      );
     }
   }
 
@@ -421,12 +429,9 @@ export function createFileStore(env: StoreEnvironment) {
           if (!ownsPreview()) return false;
           if (response.ok) return true;
           if (html && response.status === 413) {
-            const oversized = await fetchOversized(content.path, owner!.signal);
-            if (!ownsPreview()) return false;
-            if (oversized) {
-              set({ currentContent: oversized });
-              return false;
-            }
+            const updated = await fetchContent(content.path, owner!.signal);
+            if (ownsPreview()) set({ currentContent: updated });
+            return false;
           }
           set(
             failureUpdate(

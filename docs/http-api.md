@@ -879,23 +879,29 @@ content?: string }`. Binary files return metadata at any size. When the
 extension does not determine the kind, classification reads at most the first
 4 KiB. Text content is limited to 25 MiB (26,214,400 bytes).
 
-Raw GET (`raw=1`) streams the bytes at any size, with MIME by type/extension,
+Raw GET (`raw=1`) serves bytes at any size, with MIME by type/extension,
 inline disposition, nosniff, `Accept-Ranges: bytes`, restrictive CSP and
 `Cache-Control: private, max-age=0, must-revalidate`. Raw HEAD reports the
-whole file's length and sends no body. The viewer previews images and PDFs up
-to 25 MiB and streams audio and video at any size.
+whole file's length and sends no body. Adding `download=1` to a raw request
+sets `Content-Disposition: attachment` with the requested basename encoded
+as RFC 6266 `filename*`. The viewer previews images and PDFs up to 25 MiB and
+streams audio and video at any size.
 
 A valid single Range on raw GET returns 206 with Content-Range. An
 unsatisfiable range returns 416 with `bytes */size`. The route serves the
 whole file on malformed or multiple ranges or when If-Range is present.
-Suffix and open-ended ranges are supported. Responses give the byte length
-when the HTTP transport supports fixed-length framing for the body. On
-Bun 1.4.2, large reads from an agent-writable file's descriptor are sent
-chunked. For a short read detected before a response begins, the route can
-remeasure once and report an unknown total `*` if the file keeps changing.
+Suffix and open-ended ranges are supported. The server buffers at most
+10 MiB (10,485,760 bytes) when verifying a range or taking a snapshot of an
+agent-writable file. A short read during range verification triggers one
+remeasurement. If the file keeps changing, the route can report the bytes
+read with an unknown total `*`. Agent-writable files up to 10 MiB keep an exact
+`Content-Length`. Larger reads streamed from their descriptors use chunked
+framing on Bun 1.4.2.
 Missing path is 400 `missing_path`, unsafe path 400 `invalid_path`, missing file
-404 `not_found`, excess text preview size 413 `{ error:"file_too_large", size }`,
-and other failures 500 `internal_error`. Error names are JSON `error` strings.
+404 `not_found`, excess JSON text preview size 413
+`{ error:"file_too_large", size, mtime }`, and other failures 500
+`internal_error`. The 413 includes the file's modification time in
+milliseconds since the epoch. Error names are JSON `error` strings.
 
 **POST /share-target — public, body ignored, outside /api.** Always 303 to
 `/?share_error=no_worker`; no payload is read or saved. This is the network

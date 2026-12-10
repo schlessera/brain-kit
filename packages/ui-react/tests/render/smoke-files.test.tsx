@@ -57,6 +57,7 @@ test.each([
       },
     });
     const root = createBrainUiRoot({
+      config: { backendUrl: "https://ithaca.example" },
       storage: null,
       request: async (url, init) => {
         if (url.includes("/files/resolve")) return Response.json({ ancestors: [] });
@@ -68,7 +69,10 @@ test.each([
           });
         }
         return path.endsWith(".md")
-          ? Response.json({ error: "file_too_large", size }, { status: 413 })
+          ? Response.json(
+              { error: "file_too_large", size, mtime: Date.parse("2026-07-12T00:00:00Z") },
+              { status: 413 },
+            )
           : Response.json({ path, kind: "binary", mime, size, mtime: 0 });
       },
     });
@@ -84,7 +88,7 @@ test.each([
       expect(view.queryByText("Too large to preview here.")).toBeNull();
       expect(view.container.querySelector("img")).toBeNull();
       const download = view.getByRole("link", { name: "Download" });
-      expect(download.getAttribute("href")).toBe(rawUrl);
+      expect(download.getAttribute("href")).toBe(`https://ithaca.example${rawUrl}&download=1`);
       expect(download.getAttribute("download")).toBe(path);
       fireEvent.click(view.getByRole("button", { name: "Share" }));
       await waitFor(() => expect(share).toHaveBeenCalledTimes(1));

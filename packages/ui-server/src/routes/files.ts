@@ -1,6 +1,7 @@
 import type { Logger } from "@opentelemetry/api-logs";
-import { closeSync, read } from "node:fs";
+import { closeSync, fstatSync } from "node:fs";
 import { stat } from "node:fs/promises";
+import { posix } from "node:path";
 import { Hono, type Context } from "hono";
 import type { Database } from "bun:sqlite";
 import type { AppEnv } from "../app-env.js";
@@ -18,6 +19,8 @@ import {
   safeResolve,
   listDirectory,
   readFileContent,
+  readDescriptor,
+  readDescriptorBytes,
   resolveAncestors,
   resolveForRaw,
   readHtmlPreview,
@@ -56,7 +59,7 @@ const HTML_REQUEST = /\.html?$/i;
 function errorResponse(
   err: unknown,
   log?: Logger,
-): { body: { error: string; size?: number }; status: 400 | 404 | 413 | 500 } {
+): { body: { error: string; size?: number; mtime?: number }; status: 400 | 404 | 413 | 500 } {
   if (err instanceof PathEscapeError) {
     return { body: { error: "invalid_path" }, status: 400 };
   }
@@ -64,7 +67,7 @@ function errorResponse(
     return { body: { error: "not_found" }, status: 404 };
   }
   if (err instanceof TooLargeError) {
-    return { body: { error: "file_too_large", size: err.size }, status: 413 };
+    return { body: { error: "file_too_large", size: err.size, mtime: err.mtime }, status: 413 };
   }
   log?.emit({
     severityText: "ERROR",
@@ -102,6 +105,7 @@ function byteRange(
 }
 
 const RAW_CHUNK_BYTES = 64 * 1024;
+const RAW_BUFFER_LIMIT_BYTES = 10 * 1024 * 1024;
 
 /** The stream owns the anchored descriptor until EOF, a read failure or cancellation. */
 function streamDescriptor(fd: number, start: number, length: number, log?: Logger) {
@@ -114,12 +118,7 @@ function streamDescriptor(fd: number, start: number, length: number, log?: Logge
     {
       async pull(controller) {
         const bytes = new Uint8Array(Math.min(end - position, RAW_CHUNK_BYTES));
-        pending = new Promise((resolve, reject) => {
-          read(fd, bytes, 0, bytes.length, position, (error, count) => {
-            if (error) reject(error);
-            else resolve(count);
-          });
-        });
+        pending = readDescriptor(fd, bytes, 0, position);
         try {
           const count = await pending;
           if (cancelled) return;
@@ -170,10 +169,18 @@ export function finishRawFileResponse(request: Request, response: Response): Res
 
 type RawFile = Awaited<ReturnType<typeof resolveForRaw>>;
 
+function attachmentDisposition(path: string): string {
+  const filename = encodeURIComponent(posix.basename(path)).replace(
+    /['()*]/g,
+    (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+  return `attachment; filename*=UTF-8''${filename}`;
+}
+
 /**
- * For a small range, an early short read still gets one remeasurement. The
- * larger paths stream. Bun 1.4.2 preserves path-backed slices after Hono
- * rebuilds the response; a slice over an fd advertises the wrong length.
+ * Snapshot an agent-writable file within the buffer limit. Read and verify
+ * ranges within that limit before sending headers, with one remeasurement
+ * after a short read. Larger agent-writable transfers stream from the fd.
  */
 async function rawFileResponse(
   request: Request,
@@ -189,6 +196,11 @@ async function rawFileResponse(
     if (request.method === "HEAD") {
       return new Response(null, { headers: { ...headers, "Content-Length": String(size) } });
     }
+    const snapshot =
+      fd !== undefined && size <= RAW_BUFFER_LIMIT_BYTES
+        ? await readDescriptorBytes(fd, 0, size)
+        : undefined;
+    size = snapshot?.length ?? size;
     const requested = request.headers.get("Range");
     const rangeHeader = request.headers.has("If-Range") ? undefined : (requested ?? undefined);
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -199,14 +211,22 @@ async function rawFileResponse(
       let body: BodyInit;
       let total: number | "*" = size;
       let sent = length;
-      if (length === 0) {
+      if (snapshot) {
+        body = snapshot.subarray(start, start + length);
+      } else if (length === 0) {
         body = new Uint8Array();
-      } else if (length <= RAW_CHUNK_BYTES && (range || requested !== null || fd !== undefined)) {
-        const blob = fd === undefined ? Bun.file(abs) : Bun.file(fd);
-        const bytes = await blob.slice(start, start + length).bytes();
+      } else if (
+        range ? length <= RAW_BUFFER_LIMIT_BYTES : requested !== null && length <= RAW_CHUNK_BYTES
+      ) {
+        const bytes =
+          fd === undefined
+            ? await Bun.file(abs)
+                .slice(start, start + length)
+                .bytes()
+            : await readDescriptorBytes(fd, start, length);
         if (range && bytes.length < length) {
           if (attempt === 0) {
-            size = fd === undefined ? (await stat(abs)).size : Bun.file(fd).size;
+            size = fd === undefined ? (await stat(abs)).size : fstatSync(fd).size;
             continue;
           }
           if (bytes.length === 0) break;
@@ -321,7 +341,8 @@ export function createFilesRoutes(deps: FilesRouteDeps): Hono<AppEnv> {
             file,
             {
               "Content-Type": file.mime,
-              "Content-Disposition": "inline",
+              "Content-Disposition":
+                c.req.query("download") === "1" ? attachmentDisposition(path) : "inline",
               "Accept-Ranges": "bytes",
               "X-Content-Type-Options": "nosniff",
               "Content-Security-Policy":
