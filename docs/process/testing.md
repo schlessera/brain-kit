@@ -974,7 +974,9 @@ in the [CI and merge reference](../../.agents/skills/work-issue/references/ci-an
 - Keep drafts cheap and batch intermediate pushes. After cheap gates, run
   independent proof categories concurrently; the categories that run built
   packages share the run's one workspace build
-  ([shared-ci-build.md](../decisions/shared-ci-build.md)). Preserve per-browser file bounds;
+  ([shared-ci-build.md](../decisions/shared-ci-build.md)), which a pull
+  request starts after its plan and every other event with the run
+  ([early-ci-build.md](../decisions/early-ci-build.md)). Preserve per-browser file bounds;
   measure queue/elapsed time and cancellation/repeated work before adding
   shards. Different PRs never share cancellation groups. Metadata edits do not
   launch heavy proof, and every main SHA retains independent evidence.
@@ -1045,10 +1047,11 @@ download (`workspace-build`) and the receipts and diagnostics upload
 `scripts/checks/check-ci-workflows.ts`). An action is a composite of `bash` steps that
 interpolate nothing and reviewed action pins (`actionProblems`,
 `scripts/checks/check-ci-workflows.ts`). Its changes are proof-system changes.
-`heavy-feedback.yml` holds ci.yml's own `build` and category jobs, except that
-each checks out the requested head and plans it against the admitted PR base;
-a change to one of those jobs edits both files, and `bun run lint` refuses any
-other difference (`feedbackJob`, `scripts/checks/check-ci-workflows.ts`).
+`heavy-feedback.yml` holds ci.yml's own `build` and category jobs as a pull
+request runs them, except that each checks out the requested head and plans it
+against the admitted PR base; it has no copy of ci.yml's early build. A change
+to one of those jobs edits both files, and `bun run lint` refuses any other
+difference (`feedbackJob`, `scripts/checks/check-ci-workflows.ts`).
 
 Preserve cheap gates, complete affected hosted proof, focused local receipts,
 action/runtime versions, pinned offline browser image and diagnostic
