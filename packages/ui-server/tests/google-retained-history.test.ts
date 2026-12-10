@@ -109,6 +109,7 @@ interface RelayEgress {
     reason(): string | undefined;
     finish(outcome: string, reason?: string): void;
     dispatch(send: () => void): { ok: boolean };
+    pendingRecording?: () => Iterable<Promise<void>>;
   };
 }
 /** What one model request found: whether the host admitted it, its refusal reason, and the training warnings raised before and after. */
@@ -120,6 +121,11 @@ interface Inference {
   warningsAfter: number;
   /** With `withdrawBeforeDispatch`: whether the request was dispatched after its admission. */
   dispatched?: boolean;
+  /**
+   * With `withdrawBeforeDispatch`, once refused: the refusal's `google_call` lines committed by the time the relay,
+   * having waited for what the operation still records, answers it (#5612 item 22).
+   */
+  linesAtAnswer?: number;
 }
 interface Warning {
   recipient: GoogleTrainingModelRecipient;
@@ -272,6 +278,15 @@ async function hosted(options: {
           bridge.emit({ type: "session_info", sessionId, isNew: !request.sessionId });
         let refused = false;
         // As the relay asks before it forwards a model request (`startInferenceRelay`).
+        /** The refused model requests' `google_call` lines committed so far. */
+        const refusedLines = () =>
+          (
+            currentApp!.db
+              .query(
+                "SELECT COUNT(*) AS n FROM governance_events WHERE kind='google_call' AND json_extract(payload, '$.tool') = 'google_retained_history'",
+              )
+              .get() as { n: number }
+          ).n;
         const infer = async () => {
           const egress = (request.workerSandbox as { egress?: RelayEgress } | undefined)?.egress;
           const before = warnings.length;
@@ -281,17 +296,24 @@ async function hosted(options: {
             request.signal ?? new AbortController().signal,
           );
           const admitted = operation ? await operation.admit() : null;
-          let dispatched: boolean | undefined;
+          let dispatched: boolean | undefined, linesAtAnswer: number | undefined;
           if (admitted && spec.withdrawBeforeDispatch) {
             // As the relay goes on to dispatch: the owner withdraws first, and the dispatch is the last boundary.
             seedServingDb(currentApp!.db, (seeding) =>
               seeding.query("DELETE FROM google_training_confirmations").run(),
             );
             let sent = false;
+            const before = refusedLines();
             const decision = operation!.dispatch(() => {
               sent = true;
             });
             dispatched = decision.ok && sent;
+            // As the relay answers a refusal: once what the operation still records has settled (#5612 item 22).
+            if (!decision.ok) {
+              for (const pending of operation!.pendingRecording?.() ?? [])
+                await pending.catch(() => {});
+              linesAtAnswer = refusedLines() - before;
+            }
           }
           inferences.push({
             turn: index,
@@ -300,6 +322,7 @@ async function hosted(options: {
             warningsBefore: before,
             warningsAfter: warnings.length,
             ...(dispatched !== undefined ? { dispatched } : {}),
+            ...(linesAtAnswer !== undefined ? { linesAtAnswer } : {}),
           });
           try {
             operation?.finish(admitted && dispatched !== false ? "completed" : "denied");
@@ -907,6 +930,10 @@ for (const backend of ["claude", "pi"] as const) {
     expect(outcome.inferences[1]!.dispatched, `RETAINED_HOLDS_THROUGH_DISPATCH ${backend}`).toBe(
       false,
     );
+    expect(
+      outcome.inferences[1]!.linesAtAnswer,
+      `RETAINED_DISPATCH_LINE_BEFORE_ANSWER ${backend}`,
+    ).toBe(1);
   }, 90_000);
 }
 

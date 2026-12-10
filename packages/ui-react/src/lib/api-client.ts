@@ -1376,12 +1376,14 @@ export function createBrainApi(
 
     /**
      * Undo one recorded Gmail inverse of one owned chat (#4217). HTTP 200
-     * whether it ran or was refused; the answer is not checked here.
+     * whether it ran or was refused; the answer is not checked here. `signal`
+     * (#5599) cancels the request on this side only: an undo the host already
+     * received may still run.
      */
-    undoGoogleInverse: (sessionId: string, inverseId: string) =>
+    undoGoogleInverse: (sessionId: string, inverseId: string, signal?: AbortSignal) =>
       fetchJson<import("@schlessera/brain-ui-sdk/protocol").GoogleUndoResult>(
         `/sessions/${encodeURIComponent(sessionId)}/google/inverses/undo`,
-        { method: "POST", cache: "no-store", body: JSON.stringify({ inverseId }) },
+        { method: "POST", cache: "no-store", body: JSON.stringify({ inverseId }), signal },
       ),
 
     /** End one Google read grant of one owned chat; `ended: false` means it had already lapsed (#4207, #5215). */

@@ -475,7 +475,8 @@ const UNREADABLE_WORDS =
  * the card is raised with no live turn on screen and the chat marks it restored.
  * `cards` draws every call's chat card on its own, with no timeline (and none of its motion) around them.
  * `answers` is each approval or denial that reached the socket. With `hello`, the host first says its
- * protocol revision, so a host that requires every reply to name its turn (rev 3 on) is known as one.
+ * protocol revision, so a host that requires every reply to name its turn (rev 3 on) is known as one,
+ * and the `capabilities` it advertises.
  */
 function socketScene(
   input: Record<string, unknown>,
@@ -483,6 +484,7 @@ function socketScene(
   frame: Record<string, unknown> = {},
   history = false,
   hello?: number,
+  capabilities: Record<string, boolean> = {},
 ) {
   const descriptor = Object.getOwnPropertyDescriptor(globalThis, "WebSocket");
   Object.defineProperty(globalThis, "WebSocket", {
@@ -507,12 +509,12 @@ function socketScene(
   act(() => {
     socket.open();
     if (hello !== undefined)
-      socket.deliver({ type: "server_hello", protocolRev: hello, capabilities: {} });
+      socket.deliver({ type: "server_hello", protocolRev: hello, capabilities });
     if (history)
       socket.deliver({
         type: "session_history",
         sessionId: "ithaca",
-        messages: [{ role: "user", content: "Prepare the voyage home" }],
+        messages: [{ role: "user", content: "Prepare the voyage home", toolCalls: [] }],
       });
     else {
       socket.deliver({
@@ -534,6 +536,14 @@ function socketScene(
       ...frame,
     });
   });
+  if (history) {
+    // The history is a `session_history` the client takes, so the scene's chat confirms it (#5599).
+    expect(root.stores.connection.getState().lastError, "SCENE_HISTORY_NOT_DROPPED").toBeNull();
+    expect(
+      root.stores.chat.getState().buffers.ithaca?.historyConfirmed,
+      "SCENE_HISTORY_CONFIRMED",
+    ).toBe(true);
+  }
   const span = {
     spanId: "ithaca-agent",
     runId: "ithaca-run",
@@ -716,6 +726,47 @@ test("an unreadable Google approval with no turn says why its answer did not go,
   fireEvent.click(deny());
   expect(s.answers(), "UNBOUND_THEN_BOUND_DENIAL_GOES").toEqual([DENIAL]);
   expect(s.card(), "UNBOUND_THEN_SETTLED").toBeNull();
+});
+
+// #5599: a host that can announce one pending request again is asked for that request alone, so the
+// recovery replays none of the chat's history.
+test("an unreadable Google approval with no turn asks a host that offers it for that request alone, replays no history, and its next answer goes (#5599)", async () => {
+  const s = socketScene(UNREADABLE, "card", { turnId: undefined }, false, 5, {
+    approvalResend: true,
+  });
+  act(() => {
+    const chat = s.root.stores.chat.getState();
+    chat.setMessages("ithaca", activeChat(chat).messages);
+  });
+  const frames = () => s.socket.sent.map((frame) => JSON.parse(frame) as ClientMessage);
+  const asked = (type: ClientMessage["type"]) => frames().filter((frame) => frame.type === type);
+  const deny = () => within(s.card()!).getByRole("button", { name: "Don't allow" });
+  const unsent = () => s.card()?.querySelector("[data-google-unreadable-unsent]") ?? null;
+  const resumes = asked("session_resume").length;
+  fireEvent.click(deny());
+  expect(s.answers(), "UNBOUND_RESEND_DENIAL_NOT_SENT").toEqual([]);
+  expect(unsent(), "UNBOUND_RESEND_CARD_SAYS_WHY").not.toBeNull();
+  await act(async () => {});
+  expect(asked("session_resume").length - resumes, "UNBOUND_REPLAYS_NO_HISTORY").toBe(0);
+  expect(asked("approval_resend"), "UNBOUND_ASKS_FOR_THE_REQUEST").toEqual([
+    { type: "approval_resend", sessionId: "ithaca", toolUseId: "google-card" },
+  ]);
+  // The host announces the pending request again, with its turn.
+  act(() =>
+    s.socket.deliver({
+      type: "tool_approval_request",
+      sessionId: "ithaca",
+      turnId: "turn-ithaca",
+      toolUseId: "google-card",
+      toolName: "brain_google_gmail_modify",
+      input: UNREADABLE,
+      kind: "google",
+    }),
+  );
+  expect(unsent(), "UNBOUND_RESEND_CLEARED_BY_ANNOUNCEMENT").toBeNull();
+  fireEvent.click(deny());
+  expect(s.answers(), "UNBOUND_RESEND_THEN_BOUND_DENIAL_GOES").toEqual([DENIAL]);
+  expect(s.card(), "UNBOUND_RESEND_THEN_SETTLED").toBeNull();
 });
 
 // #5478: the socket keeps a Google approval it cannot read, and only that, for its refusal.

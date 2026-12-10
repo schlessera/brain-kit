@@ -367,6 +367,81 @@ describe("GoogleUndoScope: one undo at a time across both lists (#4217)", () => 
     expect(document.activeElement, "UNDO_FOCUS_LEFT_NOT_PULLED_BACK").toBe(document.body);
   });
 
+  test("when a later listing drops a focused Undo's entry, focus moves to its row's words (#5599)", async () => {
+    // Where focus is, in short: an Undo's name, or the marks of the element holding it.
+    const focus = () => {
+      const el = document.activeElement;
+      if (!el || el === document.body) return "page";
+      return (
+        el.getAttribute("aria-label") ??
+        [...el.attributes]
+          .map((attribute) => attribute.name)
+          .filter((name) => name.startsWith("data-"))
+          .join(" ")
+      );
+    };
+    const view = (listed: boolean) => (
+      <GoogleUndoScope>
+        <GoogleJournalCalls
+          calls={[listed ? REVERSIBLE : { ...REVERSIBLE, undo: undefined }]}
+          onUndo={noop}
+        />
+        <ul>
+          <li>{receipt({ ...(listed ? { undo: live("inv-escalated") } : {}), onUndo: noop })}</li>
+        </ul>
+        <button type="button" data-elsewhere="">
+          Elsewhere
+        </button>
+      </GoogleUndoScope>
+    );
+    for (const [name, undo, words] of [
+      ["reversible", LABEL, "data-google-journal-row"],
+      ["receipt", DRAFT_SAVE, "data-google-outward-row"],
+    ] as const) {
+      await render(view(true));
+      expect(
+        document.querySelector(`[${words}]`)!.getAttribute("tabindex"),
+        `ROW_WORDS_NOT_FOCUSABLE_UNTIL_NEEDED ${name}`,
+      ).toBeNull();
+      await act(async () => control(undo).focus());
+      expect(focus(), `UNDO_DROPPED_FOCUS_ON_UNDO ${name}`).toBe(undo);
+      await render(view(false));
+      const row = document.querySelector<HTMLElement>(`[${words}]`)!;
+      expect(document.querySelectorAll("[data-google-undo]"), `UNDO_DROPPED ${name}`).toHaveLength(
+        0,
+      );
+      expect(focus(), `UNDO_DROPPED_FOCUS_MOVES_TO_ROW ${name}`).toBe(
+        `${words} data-google-row-words`,
+      );
+      expect(row.getAttribute("tabindex"), "a focus target, never a tab stop").toBe("-1");
+      await act(async () => document.querySelector<HTMLElement>("[data-elsewhere]")!.focus());
+      expect(
+        row.getAttribute("tabindex"),
+        `ROW_WORDS_FOCUSABLE_ONLY_WHILE_FOCUSED ${name}`,
+      ).toBeNull();
+      await act(async () => root!.unmount());
+      root = undefined;
+    }
+    // Focus the owner moves elsewhere as the entry is dropped stays there, before its blur is even settled.
+    await render(view(true));
+    await act(async () => control(LABEL).focus());
+    const elsewhere = document.querySelector<HTMLElement>("[data-elsewhere]")!;
+    act(() => {
+      elsewhere.focus();
+      root!.render(view(false));
+    });
+    // Whatever the control left queued has run.
+    await act(async () => {});
+    expect(focus(), "UNDO_DROPPED_FOCUS_ELSEWHERE_STAYS").toBe("data-elsewhere");
+    await act(async () => root!.unmount());
+    root = undefined;
+    // An Undo that never held focus moves nothing when its entry is dropped.
+    await render(view(true));
+    expect(focus(), "UNDO_DROPPED_UNFOCUSED_BEFORE").toBe("page");
+    await render(view(false));
+    expect(focus(), "UNDO_DROPPED_UNFOCUSED_MOVES_NOTHING").toBe("page");
+  });
+
   test("a control outside any scope holds only itself and calls the host once", async () => {
     const { onUndo } = undoHost();
     await render(

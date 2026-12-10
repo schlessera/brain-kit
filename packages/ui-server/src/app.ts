@@ -1898,6 +1898,9 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
           profile: null,
         });
       },
+      // Why a read behind the check failed (#5612 item 20), once per chat and read while that pair is among the
+      // 4,096 most recent in this process (review F2).
+      record: (event) => activity.governanceWrites.record(event),
       report: (body) => brainLog.emit({ severityText: "WARN", body }),
     });
     const safetyHistory = new SafetyHistory(
@@ -2004,15 +2007,16 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       googleNoteGuard,
       googleHistory,
       // Per account (#5547): one the chat's marker names, or without one the policy's.
-      googleVoiceConfirmed: (providerId, named) => {
+      googleVoiceConfirmed: (providerId, named, failed) => {
         let account: string | null | undefined = named;
         if (account === undefined)
           try {
             account = governancePolicyReaderFor(config.brainPath).load().policy.google?.account;
-          } catch {
+          } catch (error) {
+            failed?.(error);
             account = null;
           }
-        return googleVoiceConfirmed(googleTraining, googleBrain, providerId, account);
+        return googleVoiceConfirmed(googleTraining, googleBrain, providerId, account, failed);
       },
       sessionProfiles,
       maintenance: boundary.maintenance,

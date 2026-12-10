@@ -551,6 +551,92 @@ for (const [what, fail, reason] of NEVER_LEFT)
     ]);
   });
 
+/**
+ * How a turn read's authority can stop after its answer was chosen and while the request carrying that answer waits
+ * for its token (#5612 item 15): the turn's final admission runs after the token, just before the answer leaves.
+ */
+const STOPPED_WHILE_WAITING: Array<[string, (h: ReturnType<typeof harness>) => void]> = [
+  ["the turn ended", (h) => (h.state.current = false)],
+  ["the owner's authority ended", (h) => (h.state.owner = false)],
+  ["the policy was edited", (h) => (h.state.hash = "ithaca-policy-next")],
+];
+for (const [what, stop] of STOPPED_WHILE_WAITING) {
+  test(`google card answer whose ${what.replace(/^the /, "")} while its request waited for its token is withheld, never sent (#5612 item 15)`, async () => {
+    const h = harness();
+    // The card is answered; the request carrying the answer is the one asking for its token after it.
+    h.state.onToken = () => {
+      if (h.cards.length === 1) {
+        h.state.onToken = undefined;
+        stop(h);
+      }
+    };
+    const result = await h.read();
+    expect(result, "TURN_READ_STOPPED_REFUSED").toMatchObject({
+      ok: false,
+      error: { code: "approval_denied", reason: "stale_authority" },
+    });
+    expect(h.answers(), "TURN_READ_STOPPED_SENDS_NO_ANSWER").toEqual([]);
+    expect(h.audits[0]?.approvals, "TURN_READ_STOPPED_AUDIT").toEqual([
+      {
+        tool: "get_thread",
+        answeredBy: "card",
+        choice: null,
+        reason: "stale_authority",
+        withheld: true,
+      },
+    ]);
+  });
+
+  test(`google answer a session grant chose, whose ${what.replace(/^the /, "")} while its request waited for its token, is withheld and its item marked (#5612 item 15)`, async () => {
+    const h = harness();
+    h.decide(async () => ({
+      behavior: "allow",
+      updatedInput: { choice: "ALLOW_ONCE" },
+      forSession: true,
+    }));
+    expect(await h.read(), "TURN_GRANT_FIRST").toMatchObject({ ok: true });
+    h.state.onToken = () => {
+      if (h.events.length === 1) {
+        h.state.onToken = undefined;
+        stop(h);
+      }
+    };
+    expect(await h.read(), "TURN_GRANT_STOPPED_REFUSED").toMatchObject({ ok: false });
+    expect(h.answers(), "TURN_GRANT_STOPPED_ONLY_CARD_ANSWER_SENT").toHaveLength(1);
+    const shown = h.events[0]!;
+    const withheld = { ...shown, withheld: { reason: "stale_authority" } };
+    expect(h.events, "TURN_GRANT_STOPPED_FRAME").toEqual([shown, withheld]);
+    expect(h.audits[1]?.approvals, "TURN_GRANT_STOPPED_AUDIT").toEqual([
+      {
+        tool: "get_thread",
+        answeredBy: "grant",
+        choice: null,
+        reason: "stale_authority",
+        withheld: true,
+      },
+    ]);
+  });
+}
+
+for (const [what, fail, reason] of NEVER_LEFT)
+  test(`google card answer whose request fails before it leaves because ${what} records no choice (#5576, #5612 item 15)`, async () => {
+    const h = harness();
+    const cancel = new AbortController();
+    h.state.onToken = () => {
+      if (h.cards.length === 1) {
+        h.state.onToken = undefined;
+        fail(h, cancel);
+      }
+    };
+    expect(await h.read({ signal: cancel.signal }), "CARD_NEVER_LEFT_REFUSED").toMatchObject({
+      ok: false,
+    });
+    expect(h.answers(), "CARD_NEVER_LEFT_SENDS_NO_ANSWER").toEqual([]);
+    expect(h.audits[0]?.approvals, "CARD_NEVER_LEFT_AUDIT").toEqual([
+      { tool: "get_thread", answeredBy: "card", choice: null, reason, withheld: true },
+    ]);
+  });
+
 for (const lapse of [
   "24 hours",
   "host process",

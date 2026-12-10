@@ -26,11 +26,12 @@ import { createEffectiveSafety } from "../../governance/effective-safety.js";
 /** What one turn's bridge is built from, besides its host and turn (#2516). */
 /**
  * The turn's check for each model request that would carry its chat's history (#5547): `admit` may wait for the
- * owner's card, `holds` answers synchronously at dispatch. A reason refuses the request.
+ * owner's card, `holds` answers synchronously at dispatch. A reason refuses the request. A refusal at dispatch hands
+ * `recorded` its audit line, which never rejects, for the caller that answers the refusal to wait for (#5612 item 22).
  */
 export interface GoogleInferenceGate {
   admit(): Promise<string | null>;
-  holds(): string | null;
+  holds(recorded?: (line: Promise<void>) => void): string | null;
 }
 
 export interface MakeBridgeOptions {
