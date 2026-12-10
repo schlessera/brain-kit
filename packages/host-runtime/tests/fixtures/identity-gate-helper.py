@@ -9,7 +9,7 @@ or --unshare-pid, arms its parent-death signal and execs bubblewrap with only
 stdio and those two descriptors. It drops no identity: the separate UID is
 proven by the disposable-container qualification, not here.
 """
-import array, ctypes, json, os, signal, socket, stat, sys
+import array, ctypes, json, os, signal, socket, stat, sys, time
 
 MAX_PACKET = 65536
 libc = ctypes.CDLL(None, use_errno=True)
@@ -32,6 +32,25 @@ def receive(connection):
 def send(connection, payload, fds=()):
     control = [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", fds))] if fds else []
     connection.sendmsg([json.dumps(dict(ok=True, **payload)).encode()], control)
+
+
+def open_in_root(worker, path):
+    """Opens `path` inside the worker's root once bubblewrap has mounted it.
+
+    bubblewrap reports the sandbox child's PID before that child has mounted
+    the sandbox's roots and pivoted into them, and the coordinator asks for
+    the mounts as soon as it reads the PID. Until the pivot, the path does not
+    exist in the worker's root. Wait for it while the worker lives, within the
+    coordinator's 5-second wait for this answer (#5860).
+    """
+    deadline = time.monotonic() + 4
+    while True:
+        try:
+            return os.open("/proc/%d/root%s" % (worker, path), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        except FileNotFoundError:
+            if time.monotonic() >= deadline or not os.path.exists("/proc/%d" % worker):
+                raise
+            time.sleep(0.01)
 
 
 def children(pid):
@@ -76,7 +95,7 @@ elif operation == "mounts":
     worker = request["worker"]["pid"]
     receipts, handles = [], []
     for root in request["roots"]:
-        fd = os.open("/proc/%d/root%s" % (worker, root["path"]), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        fd = open_in_root(worker, root["path"])
         info = os.fstat(fd)
         receipts.append({"name": root["name"], "bytes": root["bytes"], "dev": info.st_dev, "ino": info.st_ino})
         handles.append(fd)
