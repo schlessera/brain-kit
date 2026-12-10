@@ -978,6 +978,11 @@ describe("gemini provider — Google Search grounding (#5789)", () => {
     stub(groundedAnswer(false));
     const result = await geminiProvider.generate(NB3, { prompt: "x", search: true }, "k");
     expect(result.grounding?.searches, "GEMINI_SEARCHES_UNKNOWN").toBeNull();
+    for (const reported of [[], [{ type: "google_search" }], [{ type: "other", count: 2 }]]) {
+      stub({ ...groundedAnswer(false), usage: { grounding_tool_count: reported } });
+      const r = await geminiProvider.generate(NB3, { prompt: "x", search: true }, "k");
+      expect(r.grounding?.searches, `GEMINI_SEARCHES_EMPTY_${JSON.stringify(reported)}`).toBeNull();
+    }
   });
 
   test("a direct caller is refused grounding where there is none, before any request", async () => {

@@ -132,7 +132,9 @@ export function decodePngAlpha(png: Uint8Array): {
       let a = 255;
       if (colorType === 6 || colorType === 4) {
         const value = sample(row, first + channels - 1);
-        a = depth === 16 ? value >> 8 : value;
+        // Only a zero sample is fully transparent: a 16-bit alpha below 256
+        // keeps a non-zero 8-bit value instead of truncating to 0.
+        a = depth === 16 ? (value === 0 ? 0 : Math.max(1, value >> 8)) : value;
       } else if (colorType === 3) {
         const index = sample(row, first);
         a = trns && index < trns.length ? trns[index] : 255;

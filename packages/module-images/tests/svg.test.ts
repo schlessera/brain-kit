@@ -20,6 +20,15 @@ const fontFace = (source: string) =>
   `@font-face { font-family: 'Montserrat'; font-weight: 800; src: ${source}; }`;
 
 describe("staticSvgProblem admits an embedded font and nothing else new (#5784)", () => {
+  test("a font rule spanning attributes cannot hide a handler from the check", () => {
+    const spanning =
+      `<svg xmlns="http://www.w3.org/2000/svg"><g class="@font-face{src:url(data:font/woff2;base64,${FONT_B64})" ` +
+      `onload="alert(1)" data-x="}"/></svg>`;
+    expect(staticSvgProblem(spanning), "SVG_FONT_RULE_HIDES_NOTHING").toBe(
+      "it contains an event-handler attribute",
+    );
+  });
+
   test("an @font-face whose source is a data: font passes", () => {
     expect(
       staticSvgProblem(svg(fontFace(`url(data:font/woff2;base64,${FONT_B64}) format('woff2')`))),

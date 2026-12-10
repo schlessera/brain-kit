@@ -201,6 +201,7 @@ describe("brain image — what it reports without spending", () => {
     const r = report();
     expect(Object.keys(r).sort()).toEqual([
       "estimatedCostUsd",
+      "grounding",
       "model",
       "output",
       "provider",
@@ -1186,6 +1187,15 @@ describe("brain image upscale (#5785)", () => {
     expect(readFileSync(join(root, "photos", "crew-2k.png"), "utf8")).toBe("upscaled-2");
   });
 
+  test("two inputs that would write one file are refused before any request", async () => {
+    writeFileSync(join(root, "photos", "ithaca.jpg"), jpeg(1024, 1024));
+    expect(await run(["upscale", "--ref", "photos/ithaca.png", "--ref", "photos/ithaca.jpg"])).toBe(
+      1,
+    );
+    expect(calls, "IMAGE_UPSCALE_SAME_OUTPUT").toHaveLength(0);
+    expect(out.join("\n")).toMatch(/would both be written to photos\/ithaca-2k\.png/);
+  });
+
   test("a dry run reports the token-table price and the outputs, and sends nothing", async () => {
     expect(
       await run(["upscale", "--ref", "photos/ithaca.png", "--ref", "photos/crew.png", "--dry-run"]),
@@ -1380,6 +1390,15 @@ describe("brain image — --search (#5789)", () => {
     counted = false;
     expect(await run(["x", "--search", "--out", "w.png"])).toBe(0);
     expect(report().grounding, "IMAGE_GROUNDING_UNKNOWN").toMatchObject({
+      searches: null,
+      costUsd: null,
+    });
+  });
+
+  test("a dry run leaves the searches out of its price, and says so", async () => {
+    expect(await run(["x", "--search", "--dry-run"])).toBe(0);
+    expect(calls).toHaveLength(0);
+    expect(report().grounding, "IMAGE_GROUNDING_DRY_RUN").toEqual({
       searches: null,
       costUsd: null,
     });

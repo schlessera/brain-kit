@@ -61,12 +61,12 @@ describe("decodePngAlpha reads every colour type and filter (#5786)", () => {
     expect([...decoded.alpha], "PNG_ALPHA_RGBA_FILTERS").toEqual(alphas.flat());
   });
 
-  test("gray+alpha at 16 bits keeps the high byte", () => {
-    const row = new Uint8Array([0, 0, 0x00, 0x10, 0xff, 0xff, 0xab, 0xcd]);
+  test("gray+alpha at 16 bits keeps the high byte, and only a zero alpha is transparent", () => {
+    const row = new Uint8Array([0, 0, 0x00, 0x10, 0xff, 0xff, 0xab, 0xcd, 0x12, 0x34, 0, 0]);
     const decoded = decodePngAlpha(
-      pixelPng({ width: 2, height: 1, colorType: 4, depth: 16, rows: [row], bpp: 4 }),
+      pixelPng({ width: 3, height: 1, colorType: 4, depth: 16, rows: [row], bpp: 4 }),
     );
-    expect([...decoded.alpha], "PNG_ALPHA_GRAY16").toEqual([0x00, 0xab]);
+    expect([...decoded.alpha], "PNG_ALPHA_GRAY16").toEqual([0x01, 0xab, 0x00]);
   });
 
   test("a 2-bit palette takes its alpha from tRNS, and indices past it are opaque", () => {

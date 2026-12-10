@@ -29,7 +29,10 @@ interface Call {
 }
 
 /** A Files API and Interactions stand-in that records every request. */
-function files(states: string[] = ["PROCESSING", "ACTIVE"], opts: { noUploadUrl?: boolean } = {}) {
+function files(
+  states: string[] = ["PROCESSING", "ACTIVE"],
+  opts: { noUploadUrl?: boolean; deleteStatus?: number } = {},
+) {
   const calls: Call[] = [];
   let polls = 0;
   const send = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -52,7 +55,9 @@ function files(states: string[] = ["PROCESSING", "ACTIVE"], opts: { noUploadUrl?
         uri: `${BASE}/files/harbour1`,
       });
     }
-    if (url === `${BASE}/files/harbour1` && method === "DELETE") return Response.json({});
+    if (url === `${BASE}/files/harbour1` && method === "DELETE") {
+      return Response.json({}, { status: opts.deleteStatus ?? 200 });
+    }
     if (url === `${BASE}/interactions`) {
       return Response.json({
         steps: [
@@ -86,7 +91,7 @@ describe("uploadVideo: the Files API lifecycle (#5790)", () => {
       method: "GET",
       url: `${BASE}/files/harbour1`,
     });
-    await uploaded.remove();
+    expect(await uploaded.remove(), "VIDEO_UPLOAD_REMOVED").toBeNull();
     expect(calls.at(-1), "VIDEO_UPLOAD_DELETED").toMatchObject({
       method: "DELETE",
       url: `${BASE}/files/harbour1`,
@@ -159,6 +164,36 @@ describe("gemini provider — video references (#5790)", () => {
     );
     expect(order.at(-1), "VIDEO_DELETED_AFTER_CALL").toBe("DELETE /files/harbour1");
     expect(interaction(calls)).toBeDefined();
+  });
+
+  test("clips share one inline budget: the one past it is uploaded", async () => {
+    const calls = install(files());
+    const half = Math.floor(INLINE_VIDEO_MAX_BYTES / 2) + 1;
+    await geminiProvider.generate(
+      NB3,
+      { prompt: "a poster of these", references: [clip(half), clip(half)] },
+      "k",
+    );
+    const input = JSON.parse(bodies[0]).input;
+    expect(input[1], "VIDEO_INLINE_FIRST").toHaveProperty("data");
+    expect(input[2], "VIDEO_UPLOADED_PAST_BUDGET").toEqual({
+      type: "video",
+      mime_type: "video/webm",
+      uri: `${BASE}/files/harbour1`,
+    });
+    expect(calls.at(-1)).toMatchObject({ method: "DELETE" });
+  });
+
+  test("a clip Google did not delete is named in the note", async () => {
+    install(files(undefined, { deleteStatus: 500 }));
+    const result = await geminiProvider.generate(
+      NB3,
+      { prompt: "a poster of this", references: [clip(INLINE_VIDEO_MAX_BYTES + 1)] },
+      "k",
+    );
+    expect(result.note, "VIDEO_RETAINED_NAMED").toMatch(
+      /files\/harbour1 was not deleted \(500\).*48 hours/,
+    );
   });
 
   test("a clip on Pro, with SVG or with a mask, and on OpenAI, is refused before any request", async () => {

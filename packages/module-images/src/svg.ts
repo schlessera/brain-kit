@@ -21,9 +21,9 @@
  *   such an SVG carries its web font once the module has embedded it;
  * - a PNG, JPEG or WebP `data:` raster as the `href` of an `<image>`, which
  *   is how such an SVG carries a painted layer (seen live).
- * Each is checked whole and then left out of the scan. A remote font, an
- * embedded SVG, a raster anywhere else and every other `url()` are still
- * refused.
+ * Each admitted source is checked whole, and only it is left out of the
+ * scan: the text around it is still scanned. A remote font, an embedded SVG,
+ * a raster anywhere else and every other `url()` are still refused.
  */
 
 /** What makes an SVG not static, each with the reason shown to the user. */
@@ -52,14 +52,18 @@ const DATA_FONT_SOURCE =
   /url\(\s*(['"]?)data:font\/(?:woff2|woff|ttf|otf);base64,[A-Za-z0-9+/]+={0,2}\1\s*\)/gi;
 
 /**
- * `text` without its `@font-face` rules whose every source is an inline font.
- * A rule with any other `url()`, or with none, stays in to be scanned.
+ * `text` with the sources of each `@font-face` rule whose every source is an
+ * inline font read as local fonts. The rest of the rule stays in the scan, so
+ * a rule that spans attributes hides nothing; a rule with any other `url()`,
+ * or with none, stays in whole.
  */
 function withoutEmbeddedFonts(text: string): string {
   return text.replace(/@font-face\s*\{[^{}<>]*\}/gi, (rule) => {
     const sources = rule.match(DATA_FONT_SOURCE)?.length ?? 0;
     const urls = rule.match(/url\(/gi)?.length ?? 0;
-    return sources > 0 && sources === urls ? "" : rule;
+    return sources > 0 && sources === urls
+      ? rule.replace(DATA_FONT_SOURCE, "local(embedded)")
+      : rule;
   });
 }
 

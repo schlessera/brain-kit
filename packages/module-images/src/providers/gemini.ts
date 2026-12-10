@@ -339,13 +339,20 @@ export const geminiProvider: Provider = {
         );
       }
     }
-    // A clip over the inline limit is uploaded just before the call (#5790).
-    const part = (ref: ImageInput): Record<string | symbol, unknown> =>
+    // Clips go inline while together they fit the inline budget; the rest
+    // are uploaded just before the call (#5790).
+    let budget = INLINE_VIDEO_MAX_BYTES;
+    const inline = (req.references ?? []).map((ref) => {
+      if (!isVideo(ref) || ref.data.byteLength > budget) return false;
+      budget -= ref.data.byteLength;
+      return true;
+    });
+    const part = (ref: ImageInput, i: number): Record<string | symbol, unknown> =>
       !isVideo(ref)
         ? image(ref)
-        : ref.data.byteLength > INLINE_VIDEO_MAX_BYTES
-          ? { type: "video", mime_type: ref.mime, [TO_UPLOAD]: ref }
-          : { type: "video", mime_type: ref.mime, data: Buffer.from(ref.data).toString("base64") };
+        : inline[i]
+          ? { type: "video", mime_type: ref.mime, data: Buffer.from(ref.data).toString("base64") }
+          : { type: "video", mime_type: ref.mime, [TO_UPLOAD]: ref };
     const image = (ref: ImageInput, referenceType?: "base_image" | "mask") => ({
       type: "image",
       mime_type: ref.mime,
@@ -380,7 +387,10 @@ export const geminiProvider: Provider = {
               { type: "text", text: `${MARKUP_INSTRUCTION}\n\n${req.prompt}` },
               ...rest.map((ref) => image(ref)),
             ]
-          : [{ type: "text", text: req.prompt }, ...(req.references ?? []).map((ref) => part(ref))];
+          : [
+              { type: "text", text: req.prompt },
+              ...(req.references ?? []).map((ref, i) => part(ref, i)),
+            ];
 
     // Routing refuses these; a direct caller must not get an opaque image, or
     // a 400 from the API, for a transparency it asked for (#5780).
@@ -449,6 +459,7 @@ export const geminiProvider: Provider = {
     // Without the key, the host's metered relay adds it (#1673).
     const send = providerRelayFetch("gemini", "GEMINI_API_KEY") ?? fetch;
     const uploads: UploadedVideo[] = [];
+    const retained: string[] = [];
     let res: Awaited<ReturnType<typeof providerCall>>;
     try {
       for (const block of input as Record<string | symbol, unknown>[]) {
@@ -461,8 +472,11 @@ export const geminiProvider: Provider = {
       }
       res = await sendInteraction();
     } finally {
-      // Nothing this call uploaded outlives it.
-      for (const uploaded of uploads) await uploaded.remove();
+      // Nothing this call uploaded outlives it, or the note says what did.
+      for (const uploaded of uploads) {
+        const left = await uploaded.remove();
+        if (left) retained.push(left);
+      }
     }
     async function sendInteraction() {
       return providerCall("Gemini", send, `${resolveEnv().geminiBaseUrl}/interactions`, {
@@ -526,6 +540,7 @@ export const geminiProvider: Provider = {
       mime: image.mime_type ?? "image/jpeg",
     }));
     const notes = text ? [text] : [];
+    notes.push(...retained);
     for (const image of decoded) {
       if (image.mime !== "image/svg+xml") continue;
       const checked = await staticLayeredSvg(image.data);
@@ -608,10 +623,13 @@ function grounding(body: InteractionResponse): Grounding {
   const counts =
     (body.usage?.grounding_tool_count as { type?: unknown; count?: unknown }[] | undefined) ??
     undefined;
-  const searches = Array.isArray(counts)
-    ? counts
-        .filter((c) => c?.type === "google_search" && typeof c.count === "number")
-        .reduce((sum, c) => sum + (c.count as number), 0)
+  // Only a reported count prices the searches; an empty or malformed report
+  // leaves them unknown, never zero.
+  const reported = Array.isArray(counts)
+    ? counts.filter((c) => c?.type === "google_search" && typeof c.count === "number")
+    : [];
+  const searches = reported.length
+    ? reported.reduce((sum, c) => sum + (c.count as number), 0)
     : null;
   return { queries, searches, suggestions, suggestionsHtml };
 }

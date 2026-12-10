@@ -416,6 +416,17 @@ async function runUpscale(
     }
     return upscaleOutputName(rel, tier);
   });
+  // Two inputs with one stem in one folder would otherwise write one file.
+  const firstFor = new Map<string, string>();
+  for (const [i, rel] of outputs.entries()) {
+    const earlier = firstFor.get(rel);
+    if (earlier !== undefined) {
+      return refuse(
+        `${earlier} and ${refs[i]} would both be written to ${rel}; upscale them in separate runs.`,
+      );
+    }
+    firstFor.set(rel, refs[i]);
+  }
   for (const rel of outputs) {
     const abs = resolveWritable(ctx.root, rel);
     if (!abs) return refuse(`Output path is not inside the brain: ${rel}`);
@@ -779,6 +790,8 @@ export const imageCommand: CommandModule<ImagesConfig> = {
         provider: model.provider,
         model: model.id,
         estimatedCostUsd,
+        // The searches are not known until the call; the estimate leaves them out.
+        grounding: request.search ? { searches: null, costUsd: null } : null,
         reason: decision.reason,
       };
       if (ctx.json) console.log(JSON.stringify(payload, null, 2));
@@ -794,7 +807,8 @@ export const imageCommand: CommandModule<ImagesConfig> = {
                 ? "cost unknown — pass --size or --aspect (and a quality other than auto) to price it"
                 : price(estimatedCostUsd);
         console.log(`Would use ${describe(decision)}`);
-        console.log(`Would write ${payload.output} (${cost})`);
+        const grounded = request.search ? ", excluding Google Search grounding" : "";
+        console.log(`Would write ${payload.output} (${cost}${grounded})`);
       }
       return 0;
     }

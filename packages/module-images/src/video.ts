@@ -27,8 +27,9 @@ export const VIDEO_MIME_BY_EXTENSION: Readonly<Record<string, string>> = {
 };
 
 /**
- * The largest clip sent inline. Base64 grows it by a third, and an inline
- * request stays well under the API's 20 MB request ceiling.
+ * The most clip bytes sent inline in one request, all clips together. Base64
+ * grows them by a third, and an inline request stays well under the API's
+ * 20 MB request ceiling; a clip past the budget is uploaded instead.
  */
 export const INLINE_VIDEO_MAX_BYTES = 12 * 1024 * 1024;
 
@@ -51,7 +52,8 @@ interface GeminiFile {
 /** A clip uploaded for one call: its URI to send, and the way to delete it. */
 export interface UploadedVideo {
   uri: string;
-  remove: () => Promise<void>;
+  /** Deletes the clip: null once deleted, or what was left at Google. */
+  remove: () => Promise<string | null>;
 }
 
 function fail(message: string): never {
@@ -107,11 +109,18 @@ export async function uploadVideo(
   const name = file.name;
   if (!name || !/^files\/[a-z0-9-]{1,64}$/.test(name)) fail("the upload returned no file name");
 
-  const remove = async () => {
+  // Null once deleted, or what is left at Google: it deletes an uploaded file
+  // by itself after 48 hours.
+  const remove = async (): Promise<string | null> => {
+    const left = `the uploaded clip ${name} was not deleted`;
     try {
-      await step(`${baseUrl}/${name}`, { method: "DELETE", headers: { "x-goog-api-key": apiKey } });
+      const res = await step(`${baseUrl}/${name}`, {
+        method: "DELETE",
+        headers: { "x-goog-api-key": apiKey },
+      });
+      return res.ok ? null : `${left} (${res.status}); Google deletes it after 48 hours`;
     } catch {
-      // Google deletes an uploaded file by itself after 48 hours.
+      return `${left}; Google deletes it after 48 hours`;
     }
   };
   try {
