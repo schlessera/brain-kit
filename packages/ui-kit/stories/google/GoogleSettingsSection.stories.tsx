@@ -325,7 +325,9 @@ export const UnavailableNarrow = Unavailable.extend({ ...narrow });
  * A disconnect kept on this host (#5571; #5599 item 36), as Settings reads it
  * after a restart: it began on Saturday and didn't finish, because Google
  * didn't take the revocation, so the host names the manual step. Disconnect…
- * finishes it.
+ * finishes it. The chip says Disconnected, not Unavailable: it describes this
+ * host, and the record under it says the disconnect didn't finish (#5599
+ * item 44).
  */
 export const DisconnectUnfinished = meta.story({
   ...desktop,
@@ -337,6 +339,15 @@ export const DisconnectUnfinished = meta.story({
   play: async (context) => {
     await holdsTogether(context, { controls: 1 });
     const root = drawn(context.canvasElement);
+    await expect(
+      section(context.canvasElement).getByText("Disconnected"),
+      "the chip names the owner's disconnect",
+    ).toBeTruthy();
+    await expect(root.textContent, "no Unavailable is drawn").not.toContain("Unavailable");
+    await expect(
+      root.querySelector("[data-google-unavailable='disconnected']"),
+      "the host's own detail and reason stay",
+    ).not.toBeNull();
     const record = root.querySelector<HTMLElement>("[data-google-disconnect-record]");
     await expect(record, "the kept disconnect is drawn").not.toBeNull();
     await expect(record).toHaveAttribute("data-google-disconnect-record", "started");

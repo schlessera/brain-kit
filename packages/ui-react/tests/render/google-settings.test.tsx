@@ -241,7 +241,7 @@ const flush = () =>
     for (let i = 0; i < 6; i++) await new Promise((done) => setTimeout(done, 0));
   });
 
-function mount() {
+function mount(layout: "inline" | "row" = "inline") {
   const root = createBrainUiRoot({
     storage: null,
     request: async (url, init) => {
@@ -260,7 +260,7 @@ function mount() {
   roots.push(root);
   const view = render(
     <BrainUiProvider root={root}>
-      <GoogleSection active layout="inline" />
+      <GoogleSection active layout={layout} />
     </BrainUiProvider>,
   );
   const $ = <T extends HTMLElement = HTMLElement>(
@@ -297,6 +297,48 @@ const FIRST_READS = [
 ];
 
 describe("the section's read", () => {
+  test("the phone row says Disconnected after the owner's disconnect, whatever its kept record's phase, and Unavailable for any other reason (#5599 item 44)", async () => {
+    const at = new Date(2026, 6, 11, 9, 14).toISOString();
+    for (const [reason, disconnect, words, label] of [
+      [
+        "disconnected",
+        { phase: "started", cause: "revocation_failed", at, manualStep: null },
+        "Disconnected",
+        "GOOGLE_ROW_DISCONNECTED_STARTED",
+      ],
+      [
+        "disconnected",
+        { phase: "ended", cause: null, at, manualStep: null },
+        "Disconnected",
+        "GOOGLE_ROW_DISCONNECTED_ENDED",
+      ],
+      [
+        "disconnected",
+        { phase: null, cause: "record_unreadable", at: null, manualStep: null },
+        "Disconnected",
+        "GOOGLE_ROW_DISCONNECTED_UNREADABLE",
+      ],
+      ["token_key_mismatch", null, "Unavailable", "GOOGLE_ROW_UNAVAILABLE"],
+    ] as const) {
+      answer("GET /api/google/status", () => ({
+        body: status({
+          state: "unavailable",
+          reason,
+          detail: "Google is closed on this host.",
+          disconnect: disconnect && { ...disconnect },
+        }),
+      }));
+      const s = mount("row");
+      await flush();
+      const text = s.view.container.textContent ?? "";
+      expect([text.includes("Disconnected"), text.includes("Unavailable")], label).toEqual([
+        words === "Disconnected",
+        words === "Unavailable",
+      ]);
+      cleanup();
+    }
+  });
+
   test("draws the account, its grant, the endpoints and the policy from the status read", async () => {
     const s = mount();
     await flush();
@@ -549,6 +591,135 @@ describe("the section's read", () => {
       "Doesn't offer 2 tools Brain uses: get_draft, send_message. The calls that need them fail.",
     ]);
     expect(s.$("[data-google-endpoint-state]").textContent).toBe("Answering · checked 18:30");
+  });
+
+  test("Check again announces what it found: tools an endpoint no longer offers, counted, ahead of the one endpoint that changed and what it does now, nothing changed, or how many changed, counting endpoints shown or no longer shown and tools offered again (#5599 item 45)", async () => {
+    const gmail = (state: string, missingTools: string[] | null = null) => ({
+      service: "gmail",
+      url: "https://gmailmcp.googleapis.com/mcp/v1",
+      state,
+      reason: state === "answered" ? null : "http_503",
+      missingTools,
+      checkedAt: new Date(NOW).toISOString(),
+    });
+    const calendarAt = (state: string, missingTools: string[] | null = null) => ({
+      service: "calendar",
+      url: "https://calendarmcp.googleapis.com/mcp/v1",
+      state,
+      reason: state === "answered" ? null : "http_403",
+      missingTools,
+      checkedAt: new Date(NOW).toISOString(),
+    });
+    const calendar = calendarAt("refused");
+    const s = mount();
+    await flush();
+    const said = () => s.$("[data-google-settings-container] > p[role='status']").textContent;
+    // The status read shows Gmail unchecked: the check finds it answering.
+    for (const [endpoints, words, label] of [
+      [
+        [gmail("answered")],
+        "Checked Google's endpoints: Gmail answers now.",
+        "CHECK_SAYS_ENDPOINT_CHANGED",
+      ],
+      [
+        [gmail("answered")],
+        "Checked Google's endpoints: nothing changed.",
+        "CHECK_SAYS_NOTHING_CHANGED",
+      ],
+      [
+        [gmail("not_answered")],
+        "Checked Google's endpoints: Gmail doesn't answer now.",
+        "CHECK_SAYS_ENDPOINT_STOPPED",
+      ],
+      [
+        [gmail("answered"), calendar],
+        "Checked Google's endpoints: 2 of them changed.",
+        "CHECK_SAYS_HOW_MANY_CHANGED",
+      ],
+      // No state changed: the missing tools are what the check found.
+      [
+        [gmail("answered", ["get_draft", "send_message"]), calendar],
+        "Checked Google's endpoints: Gmail doesn't offer 2 tools Brain uses.",
+        "CHECK_SAYS_MISSING_TOOLS",
+      ],
+      [
+        [gmail("answered", ["get_draft"]), calendar],
+        "Checked Google's endpoints: Gmail doesn't offer a tool Brain uses.",
+        "CHECK_SAYS_ONE_MISSING_TOOL",
+      ],
+      // Calendar changed too, and lacks a tool: the missing tools come first, counted by endpoint.
+      [
+        [gmail("answered", ["get_draft"]), calendarAt("answered", ["list_events"])],
+        "Checked Google's endpoints: 2 of them don't offer every tool Brain uses.",
+        "CHECK_SAYS_HOW_MANY_MISS_TOOLS",
+      ],
+      // Gmail stops answering, and Calendar offers again the tool it lacked: two changes.
+      [
+        [gmail("not_answered"), calendarAt("answered", [])],
+        "Checked Google's endpoints: 2 of them changed.",
+        "CHECK_COUNTS_TOOLS_OFFERED_AGAIN",
+      ],
+      // A changed state and missing tools on one endpoint: the missing tools, which say it answered.
+      [
+        [gmail("answered", ["get_draft", "send_message"]), calendarAt("answered", [])],
+        "Checked Google's endpoints: Gmail doesn't offer 2 tools Brain uses.",
+        "CHECK_SAYS_MISSING_TOOLS_AHEAD_OF_CHANGE",
+      ],
+      // Gmail offers every tool again, and nothing else changed: that is what the check found.
+      [
+        [gmail("answered", []), calendarAt("answered", null)],
+        "Checked Google's endpoints: Gmail offers every tool Brain uses now.",
+        "CHECK_SAYS_EVERY_TOOL_OFFERED_AGAIN",
+      ],
+      // Only an answered endpoint's catalog says which tools it lacks.
+      [
+        [gmail("refused", ["get_draft"]), calendarAt("answered", [])],
+        "Checked Google's endpoints: Gmail refuses Brain's request now.",
+        "CHECK_SAYS_MISSING_TOOLS_ONLY_WHEN_ANSWERED",
+      ],
+      // Calendar is no longer shown: a change, though every endpoint still shown is as it was.
+      [
+        [gmail("refused")],
+        "Checked Google's endpoints: Calendar isn't checked now.",
+        "CHECK_SAYS_ENDPOINT_NO_LONGER_SHOWN",
+      ],
+      [
+        [gmail("answered")],
+        "Checked Google's endpoints: Gmail answers now.",
+        "CHECK_SAYS_ENDPOINT_ANSWERS_AGAIN",
+      ],
+      // Calendar is shown again, not yet checked: a change too.
+      [
+        [gmail("answered"), calendarAt("unchecked")],
+        "Checked Google's endpoints: Calendar isn't checked now.",
+        "CHECK_SAYS_ENDPOINT_SHOWN_AGAIN",
+      ],
+      [
+        [gmail("answered"), calendarAt("unchecked")],
+        "Checked Google's endpoints: nothing changed.",
+        "CHECK_SAYS_NOTHING_CHANGED_AGAIN",
+      ],
+    ] as const) {
+      answer("POST /api/google/endpoints/check", () => ({ body: { endpoints } }));
+      await s.click(s.named("Check again"));
+      expect(said(), label).toBe(words);
+    }
+    // The same words twice in a row: the live region still changes, so they are said again.
+    const before = said();
+    answer("POST /api/google/endpoints/check", () => ({
+      body: { endpoints: [gmail("answered"), calendarAt("unchecked")] },
+    }));
+    await s.click(s.named("Check again"));
+    expect(said()?.trim(), "CHECK_SAME_WORDS_SAID_AGAIN").toBe(
+      "Checked Google's endpoints: nothing changed.",
+    );
+    expect(said(), "CHECK_SAME_WORDS_LIVE_REGION_CHANGES").not.toBe(before);
+    // Neither endpoint is shown now: two changes, not nothing.
+    answer("POST /api/google/endpoints/check", () => ({ body: { endpoints: [] } }));
+    await s.click(s.named("Check again"));
+    expect(said(), "CHECK_COUNTS_EVERY_ENDPOINT_NO_LONGER_SHOWN").toBe(
+      "Checked Google's endpoints: 2 of them changed.",
+    );
   });
 
   test("a check this screen did not start is read again until it settles, then Check again comes back (#5599 item 26)", async () => {
@@ -1085,6 +1256,38 @@ describe("disconnect", () => {
       "GOOGLE_DISCONNECT_UNRECORDED_WRITES_DRAWN",
     ).toEqual([
       "2 Gmail writes the disconnect cancelled may have reached Google. Whether Gmail made each is unknown, and none keeps an audit line.",
+    ]);
+  });
+
+  test("cancelled Gmail writes are drawn under what didn't finish when Google didn't take the revocation (#5599 item 46)", async () => {
+    answer("POST /api/google/disconnect", () => ({
+      body: {
+        ...RESULT,
+        status: "revocation_failed",
+        revocation: {
+          state: "failed",
+          reason: "network",
+          manualStep:
+            "Remove brain-kit's access by hand at https://myaccount.google.com/connections.",
+        },
+        unrecordedWrites: 1,
+      },
+    }));
+    const s = mount();
+    await flush();
+    await s.click(s.named(`Disconnect ${ODYSSEUS}…`));
+    await s.click(s.named("Continue"));
+    await s.click(s.named("Disconnect and delete 3 chats"));
+    expect(
+      s.$("[data-google-disconnect-answer]").getAttribute("data-google-disconnect-answer"),
+    ).toBe("revocation_failed");
+    expect(
+      [...s.view.container.querySelectorAll("[data-google-disconnect-retry] li")].map(
+        (li) => li.textContent,
+      ),
+      "GOOGLE_DISCONNECT_UNRECORDED_WRITES_REVOCATION_FAILED_DRAWN",
+    ).toEqual([
+      "1 Gmail write the disconnect cancelled may have reached Google. Whether Gmail made it is unknown, and it keeps no audit line.",
     ]);
   });
 
