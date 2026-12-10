@@ -14,6 +14,7 @@
  */
 
 import { DEFAULT_PREFERENCE, DRAFT_MODEL, POLICY_PREFERENCE } from "./evidence.js";
+import { hardMaskProblem } from "./hard-mask.js";
 import { isRetiredModel, retiredModelMessage } from "./retired.js";
 import {
   GEMINI_ASPECTS,
@@ -155,15 +156,30 @@ export function route(input: RoutingInput): RoutingDecision {
     };
   }
 
+  // Nano Banana 3 takes a hard mask on a base image it can edit (#5786); the
+  // OpenAI models take any mask their own checks accept. A base Nano Banana 3
+  // cannot take keeps the request on OpenAI rather than failing at the API.
   if (req.mask) {
-    const masked = byCapability(pool, (m) => m.maskInpainting);
+    const hardMaskIssue = hardMaskProblem(req.mask, req.references?.[0]);
+    const masked = byCapability(
+      pool,
+      (m) => m.maskInpainting && (m.provider !== "gemini" || hardMaskIssue === null),
+    );
     if (masked.length === 0) {
+      const onlyHardMask = pool.some((m) => m.maskInpainting) && hardMaskIssue !== null;
       return {
         kind: "impossible",
-        reason:
-          "Masked inpainting needs an OpenAI image model — Google's image API has no mask " +
-          "concept, only prompt-described edits. Set OPENAI_API_KEY, or drop the mask and " +
-          "describe the change in words.",
+        reason: onlyHardMask
+          ? `${hardMaskIssue}${
+              (req.references?.length ?? 0) === 0
+                ? ""
+                : input.pinnedModel
+                  ? " Pin an OpenAI GPT Image model instead; they take other sizes."
+                  : " The OpenAI GPT Image models take other sizes (set OPENAI_API_KEY)."
+            }`
+          : "Masked inpainting needs gemini-nano-banana-3 or an OpenAI image model — the other " +
+            "Gemini models have no mask concept, only prompt-described edits. Set GEMINI_API_KEY " +
+            "or OPENAI_API_KEY, or drop the mask and describe the change in words.",
       };
     }
     pool = masked;
@@ -190,8 +206,9 @@ export function route(input: RoutingInput): RoutingDecision {
       return {
         kind: "impossible",
         reason:
-          "Markup-guided edits need an OpenAI GPT Image 2.6 or 2.5 model — Google's image API has no " +
-          "annotation layer. Set OPENAI_API_KEY, or drop --markup and describe the change in words.",
+          "Markup-guided edits need gemini-nano-banana-3 or an OpenAI GPT Image 2.6 or 2.5 model — " +
+          "the other Gemini models take no annotation layer. Set GEMINI_API_KEY or OPENAI_API_KEY, " +
+          "or drop --markup and describe the change in words.",
       };
     }
     pool = marked;
@@ -233,6 +250,77 @@ export function route(input: RoutingInput): RoutingDecision {
     pool = capable;
   }
 
+  // A video reference is context on the models the guide lists (#5790); it is
+  // never the image a mask, markup or SVG works on.
+  if (req.references?.some((ref) => ref.mime.startsWith("video/"))) {
+    if (req.mask || req.markup || req.format === "svg") {
+      return {
+        kind: "impossible",
+        reason:
+          "A video reference is context for a new image: it takes no mask, markup or SVG. Use an image --ref for those.",
+      };
+    }
+    const watching = byCapability(pool, (m) => m.videoReferences);
+    if (watching.length === 0) {
+      const named = available.filter((m) => m.videoReferences).map((m) => m.id);
+      return {
+        kind: "impossible",
+        reason:
+          `A video --ref needs a model that takes video` +
+          `${input.pinnedModel ? ` (${input.pinnedModel} does not)` : ""}. Use ` +
+          `${named.length ? named.join(" or ") : "gemini-nano-banana-3 (set GEMINI_API_KEY)"}.`,
+      };
+    }
+    pool = watching;
+  }
+
+  // Google Search grounding is a Gemini tool, on the models that list it
+  // (#5789); a layered SVG takes no tools.
+  if (req.search) {
+    if (req.format === "svg") {
+      return {
+        kind: "impossible",
+        reason: "A layered SVG takes no Google Search grounding: drop --search, or ask for png.",
+      };
+    }
+    const grounded = byCapability(pool, (m) => m.searchTypes.length > 0);
+    if (grounded.length === 0) {
+      const named = available.filter((m) => m.searchTypes.length > 0).map((m) => m.id);
+      return {
+        kind: "impossible",
+        reason:
+          `--search grounds a Gemini image in Google Search, and no model in this request takes it` +
+          `${input.pinnedModel ? ` (${input.pinnedModel} does not)` : ""}. Use ` +
+          `${named.length ? named.join(" or ") : "gemini-nano-banana-3 (set GEMINI_API_KEY)"}, ` +
+          `or drop --search.`,
+      };
+    }
+    pool = grounded;
+  }
+
+  // A kept or continued interaction is a Gemini API feature (#5788); a layered
+  // SVG is single-turn, so it takes neither.
+  if (req.keep || req.continueFrom) {
+    const flag = req.continueFrom ? "--continue" : "--keep";
+    if (req.format === "svg") {
+      return {
+        kind: "impossible",
+        reason: `A layered SVG is single-turn: drop ${flag}, or ask for png.`,
+      };
+    }
+    const gemini = byCapability(pool, (m) => m.provider === "gemini");
+    if (gemini.length === 0) {
+      return {
+        kind: "impossible",
+        reason:
+          `${req.continueFrom ? "--continue continues" : "--keep keeps"} a Gemini interaction, and no model in this request is a Gemini model` +
+          `${input.pinnedModel ? ` (${input.pinnedModel} is not)` : ""}. Set GEMINI_API_KEY, ` +
+          `or drop ${flag}.`,
+      };
+    }
+    pool = gemini;
+  }
+
   // A thinking level is a Gemini setting, and each model takes its own set of
   // them (#5783): a stated one narrows to the models that take that level.
   if (req.thinking) {
@@ -269,13 +357,13 @@ export function route(input: RoutingInput): RoutingDecision {
     };
   }
 
-  // SVG is authored from one new rendering: the API takes it on generations
-  // only, with n 1, and documents no transparency for it (#3784).
-  if (req.format === "svg" && ((req.references?.length ?? 0) > 0 || req.mask)) {
+  // SVG takes no mask and no transparency on any model. GPT Image 2.6
+  // authors it on new images only, with n 1 (#3784); Nano Banana 3 layers a
+  // reference image too (#5784), so a --ref narrows to the models that do.
+  if (req.format === "svg" && req.mask) {
     return {
       kind: "impossible",
-      reason:
-        "SVG is authored on new images only, not edits. Drop --ref and --mask, or ask for png or webp.",
+      reason: "SVG takes no mask. Drop --mask and describe the change, or ask for png or webp.",
     };
   }
   if (req.format === "svg" && req.transparent) {
@@ -284,6 +372,19 @@ export function route(input: RoutingInput): RoutingDecision {
       reason:
         "A transparent background is documented for png and webp only, not SVG. Drop --transparent, or ask for png or webp.",
     };
+  }
+  if (req.format === "svg" && (req.references?.length ?? 0) > 0) {
+    const layering = byCapability(pool, (m) => m.svgFromReferences);
+    if (layering.length === 0) {
+      return {
+        kind: "impossible",
+        reason:
+          `An SVG from a reference image needs gemini-nano-banana-3, which layers it` +
+          `${input.pinnedModel ? ` (${input.pinnedModel} authors SVG on new images only)` : ""}. ` +
+          `Set GEMINI_API_KEY, drop --ref, or ask for png or webp.`,
+      };
+    }
+    pool = layering;
   }
   if (req.format === "svg" && (req.n ?? 1) > 1) {
     return { kind: "impossible", reason: "SVG is authored one image at a time." };
@@ -319,9 +420,9 @@ export function route(input: RoutingInput): RoutingDecision {
       return {
         kind: "impossible",
         reason:
-          `${format === "gif" ? "Animated GIF" : "SVG"} is a GPT Image 2.6 output, and no model in this request returns it` +
+          `${format === "gif" ? "Animated GIF is a GPT Image 2.6 output" : "SVG comes from Nano Banana 3 (layered) or GPT Image 2.6 (static)"}, and no model in this request returns it` +
           `${input.pinnedModel ? ` (${input.pinnedModel} does not)` : ""}. Use ` +
-          `${named.length ? named.join(" or ") : "gpt-image-2.6-sunburst or gpt-image-2.6-flare (set OPENAI_API_KEY)"}, ` +
+          `${named.length ? named.join(" or ") : format === "gif" ? "gpt-image-2.6-sunburst or gpt-image-2.6-flare (set OPENAI_API_KEY)" : "gemini-nano-banana-3 (set GEMINI_API_KEY) or gpt-image-2.6-sunburst (set OPENAI_API_KEY)"}, ` +
           `or ask for png, jpeg or webp.`,
       };
     }
@@ -481,14 +582,20 @@ export function route(input: RoutingInput): RoutingDecision {
     return {
       kind: "resolved",
       model: ordered[0],
-      reason: "only OpenAI image models accept an alpha mask",
+      reason:
+        ordered[0].provider === "gemini"
+          ? "a mask: Nano Banana 3 takes it as a hard mask (#5786)"
+          : "a mask: an OpenAI image model takes it as an alpha mask",
     };
   }
   if (req.markup) {
     return {
       kind: "resolved",
       model: ordered[0],
-      reason: "only OpenAI GPT Image 2.6 and 2.5 models take a markup layer",
+      reason:
+        ordered[0].provider === "gemini"
+          ? "a markup layer: Nano Banana 3 reads it as a second image (#5787)"
+          : "a markup layer: a GPT Image 2.6 or 2.5 model takes it as `markup`",
     };
   }
   if (req.transparent) {

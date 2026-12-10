@@ -9,7 +9,7 @@ import { buildTaxonomy } from "@schlessera/brain/module";
 
 import { imageCommand } from "../src/cli";
 import { configSchema } from "../src/module";
-import { jpeg, png, webp } from "./image-bytes";
+import { jpeg, png, rgbaMask, webp } from "./image-bytes";
 
 const SUNBURST = "gpt-image-2.6-sunburst";
 const FLARE = "gpt-image-2.6-flare";
@@ -201,6 +201,7 @@ describe("brain image — what it reports without spending", () => {
     const r = report();
     expect(Object.keys(r).sort()).toEqual([
       "estimatedCostUsd",
+      "grounding",
       "model",
       "output",
       "provider",
@@ -599,9 +600,9 @@ describe("brain image — static SVG on GPT Image 2.6 (#3784)", () => {
     });
   }
 
-  test("SVG on Gemini refuses before any request", async () => {
+  test("SVG on a Gemini model that makes none refuses before any request", async () => {
     process.env.GEMINI_API_KEY = "placeholder-never-sent";
-    expect(await run(["x", "--format", "svg", "--provider", "gemini"])).toBe(1);
+    expect(await run(["x", "--format", "svg", "--model", "gemini-3.1-flash-image"])).toBe(1);
     expect(calls).toHaveLength(0);
     expect(out.join("\n")).toMatch(/SVG/);
   });
@@ -626,8 +627,10 @@ describe("brain image — static SVG on GPT Image 2.6 (#3784)", () => {
       '<svg xmlns="http://www.w3.org/2000/svg"><image xlink:href="https://example.com/x.png"/></svg>',
     ],
     [
-      "an embedded raster",
-      '<svg xmlns="http://www.w3.org/2000/svg"><image href="data:image/png;base64,AAAA"/></svg>',
+      // A PNG, JPEG or WebP raster layer is admitted since #5784; an embedded
+      // SVG, which could carry anything, is not.
+      "an embedded SVG image",
+      '<svg xmlns="http://www.w3.org/2000/svg"><image href="data:image/svg+xml;base64,AAAA"/></svg>',
     ],
     [
       "a javascript: link",
@@ -785,7 +788,7 @@ describe("brain image — markup-guided edits (#3785)", () => {
     });
   }
 
-  test("markup on Gemini refuses before any request", async () => {
+  test("markup on a Gemini model without it refuses before any request", async () => {
     process.env.GEMINI_API_KEY = "placeholder-never-sent";
     put("ithaca.png", png(64, 64));
     put("notes.png", png(64, 64));
@@ -795,8 +798,8 @@ describe("brain image — markup-guided edits (#3785)", () => {
         "photos/ithaca.png",
         "--markup",
         "photos/notes.png",
-        "--provider",
-        "gemini",
+        "--model",
+        "gemini-3.1-flash-image",
       ),
     ).toBe(1);
     expect(calls, "IMAGE_MARKUP_GEMINI").toHaveLength(0);
@@ -901,6 +904,644 @@ describe("brain image — Nano Banana 3 is the default (#5779)", () => {
   });
 });
 
+const LAYERED_FONT = Buffer.from([0x77, 0x4f, 0x46, 0x32, 9, 9]).toString("base64");
+const LAYERED_SVG = (extra = "") =>
+  '<?xml version="1.0" encoding="UTF-8"?><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">' +
+  "<defs><style>@import url('https://fonts.googleapis.com/css2?family=Montserrat:wght@800');" +
+  ".t { font-family: 'Montserrat', sans-serif; }</style></defs>" +
+  `<g id="layer-title"><text class="t">ITHACA HARBOUR</text></g>${extra}</svg>`;
+/** Answers the Interactions call with `answer` and Google Fonts with a tiny WOFF2. */
+function serveLayered(answer: unknown) {
+  const calls: { url: string; init: RequestInit }[] = [];
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    calls.push({ url, init: init ?? {} });
+    if (url.startsWith("https://fonts.googleapis.com/")) {
+      return new Response(
+        "@font-face { font-family: 'Montserrat'; src: url(https://fonts.gstatic.com/l/font?kit=k) format('woff2'); }",
+      );
+    }
+    if (url.startsWith("https://fonts.gstatic.com/")) {
+      return new Response(Buffer.from(LAYERED_FONT, "base64"));
+    }
+    return new Response(JSON.stringify(answer), {
+      headers: { "Content-Type": "application/json" },
+    });
+  }) as typeof fetch;
+  return calls;
+}
+const layeredAnswer = (svg: string) => ({
+  steps: [
+    { type: "processing_call", content: [{ type: "text", text: "print('layering')" }] },
+    { type: "processing_result", content: [{ type: "text", text: "ok" }] },
+    {
+      type: "model_output",
+      content: [
+        { type: "image", data: Buffer.from(svg).toString("base64"), mime_type: "image/svg+xml" },
+      ],
+    },
+    { type: "thought", content: [{ type: "text", text: "checking" }] },
+    { type: "model_output", content: [{ type: "image", data: PNG_B64, mime_type: "image/png" }] },
+  ],
+  usage: { total_input_tokens: 26, total_output_tokens: 5396, total_thought_tokens: 4489 },
+});
+
+describe("brain image — hard masks on Nano Banana 3 (#5786)", () => {
+  const NB3 = "gemini-nano-banana-3";
+  const MASK = rgbaMask(512, 512, (x) => x < 64);
+  beforeEach(() => {
+    process.env.GEMINI_API_KEY = "placeholder-never-sent";
+    writeFileSync(join(root, "photos", "ithaca.png"), png(512, 512));
+    writeFileSync(join(root, "photos", "ithaca-mask.png"), MASK);
+    globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      calls.push({ url: String(url), init: init ?? {} });
+      const body = String(url).endsWith("/interactions")
+        ? {
+            steps: [
+              {
+                type: "model_output",
+                content: [{ type: "image", data: PNG_B64, mime_type: "image/png" }],
+              },
+            ],
+          }
+        : { data: [{ b64_json: PNG_B64 }] };
+      return new Response(JSON.stringify(body), {
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as typeof fetch;
+  });
+  const masked = (...flags: string[]) =>
+    run([
+      "a red sun",
+      "--ref",
+      "photos/ithaca.png",
+      "--mask",
+      "photos/ithaca-mask.png",
+      "--out",
+      "e.png",
+      ...flags,
+    ]);
+
+  test("with both keys, --ref and --mask go to Nano Banana 3 with the base_image and mask annotations", async () => {
+    expect(await masked()).toBe(0);
+    expect(calls[0].url).toEndWith("/interactions");
+    const body = sentJson();
+    expect(body.model, "IMAGE_MASK_NB3").toBe(NB3);
+    expect(body.input[0].annotations).toEqual([
+      { type: "image_metadata", reference_type: "base_image" },
+    ]);
+    expect(body.input[1]).toMatchObject({
+      mime_type: "image/png",
+      annotations: [{ type: "image_metadata", reference_type: "mask" }],
+    });
+  });
+
+  test("pinned to GPT Image 2.6 Sunburst, the mask is sent unconverted, as before", async () => {
+    expect(await masked("--model", SUNBURST)).toBe(0);
+    expect(calls[0].url).toEndWith("/images/edits");
+    const sent = (calls[0].init.body as FormData).get("mask") as Blob;
+    const sentMask: Uint8Array = new Uint8Array(await sent.arrayBuffer());
+    expect(sentMask, "IMAGE_MASK_OPENAI_UNCONVERTED").toEqual(MASK);
+  });
+
+  const refusals: [string, () => void, RegExp][] = [
+    [
+      "a JPEG mask",
+      () => writeFileSync(join(root, "photos", "ithaca-mask.png"), jpeg(512, 512)),
+      /not a PNG/,
+    ],
+    [
+      "a mask of another size",
+      () =>
+        writeFileSync(
+          join(root, "photos", "ithaca-mask.png"),
+          rgbaMask(512, 256, () => true),
+        ),
+      /must match the first --ref exactly/,
+    ],
+    [
+      "a mask with nothing to edit",
+      () =>
+        writeFileSync(
+          join(root, "photos", "ithaca-mask.png"),
+          rgbaMask(512, 512, () => false),
+        ),
+      /no fully transparent pixel/,
+    ],
+    [
+      "a base below 512x512",
+      () => {
+        writeFileSync(join(root, "photos", "ithaca.png"), png(256, 256));
+        writeFileSync(
+          join(root, "photos", "ithaca-mask.png"),
+          rgbaMask(256, 256, () => true),
+        );
+      },
+      /between 512x512 and 2048x2048/,
+    ],
+  ];
+  for (const [label, arrange, why] of refusals) {
+    test(`${label} on Nano Banana 3 is refused before any request`, async () => {
+      arrange();
+      expect(await masked("--model", NB3)).toBe(1);
+      expect(calls, `IMAGE_MASK_REFUSED_${label}`).toHaveLength(0);
+      expect(out.join("\n")).toMatch(why);
+    });
+  }
+});
+
+describe("brain image — markup on Nano Banana 3 (#5787)", () => {
+  const NB3 = "gemini-nano-banana-3";
+  beforeEach(() => {
+    process.env.GEMINI_API_KEY = "placeholder-never-sent";
+    writeFileSync(join(root, "photos", "ithaca.png"), png(64, 64));
+    writeFileSync(join(root, "photos", "notes.png"), png(64, 64));
+    writeFileSync(join(root, "photos", "crew.png"), png(32, 32, { colorType: 2 }));
+    globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      calls.push({ url: String(url), init: init ?? {} });
+      return new Response(
+        JSON.stringify({
+          steps: [
+            {
+              type: "model_output",
+              content: [{ type: "image", data: PNG_B64, mime_type: "image/png" }],
+            },
+          ],
+        }),
+        { headers: { "Content-Type": "application/json" } },
+      );
+    }) as typeof fetch;
+  });
+
+  test("with both keys, --ref and --markup go to Nano Banana 3: the image, the overlay, then the instruction", async () => {
+    expect(
+      await run([
+        "recolour the circled sun blue",
+        "--ref",
+        "photos/ithaca.png",
+        "--markup",
+        "photos/notes.png",
+        "--ref",
+        "photos/crew.png",
+        "--out",
+        "e.png",
+      ]),
+    ).toBe(0);
+    const body = sentJson();
+    expect(body.model, "IMAGE_MARKUP_NB3").toBe(NB3);
+    const parts = body.input as { type: string; data?: string; text?: string }[];
+    expect(
+      parts.map((p) => p.type),
+      "IMAGE_MARKUP_ORDER",
+    ).toEqual(["image", "image", "text", "image"]);
+    expect(parts[0].data).toBe(Buffer.from(png(64, 64)).toString("base64"));
+    expect(parts[1].data).toBe(Buffer.from(png(64, 64)).toString("base64"));
+    expect(parts[2].text).toStartWith("Image 2 is a transparent annotation layer");
+    expect(parts[2].text).toEndWith("recolour the circled sun blue");
+    expect(parts[3].data).toBe(Buffer.from(png(32, 32, { colorType: 2 })).toString("base64"));
+  });
+
+  test("the markup checks still refuse before any request on Nano Banana 3", async () => {
+    writeFileSync(join(root, "photos", "notes.png"), png(32, 32));
+    expect(
+      await run([
+        "x",
+        "--ref",
+        "photos/ithaca.png",
+        "--markup",
+        "photos/notes.png",
+        "--model",
+        NB3,
+      ]),
+    ).toBe(1);
+    expect(calls, "IMAGE_MARKUP_NB3_CHECKED").toHaveLength(0);
+    expect(out.join("\n")).toMatch(/must match the first --ref/);
+  });
+});
+
+describe("brain image upscale (#5785)", () => {
+  const NB3 = "gemini-nano-banana-3";
+  let returned = 1;
+  beforeEach(() => {
+    returned = 1;
+    process.env.GEMINI_API_KEY = "placeholder-never-sent";
+    writeFileSync(join(root, "photos", "ithaca.png"), png(1024, 1024));
+    writeFileSync(join(root, "photos", "loom.jpg"), jpeg(800, 600));
+    writeFileSync(join(root, "photos", "crew.png"), png(512, 512));
+    globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      calls.push({ url: String(url), init: init ?? {} });
+      return new Response(
+        JSON.stringify({
+          steps: [
+            {
+              type: "model_output",
+              content: Array.from({ length: returned }, (_, i) => ({
+                type: "image",
+                data: Buffer.from(`upscaled-${i}`).toString("base64"),
+                mime_type: "image/png",
+              })),
+            },
+          ],
+        }),
+        { headers: { "Content-Type": "application/json" } },
+      );
+    }) as typeof fetch;
+  });
+
+  test("one --ref to 4K sends one image block, the upscale task and 4K, and writes it beside the image", async () => {
+    expect(await run(["upscale", "--ref", "photos/ithaca.png", "--resolution", "4K"])).toBe(0);
+    expect(calls).toHaveLength(1);
+    const body = sentJson();
+    expect(body, "IMAGE_UPSCALE_REQUEST").toMatchObject({
+      model: NB3,
+      generation_config: { image_config: { task: "upscale" } },
+      response_format: { type: "image", mime_type: "image/png", image_size: "4K" },
+    });
+    expect(body.input.map((p: { type: string }) => p.type)).toEqual(["image"]);
+    expect(report(), "IMAGE_UPSCALE_OUTPUT").toMatchObject({
+      output: "photos/ithaca-4k.png",
+      outputs: ["photos/ithaca-4k.png"],
+      model: NB3,
+    });
+    expect(readFileSync(join(root, "photos", "ithaca-4k.png"), "utf8")).toBe("upscaled-0");
+  });
+
+  test("three inputs write three outputs, in input order, each named after its image", async () => {
+    returned = 3;
+    expect(
+      await run([
+        "upscale",
+        "--ref",
+        "photos/ithaca.png",
+        "--ref",
+        "photos/loom.jpg",
+        "--ref",
+        "photos/crew.png",
+      ]),
+    ).toBe(0);
+    expect(report().outputs, "IMAGE_UPSCALE_ORDER").toEqual([
+      "photos/ithaca-2k.png",
+      "photos/loom-2k.png",
+      "photos/crew-2k.png",
+    ]);
+    expect(readFileSync(join(root, "photos", "crew-2k.png"), "utf8")).toBe("upscaled-2");
+  });
+
+  test("two inputs that would write one file are refused before any request", async () => {
+    writeFileSync(join(root, "photos", "ithaca.jpg"), jpeg(1024, 1024));
+    expect(await run(["upscale", "--ref", "photos/ithaca.png", "--ref", "photos/ithaca.jpg"])).toBe(
+      1,
+    );
+    expect(calls, "IMAGE_UPSCALE_SAME_OUTPUT").toHaveLength(0);
+    expect(out.join("\n")).toMatch(/would both be written to photos\/ithaca-2k\.png/);
+    expect(
+      await run(["upscale", "--ref", "photos/ithaca.png", "--ref", "./photos/ithaca.jpg"]),
+    ).toBe(1);
+    expect(calls, "IMAGE_UPSCALE_SAME_OUTPUT_SPELLED_APART").toHaveLength(0);
+    expect(out.join("\n")).toMatch(/ithaca\.png and \.\/photos\/ithaca\.jpg would both be written/);
+  });
+
+  test("a dry run reports the token-table price and the outputs, and sends nothing", async () => {
+    expect(
+      await run(["upscale", "--ref", "photos/ithaca.png", "--ref", "photos/crew.png", "--dry-run"]),
+    ).toBe(0);
+    expect(calls).toHaveLength(0);
+    expect(report(), "IMAGE_UPSCALE_DRY_RUN").toMatchObject({
+      status: "dry-run",
+      model: NB3,
+      outputs: ["photos/ithaca-2k.png", "photos/crew-2k.png"],
+    });
+    expect(report().estimatedCostUsd).toBeCloseTo((2 * (1120 * 1.5 + 1680 * 30)) / 1e6, 10);
+  });
+
+  test("--out names the one output; --scratch writes a draft", async () => {
+    expect(await run(["upscale", "--ref", "photos/ithaca.png", "--out", "big/ithaca.png"])).toBe(0);
+    expect(report().output).toBe("big/ithaca.png");
+    // Scratch must be gitignored before anything is written into it (#310).
+    Bun.spawnSync(["git", "-C", root, "init", "-q"]);
+    writeFileSync(join(root, ".gitignore"), ".brain/scratch/\n");
+    expect(await run(["upscale", "--ref", "photos/ithaca.png", "--scratch"])).toBe(0);
+    expect(report().output).toStartWith(".brain/scratch/");
+    expect(report().output).toEndWith(".png");
+  });
+
+  const refusals: [string, () => void, string[], RegExp][] = [
+    ["a prompt", () => {}, ["make it sharper", "--ref", "photos/ithaca.png"], /takes no prompt/],
+    [
+      "a 1K input to 8K",
+      () => {},
+      ["--ref", "photos/ithaca.png", "--resolution", "8K"],
+      /upscale it to 2K first/,
+    ],
+    [
+      "a 1:9 input",
+      () => writeFileSync(join(root, "photos", "strip.png"), png(900, 100)),
+      ["--ref", "photos/strip.png"],
+      /between 1:8 and 8:1/,
+    ],
+    [
+      "--aspect",
+      () => {},
+      ["--ref", "photos/ithaca.png", "--aspect", "16:9"],
+      /--aspect does not apply to upscale/,
+    ],
+    [
+      "--mask",
+      () => {},
+      ["--ref", "photos/ithaca.png", "--mask", "photos/mask.png"],
+      /--mask does not apply/,
+    ],
+    [
+      "1K",
+      () => {},
+      ["--ref", "photos/ithaca.png", "--resolution", "1K"],
+      /must be one of 2K, 4K, 8K/,
+    ],
+    ["no --ref", () => {}, [], /takes 1 to 14 --ref images; got 0/],
+    [
+      "--out with two images",
+      () => {},
+      ["--ref", "photos/ithaca.png", "--ref", "photos/crew.png", "--out", "x.png"],
+      /--out names one file/,
+    ],
+    [
+      "no Gemini key",
+      () => delete process.env.GEMINI_API_KEY,
+      ["--ref", "photos/ithaca.png"],
+      /needs gemini-nano-banana-3/,
+    ],
+  ];
+  for (const [label, arrange, args, why] of refusals) {
+    test(`${label} is refused before any request`, async () => {
+      arrange();
+      const [first, ...rest] = args;
+      const argv =
+        first && !first.startsWith("--") ? ["upscale", first, ...rest] : ["upscale", ...args];
+      expect(await run(argv)).toBe(1);
+      expect(calls, `IMAGE_UPSCALE_REFUSED_${label}`).toHaveLength(0);
+      expect(out.join("\n")).toMatch(why);
+    });
+  }
+
+  test("an answer with the wrong number of images writes nothing", async () => {
+    returned = 1;
+    expect(await run(["upscale", "--ref", "photos/ithaca.png", "--ref", "photos/crew.png"])).toBe(
+      1,
+    );
+    expect(out.join("\n"), "IMAGE_UPSCALE_COUNT_MISMATCH").toMatch(
+      /1 images for 2 inputs; nothing was written/,
+    );
+    expect(existsSync(join(root, "photos", "ithaca-2k.png"))).toBe(false);
+  });
+});
+
+describe("brain image — --keep and --continue (#5788)", () => {
+  beforeEach(() => {
+    process.env.GEMINI_API_KEY = "placeholder-never-sent";
+    globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      calls.push({ url: String(url), init: init ?? {} });
+      return new Response(
+        JSON.stringify({
+          id: "v1_ithaca-turn-1",
+          steps: [
+            {
+              type: "model_output",
+              content: [{ type: "image", data: PNG_B64, mime_type: "image/png" }],
+            },
+          ],
+        }),
+        { headers: { "Content-Type": "application/json" } },
+      );
+    }) as typeof fetch;
+  });
+
+  test("--keep stores the answer and reports interactionId; without it, store is false and the ID null", async () => {
+    expect(await run(["the Ithaca harbour", "--keep", "--out", "a.png"])).toBe(0);
+    expect(sentJson().store).toBe(true);
+    expect(report().interactionId, "IMAGE_KEEP_ID").toBe("v1_ithaca-turn-1");
+    calls = [];
+    expect(await run(["the Ithaca harbour", "--out", "b.png"])).toBe(0);
+    expect(sentJson().store, "IMAGE_STORE_FALSE").toBe(false);
+    expect(report().interactionId, "IMAGE_NO_ID").toBeNull();
+  });
+
+  test("--continue abc sends previous_interaction_id abc", async () => {
+    expect(await run(["now at dusk", "--continue", "abc", "--out", "c.png"])).toBe(0);
+    expect(sentJson().previous_interaction_id, "IMAGE_CONTINUE_SENT").toBe("abc");
+  });
+
+  for (const [label, flags, why] of [
+    [
+      "an OpenAI pin",
+      ["--model", SUNBURST],
+      /--continue continues a Gemini interaction.*gpt-image-2\.6-sunburst is not/,
+    ],
+    ["--format svg", ["--format", "svg"], /A layered SVG is single-turn: drop --continue/],
+  ] as const) {
+    test(`--continue with ${label} is refused before any request`, async () => {
+      expect(await run(["x", "--continue", "abc", ...flags])).toBe(1);
+      expect(calls, `IMAGE_CONTINUE_REFUSED_${label}`).toHaveLength(0);
+      expect(out.join("\n")).toMatch(why);
+    });
+  }
+});
+
+const SUGGESTIONS_HTML =
+  '<style>.chip { display: inline-block; }</style><div class="container">' +
+  '<a class="chip" href="https://www.google.com/search?q=Athens+weather&amp;client=app">Athens weather</a>' +
+  '<a class="chip" href="https://www.google.com/search?q=Athens+forecast">Athens <b>forecast</b></a></div>';
+const groundedAnswer = (counted = true) => ({
+  steps: [
+    {
+      type: "google_search_call",
+      arguments: { queries: ["Athens weather", "Athens forecast"] },
+      search_type: "web_search",
+    },
+    { type: "google_search_result", result: [{ search_suggestions: SUGGESTIONS_HTML }] },
+    { type: "model_output", content: [{ type: "image", data: PNG_B64, mime_type: "image/png" }] },
+  ],
+  usage: counted ? { grounding_tool_count: [{ type: "google_search", count: 3 }] } : {},
+});
+
+describe("brain image — --search (#5789)", () => {
+  let counted = true;
+  beforeEach(() => {
+    counted = true;
+    process.env.GEMINI_API_KEY = "placeholder-never-sent";
+    globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      calls.push({ url: String(url), init: init ?? {} });
+      return new Response(JSON.stringify(groundedAnswer(counted)), {
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as typeof fetch;
+  });
+
+  test("--search on Nano Banana 3 sends the tool and reports the searches as a cost range", async () => {
+    expect(await run(["Athens weather today as a poster", "--search", "--out", "w.png"])).toBe(0);
+    expect(sentJson().tools).toEqual([
+      { type: "google_search", search_types: ["web_search", "image_search"] },
+    ]);
+    const r = report();
+    expect(r.grounding, "IMAGE_GROUNDING_REPORT").toMatchObject({
+      queries: ["Athens weather", "Athens forecast"],
+      searches: 3,
+      costUsd: { min: 0 },
+      suggestions: [{ query: "Athens weather" }, { query: "Athens forecast" }],
+    });
+    expect(r.grounding.costUsd.max).toBeCloseTo(0.042, 10);
+  });
+
+  test("an unreported search count leaves the grounding cost unknown, never zero", async () => {
+    counted = false;
+    expect(await run(["x", "--search", "--out", "w.png"])).toBe(0);
+    expect(report().grounding, "IMAGE_GROUNDING_UNKNOWN").toMatchObject({
+      searches: null,
+      costUsd: null,
+    });
+  });
+
+  test("a dry run leaves the searches out of its price, and says so", async () => {
+    expect(await run(["x", "--search", "--dry-run"])).toBe(0);
+    expect(calls).toHaveLength(0);
+    expect(report().grounding, "IMAGE_GROUNDING_DRY_RUN").toEqual({
+      searches: null,
+      costUsd: null,
+    });
+  });
+
+  test("without --search there is no grounding and no tool", async () => {
+    expect(await run(["x", "--out", "w.png"])).toBe(0);
+    expect(sentJson()).not.toHaveProperty("tools");
+    expect(report().grounding).toBeNull();
+  });
+
+  for (const [label, flags, why] of [
+    [
+      "Flash Lite",
+      ["--model", "gemini-3.1-flash-lite-image"],
+      /--search grounds a Gemini image.*gemini-3\.1-flash-lite-image does not/,
+    ],
+    ["--format svg", ["--format", "svg"], /A layered SVG takes no Google Search grounding/],
+  ] as const) {
+    test(`--search with ${label} is refused before any request`, async () => {
+      expect(await run(["x", "--search", ...flags])).toBe(1);
+      expect(calls, `IMAGE_SEARCH_REFUSED_${label}`).toHaveLength(0);
+      expect(out.join("\n")).toMatch(why);
+    });
+  }
+});
+
+describe("brain image — a video --ref (#5790)", () => {
+  beforeEach(() => {
+    process.env.GEMINI_API_KEY = "placeholder-never-sent";
+    writeFileSync(join(root, "photos", "harbour.webm"), new Uint8Array([0x1a, 0x45, 0xdf, 0xa3]));
+    globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      calls.push({ url: String(url), init: init ?? {} });
+      return new Response(
+        JSON.stringify({
+          steps: [
+            {
+              type: "model_output",
+              content: [{ type: "image", data: PNG_B64, mime_type: "image/png" }],
+            },
+          ],
+        }),
+        { headers: { "Content-Type": "application/json" } },
+      );
+    }) as typeof fetch;
+  });
+
+  test("a .webm --ref goes to Nano Banana 3 as a video block", async () => {
+    expect(
+      await run(["a poster of this clip", "--ref", "photos/harbour.webm", "--out", "p.png"]),
+    ).toBe(0);
+    const body = sentJson();
+    expect(body.model).toBe("gemini-nano-banana-3");
+    expect(body.input[1], "IMAGE_VIDEO_REF").toEqual({
+      type: "video",
+      mime_type: "video/webm",
+      data: Buffer.from([0x1a, 0x45, 0xdf, 0xa3]).toString("base64"),
+    });
+  });
+
+  test("a video --ref pinned to OpenAI is refused before any request", async () => {
+    expect(await run(["x", "--ref", "photos/harbour.webm", "--model", SUNBURST])).toBe(1);
+    expect(calls, "IMAGE_VIDEO_OPENAI_REFUSED").toHaveLength(0);
+    expect(out.join("\n")).toContain(`${SUNBURST} does not`);
+  });
+});
+
+describe("brain image — layered SVG on Nano Banana 3 (#5784)", () => {
+  const NB3 = "gemini-nano-banana-3";
+  beforeEach(() => {
+    process.env.GEMINI_API_KEY = "placeholder-never-sent";
+  });
+
+  test("with both keys, --format svg goes to Nano Banana 3 and writes the .svg and its .png preview", async () => {
+    const sent = serveLayered(layeredAnswer(LAYERED_SVG()));
+    expect(await run(["the Ithaca harbour badge", "--format", "svg", "--out", "badge.svg"])).toBe(
+      0,
+    );
+    expect(JSON.parse(sent[0].init.body as string), "IMAGE_SVG_NB3_TASK").toMatchObject({
+      model: NB3,
+      generation_config: { image_config: { task: "svg_layering" } },
+    });
+    const r = report();
+    expect(r, "IMAGE_SVG_NB3_OUTPUTS").toMatchObject({
+      model: NB3,
+      outputs: ["badge.svg", "badge-2.png"],
+      costUsd: null,
+      renamed: null,
+    });
+    const svg = readFileSync(join(root, "badge.svg"), "utf8");
+    expect(svg).toContain("data:font/woff2;base64,");
+    expect(svg).toContain('<g id="layer-title">');
+  });
+
+  test("an SVG from a reference image goes to Nano Banana 3 and sends the image", async () => {
+    const sent = serveLayered(layeredAnswer(LAYERED_SVG()));
+    expect(
+      await run(["layer this", "--format", "svg", "--ref", "photos/house.png", "--out", "h.svg"]),
+    ).toBe(0);
+    const body = JSON.parse(sent[0].init.body as string);
+    expect(body.model).toBe(NB3);
+    expect(body.input.map((part: { type: string }) => part.type)).toEqual(["text", "image"]);
+  });
+
+  test("an SVG that is not static writes nothing and exits 1", async () => {
+    serveLayered(layeredAnswer(LAYERED_SVG("<script>alert(1)</script>")));
+    expect(await run(["x", "--format", "svg", "--out", "bad.svg"])).toBe(1);
+    expect(existsSync(join(root, "bad.svg")), "IMAGE_SVG_NB3_NOTHING_WRITTEN").toBe(false);
+    expect(existsSync(join(root, "bad-2.png"))).toBe(false);
+    expect(out.join("\n")).toMatch(/not static/);
+  });
+
+  test("--format svg pinned to GPT Image 2.6 Sunburst behaves as before", async () => {
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg"><rect width="1" height="1"/></svg>';
+    globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      calls.push({ url: String(url), init: init ?? {} });
+      return new Response(
+        JSON.stringify({ data: [{ b64_json: Buffer.from(svg).toString("base64") }] }),
+        {
+          headers: { "Content-Type": "application/json" },
+        },
+      );
+    }) as typeof fetch;
+    expect(await run(["x", "--format", "svg", "--model", SUNBURST, "--out", "s.svg"])).toBe(0);
+    expect(calls[0].url, "IMAGE_SVG_SUNBURST_UNCHANGED").toEndWith("/images/generations");
+    expect(sentJson()).toMatchObject({ model: SUNBURST, output_format: "svg" });
+    expect(
+      await run(["x", "--format", "svg", "--model", SUNBURST, "--ref", "photos/house.png"]),
+    ).toBe(1);
+    expect(out.join("\n")).toContain(`${SUNBURST} authors SVG on new images only`);
+  });
+
+  test("a dry run picks Nano Banana 3 and leaves the cost unknown", async () => {
+    expect(await run(["x", "--format", "svg", "--dry-run"])).toBe(0);
+    expect(report()).toMatchObject({ model: NB3, estimatedCostUsd: null });
+  });
+});
+
 describe("brain image — --thinking (#5783)", () => {
   beforeEach(() => {
     process.env.GEMINI_API_KEY = "placeholder-never-sent";
@@ -956,6 +1597,7 @@ describe("brain image — --thinking (#5783)", () => {
 });
 
 describe("brain image — every image an interaction returns (#5782)", () => {
+  const SVG_DOC = '<svg xmlns="http://www.w3.org/2000/svg"><rect width="1" height="1"/></svg>';
   const b64 = (text: string) => Buffer.from(text).toString("base64");
   let answer: unknown;
   beforeEach(() => {
@@ -992,10 +1634,10 @@ describe("brain image — every image an interaction returns (#5782)", () => {
   });
 
   test("an SVG and its PNG preview are a .svg and a .png", async () => {
-    answer = images(["<svg/>", "image/svg+xml"], ["preview", "image/png"]);
+    answer = images([SVG_DOC, "image/svg+xml"], ["preview", "image/png"]);
     expect(await run(["the Ithaca crest", "--out", "crest.svg"])).toBe(0);
     expect(report().outputs, "IMAGE_MULTI_EXTENSIONS").toEqual(["crest.svg", "crest-2.png"]);
-    expect(read("crest.svg")).toBe("<svg/>");
+    expect(read("crest.svg")).toBe(SVG_DOC);
     expect(read("crest-2.png")).toBe("preview");
   });
 

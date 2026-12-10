@@ -28,7 +28,7 @@ import {
   providerCredential,
   relayedKey,
 } from "@schlessera/brain-common/internal/provider-relay";
-import { estimateGeminiCost } from "./providers/gemini.js";
+import { estimateGeminiCost, GROUNDING_USD_PER_SEARCH } from "./providers/gemini.js";
 import {
   estimateOpenAiOutputCost,
   openAiRequestQuality,
@@ -37,6 +37,16 @@ import {
 import { markupProblem } from "./markup.js";
 import { isRetiredModel, retiredModelMessage } from "./retired.js";
 import { route, type RoutingDecision } from "./routing.js";
+import { VIDEO_MIME_BY_EXTENSION } from "./video.js";
+import {
+  estimateUpscaleCost,
+  MAX_UPSCALE_INPUTS,
+  UPSCALE_MODEL,
+  UPSCALE_RESOLUTIONS,
+  upscaleOutputName,
+  upscaleProblem,
+  type UpscaleResolution,
+} from "./upscale.js";
 import {
   GIF_FRAME_COUNT,
   GIF_FRAME_DURATION_MS,
@@ -53,6 +63,9 @@ import {
   type ImageRequest,
   type ImageResolution,
   type ImageThinkingLevel,
+  type Grounding,
+  type ModelCapabilities,
+  type Provider,
 } from "./types.js";
 
 const FORMATS = IMAGE_FORMATS;
@@ -76,6 +89,11 @@ const HELP = `brain image — generate and edit images, routed by capability
 
   image "<prompt>"                 Generate an image
   image models                     List available models and what each is for
+  image upscale --ref <path>       Upscale 1-14 images with Nano Banana 3 to --resolution
+                                   2K (default), 4K or 8K; each is written beside its image
+                                   as <name>-<tier>.png. No prompt. Takes only --ref,
+                                   --resolution, --out (one --ref), --scratch and --dry-run.
+                                   8K needs an input of 2K or more: upscale to 2K first
 
 Output:
   --out <path>            Where to write, repo-relative. Default: <imagesDir>/<slug>-<date>.<ext>
@@ -88,10 +106,13 @@ Output:
                           animated GIF from GPT Image 2.6 only; it needs GIF preview
                           access on the OpenAI organization, takes no --mask or
                           --transparent, and a dry run cannot price it.
-                          svg is a static SVG authored by GPT Image 2.6, for a new
-                          image only (no --ref, --mask or --transparent). One with
-                          scripts, event handlers or outside references is refused
-                          and not written. Its cost is reported as unknown
+                          svg is a layered SVG from Nano Banana 3 (editable text and
+                          groups, plus a PNG preview written beside it; it may layer
+                          a --ref) or a static SVG from GPT Image 2.6 (new images
+                          only). No --mask or --transparent. Web fonts are embedded;
+                          an SVG with scripts, event handlers or other outside
+                          references is refused and not written. Cost unknown in a
+                          dry run
 
 Animation (--format gif only):
   --frames <n>            2-16 frames. Default: the API's, 9
@@ -120,11 +141,29 @@ Shape (--aspect and --resolution work on every model):
                           OpenAI; stays on the selected model
 
 Editing:
-  --ref <path>            Reference image; repeatable
-  --mask <path>           Alpha mask; transparent pixels mark what may change (OpenAI only)
+  --ref <path>            Reference image, or a video clip (.mp4, .mov, .webm) on Nano
+                          Banana 3 and the 3.1 Flash models; repeatable
+  --mask <path>           PNG mask the size of the first --ref; its transparent pixels mark
+                          what may change. A hard mask on Nano Banana 3 (base 512x512 to
+                          2048x2048, at most 8:1); an alpha mask on OpenAI otherwise
   --markup <path>         Annotation layer: a transparent PNG the exact size of the first
                           --ref, whose circles, arrows and notes guide the edit. Needs a
-                          --ref, excludes --mask; GPT Image 2.6 and 2.5 only (no fee)
+                          --ref, excludes --mask. Nano Banana 3 reads it as a second
+                          image; GPT Image 2.6 and 2.5 take it as markup (no fee)
+
+Iterating (Gemini):
+  --keep                  Store this answer at Google (up to 55 days on the paid tier, 1 on
+                          the free one) so it can be continued; reports its interactionId.
+                          Without it, nothing is stored (store: false)
+  --continue <id>         Continue a kept interaction instead of sending the image again.
+                          Add --keep to continue it again later. No --format svg
+
+Grounding (Gemini):
+  --search                Ground the image in Google Search: web search, plus image search
+                          on Nano Banana 3 and 3.1 Flash. Not on Flash Lite, OpenAI or SVG.
+                          Searches are free within Google's 5,000 a month, then $14 per
+                          1,000; the output lists the searches and the suggestions Google
+                          requires be shown
 
 Routing:
   --provider openai|gemini    Pin a provider
@@ -136,12 +175,13 @@ Routing:
   --dry-run                   Decide and price it, write nothing
 
 Routing is by capability. The default is gemini-nano-banana-3 for everything
-it can serve, transparency included. A mask, a markup layer, GIF, WebP, an
-exact pixel size, --quality, --complexity or --no-watermark goes to OpenAI,
+it can serve, transparency, masks and markup included. GIF, WebP, an exact
+pixel size, --quality, --complexity or --no-watermark goes to OpenAI,
 led by gpt-image-2.6-sunburst; gpt-image-2.6-flare and the 2.5 pair are chosen
 by --model or preferredModels.
 
---json envelope: { output, provider, model, costUsd, costIsEstimate, bytes, reason }`;
+--json envelope: { output, outputs, provider, model, costUsd, costIsEstimate, bytes, reason,
+  note, renamed, interactionId, grounding }`;
 
 interface ParsedArgs {
   positional: string[];
@@ -159,6 +199,8 @@ const BOOLEANS = new Set([
   "json",
   "human",
   "scratch",
+  "keep",
+  "search",
 ]);
 const REPEATABLE = new Set(["ref"]);
 
@@ -205,8 +247,14 @@ function loadImage(root: string, rel: string): ImageInput {
   if (!abs) throw new Error(`Path escapes the brain root: ${rel}`);
   if (!existsSync(abs)) throw new Error(`No such file: ${rel}`);
   const ext = extname(abs).toLowerCase();
+  // A video clip is a reference too, on the Gemini models that take one (#5790).
   const mime =
-    ext === ".jpg" || ext === ".jpeg" ? "image/jpeg" : ext === ".webp" ? "image/webp" : "image/png";
+    VIDEO_MIME_BY_EXTENSION[ext] ??
+    (ext === ".jpg" || ext === ".jpeg"
+      ? "image/jpeg"
+      : ext === ".webp"
+        ? "image/webp"
+        : "image/png");
   return { data: new Uint8Array(readFileSync(abs)), mime, label: rel.split("/").pop() };
 }
 
@@ -215,6 +263,256 @@ function describe(decision: RoutingDecision): string {
     return `${decision.model.provider}/${decision.model.id} — ${decision.reason}`;
   }
   return decision.reason;
+}
+
+/**
+ * The key for `provider`, or the relay placeholder when a worker reaches it
+ * through the host's metered relay (#1673). Says why and returns undefined
+ * when there is neither.
+ */
+function providerKey(provider: Provider): string | undefined {
+  const apiKey =
+    providerCredential(provider.apiKeyEnv) ??
+    (relayedKey(provider.apiKeyEnv) ? PROVIDER_RELAY_PLACEHOLDER : undefined);
+  if (!apiKey) {
+    console.error(
+      isWithheldKey(provider.apiKeyEnv)
+        ? providerUnavailableNotice({
+            provider: provider.id,
+            capability: "image",
+            key: provider.apiKeyEnv,
+            degradedTo: null,
+          })
+        : `${provider.apiKeyEnv} is not set.`,
+    );
+  }
+  return apiKey;
+}
+
+/**
+ * What a grounded call adds to the price line (#5789): a range from free (inside
+ * Google's monthly allowance) to the per-search price, or a plain statement
+ * that grounding is not included when the searches were not reported.
+ */
+function groundingCostText(grounding: Grounding | undefined): string {
+  if (!grounding) return "";
+  const searches = grounding.searches;
+  if (searches === null) return ", excluding Google Search grounding";
+  const most = (searches * GROUNDING_USD_PER_SEARCH).toFixed(3);
+  return ` + up to $${most} for ${searches} search${searches === 1 ? "" : "es"}`;
+}
+
+/** `rel` as the brain-relative, slash-separated path the UI opens a link by. */
+function repoRelativePath(root: string, rel: string): string {
+  return relative(root, resolve(root, rel)).split(sep).join("/");
+}
+
+/**
+ * Writes each output name on its own terms: into scratch (asked for, or
+ * resolved into it), through the scratch primitive; anywhere else, a write
+ * that still never goes through a link. A generated scratch name refuses an
+ * existing file; a name the caller chose (--out) is theirs to replace.
+ * Refusals by design are reported and return false; a filesystem failure
+ * (ENOSPC, ...) propagates as the internal error it is.
+ */
+function outputWriter(root: string, toScratch: boolean) {
+  const wroteScratch = new Set<string>();
+  const write = (rel: string, data: Uint8Array): boolean => {
+    try {
+      const resolved = resolveWritable(root, rel);
+      if (isInScratch(root, rel) || (resolved !== null && isInScratch(root, resolved))) {
+        wroteScratch.add(writeScratchFile(root, rel, data, { replace: !toScratch }));
+        return true;
+      }
+      const parent = resolveWritable(root, dirname(rel));
+      if (!parent) throw new WriteRefusedError(`Output path is not inside the brain: ${rel}`);
+      writeFileSafely(join(parent, basename(rel)), data);
+      return true;
+    } catch (error) {
+      if (!isWriteRefusal(error)) throw error;
+      console.error((error as Error).message);
+      return false;
+    }
+  };
+  return { write, wroteScratch };
+}
+
+/** The flags `brain image upscale` takes; any other is refused. */
+const UPSCALE_FLAGS = new Set(["resolution", "out", "scratch", "dry-run", "json", "human"]);
+
+/**
+ * `brain image upscale --ref <path> [--ref …] [--resolution 2K|4K|8K]` (#5785):
+ * each image upscaled by Nano Banana 3, written beside it as a PNG named for
+ * the tier, unless --out or --scratch says otherwise. Everything is checked
+ * from the file headers before anything is paid for.
+ */
+async function runUpscale(
+  parsed: ParsedArgs,
+  ctx: CommandContext<ImagesConfig>,
+  models: ModelCapabilities[],
+): Promise<number> {
+  const refuse = (message: string) => {
+    console.error(message);
+    return 1;
+  };
+  if (parsed.positional.length > 1) {
+    return refuse("brain image upscale takes no prompt: it keeps each image as it is, larger.");
+  }
+  const stray = Object.keys(parsed.flags).find((flag) => !UPSCALE_FLAGS.has(flag));
+  if (stray) {
+    return refuse(
+      `--${stray} does not apply to upscale; it takes --ref, --resolution, --out, --scratch and --dry-run.`,
+    );
+  }
+  const refs = parsed.repeated.ref ?? [];
+  if (refs.length === 0 || refs.length > MAX_UPSCALE_INPUTS) {
+    return refuse(
+      `brain image upscale takes 1 to ${MAX_UPSCALE_INPUTS} --ref images; got ${refs.length}.`,
+    );
+  }
+  const resolution = (parsed.flags.resolution ?? "2K") as string;
+  if (!(UPSCALE_RESOLUTIONS as readonly string[]).includes(resolution)) {
+    return refuse(
+      `--resolution for upscale must be one of ${UPSCALE_RESOLUTIONS.join(", ")} (got "${resolution}")`,
+    );
+  }
+  const tier = resolution as UpscaleResolution;
+  if (parsed.flags.out !== undefined && parsed.flags.scratch === true) {
+    return refuse("--out and --scratch are exclusive");
+  }
+  if (parsed.flags.out !== undefined && refs.length > 1) {
+    return refuse(
+      "--out names one file; with several --ref, each upscale is written beside its image.",
+    );
+  }
+  let inputs: ImageInput[];
+  try {
+    inputs = refs.map((r) => loadImage(ctx.root, r));
+  } catch (error) {
+    return refuse((error as Error).message);
+  }
+  for (const input of inputs) {
+    const problem = upscaleProblem(input, tier);
+    if (problem) return refuse(problem);
+  }
+  const model = models.find((m) => m.id === UPSCALE_MODEL);
+  if (!model) {
+    return refuse(
+      `Upscaling needs ${UPSCALE_MODEL}: set GEMINI_API_KEY, or take it out of disabledModels.`,
+    );
+  }
+
+  const toScratch = parsed.flags.scratch === true;
+  const outputs = refs.map((r) => {
+    const rel = brainRelativeArgument(ctx.root, r) ?? r;
+    if (parsed.flags.out !== undefined) {
+      return (
+        brainRelativeArgument(ctx.root, parsed.flags.out as string) ?? (parsed.flags.out as string)
+      );
+    }
+    if (toScratch) {
+      const stem = basename(rel).replace(/\.[^.]+$/, "");
+      return `${SCRATCH_DIR}/${scratchName(slugify(`${stem} ${tier}`), "png")}`;
+    }
+    return upscaleOutputName(rel, tier);
+  });
+  // Two inputs with one stem in one folder would otherwise write one file,
+  // however their paths are spelled.
+  const firstFor = new Map<string, string>();
+  for (const [i, rel] of outputs.entries()) {
+    const target = resolve(ctx.root, rel);
+    const earlier = firstFor.get(target);
+    if (earlier !== undefined) {
+      return refuse(
+        `${earlier} and ${refs[i]} would both be written to ${rel}; upscale them in separate runs.`,
+      );
+    }
+    firstFor.set(target, refs[i]);
+  }
+  for (const rel of outputs) {
+    const abs = resolveWritable(ctx.root, rel);
+    if (!abs) return refuse(`Output path is not inside the brain: ${rel}`);
+    if (isInScratch(ctx.root, rel) || isInScratch(ctx.root, abs)) {
+      try {
+        assertScratchWritable(ctx.root, abs);
+      } catch (error) {
+        return refuse(error instanceof Error ? error.message : String(error));
+      }
+    }
+  }
+  const reason = `upscale: only ${UPSCALE_MODEL} upscales`;
+
+  if (parsed.flags["dry-run"] === true) {
+    const payload = {
+      status: "dry-run",
+      outputs: outputs.map((rel) => repoRelativePath(ctx.root, rel)),
+      provider: model.provider,
+      model: model.id,
+      // The tier asked for is the most it bills; a small input reaches less.
+      estimatedCostUsd: estimateUpscaleCost(inputs.length, tier),
+      reason,
+    };
+    if (ctx.json) console.log(JSON.stringify(payload, null, 2));
+    else {
+      console.log(`Would upscale with ${model.id} to ${tier} — ${reason}`);
+      console.log(
+        `Would write ${payload.outputs.join(", ")} (at most ${price(payload.estimatedCostUsd)})`,
+      );
+    }
+    return 0;
+  }
+
+  const provider = providerFor(model.provider);
+  const apiKey = providerKey(provider);
+  if (!apiKey) return 1;
+  let result;
+  try {
+    result = await provider.generate(
+      model.id,
+      { prompt: "", references: inputs, upscale: true, resolution: tier },
+      apiKey,
+    );
+  } catch (e) {
+    const err = e as ImageProviderError;
+    console.error(err.message);
+    if (err.opts?.retryable) console.error("This one is worth retrying.");
+    return 1;
+  }
+  // One output per input, in input order: anything else cannot be named.
+  if (result.images.length !== inputs.length) {
+    return refuse(
+      `Gemini returned ${result.images.length} images for ${inputs.length} inputs; nothing was written.`,
+    );
+  }
+  const { write, wroteScratch } = outputWriter(ctx.root, toScratch);
+  const written: string[] = [];
+  for (const [i, image] of result.images.entries()) {
+    const ext = mimeExtension(image.mime);
+    const rel = outputs[i].replace(/\.[^./\\]+$/, `.${ext}`);
+    if (!write(rel, image.data)) return 1;
+    written.push(repoRelativePath(ctx.root, rel));
+  }
+  if (wroteScratch.size) pruneScratch(ctx.root, Date.now(), { pinnedPaths: wroteScratch });
+
+  const payload = {
+    output: written[0],
+    outputs: written,
+    provider: result.provider,
+    model: result.model,
+    costUsd: result.costUsd ?? null,
+    costIsEstimate: result.costIsEstimate,
+    bytes: result.images[0].data.byteLength,
+    reason,
+    note: result.note ?? null,
+    renamed: null,
+  };
+  if (ctx.json) console.log(JSON.stringify(payload, null, 2));
+  else {
+    const cost = result.costUsd !== undefined ? ` (~$${result.costUsd.toFixed(3)})` : "";
+    console.log(`Wrote ${written.join(", ")} via ${result.provider}/${result.model}${cost}`);
+    console.log(`  ${reason}`);
+  }
+  return 0;
 }
 
 export const imageCommand: CommandModule<ImagesConfig> = {
@@ -244,6 +542,8 @@ export const imageCommand: CommandModule<ImagesConfig> = {
       }
     }
     const models = availableModels(cfg);
+
+    if (parsed.positional[0] === "upscale") return runUpscale(parsed, ctx, models);
 
     if (parsed.positional[0] === "models") {
       const rows = models.map((m) => ({
@@ -346,6 +646,9 @@ export const imageCommand: CommandModule<ImagesConfig> = {
         quality: quality as ImageQuality | undefined,
         complexity: complexity as ImageComplexity | undefined,
         thinking: thinking as ImageThinkingLevel | undefined,
+        keep: parsed.flags.keep === true,
+        continueFrom: parsed.flags.continue as string | undefined,
+        search: parsed.flags.search === true,
         format: format as ImageRequest["format"],
         frames: frameValues.frames,
         frameDurationMs: frameValues["frame-duration"],
@@ -489,6 +792,8 @@ export const imageCommand: CommandModule<ImagesConfig> = {
         provider: model.provider,
         model: model.id,
         estimatedCostUsd,
+        // The searches are not known until the call; the estimate leaves them out.
+        grounding: request.search ? { searches: null, costUsd: null } : null,
         reason: decision.reason,
       };
       if (ctx.json) console.log(JSON.stringify(payload, null, 2));
@@ -497,34 +802,22 @@ export const imageCommand: CommandModule<ImagesConfig> = {
           request.format === "gif"
             ? "cost unknown — OpenAI publishes no per-frame token count for GIF"
             : request.format === "svg"
-              ? "cost unknown — SVG authoring is billed at a rate not published here"
+              ? model.provider === "gemini"
+                ? "cost unknown — a layered SVG is billed by the tokens it takes"
+                : "cost unknown — SVG authoring is billed at a rate not published here"
               : estimatedCostUsd === null && model.provider === "openai"
                 ? "cost unknown — pass --size or --aspect (and a quality other than auto) to price it"
                 : price(estimatedCostUsd);
         console.log(`Would use ${describe(decision)}`);
-        console.log(`Would write ${payload.output} (${cost})`);
+        const grounded = request.search ? ", excluding Google Search grounding" : "";
+        console.log(`Would write ${payload.output} (${cost}${grounded})`);
       }
       return 0;
     }
 
     const provider = providerFor(model.provider);
-    // A worker without the key reaches the provider through the host's metered relay (#1673).
-    const apiKey =
-      providerCredential(provider.apiKeyEnv) ??
-      (relayedKey(provider.apiKeyEnv) ? PROVIDER_RELAY_PLACEHOLDER : undefined);
-    if (!apiKey) {
-      console.error(
-        isWithheldKey(provider.apiKeyEnv)
-          ? providerUnavailableNotice({
-              provider: provider.id,
-              capability: "image",
-              key: provider.apiKeyEnv,
-              degradedTo: null,
-            })
-          : `${provider.apiKeyEnv} is not set.`,
-      );
-      return 1;
-    }
+    const apiKey = providerKey(provider);
+    if (!apiKey) return 1;
 
     let result;
     try {
@@ -556,27 +849,8 @@ export const imageCommand: CommandModule<ImagesConfig> = {
     // replace.
     // Refusals by design are reported and exit 1; a filesystem failure
     // (ENOSPC, ...) propagates as the internal error it is.
-    const wroteScratch = new Set<string>();
-    const write = (rel: string, data: Uint8Array): boolean => {
-      try {
-        const resolved = resolveWritable(ctx.root, rel);
-        if (isInScratch(ctx.root, rel) || (resolved !== null && isInScratch(ctx.root, resolved))) {
-          wroteScratch.add(writeScratchFile(ctx.root, rel, data, { replace: !toScratch }));
-          return true;
-        }
-        const parent = resolveWritable(ctx.root, dirname(rel));
-        if (!parent) throw new WriteRefusedError(`Output path is not inside the brain: ${rel}`);
-        writeFileSafely(join(parent, basename(rel)), data);
-        return true;
-      } catch (error) {
-        if (!isWriteRefusal(error)) throw error;
-        console.error((error as Error).message);
-        return false;
-      }
-    };
-    // Reported repo-relative, like the dry run: the UI opens a link by that.
-    const repoRelative = (rel: string) =>
-      relative(ctx.root, resolve(ctx.root, rel)).split(sep).join("/");
+    const { write, wroteScratch } = outputWriter(ctx.root, toScratch);
+    const repoRelative = (rel: string) => repoRelativePath(ctx.root, rel);
     if (!write(finalRel, first.data)) return 1;
     const written = [repoRelative(finalRel)];
     // Each sibling is named for its own bytes: an SVG's PNG preview is a .png
@@ -601,14 +875,38 @@ export const imageCommand: CommandModule<ImagesConfig> = {
       reason: decision.reason,
       note: result.note ?? null,
       renamed: renamed ?? null,
+      interactionId: result.interactionId ?? null,
+      // The searches are priced apart from the image: free within Google's
+      // 5,000 a month, then $14 per 1,000. Unreported, the range is unknown (#5789).
+      grounding: result.grounding
+        ? {
+            ...result.grounding,
+            costUsd:
+              result.grounding.searches === null
+                ? null
+                : { min: 0, max: result.grounding.searches * GROUNDING_USD_PER_SEARCH },
+          }
+        : null,
     };
     if (ctx.json) console.log(JSON.stringify(payload, null, 2));
     else {
-      const cost = result.costUsd !== undefined ? ` (~$${result.costUsd.toFixed(3)})` : "";
+      const cost =
+        result.costUsd !== undefined
+          ? ` (~$${result.costUsd.toFixed(3)}${groundingCostText(result.grounding)})`
+          : "";
       console.log(`Wrote ${written.join(", ")} via ${result.provider}/${result.model}${cost}`);
       console.log(`  ${decision.reason}`);
+      // Google's terms require the search suggestions be shown with the result.
+      for (const s of result.grounding?.suggestions ?? []) {
+        console.log(`  Google Search: ${s.query} — ${s.url}`);
+      }
       if (renamed) console.log(`  renamed: ${renamed}`);
       if (result.note) console.log(`  model said: ${result.note}`);
+      if (result.interactionId) {
+        console.log(
+          `  kept at Google as interaction ${result.interactionId}: continue it with --continue ${result.interactionId}`,
+        );
+      }
     }
     return 0;
   },
