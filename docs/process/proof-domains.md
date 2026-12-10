@@ -3,7 +3,10 @@
 Default execution ownership is discovered, not copied into a static test
 allowlist. `bun run test:inventory` writes `tmp/proof-inventory.json`; CI publishes
 it as the metadata job's `proof-inventory` artifact. Each row has a runner/project/file identity,
-its domain, source test declarations and assertion line locations. An assertion
+its domain, source test declarations and assertion line locations. A Bun entry
+of a shared suite (`scripts/test-suites.json`) also carries, under `suite`, the
+suite's file with the declarations and locations of the cells it runs, since they
+live there (`bunInventoryRows`, `scripts/proof-inventory.ts`). An assertion
 inside a parameterized test runs for every collected case: the inventory does
 not pretend source declarations are runtime test counts. Actual suite reports
 remain authoritative for collected cases, skips, assertions and outcomes.

@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import ts from "typescript";
 import { FAST_TESTS } from "./ci-plan";
 import { discoverTests, TEST_ROOTS } from "./test-shards";
+import { readTestSuites, suiteOfEntries } from "./lib/test-suites";
 import { browserInventory, type Spec } from "./proof-inputs";
 import { readBrowserCosts } from "./browser-shards";
 
@@ -79,6 +80,47 @@ export function sourceAssertions(
   return { scenarios, assertions: [...new Set(assertions)].sort((a, b) => a - b) };
 }
 
+export type SourceAssertions = ReturnType<typeof sourceAssertions>;
+
+/** One runner/project/file execution instance with its source declarations and assertion locations. */
+export interface InventoryRow {
+  key: string;
+  file: string;
+  domain: Domain;
+  scenarios: SourceAssertions["scenarios"];
+  assertions: number[];
+  /**
+   * A declared entry's shared suite (scripts/test-suites.json, #5808): the
+   * declarations and assertion locations of the cells it runs, which live in
+   * the suite's own file. Null on every other row.
+   */
+  suite: ({ file: string } & SourceAssertions) | null;
+  measuredSeconds: number | null;
+}
+
+/** The Bun test files under the test roots: each file's own declarations, and an entry's suite. */
+export function bunInventoryRows(
+  root: string,
+  assertionsFor: (file: string) => SourceAssertions,
+  seconds: Readonly<Record<string, number>>,
+): InventoryRow[] {
+  const suiteOf = suiteOfEntries(readTestSuites(root));
+  return discoverTests(root, TEST_ROOTS).map((file) => {
+    const key = `bun::${file}`;
+    const info = assertionsFor(file);
+    const suite = suiteOf.get(file);
+    return {
+      key,
+      file,
+      domain: fast.has(file) ? ("fast" as const) : ("unit" as const),
+      scenarios: info.scenarios,
+      assertions: info.assertions,
+      suite: suite === undefined ? null : { file: suite, ...assertionsFor(suite) },
+      measuredSeconds: seconds[key] ?? null,
+    };
+  });
+}
+
 export async function proofInventory(root: string) {
   // Start Vitest's child-process discovery first so Bun test discovery and AST
   // scanning overlap with it in the main process.
@@ -102,18 +144,7 @@ export async function proofInventory(root: string) {
     return info;
   };
   const costs = readBrowserCosts(join(root, "scripts/browser-shard-costs.json"));
-  const bunRows = discoverTests(root, TEST_ROOTS).map((file) => {
-    const key = `bun::${file}`;
-    const info = assertionsFor(file);
-    return {
-      key,
-      file,
-      domain: fast.has(file) ? ("fast" as const) : ("unit" as const),
-      scenarios: info.scenarios,
-      assertions: info.assertions,
-      measuredSeconds: costs.seconds[key] ?? null,
-    };
-  });
+  const bunRows = bunInventoryRows(root, assertionsFor, costs.seconds);
   const leaves = [
     ...new Bun.Glob("packages/**/*.{layout,offline,endurance,visual,pointer}.tsx").scanSync({
       cwd: root,
@@ -130,7 +161,7 @@ export async function proofInventory(root: string) {
     if (/from\s*["'][^"']*\.endurance|import\s*["'][^"']*\.endurance/.test(source))
       throw new Error(`Imported endurance scenario: ${spec.file}`);
   }
-  const specRows = specs.map((spec) => {
+  const specRows = specs.map((spec): InventoryRow => {
     const key = `${spec.project}::${spec.file}`;
     const info = assertionsFor(spec.file);
     return {
@@ -139,10 +170,11 @@ export async function proofInventory(root: string) {
       domain: browserDomain(spec),
       scenarios: info.scenarios,
       assertions: info.assertions,
+      suite: null,
       measuredSeconds: costs.seconds[key] ?? null,
     };
   });
-  const rows = [...bunRows, ...specRows];
+  const rows: InventoryRow[] = [...bunRows, ...specRows];
   if (rows.length !== new Set(rows.map((row) => row.key)).size)
     throw new Error("Duplicate proof inventory key");
   return {
