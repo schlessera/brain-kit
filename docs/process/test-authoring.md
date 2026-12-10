@@ -199,7 +199,12 @@ outer page with `formViewport` before a capture, as the subject baselines do
   150 s today) must be split by scenario group: a changed file repeats at least
   twice under load and cannot be split across partitions, so the load gate
   cannot repeat it within its step. `scripts/tests/test-shards.test.ts` enforces the
-  bound and names the files still exempt. Prevents `slow-file`.
+  bound and names the files still exempt. When the split files call one shared
+  module that registers their tests, declare it and its entry files in
+  `scripts/test-suites.json` (`readTestSuites`, `scripts/lib/test-suites.ts`):
+  repetition under load, the proof inventory and test-health reach its cells only
+  through that declaration, and `bun run lint` refuses a test-registering module
+  a test file loads without it. Prevents `slow-file`.
 - **C2. Pay for setup once.** Build immutable fixtures in `beforeAll` and share
   them read-only. Do not spawn a process per assertion: cover the logic
   in-process and keep one spawned test for the process boundary. Size a fixture

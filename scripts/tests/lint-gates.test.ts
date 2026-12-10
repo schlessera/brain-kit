@@ -108,6 +108,14 @@ const PLANTED: Record<string, { files: Record<string, string>; needles: string[]
     },
     needles: ["tests/raft.test.ts:3:"],
   },
+  "checks/check-test-suites.ts": {
+    files: {
+      "packages/core/tests/voyage-proof.ts":
+        'import { test } from "bun:test";\nexport function voyage() {\n  test("rows home", () => {});\n}\n',
+      "packages/core/tests/voyage.test.ts": 'import { voyage } from "./voyage-proof";\nvoyage();\n',
+    },
+    needles: ["packages/core/tests/voyage.test.ts loads packages/core/tests/voyage-proof.ts"],
+  },
 };
 const SUPPORT: Record<string, string> = {
   "packages/core/package.json": JSON.stringify({
