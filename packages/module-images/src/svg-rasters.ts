@@ -68,7 +68,7 @@ const COLOUR_CHUNKS = new Set(["iCCP", "gAMA", "cHRM", "cICP", "mDCV", "cLLI", "
 
 type ImageCtor = typeof Bun.Image;
 
-export interface RasterPassOptions {
+interface RasterPassOptions {
   /** The model that drew the picture, for the provenance statement. */
   model: string;
   /** Who runs the model, as the user knows them (`Google`, `OpenAI`). */
@@ -79,7 +79,7 @@ export interface RasterPassOptions {
   image?: ImageCtor;
 }
 
-export interface RasterPassResult {
+interface RasterPassResult {
   svg: string;
   /** What happened to the rasters, for the result's note; undefined when there were none. */
   note?: string;
