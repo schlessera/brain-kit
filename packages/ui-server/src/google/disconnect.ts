@@ -80,12 +80,23 @@ import type { GoogleLedger } from "@schlessera/brain-common/internal/google-ledg
 import type { GoogleToolsHost } from "./host.js";
 import type { AuthMode } from "../middleware/auth.js";
 
-/** What disconnect cannot reach, in every preview and answer. */
+/**
+ * What disconnect cannot reach, in every preview and answer: copies a model or voice provider holds, backups, exports,
+ * notes' git history and, additively since #5604, as the hosting guide discloses them, the records a chat deletion
+ * keeps (other tools' Activity records, which a model may have written from mail, the Gmail write receipts in the
+ * governance log and turn journals), a device that is offline until it reconnects, and an Always choice saved on the
+ * Google account. A kept chat is in the answer's own `chats.kept`, and a grant left at Google in `revocation`.
+ */
 export const GOOGLE_DISCONNECT_UNREACHABLE = [
   "provider_copies",
   "backups",
   "exports",
   "note_history",
+  "activity_records",
+  "gmail_write_receipts",
+  "turn_journals",
+  "offline_devices",
+  "google_always_choices",
 ] as const;
 type GoogleDisconnectUnreachable = (typeof GOOGLE_DISCONNECT_UNREACHABLE)[number];
 

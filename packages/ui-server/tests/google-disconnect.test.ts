@@ -1472,6 +1472,31 @@ describe("disconnect", () => {
     }
   });
 
+  test("google disconnect: the preview and the answer name every place the hosting guide says disconnect cannot reach (#5604)", async () => {
+    const f = await fixture();
+    // Stable values, additive since #5604: the kept independent records, offline devices and Google-side Always choices.
+    const disclosed = [
+      "provider_copies",
+      "backups",
+      "exports",
+      "note_history",
+      "activity_records",
+      "gmail_write_receipts",
+      "turn_journals",
+      "offline_devices",
+      "google_always_choices",
+    ] as const;
+    expect(
+      (await f.disconnect.preview()).unreachable,
+      "GOOGLE_UNREACHABLE_PREVIEW_DISCLOSED",
+    ).toEqual([...disclosed]);
+    const outcome = await f.disconnect.confirm(f.owner, { reviewed: [], keep: [] });
+    expect(
+      outcome.ok ? outcome.result.unreachable : outcome.refused,
+      "GOOGLE_UNREACHABLE_ANSWER_DISCLOSED",
+    ).toEqual([...disclosed]);
+  });
+
   test("google disconnect: through its routes, only the Google owner may preview or confirm it, and a bad request changes nothing", async () => {
     const f = await fixture();
     await f.chat("voyage", "Odysseus sets sail");

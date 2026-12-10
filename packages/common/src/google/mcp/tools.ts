@@ -306,6 +306,14 @@ function headersFor(name: Tool, schema: unknown): HeaderParameter[] | undefined 
   return headers;
 }
 
+/**
+ * The tools the host may call on `server`, in allow-list order: the only tools `readCatalog` keeps, and what an
+ * operator's catalog check compares Google's live list with (#5604, `checkGoogleMcpCatalog`). None on Calendar yet.
+ */
+export function mcpAllowedTools(server: "gmail" | "calendar"): readonly Tool[] {
+  return server === "gmail" ? (Object.keys(tools) as Tool[]) : [];
+}
+
 export function readCatalog(server: "gmail" | "calendar", entries: unknown[]): Catalog {
   const catalog: Catalog = new Map();
   const seen = new Set<Tool>();
