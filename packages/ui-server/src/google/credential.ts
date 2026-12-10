@@ -39,9 +39,14 @@
  * or not, every call answers `unavailable` / `disconnected` and the token file
  * is not used, after a restart too, until a completed connect removes it.
  * A connect that started replacing the token and has not published its
- * connection marker (`googleConnectIncomplete`, #5594) closes Google the same
+ * connection marker (`googleConnectionProblem`, #5594) closes Google the same
  * way, `unavailable` / `connect_incomplete`, whichever grant the file holds
- * and whatever records the home keeps, until a connect completes.
+ * and whatever records the home keeps, until a connect completes; so does a
+ * marker another connect published for another token than the file holds
+ * (#5612). A marker that cannot be read, or holds nothing connect writes,
+ * cannot say whether a connect is in progress: it closes this home's Google
+ * as `connection_marker_unreadable` (#5612), and every later call reads it
+ * again, so a marker that reads again or a completed connect reopens it.
  *
  * The mask is fixed at boot: the configured home with its symbolic links
  * resolved, laid over every worker view as an exact mask (like the native
@@ -66,7 +71,7 @@ import { googleAccountsMatch } from "@schlessera/brain-common/internal/google-op
 import {
   createGoogleTokenReader,
   createGoogleTokenSession,
-  googleConnectIncomplete,
+  googleConnectionProblem,
   GOOGLE_GMAIL_WRITE_SCOPE,
   GOOGLE_TOKEN_FILE,
   googleHomePurgeNames,
@@ -110,6 +115,7 @@ export const GOOGLE_UNAVAILABLE_REASONS = [
   "revoked",
   "disconnected",
   "connect_incomplete",
+  "connection_marker_unreadable",
   "probe_failed",
 ] as const;
 export type GoogleUnavailableReason = (typeof GOOGLE_UNAVAILABLE_REASONS)[number];
@@ -331,6 +337,9 @@ const DETAILS: Readonly<
   connect_incomplete:
     "A connect into BRAIN_UI_GOOGLE_HOME started replacing the token and has not completed. No Google call runs until a connect completes: " +
     "connect the account again from the host's shell.",
+  connection_marker_unreadable:
+    "The connection marker in BRAIN_UI_GOOGLE_HOME (connection-generation) cannot be read, or holds nothing connect writes, so whether a connect is in progress is unknown. " +
+    "No Google call runs until it reads again: make it a file the server's user can read, or connect the account again from the host's shell.",
 };
 const PROBE_FAILED =
   "The Google availability check failed unexpectedly; the next call checks again.";
@@ -417,14 +426,19 @@ export function createGoogleCredential(options: GoogleCredentialOptions): Google
     if (!placed.ok) return found;
     const intent = readGoogleDisconnectIntent(placed.home);
     if (intent.state === "none") {
-      // A connect that has not published its connection (#5594), read last too: the token it would hand out is not used yet.
-      if (found.status.state === "available" && googleConnectIncomplete(placed.home)) {
+      // A connect that has not published its connection (#5594), or not for this token (#5612), read last too: the
+      // token it would hand out is not used yet. Nor is any while the marker that would say so cannot be read (#5612).
+      const connection =
+        found.status.state === "available"
+          ? googleConnectionProblem(placed.home, found.record)
+          : null;
+      if (connection) {
         return {
           status: {
             ...found.status,
             state: "unavailable",
-            reason: "connect_incomplete",
-            detail: DETAILS.connect_incomplete,
+            reason: connection,
+            detail: DETAILS[connection],
           },
         };
       }

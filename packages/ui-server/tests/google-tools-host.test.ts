@@ -626,7 +626,15 @@ function labelsIn(value: unknown): { id: string; name: string | null }[] {
 }
 
 /** Real sealed token reads, real generation files, and only the loopback MCP and fake OAuth endpoint. */
-async function connectedHarness(scenario: Record<string, Step | Step[]> = {}) {
+/**
+ * A connected home and host. `markerBlind` gives the host a credential that never reads the connection marker, standing
+ * for the instant after the real credential read it and before the host reads it again; the real credential keeps
+ * Google closed while the marker cannot be read (#5612).
+ */
+async function connectedHarness(
+  scenario: Record<string, Step | Step[]> = {},
+  options: { markerBlind?: boolean } = {},
+) {
   const home = googleHome();
   const layout = { brainPath: join(home, "../ithaca-brain"), workerMounts: [], tempAreas: [] };
   const masks = googleWorkerMasks(home, layout, { hold: true });
@@ -662,7 +670,7 @@ async function connectedHarness(scenario: Record<string, Step | Step[]> = {}) {
   generation(home, "11111111111111111111111111111111");
   const h = harness({
     home,
-    credential,
+    ...(options.markerBlind ? {} : { credential }),
     scenario: {
       list_labels: [
         {
@@ -793,8 +801,8 @@ test("removing the token and advancing the generation prevents old account cache
   });
 });
 
-test("an unreadable generation offers no cursor, warns once and recovers without restart", async () => {
-  const h = await connectedHarness();
+test("a generation the host cannot read after the credential passed it offers no cursor, warns once and recovers without restart", async () => {
+  const h = await connectedHarness({}, { markerBlind: true });
   const path = join(h.home, GOOGLE_GENERATION_FILE);
   rmSync(path);
   // A directory cannot be read as a generation, regardless of the test user's uid.
@@ -845,14 +853,40 @@ test("an unreadable generation offers no cursor, warns once and recovers without
     expect.stringContaining("brain google connect"),
     expect.stringContaining("brain google connect"),
   ]);
-  // The marker connect writes before it replaces the token is no unknown one: Google stays closed until a connect completes (#5594).
+});
+
+test("a connection marker that cannot be read closes Google before any request, and one that reads again reopens it (#5612)", async () => {
+  const h = await connectedHarness();
+  const path = join(h.home, GOOGLE_GENERATION_FILE);
   const before = h.fake.calls.length;
+  rmSync(path);
+  // A directory cannot be read as a marker, regardless of the test user's uid.
+  mkdirSync(path);
+  expect(await h.search(), "GOOGLE_UNREADABLE_MARKER_REFUSES").toMatchObject({
+    ok: false,
+    error: { code: "unavailable", reason: "connection_marker_unreadable" },
+  });
+  expect(await h.search(h.cursor), "GOOGLE_UNREADABLE_MARKER_REFUSES_THE_CURSOR").toMatchObject({
+    ok: false,
+    error: { code: "unavailable", reason: "connection_marker_unreadable" },
+  });
+  rmSync(path, { recursive: true });
+  writeFileSync(path, "unravelled by night\n");
+  expect(await h.search(), "GOOGLE_UNRECOGNISED_MARKER_REFUSES").toMatchObject({
+    ok: false,
+    error: { code: "unavailable", reason: "connection_marker_unreadable" },
+  });
+  expect(h.fake.calls, "GOOGLE_UNREADABLE_MARKER_SENDS_NOTHING").toHaveLength(before);
+  generation(h.home, "11111111111111111111111111111111");
+  expect(await h.search(), "GOOGLE_READABLE_MARKER_REOPENS").toMatchObject({ ok: true });
+  // The marker connect writes before it replaces the token closes Google too, as an incomplete connect (#5594).
+  const reopened = h.fake.calls.length;
   writeFileSync(path, "connecting\n");
   expect(await h.search(), "GOOGLE_CONNECTING_MARKER_REFUSES").toMatchObject({
     ok: false,
     error: { code: "unavailable", reason: "connect_incomplete" },
   });
-  expect(h.fake.calls, "GOOGLE_CONNECTING_MARKER_SENDS_NOTHING").toHaveLength(before);
+  expect(h.fake.calls, "GOOGLE_CONNECTING_MARKER_SENDS_NOTHING").toHaveLength(reopened);
 });
 
 test("a home that never had a generation keeps legacy caching and pagination until connect", async () => {

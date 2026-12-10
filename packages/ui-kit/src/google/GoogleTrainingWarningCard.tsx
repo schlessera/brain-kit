@@ -5,6 +5,11 @@ import { Chip } from "../primitives/Chip.js";
 import { Icon } from "../primitives/Icon.js";
 import { accent, color, font } from "../tokens.js";
 import { box, head, note, type GoogleReadClosure } from "./GoogleReadApprovalCard.js";
+import {
+  trainingRecipientName,
+  trainingRouteWords,
+  type GoogleTrainingRecipientView,
+} from "./google-settings.js";
 import { CAPS } from "./shared.js";
 
 /**
@@ -28,17 +33,13 @@ import { CAPS } from "./shared.js";
  * A voice conversation never shows it: voice cannot confirm.
  */
 
-/** The model provider a result would reach, as the host's payload names it. */
-export interface GoogleTrainingRecipientView {
-  /** The backend that sends to it: `claude`, `pi`. */
-  backend: string;
-  /** The provider's policy name, for an address Brain knows that provider runs itself; null for any other. */
-  vendor: string | null;
-  /** The exact address (`https://host[:port]`) the backend sends to. */
-  origin: string;
-  /** How the account that sends is billed. */
-  billing: "subscription" | "api" | "unknown";
-}
+/**
+ * The model provider a result would reach, as the host's payload names it.
+ * Settings' confirmations name the same recipient: one type and one naming
+ * table, kept in `./google-settings.ts` (#5599 item 9).
+ */
+export type { GoogleTrainingRecipientView };
+export { trainingRecipientName };
 
 /** What the owner chose. */
 export type GoogleTrainingAnswer = "proceed" | "decline";
@@ -55,50 +56,9 @@ export interface GoogleTrainingWarningCardProps {
   onAnswer?: (answer: GoogleTrainingAnswer) => void;
 }
 
-const VENDORS: Record<string, string> = {
-  anthropic: "Anthropic",
-  openai: "OpenAI",
-  google: "Google",
-  xai: "xAI",
-  mistral: "Mistral",
-  deepseek: "DeepSeek",
-  groq: "Groq",
-  cerebras: "Cerebras",
-  fireworks: "Fireworks",
-  together: "Together AI",
-  moonshotai: "Moonshot AI",
-  minimax: "MiniMax",
-  zai: "Z.ai",
-};
-const BACKENDS: Record<string, string> = { claude: "Claude", pi: "Pi" };
-const BILLING: Record<GoogleTrainingRecipientView["billing"], string | null> = {
-  subscription: "subscription",
-  api: "API key",
-  unknown: null,
-};
-
-/** The host of an address, or the address itself when it does not parse. */
-function hostOf(origin: string): string {
-  try {
-    return new URL(origin).host || origin;
-  } catch {
-    return origin;
-  }
-}
-
-/** The recipient as a reader names it: the provider Brain knows runs that address, or the address's host. */
-export function trainingRecipientName(recipient: GoogleTrainingRecipientView): string {
-  return recipient.vendor
-    ? (VENDORS[recipient.vendor] ?? recipient.vendor)
-    : hostOf(recipient.origin);
-}
-
-/** How it sends: "Claude · subscription". */
-function route(recipient: GoogleTrainingRecipientView): string {
-  return [BACKENDS[recipient.backend] ?? recipient.backend, BILLING[recipient.billing]]
-    .filter(Boolean)
-    .join(" · ");
-}
+/** How it sends: "Claude · subscription", in the confirmations' words. */
+const route = (recipient: GoogleTrainingRecipientView): string =>
+  trainingRouteWords({ kind: "model", ...recipient });
 
 const CLOSED_WORDS: Record<GoogleReadClosure, string> = {
   answered: "Answered on another device",

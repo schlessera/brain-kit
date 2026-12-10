@@ -15,7 +15,7 @@ import {
   type GoogleEndpointView,
   type GoogleScopeView,
 } from "./google-settings.js";
-import { CAPS, Command } from "./shared.js";
+import { CAPS, Command, useRequestHold } from "./shared.js";
 
 /**
  * Settings › Google (#4218; plan §9 "Settings"): the connected account and
@@ -54,8 +54,14 @@ export interface GoogleSettingsSectionProps {
   /** Ready only. */
   account?: GoogleAccountView | null;
   endpoints?: readonly GoogleEndpointView[];
-  /** Check the endpoints again. Absent: no control. */
-  onCheckEndpoints?: () => void;
+  /**
+   * Check the endpoints again. Absent: no control. Check again holds from
+   * the press (`useRequestHold`), before `checking` is drawn, until the
+   * promise it returns settles, fulfilled or rejected (#5599 item 19); any
+   * other return releases it at once, leaving the hold to `checking`. Typed
+   * `unknown` so every callback a `() => void` accepted still fits.
+   */
+  onCheckEndpoints?: () => unknown;
   /** An endpoint check is in flight. */
   checking?: boolean;
   /** Opens the disconnect flow. Absent: no disconnect control. */
@@ -484,10 +490,11 @@ function WriteLine({ write, policyWrites }: { write: boolean | null; policyWrite
 
 const ENDPOINT_WORDS: Record<
   GoogleEndpointView["state"],
-  { words: string; tone: "teal" | "red" | "neutral" }
+  { words: string; tone: "teal" | "red" | "gold" | "neutral" }
 > = {
   answering: { words: "Answering", tone: "teal" },
   not_answering: { words: "Not answering", tone: "red" },
+  refused: { words: "Refused Brain's request", tone: "gold" },
   unchecked: { words: "Not checked yet", tone: "neutral" },
 };
 
@@ -500,10 +507,13 @@ function Endpoints({
   level: 3 | 4 | 5;
   endpoints: readonly GoogleEndpointView[];
   checking: boolean;
-  onCheck?: () => void;
+  onCheck?: () => unknown;
 }) {
   const id = useId();
   const Heading = `h${level}` as "h3";
+  // Held from the press, so a second press before `checking` is drawn sends nothing.
+  const request = useRequestHold<true>();
+  const held = checking || request.held !== null;
   return (
     <div
       style={{ display: "flex", flexDirection: "column", gap: 8, minWidth: 0 }}
@@ -584,15 +594,15 @@ function Endpoints({
       {onCheck && endpoints.length > 0 ? (
         <div>
           <Button
-            label={checking ? "Checking…" : "Check again"}
+            label={held ? "Checking…" : "Check again"}
             icon="retry"
             tone="ghost"
             size="sm"
             block={false}
             reach
-            ariaDisabled={checking}
+            ariaDisabled={held}
             onClick={() => {
-              if (!checking) onCheck();
+              if (!held) request.hold(true, () => Promise.resolve(onCheck()).then(() => undefined));
             }}
           />
         </div>

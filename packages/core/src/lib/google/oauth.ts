@@ -5,6 +5,7 @@ import {
   closeSync,
   constants,
   fstatSync,
+  lstatSync,
   openSync,
   readFileSync,
   renameSync,
@@ -24,7 +25,10 @@ import {
   GOOGLE_GMAIL_WRITE_SCOPE,
   GOOGLE_PENDING_FILE,
   GOOGLE_TOKEN_ENDPOINT,
+  googleConnectionDigest,
+  googleConnectionMarker,
   openGoogleEnvelope,
+  readGoogleTokenFile,
   removeGoogleDisconnectIntent,
   removeGoogleRevocation,
   sealGoogleEnvelope,
@@ -32,11 +36,20 @@ import {
   type GoogleTokenFetch,
   type GoogleTokenRecord,
 } from "@schlessera/brain-common/internal/google-token";
+import { acquireLock, type HeldLock } from "../compute/lock.js";
 import type { GoogleConnectInput } from "./standalone.js";
 
 const AUTHORIZE = "https://accounts.google.com/o/oauth2/v2/auth";
 export { GOOGLE_PENDING_FILE };
 const ATTEMPT_MS = 10 * 60_000;
+/**
+ * The home's connect lock (#5612): an empty SQLite file held with `acquireLock`, which the kernel releases when its
+ * holder ends, however it ends. One connect publishes into a home at a time, from its `connecting` marker to its last
+ * record removal. It is a mutex, never state: it holds no data, and disconnect leaves it.
+ */
+export const GOOGLE_CONNECT_LOCK_FILE = ".connect-lock.sqlite";
+/** How long a connect waits for another's publication; one takes well under a second. */
+const LOCK_WAIT_MS = 30_000;
 const clientSchema = z.object({
   client_id: z.string().min(1),
   client_secret: z.string().min(1).optional(),
@@ -73,6 +86,8 @@ export interface GoogleOAuthDeps {
   now?: () => number;
   /** Watchdog for the browser redirect; production allows ten minutes. */
   timeoutMs?: number;
+  /** How long a connect waits for another holding the home's connect lock; production allows 30 seconds. */
+  lockWaitMs?: number;
   stderr?: (line: string) => void;
 }
 
@@ -153,6 +168,51 @@ function publishGeneration(home: string, value: string): void {
       /* Renamed or never created. */
     }
   }
+}
+
+/**
+ * Takes the home's connect lock (#5612). A connect that cannot take it within `waitMs` stores nothing, so the
+ * other connect's token stays; neither does one whose lock file is not a private regular file of this user's.
+ */
+async function lockPublication(home: string, waitMs: number): Promise<HeldLock> {
+  const path = join(home, GOOGLE_CONNECT_LOCK_FILE);
+  const unusable = () =>
+    refuse(
+      "connect_lock_unusable",
+      `The connect lock in the Google home (${GOOGLE_CONNECT_LOCK_FILE}) cannot be used: it is not a private regular file of this user's, or not a lock. Nothing was stored. Remove it while no connect runs, then connect again.`,
+    );
+  try {
+    closeSync(
+      openSync(
+        path,
+        constants.O_CREAT | constants.O_EXCL | constants.O_RDWR | constants.O_NOFOLLOW,
+        0o600,
+      ),
+    );
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  }
+  const file = lstatSync(path);
+  if (
+    !file.isFile() ||
+    file.nlink !== 1 ||
+    (file.mode & 0o077) !== 0 ||
+    (process.getuid && file.uid !== process.getuid())
+  )
+    return unusable();
+  let lock: HeldLock | undefined;
+  try {
+    lock = await acquireLock(path, waitMs);
+  } catch {
+    return unusable();
+  }
+  return (
+    lock ??
+    refuse(
+      "connect_busy",
+      "Another connect is publishing into this Google home, so this one stored nothing and the other's token stays. When it has finished, run brain google status, and connect again if it does not show the connection you want.",
+    )
+  );
 }
 
 /** Rename claims an attempt atomically across processes. Consume it before any validation or exchange. */
@@ -538,58 +598,87 @@ export async function connectGoogleOAuth(
       );
     const account = identity(body.id_token, pending.client.client_id, address, now());
     const connectedAt = new Date(now()).toISOString();
+    const record: GoogleTokenRecord = {
+      version: 1,
+      clientId: pending.client.client_id,
+      ...(pending.client.client_secret ? { clientSecret: pending.client.client_secret } : {}),
+      refreshToken: body.refresh_token,
+      account,
+      scopes: granted,
+      connectedAt,
+    };
     context.checkHome();
-    // Unknown during publication: even a failed token/marker write must never
-    // leave the previous generation authorizing cached labels or cursors. Closed too
-    // (#5594): whichever grant the token file holds, the host and brain google use
-    // none until the new connection is published, kept records or not.
-    publishGeneration(home, GOOGLE_CONNECTING_MARKER);
-    // The kept revocation and the owner's kept disconnect (#5124, #5571) stay in force until the new
-    // connection is fully published: the token stored, the home's placement rechecked, the new marker
-    // written. A failure or a crash at any of those steps leaves the home refusing, and the next connect
-    // completes it. Only then are they removed, the disconnect last.
-    await writeGoogleTokenFile(
-      home,
-      {
-        version: 1,
-        clientId: pending.client.client_id,
-        ...(pending.client.client_secret ? { clientSecret: pending.client.client_secret } : {}),
-        refreshToken: body.refresh_token,
-        account,
-        scopes: granted,
-        connectedAt,
-      },
-      key,
-    );
-    // The token is stored: a home that fails its check now says so, as the records' refusals below do.
+    // One connect publishes into a home at a time (#5612): two that interleaved could leave one's token in the file
+    // under the other's completed marker. The lock is held from the `connecting` marker to the last record removal.
+    const lock = await lockPublication(home, deps.lockWaitMs ?? LOCK_WAIT_MS);
     try {
+      // The lock was awaited: the home is checked again before anything is written into it.
       context.checkHome();
-    } catch (error) {
-      if (!(error instanceof GoogleConnectError)) throw error;
-      return refuse(
-        error.reason,
-        `The new token was stored, but the Google home failed its check before the connection was published, so Google stays closed. ${error.message} Then connect again.`,
-      );
-    }
-    publishGeneration(home, randomBytes(16).toString("hex"));
-    // A new grant is never restricted by the old one's revocation (#5124); one that cannot be read
-    // restricts whatever grant the file holds, so a record that stays keeps Google closed.
-    try {
-      removeGoogleRevocation(home);
-    } catch {
-      return refuse(
-        "revocation_record",
-        "The new token was stored, but the recorded revocation in the Google home cannot be removed, and while it is there Google can stay closed. Remove revocation.json from the home and connect again.",
-      );
-    }
-    // The owner's kept disconnect ends only here, with a completed connect.
-    try {
-      removeGoogleDisconnectIntent(home);
-    } catch {
-      return refuse(
-        "disconnect_record",
-        "The new token was stored, but the recorded disconnect in the Google home cannot be removed, so Google stays closed. Remove disconnect.json from the home and connect again.",
-      );
+      // Unknown during publication: even a failed token/marker write must never
+      // leave the previous generation authorizing cached labels or cursors. Closed too
+      // (#5594): whichever grant the token file holds, the host and brain google use
+      // none until the new connection is published, kept records or not.
+      publishGeneration(home, GOOGLE_CONNECTING_MARKER);
+      // The kept revocation and the owner's kept disconnect (#5124, #5571) stay in force until the new
+      // connection is fully published: the token stored, the home's placement rechecked, the new marker
+      // written. A failure or a crash at any of those steps leaves the home refusing, and the next connect
+      // completes it. Only then are they removed, the disconnect last.
+      await writeGoogleTokenFile(home, record, key);
+      // A writer that takes no lock (an older release's connect) may have replaced the token since: its connect
+      // owns the home now, so this one publishes nothing over it (#5612).
+      const stored = await readGoogleTokenFile(home, key);
+      // A read-back that fails for its own sake says nothing about another writer (#5612 part B1 review F1).
+      if (!stored.ok && stored.reason !== "token_missing" && stored.reason !== "token_changed")
+        return refuse(
+          "connect_failed",
+          `The new token was stored, but reading it back failed (${stored.reason}), so this connect cannot tell whether another one replaced it, and it published nothing: Google stays closed. Check the Google home, run brain google status, then connect again.`,
+        );
+      if (!stored.ok || googleConnectionDigest(stored.record) !== googleConnectionDigest(record))
+        return refuse(
+          "connect_overtaken",
+          "Another connect or a disconnect changed the token in the Google home after this connect stored its own, so this one published nothing, and the home keeps what that one left. Run brain google status, and connect again if it does not show the connection you want.",
+        );
+      // The token is stored: a home that fails its check now says so, as the records' refusals below do.
+      try {
+        context.checkHome();
+      } catch (error) {
+        if (!(error instanceof GoogleConnectError)) throw error;
+        return refuse(
+          error.reason,
+          `The new token was stored, but the Google home failed its check before the connection was published, so Google stays closed. ${error.message} Then connect again.`,
+        );
+      }
+      // The marker names the record it publishes (#5612): a reader whose token file holds another record keeps
+      // Google closed, whichever connect wrote last.
+      try {
+        publishGeneration(home, googleConnectionMarker(record));
+      } catch {
+        return refuse(
+          "connect_failed",
+          `The new token was stored, but the connection marker in the Google home (${GOOGLE_GENERATION_FILE}) cannot be written, so Google stays closed. Check that the home is writable and has space, then connect again.`,
+        );
+      }
+      // A new grant is never restricted by the old one's revocation (#5124); one that cannot be read
+      // restricts whatever grant the file holds, so a record that stays keeps Google closed.
+      try {
+        removeGoogleRevocation(home);
+      } catch {
+        return refuse(
+          "revocation_record",
+          "The new token was stored, but the recorded revocation in the Google home cannot be removed, and while it is there Google can stay closed. Remove revocation.json from the home and connect again.",
+        );
+      }
+      // The owner's kept disconnect ends only here, with a completed connect.
+      try {
+        removeGoogleDisconnectIntent(home);
+      } catch {
+        return refuse(
+          "disconnect_record",
+          "The new token was stored, but the recorded disconnect in the Google home cannot be removed, so Google stays closed. Remove disconnect.json from the home and connect again.",
+        );
+      }
+    } finally {
+      lock.release();
     }
     return { account: account.email, scopes: granted, home, connectedAt };
   } finally {

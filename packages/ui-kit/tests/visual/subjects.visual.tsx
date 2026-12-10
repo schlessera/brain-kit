@@ -801,6 +801,9 @@ const GOOGLE_READ: [story: unknown, name: string, width: 320 | 760 | 1280, heigh
   [gUnreadable.PendingNarrow, "google-unreadable-phone", 320, 480],
   [gUnreadable.DenyKeyPrinted, "google-unreadable-key", 760, 360],
   [gUnreadable.RestoredNarrow, "google-unreadable-restored-phone", 320, 480],
+  // Its answer never left for want of the request's turn (#5599): the alert under Don't allow.
+  [gUnreadable.Unsent, "google-unreadable-unsent", 760, 440],
+  [gUnreadable.UnsentNarrow, "google-unreadable-unsent-phone", 320, 640],
   // A raw input taller than the card allows scrolls down inside it (#5560).
   [gUnreadable.TallRawInput, "google-unreadable-tall", 760, 520],
   [gUnreadable.TallRawInputNarrow, "google-unreadable-tall-phone", 320, 600],
@@ -889,6 +892,13 @@ const GOOGLE_SETTINGS: [story: unknown, name: string, width: 320 | 760 | 1280, h
   [gDisconnect.ConfirmKeepingOneNarrow, "google-disconnect-confirm-phone", 320, 640],
   [gDisconnect.RevocationFailed, "google-disconnect-revocation-failed", 760, 560],
   [gDisconnect.PartialNarrow, "google-disconnect-partial-phone", 320, 900],
+  // #5599 part B: a confirmation of another account, marked with it; a purge
+  // whose revocation record can't be read; an earlier disconnect's unfinished
+  // deletions; and a disconnect record that couldn't be kept.
+  [gTrainingList.OtherAccountNarrow, "google-training-other-account-phone", 320, 600],
+  [gDisconnect.PurgeUnreadableNarrow, "google-disconnect-purge-unreadable-phone", 320, 700],
+  [gDisconnect.UnfinishedNarrow, "google-disconnect-unfinished-phone", 320, 700],
+  [gDisconnect.RecordFailedNarrow, "google-disconnect-record-failed-phone", 320, 900],
 ];
 // Brain's training warning (#5127), on the same matrix: the pending card for a
 // known provider on a subscription and an unknown gateway with a long address,
@@ -904,10 +914,11 @@ const GOOGLE_TRAINING: [story: unknown, name: string, width: 320 | 760 | 1280, h
 ];
 // Brain's note card (#5126), on the same matrix: the pending card for a named
 // note, for an update spread over several fields and for a deep path that
-// must wrap at 320px, the unchecked write, and the answered line for each
-// answer. These catch a fact that lost its caption, a path that escaped the
-// card, a preview that grew the card instead of scrolling, or a line that
-// grew a second row.
+// must wrap at 320px, the unchecked write (also with a full record, #5612),
+// a source line whose Gmail web link must wrap at 320px (#5612), and the
+// answered line for each answer. These catch a fact that lost its caption, a
+// path or link that escaped the card, a preview that grew the card instead of
+// scrolling, or a line that grew a second row.
 const GOOGLE_NOTE: [story: unknown, name: string, width: 320 | 760 | 1280, height: number][] = [
   [gNote.Pending, "google-note-pending", 760, 820],
   [gNote.PendingNarrow, "google-note-pending-phone", 320, 1040],
@@ -915,6 +926,8 @@ const GOOGLE_NOTE: [story: unknown, name: string, width: 320 | 760 | 1280, heigh
   [gNote.DeepPathNarrow, "google-note-deep-path-phone", 320, 1100],
   [gNote.Unverified, "google-note-unverified", 760, 760],
   [gNote.UnverifiedNarrow, "google-note-unverified-phone", 320, 980],
+  [gNote.UnverifiedFullNarrow, "google-note-unverified-full-phone", 320, 980],
+  [gNote.SourceLineNarrow, "google-note-source-line-phone", 320, 1100],
   [gNote.Written, "google-note-written", 760, 120],
   [gNote.NotWrittenNarrow, "google-note-not-written-phone", 320, 120],
   [gNote.WrittenOpenNarrow, "google-note-written-open-phone", 320, 1100],

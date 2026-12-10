@@ -1,0 +1,7 @@
+---
+"@schlessera/brain-ui-kit": minor
+"@schlessera/brain-ui-react": patch
+"@schlessera/brain-ui-server": patch
+---
+
+Settings › Google says what disconnect will and did do more exactly, and its controls hold (#5599). The disconnect confirmation says nothing is sent to Google only after Google itself refused the grant; when Brain can't read its record of a revocation, the purge says it still tries to revoke the grant. The review and the confirmation count the chats an earlier disconnect did not finish deleting, which confirm continues, and the answer lists a disconnect record that could not be kept as a step that didn't finish. Check again holds from the first press until its request settles, and a check another screen started is read again on a bounded backoff while the section is open, so Check again comes back once it settles. A training confirmation for an account other than the policy's is marked with that account and stays withdrawable. The warning card and the confirmations list name a recipient from one type and one table. Settings' policy edits (Google and Apify) splice their block by its bytes, so line endings, comments and other blocks elsewhere in `governance.md` stay exactly as they were. ui-kit adds `GoogleDisconnectPreview.unfinished` and `revocationUnreadable`, `GoogleDisconnectAnswer.intent`, `GoogleTrainingConfirmationsProps.policyAccount` and `GoogleUnfinishedDeletionView`; `GoogleSettingsSectionProps.onCheckEndpoints` may return a promise.
