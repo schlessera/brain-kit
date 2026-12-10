@@ -97,13 +97,13 @@ export function createWebAccess(
       }
       return reason === null ? null : gateRefusal(reason);
     },
-    inferenceHolds() {
+    inferenceHolds(recorded) {
       if (!host.googleHistory) return null;
       const current = gate();
       if (!current) return NO_GATE;
       let reason: string | null;
       try {
-        reason = current.holds();
+        reason = current.holds(recorded);
       } catch {
         reason = "inference_admission_unavailable";
       }

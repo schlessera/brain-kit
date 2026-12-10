@@ -52,6 +52,15 @@ export const MAX_INFERENCE_CONCURRENT_REQUESTS = 16;
 export const MAX_INFERENCE_BUFFERED_BYTES = 64 * 1024 * 1024;
 /** A request body must arrive within this; only the model's own answer may take longer. */
 export const INFERENCE_REQUEST_UPLOAD_MS = 120_000;
+/**
+ * The longest a refusal at the dispatch boundary waits for what it recorded (a turn's Google audit line) before it is
+ * answered all the same (#5612 review F1). A watchdog, not a product timing: the line is one governance write that
+ * commits in milliseconds, and the host already counts a storage operation unsettled after ten seconds
+ * (`STORAGE_SETTLEMENT_MS`, `packages/ui-server/src/db/settlement.ts`). Three times that lets a slow store that is
+ * still working keep the order, and only a record that will not settle meets the bound. Meeting it sends nothing: the
+ * request stays refused and its place in the relay is freed.
+ */
+export const INFERENCE_REFUSAL_RECORD_WAIT_MS = 30_000;
 
 /** These fixed messages also classify stored provider errors as host refusals. */
 function inferenceRefusalMessage(failure: EgressChargeFailure): string {
@@ -60,6 +69,40 @@ function inferenceRefusalMessage(failure: EgressChargeFailure): string {
     : failure.reason === "cancelled"
       ? "Inference request cancelled"
       : "Inference network admission refused";
+}
+
+/**
+ * Waits for what an operation still records, each failure ignored (#5612 item 22): a refusal at the dispatch
+ * boundary sent nothing, so it is answered once its own record (a turn's Google audit line) settles. The wait is
+ * bounded (#5612 review F1): it ends at {@link INFERENCE_REFUSAL_RECORD_WAIT_MS}, or when `request` aborts (the
+ * request cancelled, or closed by the relay's stop, which force-closes every request). True once every record
+ * settled; false when the wait ended first or the records could not be listed, so the refusal is answered with its
+ * recording unsettled. Never throws.
+ */
+async function recordingSettled(
+  operation: { pendingRecording?: (() => Iterable<Promise<void>>) | undefined } | undefined,
+  request: AbortSignal,
+): Promise<boolean> {
+  const ended = AbortSignal.any([request, AbortSignal.timeout(INFERENCE_REFUSAL_RECORD_WAIT_MS)]);
+  const { promise: stopped, resolve } = Promise.withResolvers<false>();
+  const stop = () => resolve(false);
+  ended.addEventListener("abort", stop, { once: true });
+  try {
+    for (const pending of operation?.pendingRecording?.() ?? []) {
+      if (ended.aborted) return false;
+      const settled = pending.then(
+        () => true as const,
+        () => true as const,
+      );
+      if (!(await Promise.race([settled, stopped]))) return false;
+    }
+    return true;
+  } catch {
+    // Records that cannot be listed hold no refusal back; whether they landed is unknown.
+    return false;
+  } finally {
+    ended.removeEventListener("abort", stop);
+  }
 }
 
 export interface InferenceRelayOptions {
@@ -100,6 +143,12 @@ export interface InferenceRelayEvent {
   reason?: string;
   /** Host-only admission cause; the HTTP body remains unchanged. */
   denialReason?: string;
+  /**
+   * Additively since #5612 (review F1), `unsettled` on a refusal at the dispatch boundary that was answered before
+   * what it recorded (a turn's Google audit line) settled: the wait for it met its bound, the request was cancelled or
+   * the relay stopped. The request was refused and nothing was sent; the record may still land, or never.
+   */
+  recording?: "unsettled";
 }
 
 export interface InferenceRelay {
@@ -143,6 +192,7 @@ export function startInferenceRelay(options: InferenceRelayOptions): InferenceRe
     status: number,
     reason: string,
     denialReason?: string,
+    recording?: InferenceRelayEvent["recording"],
   ): Response => {
     observeDiagnostic(() =>
       options.observe?.({
@@ -152,6 +202,7 @@ export function startInferenceRelay(options: InferenceRelayOptions): InferenceRe
         status,
         reason,
         ...(denialReason ? { denialReason } : {}),
+        ...(recording ? { recording } : {}),
       }),
     );
     return Response.json(
@@ -234,7 +285,10 @@ export function startInferenceRelay(options: InferenceRelayOptions): InferenceRe
     const chargeFailure = allowance.charge;
     const receivedFailure = (count: number) =>
       chargeReceivedBytes(count, { charge: chargeFailure, remaining: allowance.remaining });
-    const chargeDenied = (failure: EgressChargeFailure) => {
+    const chargeDenied = (
+      failure: EgressChargeFailure,
+      recording?: InferenceRelayEvent["recording"],
+    ) => {
       const detail = egressChargeRefusal(failure, "Inference");
       return refuse(
         request.method,
@@ -242,6 +296,7 @@ export function startInferenceRelay(options: InferenceRelayOptions): InferenceRe
         detail.status,
         inferenceRefusalMessage(failure),
         operation?.reason?.() ?? detail.reason,
+        recording,
       );
     };
     const admitFailure = async (): Promise<EgressChargeFailure | undefined> =>
@@ -398,7 +453,15 @@ export function startInferenceRelay(options: InferenceRelayOptions): InferenceRe
         pending.catch(() => {});
       };
       const decision = operation ? operation.dispatch(send) : (send(), { ok: true as const });
-      if (!decision.ok) return chargeDenied(decision);
+      if (!decision.ok) {
+        // Nothing was sent, so waiting crosses no dispatch boundary: what the refusal recorded (a turn's Google audit
+        // line, #5612 item 22) settles before the refusal is answered. A record that failed still refuses. The wait is
+        // bounded and ends with the request, which the relay's stop closes (#5612 review F1), never on `signal`: the
+        // refusal already aborted the operation's own. A record still unsettled then is answered refused all the same
+        // and reported.
+        const settled = await recordingSettled(operation, request.signal);
+        return chargeDenied(decision, settled ? undefined : "unsettled");
+      }
       response = await pending;
       slot.free();
     } catch {

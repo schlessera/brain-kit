@@ -78,6 +78,8 @@ import {
   type GmailToolName,
   type GoogleTrainingModelRecipient,
 } from "@schlessera/brain-ui-sdk/tool-contracts";
+import type { GovernanceEventInput } from "../governance/events.js";
+import { googleMarkUnreadable, type GoogleMarkRead } from "./authority.js";
 import type { GoogleCallAudit, GoogleToolsTurn } from "./host.js";
 import type { GoogleTrainingConfirmations } from "./training-confirmations.js";
 
@@ -559,10 +561,29 @@ export interface GoogleHistoryAdmission {
   admit(turn: GoogleToolsTurn, sessions: readonly string[]): Promise<GoogleError | null>;
   /**
    * The same check, synchronously and without asking (#5547 review F4), at the last boundary before a request
-   * leaves: the marks and confirmations as they are now. A refusal is audited as `admit`'s is. Never throws.
+   * leaves: the marks and confirmations as they are now. A refusal is audited as `admit`'s is, and `recorded` is
+   * handed that audit line (#5612 item 22): it settles once the line is recorded or its failure reported, and never
+   * rejects, so the caller that answers the refusal can wait for it after the boundary. Never throws.
    */
-  holds(turn: GoogleToolsTurn, sessions: readonly string[]): GoogleError | null;
+  holds(
+    turn: GoogleToolsTurn,
+    sessions: readonly string[],
+    recorded?: (line: Promise<void>) => void,
+  ): GoogleError | null;
+  /**
+   * Keeps why a read behind a live conversation's check of the chat's history failed (#5612 item 20): its mark
+   * (`live_history`) or its voice provider's confirmation (`live_confirmation`), as `admit` and `holds` keep their
+   * own marker reads' (`model_request`). Never throws.
+   */
+  unreadable(read: "live_history" | "live_confirmation", sessionId: string, error: unknown): void;
 }
+
+/**
+ * How many chat and read pairs one process remembers having recorded (#5612 item 20), which keeps the memory bounded.
+ * Past it the oldest is forgotten, so a pair forgotten that way records its cause again at its next failure: a cause
+ * is kept at most once per chat and read only while that pair is among the 4,096 most recent (#5612 review F2).
+ */
+const UNREADABLE_RECORDED_LIMIT = 4096;
 
 /** The marker could not be read, so which accounts' results the chat holds is unknown (#5547). */
 const MARKER_UNAVAILABLE: GoogleError = {
@@ -580,6 +601,11 @@ export function createGoogleHistoryAdmission(options: {
     scope: { turnId: string | null; sessionId: string | null; actor: "interactive" | "voice" },
     event: GoogleCallAudit,
   ) => Promise<void> | void;
+  /**
+   * Keeps a failed read's cause as the `google_mark_unreadable` governance event (#5612 item 20); a failure is
+   * reported, changes nothing, and lets the chat's next failure try again.
+   */
+  record?: (event: GovernanceEventInput<"google_mark_unreadable">) => Promise<unknown> | unknown;
   report?: (message: string) => void;
 }): GoogleHistoryAdmission {
   const report = (message: string) => {
@@ -589,6 +615,58 @@ export function createGoogleHistoryAdmission(options: {
       /* Dropped. */
     }
   };
+  /** The most recent chat and read pairs whose cause this process recorded, oldest first, each listed once. */
+  const kept = new Set<string>();
+  /**
+   * Keeps why a read behind the chat's check failed (#5612 item 20): once per chat and read while that pair is among
+   * the {@link UNREADABLE_RECORDED_LIMIT} most recent (#5612 review F2). The check itself already restricted the chat;
+   * nothing here changes that, and the next request reads again.
+   */
+  function unreadable(
+    read: GoogleMarkRead,
+    sessionId: string,
+    error: unknown,
+    attribution: { turnId: string | null; actor: "interactive" | "voice" },
+  ): void {
+    const key = JSON.stringify([read, sessionId]);
+    if (!options.record || kept.has(key)) return;
+    kept.add(key);
+    if (kept.size > UNREADABLE_RECORDED_LIMIT) kept.delete(kept.values().next().value!);
+    const forget = (failure: unknown) => {
+      kept.delete(key);
+      report(
+        `A failed Google ${read} read's cause was not recorded for its chat (${failureName(failure)}).`,
+      );
+    };
+    try {
+      const event = googleMarkUnreadable(read, sessionId, error, { ...attribution, profile: null });
+      report(
+        `A Google ${read} read of a chat's history check failed (${event.payload.errorClass}); the chat is restricted and the next request reads it again.`,
+      );
+      Promise.resolve(options.record(event)).catch(forget);
+    } catch (failure) {
+      forget(failure);
+    }
+  }
+  /** The accounts `sessions` hold, each chat's marker read on its own, so a failure is kept for the chat that failed. */
+  function marked(turn: GoogleToolsTurn, sessions: readonly string[]): string[] {
+    const accounts: string[] = [];
+    for (const sessionId of sessions) {
+      try {
+        accounts.push(...options.accounts(sessionId));
+      } catch (error) {
+        let actor: "interactive" | "voice" = "interactive";
+        try {
+          actor = turn.posture === "voice" ? "voice" : "interactive";
+        } catch {
+          /* Unknown is interactive. */
+        }
+        unreadable("model_request", sessionId, error, { turnId: turn.turnId, actor });
+        throw error;
+      }
+    }
+    return accounts;
+  }
   /** Reports and audits one refusal; the audit's own failure is reported and changes nothing. */
   async function refused(
     turn: GoogleToolsTurn,
@@ -629,7 +707,7 @@ export function createGoogleHistoryAdmission(options: {
     async admit(turn, sessions) {
       let refusal: GoogleError | null;
       try {
-        const accounts = sessions.flatMap((sessionId) => options.accounts(sessionId));
+        const accounts = marked(turn, sessions);
         refusal = accounts.length === 0 ? null : await options.gate.retained(turn, accounts);
       } catch {
         refusal = MARKER_UNAVAILABLE;
@@ -637,17 +715,27 @@ export function createGoogleHistoryAdmission(options: {
       if (refusal) await refused(turn, sessions, refusal);
       return refusal;
     },
-    holds(turn, sessions) {
+    holds(turn, sessions, recorded) {
       let refusal: GoogleError | null;
       try {
-        const accounts = sessions.flatMap((sessionId) => options.accounts(sessionId));
+        const accounts = marked(turn, sessions);
         refusal = accounts.length === 0 ? null : options.gate.holds(turn, accounts);
       } catch {
         refusal = MARKER_UNAVAILABLE;
       }
-      // The request is refused now; its record follows.
-      if (refusal) void refused(turn, sessions, refusal);
+      // The request is refused now, with nothing awaited; its record follows, and its caller may wait for it.
+      if (refusal) {
+        const line = refused(turn, sessions, refusal);
+        try {
+          recorded?.(line);
+        } catch {
+          /* The refusal stands; the line still records. */
+        }
+      }
       return refusal;
+    },
+    unreadable(read, sessionId, error) {
+      unreadable(read, sessionId, error, { turnId: null, actor: "voice" });
     },
   };
 }
@@ -673,6 +761,8 @@ export function googleVoiceConfirmed(
   brainId: string,
   providerId: string,
   account: string | null | undefined,
+  /** Told why a confirmation could not be read (#5612 item 20); the answer is still no. */
+  failed?: (error: unknown) => void,
 ): boolean {
   try {
     if (!account || !(GOOGLE_TRAINING_VOICE_PROVIDERS as readonly string[]).includes(providerId))
@@ -686,7 +776,12 @@ export function googleVoiceConfirmed(
         mailbox.mailbox.address,
       ) !== null
     );
-  } catch {
+  } catch (error) {
+    try {
+      failed?.(error);
+    } catch {
+      /* The answer is no either way. */
+    }
     return false;
   }
 }

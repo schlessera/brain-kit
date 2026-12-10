@@ -798,11 +798,15 @@ function googleHome() {
   return home;
 }
 
-/** How a test host's calls end: a callback that fails, a recipient that changes before release, a fence raised while the record is kept. */
+/**
+ * How a test host's calls end: a callback that fails, a recipient that changes before release (`refuse`), once the
+ * result's record is kept (`after-noted`) or once its audit line is written (`after-audit`), a fence raised while the
+ * record is kept.
+ */
 interface HostMode {
   noted?: "fail";
   untrusted?: "fail";
-  release?: "refuse";
+  release?: "refuse" | "after-noted" | "after-audit";
   fence?: boolean;
 }
 const RELEASE_REFUSED = {
@@ -835,6 +839,9 @@ function host(options: { path?: string } = {}, mode: HostMode = {}) {
     void fake.stop();
   });
   const fences: Promise<void>[] = [];
+  // The recipient as the release reads it: changed from the start, or from a later step of the call.
+  let changed = false;
+  const audits: string[] = [];
   const tools = createGoogleToolsHost({
     fetch: fake.fetch,
     principal: () => "owner",
@@ -842,8 +849,12 @@ function host(options: { path?: string } = {}, mode: HostMode = {}) {
       admit: async () => ({
         ok: true,
         recheck: (stage) =>
-          stage === "release" && mode.release === "refuse" ? RELEASE_REFUSED : null,
+          stage === "release" && (mode.release === "refuse" || changed) ? RELEASE_REFUSED : null,
       }),
+    },
+    audit: (_scope, event) => {
+      audits.push(event.outcome);
+      if (mode.release === "after-audit") changed = true;
     },
     untrusted: async () => {
       if (mode.untrusted === "fail") throw new Error("the loom ledger is full");
@@ -874,6 +885,8 @@ function host(options: { path?: string } = {}, mode: HostMode = {}) {
         mode.fence = false;
         fences.push(tools.fence());
       }
+      // The model recipient changes while the record is kept: the release after it withholds the result.
+      if (mode.release === "after-noted") changed = true;
       return undo;
     },
   });
@@ -897,7 +910,17 @@ function host(options: { path?: string } = {}, mode: HostMode = {}) {
         )
         .all(session) as { kind: string; key: string }[]
     ).map((row) => `${row.kind} ${row.key}`);
-  return { db, path, notes, call, close, rows, mode, fenced: () => Promise.all(fences) };
+  return {
+    db,
+    path,
+    notes,
+    call,
+    close,
+    rows,
+    mode,
+    audits,
+    fenced: () => Promise.all(fences),
+  };
 }
 
 /** Every column of every table that holds `needle`. */
@@ -1095,6 +1118,29 @@ describe("only a delivered result keeps its record (review F5)", () => {
     await undoSwine();
     expect(rows(), "NOTE_UNDO_TAKES_ONLY_ITS_OWN").toEqual(both);
   });
+
+  // #5612 item 14: the take-back on a training withhold, after the record's commit and again after the audit line.
+  for (const [moment, lines] of [
+    ["after-noted", ["refused"]],
+    ["after-audit", ["returned", "withheld"]],
+  ] as const)
+    test(`a recipient that changes ${moment === "after-noted" ? "once the record is kept" : "once the audit line is written"} withholds the result and takes back its record`, async () => {
+      const h = host();
+      await h.call("ogygia", "brain_google_gmail_read", READ_HALL);
+      const before = h.rows("ogygia");
+      h.mode.release = moment;
+      const answer = await h.call("ogygia", "brain_google_gmail_read", {
+        target: "thread",
+        id: SWINE,
+        view: "content",
+      });
+      expect(answer, `NOTE_TRAINING_WITHHELD ${moment}`).toMatchObject({
+        ok: false,
+        error: { code: "unavailable", reason: "training_recipient_changed" },
+      });
+      expect(h.audits.slice(1), `NOTE_TRAINING_WITHHELD_LINES ${moment}`).toEqual([...lines]);
+      expect(h.rows("ogygia"), `NOTE_TRAINING_WITHHELD_TAKES_BACK ${moment}`).toEqual(before);
+    });
 
   test("a fence raised while a new thread's record was kept takes back that thread's rows and leaves the earlier ones", async () => {
     const h = host();

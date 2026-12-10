@@ -310,7 +310,10 @@ async function search(
     budgets?: unknown;
     signal?: AbortSignal;
     /** The turn's check for the Google results its conversation holds (#5547), on a host that keeps one. */
-    gate?: { admit(): Promise<string | null>; holds(): string | null };
+    gate?: {
+      admit(): Promise<string | null>;
+      holds(recorded?: (line: Promise<void>) => void): string | null;
+    };
   } = {},
 ) {
   const controller = new AbortController();
@@ -583,6 +586,34 @@ test("a lent model request whose check no longer holds at dispatch sends nothing
   });
   expect(requests, "WEB_MODEL_HOLDS_THROUGH_DISPATCH").toEqual([]);
   expect(envelope, "the search reports the refusal").toMatchObject({ ok: false });
+}, 60_000);
+
+test("a lent model request refused at dispatch is answered only once the refusal's audit line settles (#5612 item 22)", async () => {
+  startBroker();
+  let commit!: () => void,
+    handed = 0,
+    answered = false;
+  const line = new Promise<void>((resolve) => {
+    commit = resolve;
+  });
+  const pending = search(turnModel(), {
+    gate: {
+      admit: async () => null,
+      holds: (recorded) => {
+        handed++;
+        recorded?.(line);
+        return "training_unconfirmed";
+      },
+    },
+  }).finally(() => {
+    answered = true;
+  });
+  await until(() => handed > 0);
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  expect(answered, "WEB_MODEL_DISPATCH_REFUSAL_WAITS_FOR_ITS_LINE").toBe(false);
+  commit();
+  expect(await pending, "WEB_MODEL_DISPATCH_REFUSED_AFTER_LINE").toMatchObject({ ok: false });
+  expect(requests, "WEB_MODEL_DISPATCH_LINE_SENDS_NOTHING").toEqual([]);
 }, 60_000);
 
 test("a lent model request the turn's check admits runs as before (#5547)", async () => {

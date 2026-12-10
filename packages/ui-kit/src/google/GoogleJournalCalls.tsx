@@ -114,7 +114,8 @@ export function GoogleJournalCalls({
         const undo = onUndo ? call.undo : undefined;
         return (
           <li key={call.id}>
-            <span data-google-journal-row="">
+            {/* Where focus goes when the row's Undo line leaves under it (`GoogleUndoControl`): made a focus target only then. */}
+            <span data-google-journal-row="" data-google-row-words="">
               {words.text}
               {words.mono !== undefined ? (
                 <>

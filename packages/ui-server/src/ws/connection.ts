@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import { upgradeWebSocket, websocket } from "hono/bun";
 import type { MiddlewareHandler } from "hono";
 import {
+  APPROVAL_RESEND_CAPABILITY,
   APPROVAL_UPDATES_CAPABILITY,
   ASK_RECEIPTS_CAPABILITY,
   ATTACHMENT_READS_CAPABILITY,
@@ -159,6 +160,8 @@ export function createWsHandlers(host: WsHost, principal: Principal) {
           // In-place card updates & revision echo (#4966); explicit scopes & grant list (#3595).
           [APPROVAL_UPDATES_CAPABILITY]: true,
           [NETWORK_APPROVAL_SCOPES_CAPABILITY]: true,
+          // `approval_resend` announces one pending approval again, with its turn (#5599).
+          [APPROVAL_RESEND_CAPABILITY]: true,
           ...(host.activity?.governanceDb ? { [NETWORK_GRANTS_CAPABILITY]: true } : {}),
           ...(host.catalog.dialogueRead ? { sessionDialogue: true } : {}),
           // `session_queue` to connections that declare it (#1002).
