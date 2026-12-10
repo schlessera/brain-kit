@@ -2046,3 +2046,53 @@ describe("hosted aggregate binds the published unit partitions to the plan (#410
     ).toThrow(refusal);
   });
 });
+
+test("a changed module that registers tests repeats through the test files that import it, and only those (#5808)", () => {
+  const f = fixture();
+  const tests = "packages/core/tests";
+  f.write(
+    `${tests}/voyage-proof.ts`,
+    'import { describe, test } from "bun:test";\nexport function voyageProof(run: string) {\n  describe(run, () => test("rows home", () => {}));\n}\n',
+  );
+  f.write(
+    `${tests}/voyage-dawn.test.ts`,
+    'import { voyageProof } from "./voyage-proof";\nvoyageProof("dawn");\n',
+  );
+  f.write(
+    `${tests}/voyage-dusk.test.ts`,
+    'import { voyageProof } from "./voyage-proof.ts";\nvoyageProof("dusk");\n',
+  );
+  f.write(
+    `${tests}/harbour.test.ts`,
+    'import { test } from "bun:test";\ntest("harbour", () => {});\n',
+  );
+  // Assertion helpers and generated test source are not registrars.
+  f.write(
+    `${tests}/oars.ts`,
+    'import { expect } from "bun:test";\nexport const row = () => expect(1).toBe(1);\n',
+  );
+  f.write(
+    `${tests}/fixture-source.ts`,
+    'export const source = `import { test } from "bun:test";\\ntest("generated", () => {});\\n`;\n',
+  );
+  f.write(
+    `${tests}/fixture-source-reader.test.ts`,
+    'import { source } from "./fixture-source";\nsource;\n',
+  );
+  const repeated = (changed: string[]) => determinismTests(f.dir, changed);
+  expect(repeated([`${tests}/voyage-proof.ts`]), "REGISTRAR_REPEATS_THROUGH_ITS_IMPORTERS").toEqual(
+    [`${tests}/voyage-dawn.test.ts`, `${tests}/voyage-dusk.test.ts`],
+  );
+  expect(repeated([`${tests}/voyage-proof.ts`, `${tests}/harbour.test.ts`])).toEqual([
+    `${tests}/harbour.test.ts`,
+    `${tests}/voyage-dawn.test.ts`,
+    `${tests}/voyage-dusk.test.ts`,
+  ]);
+  expect(repeated([`${tests}/oars.ts`]), "ASSERTION_HELPER_REGISTERS_NOTHING").toEqual([]);
+  expect(repeated([`${tests}/fixture-source.ts`]), "GENERATED_SOURCE_REGISTERS_NOTHING").toEqual(
+    [],
+  );
+  expect(repeated(["packages/core/src/note.ts"]), "PRODUCT_SOURCE_UNCHANGED").toEqual([]);
+  rmSync(join(f.dir, `${tests}/voyage-proof.ts`));
+  expect(repeated([`${tests}/voyage-proof.ts`]), "A_DELETED_REGISTRAR_REPEATS_NOTHING").toEqual([]);
+});

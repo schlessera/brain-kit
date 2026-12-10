@@ -33,7 +33,7 @@ import {
   type SpecPair,
 } from "./browser-determinism-plan";
 import { git } from "./lib/git";
-import { TOOLING_ROOT } from "./test-shards";
+import { discoverTests, TEST_ROOTS, TOOLING_ROOT } from "./test-shards";
 
 /** The planner's git reads; a failure names what could not be determined. */
 const PLAN_GIT = { error: "Cannot determine changed files: " } as const;
@@ -518,24 +518,99 @@ export function browserDeterminismPairs(
   return expandSpecs(specs, listing);
 }
 
+/** A Bun test file by `discoverTests`'s roots, name suffixes and directory exclusions (scripts/test-shards.ts). */
+function isBunTestPath(path: string): boolean {
+  return (
+    (/^(?:packages|tests)\//.test(path) || path.startsWith(`${TOOLING_ROOT}/`)) &&
+    /(?:\.test|\.spec|_test|_spec)\.(?:[cm]?[jt]s|[jt]sx)$/i.test(basename(path)) &&
+    !path
+      .split("/")
+      .slice(0, -1)
+      .some((part) => part.startsWith(".") || part.toLowerCase() === "node_modules")
+  );
+}
+
+/** Whether `source` binds `test` or `describe` from `bun:test` in an import declaration: it registers tests for whichever file imports it. */
+function registersTests(file: string, source: string): boolean {
+  if (!source.includes("bun:test")) return false;
+  return ts
+    .createSourceFile(file, source, ts.ScriptTarget.Latest, false)
+    .statements.some(
+      (statement) =>
+        ts.isImportDeclaration(statement) &&
+        ts.isStringLiteral(statement.moduleSpecifier) &&
+        statement.moduleSpecifier.text === "bun:test" &&
+        statement.importClause?.namedBindings !== undefined &&
+        ts.isNamedImports(statement.importClause.namedBindings) &&
+        statement.importClause.namedBindings.elements.some((element) =>
+          ["test", "describe"].includes((element.propertyName ?? element.name).text),
+        ),
+    );
+}
+
+/** Whether `file`'s import, re-export or literal dynamic import names `module` by a relative path. */
+function importsModule(file: string, source: string, module: string): boolean {
+  const stem = basename(module).replace(/\.[^.]+$/, "");
+  if (!source.includes(stem)) return false;
+  const targets = (specifier: string) => {
+    const target = join(dirname(file), specifier).replaceAll("\\", "/");
+    const base = target.replace(/\.(?:[cm]?js|jsx)$/, "");
+    return [
+      target,
+      ...["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"].flatMap((extension) => [
+        `${base}.${extension}`,
+        `${target}/index.${extension}`,
+      ]),
+    ];
+  };
+  let found = false;
+  const visit = (node: ts.Node) => {
+    if (found) return;
+    const specifier =
+      (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
+      node.moduleSpecifier &&
+      ts.isStringLiteral(node.moduleSpecifier)
+        ? node.moduleSpecifier.text
+        : ts.isCallExpression(node) &&
+            node.expression.kind === ts.SyntaxKind.ImportKeyword &&
+            node.arguments[0] &&
+            ts.isStringLiteralLike(node.arguments[0])
+          ? node.arguments[0].text
+          : undefined;
+    if (specifier?.startsWith(".") && targets(specifier).includes(module)) found = true;
+    else ts.forEachChild(node, visit);
+  };
+  visit(ts.createSourceFile(file, source, ts.ScriptTarget.Latest, false));
+  return found;
+}
+
 /**
  * The Bun test files among `changed` that exist in this checkout: what a
  * change adds or modifies, never what it deletes (#4109). Same roots, name
  * suffixes and directory exclusions as `discoverTests` (scripts/test-shards.ts).
+ * A changed module under a test root that registers tests (binding `test` or
+ * `describe` from `bun:test`) runs only through the test files that import
+ * it, so they repeat in its place (#5808).
  */
 export function determinismTests(root: string, changed: readonly string[]): string[] {
-  return [...new Set(changed)]
-    .filter(
-      (path) =>
-        (/^(?:packages|tests)\//.test(path) || path.startsWith(`${TOOLING_ROOT}/`)) &&
-        /(?:\.test|\.spec|_test|_spec)\.(?:[cm]?[jt]s|[jt]sx)$/i.test(basename(path)) &&
-        !path
-          .split("/")
-          .slice(0, -1)
-          .some((part) => part.startsWith(".") || part.toLowerCase() === "node_modules") &&
-        lstatSync(join(root, path), { throwIfNoEntry: false })?.isFile() === true,
-    )
-    .sort();
+  const exists = (path: string) =>
+    lstatSync(join(root, path), { throwIfNoEntry: false })?.isFile() === true;
+  const unique = [...new Set(changed)];
+  const tests = new Set(unique.filter((path) => isBunTestPath(path) && exists(path)));
+  const registrars = unique.filter(
+    (path) =>
+      (/^(?:packages\/[^/]+\/tests|tests)\//.test(path) || path.startsWith(`${TOOLING_ROOT}/`)) &&
+      /\.[cm]?[jt]sx?$/.test(path) &&
+      !isBunTestPath(path) &&
+      exists(path) &&
+      registersTests(path, readFileSync(join(root, path), "utf8")),
+  );
+  if (registrars.length)
+    for (const test of discoverTests(root, TEST_ROOTS)) {
+      const source = readFileSync(join(root, test), "utf8");
+      if (registrars.some((registrar) => importsModule(test, source, registrar))) tests.add(test);
+    }
+  return [...tests].sort();
 }
 
 /**
