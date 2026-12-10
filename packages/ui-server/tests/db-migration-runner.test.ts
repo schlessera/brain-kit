@@ -6,6 +6,7 @@ import {
   mkdirSync,
   mkdtempSync,
   copyFileSync,
+  readdirSync,
   readFileSync,
   statSync,
   writeFileSync,
@@ -383,7 +384,11 @@ describe("migration runner", () => {
         .get() as { value: string; updated_at: number };
       expect(epoch.value).toBe("1");
       expect(epoch.updated_at).toBeGreaterThanOrEqual(beforeThird);
-      expect(thirdLogs, "FRESH_TEMPLATE_EMITS_MIGRATION_LOGS").toEqual(firstLogs);
+      const expectedMigrationFiles = readdirSync(join(import.meta.dir, "../migrations"))
+        .filter((file) => file.endsWith(".sql"))
+        .sort();
+      expect(firstLogs, "FIRST_BOOT_LOGS_IN_FILENAME_ORDER").toEqual(expectedMigrationFiles);
+      expect(thirdLogs, "FRESH_TEMPLATE_EMITS_MIGRATION_LOGS").toEqual(expectedMigrationFiles);
       expect(secondDb.query("PRAGMA main.integrity_check").all()).toEqual([
         { integrity_check: "ok" },
       ]);
@@ -391,6 +396,101 @@ describe("migration runner", () => {
       firstDb.close();
       secondDb.close();
       thirdDb.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("batched fresh migrations stop at a failing post-split journal migration without committing later main migrations", () => {
+    const freshPath = join(fixtureRoot, "ordered-fresh.db");
+    writeFileSync(
+      join(TEST_MIGRATIONS_DIR, "001_pre.sql"),
+      "CREATE TABLE pre_split_t (id INTEGER PRIMARY KEY);",
+    );
+    writeFileSync(join(TEST_MIGRATIONS_DIR, "064_bad.journal.sql"), "THIS IS INVALID JOURNAL SQL;");
+    writeFileSync(
+      join(TEST_MIGRATIONS_DIR, "065_later_main.sql"),
+      "CREATE TABLE later_main_t (id INTEGER PRIMARY KEY);",
+    );
+    expect(() => createDatabase(freshPath)).toThrow();
+    const inspect = new Database(freshPath);
+    try {
+      const applied = (
+        inspect.query("SELECT filename FROM _migrations ORDER BY filename").all() as {
+          filename: string;
+        }[]
+      ).map((r) => r.filename);
+      expect(applied, "LATER_MAIN_MIGRATION_NOT_COMMITTED").not.toContain("065_later_main.sql");
+      const laterTable = inspect
+        .query("SELECT name FROM sqlite_master WHERE type='table' AND name='later_main_t'")
+        .get();
+      expect(laterTable, "LATER_MAIN_TABLE_NOT_CREATED").toBeNull();
+    } finally {
+      inspect.close();
+    }
+  });
+
+  test("fresh template skips when an orphaned -wal sidecar or pre-existing empty journal file exists", async () => {
+    const root = mkdtempSync("/tmp/brain-ui-template-sidecar-");
+    const freshClient = (await import(
+      `../src/db/client.js?sidecar-guard=${Date.now()}`
+    )) as typeof import("../src/db/client");
+    const warm1 = freshClient.createUiDb(join(root, "warm1.db"));
+    const warm2 = freshClient.createUiDb(join(root, "warm2.db"));
+    warm1.close();
+    warm2.close();
+
+    // Case 1: orphaned -wal/-shm beside a deleted DB must not replay stale frames
+    // onto a template-linked DB.
+    const orphanPath = join(root, "orphan.db");
+    const donor = freshClient.createUiDb(orphanPath);
+    donor.exec("PRAGMA wal_autocheckpoint = 0");
+    donor
+      .query("INSERT INTO settings (key, value, updated_at) VALUES ('stale.sentinel', 'old', 1)")
+      .run();
+    const savedWal = readFileSync(`${orphanPath}-wal`);
+    expect(savedWal.byteLength, "DONOR_WAL_HAS_UNCHECKPOINTED_FRAMES").toBeGreaterThan(0);
+    donor.close();
+    for (const suffix of [
+      "",
+      "-wal",
+      "-shm",
+      ".journal.db",
+      ".journal.db-wal",
+      ".journal.db-shm",
+    ]) {
+      if (existsSync(orphanPath + suffix)) unlinkSync(orphanPath + suffix);
+    }
+    writeFileSync(`${orphanPath}-wal`, savedWal);
+    const reopened = freshClient.createUiDb(orphanPath);
+    try {
+      const leaked = reopened
+        .query("SELECT value FROM settings WHERE key = 'stale.sentinel'")
+        .get();
+      expect(leaked, "ORPHAN_WAL_FRAMES_NOT_REPLAYED").toBeNull();
+    } finally {
+      reopened.close();
+    }
+
+    // Case 2: pre-existing empty journal file beside a nonexistent main DB must
+    // skip the template and remain bootable across subsequent re-opens.
+    const preJournalPath = join(root, "pre-journal.db");
+    writeFileSync(`${preJournalPath}.journal.db`, "");
+    const firstOpen = freshClient.createUiDb(preJournalPath);
+    firstOpen.close();
+    const secondOpen = freshClient.createUiDb(preJournalPath);
+    try {
+      expect(secondOpen.query("PRAGMA main.integrity_check").all()).toEqual([
+        { integrity_check: "ok" },
+      ]);
+      expect(secondOpen.query("PRAGMA journal.integrity_check").all()).toEqual([
+        { integrity_check: "ok" },
+      ]);
+      const journalMigrations = secondOpen
+        .query("SELECT COUNT(*) AS n FROM journal.turn_journal_migrations")
+        .get() as { n: number };
+      expect(journalMigrations.n).toBeGreaterThan(0);
+    } finally {
+      secondOpen.close();
       rmSync(root, { recursive: true, force: true });
     }
   });

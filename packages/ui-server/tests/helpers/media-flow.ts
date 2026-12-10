@@ -433,20 +433,11 @@ export function createMediaFlow(
       finding && options.eligibility
         ? ["hygiene", "--json", "next", "--finding", finding.id, "--dry-run"]
         : null;
-    let next: any;
-    let synced: any;
-    let selected: any;
-    if (options.sync === false) {
-      [next, selected] = await Promise.all([
-        cliAsync(...nextArgs),
-        selectedArgs ? cliAsync(...selectedArgs) : Promise.resolve(null),
-      ]);
-      synced = null;
-    } else {
-      next = await cliAsync(...nextArgs);
-      synced = await cliAsync("sync", "--json");
-      selected = selectedArgs ? await cliAsync(...selectedArgs) : null;
-    }
+    // Reconcile hygiene logs sequentially before reading eligibility so
+    // `hygiene next` never races `hygiene next --finding --dry-run`.
+    const next = await cliAsync(...nextArgs);
+    const synced = options.sync === false ? null : await cliAsync("sync", "--json");
+    const selected = selectedArgs ? await cliAsync(...selectedArgs) : null;
     return {
       eligible: selected
         ? selected.finding?.id === finding.id &&

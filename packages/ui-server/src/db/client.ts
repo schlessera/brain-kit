@@ -181,6 +181,12 @@ function buildFreshDbTemplate(migrationsDir: string, signature: string): FreshDb
       attachJournalDatabase(db, templatePath);
       runMigrations(db, undefined);
       moveJournalTables(db);
+      // Checkpoint and switch back to rollback-journal mode before reading the
+      // image bytes so: (1) a fresh copy carries rollback header bytes (01/01)
+      // and cannot replay an orphaned -wal file, and (2) BEGIN EXCLUSIVE on
+      // tmpMain holds an inode lock without creating -wal/-shm sidecars.
+      db.exec("PRAGMA journal.journal_mode = DELETE");
+      db.exec("PRAGMA main.journal_mode = DELETE");
     } finally {
       db.close();
     }
@@ -217,10 +223,15 @@ function tryInitFreshDbFromTemplate(
   }
   const realDbPath = join(realParent, basename(resolved));
   const journalPath = `${realDbPath}.journal.db`;
-  if (
-    lstatSync(realDbPath, { throwIfNoEntry: false }) ||
-    lstatSync(journalPath, { throwIfNoEntry: false })
-  ) {
+  const sidecars = [
+    realDbPath,
+    `${realDbPath}-wal`,
+    `${realDbPath}-shm`,
+    journalPath,
+    `${journalPath}-wal`,
+    `${journalPath}-shm`,
+  ];
+  if (sidecars.some((path) => lstatSync(path, { throwIfNoEntry: false }))) {
     return null;
   }
 
@@ -252,22 +263,54 @@ function tryInitFreshDbFromTemplate(
   const tmpJournal = join(realParent, `.${basename(journalPath)}.init-${nonce}`);
   let mainWritten = false;
   let journalWritten = false;
+  let lockDb: Database | undefined;
+  let inTx = false;
   try {
     const mode = writeTempDatabaseFile(tmpMain, template.mainBytes, 0o644);
     mainWritten = true;
     writeTempDatabaseFile(tmpJournal, template.journalBytes, mode);
     journalWritten = true;
+    // Hold an EXCLUSIVE lock on tmpMain's inode before linking it to
+    // realDbPath. Because linkSync shares the inode, any concurrent openUiDb on
+    // realDbPath blocks in PRAGMA journal_mode = WAL until journalPath is also
+    // linked (or realDbPath is rolled back) and the lock is released.
+    lockDb = new Database(tmpMain);
+    lockDb.exec("BEGIN EXCLUSIVE");
+    inTx = true;
+    if (sidecars.some((path) => lstatSync(path, { throwIfNoEntry: false }))) {
+      return null;
+    }
     linkSync(tmpMain, realDbPath);
     try {
       linkSync(tmpJournal, journalPath);
-    } catch {
-      // If a journal file raced into place, openUiDb's attach/migrations path
-      // reconciles it cleanly without losing the main database file.
+    } catch (error) {
+      // Never leave a migrated main DB paired with a missing or foreign journal
+      // DB; unlink realDbPath while still holding the EXCLUSIVE lock.
+      try {
+        unlinkSync(realDbPath);
+      } catch {
+        // Best-effort rollback of partial initialization.
+      }
+      throw error;
     }
     return loaded;
   } catch {
     return null;
   } finally {
+    if (lockDb) {
+      if (inTx) {
+        try {
+          lockDb.exec("ROLLBACK");
+        } catch {
+          // Best-effort release of lock transaction.
+        }
+      }
+      try {
+        lockDb.close();
+      } catch {
+        // Best-effort close of temporary lock connection.
+      }
+    }
     if (mainWritten) {
       try {
         unlinkSync(tmpMain);
@@ -299,9 +342,7 @@ function stampTemplateTimestamps(database: Database, loaded: LoadedMigrations, l
     database.query(`UPDATE ${JOURNAL_MIGRATIONS_TABLE} SET applied_at = ?`).run(now);
   })();
   if (log) {
-    const logged =
-      loaded.batches.length > 0 ? loaded.batches.flatMap((batch) => batch.entries) : loaded.entries;
-    for (const entry of logged) {
+    for (const entry of loaded.entries) {
       log.emit({
         severityText: "INFO",
         body: "applying migration",
@@ -329,32 +370,22 @@ function loadMigrations(migrationsDir: string): LoadedMigrations {
     journal: file.endsWith(".journal.sql"),
     afterSplit: file.slice(0, JOURNAL_SPLIT_MIGRATION.length) > JOURNAL_SPLIT_MIGRATION,
   }));
-  const preSplit: MigrationEntry[] = [];
-  const postSplitMain: MigrationEntry[] = [];
-  const postSplitJournal: MigrationEntry[] = [];
-  let hasPreSplitJournal = false;
-  for (const entry of entries) {
-    if (!entry.afterSplit) {
-      if (entry.journal) hasPreSplitJournal = true;
-      preSplit.push(entry);
-    } else if (entry.journal) {
-      postSplitJournal.push(entry);
-    } else {
-      postSplitMain.push(entry);
-    }
-  }
-  // Post-split migrations write exclusively to either `main` or `journal`
-  // (#2789), so a fresh empty database can apply them in three single-file
-  // transactions: pre-split `main`, then `moveJournalTables`, then post-split
-  // `main` and post-split `journal`. If any assumption ever fails, the batch
-  // rolls back and falls through to the per-migration sequential loop.
+  // Batch contiguous runs of same-schema migrations in strict filename order so
+  // a failing journal migration can never leave later main migrations committed
+  // and migration logs stay in exact sorted order. If a pre-split journal
+  // migration exists, disable batching so the sequential loop handles it.
   const batches: MigrationBatch[] = [];
-  if (!hasPreSplitJournal) {
-    if (preSplit.length > 0) batches.push({ afterSplit: false, journal: false, entries: preSplit });
-    if (postSplitMain.length > 0)
-      batches.push({ afterSplit: true, journal: false, entries: postSplitMain });
-    if (postSplitJournal.length > 0)
-      batches.push({ afterSplit: true, journal: true, entries: postSplitJournal });
+  for (const entry of entries) {
+    if (!entry.afterSplit && entry.journal) {
+      batches.length = 0;
+      break;
+    }
+    const last = batches.at(-1);
+    if (last && last.afterSplit === entry.afterSplit && last.journal === entry.journal) {
+      last.entries.push(entry);
+    } else {
+      batches.push({ afterSplit: entry.afterSplit, journal: entry.journal, entries: [entry] });
+    }
   }
   const loaded: LoadedMigrations = {
     signature,
