@@ -13,6 +13,7 @@ import { startEgressProxy, type EgressRecord } from "../../packages/host-runtime
 import type { WorkerSandbox } from "../../packages/host-runtime/src/server/worker-sandbox.js";
 import { HOST_MASKS } from "../../packages/host-runtime/src/server/worker-launcher.js";
 import { launchFixtureAgentWorker } from "../../packages/host-runtime/tests/helpers/worker-startup-view-fixture.js";
+import { until } from "../helpers/until.js";
 
 export const ORIGIN_HOST = "ithaca.odysseus.test";
 export const HOST_RUN_SOCKET = "/run/odysseus-host.sock";
@@ -152,10 +153,18 @@ async function withWorkerSlot<T>(body: () => Promise<T>): Promise<T> {
 async function worker(name: string, command: string[], options: { env?: Record<string, string>; profile?: "governed" | "strict" } = {}) {
   return withWorkerSlot(async () => {
     const records: EgressRecord[] = [];
+    // A connection's record lands when the proxy sees its client side close, which
+    // can follow the worker's exit (#5832): each admitted connection is awaited.
+    const unrecorded = new Set<string>();
     // Chromium's background services may request public hosts independently of
     // the page. Only the owned fixture origin is admissible in this measurement.
     const proxy = await startEgressProxy({ mode: "allowlist", allow: [ORIGIN_HOST], deny: [], outwardHosts: [],
-      maxBytes: 256 * 1024 * 1024, observe: record => records.push(record) });
+      maxBytes: 256 * 1024 * 1024,
+      admitted: ({ connectionId }) => { unrecorded.add(connectionId); },
+      observe: record => {
+        records.push(record);
+        if (record.connectionId) unrecorded.delete(record.connectionId);
+      } });
     // The turn runner links its inference relay socket beside the proxy socket.
     const relay = await listen(join(proxy.dir, "inference.sock"), false);
     const started = performance.now();
@@ -166,6 +175,8 @@ async function worker(name: string, command: string[], options: { env?: Record<s
         launched.stdin.end();
         const [exit, stdout, stderr] = await Promise.all([launched.exited, new Response(launched.stdout as never).text(),
           new Response(launched.stderr as never).text()]);
+        // Past the watchdog the row is read as it stands, and its assertions name what is missing.
+        await until(() => unrecorded.size === 0, "every admitted connection recorded", 30_000).catch(() => {});
         return { name, exit, stdout, stderr: stderr.slice(-4000), seconds: (performance.now() - started) / 1000,
           records: records.map(({ method, host, port, bytes, outcome, accounting }) => ({ method, host, port, bytes, outcome, accounting })) };
       } finally { launched.turnTemp?.close(); }
