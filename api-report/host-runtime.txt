@@ -208,6 +208,7 @@ export "./internal" (./src/internal.ts)
   restrictedReadPaths
   retainWorkerStartupView
   rewriteWorkerRtk
+  rootBindBarrier
   runMaintenanceWorker
   runMaintenanceWorkerSync
   securePrivateSocket

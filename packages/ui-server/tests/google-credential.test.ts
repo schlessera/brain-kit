@@ -3689,7 +3689,12 @@ describe("google masks under a separate worker identity", () => {
         credited: Boot;
         uncredited: Boot;
         overBrain: Boot;
-        planner: Record<"credited" | "uncredited" | "overBrain", string[] | string>;
+        lower: Boot;
+        planner: Record<
+          "credited" | "uncredited" | "overBrain" | "lower" | "lowerUncredited",
+          string[] | string
+        >;
+        lowerUncredited: GoogleHomeCheck;
         restated: GoogleHomeCheck;
         restatedOverBrain: GoogleHomeCheck;
       };
@@ -3760,6 +3765,29 @@ describe("google masks under a separate worker identity", () => {
         !check.ok && check.detail,
         "UNVERIFIED_BARRIER_CHECK_NAMES_THE_SETTING_NEVER_A_PATH",
       ).toMatch(/^BRAIN_UI_GOOGLE_HOME (?!.*\/opt\/)/);
+    // #5612: the brain under an uncredited directory, the home under a credited one below it. The launcher's search
+    // finds the lower directory, so the root bind needs no mask, and the home's check, judged by that search, agrees.
+    expect(
+      seen.lower.unreachable && !seen.lower.masks.includes(seen.lower.home),
+      "LOWER_CREDITED_BARRIER_HOME_UNMASKED_AT_BOOT",
+    ).toBe(true);
+    expect(seen.planner.lower, "LOWER_CREDITED_BARRIER_ROOT_BIND_NEEDS_NO_MASK").toEqual([]);
+    expect(seen.lower.check, "LOWER_CREDITED_BARRIER_HOME_PASSES_ITS_CHECK").toEqual({
+      ok: true,
+      path: seen.lower.home,
+    });
+    expect(seen.lower.separatePlan, "LOWER_CREDITED_BARRIER_PLAN_STANDS").toMatchObject({
+      ok: true,
+    });
+    // The control: with the lower directory uncredited too, the root bind refuses, and so does the check.
+    expect(
+      seen.planner.lowerUncredited,
+      "LOWER_BARRIER_UNCREDITED_TOO_ROOT_BIND_REFUSED_BY_THE_LAUNCHER",
+    ).toBe("refused: unverified_barrier");
+    expect(seen.lowerUncredited, "LOWER_BARRIER_UNCREDITED_TOO_REFUSES_THE_CHECK").toMatchObject({
+      ok: false,
+      reason: "home_unverified_barrier",
+    });
   }, 90_000);
 });
 
