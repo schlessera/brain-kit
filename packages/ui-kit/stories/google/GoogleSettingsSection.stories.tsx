@@ -312,6 +312,33 @@ export const EndpointDown = meta.story({
 });
 export const EndpointDownNarrow = EndpointDown.extend({ ...narrow });
 
+/**
+ * Check again holds from the first press (#5599 item 19), before the host
+ * draws its check as running: a second press asks nothing, and the control
+ * reads Checking… until the request settles.
+ */
+export const CheckHeldFromPress = meta.story({
+  ...desktop,
+  args: { endpoints: fx.notAnswering(), onCheckEndpoints: unanswered() },
+  play: async (context) => {
+    await holdsTogether(context, { controls: 2 });
+    const canvas = section(context.canvasElement);
+    const before = callsOf(context.args.onCheckEndpoints).length;
+    const check = canvas.getByRole("button", { name: "Check again" });
+    await userEvent.click(check);
+    await expect(callsOf(context.args.onCheckEndpoints).length).toBe(before + 1);
+    await expect(check.textContent, "held from the press").toBe("Checking…");
+    await expect(check).toHaveAttribute("aria-disabled", "true");
+    await userEvent.click(check);
+    await expect(
+      callsOf(context.args.onCheckEndpoints).length,
+      "a second press before the request settles asks nothing",
+    ).toBe(before + 1);
+    blurActive();
+  },
+});
+export const CheckHeldFromPressNarrow = CheckHeldFromPress.extend({ ...narrow });
+
 /** The endpoint refused the check's request (#4218 wiring): told apart from one that didn't answer. */
 export const EndpointRefused = meta.story({
   ...desktop,

@@ -281,6 +281,7 @@ export "." (./src/index.ts)
   GoogleUndoScope
   type GoogleUndoScopeProps
   type GoogleUndoUnavailable
+  type GoogleUnfinishedDeletionView
   type GoogleUnknownChange
   GoogleUnknownChanges
   type GoogleUnknownChangesProps
@@ -2091,6 +2092,7 @@ signatures (every public export and the types it is made of)
             manualStep: string | null;
         };
         token: "removed" | "absent" | "failed";
+        intent?: "kept" | "failed";
         home: {
             removed: readonly string[];
             failed: readonly {
@@ -2136,7 +2138,9 @@ signatures (every public export and the types it is made of)
     export interface GoogleDisconnectPreview {
         account: string | null;
         revoked: boolean;
+        revocationUnreadable?: boolean;
         chats: readonly GoogleMarkedChatView[];
+        unfinished?: readonly GoogleUnfinishedDeletionView[];
         purges: readonly string[];
         unreachable: readonly string[];
     }
@@ -2465,7 +2469,7 @@ signatures (every public export and the types it is made of)
         state: "ready" | "loading" | "failed";
         account?: GoogleAccountView | null;
         endpoints?: readonly GoogleEndpointView[];
-        onCheckEndpoints?: () => void;
+        onCheckEndpoints?: () => unknown;
         checking?: boolean;
         onOpenDisconnect?: () => void;
         onRetry?: () => void;
@@ -2491,11 +2495,17 @@ signatures (every public export and the types it is made of)
   GoogleTrainingConfirmation (packages/ui-kit/src/google/google-settings.ts)
     export interface GoogleTrainingConfirmation {
         id: string;
-        recipient: GoogleTrainingRecipientView;
+        recipient: GoogleTrainingConfirmationRecipientView;
         account: string;
         confirmedAt: GoogleHostTime;
     }
-  GoogleTrainingConfirmationRecipientView (packages/ui-kit/src/google/google-settings.ts) exported name of GoogleTrainingRecipientView
+  GoogleTrainingConfirmationRecipientView (packages/ui-kit/src/google/google-settings.ts)
+    export type GoogleTrainingConfirmationRecipientView = ({
+        kind: "model";
+    } & GoogleTrainingRecipientView) | {
+        kind: "voice";
+        provider: string;
+    };
   GoogleTrainingConfirmations (packages/ui-kit/src/google/GoogleTrainingConfirmations.tsx)
     export function GoogleTrainingConfirmations(p: GoogleTrainingConfirmationsProps): import("react").JSX.Element;
   GoogleTrainingConfirmationsProps (packages/ui-kit/src/google/GoogleTrainingConfirmations.tsx)
@@ -2515,25 +2525,15 @@ signatures (every public export and the types it is made of)
             provider: string;
             account: string;
         }) => Promise<void>;
+        policyAccount?: string | null;
     }
-  GoogleTrainingRecipientView (packages/ui-kit/src/google/GoogleTrainingWarningCard.tsx)
+  GoogleTrainingRecipientView (packages/ui-kit/src/google/google-settings.ts)
     export interface GoogleTrainingRecipientView {
         backend: string;
         vendor: string | null;
         origin: string;
         billing: "subscription" | "api" | "unknown";
     }
-  GoogleTrainingRecipientView (packages/ui-kit/src/google/google-settings.ts)
-    export type GoogleTrainingRecipientView = {
-        kind: "model";
-        backend: string;
-        origin: string;
-        billing: "subscription" | "api" | "unknown";
-        vendor: string | null;
-    } | {
-        kind: "voice";
-        provider: string;
-    };
   GoogleTrainingWarningCard (packages/ui-kit/src/google/GoogleTrainingWarningCard.tsx)
     export function GoogleTrainingWarningCard(p: GoogleTrainingWarningCardProps): import("react").JSX.Element;
   GoogleTrainingWarningCardProps (packages/ui-kit/src/google/GoogleTrainingWarningCard.tsx)
@@ -2565,6 +2565,11 @@ signatures (every public export and the types it is made of)
     export interface GoogleUndoUnavailable {
         reason: "undo_would_clear" | "snapshot_not_restorable";
         fields: readonly (keyof typeof FIELD_WORDS)[];
+    }
+  GoogleUnfinishedDeletionView (packages/ui-kit/src/google/google-settings.ts)
+    export interface GoogleUnfinishedDeletionView {
+        sessionId: string;
+        cleanup: string;
     }
   GoogleUnknownChange (packages/ui-kit/src/google/GoogleUnknownChanges.tsx)
     export interface GoogleUnknownChange {
@@ -4844,7 +4849,7 @@ signatures (every public export and the types it is made of)
         low: string;
         veryLow: string;
     }): TickLayout;
-  trainingRecipientName (packages/ui-kit/src/google/GoogleTrainingWarningCard.tsx)
+  trainingRecipientName (packages/ui-kit/src/google/google-settings.ts)
     export function trainingRecipientName(recipient: GoogleTrainingRecipientView): string;
   z (packages/ui-kit/src/tokens.ts)
     const z: {

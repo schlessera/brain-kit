@@ -805,6 +805,36 @@ describe("policy edits", () => {
     ).toEqual(["self"]);
   });
 
+  test("an edit splices its block by its bytes: mixed line endings, comments and other blocks stay byte for byte (#5599 item 29)", () => {
+    // CRLF lines, with a comment and another block's last line ending in a bare LF.
+    const before =
+      "---\r\nschema_version: 1\r\n# Written on Ithaca, copied on Scheria.\nbudgets:\r\n  turn: { warn_usd: 2, block_usd: 4 }\n";
+    const block = "google:\r\n  enabled: true\r\n  services: [gmail]\r\n";
+    const after =
+      "# Providers stay with the household.\nproviders: []\r\n---\r\nOdysseus decides what leaves Ithaca.\n";
+    const next = editGooglePolicy(before + block + after, { send_to: ["self"] });
+    expect(next.slice(0, before.length), "POLICY_SPLICE_KEEPS_BYTES_BEFORE").toBe(before);
+    expect(next.slice(next.length - after.length), "POLICY_SPLICE_KEEPS_BYTES_AFTER").toBe(after);
+    // The new block ends its lines as the line it replaces did.
+    const spliced = next.slice(before.length, next.length - after.length);
+    expect(spliced.replaceAll("\r\n", ""), "POLICY_SPLICE_BLOCK_KEEPS_ITS_ENDING").not.toContain(
+      "\n",
+    );
+    const parsed = parseGovernancePolicy(Buffer.from(next));
+    expect(parsed.ok).toBe(true);
+    expect(parsed.effective.google.gmail.send_to).toEqual(["self"]);
+    // A block added to a policy without one goes before the closing delimiter, every other byte as it was.
+    const bare = "---\nschema_version: 1\r\n# No Google yet.\n---\nBody.\r\n";
+    const added = editGooglePolicy(bare, { send_to: ["self"] });
+    expect(
+      [
+        added.startsWith("---\nschema_version: 1\r\n# No Google yet.\ngoogle:\n"),
+        added.endsWith("\n---\nBody.\r\n"),
+      ],
+      "POLICY_SPLICE_ADDED_BLOCK_KEEPS_BYTES",
+    ).toEqual([true, true]);
+  });
+
   test("the route is the Google owner's, strict, and refuses what the policy schema refuses", async () => {
     const s = settings();
     const propose = (body: unknown) => s.post("/api/google/policy", body);
