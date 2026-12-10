@@ -1099,18 +1099,40 @@ describe("immutable mount readers", () => {
   }
 });
 
-for (const [operation, check] of Object.entries(checks).filter(
-  ([operation]) => !mountLifetimes[operation]?.shared,
-)) {
-  test(`mounted supported handler: ${operation}`, async () => {
-    const { t, cookie } = await prepare(operation);
-    try {
-      await checkHandler(operation, check, t, cookie);
-    } finally {
-      await closeHttpMountFixture(t);
-    }
-  });
+// Match the process-wide 3-session output-staging budget (768 MiB / 256 MiB)
+// so concurrent boot scratchPrune / maintenance workers never contend on it.
+const FRESH_MOUNT_CONCURRENCY = 3;
+let activeFreshMounts = 0;
+const freshMountWaiters: Array<() => void> = [];
+
+async function withFreshMountSlot<T>(body: () => Promise<T>): Promise<T> {
+  if (activeFreshMounts >= FRESH_MOUNT_CONCURRENCY) {
+    await new Promise<void>((resolve) => freshMountWaiters.push(resolve));
+  }
+  activeFreshMounts++;
+  try {
+    return await body();
+  } finally {
+    activeFreshMounts--;
+    freshMountWaiters.shift()?.();
+  }
 }
+
+describe("fresh mount handlers", () => {
+  for (const [operation, check] of Object.entries(checks).filter(
+    ([operation]) => !mountLifetimes[operation]?.shared,
+  )) {
+    test.concurrent(`mounted supported handler: ${operation}`, () =>
+      withFreshMountSlot(async () => {
+        const { t, cookie } = await prepare(operation);
+        try {
+          await checkHandler(operation, check, t, cookie);
+        } finally {
+          await closeHttpMountFixture(t);
+        }
+      }));
+  }
+});
 
 // These controls execute the same response oracles, never a sampled substitute.
 test("shared mount readers keep their responses in repeated and permuted order", async () => {
