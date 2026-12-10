@@ -311,13 +311,12 @@ describe("migration runner", () => {
     ).toEqual({ ended: 1, gap: "host_restart_unknown" });
   });
 
-  test("repeated fresh databases match direct migration output, timestamps, permissions, and logs", async () => {
+  test("repeated fresh databases match migration output, timestamps, permissions, and filename-ordered logs", async () => {
     const root = mkdtempSync("/tmp/brain-ui-fresh-parity-");
     const firstPath = join(root, "first.db");
     const secondPath = join(root, "second.db");
-    const thirdPath = join(root, "third.db");
     const firstLogs: string[] = [];
-    const thirdLogs: string[] = [];
+    const secondLogs: string[] = [];
     const collect = (bucket: string[]) => ({
       emit(record: { body?: unknown; attributes?: Record<string, unknown> }) {
         if (record.body === "applying migration" && typeof record.attributes?.file === "string") {
@@ -331,71 +330,65 @@ describe("migration runner", () => {
           `SELECT type, name, tbl_name, sql FROM ${schema}.sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name`,
         )
         .all();
-    // Fresh module instance guarantees the first call runs direct migrations
-    // while the second and third calls build and reuse the in-process template.
     const freshClient = (await import(
       `../src/db/client.js?fresh-parity=${Date.now()}`
     )) as typeof import("../src/db/client");
     const firstDb = freshClient.createUiDb(firstPath, { log: collect(firstLogs) as never });
-    const secondDb = freshClient.createUiDb(secondPath);
-    const beforeThird = Date.now();
-    const thirdDb = freshClient.createUiDb(thirdPath, { log: collect(thirdLogs) as never });
+    const beforeSecond = Date.now();
+    const secondDb = freshClient.createUiDb(secondPath, { log: collect(secondLogs) as never });
     try {
-      expect(schemaSnapshot(thirdDb, "main"), "FRESH_TEMPLATE_MATCHES_MAIN_SCHEMA").toEqual(
+      expect(schemaSnapshot(secondDb, "main"), "FRESH_BATCH_MATCHES_MAIN_SCHEMA").toEqual(
         schemaSnapshot(firstDb, "main"),
       );
-      expect(schemaSnapshot(thirdDb, "journal"), "FRESH_TEMPLATE_MATCHES_JOURNAL_SCHEMA").toEqual(
+      expect(schemaSnapshot(secondDb, "journal"), "FRESH_BATCH_MATCHES_JOURNAL_SCHEMA").toEqual(
         schemaSnapshot(firstDb, "journal"),
       );
       expect(
-        thirdDb.query("SELECT id, filename FROM _migrations ORDER BY id").all(),
-        "FRESH_TEMPLATE_MATCHES_MAIN_MIGRATIONS",
+        secondDb.query("SELECT id, filename FROM _migrations ORDER BY id").all(),
+        "FRESH_BATCH_MATCHES_MAIN_MIGRATIONS",
       ).toEqual(firstDb.query("SELECT id, filename FROM _migrations ORDER BY id").all());
       expect(
-        thirdDb
+        secondDb
           .query("SELECT filename FROM journal.turn_journal_migrations ORDER BY filename")
           .all(),
-        "FRESH_TEMPLATE_MATCHES_JOURNAL_MIGRATIONS",
+        "FRESH_BATCH_MATCHES_JOURNAL_MIGRATIONS",
       ).toEqual(
         firstDb
           .query("SELECT filename FROM journal.turn_journal_migrations ORDER BY filename")
           .all(),
       );
-      expect(thirdDb.query("PRAGMA main.integrity_check").all()).toEqual([
+      expect(secondDb.query("PRAGMA main.integrity_check").all()).toEqual([
         { integrity_check: "ok" },
       ]);
-      expect(thirdDb.query("PRAGMA journal.integrity_check").all()).toEqual([
+      expect(secondDb.query("PRAGMA journal.integrity_check").all()).toEqual([
         { integrity_check: "ok" },
       ]);
-      expect(thirdDb.query("PRAGMA main.journal_mode").get()).toEqual({ journal_mode: "wal" });
-      expect(thirdDb.query("PRAGMA journal.journal_mode").get()).toEqual({ journal_mode: "wal" });
-      expect(thirdDb.query("PRAGMA journal.auto_vacuum").get()).toEqual({ auto_vacuum: 2 });
-      expect(thirdDb.query("PRAGMA foreign_keys").get()).toEqual({ foreign_keys: 1 });
-      expect(statSync(journalDatabasePath(thirdPath)).mode & 0o777).toBe(
-        statSync(thirdPath).mode & 0o777,
+      expect(secondDb.query("PRAGMA main.journal_mode").get()).toEqual({ journal_mode: "wal" });
+      expect(secondDb.query("PRAGMA journal.journal_mode").get()).toEqual({ journal_mode: "wal" });
+      expect(secondDb.query("PRAGMA journal.auto_vacuum").get()).toEqual({ auto_vacuum: 2 });
+      expect(secondDb.query("PRAGMA foreign_keys").get()).toEqual({ foreign_keys: 1 });
+      expect(statSync(journalDatabasePath(secondPath)).mode & 0o777).toBe(
+        statSync(secondPath).mode & 0o777,
       );
-      const stamped = thirdDb
+      const stamped = secondDb
         .query("SELECT MIN(applied_at) AS minAt, MAX(applied_at) AS maxAt FROM _migrations")
         .get() as { minAt: number; maxAt: number };
-      expect(stamped.minAt).toBeGreaterThanOrEqual(beforeThird);
+      expect(stamped.minAt).toBeGreaterThanOrEqual(beforeSecond);
       expect(stamped.maxAt).toBeLessThanOrEqual(Date.now());
-      const epoch = thirdDb
+      const epoch = secondDb
         .query("SELECT value, updated_at FROM settings WHERE key = 'auth.sessionsEpoch'")
         .get() as { value: string; updated_at: number };
       expect(epoch.value).toBe("1");
-      expect(epoch.updated_at).toBeGreaterThanOrEqual(beforeThird);
+      // 014_invalidate_legacy_sessions.sql writes strftime('%s','now') * 1000 (second granularity).
+      expect(epoch.updated_at).toBeGreaterThanOrEqual(Math.floor(beforeSecond / 1000) * 1000);
       const expectedMigrationFiles = readdirSync(join(import.meta.dir, "../migrations"))
         .filter((file) => file.endsWith(".sql"))
         .sort();
       expect(firstLogs, "FIRST_BOOT_LOGS_IN_FILENAME_ORDER").toEqual(expectedMigrationFiles);
-      expect(thirdLogs, "FRESH_TEMPLATE_EMITS_MIGRATION_LOGS").toEqual(expectedMigrationFiles);
-      expect(secondDb.query("PRAGMA main.integrity_check").all()).toEqual([
-        { integrity_check: "ok" },
-      ]);
+      expect(secondLogs, "SECOND_BOOT_LOGS_IN_FILENAME_ORDER").toEqual(expectedMigrationFiles);
     } finally {
       firstDb.close();
       secondDb.close();
-      thirdDb.close();
       rmSync(root, { recursive: true, force: true });
     }
   });
@@ -429,18 +422,13 @@ describe("migration runner", () => {
     }
   });
 
-  test("fresh template skips when an orphaned -wal sidecar or pre-existing empty journal file exists", async () => {
-    const root = mkdtempSync("/tmp/brain-ui-template-sidecar-");
+  test("fresh database startup handles orphaned -wal sidecars and pre-existing empty journal files cleanly", async () => {
+    const root = mkdtempSync("/tmp/brain-ui-fresh-sidecar-");
     const freshClient = (await import(
       `../src/db/client.js?sidecar-guard=${Date.now()}`
     )) as typeof import("../src/db/client");
-    const warm1 = freshClient.createUiDb(join(root, "warm1.db"));
-    const warm2 = freshClient.createUiDb(join(root, "warm2.db"));
-    warm1.close();
-    warm2.close();
 
-    // Case 1: orphaned -wal/-shm beside a deleted DB must not replay stale frames
-    // onto a template-linked DB.
+    // Orphaned -wal beside a deleted DB must not replay stale frames onto a fresh DB.
     const orphanPath = join(root, "orphan.db");
     const donor = freshClient.createUiDb(orphanPath);
     donor.exec("PRAGMA wal_autocheckpoint = 0");
@@ -471,8 +459,7 @@ describe("migration runner", () => {
       reopened.close();
     }
 
-    // Case 2: pre-existing empty journal file beside a nonexistent main DB must
-    // skip the template and remain bootable across subsequent re-opens.
+    // Pre-existing empty journal file beside a nonexistent main DB must stay bootable.
     const preJournalPath = join(root, "pre-journal.db");
     writeFileSync(`${preJournalPath}.journal.db`, "");
     const firstOpen = freshClient.createUiDb(preJournalPath);

@@ -4,30 +4,13 @@ import {
   recoverSafetyRecording,
 } from "../governance/safety-store.js";
 import { Database } from "bun:sqlite";
-import {
-  closeSync,
-  constants,
-  fsyncSync,
-  linkSync,
-  lstatSync,
-  mkdtempSync,
-  openSync,
-  readdirSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  statSync,
-  unlinkSync,
-  writeSync,
-} from "fs";
-import { tmpdir } from "os";
-import { basename, dirname, join, resolve } from "path";
+import { readdirSync, readFileSync, statSync } from "fs";
+import { join } from "path";
 
 import type { Logger } from "@opentelemetry/api-logs";
 
 import {
   attachJournalDatabase,
-  journalDatabasePath,
   JOURNAL_MIGRATIONS_TABLE,
   JOURNAL_SPLIT_MIGRATION,
   journalMigrationReceipts,
@@ -63,8 +46,6 @@ export function openSharedUiDb(dbPath: string): Database {
 }
 
 function openUiDb(dbPath: string, options: CreateUiDbOptions, serverBoot: boolean): Database {
-  const migrationsDir = join(import.meta.dir, "../../migrations");
-  const templated = tryInitFreshDbFromTemplate(dbPath, migrationsDir);
   const db = new Database(dbPath, { create: true });
   // Server and cron can race WAL recovery or startup. Install the existing
   // timeout before journal_mode so that initialization waits for its lock.
@@ -77,9 +58,6 @@ function openUiDb(dbPath: string, options: CreateUiDbOptions, serverBoot: boolea
   // The journal has its own file (#2789). Migrations still create its tables
   // unqualified here; each start then moves whatever they created into it.
   attachJournalDatabase(db, dbPath);
-  if (templated) {
-    stampTemplateTimestamps(db, templated, options.log);
-  }
   runMigrations(db, options.log);
   if (serverBoot) recoverServerSafety(db, options);
   const moved = moveJournalTables(db);
@@ -130,227 +108,9 @@ interface LoadedMigrations {
   readonly signature: string;
   readonly entries: readonly MigrationEntry[];
   readonly batches: readonly MigrationBatch[];
-  readonly hasLegacySessionSetting: boolean;
-}
-
-interface FreshDbTemplate {
-  readonly signature: string;
-  readonly mainBytes: Uint8Array;
-  readonly journalBytes: Uint8Array;
 }
 
 const cachedMigrations = new Map<string, LoadedMigrations>();
-const freshBootCounts = new Map<string, number>();
-const cachedTemplates = new Map<string, FreshDbTemplate>();
-let tempFileCounter = 0;
-
-function writeAllSync(fd: number, bytes: Uint8Array): void {
-  let offset = 0;
-  while (offset < bytes.byteLength) {
-    const written = writeSync(fd, bytes, offset, bytes.byteLength - offset);
-    if (written <= 0) throw new Error("Short write while initializing SQLite database file.");
-    offset += written;
-  }
-}
-
-function writeTempDatabaseFile(path: string, bytes: Uint8Array, mode: number): number {
-  const fd = openSync(
-    path,
-    constants.O_CREAT | constants.O_EXCL | constants.O_RDWR | constants.O_NOFOLLOW,
-    mode,
-  );
-  try {
-    writeAllSync(fd, bytes);
-    fsyncSync(fd);
-    return statSync(path).mode & 0o666;
-  } finally {
-    closeSync(fd);
-  }
-}
-
-function buildFreshDbTemplate(migrationsDir: string, signature: string): FreshDbTemplate | null {
-  let templateDir: string | undefined;
-  try {
-    templateDir = mkdtempSync(join(tmpdir(), "brain-ui-db-template-"));
-    const templatePath = join(templateDir, "ui.db");
-    const db = new Database(templatePath, { create: true });
-    try {
-      db.exec("PRAGMA busy_timeout = 5000");
-      db.exec("PRAGMA journal_mode = WAL");
-      db.exec("PRAGMA foreign_keys = ON");
-      attachJournalDatabase(db, templatePath);
-      runMigrations(db, undefined);
-      moveJournalTables(db);
-      // Checkpoint and switch back to rollback-journal mode before reading the
-      // image bytes so: (1) a fresh copy carries rollback header bytes (01/01)
-      // and cannot replay an orphaned -wal file, and (2) BEGIN EXCLUSIVE on
-      // tmpMain holds an inode lock without creating -wal/-shm sidecars.
-      db.exec("PRAGMA journal.journal_mode = DELETE");
-      db.exec("PRAGMA main.journal_mode = DELETE");
-    } finally {
-      db.close();
-    }
-    const mainBytes = readFileSync(templatePath);
-    const journalBytes = readFileSync(journalDatabasePath(templatePath));
-    if (mainBytes.byteLength === 0 || journalBytes.byteLength === 0) return null;
-    return { signature, mainBytes, journalBytes };
-  } catch {
-    return null;
-  } finally {
-    if (templateDir) rmSync(templateDir, { recursive: true, force: true });
-  }
-}
-
-/**
- * Reuse a pristine migrated database image when one process initializes many
- * brand-new databases from the same unchanged migrations directory (e.g. test
- * suites). The first fresh boot in any process still runs every migration
- * directly, and atomic `linkSync` + `O_EXCL` ensures an existing file or
- * concurrent first boot is never overwritten.
- */
-function tryInitFreshDbFromTemplate(
-  dbPath: string,
-  migrationsDir: string,
-): LoadedMigrations | null {
-  if (dbPath === "" || dbPath === ":memory:") return null;
-  const resolved = resolve(dbPath);
-  if (lstatSync(resolved, { throwIfNoEntry: false })) return null;
-  let realParent: string;
-  try {
-    realParent = realpathSync(dirname(resolved));
-  } catch {
-    return null;
-  }
-  const realDbPath = join(realParent, basename(resolved));
-  const journalPath = `${realDbPath}.journal.db`;
-  const sidecars = [
-    realDbPath,
-    `${realDbPath}-wal`,
-    `${realDbPath}-shm`,
-    journalPath,
-    `${journalPath}-wal`,
-    `${journalPath}-shm`,
-  ];
-  if (sidecars.some((path) => lstatSync(path, { throwIfNoEntry: false }))) {
-    return null;
-  }
-
-  let loaded: LoadedMigrations;
-  try {
-    loaded = loadMigrations(migrationsDir);
-  } catch {
-    return null;
-  }
-  if (loaded.entries.length === 0) return null;
-
-  const countKey = `${migrationsDir}\0${loaded.signature}`;
-  const seen = freshBootCounts.get(countKey) ?? 0;
-  if (seen === 0) {
-    freshBootCounts.set(countKey, 1);
-    return null;
-  }
-
-  let template = cachedTemplates.get(migrationsDir);
-  if (!template || template.signature !== loaded.signature) {
-    const built = buildFreshDbTemplate(migrationsDir, loaded.signature);
-    if (!built) return null;
-    cachedTemplates.set(migrationsDir, built);
-    template = built;
-  }
-
-  const nonce = `${process.pid}-${++tempFileCounter}`;
-  const tmpMain = join(realParent, `.${basename(realDbPath)}.init-${nonce}`);
-  const tmpJournal = join(realParent, `.${basename(journalPath)}.init-${nonce}`);
-  let mainWritten = false;
-  let journalWritten = false;
-  let lockDb: Database | undefined;
-  let inTx = false;
-  try {
-    const mode = writeTempDatabaseFile(tmpMain, template.mainBytes, 0o644);
-    mainWritten = true;
-    writeTempDatabaseFile(tmpJournal, template.journalBytes, mode);
-    journalWritten = true;
-    // Hold an EXCLUSIVE lock on tmpMain's inode before linking it to
-    // realDbPath. Because linkSync shares the inode, any concurrent openUiDb on
-    // realDbPath blocks in PRAGMA journal_mode = WAL until journalPath is also
-    // linked (or realDbPath is rolled back) and the lock is released.
-    lockDb = new Database(tmpMain);
-    lockDb.exec("BEGIN EXCLUSIVE");
-    inTx = true;
-    if (sidecars.some((path) => lstatSync(path, { throwIfNoEntry: false }))) {
-      return null;
-    }
-    linkSync(tmpMain, realDbPath);
-    try {
-      linkSync(tmpJournal, journalPath);
-    } catch (error) {
-      // Never leave a migrated main DB paired with a missing or foreign journal
-      // DB; unlink realDbPath while still holding the EXCLUSIVE lock.
-      try {
-        unlinkSync(realDbPath);
-      } catch {
-        // Best-effort rollback of partial initialization.
-      }
-      throw error;
-    }
-    return loaded;
-  } catch {
-    return null;
-  } finally {
-    if (lockDb) {
-      if (inTx) {
-        try {
-          lockDb.exec("ROLLBACK");
-        } catch {
-          // Best-effort release of lock transaction.
-        }
-      }
-      try {
-        lockDb.close();
-      } catch {
-        // Best-effort close of temporary lock connection.
-      }
-    }
-    if (mainWritten) {
-      try {
-        unlinkSync(tmpMain);
-      } catch {
-        // Best-effort cleanup of staging file.
-      }
-    }
-    if (journalWritten) {
-      try {
-        unlinkSync(tmpJournal);
-      } catch {
-        // Best-effort cleanup of staging file.
-      }
-    }
-  }
-}
-
-function stampTemplateTimestamps(database: Database, loaded: LoadedMigrations, log?: Logger): void {
-  const now = Date.now();
-  database.transaction(() => {
-    database.query("UPDATE _migrations SET applied_at = ?").run(now);
-    if (loaded.hasLegacySessionSetting) {
-      database
-        .query("UPDATE settings SET updated_at = ? WHERE key = 'auth.sessionsEpoch'")
-        .run(now);
-    }
-  })();
-  database.transaction(() => {
-    database.query(`UPDATE ${JOURNAL_MIGRATIONS_TABLE} SET applied_at = ?`).run(now);
-  })();
-  if (log) {
-    for (const entry of loaded.entries) {
-      log.emit({
-        severityText: "INFO",
-        body: "applying migration",
-        attributes: { file: entry.file },
-      });
-    }
-  }
-}
 
 function loadMigrations(migrationsDir: string): LoadedMigrations {
   const files = readdirSync(migrationsDir)
@@ -391,7 +151,6 @@ function loadMigrations(migrationsDir: string): LoadedMigrations {
     signature,
     entries,
     batches,
-    hasLegacySessionSetting: files.includes("014_invalidate_legacy_sessions.sql"),
   };
   cachedMigrations.set(migrationsDir, loaded);
   return loaded;
