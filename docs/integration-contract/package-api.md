@@ -1088,7 +1088,11 @@ additive; nothing existing changes shape.
   `onUndo`; `packages/ui-kit/src/google/GoogleUndoControl.tsx`) is that Undo
   line on its own. When its Undo leaves while holding focus (the undo ran, the
   host withdrew it, or its word went unverified), focus moves to what the row
-  now says; focus the owner moved elsewhere stays (#5599). `GoogleUndoScope` (`GoogleUndoScopeProps`: `children`,
+  now says; when the whole line leaves with Undo focused (a later listing
+  dropped the row's entry), focus moves to the row's own words, the sibling
+  element marked `data-google-row-words` (the reversible row's and the
+  receipt's words, focus targets that are never tab stops); focus the owner
+  moved elsewhere stays (#5599). `GoogleUndoScope` (`GoogleUndoScopeProps`: `children`,
   optional `gap`) gives every Undo inside it one request hold and one status
   region: one undo runs at a time across everything in the scope, each Undo
   held until the promise its press returned settles. A `GoogleJournalCalls`
@@ -1114,8 +1118,9 @@ comes from the listing only.
 `@schlessera/brain-ui-react` adds no export name. `BrainApi`
 (`listGoogleInverses`, `packages/ui-react/src/lib/api-client.ts`) gains
 `listGoogleInverses(sessionId, signal?)`, resolving a `GoogleUndoListing`,
-and `undoGoogleInverse(sessionId, inverseId)`, resolving a
-`GoogleUndoResult`; neither checks the answer. The turn journal reads the
+and `undoGoogleInverse(sessionId, inverseId, signal?)`, resolving a
+`GoogleUndoResult`; neither checks the answer. `signal` on the undo is
+additive (#5599): it cancels the request on this side only. The turn journal reads the
 listing when it shows a Google row, joins each entry to its row by `callId`
 (a reversible call's `callId`, or a Google receipt's `google.callId`), and
 reads it again after every undo. One record of a chat's inverses serves every
@@ -1131,9 +1136,15 @@ offer it (401, 403 or 404 before any listing); any other failed read says the
 undos could not be checked, and replaces an earlier "not available". No request
 strands the record: a listing read that does not answer in time counts as
 failed, a reopened journal reads afresh rather than waiting on an abandoned
-read, an undo whose answer does not come in time may have run and is never
-sent again, and an undo stays held until a listing read started after its
-answer has settled, or a listing shows it finished.
+read, an undo whose answer does not come in time may have run, has its
+request cancelled and is never sent again, and an undo stays held until a
+listing read started after its answer has settled, or a listing shows it
+finished. The chat's list of Gmail changes that may have happened reads the
+listing again when a Gmail write in the chat has its result (#5599): at once
+when no read is in flight, or else once the read in flight has settled, never
+joining it, cutting it short or moving its deadline. However many results come
+while one read is in flight, one read follows it, and it leaves after the
+latest of them.
 
 ## UI-kit enlarge icon (additive #3397)
 
@@ -1502,9 +1513,15 @@ reads:
   synchronously and before `send` returns false, when `send` refuses a reply
   for want of its request's turn: the client knows none and the host refuses a
   reply that names none (#5436). The guard is unchanged and nothing is sent; a
-  closed socket's refusal is not reported. The first-party chat then resumes
-  the request's session, so the host announces the request again with its
-  turn.
+  closed socket's refusal is not reported. The first-party chat then asks the
+  host to announce the request again with its turn: with `approval_resend`,
+  for that request alone, where the host's hello advertises `approvalResend`,
+  and otherwise by resuming the request's session.
+  `@schlessera/brain-ui-sdk/protocol` (and its `.`, `./client` and `./server`
+  re-exports) adds `APPROVAL_RESEND_CAPABILITY` and `ClientApprovalResend` (a
+  member of `ClientMessage`), and
+  `@schlessera/brain-ui-sdk/schemas` adds `clientApprovalResendSchema`
+  (additive, #5599; [wire](wire.md#pending-approval-re-announcement-additive-5599)).
 
 `@schlessera/brain-ui-kit` exports the components that draw it. They take
 props and callbacks only: no client, fetch or store. Every date arrives

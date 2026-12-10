@@ -2739,9 +2739,11 @@ An undo is the owner's own action on screen. Nothing it reads or writes
 returns to a model, so it raises no approval card and passes no training gate.
 The Undo click is the consent for exactly that undo: the host answers Allow
 once when Google asks to confirm the undo's own write (the same tool and
-arguments, once per request), and when Google asks to approve a precondition
-read of the undo's own targets (once each, while the precondition is read);
-anything else Google asks during the undo is declined. It runs only a
+arguments, once per request), when Google asks to approve a precondition
+read of the undo's own targets (once each, while the precondition is read), and
+when Google asks to approve a draft update's undo's read-back of its own draft
+(once, while the undo runs, #5599); anything else Google asks during the undo
+is declined. It runs only a
 `confirmed`, unexpired and unused inverse: an `unknown` one, expired or not,
 refuses and names what may have changed; a used, running or expired one
 refuses; a draft create's refuses because Google's Gmail MCP server cannot
