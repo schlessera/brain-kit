@@ -12,6 +12,7 @@ import {
   scopeWords,
   serviceWords,
   type GoogleAccountView,
+  type GoogleDisconnectRecordView,
   type GoogleEndpointView,
   type GoogleScopeView,
 } from "./google-settings.js";
@@ -44,6 +45,12 @@ import { CAPS, Command, useRequestHold } from "./shared.js";
  * - **Not connected** only when the host found no token. Restricted and
  *   unavailable are drawn first, so an address the host can't read (a
  *   revoked account whose token doesn't open) is never called not connected.
+ * - **A disconnect kept on this host** (#5571; #5599 item 36) is drawn under
+ *   the restriction or the unavailable notice, so after a restart the owner
+ *   still sees that it began and did not finish, or ended, when, and which
+ *   step did not finish; one that began is finished by disconnecting again.
+ * - **An endpoint that answered without some of the tools Brain uses**
+ *   names them (#5599 item 33): Brain can't make the calls that need them.
  *
  * Words never rest on colour: the state chip, each scope's status and each
  * endpoint's state are written out. Presentational only: no fetch, no store;
@@ -72,7 +79,13 @@ export interface GoogleSettingsSectionProps {
   headingLevel?: 2 | 3 | 4;
   /** The rest of the section: policy controls, remembered approvals, training confirmations. Never drawn while restricted. */
   children?: ReactNode;
-  /** The disconnect flow while it is open (`GoogleDisconnectFlow`), drawn in place of `children`; while restricted, it is how the purge is confirmed. */
+  /**
+   * The disconnect flow while it is open (`GoogleDisconnectFlow`), drawn in
+   * place of `children`; while restricted, it is how the purge is confirmed.
+   * While restricted and no flow is open, the host draws here only what takes
+   * consent back and sends Google nothing: the remembered approvals' Revoke
+   * and the training confirmations' Withdraw (#4218 review F6; #5599 item 34).
+   */
   disconnect?: ReactNode;
 }
 
@@ -329,6 +342,10 @@ function AccountCard({
           </div>
         ) : null}
 
+        {account.disconnect ? (
+          <DisconnectRecord record={account.disconnect} canFinish={Boolean(onOpenDisconnect)} />
+        ) : null}
+
         {!restricted && account.scopes ? <Scopes scopes={account.scopes} /> : null}
         {!restricted ? (
           <WriteLine write={account.write} policyWrites={account.policyWrites} />
@@ -349,6 +366,69 @@ function AccountCard({
         ) : null}
       </div>
     </Surface>
+  );
+}
+
+const DISCONNECT_CAUSE_WORDS: Record<"revocation_failed" | "token_not_removed", string> = {
+  revocation_failed: "Brain couldn't revoke its access at Google, so Google may still allow it.",
+  token_not_removed: "Brain couldn't remove the token from this host.",
+};
+
+/**
+ * The owner's disconnect kept on this host: whether it began and didn't
+ * finish, or closed Google here, when, and the step that did not finish. An
+ * ended record proves only the Google home's steps, not the purge of the
+ * host's stores and chats after them, so it never reads as a finished
+ * disconnect. A grant Brain couldn't revoke names the host's manual step. A
+ * record Brain can't read says only that. `canFinish`: the section offers
+ * Disconnect.
+ */
+function DisconnectRecord({
+  record,
+  canFinish,
+}: {
+  record: GoogleDisconnectRecordView;
+  canFinish: boolean;
+}) {
+  const unreadable = record.phase === null || record.cause === "record_unreadable";
+  const when = record.at ? (
+    <>
+      {" "}
+      on <time title={record.at.full}>{record.at.short}</time>
+    </>
+  ) : null;
+  const cause =
+    !unreadable && record.cause !== null && record.cause !== "record_unreadable"
+      ? DISCONNECT_CAUSE_WORDS[record.cause]
+      : null;
+  return (
+    <div
+      style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}
+      data-google-disconnect-record={unreadable ? "unreadable" : record.phase}
+    >
+      <p style={{ ...text, fontWeight: 600 }}>
+        {unreadable ? (
+          "Brain kept a record of a disconnect and can't read it now."
+        ) : record.phase === "started" ? (
+          <>A disconnect began{when} and didn't finish.</>
+        ) : (
+          <>A disconnect closed Google on this host{when}.</>
+        )}
+      </p>
+      {cause ? <p style={text}>{cause}</p> : null}
+      {!unreadable && record.cause === "revocation_failed" && record.manualStep ? (
+        <p style={text} data-google-disconnect-manual-step="">
+          {record.manualStep}
+        </p>
+      ) : null}
+      {!unreadable && canFinish ? (
+        <p style={note}>
+          {record.phase === "started"
+            ? "Disconnect again to finish it."
+            : "If a step on this host didn't finish, Disconnect again repeats it."}
+        </p>
+      ) : null}
+    </div>
   );
 }
 
@@ -498,6 +578,26 @@ const ENDPOINT_WORDS: Record<
   unchecked: { words: "Not checked yet", tone: "neutral" },
 };
 
+/** "Doesn't offer 2 tools Brain uses: get_draft, send_message. The calls that need them fail." */
+function MissingTools({ tools }: { tools: readonly string[] }) {
+  const one = tools.length === 1;
+  return (
+    <p
+      style={{ ...note, flex: "1 1 100%", color: accent.gold.ink }}
+      data-google-endpoint-missing=""
+    >
+      Doesn't offer {one ? "a tool" : `${tools.length} tools`} Brain uses:{" "}
+      {tools.map((tool, i) => (
+        <span key={tool}>
+          {i > 0 ? ", " : null}
+          <span style={{ ...mono, color: "inherit" }}>{tool}</span>
+        </span>
+      ))}
+      . The calls that need {one ? "it" : "them"} fail.
+    </p>
+  );
+}
+
 function Endpoints({
   level,
   endpoints,
@@ -585,6 +685,9 @@ function Endpoints({
                       ) : null}
                     </span>
                   </span>
+                  {endpoint.missingTools && endpoint.missingTools.length > 0 ? (
+                    <MissingTools tools={endpoint.missingTools} />
+                  ) : null}
                 </li>
               );
             })}

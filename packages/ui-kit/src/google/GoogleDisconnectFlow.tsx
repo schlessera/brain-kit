@@ -65,7 +65,10 @@ import { CAPS, RequestScope, counted, useRequestHold } from "./shared.js";
  *   answer also names its file among the home's failures. A disconnect
  *   record that could not be kept (`intent: "failed"`) is a step that did
  *   not finish, and an unfinished deletion is named as an earlier
- *   disconnect's chat, whose title is gone.
+ *   disconnect's chat, whose title is gone. Gmail writes the disconnect
+ *   cancelled that may have reached Google (`unrecordedWrites`, #5599 item
+ *   35) are named there too, in the hosting guide's words, whatever the
+ *   status: nothing can finish them, so they offer no Preview again.
  *
  * Each step's heading takes focus when it appears, an answer that arrives
  * after the done state included, so a keyboard or screen-reader user always
@@ -160,6 +163,12 @@ const UNFINISHED_CHAT = "A chat an earlier disconnect started deleting";
 
 /** The step that keeps Google closed after a restart (#5571). */
 const RECORD_STEP = "Brain's record of this disconnect, which keeps Google closed after a restart";
+
+/** The cancelled Gmail writes whose outcome is unknown, in the hosting guide's words (`docs/hosting/google.md`, "Disconnect"). */
+const unrecordedWords = (count: number) =>
+  count === 1
+    ? "1 Gmail write the disconnect cancelled may have reached Google. Whether Gmail made it is unknown, and it keeps no audit line."
+    : `${count} Gmail writes the disconnect cancelled may have reached Google. Whether Gmail made each is unknown, and none keeps an audit line.`;
 
 /** What a submitted disconnect sent: the preview its confirmation showed, and the chats kept. */
 interface Sent {
@@ -663,6 +672,7 @@ function Answer({
       ? answer.home.failed.filter((file) => file.name !== TOKEN_FILE)
       : answer.home.failed;
   const purged = answer.stores.length - failedStores.length;
+  const unrecorded = answer.unrecordedWrites ?? 0;
   const heading =
     answer.status === "complete"
       ? `Disconnected ${who(preview?.account)}`
@@ -740,7 +750,7 @@ function Answer({
           </ul>
         </section>
       ) : null}
-      {answer.status === "partial" ? (
+      {answer.status === "partial" || unrecorded > 0 ? (
         <section
           aria-label="What didn't finish"
           style={{ display: "flex", flexDirection: "column", gap: 4 }}
@@ -748,6 +758,9 @@ function Answer({
         >
           <p style={sub}>What didn't finish</p>
           <ul style={bullets}>
+            {unrecorded > 0 ? (
+              <li data-google-disconnect-unrecorded={unrecorded}>{unrecordedWords(unrecorded)}</li>
+            ) : null}
             {answer.intent === "failed" ? (
               <li data-google-disconnect-record="failed">{RECORD_STEP}</li>
             ) : null}
@@ -774,7 +787,9 @@ function Answer({
               </li>
             ))}
           </ul>
-          <p style={note}>Preview again to see what is left, then confirm again.</p>
+          {answer.status === "partial" ? (
+            <p style={note}>Preview again to see what is left, then confirm again.</p>
+          ) : null}
         </section>
       ) : null}
       <div style={actions}>

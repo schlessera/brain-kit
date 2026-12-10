@@ -557,8 +557,16 @@ export interface GoogleHistoryAdmission {
    * Before inference that carries the history of `sessions` (a turn's chat, and on a handoff's first turn its
    * source): null admits; otherwise the refusal, recorded as a `google_call` audit line with the cause
    * `retained_google_data`. An unreadable marker refuses. Never throws.
+   *
+   * A refusal is answered once its line is recorded or its failure reported, waiting at most
+   * {@link GOOGLE_HISTORY_REFUSAL_RECORD_WAIT_MS} and no longer than `wait.signal` (the request) or the turn's own
+   * signal (#5612 item 46). One answered before its line settled says so through `wait.unsettled`, and in the log.
    */
-  admit(turn: GoogleToolsTurn, sessions: readonly string[]): Promise<GoogleError | null>;
+  admit(
+    turn: GoogleToolsTurn,
+    sessions: readonly string[],
+    wait?: { signal?: AbortSignal | undefined; unsettled?: (() => void) | undefined },
+  ): Promise<GoogleError | null>;
   /**
    * The same check, synchronously and without asking (#5547 review F4), at the last boundary before a request
    * leaves: the marks and confirmations as they are now. A refusal is audited as `admit`'s is, and `recorded` is
@@ -573,9 +581,16 @@ export interface GoogleHistoryAdmission {
   /**
    * Keeps why a read behind a live conversation's check of the chat's history failed (#5612 item 20): its mark
    * (`live_history`) or its voice provider's confirmation (`live_confirmation`), as `admit` and `holds` keep their
-   * own marker reads' (`model_request`). Never throws.
+   * own marker reads' (`model_request`); and the extraction judge's read of the marks of a turn's history
+   * (`extraction_judge`, #5612 item 27), attributed to that turn. Without `attribution` the read is a live
+   * conversation's: no turn, actor `voice`. Never throws.
    */
-  unreadable(read: "live_history" | "live_confirmation", sessionId: string, error: unknown): void;
+  unreadable(
+    read: "live_history" | "live_confirmation" | "extraction_judge",
+    sessionId: string,
+    error: unknown,
+    attribution?: { turnId: string | null; actor: "interactive" | "voice" },
+  ): void;
 }
 
 /**
@@ -584,6 +599,26 @@ export interface GoogleHistoryAdmission {
  * is kept at most once per chat and read only while that pair is among the 4,096 most recent (#5612 review F2).
  */
 const UNREADABLE_RECORDED_LIMIT = 4096;
+
+/**
+ * The longest a refusal at a model request's admission waits for its `google_call` audit line before it is answered
+ * all the same (#5612 item 46). The inference relay bounds a refusal at its dispatch the same way, for the same reason
+ * (`INFERENCE_REFUSAL_RECORD_WAIT_MS`, `packages/host-runtime/src/server/inference-relay.ts`, not exported to this
+ * package): the line is one governance write that commits in milliseconds, so only a write that will not settle meets
+ * it. Only the wait for the line is bounded, never the owner's card before it. Meeting it sends nothing: the request
+ * stays refused, and its caller and its place in a relay are freed.
+ */
+export const GOOGLE_HISTORY_REFUSAL_RECORD_WAIT_MS = 30_000;
+
+/** One refusal's audit line (#5612 item 46): settles, never rejecting, once recorded or its failure reported. */
+interface RefusalLine {
+  line: Promise<void>;
+  /** Whether `line` has settled, read synchronously (#5612 C1 review F3). */
+  settled(): boolean;
+}
+
+/** A line with nothing left to wait for: no audit, or one that threw. */
+const SETTLED_LINE: RefusalLine = { line: Promise.resolve(), settled: () => true };
 
 /** The marker could not be read, so which accounts' results the chat holds is unknown (#5547). */
 const MARKER_UNAVAILABLE: GoogleError = {
@@ -667,15 +702,26 @@ export function createGoogleHistoryAdmission(options: {
     }
     return accounts;
   }
-  /** Reports and audits one refusal; the audit's own failure is reported and changes nothing. */
-  async function refused(
+  /**
+   * Reports and audits one refusal; the audit's own failure is reported and changes nothing. `line` settles, never
+   * rejecting, once the audit line is recorded or its failure reported, and `settled()` says whether it has (#5612 C1
+   * review F3): true at once when there is no audit or it throws, and otherwise set by a reaction to the audit's own
+   * promise, registered here before anything waits on `line`, so an audit already settled is known settled before
+   * any such wait is decided.
+   */
+  function refused(
     turn: GoogleToolsTurn,
     sessions: readonly string[],
     refusal: GoogleError,
-  ): Promise<void> {
+  ): RefusalLine {
     report(
       `A model request carrying Google results this chat holds was refused (${refusal.reason ?? refusal.code}).`,
     );
+    const failed = (error: unknown) =>
+      report(
+        `A refused model request's Google audit line was not recorded (${failureName(error)}).`,
+      );
+    let audited: Promise<void> | void;
     try {
       let actor: "interactive" | "voice" = "interactive";
       try {
@@ -683,7 +729,7 @@ export function createGoogleHistoryAdmission(options: {
       } catch {
         /* Unknown is interactive. */
       }
-      await options.audit?.(
+      audited = options.audit?.(
         { turnId: turn.turnId, sessionId: sessions[0] ?? null, actor },
         {
           callId: randomUUID(),
@@ -697,14 +743,65 @@ export function createGoogleHistoryAdmission(options: {
         },
       );
     } catch (error) {
-      report(
-        `A refused model request's Google audit line was not recorded (${failureName(error)}).`,
-      );
+      failed(error);
+      return SETTLED_LINE;
     }
+    if (audited === undefined) return SETTLED_LINE;
+    let settled = false;
+    const line = Promise.resolve(audited).then(
+      () => {
+        settled = true;
+      },
+      (error: unknown) => {
+        settled = true;
+        failed(error);
+      },
+    );
+    return { line, settled: () => settled };
+  }
+  /**
+   * Whether the refusal's line settled before its wait ended (#5612 item 46): at
+   * {@link GOOGLE_HISTORY_REFUSAL_RECORD_WAIT_MS}, or when the request or the turn ends. A line known to have settled
+   * counts, even when the wait had already ended (#5612 C1 review F3). The bound is a timer this wait owns, cleared
+   * with every listener the wait added however it ends (review F1); a signal that cannot be listened to ends it at
+   * once. Never rejects.
+   */
+  async function lineSettled(
+    record: RefusalLine,
+    turn: GoogleToolsTurn,
+    request: AbortSignal | undefined,
+  ): Promise<boolean> {
+    if (record.settled()) return true;
+    const { promise: ended, resolve } = Promise.withResolvers<void>();
+    const end = () => resolve();
+    const listened: AbortSignal[] = [];
+    let bound: ReturnType<typeof setTimeout> | undefined;
+    try {
+      bound = setTimeout(end, GOOGLE_HISTORY_REFUSAL_RECORD_WAIT_MS);
+      let own: AbortSignal | undefined;
+      try {
+        own = turn.signal;
+      } catch {
+        /* The bound and the request still end it. */
+      }
+      for (const signal of [request, own]) {
+        if (!signal) continue;
+        signal.addEventListener("abort", end, { once: true });
+        listened.push(signal);
+        if (signal.aborted) end();
+      }
+      await Promise.race([record.line, ended]);
+    } catch {
+      /* The wait ends here; whether the line settled is still known. */
+    } finally {
+      clearTimeout(bound);
+      for (const signal of listened) signal.removeEventListener("abort", end);
+    }
+    return record.settled();
   }
   return {
     accounts: (sessionId) => options.accounts(sessionId),
-    async admit(turn, sessions) {
+    async admit(turn, sessions, wait) {
       let refusal: GoogleError | null;
       try {
         const accounts = marked(turn, sessions);
@@ -712,7 +809,18 @@ export function createGoogleHistoryAdmission(options: {
       } catch {
         refusal = MARKER_UNAVAILABLE;
       }
-      if (refusal) await refused(turn, sessions, refusal);
+      // The refusal waits for its line, never past its bound, the request or the turn (#5612 item 46): a line still
+      // unsettled then leaves it refused all the same, nothing having been sent, and is reported.
+      if (refusal && !(await lineSettled(refused(turn, sessions, refusal), turn, wait?.signal))) {
+        report(
+          `A refused model request was answered before its Google audit line was recorded (${refusal.reason ?? refusal.code}); the line may still be recorded, or never.`,
+        );
+        try {
+          wait?.unsettled?.();
+        } catch {
+          /* The refusal stands either way. */
+        }
+      }
       return refusal;
     },
     holds(turn, sessions, recorded) {
@@ -725,7 +833,7 @@ export function createGoogleHistoryAdmission(options: {
       }
       // The request is refused now, with nothing awaited; its record follows, and its caller may wait for it.
       if (refusal) {
-        const line = refused(turn, sessions, refusal);
+        const { line } = refused(turn, sessions, refusal);
         try {
           recorded?.(line);
         } catch {
@@ -734,8 +842,8 @@ export function createGoogleHistoryAdmission(options: {
       }
       return refusal;
     },
-    unreadable(read, sessionId, error) {
-      unreadable(read, sessionId, error, { turnId: null, actor: "voice" });
+    unreadable(read, sessionId, error, attribution) {
+      unreadable(read, sessionId, error, attribution ?? { turnId: null, actor: "voice" });
     },
   };
 }

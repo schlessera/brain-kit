@@ -31,6 +31,7 @@ import { createGoogleTrainingConfirmationRoutes } from "../src/routes/google-tra
 import { governanceEventRow } from "../src/governance/events.js";
 import { approvalRequestFrame } from "../src/ws/frames.js";
 import { HALL, HALL_TEXT, MISSING, createIthacaMcp } from "./fixtures/google-host-fixture.js";
+import { refusalRecordClock } from "../../../tests/helpers/refusal-record-clock.js";
 import { until } from "../../../tests/helpers/until";
 
 const dispose: (() => void | Promise<void>)[] = [];
@@ -1689,6 +1690,262 @@ test("a refusal at dispatch hands its caller the refusal's audit line, which set
   ).toBeNull();
   expect(handed, "DISPATCH_ADMITTED_HANDS_NOTHING").toBe(false);
 });
+
+/** Whether `condition` comes to hold within the wait's watchdog, as a value a labelled assertion checks. */
+async function within(condition: () => boolean): Promise<boolean> {
+  try {
+    await until(condition, "the condition");
+    return true;
+  } catch {
+    return false;
+  }
+}
+/** Whether `pending` has settled yet, read synchronously. */
+function answeredYet(pending: Promise<unknown>): () => boolean {
+  let settled = false;
+  void pending.then(
+    () => {
+      settled = true;
+    },
+    () => {
+      settled = true;
+    },
+  );
+  return () => settled;
+}
+
+/** One turn of the event loop: whatever was already due has run, and no time has passed. */
+const turnOfLoop = () => new Promise<void>((resolve) => setImmediate(resolve));
+/** How many `abort` listeners are on `signal` now, counting each one added and not removed since this was called. */
+function abortListeners(signal: AbortSignal): () => number {
+  const live = new Set<unknown>(),
+    add = signal.addEventListener.bind(signal),
+    remove = signal.removeEventListener.bind(signal);
+  signal.addEventListener = ((type: string, listener: EventListener, options?: unknown) => {
+    if (type === "abort") live.add(listener);
+    add(type, listener, options as AddEventListenerOptions);
+  }) as typeof signal.addEventListener;
+  signal.removeEventListener = ((type: string, listener: EventListener, options?: unknown) => {
+    if (type === "abort") live.delete(listener);
+    remove(type, listener, options as EventListenerOptions);
+  }) as typeof signal.removeEventListener;
+  return () => live.size;
+}
+type Admit = (
+  turn: GoogleToolsTurn,
+  sessions: readonly string[],
+  wait?: { signal?: AbortSignal; unsettled?: () => void },
+) => Promise<{ reason: string | null } | null>;
+/** The host's history check over the harness's gate, every chat holding Odysseus's results. */
+function historyAdmission(
+  h: ReturnType<typeof harness>,
+  options: { audit?: () => Promise<void> | void; report?: (message: string) => void },
+): { admit: Admit } | undefined {
+  const create = (trainingModule as Record<string, unknown>).createGoogleHistoryAdmission as
+    | ((options: unknown) => { admit: Admit })
+    | undefined;
+  return create?.({ gate: h.gate, accounts: () => ["odysseus@example.com"], ...options });
+}
+
+test("a refusal at admission waits for its audit line 30 seconds at most, or until its request or turn ends, and says when it answered first (#5612 item 46)", async () => {
+  const h = harness();
+  // The product's timing the contract promises, as a literal (part C1's review F4): a bound of any other length is
+  // not held back by this clock, so it answers too early or too late.
+  const clock = refusalRecordClock(30_000);
+  dispose.push(() => clock.restore());
+  // Every refusal's audit line is a write that never settles, until `settles` says otherwise.
+  let lines = 0,
+    settles = false;
+  const reports: string[] = [];
+  const history = historyAdmission(h, {
+    audit: () => {
+      lines++;
+      return settles ? Promise.resolve() : new Promise<void>(() => {});
+    },
+    report: (message: string) => {
+      reports.push(message);
+    },
+  });
+  // A voice turn is refused without a card, so only the line's wait can hold its answer.
+  let unsettled = 0;
+  const flag = () => {
+    unsettled++;
+  };
+  const first = history!.admit(h.turn({ posture: "voice" }), ["voyage"], { unsettled: flag });
+  const firstAnswered = answeredYet(first);
+  await until(() => lines === 1, "the refusal's audit line");
+  await turnOfLoop();
+  expect(firstAnswered(), "ADMISSION_REFUSAL_WAITS_FOR_ITS_LINE").toBe(false);
+  expect(clock.live, "ADMISSION_REFUSAL_WAIT_IS_BOUNDED").toBe(1);
+  clock.advance(29_999);
+  await turnOfLoop();
+  expect(firstAnswered(), "ADMISSION_REFUSAL_PENDING_BEFORE_30_SECONDS").toBe(false);
+  clock.advance(1);
+  expect(await within(firstAnswered), "ADMISSION_REFUSAL_ANSWERED_AT_30_SECONDS").toBe(true);
+  expect(await first, "ADMISSION_REFUSAL_KEEPS_ITS_REASON").toMatchObject({
+    reason: "training_unconfirmed",
+  });
+  expect(unsettled, "ADMISSION_REFUSAL_REPORTED_UNSETTLED").toBe(1);
+  expect(
+    reports.filter((message) => message.includes("before its Google audit line")),
+    "ADMISSION_UNSETTLED_LOGGED",
+  ).toHaveLength(1);
+  // A cancelled request ends the wait long before its bound, and so does the turn's own end.
+  for (const [label, ends] of [
+    ["ADMISSION_REFUSAL_WAIT_ENDS_WITH_ITS_REQUEST", "request"],
+    ["ADMISSION_REFUSAL_WAIT_ENDS_WITH_ITS_TURN", "turn"],
+  ] as const) {
+    const request = new AbortController(),
+      turnSignal = new AbortController();
+    const before = lines;
+    const pending = history!.admit(
+      h.turn({ posture: "voice", signal: turnSignal.signal }),
+      ["voyage"],
+      { signal: request.signal, unsettled: flag },
+    );
+    const answered = answeredYet(pending);
+    await until(() => lines === before + 1, "the refusal's audit line");
+    await turnOfLoop();
+    expect(answered(), `${label}_WAITS_FIRST`).toBe(false);
+    (ends === "request" ? request : turnSignal).abort();
+    expect(await within(answered), label).toBe(true);
+    expect(await pending, `${label}_KEEPS_ITS_REASON`).toMatchObject({
+      reason: "training_unconfirmed",
+    });
+  }
+  expect(unsettled, "ADMISSION_ENDED_WAITS_REPORTED_UNSETTLED").toBe(3);
+  // A line that settles is waited for and answered with no report.
+  settles = true;
+  expect(
+    await history!.admit(h.turn({ posture: "voice" }), ["voyage"], { unsettled: flag }),
+    "ADMISSION_SETTLED_LINE_REFUSES",
+  ).toMatchObject({ reason: "training_unconfirmed" });
+  expect(unsettled, "ADMISSION_SETTLED_LINE_NOT_UNSETTLED").toBe(3);
+});
+
+test("a refusal's wait for its audit line leaves no timer and no listener behind, however it ends (#5612 C1 review F1)", async () => {
+  const h = harness();
+  const clock = refusalRecordClock(30_000);
+  dispose.push(() => clock.restore());
+  // Each line is a write the test settles once every wait is under way.
+  const lines: (() => void)[] = [];
+  const history = historyAdmission(h, {
+    audit: () => new Promise<void>((resolve) => lines.push(resolve)),
+  });
+  let unsettled = 0;
+  const flag = () => {
+    unsettled++;
+  };
+  const BURST = 50;
+  const request = new AbortController(),
+    turnSignal = new AbortController();
+  const requestListeners = abortListeners(request.signal),
+    turnListeners = abortListeners(turnSignal.signal);
+  const voice = (signal?: AbortSignal) =>
+    h.turn({ posture: "voice", ...(signal ? { signal } : {}) });
+  // A burst of refusals whose lines settle.
+  const burst = Array.from({ length: BURST }, () =>
+    history!.admit(voice(turnSignal.signal), ["voyage"], {
+      signal: request.signal,
+      unsettled: flag,
+    }),
+  );
+  await until(() => lines.length === BURST, "every refusal's audit line");
+  expect(clock.live, "ADMISSION_BURST_WAITS_ARM_THEIR_BOUND").toBe(BURST);
+  for (const settle of lines.splice(0)) settle();
+  expect(
+    (await Promise.all(burst)).every((refusal) => refusal?.reason === "training_unconfirmed"),
+    "ADMISSION_BURST_REFUSED",
+  ).toBe(true);
+  expect(unsettled, "ADMISSION_BURST_SETTLED").toBe(0);
+  expect(clock.live, "ADMISSION_SETTLED_WAITS_LEAVE_NO_TIMER").toBe(0);
+  expect(
+    [requestListeners(), turnListeners()],
+    "ADMISSION_SETTLED_WAITS_LEAVE_NO_LISTENER",
+  ).toEqual([0, 0]);
+  // Waits that end with their request, or with their turn: nothing of theirs is left either.
+  for (const [label, ends] of [
+    ["ADMISSION_CANCELLED_WAITS_LEAVE_NOTHING", "request"],
+    ["ADMISSION_ENDED_TURN_WAITS_LEAVE_NOTHING", "turn"],
+  ] as const) {
+    const ownRequest = new AbortController(),
+      ownTurn = new AbortController();
+    const listening = [abortListeners(ownRequest.signal), abortListeners(ownTurn.signal)];
+    const waits = Array.from({ length: 10 }, () =>
+      history!.admit(voice(ownTurn.signal), ["voyage"], {
+        signal: ownRequest.signal,
+        unsettled: flag,
+      }),
+    );
+    const answered = waits.map(answeredYet);
+    await until(() => lines.length === 10, "every refusal's audit line");
+    expect(clock.live, `${label}_ARMED`).toBe(10);
+    (ends === "request" ? ownRequest : ownTurn).abort();
+    expect(await within(() => answered.every((done) => done())), `${label}_ANSWERED`).toBe(true);
+    expect([clock.live, ...listening.map((count) => count())], label).toEqual([0, 0, 0]);
+    for (const settle of lines.splice(0)) settle();
+  }
+  expect(unsettled, "ADMISSION_ENDED_WAITS_UNSETTLED").toBe(20);
+  // A request signal that cannot be listened to ends the wait at once, still refused, its bound cleared.
+  const broken = new AbortController().signal;
+  broken.addEventListener = () => {
+    throw new Error("The loom refuses another thread.");
+  };
+  const thrown = history!.admit(voice(), ["voyage"], { signal: broken, unsettled: flag });
+  expect(await thrown, "ADMISSION_THROWN_WAIT_REFUSES").toMatchObject({
+    reason: "training_unconfirmed",
+  });
+  expect(clock.live, "ADMISSION_THROWN_WAIT_LEAVES_NO_TIMER").toBe(0);
+  for (const settle of lines.splice(0)) settle();
+});
+
+// #5612 C1 review F3: a line known settled wins over a wait that had already ended.
+const ENDED_WAIT_LINES: [
+  label: string,
+  audit: (() => Promise<void> | void) | undefined,
+  unsettled: number,
+][] = [
+  ["ADMISSION_ENDED_RESOLVED_LINE_SETTLED", () => Promise.resolve(), 0],
+  ["ADMISSION_ENDED_REJECTED_LINE_SETTLED", () => Promise.reject(new Error("locked")), 0],
+  [
+    "ADMISSION_ENDED_THROWING_LINE_SETTLED",
+    () => {
+      throw new Error("locked");
+    },
+    0,
+  ],
+  ["ADMISSION_ENDED_ABSENT_LINE_SETTLED", undefined, 0],
+  ["ADMISSION_ENDED_PENDING_LINE_UNSETTLED", () => new Promise<void>(() => {}), 1],
+];
+for (const [label, audit, expected] of ENDED_WAIT_LINES)
+  test(`${label}: a refusal whose request already ended reports its line unsettled only when it truly is (#5612 C1 review F3)`, async () => {
+    const h = harness();
+    const reports: string[] = [];
+    const history = historyAdmission(h, {
+      ...(audit ? { audit } : {}),
+      report: (message) => {
+        reports.push(message);
+      },
+    });
+    const request = new AbortController();
+    request.abort();
+    let unsettled = 0;
+    const pending = history!.admit(h.turn({ posture: "voice" }), ["voyage"], {
+      signal: request.signal,
+      unsettled: () => {
+        unsettled++;
+      },
+    });
+    expect(await within(answeredYet(pending)), `${label}_ANSWERED_AT_ONCE`).toBe(true);
+    expect(await pending, `${label}_REFUSES`).toMatchObject({ reason: "training_unconfirmed" });
+    expect(
+      [
+        unsettled,
+        reports.filter((message) => message.includes("before its Google audit line")).length,
+      ],
+      label,
+    ).toEqual([expected, expected]);
+  });
 
 test("an account confirmed before a later account's warning, then withdrawn while it waits, refuses the inference (#5547 review F4)", async () => {
   const h = harness();
