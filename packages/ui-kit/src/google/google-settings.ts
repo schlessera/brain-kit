@@ -153,13 +153,17 @@ export interface GoogleAccountView {
   revocation: GoogleRevocationView | null;
 }
 
-/** One Workspace MCP endpoint the host calls, and whether it answered the last check. */
+/**
+ * One Workspace MCP endpoint the host calls, and what its last check found:
+ * it answered, it gave no usable answer, or it (or the host's credential)
+ * refused the request.
+ */
 export interface GoogleEndpointView {
   /** `gmail`, later `calendar`. */
   service: string;
   /** The endpoint's address. */
   url: string;
-  state: "answering" | "not_answering" | "unchecked";
+  state: "answering" | "not_answering" | "refused" | "unchecked";
   checkedAt?: GoogleHostTime | null;
 }
 
@@ -180,23 +184,31 @@ export const serviceWords = (service: string): string => SERVICE_WORDS[service] 
 /* ── Training confirmations (#5127) ─────────────────────────────────────── */
 
 /**
- * Who a confirmation covers: a model provider, as a turn's backend names it,
- * or a voice provider. `vendor` is for display only.
+ * A model provider a Gmail result would reach, as the host's payload names
+ * it: the training warning card's recipient (`GoogleTrainingWarningCard`),
+ * and the model half of a confirmation's (#5599 item 9: one type, one naming
+ * table for both).
  */
-export type GoogleTrainingRecipientView =
-  | {
-      kind: "model";
-      backend: string;
-      origin: string;
-      billing: "subscription" | "api" | "unknown";
-      vendor: string | null;
-    }
+export interface GoogleTrainingRecipientView {
+  /** The backend that sends to it: `claude`, `pi`. */
+  backend: string;
+  /** The provider's policy name, for an address Brain knows that provider runs itself; null for any other. For display only. */
+  vendor: string | null;
+  /** The exact address (`https://host[:port]`) the backend sends to. */
+  origin: string;
+  /** How the account that sends is billed. */
+  billing: "subscription" | "api" | "unknown";
+}
+
+/** Who a confirmation covers: a model provider, as a turn's backend names it, or a voice provider. */
+export type GoogleTrainingConfirmationRecipientView =
+  | ({ kind: "model" } & GoogleTrainingRecipientView)
   | { kind: "voice"; provider: string };
 
 /** One confirmation that a recipient does not train on the owner's data, for one Google account. */
 export interface GoogleTrainingConfirmation {
   id: string;
-  recipient: GoogleTrainingRecipientView;
+  recipient: GoogleTrainingConfirmationRecipientView;
   account: string;
   confirmedAt: GoogleHostTime;
 }
@@ -217,7 +229,7 @@ const VENDORS: Record<string, string> = {
   zai: "Z.ai",
 };
 const BACKENDS: Record<string, string> = { claude: "Claude", pi: "Pi" };
-const BILLING: Record<string, string | null> = {
+const BILLING: Record<GoogleTrainingRecipientView["billing"], string | null> = {
   subscription: "subscription",
   api: "API key",
   unknown: null,
@@ -227,6 +239,7 @@ const VOICE: Record<string, string> = { "gemini-live": "Gemini Live", "gpt-live"
 /** A voice provider's name. */
 export const voiceProviderName = (provider: string): string => VOICE[provider] ?? provider;
 
+/** The host of an address, or the address itself when it does not parse. */
 function hostOf(origin: string): string {
   try {
     return new URL(origin).host || origin;
@@ -235,16 +248,22 @@ function hostOf(origin: string): string {
   }
 }
 
-/** The recipient as the training warning names it: the provider Brain knows runs that address, or the address's host. */
-export function trainingRecipientWords(recipient: GoogleTrainingRecipientView): string {
-  if (recipient.kind === "voice") return voiceProviderName(recipient.provider);
+/** A model provider as a reader names it: the provider Brain knows runs that address, or the address's host. */
+export function trainingRecipientName(recipient: GoogleTrainingRecipientView): string {
   return recipient.vendor
     ? (VENDORS[recipient.vendor] ?? recipient.vendor)
     : hostOf(recipient.origin);
 }
 
+/** The recipient as the training warning names it: a model provider by `trainingRecipientName`, a voice provider by its name. */
+export function trainingRecipientWords(recipient: GoogleTrainingConfirmationRecipientView): string {
+  return recipient.kind === "voice"
+    ? voiceProviderName(recipient.provider)
+    : trainingRecipientName(recipient);
+}
+
 /** How it receives the mail: "Claude · subscription", or "Voice". */
-export function trainingRouteWords(recipient: GoogleTrainingRecipientView): string {
+export function trainingRouteWords(recipient: GoogleTrainingConfirmationRecipientView): string {
   if (recipient.kind === "voice") return "Voice";
   return [BACKENDS[recipient.backend] ?? recipient.backend, BILLING[recipient.billing] ?? null]
     .filter(Boolean)
@@ -260,14 +279,30 @@ export interface GoogleMarkedChatView {
   markedAt: GoogleHostTime;
 }
 
+/** A chat an earlier disconnect retired whose cleanup has not finished (#5571); confirm continues it, with no review. */
+export interface GoogleUnfinishedDeletionView {
+  sessionId: string;
+  /** How far its cleanup got, as the host names it: `pending`, `partial` or `unknown`. */
+  cleanup: string;
+}
+
 /** What disconnect would do, as its preview lists it. */
 export interface GoogleDisconnectPreview {
   /** The account it disconnects, or null when no token names one. */
   account: string | null;
   /** A definite revocation already restricts the account: nothing is sent to Google. */
   revoked: boolean;
+  /**
+   * A revocation record restricts the account but Brain can't read it
+   * (#5124's `record_unreadable`). It proves nothing about the grant, so the
+   * purge still tries to revoke it at Google; `revoked` is false then. Absent
+   * reads as false.
+   */
+  revocationUnreadable?: boolean;
   /** Every marked chat, oldest mark first. */
   chats: readonly GoogleMarkedChatView[];
+  /** The chats an earlier disconnect did not finish deleting, which confirm continues. Absent reads as none. */
+  unfinished?: readonly GoogleUnfinishedDeletionView[];
   /** What confirm empties, in order. */
   purges: readonly string[];
   /** What disconnect cannot reach. */
@@ -289,6 +324,13 @@ export interface GoogleDisconnectAnswer {
     manualStep: string | null;
   };
   token: "removed" | "absent" | "failed";
+  /**
+   * Whether the disconnect is kept in the Google home (#5571): `kept`, so
+   * Google stays closed after a restart until a connect completes; `failed`,
+   * a step that did not finish (the answer is then `partial`). Absent reads
+   * as kept.
+   */
+  intent?: "kept" | "failed";
   home: { removed: readonly string[]; failed: readonly { name: string; code: string }[] };
   stores: readonly { store: string; outcome: "purged" | "failed" }[];
   chats: {

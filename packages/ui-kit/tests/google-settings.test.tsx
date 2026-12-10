@@ -24,7 +24,15 @@ import {
   GooglePolicyControls,
   type GooglePolicyControlsProps,
 } from "../src/google/GooglePolicyControls.js";
-import { GoogleSettingsSection } from "../src/google/GoogleSettingsSection.js";
+import {
+  GoogleSettingsSection,
+  type GoogleSettingsSectionProps,
+} from "../src/google/GoogleSettingsSection.js";
+
+// Compile-time (`bun run typecheck`): Check again's callback accepts every callback a `() => void` did,
+// value-returning and async ones included (#5599 part B review F2).
+const VALUE_RETURNING_CHECK: GoogleSettingsSectionProps["onCheckEndpoints"] = async () => 1;
+void VALUE_RETURNING_CHECK;
 import {
   GoogleTrainingConfirmations,
   type GoogleTrainingConfirmationsProps,
@@ -1134,6 +1142,54 @@ describe("GoogleTrainingConfirmations", () => {
     ).toEqual(["gemini-live"]);
   });
 
+  test("a confirmation for an account other than the policy's is marked with that account, and its Withdraw stays (#5599 item 20)", async () => {
+    const p = trainingProps({
+      confirmations: [fx.claudeSubscription, fx.claudeForPenelope],
+      policyAccount: fx.ODYSSEUS,
+    });
+    await render(<GoogleTrainingConfirmations {...p} />);
+    expect(
+      $$("[data-google-training-row]").map((row) => [
+        row.getAttribute("data-google-target"),
+        row.querySelector("[data-google-training-other-account]")?.textContent ?? null,
+      ]),
+      "TRAINING_OTHER_ACCOUNT_MARKED",
+    ).toEqual([
+      ["conf-claude", null],
+      ["conf-claude-penelope", `For ${fx.PENELOPE}, not the account your policy names`],
+    ]);
+    const withdraw = named(
+      `Withdraw the confirmation for Anthropic (Claude · subscription) and ${fx.PENELOPE}`,
+    );
+    expect(
+      withdraw
+        .getAttribute("aria-describedby")
+        ?.split(" ")
+        .map((id) => {
+          const el = document.getElementById(id);
+          return el?.textContent ?? null;
+        }),
+      "TRAINING_OTHER_ACCOUNT_DESCRIBED",
+    ).toEqual([
+      "Confirmed Monday 6 July 2026 at 07:30",
+      `For ${fx.PENELOPE}, not the account your policy names`,
+    ]);
+    await click(withdraw);
+    expect(calls(p.onWithdraw), "TRAINING_OTHER_ACCOUNT_WITHDRAWABLE").toEqual([
+      ["conf-claude-penelope"],
+    ]);
+    // No policy account known: nothing is marked.
+    await render(
+      <GoogleTrainingConfirmations
+        {...trainingProps({ confirmations: [fx.claudeSubscription, fx.claudeForPenelope] })}
+      />,
+    );
+    expect(
+      $$("[data-google-training-other-account]"),
+      "TRAINING_NO_POLICY_ACCOUNT_NO_MARK",
+    ).toHaveLength(0);
+  });
+
   test("empty, loading and failed", async () => {
     await render(<GoogleTrainingConfirmations {...trainingProps({ confirmations: [] })} />);
     expect(document.body.textContent).toContain(
@@ -1518,6 +1574,100 @@ describe("GoogleDisconnectFlow", () => {
     expect(calls(p.onConfirm), "DISCONNECT_ANSWER_CONFIRMS_NOTHING").toHaveLength(0);
   });
 
+  test("an earlier disconnect's unfinished deletions are named in the review and the confirmation, and need no review (#5599 item 8)", async () => {
+    const p = flowProps({ preview: fx.unfinishedPreview() });
+    await render(<GoogleDisconnectFlow {...p} />);
+    expect(
+      $$("[data-google-disconnect-chats] [data-google-disconnect-unfinished]").map(
+        (el) => el.textContent,
+      ),
+      "DISCONNECT_UNFINISHED_REVIEWED",
+    ).toEqual(["Brain also tries again to delete 2 chats an earlier disconnect started."]);
+    await click(named("Continue"));
+    expect(
+      $$("[data-google-disconnect-summary] [data-google-disconnect-unfinished]").map(
+        (el) => el.textContent,
+      ),
+      "DISCONNECT_UNFINISHED_CONFIRMED",
+    ).toEqual(["Tries again to delete 2 chats an earlier disconnect started."]);
+    await click(named("Disconnect and delete 3 chats"));
+    expect(calls(p.onConfirm), "DISCONNECT_UNFINISHED_NOT_REVIEWED").toEqual([
+      [{ reviewed: ["chat-suitors", "chat-loom", "chat-phaeacia"], keep: [] }],
+    ]);
+    // None unfinished, in a flow of its own (the one above holds what it sent): no line.
+    await render(<div />);
+    await render(<GoogleDisconnectFlow {...flowProps()} />);
+    await click(named("Continue"));
+    expect($$("[data-google-disconnect-unfinished]"), "DISCONNECT_NONE_UNFINISHED").toHaveLength(0);
+  });
+
+  test("an unfinished deletion that still didn't finish is named as an earlier disconnect's chat, never by its id (#5599 item 8)", async () => {
+    await render(
+      <GoogleDisconnectFlow
+        {...flowProps({
+          state: "done",
+          preview: fx.unfinishedPreview(),
+          answer: fx.unfinishedStillRunning(),
+        })}
+      />,
+    );
+    expect(
+      $$("[data-google-disconnect-retry] li").map((li) => li.textContent),
+      "DISCONNECT_UNFINISHED_ANSWER_NAMED",
+    ).toEqual(["A chat an earlier disconnect started deleting · cleanup still running"]);
+  });
+
+  test("a disconnect record that couldn't be kept is a step that didn't finish (#5599 items 8, 28)", async () => {
+    await render(
+      <GoogleDisconnectFlow {...flowProps({ state: "done", answer: fx.recordFailed() })} />,
+    );
+    expect(heading().textContent).toBe("Disconnect didn't finish");
+    expect(
+      $$("[data-google-disconnect-retry] li").map((li) => li.textContent),
+      "DISCONNECT_RECORD_FAILED_UNFINISHED",
+    ).toEqual(["Brain's record of this disconnect, which keeps Google closed after a restart"]);
+    // Kept: nothing about the record.
+    await render(
+      <GoogleDisconnectFlow
+        {...flowProps({ state: "done", answer: { ...fx.partial(), intent: "kept" } })}
+      />,
+    );
+    expect(
+      $$("[data-google-disconnect-retry] li").map((li) => li.textContent),
+      "DISCONNECT_RECORD_KEPT_NOT_LISTED",
+    ).toEqual(["The record of each Google call", "“Voyage receipts from Phaeacia” · busy"]);
+  });
+
+  test("a revocation record Brain can't read promises nothing: the purge still tries to revoke the grant (#5599 item 27)", async () => {
+    await render(
+      <GoogleDisconnectFlow {...flowProps({ preview: fx.unreadableRecordPreview() })} />,
+    );
+    expect(heading().textContent, "DISCONNECT_UNREADABLE_IS_A_PURGE").toBe(
+      `Purge ${fx.ODYSSEUS}'s Google data?`,
+    );
+    const intro = $("[data-google-disconnect-intro]").textContent ?? "";
+    expect(intro, "DISCONNECT_UNREADABLE_NO_PROMISE").not.toContain("nothing is sent to Google");
+    expect(intro, "DISCONNECT_UNREADABLE_STILL_REVOKES").toBe(
+      "Brain can't read its record that Google revoked its access, so it still tries to revoke the grant at Google. Then it removes what it holds from this account on this host, even if Google doesn't answer.",
+    );
+    await click(named("Continue"));
+    expect(
+      $$("[data-google-disconnect-summary] li")[0]!.textContent,
+      "DISCONNECT_UNREADABLE_CONFIRM_STILL_REVOKES",
+    ).toBe(
+      "Still tries to revoke Brain's access at Google: its record of the revocation can't be read.",
+    );
+    await render(
+      <GoogleDisconnectFlow
+        {...flowProps({ state: "running", preview: fx.unreadableRecordPreview() })}
+      />,
+    );
+    expect(
+      $("[data-google-disconnect-running] p").textContent,
+      "DISCONNECT_UNREADABLE_RUNNING_REVOKES",
+    ).toContain("Revoking access at Google");
+  });
+
   test("the manual step shows whenever the revocation failed, even when cleanup is partial too", async () => {
     const both = { ...fx.partial(), revocation: fx.revocationFailed().revocation };
     await render(<GoogleDisconnectFlow {...flowProps({ state: "done", answer: both })} />);
@@ -1873,6 +2023,47 @@ describe("GoogleSettingsSection", () => {
     );
     await click(named("Checking…"));
     expect(calls(onCheckEndpoints), "SECTION_CHECKING_IS_INERT").toHaveLength(1);
+  });
+
+  test("Check again holds from the first press, before checking renders: a second press sends nothing (#5599 item 19)", async () => {
+    const onCheckEndpoints = hostRequest<[]>();
+    await render(
+      <GoogleSettingsSection
+        state="ready"
+        account={fx.connected()}
+        endpoints={fx.notAnswering()}
+        onCheckEndpoints={onCheckEndpoints}
+      />,
+    );
+    const check = named("Check again");
+    // Two presses in one frame, before the host draws `checking`.
+    await act(async () => {
+      check.click();
+      check.click();
+    });
+    expect(calls(onCheckEndpoints), "SECTION_CHECK_HOLDS_FIRST_PRESS").toHaveLength(1);
+    expect(
+      [check.textContent, check.getAttribute("aria-disabled")],
+      "SECTION_CHECK_HELD_SHOWS_CHECKING",
+    ).toEqual(["Checking…", "true"]);
+    // Released when the request settles, refused included; then it asks again.
+    await onCheckEndpoints.settle("refused");
+    await click(named("Check again"));
+    expect(calls(onCheckEndpoints), "SECTION_CHECK_RELEASED_ON_SETTLE").toHaveLength(2);
+  });
+
+  test("an endpoint that refused the check reads apart from one that didn't answer (#4218 wiring)", async () => {
+    await render(
+      <GoogleSettingsSection
+        state="ready"
+        account={fx.connected()}
+        endpoints={fx.refusedEndpoint()}
+      />,
+    );
+    expect($("[data-google-endpoint]").getAttribute("data-google-endpoint")).toBe("refused");
+    expect($("[data-google-endpoint-state]").textContent, "SECTION_ENDPOINT_REFUSED").toBe(
+      "Refused Brain's request · checked 18:02",
+    );
   });
 
   test("unavailable shows the host's detail and reason; no account says how to connect", async () => {

@@ -110,6 +110,8 @@ export const GMAIL_ENDPOINT = "https://gmailmcp.googleapis.com/mcp/v1";
 export const answering = (): GoogleEndpointView[] => [{ service: "gmail", url: GMAIL_ENDPOINT, state: "answering", checkedAt: CHECKED_1802 }];
 export const notAnswering = (): GoogleEndpointView[] => [{ service: "gmail", url: GMAIL_ENDPOINT, state: "not_answering", checkedAt: CHECKED_1802 }];
 export const unchecked = (): GoogleEndpointView[] => [{ service: "gmail", url: GMAIL_ENDPOINT, state: "unchecked", checkedAt: null }];
+/** The endpoint, or the host's credential, refused the check's request. */
+export const refusedEndpoint = (): GoogleEndpointView[] => [{ service: "gmail", url: GMAIL_ENDPOINT, state: "refused", checkedAt: CHECKED_1802 }];
 
 /** The catalog in order, with no override. */
 const catalog = (): GooglePolicyView["operations"] => [
@@ -194,6 +196,15 @@ export const geminiLive: GoogleTrainingConfirmation = {
 
 export const confirmations = (): GoogleTrainingConfirmation[] => [claudeSubscription, piOpenAiKey, piGateway];
 
+/** The account the policy named before it named Odysseus's: its confirmations stay listed until withdrawn or that account's disconnect. */
+export const PENELOPE = "penelope@example.com";
+export const claudeForPenelope: GoogleTrainingConfirmation = {
+  id: "conf-claude-penelope",
+  recipient: claudeSubscription.recipient,
+  account: PENELOPE,
+  confirmedAt: MON_6,
+};
+
 export const VOICE_PROVIDERS = ["gemini-live", "gpt-live"] as const;
 
 /* ── Disconnect ─────────────────────────────────────────────────────────── */
@@ -215,6 +226,18 @@ export const preview = (): GoogleDisconnectPreview => ({
 
 /** After Google revoked access: nothing is sent to Google. */
 export const revokedPreview = (): GoogleDisconnectPreview => ({ ...preview(), revoked: true });
+
+/** Restricted by a revocation record Brain can't read: that record proves nothing, so Brain still tries to revoke the grant. */
+export const unreadableRecordPreview = (): GoogleDisconnectPreview => ({ ...preview(), revoked: false, revocationUnreadable: true });
+
+/** An earlier disconnect retired two chats whose cleanup has not finished; this one continues them. */
+export const unfinishedPreview = (): GoogleDisconnectPreview => ({
+  ...preview(),
+  unfinished: [
+    { sessionId: "chat-raft", cleanup: "partial" },
+    { sessionId: "chat-cattle", cleanup: "pending" },
+  ],
+});
 
 export const noChatsPreview = (): GoogleDisconnectPreview => ({ ...preview(), chats: [] });
 
@@ -254,6 +277,16 @@ export const partial = (): GoogleDisconnectAnswer => ({
   status: "partial",
   stores: outcomes().map((store) => (store.store === "google_call_events" ? { ...store, outcome: "failed" as const } : store)),
   chats: { deleted: ["chat-suitors"], kept: [{ sessionId: "chat-loom", holdsGoogleData: true }], failed: [{ sessionId: "chat-phaeacia", reason: "busy" }] },
+});
+
+/** Every step done, but the disconnect's record in the Google home could not be written: only this process keeps Google closed. */
+export const recordFailed = (): GoogleDisconnectAnswer => ({ ...complete(), status: "partial", intent: "failed" });
+
+/** An earlier disconnect's deletion continued, still unfinished: no title is left to name it. */
+export const unfinishedStillRunning = (): GoogleDisconnectAnswer => ({
+  ...complete(),
+  status: "partial",
+  chats: { ...complete().chats, failed: [{ sessionId: "chat-raft", reason: "pending" }] },
 });
 
 /**

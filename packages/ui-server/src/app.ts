@@ -99,6 +99,8 @@ import {
   googleVoiceConfirmed,
 } from "./google/training.js";
 import { createGoogleTrainingConfirmationRoutes } from "./routes/google-training-confirmations.js";
+import { createGoogleSettingsRoutes } from "./routes/google-settings.js";
+import { createGoogleEndpointCheck, createGooglePolicyEdits } from "./google/settings.js";
 import { createGoogleDetailRoutes } from "./routes/google-details.js";
 import { createGoogleUndoRoutes } from "./routes/google-undo.js";
 import { createGoogleInverseReader } from "./google/undo.js";
@@ -293,6 +295,7 @@ import { createCronScheduler } from "./cron/scheduler.js";
 import { createScratchPins } from "./cron/scratch-pins.js";
 import { startScratchPrune } from "./cron/scratch-prune.js";
 import { WsHost } from "./ws/host.js";
+import { handoffInherits } from "./ws/handoff-links.js";
 import { createWsUpgrade, websocket } from "./ws/connection.js";
 import { createSessionCatalog } from "./ws/session-catalog.js";
 import { createJevClient, createTurnClassifier } from "./classification/index.js";
@@ -1878,7 +1881,12 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     // turn's recipient only under a confirmation for each account its marker names; a refusal is audited like a call's.
     const googleHistory = createGoogleHistoryAdmission({
       gate: googleTrainingGate,
-      accounts: (sessionId) => googleDisconnectStore.accounts(sessionId),
+      // A handoff destination also holds what its unrecorded link inherited, so deleting the source mid-turn cannot
+      // admit the destination's later requests without those accounts (#5612).
+      accounts: (sessionId) => [
+        ...googleDisconnectStore.accounts(sessionId),
+        ...handoffInherits(host, sessionId),
+      ],
       audit: async (scope, event) => {
         await activity.governanceWrites.record({
           kind: "google_call",
@@ -2620,6 +2628,38 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         store: googleTraining,
         authorized: (id) =>
           googlePrincipalKind(resolvePrincipal(db, id), authMode, Date.now()) === "owner",
+        // Settings gives a voice provider's confirmation (#4218): only for a verified connection to the policy's account.
+        voice: {
+          account: () => governancePolicyReaderFor(config.brainPath).load().policy.google?.account,
+          status: (account) => google.status(account),
+        },
+      }),
+    );
+    // Settings › Google (#4218): the owner's read, the endpoint check, and policy edits through the existing review.
+    const googleSettingsOwner = (id: string) =>
+      googlePrincipalKind(resolvePrincipal(db, id), authMode, Date.now()) === "owner";
+    const googlePolicyEdits = createGooglePolicyEdits({
+      root: config.brainPath,
+      proposals: policyProposals,
+      journal,
+      authorized: googleSettingsOwner,
+    });
+    disposal.own("google-policy-edits", () => googlePolicyEdits.close());
+    app.route(
+      "/api",
+      createGoogleSettingsRoutes({
+        brainPath: config.brainPath,
+        credential: google,
+        // The check runs as one of the tools host's flights, under its disconnect fence, and stops when shutdown begins.
+        endpoints: createGoogleEndpointCheck({
+          credential: google,
+          admission: googleTools,
+          shutdown: closeBegun.signal,
+          ...(options.googleMcpFetch ? { fetch: options.googleMcpFetch } : {}),
+        }),
+        edits: googlePolicyEdits,
+        voiceProviders: () => host.liveProviders.providers.map((provider) => provider.id),
+        authorized: googleSettingsOwner,
       }),
     );
     app.route(

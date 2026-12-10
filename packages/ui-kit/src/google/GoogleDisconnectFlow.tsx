@@ -33,7 +33,13 @@ import { CAPS, RequestScope, counted, useRequestHold } from "./shared.js";
  * - **Review.** The preview's marked chats, oldest mark first, each with a
  *   Keep switch (off by default: a chat is deleted unless the owner keeps
  *   it), what Brain removes and the places it cannot reach. A kept chat still
- *   holds its Google data, and the list says so.
+ *   holds its Google data, and the list says so. Chats an earlier disconnect
+ *   did not finish deleting (`unfinished`) are counted apart: confirm
+ *   continues them, and they need no review.
+ * - **What is sent to Google.** Only a definite revocation (`revoked`) says
+ *   nothing is sent to Google. A revocation record Brain can't read
+ *   (`revocationUnreadable`) is still a purge, but it proves nothing about
+ *   the grant, so the flow says Brain still tries to revoke it.
  * - **Confirm.** Continue never disconnects: it opens a second step that
  *   restates what happens, with the exact counts, and only that step's
  *   Disconnect calls `onConfirm` with `{ reviewed, keep }`: every chat the
@@ -56,7 +62,10 @@ import { CAPS, RequestScope, counted, useRequestHold } from "./shared.js";
  *   again), or revocation failed; whenever the revocation failed, whatever
  *   else did, the manual step shows in the host's words. A token that
  *   could not be removed is drawn once, as the token, even though the
- *   answer also names its file among the home's failures.
+ *   answer also names its file among the home's failures. A disconnect
+ *   record that could not be kept (`intent: "failed"`) is a step that did
+ *   not finish, and an unfinished deletion is named as an earlier
+ *   disconnect's chat, whose title is gone.
  *
  * Each step's heading takes focus when it appears, an answer that arrives
  * after the done state included, so a keyboard or screen-reader user always
@@ -128,6 +137,29 @@ const actions: CSSProperties = { display: "flex", flexWrap: "wrap", alignItems: 
 
 /** The account's name in a heading, or "Google" when no token names one. */
 const who = (account: string | null | undefined) => account ?? "Google";
+
+/** Restricted, by a definite revocation or by a record Brain can't read: the flow is a purge. */
+const purging = (preview: GoogleDisconnectPreview) =>
+  preview.revoked || preview.revocationUnreadable === true;
+
+/** What the purge sends to Google, in the review's words: nothing only after a definite revocation. */
+function introWords(preview: GoogleDisconnectPreview): string {
+  if (preview.revoked)
+    return "Google already revoked Brain's access, so nothing is sent to Google. Brain removes what it holds from this account on this host.";
+  if (preview.revocationUnreadable)
+    return "Brain can't read its record that Google revoked its access, so it still tries to revoke the grant at Google. Then it removes what it holds from this account on this host, even if Google doesn't answer.";
+  return "Brain revokes its access at Google, then removes what it holds from this account on this host, even if Google doesn't answer.";
+}
+
+/** The chats an earlier disconnect didn't finish deleting. */
+const unfinishedOf = (preview: GoogleDisconnectPreview | null | undefined) =>
+  preview?.unfinished ?? [];
+
+/** An unfinished deletion's chat is retired: no title is left to name it. */
+const UNFINISHED_CHAT = "A chat an earlier disconnect started deleting";
+
+/** The step that keeps Google closed after a restart (#5571). */
+const RECORD_STEP = "Brain's record of this disconnect, which keeps Google closed after a restart";
 
 /** What a submitted disconnect sent: the preview its confirmation showed, and the chats kept. */
 interface Sent {
@@ -309,17 +341,16 @@ function Review({
 }) {
   const id = useId();
   const count = preview.chats.length;
+  const unfinished = unfinishedOf(preview).length;
   return (
     <>
       <Heading>
-        {preview.revoked
+        {purging(preview)
           ? `Purge ${who(preview.account)}'s Google data?`
           : `Disconnect ${who(preview.account)}?`}
       </Heading>
       <p style={body} data-google-disconnect-intro="">
-        {preview.revoked
-          ? "Google already revoked Brain's access, so nothing is sent to Google. Brain removes what it holds from this account on this host."
-          : "Brain revokes its access at Google, then removes what it holds from this account on this host, even if Google doesn't answer."}
+        {introWords(preview)}
       </p>
 
       <section
@@ -355,6 +386,12 @@ function Review({
             </ul>
           </>
         )}
+        {unfinished > 0 ? (
+          <p style={note} data-google-disconnect-unfinished="">
+            Brain also tries again to delete {counted(unfinished, "chat", "chats")} an earlier
+            disconnect started.
+          </p>
+        ) : null}
       </section>
 
       <section
@@ -495,10 +532,11 @@ function Confirm({
   // The control's name, which stays while it reads Disconnecting….
   const name =
     deleted === 0 ? "Disconnect" : `Disconnect and delete ${counted(deleted, "chat", "chats")}`;
+  const unfinished = unfinishedOf(preview).length;
   return (
     <>
       <Heading>
-        {preview.revoked
+        {purging(preview)
           ? `Purge ${who(preview.account)}'s Google data now?`
           : `Disconnect ${who(preview.account)} now?`}
       </Heading>
@@ -506,7 +544,9 @@ function Confirm({
         <li>
           {preview.revoked
             ? "Nothing is sent to Google: access is already revoked."
-            : "Revokes Brain's access at Google."}
+            : preview.revocationUnreadable
+              ? "Still tries to revoke Brain's access at Google: its record of the revocation can't be read."
+              : "Revokes Brain's access at Google."}
         </li>
         <li>
           {preview.purges.includes(HOME_PURGE)
@@ -516,6 +556,12 @@ function Confirm({
         <li data-google-disconnect-deletes="">
           {deleted === 0 ? "Deletes no chats." : `Deletes ${counted(deleted, "chat", "chats")}.`}
         </li>
+        {unfinished > 0 ? (
+          <li data-google-disconnect-unfinished="">
+            Tries again to delete {counted(unfinished, "chat", "chats")} an earlier disconnect
+            started.
+          </li>
+        ) : null}
         {kept.length > 0 ? (
           <li data-google-disconnect-keeps="">
             Keeps {counted(kept.length, "chat", "chats")}, which still{" "}
@@ -609,6 +655,7 @@ function Answer({
 }) {
   const title = (sessionId: string) =>
     preview?.chats.find((chat) => chat.sessionId === sessionId)?.title ?? sessionId;
+  const retired = new Set(unfinishedOf(preview).map((chat) => chat.sessionId));
   const failedStores = answer.stores.filter((store) => store.outcome === "failed");
   // A token that couldn't be removed is drawn as the token; #5124's answer names its file in `home.failed` too.
   const failedFiles =
@@ -701,6 +748,9 @@ function Answer({
         >
           <p style={sub}>What didn't finish</p>
           <ul style={bullets}>
+            {answer.intent === "failed" ? (
+              <li data-google-disconnect-record="failed">{RECORD_STEP}</li>
+            ) : null}
             {answer.token === "failed" ? <li>The token</li> : null}
             {failedFiles.map((file) => (
               <li key={file.name}>
@@ -713,8 +763,14 @@ function Answer({
             ))}
             {answer.chats.failed.map((chat) => (
               <li key={chat.sessionId}>
-                “<Title title={title(chat.sessionId)} />” ·{" "}
-                {CHAT_FAILURE_WORDS[chat.reason] ?? chat.reason}
+                {retired.has(chat.sessionId) ? (
+                  UNFINISHED_CHAT
+                ) : (
+                  <>
+                    “<Title title={title(chat.sessionId)} />”
+                  </>
+                )}{" "}
+                · {CHAT_FAILURE_WORDS[chat.reason] ?? chat.reason}
               </li>
             ))}
           </ul>

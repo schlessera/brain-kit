@@ -324,7 +324,7 @@ which keeps the last valid policy in force.
 google:
   enabled: true
   account: odysseus@example.com  # the connected account's address
-  services: [gmail, calendar]
+  services: [gmail, calendar]  # calendar: later, with the Calendar epic
   modes:                       # per effect class
     read: allow                # deny | allow
     reversible: ask            # deny | ask | allow
@@ -339,7 +339,7 @@ google:
       - penelope@example.com
     max_recipients: 10
     hidden_labels: []          # label ids whose threads no tool may see or touch
-  calendar:
+  calendar:                    # later, with the Calendar epic
     invite:                    # attendees an invitation may name
       - "*@example.com"
   standalone:
@@ -348,6 +348,14 @@ google:
     items_per_call: 25         # ids per modify call
     reversible_per_turn: 25    # card-less reversible items per turn before admission becomes ask
 ```
+
+The example shows the whole design. The `calendar` service and the `calendar`
+block arrive with the Calendar operations
+([#4220](https://github.com/schlessera/brain-kit/issues/4220)); until then the
+strict schema takes `gmail` as the only service and refuses a `calendar` key
+(`GOOGLE_SERVICES`, `packages/common/src/google/catalog.ts`; `GooglePolicySchema`,
+`packages/common/src/google/policy.ts`), so until then a policy lists
+`services: [gmail]` and has no `calendar` block.
 
 - **An operation override replaces the class mode for that operation, capped
   by the call's computed class.** With `reversible: ask`, `gmail.modify: allow`
@@ -967,7 +975,7 @@ the 2026-11-30 plan's defaults, open in §14.
 | --- | --- | --- |
 | Chats | Marked at the first Google tool result of either view. No clock expiry (*ruled*). On disconnect, deleted through the chat-deletion lifecycle unless the owner keeps it; a kept chat is never rewritten and still holds Google data (*ruled*). | #5124 |
 | Activity | Google tool inputs and outputs are not stored, only a byte count and a marker. Google tool spans are kept at most 30 days, whatever the retention setting says. | #5125 |
-| Governance events | Deleted with their chat, and on disconnect. | #5124 |
+| Governance events | Kept when their chat is deleted, as every governance record is. A disconnect deletes the Google call lines; the Gmail write receipts outlive it for now (#5793). | #5124 |
 | Notes | Owner content (*ruled*, L3): facts, a summary in the owner's words, short quotes, and an optional source line with the sender's display name, the date, the subject, `threadId`, the message `id` and `viewUrl` (*ruled*). A whole body only on the owner's explicit request and card approval, and it then stays in git history (*ruled*). Committed and pushed, so disconnect leaves them alone. The note rule's per-chat record of the results it checks against holds hashes only, and goes with the chat and on disconnect ("The note rule" below). | #5126 |
 | Inverses and snapshots | Expire after 7 days, pruned hourly, except an `unknown` inverse, which stays, never executable, as the record of what may have changed (#5577), and the row of a write or undo still in flight, until it settles. Deleted on disconnect. | #5128 |
 | Allowances, locks, handles, label and cursor caches | Deleted on disconnect. | #5124, #5128, #4568 |
@@ -988,9 +996,13 @@ it returned and, for a `content` result, a content mark and the hash of every
 run of 40 consecutive normalised words of each message body. No text is kept.
 In a chat with a content mark, every write that would put text into the brain
 is checked on both backends: a native write, edit or notebook edit, a brain
-write tool, a server application and a shell command, each on every text it
-persists (the path, the body, and every frontmatter field) and on the input
-that will actually run. A chat with no Google data writes as before.
+write tool, a server application, a tool a module contributes to the brain's
+MCP server (every string in its input, #5612) and a shell command, each on
+every text it persists (the path, the body, and every frontmatter field) and
+on the input that will actually run. A chat with no Google data writes as
+before. A chat's record holds at most 1,000 ids and 1,000 bodies, as many as
+its read-item record names Gmail items; a full one evicts nothing and marks
+the chat full (#5612).
 
 - **The threshold is 40 normalised words in a row** shared with one result's
   body (`GOOGLE_NOTE_RUN_WORDS`). An English sentence runs 15 to 20 words, so
@@ -1013,11 +1025,12 @@ that will actually run. A chat with no Google data writes as before.
   the training release or a disconnect keeps nothing, and earlier results'
   hashes stay.
 - **Unknown coverage is never "no mail".** A marked chat whose record is
-  missing, a record with a damaged row, and a chat that held Google results
-  before the record began (migration 110 marks these) cannot be checked. The
-  cause is recorded on the chat and logged once, and there every write of 40
-  or more words asks the owner, with the card saying Brain cannot check it;
-  voice, an unseen turn and a shell command refuse.
+  missing, a record with a damaged row, a chat that held Google results
+  before the record began (migration 110 marks these) and a chat whose record
+  is full (#5612) cannot be checked. The cause is recorded on the chat and
+  logged once, and there every write of 40 or more words asks the owner, with
+  the card saying Brain cannot check it and, for a full record, why; voice, an
+  unseen turn and a shell command refuse.
 - **Never in a note, even on request:** raw message headers, Gmail's metadata
   fields (`labelIds`, `historyId`, `internalDate`, `attachmentIds`) where they
   appear as a field (a `key: value` line, a JSON or YAML key; prose that names
@@ -1027,9 +1040,10 @@ that will actually run. A chat with no Google data writes as before.
   `Source: Gmail, <sender's display name>, <YYYY-MM-DD>, "<subject>", thread <threadId>, message <message id>`,
   each field but the thread optional, and Gmail's web link after it. A web
   link that holds an address (a draft's does, §8) is left out, as is an
-  address in place of the display name. The host's Gmail payloads carry no
-  `viewUrl` today, so the model can fill that field only once a result
-  carries one.
+  address in place of the display name. Each message of a thread, message or
+  draft read carries Gmail's web link as `view_url` only when it holds no
+  address (#5612); the live shape check of 2026-12-10 saw thread and message
+  links that hold one, so for such an account the field is absent.
 - **Normalisation** decodes JSON escapes, every HTML character reference
   (named, decimal and hex, closed or not, doubly encoded) and tags and
   percent-encoding, folds compatibility forms, drops invisible characters,

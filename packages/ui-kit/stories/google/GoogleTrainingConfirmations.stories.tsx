@@ -185,6 +185,44 @@ export const VoiceQuestion = meta.story({
 });
 export const VoiceQuestionNarrow = VoiceQuestion.extend({ ...narrow });
 
+/**
+ * A confirmation for an account the policy no longer names (#5599 item 20):
+ * listed until it is withdrawn or that account is disconnected, marked with
+ * its account, and still withdrawable.
+ */
+export const OtherAccount = meta.story({
+  ...desktop,
+  args: {
+    confirmations: [fx.claudeSubscription, fx.claudeForPenelope],
+    policyAccount: fx.ODYSSEUS,
+  },
+  play: async (context) => {
+    await holdsTogether(context, { controls: 2 });
+    const root = drawn(context.canvasElement);
+    const canvas = within(root);
+    await expect(
+      [...root.querySelectorAll("[data-google-training-other-account]")].map(
+        (marker) => marker.textContent,
+      ),
+      "only the other account's row is marked, naming that account",
+    ).toEqual([`For ${fx.PENELOPE}, not the account your policy names`]);
+    const withdraw = canvas.getByRole("button", {
+      name: `Withdraw the confirmation for Anthropic (Claude · subscription) and ${fx.PENELOPE}`,
+    });
+    await expect(withdraw).toHaveAccessibleDescription(
+      `Confirmed Monday 6 July 2026 at 07:30 For ${fx.PENELOPE}, not the account your policy names`,
+    );
+    const before = callsOf(context.args.onWithdraw).length;
+    await userEvent.click(withdraw);
+    await expect(callsOf(context.args.onWithdraw).at(-1), "its Withdraw stays").toEqual([
+      "conf-claude-penelope",
+    ]);
+    await expect(callsOf(context.args.onWithdraw).length).toBe(before + 1);
+    blurActive();
+  },
+});
+export const OtherAccountNarrow = OtherAccount.extend({ ...narrow });
+
 /** None yet: the first warning card is where a model provider is confirmed. */
 export const Empty = meta.story({
   ...desktop,

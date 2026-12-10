@@ -1398,7 +1398,9 @@ SessionHistoryMessage.failure?: TurnFailure   // on the assistant message the fa
   including cancelled admission (HTTP 499). It carries no `authAction` and
   does not update subscription authentication status. Its message names a
   known, unambiguous host denial cause; conflicting observed causes and replay
-  with only relay text claim no finer cause.
+  with only relay text claim no finer cause. A request refused because its
+  chat holds Google results (#5547) says why in one reviewed sentence per
+  refusal reason, the one the lent web model's refusal uses (#5612).
   `session_roster_incompatible` means the retained native tool roster cannot
   satisfy current mandatory exclusions without changing provider history. That
   resume is refused before SDK startup, with the original roster and context
@@ -4648,7 +4650,9 @@ the same recipient and account run without a card; a different backend,
 origin, billing or account warns again. Concurrent calls of one combination
 share one card. The owner lists and withdraws confirmations through
 [the training-confirmation routes](http.md#google-training-confirmations-additive-5127);
-a withdrawal applies to the next call.
+a withdrawal applies to the next call. A voice provider, which never sees
+this card, is confirmed only in Settings › Google, through the same routes
+(#4218).
 
 Voice never shows the warning and never grants it, and nor does a turn whose
 authority lapsed or a turn with no owner's client connected: the card is not
@@ -4684,9 +4688,10 @@ epoch opened, one of its tasks called a Google tool, or the chat's marks name
 an account, as after a typed turn's read while the session is open), every
 task result it returns to an unconfirmed provider is the fixed notice
 `GOOGLE_RESULT_WITHHELD` (`packages/ui-server/src/ws/conversation.ts`)
-instead; the result stays in the chat. No surface records a voice
-provider's confirmation yet (#4218), so until then voice receives no Google
-text in a marked chat. Nothing here enters provider
+instead; the result stays in the chat. Only Settings › Google records a
+voice provider's confirmation (#4218), for a verified connection to the
+policy's account; until the owner gives one, voice receives no Google text in
+a marked chat. Nothing here enters provider
 history; the warning and its answer are host cards like Google's read
 approvals.
 
@@ -4701,6 +4706,7 @@ whose `input` is `GoogleNoteBody`:
 {
   request: "note_body",
   check: "copy" | "unverified",
+  record?: "incomplete" | "full", // unverified only (additive, #5612)
   path: string | null,
   words: number,
   preview: { field: string; text: string }[],
@@ -4710,7 +4716,11 @@ whose `input` is `GoogleNoteBody`:
 
 `check` is `copy` for a write that repeats a mail from the chat, and
 `unverified` for a write of 40 or more words in a chat whose record of its
-mail is missing or damaged, which the host cannot check. `path` is where the
+mail is missing or damaged, which the host cannot check. On an `unverified`
+card, `record` says why (#5612): `full` whenever the chat's record was full
+when a result came and keeps no more, beside any other cause, `incomplete`
+for any other cause; a card raised before the field existed has none, which a
+client reads as `incomplete`. `path` is where the
 write goes when it names a file (at most 1,024 characters, else null), and
 `words` how many of its words repeat the mail or, unverified, how many words
 it adds (at least `GOOGLE_NOTE_RUN_WORDS`). `preview` is the write itself, as
@@ -4731,7 +4741,13 @@ its own. Its `toolName` is that call's. The card's `toolUseId` starts
 `google-note-`; it is `rememberable: false` and never auto-allowed. It is
 raised only on an interactive turn of the owner's while one of the owner's
 clients is connected; voice, a lapsed turn and a turn with no owner's client
-get the refusal instead, and are never asked.
+get the refusal instead, and are never asked. It is first delivered only while
+one of the owner's clients is still connected and the owner still holds the
+turn (#5612, the host-only `withdrawal` the training warning uses): otherwise
+it expires at delivery (`expiryCause: "operation_cancelled"`) and the write
+refuses as for a turn with no owner's client. Once delivered it is an approval
+like any other (#5573): when the owner's last client leaves it stays pending,
+it is redelivered when a client reconnects, and it expires with the turn.
 
 Only a current Google owner answers it. Write it once is a `tool_approval`
 whose `updatedInput` is exactly `{ choice: "WRITE_ONCE" }`

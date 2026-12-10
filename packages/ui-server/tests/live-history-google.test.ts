@@ -35,6 +35,11 @@ import { makeFakeBackend } from "./helpers/fake-backend";
 import { fakeLiveProvider, SILENCE, type FakeLiveSession } from "./helpers/live-conversation";
 import { testPrincipal } from "./helpers/principal";
 import { until } from "../../../tests/helpers/until";
+import { Hono } from "hono";
+import type { AppEnv } from "../src/app-env";
+import { createGoogleTrainingConfirmations } from "../src/google/training-confirmations";
+import { googleVoiceConfirmed } from "../src/google/training";
+import { createGoogleTrainingConfirmationRoutes } from "../src/routes/google-training-confirmations";
 
 const cleanups: (() => void | Promise<void>)[] = [];
 const descriptor = Object.getOwnPropertyDescriptor(globalThis, "WebSocket")!;
@@ -275,6 +280,74 @@ test("a confirmed voice provider gets the chat as before; a confirmation check t
       ),
     ),
   ).not.toContain("bronze owl");
+});
+
+test("a voice confirmation Settings gives is seen by the next voice history assembly, and so is its withdrawal (#4218)", async () => {
+  const db = createUiDb(":memory:");
+  cleanups.push(() => db.close());
+  const store = createGoogleTrainingConfirmations(db);
+  const app = new Hono<AppEnv>();
+  app.use("*", async (c, next) => {
+    c.set("principal", { id: "odysseus" } as never);
+    await next();
+  });
+  app.route(
+    "/api",
+    createGoogleTrainingConfirmationRoutes({
+      brainId: "brain-ithaca",
+      store,
+      authorized: (id) => id === "odysseus",
+      voice: {
+        account: () => ACCOUNT,
+        // A verified connection to the policy's account (#4218 review F1).
+        status: async () => ({
+          state: "available",
+          reason: null,
+          account: { email: ACCOUNT, subject: null },
+          revocation: null,
+          disconnect: null,
+        }),
+      },
+    }),
+  );
+  const post = (path: string, body: unknown) =>
+    app.request(`/api/google/training-confirmations/${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  // The check app.ts gives the conversation host: this provider, for the account the chat's marker names.
+  const assemble = () =>
+    readLiveHistory(
+      source(chat("brain_google_gmail_read")),
+      "odysseus",
+      { sessionId: "voyage" },
+      () => true,
+      {
+        confirmed: () => googleVoiceConfirmed(store, "brain-ithaca", "gpt-live", ACCOUNT),
+        marked: () => true,
+      },
+    );
+  expect(
+    JSON.stringify(await assemble()),
+    "unconfirmed, the chat's Google text is withheld",
+  ).not.toContain("bronze owl");
+  const given = await post("confirm", {
+    recipient: { kind: "voice", provider: "gpt-live" },
+    account: ACCOUNT,
+  });
+  expect(given.status).toBe(200);
+  const { confirmation } = (await given.json()) as { confirmation: { id: string } };
+  expect(
+    texts(await assemble()).some((t) => t.includes("bronze owl")),
+    "VOICE_HISTORY_SEES_SETTINGS_CONFIRMATION",
+  ).toBe(true);
+  expect(await (await post("withdraw", { id: confirmation.id })).json()).toEqual({
+    withdrawn: true,
+  });
+  expect(JSON.stringify(await assemble()), "VOICE_HISTORY_SEES_WITHDRAWAL").not.toContain(
+    "bronze owl",
+  );
 });
 
 test("a subagent's Gmail read, which names no Google call in the transcript, is withheld once the chat's marker says it holds Google data (#5547)", async () => {
@@ -906,3 +979,52 @@ for (const providerId of ["gpt-live", "gemini-live"] as const) {
     ).not.toContain("bronze owl");
   });
 }
+
+// #5612 part A2's review F2: a handoff destination whose link (and with it the source's Google marks) no write has
+// recorded holds what its summary may quote with no mark of its own, and its model's replies may repeat it. Opening the
+// live provider applies the same rule as a slot turn: it retries the write first, and while none records it the chat
+// counts as holding Google data from an unknown account, so an unconfirmed provider gets none of that text.
+for (const providerId of ["gpt-live", "gemini-live"] as const)
+  test(`${providerId}: a handoff destination whose link no write recorded opens with its inherited text withheld (#5612 A2 review F2)`, async () => {
+    const h = hosted(providerId, { value: false }, { marks: new Map() });
+    const client = await h.connect();
+    const c = await client.open();
+    await client.speak(c, "u1", "Plan the crossing.");
+    await until(() => h.turns.length === 1);
+    h.turns[0]!.answer("The crossing leaves at dawn.");
+    await until(() => c.session.returned.length === 1);
+    const sessionId = h.turns[0]!.sessionId;
+    // The summary itself is never sent to voice (an unsourced user message); the model's first reply quotes it.
+    h.setNative([
+      msg("user", `Handoff summary: Penelope's mail says ${MAIL}`, {
+        turnId: "t0",
+        source: "handoff",
+      }),
+      msg("assistant", `From the summary: ${MAIL}`, { turnId: "t0" }),
+      msg("user", "Plan the crossing.", { turnId: "t1" }),
+    ]);
+    // Control: a destination whose link is recorded and whose source held nothing carries that reply.
+    const linked = await client.open({ conversationId: c.id });
+    expect(
+      JSON.stringify(linked.session.options.history),
+      "VOICE_LINKED_DESTINATION_CARRIES_REPLY",
+    ).toContain("bronze owl");
+    let writes = 0;
+    h.host.catalog.recordHandoff = async () => {
+      writes++;
+      return false;
+    };
+    h.host.coordinator.holdHandoffLink(sessionId, {
+      handoffId: "h-voice-0001",
+      sourceSessionId: "ithaca-source",
+      sourceTurns: null,
+      inherited: { marks: [{ account: ACCOUNT, markedAt: 0 }], prints: [] },
+      recorded: Promise.resolve(false),
+    } as never);
+    const held = await client.open({ conversationId: c.id });
+    expect(
+      JSON.stringify(held.session.options.history),
+      `VOICE_UNLINKED_DESTINATION_WITHHELD ${providerId}`,
+    ).not.toContain("bronze owl");
+    expect(writes, "VOICE_OPEN_RETRIES_THE_LINK").toBe(1);
+  });

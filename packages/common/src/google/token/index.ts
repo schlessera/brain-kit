@@ -58,8 +58,11 @@ export {
 export {
   GOOGLE_CONNECTING_MARKER,
   GOOGLE_GENERATION_FILE,
-  googleConnectIncomplete,
+  googleConnectionDigest,
+  googleConnectionMarker,
+  googleConnectionProblem,
   readGoogleGeneration,
+  type GoogleConnectionProblem,
 } from "./generation.js";
 export {
   GOOGLE_MANUAL_REVOKE_URL,

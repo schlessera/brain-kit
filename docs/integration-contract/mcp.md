@@ -1904,7 +1904,12 @@ lifts only once a connect completes, never because a grant was put back by
 hand or became readable again), `connect_incomplete` with code `unavailable`
 (since #5594: a connect started replacing the token and has not published its
 connection marker, so the call sent nothing, whichever grant the token file
-holds, until a connect completes),
+holds, until a connect completes; since #5612 also when the marker another
+connect published names another token than the file holds),
+`connection_marker_unreadable` with code `unavailable` (since #5612: the
+connection marker cannot be read or holds nothing connect writes, so whether a
+connect is in progress is unknown and the call sent nothing; the next call
+reads it again),
 `recording_unavailable` (below) and the training gate's (#5127, step 4 below):
 `training_unconfirmed` with `policy_denied`, `training_declined` with
 `approval_declined`, `training_recipient_unknown` with `policy_denied` and
@@ -2035,6 +2040,35 @@ reaches Google:
    projected, at the last step before the provider opens (review F5), and
    before every send; a handoff's summary is inherited text and is withheld
    with it (review F1) ([wire](wire.md#google-training-warning-additive-5127)).
+   A refused request says why in one reviewed sentence per refusal reason
+   (#5612): a Claude turn's `host_refused` failure is "The host refused this
+   model request." followed by that sentence, and the lent web model's
+   refusal "The host refused the web search's model request." followed by the
+   same one; a pi turn's failure still carries the relay's own text. A
+   handoff's destination carries its source's marks and Google note record
+   (#5126) with its link, in one write (#5612), as they were read when the
+   handoff started: a retried write records that, even once the source is
+   deleted. A copied note print the destination already holds becomes shared,
+   owned by no commit. Until a write records that link, the destination counts
+   as holding what it inherited, and each entry point that hands its history
+   to a provider first retries the write: its turns, a summary or a new
+   handoff from it, and a live voice provider's open. A write still in flight
+   is waited for at most 10 seconds, or the turn timeout if shorter, and no
+   longer than the turn or the voice epoch. While no write records the link,
+   its turns are refused with `BACKEND_REQUEST_ERROR` before the backend
+   starts, a summary or handoff from it is refused with the same reason, and
+   a voice provider opens with the destination's history withheld as for an
+   unconfirmed account. After a restart, a destination whose first message
+   the host recorded as a handoff and whose link no write recorded is marked
+   as holding Google data from an account the host did not record, never as
+   holding none; a turn of a chat the host cannot check this for is refused
+   with `BACKEND_REQUEST_ERROR`, and its next turn checks again. The source
+   and every other chat run as before. The
+   extraction judge (#4089) is shown the model's own outgoing request, so in
+   a chat whose marks, or on a handoff's first turn its source's, name a
+   Google account, or cannot be read, it is sent nothing and the call asks
+   (#5612). The check runs whatever the host's training setup, and again
+   immediately before the request is sent to the judge.
 5. A call refused at one of these steps sends Google nothing, returns no
    text and taints nothing. A refusal after the read (a hidden target, an
    answer the transport does not read, an unrecorded taint, a recipient that
@@ -2050,7 +2084,15 @@ thread, message and draft ids, label ids from the closed system list or
 policy admits `gmail.labels.list`, since they come from that list, else
 `null`), RFC 3339
 timestamps, counts, size buckets (`under_10kb`, `under_100kb`, `under_1mb`,
-`1mb_or_more`), unread, starred and attachment flags, and host cursors. A
+`1mb_or_more`), unread, starred and attachment flags, host cursors, and
+Gmail's web link to a message (additive, #5612): Gmail's own
+`https://mail.google.com/` origin, URL characters only with every escape
+well formed, at most 2,024 characters, and no address (`isGmailWebLink`). An
+address counts in any encoding the note rule reads, nested in any order:
+percent-encoding at any depth, HTML character references (named, decimal and
+hex, closed or not, one inside another), JSON and Unicode escapes, and a
+character that folds to `@`; a link still encoded after four decodings counts
+as holding one (`holdsAddress`, the same judge as a note's source line). A
 value that fails its validator is dropped. `content` adds, under one
 `untrusted` key per message or hit, what a third party wrote: from, to, cc,
 bcc, reply-to, subject, the Date header, the snippet, the text body (32,768
@@ -2072,7 +2114,13 @@ returns `kind: "thread"` (`thread_id`, `message_count`, `messages`),
 unread counts). Each message has `message_id`, `thread_id`, `labels`
 (`{ id, name }`), `internal_date`, `size_bucket`, `unread`, `starred`,
 `has_attachment` and `attachment_count`, and in `content` its `untrusted`
-fields. The write tools define success payloads
+fields. A message of a thread, message or draft read, in either view, also
+has `view_url` (additive, #5612), Gmail's web link to it, when Google gave
+one that passes the validator above; a link that holds an address (a draft's
+does, and the live shape check of 2026-12-10 saw thread and message links
+that do) is left out, and so is the key. A search hit and a thread name no
+message and carry none. A result recorded before the field existed has
+none, and still parses. The write tools define success payloads
 (`GOOGLE_WRITE_SUCCESS_SCHEMA`, `packages/ui-sdk/src/tool-contracts/google.ts`)
 as `{ ok: true, tool, operation, effect, admission, result }`, with an
 operation-specific `result` and an optional `standingChoice: "not_kept"`; see
@@ -2123,15 +2171,23 @@ The `connecting` marker connect writes before it replaces the token
 (`GOOGLE_CONNECTING_MARKER`) is not unknown (since #5594): while it is there,
 the credential answers `unavailable` / `connect_incomplete` and no read runs,
 for whichever grant the token file holds, until a connect publishes a new
-generation. Any other unreadable, malformed, symlinked or oversized marker is
-unknown on every call: reads continue, but the host reloads both the MCP catalog and label list,
-reuses no cached state and returns `next_cursor: null`. On entering this state
-for an identity, the host reports one owner-visible warning naming
-`brain google connect` as the repair; repeated calls in that state do not
-repeat it. Recovery resets that warning. The host never writes the marker; only
+generation. Since #5612 a published marker also names the token record it
+completes (a generation, a space and a digest of the record), and one that
+names another record than the token file holds answers `connect_incomplete`
+too; a marker published before #5612 names none. Any other unreadable,
+malformed, symlinked or oversized marker cannot say whether a connect is in
+progress, so the credential answers `unavailable` /
+`connection_marker_unreadable` and no read runs (since #5612; before it, reads
+continued uncached). Every call reads the marker again, so one that reads
+again, or a completed connect, opens Google with no restart. A marker that
+turns unreadable after the credential read it and before the host reads the
+generation is unknown for that call: the host reloads both the MCP catalog and
+label list, reuses no cached state, returns `next_cursor: null` and reports one
+owner-visible warning naming `brain google connect` as the repair, not repeated
+in that state and reset by recovery. The host never writes the marker; only
 the owner's [disconnect](http.md#google-disconnect) removes it with the token file.
 The shared name and readers are `GOOGLE_GENERATION_FILE`,
-`readGoogleGeneration` and `googleConnectIncomplete`
+`readGoogleGeneration` and `googleConnectionProblem`
 (`packages/common/src/google/token/generation.ts`).
 
 **Cursors.** `next_cursor` is minted by the host (`gc_` and 24 base64url
@@ -2326,7 +2382,19 @@ result keeps the fixed reason "The runtime reported an error. Activity keeps
 no runtime error text in a chat that holds Google data." on its root span and
 in its rollup instead of the runtime's text, and its `auth_failure` event
 keeps only its `errorClass`; a reason the host gives itself (a host stop, a
-time limit, a budget or a recording failure) is kept as it is.
+time limit, a budget or a recording failure) is kept as it is. The same holds
+where the host keeps the runtime's text outside the run's spans (#5612): a
+turn whose backend's start rejects keeps that fixed reason as its lifecycle's
+`reason` instead of the rejection's text; a handoff's summary run reads its
+source chat's mark as a turn does and keeps that fixed reason in place of the
+backend's failure text, which its client is still told; and the last auth
+failure `/api/status` reports keeps its `errorClass` without the runtime's
+`message`. Whether the chat holds Google data is decided when the text would
+be kept, from its state then: its mark, a handoff destination's inherited
+marks (its source's on its first turn, and what it inherited while no write
+records its link), the host marking it, or a Google call of the turn's own.
+An auth failure recorded before the chat held any Google data keeps its
+`message`: it cannot quote what the chat did not hold.
 Text a turn recorded before its chat's first Google call,
 other tools' input and output, and every chat with no Google data are
 recorded as before. A roadblock (#1671) never takes text from a
@@ -2369,13 +2437,27 @@ once it is delivered, and a result the disconnect fence takes while they are
 kept takes back exactly the rows it alone added. The record survives a
 restart, is deleted with its chat, and disconnect purges it but a kept chat's.
 
+**A bounded record** (additive, #5612). A chat's record holds at most
+1,000 ids and 1,000 message bodies (`GOOGLE_NOTE_RECORD_LIMITS`), as many as
+the chat's read-item record names Gmail items (`GOOGLE_READ_ITEM_LIMITS`).
+A full record evicts nothing: a later result's prints it has no room for are
+not kept, and the chat is marked full (`record_full`) in the same
+transaction. The mark belongs to the result whose prints found no room: when
+that result is withheld after its commit, its take-back removes the mark with
+its rows, unless another delivered result found no room either.
+
 **Unknown coverage.** A chat marked as holding Google data whose record is
 missing, a record with a damaged row (no, empty or ragged windows, a key of
-the wrong shape), and a chat that held Google results before the record began
-(marked by migration 110) have unknown coverage, never "no mail". The cause
-is recorded on the chat for its life and logged once. There every write that
-adds 40 or more words raises the card (`check: "unverified"`), and voice, a
-turn no owner can see and a shell command refuse as for a copy.
+the wrong shape), a chat that held Google results before the record began
+(marked by migration 110), and a chat whose record was full when a result
+came (#5612) have unknown coverage, never "no mail". Every cause a chat has
+is recorded on it for its life, but for a full mark whose only overflowing
+result was withheld, and logged once per cause. There every write that adds
+40 or more words raises the card (`check: "unverified"`, with `record:
+"full"` whenever the record is full, beside any other cause, else
+`"incomplete"`), what the record holds is still checked, and voice, a turn no
+owner can see and a shell command refuse as for a copy. Other chats are
+unaffected.
 
 **What is checked.** Only in a chat with a content mark or unknown coverage;
 any other chat writes exactly as before after one statement of primary-key
@@ -2385,7 +2467,14 @@ and `NotebookEdit` source; pi's `write_file` content and `edit_file` new text;
 every field a brain write persists, in-worker or on the application route
 (`write`, `edit`'s new text, `staged` files, `add`'s title, type, tags and
 content, `update`'s summary, status, relevance, tags, deadline, next review
-and appended text, and any other field it carries); and either backend's
+and appended text, and any other field it carries); every string in the input
+of a tool a module contributes to the brain's MCP server
+(`mcp__brain__<module>_<tool>`, additive, #5612), each under its path in the
+input, its values as one write and each object key on its own text (a key
+neither joins the values beside it nor parts them; the card shows a key of
+40 words or more), whatever the tool declares about itself, since a module's annotations
+are hints and never what a guard decides by
+([module tools](../decisions/module-mcp-tools.md)); and either backend's
 shell command. A copy is looked for across one write's texts in order
 (paths, then frontmatter with the title and summary last, then the body), so
 a mail split over its fields still counts. Bodies and writes are normalised
@@ -2409,7 +2498,9 @@ splits words.
    words of one result's body raises the note card
    ([wire contract](wire.md#google-note-card-additive-5126)), which shows the
    write, on an interactive turn of the owner's while one of the owner's
-   clients is connected. Write it once lets that exact call run with the
+   clients is connected; a card whose owner's last client left before it was
+   first shown is withdrawn then and refuses as a turn no owner can see does
+   (#5612). Write it once lets that exact call run with the
    input the card showed; a later write asks again. Don't write, a card that
    closes unanswered, voice, a turn no owner can see and a shell command
    refuse with the guidance.
@@ -2429,9 +2520,13 @@ Source: Gmail, <sender's display name>, <YYYY-MM-DD>, "<subject>", thread <threa
 
 The thread is required; the display name, the date, the subject and the
 message are optional, in this order, and Gmail's web link
-(`https://mail.google.com/…`) may follow. The display name holds no address
-and no double quote; a web link that holds an address is left out. The rule
-does not compare a source line's ids with the chat's results.
+(`https://mail.google.com/…`) may follow: a read result's message carries it
+as `view_url` when it holds no address (#5612). The display name holds no
+address and no double quote; a web link that holds an address is left out.
+Both are judged by the check that decides `view_url` (`holdsAddress`), in
+every encoding it reads, so a link a result carries passes and one it would
+leave out for an address is refused.
+The rule does not compare a source line's ids with the chat's results.
 
 ## Host-owned web tools (additive, 0.45.0, #3685)
 
