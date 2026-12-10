@@ -309,6 +309,7 @@ export "./internal/google-token" (./src/google/token/index.ts)
   GOOGLE_TOKEN_FILE_MAX_BYTES
   GOOGLE_TOKEN_KDF
   GOOGLE_TOKEN_KEY_MIN_LENGTH
+  type GoogleConnectionProblem
   type GoogleDisconnectIntent
   type GoogleDisconnectIntentRead
   type GoogleHomePurge
@@ -334,7 +335,9 @@ export "./internal/google-token" (./src/google/token/index.ts)
   type GoogleTokenSessionOptions
   createGoogleTokenReader
   createGoogleTokenSession
-  googleConnectIncomplete
+  googleConnectionDigest
+  googleConnectionMarker
+  googleConnectionProblem
   googleGrantDigest
   googleHomePurgeNames
   googleTokenKeyProblem

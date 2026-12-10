@@ -892,6 +892,13 @@ const GOOGLE_SETTINGS: [story: unknown, name: string, width: 320 | 760 | 1280, h
   [gDisconnect.ConfirmKeepingOneNarrow, "google-disconnect-confirm-phone", 320, 640],
   [gDisconnect.RevocationFailed, "google-disconnect-revocation-failed", 760, 560],
   [gDisconnect.PartialNarrow, "google-disconnect-partial-phone", 320, 900],
+  // #5599 part B: a confirmation of another account, marked with it; a purge
+  // whose revocation record can't be read; an earlier disconnect's unfinished
+  // deletions; and a disconnect record that couldn't be kept.
+  [gTrainingList.OtherAccountNarrow, "google-training-other-account-phone", 320, 600],
+  [gDisconnect.PurgeUnreadableNarrow, "google-disconnect-purge-unreadable-phone", 320, 700],
+  [gDisconnect.UnfinishedNarrow, "google-disconnect-unfinished-phone", 320, 700],
+  [gDisconnect.RecordFailedNarrow, "google-disconnect-record-failed-phone", 320, 900],
 ];
 // Brain's training warning (#5127), on the same matrix: the pending card for a
 // known provider on a subscription and an unknown gateway with a long address,

@@ -41,10 +41,12 @@ import { resolveGooglePolicy } from "@schlessera/brain-common/internal/google-op
 import { createGoogleMcpClient } from "@schlessera/brain-common/internal/google-mcp";
 import * as envelope from "../../common/src/google/token/envelope.ts";
 import {
+  GOOGLE_GENERATION_FILE,
   GOOGLE_GMAIL_WRITE_SCOPE,
   GOOGLE_REVOCATION_FILE,
   GOOGLE_TOKEN_FILE,
   GoogleTokenError,
+  googleConnectionMarker,
   writeGoogleTokenFile,
   type GoogleTokenFetch,
   type GoogleTokenRecord,
@@ -1864,6 +1866,71 @@ describe("google availability probe", () => {
     );
     expect(reasonOf(await google.status()), "REPAIRED_HOME_AVAILABLE").toBe("available");
     expect(token.calls, "ONE_REFRESH_IN_ALL").toHaveLength(1);
+  });
+
+  test("google: a connection marker that cannot be read keeps Google closed for that home with its own reason, logs it once, and reopens once it reads again (#5612)", async () => {
+    const f = layout();
+    await connect(f.home);
+    const marker = join(f.home, GOOGLE_GENERATION_FILE),
+      published = "11111111111111111111111111111111\n";
+    writeFileSync(marker, published, { mode: 0o600 });
+    const token = endpoint(granted("ya29.odysseus-1"));
+    const { google, reports } = credential(f.home, f.homeLayout, { fetch: token.fetch });
+    expect(reasonOf(await google.status()), "HOST_READABLE_MARKER_CONTROL").toBe("available");
+    // A directory cannot be read as a marker, whatever the test user's uid.
+    rmSync(marker);
+    mkdirSync(marker);
+    expect(reasonOf(await google.status()), "HOST_UNREADABLE_MARKER_CLOSES").toBe(
+      "connection_marker_unreadable",
+    );
+    expect(
+      await failureOf(google.accessToken(signal())),
+      "HOST_UNREADABLE_MARKER_HANDS_OUT_NO_TOKEN",
+    ).toBe("connection_marker_unreadable");
+    expect(token.calls, "HOST_UNREADABLE_MARKER_ASKS_GOOGLE_NOTHING").toHaveLength(0);
+    expect(
+      reports.map(({ report }) => report.reason),
+      "HOST_UNREADABLE_MARKER_LOGGED_ONCE",
+    ).toEqual([null, "connection_marker_unreadable"]);
+    rmSync(marker, { recursive: true });
+    // Read, but holding nothing connect writes: just as closed.
+    writeFileSync(marker, "unravelled by night\n", { mode: 0o600 });
+    expect(reasonOf(await google.status()), "HOST_UNRECOGNISED_MARKER_CLOSES").toBe(
+      "connection_marker_unreadable",
+    );
+    // Recovers by itself: every use reads the marker again.
+    writeFileSync(marker, published, { mode: 0o600 });
+    expect(reasonOf(await google.status()), "HOST_READABLE_MARKER_REOPENS").toBe("available");
+    expect(await google.accessToken(signal()), "HOST_READABLE_MARKER_HANDS_OUT_A_TOKEN").toBe(
+      "ya29.odysseus-1",
+    );
+  });
+
+  test("google: a connection marker another connect published for another token keeps Google closed for the token the file holds (#5612)", async () => {
+    const f = layout();
+    await connect(f.home);
+    const marker = join(f.home, GOOGLE_GENERATION_FILE);
+    const token = endpoint(granted("ya29.odysseus-1"));
+    const { google } = credential(f.home, f.homeLayout, { fetch: token.fetch });
+    writeFileSync(marker, `${googleConnectionMarker(record())}\n`, { mode: 0o600 });
+    expect(reasonOf(await google.status()), "HOST_MARKER_FOR_THIS_TOKEN_OPENS").toBe("available");
+    // Connect B published its marker; connect A's token is the one in the file.
+    writeFileSync(
+      marker,
+      `${googleConnectionMarker(record({ refreshToken: "1//the-suitors-grant" }))}\n`,
+      { mode: 0o600 },
+    );
+    expect(reasonOf(await google.status()), "HOST_MARKER_FOR_ANOTHER_TOKEN_CLOSES").toBe(
+      "connect_incomplete",
+    );
+    expect(
+      await failureOf(google.accessToken(signal())),
+      "HOST_MARKER_FOR_ANOTHER_TOKEN_HANDS_OUT_NO_TOKEN",
+    ).toBe("connect_incomplete");
+    expect(token.calls, "HOST_MARKER_FOR_ANOTHER_TOKEN_ASKS_GOOGLE_NOTHING").toHaveLength(0);
+    // A marker connect published before #5612 names no token, and keeps opening.
+    writeFileSync(marker, "11111111111111111111111111111111\n", { mode: 0o600 });
+    expect(reasonOf(await google.status()), "HOST_PRE_BINDING_MARKER_OPENS").toBe("available");
   });
 
   test("google: a probe step that throws answers probe_failed, and the next call recovers", async () => {

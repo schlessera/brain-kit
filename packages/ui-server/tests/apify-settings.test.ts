@@ -236,6 +236,23 @@ describe("editing the apify block", () => {
     ).toThrow("no longer in the policy");
   });
 
+  test("an edit splices the apify block by its bytes: mixed line endings and comments elsewhere stay byte for byte (#5599 item 29)", () => {
+    const before =
+      "---\r\nschema_version: 1\r\n# Odysseus keeps the household budget tight.\nbudgets:\r\n  turn: { warn_usd: 2, block_usd: 4 }\n";
+    const block = "apify:\r\n  enabled: true\r\n  discovery: ask\r\n  actors: ask\r\n";
+    const after =
+      "\n# Providers stay with the household.\r\nproviders: []\n---\r\nOdysseus decides what leaves Ithaca.\r\n";
+    const next = editApifyPolicy(before + block + after, { discovery: "allow" });
+    expect(next.slice(0, before.length), "APIFY_SPLICE_KEEPS_BYTES_BEFORE").toBe(before);
+    expect(next.slice(next.length - after.length), "APIFY_SPLICE_KEEPS_BYTES_AFTER").toBe(after);
+    expect(next.slice(before.length, next.length - after.length), "APIFY_SPLICE_BLOCK").toBe(
+      "apify:\r\n  enabled: true\r\n  discovery: allow\r\n  actors: ask\r\n",
+    );
+    const parsed = parseGovernancePolicy(Buffer.from(next));
+    expect(parsed.ok).toBe(true);
+    expect(parsed.effective.apify.discovery).toBe("allow");
+  });
+
   test("a layout it cannot rewrite exactly proposes nothing", () => {
     const flow = "---\nschema_version: 1\napify: &a { enabled: true }\nother: *a\n---\n";
     expect(() => editApifyPolicy(flow, { enabled: false })).toThrow(ApifySettingsError);

@@ -29,6 +29,7 @@ import {
   accountView,
   answerView,
   checkHiddenLabel,
+  checkingPollDelay,
   checkSendTo,
   confirmationViews,
   editField,
@@ -88,6 +89,13 @@ function rowValue(account: GoogleSettingsAccountRead): string {
  *   the policy; it never reaches Google. 401, 403 and 404 hide the section
  *   (not this owner's, or a server without it); anything else that fails is
  *   the section's failed state, with Try again.
+ * - **A check this screen did not start.** While the status says an endpoint
+ *   check runs that this screen did not ask for, the section reads the
+ *   status again on a bounded backoff (`checkingPollDelay`), only while it
+ *   is mounted, until the check has settled; then Check again comes back
+ *   (#5599 item 26). Check again itself holds until its request settles.
+ * - **Training confirmations** of an account other than the policy's are
+ *   marked as such and stay withdrawable (#5599 item 20).
  * - **Policy.** Nothing writes policy here. Each control's complete new value
  *   goes to `POST /api/google/policy`, which opens the existing policy-change
  *   review; the review is drawn under its key, and only Approve and write
@@ -253,11 +261,45 @@ export function GoogleSection({
 
   /* ── Endpoints ────────────────────────────────────────────────────────── */
 
-  function checkEndpoints() {
-    if (checking) return;
+  // A check this screen did not start: read the status again, backing off, until it settles. A read that fails
+  // ends it: the status can no longer say whether that check still runs, so Check again is offered (the server
+  // joins a check already running) instead of a hold nothing will lift (#5599 part B review F1).
+  const foreignCheck =
+    active && layout !== "row" && !checking && !hidden && !failed && read?.checking === true;
+  /** The backoff's step, kept across a restart of the effect while the same check runs. */
+  const pollAttempt = useRef(0);
+  useEffect(() => {
+    if (!foreignCheck) {
+      pollAttempt.current = 0;
+      return;
+    }
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const next = () => {
+      timer = setTimeout(
+        async () => {
+          if (stopped) return;
+          // The visit as it is now: a read for an owner that changed meanwhile is dropped by `load`.
+          await load(generation.current);
+          // A read that still shows the check running keeps this effect, and the backoff, going.
+          if (!stopped) next();
+        },
+        checkingPollDelay(pollAttempt.current++),
+      );
+    };
+    next();
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
+  }, [foreignCheck, load]);
+
+  /** Resolves once the check's answer is drawn, so Check again holds until then. */
+  function checkEndpoints(): Promise<void> {
+    if (checking) return Promise.resolve();
     const token = generation.current;
     setChecking(true);
-    void api
+    return api
       .checkEndpoints()
       .then((endpoints) => {
         if (!current(token)) return;
@@ -541,7 +583,7 @@ export function GoogleSection({
         account={account && accountView(account, now)}
         endpoints={read ? endpointViews(read.endpoints, now) : []}
         {...(account?.state === "available" ? { onCheckEndpoints: checkEndpoints } : {})}
-        checking={checking || read?.checking === true}
+        checking={checking || (read?.checking === true && !failed)}
         {...(account && (account.reason !== "token_missing" || account.revocation)
           ? { onOpenDisconnect: openDisconnect }
           : {})}
@@ -598,6 +640,7 @@ export function GoogleSection({
               voice={voice}
               giving={training.giving}
               onGiveVoice={giveVoice}
+              policyAccount={read.voice.account}
             />
           </>
         )}

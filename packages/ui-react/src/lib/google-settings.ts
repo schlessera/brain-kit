@@ -260,6 +260,14 @@ export function checkHiddenLabel(id: string, list: readonly string[]): string | 
     : "Use a Gmail label id, such as INBOX or Label_123, never a label name.";
 }
 
+/**
+ * How long to wait before reading the status again while it says a check
+ * this screen did not start is running (#5599 item 26): one second, doubling
+ * per read, never more than fifteen.
+ */
+export const checkingPollDelay = (attempt: number): number =>
+  Math.min(1_000 * 2 ** Math.max(0, attempt), 15_000);
+
 /** The confirmations, oldest first as the host lists them, with their dates formatted. */
 export function confirmationViews(
   rows: readonly GoogleTrainingConfirmation[],
@@ -273,18 +281,30 @@ export function confirmationViews(
   }));
 }
 
-/** What disconnect would do, as the flow reviews it. */
+/**
+ * What disconnect would do, as the flow reviews it. Only a refusal Google
+ * gave (`refresh_refused`) is a revocation that sends Google nothing; a
+ * record Brain can't read (`record_unreadable`) proves nothing about the
+ * grant, and `credential.disconnect()` still tries to revoke it then (#5599
+ * item 27).
+ */
 export function previewView(
   read: GoogleDisconnectPreviewRead,
   now: number,
 ): GoogleDisconnectPreview {
+  const cause = read.credential.revocation?.cause ?? null;
   return {
     account: read.credential.account,
-    revoked: read.credential.revocation !== null,
+    revoked: cause === "refresh_refused",
+    revocationUnreadable: cause === "record_unreadable",
     chats: read.chats.map((chat) => ({
       sessionId: chat.sessionId,
       title: chat.title?.trim() || "Untitled chat",
       markedAt: time(chat.markedAt, now) ?? { short: "", full: "" },
+    })),
+    unfinished: read.unfinished.map((chat) => ({
+      sessionId: chat.sessionId,
+      cleanup: chat.cleanup,
     })),
     purges: [...read.purges],
     unreachable: [...read.unreachable],
@@ -297,6 +317,7 @@ export function answerView(read: GoogleDisconnectResultRead): GoogleDisconnectAn
     status: read.status,
     revocation: { ...read.revocation },
     token: read.token,
+    intent: read.intent,
     home: { removed: [...read.home.removed], failed: read.home.failed.map((f) => ({ ...f })) },
     stores: read.stores.map((store) => ({ ...store })),
     chats: {

@@ -23,6 +23,10 @@ import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { GoogleSection } from "../../src/components/settings/google-section.js";
 import { checkHiddenLabel, checkSendTo } from "../../src/lib/google-settings.js";
+import * as googleSettingsLib from "../../src/lib/google-settings.js";
+
+/** The backoff's first step: a status read showing a check this screen did not start is read again after one second. */
+const FIRST_REREAD_MS = 1_000;
 
 const ODYSSEUS = "odysseus@example.com";
 const NOW = new Date(2026, 6, 12, 18, 30).getTime();
@@ -426,6 +430,81 @@ describe("the section's read", () => {
       "Refused Brain's request · checked 18:30",
     );
   });
+
+  test("a check this screen did not start is read again until it settles, then Check again comes back (#5599 item 26)", async () => {
+    answer("GET /api/google/status", () => ({ body: { ...status(), checking: true } }));
+    answer("GET /api/google/status", () => ({ body: { ...status(), checking: false } }));
+    const s = mount();
+    await flush();
+    expect(
+      s.named("Checking…").getAttribute("aria-disabled"),
+      "GOOGLE_SECTION_FOREIGN_CHECK_HELD",
+    ).toBe("true");
+    const before = sent.length;
+    // The first read again comes after the backoff's first step.
+    await act(async () => {
+      await new Promise((done) => setTimeout(done, FIRST_REREAD_MS + 300));
+    });
+    await flush();
+    expect(after(before), "GOOGLE_SECTION_FOREIGN_CHECK_REREAD").toEqual([
+      ["GET", "/api/google/status"],
+    ]);
+    expect(
+      s.named("Check again").getAttribute("aria-disabled"),
+      "GOOGLE_SECTION_FOREIGN_CHECK_SETTLES",
+    ).not.toBe("true");
+  });
+
+  test("a read again that fails ends the hold and the reads: Check again comes back (#5599 part B review F1)", async () => {
+    answer("GET /api/google/status", () => ({ body: { ...status(), checking: true } }));
+    answer("GET /api/google/status", () => ({ status: 500, body: { error: "unavailable" } }));
+    const s = mount();
+    await flush();
+    expect(s.named("Checking…"), "GOOGLE_SECTION_FOREIGN_CHECK_HELD").toBeTruthy();
+    const before = sent.length;
+    await act(async () => {
+      await new Promise((done) => setTimeout(done, FIRST_REREAD_MS + 300));
+    });
+    await flush();
+    expect(after(before), "GOOGLE_SECTION_FAILED_REREAD_SENT").toEqual([
+      ["GET", "/api/google/status"],
+    ]);
+    const control = [...document.querySelectorAll<HTMLElement>("button, [role='button']")].find(
+      (el) => ["Check again", "Checking…"].includes(el.textContent?.trim() ?? ""),
+    );
+    expect(
+      [control?.textContent?.trim(), control?.getAttribute("aria-disabled") === "true"],
+      "GOOGLE_SECTION_FAILED_REREAD_RELEASES_CHECK",
+    ).toEqual(["Check again", false]);
+    const settled = sent.length;
+    // The backoff's next step would have read again after two seconds.
+    await act(async () => {
+      await new Promise((done) => setTimeout(done, 2 * FIRST_REREAD_MS + 300));
+    });
+    expect(after(settled), "GOOGLE_SECTION_FAILED_REREAD_STOPS").toEqual([]);
+  }, 15_000);
+
+  test("the read again stops when the section unmounts (#5599 item 26)", async () => {
+    answer("GET /api/google/status", () => ({ body: { ...status(), checking: true } }));
+    const s = mount();
+    await flush();
+    expect(s.named("Checking…")).toBeTruthy();
+    const before = sent.length;
+    await act(async () => {
+      cleanup();
+    });
+    await act(async () => {
+      await new Promise((done) => setTimeout(done, FIRST_REREAD_MS + 300));
+    });
+    expect(after(before), "GOOGLE_SECTION_POLL_ONLY_MOUNTED").toEqual([]);
+  });
+
+  test("the read again backs off, and its step is bounded (#5599 item 26)", () => {
+    expect(
+      Array.from({ length: 8 }, (_, attempt) => googleSettingsLib.checkingPollDelay(attempt)),
+      "GOOGLE_CHECKING_POLL_BOUNDED",
+    ).toEqual([1_000, 2_000, 4_000, 8_000, 15_000, 15_000, 15_000, 15_000]);
+  });
 });
 
 describe("policy controls", () => {
@@ -622,6 +701,60 @@ describe("training confirmations", () => {
     ).toBeNull();
   });
 
+  test("a refused withdrawal is drawn, reads the list again, and the confirmation stays listed (#5599 item 30)", async () => {
+    answer("POST /api/google/training-confirmations/withdraw", () => ({
+      status: 500,
+      body: { error: "The confirmations couldn't be written. Nothing was withdrawn." },
+    }));
+    const s = mount();
+    await flush();
+    const before = sent.length;
+    const name = `Withdraw the confirmation for Anthropic (Claude · subscription) and ${ODYSSEUS}`;
+    await s.click(s.named(name));
+    expect(after(before), "GOOGLE_TRAINING_REFUSED_WITHDRAW_REREADS").toEqual([
+      ["POST", "/api/google/training-confirmations/withdraw", { id: "conf-claude" }],
+      ["GET", "/api/google/training-confirmations"],
+    ]);
+    expect(
+      [
+        ...s.view.container.querySelectorAll("[data-google-training-confirmations] [role='alert']"),
+      ].map((alert) => alert.textContent),
+      "GOOGLE_TRAINING_WITHDRAW_REFUSAL_DRAWN",
+    ).toEqual(["Couldn't withdraw: The confirmations couldn't be written. Nothing was withdrawn."]);
+    expect(
+      s.named(name).getAttribute("aria-disabled"),
+      "GOOGLE_TRAINING_REFUSED_STAYS_LISTED",
+    ).not.toBe("true");
+  });
+
+  test("a confirmation for an account other than the policy's is marked with that account (#5599 item 20)", async () => {
+    const PENELOPE = "penelope@example.com";
+    answer("GET /api/google/training-confirmations", () => ({
+      body: {
+        confirmations: [
+          ...CONFIRMATIONS,
+          { ...CONFIRMATIONS[0]!, id: "conf-penelope", account: PENELOPE },
+        ],
+      },
+    }));
+    const s = mount();
+    await flush();
+    expect(
+      [...s.view.container.querySelectorAll("[data-google-training-row]")].map((row) => [
+        row.getAttribute("data-google-target"),
+        row.querySelector("[data-google-training-other-account]")?.textContent ?? null,
+      ]),
+      "GOOGLE_TRAINING_OTHER_ACCOUNT_MARKED",
+    ).toEqual([
+      ["conf-claude", null],
+      ["conf-penelope", `For ${PENELOPE}, not the account your policy names`],
+    ]);
+    expect(
+      s.named(`Withdraw the confirmation for Anthropic (Claude · subscription) and ${PENELOPE}`),
+      "GOOGLE_TRAINING_OTHER_ACCOUNT_WITHDRAWABLE",
+    ).toBeTruthy();
+  });
+
   test("a refused voice confirmation is drawn, and the control answers again", async () => {
     answer("POST /api/google/training-confirmations/confirm", () => ({
       status: 409,
@@ -730,5 +863,111 @@ describe("disconnect", () => {
       ["GET", "/api/google/disconnect"],
     ]);
     expect(s.$("[data-google-disconnect]").getAttribute("data-google-disconnect")).toBe("review");
+  });
+
+  test("an unreadable restriction record: the purge never says nothing is sent to Google, and says Brain still tries to revoke (#5599 item 27)", async () => {
+    const revocation = { cause: "record_unreadable" as const, at: null, kept: true };
+    answer("GET /api/google/status", () => ({
+      body: status({
+        state: "unavailable",
+        reason: "revoked",
+        detail: "Google refused to refresh the connected account's access.",
+        revocation,
+      }),
+    }));
+    answer("GET /api/google/disconnect", () => ({
+      body: {
+        ...PREVIEW,
+        credential: { ...PREVIEW.credential, state: "unavailable", reason: "revoked", revocation },
+      },
+    }));
+    const s = mount();
+    await flush();
+    await s.click(s.named("Purge and disconnect…"));
+    const intro = s.$("[data-google-disconnect-intro]").textContent ?? "";
+    expect(intro, "GOOGLE_DISCONNECT_UNREADABLE_NO_PROMISE").not.toContain(
+      "nothing is sent to Google",
+    );
+    expect(intro, "GOOGLE_DISCONNECT_UNREADABLE_STILL_REVOKES").toContain(
+      "it still tries to revoke the grant at Google",
+    );
+    await s.click(s.named("Continue"));
+    const summary = s.$("[data-google-disconnect-summary]").textContent ?? "";
+    expect(summary, "GOOGLE_DISCONNECT_UNREADABLE_CONFIRM_NO_PROMISE").not.toContain(
+      "Nothing is sent to Google",
+    );
+    expect(summary, "GOOGLE_DISCONNECT_UNREADABLE_CONFIRM_STILL_REVOKES").toContain(
+      "Still tries to revoke Brain's access at Google",
+    );
+  });
+
+  test("a confirmed revocation still says nothing is sent to Google (#5599 item 27)", async () => {
+    answer("GET /api/google/status", () => ({ body: RESTRICTED }));
+    answer("GET /api/google/disconnect", () => ({
+      body: {
+        ...PREVIEW,
+        credential: {
+          ...PREVIEW.credential,
+          state: "unavailable",
+          reason: "revoked",
+          revocation: RESTRICTED.account.revocation,
+        },
+      },
+    }));
+    const s = mount();
+    await flush();
+    await s.click(s.named("Purge and disconnect…"));
+    await s.click(s.named("Continue"));
+    expect(
+      s.$("[data-google-disconnect-summary]").textContent,
+      "GOOGLE_DISCONNECT_REVOKED_NOTHING_SENT",
+    ).toContain("Nothing is sent to Google: access is already revoked.");
+  });
+
+  test("an earlier disconnect's unfinished deletions are drawn in the review and the confirmation (#5599 item 8)", async () => {
+    answer("GET /api/google/disconnect", () => ({
+      body: {
+        ...PREVIEW,
+        unfinished: [
+          { sessionId: "chat-raft", operationId: "google-disconnect:raft", cleanup: "partial" },
+        ],
+      },
+    }));
+    const s = mount();
+    await flush();
+    await s.click(s.named(`Disconnect ${ODYSSEUS}…`));
+    const unfinished = (scope: string) =>
+      [...s.view.container.querySelectorAll(`${scope} [data-google-disconnect-unfinished]`)].map(
+        (el) => el.textContent,
+      );
+    expect(
+      unfinished("[data-google-disconnect-chats]"),
+      "GOOGLE_DISCONNECT_UNFINISHED_DRAWN",
+    ).toEqual(["Brain also tries again to delete 1 chat an earlier disconnect started."]);
+    await s.click(s.named("Continue"));
+    expect(
+      unfinished("[data-google-disconnect-summary]"),
+      "GOOGLE_DISCONNECT_UNFINISHED_CONFIRMED",
+    ).toEqual(["Tries again to delete 1 chat an earlier disconnect started."]);
+  });
+
+  test("a disconnect record that couldn't be kept is drawn as a step that didn't finish (#5599 item 28)", async () => {
+    answer("POST /api/google/disconnect", () => ({
+      body: { ...RESULT, status: "partial", intent: "failed" },
+    }));
+    const s = mount();
+    await flush();
+    await s.click(s.named(`Disconnect ${ODYSSEUS}…`));
+    await s.click(s.named("Continue"));
+    await s.click(s.named("Disconnect and delete 3 chats"));
+    expect(
+      s.$("[data-google-disconnect-answer]").getAttribute("data-google-disconnect-answer"),
+    ).toBe("partial");
+    expect(
+      [...s.view.container.querySelectorAll("[data-google-disconnect-retry] li")].map(
+        (li) => li.textContent,
+      ),
+      "GOOGLE_DISCONNECT_RECORD_FAILED_DRAWN",
+    ).toEqual(["Brain's record of this disconnect, which keeps Google closed after a restart"]);
   });
 });
