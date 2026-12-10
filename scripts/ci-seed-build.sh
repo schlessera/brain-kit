@@ -14,7 +14,8 @@ case "${1:-}" in
     mkdir -p "$dir"
     rm -f "$dir/status" "$dir/status.tmp"
     # Its own session: the step ends now, the build survives it, and `wait` can stop the whole group.
-    setsid bash -c 'bun run build --jobs=2 > "$1/log" 2>&1; echo "$?" > "$1/status.tmp"; mv "$1/status.tmp" "$1/status"' \
+    # Lower priority: it is an opportunistic seed, and the setup steps it runs beside come first.
+    setsid nice -n 10 bash -c 'bun run build --jobs=2 > "$1/log" 2>&1; echo "$?" > "$1/status.tmp"; mv "$1/status.tmp" "$1/status"' \
       seed "$dir" < /dev/null > /dev/null 2>&1 &
     echo "$!" > "$dir/pid"
     echo "Workspace build started beside setup"
