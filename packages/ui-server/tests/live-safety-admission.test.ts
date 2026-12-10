@@ -72,18 +72,46 @@ import { createTurnJournal } from "../src/brain/turn-journal";
 
 const MAX_CONCURRENT_TESTS = Math.min(8, Math.max(2, availableParallelism()));
 let activeTests = 0;
+let exclusiveActive = false;
 const testWaiters: Array<() => void> = [];
+const exclusiveWaiters: Array<() => void> = [];
+
+function pumpTestSlots() {
+  if (exclusiveActive) return;
+  if (activeTests === 0 && exclusiveWaiters.length > 0) {
+    exclusiveActive = true;
+    exclusiveWaiters.shift()!();
+    return;
+  }
+  while (
+    exclusiveWaiters.length === 0 &&
+    activeTests < MAX_CONCURRENT_TESTS &&
+    testWaiters.length > 0
+  ) {
+    activeTests++;
+    testWaiters.shift()!();
+  }
+}
+
+async function acquireTestSlot(): Promise<void> {
+  if (exclusiveActive || exclusiveWaiters.length > 0 || activeTests >= MAX_CONCURRENT_TESTS) {
+    await new Promise<void>((resolve) => testWaiters.push(resolve));
+  } else {
+    activeTests++;
+  }
+}
+
+function releaseTestSlot(): void {
+  activeTests--;
+  pumpTestSlots();
+}
 
 async function withTestSlot<T>(body: () => Promise<T> | T): Promise<T> {
-  if (activeTests >= MAX_CONCURRENT_TESTS) {
-    await new Promise<void>((resolve) => testWaiters.push(resolve));
-  }
-  activeTests++;
+  await acquireTestSlot();
   try {
     return await body();
   } finally {
-    activeTests--;
-    testWaiters.shift()?.();
+    releaseTestSlot();
   }
 }
 
@@ -91,14 +119,18 @@ function test(name: string, fn: () => Promise<unknown> | unknown, timeout?: numb
   return bunTest.concurrent(name, () => withTestSlot(fn), timeout);
 }
 
-let pathQueue: Promise<void> = Promise.resolve();
 async function withTestPath<T>(bin: string, body: () => Promise<T>): Promise<T> {
-  let release!: () => void;
-  const previous = pathQueue;
-  pathQueue = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  await previous;
+  // Drain every other concurrent test out of its slot before mutating
+  // process-wide process.env.PATH so no sibling subprocess observes the override.
+  activeTests--;
+  if (exclusiveActive || activeTests > 0) {
+    await new Promise<void>((resolve) => {
+      exclusiveWaiters.push(resolve);
+      pumpTestSlots();
+    });
+  } else {
+    exclusiveActive = true;
+  }
   const saved = Object.getOwnPropertyDescriptor(process.env, "PATH");
   process.env.PATH = `${bin}:/usr/bin:/bin`;
   try {
@@ -106,7 +138,9 @@ async function withTestPath<T>(bin: string, body: () => Promise<T>): Promise<T> 
   } finally {
     if (saved) Object.defineProperty(process.env, "PATH", saved);
     else delete process.env.PATH;
-    release();
+    exclusiveActive = false;
+    pumpTestSlots();
+    await acquireTestSlot();
   }
 }
 

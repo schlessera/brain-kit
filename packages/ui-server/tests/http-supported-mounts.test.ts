@@ -1112,22 +1112,40 @@ describe("fresh mount handlers", () => {
   const freshEntries = Object.entries(checks).filter(
     ([operation]) => !mountLifetimes[operation]?.shared,
   );
-  const prefetched = new Map<string, Promise<SettledMount>>();
+  const prefetched = new Map<string, { index: number; pending: Promise<SettledMount> }>();
 
-  function startFreshMount(operation: string): Promise<SettledMount> {
-    let pending = prefetched.get(operation);
-    if (!pending) {
-      pending = prepare(operation).then(
+  function startFreshMount(index: number, operation: string): Promise<SettledMount> {
+    let entry = prefetched.get(operation);
+    if (!entry) {
+      const pending = prepare(operation).then(
         (value): SettledMount => ({ ok: true, value }),
         (error): SettledMount => ({ ok: false, error }),
       );
-      prefetched.set(operation, pending);
+      entry = { index, pending };
+      prefetched.set(operation, entry);
     }
-    return pending;
+    return entry.pending;
+  }
+
+  async function evictSkippedBefore(currentIndex: number): Promise<void> {
+    const skipped: Promise<SettledMount>[] = [];
+    for (const [operation, entry] of prefetched) {
+      if (entry.index < currentIndex) {
+        prefetched.delete(operation);
+        skipped.push(entry.pending);
+      }
+    }
+    if (skipped.length === 0) return;
+    await Promise.all(
+      skipped.map(async (pending) => {
+        const settled = await pending;
+        if (settled.ok) await closeHttpMountFixture(settled.value.t);
+      }),
+    );
   }
 
   afterAll(async () => {
-    const remaining = [...prefetched.values()];
+    const remaining = [...prefetched.values()].map((entry) => entry.pending);
     prefetched.clear();
     await Promise.all(
       remaining.map(async (pending) => {
@@ -1139,10 +1157,18 @@ describe("fresh mount handlers", () => {
 
   for (const [index, [operation, check]] of freshEntries.entries()) {
     test(`mounted supported handler: ${operation}`, async () => {
-      for (const [nextOp] of freshEntries.slice(index, index + FRESH_MOUNT_CONCURRENCY)) {
-        startFreshMount(nextOp);
+      // Under filtered runs (-t), close any skipped lookahead fixtures first so
+      // live mounts never accumulate past the 3-session output-staging budget.
+      await evictSkippedBefore(index);
+      const currentPending = startFreshMount(index, operation);
+      for (
+        let nextIndex = index + 1;
+        nextIndex < freshEntries.length && prefetched.size < FRESH_MOUNT_CONCURRENCY;
+        nextIndex++
+      ) {
+        startFreshMount(nextIndex, freshEntries[nextIndex]![0]);
       }
-      const settled = await prefetched.get(operation)!;
+      const settled = await currentPending;
       prefetched.delete(operation);
       if (!settled.ok) throw settled.error;
       const { t, cookie } = settled.value;

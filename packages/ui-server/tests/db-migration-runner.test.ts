@@ -422,6 +422,20 @@ describe("migration runner", () => {
     }
   });
 
+  test("fails closed when a migration file inside an existing migrations directory cannot be read", async () => {
+    const { symlinkSync } = await import("fs");
+    const freshPath = join(fixtureRoot, "broken-migration-file.db");
+    writeFileSync(
+      join(TEST_MIGRATIONS_DIR, "001_ok.sql"),
+      "CREATE TABLE ok_table (id INTEGER PRIMARY KEY);",
+    );
+    symlinkSync(
+      join(fixtureRoot, "does-not-exist.sql"),
+      join(TEST_MIGRATIONS_DIR, "002_broken.sql"),
+    );
+    expect(() => createDatabase(freshPath), "UNREADABLE_MIGRATION_FILE_FAILS_CLOSED").toThrow();
+  });
+
   test("fresh database startup handles orphaned -wal sidecars and pre-existing empty journal files cleanly", async () => {
     const root = mkdtempSync("/tmp/brain-ui-fresh-sidecar-");
     const freshClient = (await import(

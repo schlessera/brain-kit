@@ -112,10 +112,7 @@ interface LoadedMigrations {
 
 const cachedMigrations = new Map<string, LoadedMigrations>();
 
-function loadMigrations(migrationsDir: string): LoadedMigrations {
-  const files = readdirSync(migrationsDir)
-    .filter((f) => f.endsWith(".sql"))
-    .sort();
+function loadMigrations(migrationsDir: string, files: readonly string[]): LoadedMigrations {
   const signature = files
     .map((file) => {
       const stats = statSync(join(migrationsDir, file));
@@ -170,13 +167,18 @@ function runMigrations(database: Database, log?: Logger) {
   // src/db/ and dist/db/ sit at the same depth, so the relative hop to the
   // package root resolves identically for the Bun (src) and Node (dist) paths.
   const migrationsDir = join(import.meta.dir, "../../migrations");
-  let loaded: ReturnType<typeof loadMigrations>;
+  let files: string[];
   try {
-    loaded = loadMigrations(migrationsDir);
+    files = readdirSync(migrationsDir)
+      .filter((f) => f.endsWith(".sql"))
+      .sort();
   } catch {
     log?.emit({ severityText: "WARN", body: "no migrations directory; skipping migrations" });
     return;
   }
+  // Only a missing/unreadable migrations directory skips; unreadable .sql
+  // files inside an existing directory must fail closed.
+  const loaded = loadMigrations(migrationsDir, files);
 
   let applied = new Set(
     database
