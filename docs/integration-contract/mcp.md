@@ -2027,17 +2027,24 @@ reaches Google:
    Nothing is awaited between that check and the send. A refusal there sends
    nothing, so the relay waits, after the check, for the refusal's
    `google_call` line to be recorded, or its failure reported, before it
-   answers (#5612); a request refused before dispatch has its line recorded
-   before its admission answers. That wait lasts at most 30 seconds and ends
-   when the request is cancelled or the relay stops (#5612 review F1): a line
-   still unsettled then no longer holds the answer or the relay's place, the
-   request is answered refused all the same, nothing having been sent, and
-   the relay reports that refusal as answered before its record settled;
-   either backend logs it at WARN once per refusal reason and turn, the
-   relay of pi's lent web model included, naming only the reason's code and
-   that its audit line may be missing (#5612).
+   answers (#5612); a request refused before dispatch, at its admission, waits
+   for its line the same way before its admission answers. That wait lasts at
+   most 30 seconds and ends when the request is cancelled or the relay stops
+   (#5612 review F1); at admission it also ends with the turn, and only the
+   wait for the line is bounded, never the owner's warning before it (#5612
+   item 46). A line still unsettled then no longer holds the answer or the
+   relay's place, the request is answered refused all the same, nothing
+   having been sent, and the relay reports that refusal as answered before
+   its record settled; at admission the host's log says so too. Either
+   backend logs a refusal its relay reports that way at WARN once per refusal
+   reason and turn, the relay of pi's lent web model included, naming only the
+   reason's code and that its audit line may be missing (#5612).
    The turn's model lent to pi's web search (#3688) passes the same check,
-   bound to that turn and chat, for each request it sends (review F3).
+   bound to that turn and chat, for each request it sends (review F3). Its
+   refusal at admission waits for its line at most the same 30 seconds and
+   no longer than the turn, but its own request's cancellation does not end
+   that wait, and its relay's refusal event does not report it as answered
+   before its record settled: the host's log alone says so.
    A turn no relay carries cannot name its recipient, so in a chat that holds
    Google results it is refused before it starts, its error frame saying why
    in the reviewed sentence below and naming no reason code (#5612). A
@@ -2060,11 +2067,13 @@ reaches Google:
    pushed out by newer ones records again at its next failure; review F2):
    `read` `model_request` when a model request's check cannot
    read the chat's marks (the request is refused, with its turn and actor),
-   `live_history` when a live conversation cannot read them, and
+   `live_history` when a live conversation cannot read them,
    `live_confirmation` when it cannot read its voice provider's confirmation
-   (the text is withheld; no turn, actor `voice`). Every later request reads
-   them again, and a record that fails is tried again at the chat's next
-   failure.
+   (the text is withheld; no turn, actor `voice`), and `extraction_judge`
+   when the extraction judge's check below cannot read them (the judge is
+   sent nothing, with its turn and actor; #5612 item 27). Every later request
+   reads them again, and a record that fails is tried again at the chat's
+   next failure.
    A refused request says why in one reviewed sentence per refusal reason
    (#5612): a Claude or pi turn's `host_refused` failure is "The host refused
    this model request." followed by that sentence, and the lent web model's
@@ -2106,7 +2115,11 @@ reaches Google:
    a chat whose marks, or on a handoff's first turn its source's, name a
    Google account, or cannot be read, it is sent nothing and the call asks
    (#5612). The check runs whatever the host's training setup, and again
-   immediately before the request is sent to the judge.
+   immediately before the request is sent to the judge. The owner's training
+   confirmation names the model provider that receives the chat's turns; the
+   judge is a separate host-side call with its own provider and no warning
+   card, so no confirmation covers it and a confirmed chat sends it nothing
+   too (#5612 item 29).
 5. A call refused at one of these steps sends Google nothing, returns no
    text and taints nothing. A refusal after the read (a hidden target, an
    answer the transport does not read, an unrecorded taint, a recipient that
@@ -2369,9 +2382,11 @@ has `choice` null and `reason` saying why; such a card-less answer's
 allowing answer (`card`, `grant`, `search` or `write`) is recorded as it is
 sent: its request's last check, after the wait for its token, first checks
 again what the answer was decided under (the turn still current and its
-owner's, its policy and chat unchanged, a grant still unexpired), and an
-answer that no longer holds is not sent and is withheld with `reason`
-`stale_authority`. A denial is sent
+owner's, its policy and chat unchanged, a grant still unexpired, and the
+Google connection unchanged: the generation the home's connection marker
+names, which a reconnect during the wait moves, #5612 item 45), and an
+answer that no longer holds, or whose connection cannot be read, is not sent
+and is withheld with `reason` `stale_authority`. A denial is sent
 unchecked and is never marked. Optional `confirmations` entries (#4213), at most
 26, record Google's confirmations of the call's writes, metadata only: `tool`,
 the `choices` Google offered, `answeredBy` (`card` only once Allow once was sent

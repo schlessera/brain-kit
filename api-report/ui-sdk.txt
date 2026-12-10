@@ -13875,6 +13875,7 @@ signatures (every public export and the types it is made of)
             store: string;
             outcome: "purged" | "failed";
         }>;
+        unrecordedWrites: number;
         chats: {
             deleted: string[];
             kept: Array<{
@@ -13898,6 +13899,7 @@ signatures (every public export and the types it is made of)
         url: string;
         state: GoogleEndpointState;
         reason: string | null;
+        missingTools: string[] | null;
         checkedAt: string | null;
     }
   GoogleEndpointState (packages/ui-sdk/src/google-settings.ts)
@@ -13965,6 +13967,7 @@ signatures (every public export and the types it is made of)
             phase: "started" | "ended" | null;
             cause: "revocation_failed" | "token_not_removed" | "record_unreadable" | null;
             at: string | null;
+            manualStep: string | null;
         } | null;
     }
   GoogleSettingsPolicyRead (packages/ui-sdk/src/google-settings.ts)

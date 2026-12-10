@@ -9,7 +9,9 @@
  * - **The endpoint check** lists each turned-on endpoint's tool catalog once
  *   (`tools/list` through a fresh `createGoogleMcpClient`, whose memory-only
  *   catalog is then dropped), never a mail read and never a tool call. An
- *   endpoint the policy names twice is checked once. One check runs at a
+ *   endpoint the policy names twice is checked once. An endpoint that answered
+ *   also names the allow-listed tools its catalog lacks (`missingTools`,
+ *   #5599 item 33), which the host can no longer call. One check runs at a
  *   time per host: a check asked for while one runs joins it and gets its
  *   answer. It runs only while the host's credential is available, so a
  *   restricted or disconnected account sends nothing, and only as one of the
@@ -65,6 +67,7 @@ import {
 } from "../brain/owner-policy-reviews.js";
 import { governancePolicyReaderFor } from "../brain/governance-policy.js";
 import type { GoogleAvailabilityStatus, GoogleCredential } from "./credential.js";
+import { GOOGLE_DISCONNECT_MANUAL_STEP } from "./disconnect.js";
 import type { GoogleToolsHost } from "./host.js";
 
 /** A refusal with an HTTP status and a fixed message; it never carries policy text, a secret or Google's words. */
@@ -171,7 +174,14 @@ function googleSettingsAccount(
     write: status.writeScope,
     policyWrites: googlePolicyWrites(policy),
     revocation: status.revocation ? { ...status.revocation } : null,
-    disconnect: status.disconnect ? { ...status.disconnect } : null,
+    disconnect: status.disconnect
+      ? {
+          ...status.disconnect,
+          // A revocation the disconnect could not make still stands at Google until the owner ends it (#5599 part C, review F1).
+          manualStep:
+            status.disconnect.cause === "revocation_failed" ? GOOGLE_DISCONNECT_MANUAL_STEP : null,
+        }
+      : null,
   };
 }
 
@@ -225,7 +235,13 @@ interface GoogleEndpointCheckOptions {
   timeoutMs?: number;
 }
 
-type EndpointSeen = { state: GoogleEndpointState; reason: string | null; at: string };
+type EndpointSeen = {
+  state: GoogleEndpointState;
+  reason: string | null;
+  /** The allow-listed tools an answered catalog lacks; null when no catalog was listed. */
+  missingTools: string[] | null;
+  at: string;
+};
 
 /**
  * The host's endpoint check, and what its last run found for each endpoint.
@@ -248,6 +264,7 @@ export function createGoogleEndpointCheck(options: GoogleEndpointCheckOptions) {
         url: GOOGLE_MCP_ENDPOINTS[service],
         state: seen?.state ?? "unchecked",
         reason: seen?.reason ?? null,
+        missingTools: seen?.missingTools ? [...seen.missingTools] : null,
         checkedAt: seen?.at ?? null,
       };
     });
@@ -281,12 +298,14 @@ export function createGoogleEndpointCheck(options: GoogleEndpointCheckOptions) {
           onInvalidToken: (tokenSignal) => options.credential.onInvalidToken(tokenSignal, account),
           admitRequest: () => (authorized() ? null : "not_authorized"),
         });
-        let outcome: { state: GoogleEndpointState; reason: string | null };
+        let outcome: Omit<EndpointSeen, "at">;
         try {
           const listed = await client.start(stop);
-          outcome = listed.ok ? { state: "answered", reason: null } : endpointFailure(listed.error);
+          outcome = listed.ok
+            ? { state: "answered", reason: null, missingTools: [...listed.value.missing] }
+            : { ...endpointFailure(listed.error), missingTools: null };
         } catch {
-          outcome = { state: "not_answered", reason: "unexpected" };
+          outcome = { state: "not_answered", reason: "unexpected", missingTools: null };
         }
         seen.set(service, { ...outcome, at: new Date(now()).toISOString() });
       }
