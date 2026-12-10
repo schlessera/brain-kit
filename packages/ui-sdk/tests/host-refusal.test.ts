@@ -4,7 +4,8 @@
  * 31): why the relay refused, in the host's words, and never a code.
  */
 import { expect, test } from "bun:test";
-import { googleHistoryRefusal, hostRefusalMessage } from "../src/internal.js";
+import { googleHistoryRefusal } from "../src/internal.js";
+import { hostRefusalMessage } from "../src/server/index.js";
 
 test("a Google refusal says why in its reviewed sentence; a host denial names its cause; anything else none", () => {
   expect(hostRefusalMessage("training_declined"), "HOST_REFUSAL_GOOGLE_SENTENCE").toBe(

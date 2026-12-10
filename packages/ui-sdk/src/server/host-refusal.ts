@@ -5,7 +5,8 @@
  * so a refused Claude turn (`hostRefusal`,
  * `packages/ui-backend-claude/src/host-refusal.ts`) and a refused pi turn
  * (`failureFromPiError`, `packages/ui-backend-pi/src/turn-failure.ts`) name
- * the same cause in the same words.
+ * the same cause in the same words. A helper both backends import is public
+ * toolkit on `/server` (docs/decisions/backend-authoring-toolkit.md).
  */
 import { googleHistoryRefusal } from "./google-history-refusal.js";
 
@@ -27,6 +28,8 @@ const DENIAL_DETAILS: Readonly<Record<string, string>> = {
 };
 
 /**
+ * @experimental Backend toolkit; may change before 1.0.
+ *
  * What a turn says when the relay refused its model request, for the one
  * cause the relay observed (undefined when it observed none, or causes that
  * conflict). Only first-party causes become prose: a request refused because

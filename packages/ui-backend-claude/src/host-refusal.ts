@@ -1,5 +1,5 @@
 import { FIRST_PARTY_FAILURE_CLASSES, type TurnFailure } from "@schlessera/brain-ui-sdk/protocol";
-import { hostRefusalMessage } from "@schlessera/brain-ui-sdk/internal";
+import { hostRefusalMessage } from "@schlessera/brain-ui-sdk/server";
 
 /** Relay-owned signals, read only from a runtime error, never model prose. */
 export function hostRefusal(

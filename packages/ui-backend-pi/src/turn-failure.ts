@@ -1,7 +1,6 @@
 import { FIRST_PARTY_FAILURE_CLASSES } from "@schlessera/brain-ui-sdk/protocol";
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
-import { hostRefusalMessage } from "@schlessera/brain-ui-sdk/internal";
-import { describeRetry } from "@schlessera/brain-ui-sdk/server";
+import { describeRetry, hostRefusalMessage } from "@schlessera/brain-ui-sdk/server";
 import type { ServerMessage, TurnFailure, TurnRetry } from "@schlessera/brain-ui-sdk/server";
 
 /**
