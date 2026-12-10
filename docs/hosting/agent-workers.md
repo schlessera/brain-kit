@@ -766,20 +766,32 @@ never a path, and is recorded as every other refusal here is. Only launches
 whose binds hold that home refuse, and every launch is checked again.
 
 Boot judges a home by the same rule (`reachable`,
-`packages/ui-server/src/google/home.ts`). It leaves a home unmasked behind a
-directory the identity cannot search only where that directory is credited.
-Behind an unverified one it masks the home, and the launcher widens that mask
-to the directory (`workerMaskCover`,
+`packages/ui-server/src/google/home.ts`), with the launcher's own search for
+a bind of `/` that holds the home (`rootBindBarrier`,
+`packages/host-runtime/src/server/worker-private-homes.ts`, #5612): a
+credited directory anywhere on the home's path keeps the identity out, one
+below an unverified directory included. Boot leaves a home unmasked only
+behind such a directory. Behind unverified ones alone it masks the home, and
+the launcher widens that mask to the highest directory the identity cannot
+search (`workerMaskCover`,
 `packages/host-runtime/src/server/worker-launcher.ts`), where the identity
 can lay it, so the root bind of a full view keeps launching. Where that wider
 mask would hold the brain or a directory workers must see, boot lays none,
-and every launch whose bind holds the home, the root bind of a full view
-included, refuses as above; the home's own check refuses with them
-(`home_unverified_barrier`, #5612), so Google stays unavailable until the
-directory is credited again or the home moves. A home boot left unmasked
-behind a credited directory fails its check once that directory is no longer
-credited, as launches that hold it refuse: `home_moved` where the widened
-mask could have been laid, until the server restarts, and
+and every launch whose bind holds the home with an unverified directory
+between the bind's root and the home, the root bind of a full view included,
+refuses as above. The home's own check judges the home by that same search
+for a bind of `/`: it passes where the search finds a credited directory, as
+the root bind then needs no mask, and refuses where the root bind refuses for
+want of a credited directory (`home_unverified_barrier`, #5612), so Google
+stays unavailable until a directory on the path is credited again or the home
+moves. A bind whose root lies below the home's credited directory is judged
+from its own root, so it can still refuse where the check passes. So can a
+launch over a path whose mask cover the launcher refuses outright (an
+ancestor linked, changed or owned by another user): the check passes it, as
+no worker reaches the home, and those launches refuse on their own. A home boot left unmasked behind a
+credited directory fails its check once no directory on its path is
+credited, as the root bind that holds it refuses: `home_moved` where the
+widened mask could have been laid, until the server restarts, and
 `home_unverified_barrier` where it could not.
 
 To clear an `unverified_barrier` refusal, an owner can:

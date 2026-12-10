@@ -338,34 +338,43 @@ export class ConversationHost {
   /**
    * The Google accounts whose data this conversation's chat holds, from its marker (#5547), read afresh at each use,
    * with what a handoff destination inherited while no write has recorded its link (#5612 part A2's review F2); null
-   * when either cannot be read. Empty without a chat or a marker.
+   * when either cannot be read, whose cause is kept for the chat (#5612 item 20). Empty without a chat or a marker.
    */
   private googleAccounts(conversation: Conversation): readonly string[] | null {
-    if (!conversation.sessionId || !this.host.googleHistory) return [];
+    const history = this.host.googleHistory;
+    if (!conversation.sessionId || !history) return [];
     try {
       return [
         ...new Set([
-          ...this.host.googleHistory.accounts(conversation.sessionId),
+          ...history.accounts(conversation.sessionId),
           ...handoffInherits(this.host, conversation.sessionId),
         ]),
       ];
-    } catch {
+    } catch (error) {
+      history.unreadable?.("live_history", conversation.sessionId, error);
       return null;
     }
   }
 
   /**
    * Whether this voice provider may receive the chat's Google results (#5127): confirmed for every account its marker
-   * names (#5547), or with none named for the policy's. Absent or throwing: no.
+   * names (#5547), or with none named for the policy's. Absent or throwing: no; a confirmation that cannot be read
+   * keeps its cause for the chat (#5612 item 20).
    */
   private googleConfirmed(
+    conversation: Conversation,
     provider: LiveConversationProvider,
     accounts: readonly string[],
   ): boolean {
+    const sessionId = conversation.sessionId;
+    const failed = (error: unknown) => {
+      if (sessionId) this.host.googleHistory?.unreadable?.("live_confirmation", sessionId, error);
+    };
     return (accounts.length ? accounts : [undefined]).every((account) => {
       try {
-        return this.host.googleVoiceConfirmed?.(provider.id, account) === true;
-      } catch {
+        return this.host.googleVoiceConfirmed?.(provider.id, account, failed) === true;
+      } catch (error) {
+        failed(error);
         return false;
       }
     });
@@ -376,7 +385,7 @@ export class ConversationHost {
     const accounts = this.googleAccounts(conversation);
     if (accounts === null) return true;
     if (accounts.length === 0 && conversation.googleHeld !== true) return false;
-    return !this.googleConfirmed(provider, accounts);
+    return !this.googleConfirmed(conversation, provider, accounts);
   }
 
   private disclosed(msg: ClientConversationStart, provider: LiveConversationProvider): boolean {
@@ -745,7 +754,7 @@ export class ConversationHost {
         },
         confirmed: () => {
           const accounts = this.googleAccounts(conversation);
-          return accounts !== null && this.googleConfirmed(provider, accounts);
+          return accounts !== null && this.googleConfirmed(conversation, provider, accounts);
         },
       };
       const historySource = await withinStorageBudget(

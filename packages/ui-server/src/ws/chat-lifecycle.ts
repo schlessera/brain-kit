@@ -71,7 +71,15 @@ export interface RetiredChatIdentities {
 }
 export type ChatRetirementStatus = "pending" | "partial" | "unknown" | "removed";
 export type RetireChatResult =
-  | { status: "refused"; reason: RetireRefusal }
+  | {
+      status: "refused";
+      reason: RetireRefusal;
+      /**
+       * Why the write worker could not settle the chat, beside the refusal's own reason (#5612 item 10): a Google
+       * disconnect's deletion whose chat's mark could not be read. Never on the wire.
+       */
+      cause?: "google_mark_unreadable";
+    }
   | {
       status: "retired";
       lifecycleId: string;
@@ -470,8 +478,9 @@ export function retireChat(
         };
       const retirable = retirableBy(db, chat, input);
       if (retirable !== true) {
-        if (retirable !== false) observer?.unreadableMark?.(retirable);
-        return { status: "refused", reason: "unavailable" };
+        if (retirable === false) return { status: "refused", reason: "unavailable" };
+        observer?.unreadableMark?.(retirable);
+        return { status: "refused", reason: "unavailable", cause: "google_mark_unreadable" };
       }
       if (
         chat.backendId !== input.expected.backendId ||

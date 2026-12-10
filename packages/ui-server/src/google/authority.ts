@@ -46,8 +46,18 @@ export function googleChatMarked(db: Database, sessionId: string): boolean {
   return db.query("SELECT 1 FROM google_chat_markers WHERE session_id = ?").get(sessionId) !== null;
 }
 
-/** Which read of a chat's mark failed: a turn's Activity recorder, or a Google disconnect's chat deletion at commit. */
-type GoogleMarkRead = "activity_turn" | "chat_deletion";
+/**
+ * Which read of a chat's mark failed: a turn's Activity recorder, a Google disconnect's chat deletion at commit, a
+ * model request's history check, or a live conversation's history or its voice provider's confirmation (#5612 item 20),
+ * or the extraction judge's check of what the turn's history holds (#5612 item 27).
+ */
+export type GoogleMarkRead =
+  | "activity_turn"
+  | "chat_deletion"
+  | "model_request"
+  | "live_history"
+  | "live_confirmation"
+  | "extraction_judge";
 
 /**
  * The governance event that keeps why a chat's mark could not be read

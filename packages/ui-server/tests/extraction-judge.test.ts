@@ -21,7 +21,14 @@ import type {
   PermissionRequest,
 } from "@schlessera/brain-ui-sdk/server";
 import { createUiDb } from "../src/db/client.js";
-import { recordGovernanceEvent } from "../src/governance/events.js";
+import {
+  governanceEventRow,
+  recordGovernanceEvent,
+  type GovernanceEventInput,
+} from "../src/governance/events.js";
+import type { GoogleToolsTurn } from "../src/google/host.js";
+import { createGoogleTrainingConfirmations } from "../src/google/training-confirmations.js";
+import * as training from "../src/google/training.js";
 import { prepareTurnEgress } from "../src/brain/turn-egress.js";
 import { createTurnBudgets } from "../src/brain/turn-budgets.js";
 import { turnExtractionJudge } from "../src/brain/turn-extraction-judge.js";
@@ -853,7 +860,12 @@ describe("the judge's Google check, as a relayed turn wires it (#5612 A2 review 
     bridge: BackendBridge,
     stub: ReturnType<typeof typesafe>,
     sessionId: string,
-    options: { trainingHost?: boolean; duringAdmission?: () => void } = {},
+    options: {
+      trainingHost?: boolean;
+      duringAdmission?: () => void;
+      /** The host's own check, as `createGoogleHistoryAdmission` builds it, in place of the stub. */
+      googleHistory?: object;
+    } = {},
   ) {
     const policy = resolveGovernancePolicy(JUDGED);
     const ledger = createTurnBudgets(store, { resolve: () => null });
@@ -884,20 +896,22 @@ describe("the judge's Google check, as a relayed turn wires it (#5612 A2 review 
             return blocked;
           },
         },
-        ...(options.trainingHost
-          ? {
-              googleHistory: {
-                accounts: (id: string) =>
-                  (
-                    store
-                      .query("SELECT account FROM google_chat_markers WHERE session_id = ?")
-                      .all(id) as { account: string }[]
-                  ).map((row) => row.account),
-                admit: async () => null,
-                holds: () => null,
-              },
-            }
-          : {}),
+        ...(options.googleHistory
+          ? { googleHistory: options.googleHistory }
+          : options.trainingHost
+            ? {
+                googleHistory: {
+                  accounts: (id: string) =>
+                    (
+                      store
+                        .query("SELECT account FROM google_chat_markers WHERE session_id = ?")
+                        .all(id) as { account: string }[]
+                    ).map((row) => row.account),
+                  admit: async () => null,
+                  holds: () => null,
+                },
+              }
+            : {}),
       },
       turn: { turnId: "turn-ogygia", sessionId },
       resumeId: sessionId,
@@ -919,6 +933,8 @@ describe("the judge's Google check, as a relayed turn wires it (#5612 A2 review 
     const egress = run.held.turnEgress!;
     return {
       safety: egress.bridge.inputSafety!,
+      /** The turn's own model requests, through the inference admission `prepareRelayedEgress` gave it. */
+      inference: egress.inference,
       async stop() {
         await run.held.providerRelay?.stop();
         egress.stop();
@@ -965,4 +981,203 @@ describe("the judge's Google check, as a relayed turn wires it (#5612 A2 review 
         store.close();
       }
     });
+  /**
+   * `attempts` judge calls of one relayed turn whose chat's marks cannot be read, each refused, so asked on its card,
+   * then allowed. The host's own check keeps each failed read's cause through `record`.
+   */
+  async function unreadableJudgeAttempts(
+    attempts: number,
+    record: (event: GovernanceEventInput<"google_mark_unreadable">) => Promise<unknown> | unknown,
+  ) {
+    const store = db(),
+      f = fixture(),
+      stub = typesafe([{ choice: "benign", confidence: 0.99 }]);
+    const sessionId = conversation();
+    let reads = 0;
+    const history = training.createGoogleHistoryAdmission({
+      gate: { retained: async () => null, holds: () => null },
+      accounts: () => {
+        reads++;
+        throw Object.assign(new Error("database is locked"), {
+          name: "SQLiteError",
+          code: "SQLITE_BUSY",
+        });
+      },
+      record,
+    });
+    const t = await relayed(store, f.bridge, stub, sessionId, { googleHistory: history });
+    try {
+      await primed(
+        t as unknown as Awaited<ReturnType<typeof turn>>,
+        new URL("http://127.0.0.3:9/"),
+      );
+      for (let attempt = 1; attempt <= attempts; attempt++) {
+        const before = reads;
+        const pending = t.safety.begin(`fetch-${attempt}`, "WebFetch", {
+          url: `http://127.0.0.3:9/tides${attempt === 1 ? "" : `?page=${attempt}`}`,
+        });
+        await raised(f, pending, `JUDGE_UNREADABLE_MARK_SENDS_NOTHING_${attempt}`);
+        // Each attempt is the judge's own failing read of the chat's marks.
+        expect(reads, `JUDGE_UNREADABLE_MARK_READ_AGAIN_${attempt}`).toBeGreaterThan(before);
+        f.answer({ behavior: "allow" });
+        await pending;
+      }
+      expect(stub.bodies, "JUDGE_UNREADABLE_MARK_NO_CALL").toEqual([]);
+      return sessionId;
+    } finally {
+      f.answer({ behavior: "deny", message: "Fixture cleanup" });
+      await t.stop();
+      store.close();
+    }
+  }
+
+  // #5612 item 27: the judge's read of the marks that throws keeps its cause for the chat, as the turn's own inference
+  // check keeps its (`model_request`): once per chat and read while that pair is among the most recent.
+  test("JUDGE_UNREADABLE_MARK_RECORDED", async () => {
+    const recorded: GovernanceEventInput<"google_mark_unreadable">[] = [];
+    // Two of the judge's attempts in the same chat, each failing to read its marks: one record (part C1's review F5).
+    const sessionId = await unreadableJudgeAttempts(2, (event) => {
+      recorded.push(event);
+    });
+    expect(
+      recorded.map((event) => [
+        event.kind,
+        event.payload.read,
+        event.payload.sessionId,
+        event.sessionId,
+        event.turnId,
+        event.actor,
+      ]),
+      "JUDGE_UNREADABLE_MARK_RECORDED_ONCE",
+    ).toEqual([
+      [
+        "google_mark_unreadable",
+        "extraction_judge",
+        sessionId,
+        sessionId,
+        "turn-ogygia",
+        "interactive",
+      ],
+    ]);
+    expect(recorded[0]!.payload, "JUDGE_UNREADABLE_MARK_CAUSE").toEqual({
+      read: "extraction_judge",
+      sessionId,
+      errorClass: "SQLiteError:SQLITE_BUSY",
+      message: "database is locked",
+    });
+    expect(
+      () => governanceEventRow({ ...recorded[0]!, model: null, profile: null }),
+      "JUDGE_UNREADABLE_MARK_VALID",
+    ).not.toThrow();
+  });
+
+  // A record that fails is tried again at the chat's next failing read, as the contract promises.
+  test("JUDGE_UNREADABLE_MARK_RETRIED_AFTER_A_FAILED_RECORD", async () => {
+    let tries = 0;
+    const recorded: GovernanceEventInput<"google_mark_unreadable">[] = [];
+    await unreadableJudgeAttempts(3, (event) => {
+      if (++tries === 1) return Promise.reject(new Error("The governance store is locked."));
+      recorded.push(event);
+    });
+    // The first record failed, the next failing read recorded again, and the one after it found it kept.
+    expect(
+      [tries, recorded.map((event) => event.payload.read)],
+      "JUDGE_UNREADABLE_MARK_RETRIED_AFTER_A_FAILED_RECORD",
+    ).toEqual([2, ["extraction_judge"]]);
+  });
+
+  // #5612 item 29: the owner's confirmation names the chat's model provider for its turns. The judge is a separate
+  // host-side call with its own provider and no card, so a chat whose turns are confirmed still sends it nothing.
+  test("JUDGE_REFUSED_IN_CONFIRMED_CHAT", async () => {
+    const store = db(),
+      f = fixture(),
+      stub = typesafe([{ choice: "benign", confidence: 0.99 }]);
+    const sessionId = conversation();
+    markChat(store, sessionId);
+    const claude = {
+      kind: "model" as const,
+      backend: "claude",
+      origin: "https://api.anthropic.com",
+      billing: "subscription" as const,
+      vendor: "anthropic" as const,
+    };
+    const confirmations = createGoogleTrainingConfirmations(store);
+    await confirmations.confirm({
+      id: "training-ogygia",
+      brainId: brain,
+      recipient: claude,
+      account: ACCOUNT,
+      principalId: "odysseus",
+      at: Date.parse("2026-07-12T09:00:00Z"),
+    });
+    const history = training.createGoogleHistoryAdmission({
+      gate: training.createGoogleTrainingGate({
+        store: confirmations,
+        brainId: brain,
+        principal: () => "owner",
+        now: () => Date.parse("2026-07-12T09:10:00Z"),
+      }),
+      accounts: (id) =>
+        (
+          store.query("SELECT account FROM google_chat_markers WHERE session_id = ?").all(id) as {
+            account: string;
+          }[]
+        ).map((row) => row.account),
+    });
+    // The fixture's bridge carries no Google turn, so the turn its relay's gate hands the host check names no
+    // recipient (part C1's review F6). Bind the confirmed one to that very turn, as a bridge's own Google turn names
+    // its relay's, and keep what the check answered it.
+    const confirmed = (turn: GoogleToolsTurn): GoogleToolsTurn => ({
+      ...turn,
+      trainingRecipient: () => claude,
+      trainingGeneration: () => 1,
+    });
+    const answered: [turnId: string, sessionId: string | null, refusal: unknown][] = [];
+    const host = {
+      ...history,
+      async admit(
+        turn: GoogleToolsTurn,
+        sessions: readonly string[],
+        wait?: Parameters<typeof history.admit>[2],
+      ) {
+        const refusal = await history.admit(confirmed(turn), sessions, wait);
+        answered.push([turn.turnId, turn.sessionId(), refusal]);
+        return refusal;
+      },
+      holds: (
+        turn: GoogleToolsTurn,
+        sessions: readonly string[],
+        recorded?: (line: Promise<void>) => void,
+      ) => history.holds(confirmed(turn), sessions, recorded),
+    };
+    const t = await relayed(store, f.bridge, stub, sessionId, { googleHistory: host });
+    const requests = new AbortController();
+    try {
+      // The turn's own model request, through the admission its relay was given: the chat's provider is confirmed.
+      const request = t.inference(
+        "POST",
+        new URL("https://api.anthropic.com/v1/messages"),
+        requests.signal,
+      );
+      await request.admit();
+      expect(answered, "CONFIRMED_CHAT_ADMITS_ITS_MODEL").toEqual([
+        ["turn-ogygia", sessionId, null],
+      ]);
+      await primed(
+        t as unknown as Awaited<ReturnType<typeof turn>>,
+        new URL("http://127.0.0.3:9/"),
+      );
+      await raised(
+        f,
+        t.safety.begin("fetch-1", "WebFetch", { url: "http://127.0.0.3:9/tides" }),
+        "JUDGE_REFUSED_IN_CONFIRMED_CHAT",
+      );
+      expect(stub.bodies, "JUDGE_REFUSED_IN_CONFIRMED_CHAT_NO_CALL").toEqual([]);
+    } finally {
+      requests.abort();
+      f.answer({ behavior: "deny", message: "Fixture cleanup" });
+      await t.stop();
+      store.close();
+    }
+  });
 });

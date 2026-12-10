@@ -50,6 +50,7 @@ interface SchemaProtocol {
   clientToolDenialSchema: P.ClientToolDenial;
   clientCancelSchema: P.ClientCancelRequest;
   clientSessionResumeSchema: P.ClientSessionResume;
+  clientApprovalResendSchema: P.ClientApprovalResend;
   clientAskUserResponseSchema: P.ClientAskUserResponse;
   clientAskUserCancelSchema: P.ClientAskUserCancel;
   clientAskUserListResponseSchema: P.ClientAskUserListResponse;

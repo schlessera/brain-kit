@@ -171,6 +171,8 @@ for (const mode of ["providers", "cli", "images"] as const) {
           "bytes",
           "costIsEstimate",
           "costUsd",
+          "grounding",
+          "interactionId",
           "model",
           "note",
           "output",

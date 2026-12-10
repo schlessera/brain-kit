@@ -22,7 +22,7 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { isWithin } from "@schlessera/brain-common/internal/safe-path";
 import {
-  kernelEnforcesPermissions,
+  rootBindBarrier,
   workerMaskCover,
   workerSystemPaths,
   type WorkerFilesystemReads,
@@ -238,9 +238,9 @@ export interface GoogleHomeCheckOptions extends WorkerFilesystemReads {
    * or is not the directory boot held open, is `home_created_after_boot`.
    * Either way no worker view covers it until the server restarts. A mask
    * not held open is `home_unresolvable`: nothing tells a replacement from it.
-   * An unreachable one behind a directory the launcher does not credit, where
-   * no mask is safe to lay, is `home_unverified_barrier` (#5612): every launch
-   * whose bind holds it refuses (`unverified_barrier`).
+   * An unreachable one with no directory the launcher credits on its path,
+   * where no mask is safe to lay, is `home_unverified_barrier` (#5612): the
+   * root bind that holds it refuses (`unverified_barrier`).
    */
   mask?: GoogleHomeMask;
 }
@@ -257,9 +257,10 @@ const RESTART = "so no worker view covers it. Restart the server.";
  * inside nor holding any area; a directory; mode 0700; owned by the host
  * user; and still the directory boot held open, masked for the server identity
  * and masked or unreachable for the separate worker identity, where
- * unreachable means behind a directory the launcher credits too: the check
- * agrees with every launch that holds the home (#5612). The answer names the
- * setting and the problem, never the path. It never throws.
+ * unreachable means behind a directory the launcher credits too, judged by
+ * the launcher's own search for a bind of `/` ({@link separation}): the check
+ * refuses wherever the root bind that holds the home refuses (#5612). The
+ * answer names the setting and the problem, never the path. It never throws.
  */
 export function checkGoogleHome(
   home: string | undefined,
@@ -406,15 +407,18 @@ function maskable(path: string, areas: readonly GoogleHomeArea[]): boolean {
  * unreachable too: laying it would refuse every launch. This says nothing
  * about maintenance running as the server, which needs an exact mask.
  *
- * The ancestor keeps that identity out only on a filesystem whose kernel
- * enforces its mode bits, by the rule the launcher credits a barrier with
- * (`kernelEnforcesPermissions`, `privateHomeMasks`, #5589): elsewhere the home
- * needs its mask, which the launcher widens to that ancestor, so boot never
- * leaves unmasked a home the launcher would not. Where that wider mask is not
- * safe to lay either ({@link maskable}), none is laid, and every launch whose
- * bind holds the home refuses instead (`unverified_barrier`); the home's check
- * refuses with it ({@link separation}, #5612). `reads` reads a directory's
- * filesystem, the host's own unless a test declares another.
+ * A directory on the home's path keeps that identity out only on a filesystem
+ * whose kernel enforces its mode bits, judged by the launcher's own search
+ * for a bind of `/` (`rootBindBarrier`, `privateHomeMasks`, #5589, #5612):
+ * one such directory anywhere on the path is enough, the highest or one
+ * below it. Without one the home needs its mask, which the launcher widens to
+ * that ancestor, so boot never leaves unmasked a home the launcher would not.
+ * Where that wider mask is not safe to lay either ({@link maskable}), none is
+ * laid, and every launch whose bind holds the home with such a directory
+ * between its root and the home, the root bind of a full view included,
+ * refuses instead (`unverified_barrier`); the home's check refuses with it
+ * ({@link separation}, #5612). `reads` reads a directory's filesystem, the
+ * host's own unless a test declares another.
  */
 function reachable(
   path: string,
@@ -427,10 +431,13 @@ function reachable(
 /**
  * What keeps the separate worker identity from `path`, by the rule
  * {@link reachable} states: `reachable` where it needs a mask; `behind` a
- * directory the launcher credits, or a cover the launcher would refuse; and
- * `unverified` behind a directory the launcher does not credit where the
- * mask widened to it is not safe to lay (#5612): no mask is laid, and every
- * launch whose bind holds the home refuses (`unverified_barrier`).
+ * directory the launcher credits, wherever it lies on the path, or a cover
+ * the launcher would refuse; and `unverified` where no directory the launcher
+ * credits keeps it out and the mask widened to the highest ancestor it cannot
+ * search is not safe to lay (#5612): no mask is laid, and the root bind that
+ * holds the home refuses (`unverified_barrier`). The barrier is the
+ * launcher's own search for a bind of `/` (`rootBindBarrier`), so a credited
+ * directory below an uncredited one counts as it does for the launcher.
  */
 function separation(
   path: string,
@@ -444,7 +451,7 @@ function separation(
     return "behind";
   }
   if (cover === path) return "reachable";
-  if (kernelEnforcesPermissions(cover, reads)) return "behind";
+  if (rootBindBarrier(path, reads) === "barrier") return "behind";
   return maskable(cover, areas) ? "reachable" : "unverified";
 }
 

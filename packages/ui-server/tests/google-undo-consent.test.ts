@@ -4,7 +4,8 @@
  * answered Allow once only for the undo's own request in flight, with the
  * same tool and arguments, once; Google's approval of a read only for a
  * precondition read of the undo's own target, once each, while the undo reads
- * its precondition. Everything else is declined. An answer is recorded as
+ * its precondition, and for a draft update's read-back of its own draft, once,
+ * while the undo runs (#5599). Everything else is declined. An answer is recorded as
  * given only once it is sent, and each request of an undo's read passes its
  * live checks as it leaves. The same answers against the fake MCP server are
  * in `google-undo.test.ts`.
@@ -12,7 +13,11 @@
  * Keyless and offline.
  */
 import { expect, test } from "bun:test";
-import type { McpApproval } from "@schlessera/brain-common/internal/google-mcp";
+import type {
+  GmailUndoTarget,
+  GoogleMcpClient,
+  McpApproval,
+} from "@schlessera/brain-common/internal/google-mcp";
 import type { GoogleError } from "@schlessera/brain-common/internal/google-operations";
 import type { GoogleCallAudit } from "../src/google/host.js";
 import type { GoogleReadApprovalAudit } from "../src/google/read-approvals.js";
@@ -22,6 +27,8 @@ import {
   googleUndoConfirmations,
   googleUndoRead,
   googleUndoReads,
+  namingTargetThreads,
+  openUndoReadBack,
   openUndoReads,
   unsentUndoRead,
 } from "../src/google/undo.js";
@@ -213,6 +220,128 @@ test("the undo's read approval answers only its own targets' precondition reads,
     ["undo", "ALLOW_ONCE", null],
     ["none", null, "not_undo_target"],
   ]);
+});
+
+test("while the undo runs, its read approval answers only a draft update's read-back of its own draft, once; a modify's undo answers none (#5599)", () => {
+  const choices = ["ALLOW_ONCE", "ALLOW_TOOL_ALWAYS", "DENY_ONCE"];
+  const draftRead = (draftId: string, messageFormat = "FULL_CONTENT"): McpApproval => ({
+    operation: "gmail.draft.get",
+    tool: "get_draft",
+    arguments: { draftId, messageFormat },
+    choices,
+  });
+  const draft: GmailUndoTarget = {
+    kind: "gmail.draft.restore",
+    draft_id: "r-ithaca-voyage",
+    created_by_brain_kit: true,
+    fingerprint: "loom",
+    snapshot: { to: [], cc: [], bcc: [], subject: "Ithaca", body: "The ship is ready." },
+  };
+  const reads = googleUndoReads(),
+    audit: GoogleReadApprovalAudit[] = [];
+  reads.live = () => null;
+  openUndoReadBack(reads, draft);
+  for (const [name, request] of [
+    ["another draft", draftRead("r-sparta-voyage")],
+    ["its draft in another format", draftRead("r-ithaca-voyage", "MINIMAL")],
+    [
+      "its thread",
+      {
+        operation: "gmail.thread.get",
+        tool: "get_thread",
+        arguments: { threadId: "ithaca-loom-thread", messageFormat: "MINIMAL" },
+        choices,
+      } as McpApproval,
+    ],
+    [
+      "a message",
+      {
+        operation: "gmail.message.get",
+        tool: "get_message",
+        arguments: { messageId: HALL, messageFormat: "MINIMAL" },
+        choices,
+      } as McpApproval,
+    ],
+  ] as const)
+    expect(
+      answerUndoRead(reads, request, audit, googleUndoRead()),
+      `UNDO_READBACK_OTHER_DECLINED ${name}`,
+    ).toBeNull();
+  expect(
+    answerUndoRead(reads, draftRead("r-ithaca-voyage"), audit, googleUndoRead()),
+    "UNDO_READBACK_OWN_ALLOWED",
+  ).toBe("ALLOW_ONCE");
+  expect(
+    answerUndoRead(reads, draftRead("r-ithaca-voyage"), audit, googleUndoRead()),
+    "UNDO_READBACK_ONCE",
+  ).toBeNull();
+  // A modify's undo reads nothing while it runs: its own message's precondition read is not approvable then.
+  const modify = googleUndoReads();
+  modify.live = () => null;
+  openUndoReadBack(modify, {
+    kind: "gmail.modify",
+    changes: [{ message_id: HALL, add_label_ids: ["INBOX"], remove_label_ids: [] }],
+  });
+  expect(
+    answerUndoRead(
+      modify,
+      {
+        operation: "gmail.message.get",
+        tool: "get_message",
+        arguments: { messageId: HALL, messageFormat: "MINIMAL" },
+        choices,
+      },
+      audit,
+      googleUndoRead(),
+    ),
+    "UNDO_RUNNING_MODIFY_APPROVES_NONE",
+  ).toBeNull();
+  expect(
+    audit.map((entry) => entry.reason),
+    "UNDO_READBACK_ANSWERS_AUDITED",
+  ).toEqual([
+    ...Array.from({ length: 4 }, () => "not_undo_target"),
+    null,
+    "not_undo_target",
+    "not_undo_target",
+  ]);
+});
+
+test("a draft's read names its thread approvable while the precondition is read, never while the undo runs (#5599)", async () => {
+  const draft: GmailUndoTarget = {
+    kind: "gmail.draft.restore",
+    draft_id: "r-ithaca-voyage",
+    created_by_brain_kit: true,
+    fingerprint: "loom",
+    snapshot: { to: [], cc: [], bcc: [], subject: "Ithaca", body: "The ship is ready." },
+  };
+  const client = {
+    start: async () => ({ ok: true }),
+    write: async () => ({ ok: true }),
+    execute: async () => ({
+      ok: true,
+      value: { id: "r-ithaca-voyage", threadId: "ithaca-loom-thread" },
+    }),
+  } as unknown as GoogleMcpClient;
+  const threadRead: McpApproval = {
+    operation: "gmail.thread.get",
+    tool: "get_thread",
+    arguments: { threadId: "ithaca-loom-thread", messageFormat: "MINIMAL" },
+    choices: ["ALLOW_ONCE", "DENY_ONCE"],
+  };
+  const approvable = async (open: typeof openUndoReads) => {
+    const reads = googleUndoReads(),
+      audit: GoogleReadApprovalAudit[] = [];
+    reads.live = () => null;
+    open(reads, draft);
+    await namingTargetThreads(client, reads, draft, true).execute("gmail.draft.get", {
+      draftId: "r-ithaca-voyage",
+      messageFormat: "FULL_CONTENT",
+    });
+    return answerUndoRead(reads, threadRead, audit, googleUndoRead());
+  };
+  expect(await approvable(openUndoReads), "UNDO_PRECONDITION_NAMES_THREAD").toBe("ALLOW_ONCE");
+  expect(await approvable(openUndoReadBack), "UNDO_READBACK_NAMES_NO_THREAD").toBeNull();
 });
 
 test("each request of an undo's read passes its live checks as it leaves, and an approval answer is recorded only once it is sent", () => {

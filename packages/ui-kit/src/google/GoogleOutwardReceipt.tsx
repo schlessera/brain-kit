@@ -52,7 +52,8 @@ export function GoogleOutwardReceipt({
   const words = googleOperationWords(operation);
   return (
     <>
-      <span data-google-outward-row="">
+      {/* Where focus goes when the receipt's Undo line leaves under it (`GoogleUndoControl`): made a focus target only then. */}
+      <span data-google-outward-row="" data-google-row-words="">
         {words.text}
         {words.mono !== undefined ? (
           <>

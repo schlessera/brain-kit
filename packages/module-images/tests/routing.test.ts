@@ -3,7 +3,8 @@ import { describe, expect, test } from "bun:test";
 import { route } from "../src/routing";
 import { availableModels } from "../src/providers/index";
 import { configSchema } from "../src/module";
-import type { ImageInput, ModelCapabilities } from "../src/types";
+import type { ImageInput, ImageRequest, ModelCapabilities } from "../src/types";
+import { png, rgbaMask } from "./image-bytes";
 
 const cfg = configSchema.parse({});
 const ALL = availableModels(cfg, { OPENAI_API_KEY: "x", GEMINI_API_KEY: "y" } as NodeJS.ProcessEnv);
@@ -62,14 +63,17 @@ describe("availability", () => {
 });
 
 describe("hard capability rules", () => {
-  test("a mask forces OpenAI", () => {
+  test("a mask on a base Nano Banana 3 cannot read goes to OpenAI", () => {
     const d = route({ request: { prompt: "x", mask: img(), references: [img()] }, available: ALL });
     expect(d.kind).toBe("resolved");
     expect((d as { model: ModelCapabilities }).model.provider).toBe("openai");
   });
 
-  test("a mask with only Gemini available is impossible, and says why", () => {
-    const d = route({ request: { prompt: "x", mask: img() }, available: GEMINI_ONLY });
+  test("a mask with only the Gemini models without masks is impossible, and says why", () => {
+    const d = route({
+      request: { prompt: "x", mask: img(), references: [img()] },
+      available: GEMINI_ONLY.filter((m) => m.id !== NB3),
+    });
     expect(d.kind).toBe("impossible");
     expect((d as { reason: string }).reason).toMatch(/no mask concept/i);
   });
@@ -487,22 +491,24 @@ test("a key the host withholds but relays keeps its provider's models available 
 });
 
 describe("markup layer (#3785)", () => {
-  test("markup with both providers routes to OpenAI and says why", () => {
-    const d = picked(
-      route({ request: { prompt: "x", markup: img(), references: [img()] }, available: ALL }),
-    );
-    expect(d.model.provider).toBe("openai");
-    expect(d.model.id).toBe(SUNBURST);
+  test("markup with both providers routes to Nano Banana 3 (#5787), with OpenAI alone to Sunburst", () => {
+    const marked = { prompt: "x", markup: img(), references: [img()] };
+    const d = picked(route({ request: marked, available: ALL }));
+    expect(d.model.id, "ROUTE_MARKUP_NB3").toBe(NB3);
     expect(d.reason).toMatch(/markup/);
+    expect(picked(route({ request: marked, available: OPENAI_ONLY })).model.id).toBe(SUNBURST);
+    expect(picked(route({ request: marked, available: ALL, pinnedModel: SUNBURST })).model.id).toBe(
+      SUNBURST,
+    );
   });
 
-  test("markup with only Gemini is impossible", () => {
+  test("markup with only the Gemini models that take none is impossible", () => {
     const d = route({
       request: { prompt: "x", markup: img(), references: [img()] },
-      available: GEMINI_ONLY,
+      available: GEMINI_ONLY.filter((m) => m.id !== NB3),
     });
     expect(d.kind).toBe("impossible");
-    expect((d as { reason: string }).reason).toContain("OPENAI_API_KEY");
+    expect((d as { reason: string }).reason).toContain("gemini-nano-banana-3");
   });
 
   test("markup without a reference, or with a mask, is impossible", () => {
@@ -517,8 +523,9 @@ describe("markup layer (#3785)", () => {
     ).toBe("impossible");
   });
 
-  test("every OpenAI model takes markup and no Gemini model does", () => {
-    for (const m of ALL) expect(m.markupGuidance).toBe(m.provider === "openai");
+  test("every OpenAI model and Nano Banana 3 take markup; no other Gemini model does", () => {
+    for (const m of ALL)
+      expect(m.markupGuidance, m.id).toBe(m.provider === "openai" || m.id === NB3);
   });
 });
 
@@ -540,13 +547,11 @@ describe("Nano Banana 3 is the default (#5779)", () => {
       picked(route({ request: { prompt: "x", format: "png" }, available: ALL })).model.id,
     ).toBe(NB3);
     const openAiOnly: [string, Parameters<typeof route>[0]][] = [
-      ["a mask", { request: { prompt: "x", mask: img(), references: [img()] }, available: ALL }],
       [
-        "a markup layer",
-        { request: { prompt: "x", markup: img(), references: [img()] }, available: ALL },
+        "a mask on a base it cannot read",
+        { request: { prompt: "x", mask: img(), references: [img()] }, available: ALL },
       ],
       ["GIF", { request: { prompt: "x", format: "gif" }, available: ALL }],
-      ["SVG", { request: { prompt: "x", format: "svg" }, available: ALL }],
       ["WebP", { request: { prompt: "x", format: "webp" }, available: ALL }],
       [
         "transparent WebP",
@@ -654,5 +659,258 @@ describe("8K and Nano Banana 3's extra aspect ratios (#5781)", () => {
     expect(
       picked(route({ request: { prompt: "x", aspect: "21:9" }, available: OPENAI_ONLY })).model.id,
     ).toBe(SUNBURST);
+  });
+});
+
+describe("--thinking is a Gemini setting each model takes its own levels of (#5783)", () => {
+  const reason = (d: ReturnType<typeof route>) => {
+    expect(d.kind).toBe("impossible");
+    return (d as { reason: string }).reason;
+  };
+
+  test("a stated level stays on Nano Banana 3, and medium narrows to it alone", () => {
+    for (const thinking of ["minimal", "medium", "high"] as const) {
+      expect(
+        picked(route({ request: { prompt: "x", thinking }, available: ALL })).model.id,
+        `ROUTE_THINKING_${thinking}`,
+      ).toBe(NB3);
+    }
+    // Without Nano Banana 3, minimal and high fall to the Flash fallback,
+    // never to OpenAI or to Pro, which list no levels.
+    expect(
+      picked(route({ request: { prompt: "x", thinking: "high" }, available: allBut(NB3) })).model
+        .id,
+    ).toBe("gemini-3.1-flash-image");
+    expect(
+      reason(route({ request: { prompt: "x", thinking: "medium" }, available: allBut(NB3) })),
+    ).toContain("--thinking medium is a Gemini setting");
+  });
+
+  test("a pin to a model without the level is refused and names one that has it", () => {
+    const flash = reason(
+      route({
+        request: { prompt: "x", thinking: "medium" },
+        available: ALL,
+        pinnedModel: "gemini-3.1-flash-image",
+      }),
+    );
+    expect(flash, "ROUTE_THINKING_PIN_REFUSED").toContain("gemini-3.1-flash-image does not");
+    expect(flash).toContain(NB3);
+    expect(
+      reason(
+        route({
+          request: { prompt: "x", thinking: "high" },
+          available: ALL,
+          pinnedModel: "gemini-3-pro-image",
+        }),
+      ),
+    ).toContain("gemini-3-pro-image does not");
+    expect(
+      reason(
+        route({
+          request: { prompt: "x", thinking: "high" },
+          available: ALL,
+          pinnedModel: SUNBURST,
+        }),
+      ),
+    ).toContain(`${SUNBURST} does not`);
+  });
+
+  test("without a Gemini key it is refused and says which key unlocks it", () => {
+    expect(
+      reason(route({ request: { prompt: "x", thinking: "minimal" }, available: OPENAI_ONLY })),
+    ).toContain("gemini-nano-banana-3 (set GEMINI_API_KEY)");
+  });
+
+  test("unset, routing is unchanged", () => {
+    expect(picked(route({ request: { prompt: "x" }, available: ALL })).model.id).toBe(NB3);
+  });
+});
+
+describe("SVG: layered on Nano Banana 3, static on GPT Image 2.6 (#5784)", () => {
+  const reason = (d: ReturnType<typeof route>) => {
+    expect(d.kind).toBe("impossible");
+    return (d as { reason: string }).reason;
+  };
+
+  test("with both keys or Gemini alone it goes to Nano Banana 3; with OpenAI alone, to Sunburst", () => {
+    const svg = { prompt: "x", format: "svg" } as const;
+    expect(picked(route({ request: svg, available: ALL })).model.id, "ROUTE_SVG_NB3").toBe(NB3);
+    expect(picked(route({ request: svg, available: GEMINI_ONLY })).model.id).toBe(NB3);
+    expect(picked(route({ request: svg, available: OPENAI_ONLY })).model.id).toBe(SUNBURST);
+    expect(picked(route({ request: svg, available: ALL, pinnedModel: SUNBURST })).model.id).toBe(
+      SUNBURST,
+    );
+  });
+
+  test("an SVG from a reference narrows to Nano Banana 3, and a GPT Image pin is refused", () => {
+    const fromRef: ImageRequest = { prompt: "x", format: "svg", references: [img()] };
+    expect(picked(route({ request: fromRef, available: ALL })).model.id, "ROUTE_SVG_REF").toBe(NB3);
+    expect(reason(route({ request: fromRef, available: ALL, pinnedModel: SUNBURST }))).toContain(
+      `${SUNBURST} authors SVG on new images only`,
+    );
+    expect(reason(route({ request: fromRef, available: OPENAI_ONLY }))).toContain("GEMINI_API_KEY");
+  });
+
+  test("a mask or transparency with SVG is refused on every model", () => {
+    expect(
+      reason(
+        route({
+          request: { prompt: "x", format: "svg", mask: img(), references: [img()] },
+          available: ALL,
+        }),
+      ),
+    ).toContain("SVG takes no mask");
+    expect(
+      reason(route({ request: { prompt: "x", format: "svg", transparent: true }, available: ALL })),
+    ).toContain("not SVG");
+  });
+
+  test("a Gemini model without SVG is refused, naming the ones with it", () => {
+    expect(
+      reason(
+        route({
+          request: { prompt: "x", format: "svg" },
+          available: ALL,
+          pinnedModel: "gemini-3.1-flash-image",
+        }),
+      ),
+    ).toContain("SVG comes from Nano Banana 3 (layered) or GPT Image 2.6 (static)");
+  });
+});
+
+describe("hard masks on Nano Banana 3 (#5786)", () => {
+  const base = (w: number, h: number): ImageInput => ({
+    data: png(w, h),
+    mime: "image/png",
+    label: "photos/ithaca.png",
+  });
+  const mask = (w: number, h: number): ImageInput => ({
+    data: rgbaMask(w, h, (x) => x < 10),
+    mime: "image/png",
+    label: "photos/ithaca-mask.png",
+  });
+  const reason = (d: ReturnType<typeof route>) => {
+    expect(d.kind).toBe("impossible");
+    return (d as { reason: string }).reason;
+  };
+
+  test("with both keys, a mask on a base it can edit goes to Nano Banana 3", () => {
+    const d = picked(
+      route({
+        request: { prompt: "x", references: [base(512, 512)], mask: mask(512, 512) },
+        available: ALL,
+      }),
+    );
+    expect(d.model.id, "ROUTE_MASK_NB3").toBe(NB3);
+    expect(d.reason).toContain("hard mask");
+    expect(
+      picked(
+        route({
+          request: { prompt: "x", references: [base(512, 512)], mask: mask(512, 512) },
+          available: GEMINI_ONLY,
+        }),
+      ).model.id,
+    ).toBe(NB3);
+  });
+
+  test("a base Nano Banana 3 cannot edit stays on OpenAI, and is refused with only Gemini", () => {
+    const small = { prompt: "x", references: [base(256, 256)], mask: mask(256, 256) };
+    expect(
+      picked(route({ request: small, available: ALL })).model.id,
+      "ROUTE_MASK_SMALL_OPENAI",
+    ).toBe(SUNBURST);
+    expect(reason(route({ request: small, available: GEMINI_ONLY }))).toMatch(
+      /is 256x256; Nano Banana 3 edits under a mask only between 512x512 and 2048x2048.*OPENAI_API_KEY/,
+    );
+    expect(reason(route({ request: small, available: ALL, pinnedModel: NB3 }))).toContain(
+      "Pin an OpenAI GPT Image model instead",
+    );
+  });
+
+  test("a mask pinned to GPT Image stays there", () => {
+    const d = picked(
+      route({
+        request: { prompt: "x", references: [base(512, 512)], mask: mask(512, 512) },
+        available: ALL,
+        pinnedModel: SUNBURST,
+      }),
+    );
+    expect(d.model.id).toBe(SUNBURST);
+  });
+});
+
+describe("--keep and --continue stay on Gemini (#5788)", () => {
+  const reason = (d: ReturnType<typeof route>) => {
+    expect(d.kind).toBe("impossible");
+    return (d as { reason: string }).reason;
+  };
+
+  test("a kept or continued request goes to Nano Banana 3 with both keys", () => {
+    for (const request of [
+      { prompt: "x", keep: true },
+      { prompt: "x", continueFrom: "v1_a" },
+    ]) {
+      expect(picked(route({ request, available: ALL })).model.id, "ROUTE_CONTINUE_GEMINI").toBe(
+        NB3,
+      );
+    }
+  });
+
+  test("without a Gemini model, or with SVG, it is refused", () => {
+    expect(
+      reason(route({ request: { prompt: "x", continueFrom: "v1_a" }, available: OPENAI_ONLY })),
+    ).toContain("GEMINI_API_KEY");
+    expect(
+      reason(
+        route({ request: { prompt: "x", keep: true }, available: ALL, pinnedModel: SUNBURST }),
+      ),
+    ).toContain(`--keep keeps a Gemini interaction`);
+    expect(
+      reason(route({ request: { prompt: "x", format: "svg", keep: true }, available: ALL })),
+    ).toContain("single-turn");
+  });
+});
+
+describe("--search narrows to the models with Google Search grounding (#5789)", () => {
+  const reason = (d: ReturnType<typeof route>) => {
+    expect(d.kind).toBe("impossible");
+    return (d as { reason: string }).reason;
+  };
+
+  test("it stays on Nano Banana 3, falls to Flash without it, and never reaches Lite or OpenAI", () => {
+    expect(
+      picked(route({ request: { prompt: "x", search: true }, available: ALL })).model.id,
+      "ROUTE_SEARCH_NB3",
+    ).toBe(NB3);
+    expect(
+      picked(route({ request: { prompt: "x", search: true }, available: allBut(NB3) })).model.id,
+    ).toBe("gemini-3.1-flash-image");
+    expect(
+      reason(
+        route({
+          request: { prompt: "x", search: true },
+          available: ALL,
+          pinnedModel: "gemini-3.1-flash-lite-image",
+        }),
+      ),
+    ).toContain("gemini-3.1-flash-lite-image does not");
+    expect(
+      reason(route({ request: { prompt: "x", search: true }, available: OPENAI_ONLY })),
+    ).toContain("GEMINI_API_KEY");
+    expect(
+      reason(route({ request: { prompt: "x", search: true, format: "svg" }, available: ALL })),
+    ).toContain("takes no Google Search grounding");
+  });
+
+  test("each model's search types match Google's guide", () => {
+    const types = Object.fromEntries(ALL.map((m) => [m.id, m.searchTypes]));
+    expect(types).toMatchObject({
+      [NB3]: ["web_search", "image_search"],
+      "gemini-3.1-flash-image": ["web_search", "image_search"],
+      "gemini-3-pro-image": ["web_search"],
+      "gemini-3.1-flash-lite-image": [],
+      [SUNBURST]: [],
+    });
   });
 });
