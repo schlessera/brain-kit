@@ -815,6 +815,7 @@ signatures (every public export and the types it is made of)
                     reason: z.ZodNullable<z.ZodString>;
                     tool: z.ZodString;
                 }, z.core.$strict>>>;
+                corrects: z.ZodOptional<z.ZodLiteral<"approvals">>;
                 decision: z.ZodOptional<z.ZodEnum<{
                     allowed: "allowed";
                     approved: "approved";
@@ -3034,9 +3035,12 @@ signatures (every public export and the types it is made of)
   createGeminiConversationProvider (packages/ui-server/src/voice/gemini-conversation.ts)
     export function createGeminiConversationProvider(apiKey: string): LiveConversationProvider;
   createGoogleReadGrants (packages/ui-server/src/google/read-grants.ts)
-    export function createGoogleReadGrants(db: Database, writer?: SqliteWriter, report?: (message: string) => void): {
+    export function createGoogleReadGrants(db: Database, writer?: SqliteWriter, report?: (message: string) => void, options?: {
+        withheldRetryMs?: number;
+    }): {
         answers(sessionId: string): GoogleReadAnswered[];
         clearOldEpochs: (epoch: string) => Promise<void>;
+        close(): void;
         discardAnswer: (sessionId: string, answerId: string) => Promise<void>;
         end: (sessionId: string, principalId: string, brainId: string, grantId: string) => Promise<boolean>;
         grant: (c: GoogleReadGrantContext, operation: Operation, grantId: string) => Promise<void>;

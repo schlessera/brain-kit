@@ -65,8 +65,12 @@ interface GoogleReadAnswerPending {
   check(): GoogleError | null;
   /** The request carrying the answer left: the answer is recorded as sent. */
   sent(): void;
-  /** The request carrying the answer did not leave, for `cause`: the answer is recorded withheld. */
-  withhold(cause: GoogleError): void;
+  /**
+   * The request carrying the answer did not leave, for `cause`: the answer is recorded withheld, on its stored item
+   * too. `fenced`: the disconnect fence took the read's own call (#5604 item 15), so its item is marked but not sent
+   * again; the purge is emptying the chat's store or deleting the chat.
+   */
+  withhold(cause: GoogleError, fenced?: boolean): void;
 }
 
 /**
@@ -597,12 +601,12 @@ export function createGoogleReadApprovals(options: {
       /**
        * The chosen answer is recorded in the audit as its request leaves, after its final admission: `stable()` as it
        * reads then (#5612 item 15). Without a continuation nothing reports the request, so it is recorded now.
-       * `withheld` adds what else a withheld answer records.
+       * `withheld` adds what else a withheld answer records, told whether the fence took the read's call.
        */
       const sending = (
         kind: GoogleReadApprovalAudit["answeredBy"],
         choice: string,
-        withheld?: (cause: GoogleError) => void,
+        withheld?: (cause: GoogleError, fenced: boolean) => void,
       ) => {
         const sent = () => {
           entry.answeredBy = kind;
@@ -613,10 +617,10 @@ export function createGoogleReadApprovals(options: {
         continuation.served({
           check: () => (stable() ? null : ANSWER_STALE),
           sent,
-          withhold: (cause) => {
+          withhold: (cause, fenced) => {
             entry.answeredBy = kind;
             unsent(cause);
-            withheld?.(cause);
+            withheld?.(cause, fenced === true);
           },
         });
       };
@@ -715,14 +719,17 @@ export function createGoogleReadApprovals(options: {
         if (write?.phase === "prepare") write.answered.add(writeReadKey(request));
         // Shown as answered, then its request never left (#5576), or its final admission refused it (#5612 item 15):
         // the item is marked withheld, with its cause, in memory at once and then on its row, and sent again under its
-        // id, so no record of it still reads as answered.
+        // id, so no record of it still reads as answered. Once the fence took the read's call (#5604 item 15) it is
+        // marked all the same, so a chat the owner keeps replays it withheld and a purged one's row stays gone, but
+        // nothing more of the call is sent to the chat.
         const store = storage.store,
           served = answer;
-        sending(answeredBy.kind, "ALLOW_ONCE", (cause) => {
+        sending(answeredBy.kind, "ALLOW_ONCE", (cause, fenced) => {
           const withheld = { reason: withheldReason(cause) };
           store.withholdAnswer(served.sessionId, served.id, withheld).catch(() => {
             /* Reported by the store; marked in memory. */
           });
+          if (fenced) return;
           try {
             storage.answered({ ...served, withheld });
           } catch {

@@ -1855,16 +1855,20 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         // A fresh occurrence the store did not keep (a restricted turn's lost record) is no record: the content is withheld.
         if (!recorded) throw new Error("The google_result taint was not recorded.");
       },
-      audit: async (scope, event) => {
-        await activity.governanceWrites.record({
-          kind: "google_call",
-          payload: event,
-          sessionId: scope.sessionId,
-          turnId: scope.turnId,
-          actor: scope.actor,
-          model: null,
-          profile: null,
-        });
+      // The line names its generation: the store refuses it once a disconnect's purge fenced it (#5604 review F1).
+      audit: async (scope, event, generation) => {
+        await activity.governanceWrites.record(
+          {
+            kind: "google_call",
+            payload: event,
+            sessionId: scope.sessionId,
+            turnId: scope.turnId,
+            actor: scope.actor,
+            model: null,
+            profile: null,
+          },
+          { generation },
+        );
       },
       // A disconnect withdraws the Google cards its cancelled calls still wait on (#5124).
       withdrawCard: (toolUseId, reason) =>
@@ -1876,7 +1880,11 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         ),
       report: (message) => brainLog.emit({ severityText: "WARN", body: message }),
     });
-    disposal.own("google-tools", () => googleTools.close?.());
+    disposal.own("google-tools", () => {
+      googleTools.close?.();
+      // The read grants stop writing withheld marks again (#5604 item 10) before the writer closes.
+      googleReadGrants.close();
+    });
     // The one check before any model receives a chat's history (#5547): the Google results it already holds reach a
     // turn's recipient only under a confirmation for each account its marker names; a refusal is audited like a call's.
     const googleHistory = createGoogleHistoryAdmission({

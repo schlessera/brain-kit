@@ -42,6 +42,7 @@ import {
   googleWriteReads,
 } from "../src/google/read-approvals.js";
 import { createGoogleReadGrantRoutes } from "../src/routes/google-read-grants.js";
+import { createGoogleDisconnectStore } from "../src/google/disconnect-store.js";
 import {
   HALL,
   HALL_REPLY,
@@ -549,6 +550,66 @@ for (const [what, fail, reason] of NEVER_LEFT)
     expect(h.audits[1]?.approvals, "NEVER_LEFT_AUDIT").toEqual([
       { tool: "get_thread", answeredBy: "grant", choice: null, reason, withheld: true },
     ]);
+  });
+
+/**
+ * What the disconnect does to the chat while the fence takes a granted read's call (#5604 item 15): the owner keeps
+ * the chat, whose answers stay, or the purge empties its answers before the withheld mark is written.
+ */
+const FENCED_CHAT: Array<["kept" | "purged", (h: ReturnType<typeof harness>) => void]> = [
+  ["kept", () => {}],
+  ["purged", (h) => void createGoogleDisconnectStore(h.db).purge("google_read_answers", [], null)],
+];
+for (const [chat, purge] of FENCED_CHAT)
+  test(`google answer a session grant chose, whose call the disconnect fence takes before its request leaves, sends no frame and is marked withheld on its row in a ${chat} chat (#5604 item 15)`, async () => {
+    const h = harness();
+    h.decide(async () => ({
+      behavior: "allow",
+      updatedInput: { choice: "ALLOW_ONCE" },
+      forSession: true,
+    }));
+    expect(await h.read(), "FENCED_GRANT_FIRST").toMatchObject({ ok: true });
+    // The grant answers the next read, its item is shown, and the fence takes the call while its request waits for its token.
+    let fenced: Promise<void> | undefined;
+    h.state.onToken = () => {
+      if (h.events.length === 1) {
+        h.state.onToken = undefined;
+        fenced = h.tools.fence();
+        purge(h);
+      }
+    };
+    const result = await h.read();
+    await fenced;
+    expect(fenced, "the fence went up while the answer's request waited").toBeDefined();
+    expect(result, `FENCED_GRANT_DISCONNECTED ${chat}`).toMatchObject({
+      ok: false,
+      error: { code: "unavailable", reason: "disconnected" },
+    });
+    expect(h.answers(), `FENCED_GRANT_ONLY_CARD_ANSWER_SENT ${chat}`).toHaveLength(1);
+    const shown = h.events[0]!;
+    expect(shown, `FENCED_GRANT_ITEM_SHOWN_FIRST ${chat}`).toMatchObject({
+      answeredBy: { kind: "grant" },
+    });
+    // Once the fence took the call, nothing more of it is sent to the chat.
+    expect(h.deliveries, `FENCED_GRANT_NO_WITHHELD_FRAME ${chat}`).toEqual([shown]);
+    const rows = h.db
+      .query(
+        "SELECT json_extract(answer_json,'$.withheld.reason') AS reason FROM google_read_answers",
+      )
+      .all();
+    if (chat === "kept") {
+      // Its row is marked, so the chat the owner keeps replays the item withheld, never as an answer that went.
+      expect(rows, "FENCED_GRANT_ROW_MARKED").toEqual([{ reason: "cancelled" }]);
+      expect(h.store.answers("session-ithaca"), "FENCED_GRANT_KEPT_CHAT_REPLAYS_WITHHELD").toEqual([
+        { ...shown, withheld: { reason: "cancelled" } },
+      ]);
+    } else {
+      // The mark finds no row to write: it recreates nothing the purge emptied.
+      expect(rows, "FENCED_GRANT_PURGED_ROW_STAYS_GONE").toEqual([]);
+      expect(h.store.answers("session-ithaca"), "FENCED_GRANT_PURGED_CHAT_REPLAYS_NOTHING").toEqual(
+        [],
+      );
+    }
   });
 
 /**

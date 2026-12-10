@@ -27,6 +27,7 @@ import type {
 import type { GoogleToolCall } from "@schlessera/brain-ui-sdk/tool-contracts";
 import type { PermissionDecision } from "@schlessera/brain-ui-sdk/server";
 import { Hono } from "hono";
+import { until } from "../../../tests/helpers/until";
 import { createUiDb } from "../src/db/client.js";
 import { createPrincipal } from "../src/db/principals.js";
 import { createGoogleAllowances } from "../src/google/allowances.js";
@@ -1774,4 +1775,112 @@ test("an owner's undo the fence takes is waited for, and writes no google_call l
   expect(result, "UNDO_PURGED_ANSWER").toMatchObject({ ok: false });
   expect(f.audits.length, "UNDO_NO_LINE_AFTER_PURGE").toBe(lines);
   expect(f.fake.requests.length, "UNDO_PURGED_SENDS_NOTHING").toBe(requests);
+});
+
+// ------------------------------------------------------------------ #5604 item 20: a fenced undo writes nothing more to its claim
+
+/** A fixture whose claim and undo writes are counted, and whose claim can be held while a test raises the fence. */
+function claimWatched() {
+  const held = Promise.withResolvers<void>(),
+    entered = Promise.withResolvers<void>();
+  const watch = { hold: false, releases: 0, settles: 0 };
+  const f = fixture("allow", undefined, undefined, (state) => ({
+    ...state,
+    claimInverseUndo: async (...args: Parameters<State["claimInverseUndo"]>) => {
+      if (watch.hold) {
+        entered.resolve();
+        await held.promise;
+      }
+      return state.claimInverseUndo(...args);
+    },
+    releaseInverseUndo: async (...args: Parameters<State["releaseInverseUndo"]>) => {
+      watch.releases++;
+      return state.releaseInverseUndo(...args);
+    },
+    settleInverseUndo: async (...args: Parameters<State["settleInverseUndo"]>) => {
+      watch.settles++;
+      return state.settleInverseUndo(...args);
+    },
+  }));
+  return { f, watch, held, entered };
+}
+
+test("the disconnect waits for an owner's undo its fence takes, so the undo's release of its claim lands before the purge (#5604 item 20)", async () => {
+  const { f, watch, held, entered } = claimWatched();
+  const id = await archive(f, [HALL]);
+  watch.hold = true;
+  const answer = f.run(id);
+  await entered.promise;
+  // The fence's drain is what the disconnect awaits before it purges (`confirm`, `./disconnect.ts`).
+  let releasesAtDrain = -1;
+  const fenced = f.host.fence().then(() => {
+    releasesAtDrain = watch.releases;
+  });
+  await Bun.sleep(20);
+  expect(releasesAtDrain, "UNDO_DRAIN_WAITS_FOR_THE_UNDO_CONTROL").toBe(-1);
+  held.resolve();
+  expect(await answer, "UNDO_DRAINED_DISCONNECTED").toMatchObject({
+    ok: false,
+    error: { code: "unavailable", reason: "disconnected" },
+  });
+  await fenced;
+  expect(releasesAtDrain, "UNDO_RELEASE_LANDS_BEFORE_THE_DRAIN_ENDS").toBe(1);
+  expect(
+    inverses(f.db).find((row) => row.inverse_id === id)?.state,
+    "UNDO_RELEASED_BEFORE_THE_PURGE",
+  ).toBe("confirmed");
+});
+
+test("an owner's undo still running when the purge began writes no release to its claim, now or on a retry: the purge removes it, and host start would confirm it again (#5604 item 20)", async () => {
+  const { f, watch, held, entered } = claimWatched();
+  const id = await archive(f, [HALL]);
+  const requests = f.fake.requests.length;
+  watch.hold = true;
+  const answer = f.run(id);
+  await entered.promise;
+  // Past the drain bound: the disconnect purges while the undo's claim is still on its way; the claim then lands.
+  const fenced = f.host.fence();
+  f.host.purge();
+  held.resolve();
+  const result = await answer;
+  await fenced;
+  expect(result, "PURGED_UNDO_DISCONNECTED").toMatchObject({
+    ok: false,
+    error: { code: "unavailable", reason: "disconnected" },
+  });
+  expect(f.fake.requests.length, "PURGED_UNDO_SENDS_NOTHING").toBe(requests);
+  await Bun.sleep(20);
+  expect(watch.releases, "PURGED_UNDO_WRITES_NO_RELEASE").toBe(0);
+  expect(
+    inverses(f.db).find((row) => row.inverse_id === id)?.state,
+    "PURGED_UNDO_CLAIM_LEFT_FOR_THE_PURGE",
+  ).toBe("undoing");
+  // Were the purge to fail, host start settles the claim by itself: it never reached its request, so it is offered again.
+  await f.state.settleInterruptedInversesAtHostStart();
+  expect(
+    inverses(f.db).find((row) => row.inverse_id === id)?.state,
+    "PURGED_UNDO_HOST_START_RECOVERS",
+  ).toBe("confirmed");
+});
+
+test("an owner's undo whose write left and that the purge began behind settles nothing: its claim stays for the purge, and host start would mark it unknown (#5604 item 20)", async () => {
+  const { f, watch } = claimWatched();
+  const id = await archive(f, [HALL]);
+  // The disconnect arrives while Google holds the undo's write: the write has left, and its answer never arrives.
+  const writes = f.writes().length;
+  f.mailbox.script("update_message_labels", { wait: new Promise<void>(() => {}) });
+  const pending = f.run(id);
+  await until(() => f.writes().length > writes, "the undo's write");
+  const fenced = f.host.fence();
+  f.host.purge();
+  const result = await pending;
+  await fenced;
+  expect(f.writes().length, "PURGED_UNDO_WRITE_LEFT_CONTROL").toBe(writes + 1);
+  expect(result, "PURGED_UNDO_AFTER_WRITE_ANSWERS").toMatchObject({ ok: false });
+  await Bun.sleep(20);
+  expect([watch.releases, watch.settles], "PURGED_UNDO_SETTLES_NOTHING").toEqual([0, 0]);
+  const row = () => inverses(f.db).find((entry) => entry.inverse_id === id);
+  expect(row()?.state, "PURGED_UNDO_DISPATCHED_CLAIM_LEFT_FOR_THE_PURGE").toBe("undoing");
+  await f.state.settleInterruptedInversesAtHostStart();
+  expect(row()?.state, "PURGED_UNDO_DISPATCHED_HOST_START_UNKNOWN").toBe("unknown");
 });
