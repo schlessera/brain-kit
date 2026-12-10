@@ -66,8 +66,6 @@ import { doctor } from "./test-health/doctor";
 import {
   blobsOf,
   cachedInventory,
-  identityBlobs,
-  identityOf,
   type Discover,
   type Inventory,
   type Row,
@@ -745,26 +743,21 @@ function commandRecordCluster(session: Session): unknown {
       `Commit ${commit.slice(0, 10)} lacks the trailer "${trailerFor(runId, index)}"`,
     );
   }
-  // The same identity the plan's rows hold (`identityOf`): an entry's joins its suite's blob.
-  const suiteOf = (file: string) => plan.rows[file]?.suite;
-  const current = commit
-    ? null
-    : blobsOf(io.root, [...sheet.members, ...sheet.members.flatMap((file) => suiteOf(file) ?? [])]);
-  const blobAt = (path: string): string | null => {
-    if (!commit) return existsSync(join(io.root, path)) ? (current!.get(path) ?? null) : null;
-    try {
-      return git(io.root, ["rev-parse", "--verify", `${commit}:${path}`], {
-        ...HEALTH_GIT,
-        trim: true,
-      });
-    } catch {
-      return null;
-    }
-  };
+  const current = commit ? null : blobsOf(io.root, sheet.members);
   const audits: AuditedFile[] = sheet.members.map((file) => {
     const blobBefore = plan.rows[file]?.blob;
     if (!blobBefore) throw new Error(`${file} has no planned blob`);
-    const blobAfter = identityOf(file, suiteOf(file), blobAt);
+    let blobAfter: string | null;
+    if (commit) {
+      try {
+        blobAfter = git(io.root, ["rev-parse", "--verify", `${commit}:${file}`], {
+          ...HEALTH_GIT,
+          trim: true,
+        });
+      } catch {
+        blobAfter = null;
+      }
+    } else blobAfter = existsSync(join(io.root, file)) ? (current!.get(file) ?? null) : null;
     if (!commit && blobAfter !== blobBefore)
       throw new Error(
         `${file} changed but no --commit was given: commit the cluster with its trailer first`,
@@ -779,18 +772,13 @@ function commandRecordCluster(session: Session): unknown {
   // Test accounting: every test a change makes disappear must be one a finding declared.
   const lost: string[] = [],
     accounting: FileAccounting[] = [];
-  // An entry's tests are its suite's: its identity's text is the entry's and the suite's, read together.
   const source = (blob: string | null) => {
     if (!blob) return "";
-    return identityBlobs(blob)
-      .map((part) => {
-        try {
-          return gitResult(io.root, ["cat-file", "-p", part]).stdout;
-        } catch {
-          return "";
-        }
-      })
-      .join("\n");
+    try {
+      return gitResult(io.root, ["cat-file", "-p", blob]).stdout;
+    } catch {
+      return "";
+    }
   };
   const measured = (side: "before" | "after", file: string): CaseSummary[] | null => {
     const path = sheet.measurements?.[side];

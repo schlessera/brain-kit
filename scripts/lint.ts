@@ -29,7 +29,6 @@ const LINTS = [
   "checks/check-frontmatter-parse.ts", // gray-matter parsing outside the cache-free parseFrontmatter helper (#142)
   "checks/check-inline-containment.ts", // hand-written `startsWith(`${root}/`)` containment outside isWithin (#3423)
   "checks/check-test-helpers.ts", // local copies of a test need that has a shared owner, against a shrinking baseline (#4835)
-  "checks/check-test-suites.ts", // a test-registering module a test file loads is declared in scripts/test-suites.json (#5808)
   "checks/check-leakage.ts", // personal strings anywhere in the tree (CI's leakage gate, runnable locally)
   "checks/check-root-stores.ts", // internal imperative store access must use an explicit root
   "checks/check-layer-direction.ts", // ui-react stores/, lib/ and connection.ts never import components/ (#1380)
@@ -68,7 +67,6 @@ export const IN_PROCESS = new Set([
   "checks/check-sqlite-prepare.ts",
   "checks/check-sqlite-open.ts",
   "checks/check-test-helpers.ts",
-  "checks/check-test-suites.ts",
 ]);
 
 type Gate = { lintGate(root: string): number };

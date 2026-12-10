@@ -388,10 +388,8 @@ bun scripts/test-determinism.ts --base origin/main --json   # the report on stdo
 ```
 
 - **Selection.** Files that `bun test` discovers under `packages/` and
-  `tests/`, added or modified against the merge base. A changed shared suite
-  selects the entry files `scripts/test-suites.json` declares for it, since it
-  runs only through them (`determinismTests`, `scripts/ci-plan.ts`). Deleted
-  files, the experiment tier and Vitest specs are not selected.
+  `tests/`, added or modified against the merge base. Deleted files, the
+  experiment tier and Vitest specs are not selected.
 - **The run.** One invocation of `bun run test` with `--rerun-each` and
   `--bail=1`, so the offline preload is active and a non-loopback connection
   fails as it does in any test. One busy loop per CPU runs until the command

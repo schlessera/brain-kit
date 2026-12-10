@@ -98,7 +98,6 @@ function plannerFixture() {
     "browser-determinism-plan",
     "test-shards",
     "lib/git",
-    "lib/test-suites",
   ])
     f.write(
       `scripts/${name}.ts`,
@@ -2046,83 +2045,4 @@ describe("hosted aggregate binds the published unit partitions to the plan (#410
       "MAIN_REFUSES_EIGHT",
     ).toThrow(refusal);
   });
-});
-
-test("a changed shared suite repeats through the entries scripts/test-suites.json declares, and no other path's selection changes (#5808)", () => {
-  const f = fixture();
-  const tests = "packages/core/tests";
-  const [dawn, dusk, harbor, harbour] = [
-    `${tests}/voyage-dawn.test.ts`,
-    `${tests}/voyage-dusk.test.ts`,
-    `${tests}/harbor.test.ts`,
-    `${tests}/harbour.test.ts`,
-  ];
-  // Declared: a suite and its two entries, and a directory's index and the test file naming the directory.
-  f.write(
-    `${tests}/voyage-proof.ts`,
-    'import { describe, test } from "bun:test";\nexport function voyageProof(run: string) {\n  describe(run, () => test("rows home", () => {}));\n}\n',
-  );
-  f.write(dawn, 'import { voyageProof } from "./voyage-proof";\nvoyageProof("dawn");\n');
-  f.write(dusk, 'import { voyageProof } from "./voyage-proof.ts";\nvoyageProof("dusk");\n');
-  f.write(
-    `${tests}/harbor/index.ts`,
-    'import { test } from "bun:test";\nexport const harbor = () => test("moors", () => {});\n',
-  );
-  f.write(harbor, 'import { harbor } from "./harbor";\nharbor();\n');
-  const declare = (suites: unknown) => f.write("scripts/test-suites.json", JSON.stringify(suites));
-  declare([
-    { suite: `${tests}/voyage-proof.ts`, entries: [dawn, dusk] },
-    { suite: `${tests}/harbor/index.ts`, entries: [harbor] },
-  ]);
-  f.write(harbour, 'import { test } from "bun:test";\ntest("harbour", () => {});\n');
-  // Undeclared, each loaded by a real test file: a registrar the test loads only for a type,
-  // an assertion helper the test calls, and generated test source the test reads.
-  f.write(
-    `${tests}/charts.ts`,
-    'import { test } from "bun:test";\nexport interface Chart { sea: string }\nexport const charts = () => test("charts", () => {});\n',
-  );
-  f.write(
-    `${tests}/charts-reader.test.ts`,
-    'import type { Chart } from "./charts";\nimport { expect, test } from "bun:test";\ntest("reads", () => {\n  const chart: Chart = { sea: "wine-dark" };\n  expect(chart.sea).toBe("wine-dark");\n});\n',
-  );
-  f.write(
-    `${tests}/oars.ts`,
-    'import { expect } from "bun:test";\nexport const row = () => expect(1).toBe(1);\n',
-  );
-  f.write(
-    `${tests}/oars.test.ts`,
-    'import { test } from "bun:test";\nimport { row } from "./oars";\ntest("rows", () => row());\n',
-  );
-  f.write(
-    `${tests}/fixture-source.ts`,
-    'export const source = `import { test } from "bun:test";\\ntest("generated", () => {});\\n`;\n',
-  );
-  f.write(
-    `${tests}/fixture-source-reader.test.ts`,
-    'import { expect, test } from "bun:test";\nimport { source } from "./fixture-source";\ntest("reads", () => expect(source).toContain("generated"));\n',
-  );
-  const repeated = (changed: string[]) => determinismTests(f.dir, changed);
-  expect(repeated([`${tests}/voyage-proof.ts`]), "SUITE_REPEATS_THROUGH_ITS_ENTRIES").toEqual([
-    dawn,
-    dusk,
-  ]);
-  expect(repeated([`${tests}/voyage-proof.ts`, harbour])).toEqual([harbour, dawn, dusk]);
-  expect(repeated([`${tests}/harbor/index.ts`]), "A_DIRECTORY_INDEX_SUITE").toEqual([harbor]);
-  // Every undeclared path selects exactly what it selected before suites were declared.
-  expect(repeated([`${tests}/charts.ts`]), "AN_UNDECLARED_REGISTRAR").toEqual([]);
-  expect(repeated([`${tests}/oars.ts`]), "AN_ASSERTION_HELPER").toEqual([]);
-  expect(repeated([`${tests}/fixture-source.ts`]), "GENERATED_TEST_SOURCE").toEqual([]);
-  expect(repeated(["packages/core/src/note.ts"]), "PRODUCT_SOURCE").toEqual([]);
-  // A declaration the tree does not bear out fails closed instead of choosing for it.
-  declare([{ suite: `${tests}/charts.ts`, entries: [`${tests}/charts-reader.test.ts`] }]);
-  expect(() => repeated([`${tests}/charts.ts`]), "AN_ENTRY_LOADING_ONLY_A_TYPE").toThrow(
-    "does not load it at run time",
-  );
-  declare([{ suite: `${tests}/voyage-proof.ts`, entries: [dawn, dusk] }]);
-  rmSync(join(f.dir, `${tests}/voyage-proof.ts`));
-  expect(() => repeated([`${tests}/voyage-proof.ts`]), "A_DECLARED_SUITE_THAT_IS_GONE").toThrow(
-    `${tests}/voyage-proof.ts does not exist`,
-  );
-  declare([]);
-  expect(repeated([`${tests}/voyage-proof.ts`]), "A_DELETED_SUITE_REPEATS_NOTHING").toEqual([]);
 });

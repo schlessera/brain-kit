@@ -4,9 +4,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { main, parseArgs, type Io } from "../test-health";
 import { LENS_IDS } from "../test-health/catalog";
-import { bunInventoryRows, sourceAssertions } from "../proof-inventory";
 import { doctor, type DoctorProbes } from "../test-health/doctor";
-import { instanceOf, type Discover } from "../test-health/inventory";
+import type { Discover } from "../test-health/inventory";
 import { scanSource } from "../test-health/signals";
 
 const scratch: string[] = [];
@@ -58,19 +57,8 @@ const discover: Discover = (root) => {
   });
 };
 
-/** The fixture's Bun tests through the product inventory's own rows: an entry of a shared suite counts its suite's cells and names it (#5808). */
-const productDiscover: Discover = (root) =>
-  bunInventoryRows(
-    root,
-    (file) => sourceAssertions(readFileSync(join(root, file), "utf8"), file),
-    {},
-  ).map((row) => instanceOf(row, null));
-
 /** ithaca has three test files and pylos one; at the fixture's threshold of two, ithaca is a group of its own and pylos is `small`. */
-function fixture(
-  config: Record<string, unknown> = { smallPackageFiles: 2 },
-  find: Discover = discover,
-) {
+function fixture(config: Record<string, unknown> = { smallPackageFiles: 2 }) {
   const dir = mkdtempSync(join(tmpdir(), "odysseus-test-health-cli-"));
   scratch.push(dir);
   const root = join(dir, "repo"),
@@ -111,7 +99,7 @@ function fixture(
     root,
     now: () => new Date(clock),
     out: (text) => out.push(text),
-    discover: find,
+    discover,
     bunCommand: ["bun", "test"],
     runId: () => `th-run-${++runs}`,
     config,
@@ -407,79 +395,6 @@ describe("one run, end to end", () => {
     await expect(record()).rejects.toThrow(
       "measurements.before and measurements.after must both measure it",
     );
-  });
-
-  test("an entry of a shared suite counts and follows its suite: its audit records the planned identity, and a suite edit makes it stale (#5808)", async () => {
-    const f = fixture(undefined, productDiscover);
-    const SUITE = "packages/argo/tests/voyage-proof.ts",
-      ENTRY = "packages/argo/tests/voyage.test.ts";
-    const suite =
-      'import { expect, test } from "bun:test";\nexport function voyage(run: string) {\n  test(`${run}: rows home`, () => {\n    expect(run).toBe("dawn");\n  });\n}\n';
-    f.write("packages/argo/package.json", JSON.stringify({ name: "@schlessera/brain-argo" }));
-    f.write(SUITE, suite);
-    f.write(ENTRY, 'import { voyage } from "./voyage-proof";\nvoyage("dawn");\n');
-    f.write("scripts/test-suites.json", JSON.stringify([{ suite: SUITE, entries: [ENTRY] }]));
-    f.git("add", "-A");
-    f.git("commit", "-q", "-m", "the argo rows on a shared suite");
-    const blob = (path: string) => f.git("rev-parse", `HEAD:${path}`);
-    const rows = (await f.cli("inventory", "--rows")).json.rows;
-    expect(
-      rows.find((row: any) => row.file === ENTRY),
-      "THE_ENTRY_COUNTS_AND_FOLLOWS_ITS_SUITE",
-    ).toMatchObject({
-      scenarios: 1,
-      assertions: 1,
-      suite: SUITE,
-      blob: `${blob(ENTRY)}+${blob(SUITE)}`,
-    });
-    expect(rows.find((row: any) => row.file === OARS).blob, "OTHER_FILES_KEEP_THEIR_BLOB").toBe(
-      blob(OARS),
-    );
-
-    const plan = (await f.cli("plan", "--package", "argo")).json;
-    expect(plan.clusters.map((cluster: any) => cluster.members)).toEqual([[ENTRY]]);
-    const worksheet = join(plan.runDir, "cluster-0.json");
-    writeFileSync(
-      worksheet,
-      JSON.stringify({
-        schemaVersion: 1,
-        runId: plan.runId,
-        cluster: 0,
-        seed: ENTRY,
-        members: [ENTRY],
-        context: [],
-        audits: [{ file: ENTRY, lenses: cleanLenses() }],
-        findings: [],
-      }),
-    );
-    const record = () =>
-      f.cli("record", "cluster", "--run", plan.runId, "--cluster", "0", "--worksheet", worksheet);
-    f.write(SUITE, suite.replace('"dawn"', '"dusk"'));
-    await expect(record(), "A_SUITE_EDIT_IS_AN_EDIT_OF_ITS_ENTRY").rejects.toThrow(
-      `${ENTRY} changed but no --commit was given`,
-    );
-    f.git("checkout", "--", SUITE);
-    expect((await record()).json, "THE_UNCHANGED_ENTRY_RECORDS_ITS_PLANNED_IDENTITY").toMatchObject(
-      {
-        files: 1,
-        changed: 0,
-      },
-    );
-    await f.cli("record", "run", "--run", plan.runId, "--outcome", "completed", "--agent", "argus");
-    expect(
-      (await f.cli("report", "--full")).json.coverage,
-      "AUDITED_AT_ITS_CURRENT_CONTENT",
-    ).toMatchObject({
-      auditedCurrent: 1,
-      stale: 0,
-    });
-
-    f.write(SUITE, suite.replace('"dawn"', '"dusk"'));
-    f.git("commit", "-q", "-a", "-m", "the suite rows at dusk");
-    expect(
-      (await f.cli("report", "--full")).json.coverage,
-      "A_COMMITTED_SUITE_EDIT_MAKES_THE_ENTRY_STALE",
-    ).toMatchObject({ auditedCurrent: 0, stale: 1 });
   });
 
   test("the batch ripens when its package is exhausted, passes the gate and is offered for landing", async () => {

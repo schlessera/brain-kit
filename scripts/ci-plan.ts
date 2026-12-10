@@ -33,7 +33,6 @@ import {
   type SpecPair,
 } from "./browser-determinism-plan";
 import { git } from "./lib/git";
-import { readTestSuites } from "./lib/test-suites";
 import { TOOLING_ROOT } from "./test-shards";
 
 /** The planner's git reads; a failure names what could not be determined. */
@@ -523,15 +522,9 @@ export function browserDeterminismPairs(
  * The Bun test files among `changed` that exist in this checkout: what a
  * change adds or modifies, never what it deletes (#4109). Same roots, name
  * suffixes and directory exclusions as `discoverTests` (scripts/test-shards.ts).
- * A changed shared suite runs only through the entry test files
- * scripts/test-suites.json declares for it, so they repeat in its place
- * (#5808); `readTestSuites` throws on a declaration the tree does not bear out.
  */
 export function determinismTests(root: string, changed: readonly string[]): string[] {
-  const suiteEntries = readTestSuites(root).flatMap(({ suite, entries }) =>
-    changed.includes(suite) ? entries : [],
-  );
-  return [...new Set([...changed, ...suiteEntries])]
+  return [...new Set(changed)]
     .filter(
       (path) =>
         (/^(?:packages|tests)\//.test(path) || path.startsWith(`${TOOLING_ROOT}/`)) &&
