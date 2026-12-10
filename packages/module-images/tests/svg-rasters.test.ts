@@ -291,7 +291,7 @@ describe("re-encoding an SVG's raster layers (#5857)", () => {
 
   test("a PNG with gamma stays PNG, keeps the chunk and every visible pixel", async () => {
     const r = random(3);
-    const px = rgba(96, 96, (x, y) =>
+    const px = rgba(96, 96, (x) =>
       x < 48 ? [10, 120, 200, 255] : [Math.floor(r() * 256), 0, 0, 0],
     );
     const gamma = { type: "gAMA", data: new Uint8Array([0, 0, 0xb1, 0x8f]) };
