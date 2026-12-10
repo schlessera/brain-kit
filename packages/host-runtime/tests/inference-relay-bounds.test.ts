@@ -1,14 +1,16 @@
 /**
  * The inference relay's host-memory and secrecy bounds, at parity with the
  * provider relay (#5250): concurrent requests, aggregate held request bytes,
- * the upload deadline, credential scrubbing, an unawaited dispatch and a
- * startup failure. Real relay sockets in front of loopback fixtures.
+ * the upload deadline, credential scrubbing, an unawaited dispatch, a
+ * dispatch refusal's bounded wait for its record and a startup failure.
+ * Real relay sockets in front of loopback fixtures.
  */
 import { afterEach, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import { request } from "node:http";
 import {
   ANTHROPIC_INFERENCE_ROUTES,
+  INFERENCE_REFUSAL_RECORD_WAIT_MS,
   INFERENCE_REQUEST_UPLOAD_MS,
   MAX_INFERENCE_BUFFERED_BYTES,
   MAX_INFERENCE_CONCURRENT_REQUESTS,
@@ -346,6 +348,307 @@ test("a scrubbed stream still delivers each event as it arrives", async () => {
   } finally {
     release();
   }
+});
+
+test("a refusal at the dispatch boundary is answered only once what it recorded settles (#5612 item 22)", async () => {
+  const upstream = upstreamServer(() => Response.json({ usage: { input_tokens: 1 } }));
+  const controller = new AbortController();
+  let outcome: string | undefined, commit!: () => void;
+  // The refusal's own record, as the turn's dispatch check hands it over: committed only when the test says so.
+  const line = new Promise<void>((resolve) => {
+    commit = resolve;
+  });
+  const operation: Record<string, unknown> = {
+    async admit() {
+      return true;
+    },
+    prepare() {
+      return { ok: true };
+    },
+    charge() {
+      return { ok: true };
+    },
+    failure() {
+      return undefined;
+    },
+    dispatch() {
+      operation.pendingRecording = function* () {
+        yield line;
+      };
+      outcome ??= "denied";
+      // As the host's own refusal does: finishing the operation aborts its signal (#5612 review F1).
+      controller.abort();
+      return { ok: false, reason: "policy_denied" };
+    },
+    signal: controller.signal,
+    outcome() {
+      return outcome as never;
+    },
+    reason() {
+      return outcome === "denied" ? "training_unconfirmed" : undefined;
+    },
+    refusal() {
+      return undefined;
+    },
+    finish(value: string) {
+      outcome ??= value;
+    },
+    mark() {},
+    observeUsage() {},
+  };
+  const relay = relayTo(upstream.url.origin, {
+    egress: { inference: () => operation as never },
+  });
+  const answer = send(relay.socketPath);
+  const answered = settles(answer);
+  await until(() => outcome === "denied");
+  await Bun.sleep(50);
+  expect(answered(), "DISPATCH_REFUSAL_WAITS_FOR_ITS_RECORD").toBe(false);
+  commit();
+  expect((await answer).status, "DISPATCH_REFUSAL_ANSWERED_AFTER_RECORD").toBe(403);
+});
+
+test("a dispatch refusal whose record fails is still answered as refused (#5612 item 22)", async () => {
+  const upstream = upstreamServer(() => Response.json({ usage: { input_tokens: 1 } }));
+  const controller = new AbortController();
+  let outcome: string | undefined;
+  const operation: Record<string, unknown> = {
+    async admit() {
+      return true;
+    },
+    prepare() {
+      return { ok: true };
+    },
+    charge() {
+      return { ok: true };
+    },
+    failure() {
+      return undefined;
+    },
+    dispatch() {
+      operation.pendingRecording = function* () {
+        yield Promise.reject(new Error("the loom ledger is full"));
+      };
+      outcome ??= "denied";
+      return { ok: false, reason: "policy_denied" };
+    },
+    signal: controller.signal,
+    outcome() {
+      return outcome as never;
+    },
+    reason() {
+      return outcome === "denied" ? "training_unconfirmed" : undefined;
+    },
+    refusal() {
+      return undefined;
+    },
+    finish(value: string) {
+      outcome ??= value;
+    },
+    mark() {},
+    observeUsage() {},
+  };
+  const relay = relayTo(upstream.url.origin, {
+    egress: { inference: () => operation as never },
+  });
+  expect(
+    (await send(relay.socketPath)).status,
+    "DISPATCH_REFUSAL_RECORD_FAILURE_STILL_REFUSED",
+  ).toBe(403);
+});
+
+/**
+ * Operations the host refuses at the dispatch boundary, as a turn's retained-history check does: each refusal aborts
+ * its operation's signal, as finishing it does, and hands over `line(n)`, the n-th refusal's record (from 1).
+ */
+function refusingAtDispatch(line: (n: number) => Promise<void>) {
+  let dispatched = 0;
+  return {
+    dispatched: () => dispatched,
+    inference: () => {
+      const controller = new AbortController();
+      let outcome: string | undefined;
+      const operation: Record<string, unknown> = {
+        async admit() {
+          return true;
+        },
+        prepare() {
+          return { ok: true };
+        },
+        charge() {
+          return { ok: true };
+        },
+        failure() {
+          return undefined;
+        },
+        dispatch() {
+          const record = line(++dispatched);
+          operation.pendingRecording = function* () {
+            yield record;
+          };
+          outcome ??= "denied";
+          controller.abort();
+          return { ok: false, reason: "policy_denied" };
+        },
+        signal: controller.signal,
+        outcome() {
+          return outcome as never;
+        },
+        reason() {
+          return outcome === "denied" ? "training_unconfirmed" : undefined;
+        },
+        refusal() {
+          return undefined;
+        },
+        finish(value: string) {
+          outcome ??= value;
+        },
+        mark() {},
+        observeUsage() {},
+      };
+      return operation as never;
+    },
+  };
+}
+/** `send`, with a way to drop the connection before its answer comes. */
+function open(socketPath: string): { answer: Promise<Answer>; cancel(): void } {
+  let req!: ReturnType<typeof request>;
+  const answer = new Promise<Answer>((resolve, reject) => {
+    req = request(
+      { socketPath, method: "POST", path: "/v1/messages", headers: { "content-length": 2 } },
+      (res) => {
+        let text = "";
+        res
+          .setEncoding("utf8")
+          .on("data", (chunk) => {
+            text += chunk;
+          })
+          .on("end", () => resolve({ status: res.statusCode!, headers: res.headers, body: text }))
+          .on("error", reject);
+      },
+    );
+    req.on("error", reject);
+    req.end("{}");
+  });
+  answer.catch(() => {});
+  return { answer, cancel: () => req.destroy() };
+}
+/** Whether `condition` comes to hold within the wait's watchdog, as a value a labelled assertion checks. */
+async function within(condition: () => boolean): Promise<boolean> {
+  try {
+    await until(condition, "the condition");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+test("a dispatch refusal whose record never settles is answered at the wait's bound, says so, and frees its place (#5612 review F1)", async () => {
+  const upstream = upstreamServer(() => Response.json({ usage: { input_tokens: 1 } }));
+  // Each wait's own bound, met when the test says so.
+  const bounds: AbortController[] = [],
+    timeout = AbortSignal.timeout.bind(AbortSignal);
+  const spy = spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+    if (ms !== INFERENCE_REFUSAL_RECORD_WAIT_MS) return timeout(ms);
+    bounds.push(new AbortController());
+    return bounds.at(-1)!.signal;
+  });
+  cleanups.push(() => spy.mockRestore());
+  // Every place's refusal hands over a record that never settles; the request after them, one already made.
+  const full = MAX_INFERENCE_CONCURRENT_REQUESTS;
+  const refusing = refusingAtDispatch((n) =>
+    n <= full ? new Promise<void>(() => {}) : Promise.resolve(),
+  );
+  const events: InferenceRelayEvent[] = [];
+  const relay = relayTo(upstream.url.origin, {
+    egress: { inference: refusing.inference },
+    observe: (event) => events.push(event),
+  });
+  const body = JSON.stringify({ messages: [{ role: "user", content: "Penelope's loom" }] });
+  const stalled = Array.from({ length: full }, () => send(relay.socketPath, body));
+  const answered = stalled.map(settles);
+  await until(() => refusing.dispatched() === full, "every refusal waiting for its record");
+  // Each waiting refusal holds its place until its wait ends.
+  expect((await send(relay.socketPath)).status, "STALLED_REFUSALS_HOLD_THEIR_PLACES").toBe(503);
+  expect(
+    answered.some((done) => done()),
+    "STALLED_REFUSAL_WAITS_UNTIL_ITS_BOUND",
+  ).toBe(false);
+  expect(bounds, "STALLED_REFUSAL_WAIT_IS_BOUNDED").toHaveLength(full);
+  for (const bound of bounds) bound.abort();
+  expect(
+    await within(() => answered.every((done) => done())),
+    "STALLED_REFUSAL_ANSWERED_AT_ITS_BOUND",
+  ).toBe(true);
+  expect(
+    (await Promise.all(stalled)).map((answer) => answer.status),
+    "STALLED_REFUSAL_STAYS_REFUSED",
+  ).toEqual(Array.from({ length: full }, () => 403));
+  const unsettled = events.filter((event) => event.recording === "unsettled");
+  expect(unsettled, "STALLED_REFUSAL_REPORTED_UNSETTLED").toHaveLength(full);
+  expect(unsettled[0], "STALLED_REFUSAL_REPORT_NAMES_THE_REQUEST").toEqual({
+    method: "POST",
+    path: "/v1/messages",
+    outcome: "refused",
+    status: 403,
+    reason: "Inference network admission refused",
+    denialReason: "training_unconfirmed",
+    recording: "unsettled",
+  });
+  expect(JSON.stringify(events), "STALLED_REFUSAL_REPORT_HOLDS_NO_CONTENT").not.toContain(
+    "Penelope",
+  );
+  // Their places are free: the next request reaches its own dispatch, and its record, already made, is not unsettled.
+  const next = await send(relay.socketPath);
+  expect([next.status, refusing.dispatched()], "STALLED_REFUSAL_FREES_ITS_PLACE").toEqual([
+    403,
+    full + 1,
+  ]);
+  expect(events.at(-1)?.recording, "SETTLED_REFUSAL_NOT_REPORTED_UNSETTLED").toBeUndefined();
+});
+
+test("a dispatch refusal's wait for its record ends when its request is cancelled, and frees its place (#5612 review F1)", async () => {
+  const upstream = upstreamServer(() => Response.json({ usage: { input_tokens: 1 } }));
+  const full = MAX_INFERENCE_CONCURRENT_REQUESTS;
+  const refusing = refusingAtDispatch((n) =>
+    n <= full ? new Promise<void>(() => {}) : Promise.resolve(),
+  );
+  const events: InferenceRelayEvent[] = [];
+  const relay = relayTo(upstream.url.origin, {
+    egress: { inference: refusing.inference },
+    observe: (event) => events.push(event),
+  });
+  const stalled = Array.from({ length: full }, () => open(relay.socketPath));
+  await until(() => refusing.dispatched() === full, "every refusal waiting for its record");
+  expect((await send(relay.socketPath)).status, "CANCELLED_REFUSALS_HELD_THEIR_PLACES").toBe(503);
+  for (const request of stalled) request.cancel();
+  // Long before the wait's own bound: the cancellation alone ends each wait.
+  expect(
+    await within(() => events.filter((event) => event.recording === "unsettled").length === full),
+    "CANCELLED_REFUSAL_WAIT_ENDS",
+  ).toBe(true);
+  const next = await send(relay.socketPath);
+  expect([next.status, refusing.dispatched()], "CANCELLED_REFUSAL_FREES_ITS_PLACE").toEqual([
+    403,
+    full + 1,
+  ]);
+});
+
+test("a relay that stops ends a dispatch refusal's wait for its record (#5612 review F1)", async () => {
+  const upstream = upstreamServer(() => Response.json({ usage: { input_tokens: 1 } }));
+  const refusing = refusingAtDispatch(() => new Promise<void>(() => {}));
+  const events: InferenceRelayEvent[] = [];
+  const relay = relayTo(upstream.url.origin, {
+    egress: { inference: refusing.inference },
+    observe: (event) => events.push(event),
+  });
+  void send(relay.socketPath).catch(() => {});
+  await until(() => refusing.dispatched() === 1, "the refusal waiting for its record");
+  relay.stop();
+  expect(
+    await within(() => events.some((event) => event.recording === "unsettled")),
+    "STOPPED_RELAY_ENDS_REFUSAL_WAIT",
+  ).toBe(true);
 });
 
 test("a dispatch that fails after its send leaves no unhandled rejection", async () => {
