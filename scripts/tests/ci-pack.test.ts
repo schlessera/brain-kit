@@ -16,6 +16,7 @@ import {
   PACK_TABLE,
   packPlan,
   PROBES,
+  react18Children,
   run,
   type PackRow,
 } from "../ci-pack";
@@ -328,6 +329,68 @@ describe("check-ui-server-query-package.ts settles its concurrent probes (#5829)
     expect(readFileSync(finished, "utf8"), "STORAGE_PROBE_FAILED_FIRST").toBe(
       "after the Storage probe exited",
     );
+  });
+});
+
+describe("ci-pack's React 18 children settle together (#5852)", () => {
+  // Fixture scheduling, not a timeout claim: after the typecheck fails, each
+  // probe holds this long, so a task that stops waiting at the first failure has
+  // long settled before either probe finishes.
+  const HOLD_AFTER_FAILURE_MS = 300;
+
+  test("a typecheck that fails first is reported only after both probes have finished", async () => {
+    const root = mkdtempSync(join(tmpdir(), "ci-pack-react18-root-"));
+    const consumer = mkdtempSync(join(tmpdir(), "ci-pack-react18-"));
+    const marks = mkdtempSync(join(tmpdir(), "ci-pack-react18-marks-"));
+    roots.push(root, consumer, marks);
+    const typecheckPid = join(marks, "typecheck.pid");
+    // The React 18 typecheck: it records its pid and fails at once.
+    mkdirSync(join(root, "node_modules/.bin"), { recursive: true });
+    writeFileSync(
+      join(root, "node_modules/.bin/tsc"),
+      `#!/bin/sh\n` +
+        `echo $$ > ${JSON.stringify(`${typecheckPid}.tmp`)}\n` +
+        `mv ${JSON.stringify(`${typecheckPid}.tmp`)} ${JSON.stringify(typecheckPid)}\n` +
+        `echo REACT18_TYPECHECK_FAILS_FIRST >&2\n` +
+        `exit 2\n`,
+      { mode: 0o755 },
+    );
+    // Both probes, under Bun and under Node: each finishes only after the typecheck
+    // has exited and the hold has passed. The bound ends it if that never happens.
+    writeFileSync(
+      join(consumer, ".brainkit-pack-probe.mjs"),
+      `import { existsSync, readFileSync, writeFileSync } from "node:fs";\n` +
+        `const runtime = process.versions.bun ? "bun" : "node";\n` +
+        `const hold = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);\n` +
+        `const gone = (pid) => { try { process.kill(pid, 0); return false; } catch (error) { return error.code === "ESRCH"; } };\n` +
+        `const bound = Date.now() + ${watchdogMs(10_000)};\n` +
+        `let seen = "bound";\n` +
+        `while (Date.now() < bound) {\n` +
+        `  const pid = existsSync(${JSON.stringify(typecheckPid)}) ? Number(readFileSync(${JSON.stringify(typecheckPid)}, "utf8")) : 0;\n` +
+        `  if (pid > 0 && gone(pid)) { seen = "after the typecheck exited"; break; }\n` +
+        `  hold(5);\n` +
+        `}\n` +
+        `hold(${HOLD_AFTER_FAILURE_MS});\n` +
+        `writeFileSync(${JSON.stringify(marks)} + "/" + runtime + "-probe", seen);\n`,
+    );
+    let failure: unknown;
+    try {
+      await react18Children(root, consumer, { label: "React 18 settle" });
+    } catch (error) {
+      failure = error;
+    }
+    const finished = (runtime: string) =>
+      existsSync(join(marks, `${runtime}-probe`))
+        ? readFileSync(join(marks, `${runtime}-probe`), "utf8")
+        : "still running";
+    const atSettle = { bun: finished("bun"), node: finished("node") };
+    expect(String(failure), "REACT18_TYPECHECK_FAILURE_REPORTED").toContain(
+      "REACT18_TYPECHECK_FAILS_FIRST",
+    );
+    expect(atSettle, "REACT18_CHILDREN_SETTLE_TOGETHER").toEqual({
+      bun: "after the typecheck exited",
+      node: "after the typecheck exited",
+    });
   });
 });
 
