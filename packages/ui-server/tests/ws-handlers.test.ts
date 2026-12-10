@@ -52,7 +52,11 @@ import { handlePing } from "../src/ws/handlers/ping";
 import { handleRetryStatus, handleRetryTurn } from "../src/ws/handlers/retry";
 import { handleScopeDecision } from "../src/ws/handlers/scope-decision";
 import { handleSessionResume } from "../src/ws/handlers/session-resume";
-import { handleToolApproval, handleToolDenial } from "../src/ws/handlers/tool-permission";
+import {
+  handleApprovalResend,
+  handleToolApproval,
+  handleToolDenial,
+} from "../src/ws/handlers/tool-permission";
 import { testAuthorization, testPrincipal } from "./helpers/principal";
 
 const ws = { id: "socket" } as unknown as WSContext;
@@ -581,6 +585,56 @@ describe("tool permission frames", () => {
         turnId: "t1",
       },
     ]);
+  });
+});
+
+describe("approval_resend (#5599)", () => {
+  test("announces the named session's pending request again with its turn, and settles nothing", () => {
+    const h = harness();
+    const { entry, decisions } = approval(turn("s1", "t1"), "google");
+    h.coordinator.openApproval("tu1", entry);
+    handleApprovalResend(
+      h.ctx,
+      frame({ type: "approval_resend", sessionId: "s1", toolUseId: "tu1" }),
+    );
+    expect(h.sent, "APPROVAL_RESEND_ANNOUNCED_WITH_TURN").toEqual([
+      {
+        type: "tool_approval_request",
+        toolUseId: "tu1",
+        toolName: "Edit",
+        input: {},
+        kind: "google",
+        rememberable: false,
+        sessionId: "s1",
+        turnId: "t1",
+      },
+    ]);
+    expect(
+      [decisions, h.coordinator.pendingApprovals.has("tu1")],
+      "APPROVAL_RESEND_SETTLES_NOTHING",
+    ).toEqual([[], true]);
+  });
+
+  test("answers nothing for a request of another session, one not pending, or one already settled", () => {
+    const h = harness();
+    const { entry } = approval(turn("s1", "t1"));
+    h.coordinator.openApproval("tu1", entry);
+    for (const [name, msg] of [
+      ["another session", { sessionId: "s2", toolUseId: "tu1" }],
+      ["not pending", { sessionId: "s1", toolUseId: "tu9" }],
+    ] as const) {
+      handleApprovalResend(h.ctx, frame({ type: "approval_resend", ...msg }));
+      expect(h.sent, `APPROVAL_RESEND_NOTHING ${name}`).toEqual([]);
+    }
+    handleToolDenial(
+      h.ctx,
+      frame({ type: "tool_denial", toolUseId: "tu1", turnId: "t1", message: "no" }),
+    );
+    handleApprovalResend(
+      h.ctx,
+      frame({ type: "approval_resend", sessionId: "s1", toolUseId: "tu1" }),
+    );
+    expect(h.sent, "APPROVAL_RESEND_NOTHING settled").toEqual([]);
   });
 });
 

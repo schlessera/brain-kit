@@ -218,6 +218,7 @@ import type {
   ClientMarkupError,
   ClientMessage,
   ClientSessionResume,
+  ClientApprovalResend,
   ApprovalChannel,
   ClientToolApproval,
   ClientToolDenial,
@@ -655,6 +656,13 @@ export const clientSessionResumeSchema = z.looseObject({
   type: z.literal("session_resume"),
   sessionId: id,
 }) satisfies z.ZodType<ClientSessionResume>;
+
+/** One pending approval request announced again, with its turn (additive, #5599). */
+export const clientApprovalResendSchema = z.looseObject({
+  type: z.literal("approval_resend"),
+  sessionId: id,
+  toolUseId: id,
+}) satisfies z.ZodType<ClientApprovalResend>;
 
 const askUserAnnotationSchema = z.looseObject({
   preview: z.string().max(MAX_ANSWER_CHARS).optional(),
@@ -1509,6 +1517,7 @@ export const clientMessageSchema = z.discriminatedUnion("type", [
   clientToolDenialSchema,
   clientCancelSchema,
   clientSessionResumeSchema,
+  clientApprovalResendSchema,
   clientAskUserResponseSchema,
   clientAskUserCancelSchema,
   clientAskUserListResponseSchema,

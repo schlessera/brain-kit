@@ -9,7 +9,8 @@
  *   endpoints the policy turns on with each one's last check, the policy
  *   block the controls edit, and the voice providers this host offers.
  * - `POST /api/google/endpoints/check` lists each endpoint's tool catalog
- *   once (`tools/list`), never a mail read and never a tool call.
+ *   once (`tools/list`), never a mail read and never a tool call, and names
+ *   the allow-listed tools an endpoint no longer offers.
  * - `POST /api/google/policy` proposes one control's change as a complete
  *   `governance.md` for the existing policy-change review.
  * - The disconnect (#5124) and the training confirmations (#5127) keep their
@@ -52,11 +53,17 @@ export interface GoogleSettingsAccountRead {
   /** Whether the policy lets Brain change mail at all. */
   policyWrites: boolean;
   revocation: GoogleRevocationRead | null;
-  /** The owner's disconnect kept in the Google home (#5571), or null. */
+  /**
+   * The owner's disconnect kept in the Google home (#5571), or null. `ended`
+   * means its steps in the Google home ended, not that every store's purge
+   * did. `manualStep` says how to end a grant it could not revoke (`cause`
+   * `revocation_failed`), and is null otherwise.
+   */
   disconnect: {
     phase: "started" | "ended" | null;
     cause: "revocation_failed" | "token_not_removed" | "record_unreadable" | null;
     at: string | null;
+    manualStep: string | null;
   } | null;
 }
 
@@ -75,6 +82,14 @@ export interface GoogleEndpointRead {
   state: GoogleEndpointState;
   /** The host's reason code for `not_answered` or `refused`, never Google's text; null otherwise. */
   reason: string | null;
+  /**
+   * For `answered`, the allow-listed tools its catalog lacks, in allow-list
+   * order (#5599 item 33): absent from `tools/list`, listed twice, or listed
+   * in a shape the host's catalog reader drops, so the host can no longer
+   * call them; empty when it offers them all. Null for any other state, whose
+   * catalog was not listed.
+   */
+  missingTools: string[] | null;
   checkedAt: string | null;
 }
 
@@ -159,6 +174,12 @@ export interface GoogleDisconnectResultRead {
   intent: "kept" | "failed";
   home: { removed: string[]; failed: Array<{ name: string; code: string }> };
   stores: Array<{ store: string; outcome: "purged" | "failed" }>;
+  /**
+   * The Gmail writes the disconnect cancelled after a request of theirs may
+   * have reached Google that still ran when the purge began (#5756): whether
+   * Gmail made each is unknown, and none keeps an audit line. A count.
+   */
+  unrecordedWrites: number;
   chats: {
     deleted: string[];
     kept: Array<{ sessionId: string; holdsGoogleData: true }>;

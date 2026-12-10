@@ -334,6 +334,35 @@ export const Partial = meta.story({
 export const PartialNarrow = Partial.extend({ ...narrow });
 
 /**
+ * Every step finished, but two Gmail writes the disconnect cancelled may have
+ * reached Google first (#5599 item 35): named under what didn't finish, in
+ * the hosting guide's words, with no Preview again, since nothing can finish
+ * them.
+ */
+export const UnrecordedWrites = meta.story({
+  ...desktop,
+  args: { state: "done" as const, answer: fx.unrecordedWrites() },
+  play: async (context) => {
+    await holdsTogether(context, { controls: 1 });
+    const root = drawn(context.canvasElement);
+    const canvas = within(root);
+    await expect(canvas.getByRole("heading", { name: `Disconnected ${fx.ODYSSEUS}` })).toBeTruthy();
+    const unfinished = canvas.getByRole("region", { name: "What didn't finish" });
+    await expect(
+      [...unfinished.querySelectorAll("li")].map((li) => li.textContent),
+      "the cancelled writes, in the guide's words",
+    ).toEqual([
+      "2 Gmail writes the disconnect cancelled may have reached Google. Whether Gmail made each is unknown, and none keeps an audit line.",
+    ]);
+    await expect(
+      canvas.queryByRole("button", { name: "Preview again" }),
+      "nothing is left to preview again",
+    ).toBeNull();
+  },
+});
+export const UnrecordedWritesNarrow = UnrecordedWrites.extend({ ...narrow });
+
+/**
  * Every step done, but the disconnect's record could not be kept (#5599 items
  * 8 and 28): that record is what keeps Google closed after a restart, so it is
  * the step that didn't finish, and Preview again is offered.

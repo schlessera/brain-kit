@@ -594,13 +594,27 @@ export const GOVERNANCE_EVENT_SCHEMAS = {
    * Additive (#5537, #5553): a read of a chat's Google data mark (#5124) that
    * failed, so the reader restricted that chat as one holding Google data: a
    * turn's Activity kept no model text (`activity_turn`), or a Google
-   * disconnect's deletion of the chat was refused (`chat_deletion`). It names
-   * the chat and the error, never anything Google returned.
+   * disconnect's deletion of the chat was refused (`chat_deletion`).
+   * Additively since #5612: a model request carrying the chat's history was
+   * refused (`model_request`); a live conversation withheld the chat's Google
+   * text because its mark (`live_history`), or its voice provider's
+   * confirmation for the accounts the mark names (`live_confirmation`), could
+   * not be read; additively since #5612 item 27, the extraction judge sent
+   * nothing because the turn's history marks could not be read
+   * (`extraction_judge`). It names the chat and the error, never anything
+   * Google returned.
    */
   google_mark_unreadable: kind(
     1,
     z.strictObject({
-      read: z.enum(["activity_turn", "chat_deletion"]),
+      read: z.enum([
+        "activity_turn",
+        "chat_deletion",
+        "model_request",
+        "live_history",
+        "live_confirmation",
+        "extraction_judge",
+      ]),
       sessionId: z.string().min(1).max(2048),
       errorClass: z.string().min(1).max(64),
       message: z.string().max(500),

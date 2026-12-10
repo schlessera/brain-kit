@@ -920,6 +920,276 @@ test("host start settles an undo a stopped process left: unknown once it may hav
   ]);
 });
 
+test("host start settles an interrupted undo whose record is unreadable unknown as stored, names it, and settles every other row (#5599)", async () => {
+  const f = fixture();
+  const sent = await archive(f, [HALL]);
+  const unsent = await archive(f, [LOOM]);
+  const corrupt = await archive(f, [BOW]);
+  for (const [inverseId, callId] of [
+    [sent, "undo-sent"],
+    [unsent, "undo-unsent"],
+    [corrupt, "undo-corrupt"],
+  ] as const)
+    expect(await f.state.claimInverseUndo("ithaca", inverseId, callId)).toBe(true);
+  await f.state.markUndoDispatching("ithaca", sent, "undo-sent");
+  await f.state.markUndoDispatching("ithaca", corrupt, "undo-corrupt");
+  const db = Database.deserialize(f.db.serialize());
+  cleanup.push(() => db.close());
+  // A record that is not JSON (only a bypassed check stores one), held by an undo a stopped process left.
+  const broken = '{"kind":"gmail.modify","changes":[';
+  db.exec("PRAGMA ignore_check_constraints=ON");
+  db.query("UPDATE google_inverses SET inverse_json=? WHERE inverse_id=?").run(broken, corrupt);
+  db.exec("PRAGMA ignore_check_constraints=OFF");
+  const log: string[] = [];
+  const startup = await initializeGoogleWrites(createGoogleStateWrites(db), (message) => {
+    log.push(message);
+  });
+  cleanup.unshift(() => startup.close());
+  expect(startup.ready(), "UNDO_UNREADABLE_SETTLEMENT_READY").toBe(true);
+  const rows = db
+    .query(
+      "SELECT inverse_id,state,inverse_json,snapshot FROM google_inverses ORDER BY decision_event_id",
+    )
+    .all() as { inverse_id: string; state: string; inverse_json: string }[];
+  // The unreadable one is unknown with its record byte for byte; the others settle as any interrupted undo.
+  expect(
+    rows.map((row) =>
+      row.inverse_id === corrupt
+        ? [row.state, row.inverse_json]
+        : [row.state, JSON.parse(row.inverse_json).undo?.outcome ?? null],
+    ),
+    "UNDO_UNREADABLE_SETTLED_AS_STORED",
+  ).toEqual([
+    ["unknown", "unknown"],
+    ["confirmed", null],
+    ["unknown", broken],
+  ]);
+  expect(log, "UNDO_UNREADABLE_NAMED").toEqual([
+    "Google writes: host start settled 2 interrupted Gmail writes as unknown.",
+    `Google writes: interrupted Gmail write ${corrupt} has an unreadable record; it was settled unknown with its record kept as stored.`,
+  ]);
+});
+
+/* ── Host start's settlement of records that read two ways or none (#5599) ── */
+
+interface StoredInverse {
+  inverse_id: string;
+  state: string;
+  inverse_json: string;
+  snapshot: Uint8Array | null;
+}
+/** Every inverse exactly as stored, by id: its state, record and snapshot. */
+const storedRows = (db: Database) =>
+  new Map(
+    (
+      db
+        .query("SELECT inverse_id,state,inverse_json,snapshot FROM google_inverses")
+        .all() as StoredInverse[]
+    ).map((row) => [row.inverse_id, row]),
+  );
+/** One more inverse like `from`, under its own ids, so each probe has a row of its own. */
+function copyInverse(db: Database, from: string, inverseId: string) {
+  db.query(
+    `INSERT INTO google_inverses (session_id,inverse_id,call_id,turn_id,principal_id,brain_id,account_identity,operation,
+      decision_event_id,state,inverse_json,precondition_json,snapshot,created_at,expires_at)
+    SELECT session_id,?,?,turn_id,principal_id,brain_id,account_identity,operation,
+      decision_event_id,state,inverse_json,precondition_json,snapshot,created_at,expires_at
+    FROM google_inverses WHERE inverse_id=?`,
+  ).run(inverseId, `call-${inverseId}`, from);
+}
+/** Stores `json` as the inverse's record, in `state` when given, with the table's checks off: as only a bypassed check stores some. */
+function storeRecord(db: Database, inverseId: string, json: string, state: string | null = null) {
+  db.exec("PRAGMA ignore_check_constraints=ON");
+  try {
+    db.query(
+      "UPDATE google_inverses SET inverse_json=?, state=coalesce(?,state) WHERE inverse_id=?",
+    ).run(json, state, inverseId);
+  } finally {
+    db.exec("PRAGMA ignore_check_constraints=OFF");
+  }
+}
+/** Host start on the fixture's own ui.db, as after a restart: whether writes became ready, and the host log. */
+async function hostStart(db: Database) {
+  const log: string[] = [];
+  const startup = await initializeGoogleWrites(createGoogleStateWrites(db), (message) => {
+    log.push(message);
+  });
+  cleanup.unshift(() => startup.close());
+  return { ready: startup.ready(), log };
+}
+const unreadableLine = (inverseId: string) =>
+  `Google writes: interrupted Gmail write ${inverseId} has an unreadable record; it was settled unknown with its record kept as stored.`;
+/** Each row as host start must leave an unreadable one: unknown, its record and snapshot as `before` held them. */
+const asStored = (rows: Map<string, StoredInverse>, ids: readonly string[]) =>
+  ids.map((inverseId) => {
+    const row = rows.get(inverseId)!;
+    return [inverseId, row.state, row.inverse_json, row.snapshot];
+  });
+const unknownAsStored = (before: Map<string, StoredInverse>, ids: readonly string[]) =>
+  asStored(before, ids).map(([inverseId, , json, snapshot]) => [
+    inverseId,
+    "unknown",
+    json,
+    snapshot,
+  ]);
+
+test("host start never confirms or offers an interrupted undo whose record names a key twice: unknown as stored and named, and every other row settles (#5599)", async () => {
+  const f = fixture();
+  const base = await archive(f, [HALL]);
+  const sibling = "inv-sibling",
+    twiceUndo = "inv-twice-undo",
+    twiceFlag = "inv-twice-flag",
+    twiceTarget = "inv-twice-target",
+    twicePrepared = "inv-twice-prepared";
+  for (const inverseId of [sibling, twiceUndo, twiceFlag, twiceTarget, twicePrepared])
+    copyInverse(f.db, base, inverseId);
+  for (const inverseId of [sibling, twiceUndo, twiceFlag, twiceTarget])
+    expect(await f.state.claimInverseUndo("ithaca", inverseId, `undo-${inverseId}`)).toBe(true);
+  for (const inverseId of [twiceUndo, twiceFlag])
+    await f.state.markUndoDispatching("ithaca", inverseId, `undo-${inverseId}`);
+  const record = (inverseId: string) => storedRows(f.db).get(inverseId)!.inverse_json;
+  // JSON.parse keeps a key's last value and SQLite's JSON functions its first, so each reads two ways.
+  const { undo: claim, ...rest } = JSON.parse(record(twiceUndo)) as { undo: object };
+  const twice: Record<string, string> = {
+    // An undo that may have sent, which the last of its two claims says never did.
+    [twiceUndo]: `${JSON.stringify({ ...rest, undo: claim }).slice(0, -1)},"undo":${JSON.stringify({ ...claim, dispatching: false })}}`,
+    [twiceFlag]: record(twiceFlag).replace(
+      '"dispatching":true',
+      '"dispatching":true,"dispatching":false',
+    ),
+    // An undo that never sent, whose target is named twice: an Undo offered would run one reading of it.
+    [twiceTarget]: record(twiceTarget).replace(
+      '"add_label_ids":["INBOX"]',
+      '"add_label_ids":["INBOX"],"add_label_ids":[]',
+    ),
+    // A write a stopped process left, whose recorded changes are named twice: settling one reading drops the other.
+    [twicePrepared]: `{"kind":"gmail.modify","changes":[{"message_id":"${HALL}","add_label_ids":["INBOX"],"remove_label_ids":[]}],"changed_message_ids":[],"changed_message_ids":["${HALL}"]}`,
+  };
+  for (const [inverseId, json] of Object.entries(twice)) {
+    expect(json, `PROBE_NAMES_A_KEY_TWICE ${inverseId}`).not.toBe(record(inverseId));
+    storeRecord(f.db, inverseId, json, inverseId === twicePrepared ? "prepared" : null);
+  }
+  const ids = Object.keys(twice);
+  const before = storedRows(f.db);
+  const { ready, log } = await hostStart(f.db);
+  expect(ready, "UNDO_TWICE_SETTLEMENT_READY").toBe(true);
+  const after = storedRows(f.db);
+  expect(asStored(after, ids), "UNDO_TWICE_KEPT_AS_STORED").toEqual(unknownAsStored(before, ids));
+  expect(
+    [after.get(sibling)!.state, JSON.parse(after.get(sibling)!.inverse_json).undo ?? null],
+    "UNDO_TWICE_SIBLING_SETTLES",
+  ).toEqual(["confirmed", null]);
+  const offered = new Map(f.list().inverses.map((item) => [item.inverseId, item.undo]));
+  expect(
+    ids.map((inverseId) => offered.get(inverseId)),
+    "UNDO_TWICE_NEVER_OFFERED",
+  ).toEqual(ids.map(() => ({ available: false, reason: "outcome_unknown" })));
+  expect(offered.get(sibling), "UNDO_TWICE_SIBLING_OFFERED").toEqual({
+    available: true,
+    reason: null,
+  });
+  expect([log[0], ...log.slice(1).sort()], "UNDO_TWICE_NAMED").toEqual([
+    "Google writes: host start settled 4 interrupted Gmail writes as unknown.",
+    ...ids.map(unreadableLine).sort(),
+  ]);
+});
+
+test("host start keeps a record SQLite's JSON functions refuse unknown as stored and named, and every other row still settles (#5599)", async () => {
+  const f = fixture();
+  const { inverseId: draftUpdate } = await updatedDraft(f);
+  const base = await archive(f, [HALL]);
+  const unsent = "inv-unsent",
+    sent = "inv-sent",
+    deepUnsent = "inv-deep-unsent",
+    deepPrepared = "inv-deep-prepared";
+  for (const inverseId of [unsent, sent, deepUnsent, deepPrepared])
+    copyInverse(f.db, base, inverseId);
+  for (const inverseId of [unsent, sent, deepUnsent, draftUpdate])
+    expect(await f.state.claimInverseUndo("ithaca", inverseId, `undo-${inverseId}`)).toBe(true);
+  for (const inverseId of [sent, draftUpdate])
+    await f.state.markUndoDispatching("ithaca", inverseId, `undo-${inverseId}`);
+  // Nested deeper than SQLite's JSON functions read, though JSON.parse reads it: only a bypassed check stores one.
+  const deep = "[".repeat(1_100) + "]".repeat(1_100);
+  const deeper = (json: string) => `${json.slice(0, -1)},"trail":${deep}}`;
+  const record = (inverseId: string) => storedRows(f.db).get(inverseId)!.inverse_json;
+  // An undo that never sent, and a draft update's undo that may have, with its snapshot.
+  storeRecord(f.db, deepUnsent, deeper(record(deepUnsent)));
+  storeRecord(f.db, draftUpdate, deeper(record(draftUpdate)));
+  // A write a stopped process left, whose recorded change keeps the nesting in the inverse it would settle to.
+  storeRecord(
+    f.db,
+    deepPrepared,
+    `{"kind":"gmail.modify","changes":[{"message_id":"${HALL}","add_label_ids":["INBOX"],"remove_label_ids":[],"trail":${deep}}],"changed_message_ids":["${HALL}"]}`,
+    "prepared",
+  );
+  const refused = [deepUnsent, draftUpdate, deepPrepared];
+  const before = storedRows(f.db);
+  expect(before.get(draftUpdate)!.snapshot, "PROBE_DRAFT_UNDO_HAS_SNAPSHOT").not.toBeNull();
+  const { ready, log } = await hostStart(f.db);
+  expect(ready, "UNDO_SQLITE_REFUSED_SETTLEMENT_READY").toBe(true);
+  const after = storedRows(f.db);
+  expect(asStored(after, refused), "UNDO_SQLITE_REFUSED_KEPT_AS_STORED").toEqual(
+    unknownAsStored(before, refused),
+  );
+  const undoOf = (inverseId: string) => JSON.parse(after.get(inverseId)!.inverse_json).undo;
+  expect(
+    [
+      after.get(unsent)!.state,
+      undoOf(unsent) ?? null,
+      after.get(sent)!.state,
+      undoOf(sent)?.outcome,
+      undoOf(sent)?.interrupted,
+    ],
+    "UNDO_SQLITE_REFUSED_SIBLINGS_SETTLE",
+  ).toEqual(["confirmed", null, "unknown", "unknown", true]);
+  expect([log[0], ...log.slice(1).sort()], "UNDO_SQLITE_REFUSED_NAMED").toEqual([
+    "Google writes: host start settled 4 interrupted Gmail writes as unknown.",
+    ...refused.map(unreadableLine).sort(),
+  ]);
+});
+
+test("host start keeps an interrupted undo whose claim is not one unknown as stored, with its claim, target and snapshot, and names it (#5599)", async () => {
+  const f = fixture();
+  const { inverseId: draftUpdate } = await updatedDraft(f);
+  const base = await archive(f, [HALL]);
+  const sibling = "inv-sibling",
+    noClaim = "inv-no-claim";
+  for (const inverseId of [sibling, noClaim]) copyInverse(f.db, base, inverseId);
+  for (const inverseId of [sibling, noClaim, draftUpdate])
+    expect(await f.state.claimInverseUndo("ithaca", inverseId, `undo-${inverseId}`)).toBe(true);
+  // Well-formed records the table's checks accept, whose claim is not one: `dispatching` of the wrong type, or none at all.
+  f.db
+    .query(
+      "UPDATE google_inverses SET inverse_json=json_set(inverse_json,'$.undo.dispatching','no') WHERE inverse_id=?",
+    )
+    .run(draftUpdate);
+  f.db
+    .query(
+      "UPDATE google_inverses SET inverse_json=json_remove(inverse_json,'$.undo') WHERE inverse_id=?",
+    )
+    .run(noClaim);
+  const invalid = [draftUpdate, noClaim];
+  const before = storedRows(f.db);
+  expect(
+    [before.get(draftUpdate)!.snapshot, JSON.parse(before.get(draftUpdate)!.inverse_json).undo],
+    "PROBE_CLAIM_IS_NOT_ONE",
+  ).toEqual([expect.any(Uint8Array), expect.objectContaining({ dispatching: "no" })]);
+  const { ready, log } = await hostStart(f.db);
+  expect(ready, "UNDO_CLAIM_INVALID_SETTLEMENT_READY").toBe(true);
+  const after = storedRows(f.db);
+  expect(asStored(after, invalid), "UNDO_CLAIM_INVALID_KEPT_AS_STORED").toEqual(
+    unknownAsStored(before, invalid),
+  );
+  expect(
+    [after.get(sibling)!.state, JSON.parse(after.get(sibling)!.inverse_json).undo ?? null],
+    "UNDO_CLAIM_INVALID_SIBLING_SETTLES",
+  ).toEqual(["confirmed", null]);
+  expect([log[0], ...log.slice(1).sort()], "UNDO_CLAIM_INVALID_NAMED").toEqual([
+    "Google writes: host start settled 2 interrupted Gmail writes as unknown.",
+    ...invalid.map(unreadableLine).sort(),
+  ]);
+});
+
 test("undo HTTP routes: owner and chat only, strict body, the listing and the result", async () => {
   const f = fixture();
   const id = await archive(f, [HALL]);
@@ -1190,7 +1460,7 @@ test("the thread the owner's Undo approves is the one its target's read names, n
   expect(f.writes().length - writes, "UNDO_OWN_THREAD_WROTE_ONCE").toBe(1);
 });
 
-test("a read Google asks about outside the undo's precondition is declined: the draft's read-back leaves the undo unknown, never done", async () => {
+test("the owner's Undo approves its draft's read-back once, as it approves the precondition read, and the undo is done (#5599)", async () => {
   let readBack = "";
   // Google asks for the precondition read, then again for the read-back once the undo's write went.
   const f = fixture(
@@ -1203,16 +1473,24 @@ test("a read Google asks about outside the undo's precondition is declined: the 
   const { draftId, inverseId } = await updatedDraft(f);
   readBack = `get_draft ${draftId}`;
   f.mailbox.script(readBack, { result: prompt() });
-  const result = await f.run(inverseId);
-  expect(result, "UNDO_READBACK_DECLINED_UNKNOWN").toMatchObject({
-    ok: false,
-    error: { code: "outcome_unknown", reason: "undo_outcome_unknown" },
+  const before = answered(f).length;
+  expect(await f.run(inverseId), "UNDO_READBACK_APPROVED_RUNS").toEqual({
+    ok: true,
+    inverseId,
+    operation: "gmail.draft.save",
+    restored: [draftId],
   });
-  expect(f.audits.at(-1)!.approvals, "UNDO_READBACK_DECLINED_AUDITED").toEqual([
-    { tool: "get_draft", answeredBy: "undo", choice: "ALLOW_ONCE", reason: null },
-    { tool: "get_draft", answeredBy: "none", choice: null, reason: "undo_reads_closed" },
+  // The precondition read, then the read-back once the undo's write went: each Allow once, for that draft.
+  expect(answered(f).slice(before), "UNDO_READBACK_ALLOW_ONCE_SENT").toEqual([
+    ["get_draft", draftId, "ALLOW_ONCE"],
+    ["get_draft", draftId, "ALLOW_ONCE"],
   ]);
-  expect(inverses(f.db).at(-1)!.state, "UNDO_READBACK_DECLINED_NOT_DONE").toBe("unknown");
+  expect(f.audits.at(-1)!.approvals, "UNDO_READBACK_APPROVED_AUDITED").toEqual([
+    { tool: "get_draft", answeredBy: "undo", choice: "ALLOW_ONCE", reason: null },
+    { tool: "get_draft", answeredBy: "undo", choice: "ALLOW_ONCE", reason: null },
+  ]);
+  expect(inverses(f.db).at(-1)!.state, "UNDO_READBACK_APPROVED_DONE").toBe("undone");
+  expect(f.cards, "UNDO_READBACK_RAISES_NO_CARD").toEqual([]);
 });
 
 // ------------------------------------------------------------------ an undo that stops sends nothing more, and its audit keeps only answers sent (#4217)

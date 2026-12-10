@@ -9,14 +9,16 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 
 import { PROVIDER_RESPONSE_LIMITS } from "../src/providers/bounded";
-import { estimateGeminiCost, geminiProvider } from "../src/providers/gemini";
+import { estimateGeminiCost, geminiCostFromUsage, geminiProvider } from "../src/providers/gemini";
 import {
   estimateOpenAiOutputCost,
   openAiCostFromUsage,
   openaiProvider,
 } from "../src/providers/openai";
-import { ImageProviderError, type ImageInput } from "../src/types";
-import { png } from "./image-bytes";
+import { hardMask } from "../src/hard-mask";
+import { staticSvgProblem } from "../src/svg";
+import { ImageProviderError, type ImageInput, type ImageRequest } from "../src/types";
+import { png, rgbaMask } from "./image-bytes";
 
 const realFetch = globalThis.fetch;
 afterEach(() => {
@@ -593,7 +595,7 @@ describe("gemini provider — Nano Banana 3 (#5779)", () => {
 
   test("its capabilities: png and jpeg, 14 references, 1K-8K but no 512px, no quality tier", () => {
     const nb3 = geminiProvider.models.find((m) => m.id === NB3)!;
-    expect(nb3.outputFormats).toEqual(["png", "jpeg"]);
+    expect(nb3.outputFormats).toEqual(["png", "jpeg", "svg"]);
     expect(nb3.defaultFormat).toBe("png");
     expect(nb3.maxReferenceImages).toBe(14);
     expect(nb3.resolutions).toEqual(["1K", "2K", "4K", "8K"]);
@@ -635,6 +637,667 @@ describe("gemini provider — Nano Banana 3 (#5779)", () => {
     for (const m of [...openaiProvider.models, ...geminiProvider.models]) {
       expect(m.qualityControl, m.id).toBe(m.provider === "openai");
     }
+  });
+});
+
+const LAYERED_FONT = Buffer.from([0x77, 0x4f, 0x46, 0x32, 9, 9]).toString("base64");
+const LAYERED_SVG = (extra = "") =>
+  '<?xml version="1.0" encoding="UTF-8"?><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">' +
+  "<defs><style>@import url('https://fonts.googleapis.com/css2?family=Montserrat:wght@800');" +
+  ".t { font-family: 'Montserrat', sans-serif; }</style></defs>" +
+  `<g id="layer-title"><text class="t">ITHACA HARBOUR</text></g>${extra}</svg>`;
+/** Answers the Interactions call with `answer` and Google Fonts with a tiny WOFF2. */
+function serveLayered(answer: unknown) {
+  const calls: { url: string; init: RequestInit }[] = [];
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    calls.push({ url, init: init ?? {} });
+    if (url.startsWith("https://fonts.googleapis.com/")) {
+      return new Response(
+        "@font-face { font-family: 'Montserrat'; src: url(https://fonts.gstatic.com/l/font?kit=k) format('woff2'); }",
+      );
+    }
+    if (url.startsWith("https://fonts.gstatic.com/")) {
+      return new Response(Buffer.from(LAYERED_FONT, "base64"));
+    }
+    return new Response(JSON.stringify(answer), {
+      headers: { "Content-Type": "application/json" },
+    });
+  }) as typeof fetch;
+  return calls;
+}
+const layeredAnswer = (svg: string) => ({
+  steps: [
+    { type: "processing_call", content: [{ type: "text", text: "print('layering')" }] },
+    { type: "processing_result", content: [{ type: "text", text: "ok" }] },
+    {
+      type: "model_output",
+      content: [
+        { type: "image", data: Buffer.from(svg).toString("base64"), mime_type: "image/svg+xml" },
+      ],
+    },
+    { type: "thought", content: [{ type: "text", text: "checking" }] },
+    { type: "model_output", content: [{ type: "image", data: PNG_B64, mime_type: "image/png" }] },
+  ],
+  usage: { total_input_tokens: 26, total_output_tokens: 5396, total_thought_tokens: 4489 },
+});
+
+describe("gemini provider — hard masks on Nano Banana 3 (#5786)", () => {
+  const NB3 = "gemini-nano-banana-3";
+  const answer = {
+    steps: [
+      { type: "model_output", content: [{ type: "image", data: PNG_B64, mime_type: "image/png" }] },
+    ],
+  };
+  const base: ImageInput = { data: png(512, 512), mime: "image/png", label: "ithaca.png" };
+  const mask: ImageInput = {
+    data: rgbaMask(512, 512, (x, y) => x < 2 && y < 1),
+    mime: "image/png",
+    label: "ithaca-mask.png",
+  };
+
+  test("sends the base and the converted mask, each tagged, then the instruction", async () => {
+    const calls = stub(answer);
+    await geminiProvider.generate(
+      NB3,
+      { prompt: "put a red sun in the sky", references: [base], mask },
+      "k",
+    );
+    const input = JSON.parse(calls[0].init.body as string).input;
+    expect(
+      input.map((p: { type: string; annotations?: { reference_type: string }[] }) => [
+        p.type,
+        p.annotations?.[0]?.reference_type ?? null,
+      ]),
+      "GEMINI_MASK_PARTS",
+    ).toEqual([
+      ["image", "base_image"],
+      ["image", "mask"],
+      ["text", null],
+    ]);
+    expect(input[0].data).toBe(Buffer.from(base.data).toString("base64"));
+    expect(input[1].mime_type).toBe("image/png");
+    // The mask went out converted: white where it was transparent.
+    expect(input[1].data, "GEMINI_MASK_CONVERTED").toBe(
+      Buffer.from(hardMask(mask)).toString("base64"),
+    );
+    expect(input[2].text).toBe("put a red sun in the sky");
+  });
+
+  test("a direct caller is refused a mask NB3 cannot take, or any mask on another Gemini model", async () => {
+    const cases: [string, ImageRequest, RegExp][] = [
+      [
+        NB3,
+        { prompt: "x", references: [base], mask: { ...mask, data: png(512, 512) } },
+        /cannot be read as a mask/,
+      ],
+      ["gemini-3.1-flash-image", { prompt: "x", references: [base], mask }, /takes no mask/],
+    ];
+    for (const [model, req, why] of cases) {
+      const calls = stub(answer);
+      await expect(
+        geminiProvider.generate(model, req, "k"),
+        `GEMINI_MASK_REFUSED_${model}`,
+      ).rejects.toThrow(why);
+      expect(calls).toHaveLength(0);
+    }
+  });
+});
+
+describe("gemini provider — markup on Nano Banana 3 (#5787)", () => {
+  test("a direct caller's markup is checked like OpenAI's, and refused on other Gemini models", async () => {
+    const first: ImageInput = { data: png(64, 64), mime: "image/png", label: "ithaca.png" };
+    const answer = {
+      steps: [
+        {
+          type: "model_output",
+          content: [{ type: "image", data: PNG_B64, mime_type: "image/png" }],
+        },
+      ],
+    };
+    for (const [model, markup, why] of [
+      ["gemini-nano-banana-3", png(64, 64, { colorType: 2 }), /no alpha channel/],
+      ["gemini-nano-banana-3", png(32, 32), /must match the first --ref/],
+      ["gemini-3.1-flash-image", png(64, 64), /takes no markup layer/],
+    ] as const) {
+      const calls = stub(answer);
+      await expect(
+        geminiProvider.generate(
+          model,
+          { prompt: "x", references: [first], markup: { data: markup, mime: "image/png" } },
+          "k",
+        ),
+        `GEMINI_MARKUP_REFUSED_${model}`,
+      ).rejects.toThrow(why);
+      expect(calls).toHaveLength(0);
+    }
+  });
+});
+
+describe("gemini provider — upscale (#5785)", () => {
+  const NB3 = "gemini-nano-banana-3";
+  const answer = (n: number) => ({
+    steps: [
+      {
+        type: "model_output",
+        content: Array.from({ length: n }, () => ({
+          type: "image",
+          data: PNG_B64,
+          mime_type: "image/png",
+        })),
+      },
+    ],
+  });
+  const ref = (w: number, h: number): ImageInput => ({
+    data: png(w, h),
+    mime: "image/png",
+    label: "a.png",
+  });
+
+  test("sends the images alone, the upscale task and the tier, and no text or ratio", async () => {
+    const calls = stub(answer(2));
+    const result = await geminiProvider.generate(
+      NB3,
+      { prompt: "", references: [ref(1024, 1024), ref(512, 768)], upscale: true, resolution: "4K" },
+      "k",
+    );
+    const body = JSON.parse(calls[0].init.body as string);
+    expect(
+      body.input.map((p: { type: string }) => p.type),
+      "GEMINI_UPSCALE_IMAGES_ONLY",
+    ).toEqual(["image", "image"]);
+    expect(body.generation_config, "GEMINI_UPSCALE_TASK").toEqual({
+      image_config: { task: "upscale" },
+    });
+    expect(body.response_format).toEqual({
+      type: "image",
+      mime_type: "image/png",
+      image_size: "4K",
+    });
+    // No usage reported: priced at the tier asked for, an upper bound.
+    expect(result.costUsd, "GEMINI_UPSCALE_COST_FALLBACK").toBeCloseTo(
+      (2 * (1120 * 1.5 + 3780 * 30)) / 1e6,
+      10,
+    );
+  });
+
+  test("the default tier is 2K", async () => {
+    const calls = stub(answer(1));
+    await geminiProvider.generate(
+      NB3,
+      { prompt: "", references: [ref(1024, 1024)], upscale: true },
+      "k",
+    );
+    expect(JSON.parse(calls[0].init.body as string).response_format.image_size).toBe("2K");
+  });
+
+  test("a direct caller is refused what the API would refuse, before any request", async () => {
+    const cases: [string, string, Partial<ImageRequest>, RegExp][] = [
+      [
+        "another model",
+        "gemini-3.1-flash-image",
+        { references: [ref(1024, 1024)] },
+        /does not upscale/,
+      ],
+      ["no image", NB3, { references: [] }, /1 to 14 images/],
+      ["a ratio", NB3, { references: [ref(1024, 1024)], aspect: "16:9" }, /takes no aspect/],
+      ["1K to 8K", NB3, { references: [ref(1024, 1024)], resolution: "8K" }, /below the 2K tier/],
+      ["a 1:9 image", NB3, { references: [ref(900, 100)] }, /between 1:8 and 8:1/],
+    ];
+    for (const [label, model, req, why] of cases) {
+      const calls = stub(answer(1));
+      await expect(
+        geminiProvider.generate(model, { prompt: "", upscale: true, ...req }, "k"),
+        `GEMINI_UPSCALE_REFUSED_${label}`,
+      ).rejects.toThrow(why);
+      expect(calls).toHaveLength(0);
+    }
+    const calls = stub({ data: [] });
+    await expect(
+      openaiProvider.generate(
+        SUNBURST,
+        { prompt: "", references: [ref(1024, 1024)], upscale: true },
+        "k",
+      ),
+    ).rejects.toThrow(/does not upscale/);
+    expect(calls).toHaveLength(0);
+  });
+});
+
+describe("gemini provider — stored and continued interactions (#5788)", () => {
+  const NB3 = "gemini-nano-banana-3";
+  const answer = {
+    id: "v1_ithaca-turn-1",
+    steps: [
+      { type: "model_output", content: [{ type: "image", data: PNG_B64, mime_type: "image/png" }] },
+    ],
+  };
+  const sent = (calls: { init: RequestInit }[]) => JSON.parse(calls[0].init.body as string);
+
+  test("by default nothing is stored, and no interaction ID is reported", async () => {
+    const calls = stub(answer);
+    const result = await geminiProvider.generate(NB3, { prompt: "x" }, "k");
+    expect(sent(calls).store, "GEMINI_STORE_FALSE_DEFAULT").toBe(false);
+    expect(sent(calls)).not.toHaveProperty("previous_interaction_id");
+    expect(result.interactionId, "GEMINI_NO_ID_UNLESS_KEPT").toBeUndefined();
+  });
+
+  test("--keep stores the interaction and reports its ID", async () => {
+    const calls = stub(answer);
+    const result = await geminiProvider.generate(NB3, { prompt: "x", keep: true }, "k");
+    expect(sent(calls).store, "GEMINI_STORE_KEEP").toBe(true);
+    expect(result.interactionId, "GEMINI_KEPT_ID").toBe("v1_ithaca-turn-1");
+  });
+
+  test("--continue sends previous_interaction_id", async () => {
+    const calls = stub(answer);
+    await geminiProvider.generate(
+      NB3,
+      { prompt: "now at dusk", continueFrom: "v1_ithaca-turn-1" },
+      "k",
+    );
+    expect(sent(calls), "GEMINI_CONTINUE_SENT").toMatchObject({
+      previous_interaction_id: "v1_ithaca-turn-1",
+      store: false,
+    });
+  });
+
+  test("a direct caller is refused keep or continue on a layered SVG, and on OpenAI", async () => {
+    for (const req of [
+      { prompt: "x", format: "svg", keep: true },
+      { prompt: "x", format: "svg", continueFrom: "v1_a" },
+    ] as const) {
+      const calls = stub(answer);
+      await expect(
+        geminiProvider.generate(NB3, req, "k"),
+        "GEMINI_SVG_SINGLE_TURN",
+      ).rejects.toThrow(/single-turn/);
+      expect(calls).toHaveLength(0);
+    }
+    const calls = stub({ data: [{ b64_json: PNG_B64 }] });
+    await expect(
+      openaiProvider.generate(SUNBURST, { prompt: "x", keep: true }, "k"),
+    ).rejects.toThrow(/Gemini settings/);
+    expect(calls).toHaveLength(0);
+  });
+});
+
+const SUGGESTIONS_HTML =
+  '<style>.chip { display: inline-block; }</style><div class="container">' +
+  '<a class="chip" href="https://www.google.com/search?q=Athens+weather&amp;client=app">Athens weather</a>' +
+  '<a class="chip" href="https://www.google.com/search?q=Athens+forecast">Athens <b>forecast</b></a></div>';
+const groundedAnswer = (counted = true) => ({
+  steps: [
+    {
+      type: "google_search_call",
+      arguments: { queries: ["Athens weather", "Athens forecast"] },
+      search_type: "web_search",
+    },
+    { type: "google_search_result", result: [{ search_suggestions: SUGGESTIONS_HTML }] },
+    { type: "model_output", content: [{ type: "image", data: PNG_B64, mime_type: "image/png" }] },
+  ],
+  usage: counted ? { grounding_tool_count: [{ type: "google_search", count: 3 }] } : {},
+});
+
+describe("gemini provider — Google Search grounding (#5789)", () => {
+  const NB3 = "gemini-nano-banana-3";
+  const sent = (calls: { init: RequestInit }[]) => JSON.parse(calls[0].init.body as string);
+
+  test("Nano Banana 3 sends web and image search; Pro sends web search alone", async () => {
+    let calls = stub(groundedAnswer());
+    await geminiProvider.generate(NB3, { prompt: "Athens today", search: true }, "k");
+    expect(sent(calls).tools, "GEMINI_SEARCH_TOOL").toEqual([
+      { type: "google_search", search_types: ["web_search", "image_search"] },
+    ]);
+    calls = stub(groundedAnswer());
+    await geminiProvider.generate("gemini-3-pro-image", { prompt: "x", search: true }, "k");
+    expect(sent(calls).tools, "GEMINI_SEARCH_TOOL_PRO").toEqual([{ type: "google_search" }]);
+    calls = stub(groundedAnswer());
+    await geminiProvider.generate(NB3, { prompt: "x" }, "k");
+    expect(sent(calls)).not.toHaveProperty("tools");
+  });
+
+  test("the searches, their count and Google's suggestions come back", async () => {
+    stub(groundedAnswer());
+    const result = await geminiProvider.generate(NB3, { prompt: "x", search: true }, "k");
+    expect(result.grounding, "GEMINI_GROUNDING_READ").toEqual({
+      queries: ["Athens weather", "Athens forecast"],
+      searches: 3,
+      suggestions: [
+        {
+          query: "Athens weather",
+          url: "https://www.google.com/search?q=Athens+weather&client=app",
+        },
+        { query: "Athens forecast", url: "https://www.google.com/search?q=Athens+forecast" },
+      ],
+      suggestionsHtml: [SUGGESTIONS_HTML],
+    });
+  });
+
+  test("an unreported search count is null, not zero", async () => {
+    stub(groundedAnswer(false));
+    const result = await geminiProvider.generate(NB3, { prompt: "x", search: true }, "k");
+    expect(result.grounding?.searches, "GEMINI_SEARCHES_UNKNOWN").toBeNull();
+    for (const reported of [
+      [],
+      [{ type: "google_search" }],
+      [{ type: "other", count: 2 }],
+      [{ type: "google_search", count: 2 }, { type: "google_search" }],
+    ]) {
+      stub({ ...groundedAnswer(false), usage: { grounding_tool_count: reported } });
+      const r = await geminiProvider.generate(NB3, { prompt: "x", search: true }, "k");
+      expect(r.grounding?.searches, `GEMINI_SEARCHES_EMPTY_${JSON.stringify(reported)}`).toBeNull();
+    }
+  });
+
+  test("a direct caller is refused grounding where there is none, before any request", async () => {
+    for (const [model, req] of [
+      ["gemini-3.1-flash-lite-image", { prompt: "x", search: true }],
+      [NB3, { prompt: "x", search: true, format: "svg" }],
+    ] as const) {
+      const calls = stub(groundedAnswer());
+      await expect(
+        geminiProvider.generate(model, req, "k"),
+        `GEMINI_SEARCH_REFUSED_${model}`,
+      ).rejects.toThrow(/Google Search grounding/);
+      expect(calls).toHaveLength(0);
+    }
+    const calls = stub({ data: [{ b64_json: PNG_B64 }] });
+    await expect(
+      openaiProvider.generate(SUNBURST, { prompt: "x", search: true }, "k"),
+    ).rejects.toThrow(/Google Search grounding/);
+    expect(calls).toHaveLength(0);
+  });
+});
+
+describe("gemini provider — layered SVG on Nano Banana 3 (#5784)", () => {
+  const NB3 = "gemini-nano-banana-3";
+
+  test("--format svg asks for the svg_layering task and no mime type", async () => {
+    const calls = serveLayered(layeredAnswer(LAYERED_SVG()));
+    await geminiProvider.generate(
+      NB3,
+      { prompt: "the Ithaca harbour badge", format: "svg", thinking: "high" },
+      "k",
+    );
+    const body = JSON.parse(calls[0].init.body as string);
+    expect(body.generation_config, "GEMINI_SVG_TASK").toEqual({
+      thinking_level: "high",
+      image_config: { task: "svg_layering" },
+    });
+    expect(body.response_format).toEqual({ type: "image" });
+  });
+
+  test("the SVG comes back with its web font embedded, beside its PNG preview", async () => {
+    serveLayered(layeredAnswer(LAYERED_SVG()));
+    const result = await geminiProvider.generate(NB3, { prompt: "x", format: "svg" }, "k");
+    expect(result.images.map((i) => i.mime)).toEqual(["image/svg+xml", "image/png"]);
+    const svg = Buffer.from(result.images[0].data).toString();
+    expect(svg, "GEMINI_SVG_FONT_EMBEDDED").toContain(
+      `url(data:font/woff2;base64,${LAYERED_FONT})`,
+    );
+    expect(svg).not.toContain("@import");
+    expect(staticSvgProblem(svg)).toBeUndefined();
+    // Neither the processing steps' code nor the thought reaches the note.
+    expect(result.note, "GEMINI_SVG_PROCESSING_IGNORED").toBeUndefined();
+    // No per-modality split in this task's usage: the cost is unknown.
+    expect(result.costUsd).toBeUndefined();
+  });
+
+  test("an SVG that is not static is refused, not returned", async () => {
+    serveLayered(layeredAnswer(LAYERED_SVG("<script>alert(1)</script>")));
+    await expect(
+      geminiProvider.generate(NB3, { prompt: "x", format: "svg" }, "k"),
+      "GEMINI_SVG_ACTIVE_REFUSED",
+    ).rejects.toThrow(/not static \(it contains a <script> element\); nothing was written/);
+  });
+
+  test("an SVG under another type label is checked too, and written as image/svg+xml", async () => {
+    for (const label of ["image/svg", "IMAGE/SVG+XML", "image/svg+xml; charset=utf-8"]) {
+      const relabel = (svg: string) =>
+        JSON.parse(
+          JSON.stringify(layeredAnswer(svg)).replace(
+            '"mime_type":"image/svg+xml"',
+            `"mime_type":${JSON.stringify(label)}`,
+          ),
+        );
+      serveLayered(relabel(LAYERED_SVG("<script>alert(1)</script>")));
+      await expect(
+        geminiProvider.generate(NB3, { prompt: "x", format: "svg" }, "k"),
+        `GEMINI_SVG_LABEL_CHECKED_${label}`,
+      ).rejects.toThrow(/not static \(it contains a <script> element\)/);
+      serveLayered(relabel(LAYERED_SVG()));
+      const result = await geminiProvider.generate(NB3, { prompt: "x", format: "svg" }, "k");
+      expect(result.images[0].mime, `GEMINI_SVG_LABEL_NORMALISED_${label}`).toBe("image/svg+xml");
+    }
+  });
+
+  test("a font that cannot be fetched is dropped and named, and the SVG is kept", async () => {
+    const calls = serveLayered(layeredAnswer(LAYERED_SVG()));
+    const served = globalThis.fetch;
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
+      String(input).startsWith("https://fonts.")
+        ? new Response("unavailable", { status: 503 })
+        : served(input, init)) as typeof fetch;
+    const result = await geminiProvider.generate(NB3, { prompt: "x", format: "svg" }, "k");
+    const svg = Buffer.from(result.images[0].data).toString();
+    expect(svg).not.toContain("@import");
+    expect(result.note, "GEMINI_SVG_FONT_DROPPED_NOTE").toMatch(
+      /web font not embedded.*Montserrat.*503/,
+    );
+    expect(calls).toHaveLength(1);
+  });
+
+  test("a direct caller is refused SVG on a model without it, or with transparency", async () => {
+    for (const [model, req] of [
+      ["gemini-3.1-flash-image", { prompt: "x", format: "svg" }],
+      [NB3, { prompt: "x", format: "svg", transparent: true }],
+    ] as const) {
+      const calls = serveLayered(layeredAnswer(LAYERED_SVG()));
+      await expect(
+        geminiProvider.generate(model, req, "k"),
+        `GEMINI_SVG_REFUSED_${model}`,
+      ).rejects.toThrow(/SVG/);
+      expect(calls).toHaveLength(0);
+    }
+  });
+});
+
+describe("gemini provider — thinking level (#5783)", () => {
+  const NB3 = "gemini-nano-banana-3";
+  const answer = {
+    steps: [
+      { type: "model_output", content: [{ type: "image", data: PNG_B64, mime_type: "image/png" }] },
+    ],
+  };
+
+  test("a stated level is sent as generation_config.thinking_level", async () => {
+    const calls = stub(answer);
+    await geminiProvider.generate(NB3, { prompt: "x", thinking: "high" }, "k");
+    expect(
+      JSON.parse(calls[0].init.body as string).generation_config,
+      "GEMINI_THINKING_SENT",
+    ).toEqual({
+      thinking_level: "high",
+    });
+  });
+
+  test("unset, no generation_config is sent and the API default stays", async () => {
+    const calls = stub(answer);
+    await geminiProvider.generate(NB3, { prompt: "x" }, "k");
+    expect(JSON.parse(calls[0].init.body as string), "GEMINI_THINKING_UNSET").not.toHaveProperty(
+      "generation_config",
+    );
+  });
+
+  test("a direct caller asking a model for a level it lacks is refused before any request", async () => {
+    for (const [model, thinking] of [
+      ["gemini-3.1-flash-image", "medium"],
+      ["gemini-3.1-flash-lite-image", "medium"],
+      ["gemini-3-pro-image", "high"],
+    ] as const) {
+      const calls = stub(answer);
+      await expect(
+        geminiProvider.generate(model, { prompt: "x", thinking }, "k"),
+        `GEMINI_THINKING_REFUSED_${model}`,
+      ).rejects.toThrow(/does not take thinking level/);
+      expect(calls).toHaveLength(0);
+    }
+    const calls = stub({ data: [{ b64_json: PNG_B64 }] });
+    await expect(
+      openaiProvider.generate("gpt-image-2.6-sunburst", { prompt: "x", thinking: "high" }, "k"),
+      "OPENAI_THINKING_REFUSED",
+    ).rejects.toThrow(/does not take a thinking level/);
+    expect(calls).toHaveLength(0);
+  });
+
+  test("the level lists match Google's table", () => {
+    const levels = Object.fromEntries(
+      [...openaiProvider.models, ...geminiProvider.models].map((m) => [m.id, m.thinkingLevels]),
+    );
+    expect(levels).toMatchObject({
+      [NB3]: ["minimal", "medium", "high"],
+      "gemini-3.1-flash-image": ["minimal", "high"],
+      "gemini-3.1-flash-lite-image": ["minimal", "high"],
+      "gemini-3-pro-image": [],
+      "gpt-image-2.6-sunburst": [],
+    });
+  });
+});
+
+describe("gemini provider — every image an interaction returns (#5782)", () => {
+  const NB3 = "gemini-nano-banana-3";
+  const SVG_DOC = '<svg xmlns="http://www.w3.org/2000/svg"><rect width="1" height="1"/></svg>';
+  const b64 = (text: string) => Buffer.from(text).toString("base64");
+  const image = (text: string, mime = "image/png") => ({
+    type: "image",
+    data: b64(text),
+    mime_type: mime,
+  });
+  const decoded = (images: { data: Uint8Array; mime: string }[]) =>
+    images.map((i) => [Buffer.from(i.data).toString(), i.mime]);
+  // 1,000 input tokens, 760 text and 200 thinking tokens at $7.50/M, and
+  // 2,240 image tokens at $30/M.
+  const usage = {
+    total_input_tokens: 1000,
+    total_output_tokens: 3000,
+    total_thought_tokens: 200,
+    output_tokens_by_modality: [
+      { modality: "image", tokens: 2240 },
+      { modality: "text", tokens: 760 },
+    ],
+  };
+  const usageUsd = (1000 * 1.5 + 960 * 7.5 + 2240 * 30) / 1_000_000;
+
+  test("three image blocks across the model_output steps come back in order", async () => {
+    stub({
+      steps: [
+        { type: "model_output", content: [image("layer-1"), { type: "text", text: "the sky" }] },
+        { type: "model_output", content: [image("layer-2"), image("layer-3")] },
+      ],
+      usage,
+    });
+    const result = await geminiProvider.generate(NB3, { prompt: "split the loom" }, "k");
+    expect(decoded(result.images), "GEMINI_MULTI_IMAGE_ORDER").toEqual([
+      ["layer-1", "image/png"],
+      ["layer-2", "image/png"],
+      ["layer-3", "image/png"],
+    ]);
+    expect(result.note).toBe("the sky");
+  });
+
+  test("an SVG and its PNG preview keep their own mime types", async () => {
+    stub({
+      steps: [
+        {
+          type: "model_output",
+          content: [image(SVG_DOC, "image/svg+xml"), image("preview", "image/png")],
+        },
+      ],
+    });
+    const result = await geminiProvider.generate(NB3, { prompt: "the Ithaca crest" }, "k");
+    expect(decoded(result.images), "GEMINI_MULTI_IMAGE_MIMES").toEqual([
+      [SVG_DOC, "image/svg+xml"],
+      ["preview", "image/png"],
+    ]);
+  });
+
+  test("an image inside a thought step is never returned", async () => {
+    stub({
+      steps: [
+        { type: "thought", content: [image("draft")] },
+        { type: "model_output", content: [image("final")] },
+      ],
+    });
+    const result = await geminiProvider.generate(NB3, { prompt: "x" }, "k");
+    expect(decoded(result.images), "GEMINI_THOUGHT_IMAGE_DROPPED").toEqual([
+      ["final", "image/png"],
+    ]);
+  });
+
+  test("a thought image alone is a refusal, not an answer", async () => {
+    stub({ steps: [{ type: "thought", content: [image("draft")] }] });
+    await expect(geminiProvider.generate(NB3, { prompt: "x" }, "k")).rejects.toThrow(/no image/);
+  });
+
+  test("a multi-image answer is priced from the reported tokens", async () => {
+    stub({ steps: [{ type: "model_output", content: [image("a"), image("b")] }], usage });
+    const result = await geminiProvider.generate(NB3, { prompt: "x", resolution: "4K" }, "k");
+    expect(result.costUsd, "GEMINI_MULTI_IMAGE_COST").toBeCloseTo(usageUsd, 10);
+    expect(result.costIsEstimate).toBe(true);
+  });
+
+  test("a multi-image answer without reported tokens has an unknown cost, not a per-image guess", async () => {
+    for (const reported of [undefined, { total_input_tokens: 10, total_output_tokens: 20 }]) {
+      stub({
+        steps: [{ type: "model_output", content: [image("a"), image("b")] }],
+        usage: reported,
+      });
+      const result = await geminiProvider.generate(NB3, { prompt: "x" }, "k");
+      expect(result.costUsd, "GEMINI_MULTI_IMAGE_COST_UNKNOWN").toBeUndefined();
+    }
+  });
+
+  test("a single image is priced from complete reported tokens, thinking included (#5783)", async () => {
+    // Measured live on 2026-12-10: one 1K image at --thinking high.
+    const high = {
+      total_input_tokens: 13,
+      total_output_tokens: 1120,
+      total_thought_tokens: 1639,
+      output_tokens_by_modality: [{ modality: "image", tokens: 1120 }],
+    };
+    stub({ steps: [{ type: "model_output", content: [image("one")] }], usage: high });
+    const result = await geminiProvider.generate(NB3, { prompt: "x", thinking: "high" }, "k");
+    expect(result.costUsd, "GEMINI_SINGLE_COST_FROM_USAGE").toBeCloseTo(
+      (13 * 1.5 + 1639 * 7.5 + 1120 * 30) / 1_000_000,
+      10,
+    );
+  });
+
+  test("a single image without complete tokens keeps its per-image price", async () => {
+    for (const reported of [undefined, { total_input_tokens: 13 }]) {
+      stub({ steps: [{ type: "model_output", content: [image("one")] }], usage: reported });
+      const result = await geminiProvider.generate(NB3, { prompt: "x", resolution: "2K" }, "k");
+      expect(result.images).toHaveLength(1);
+      expect(result.costUsd, "GEMINI_SINGLE_COST_FALLBACK").toBe(0.0504);
+    }
+  });
+
+  test("the token price needs every count it uses, and a model with no rate has none", () => {
+    expect(geminiCostFromUsage(NB3, usage)).toBeCloseTo(usageUsd, 10);
+    expect(geminiCostFromUsage(NB3, { ...usage, total_thought_tokens: undefined })).toBeCloseTo(
+      (1000 * 1.5 + 760 * 7.5 + 2240 * 30) / 1_000_000,
+      10,
+    );
+    expect(geminiCostFromUsage(NB3, { ...usage, total_input_tokens: undefined })).toBeUndefined();
+    expect(
+      geminiCostFromUsage(NB3, {
+        ...usage,
+        output_tokens_by_modality: [{ modality: "image", tokens: "2240" }],
+      }),
+    ).toBeUndefined();
+    expect(geminiCostFromUsage("gemini-3.1-flash-image", usage)).toBeUndefined();
+    expect(geminiCostFromUsage(NB3, null)).toBeUndefined();
   });
 });
 
