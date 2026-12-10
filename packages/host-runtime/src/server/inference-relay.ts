@@ -77,31 +77,36 @@ function inferenceRefusalMessage(failure: EgressChargeFailure): string {
  * bounded (#5612 review F1): it ends at {@link INFERENCE_REFUSAL_RECORD_WAIT_MS}, or when `request` aborts (the
  * request cancelled, or closed by the relay's stop, which force-closes every request). True once every record
  * settled; false when the wait ended first or the records could not be listed, so the refusal is answered with its
- * recording unsettled. Never throws.
+ * recording unsettled. A record that had already settled counts even when the wait has ended: it is given until the
+ * event loop's next turn, by which its own reaction has run (#5612 C1 review F3's class). The bound is a timer the
+ * wait owns, cleared with its listener however the wait ends (review F1's class). Never throws.
  */
-async function recordingSettled(
+export async function recordingSettled(
   operation: { pendingRecording?: (() => Iterable<Promise<void>>) | undefined } | undefined,
   request: AbortSignal,
 ): Promise<boolean> {
-  const ended = AbortSignal.any([request, AbortSignal.timeout(INFERENCE_REFUSAL_RECORD_WAIT_MS)]);
-  const { promise: stopped, resolve } = Promise.withResolvers<false>();
-  const stop = () => resolve(false);
-  ended.addEventListener("abort", stop, { once: true });
+  const { promise: ended, resolve } = Promise.withResolvers<"ended">();
+  const end = () => resolve("ended");
+  const bound = setTimeout(end, INFERENCE_REFUSAL_RECORD_WAIT_MS);
+  request.addEventListener("abort", end, { once: true });
+  if (request.aborted) end();
   try {
     for (const pending of operation?.pendingRecording?.() ?? []) {
-      if (ended.aborted) return false;
       const settled = pending.then(
-        () => true as const,
-        () => true as const,
+        () => "settled" as const,
+        () => "settled" as const,
       );
-      if (!(await Promise.race([settled, stopped]))) return false;
+      if ((await Promise.race([settled, ended])) === "settled") continue;
+      const nextTurn = new Promise<"ended">((done) => setImmediate(() => done("ended")));
+      if ((await Promise.race([settled, nextTurn])) !== "settled") return false;
     }
     return true;
   } catch {
     // Records that cannot be listed hold no refusal back; whether they landed is unknown.
     return false;
   } finally {
-    ended.removeEventListener("abort", stop);
+    clearTimeout(bound);
+    request.removeEventListener("abort", end);
   }
 }
 
@@ -121,8 +126,9 @@ export interface InferenceRelayOptions {
    */
   publicHeader?(name: string, value: string): boolean;
   /** Concrete turn proxy: share its destination admission, application-byte ceiling and audit. */
-  egress?: Pick<Awaited<ReturnType<typeof startEgressProxy>>, "inference"> &
-    Partial<Pick<Awaited<ReturnType<typeof startEgressProxy>>, "remainingBytes">>;
+  egress?: {
+    inference(method: string, target: URL, signal: AbortSignal): InferenceRelayOperation;
+  } & Partial<Pick<Awaited<ReturnType<typeof startEgressProxy>>, "remainingBytes">>;
   /** Called for every request, forwarded or refused. Values are never logged. */
   observe?(event: InferenceRelayEvent): void;
   /** Host receipt of an authorized route, before egress admission or reading its body. Observability only. */
@@ -135,6 +141,17 @@ export interface InferenceRelayOptions {
   recipientOrigin?: string;
 }
 
+/** One request's egress operation, as the turn's proxy gives it or a host wrapper of it does. */
+type InferenceRelayOperation = ReturnType<
+  Awaited<ReturnType<typeof startEgressProxy>>["inference"]
+> & {
+  /**
+   * Additively since #5612 (item 46): `unsettled` once a refusal at the operation's admission was answered before
+   * what it recorded (a turn's Google audit line) settled, its wait having met its bound or ended with the request.
+   */
+  recording?(): InferenceRelayEvent["recording"];
+};
+
 export interface InferenceRelayEvent {
   method: string;
   path: string;
@@ -146,7 +163,9 @@ export interface InferenceRelayEvent {
   /**
    * Additively since #5612 (review F1), `unsettled` on a refusal at the dispatch boundary that was answered before
    * what it recorded (a turn's Google audit line) settled: the wait for it met its bound, the request was cancelled or
-   * the relay stopped. The request was refused and nothing was sent; the record may still land, or never.
+   * the relay stopped. Additively since #5612 (item 46), also on a refusal at admission whose operation reports it
+   * (`recording()`): the host's own wait for that line met its bound or ended with the request. The request was
+   * refused and nothing was sent; the record may still land, or never.
    */
   recording?: "unsettled";
 }
@@ -313,7 +332,8 @@ export function startInferenceRelay(options: InferenceRelayOptions): InferenceRe
       }
     };
     const initialAdmissionFailure = await admitFailure();
-    if (initialAdmissionFailure) return chargeDenied(initialAdmissionFailure);
+    if (initialAdmissionFailure)
+      return chargeDenied(initialAdmissionFailure, operation?.recording?.());
     mark("admitMs");
     if (!(await waitRecording()))
       return chargeDenied(operation?.failure() ?? { ok: false, reason: "unavailable" });
@@ -435,7 +455,7 @@ export function startInferenceRelay(options: InferenceRelayOptions): InferenceRe
     // Body/credential waits may have crossed an input-recording failure.
     // Re-enter the concrete host admission at the last dispatch boundary.
     const finalAdmissionFailure = await admitFailure();
-    if (finalAdmissionFailure) return chargeDenied(finalAdmissionFailure);
+    if (finalAdmissionFailure) return chargeDenied(finalAdmissionFailure, operation?.recording?.());
     const dispatchDecision = operation?.prepare();
     if (dispatchDecision && !dispatchDecision.ok) return chargeDenied(dispatchDecision);
     if (!(await waitRecording()))

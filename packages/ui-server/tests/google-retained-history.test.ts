@@ -24,6 +24,7 @@ import { afterEach, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { googleBrainId } from "@schlessera/brain-common/internal/google-ledger";
 import { mkdir, writeFile } from "node:fs/promises";
+import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type {
@@ -37,10 +38,20 @@ import {
   googleTrainingRecipientKey,
   type GoogleTrainingModelRecipient,
 } from "@schlessera/brain-ui-sdk/tool-contracts";
+import { resolveGovernancePolicy } from "@schlessera/brain-common/internal/governance-policy";
 import { createFixtureBrain } from "../../../scripts/captures/core-fixture.js";
+import {
+  ANTHROPIC_INFERENCE_ROUTES,
+  MAX_INFERENCE_CONCURRENT_REQUESTS,
+  startInferenceRelay,
+  type InferenceRelayEvent,
+} from "../../host-runtime/src/server/inference-relay";
+import { prepareTurnEgress } from "../src/brain/turn-egress.js";
+import type { GoogleToolsTurn } from "../src/google/host.js";
 import { until } from "../../../tests/helpers/until";
 import { createStaticBackendRegistry } from "../src/agent/backend.js";
 import { createApp } from "../src/app.js";
+import { governancePolicyReaderFor } from "../src/brain/governance-policy.js";
 import { createUiDb } from "../src/db/client.js";
 import { createPrincipal } from "../src/db/principals.js";
 import { createRecordingObservability } from "../src/observability/index.js";
@@ -53,6 +64,7 @@ import { runSession } from "../src/ws/run-session.js";
 import { createSessionCatalog } from "../src/ws/session-catalog.js";
 import { makeFakeBackend } from "./helpers/fake-backend.js";
 import { testAuthorization } from "./helpers/principal.js";
+import { refusalRecordClock } from "../../../tests/helpers/refusal-record-clock.js";
 import { testServerConfig } from "./helpers/test-config";
 import {
   GOOGLE_TEST_KEY,
@@ -110,12 +122,15 @@ interface RelayEgress {
     finish(outcome: string, reason?: string): void;
     dispatch(send: () => void): { ok: boolean };
     pendingRecording?: () => Iterable<Promise<void>>;
+    /** `unsettled` once a refusal at admission was answered before its audit line settled (#5612 item 46). */
+    recording?: () => string | undefined;
   };
 }
 /** What one model request found: whether the host admitted it, its refusal reason, and the training warnings raised before and after. */
 interface Inference {
   turn: number;
-  admitted: boolean | null;
+  /** `stalled`: with `admissionLineStalls`, the admission had not answered within its watchdog. */
+  admitted: boolean | null | "stalled";
   reason: string | null;
   warningsBefore: number;
   warningsAfter: number;
@@ -126,6 +141,8 @@ interface Inference {
    * having waited for what the operation still records, answers it (#5612 item 22).
    */
   linesAtAnswer?: number;
+  /** With `admissionLineStalls`: what the operation reports of its refusal's recording. */
+  recording?: string | null;
 }
 interface Warning {
   recipient: GoogleTrainingModelRecipient;
@@ -154,6 +171,34 @@ interface TurnSpec {
   afterNamed?: (app: Awaited<ReturnType<typeof createApp>>) => void;
   /** A Gmail search through the host, after the model request, the way a subagent's call reaches it (`sourceToolUseId`). */
   search?: { sourceToolUseId?: string };
+  /**
+   * The model request's refusal at admission waits for an audit line that never settles, and the request is
+   * cancelled once that line was submitted (#5612 item 46).
+   */
+  admissionLineStalls?: boolean;
+}
+
+/** Holds every `google_retained_history` audit line the app submits, unsettled, until `restore`. */
+function stallRetainedLines(app: Awaited<ReturnType<typeof createApp>>) {
+  const writes = app.wsHost.activity!.governanceWrites!;
+  const record = writes.record;
+  let submitted = 0;
+  writes.record = ((event: Parameters<typeof record>[0]) => {
+    if (
+      event.kind === "google_call" &&
+      (event.payload as { tool?: unknown }).tool === "google_retained_history"
+    ) {
+      submitted++;
+      return new Promise(() => {});
+    }
+    return record.call(writes, event);
+  }) as typeof record;
+  return {
+    submitted: () => submitted,
+    restore: () => {
+      writes.record = record;
+    },
+  };
 }
 
 const cleanups: Array<() => void | Promise<void>> = [];
@@ -290,12 +335,25 @@ async function hosted(options: {
         const infer = async () => {
           const egress = (request.workerSandbox as { egress?: RelayEgress } | undefined)?.egress;
           const before = warnings.length;
+          const cancel = new AbortController(),
+            stall = spec.admissionLineStalls ? stallRetainedLines(currentApp!) : undefined;
           const operation = egress?.inference(
             "POST",
             new URL(`${recipient.origin}/v1/messages`),
-            request.signal ?? new AbortController().signal,
+            stall ? cancel.signal : (request.signal ?? new AbortController().signal),
           );
-          const admitted = operation ? await operation.admit() : null;
+          let admitted: Inference["admitted"] = null;
+          if (operation && stall) {
+            // As the relay's request is cancelled while its refusal waits for its line (#5612 item 46).
+            const pending = operation.admit();
+            await until(() => stall.submitted() > 0, "the refusal's audit line submitted");
+            cancel.abort();
+            admitted = await Promise.race([
+              pending,
+              Bun.sleep(10_000).then(() => "stalled" as const),
+            ]);
+            stall.restore();
+          } else admitted = operation ? await operation.admit() : null;
           let dispatched: boolean | undefined, linesAtAnswer: number | undefined;
           if (admitted && spec.withdrawBeforeDispatch) {
             // As the relay goes on to dispatch: the owner withdraws first, and the dispatch is the last boundary.
@@ -323,6 +381,7 @@ async function hosted(options: {
             warningsAfter: warnings.length,
             ...(dispatched !== undefined ? { dispatched } : {}),
             ...(linesAtAnswer !== undefined ? { linesAtAnswer } : {}),
+            ...(stall ? { recording: operation?.recording?.() ?? null } : {}),
           });
           try {
             operation?.finish(admitted && dispatched !== false ? "completed" : "denied");
@@ -741,6 +800,31 @@ for (const backend of ["claude", "pi"] as const) {
     ).toEqual([["training_unconfirmed", "retained_google_data"]]);
   }, 90_000);
 
+  test(`${backend}: a turn's refusal at admission stops waiting for its audit line when its request is cancelled, and says so (#5612 item 46)`, async () => {
+    const outcome = await hosted({
+      confirmed: [{ recipient: RECIPIENTS[backend] }],
+      between: withdrawAll,
+      turns: [
+        { backend, search: {} },
+        {
+          backend,
+          resume: true,
+          before: (control) => control.disconnect(),
+          admissionLineStalls: true,
+        },
+      ],
+    });
+    // Long before the wait's 30-second bound: the turn's check ends its wait with the request it was handed.
+    expect(
+      outcome.inferences[1]?.admitted,
+      `RETAINED_ADMISSION_WAIT_ENDS_WITH_REQUEST ${backend}`,
+    ).toBe(false);
+    expect(
+      outcome.inferences[1]?.recording,
+      `RETAINED_ADMISSION_REPORTED_UNSETTLED ${backend}`,
+    ).toBe("unsettled");
+  }, 90_000);
+
   test(`${backend}: switching to an unconfirmed origin warns before inference, naming the new recipient (#5547)`, async () => {
     const gateway: GoogleTrainingModelRecipient = {
       ...RECIPIENTS[backend],
@@ -1006,3 +1090,322 @@ test("a turn no relay carries is refused before it starts when its chat holds Go
   await runSession(host, { authorization, text: "Plan the crossing.", attachments: [] });
   expect(started, "RETAINED_UNMARKED_TURN_STARTS").toEqual([undefined]);
 });
+
+// ------------------------------------------------------- a refusal at admission, through the turn's relay (#5612 item 46)
+
+/** Whether `condition` comes to hold within a short watchdog, as a value a labelled assertion checks. */
+async function within(condition: () => boolean): Promise<boolean> {
+  try {
+    await until(condition, "the condition");
+    return true;
+  } catch {
+    return false;
+  }
+}
+/** Whether `pending` has settled yet, read synchronously. */
+function answeredYet(pending: Promise<unknown>): () => boolean {
+  let settled = false;
+  void pending.then(
+    () => {
+      settled = true;
+    },
+    () => {
+      settled = true;
+    },
+  );
+  return () => settled;
+}
+/** One model request to a relay's socket, as a worker's runtime sends it; cancelling it closes the connection. */
+function relayRequest(socketPath: string): { status: Promise<number>; cancel(): void } {
+  let req!: ReturnType<typeof httpRequest>;
+  const status = new Promise<number>((resolve, reject) => {
+    req = httpRequest(
+      { socketPath, method: "POST", path: "/v1/messages", headers: { "content-length": 2 } },
+      (res) => {
+        res.resume();
+        res.once("end", () => resolve(res.statusCode!));
+        res.once("error", reject);
+      },
+    );
+    req.on("error", reject);
+    req.end("{}");
+  });
+  status.catch(() => {});
+  return { status, cancel: () => req.destroy() };
+}
+/**
+ * The bound of every admission refusal's wait for its line, on controlled time: the 30 seconds the contract promises,
+ * as a literal (part C1's review F4), so a bound of any other length is not held back and answers too early or late.
+ */
+function controlledBound() {
+  const clock = refusalRecordClock(30_000);
+  cleanups.push(() => clock.restore());
+  return clock;
+}
+/** One turn of the event loop: whatever was already due has run, and no time has passed. */
+const turnOfLoop = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+/**
+ * A voice turn of a chat holding Google results its recipient is not confirmed for, so every model request is refused
+ * at admission without a card: the turn's egress, as `prepareTurnEgress` builds it, with the host's one check as its
+ * inference admission (wired as `googleHistoryGate` wires it), and a real inference relay in front of a loopback
+ * upstream. `line(n)` is the n-th refusal's audit line.
+ */
+async function admissionRelay(line: (n: number) => Promise<void>) {
+  const db = createUiDb(":memory:");
+  cleanups.push(() => db.close());
+  const gate = training.createGoogleTrainingGate({
+    store: createGoogleTrainingConfirmations(db),
+    brainId: "/ithaca/brain",
+    principal: () => "owner",
+    now: () => Date.parse("2026-07-12T09:00:00Z"),
+  });
+  let lines = 0;
+  const history = training.createGoogleHistoryAdmission({
+    gate,
+    accounts: () => [ACCOUNT],
+    audit: () => line(++lines),
+  });
+  const turn = {
+    turnId: "turn-ithaca",
+    principalId: "odysseus",
+    sessionId: () => SESSION,
+    posture: "voice",
+    policy: () => null,
+    routing: async () => "recipient_unproven" as const,
+    tainted: () => true,
+    trainingRecipient: () => RECIPIENTS.claude,
+    trainingGeneration: () => 1,
+  } as GoogleToolsTurn;
+  const controller = new AbortController();
+  const egress = await prepareTurnEgress({
+    controller,
+    policy: resolveGovernancePolicy({ schema_version: 1 }),
+    turnId: "turn-ithaca",
+    sessionId: () => SESSION,
+    model: () => null,
+    profile: "governed",
+    origin: "voice",
+    bridge: {
+      emit() {},
+      async requestPermission() {
+        return { behavior: "deny" };
+      },
+    } as unknown as BackendBridge,
+    inferenceAdmission: {
+      admit: async (signal: AbortSignal, unsettled?: () => void) => {
+        const refusal = await history.admit(turn, [SESSION], { signal, unsettled });
+        return refusal ? (refusal.reason ?? refusal.code) : null;
+      },
+      holds: () => null,
+    },
+  });
+  const upstream = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: () => Response.json({ usage: { input_tokens: 1 } }),
+  });
+  const events: InferenceRelayEvent[] = [];
+  const relay = startInferenceRelay({
+    upstream: upstream.url.origin,
+    routes: ANTHROPIC_INFERENCE_ROUTES,
+    credentials: { "x-api-key": "sk-ithaca-fixture-0123456789" },
+    egress,
+    observe: (event) => events.push(event),
+  });
+  cleanups.push(async () => {
+    relay.stop();
+    egress.stop();
+    controller.abort();
+    await upstream.stop(true);
+  });
+  return { relay, events, lines: () => lines };
+}
+
+test("a refusal at admission whose audit line never settles is answered at its bound through the turn's relay, says so, and frees its place (#5612 item 46)", async () => {
+  const clock = controlledBound();
+  const full = MAX_INFERENCE_CONCURRENT_REQUESTS;
+  // Every place's refusal waits for a line that never settles; the request after them, one already made.
+  const r = await admissionRelay((n) =>
+    n <= full ? new Promise<void>(() => {}) : Promise.resolve(),
+  );
+  const stalled = Array.from({ length: full }, () => relayRequest(r.relay.socketPath));
+  const answered = stalled.map((request) => answeredYet(request.status));
+  await until(() => r.lines() === full, "every refusal waiting for its line");
+  // Each waiting refusal holds its place until its wait ends.
+  expect(
+    await relayRequest(r.relay.socketPath).status,
+    "ADMISSION_STALLED_REFUSALS_HOLD_THEIR_PLACES",
+  ).toBe(503);
+  expect(
+    answered.some((done) => done()),
+    "ADMISSION_STALLED_REFUSAL_WAITS_UNTIL_ITS_BOUND",
+  ).toBe(false);
+  expect(clock.live, "ADMISSION_STALLED_REFUSAL_WAIT_IS_BOUNDED").toBe(full);
+  clock.advance(29_999);
+  await turnOfLoop();
+  expect(
+    answered.some((done) => done()),
+    "ADMISSION_STALLED_REFUSAL_PENDING_BEFORE_30_SECONDS",
+  ).toBe(false);
+  clock.advance(1);
+  expect(
+    await within(() => answered.every((done) => done())),
+    "ADMISSION_STALLED_REFUSAL_ANSWERED_AT_30_SECONDS",
+  ).toBe(true);
+  expect(
+    await Promise.all(stalled.map((request) => request.status)),
+    "ADMISSION_STALLED_REFUSAL_STAYS_REFUSED",
+  ).toEqual(Array.from({ length: full }, () => 403));
+  const unsettled = r.events.filter((event) => event.recording === "unsettled");
+  expect(unsettled, "ADMISSION_STALLED_REFUSAL_REPORTED_UNSETTLED").toHaveLength(full);
+  expect(unsettled[0], "ADMISSION_STALLED_REFUSAL_REPORT_NAMES_THE_REQUEST").toMatchObject({
+    method: "POST",
+    path: "/v1/messages",
+    outcome: "refused",
+    status: 403,
+    denialReason: "training_unconfirmed",
+    recording: "unsettled",
+  });
+  // Their places are free: the next request reaches its own admission, and its line, already made, is not unsettled.
+  expect(
+    [await relayRequest(r.relay.socketPath).status, r.lines()],
+    "ADMISSION_STALLED_REFUSAL_FREES_ITS_PLACE",
+  ).toEqual([403, full + 1]);
+  expect(
+    r.events.at(-1)?.recording,
+    "ADMISSION_SETTLED_REFUSAL_NOT_REPORTED_UNSETTLED",
+  ).toBeUndefined();
+});
+
+test("a refusal at admission stops waiting for its audit line when its request is cancelled, and frees its place (#5612 item 46)", async () => {
+  const clock = controlledBound();
+  const full = MAX_INFERENCE_CONCURRENT_REQUESTS;
+  const r = await admissionRelay((n) =>
+    n <= full ? new Promise<void>(() => {}) : Promise.resolve(),
+  );
+  const stalled = Array.from({ length: full }, () => relayRequest(r.relay.socketPath));
+  await until(() => r.lines() === full, "every refusal waiting for its line");
+  expect(
+    await relayRequest(r.relay.socketPath).status,
+    "ADMISSION_CANCELLED_REFUSALS_HELD_THEIR_PLACES",
+  ).toBe(503);
+  for (const request of stalled) request.cancel();
+  // Long before the wait's own bound, which the test never meets: the cancellation alone ends each wait.
+  expect(
+    await within(() => r.events.filter((event) => event.recording === "unsettled").length === full),
+    "ADMISSION_CANCELLED_REFUSAL_WAIT_ENDS",
+  ).toBe(true);
+  // No time passed: each wait ended with its request, and cleared its own bound (part C1's review F1).
+  expect([clock.armed, clock.live], "ADMISSION_CANCELLED_BEFORE_ITS_BOUND").toEqual([full, 0]);
+  expect(
+    [await relayRequest(r.relay.socketPath).status, r.lines()],
+    "ADMISSION_CANCELLED_REFUSAL_FREES_ITS_PLACE",
+  ).toEqual([403, full + 1]);
+});
+
+// ------------------------------------------------------- createApp's wiring of the history check (#5612 item 48)
+
+/** A served app on the fixture brain, with no turns: the host's history check and voice confirmation as createApp wires them. */
+async function bareApp() {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "odysseus-wiring-"))),
+    brain = resolve(root, "brain");
+  cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+  await createFixtureBrain(ROOT, brain);
+  const native = createNativeJournalFixture(brain, root),
+    broker = native.serve();
+  const app = await createApp({
+    config: testServerConfig(
+      { brain, db: resolve(root, "ui.db") },
+      {
+        BRAIN_UI_NATIVE_BRAIN_SOCKET: broker.socketPath,
+        AUTH_MODE: "password",
+        NODE_ENV: "test",
+        BRAIN_UI_PASSWORD_HASH: await Bun.password.hash("the bow only Odysseus can string"),
+        COOKIE_SECRET: "odysseus-wiring-cookie-secret-0123456789",
+        BRAIN_UI_MODEL_DISCOVERY: "0",
+        BRAIN_UI_PRICING_DISCOVERY: "0",
+      },
+    ),
+    registry: createStaticBackendRegistry([makeFakeBackend({ id: "claude" })], "claude"),
+    observability: createRecordingObservability(),
+  } as Parameters<typeof createApp>[0]);
+  cleanups.push(async () => {
+    await app.close();
+    broker.close();
+    await native.close();
+  });
+  return { app, brain };
+}
+
+test("createApp keeps why a marker read behind the history check failed, as google_mark_unreadable (#5612 item 48)", async () => {
+  const { app } = await bareApp();
+  const history = app.wsHost.googleHistory;
+  expect(history, "APP_HISTORY_CHECK_WIRED").toBeDefined();
+  // The durable check behind the chat's marks fails, as a locked catalog does.
+  Object.assign(app.wsHost.catalog, {
+    unlinkedHandoff: () => {
+      throw Object.assign(new Error("database is locked"), {
+        name: "SQLiteError",
+        code: "SQLITE_BUSY",
+      });
+    },
+  });
+  const turn = {
+    turnId: "turn-ithaca",
+    principalId: "odysseus",
+    sessionId: () => SESSION,
+    posture: "interactive",
+    policy: () => null,
+    routing: async () => "recipient_unproven" as const,
+    tainted: () => true,
+    trainingRecipient: () => RECIPIENTS.claude,
+    trainingGeneration: () => 1,
+  } as GoogleToolsTurn;
+  expect(await history!.admit(turn, [SESSION]), "APP_UNREADABLE_MARKS_REFUSE").toMatchObject({
+    reason: "training_record_unavailable",
+  });
+  const rows = () =>
+    app.db
+      .query(
+        "SELECT session_id, turn_id, actor, payload FROM governance_events WHERE kind = 'google_mark_unreadable'",
+      )
+      .all() as { session_id: string | null; turn_id: string; actor: string; payload: string }[];
+  expect(await within(() => rows().length > 0), "APP_HISTORY_RECORD_WIRED").toBe(true);
+  // The payload names the chat; the row's own chat column stays empty for a chat this host never stored.
+  expect(
+    rows().map((row) => [row.turn_id, row.actor, JSON.parse(row.payload)]),
+    "APP_HISTORY_RECORD_KEEPS_ITS_CAUSE",
+  ).toEqual([
+    [
+      "turn-ithaca",
+      "interactive",
+      {
+        read: "model_request",
+        sessionId: SESSION,
+        errorClass: "SQLiteError:SQLITE_BUSY",
+        message: "database is locked",
+      },
+    ],
+  ]);
+}, 60_000);
+
+test("createApp tells a voice confirmation's caller why the policy naming its account could not be loaded (#5612 item 48)", async () => {
+  const { app, brain } = await bareApp();
+  // The reader createApp loads the policy through, failing as an unreadable store would.
+  const reader = governancePolicyReaderFor(brain);
+  const load = reader.load;
+  const unreadable = new Error("The policy store could not be read.");
+  reader.load = () => {
+    throw unreadable;
+  };
+  cleanups.push(() => {
+    reader.load = load;
+  });
+  const failures: unknown[] = [];
+  expect(
+    app.wsHost.googleVoiceConfirmed?.("gpt-live", undefined, (error) => failures.push(error)),
+    "APP_VOICE_UNREADABLE_POLICY_WITHHOLDS",
+  ).toBe(false);
+  expect(failures, "APP_VOICE_POLICY_LOAD_FAILURE_TOLD").toEqual([unreadable]);
+}, 60_000);
