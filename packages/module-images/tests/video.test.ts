@@ -184,6 +184,24 @@ describe("gemini provider — video references (#5790)", () => {
     expect(calls.at(-1)).toMatchObject({ method: "DELETE" });
   });
 
+  test("the images beside a clip count against the same budget", async () => {
+    install(files());
+    const half = Math.floor(INLINE_VIDEO_MAX_BYTES / 2) + 1;
+    await geminiProvider.generate(
+      NB3,
+      {
+        prompt: "a poster of these",
+        references: [{ data: new Uint8Array(half), mime: "image/png" }, clip(half)],
+      },
+      "k",
+    );
+    expect(JSON.parse(bodies[0]).input[2], "VIDEO_UPLOADED_BESIDE_IMAGE").toEqual({
+      type: "video",
+      mime_type: "video/webm",
+      uri: `${BASE}/files/harbour1`,
+    });
+  });
+
   test("a clip Google did not delete is named in the note", async () => {
     install(files(undefined, { deleteStatus: 500 }));
     const result = await geminiProvider.generate(

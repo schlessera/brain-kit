@@ -416,16 +416,18 @@ async function runUpscale(
     }
     return upscaleOutputName(rel, tier);
   });
-  // Two inputs with one stem in one folder would otherwise write one file.
+  // Two inputs with one stem in one folder would otherwise write one file,
+  // however their paths are spelled.
   const firstFor = new Map<string, string>();
   for (const [i, rel] of outputs.entries()) {
-    const earlier = firstFor.get(rel);
+    const target = resolve(ctx.root, rel);
+    const earlier = firstFor.get(target);
     if (earlier !== undefined) {
       return refuse(
         `${earlier} and ${refs[i]} would both be written to ${rel}; upscale them in separate runs.`,
       );
     }
-    firstFor.set(rel, refs[i]);
+    firstFor.set(target, refs[i]);
   }
   for (const rel of outputs) {
     const abs = resolveWritable(ctx.root, rel);

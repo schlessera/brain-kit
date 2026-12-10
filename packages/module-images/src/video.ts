@@ -27,9 +27,10 @@ export const VIDEO_MIME_BY_EXTENSION: Readonly<Record<string, string>> = {
 };
 
 /**
- * The most clip bytes sent inline in one request, all clips together. Base64
- * grows them by a third, and an inline request stays well under the API's
- * 20 MB request ceiling; a clip past the budget is uploaded instead.
+ * The most reference bytes a request with a clip sends inline: its clips and
+ * the images beside them together. Base64 grows them by a third, and an
+ * inline request stays well under the API's 20 MB request ceiling; a clip
+ * past the budget is uploaded instead.
  */
 export const INLINE_VIDEO_MAX_BYTES = 12 * 1024 * 1024;
 

@@ -1194,6 +1194,11 @@ describe("brain image upscale (#5785)", () => {
     );
     expect(calls, "IMAGE_UPSCALE_SAME_OUTPUT").toHaveLength(0);
     expect(out.join("\n")).toMatch(/would both be written to photos\/ithaca-2k\.png/);
+    expect(
+      await run(["upscale", "--ref", "photos/ithaca.png", "--ref", "./photos/ithaca.jpg"]),
+    ).toBe(1);
+    expect(calls, "IMAGE_UPSCALE_SAME_OUTPUT_SPELLED_APART").toHaveLength(0);
+    expect(out.join("\n")).toMatch(/ithaca\.png and \.\/photos\/ithaca\.jpg would both be written/);
   });
 
   test("a dry run reports the token-table price and the outputs, and sends nothing", async () => {

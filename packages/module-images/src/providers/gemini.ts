@@ -339,9 +339,14 @@ export const geminiProvider: Provider = {
         );
       }
     }
-    // Clips go inline while together they fit the inline budget; the rest
-    // are uploaded just before the call (#5790).
-    let budget = INLINE_VIDEO_MAX_BYTES;
+    // Clips go inline while, with the images beside them, they fit the inline
+    // budget; the rest are uploaded just before the call (#5790).
+    let budget =
+      INLINE_VIDEO_MAX_BYTES -
+      (req.references ?? []).reduce(
+        (sum, ref) => sum + (isVideo(ref) ? 0 : ref.data.byteLength),
+        0,
+      );
     const inline = (req.references ?? []).map((ref) => {
       if (!isVideo(ref) || ref.data.byteLength > budget) return false;
       budget -= ref.data.byteLength;
@@ -623,14 +628,13 @@ function grounding(body: InteractionResponse): Grounding {
   const counts =
     (body.usage?.grounding_tool_count as { type?: unknown; count?: unknown }[] | undefined) ??
     undefined;
-  // Only a reported count prices the searches; an empty or malformed report
-  // leaves them unknown, never zero.
-  const reported = Array.isArray(counts)
-    ? counts.filter((c) => c?.type === "google_search" && typeof c.count === "number")
-    : [];
-  const searches = reported.length
-    ? reported.reduce((sum, c) => sum + (c.count as number), 0)
-    : null;
+  // Only a complete report prices the searches: an empty report, or a search
+  // entry without a count, leaves them unknown, never zero or partial.
+  const reported = Array.isArray(counts) ? counts.filter((c) => c?.type === "google_search") : [];
+  const searches =
+    reported.length && reported.every((c) => typeof c.count === "number")
+      ? reported.reduce((sum, c) => sum + (c.count as number), 0)
+      : null;
   return { queries, searches, suggestions, suggestionsHtml };
 }
 
