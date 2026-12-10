@@ -6,6 +6,7 @@ import { sendSessionHistory } from "../history.js";
 import { resendPendingApprovals, resendPendingAsks } from "../resend.js";
 import { requireKnownSession } from "../session-recovery.js";
 import { ChatRetiredError } from "../chat-lifecycle.js";
+import { chatHoldsGoogleData } from "../bridge-capabilities/turn-error.js";
 import type { ClientMessageHandler } from "./context.js";
 
 export const handleSessionResume: ClientMessageHandler<"session_resume"> = async (
@@ -19,13 +20,19 @@ export const handleSessionResume: ClientMessageHandler<"session_resume"> = async
       lookupError = error instanceof Error ? error.message : "Failed to load session";
     }))
   ) {
+    // A load error's text can repeat a chat's history: in a chat that holds Google data the log keeps none (#5612
+    // item 28, review F4).
+    const logged =
+      lookupError !== undefined && chatHoldsGoogleData(host, msg.sessionId)
+        ? undefined
+        : lookupError;
     host.reportSessionResume(
       msg.sessionId,
       connection.authorization.valid ? "error" : "unauthorized",
-      { error: lookupError ?? "Session could not be verified" },
+      lookupError === undefined ? { error: "Session could not be verified" } : { error: logged },
     );
     if (lookupError !== undefined)
-      host.reportTurnFailed("SESSION_LOAD_ERROR", { sessionId: msg.sessionId }, lookupError);
+      host.reportTurnFailed("SESSION_LOAD_ERROR", { sessionId: msg.sessionId }, logged);
     return;
   }
   host.sendMessage(ws, {
@@ -117,7 +124,13 @@ export const handleSessionResume: ClientMessageHandler<"session_resume"> = async
       });
       return;
     }
-    const message = err instanceof Error ? err.message : "Failed to load session";
+    // The history read's error can repeat what the chat holds: in a chat that holds Google data the log keeps its
+    // outcome and code, never its text (#5612 item 28, review F4). The client is told the host's own words either way.
+    const message = chatHoldsGoogleData(host, msg.sessionId)
+      ? undefined
+      : err instanceof Error
+        ? err.message
+        : "Failed to load session";
     if (!resumeReported) host.reportSessionResume(msg.sessionId, "error", { error: message });
     host.reportTurnFailed("SESSION_LOAD_ERROR", { sessionId: msg.sessionId }, message);
     host.sendMessage(ws, {

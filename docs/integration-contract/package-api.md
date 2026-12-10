@@ -1699,6 +1699,11 @@ sharing under the internal entry's classification: the reviewed sentence
 that says why a model request was refused because its chat holds Google
 results, for each of `GOOGLE_TRAINING_REFUSAL_REASONS` and
 `"inference_admission_unavailable"`, or undefined for any other reason.
+It also adds `hostRefusalMessage(reason)`
+(`packages/ui-sdk/src/server/host-refusal.ts`, #5612), under the same
+classification: the message of a `host_refused` failure for the one host
+cause the relay observed, which both backends' refusals share: that
+sentence for a Google refusal reason, a named host denial cause, or none.
 
 `SessionCatalog` (`@schlessera/brain-ui-server/internal`, #5612) records a
 handoff from what the destination inherited when it started:

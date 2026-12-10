@@ -1698,6 +1698,7 @@ export "./internal" (./src/internal.ts)
   hasWebSearchCredential
   hostComputeCredential
   hostProviderCredential
+  hostRefusalMessage
   hygieneReviewCountsSchema
   inferenceUsageObserver
   isEnvName

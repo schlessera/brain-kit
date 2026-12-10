@@ -2032,11 +2032,16 @@ reaches Google:
    when the request is cancelled or the relay stops (#5612 review F1): a line
    still unsettled then no longer holds the answer or the relay's place, the
    request is answered refused all the same, nothing having been sent, and
-   the relay reports that refusal as answered before its record settled.
+   the relay reports that refusal as answered before its record settled;
+   either backend logs it at WARN once per refusal reason and turn, the
+   relay of pi's lent web model included, naming only the reason's code and
+   that its audit line may be missing (#5612).
    The turn's model lent to pi's web search (#3688) passes the same check,
    bound to that turn and chat, for each request it sends (review F3).
    A turn no relay carries cannot name its recipient, so in a chat that holds
-   Google results it is refused before it starts. A handoff's summary run is
+   Google results it is refused before it starts, its error frame saying why
+   in the reviewed sentence below and naming no reason code (#5612). A
+   handoff's summary run is
    on no relay either: a source that holds Google results is not summarized,
    checked before its history is read and again after, immediately before
    the run (review F2).
@@ -2061,10 +2066,23 @@ reaches Google:
    them again, and a record that fails is tried again at the chat's next
    failure.
    A refused request says why in one reviewed sentence per refusal reason
-   (#5612): a Claude turn's `host_refused` failure is "The host refused this
-   model request." followed by that sentence, and the lent web model's
+   (#5612): a Claude or pi turn's `host_refused` failure is "The host refused
+   this model request." followed by that sentence, and the lent web model's
    refusal "The host refused the web search's model request." followed by the
-   same one; a pi turn's failure still carries the relay's own text. A
+   same one. A `training_unconfirmed` refusal also covers results from an
+   account the host did not record, for which no warning is shown; no warning
+   is shown either while no owner's client is connected to see one, so its
+   sentence says the results may come from such an account, and to continue
+   in a new chat then. In a chat that holds Google results (a mark that cannot
+   be read counts as one), the host log keeps no failure text: its records of
+   a failed turn, whatever ended it, of a follow-up the backend refused and of
+   a resume whose chat could not be loaded keep their code and outcome and no
+   message. A live
+   conversation's work receipt (the result returned to its voice provider
+   included) keeps, for a rejected backend start, only the failure's class
+   from the host's fixed list, or no class, and for a turn that ended on only
+   an error frame only that the runtime reported an error; never the
+   backend's text (#5612). A
    handoff's destination carries its source's marks and Google note record
    (#5126) with its link, in one write (#5612), as they were read when the
    handoff started: a retried write records that, even once the source is

@@ -464,6 +464,51 @@ describe("TurnInferenceRelay", () => {
     }
   });
 
+  // #5612 item 47: a refusal answered before its audit line settled reaches the backend's log once per cause, by its
+  // code alone; a settled refusal and a forwarded request log nothing.
+  test("a refusal whose recording is unsettled is logged once per cause at WARN, with no backend text", () => {
+    const logs: { level: string; message: string; attrs: unknown }[] = [];
+    const relay = new TurnInferenceRelay({
+      req: {} as StartTurnRequest,
+      profile: DEFAULT_PROFILES[0]!,
+      turnEnvironment: undefined,
+      brainPath: tempDir(),
+      log: (level, message, attrs) => logs.push({ level, message, attrs }),
+    });
+    const refused = {
+      method: "POST",
+      path: "/v1/messages",
+      outcome: "refused" as const,
+      status: 403,
+      reason: "Inference network admission refused",
+    };
+    relay.observe({ ...refused, denialReason: "training_declined" });
+    relay.observe({ method: "POST", path: "/v1/messages", outcome: "forwarded", status: 200 });
+    expect(logs, "UNSETTLED_SETTLED_REFUSAL_NOT_LOGGED").toEqual([]);
+    relay.observe({ ...refused, denialReason: "training_unconfirmed", recording: "unsettled" });
+    relay.observe({ ...refused, denialReason: "training_unconfirmed", recording: "unsettled" });
+    relay.observe({ ...refused, recording: "unsettled" });
+    expect(logs, "UNSETTLED_REFUSAL_LOGGED_ONCE_PER_CAUSE").toEqual([
+      {
+        level: "warn",
+        message:
+          "A model request was refused (training_unconfirmed) before its audit line was recorded; the audit line may be missing.",
+        attrs: { reason: "training_unconfirmed" },
+      },
+      {
+        level: "warn",
+        message:
+          "A model request was refused (unknown) before its audit line was recorded; the audit line may be missing.",
+        attrs: { reason: "unknown" },
+      },
+    ]);
+    expect(JSON.stringify(logs), "UNSETTLED_REFUSAL_LOG_HOLDS_NO_RELAY_TEXT").not.toContain(
+      "Inference network admission refused",
+    );
+    // Distinct causes name none on the turn's failure.
+    expect(relay.refusalReason, "UNSETTLED_DISTINCT_CAUSES_NAME_NONE").toBeUndefined();
+  });
+
   function relayFor(env: Record<string, string | undefined> = {}) {
     const config = tempDir();
     const req = { workerSandbox: { egress: { dir: tempDir() } } } as unknown as StartTurnRequest;

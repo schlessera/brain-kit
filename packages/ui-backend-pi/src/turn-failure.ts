@@ -1,5 +1,6 @@
 import { FIRST_PARTY_FAILURE_CLASSES } from "@schlessera/brain-ui-sdk/protocol";
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
+import { hostRefusalMessage } from "@schlessera/brain-ui-sdk/internal";
 import { describeRetry } from "@schlessera/brain-ui-sdk/server";
 import type { ServerMessage, TurnFailure, TurnRetry } from "@schlessera/brain-ui-sdk/server";
 
@@ -20,7 +21,18 @@ export interface TurnFailureTracker {
   failure(fallback?: TurnFailure): TurnFailure | null;
 }
 
-export function createTurnFailureTracker(): TurnFailureTracker {
+/**
+ * What the turn's host inference relay observed refusing (#5612 item 25): the one host cause and status it refused
+ * with, each undefined when it refused none or causes that conflict. Host-only, never model prose.
+ */
+export interface RelayRefusal {
+  reason: string | undefined;
+  status: number | undefined;
+}
+
+export function createTurnFailureTracker(
+  refusal?: () => RelayRefusal | undefined,
+): TurnFailureTracker {
   let current: TurnFailure | null = null;
   let attempts: number | undefined;
   return {
@@ -29,7 +41,7 @@ export function createTurnFailureTracker(): TurnFailureTracker {
         const { message } = ev;
         if (!("role" in message) || message.role !== "assistant") return [];
         if (message.stopReason === "error") {
-          current = failureFromPiError(message.errorMessage);
+          current = failureFromPiError(message.errorMessage, refusal?.());
         } else if (message.stopReason !== "aborted") {
           current = null;
         }
@@ -56,15 +68,55 @@ export function createTurnFailureTracker(): TurnFailureTracker {
   };
 }
 
+/** The relay's refusal body (`startInferenceRelay`, `packages/host-runtime/src/server/inference-relay.ts`). */
+const RELAY_REFUSAL = /"type"\s*:\s*"brain_inference_refused"/;
+
 /**
- * A pi provider error as a wire failure. pi keeps only the provider's text,
- * so the status is the one the text opens with — how pi-ai's providers write
- * it ("400 {…}", "429: …") — and the class is read from that status alone.
+ * A live pi turn's provider error as a wire failure. pi keeps only the
+ * provider's text, so the status is the one the text opens with — how pi-ai's
+ * providers write it ("400 {…}", "429: …") — and the class is read from that
+ * status alone.
+ *
+ * The host inference relay's own refusal is `host_refused` (#5612 item 25):
+ * pi's providers keep the relay's `brain_inference_refused` body in the text
+ * ("OpenAI API error (403): {…}"). That body is text a provider can return
+ * too, so a live turn's failure is the host's refusal only when `refusal`,
+ * what the turn's own relay observed, says the relay refused (review F3); it
+ * then says why and with which status, in the words Claude's refusal uses.
+ * The text alone keeps the provider's handling.
  */
-export function failureFromPiError(errorMessage: string | undefined): TurnFailure {
+export function failureFromPiError(
+  errorMessage: string | undefined,
+  refusal?: RelayRefusal,
+): TurnFailure {
   const message = errorMessage?.trim() || "The model call failed.";
+  if (refusal && RELAY_REFUSAL.test(message)) return hostRefused(message, refusal);
   const { status, errorClass } = classify(message);
   return { errorClass, ...(status !== undefined ? { status } : {}), message };
+}
+
+/**
+ * A replayed pi failure (`history.ts`). pi's session keeps only the text, never
+ * what the relay observed, so a replay alone reads the relay's body from the
+ * text and claims no finer cause (`docs/integration-contract/wire.md`). This
+ * text-only reading is confined to replay: a live turn needs its relay's
+ * observation (`failureFromPiError`).
+ */
+export function replayedFailureFromPiError(errorMessage: string | undefined): TurnFailure {
+  const message = errorMessage?.trim() || "The model call failed.";
+  return RELAY_REFUSAL.test(message)
+    ? hostRefused(message, { reason: undefined, status: undefined })
+    : failureFromPiError(message);
+}
+
+/** The relay's refusal in the host's words, with the status it observed or else the one the text names. */
+function hostRefused(message: string, refusal: RelayRefusal): TurnFailure {
+  const status = refusal.status ?? textStatus(message);
+  return {
+    errorClass: FIRST_PARTY_FAILURE_CLASSES.host_refused,
+    ...(status !== undefined ? { status } : {}),
+    message: hostRefusalMessage(refusal.reason),
+  };
 }
 
 function classify(text: string): { status?: number; errorClass: string } {
@@ -72,6 +124,14 @@ function classify(text: string): { status?: number; errorClass: string } {
   if (!match) return { errorClass: FIRST_PARTY_FAILURE_CLASSES.unknown };
   const status = Number(match[1]);
   return { status, errorClass: classForStatus(status) };
+}
+
+/** The status a provider's text names: leading ("403 {…}") or in pi-ai's OpenAI form ("OpenAI API error (403): …"). */
+function textStatus(text: string): number | undefined {
+  const status = classify(text).status;
+  if (status !== undefined) return status;
+  const named = /\bAPI error \(([1-5]\d\d)\)/.exec(text);
+  return named ? Number(named[1]) : undefined;
 }
 
 /**
