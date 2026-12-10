@@ -92,6 +92,7 @@ import { createGoogleDisconnect, googleWritePurgeSteps } from "./google/disconne
 import { createGoogleDisconnectStore } from "./google/disconnect-store.js";
 import { createGoogleNotePrints } from "./google/note-prints.js";
 import { createGoogleNoteGuard } from "./google/note-guard.js";
+import { googleNoteModuleToolsOf } from "./google/note-module-tools.js";
 import { createGoogleTrainingConfirmations } from "./google/training-confirmations.js";
 import {
   createGoogleHistoryAdmission,
@@ -1778,9 +1779,14 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     const googleDisconnectStore = createGoogleDisconnectStore(db, writer);
     // The note rule (#5126): each Google result's content-free record for its chat, and the gate every brain write passes in a chat that read mail.
     const googleNotePrints = createGoogleNotePrints(db, writer);
+    // A module tool is one Claude names as one, or one the brain's own registry lists under any prefix (#5612 item 34).
+    const googleNoteModuleTools = googleNoteModuleToolsOf(brain, (body) =>
+      brainLog.emit({ severityText: "WARN", body }),
+    );
     const googleNoteGuard = createGoogleNoteGuard({
       store: googleNotePrints,
       principal: (id) => googlePrincipalKind(resolvePrincipal(db, id), authMode, Date.now()),
+      ...(googleNoteModuleTools ? { moduleTools: googleNoteModuleTools } : {}),
       report: (body) => brainLog.emit({ severityText: "WARN", body }),
     });
     const googleTools = createGoogleToolsHost({
