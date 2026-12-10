@@ -17,8 +17,11 @@ import {
  * Settings › Google: Disconnect (#4218, #5124; ruling 7 with the owner's
  * Q13 exception). The review lists every chat that holds Google data with a
  * Keep switch, what Brain removes and what it can't reach; a confirmation
- * step restates it with exact counts; then the running state and the three
- * answers. Nothing disconnects without the confirmation step. Every story is
+ * step restates it with exact counts; then the running state and the
+ * answers. A revocation record Brain can't read is still a purge that tries to
+ * revoke; an earlier disconnect's unfinished deletions are counted apart; a
+ * disconnect record that couldn't be kept is a step that didn't finish.
+ * Nothing disconnects without the confirmation step. Every story is
  * drawn at the 680px desktop column and, as `…Narrow`, at 320px.
  */
 const meta = preview.meta({
@@ -167,6 +170,65 @@ export const Purge = meta.story({
 });
 export const PurgeNarrow = Purge.extend({ ...narrow });
 
+/**
+ * A revocation record Brain can't read (#5599 item 27): still a purge, but the
+ * record proves nothing about the grant, so the flow never says nothing is
+ * sent to Google; it says Brain still tries to revoke the grant.
+ */
+export const PurgeUnreadable = meta.story({
+  ...desktop,
+  args: { preview: fx.unreadableRecordPreview() },
+  play: async (context) => {
+    await holdsTogether(context, { controls: 5 });
+    const root = drawn(context.canvasElement);
+    const canvas = within(root);
+    await expect(
+      canvas.getByRole("heading", { name: `Purge ${fx.ODYSSEUS}'s Google data?` }),
+    ).toBeTruthy();
+    const intro = root.querySelector("[data-google-disconnect-intro]")!.textContent;
+    await expect(intro, "no promise that nothing is sent").not.toContain(
+      "nothing is sent to Google",
+    );
+    await expect(intro).toContain("it still tries to revoke the grant at Google");
+    await userEvent.click(canvas.getByRole("button", { name: "Continue" }));
+    await expect(
+      root.querySelector("[data-google-disconnect-summary] li")!.textContent,
+      "the confirmation says the same",
+    ).toBe(
+      "Still tries to revoke Brain's access at Google: its record of the revocation can't be read.",
+    );
+    blurActive();
+  },
+});
+export const PurgeUnreadableNarrow = PurgeUnreadable.extend({ ...narrow });
+
+/**
+ * An earlier disconnect didn't finish deleting two chats (#5599 item 8): the
+ * review and the confirmation count them apart, and they need no Keep switch,
+ * since confirm only continues them.
+ */
+export const Unfinished = meta.story({
+  ...desktop,
+  args: { preview: fx.unfinishedPreview() },
+  play: async (context) => {
+    // Three Keep switches, Continue and Cancel: none for the unfinished chats.
+    await holdsTogether(context, { controls: 5 });
+    const root = drawn(context.canvasElement);
+    const canvas = within(root);
+    await expect(
+      canvas.getByRole("region", { name: "Chats that hold Google data · 3" }).textContent,
+    ).toContain("Brain also tries again to delete 2 chats an earlier disconnect started.");
+    await expect(canvas.getAllByRole("switch"), "no switch for an unfinished chat").toHaveLength(3);
+    await userEvent.click(canvas.getByRole("button", { name: "Continue" }));
+    await expect(
+      root.querySelector("[data-google-disconnect-summary] [data-google-disconnect-unfinished]")!
+        .textContent,
+    ).toBe("Tries again to delete 2 chats an earlier disconnect started.");
+    blurActive();
+  },
+});
+export const UnfinishedNarrow = Unfinished.extend({ ...narrow });
+
 /** A chat title with no break opportunity wraps inside its row; no chats at all says so. */
 export const LongTitle = meta.story({
   ...desktop,
@@ -270,6 +332,28 @@ export const Partial = meta.story({
   },
 });
 export const PartialNarrow = Partial.extend({ ...narrow });
+
+/**
+ * Every step done, but the disconnect's record could not be kept (#5599 items
+ * 8 and 28): that record is what keeps Google closed after a restart, so it is
+ * the step that didn't finish, and Preview again is offered.
+ */
+export const RecordFailed = meta.story({
+  ...desktop,
+  args: { state: "done" as const, answer: fx.recordFailed() },
+  play: async (context) => {
+    await holdsTogether(context, { controls: 2 });
+    const canvas = within(drawn(context.canvasElement));
+    await expect(canvas.getByRole("heading", { name: "Disconnect didn't finish" })).toBeTruthy();
+    await expect(
+      [...canvas.getByRole("region", { name: "What didn't finish" }).querySelectorAll("li")].map(
+        (li) => li.textContent,
+      ),
+    ).toEqual(["Brain's record of this disconnect, which keeps Google closed after a restart"]);
+    await expect(canvas.getByRole("button", { name: "Preview again" })).toBeTruthy();
+  },
+});
+export const RecordFailedNarrow = RecordFailed.extend({ ...narrow });
 
 /** A refused preview or confirm: the host's reason, Try again and Cancel. */
 export const Refused = meta.story({

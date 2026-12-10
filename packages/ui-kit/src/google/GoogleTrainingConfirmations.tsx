@@ -12,7 +12,7 @@ import {
   trainingRouteWords,
   voiceProviderName,
   type GoogleTrainingConfirmation,
-  type GoogleTrainingRecipientView,
+  type GoogleTrainingConfirmationRecipientView,
 } from "./google-settings.js";
 import {
   ADDRESS,
@@ -63,6 +63,11 @@ import {
  * reads Withdrawing… or Confirming… with its accessible name unchanged, and
  * the list's one status region announces those words (`RequestScope`).
  *
+ * A confirmation for an account other than the one the policy names
+ * (`policyAccount`) stays listed until it is withdrawn or that account is
+ * disconnected, though no Gmail result of the policy's account uses it; its
+ * row says so, naming its account, and its Withdraw stays (#5599 item 20).
+ *
  * Presentational only: the host lists, withdraws, records and formats every
  * time.
  */
@@ -83,6 +88,11 @@ export interface GoogleTrainingConfirmationsProps {
   giving?: string | null;
   /** Records a voice confirmation. Every Withdraw and Confirm holds until the promise settles, fulfilled or rejected. */
   onGiveVoice?: (choice: { provider: string; account: string }) => Promise<void>;
+  /**
+   * The Google account the policy names, as the training check compares it.
+   * A confirmation for any other account is marked; absent or null marks none.
+   */
+  policyAccount?: string | null;
 }
 
 /** What a confirmation request is for: one row's withdrawal, or one voice provider's confirmation. */
@@ -117,7 +127,7 @@ const line: CSSProperties = {
 };
 
 /** "Anthropic (Claude · subscription)", "Gemini Live (Voice)". */
-const recipientName = (recipient: GoogleTrainingRecipientView) =>
+const recipientName = (recipient: GoogleTrainingConfirmationRecipientView) =>
   `${trainingRecipientWords(recipient)} (${trainingRouteWords(recipient)})`;
 
 export function GoogleTrainingConfirmations(p: GoogleTrainingConfirmationsProps) {
@@ -217,6 +227,11 @@ export function GoogleTrainingConfirmations(p: GoogleTrainingConfirmationsProps)
                 <ConfirmationRow
                   key={row.id}
                   row={row}
+                  otherAccount={
+                    p.policyAccount !== undefined &&
+                    p.policyAccount !== null &&
+                    row.account !== p.policyAccount
+                  }
                   busy={withdrawing === row.id}
                   held={held}
                   last={i === rows.length - 1}
@@ -260,21 +275,27 @@ export function GoogleTrainingConfirmations(p: GoogleTrainingConfirmationsProps)
   );
 }
 
-/** `busy`: this row's withdrawal runs. `held`: some request of the list runs, so Withdraw holds. */
+/**
+ * `busy`: this row's withdrawal runs. `held`: some request of the list runs, so
+ * Withdraw holds. `otherAccount`: the policy names another account.
+ */
 function ConfirmationRow({
   row,
   busy,
   held,
   last,
+  otherAccount,
   onWithdraw,
 }: {
   row: GoogleTrainingConfirmation;
   busy: boolean;
   held: boolean;
   last: boolean;
+  otherAccount: boolean;
   onWithdraw(id: string): void;
 }) {
-  const whenId = useId();
+  const whenId = useId(),
+    otherId = useId();
   const recipient = row.recipient;
   return (
     <li
@@ -311,9 +332,26 @@ function ConfirmationRow({
             {recipient.origin}
           </span>
         ) : null}
-        <span style={ADDRESS} data-google-address="">
-          {row.account}
-        </span>
+        {otherAccount ? (
+          <span
+            id={otherId}
+            style={{ ...line, color: accent.gold.ink, fontWeight: 500 }}
+            data-google-training-other-account=""
+          >
+            For{" "}
+            <span
+              style={{ ...ADDRESS, display: "inline", color: "inherit" }}
+              data-google-address=""
+            >
+              {row.account}
+            </span>
+            , not the account your policy names
+          </span>
+        ) : (
+          <span style={ADDRESS} data-google-address="">
+            {row.account}
+          </span>
+        )}
         <span style={line} data-google-meta="">
           Confirmed {row.confirmedAt.short}
         </span>
@@ -328,7 +366,7 @@ function ConfirmationRow({
         block={false}
         reach
         ariaLabel={`Withdraw the confirmation for ${recipientName(recipient)} and ${row.account}`}
-        ariaDescribedBy={whenId}
+        ariaDescribedBy={otherAccount ? `${whenId} ${otherId}` : whenId}
         ariaDisabled={held}
         onClick={() => {
           if (!held) onWithdraw(row.id);

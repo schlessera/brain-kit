@@ -6,9 +6,12 @@
  * writer; nothing changes until the owner approves that review.
  *
  * Every other byte stays as it was: only the block's own top-level lines are
- * replaced (or added before the closing delimiter). The result is parsed back
- * and must equal the current data with exactly the block's change, or nothing
- * is proposed.
+ * replaced, spliced in by their byte offsets, or the block is added before the
+ * closing delimiter (#5599 item 29). Lines outside the block keep their line
+ * endings, mixed ones included; the new block ends its lines as the line it
+ * replaces did (when added, as the last line before the delimiter did). The
+ * result is parsed back and must equal the current data with exactly the
+ * block's change, or nothing is proposed.
  */
 import { parseFrontmatter } from "@schlessera/brain-common/internal/frontmatter";
 
@@ -99,6 +102,26 @@ function yamlBlock(key: string, value: PolicyPlain, indent: string): string[] {
 const FRONTMATTER = /^(\uFEFF?---[ \t]*\r?\n)([\s\S]*?\r?\n)?((?:---|\.\.\.)[ \t]*(?:\r?\n|$))/u;
 const TOP_LEVEL = /^[^\s#]/u;
 
+/** One frontmatter line: its text without the ending, where it starts in the body, and its own ending. */
+interface Line {
+  text: string;
+  at: number;
+  ending: "\r\n" | "\n" | "";
+}
+
+/** The body's lines, split on `\n` and `\r\n` only, each with its offset and ending, so a splice keeps every other byte. */
+function linesOf(body: string): Line[] {
+  const lines: Line[] = [];
+  for (let at = 0; at < body.length;) {
+    const lf = body.indexOf("\n", at);
+    const end = lf === -1 ? body.length : lf + 1;
+    const ending = lf === -1 ? "" : lf > at && body[lf - 1] === "\r" ? "\r\n" : "\n";
+    lines.push({ text: body.slice(at, end - ending.length), at, ending });
+    at = end;
+  }
+  return lines;
+}
+
 /**
  * The complete proposed policy with `edit` applied to its top-level `key`
  * block. `edit` receives a copy of the block as the policy holds it (empty
@@ -147,23 +170,27 @@ export function editPolicyBlock(
   const open = match[1]!,
     body = match[2] ?? "",
     close = match[3]!;
-  const newline = /\r\n/u.test(body || open) ? "\r\n" : "\n";
-  const lines = body.split(/\r?\n/u);
-  if (lines.at(-1) === "") lines.pop();
+  const lines = linesOf(body);
   const block = yamlBlock(key, after, "");
   const opens = new RegExp(`^${key}[ \\t]*:`, "u");
-  const start = lines.findIndex((line) => opens.test(line));
-  if (start === -1) lines.push(...block);
+  const start = lines.findIndex((line) => opens.test(line.text));
+  // The bytes the block takes: its own lines, or none at the body's end when it is added.
+  let from = body.length,
+    to = body.length;
+  let ending: string;
+  if (start === -1) ending = lines.at(-1)?.ending || (open.endsWith("\r\n") ? "\r\n" : "\n");
   else {
     let end = start + 1;
-    while (end < lines.length && !TOP_LEVEL.test(lines[end]!)) end++;
+    while (end < lines.length && !TOP_LEVEL.test(lines[end]!.text)) end++;
     // Blank lines and comments just before the next key belong to it, not to this block.
-    while (end > start + 1 && /^\s*(?:#.*)?$/u.test(lines[end - 1]!)) end--;
-    if (lines.slice(start + 1).some((line, index) => start + 1 + index >= end && opens.test(line)))
-      throw unsupported();
-    lines.splice(start, end - start, ...block);
+    while (end > start + 1 && /^\s*(?:#.*)?$/u.test(lines[end - 1]!.text)) end--;
+    if (lines.slice(end).some((line) => opens.test(line.text))) throw unsupported();
+    from = lines[start]!.at;
+    to = end < lines.length ? lines[end]!.at : body.length;
+    ending = lines[start]!.ending || "\n";
   }
-  const next = `${open}${lines.join(newline)}${newline}${close}${text.slice(match[0].length)}`;
+  const spliced = `${body.slice(0, from)}${block.map((line) => `${line}${ending}`).join("")}${body.slice(to)}`;
+  const next = `${open}${spliced}${close}${text.slice(match[0].length)}`;
   let parsed: Record<string, unknown>;
   try {
     parsed = parseFrontmatter(next, { dataOnly: true }).data as Record<string, unknown>;

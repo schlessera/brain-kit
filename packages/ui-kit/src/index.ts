@@ -671,8 +671,9 @@ export {
   type GoogleRevocationView,
   type GoogleScopeView,
   type GoogleTrainingConfirmation,
-  // Settings' recipient (a model or a voice provider): the warning card's model-only type (#5127) has the plain name.
-  type GoogleTrainingRecipientView as GoogleTrainingConfirmationRecipientView,
+  // Settings' recipient (a model or a voice provider); its model half is the warning card's `GoogleTrainingRecipientView` (#5599 item 9).
+  type GoogleTrainingConfirmationRecipientView,
+  type GoogleUnfinishedDeletionView,
 } from "./google/google-settings.js";
 
 /* Storage volumes: one gauge per capacity scope, and the cards that select one (#4542). */
