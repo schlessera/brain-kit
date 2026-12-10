@@ -2312,7 +2312,8 @@ though no Google call was made: `tool` `google_retained_history`, `operation`
 and `view` null, outcome `refused`, the refusal's code and reason, and `cause`
 `retained_google_data`. Optional `approvals` entries carry only `tool`, `answeredBy` (`card`,
 `grant`, `search`, `write`, `undo` or `none`; `undo`, additively since #4217, is
-a precondition read of the owner's undo's own target, approved by the Undo click
+a precondition read of the owner's undo's own target, or, since #5599, a draft
+update's undo's read-back of its own draft, approved by the Undo click
 and recorded only once that answer was sent; one decided and never sent keeps
 `none` with the reason that stopped it), `choice` (the value sent or null) and a
 host-owned `reason` (or null). Additively since #5576, an entry whose chosen

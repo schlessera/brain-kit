@@ -18,6 +18,7 @@ import type {
   AttachmentLimits,
   ClientActivitySubscribe,
   ClientActivityUnsubscribe,
+  ClientApprovalResend,
   ClientAskAnswerStatus,
   ClientAskUserCancel,
   ClientAskUserFormResponse,
@@ -276,6 +277,8 @@ export const clientToolDenialSchema: z.ZodType<ClientToolDenial> = raw.clientToo
 export const clientCancelSchema: z.ZodType<ClientCancelRequest> = raw.clientCancelSchema;
 export const clientSessionResumeSchema: z.ZodType<ClientSessionResume> =
   raw.clientSessionResumeSchema;
+export const clientApprovalResendSchema: z.ZodType<ClientApprovalResend> =
+  raw.clientApprovalResendSchema;
 export const clientAskUserResponseSchema: z.ZodType<ClientAskUserResponse> =
   raw.clientAskUserResponseSchema;
 export const clientAskUserCancelSchema: z.ZodType<ClientAskUserCancel> =

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import preview from "#.storybook/preview";
 import { expect, fn, userEvent, waitFor, within } from "storybook/test";
 
@@ -656,3 +656,69 @@ export const ReceiptStates = meta.story({
   },
 });
 export const ReceiptStatesNarrow = ReceiptStates.extend(narrow);
+
+/** Drops every row's undo entry, as a later listing that no longer names them does. */
+const DROP = "google-journal-undo-drop";
+
+/**
+ * A journal whose rows the host lists live until the story drops their
+ * entries: the reversible row and the receipt keep their words, and their
+ * Undo lines leave.
+ */
+function Dropping() {
+  const [listed, setListed] = useState(true);
+  useEffect(() => {
+    const drop = () => setListed(false);
+    window.addEventListener(DROP, drop);
+    return () => window.removeEventListener(DROP, drop);
+  }, []);
+  const noUndo = async () => {};
+  return (
+    <GoogleUndoScope gap={16}>
+      <GoogleJournalCalls
+        calls={LIVE_RECEIPT_CALLS.map((call) => (listed ? call : { ...call, undo: undefined }))}
+        onUndo={noUndo}
+      />
+      <section data-google-outward-frame="" style={{ minWidth: 0 }}>
+        <h3 style={{ margin: 0, fontSize: "inherit", fontWeight: 500 }}>Outward actions</h3>
+        <ul role="list" className="bk-google-journal-list">
+          <li style={{ minWidth: 0, wordBreak: "break-all" }}>
+            <GoogleOutwardReceipt
+              operation="gmail.draft.save"
+              target={ESCALATED}
+              decision="approved"
+              {...(listed
+                ? { undo: { inverseId: "inv-escalated", available: true, reason: null } }
+                : {})}
+              onUndo={noUndo}
+            />
+          </li>
+        </ul>
+      </section>
+    </GoogleUndoScope>
+  );
+}
+
+/**
+ * A later listing drops the entries of a row whose Undo holds focus (#5599):
+ * the Undo line leaves, and focus moves to the row's own words, a focus
+ * target that is never a tab stop, never to the page.
+ */
+export const FocusAfterDropped = meta.story({
+  render: () => <Dropping />,
+  play: async ({ canvasElement }) => {
+    const frame = canvasElement.querySelector<HTMLElement>("[data-google-journal-frame]")!;
+    const undo = within(frame).getByRole("button", { name: "Undo this Gmail draft save" });
+    undo.focus();
+    await expect(document.activeElement, "focus starts on the receipt's Undo").toBe(undo);
+    window.dispatchEvent(new Event(DROP));
+    await waitFor(() => expect(within(frame).queryAllByRole("button")).toHaveLength(0));
+    const words = frame.querySelector<HTMLElement>("[data-google-outward-row]")!;
+    await waitFor(() =>
+      expect(document.activeElement, "focus is on the receipt's own words").toBe(words),
+    );
+    await expect(words.textContent).toBe(`Gmail draft save · Approved · ${ESCALATED}`);
+    await expect(words.tabIndex, "a focus target, never a tab stop").toBe(-1);
+  },
+});
+export const FocusAfterDroppedNarrow = FocusAfterDropped.extend(narrow);

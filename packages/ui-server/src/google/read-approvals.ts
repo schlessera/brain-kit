@@ -38,7 +38,7 @@ export type GoogleReadApprovalTurn = Pick<
   | "toolName"
 >;
 
-/** `undo`: the owner's Undo click approved a precondition read of that undo's own target (#4217, `answerUndoRead` in `./undo.ts`). */
+/** `undo`: the owner's Undo click approved a precondition read of that undo's own target, or a draft update's undo's read-back of its own draft (#4217, #5599, `answerUndoRead` in `./undo.ts`). */
 export interface GoogleReadApprovalAudit {
   tool: string;
   answeredBy: "card" | "grant" | "search" | "write" | "undo" | "none";

@@ -352,3 +352,17 @@ export const handleToolDenial: ClientMessageHandler<"tool_denial"> = (ctx, msg) 
     replyResolution(ctx, msg.toolUseId, msg.turnId);
   }
 };
+
+/**
+ * `approval_resend` (#5599): announce one pending approval request again, with
+ * its turn, to the socket that asked, exactly as a reconnect re-sends it
+ * (`resendPendingApprovals`, `../resend.ts`). Only a request pending in the
+ * named session is announced; for anything else the host sends nothing, and
+ * nothing else is replayed. It answers nothing: who may answer a card stays
+ * the answer's own check (`mayAnswer`).
+ */
+export const handleApprovalResend: ClientMessageHandler<"approval_resend"> = (ctx, msg) => {
+  const pending = ctx.host.coordinator.pendingApprovals.get(msg.toolUseId);
+  if (!pending || pending.turn.sessionId !== msg.sessionId) return;
+  redeliverCard(ctx, pending);
+};

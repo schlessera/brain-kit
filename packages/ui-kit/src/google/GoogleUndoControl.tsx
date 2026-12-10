@@ -148,9 +148,12 @@ const REFUSAL: CSSProperties = {
  *
  * When Undo leaves the row while it holds focus (the undo ran, the host
  * withdrew it, or its word went unverified), focus moves to what the row now
- * says, so it is never dropped onto the page (#5599). A blur whose element is
- * still in the document is the owner moving away, so it forgets; focus they
- * moved elsewhere stays.
+ * says, so it is never dropped onto the page (#5599). When a later listing
+ * drops the row's entry, so the whole line goes, focus moves to the row's own
+ * words: the element beside the line marked `data-google-row-words`, made a
+ * focus target (never a tab stop) only while it holds that focus. A blur whose element is still in the
+ * document is the owner moving away, so it forgets; focus they moved
+ * elsewhere stays.
  */
 export function GoogleUndoControl({ undo, operationWords, onUndo }: GoogleUndoControlProps) {
   const scope = useGoogleUndoScope();
@@ -168,6 +171,30 @@ export function GoogleUndoControl({ undo, operationWords, onUndo }: GoogleUndoCo
     if (active && active !== doc.body && active.isConnected) return;
     line.current?.querySelector<HTMLElement>("[data-google-undo-state]")?.focus();
   }, [live]);
+  // The line leaves with the control (#5599): its row's own words, found while the line is still beside them.
+  useLayoutEffect(() => {
+    const node = line.current;
+    const words = [...(node?.parentElement?.children ?? [])].find((el) =>
+      el.hasAttribute("data-google-row-words"),
+    ) as HTMLElement | undefined;
+    return () => {
+      if (!focused.current || !node || !words) return;
+      focused.current = false;
+      const doc = node.ownerDocument;
+      // Once the line is gone: focus the owner moved elsewhere stays, and a row that left with it takes none.
+      queueMicrotask(() => {
+        const active = doc.activeElement;
+        if (active && active !== doc.body && active.isConnected) return;
+        if (!words.isConnected) return;
+        // A focus target only while it holds focus, never a tab stop: a receipt stays non-interactive (#5599).
+        if (!words.hasAttribute("tabindex")) {
+          words.tabIndex = -1;
+          words.addEventListener("blur", () => words.removeAttribute("tabindex"), { once: true });
+        }
+        words.focus();
+      });
+    };
+  }, []);
   const onFocus = (event: FocusEvent<HTMLElement>) => {
     focused.current = (event.target as Element).getAttribute("role") === "button";
   };

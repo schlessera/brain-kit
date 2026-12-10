@@ -1810,6 +1810,28 @@ A voice-attributed grant is still refused and produces no resolution: the
 request stays pending and its card is re-sent. The host retains the last 512
 settled outcomes. Approval and denial semantics are otherwise unchanged.
 
+<a id="pending-approval-re-announcement-additive-5599"></a>
+
+### Pending approval re-announcement (additive, #5599)
+
+```
+server_hello.capabilities.approvalResend: true      // APPROVAL_RESEND_CAPABILITY
+client → { type: "approval_resend", sessionId, toolUseId }
+```
+
+A client that holds a pending approval it cannot answer for want of its turn
+(a rev-3 host refuses a reply that names none) asks a host advertising
+`approvalResend` to announce that one request again. While `toolUseId` is
+pending in session `sessionId`, the host sends that request's
+`tool_approval_request` to the asking socket again, under its own turn and
+with the same fields it carried before, exactly as it re-sends pending cards
+on reconnect. A request of another session, one already settled, or one never
+pending is answered with nothing. Nothing else is replayed: no
+`session_history`, no other card, no status. The frame decides nothing; who
+may answer the card is the answer's own check. A host without the capability
+does not know the frame, and a client then falls back to `session_resume`,
+which re-sends the session's pending approvals after replaying its history.
+
 <a id="live-conversation-additive-957"></a>
 
 ### Live conversation (additive, #957)
