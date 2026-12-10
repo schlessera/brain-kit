@@ -1,6 +1,6 @@
 /** Offline read approval relay, using the real MCP client and session database. */
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -101,6 +101,8 @@ function harness(
     now: AT,
     hash: "ithaca-policy",
     epoch: "ithaca-host",
+    /** The chat the turn names (#5612 item 48). */
+    session: "session-ithaca",
     owner: true,
     current: true,
     tainted: false,
@@ -220,7 +222,7 @@ function harness(
     const hash = state.hash;
     return {
       turnId: "turn-ithaca",
-      sessionId: () => "session-ithaca",
+      sessionId: () => state.session,
       principalId: owner.id,
       posture: "interactive",
       policy: () => POLICY,
@@ -559,6 +561,8 @@ const STOPPED_WHILE_WAITING: Array<[string, (h: ReturnType<typeof harness>) => v
   ["the turn ended", (h) => (h.state.current = false)],
   ["the owner's authority ended", (h) => (h.state.owner = false)],
   ["the policy was edited", (h) => (h.state.hash = "ithaca-policy-next")],
+  // #5612 item 48: the chat moves under the read.
+  ["the chat moved", (h) => (h.state.session = "session-ogygia")],
 ];
 for (const [what, stop] of STOPPED_WHILE_WAITING) {
   test(`google card answer whose ${what.replace(/^the /, "")} while its request waited for its token is withheld, never sent (#5612 item 15)`, async () => {
@@ -617,6 +621,144 @@ for (const [what, stop] of STOPPED_WHILE_WAITING) {
     ]);
   });
 }
+
+// #5612 item 48: a session grant's lifetime is part of what its answer was chosen under.
+test("google answer a session grant chose, whose grant expired while its request waited for its token, is withheld and its item marked (#5612 item 48)", async () => {
+  const h = harness();
+  h.decide(async () => ({
+    behavior: "allow",
+    updatedInput: { choice: "ALLOW_ONCE" },
+    forSession: true,
+  }));
+  expect(await h.read(), "GRANT_EXPIRY_FIRST").toMatchObject({ ok: true });
+  h.state.onToken = () => {
+    if (h.events.length === 1) {
+      h.state.onToken = undefined;
+      // A day later: past the grant's own expiry.
+      h.state.now += 86_400_000 + 1;
+    }
+  };
+  expect(await h.read(), "GRANT_EXPIRED_WHILE_WAITING_REFUSED").toMatchObject({
+    ok: false,
+    error: { code: "approval_denied", reason: "stale_authority" },
+  });
+  expect(h.answers(), "GRANT_EXPIRED_ONLY_CARD_ANSWER_SENT").toHaveLength(1);
+  const shown = h.events[0]!;
+  expect(shown, "GRANT_EXPIRED_ANSWERED_BY_GRANT").toMatchObject({ answeredBy: { kind: "grant" } });
+  expect(h.events, "GRANT_EXPIRED_FRAME").toEqual([
+    shown,
+    { ...shown, withheld: { reason: "stale_authority" } },
+  ]);
+  expect(h.audits[1]?.approvals, "GRANT_EXPIRED_AUDIT").toEqual([
+    {
+      tool: "get_thread",
+      answeredBy: "grant",
+      choice: null,
+      reason: "stale_authority",
+      withheld: true,
+    },
+  ]);
+});
+
+/**
+ * #5612 item 45: a reconnect while a read's request waits for its token gives that request a token from the new
+ * connection. The answer was chosen under the old one, so its final admission compares the connection generation the
+ * home's marker names (`readGoogleGeneration`) and withholds it when that moved.
+ */
+function connectedHome(h: ReturnType<typeof harness>) {
+  const home = mkdtempSync(join(tmpdir(), "ithaca-google-home-"));
+  dispose.push(() => rmSync(home, { recursive: true, force: true }));
+  const publish = (generation: string) =>
+    writeFileSync(join(home, "connection-generation"), `${generation}\n`);
+  publish("a".repeat(32));
+  h.state.status.home.path = home;
+  return {
+    reconnect() {
+      // As a completed connect does: a new token record, then a fresh generation published last.
+      h.state.status.connectedAt = "2026-07-12T10:00:00Z";
+      publish("b".repeat(32));
+    },
+  };
+}
+
+test("google card answer whose connection was replaced while its request waited for its token is withheld, never sent (#5612 item 45)", async () => {
+  const h = harness();
+  const home = connectedHome(h);
+  h.state.onToken = () => {
+    if (h.cards.length === 1) {
+      h.state.onToken = undefined;
+      home.reconnect();
+    }
+  };
+  expect(await h.read(), "RECONNECTED_CARD_ANSWER_REFUSED").toMatchObject({
+    ok: false,
+    error: { code: "approval_denied", reason: "stale_authority" },
+  });
+  expect(h.answers(), "RECONNECTED_CARD_ANSWER_NOT_SENT").toEqual([]);
+  expect(h.audits[0]?.approvals, "RECONNECTED_CARD_ANSWER_AUDIT").toEqual([
+    {
+      tool: "get_thread",
+      answeredBy: "card",
+      choice: null,
+      reason: "stale_authority",
+      withheld: true,
+    },
+  ]);
+  // Control: the same read, asked again with no reconnect, sends its answer under the generation it was chosen under.
+  h.resetPrompts();
+  expect(await h.read(), "UNCHANGED_CONNECTION_CARD_ANSWER_SENT").toMatchObject({ ok: true });
+  expect(h.answers(), "UNCHANGED_CONNECTION_ANSWER_LEFT").toHaveLength(1);
+});
+
+test("google card answer chosen while the connection marker cannot be read is bound to nothing and never sent (#5612 item 45)", async () => {
+  const h = harness();
+  const home = mkdtempSync(join(tmpdir(), "ithaca-google-home-"));
+  dispose.push(() => rmSync(home, { recursive: true, force: true }));
+  // Nothing connect writes: the generation is unknown, before and after the token wait alike.
+  mkdirSync(join(home, "connection-generation"));
+  h.state.status.home.path = home;
+  expect(await h.read(), "UNKNOWN_CONNECTION_ANSWER_REFUSED").toMatchObject({
+    ok: false,
+    error: { code: "approval_denied", reason: "stale_authority" },
+  });
+  expect(h.answers(), "UNKNOWN_CONNECTION_ANSWER_NOT_SENT").toEqual([]);
+});
+
+test("google answer a session grant chose, whose connection was replaced while its request waited for its token, is withheld and its item marked (#5612 item 45)", async () => {
+  const h = harness();
+  const home = connectedHome(h);
+  h.decide(async () => ({
+    behavior: "allow",
+    updatedInput: { choice: "ALLOW_ONCE" },
+    forSession: true,
+  }));
+  expect(await h.read(), "RECONNECTED_GRANT_FIRST").toMatchObject({ ok: true });
+  h.state.onToken = () => {
+    if (h.events.length === 1) {
+      h.state.onToken = undefined;
+      home.reconnect();
+    }
+  };
+  expect(await h.read(), "RECONNECTED_GRANT_ANSWER_REFUSED").toMatchObject({
+    ok: false,
+    error: { code: "approval_denied", reason: "stale_authority" },
+  });
+  expect(h.answers(), "RECONNECTED_GRANT_ONLY_CARD_ANSWER_SENT").toHaveLength(1);
+  const shown = h.events[0]!;
+  expect(h.events, "RECONNECTED_GRANT_FRAME").toEqual([
+    shown,
+    { ...shown, withheld: { reason: "stale_authority" } },
+  ]);
+  expect(h.audits[1]?.approvals, "RECONNECTED_GRANT_AUDIT").toEqual([
+    {
+      tool: "get_thread",
+      answeredBy: "grant",
+      choice: null,
+      reason: "stale_authority",
+      withheld: true,
+    },
+  ]);
+});
 
 for (const [what, fail, reason] of NEVER_LEFT)
   test(`google card answer whose request fails before it leaves because ${what} records no choice (#5576, #5612 item 15)`, async () => {
