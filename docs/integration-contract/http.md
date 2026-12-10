@@ -2364,10 +2364,14 @@ is 401, any other principal is 403, and a failure is a scoped 503
   some write operation's mode is not `deny` (`policyWrites`); `null` when the
   token could not be opened. `write` is whether the grant holds the write
   scope (#5518). `revocation` and `disconnect` are as `/api/status` reports
-  them ([Google availability](#google-availability)). `endpoints` lists the
+  them ([Google availability](#google-availability)); `disconnect` here adds
+  `manualStep` (additive, #5599): for a `cause` of `revocation_failed`, the
+  same words the disconnect's answer gives for ending the grant by hand,
+  otherwise `null`. An `ended` record means its steps in the Google home
+  ended, not that the purge of the host's stores and chats did. `endpoints` lists the
   Workspace MCP endpoint of each service the policy in force turns on
-  (`{ service, url, state, reason, checkedAt }`) as the last check found it,
-  `unchecked` until one ran. `checking` is whether a check is running.
+  (`{ service, url, state, reason, missingTools, checkedAt }`) as the last
+  check found it, `unchecked` until one ran. `checking` is whether a check is running.
   `policy` is the policy file's `google` block as Settings edits it (`{ path,
   hash, valid, enabled, account, services, modes, operations, sendTo,
   hiddenLabels }`, every operation in catalog order with its base class and
@@ -2404,7 +2408,14 @@ is 401, any other principal is 403, and a failure is a scoped 503
   failure, a timeout, a server error, or an answer that is not a catalog) or
   `refused` (the endpoint or the credential refused the request), with the
   host's own reason code (`http_403`, `transient_http`, `catalog_shape`, …);
-  no Google text is copied into the answer.
+  no Google text is copied into the answer. `missingTools` (additively,
+  #5599) is, for `answered`, every allow-listed tool the catalog lacks, in
+  allow-list order: absent from `tools/list`, listed twice, or listed in a
+  shape the host's catalog reader drops (`catalogMissing`,
+  `packages/common/src/google/mcp/tools.ts`), so no call can use it; `[]`
+  when the catalog offers them all, and `null` for any other state, whose
+  catalog was not listed. The names are the allow-list's own, never Google's
+  text. The status read keeps the last check's list.
 - **Policy edits** never write policy. `edit` is the complete new value of
   one key (`GOOGLE_POLICY_EDIT_SCHEMA`, `@schlessera/brain-ui-sdk/tool-contracts`):
   `{ modes }` (all three class modes), `{ operations }` (the whole override
