@@ -111,10 +111,14 @@ function rowValue(account: GoogleSettingsAccountRead): string {
  *   owner keeps. A 409 because a chat was marked since the preview reads the
  *   preview again, so the owner reviews the new list.
  * - **Restricted.** The kit draws no `children` while Google is restricted,
- *   only the purge. The remembered approvals stay listed and individually
- *   revocable there (#4218 review F6), in the section's other slot while no
- *   disconnect flow is open: revoking one is local and sends Google nothing,
- *   and Settings › Security no longer lists them.
+ *   only the purge. What takes consent back stays, in the section's other
+ *   slot while no disconnect flow is open, and sends Google nothing: the
+ *   remembered approvals, each revocable (#4218 review F6; Settings ›
+ *   Security no longer lists them), and the training confirmations, each
+ *   withdrawable (#5599 item 34), because a chat that holds Gmail results
+ *   still sends them to a confirmed model provider while Google is
+ *   restricted. Nothing there extends consent: no voice provider is offered
+ *   for confirmation.
  *
  * Every answer applies only to the root, owner and visit that asked for it.
  * `layout="row"` renders only the phone drill-in row; `inline` and `detail`
@@ -573,6 +577,22 @@ export function GoogleSection({
   const voice = read?.voice.account
     ? { account: read.voice.account, providers: read.voice.providers }
     : null;
+  /** The confirmations and their Withdraw; `giving` adds the voice confirmation, which restricted never offers. */
+  const trainingList = (giving: boolean) => (
+    <GoogleTrainingConfirmations
+      state={training.state}
+      confirmations={confirmationViews(training.rows, now)}
+      busy={training.busy}
+      error={training.error}
+      onWithdraw={withdraw}
+      onRetry={() => {
+        setTraining((was) => ({ ...was, state: "loading" }));
+        void loadTraining();
+      }}
+      {...(giving ? { voice, giving: training.giving, onGiveVoice: giveVoice } : {})}
+      policyAccount={read?.voice.account ?? null}
+    />
+  );
   return (
     <div ref={container} className="min-w-0" data-google-settings-container>
       <p className="sr-only" role="status">
@@ -604,8 +624,11 @@ export function GoogleSection({
               onClose={closeDisconnect}
             />
           ) : restricted ? (
-            // Restricted draws no children: the approvals stay manageable here, and revoking one sends Google nothing.
-            <GoogleApprovalsSection key={approvals} active={active} always />
+            // Restricted draws no children: what takes consent back stays here, and sends Google nothing.
+            <>
+              <GoogleApprovalsSection key={approvals} active={active} always />
+              {trainingList(false)}
+            </>
           ) : null
         }
       >
@@ -627,21 +650,7 @@ export function GoogleSection({
               onPropose={propose}
             />
             <GoogleApprovalsSection key={approvals} active={active} always />
-            <GoogleTrainingConfirmations
-              state={training.state}
-              confirmations={confirmationViews(training.rows, now)}
-              busy={training.busy}
-              error={training.error}
-              onWithdraw={withdraw}
-              onRetry={() => {
-                setTraining((was) => ({ ...was, state: "loading" }));
-                void loadTraining();
-              }}
-              voice={voice}
-              giving={training.giving}
-              onGiveVoice={giveVoice}
-              policyAccount={read.voice.account}
-            />
+            {trainingList(true)}
           </>
         )}
       </GoogleSettingsSection>
