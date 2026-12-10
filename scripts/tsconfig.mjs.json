@@ -4,6 +4,7 @@
   "compilerOptions": { "allowJs": true, "checkJs": true, "useUnknownInCatchVariables": false },
   "include": [
     "browser-determinism-inside.mjs",
+    "browser-listing-exit.mjs",
     "browser-shards.mjs",
     "diagram-export-installation.mjs",
     "diagram-export-producer.mjs",
