@@ -412,6 +412,51 @@ test("the workflow is ci.yml's category jobs with per-PR cancellation and an agg
   ).toContain("unit: must be ci.yml's unit job");
 });
 
+test("feedback runs ci.yml's build as a pull request does: after its admitted plan, with no early build (#5808)", () => {
+  const ci = readFileSync(join(ROOT, ".github/workflows/ci.yml"), "utf8");
+  const text = readFileSync(join(ROOT, ".github/workflows/heavy-feedback.yml"), "utf8");
+  expect(heavyFeedbackWorkflowProblems(text, ci)).toEqual([]);
+  const workflow = Bun.YAML.parse(text) as any,
+    source = Bun.YAML.parse(ci) as any;
+  expect(source.jobs.build_early, "CI_STARTS_OTHER_EVENTS_EARLY").toBeDefined();
+  expect(workflow.jobs.build_early, "NO_BUILD_BEFORE_ADMISSION").toBeUndefined();
+  expect(workflow.jobs.build.needs, "BUILD_AFTER_THE_ADMITTED_PLAN").toBe("changeset");
+  for (const name of ["pack", "browser", "layout", "endurance", "browser_determinism"])
+    expect(workflow.jobs[name].needs, `FEEDBACK_BUILD_ONLY:${name}`).toEqual([
+      "changeset",
+      "build",
+    ]);
+  const early = ci.slice(ci.indexOf("  build_early:\n"), ci.indexOf("  pack:\n"));
+  for (const [label, mutated, problem] of [
+    // A copy would check out and build the requested head before admission could refuse it.
+    [
+      "EARLY_BUILD_COPIED",
+      text.replace("  pack:\n", `${early}  pack:\n`),
+      "build_early: feedback builds after its admitted plan, as a pull request does",
+    ],
+    [
+      "CONSUMER_NEEDS_AN_EARLY_BUILD",
+      text.replace(
+        "  pack:\n    needs: [changeset, build]\n",
+        "  pack:\n    needs: [changeset, build, build_early]\n",
+      ),
+      "pack: must be ci.yml's pack job",
+    ],
+    // ci.yml's build copied verbatim never runs on a dispatch, so feedback would build nothing.
+    [
+      "PULL_REQUEST_ONLY_BUILD",
+      text.replace(
+        "    if: ${{ !cancelled() && needs.changeset.result == 'success' && (",
+        "    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changeset.result == 'success' && (",
+      ),
+      "build: must be ci.yml's build job",
+    ],
+  ] as const) {
+    expect(mutated, `MUTATION_APPLIED:${label}`).not.toBe(text);
+    expect(heavyFeedbackWorkflowProblems(mutated, ci).join("\n"), label).toContain(problem);
+  }
+});
+
 test("the merge gate refuses a PR whose only heavy evidence is a draft heavy feedback run", async () => {
   const candidate = { repository: `https://github.com/${REPO}`, pr: 7, head: HEAD, base: BASE };
   const run = (id: number, extra: Record<string, unknown> = {}) => ({

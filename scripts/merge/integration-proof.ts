@@ -15,8 +15,13 @@ import {
 import { coveredCategories } from "../checks/check-receipt";
 import type { Category } from "../red-main/red-main";
 
+/**
+ * `.github/workflows/ci.yml`'s build for every event but a pull request (#5808): its job id and its
+ * check name. A confirmation is a pull request, so it lists this job skipped.
+ */
+export const EARLY_BUILD = { job: "build_early", name: "build (early)" } as const;
 /** Non-proof jobs in `.github/workflows/ci.yml` that `verifyIntegrationProof` accounts for directly (#5371). */
-export const HANDLED_WORKFLOW_JOBS = ["changeset", "build", "proof"] as const;
+export const HANDLED_WORKFLOW_JOBS = ["changeset", "build", EARLY_BUILD.job, "proof"] as const;
 /** Proof categories whose selection runs `.github/workflows/ci.yml`'s shared `build` job (#5257, #5371). */
 export const BUILD_CONSUMERS = [
   "pack",
@@ -35,7 +40,7 @@ const PLANNED_MATRICES = {
   },
 } as const;
 /**
- * The most jobs one run can list: metadata, the shared build, the aggregate and
+ * The most jobs one run can list: metadata, both build jobs, the aggregate and
  * every proof job at its widest matrix. The inventory is bounded by this rather
  * than by a literal, so a new matrix or a wider one cannot make a complete run
  * look malformed (#4163, #5371).
@@ -150,6 +155,7 @@ function inventoryDiagnostic(inventory: any, run: any, head: string): string {
     typeof value === "string" && choices.includes(value) ? value : "unrecognized";
   const names = [
     ...HANDLED_WORKFLOW_JOBS,
+    EARLY_BUILD.name,
     ...PROOF_JOBS,
     ...["browser", "layout"].flatMap((name) =>
       shardNumbers(name as "browser" | "layout").map((shard) => `${name} (${shard})`),
@@ -313,6 +319,7 @@ export async function verifyIntegrationProof(
   const expected = [
     "changeset:success",
     `build:${buildSelected ? "success" : "skipped"}`,
+    `${EARLY_BUILD.name}:skipped`,
     "proof:success",
   ];
   for (const name of PROOF_JOBS) {
