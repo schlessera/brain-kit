@@ -20,6 +20,7 @@ import { GEMINI_ASPECTS, NANO_BANANA_3_ASPECTS } from "../shape.js";
 import { hardMask, hardMaskProblem } from "../hard-mask.js";
 import { markupProblem } from "../markup.js";
 import { staticSvgProblem } from "../svg.js";
+import { smallerRasters } from "../svg-rasters.js";
 import { embedGoogleFonts } from "../svg-fonts.js";
 import { INLINE_VIDEO_MAX_BYTES, isVideo, uploadVideo, type UploadedVideo } from "../video.js";
 import {
@@ -550,12 +551,13 @@ export const geminiProvider: Provider = {
       // Any part labelled as SVG is checked, however Google spells the type,
       // and is written as image/svg+xml: an unknown label never skips the check.
       if (!/svg/i.test(image.mime)) continue;
-      const checked = await staticLayeredSvg(image.data);
+      const checked = await staticLayeredSvg(image.data, model);
       image.data = checked.data;
       image.mime = "image/svg+xml";
       if (checked.dropped.length) {
         notes.push(`web font not embedded, text falls back: ${checked.dropped.join("; ")}`);
       }
+      if (checked.note) notes.push(checked.note);
     }
 
     return {
@@ -678,7 +680,8 @@ function upscaleResolution(model: string, req: ImageRequest): UpscaleResolution 
  */
 async function staticLayeredSvg(
   data: Uint8Array,
-): Promise<{ data: Uint8Array; dropped: string[] }> {
+  model: string,
+): Promise<{ data: Uint8Array; dropped: string[]; note?: string }> {
   let text: string;
   try {
     text = new TextDecoder("utf-8", { fatal: true }).decode(data);
@@ -695,5 +698,10 @@ async function staticLayeredSvg(
       { retryable: false },
     );
   }
-  return { data: new TextEncoder().encode(fonts.svg), dropped: fonts.dropped };
+  const optimized = await smallerRasters(fonts.svg, { model, provider: "Google" });
+  return {
+    data: new TextEncoder().encode(optimized.svg),
+    dropped: fonts.dropped,
+    note: optimized.note,
+  };
 }

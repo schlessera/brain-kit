@@ -872,6 +872,7 @@ signatures (every public export and the types it is made of)
                 read: z.ZodEnum<{
                     activity_turn: "activity_turn";
                     chat_deletion: "chat_deletion";
+                    extraction_judge: "extraction_judge";
                     live_confirmation: "live_confirmation";
                     live_history: "live_history";
                     model_request: "model_request";

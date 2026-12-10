@@ -4,6 +4,7 @@
 // conversion (#5786).
 
 import { deflateSync } from "node:zlib";
+import { encodePng } from "../src/png";
 
 const be32 = (n: number) => [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
 const chunk = (type: string, data: number[]) => [
@@ -194,4 +195,31 @@ export function rgbaMask(
     return row;
   });
   return pixelPng({ width, height, colorType: 6, rows, bpp: 4, filters: [0, 1, 2, 3, 4] });
+}
+
+/**
+ * A real RGBA PNG of seeded grain, texture as a photograph is, for the SVG
+ * raster re-encoding (#5857). `extra` chunks go before the pixel data.
+ */
+export function grainPng(
+  width: number,
+  height: number,
+  extra: { type: string; data: Uint8Array }[] = [],
+): Uint8Array {
+  let s = 7;
+  const next = () => {
+    s = (s * 1103515245 + 12345) >>> 0;
+    return (s >>> 8) / 16_777_216;
+  };
+  const px = new Uint8Array(width * height * 4);
+  for (let i = 0; i < width * height; i++) {
+    const g = (next() - 0.5) * 70;
+    px.set(
+      [40 + g + (i % 50), 100 + g, 160 + g, 255].map((v) =>
+        Math.max(0, Math.min(255, Math.round(v))),
+      ),
+      i * 4,
+    );
+  }
+  return encodePng(width, height, px, 4, { extra });
 }
