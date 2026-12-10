@@ -1144,6 +1144,13 @@ exclude it from HTTP compatibility. The shipped app wiring performs recovery
 and heartbeat work with no production dispatcher. An unavailable or closed
 runtime never grants access to ordinary APIs or enables autonomous execution.
 
+### File previews and raw downloads (additive, #5855 and #5856)
+
+The supported [file content route](../http-api.md#file-content) returns binary
+metadata at any size and previews up to 25 MiB of text. Raw GET and HEAD have
+no file-size limit. Raw GET can serve single byte ranges, including media
+seeks past the preview limit. Each transfer uses bounded server memory.
+
 <a id="interactive-html-preview-additive-1084"></a>
 
 ### Interactive HTML preview (additive, #1084)
@@ -1152,7 +1159,7 @@ runtime never grants access to ordinary APIs or enables autonomous execution.
 viewer's script-running preview and its "Open in new tab" link. Its raw path
 is not an independent API. Its isolation is a security property that a
 consumer and a reviewer may rely on: it serves `.html`/`.htm` files under the
-raw route's path, auth and size rules, with a CSP `sandbox allow-scripts`
+raw route's path and auth rules, a 25 MiB preview limit, and a CSP `sandbox allow-scripts`
 directive (an opaque origin), `connect-src 'none'`, `form-action 'none'` and
 `frame-ancestors 'self'`. It is the only response sent with
 `X-Frame-Options: SAMEORIGIN`; every other response keeps `DENY`. The

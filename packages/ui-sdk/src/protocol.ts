@@ -3241,12 +3241,11 @@ export interface FileResolveResponse {
   type?: "dir" | "file";
 }
 
-/**
- * Cap for serving a file, on BOTH paths: the JSON preview and the `?raw=1`
- * byte stream each 413 above it. That includes images and PDFs in the viewer,
- * and the `<img>` sources the chat rewrites to this endpoint.
- */
-export const FILE_SIZE_CAP_BYTES = 10_485_760;
+/** Limit for previews that load a whole file. Raw transfers have no size limit. */
+export const FILE_PREVIEW_LIMIT_BYTES = 26_214_400;
+
+/** Backward-compatible name for the whole-file preview limit. */
+export const FILE_SIZE_CAP_BYTES = FILE_PREVIEW_LIMIT_BYTES;
 
 export interface WikilinkMapResponse {
   generatedAt: number;
@@ -3274,7 +3273,7 @@ export const SHARE_STAGING_DIR = ".brain-ui/inbox";
 export const SHARE_MAX_FILES = 10;
 
 /**
- * Per-file cap. Deliberately larger than FILE_SIZE_CAP_BYTES: staging is a
+ * Per-file cap. Uses its own limit because staging is a
  * one-off streamed write, not a payload the viewer has to hold in memory.
  */
 export const SHARE_MAX_FILE_BYTES = 25_000_000;

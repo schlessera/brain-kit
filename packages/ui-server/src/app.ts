@@ -187,7 +187,12 @@ import { createSpeechProviderRegistry } from "./voice/speech-providers.js";
 import { createVoiceRoutes } from "./routes/voice.js";
 import { createVoicePersonaRoutes } from "./routes/voice-personas.js";
 import { createLivePersonaService } from "./voice/personas.js";
-import { createFilesRoutes, HTML_PREVIEW_CSP, HTML_PREVIEW_PATH } from "./routes/files.js";
+import {
+  createFilesRoutes,
+  finishRawFileResponse,
+  HTML_PREVIEW_CSP,
+  HTML_PREVIEW_PATH,
+} from "./routes/files.js";
 import { createInboxIntake } from "./inbox/intake.js";
 import { createQueueRoutes } from "./routes/queue.js";
 import { createScheduleRoutes } from "./routes/schedules.js";
@@ -3377,7 +3382,9 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         cancelBody(new HTTPException(503, { message: "Server shutting down" })),
       );
       try {
-        return Promise.resolve(app.fetch(request, env, executionCtx)).finally(complete);
+        return Promise.resolve(app.fetch(request, env, executionCtx))
+          .then((response) => finishRawFileResponse(request, response))
+          .finally(complete);
       } catch (error) {
         complete();
         throw error;

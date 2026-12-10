@@ -38,8 +38,8 @@ export function MarkupEditorHost({
     <MarkupEditor
       key={request.requestId}
       open
-      // The request's own bound source: the general file route stops at
-      // 10 MiB, a markup source may be larger.
+      // The markup request binds its own source, which can exceed the
+      // file viewer's 25 MiB preview limit.
       src={`${root.apiBase()}${request.sourcePath}${request.turnId ? `?turnId=${encodeURIComponent(request.turnId)}` : ""}`}
       imagePath={request.imagePath}
       {...(request.instruction ? { instruction: request.instruction } : {})}

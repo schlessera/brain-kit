@@ -47,7 +47,7 @@ export function FileViewerBinary({
   const Previewer = binaryPreviewerFor(content.mime);
 
   if (!Previewer || unsupported === revision) {
-    return <PreviewUnavailable content={content} rawUrl={rawUrl} filename={filename} />;
+    return <FileDownload content={content} rawUrl={rawUrl} filename={filename} />;
   }
   // One previewer per revision: a late failure from the file shown before can
   // only mark that file, never the one that replaced it. `Previewer` comes
@@ -122,20 +122,24 @@ function VideoPreview({ content, rawUrl, filename, onUnsupported }: BinaryPrevie
   );
 }
 
-function PreviewUnavailable({
+export function FileDownload({
   content,
   rawUrl,
   filename,
+  tooLarge = false,
 }: {
   content: FileContentResponse;
   rawUrl: string;
   filename: string;
+  tooLarge?: boolean;
 }) {
   return (
     <div className="m-6 flex flex-col items-start gap-3 rounded-lg border border-border bg-surface p-6">
       <div className="flex items-center gap-2 text-foreground">
         <FileWarning className="h-5 w-5 text-muted-foreground" />
-        <span className="font-medium">Preview not available</span>
+        <span className="font-medium">
+          {tooLarge ? "This file is too large to preview." : "Preview not available"}
+        </span>
       </div>
       <div className="text-xs text-muted-foreground">
         {content.mime ?? "unknown"} · {formatSize(content.size)}

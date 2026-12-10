@@ -1,5 +1,5 @@
 import { closeSync, constants, fstatSync, openSync, readSync, realpathSync } from "node:fs";
-import { readdir, readFile, stat, realpath } from "node:fs/promises";
+import { readdir, stat, realpath } from "node:fs/promises";
 import { join, relative, resolve, sep, posix } from "node:path";
 import ignore, { type Ignore } from "ignore";
 import {
@@ -12,7 +12,7 @@ import {
   BRAIN_WORKSPACES_DIR,
 } from "@schlessera/brain-common/internal/worker-areas";
 import type { FileEntry, FileContentKind } from "@schlessera/brain-ui-sdk/protocol";
-import { FILE_SIZE_CAP_BYTES } from "@schlessera/brain-ui-sdk/protocol";
+import { FILE_PREVIEW_LIMIT_BYTES } from "@schlessera/brain-ui-sdk/protocol";
 
 const HARD_EXCLUDE_DIRS = new Set([".git", "node_modules"]);
 const HARD_EXCLUDE_FILE_PATTERNS = [/\.db$/i, /\.db-wal$/i, /\.db-shm$/i];
@@ -76,17 +76,12 @@ const SERVER_CONTAINMENT = {
   components: "every",
 } as const satisfies ContainmentPolicy;
 
-/**
- * Resolve a repo-relative path to an absolute path, rejecting any escape
- * outside the brain root (including via symlinks).
- *
- * The request is refused before resolving when it is absolute, holds a NUL,
- * `:` or `\\` in a segment, or a `..` segment anywhere, even one whose result
- * would stay inside. The answer is the lexical path under the root's
- * realpath, links as written, not the canonical one. A refusal throws
- * `PathEscapeError`; any other filesystem failure throws as it is.
- */
+/** Return the validated lexical path. Callers that open a file also use its canonical path. */
 export async function safeResolve(rel: string, root: string): Promise<string> {
+  return (await resolveFilePath(rel, root)).lexical;
+}
+
+async function resolveFilePath(rel: string, root: string) {
   if (typeof rel !== "string") throw new PathEscapeError(String(rel));
   const requestSegments = rel.split("/");
   if (
@@ -110,28 +105,13 @@ export async function safeResolve(rel: string, root: string): Promise<string> {
       }
     : SERVER_CONTAINMENT;
   const result = await resolveContained(root, rel, policy);
-  if (result.ok) return result.lexical;
+  if (result.ok) return result;
   if (result.reason === "error") throw result.error;
   throw new PathEscapeError(rel);
 }
 
-/**
- * A file's bytes, read through descriptors that never follow a link (#1626).
- * A hosted agent writes scratch and workspaces while the reader fetches its
- * links, so a check by path followed by an open by path could serve whatever
- * a symlink swapped in meanwhile points at. Each directory from the brain root
- * down is opened with `O_NOFOLLOW | O_DIRECTORY` through the previous one, the
- * file with `O_NOFOLLOW | O_NONBLOCK`, and size and bytes come from that one
- * descriptor. `null` off Linux, where no worker writes scratch and the path
- * checks in `safeResolve` stand.
- */
-export function readAnchoredSnapshot(
-  abs: string,
-  absRoot: string,
-  rel: string,
-  maxBytes = FILE_SIZE_CAP_BYTES,
-): { bytes: Uint8Array<ArrayBuffer>; size: number; mtimeMs: number } | null {
-  if (process.platform !== "linux") return null;
+/** Open a regular file through descriptors that never follow a link (#1626). */
+function openAnchoredFile(abs: string, absRoot: string, rel: string): number {
   const segments = relative(absRoot, abs).split(sep).filter(Boolean);
   const name = segments.pop();
   if (!name) throw new NotFoundError(rel);
@@ -160,41 +140,55 @@ export function readAnchoredSnapshot(
       closeSync(dir);
       dir = next;
     }
-    let fd: number;
     try {
-      fd = openSync(
+      return openSync(
         `/proc/self/fd/${dir}/${name}`,
         constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
       );
     } catch (err) {
       return fail(err);
     }
-    try {
-      const info = fstatSync(fd);
-      if (!info.isFile()) throw new NotFoundError(rel);
-      if (info.size > maxBytes) throw new TooLargeError(info.size);
-      const bytes = new Uint8Array(info.size);
-      let read = 0;
-      while (read < bytes.length) {
-        const n = readSync(fd, bytes, read, bytes.length - read, read);
-        if (n === 0) break;
-        read += n;
-      }
-      return { bytes: bytes.subarray(0, read), size: read, mtimeMs: info.mtimeMs };
-    } finally {
-      closeSync(fd);
-    }
   } finally {
     closeSync(dir);
   }
 }
 
-/** The canonical brain root `safeResolve` resolves against. */
-async function canonicalRoot(root: string): Promise<string> {
+function fileInfo(fd: number, rel: string) {
+  const info = fstatSync(fd);
+  if (!info.isFile()) throw new NotFoundError(rel);
+  return info;
+}
+
+/** Read no more than the caller's bound, even if the opened file grows. */
+function readPrefix(fd: number, size: number): Uint8Array<ArrayBuffer> {
+  const bytes = new Uint8Array(size);
+  let length = 0;
+  while (length < size) {
+    const read = readSync(fd, bytes, length, size - length, length);
+    if (read === 0) break;
+    length += read;
+  }
+  return bytes.subarray(0, length);
+}
+
+const IGNORE_SNAPSHOT_MAX_BYTES = 10 * 1024 * 1024;
+
+/** The bounded snapshot used by the ignore parser and anchored-read tests. */
+export function readAnchoredSnapshot(
+  abs: string,
+  absRoot: string,
+  rel: string,
+  maxBytes = IGNORE_SNAPSHOT_MAX_BYTES,
+): { bytes: Uint8Array<ArrayBuffer>; size: number; mtimeMs: number } | null {
+  if (process.platform !== "linux") return null;
+  const fd = openAnchoredFile(abs, absRoot, rel);
   try {
-    return await realpath(resolve(root));
-  } catch {
-    return resolve(root);
+    const info = fileInfo(fd, rel);
+    if (info.size > maxBytes) throw new TooLargeError(info.size);
+    const bytes = readPrefix(fd, info.size);
+    return { bytes, size: bytes.length, mtimeMs: info.mtimeMs };
+  } finally {
+    closeSync(fd);
   }
 }
 
@@ -202,27 +196,27 @@ async function canonicalRoot(root: string): Promise<string> {
 const AGENT_WRITABLE = [BRAIN_SCRATCH_DIR, BRAIN_WORKSPACES_DIR];
 
 /**
- * When the requested path or the file it resolves to lies in an
- * agent-writable area, the file's bytes read from its resolved path through
- * `readAnchoredSnapshot`: a link swapped in after the checks fails the read
- * instead of redirecting it. Links the brain already holds still resolve, as
- * `safeResolve` allowed them. `null` for any other file, which no agent can
- * change, and off Linux.
+ * Anchor files requested through or resolving into an agent-writable area.
+ * Use the path already validated by the resolver. A link swapped in after
+ * validation fails the open, and the caller owns the descriptor thereafter.
  */
-async function areaSnapshot(rel: string, abs: string, root: string) {
-  if (process.platform !== "linux") return null;
-  const absRoot = await canonicalRoot(root);
-  const inArea = (path: string) =>
-    AGENT_WRITABLE.some((area) => isWithin(join(absRoot, area), path, { separator: sep }));
-  let real: string;
+function openAreaFile(rel: string, path: Awaited<ReturnType<typeof resolveFilePath>>) {
+  if (process.platform !== "linux") return undefined;
+  const inArea = (absolute: string) =>
+    AGENT_WRITABLE.some((area) => isWithin(join(path.root, area), absolute, { separator: sep }));
+  if (isScratchPath(rel)) return openAnchoredFile(path.lexical, path.root, rel);
+  if (inArea(path.lexical) || inArea(path.canonical))
+    return openAnchoredFile(path.canonical, path.root, rel);
+  return undefined;
+}
+
+function openRegularFile(abs: string, rel: string): number {
   try {
-    real = await realpath(abs);
+    // Refuse special files via fstat without blocking on a FIFO during open.
+    return openSync(abs, constants.O_RDONLY | constants.O_NONBLOCK);
   } catch {
     throw new NotFoundError(rel);
   }
-  if (!inArea(abs) && !inArea(real) && !isScratchPath(rel)) return null;
-  if (!isWithin(absRoot, real, { separator: sep })) throw new PathEscapeError(rel);
-  return { real, ...readAnchoredSnapshot(real, absRoot, rel)! };
 }
 
 /** The ignore parser consumes only these captured data bytes; it executes no repository code. */
@@ -392,7 +386,9 @@ function extOf(name: string): string {
   return name.slice(i).toLowerCase();
 }
 
-export function classifyKind(name: string, bytes?: Buffer): FileContentKind {
+const KIND_SNIFF_BYTES = 4096;
+
+export function classifyKind(name: string, bytes?: Uint8Array): FileContentKind {
   const ext = extOf(name);
   if (MARKDOWN_EXT.has(ext)) return "markdown";
   if (HTML_EXT.has(ext)) return "html";
@@ -417,7 +413,7 @@ export function classifyKind(name: string, bytes?: Buffer): FileContentKind {
   }
   // Fall back to byte sniff: a buffer is "text" if no NUL byte in first 4KB and decodes as UTF-8.
   if (bytes) {
-    const slice = bytes.subarray(0, Math.min(bytes.length, 4096));
+    const slice = bytes.subarray(0, KIND_SNIFF_BYTES);
     if (slice.includes(0)) return "binary";
     try {
       new TextDecoder("utf-8", { fatal: true }).decode(slice);
@@ -464,94 +460,74 @@ interface FileContent {
 }
 
 export async function readFileContent(rel: string, root: string): Promise<FileContent> {
-  const abs = await safeResolve(rel, root);
-  const snapshot = await areaSnapshot(rel, abs, root);
-  let s: { size: number; mtimeMs: number; isFile(): boolean };
-  if (snapshot) s = { size: snapshot.size, mtimeMs: snapshot.mtimeMs, isFile: () => true };
-  else {
-    try {
-      s = await stat(abs);
-    } catch {
-      throw new NotFoundError(rel);
-    }
-  }
-  if (!s.isFile()) throw new NotFoundError(rel);
-  if (s.size > FILE_SIZE_CAP_BYTES) throw new TooLargeError(s.size);
-
-  const ext = extOf(abs);
-  const presumed: FileContentKind | null = MARKDOWN_EXT.has(ext)
-    ? "markdown"
-    : HTML_EXT.has(ext)
-      ? "html"
-      : KNOWN_TEXT_EXT.has(ext)
-        ? "text"
-        : null;
-
-  if (presumed) {
-    const content = snapshot
-      ? Buffer.from(snapshot.bytes).toString("utf8")
-      : await readFile(abs, "utf8");
-    return {
-      kind: presumed,
-      size: s.size,
-      mtime: Math.floor(s.mtimeMs),
-      mime: mimeFor(rel, presumed),
-      content,
-    };
-  }
-
-  const buf = snapshot ? Buffer.from(snapshot.bytes) : await readFile(abs);
-  const kind = classifyKind(abs, buf);
-  if (kind === "text" || kind === "markdown" || kind === "html") {
-    return {
+  const path = await resolveFilePath(rel, root);
+  const fd = openAreaFile(rel, path) ?? openRegularFile(path.canonical, rel);
+  try {
+    const info = fileInfo(fd, rel);
+    // Known extensions are classified without I/O. Ambiguous names need
+    // only the prefix, even when the file is larger than the preview limit.
+    const file = Bun.file(fd);
+    const expected = classifyKind(path.lexical);
+    const kind =
+      expected === "binary" && !KNOWN_BINARY_EXT.has(extOf(path.lexical))
+        ? classifyKind(path.lexical, await file.slice(0, KIND_SNIFF_BYTES).bytes())
+        : expected;
+    const metadata = {
       kind,
-      size: s.size,
-      mtime: Math.floor(s.mtimeMs),
+      size: info.size,
+      mtime: Math.floor(info.mtimeMs),
       mime: mimeFor(rel, kind),
-      content: buf.toString("utf8"),
     };
+    if (kind === "binary") return metadata;
+    if (info.size > FILE_PREVIEW_LIMIT_BYTES) throw new TooLargeError(info.size);
+    const bytes = await file.slice(0, info.size).bytes();
+    return {
+      ...metadata,
+      size: bytes.length,
+      content: new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes),
+    };
+  } finally {
+    closeSync(fd);
   }
-  return {
-    kind: "binary",
-    size: s.size,
-    mtime: Math.floor(s.mtimeMs),
-    mime: mimeFor(rel, "binary"),
-  };
 }
 
-/**
- * Stream raw bytes of a file (for image/binary preview).
- * Returns the absolute path; caller uses Bun.file() to stream, or `bytes`
- * when present (a snapshot of a file in an agent-writable area, never
- * reopened by path).
- */
+/** Resolve raw metadata and keep an open descriptor for agent-writable files. */
 export async function resolveForRaw(
   rel: string,
   root: string,
-): Promise<{
-  abs: string;
-  size: number;
-  mime: string;
-  kind: FileContentKind;
-  bytes?: Uint8Array<ArrayBuffer>;
-}> {
-  const abs = await safeResolve(rel, root);
-  // A file in an agent-writable area is served from a snapshot read without following links; see areaSnapshot.
-  const snapshot = await areaSnapshot(rel, abs, root);
-  if (snapshot) {
-    const kind = classifyKind(snapshot.real);
-    return { abs, size: snapshot.size, mime: mimeFor(rel, kind), kind, bytes: snapshot.bytes };
-  }
-  let s;
+): Promise<{ abs: string; mime: string; size: number; kind: FileContentKind; fd?: number }> {
+  const path = await resolveFilePath(rel, root);
+  const abs = path.canonical;
+  const fd = openAreaFile(rel, path);
   try {
-    s = await stat(abs);
-  } catch {
-    throw new NotFoundError(rel);
+    const info =
+      fd === undefined
+        ? await stat(abs).catch(() => {
+            throw new NotFoundError(rel);
+          })
+        : fileInfo(fd, rel);
+    if (!info.isFile()) throw new NotFoundError(rel);
+    const kind = classifyKind(fd === undefined ? path.lexical : abs);
+    return { abs, mime: mimeFor(rel, kind), size: info.size, kind, fd };
+  } catch (error) {
+    if (fd !== undefined) closeSync(fd);
+    throw error;
   }
-  if (!s.isFile()) throw new NotFoundError(rel);
-  if (s.size > FILE_SIZE_CAP_BYTES) throw new TooLargeError(s.size);
-  const kind = classifyKind(abs);
-  return { abs, size: s.size, mime: mimeFor(rel, kind), kind };
+}
+
+/** Load at most the preview limit from the same descriptor as the size check. */
+export async function readHtmlPreview(rel: string, root: string, head: boolean) {
+  const path = await resolveFilePath(rel, root);
+  const fd = openAreaFile(rel, path) ?? openRegularFile(path.canonical, rel);
+  try {
+    const info = fileInfo(fd, rel);
+    if (info.size > FILE_PREVIEW_LIMIT_BYTES) throw new TooLargeError(info.size);
+    if (classifyKind(path.canonical) !== "html") return null;
+    const bytes = head ? null : await Bun.file(fd).slice(0, info.size).bytes();
+    return { size: bytes?.length ?? info.size, bytes };
+  } finally {
+    closeSync(fd);
+  }
 }
 
 /**

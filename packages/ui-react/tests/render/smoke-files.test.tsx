@@ -19,6 +19,7 @@ import { act, fireEvent, waitFor } from "@testing-library/react";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { createBrainUiRoot } from "../../src/root.js";
 import { FileTree } from "../../src/components/files/file-tree.js";
+import { FileViewer } from "../../src/components/files/file-viewer.js";
 import { FileTreeView, TreeRow, fileKind } from "../../src/components/files/file-tree-view.js";
 import { FrontmatterChips } from "../../src/components/files/frontmatter-chips.js";
 import { FrontmatterPanel } from "../../src/components/files/frontmatter-panel.js";
@@ -36,6 +37,72 @@ import type { Block as SupportingBlock } from "@schlessera/brain-ui-sdk/client";
 installSmokeHarness(unregisterSmokeFilesDom);
 
 /* ── S7 (files): the tree renders from props; the container reads the store ─ */
+
+test.each([
+  ["penelopes-log.md", "text/markdown; charset=utf-8"],
+  ["ithaca.svg", "image/svg+xml"],
+] as const)(
+  "an oversized %s opens with Download and offers file sharing where supported",
+  async (path, mime) => {
+    const size = 26 * 1024 * 1024;
+    const rawUrl = `/api/files/content?path=${path}&raw=1`;
+    const share = mock(async (_data: ShareData) => {});
+    const shareBefore = Object.getOwnPropertyDescriptor(navigator, "share");
+    const canShareBefore = Object.getOwnPropertyDescriptor(navigator, "canShare");
+    Object.defineProperties(navigator, {
+      share: { configurable: true, value: share },
+      canShare: {
+        configurable: true,
+        value: (data: ShareData) => data.files?.[0]?.name === path && data.files[0].type === mime,
+      },
+    });
+    const root = createBrainUiRoot({
+      storage: null,
+      request: async (url, init) => {
+        if (url.includes("/files/resolve")) return Response.json({ ancestors: [] });
+        if (url.includes("/files/tree")) return Response.json({ entries: [] });
+        if (url.includes("/files/untrusted")) return Response.json({});
+        if (String(url).endsWith(rawUrl)) {
+          return new Response(init?.method === "HEAD" ? null : "Ithaca", {
+            headers: { "Content-Type": mime, "Content-Length": String(size) },
+          });
+        }
+        return path.endsWith(".md")
+          ? Response.json({ error: "file_too_large", size }, { status: 413 })
+          : Response.json({ path, kind: "binary", mime, size, mtime: 0 });
+      },
+    });
+    const view = render(
+      <BrainUiProvider root={root}>
+        <FileViewer />
+      </BrainUiProvider>,
+    );
+    try {
+      await act(() => root.stores.file.getState().openFile(path));
+      expect(view.getByText("This file is too large to preview.")).toBeTruthy();
+      expect(view.getByText(`${mime} · 26 MB`)).toBeTruthy();
+      expect(view.queryByText("Too large to preview here.")).toBeNull();
+      expect(view.container.querySelector("img")).toBeNull();
+      const download = view.getByRole("link", { name: "Download" });
+      expect(download.getAttribute("href")).toBe(rawUrl);
+      expect(download.getAttribute("download")).toBe(path);
+      fireEvent.click(view.getByRole("button", { name: "Share" }));
+      await waitFor(() => expect(share).toHaveBeenCalledTimes(1));
+      const file = share.mock.calls[0]![0].files![0]!;
+      expect([file.name, file.type, await file.text()]).toEqual([path, mime, "Ithaca"]);
+      Object.defineProperty(navigator, "canShare", { configurable: true, value: () => false });
+      await act(() => root.stores.file.getState().openFile(path));
+      expect(view.queryByRole("button", { name: "Share" })).toBeNull();
+    } finally {
+      view.unmount();
+      root.dispose();
+      if (shareBefore) Object.defineProperty(navigator, "share", shareBefore);
+      else Reflect.deleteProperty(navigator, "share");
+      if (canShareBefore) Object.defineProperty(navigator, "canShare", canShareBefore);
+      else Reflect.deleteProperty(navigator, "canShare");
+    }
+  },
+);
 
 describe("FileTree on the kit FileRow", () => {
   test("a row is a kit FileRow: kind from the name, folder state from expansion, error with a retry", () => {
