@@ -1904,7 +1904,12 @@ lifts only once a connect completes, never because a grant was put back by
 hand or became readable again), `connect_incomplete` with code `unavailable`
 (since #5594: a connect started replacing the token and has not published its
 connection marker, so the call sent nothing, whichever grant the token file
-holds, until a connect completes),
+holds, until a connect completes; since #5612 also when the marker another
+connect published names another token than the file holds),
+`connection_marker_unreadable` with code `unavailable` (since #5612: the
+connection marker cannot be read or holds nothing connect writes, so whether a
+connect is in progress is unknown and the call sent nothing; the next call
+reads it again),
 `recording_unavailable` (below) and the training gate's (#5127, step 4 below):
 `training_unconfirmed` with `policy_denied`, `training_declined` with
 `approval_declined`, `training_recipient_unknown` with `policy_denied` and
@@ -2166,15 +2171,23 @@ The `connecting` marker connect writes before it replaces the token
 (`GOOGLE_CONNECTING_MARKER`) is not unknown (since #5594): while it is there,
 the credential answers `unavailable` / `connect_incomplete` and no read runs,
 for whichever grant the token file holds, until a connect publishes a new
-generation. Any other unreadable, malformed, symlinked or oversized marker is
-unknown on every call: reads continue, but the host reloads both the MCP catalog and label list,
-reuses no cached state and returns `next_cursor: null`. On entering this state
-for an identity, the host reports one owner-visible warning naming
-`brain google connect` as the repair; repeated calls in that state do not
-repeat it. Recovery resets that warning. The host never writes the marker; only
+generation. Since #5612 a published marker also names the token record it
+completes (a generation, a space and a digest of the record), and one that
+names another record than the token file holds answers `connect_incomplete`
+too; a marker published before #5612 names none. Any other unreadable,
+malformed, symlinked or oversized marker cannot say whether a connect is in
+progress, so the credential answers `unavailable` /
+`connection_marker_unreadable` and no read runs (since #5612; before it, reads
+continued uncached). Every call reads the marker again, so one that reads
+again, or a completed connect, opens Google with no restart. A marker that
+turns unreadable after the credential read it and before the host reads the
+generation is unknown for that call: the host reloads both the MCP catalog and
+label list, reuses no cached state, returns `next_cursor: null` and reports one
+owner-visible warning naming `brain google connect` as the repair, not repeated
+in that state and reset by recovery. The host never writes the marker; only
 the owner's [disconnect](http.md#google-disconnect) removes it with the token file.
 The shared name and readers are `GOOGLE_GENERATION_FILE`,
-`readGoogleGeneration` and `googleConnectIncomplete`
+`readGoogleGeneration` and `googleConnectionProblem`
 (`packages/common/src/google/token/generation.ts`).
 
 **Cursors.** `next_cursor` is minted by the host (`gc_` and 24 base64url

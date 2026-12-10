@@ -596,8 +596,12 @@ completed connect clears it. A connect that started replacing the token and
 has not published its connection marker closes Google too, whatever records
 the home keeps (since #5594): `reason` is `connect_incomplete` unless another
 reason already makes Google unavailable, and no Google call runs until a
-connect completes. Other principals never receive the field; it carries no
-token, secret or mail.
+connect completes. So does a marker another connect published for another
+token than the file holds (since #5612). A marker that cannot be read, or
+holds nothing connect writes, closes Google as `connection_marker_unreadable`
+(since #5612), for that home only, until it reads again or a connect completes;
+every call reads it again. Other principals never receive the field; it
+carries no token, secret or mail.
 
 <a id="account-bound-safety-history-additive-3952"></a>
 
@@ -2294,7 +2298,7 @@ credential's own reason code (`GoogleUnavailableReason`):
 | 409 | `account_mismatch` | `account`, as the mailbox parser normalizes it, is not the policy's account, or the policy names none, or names another by the time the credential's check answered; or the connected account is not the policy's |
 | 409 | `google_restricted` | Google refused the connected grant as revoked: the account is restricted (#5124); `reason` |
 | 409 | `google_disconnected` | No account is connected: the owner disconnected (#5571), or the home holds no token; `reason` |
-| 409 | `google_unavailable` | The credential is not available for any other reason (for example `connect_incomplete`, `token_unreadable`, `token_key_mismatch`, `probe_failed`); `reason` |
+| 409 | `google_unavailable` | The credential is not available for any other reason (for example `connect_incomplete`, `connection_marker_unreadable`, `token_unreadable`, `token_key_mismatch`, `probe_failed`); `reason` |
 
 Authority is read again after the checks, with nothing awaited before the
 write, so a principal revoked meanwhile records nothing (403). The same
