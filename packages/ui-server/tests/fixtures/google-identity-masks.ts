@@ -36,6 +36,9 @@ const directories: [path: string, mode: number][] = [
   ["/opt/state", 0o755],
   // #5589 review F2: Penelope's home alone lies behind a server-owned 0700 directory; her brain and HOME lie apart.
   ["/opt/penelope", 0o700], ["/opt/penelope/google-home", 0o700], ["/opt/penelope-brain", 0o755], ["/opt/penelope-server-home", 0o755],
+  // #5612: Telemachus's brain lies under a server-owned 0700 directory, and his home under another one below it.
+  ["/opt/telemachus", 0o700], ["/opt/telemachus/brain", 0o755], ["/opt/telemachus/vault", 0o700], ["/opt/telemachus/vault/google-home", 0o700],
+  ["/opt/telemachus-server-home", 0o755],
   ...(process.argv[2] === "parent" ? [
     ["/root/odysseus", 0o700], ["/root/odysseus/brain", 0o755], ["/root/odysseus/brain/.brain/scratch", 0o755], ["/root/odysseus/google-home", 0o700],
     ["/root/odysseus/.local/share/brain/google", 0o700], ["/root/odysseus/private-state", 0o700], ["/root/odysseus/native-private", 0o700],
@@ -198,8 +201,8 @@ const closed = boot("/opt/odysseus", "/opt/odysseus-server-home"), open = boot("
  * root bind of an agent launch is read the same way, at the place boot left.
  */
 const FUSE_SUPER_MAGIC = 0x65735546;
-const uncreditedAt = (directory: string): WorkerFilesystemReads => ({
-  statfs: path => ({ type: path === directory ? FUSE_SUPER_MAGIC : statfsSync(path).type }), mountinfo: () => "" });
+const uncreditedAt = (...directories: string[]): WorkerFilesystemReads => ({
+  statfs: path => ({ type: directories.includes(path) ? FUSE_SUPER_MAGIC : statfsSync(path).type }), mountinfo: () => "" });
 function rootBindPlan(brain: string, home: string, name: string, reads: WorkerFilesystemReads = {}) {
   const dispose = registerWorkerPrivateHomes(brain, { homes: [{ path: home, name }] });
   try { return privateHomeMasks(brain, ["--ro-bind", "/", "/"], { separateIdentity: true, ...reads }); }
@@ -213,17 +216,26 @@ const penelope = process.argv[2] ? undefined : (() => {
   const overBrain = boot("/opt/odysseus", "/opt/odysseus-server-home", { reads: uncreditedAt("/opt/odysseus") });
   const home = credited.result.home, name = credited.masks.homes[0]?.name ?? "";
   const overReads = uncreditedAt("/opt/odysseus");
+  // #5612: Telemachus's brain lies under an uncredited directory, and his home under a credited one below it, which the launcher's search finds.
+  const lowerReads = uncreditedAt("/opt/telemachus"), lowerUncreditedReads = uncreditedAt("/opt/telemachus", "/opt/telemachus/vault");
+  const lower = boot("/opt/telemachus/vault", "/opt/telemachus-server-home", { brain: "/opt/telemachus/brain", reads: lowerReads });
+  const lowerName = lower.masks.homes[0]?.name ?? "";
   const result = {
-    credited: credited.result, uncredited: uncredited.result, overBrain: overBrain.result,
+    credited: credited.result, uncredited: uncredited.result, overBrain: overBrain.result, lower: lower.result,
     planner: { credited: rootBindPlan(brain, home, name), uncredited: rootBindPlan(brain, home, name, reads),
       // #5612: the root bind that holds Odysseus's home behind the uncredited directory, which boot could not mask.
-      overBrain: rootBindPlan(overBrain.brain, overBrain.result.home, overBrain.masks.homes[0]?.name ?? "", overReads) },
+      overBrain: rootBindPlan(overBrain.brain, overBrain.result.home, overBrain.masks.homes[0]?.name ?? "", overReads),
+      // #5612: the root bind that holds Telemachus's home, behind the credited directory, and behind it once that is uncredited too.
+      lower: rootBindPlan(lower.brain, lower.result.home, lowerName, lowerReads),
+      lowerUncredited: rootBindPlan(lower.brain, lower.result.home, lowerName, lowerUncreditedReads) },
+    // The home's check where neither directory is credited: no mask can be laid, as the root bind refuses.
+    lowerUncredited: checkGoogleHome(lower.result.home, googleHomeAreas(lower.layout), { mask: lower.masks.home, ...lowerUncreditedReads }),
     // Boot found the barrier credited; it is no longer: the check refuses as the launcher does.
     restated: checkGoogleHome(home, googleHomeAreas(credited.layout), { mask: credited.masks.home, ...reads }),
     // #5612: the same for the directory that also holds the brain, where no mask is safe to lay.
     restatedOverBrain: checkGoogleHome(closed.result.home, googleHomeAreas(closed.layout), { mask: closed.masks.home, ...overReads }),
   };
-  credited.masks.close(); uncredited.masks.close(); overBrain.masks.close();
+  credited.masks.close(); uncredited.masks.close(); overBrain.masks.close(); lower.masks.close();
   return result;
 })();
 const parent = process.argv[2] === "parent" ? boot("/root/odysseus", "/root/odysseus") : undefined;

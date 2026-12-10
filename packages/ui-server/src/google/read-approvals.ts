@@ -1,6 +1,7 @@
 /** Google's read dialog is UI data only. It never becomes a model tool request. */
 import { createHash, randomUUID } from "node:crypto";
 import type { McpApproval } from "@schlessera/brain-common/internal/google-mcp";
+import { readGoogleGeneration } from "@schlessera/brain-common/internal/google-token";
 import {
   googleAccountsMatch,
   type GoogleError,
@@ -38,7 +39,7 @@ export type GoogleReadApprovalTurn = Pick<
   | "toolName"
 >;
 
-/** `undo`: the owner's Undo click approved a precondition read of that undo's own target (#4217, `answerUndoRead` in `./undo.ts`). */
+/** `undo`: the owner's Undo click approved a precondition read of that undo's own target, or a draft update's undo's read-back of its own draft (#4217, #5599, `answerUndoRead` in `./undo.ts`). */
 export interface GoogleReadApprovalAudit {
   tool: string;
   answeredBy: "card" | "grant" | "search" | "write" | "undo" | "none";
@@ -52,42 +53,101 @@ export interface GoogleReadApprovalAudit {
 }
 
 /**
+ * An allowing answer chosen for a read, waiting for the request that carries
+ * it (#5576, #5612 item 15). Each callback is the approval's own and never
+ * changes whether the request leaves, except `check`.
+ */
+interface GoogleReadAnswerPending {
+  /**
+   * The answer's final admission: the turn's authority as it stands now, read
+   * synchronously after every wait of its request, its token included, just
+   * before it leaves. Null lets it go; an error withholds it.
+   */
+  check(): GoogleError | null;
+  /** The request carrying the answer left: the answer is recorded as sent. */
+  sent(): void;
+  /** The request carrying the answer did not leave, for `cause`: the answer is recorded withheld. */
+  withhold(cause: GoogleError): void;
+}
+
+/**
  * One read's requests as the host's client sends them (#5576). An allowing
  * answer the host chose for the read waits here for the request that carries
- * it: the answer went once that request passed its last check, and was
- * withheld if that check refused it or the read ended before the request
- * reached it (the call was cancelled, or its token failed). A read sends its
- * requests one at a time, so the first request to reach its check after an
- * answer is the one that carries it.
+ * it: the answer went once that request passed its last check, the answer's
+ * own final admission included (#5612 item 15), and was withheld if that
+ * check refused it or the read ended before the request reached it (the call
+ * was cancelled, or its token failed). A read sends its requests one at a
+ * time, so the first request to reach its check after an answer is the one
+ * that carries it.
  */
 export interface GoogleReadContinuation {
-  /** An allowing answer was chosen for the read: `withhold` records it if its request does not leave. */
-  served(withhold: (cause: GoogleError) => void): void;
-  /** A request of the read reached its last check: null, it leaves; an error, it was refused there. */
-  request(refusal: GoogleError | null): void;
+  /** An allowing answer was chosen for the read: it is recorded as its request leaves, or withheld. */
+  served(answer: GoogleReadAnswerPending): void;
+  /**
+   * A request of the read reached its last check, with the read's own refusal or null. A waiting answer's final
+   * admission runs here when the read's own check passed. The refusal that stops the request, or null: it leaves.
+   */
+  request(refusal: GoogleError | null): GoogleError | null;
   /** The read ended with `cause`: an answer still waiting never left, and one chosen after this never will. */
   ended(cause: GoogleError): void;
 }
+
+/** An answer whose final admission could not be read: withheld, never sent. */
+const ANSWER_UNCHECKED: GoogleError = {
+  code: "approval_denied",
+  reason: "state_unavailable",
+  message:
+    "The host could not check this read's approval before its answer left, so it was not sent.",
+};
+
 export function googleReadContinuation(): GoogleReadContinuation {
-  let waiting: ((cause: GoogleError) => void) | null = null;
+  let waiting: GoogleReadAnswerPending | null = null;
   let over: GoogleError | null = null;
   const settle = (cause: GoogleError | null) => {
-    const withhold = waiting;
+    const answer = waiting;
     waiting = null;
-    if (withhold && cause) withhold(cause);
+    if (!answer) return;
+    try {
+      if (cause) answer.withhold(cause);
+      else answer.sent();
+    } catch {
+      /* The record is the approval's own; the request's fate is already decided. */
+    }
   };
   return {
-    served(withhold) {
-      if (over) withhold(over);
-      else waiting = withhold;
+    served(answer) {
+      waiting = answer;
+      if (over) settle(over);
     },
-    request: settle,
+    request(refusal) {
+      let stop = refusal;
+      if (!stop && waiting) {
+        try {
+          stop = waiting.check();
+        } catch {
+          stop = ANSWER_UNCHECKED;
+        }
+      }
+      settle(stop);
+      return stop;
+    },
     ended(cause) {
       over ??= cause;
       settle(cause);
     },
   };
 }
+
+/**
+ * A read's chosen answer whose turn, policy, chat or grant moved while its request waited, its token included
+ * (#5612 item 15), or whose connection did (#5612 item 45): withheld at the answer's final admission, never sent.
+ */
+const ANSWER_STALE: GoogleError = {
+  code: "approval_denied",
+  reason: "stale_authority",
+  message:
+    "This read's approval no longer held when its answer was about to leave, so it was not sent.",
+};
 
 /** A cause as the record and the audit carry it: the host's reason token, or its code when the reason is not one. */
 const withheldReason = (cause: GoogleError) =>
@@ -224,6 +284,20 @@ export function admitGoogleWriteRequest(
     if (refusal) write.stopped ??= refusal;
   }
   return write.stopped;
+}
+
+/**
+ * The connection a status's home holds now: the generation its marker names (`readGoogleGeneration`), which a
+ * completed connect publishes last, so every reconnect moves it (#5612 item 45). Null when it cannot be read or the
+ * status names no home: an answer chosen then is bound to nothing and never leaves.
+ */
+function connectionGeneration(status: Pick<GoogleAvailabilityStatus, "home">): string | null {
+  try {
+    const home = status.home?.path;
+    return home ? readGoogleGeneration(home) : null;
+  } catch {
+    return null;
+  }
 }
 
 /** A credential grant's identity: a reconnection, even to the same email, is another one. Null when none is available. */
@@ -484,11 +558,9 @@ export function createGoogleReadApprovals(options: {
     };
     /** The chosen answer never left (#5576): the audit says nothing was sent, and why. */
     const unsent = (cause: GoogleError) => {
-      const reason = withheldReason(cause);
       entry.choice = null;
-      entry.reason = reason;
+      entry.reason = withheldReason(cause);
       entry.withheld = true;
-      return reason;
     };
     if (!turn || !current(turn, signal)) return decline("no_card");
     const approval = payload(request, false);
@@ -500,6 +572,8 @@ export function createGoogleReadApprovals(options: {
         !googleAccountsMatch(turn.policy()?.account, before.account?.email)
       )
         return decline("credential_unavailable");
+      // The connection the answer is chosen under, read with nothing awaited after the status (#5612 item 45).
+      const generation = connectionGeneration(before);
       // A reconnection, even to the same email, is another credential.
       const credential = googleCredentialKey(before)!;
       if (write) write.credential ??= credential;
@@ -537,6 +611,36 @@ export function createGoogleReadApprovals(options: {
             storage.policyHash() === c.policyHash &&
             turn.policyHash?.() === c.policyHash &&
             turn.sessionId() === c.sessionId));
+      /**
+       * The chosen answer is recorded in the audit as its request leaves, after its final admission: `stable()` as it
+       * reads then (#5612 item 15). Without a continuation nothing reports the request, so it is recorded now.
+       * `withheld` adds what else a withheld answer records.
+       */
+      const sending = (
+        kind: GoogleReadApprovalAudit["answeredBy"],
+        choice: string,
+        withheld?: (cause: GoogleError) => void,
+      ) => {
+        const sent = () => {
+          entry.answeredBy = kind;
+          entry.choice = choice;
+          entry.reason = null;
+        };
+        if (!continuation) return sent();
+        continuation.served({
+          // After the token wait: a reconnect meanwhile gave the request a token from another connection (#5612 item 45).
+          check: () =>
+            stable() && generation !== null && connectionGeneration(before) === generation
+              ? null
+              : ANSWER_STALE,
+          sent,
+          withhold: (cause) => {
+            entry.answeredBy = kind;
+            unsent(cause);
+            withheld?.(cause);
+          },
+        });
+      };
       const credentialsCurrent = async () => {
         const after = await options.credential.status(turn.policy()?.account ?? undefined);
         if (
@@ -629,15 +733,14 @@ export function createGoogleReadApprovals(options: {
         } catch {
           /* Replay uses the committed record. */
         }
-        entry.answeredBy = answeredBy.kind;
-        entry.choice = "ALLOW_ONCE";
         if (write?.phase === "prepare") write.answered.add(writeReadKey(request));
-        // Shown as answered, then its request never left (#5576): the item is marked withheld, with its cause, in
-        // memory at once and then on its row, and sent again under its id, so no record of it still reads as answered.
+        // Shown as answered, then its request never left (#5576), or its final admission refused it (#5612 item 15):
+        // the item is marked withheld, with its cause, in memory at once and then on its row, and sent again under its
+        // id, so no record of it still reads as answered.
         const store = storage.store,
           served = answer;
-        continuation?.served((cause) => {
-          const withheld = { reason: unsent(cause) };
+        sending(answeredBy.kind, "ALLOW_ONCE", (cause) => {
+          const withheld = { reason: withheldReason(cause) };
           store.withholdAnswer(served.sessionId, served.id, withheld).catch(() => {
             /* Reported by the store; marked in memory. */
           });
@@ -724,16 +827,14 @@ export function createGoogleReadApprovals(options: {
           if (late) return decline(late);
         }
       }
-      entry.answeredBy = "card";
-      entry.choice = choice;
       if (choice === "ALLOW_ONCE" && write?.phase === "prepare")
         write.answered.add(writeReadKey(request));
-      // An allowing card answer whose request never leaves is not recorded as sent (#5576). A denial is sent unchecked,
-      // so nothing marks its request: the audit keeps the denial chosen.
-      if (choice !== "DENY_ONCE")
-        continuation?.served((cause) => {
-          unsent(cause);
-        });
+      // An allowing card answer is recorded as its request leaves, and one that never leaves as withheld (#5576,
+      // #5612 item 15). A denial is sent unchecked, so nothing reports its request: the audit keeps the denial chosen.
+      if (choice === "DENY_ONCE") {
+        entry.answeredBy = "card";
+        entry.choice = choice;
+      } else sending("card", choice);
       return choice;
     } catch {
       return decline("approval_storage_unavailable");

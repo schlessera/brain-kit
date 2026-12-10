@@ -1,4 +1,12 @@
-import { useId, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import {
+  Fragment,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
 
 import { Button } from "../primitives/Button.js";
 import { Callout } from "../primitives/Callout.js";
@@ -68,6 +76,12 @@ import {
  * disconnected, though no Gmail result of the policy's account uses it; its
  * row says so, naming its account, and its Withdraw stays (#5599 item 20).
  *
+ * A row's address and account wrap after their separators (`.`, `@`, the
+ * `/` that ends `://`, a port's `:`) before they wrap inside a part, so at
+ * 320px, where Withdrawing… is wider than Withdraw, the address still breaks
+ * between its parts (#5599 item 38). The Withdraw button keeps the kit's
+ * content-sized rule, as every Google list's running label does.
+ *
  * Presentational only: the host lists, withdraws, records and formats every
  * time.
  */
@@ -125,6 +139,19 @@ const line: CSSProperties = {
   color: color.inkMute,
   overflowWrap: "anywhere",
 };
+
+/**
+ * `text` with a line-break opportunity after each separator: `.`, `@`, the
+ * last `/` of a run, and a `:` no `/` follows. The text reads as itself.
+ */
+function atSeparators(text: string): ReactNode {
+  return text.split(/(?<=[.@]|:(?!\/)|\/(?!\/))/u).map((part, i) => (
+    <Fragment key={i}>
+      {i > 0 ? <wbr /> : null}
+      {part}
+    </Fragment>
+  ));
+}
 
 /** "Anthropic (Claude · subscription)", "Gemini Live (Voice)". */
 const recipientName = (recipient: GoogleTrainingConfirmationRecipientView) =>
@@ -329,7 +356,7 @@ function ConfirmationRow({
         </span>
         {recipient.kind === "model" ? (
           <span style={{ ...ADDRESS, color: color.inkDim }} data-google-training-origin="">
-            {recipient.origin}
+            {atSeparators(recipient.origin)}
           </span>
         ) : null}
         {otherAccount ? (
@@ -343,13 +370,13 @@ function ConfirmationRow({
               style={{ ...ADDRESS, display: "inline", color: "inherit" }}
               data-google-address=""
             >
-              {row.account}
+              {atSeparators(row.account)}
             </span>
             , not the account your policy names
           </span>
         ) : (
           <span style={ADDRESS} data-google-address="">
-            {row.account}
+            {atSeparators(row.account)}
           </span>
         )}
         <span style={line} data-google-meta="">

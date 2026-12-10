@@ -8,7 +8,8 @@
  * undo's own write (the same tool and arguments the undo sends), Allow once
  * answers it, once (`googleUndoConfirmations`); when Google asks to approve a
  * precondition read of the undo's own targets, Allow once answers it, once
- * each (`answerUndoRead`). Anything else Google asks during the undo is
+ * each, and so does the one read-back of a draft update's undo, of its own
+ * draft (`answerUndoRead`). Anything else Google asks during the undo is
  * declined. It passes, in order:
  *
  * 1. Owner authority: the same owner check as every Google owner route.
@@ -567,14 +568,19 @@ export function googleUndoConfirmations(options: {
  * Undo click approves the precondition read of each of the undo's own targets
  * (the messages or the draft its inverse names, and a target's own thread,
  * which the precondition reads while the policy hides labels), once each.
- * Before and after, and for anything else, Google's approval is declined.
+ * While it runs, it approves a draft update's read-back of its own draft,
+ * once (#5599). Before, between and after, and for anything else, Google's
+ * approval is declined.
  * Nothing read this way reaches a model. Every request of every read the
  * undo sends, an approval's answer included, passes the undo's live checks
  * immediately before it leaves (`admitUndoRead`).
  */
 export interface GoogleUndoReads {
-  /** Open while the precondition is read: each read still approvable by its key, with how many times. */
-  open: { remaining: Map<string, number> } | null;
+  /**
+   * Open while the precondition is read, and while a draft update's undo runs: each read still approvable by its key,
+   * with how many times. `threads`: a target's own read names its thread, which becomes approvable (the precondition's).
+   */
+  open: { remaining: Map<string, number>; threads: boolean } | null;
   /** The undo's live checks, once it has them; until then no read of it leaves. */
   live: (() => GoogleError | null) | null;
   /** What stopped one of its reads at its final admission, the first time one did: the undo ends with it. */
@@ -696,23 +702,33 @@ export function openUndoReads(reads: GoogleUndoReads, target: GmailUndoTarget): 
           messageFormat: "MINIMAL",
         }),
       );
-  } else
-    count(
-      remaining,
-      readKey("gmail.draft.get", "get_draft", {
-        draftId: target.draft_id,
-        messageFormat: "FULL_CONTENT",
-      }),
-    );
-  reads.open = { remaining };
+  } else count(remaining, draftRead(target.draft_id));
+  reads.open = { remaining, threads: true };
+}
+
+/** A draft's read as the undo sends it, for its precondition and its read-back alike. */
+const draftRead = (draftId: string) =>
+  readKey("gmail.draft.get", "get_draft", { draftId, messageFormat: "FULL_CONTENT" });
+
+/**
+ * Opens an undo's reads while it runs (#5599): a draft update's undo reads its
+ * own draft back once its write went, and that read is approvable once. A
+ * modify's undo reads nothing while it runs, so nothing is approvable. No
+ * thread becomes approvable.
+ */
+export function openUndoReadBack(reads: GoogleUndoReads, target: GmailUndoTarget): void {
+  const remaining = new Map<string, number>();
+  if (target.kind !== "gmail.modify") count(remaining, draftRead(target.draft_id));
+  reads.open = { remaining, threads: false };
 }
 
 /**
- * The undo's client: while labels are hidden, a target's own read names the
- * thread the precondition reads next, which becomes approvable once for that
- * read. Everything else passes through unchanged.
+ * The undo's client: while labels are hidden, a target's own read during its
+ * precondition names the thread the precondition reads next, which becomes
+ * approvable once for that read; a read-back names none (#5599). Everything
+ * else passes through unchanged.
  */
-function namingTargetThreads(
+export function namingTargetThreads(
   client: GoogleMcpClient,
   reads: GoogleUndoReads,
   target: GmailUndoTarget,
@@ -737,7 +753,12 @@ function namingTargetThreads(
     ) {
       const answer = await client.execute(operation, input, signal, hiddenLabels, hooks);
       const threadId = answer.ok ? (answer.value as { threadId?: unknown }).threadId : undefined;
-      if (hidden && reads.open && typeof threadId === "string" && isTarget(operation, input))
+      if (
+        hidden &&
+        reads.open?.threads &&
+        typeof threadId === "string" &&
+        isTarget(operation, input)
+      )
         count(
           reads.open.remaining,
           readKey("gmail.thread.get", "get_thread", { threadId, messageFormat: "MINIMAL" }),
@@ -1088,9 +1109,12 @@ export function createGoogleUndo(options: GoogleUndoOptions) {
         }),
       };
       let outcome: Awaited<ReturnType<GmailPreparedUndo["execute"]>>;
+      // The owner's Undo click approves a draft update's read-back of its own draft, once, only while the undo runs.
+      openUndoReadBack(reads, target);
       try {
         outcome = await prepared.execute(hooks);
       } finally {
+        reads.open = null;
         settled = true;
         if (confirmations.length) audit.confirmations = confirmations;
       }

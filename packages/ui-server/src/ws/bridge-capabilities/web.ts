@@ -91,19 +91,22 @@ export function createWebAccess(
       if (!current) return NO_GATE;
       let reason: string | null;
       try {
+        // Neither the request's signal nor an unsettled flag reaches the gate yet (part C1's review F2): a refusal's
+        // wait for its audit line ends at its 30-second bound or with the turn, not with this request, and one
+        // answered first is reported in the host's log only, never on the relay's event.
         reason = await current.admit();
       } catch {
         reason = "inference_admission_unavailable";
       }
       return reason === null ? null : gateRefusal(reason);
     },
-    inferenceHolds() {
+    inferenceHolds(recorded) {
       if (!host.googleHistory) return null;
       const current = gate();
       if (!current) return NO_GATE;
       let reason: string | null;
       try {
-        reason = current.holds();
+        reason = current.holds(recorded);
       } catch {
         reason = "inference_admission_unavailable";
       }

@@ -1514,3 +1514,108 @@ for (const [label, spoil] of [
       "CONNECT_LOCK_UNUSABLE_STORES_NOTHING",
     ).toEqual([false, false]);
   });
+
+/** What a refusal over a directory at the marker's path says (#5612): the directory, never a path. */
+const MARKER_DIRECTORY = `a directory occupies the connection marker's path in the Google home (${GOOGLE_GENERATION_FILE})`;
+
+test("an empty directory at the connection marker's path refuses connect and stays, so the home's token never opens Google (#5612, review F1)", async () => {
+  const h = harness();
+  expect(await h.run(), "MARKER_EMPTY_DIRECTORY_FIRST_CONNECT").toMatchObject({ ok: true });
+  const path = join(h.home, "token.enc"),
+    original = readFileSync(path, "utf8");
+  fs.rmSync(MARKER(h.home));
+  fs.mkdirSync(MARKER(h.home));
+  // Every rename at the marker's path is watched: none may leave the place empty, even for a moment.
+  const rename = fs.renameSync;
+  const seen: string[] = [];
+  const spy = spyOn(fs, "renameSync").mockImplementation((from, to) => {
+    if (to === MARKER(h.home))
+      seen.push(fs.lstatSync(to, { throwIfNoEntry: false })?.isDirectory() ? "directory" : "empty");
+    return rename(from, to);
+  });
+  dispose.push(() => spy.mockRestore());
+  const result = await h.run();
+  // Read before matching: a match replaces what it matched in the object it is given.
+  const message = result.ok ? "" : result.error.message;
+  expect(structuredClone(result), "MARKER_EMPTY_DIRECTORY_REFUSES").toMatchObject({
+    ok: false,
+    error: { reason: "connect_failed", message: expect.stringContaining(MARKER_DIRECTORY) },
+  });
+  expect(message, "MARKER_EMPTY_DIRECTORY_SAYS_NOTHING_WAS_STORED").toContain(
+    "Google connect stored nothing",
+  );
+  expect(seen, "MARKER_EMPTY_DIRECTORY_NEVER_EMPTIED").toEqual(["directory"]);
+  expect(
+    fs.lstatSync(MARKER(h.home)).isDirectory() && fs.readdirSync(MARKER(h.home)).length === 0,
+    "MARKER_EMPTY_DIRECTORY_STAYS",
+  ).toBe(true);
+  expect(readGoogleGeneration(h.home), "MARKER_EMPTY_DIRECTORY_KEEPS_GOOGLE_CLOSED").toBeNull();
+  expect(readFileSync(path, "utf8"), "MARKER_EMPTY_DIRECTORY_KEEPS_THE_OLD_TOKEN").toBe(original);
+  // Removed by hand, the next connect completes.
+  spy.mockRestore();
+  fs.rmdirSync(MARKER(h.home));
+  expect(await h.run(), "MARKER_EMPTY_DIRECTORY_REMOVED_CONNECT_COMPLETES").toMatchObject({
+    ok: true,
+  });
+  expect(readGoogleGeneration(h.home)).toMatch(/^[a-f0-9]{32}$/);
+});
+
+test("a directory that is not empty at the connection marker's path refuses connect with its own message, and stores nothing (#5612)", async () => {
+  const h = harness();
+  fs.mkdirSync(MARKER(h.home));
+  writeFileSync(join(MARKER(h.home), "shroud.txt"), "Penelope's weaving, unpicked by night\n");
+  const result = await h.run();
+  // Read before matching: a match replaces what it matched in the object it is given.
+  const message = result.ok ? "" : result.error.message;
+  expect(structuredClone(result), "MARKER_FULL_DIRECTORY_REFUSES").toMatchObject({
+    ok: false,
+    error: {
+      reason: "connect_failed",
+      message: expect.stringContaining(MARKER_DIRECTORY),
+    },
+  });
+  expect(message, "MARKER_FULL_DIRECTORY_SAYS_NOTHING_WAS_STORED").toContain(
+    "Google connect stored nothing",
+  );
+  expect(message, "MARKER_DIRECTORY_REFUSAL_NAMES_NO_PATH").not.toMatch(/(^|[\s(])\//);
+  expect(existsSync(join(h.home, "token.enc")), "MARKER_FULL_DIRECTORY_STORES_NO_TOKEN").toBe(
+    false,
+  );
+  expect(
+    readFileSync(join(MARKER(h.home), "shroud.txt"), "utf8"),
+    "MARKER_FULL_DIRECTORY_KEPT_WHOLE",
+  ).toBe("Penelope's weaving, unpicked by night\n");
+  expect(readGoogleGeneration(h.home), "MARKER_FULL_DIRECTORY_KEEPS_GOOGLE_CLOSED").toBeNull();
+});
+
+test("a directory put at the connection marker's path after the token is stored refuses with the directory's message, saying the token was stored (#5612)", async () => {
+  const h = harness();
+  const rename = fs.renameSync;
+  const spy = spyOn(fs, "renameSync").mockImplementation((from, to) => {
+    if (to === MARKER(h.home) && readFileSync(from, "utf8") !== "connecting\n") {
+      fs.rmSync(MARKER(h.home));
+      fs.mkdirSync(MARKER(h.home));
+      writeFileSync(join(MARKER(h.home), "shroud.txt"), "Penelope's weaving\n");
+    }
+    return rename(from, to);
+  });
+  dispose.push(() => spy.mockRestore());
+  const result = await h.run();
+  const message = result.ok ? "" : result.error.message;
+  expect(structuredClone(result), "MARKER_DIRECTORY_AFTER_THE_TOKEN_REFUSES").toMatchObject({
+    ok: false,
+    error: {
+      reason: "connect_failed",
+      message: expect.stringContaining("The new token was stored, but a directory occupies"),
+    },
+  });
+  expect(message, "MARKER_DIRECTORY_AFTER_THE_TOKEN_NAMES_NO_PATH").not.toMatch(/(^|[\s(])\//);
+  expect(
+    (await readGoogleTokenFile(h.home, GOOGLE_TEST_KEY)).ok,
+    "MARKER_DIRECTORY_AFTER_THE_TOKEN_KEEPS_THE_TOKEN",
+  ).toBe(true);
+  expect(
+    readGoogleGeneration(h.home),
+    "MARKER_DIRECTORY_AFTER_THE_TOKEN_KEEPS_GOOGLE_CLOSED",
+  ).toBeNull();
+});

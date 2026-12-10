@@ -627,14 +627,12 @@ function labelsIn(value: unknown): { id: string; name: string | null }[] {
 
 /** Real sealed token reads, real generation files, and only the loopback MCP and fake OAuth endpoint. */
 /**
- * A connected home and host. `markerBlind` gives the host a credential that never reads the connection marker, standing
- * for the instant after the real credential read it and before the host reads it again; the real credential keeps
- * Google closed while the marker cannot be read (#5612).
+ * A connected home and host, with the real credential. `race` drives the window the host's own read of the
+ * connection marker covers (#5612): `between` runs once after the credential's check passed and before the host
+ * reads the marker itself, `beforeToken` once before the next token load. Outside it, the credential keeps Google
+ * closed while the marker cannot be read.
  */
-async function connectedHarness(
-  scenario: Record<string, Step | Step[]> = {},
-  options: { markerBlind?: boolean } = {},
-) {
+async function connectedHarness(scenario: Record<string, Step | Step[]> = {}) {
   const home = googleHome();
   const layout = { brainPath: join(home, "../ithaca-brain"), workerMounts: [], tempAreas: [] };
   const masks = googleWorkerMasks(home, layout, { hold: true });
@@ -668,9 +666,27 @@ async function connectedHarness(
     );
   await token();
   generation(home, "11111111111111111111111111111111");
+  const race: { between?: () => void; beforeToken?: () => void } = {};
+  const once = (step: keyof typeof race) => {
+    const run = race[step];
+    delete race[step];
+    run?.();
+  };
+  const raced: GoogleCredential = {
+    ...credential,
+    status: async (expectedAccount) => {
+      const status = await credential.status(expectedAccount);
+      once("between");
+      return status;
+    },
+    accessToken: (signal, expectedAccount, issued) => {
+      once("beforeToken");
+      return credential.accessToken(signal, expectedAccount, issued);
+    },
+  };
   const h = harness({
     home,
-    ...(options.markerBlind ? {} : { credential }),
+    credential: raced,
     scenario: {
       list_labels: [
         {
@@ -700,7 +716,7 @@ async function connectedHarness(
       ? first.result.next_cursor
       : null;
   expect(cursor, "GOOGLE_CONNECTION_INITIAL_CURSOR").toMatch(/^gc_/);
-  return { ...h, home, token, search, cursor: cursor! };
+  return { ...h, home, token, search, cursor: cursor!, credential, race };
 }
 
 test("a new connection generation reloads label names and refuses the earlier search cursor", async () => {
@@ -801,13 +817,26 @@ test("removing the token and advancing the generation prevents old account cache
   });
 });
 
-test("a generation the host cannot read after the credential passed it offers no cursor, warns once and recovers without restart", async () => {
-  const h = await connectedHarness({}, { markerBlind: true });
+test("a marker that turns unreadable between the credential's check and the host's own read offers no cursor, warns once and recovers without restart (#5612)", async () => {
+  const h = await connectedHarness();
   const path = join(h.home, GOOGLE_GENERATION_FILE);
-  rmSync(path);
-  // A directory cannot be read as a generation, regardless of the test user's uid.
-  mkdirSync(path);
+  const restore = (value: string) => {
+    rmSync(path, { recursive: true, force: true });
+    generation(h.home, value);
+  };
+  // The race (#5612): the real credential reads the marker and passes; then the host's own read finds a directory in
+  // its place, which cannot be read as a generation whatever the test user's uid, as a marker that changes or fails to
+  // read at that instant does. The marker reads again before the token loads.
+  const raced = (value = "11111111111111111111111111111111") => {
+    h.race.between = () => {
+      rmSync(path);
+      mkdirSync(path);
+    };
+    h.race.beforeToken = () => restore(value);
+  };
+  raced();
   const second = await h.search();
+  expect(Object.keys(h.race), "GOOGLE_RACE_WINDOW_DRIVEN").toEqual([]);
   expect(labelsIn(second), "GOOGLE_UNKNOWN_FRESH_LABEL_NAME").toContainEqual({
     id: "Label_12",
     name: "Ithaca/Loom",
@@ -819,20 +848,30 @@ test("a generation the host cannot read after the credential passed it offers no
   expect(h.reports, "GOOGLE_UNKNOWN_REPAIR_WARNING").toEqual([
     expect.stringContaining("brain google connect"),
   ]);
+  raced();
   const sent = h.fake.calls.length;
   expect(await h.search(h.cursor), "GOOGLE_UNKNOWN_CURSOR_REFUSED").toMatchObject({
     ok: false,
     error: { reason: "connection_changed" },
   });
   expect(h.fake.calls, "GOOGLE_UNKNOWN_REFUSAL_SENDS_NOTHING").toHaveLength(sent);
+  // The cursor is refused before any token loads.
+  expect(Object.keys(h.race), "GOOGLE_UNKNOWN_CURSOR_LOADS_NO_TOKEN").toEqual(["beforeToken"]);
+  delete h.race.beforeToken;
+  // Outside the window the credential itself closes Google on that marker: only the race reaches the host's warning.
+  expect(
+    (await h.credential.status("odysseus@example.com")).reason,
+    "GOOGLE_UNREADABLE_MARKER_CLOSED_OUTSIDE_THE_WINDOW",
+  ).toBe("connection_marker_unreadable");
+  restore("11111111111111111111111111111111");
+  raced();
   expect(labelsIn(await h.search()), "GOOGLE_UNKNOWN_EVERY_CALL_REREADS_LABELS").toContainEqual({
     id: "Label_12",
     name: "Ithaca/Voyage",
   });
   expect(h.fake.callsOf("list_labels"), "GOOGLE_UNKNOWN_NO_CACHE_REUSE").toHaveLength(3);
   expect(h.reports, "GOOGLE_UNKNOWN_WARNING_NOT_REPEATED").toHaveLength(1);
-  rmSync(path, { recursive: true });
-  generation(h.home, "33333333333333333333333333333333");
+  restore("33333333333333333333333333333333");
   const recovered = await h.search();
   expect(labelsIn(recovered), "GOOGLE_GENERATION_REPAIR_LABELS").toContainEqual({
     id: "Label_12",
@@ -844,7 +883,8 @@ test("a generation the host cannot read after the credential passed it offers no
       : null;
   expect(fresh).toMatch(/^gc_/);
   expect(await h.search(fresh!), "GOOGLE_GENERATION_REPAIR_RECOVERS").toMatchObject({ ok: true });
-  writeFileSync(path, "unravelled by night\n");
+  h.race.between = () => writeFileSync(path, "unravelled by night\n");
+  h.race.beforeToken = () => restore("33333333333333333333333333333333");
   expect(await h.search(), "GOOGLE_UNKNOWN_AGAIN_OFFERS_NO_CURSOR").toMatchObject({
     ok: true,
     result: { next_cursor: null },
@@ -879,6 +919,11 @@ test("a connection marker that cannot be read closes Google before any request, 
   expect(h.fake.calls, "GOOGLE_UNREADABLE_MARKER_SENDS_NOTHING").toHaveLength(before);
   generation(h.home, "11111111111111111111111111111111");
   expect(await h.search(), "GOOGLE_READABLE_MARKER_REOPENS").toMatchObject({ ok: true });
+  // The host dropped its page cursors while Google was closed: one from before refuses, under the same generation too.
+  expect(await h.search(h.cursor), "GOOGLE_REOPENED_HOME_REFUSES_AN_EARLIER_CURSOR").toMatchObject({
+    ok: false,
+    error: { code: "unavailable", reason: "connection_changed" },
+  });
   // The marker connect writes before it replaces the token closes Google too, as an incomplete connect (#5594).
   const reopened = h.fake.calls.length;
   writeFileSync(path, "connecting\n");

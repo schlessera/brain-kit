@@ -143,6 +143,13 @@ export const ACTIVITY_COMPUTE_CAPABILITY = "activityCompute";
 export const APPROVAL_UPDATES_CAPABILITY = "approvalUpdates";
 
 /**
+ * `server_hello` capability (additive, #5599): the host answers
+ * `approval_resend` ({@link ClientApprovalResend}) by announcing that one
+ * pending approval request again, with its turn.
+ */
+export const APPROVAL_RESEND_CAPABILITY = "approvalResend";
+
+/**
  * `server_hello` capability (additive, #3595): tainted Network approval cards
  * advertise `once`, `origin` and `session` scopes and replies may select one
  * via `networkScope`.
@@ -237,6 +244,7 @@ export type ClientMessage =
   | ClientToolDenial
   | ClientCancelRequest
   | ClientSessionResume
+  | ClientApprovalResend
   | ClientAskUserResponse
   | ClientAskUserCancel
   | ClientAskUserListResponse
@@ -1029,6 +1037,21 @@ export interface ClientCancelRequest {
 export interface ClientSessionResume {
   type: "session_resume";
   sessionId: string;
+}
+
+/**
+ * Client → Server (additive, #5599): announce one pending approval request
+ * again, with its turn. Sent only to a host whose `server_hello` advertises
+ * {@link APPROVAL_RESEND_CAPABILITY}, when the client holds a request it
+ * cannot answer for want of its turn. While the request `toolUseId` is
+ * pending in session `sessionId`, the host sends its `tool_approval_request`
+ * again under its own turn, as a reconnect would; otherwise it sends nothing.
+ * Nothing else is replayed.
+ */
+export interface ClientApprovalResend {
+  type: "approval_resend";
+  sessionId: string;
+  toolUseId: string;
 }
 
 /** Exact retry of a host-retained failed request. A repeated requestId never starts another turn. */

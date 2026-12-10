@@ -3,7 +3,7 @@ import { attachTranscriptTimeline } from "./lib/transcript-timeline.js";
 import { createConversationClient } from "./voice/conversation-client.js";
 import { takeComposerTextAsAnswer } from "./lib/ask-user-typed.js";
 import type { ConnectionStatus } from "@schlessera/brain-ui-sdk/client";
-import type { ClientMessage } from "@schlessera/brain-ui-sdk/protocol";
+import { APPROVAL_RESEND_CAPABILITY, type ClientMessage } from "@schlessera/brain-ui-sdk/protocol";
 import type { BrainUiServices } from "./root.js";
 import {
   createAccountServices,
@@ -66,10 +66,11 @@ export function createWebSocketClient(root: BrainUiServices) {
   /**
    * A card's answer the client refused for want of its request's turn
    * (#5599): the host would refuse an answer that names none, and the client
-   * keeps that guard. The card says why and stays answerable, and its chat is
-   * resumed, so the host announces the request again with its turn and a
-   * later press goes. Only a chat's pending approval is asked for; the draft
-   * has no session to resume.
+   * keeps that guard. The card says why and stays answerable, and the host is
+   * asked to announce the request again with its turn, so a later press goes:
+   * through `approval_resend`, for that request alone, where the host offers
+   * it, and otherwise by resuming the chat, which replays its history too.
+   * Only a chat's pending approval is asked for; the draft has no session.
    */
   function askForTurn(reply: ClientMessage): void {
     if (reply.type !== "tool_approval" && reply.type !== "tool_denial") return;
@@ -77,11 +78,17 @@ export function createWebSocketClient(root: BrainUiServices) {
     const pending = pendingApprovals(chat).find((item) => item.tool.id === reply.toolUseId);
     if (!pending) return;
     chat.markApprovalUnbound(pending.key, reply.toolUseId);
-    const sessionId = pending.key;
-    // After the refused send has returned: the resume is a send of its own.
+    const sessionId = pending.key,
+      toolUseId = reply.toolUseId;
+    // After the refused send has returned: the request is a send of its own.
     if (sessionId !== null)
       queueMicrotask(() => {
-        if (!disposed) send({ type: "session_resume", sessionId });
+        if (disposed) return;
+        send(
+          lease.client()?.capabilities[APPROVAL_RESEND_CAPABILITY] === true
+            ? { type: "approval_resend", sessionId, toolUseId }
+            : { type: "session_resume", sessionId },
+        );
       });
   }
 

@@ -2024,8 +2024,24 @@ reaches Google:
    dispatch, and after every warning it waited on it reads every account
    again, so a confirmation withdrawn while a later account's warning waited,
    or after the request was admitted, stops the request (#5547 review F4).
+   Nothing is awaited between that check and the send. A refusal there sends
+   nothing, so the relay waits, after the check, for the refusal's
+   `google_call` line to be recorded, or its failure reported, before it
+   answers (#5612); a request refused before dispatch, at its admission, waits
+   for its line the same way before its admission answers. That wait lasts at
+   most 30 seconds and ends when the request is cancelled or the relay stops
+   (#5612 review F1); at admission it also ends with the turn, and only the
+   wait for the line is bounded, never the owner's warning before it (#5612
+   item 46). A line still unsettled then no longer holds the answer or the
+   relay's place, the request is answered refused all the same, nothing
+   having been sent, and the relay reports that refusal as answered before
+   its record settled; at admission the host's log says so too.
    The turn's model lent to pi's web search (#3688) passes the same check,
-   bound to that turn and chat, for each request it sends (review F3).
+   bound to that turn and chat, for each request it sends (review F3). Its
+   refusal at admission waits for its line at most the same 30 seconds and
+   no longer than the turn, but its own request's cancellation does not end
+   that wait, and its relay's refusal event does not report it as answered
+   before its record settled: the host's log alone says so.
    A turn no relay carries cannot name its recipient, so in a chat that holds
    Google results it is refused before it starts. A handoff's summary run is
    on no relay either: a source that holds Google results is not summarized,
@@ -2040,6 +2056,19 @@ reaches Google:
    projected, at the last step before the provider opens (review F5), and
    before every send; a handoff's summary is inherited text and is withheld
    with it (review F1) ([wire](wire.md#google-training-warning-additive-5127)).
+   Since #5612, a read behind these checks that fails keeps its cause as the
+   governance event `google_mark_unreadable`, once per chat and read while
+   that pair is among the 4,096 most recent the host process recorded (a pair
+   pushed out by newer ones records again at its next failure; review F2):
+   `read` `model_request` when a model request's check cannot
+   read the chat's marks (the request is refused, with its turn and actor),
+   `live_history` when a live conversation cannot read them,
+   `live_confirmation` when it cannot read its voice provider's confirmation
+   (the text is withheld; no turn, actor `voice`), and `extraction_judge`
+   when the extraction judge's check below cannot read them (the judge is
+   sent nothing, with its turn and actor; #5612 item 27). Every later request
+   reads them again, and a record that fails is tried again at the chat's
+   next failure.
    A refused request says why in one reviewed sentence per refusal reason
    (#5612): a Claude turn's `host_refused` failure is "The host refused this
    model request." followed by that sentence, and the lent web model's
@@ -2068,7 +2097,11 @@ reaches Google:
    a chat whose marks, or on a handoff's first turn its source's, name a
    Google account, or cannot be read, it is sent nothing and the call asks
    (#5612). The check runs whatever the host's training setup, and again
-   immediately before the request is sent to the judge.
+   immediately before the request is sent to the judge. The owner's training
+   confirmation names the model provider that receives the chat's turns; the
+   judge is a separate host-side call with its own provider and no warning
+   card, so no confirmation covers it and a confirmed chat sends it nothing
+   too (#5612 item 29).
 5. A call refused at one of these steps sends Google nothing, returns no
    text and taints nothing. A refusal after the read (a hidden target, an
    answer the transport does not read, an unrecorded taint, a recipient that
@@ -2179,7 +2212,13 @@ malformed, symlinked or oversized marker cannot say whether a connect is in
 progress, so the credential answers `unavailable` /
 `connection_marker_unreadable` and no read runs (since #5612; before it, reads
 continued uncached). Every call reads the marker again, so one that reads
-again, or a completed connect, opens Google with no restart. A marker that
+again, or a completed connect, opens Google with no restart. A call whose
+credential check finds Google unavailable, for that reason or any other (a
+`connecting` marker, a missing token, a disconnect, another account, a failed
+check), drops every page cursor the host holds: once Google opens again, even
+under the same generation, a cursor from before refuses `unavailable` /
+`connection_changed`, and a search without it runs. A call that passes that
+check and fails later, when its token loads, keeps them. A marker that
 turns unreadable after the credential read it and before the host reads the
 generation is unknown for that call: the host reloads both the MCP catalog and
 label list, reuses no cached state, returns `next_cursor: null` and reports one
@@ -2312,7 +2351,8 @@ though no Google call was made: `tool` `google_retained_history`, `operation`
 and `view` null, outcome `refused`, the refusal's code and reason, and `cause`
 `retained_google_data`. Optional `approvals` entries carry only `tool`, `answeredBy` (`card`,
 `grant`, `search`, `write`, `undo` or `none`; `undo`, additively since #4217, is
-a precondition read of the owner's undo's own target, approved by the Undo click
+a precondition read of the owner's undo's own target, or, since #5599, a draft
+update's undo's read-back of its own draft, approved by the Undo click
 and recorded only once that answer was sent; one decided and never sent keeps
 `none` with the reason that stopped it), `choice` (the value sent or null) and a
 host-owned `reason` (or null). Additively since #5576, an entry whose chosen
@@ -2320,7 +2360,15 @@ allowing answer never left (its request refused at its last check, or failed
 before it) carries `withheld: true`, keeps the `answeredBy` that chose it, and
 has `choice` null and `reason` saying why; such a card-less answer's
 `google_read_answered` item is marked withheld too
-([wire](wire.md#google-read-approvals-additive-4207)). A denial is sent
+([wire](wire.md#google-read-approvals-additive-4207)). Since #5612, a turn's
+allowing answer (`card`, `grant`, `search` or `write`) is recorded as it is
+sent: its request's last check, after the wait for its token, first checks
+again what the answer was decided under (the turn still current and its
+owner's, its policy and chat unchanged, a grant still unexpired, and the
+Google connection unchanged: the generation the home's connection marker
+names, which a reconnect during the wait moves, #5612 item 45), and an
+answer that no longer holds, or whose connection cannot be read, is not sent
+and is withheld with `reason` `stale_authority`. A denial is sent
 unchecked and is never marked. Optional `confirmations` entries (#4213), at most
 26, record Google's confirmations of the call's writes, metadata only: `tool`,
 the `choices` Google offered, `answeredBy` (`card` only once Allow once was sent

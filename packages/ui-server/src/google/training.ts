@@ -78,6 +78,8 @@ import {
   type GmailToolName,
   type GoogleTrainingModelRecipient,
 } from "@schlessera/brain-ui-sdk/tool-contracts";
+import type { GovernanceEventInput } from "../governance/events.js";
+import { googleMarkUnreadable, type GoogleMarkRead } from "./authority.js";
 import type { GoogleCallAudit, GoogleToolsTurn } from "./host.js";
 import type { GoogleTrainingConfirmations } from "./training-confirmations.js";
 
@@ -555,14 +557,68 @@ export interface GoogleHistoryAdmission {
    * Before inference that carries the history of `sessions` (a turn's chat, and on a handoff's first turn its
    * source): null admits; otherwise the refusal, recorded as a `google_call` audit line with the cause
    * `retained_google_data`. An unreadable marker refuses. Never throws.
+   *
+   * A refusal is answered once its line is recorded or its failure reported, waiting at most
+   * {@link GOOGLE_HISTORY_REFUSAL_RECORD_WAIT_MS} and no longer than `wait.signal` (the request) or the turn's own
+   * signal (#5612 item 46). One answered before its line settled says so through `wait.unsettled`, and in the log.
    */
-  admit(turn: GoogleToolsTurn, sessions: readonly string[]): Promise<GoogleError | null>;
+  admit(
+    turn: GoogleToolsTurn,
+    sessions: readonly string[],
+    wait?: { signal?: AbortSignal | undefined; unsettled?: (() => void) | undefined },
+  ): Promise<GoogleError | null>;
   /**
    * The same check, synchronously and without asking (#5547 review F4), at the last boundary before a request
-   * leaves: the marks and confirmations as they are now. A refusal is audited as `admit`'s is. Never throws.
+   * leaves: the marks and confirmations as they are now. A refusal is audited as `admit`'s is, and `recorded` is
+   * handed that audit line (#5612 item 22): it settles once the line is recorded or its failure reported, and never
+   * rejects, so the caller that answers the refusal can wait for it after the boundary. Never throws.
    */
-  holds(turn: GoogleToolsTurn, sessions: readonly string[]): GoogleError | null;
+  holds(
+    turn: GoogleToolsTurn,
+    sessions: readonly string[],
+    recorded?: (line: Promise<void>) => void,
+  ): GoogleError | null;
+  /**
+   * Keeps why a read behind a live conversation's check of the chat's history failed (#5612 item 20): its mark
+   * (`live_history`) or its voice provider's confirmation (`live_confirmation`), as `admit` and `holds` keep their
+   * own marker reads' (`model_request`); and the extraction judge's read of the marks of a turn's history
+   * (`extraction_judge`, #5612 item 27), attributed to that turn. Without `attribution` the read is a live
+   * conversation's: no turn, actor `voice`. Never throws.
+   */
+  unreadable(
+    read: "live_history" | "live_confirmation" | "extraction_judge",
+    sessionId: string,
+    error: unknown,
+    attribution?: { turnId: string | null; actor: "interactive" | "voice" },
+  ): void;
 }
+
+/**
+ * How many chat and read pairs one process remembers having recorded (#5612 item 20), which keeps the memory bounded.
+ * Past it the oldest is forgotten, so a pair forgotten that way records its cause again at its next failure: a cause
+ * is kept at most once per chat and read only while that pair is among the 4,096 most recent (#5612 review F2).
+ */
+const UNREADABLE_RECORDED_LIMIT = 4096;
+
+/**
+ * The longest a refusal at a model request's admission waits for its `google_call` audit line before it is answered
+ * all the same (#5612 item 46). The inference relay bounds a refusal at its dispatch the same way, for the same reason
+ * (`INFERENCE_REFUSAL_RECORD_WAIT_MS`, `packages/host-runtime/src/server/inference-relay.ts`, not exported to this
+ * package): the line is one governance write that commits in milliseconds, so only a write that will not settle meets
+ * it. Only the wait for the line is bounded, never the owner's card before it. Meeting it sends nothing: the request
+ * stays refused, and its caller and its place in a relay are freed.
+ */
+export const GOOGLE_HISTORY_REFUSAL_RECORD_WAIT_MS = 30_000;
+
+/** One refusal's audit line (#5612 item 46): settles, never rejecting, once recorded or its failure reported. */
+interface RefusalLine {
+  line: Promise<void>;
+  /** Whether `line` has settled, read synchronously (#5612 C1 review F3). */
+  settled(): boolean;
+}
+
+/** A line with nothing left to wait for: no audit, or one that threw. */
+const SETTLED_LINE: RefusalLine = { line: Promise.resolve(), settled: () => true };
 
 /** The marker could not be read, so which accounts' results the chat holds is unknown (#5547). */
 const MARKER_UNAVAILABLE: GoogleError = {
@@ -580,6 +636,11 @@ export function createGoogleHistoryAdmission(options: {
     scope: { turnId: string | null; sessionId: string | null; actor: "interactive" | "voice" },
     event: GoogleCallAudit,
   ) => Promise<void> | void;
+  /**
+   * Keeps a failed read's cause as the `google_mark_unreadable` governance event (#5612 item 20); a failure is
+   * reported, changes nothing, and lets the chat's next failure try again.
+   */
+  record?: (event: GovernanceEventInput<"google_mark_unreadable">) => Promise<unknown> | unknown;
   report?: (message: string) => void;
 }): GoogleHistoryAdmission {
   const report = (message: string) => {
@@ -589,15 +650,78 @@ export function createGoogleHistoryAdmission(options: {
       /* Dropped. */
     }
   };
-  /** Reports and audits one refusal; the audit's own failure is reported and changes nothing. */
-  async function refused(
+  /** The most recent chat and read pairs whose cause this process recorded, oldest first, each listed once. */
+  const kept = new Set<string>();
+  /**
+   * Keeps why a read behind the chat's check failed (#5612 item 20): once per chat and read while that pair is among
+   * the {@link UNREADABLE_RECORDED_LIMIT} most recent (#5612 review F2). The check itself already restricted the chat;
+   * nothing here changes that, and the next request reads again.
+   */
+  function unreadable(
+    read: GoogleMarkRead,
+    sessionId: string,
+    error: unknown,
+    attribution: { turnId: string | null; actor: "interactive" | "voice" },
+  ): void {
+    const key = JSON.stringify([read, sessionId]);
+    if (!options.record || kept.has(key)) return;
+    kept.add(key);
+    if (kept.size > UNREADABLE_RECORDED_LIMIT) kept.delete(kept.values().next().value!);
+    const forget = (failure: unknown) => {
+      kept.delete(key);
+      report(
+        `A failed Google ${read} read's cause was not recorded for its chat (${failureName(failure)}).`,
+      );
+    };
+    try {
+      const event = googleMarkUnreadable(read, sessionId, error, { ...attribution, profile: null });
+      report(
+        `A Google ${read} read of a chat's history check failed (${event.payload.errorClass}); the chat is restricted and the next request reads it again.`,
+      );
+      Promise.resolve(options.record(event)).catch(forget);
+    } catch (failure) {
+      forget(failure);
+    }
+  }
+  /** The accounts `sessions` hold, each chat's marker read on its own, so a failure is kept for the chat that failed. */
+  function marked(turn: GoogleToolsTurn, sessions: readonly string[]): string[] {
+    const accounts: string[] = [];
+    for (const sessionId of sessions) {
+      try {
+        accounts.push(...options.accounts(sessionId));
+      } catch (error) {
+        let actor: "interactive" | "voice" = "interactive";
+        try {
+          actor = turn.posture === "voice" ? "voice" : "interactive";
+        } catch {
+          /* Unknown is interactive. */
+        }
+        unreadable("model_request", sessionId, error, { turnId: turn.turnId, actor });
+        throw error;
+      }
+    }
+    return accounts;
+  }
+  /**
+   * Reports and audits one refusal; the audit's own failure is reported and changes nothing. `line` settles, never
+   * rejecting, once the audit line is recorded or its failure reported, and `settled()` says whether it has (#5612 C1
+   * review F3): true at once when there is no audit or it throws, and otherwise set by a reaction to the audit's own
+   * promise, registered here before anything waits on `line`, so an audit already settled is known settled before
+   * any such wait is decided.
+   */
+  function refused(
     turn: GoogleToolsTurn,
     sessions: readonly string[],
     refusal: GoogleError,
-  ): Promise<void> {
+  ): RefusalLine {
     report(
       `A model request carrying Google results this chat holds was refused (${refusal.reason ?? refusal.code}).`,
     );
+    const failed = (error: unknown) =>
+      report(
+        `A refused model request's Google audit line was not recorded (${failureName(error)}).`,
+      );
+    let audited: Promise<void> | void;
     try {
       let actor: "interactive" | "voice" = "interactive";
       try {
@@ -605,7 +729,7 @@ export function createGoogleHistoryAdmission(options: {
       } catch {
         /* Unknown is interactive. */
       }
-      await options.audit?.(
+      audited = options.audit?.(
         { turnId: turn.turnId, sessionId: sessions[0] ?? null, actor },
         {
           callId: randomUUID(),
@@ -619,35 +743,107 @@ export function createGoogleHistoryAdmission(options: {
         },
       );
     } catch (error) {
-      report(
-        `A refused model request's Google audit line was not recorded (${failureName(error)}).`,
-      );
+      failed(error);
+      return SETTLED_LINE;
     }
+    if (audited === undefined) return SETTLED_LINE;
+    let settled = false;
+    const line = Promise.resolve(audited).then(
+      () => {
+        settled = true;
+      },
+      (error: unknown) => {
+        settled = true;
+        failed(error);
+      },
+    );
+    return { line, settled: () => settled };
+  }
+  /**
+   * Whether the refusal's line settled before its wait ended (#5612 item 46): at
+   * {@link GOOGLE_HISTORY_REFUSAL_RECORD_WAIT_MS}, or when the request or the turn ends. A line known to have settled
+   * counts, even when the wait had already ended (#5612 C1 review F3). The bound is a timer this wait owns, cleared
+   * with every listener the wait added however it ends (review F1); a signal that cannot be listened to ends it at
+   * once. Never rejects.
+   */
+  async function lineSettled(
+    record: RefusalLine,
+    turn: GoogleToolsTurn,
+    request: AbortSignal | undefined,
+  ): Promise<boolean> {
+    if (record.settled()) return true;
+    const { promise: ended, resolve } = Promise.withResolvers<void>();
+    const end = () => resolve();
+    const listened: AbortSignal[] = [];
+    let bound: ReturnType<typeof setTimeout> | undefined;
+    try {
+      bound = setTimeout(end, GOOGLE_HISTORY_REFUSAL_RECORD_WAIT_MS);
+      let own: AbortSignal | undefined;
+      try {
+        own = turn.signal;
+      } catch {
+        /* The bound and the request still end it. */
+      }
+      for (const signal of [request, own]) {
+        if (!signal) continue;
+        signal.addEventListener("abort", end, { once: true });
+        listened.push(signal);
+        if (signal.aborted) end();
+      }
+      await Promise.race([record.line, ended]);
+    } catch {
+      /* The wait ends here; whether the line settled is still known. */
+    } finally {
+      clearTimeout(bound);
+      for (const signal of listened) signal.removeEventListener("abort", end);
+    }
+    return record.settled();
   }
   return {
     accounts: (sessionId) => options.accounts(sessionId),
-    async admit(turn, sessions) {
+    async admit(turn, sessions, wait) {
       let refusal: GoogleError | null;
       try {
-        const accounts = sessions.flatMap((sessionId) => options.accounts(sessionId));
+        const accounts = marked(turn, sessions);
         refusal = accounts.length === 0 ? null : await options.gate.retained(turn, accounts);
       } catch {
         refusal = MARKER_UNAVAILABLE;
       }
-      if (refusal) await refused(turn, sessions, refusal);
+      // The refusal waits for its line, never past its bound, the request or the turn (#5612 item 46): a line still
+      // unsettled then leaves it refused all the same, nothing having been sent, and is reported.
+      if (refusal && !(await lineSettled(refused(turn, sessions, refusal), turn, wait?.signal))) {
+        report(
+          `A refused model request was answered before its Google audit line was recorded (${refusal.reason ?? refusal.code}); the line may still be recorded, or never.`,
+        );
+        try {
+          wait?.unsettled?.();
+        } catch {
+          /* The refusal stands either way. */
+        }
+      }
       return refusal;
     },
-    holds(turn, sessions) {
+    holds(turn, sessions, recorded) {
       let refusal: GoogleError | null;
       try {
-        const accounts = sessions.flatMap((sessionId) => options.accounts(sessionId));
+        const accounts = marked(turn, sessions);
         refusal = accounts.length === 0 ? null : options.gate.holds(turn, accounts);
       } catch {
         refusal = MARKER_UNAVAILABLE;
       }
-      // The request is refused now; its record follows.
-      if (refusal) void refused(turn, sessions, refusal);
+      // The request is refused now, with nothing awaited; its record follows, and its caller may wait for it.
+      if (refusal) {
+        const { line } = refused(turn, sessions, refusal);
+        try {
+          recorded?.(line);
+        } catch {
+          /* The refusal stands; the line still records. */
+        }
+      }
       return refusal;
+    },
+    unreadable(read, sessionId, error, attribution) {
+      unreadable(read, sessionId, error, attribution ?? { turnId: null, actor: "voice" });
     },
   };
 }
@@ -673,6 +869,8 @@ export function googleVoiceConfirmed(
   brainId: string,
   providerId: string,
   account: string | null | undefined,
+  /** Told why a confirmation could not be read (#5612 item 20); the answer is still no. */
+  failed?: (error: unknown) => void,
 ): boolean {
   try {
     if (!account || !(GOOGLE_TRAINING_VOICE_PROVIDERS as readonly string[]).includes(providerId))
@@ -686,7 +884,12 @@ export function googleVoiceConfirmed(
         mailbox.mailbox.address,
       ) !== null
     );
-  } catch {
+  } catch (error) {
+    try {
+      failed?.(error);
+    } catch {
+      /* The answer is no either way. */
+    }
     return false;
   }
 }

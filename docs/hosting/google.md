@@ -205,6 +205,18 @@ write then refuses `write_scope_missing` until you connect again with it. A
 running server picks up a new connection on its next call, with no restart. The
 address must be the policy's `account`; one home holds one account.
 
+**Connecting from two releases at once.** Since #5612 one connect publishes
+into a home at a time, under the home's connect lock, and the connection marker
+it publishes names the token it stored, so Google stays closed while the home
+holds any other token. A connect from an earlier release takes no lock and
+publishes a marker that names no token, which still opens Google, so a home
+connected before keeps working. That leaves one residual: such a connect,
+racing a newer one in the same home, can publish its marker over the token the
+newer connect stored, and Google then opens with that token while the earlier
+release's connect reports its own grant as connected. Only connects from two
+releases running into one home at the same time reach it. To be sure which grant the home holds, connect again from
+the newer release.
+
 **The scopes.** Connect asks for exactly these, and stores nothing when Google
 grants fewer or more (`googleConnectScopes`,
 `packages/core/src/lib/google/oauth.ts`):

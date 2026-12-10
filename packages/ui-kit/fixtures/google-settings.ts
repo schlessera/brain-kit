@@ -92,6 +92,32 @@ export const unavailable = (): GoogleAccountView => ({
   write: null,
 });
 
+/** As the host words an account whose owner's disconnect is kept on this host (#5571). */
+const DISCONNECTED_DETAIL = "The owner disconnected Google on this host. No Google call runs, whatever the home still holds, until the account is connected again from the host's shell.";
+
+/** The host's words for ending a grant at Google by hand (`GOOGLE_DISCONNECT_MANUAL_STEP`, ui-server). */
+export const MANUAL_STEP = "Remove brain-kit's access by hand at https://myaccount.google.com/connections.";
+
+/** A disconnect that began on Saturday and did not reach its end: Google didn't take the revocation (#5599 item 36). */
+export const disconnectUnfinished = (): GoogleAccountView => ({
+  ...connected(),
+  state: "unavailable",
+  reason: "disconnected",
+  detail: DISCONNECTED_DETAIL,
+  scopes: null,
+  write: null,
+  disconnect: { phase: "started", cause: "revocation_failed", at: SAT_11, manualStep: MANUAL_STEP },
+});
+
+/** A disconnect that ended, though the token file stayed. */
+export const disconnectEnded = (): GoogleAccountView => ({ ...disconnectUnfinished(), disconnect: { phase: "ended", cause: "token_not_removed", at: SAT_11, manualStep: null } });
+
+/** A disconnect that ended, though Google didn't take the revocation: the owner ends the grant by hand. */
+export const disconnectEndedUnrevoked = (): GoogleAccountView => ({ ...disconnectUnfinished(), disconnect: { phase: "ended", cause: "revocation_failed", at: SAT_11, manualStep: MANUAL_STEP } });
+
+/** A kept disconnect record Brain can't read: it restricts all the same. */
+export const disconnectUnreadable = (): GoogleAccountView => ({ ...disconnectUnfinished(), disconnect: { phase: null, cause: "record_unreadable", at: null } });
+
 /** No token in the home. */
 export const notConnected = (): GoogleAccountView => ({
   state: "unavailable",
@@ -110,6 +136,8 @@ export const GMAIL_ENDPOINT = "https://gmailmcp.googleapis.com/mcp/v1";
 export const answering = (): GoogleEndpointView[] => [{ service: "gmail", url: GMAIL_ENDPOINT, state: "answering", checkedAt: CHECKED_1802 }];
 export const notAnswering = (): GoogleEndpointView[] => [{ service: "gmail", url: GMAIL_ENDPOINT, state: "not_answering", checkedAt: CHECKED_1802 }];
 export const unchecked = (): GoogleEndpointView[] => [{ service: "gmail", url: GMAIL_ENDPOINT, state: "unchecked", checkedAt: null }];
+/** Gmail answered, but its catalog no longer offers two tools Brain uses (#5599 item 33). */
+export const answeringWithoutTools = (): GoogleEndpointView[] => [{ ...answering()[0]!, missingTools: ["get_draft", "send_message"] }];
 /** The endpoint, or the host's credential, refused the check's request. */
 export const refusedEndpoint = (): GoogleEndpointView[] => [{ service: "gmail", url: GMAIL_ENDPOINT, state: "refused", checkedAt: CHECKED_1802 }];
 
@@ -281,6 +309,9 @@ export const partial = (): GoogleDisconnectAnswer => ({
 
 /** Every step done, but the disconnect's record in the Google home could not be written: only this process keeps Google closed. */
 export const recordFailed = (): GoogleDisconnectAnswer => ({ ...complete(), status: "partial", intent: "failed" });
+
+/** Everything done, but two Gmail writes the disconnect cancelled may have reached Google first (#5599 item 35). */
+export const unrecordedWrites = (): GoogleDisconnectAnswer => ({ ...complete(), unrecordedWrites: 2 });
 
 /** An earlier disconnect's deletion continued, still unfinished: no title is left to name it. */
 export const unfinishedStillRunning = (): GoogleDisconnectAnswer => ({

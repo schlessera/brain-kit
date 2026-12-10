@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import { z } from "zod";
 import type { BrainUiRoot } from "../root.js";
 import { useBrainUiRoot } from "../root-context.js";
@@ -25,10 +25,15 @@ import { ApiRequestError } from "./api-client.js";
  * nothing.
  *
  * The listing is read when a journal with Google rows or the chat's list
- * appears, after every undo whatever it answered, just after the earliest
+ * appears (joining a read already in flight), again whenever what a
+ * component shows it for may have changed it (a Gmail write's result in the
+ * chat), after every undo whatever it answered, just after the earliest
  * live inverse's `expiresAt`, and, while the host lists an undo running that
  * this screen did not start, again after a growing pause until it has
  * finished. Nothing is read while nothing on screen shows the chat's undo.
+ * A write's result never cuts a read in flight short or moves its deadline:
+ * however many results come while it is in flight, one more read follows it
+ * once it settles, so a listing settles while results keep coming (#5599).
  */
 
 const ids = z.array(z.string());
@@ -171,6 +176,8 @@ interface ChatUndo {
   listeners: Set<() => void>;
   revision: number;
   reading: Read | null;
+  /** A Gmail write's result came after the read in flight left: one more read follows it once it settles. */
+  trailing: boolean;
   undos: Map<string, Hold>;
   timer: ReturnType<typeof setTimeout> | null;
   /** Consecutive reads that found an undo running which this screen did not start. */
@@ -193,6 +200,7 @@ function chatUndo(root: BrainUiRoot, sessionId: string): ChatUndo {
       listeners: new Set(),
       revision: 0,
       reading: null,
+      trailing: false,
       undos: new Map(),
       timer: null,
       runningChecks: 0,
@@ -311,6 +319,8 @@ function readGoogleUndo(
   const chat = chatUndo(root, sessionId);
   if (!fresh && chat.reading) return chat.reading.revision;
   endRead(chat);
+  // It leaves after every result so far.
+  chat.trailing = false;
   const revision = ++chat.revision;
   const controller = new AbortController();
   const { answer, stop } = within(
@@ -334,23 +344,40 @@ function readGoogleUndo(
       // Overtaken by a newer read, or abandoned: no answer, and it releases no hold.
       if (chat.revision !== revision) return;
       applyRead(chat, revision, listing, error);
+      // Results came while it was in flight: one read follows, after the latest of them.
+      if (chat.trailing) void readGoogleUndo(root, sessionId);
     });
   return revision;
 }
 
 /**
+ * Reads the chat's listing after a Gmail write's result (#5599): at once when
+ * no read is in flight, or else once the read in flight has settled, which
+ * keeps its deadline. However many results come while one is in flight, one
+ * read follows it, and it leaves after the latest of them.
+ */
+function readAfterResult(root: BrainUiRoot, sessionId: string) {
+  const chat = chatUndo(root, sessionId);
+  if (chat.reading) chat.trailing = true;
+  else void readGoogleUndo(root, sessionId);
+}
+
+/**
  * The undo's refusal for its row, or null once it ran: the host's words for
  * `ok: false`, a 4xx's message (it ran nothing), and for an answer lost,
- * unreadable or not in by its deadline, that it may have run. Never rejects.
+ * unreadable or not in by its deadline, that it may have run. A request past
+ * its deadline is cancelled, so it does not stay open (#5599). Never rejects.
  */
 async function undoAnswer(
   root: BrainUiRoot,
   sessionId: string,
   inverseId: string,
 ): Promise<string | null> {
+  const controller = new AbortController();
   const { answer, stop } = within(
-    () => root.api.undoGoogleInverse(sessionId, inverseId),
+    () => root.api.undoGoogleInverse(sessionId, inverseId, controller.signal),
     UNDO_DEADLINE_MS,
+    () => controller.abort(),
   );
   try {
     const result = await answer;
@@ -401,8 +428,11 @@ export function undoGoogleInverse(
 
 /**
  * The chat's undo as this screen knows it, read when `wanted` first holds for
- * this component and whenever `trigger` changes while it does. Subscribing
- * keeps its timers running; the last component to unsubscribe stops them.
+ * this component (joining a read already in flight) and again whenever
+ * `trigger` changes while it does: a read that left before the change may not
+ * show it, so one leaves after it, once any read in flight has settled
+ * (#5599). Subscribing keeps its timers running; the last component to
+ * unsubscribe stops them.
  */
 export function useGoogleUndo(
   sessionId: string | null,
@@ -434,8 +464,22 @@ export function useGoogleUndo(
   const view = useSyncExternalStore(subscribe, () =>
     sessionId && wanted ? chatUndo(root, sessionId).view : EMPTY,
   );
+  // The chat and trigger this component last read for: a changed trigger in the same chat reads again.
+  const read = useRef<{ root: BrainUiRoot; sessionId: string; trigger: unknown } | null>(null);
   useEffect(() => {
-    if (sessionId && wanted) void readGoogleUndo(root, sessionId);
+    if (!sessionId || !wanted) {
+      read.current = null;
+      return;
+    }
+    const last = read.current;
+    const changed =
+      last !== null &&
+      last.root === root &&
+      last.sessionId === sessionId &&
+      !Object.is(last.trigger, trigger);
+    read.current = { root, sessionId, trigger };
+    if (changed) readAfterResult(root, sessionId);
+    else void readGoogleUndo(root, sessionId);
   }, [root, sessionId, wanted, trigger]);
   return view;
 }

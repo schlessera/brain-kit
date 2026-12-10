@@ -109,7 +109,17 @@ async function host(authMode: AuthMode, options: { busy?: (sessionId: string) =>
     }),
   } as never;
   const tools = { fence: async () => {}, purge: () => {} } as never;
-  const disconnect = createGoogleDisconnect({ db, store, credential, tools, deletion, authMode });
+  // The disconnect's WARN lines, as the host log receives them.
+  const reports: string[] = [];
+  const disconnect = createGoogleDisconnect({
+    db,
+    store,
+    credential,
+    tools,
+    deletion,
+    authMode,
+    report: (message) => reports.push(message),
+  });
   async function chat(sessionId: string, principalId: string, marked = true) {
     catalog.persistSessionStub(sessionId, `The ${sessionId} chat`, null, "claude", principalId);
     await catalog.settled!();
@@ -135,7 +145,7 @@ async function host(authMode: AuthMode, options: { busy?: (sessionId: string) =>
         payload: string;
       }>
     ).map((row) => ({ ...row, payload: JSON.parse(row.payload) as unknown }));
-  return { db, catalog, store, deletion, disconnect, chat, retired, reviewed, unreadable };
+  return { db, catalog, store, deletion, disconnect, chat, retired, reviewed, unreadable, reports };
 }
 
 describe("a disconnect on a host whose Google owner is the ambient principal", () => {
@@ -408,6 +418,15 @@ describe("a disconnect on a host whose Google owner is the ambient principal", (
       },
     });
     expect(h.retired("voyage").n, "DISCONNECT_UNREADABLE_MARK_RETIRES_NOTHING").toBe(0);
+    // #5612 item 10: the write worker says why it refused, and the disconnect's WARN names that cause and its count.
+    expect(
+      h.reports.filter((line) => line.includes("ended partial")),
+      "DISCONNECT_WARN_NAMES_UNREADABLE_MARK",
+    ).toEqual([
+      expect.stringContaining(
+        "1 chat(s) did not finish, 1 of them because its Google data mark could not be read",
+      ),
+    ]);
     const causes = h.unreadable();
     expect(causes, "GOOGLE_MARK_UNREADABLE_RECORDED chat_deletion").toEqual([
       {

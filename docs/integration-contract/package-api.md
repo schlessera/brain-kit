@@ -880,23 +880,32 @@ payload contract changes here.
   `headingLevel` (2, 3 or 4; default 2), `children`, drawn after the
   account and endpoints, and `disconnect`, the open disconnect flow, drawn
   in place of `children`. `GoogleAccountView` is `{ state, reason, detail,
-  email, connectedAt, scopes, write, policyWrites, revocation }`: the host's
-  availability, the connected address, each `GoogleScopeView` (`{ scope,
-  granted, needed }`), whether the grant holds Gmail's write scope, whether
-  the policy lets Brain change mail, and `GoogleRevocationView` (`{ cause:
-  "refresh_refused" | "record_unreadable", at, kept }`) or `null`. A
-  revocation draws the restricted state, even when `email` is `null`. The
-  restricted state offers only the purge: its one control is "Purge and
+  email, connectedAt, scopes, write, policyWrites, revocation, disconnect? }`:
+  the host's availability, the connected address, each `GoogleScopeView`
+  (`{ scope, granted, needed }`), whether the grant holds Gmail's write
+  scope, whether the policy lets Brain change mail, `GoogleRevocationView`
+  (`{ cause: "refresh_refused" | "record_unreadable", at, kept }`) or `null`,
+  and, additively (#5599), the owner's disconnect kept on the host,
+  `GoogleDisconnectRecordView` (`{ phase: "started" | "ended" | null, cause,
+  at, manualStep? }`) or `null`. An `ended` record says the disconnect closed
+  Google on the host, never that it finished; `manualStep` is the host's
+  words for ending a grant it could not revoke. A revocation draws the
+  restricted state, even when `email` is `null`. The restricted state's
+  account offers only the purge: its one control there is "Purge and
   disconnect…" (`onOpenDisconnect`), Check again is not drawn whatever
   `onCheckEndpoints` is, and `children` are not drawn; `disconnect` is, as
-  the place the purge is confirmed. The restricted and unavailable states are
+  the place the purge is confirmed and, while no flow is open, where the host
+  draws only what takes consent back and sends Google nothing (the
+  remembered approvals' Revoke and, since #5599, the training confirmations'
+  Withdraw). The restricted and unavailable states are
   drawn first: only `reason: "token_missing"` with no revocation means no
   account is connected. The write line names the grant's write permission,
   never whether a change is allowed. `GoogleEndpointView` is `{ service,
   url, state: "answering" | "not_answering" | "refused" | "unchecked",
-  checkedAt? }`; `refused` (additive, #4218 wiring) is an endpoint, or the
-  host's credential, that refused the check's request, drawn apart from one
-  that did not answer.
+  checkedAt?, missingTools? }`; `refused` (additive, #4218 wiring) is an
+  endpoint, or the host's credential, that refused the check's request, drawn
+  apart from one that did not answer. `missingTools` (additive, #5599) names
+  the allow-listed tools an answering endpoint no longer offers.
 - `GooglePolicyControls` (`GooglePolicyControlsProps`,
   `packages/ui-kit/src/google/GooglePolicyControls.tsx`): `policy`
   (`GooglePolicyView`: `{ modes, operations, sendTo, hiddenLabels }`, where
@@ -946,7 +955,9 @@ payload contract changes here.
   `preview` (`GoogleDisconnectPreview`: `{ account, revoked, chats, purges,
   unreachable }`, each chat a `GoogleMarkedChatView`, `{ sessionId, title,
   markedAt }`), `answer` (`GoogleDisconnectAnswer`: `{ status, revocation,
-  token, home, stores, chats }`, as #5124's confirm answers), `error`,
+  token, home, stores, chats }`, as #5124's confirm answers, and additively
+  (#5599) `unrecordedWrites?`, the cancelled Gmail writes drawn under "What
+  didn't finish"), `error`,
   `onConfirm(choice): Promise<void>`, `onCancel()`, `onRetry()` and
   `onClose()`. Every chat is deleted unless the owner keeps it; Continue
   opens a confirmation step, and only that step calls `onConfirm` with
@@ -1088,7 +1099,11 @@ additive; nothing existing changes shape.
   `onUndo`; `packages/ui-kit/src/google/GoogleUndoControl.tsx`) is that Undo
   line on its own. When its Undo leaves while holding focus (the undo ran, the
   host withdrew it, or its word went unverified), focus moves to what the row
-  now says; focus the owner moved elsewhere stays (#5599). `GoogleUndoScope` (`GoogleUndoScopeProps`: `children`,
+  now says; when the whole line leaves with Undo focused (a later listing
+  dropped the row's entry), focus moves to the row's own words, the sibling
+  element marked `data-google-row-words` (the reversible row's and the
+  receipt's words, focus targets that are never tab stops); focus the owner
+  moved elsewhere stays (#5599). `GoogleUndoScope` (`GoogleUndoScopeProps`: `children`,
   optional `gap`) gives every Undo inside it one request hold and one status
   region: one undo runs at a time across everything in the scope, each Undo
   held until the promise its press returned settles. A `GoogleJournalCalls`
@@ -1114,8 +1129,9 @@ comes from the listing only.
 `@schlessera/brain-ui-react` adds no export name. `BrainApi`
 (`listGoogleInverses`, `packages/ui-react/src/lib/api-client.ts`) gains
 `listGoogleInverses(sessionId, signal?)`, resolving a `GoogleUndoListing`,
-and `undoGoogleInverse(sessionId, inverseId)`, resolving a
-`GoogleUndoResult`; neither checks the answer. The turn journal reads the
+and `undoGoogleInverse(sessionId, inverseId, signal?)`, resolving a
+`GoogleUndoResult`; neither checks the answer. `signal` on the undo is
+additive (#5599): it cancels the request on this side only. The turn journal reads the
 listing when it shows a Google row, joins each entry to its row by `callId`
 (a reversible call's `callId`, or a Google receipt's `google.callId`), and
 reads it again after every undo. One record of a chat's inverses serves every
@@ -1131,9 +1147,15 @@ offer it (401, 403 or 404 before any listing); any other failed read says the
 undos could not be checked, and replaces an earlier "not available". No request
 strands the record: a listing read that does not answer in time counts as
 failed, a reopened journal reads afresh rather than waiting on an abandoned
-read, an undo whose answer does not come in time may have run and is never
-sent again, and an undo stays held until a listing read started after its
-answer has settled, or a listing shows it finished.
+read, an undo whose answer does not come in time may have run, has its
+request cancelled and is never sent again, and an undo stays held until a
+listing read started after its answer has settled, or a listing shows it
+finished. The chat's list of Gmail changes that may have happened reads the
+listing again when a Gmail write in the chat has its result (#5599): at once
+when no read is in flight, or else once the read in flight has settled, never
+joining it, cutting it short or moving its deadline. However many results come
+while one read is in flight, one read follows it, and it leaves after the
+latest of them.
 
 ## UI-kit enlarge icon (additive #3397)
 
@@ -1394,7 +1416,8 @@ without it the output is unchanged. Shapes are documented in
 `@schlessera/brain-ui-server`'s exported `GOVERNANCE_EVENT_SCHEMAS` gains the
 `google_call` kind and the `taint` source `google_result`
 ([governance events](../http-api.md)), and since #5537 and #5553 the
-`google_mark_unreadable` kind. No existing export changes.
+`google_mark_unreadable` kind, whose `read` gains `model_request`, `live_history`,
+`live_confirmation` and `extraction_judge` additively since #5612. No existing export changes.
 
 ## Google read approvals
 
@@ -1501,9 +1524,15 @@ reads:
   synchronously and before `send` returns false, when `send` refuses a reply
   for want of its request's turn: the client knows none and the host refuses a
   reply that names none (#5436). The guard is unchanged and nothing is sent; a
-  closed socket's refusal is not reported. The first-party chat then resumes
-  the request's session, so the host announces the request again with its
-  turn.
+  closed socket's refusal is not reported. The first-party chat then asks the
+  host to announce the request again with its turn: with `approval_resend`,
+  for that request alone, where the host's hello advertises `approvalResend`,
+  and otherwise by resuming the request's session.
+  `@schlessera/brain-ui-sdk/protocol` (and its `.`, `./client` and `./server`
+  re-exports) adds `APPROVAL_RESEND_CAPABILITY` and `ClientApprovalResend` (a
+  member of `ClientMessage`), and
+  `@schlessera/brain-ui-sdk/schemas` adds `clientApprovalResendSchema`
+  (additive, #5599; [wire](wire.md#pending-approval-re-announcement-additive-5599)).
 
 `@schlessera/brain-ui-kit` exports the components that draw it. They take
 props and callbacks only: no client, fetch or store. Every date arrives
@@ -1598,7 +1627,10 @@ no compatibility guarantee; these exports type them.
 `GoogleSettingsPolicyRead`, `GooglePolicyModeRead`,
 `GooglePolicyProposalRead` (`{ turn_id, request_id, review }`), and the
 disconnect's `GoogleDisconnectPreviewRead` and `GoogleDisconnectResultRead`
-(#5124), all types only.
+(#5124), all types only. Additively (#5599), `GoogleEndpointRead` gains
+`missingTools` (`string[] | null`), `GoogleSettingsAccountRead.disconnect`
+gains `manualStep` (`string | null`), and `GoogleDisconnectResultRead` types
+the answer's `unrecordedWrites` (#5756).
 
 `@schlessera/brain-ui-sdk/tool-contracts` exports, from
 `packages/ui-sdk/src/tool-contracts/google.ts`:

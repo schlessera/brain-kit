@@ -55,9 +55,11 @@ but discards this Developer API field; the positive raw-response and absent-fiel
 controls distinguish those facts. A future relay can observe these units before
 SDK conversion without adding a public embedding-provider seam.
 
-The image CLI preserves `bytes`, `costIsEstimate`, `costUsd`, `model`, `note`,
-`output`, `outputs`, `provider`, `reason` and `renamed`
-(`const payload`, `packages/module-images/src/cli.ts`). Its help example
+The image CLI preserves `bytes`, `costIsEstimate`, `costUsd`, `grounding`,
+`interactionId`, `model`, `note`, `output`, `outputs`, `provider`, `reason` and
+`renamed` (`const payload`, `packages/module-images/src/cli.ts`).
+`interactionId` (#5788) and `grounding` (#5789) are `null` unless `--keep` or
+`--search` asked for them, and neither carries provider usage. Its help example
 is abbreviated; it is not the complete machine contract. Internal image raw
 usage does not imply that this envelope exposes it.
 
