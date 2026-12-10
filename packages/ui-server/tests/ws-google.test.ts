@@ -914,6 +914,60 @@ for (const backendId of ["pi", "claude"] as const)
     ).toEqual([true]);
   }, 60_000);
 
+// #5599: a client holding a pending card it cannot answer for want of its turn asks for that card
+// alone; the host announces it again, with its turn, on the real socket, and replays nothing else.
+test("google approval_resend announces the pending card again with its turn, and its answer settles the original request (#5599)", async () => {
+  const cards: Extract<ServerMessage, { type: "tool_approval_request" }>[] = [];
+  const results: Result[] = [];
+  const outcome = await hostedTurn(
+    "pi",
+    async (call) => {
+      results.push(
+        await call("brain_google_gmail_read", { target: "thread", id: HALL, view: "structured" }),
+      );
+    },
+    {
+      scenario: {
+        [`get_thread ${HALL}`]: [{ result: prompt() }, ithacaMail()[`get_thread ${HALL}`]!],
+      },
+      answer: (frame) => {
+        if (frame.type !== "tool_approval_request") return undefined;
+        cards.push(frame);
+        if (cards.length === 1)
+          return {
+            type: "approval_resend",
+            sessionId: frame.sessionId!,
+            toolUseId: frame.toolUseId,
+          };
+        return {
+          type: "tool_approval",
+          toolUseId: frame.toolUseId,
+          turnId: frame.turnId,
+          updatedInput: { choice: "ALLOW_ONCE" },
+          channel: "card",
+        };
+      },
+    },
+  );
+  const frames = outcome.sent.map((text) => JSON.parse(text) as ServerMessage);
+  const hello = frames.find((frame) => frame.type === "server_hello");
+  expect(
+    hello?.type === "server_hello" ? hello.capabilities?.approvalResend : null,
+    "GOOGLE_HELLO_OFFERS_APPROVAL_RESEND",
+  ).toBe(true);
+  expect(cards, "GOOGLE_APPROVAL_RESEND_ANNOUNCED_AGAIN").toHaveLength(2);
+  expect(typeof cards[0]!.turnId, "GOOGLE_APPROVAL_RESEND_FIRST_HAS_TURN").toBe("string");
+  expect(cards[1], "GOOGLE_APPROVAL_RESEND_SAME_CARD_SAME_TURN").toEqual(cards[0]);
+  expect(
+    frames.filter((frame) => frame.type === "session_history"),
+    "GOOGLE_APPROVAL_RESEND_REPLAYS_NO_HISTORY",
+  ).toEqual([]);
+  expect(
+    results.map((result) => result.ok),
+    "GOOGLE_APPROVAL_RESEND_ANSWER_SETTLES",
+  ).toEqual([true]);
+}, 60_000);
+
 test("google WebSocket denial sends DENY_ONCE and returns approval_denied", async () => {
   const results: Result[] = [];
   const outcome = await hostedTurn(

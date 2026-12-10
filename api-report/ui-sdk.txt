@@ -6,6 +6,7 @@
 export "." (./src/index.ts)
   ACTIVITY_COMPUTE_CAPABILITY
   ALLOWED_IMAGE_MEDIA_TYPES
+  APPROVAL_RESEND_CAPABILITY
   APPROVAL_UPDATES_CAPABILITY
   ASK_ANSWER_UPDATE_REQUIRED
   ASK_RECEIPTS_CAPABILITY
@@ -108,6 +109,7 @@ export "." (./src/index.ts)
   type ChatSession
   type ClientActivitySubscribe
   type ClientActivityUnsubscribe
+  type ClientApprovalResend
   type ClientAskAnswerStatus
   type ClientAskUserCancel
   type ClientAskUserFormResponse
@@ -590,6 +592,7 @@ export "./client" (./src/client/index.ts)
   APIFY_OPERATIONS
   APIFY_TOOL_CONTRACTS
   APIFY_TOOL_NAMES
+  APPROVAL_RESEND_CAPABILITY
   APPROVAL_UPDATES_CAPABILITY
   ASK_ANSWER_UPDATE_REQUIRED
   ASK_RECEIPTS_CAPABILITY
@@ -763,6 +766,7 @@ export "./client" (./src/client/index.ts)
   type ChatSession
   type ClientActivitySubscribe
   type ClientActivityUnsubscribe
+  type ClientApprovalResend
   type ClientAskAnswerStatus
   type ClientAskUserCancel
   type ClientAskUserFormResponse
@@ -1872,6 +1876,7 @@ export "./package.json" (./package.json) [asset]
 export "./protocol" (./src/protocol.ts)
   ACTIVITY_COMPUTE_CAPABILITY
   ALLOWED_IMAGE_MEDIA_TYPES
+  APPROVAL_RESEND_CAPABILITY
   APPROVAL_UPDATES_CAPABILITY
   ASK_ANSWER_UPDATE_REQUIRED
   ASK_RECEIPTS_CAPABILITY
@@ -1974,6 +1979,7 @@ export "./protocol" (./src/protocol.ts)
   type ChatSession
   type ClientActivitySubscribe
   type ClientActivityUnsubscribe
+  type ClientApprovalResend
   type ClientAskAnswerStatus
   type ClientAskUserCancel
   type ClientAskUserFormResponse
@@ -2468,6 +2474,7 @@ export "./schemas" (./src/schemas.ts)
   classifySessionRecoveryResponse
   clientActivitySubscribeSchema
   clientActivityUnsubscribeSchema
+  clientApprovalResendSchema
   clientAskAnswerStatusSchema
   clientAskUserCancelSchema
   clientAskUserFormResponseSchema
@@ -2668,6 +2675,7 @@ export "./server" (./src/server/index.ts)
   APIFY_OPERATIONS
   APIFY_TOOL_CONTRACTS
   APIFY_TOOL_NAMES
+  APPROVAL_RESEND_CAPABILITY
   APPROVAL_UPDATES_CAPABILITY
   ASK_ANSWER_UPDATE_REQUIRED
   ASK_RECEIPTS_CAPABILITY
@@ -2892,6 +2900,7 @@ export "./server" (./src/server/index.ts)
   type ChatSession
   type ClientActivitySubscribe
   type ClientActivityUnsubscribe
+  type ClientApprovalResend
   type ClientAskAnswerStatus
   type ClientAskUserCancel
   type ClientAskUserFormResponse
@@ -4379,6 +4388,8 @@ signatures (every public export and the types it is made of)
     }>;
   API_FAILURE_DETAIL (packages/ui-sdk/src/testing/index.ts)
     const API_FAILURE_DETAIL: "model not supported by this runtime";
+  APPROVAL_RESEND_CAPABILITY (packages/ui-sdk/src/protocol.ts)
+    const APPROVAL_RESEND_CAPABILITY: "approvalResend";
   APPROVAL_UPDATES_CAPABILITY (packages/ui-sdk/src/protocol.ts)
     const APPROVAL_UPDATES_CAPABILITY: "approvalUpdates";
   ASK_ANSWER_UPDATE_REQUIRED (packages/ui-sdk/src/protocol.ts)
@@ -7915,6 +7926,12 @@ signatures (every public export and the types it is made of)
         sessionId?: string;
         runId?: string;
     }
+  ClientApprovalResend (packages/ui-sdk/src/protocol.ts)
+    export interface ClientApprovalResend {
+        type: "approval_resend";
+        sessionId: string;
+        toolUseId: string;
+    }
   ClientAskAnswerStatus (packages/ui-sdk/src/protocol.ts)
     export interface ClientAskAnswerStatus {
         type: "ask_answer_status";
@@ -8163,7 +8180,7 @@ signatures (every public export and the types it is made of)
         turnId?: string;
     }
   ClientMessage (packages/ui-sdk/src/protocol.ts)
-    export type ClientMessage = ClientSafetyRead | ClientSafetySubscribe | ClientSafetyUnsubscribe | ClientScopeDecision | ClientHello | ClientTurnReceipt | ClientRetryTurn | ClientRetryStatus | ClientChatMessage | ClientToolApproval | ClientToolDenial | ClientCancelRequest | ClientSessionResume | ClientAskUserResponse | ClientAskUserCancel | ClientAskUserListResponse | ClientAskUserRankResponse | ClientAskUserFormResponse | ClientAskAnswerStatus | ClientPing | ClientLocationResponse | ClientLocationError | ClientMaskResponse | ClientMaskError | ClientMarkupError | ClientActivitySubscribe | ClientActivityUnsubscribe | ClientLocalExchange | ClientHandoffPrepare | ClientHandoffPrepareCancel | ClientHandoffStatus | ClientInboxResolve | ClientInboxSnooze | ClientInboxSubscribe | ClientInboxUnsubscribe | ClientDialogueRead | ClientConversationStart | ClientConversationAudio | ClientConversationEndpoint | ClientConversationCommit | ClientConversationPlayback | ClientConversationStop;
+    export type ClientMessage = ClientSafetyRead | ClientSafetySubscribe | ClientSafetyUnsubscribe | ClientScopeDecision | ClientHello | ClientTurnReceipt | ClientRetryTurn | ClientRetryStatus | ClientChatMessage | ClientToolApproval | ClientToolDenial | ClientCancelRequest | ClientSessionResume | ClientApprovalResend | ClientAskUserResponse | ClientAskUserCancel | ClientAskUserListResponse | ClientAskUserRankResponse | ClientAskUserFormResponse | ClientAskAnswerStatus | ClientPing | ClientLocationResponse | ClientLocationError | ClientMaskResponse | ClientMaskError | ClientMarkupError | ClientActivitySubscribe | ClientActivityUnsubscribe | ClientLocalExchange | ClientHandoffPrepare | ClientHandoffPrepareCancel | ClientHandoffStatus | ClientInboxResolve | ClientInboxSnooze | ClientInboxSubscribe | ClientInboxUnsubscribe | ClientDialogueRead | ClientConversationStart | ClientConversationAudio | ClientConversationEndpoint | ClientConversationCommit | ClientConversationPlayback | ClientConversationStop;
   ClientPing (packages/ui-sdk/src/protocol.ts)
     export interface ClientPing {
         type: "ping";
@@ -13857,6 +13874,7 @@ signatures (every public export and the types it is made of)
             store: string;
             outcome: "purged" | "failed";
         }>;
+        unrecordedWrites: number;
         chats: {
             deleted: string[];
             kept: Array<{
@@ -13880,6 +13898,7 @@ signatures (every public export and the types it is made of)
         url: string;
         state: GoogleEndpointState;
         reason: string | null;
+        missingTools: string[] | null;
         checkedAt: string | null;
     }
   GoogleEndpointState (packages/ui-sdk/src/google-settings.ts)
@@ -13947,6 +13966,7 @@ signatures (every public export and the types it is made of)
             phase: "started" | "ended" | null;
             cause: "revocation_failed" | "token_not_removed" | "record_unreadable" | null;
             at: string | null;
+            manualStep: string | null;
         } | null;
     }
   GoogleSettingsPolicyRead (packages/ui-sdk/src/google-settings.ts)
@@ -19932,6 +19952,8 @@ signatures (every public export and the types it is made of)
     const clientActivitySubscribeSchema: z.ZodType<ClientActivitySubscribe>;
   clientActivityUnsubscribeSchema (packages/ui-sdk/src/schemas.ts)
     const clientActivityUnsubscribeSchema: z.ZodType<ClientActivityUnsubscribe>;
+  clientApprovalResendSchema (packages/ui-sdk/src/schemas.ts)
+    const clientApprovalResendSchema: z.ZodType<ClientApprovalResend>;
   clientAskAnswerStatusSchema (packages/ui-sdk/src/schemas.ts)
     const clientAskAnswerStatusSchema: z.ZodType<ClientAskAnswerStatus>;
   clientAskUserCancelSchema (packages/ui-sdk/src/schemas.ts)

@@ -95,7 +95,52 @@ const undoSchema = z
     interrupted: z.boolean().optional(),
   })
   .extend(settlementSchema.partial().shape);
-type GoogleUndoRecord = z.infer<typeof undoSchema>;
+/**
+ * Whether a record names one key twice in an object, at any depth (#5599).
+ * `JSON.parse` keeps the last of them and SQLite's JSON functions the first,
+ * so such a record reads two ways and nothing may act on either reading.
+ * `text` is a record `JSON.parse` already read.
+ */
+function namesAKeyTwice(text: string): boolean {
+  // One entry per open container: an object's keys so far, or null for an array.
+  const open: (Set<string> | null)[] = [];
+  let atKey = false;
+  for (let at = 0; at < text.length; at++) {
+    const char = text[at];
+    if (char === '"') {
+      let end = at + 1;
+      while (end < text.length && text[end] !== '"') end += text[end] === "\\" ? 2 : 1;
+      if (atKey) {
+        const keys = open.at(-1)!;
+        const key = JSON.parse(text.slice(at, end + 1)) as string;
+        if (keys.has(key)) return true;
+        keys.add(key);
+        atKey = false;
+      }
+      at = end;
+    } else if (char === "{") {
+      open.push(new Set());
+      atKey = true;
+    } else if (char === "[") open.push(null);
+    else if (char === "}" || char === "]") {
+      open.pop();
+      atKey = false;
+    } else if (char === ",") atKey = open.at(-1) instanceof Set;
+  }
+  return false;
+}
+
+/** A stored record as the one object both JSON readers agree on; null when it is not JSON, not an object, or names a key twice. */
+function storedRecord(text: string): Record<string, unknown> | null {
+  let stored: unknown;
+  try {
+    stored = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (stored === null || typeof stored !== "object" || Array.isArray(stored)) return null;
+  return namesAKeyTwice(text) ? null : (stored as Record<string, unknown>);
+}
 export type GoogleDecisionEvent =
   | GovernanceEventInput<"outward_action">
   | GovernanceEventInput<"google_reversible_action">;
@@ -373,13 +418,44 @@ export function setup(db: Database) {
      * gains no draft id Google may have answered with (#5577). Nothing is run
      * again. Expired rows are settled too, before the prune, which keeps them
      * (#5577). Like send-lock cleanup, it covers retired chats too. A row
-     * whose record is unreadable becomes unknown with its record kept as
-     * stored, and stops no other row (#5592). Returns how many settled, and
-     * the inverse ids of the unreadable ones.
+     * whose record is unreadable, a prepared write's (#5592) or an
+     * interrupted undo's (#5599), becomes unknown with its record and
+     * snapshot kept as stored, and stops no other row: a record that is not
+     * JSON or not an object, one that names a key twice (it reads two ways),
+     * one SQLite's JSON functions or the table's checks refuse, and an
+     * undo's whose claim is not one. Returns how many settled, and the
+     * inverse ids of the unreadable ones.
      */
     settleInterruptedInversesAtHostStart: (): { settled: number; unreadable: string[] } =>
       db
         .transaction(() => {
+          const unreadable: string[] = [];
+          /**
+           * Settles each row in a savepoint of its own (#5599). `settle` answers
+           * whether the row's record was readable. A row whose record is not, or
+           * whose own write fails (its savepoint then rolls back that row
+           * alone), has only its state set, so its record and snapshot stay as
+           * stored, and is named; it stops no other row (#5592).
+           */
+          const settleEach = <Row extends { session_id: string; inverse_id: string }>(
+            rows: readonly Row[],
+            from: "prepared" | "undoing",
+            settle: (row: Row) => boolean,
+          ) => {
+            for (const row of rows) {
+              let readable = false;
+              try {
+                readable = db.transaction(() => settle(row))();
+              } catch {
+                /* Its own write failed: unreadable, as stored. */
+              }
+              if (readable) continue;
+              unreadable.push(row.inverse_id);
+              db.query(
+                "UPDATE google_inverses SET state='unknown' WHERE session_id=? AND inverse_id=? AND state=?",
+              ).run(row.session_id, row.inverse_id, from);
+            }
+          };
           const rows = db
             .query(
               `SELECT session_id,inverse_id,operation,inverse_json FROM google_inverses WHERE state='prepared'`,
@@ -390,15 +466,13 @@ export function setup(db: Database) {
             operation: string;
             inverse_json: string;
           }[];
-          const unreadable: string[] = [];
-          for (const row of rows) {
-            // Each row on its own: an unreadable one still becomes unknown, as stored, and never executes as prepared (#5592).
-            // Only its state is set, so a record the schema's checks would refuse never fails the others' settlement.
+          // A write a stopped process left never executes as prepared (#5592).
+          settleEach(rows, "prepared", (row) => {
             const { inverse, unreadable: unread } = settledGmailInverse(
               row.operation,
               row.inverse_json,
             );
-            if (unread) unreadable.push(row.inverse_id);
+            if (unread || namesAKeyTwice(row.inverse_json)) return false;
             if (inverse)
               db.query(
                 "UPDATE google_inverses SET state='unknown', inverse_json=? WHERE session_id=? AND inverse_id=? AND state='prepared'",
@@ -407,30 +481,30 @@ export function setup(db: Database) {
               db.query(
                 "UPDATE google_inverses SET state='unknown' WHERE session_id=? AND inverse_id=? AND state='prepared'",
               ).run(row.session_id, row.inverse_id);
-          }
+            return true;
+          });
           // An undo a stopped process left (#4217): one that may have sent a request is unknown, never done, and keeps
           // no snapshot; one that never reached its first request is confirmed again, exactly as it was.
+          // Its record is read raw and parsed here, as `settledGmailInverse` does (#5599).
           const undos = db
             .query(
-              `SELECT session_id,inverse_id,json_extract(inverse_json,'$.undo') AS undo FROM google_inverses WHERE state='undoing'`,
+              `SELECT session_id,inverse_id,inverse_json FROM google_inverses WHERE state='undoing'`,
             )
-            .all() as { session_id: string; inverse_id: string; undo: string | null }[];
-          let unknownUndos = 0;
-          for (const row of undos) {
-            let claim: GoogleUndoRecord | null = null;
-            try {
-              claim = undoSchema.parse(JSON.parse(row.undo ?? "null"));
-            } catch {
-              /* An unreadable claim may have sent: unknown. */
-            }
-            if (claim && !claim.dispatching) {
+            .all() as { session_id: string; inverse_id: string; inverse_json: string }[];
+          let confirmedAgain = 0;
+          settleEach(undos, "undoing", (row) => {
+            const claim = undoSchema.safeParse(storedRecord(row.inverse_json)?.undo);
+            // An unreadable record, or a claim that is not one, may have sent: nothing in it is replaced.
+            if (!claim.success) return false;
+            if (!claim.data.dispatching) {
               db.query(
                 "UPDATE google_inverses SET state='confirmed', inverse_json=json_remove(inverse_json,'$.undo') WHERE session_id=? AND inverse_id=? AND state='undoing'",
               ).run(row.session_id, row.inverse_id);
-              continue;
+              confirmedAgain++;
+              return true;
             }
             const undo = {
-              ...(claim ?? { call_id: "unreadable", started_at: 0 }),
+              ...claim.data,
               dispatching: true,
               interrupted: true,
               outcome: "unknown",
@@ -443,9 +517,9 @@ export function setup(db: Database) {
             db.query(
               "UPDATE google_inverses SET state='unknown', snapshot=NULL, inverse_json=json_set(inverse_json,'$.undo',json(?)) WHERE session_id=? AND inverse_id=? AND state='undoing'",
             ).run(JSON.stringify(undo), row.session_id, row.inverse_id);
-            unknownUndos++;
-          }
-          return { settled: rows.length + unknownUndos, unreadable };
+            return true;
+          });
+          return { settled: rows.length + undos.length - confirmedAgain, unreadable };
         })
         .immediate(),
     /** A recorded admission whose write never reached dispatch leaves nothing to undo. */

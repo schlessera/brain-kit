@@ -278,11 +278,15 @@ export async function prepareTurnEgress(options: {
    * is asked synchronously at the dispatch boundary, so what `admit` allowed
    * still stands when the request leaves (#5547 review F4). A reason refuses
    * that request, which sends nothing and is answered as refused; null lets
-   * it go on. A throw refuses.
+   * it go on. A throw refuses. A refusal at dispatch hands `recorded` its
+   * audit line, which the relay waits for before it answers (#5612 item 22).
+   * A refusal at `admit` waits for its own line, ending with `signal`, and
+   * calls `unsettled` when it answered first; the operation's `recording()`
+   * then reports it to the relay (#5612 item 46).
    */
   inferenceAdmission?: {
-    admit(signal: AbortSignal): Promise<string | null>;
-    holds(): string | null;
+    admit(signal: AbortSignal, unsettled?: () => void): Promise<string | null>;
+    holds(recorded?: (line: Promise<void>) => void): string | null;
   };
 }) {
   const calls = createOutwardCalls();
@@ -1462,15 +1466,20 @@ export async function prepareTurnEgress(options: {
     const settled = settleOperation(operation);
     const inferenceAdmission = options.inferenceAdmission;
     if (kind !== "inference" || !inferenceAdmission) return settled;
-    return {
+    let recording: "unsettled" | undefined;
+    const admitted = {
       ...settled,
+      /** `unsettled` once this request's refusal at admission was answered before its audit line settled (#5612 item 46). */
+      recording: () => recording,
       // The turn's own inference admission first (#5547): a model request that would carry what the host may not
       // send to this recipient sends nothing, before the operation is admitted or charged.
       async admit() {
         if (operation.signal.aborted) return false;
         let refusal: string | null;
         try {
-          refusal = await inferenceAdmission.admit(operation.signal);
+          refusal = await inferenceAdmission.admit(operation.signal, () => {
+            recording = "unsettled";
+          });
         } catch {
           refusal = "inference_admission_unavailable";
         }
@@ -1482,21 +1491,33 @@ export async function prepareTurnEgress(options: {
         return settled.admit();
       },
       // The last boundary before the request leaves, with nothing awaited after it (#5547 review F4): a
-      // confirmation withdrawn since the admission above stops the request here.
+      // confirmation withdrawn since the admission above stops the request here. The refusal's audit line joins
+      // what the operation still records, which the relay waits for before it answers the refusal (#5612 item 22).
       dispatch(send: () => void) {
-        let refusal: string | null;
+        let refusal: string | null, line: Promise<void> | undefined;
         try {
-          refusal = inferenceAdmission.holds();
+          refusal = inferenceAdmission.holds((recorded) => {
+            line = recorded;
+          });
         } catch {
           refusal = "inference_admission_unavailable";
         }
         if (refusal !== null) {
           operation.finish("denied", refusal);
+          if (line) {
+            const own = settled.pendingRecording,
+              audited = line;
+            admitted.pendingRecording = function* () {
+              if (own) yield* own();
+              yield audited;
+            };
+          }
           return { ok: false as const, reason: "policy_denied" as const };
         }
         return settled.dispatch(send);
       },
     };
+    return admitted;
   };
   const settleOperation = (operation: ReturnType<typeof proxy.managedReference>) => {
     return {

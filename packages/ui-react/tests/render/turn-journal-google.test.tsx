@@ -16,6 +16,7 @@ import type {
   TurnJournalSummary,
 } from "@schlessera/brain-ui-sdk/protocol";
 import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
+import type { ChatMessage, ToolCall } from "../../src/stores/chat-state.js";
 import { BrainUiProvider } from "../../src/root-context.js";
 import { TurnJournal } from "../../src/components/chat/turn-journal.js";
 import { GoogleUnknownChangesPanel } from "../../src/components/chat/google-unknown-changes.js";
@@ -110,7 +111,7 @@ afterAll(unregisterTurnJournalGoogleDom);
 /** The host's two undo routes (#4217), answered by the test; absent, they fail as an older host's would. */
 interface UndoRoutes {
   list(init?: RequestInit): Response | Promise<Response>;
-  undo(inverseId: string): Response | Promise<Response>;
+  undo(inverseId: string, init?: RequestInit): Response | Promise<Response>;
 }
 
 /** A root whose host answers every turn's journal with `extra`, and the undo routes with `undo`. */
@@ -121,7 +122,7 @@ function journalRoot(extra: Partial<TurnJournalDetails>, undo?: UndoRoutes) {
       const path = new URL(String(input), "http://localhost/").pathname;
       if (undo && path === `/api/sessions/${sessionId}/google/inverses`) return undo.list(init);
       if (undo && path === `/api/sessions/${sessionId}/google/inverses/undo`)
-        return undo.undo((JSON.parse(String(init?.body)) as { inverseId: string }).inverseId);
+        return undo.undo((JSON.parse(String(init?.body)) as { inverseId: string }).inverseId, init);
       const turn = /\/turns\/([^/]+)\/journal$/.exec(path)?.[1];
       if (turn)
         return Response.json({
@@ -322,6 +323,44 @@ const undoLines = (view: Awaited<ReturnType<typeof journal>>["view"], heading: s
   [...view.getByRole("heading", { name: heading }).closest("section")!.querySelectorAll("li")].map(
     (li) => li.querySelector("[data-google-undo]")?.getAttribute("data-google-undo") ?? null,
   );
+
+/** One assistant turn of the chat, holding `calls`. */
+const chatTurn = (...calls: ToolCall[]): ChatMessage => ({
+  id: "odysseus-gmail-turn",
+  role: "assistant",
+  content: "",
+  toolCalls: calls,
+  parts: [],
+  isStreaming: false,
+  timestamp: summary.observedAt!,
+});
+/** A Gmail label change the model asked for in the chat, with its result once `output` is given. */
+const gmailWrite = (output?: string): ToolCall => ({
+  id: "gmail-write-1",
+  name: "mcp__brain__brain_google_gmail_modify",
+  input: {},
+  inputJson: "{}",
+  status: output === undefined ? "streaming" : "complete",
+  ...(output === undefined ? {} : { output }),
+});
+/** Gives the open chat a Google row, so its list of unknown changes has reason to read (#5599). */
+function withGoogleRow(root: BrainUiRoot) {
+  act(() => root.stores.chat.getState().setMessages(sessionId, [chatTurn(gmailWrite("{}"))]));
+  return root;
+}
+/** One Gmail change whose outcome is unknown, as the listing names it. */
+const unknownWrite: GoogleUndoListing["unknown"]["changes"][number] = {
+  inverseId: "inv-1",
+  callId: "call-1",
+  turnId,
+  operation: "gmail.modify",
+  cause: "write",
+  expired: false,
+  messageIds: ["19a0c3d2e4f50602"],
+  draftIds: [],
+  unnamedDraft: false,
+  count: 1,
+};
 
 test("Undo shows only while the listing says the inverse is available", async () => {
   const { routes } = undoHost([
@@ -607,6 +646,8 @@ test("the unknown changes are the chat's, drawn once beside its read grants, nev
     "JOURNAL_DRAWS_NO_UNKNOWN_LIST",
   ).toBeNull();
   cleanup();
+  // The chat holds the Gmail write, so its list reads (#5599).
+  withGoogleRow(root);
   // The chat's own list, with no journal open: drawn once, with its count.
   const panel = render(
     <BrainUiProvider root={root}>
@@ -667,7 +708,8 @@ test("the chat's list draws nothing when there is no change, or the host offers 
       },
       undo: routes.undo,
     };
-    const root = journalRoot({}, counted);
+    // The chat holds a Gmail write, so its list reads (#5599).
+    const root = withGoogleRow(journalRoot({}, counted));
     const panel = render(
       <BrainUiProvider root={root}>
         <GoogleUnknownChangesPanel />
@@ -678,6 +720,106 @@ test("the chat's list draws nothing when there is no change, or the host offers 
     expect(panel.container.innerHTML, "CHAT_UNKNOWN_LIST_EMPTY").toBe("");
     cleanup();
   }
+});
+
+test("the chat's list reads again once a Gmail write has its result: after the read in flight settles, never joining it or cutting it short (#5599)", async () => {
+  const stalled: Array<(answer: Response) => void> = [];
+  const signals: (AbortSignal | null)[] = [];
+  const routes: UndoRoutes = {
+    list: (init) => {
+      signals.push(init?.signal ?? null);
+      // The first read left before the write settled; it answers late, with no change. Any read after the second never answers.
+      if (signals.length === 2) return Response.json(listing([], [unknownWrite]));
+      return new Promise<Response>((resolve) => stalled.push(resolve));
+    },
+    undo: () => {
+      throw new Error("no undo was asked for");
+    },
+  };
+  const root = journalRoot({}, routes);
+  act(() => root.stores.chat.getState().setMessages(sessionId, [chatTurn(gmailWrite())]));
+  const panel = render(
+    <BrainUiProvider root={root}>
+      <GoogleUnknownChangesPanel />
+    </BrainUiProvider>,
+  );
+  await waitFor(() => expect(signals.length, "CHAT_LIST_FIRST_READ").toBe(1));
+  // The write's result lands while that read is still in flight: it keeps its read, and its deadline.
+  act(() => root.stores.chat.getState().setMessages(sessionId, [chatTurn(gmailWrite("{}"))]));
+  await new Promise((settle) => setTimeout(settle, 20));
+  expect(
+    signals.map((signal) => signal?.aborted),
+    "CHAT_LIST_RESULT_KEEPS_READ_IN_FLIGHT",
+  ).toEqual([false]);
+  const heading = () =>
+    panel.queryAllByRole("heading", { name: "Gmail changes that may have happened" });
+  // The read in flight answers from before the write; one more read follows it, and shows the change.
+  await act(async () => stalled[0]!(Response.json(listing([]))));
+  await waitFor(() => expect(signals.length, "CHAT_LIST_READS_AGAIN_AFTER_WRITE").toBe(2));
+  await waitFor(() => expect(heading(), "CHAT_LIST_SHOWS_NEW_CHANGE").toHaveLength(1));
+  await new Promise((settle) => setTimeout(settle, 20));
+  expect(signals.length, "CHAT_LIST_ONE_READ_AFTER_WRITE").toBe(2);
+});
+
+/** The open chat holding `count` Gmail writes that have their results: each count is a change the list reads for. */
+function withResults(root: BrainUiRoot, count: number) {
+  act(() =>
+    root.stores.chat.getState().setMessages(sessionId, [
+      chatTurn(
+        ...Array.from({ length: count }, (_, at) => ({
+          ...gmailWrite("{}"),
+          id: `gmail-write-${at + 1}`,
+        })),
+      ),
+    ]),
+  );
+}
+
+test("a burst of Gmail write results while the chat's list reads makes one more read, started after the last result (#5599)", async () => {
+  const stalled: Array<(answer: Response) => void> = [];
+  // Each read, with how many results the chat held as it was made.
+  const reads: { results: number; signal: AbortSignal | null }[] = [];
+  let results = 0;
+  const root = journalRoot(
+    {},
+    {
+      list: (init) => {
+        reads.push({ results, signal: init?.signal ?? null });
+        return new Promise<Response>((resolve) => stalled.push(resolve));
+      },
+      undo: () => {
+        throw new Error("no undo was asked for");
+      },
+    },
+  );
+  const panel = render(
+    <BrainUiProvider root={root}>
+      <GoogleUnknownChangesPanel />
+    </BrainUiProvider>,
+  );
+  await waitFor(() => expect(reads.length, "BURST_FIRST_READ").toBe(1));
+  for (let count = 1; count <= 5; count++) {
+    results = count;
+    withResults(root, count);
+  }
+  await new Promise((settle) => setTimeout(settle, 20));
+  expect(
+    reads.map((read) => read.signal?.aborted),
+    "BURST_KEEPS_READ_IN_FLIGHT",
+  ).toEqual([false]);
+  // The read in flight answers: exactly one read follows it, made after the last result.
+  await act(async () => stalled[0]!(Response.json(listing([]))));
+  await waitFor(() => expect(reads.length, "BURST_ONE_TRAILING_READ").toBe(2));
+  expect(reads[1]!.results, "TRAILING_READ_AFTER_LAST_RESULT").toBe(5);
+  await act(async () => stalled[1]!(Response.json(listing([], [unknownWrite]))));
+  await waitFor(() =>
+    expect(
+      panel.queryAllByRole("heading", { name: "Gmail changes that may have happened" }),
+      "BURST_LISTING_SHOWN",
+    ).toHaveLength(1),
+  );
+  await new Promise((settle) => setTimeout(settle, 20));
+  expect(reads.length, "BURST_AT_MOST_TWO_READS").toBe(2);
 });
 
 test("a second Undo cannot start while one runs, across both lists", async () => {
@@ -1025,6 +1167,55 @@ test("a listing read that never answers is cancelled at its deadline and says it
   expect(signals[0]?.aborted, "READ_DEADLINE_CANCELS").toBe(true);
 });
 
+test("the chat's list settles while Gmail write results keep coming: no result cuts a read short (#5599)", async () => {
+  const clock = ownClock();
+  // Each read, with how many reads had answered as it was made.
+  const reads: { answered: number; signal: AbortSignal | null }[] = [];
+  let answered = 0;
+  const root = journalRoot(
+    {},
+    {
+      // A slow host: each read answers 6 s after it is made, listing the change.
+      list: (init) => {
+        reads.push({ answered, signal: init?.signal ?? null });
+        return new Promise<Response>((resolve) =>
+          setTimeout(() => {
+            answered++;
+            resolve(Response.json(listing([], [unknownWrite])));
+          }, 6_000),
+        );
+      },
+      undo: () => {
+        throw new Error("no undo was asked for");
+      },
+    },
+  );
+  const panel = render(
+    <BrainUiProvider root={root}>
+      <GoogleUnknownChangesPanel />
+    </BrainUiProvider>,
+  );
+  await settle();
+  expect(reads.length, "SUSTAINED_FIRST_READ").toBe(1);
+  // A result every 3 s for 30 s, each sooner than a read answers.
+  for (let count = 1; count <= 10; count++) {
+    withResults(root, count);
+    await clock.pass(3_000);
+  }
+  expect(
+    panel.queryAllByRole("heading", { name: "Gmail changes that may have happened" }),
+    "SUSTAINED_LISTING_SETTLES",
+  ).toHaveLength(1);
+  expect(reads.filter((read) => read.signal?.aborted).length, "SUSTAINED_NO_READ_CUT_SHORT").toBe(
+    0,
+  );
+  // Each read after the first left once the one before it had answered: one read at a time.
+  expect(
+    reads.map((read) => read.answered),
+    "SUSTAINED_ONE_READ_AT_A_TIME",
+  ).toEqual(reads.map((_, at) => at));
+});
+
 test("a journal reopened while its undo's request stalls shows the outcome the host lists, not running", async () => {
   const { host, routes } = undoHost(
     [listing([future("call-1", "inv-1")])],
@@ -1073,7 +1264,8 @@ test("the journal that started a stalled undo stops saying Undoing… once the l
   fireEvent.click(await waitFor(() => button(view, "Undo this Gmail label change")));
   await waitFor(() => expect(host.undos).toEqual(["inv-1"]));
   expect(requestStatus(view)).toEqual(["Undoing…"]);
-  // The chat's list reads the listing while the undo's request still has no answer.
+  // The chat's list reads the listing while the undo's request still has no answer. It reads
+  // only for a chat holding a Google row (#5599), as the chat of these Gmail writes does.
   routes.list = () =>
     Response.json(
       listing([
@@ -1081,6 +1273,7 @@ test("the journal that started a stalled undo stops saying Undoing… once the l
         future("call-2", "inv-2", "gmail.draft.save"),
       ]),
     );
+  withGoogleRow(root);
   render(
     <BrainUiProvider root={root}>
       <GoogleUnknownChangesPanel />
@@ -1095,12 +1288,19 @@ test("the journal that started a stalled undo stops saying Undoing… once the l
   expect(host.undos).toEqual(["inv-1"]);
 });
 
-test("an undo whose answer never arrives may have run, and is never posted again by itself", async () => {
+test("an undo whose answer never arrives may have run, its request is cancelled at its deadline, and it is never posted again by itself", async () => {
   const clock = ownClock();
   const { host, routes } = undoHost(
     [listing([future("call-1", "inv-1")])],
     () => new Promise<Response>(() => {}),
   );
+  // The undo request's own signal, as the host's transport receives it (#5599).
+  let request: AbortSignal | null = null;
+  const undo = routes.undo;
+  routes.undo = (inverseId, init) => {
+    request = init?.signal ?? null;
+    return undo(inverseId, init);
+  };
   const root = journalRoot(
     { googleActions: [reversible(1, "gmail.modify", "allowed", "gmail.modify")] },
     routes,
@@ -1110,7 +1310,15 @@ test("an undo whose answer never arrives may have run, and is never posted again
   await settle();
   expect(host.undos).toEqual(["inv-1"]);
   expect(button(view, "Undo this Gmail label change").textContent).toBe("Undoing…");
+  expect(
+    (request as AbortSignal | null)?.aborted ?? null,
+    "LATE_UNDO_REQUEST_OPEN_BEFORE_DEADLINE",
+  ).toBe(false);
   await clock.pass(10 * 60_000);
+  expect(
+    (request as AbortSignal | null)?.aborted ?? null,
+    "LATE_UNDO_REQUEST_CANCELLED_AT_DEADLINE",
+  ).toBe(true);
   await clock.pass(10 * 60_000);
   expect(host.undos, "LATE_UNDO_NEVER_REPOSTED").toEqual(["inv-1"]);
   expect(

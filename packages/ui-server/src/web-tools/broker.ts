@@ -72,8 +72,11 @@ export interface WebCallAuthority {
    * for the owner's card. Absent: the turn has no such check.
    */
   inference?(): Promise<WebCallRefusal | null>;
-  /** The same check, synchronously, at the lent model request's dispatch (#5547 review F4). */
-  inferenceHolds?(): WebCallRefusal | null;
+  /**
+   * The same check, synchronously, at the lent model request's dispatch (#5547 review F4). A refusal hands
+   * `recorded` its audit line, which never rejects, for the relay to wait for before it answers (#5612 item 22).
+   */
+  inferenceHolds?(recorded?: (line: Promise<void>) => void): WebCallRefusal | null;
 }
 
 /** A dispatched call, as an executor connection is attributed to it. */
