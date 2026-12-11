@@ -252,6 +252,12 @@ const stateUnavailable = error(
   "Google write state is unavailable; the host will retry initialization.",
   "unavailable",
 );
+/** A send card whose own send lock expired or was taken before its send left (#5604 item 64). */
+const cardLockLost = error(
+  "card_lock_expired",
+  "This approval card expired or lost its lock. Make a new request; nothing was changed.",
+  "unavailable",
+);
 const writeError = (code: "draft_locked" | "outcome_unknown", reason: string): GoogleError => ({
   code,
   reason,
@@ -515,9 +521,14 @@ export function createGoogleWriteEngine(
       return refuse(stale);
     }
     let held: (() => void) | undefined,
-      sendLocked = false,
       dispatched = false,
       dispatches = 0;
+    /**
+     * The draft this call's send card holds the send lock of, from the card until the call ends (#5604 item 64): another
+     * host's draft save between the card's answer and the send's request is held off too. The call's `finally` releases
+     * it once, whichever way the call ends.
+     */
+    let sendLocked: string | undefined;
     /** The card-less items this call has already charged to the turn: never counted against itself. */
     let charged = 0;
     // The owner's answer on this call's own card, for Google's confirmation of the write.
@@ -531,6 +542,20 @@ export function createGoogleWriteEngine(
     let grant: "always" | "session" | undefined;
     let standingChoiceNotKept = false;
     let reserved: GoogleAllowanceRow[] | undefined;
+    /**
+     * Whether the card's own send lock is gone (#5604 item 64): it expired, or another host's start took it once this
+     * host's lease lapsed. Read synchronously, as any live lock on the draft: there is one per draft (migration 111),
+     * so while this card's stands no other card holds the draft, and a draft with none lost this card's. One lost and
+     * then taken by another send card reads as held; the draft's sent digest still lets only one of the two go.
+     */
+    const ownLockLost = (): GoogleError | null => {
+      if (!sendLocked) return null;
+      try {
+        return options.isDraftLocked(account, sendLocked, hostEpoch, now()) ? null : cardLockLost;
+      } catch {
+        return stateUnavailable;
+      }
+    };
     const fullPolicyHash = before.policyHash ?? "missing";
     const allowanceContext = (): GoogleAllowanceContext => ({
       sessionId,
@@ -954,12 +979,11 @@ export function createGoogleWriteEngine(
           }
           if (acquired !== "acquired")
             return await refused(writeError("draft_locked", "draft_locked"));
-          sendLocked = true;
+          sendLocked = prepared.sendLock;
         }
         held();
         held = undefined;
-        let answer: PermissionDecision,
-          releaseFailure: GoogleError | null = null;
+        let answer: PermissionDecision;
         try {
           answer = await ctx.requestPermission({
             kind: "google",
@@ -969,33 +993,13 @@ export function createGoogleWriteEngine(
             description: `Approve this ${decision.effect} Google change exactly as shown, once.`,
           });
         } finally {
-          try {
-            // Keep the draft locked until this account is serialized again.
-            // Never hold the account lock while waiting for the card answer.
-            held = await lock.acquire(account, { signal: ctx.signal });
-          } finally {
-            if (sendLocked) {
-              try {
-                await options.state.releaseSendLock(sessionId, cardId, true);
-              } catch (cause) {
-                report(`Google card lock release failed: ${String(cause)}`);
-                releaseFailure =
-                  cause instanceof Error && cause.message === "Google send card lost its live lock"
-                    ? error(
-                        "card_lock_expired",
-                        "This approval card expired or lost its lock. Make a new request; nothing was changed.",
-                        "unavailable",
-                      )
-                    : stateUnavailable;
-                retryCleanup("Google card lock release", () =>
-                  options.state.releaseSendLock(sessionId, cardId),
-                );
-              }
-              sendLocked = false;
-            }
-          }
+          // Never hold the account lock while waiting for the card answer. The card's send lock stays held until the
+          // call ends (#5604 item 64): the call's `finally` releases it.
+          held = await lock.acquire(account, { signal: ctx.signal });
         }
-        if (releaseFailure) return await refused(releaseFailure);
+        // The card's own send lock must have outlived the card: one another host's start or its expiry took refuses.
+        const lockLost = ownLockLost();
+        if (lockLost) return await refused(lockLost);
         const edited =
           answer.behavior === "allow" &&
           answer.updatedInput !== undefined &&
@@ -1026,9 +1030,9 @@ export function createGoogleWriteEngine(
         grant = answer.always ? "always" : answer.forSession ? "session" : undefined;
         failure = live();
         if (failure) return await refused(failure);
-        // This card's own send lock was released under the account lock.
-        // An older save/delete card must still respect another send's lock.
-        if (draft && options.isDraftLocked(account, draft, hostEpoch, now()))
+        // An older save/delete card must still respect another send's lock. A send's own card holds its draft's
+        // lock still (#5604 item 64), checked above.
+        if (draft && !sendLocked && options.isDraftLocked(account, draft, hostEpoch, now()))
           return await refused(writeError("draft_locked", "draft_locked"));
         // The connection may have lost the write scope, or changed, while the card was open: read it again before any further read.
         const rescoped = await options.resolveAccount(alias);
@@ -1181,9 +1185,11 @@ export function createGoogleWriteEngine(
         );
       /**
        * Whether a send card holds the draft now (#5604 item 48). Another host's card can take it after every earlier
-       * check passed, since the account lock is this process's own; a lock that cannot be read refuses.
+       * check passed, since the account lock is this process's own; a lock that cannot be read refuses. A send's own
+       * card holds it until the call ends, so a send instead needs that lock still there (#5604 item 64).
        */
       const draftHeld = (): GoogleError | null => {
+        if (sendLocked) return ownLockLost();
         if (!draft) return null;
         try {
           return options.isDraftLocked(account, draft, hostEpoch, now())
@@ -1443,6 +1449,15 @@ export function createGoogleWriteEngine(
     } finally {
       phase("settled");
       releaseAlias?.();
+      // The send card's lock goes once, after the send left or was refused, before the account lock (#5604 item 64). A
+      // release that fails is reported and retried until it lands; the call's answer stands. It only deletes the card's
+      // own row, so it runs whether or not the fence took the call.
+      if (sendLocked) {
+        sendLocked = undefined;
+        await cleanup("Google card lock release", () =>
+          options.state.releaseSendLock(sessionId, cardId),
+        );
+      }
       held?.();
     }
   };

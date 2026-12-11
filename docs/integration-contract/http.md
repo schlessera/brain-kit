@@ -2024,7 +2024,9 @@ is a scoped 503. They never create authority.
 | `POST /api/sessions/:id/google/read-grants/end` | strict JSON `{ id: string }` | `{ ended: boolean }`; malformed input is 400 |
 
 Times are epoch milliseconds. Only live grants are listed. A grant binds the
-session, principal, brain, account identity and operation. It expires after
+session, principal, brain, account identity, operation and the host that
+issued it: the same grant on another running host on the same UI database is
+that host's own, and neither host's replaces the other's (#5604). It expires after
 24 hours or 100 automatic answers, at host restart, policy-hash change,
 disconnect, reconnection or authority loss. A policy-hash change any host on
 the same UI database sees ends every grant issued before it, another running

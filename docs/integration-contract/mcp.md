@@ -3156,7 +3156,10 @@ exists; inputs and results follow Google's public reference.
   draft stays in Drafts; the recorded digest refuses to send it again
   unchanged, from it or from any draft with the same fields. The result is
   `{ draft_id, message_id, thread_id }` and claims no cleanup.
-- **The send lock** is held while the send card is open. A draft save of that
+- **The send lock** is held from the send card until the send leaves or is
+  refused, not only while the card is open (#5604). A send whose own lock
+  expired or was taken by another host's start before its request leaves
+  refuses `unavailable/card_lock_expired`. A draft save of that
   draft refuses `draft_locked/draft_locked`, whether it starts while the card
   is open, its own card is answered after the lock was taken, or a send card
   on this host or another host on the same UI database takes the lock before

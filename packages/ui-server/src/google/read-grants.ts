@@ -198,6 +198,11 @@ export function setup(db: Database) {
       const c = contextSchema.parse(raw);
       db.transaction(() => reconcile(c)).immediate();
     },
+    /**
+     * A grant is unique per host (#5604 item 62, migration 118): granting it again replaces only this host's own row,
+     * and the same grant on another running host stays that host's. A stopped host's goes in the reconcile before it
+     * (#5604 item 30).
+     */
     grant(raw: GoogleReadGrantContext, operation: Operation, grantId: string): void {
       const c = contextSchema.parse(raw);
       z.enum(GOOGLE_READ_OPERATIONS).parse(operation);
@@ -209,8 +214,8 @@ export function setup(db: Database) {
         assertLive(db, [["session", c.sessionId]]);
         db.query(`INSERT INTO google_read_grants
           (id,session_id,principal_id,brain_id,account_identity,operation,host_epoch,policy_hash,granted_at,expires_at,answered_count,policy_generation)
-          VALUES(?,?,?,?,?,?,?,?,?,?,0,?) ON CONFLICT(session_id,principal_id,brain_id,account_identity,operation)
-          DO UPDATE SET id=excluded.id,host_epoch=excluded.host_epoch,policy_hash=excluded.policy_hash,
+          VALUES(?,?,?,?,?,?,?,?,?,?,0,?) ON CONFLICT(session_id,principal_id,brain_id,account_identity,operation,host_epoch)
+          DO UPDATE SET id=excluded.id,policy_hash=excluded.policy_hash,
             granted_at=excluded.granted_at,expires_at=excluded.expires_at,answered_count=0,
             policy_generation=excluded.policy_generation`).run(
           grantId,
@@ -229,21 +234,24 @@ export function setup(db: Database) {
       z.enum(GOOGLE_READ_OPERATIONS).parse(operation);
       return db
         .transaction(() => {
-          reconcile(c);
+          const generation = reconcile(c);
           if (!currentPrincipal(db, c)) return null;
           assertLive(db, [["session", c.sessionId]]);
-          // One atomic reservation. A failed or uncertain send is never refunded.
+          // One atomic reservation. A failed or uncertain send is never refunded. It takes only a grant issued under
+          // the brain's policy count, itself, not only through the reconcile above (#5604 G1 fix round O2).
           return db
             .query<
               GrantRow,
               (string | number)[]
             >(`UPDATE google_read_grants SET answered_count=answered_count+1
-          WHERE ${where} AND operation=? AND host_epoch=? AND policy_hash=? AND expires_at>? AND answered_count<? RETURNING *`)
+          WHERE ${where} AND operation=? AND host_epoch=? AND policy_hash=? AND policy_generation=? AND expires_at>?
+            AND answered_count<? RETURNING *`)
             .get(
               ...scope(c),
               operation,
               c.hostEpoch,
               c.policyHash,
+              generation,
               c.now,
               GOOGLE_READ_GRANT_LIMITS.requests,
             );

@@ -4332,8 +4332,9 @@ be refused, and `send_message` carries none. Every recipient is validated
 against `gmail.send_to` and `max_recipients`; display names grant no
 authority. A card-owned draft lock refuses a concurrent save or send of the
 draft (`draft_locked`). After allow, the host reacquires the account write
-lock and rechecks live authority, safety, the prepared input and competing
-send locks. Changes require a fresh card.
+lock and rechecks live authority, safety and the prepared input, and that the
+card's own send lock still holds the draft, which it keeps until the send
+leaves or is refused (#5604). Changes require a fresh card.
 
 The account-scoped digest ledger refuses a recorded digest as
 `already_sent/digest_recorded` and an uncertain one as
