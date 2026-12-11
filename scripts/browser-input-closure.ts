@@ -592,7 +592,11 @@ export function startBrowserSpecListing(root: string): () => Spec[] {
   const output = `${stem}.json`,
     status = `${stem}.status`;
   // The timeout stops a hung listing; a loaded run (the determinism gate) scales it.
-  const deadline = performance.now() + watchdogMs(15000);
+  // A hang catch-all, not a product timing (#5822). Measured locally the listing takes about 6 s,
+  // and 7 s pinned to four busy cores; on a hosted 4-vCPU runner, beside the planner's import
+  // graph in a unit partition, it passed 15 s on most plans with a changed spec (stopped 16-20 s
+  // into the planning step on 5 of 8 partitions of one run). 90 s stays far above that.
+  const deadline = performance.now() + watchdogMs(90_000);
   let child: ReturnType<typeof Bun.spawn> | undefined, failure: { error: unknown } | undefined;
   try {
     mkdirSync(dirname(output), { recursive: true });
