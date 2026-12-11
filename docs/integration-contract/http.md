@@ -2026,7 +2026,14 @@ is a scoped 503. They never create authority.
 Times are epoch milliseconds. Only live grants are listed. A grant binds the
 session, principal, brain, account identity and operation. It expires after
 24 hours or 100 automatic answers, at host restart, policy-hash change,
-disconnect, reconnection or authority loss. Taint does not end a read grant.
+disconnect, reconnection or authority loss. A policy-hash change any host on
+the same UI database sees ends every grant issued before it, another running
+host's included; each host compares the hash with the one it saw last itself
+(#5604). An answer a grant already chose is not sent when such a change is
+seen before its request to Google leaves, or when the host cannot read whether
+one was (#5604). A credential that becomes unavailable or names another
+account ends every host's grants, a running host's included (#5604). Taint
+does not end a read grant.
 A grant is created only by an on-screen read card, before its `ALLOW_ONCE`
 answer is dispatched; the initial card answer does not consume an automatic
 answer. A grant for reading emails (`gmail.message.get`) also answers Google

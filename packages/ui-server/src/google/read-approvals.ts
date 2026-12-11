@@ -632,10 +632,16 @@ export function createGoogleReadApprovals(options: {
         sessionId: turn.sessionId(),
       };
       let grantExpiresAt: number | undefined,
+        grantGeneration: number | undefined,
         byWrite = false;
       // Re-checked after every wait: the turn's authority, policy and chat, a grant's own policy and lifetime, and a write's phase.
+      // A reserved grant also holds only while no host has seen the brain's policy change since (#5604 item 47), read
+      // synchronously, so at the final admission nothing is awaited between that read and the request; a count that
+      // cannot be read throws, and the answer is withheld.
       const stable = () =>
         (grantExpiresAt === undefined || options.now() < grantExpiresAt) &&
+        (grantGeneration === undefined ||
+          (!!storage && !!c && storage.store.policyGeneration(c.brainId) === grantGeneration)) &&
         (!byWrite || answeredByWrite(write, request, credential)) &&
         current(turn, signal) &&
         (turn.policyHash?.() ?? null) === baseline.policyHash &&
@@ -721,6 +727,7 @@ export function createGoogleReadApprovals(options: {
           if (grant) {
             answeredBy = { kind: "grant", id: grant.id };
             grantExpiresAt = grant.expires_at;
+            grantGeneration = grant.policy_generation;
           }
         }
       }

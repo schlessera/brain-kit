@@ -2625,6 +2625,124 @@ test("host send lock: a draft save while the send card is open refuses, and a sa
   expect(f.mailbox.sent.at(-1)?.body, "HOST_SEND_RACE_SENT_UNCHANGED").toBe("The bow is strung.");
 });
 
+/**
+ * Another host on the same database (#5604 item 48): its lease is live, and `take` opens its send card on a draft,
+ * as its own write path would, at the moment a test chooses.
+ */
+async function otherHost(f: ReturnType<typeof fixture>) {
+  f.db.query("INSERT INTO sessions(id,created_at,last_active_at) VALUES ('aeaea',1,1)").run();
+  await createGoogleHostLease(f.db, "aeaea-epoch").acquire(Date.now());
+  return {
+    take: (draftId: string) => {
+      const now = Date.now();
+      f.db
+        .query(`INSERT INTO google_send_locks (session_id,card_id,turn_id,principal_id,brain_id,account,draft_id,host_epoch,
+          created_at,expires_at) VALUES ('aeaea','card-aeaea','turn-aeaea','odysseus','brain',?,?,'aeaea-epoch',?,?)`)
+        .run(ACCOUNT, draftId, now, now + 60 * 60_000);
+    },
+  };
+}
+
+test("host draft save whose lock checks passed refuses at its dispatch once another running host's send card took the draft (#5604 item 48)", async () => {
+  // Reads draw the draft; the other host takes it while this save prepares, after its early check.
+  let onRead: (name: string) => void = () => {};
+  const f = fixture("allow", { onCall: (name) => onRead(name) });
+  // A draft brain-kit created: under allow its update runs card-less, so only the send lock can stop it.
+  const created = await f.call({
+    tool: "brain_google_gmail_draft",
+    input: {
+      action: "create",
+      to: ["penelope@example.com"],
+      subject: "The suitors",
+      body: "Keep the suitors at the hall.",
+    },
+  });
+  const draftId = (created as { result: { draft_id: string } }).result.draft_id;
+  const aeaea = await otherHost(f);
+  let taken = false;
+  onRead = (name) => {
+    if (name !== "get_draft" || taken) return;
+    taken = true;
+    aeaea.take(draftId);
+  };
+  const before = f.writes().length;
+  const save = await f.call({
+    tool: "brain_google_gmail_draft",
+    input: { action: "update", draft_id: draftId, body: "Send the suitors home." },
+  });
+  expect(taken, "OTHER_HOST_TOOK_DRAFT_BETWEEN_CHECKS").toBe(true);
+  expect(save, "HOST_SAVE_REFUSED_AT_DISPATCH").toMatchObject({
+    ok: false,
+    error: { code: "draft_locked", reason: "draft_locked" },
+  });
+  expect(
+    [f.writes().length - before, f.mailbox.drafts.get(draftId)?.plaintextBody],
+    "HOST_SAVE_AT_DISPATCH_NOTHING_SENT",
+  ).toEqual([0, "Keep the suitors at the hall."]);
+});
+
+test("host draft save whose send lock cannot be read at its dispatch refuses, and nothing is sent (#5604 item 48)", async () => {
+  let onRead: (name: string) => void = () => {};
+  const f = fixture("allow", { onCall: (name) => onRead(name) });
+  const created = await f.call({
+    tool: "brain_google_gmail_draft",
+    input: {
+      action: "create",
+      to: ["penelope@example.com"],
+      subject: "The suitors",
+      body: "Keep the suitors at the hall.",
+    },
+  });
+  const draftId = (created as { result: { draft_id: string } }).result.draft_id;
+  // The lock store fails after the save's early check, while it prepares.
+  let failed = false;
+  onRead = (name) => {
+    if (name !== "get_draft" || failed) return;
+    failed = true;
+    f.db.exec("ALTER TABLE google_send_locks RENAME TO google_send_locks_away");
+  };
+  const before = f.writes().length;
+  const save = await f.call({
+    tool: "brain_google_gmail_draft",
+    input: { action: "update", draft_id: draftId, body: "Send the suitors home." },
+  });
+  expect(failed, "LOCK_STORE_FAILED_BETWEEN_CHECKS").toBe(true);
+  expect(save, "HOST_SAVE_UNREADABLE_LOCK_REFUSED").toMatchObject({
+    ok: false,
+    error: { code: "unavailable", reason: "state_unavailable" },
+  });
+  expect(f.writes().length - before, "HOST_SAVE_UNREADABLE_LOCK_NOTHING_SENT").toBe(0);
+});
+
+test("host draft save card answered before another running host's send card took the draft refuses at its dispatch (#5604 item 48)", async () => {
+  let onRead: (name: string) => void = () => {};
+  const f = fixture("allow", { onCall: (name) => onRead(name) });
+  // A draft brain-kit did not create: its update escalates to a card.
+  const draftId = f.mailbox.seedDraft({ ...SEND_FIELDS, plaintextBody: "The bow is strung." });
+  const aeaea = await otherHost(f);
+  // The second read of the draft is the re-preparation after the card's answer and its lock check.
+  let reads = 0,
+    cardsWhenTaken = -1;
+  onRead = (name) => {
+    if (name !== "get_draft" || ++reads !== 2) return;
+    cardsWhenTaken = f.writeCards().length;
+    aeaea.take(draftId);
+  };
+  const save = await f.call({
+    tool: "brain_google_gmail_draft",
+    input: { action: "update", draft_id: draftId, body: "The bow is strung at dawn." },
+  });
+  expect(save, "HOST_SAVE_CARD_REFUSED_AT_DISPATCH").toMatchObject({
+    ok: false,
+    error: { code: "draft_locked", reason: "draft_locked" },
+  });
+  expect(cardsWhenTaken, "OTHER_HOST_TOOK_DRAFT_AFTER_THE_CARD").toBe(1);
+  expect(
+    [f.writes().length, f.mailbox.drafts.get(draftId)?.plaintextBody],
+    "HOST_SAVE_CARD_AT_DISPATCH_NOTHING_SENT",
+  ).toEqual([0, "The bow is strung."]);
+});
+
 test("host trash: always a card, one trash_message call per message, and no inverse recorded", async () => {
   // Reversible writes run card-less here; a trash still asks.
   const f = fixture("allow");

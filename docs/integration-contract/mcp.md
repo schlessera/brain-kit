@@ -3164,8 +3164,10 @@ exists; inputs and results follow Google's public reference.
   `{ draft_id, message_id, thread_id }` and claims no cleanup.
 - **The send lock** is held while the send card is open. A draft save of that
   draft refuses `draft_locked/draft_locked`, whether it starts while the card
-  is open or its own card is answered after the lock was taken, and a second
-  send of it refuses the same way. After the card, the host reads the draft
+  is open, its own card is answered after the lock was taken, or a send card
+  on this host or another host on the same UI database takes the lock before
+  the save's request leaves: the lock is read again immediately before each
+  request (#5604). A second send of it refuses the same way. After the card, the host reads the draft
   again under the account's write lock; any change to what the card showed
   or to the facts its decision used (the input, the recipients, the labels)
   refuses `policy_denied/prepared_changed`, and a draft that became

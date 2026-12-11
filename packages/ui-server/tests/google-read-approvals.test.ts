@@ -44,6 +44,7 @@ import {
 } from "../src/google/read-approvals.js";
 import { createGoogleReadGrantRoutes } from "../src/routes/google-read-grants.js";
 import { createGoogleDisconnectStore } from "../src/google/disconnect-store.js";
+import { createGoogleHostLease } from "../src/google/host-lease.js";
 import {
   HALL,
   HALL_REPLY,
@@ -717,6 +718,116 @@ test("google answer a session grant chose, whose grant expired while its request
       answeredBy: "grant",
       choice: null,
       reason: "stale_authority",
+      withheld: true,
+    },
+  ]);
+});
+
+/**
+ * #5604 G1 review F1: the brain's policy count a grant was reserved under is part of what its answer was chosen under.
+ * Aeaea, another running host on its own connection to the same database, sees the policy go to Q and back to P while
+ * ithaca's request waits for its token. Ithaca's own policy hash never moves, so only the count can stop the answer.
+ */
+async function anotherHostSeesPolicyChange(h: ReturnType<typeof harness>, file: string) {
+  // Both hosts hold a live lease: aeaea's checks never delete ithaca's grant (#5604 item 30).
+  await createGoogleHostLease(h.db, h.state.epoch).acquire(h.state.now);
+  const other = createUiDb(file);
+  dispose.push(() => other.close());
+  await createGoogleHostLease(other, "aeaea-host").acquire(h.state.now);
+  const aeaea = createGoogleReadGrants(other);
+  const check = (policyHash: string) => ({
+    sessionId: h.state.session,
+    principalId: h.owner.id,
+    brainId: "ithaca",
+    accountIdentity: "aeaea-account",
+    hostEpoch: "aeaea-host",
+    policyHash,
+    now: h.state.now,
+    authorized: true,
+  });
+  // Aeaea's first look at the policy as it stands is no change.
+  await aeaea.reconcile(check(h.state.hash));
+  // Runs on aeaea's connection with nothing awaited: its procedures commit before they return.
+  return () => {
+    void aeaea.reconcile(check("aeaea-policy-q"));
+    void aeaea.reconcile(check(h.state.hash));
+  };
+}
+const policyCount = (h: ReturnType<typeof harness>) =>
+  h.db.query("SELECT generation FROM google_read_policy_changes WHERE brain_id='ithaca'").get();
+
+test("google answer a session grant chose, whose brain's policy another host saw change while its request waited for its token, is withheld, and the next read asks the owner again (#5604 item 47)", async () => {
+  const file = databaseFile();
+  const h = harness({ path: file });
+  const change = await anotherHostSeesPolicyChange(h, file);
+  h.decide(async () => ({
+    behavior: "allow",
+    updatedInput: { choice: "ALLOW_ONCE" },
+    forSession: true,
+  }));
+  expect(await h.read(), "POLICY_ADVANCE_GRANT_FIRST").toMatchObject({ ok: true });
+  expect(policyCount(h), "POLICY_ADVANCE_NONE_BEFORE").toBeNull();
+  h.state.onToken = () => {
+    if (h.events.length === 1) {
+      h.state.onToken = undefined;
+      change();
+    }
+  };
+  expect(await h.read(), "POLICY_ADVANCE_WHILE_WAITING_REFUSED").toMatchObject({
+    ok: false,
+    error: { code: "approval_denied", reason: "stale_authority" },
+  });
+  expect(policyCount(h), "POLICY_ADVANCE_LANDED_WHILE_WAITING").toEqual({ generation: 2 });
+  expect(h.answers(), "POLICY_ADVANCE_ONLY_CARD_ANSWER_SENT").toHaveLength(1);
+  const shown = h.events[0]!;
+  expect(shown, "POLICY_ADVANCE_ANSWERED_BY_GRANT").toMatchObject({
+    answeredBy: { kind: "grant" },
+  });
+  expect(h.events, "POLICY_ADVANCE_FRAME").toEqual([
+    shown,
+    { ...shown, withheld: { reason: "stale_authority" } },
+  ]);
+  expect(h.audits[1]?.approvals, "POLICY_ADVANCE_AUDIT").toEqual([
+    {
+      tool: "get_thread",
+      answeredBy: "grant",
+      choice: null,
+      reason: "stale_authority",
+      withheld: true,
+    },
+  ]);
+  // The grant is void: ithaca's next read raises a card again.
+  h.resetPrompts();
+  expect(await h.read(), "POLICY_ADVANCE_NEXT_READ_ANSWERED").toMatchObject({ ok: true });
+  expect(h.cards, "POLICY_ADVANCE_NEXT_READ_ASKS_OWNER").toHaveLength(2);
+});
+
+test("google answer a session grant chose is withheld when the brain's policy count cannot be read as its request leaves (#5604 item 47)", async () => {
+  const h = harness();
+  h.decide(async () => ({
+    behavior: "allow",
+    updatedInput: { choice: "ALLOW_ONCE" },
+    forSession: true,
+  }));
+  expect(await h.read(), "POLICY_COUNT_GRANT_FIRST").toMatchObject({ ok: true });
+  h.state.onToken = () => {
+    if (h.events.length === 1) {
+      h.state.onToken = undefined;
+      // The count's table is gone from under the host: every read of it fails.
+      h.db.run("ALTER TABLE google_read_policy_changes RENAME TO google_read_policy_changes_lost");
+    }
+  };
+  expect(await h.read(), "POLICY_COUNT_UNREADABLE_REFUSED").toMatchObject({
+    ok: false,
+    error: { code: "approval_denied", reason: "state_unavailable" },
+  });
+  expect(h.answers(), "POLICY_COUNT_UNREADABLE_ONLY_CARD_ANSWER_SENT").toHaveLength(1);
+  expect(h.audits[1]?.approvals, "POLICY_COUNT_UNREADABLE_AUDIT").toEqual([
+    {
+      tool: "get_thread",
+      answeredBy: "grant",
+      choice: null,
+      reason: "state_unavailable",
       withheld: true,
     },
   ]);
