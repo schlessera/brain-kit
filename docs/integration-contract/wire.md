@@ -1430,13 +1430,13 @@ SessionHistoryMessage.failure?: TurnFailure   // on the assistant message the fa
   handling. Neither installed runtime reports an identity of the attempt with
   a broken connection, so a stop is bound by that order (#5612 item 86):
   while two forwarded answers stream at once, a stop or upstream failure of
-  either binds nothing, and each such failure keeps a failure that names no
-  refusal on the provider's handling until one such failure spends it, one
-  each. An unrelated failure still spends one such unit, so with several
-  failures still to be reported a later one can meet a stop the ambiguity no
-  longer covers (#5612 item 91). A request forwarded and stopped wholly between another
-  request's stop and that request's failure is read as the runtime's retry of
-  it; either way the failure is a host stop. It carries no `authAction` and
+  either binds nothing, and since #5612 item 91 every later failure in that
+  turn that names no refusal keeps the provider's handling: the relay cannot
+  tell when every failure still to be reported has been, so no report,
+  related or not, ends that ambiguity before the turn does. A request
+  forwarded and stopped wholly between another request's stop and that
+  request's failure is read as the runtime's retry of it; either way the
+  failure is a host stop. It carries no `authAction` and
   does not update subscription authentication status. Its message names a
   known, unambiguous host denial cause; conflicting observed causes and replay
   with only relay text claim no finer cause. Replay reads the relay's words
@@ -1450,9 +1450,13 @@ SessionHistoryMessage.failure?: TurnFailure   // on the assistant message the fa
   closed socket for a stop, or the Claude runtime's `apiKeyHelper` wording for
   a refusal it rewords, which replay now reads as an `unknown` failure rather
   than as answer text). That record is host-only, keyed to the answer's
-  position and the transcript's normalized words, so an edit or rebranch that
-  keeps those words at that position keeps its record (#5612 item 91), and it
-  changes nothing in provider history. A record
+  position, the transcript's normalized words and, since #5612 item 91, the
+  transcript entry that ended the answer (the Claude entry's `uuid`, the pi
+  entry's `id`), so an edit or rebranch that writes the same words at that
+  position as a new entry keeps no record of the old answer; a record made
+  before then, or for a transcript that names no entry, keeps the position
+  and words key. It changes nothing in provider history, and no frame carries
+  the entry's identity. A record
   that exists but cannot be read, or records that cannot be read at all, never
   let replay claim the host refused from the text alone: such an answer shows
   an `unknown` failure with the status its text names until a read succeeds.

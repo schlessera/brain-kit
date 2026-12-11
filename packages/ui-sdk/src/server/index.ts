@@ -67,6 +67,7 @@ export type { ExecWrapperConfig, KillableProcess, WrappedKillOptions } from "./e
 export { safeStartupTiming } from "./startup-timing.js";
 export { textOfParts, textParts } from "./content-text.js";
 export { hostRefusalMessage } from "./host-refusal.js";
+export { setNativeMessageIdentity } from "./native-message-identity.js";
 export { autonomousYieldLatch, isSessionUuid, usageTokenCount } from "./turn-rules.js";
 export { killWrapped } from "./exec-wrapper.js";
 
