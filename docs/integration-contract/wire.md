@@ -1786,7 +1786,7 @@ server_hello.capabilities.toolResolution: true
 client_hello.capabilities.toolResolution?: boolean
 server → { type: "tool_resolution", toolUseId, sessionId?, turnId?,
            outcome: "granted" | "denied" | "expired" | "unknown",
-           channel?, reason? }
+           channel?, reason?, withheld?: { reason } }
 ```
 
 Sending `tool_denial` is not confirmation of a denial. A host that advertises
@@ -1813,6 +1813,13 @@ therefore told `granted`; the grant is never undone or reported as refused.
 A voice-attributed grant is still refused and produces no resolution: the
 request stays pending and its card is re-sent. The host retains the last 512
 settled outcomes. Approval and denial semantics are otherwise unchanged.
+
+Additively since #5604, a `granted` outcome may carry `withheld: { reason }`:
+a Google read card's allowing answer never left, because the request carrying
+it was stopped before it reached Google ([Google read approvals](#google-read-approvals-additive-4207)).
+The host sends the request's resolution again with the mark once that is
+known, and a later reply's resolution carries it. A mark is only ever added;
+a client that ignores `withheld` keeps the card as granted.
 
 <a id="pending-approval-re-announcement-additive-5599"></a>
 
@@ -4560,6 +4567,15 @@ without a screen send no answer. A denied host tool read returns
 draft read whose approval is denied answers `not_found`, as a missing target
 does ([mcp.md](mcp.md)). Voice cannot grant; it can consume an existing
 session grant.
+
+An allowing answer chosen on the card is recorded in the audit as its request
+leaves, and as withheld (`withheld: true`) when that request was stopped before
+it reached Google (#5576). Additively since #5604, the card is told too: the
+host sends the card's `tool_resolution` again, still `granted`, with
+`withheld: { reason }`, the same reason token the audit records, and the card's
+answered line says the answer never left instead of naming it. Once the
+disconnect fence took the read's call, nothing more is sent to the chat and the
+card keeps its answer. A denial is sent unchecked and is never marked.
 
 `google_read_answered` is a server frame with `sessionId`, `turnId` and
 `answer: GoogleReadAnswered`. The answer has `id`, `sessionId`, `turnId`, `at`

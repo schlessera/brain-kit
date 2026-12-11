@@ -13906,6 +13906,7 @@ signatures (every public export and the types it is made of)
         state: GoogleEndpointState;
         reason: string | null;
         missingTools: string[] | null;
+        incompatibleTools: string[] | null;
         checkedAt: string | null;
     }
   GoogleEndpointState (packages/ui-sdk/src/google-settings.ts)
@@ -18117,6 +18118,9 @@ signatures (every public export and the types it is made of)
         expiryCause?: ToolResolutionExpiryCause;
         networkScope?: NetworkApprovalScope;
         grantedByGrant?: boolean;
+        withheld?: {
+            reason: string;
+        };
     }
   ServerToolResult (packages/ui-sdk/src/protocol.ts)
     export interface ServerToolResult extends SessionScoped {

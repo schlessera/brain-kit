@@ -558,6 +558,92 @@ export const AnsweredWithheldOpen = meta.story({
 });
 export const AnsweredWithheldOpenNarrow = AnsweredWithheldOpen.extend({ ...narrow });
 
+/**
+ * Whether the settled line's outcome shows whole (#5604 item 37), by an
+ * answered item's rule: inside the line's visible box and the card, and not
+ * cut itself. At 320px what was read gives way (cut by the ellipsis, or
+ * squeezed out where the outcome takes the whole line), and an outcome wider
+ * than the line wraps instead of being cut.
+ */
+async function settledOutcomeShown(root: HTMLElement, width: "narrow" | "desktop", label: string) {
+  const line = root
+      .querySelector<HTMLElement>("[data-google-answered-text]")!
+      .getBoundingClientRect(),
+    frame = card(root).getBoundingClientRect(),
+    word = root.querySelector<HTMLElement>("[data-google-answer-outcome]")!,
+    box = word.getBoundingClientRect();
+  await expect(
+    {
+      inside: box.left >= line.left - 0.5 && box.right <= line.right + 0.5,
+      inCard:
+        box.left >= frame.left - 0.5 &&
+        box.right <= frame.right + 0.5 &&
+        box.top >= frame.top - 0.5 &&
+        box.bottom <= frame.bottom + 0.5,
+      // One pixel of rounding slack, as the kit's other label checks allow.
+      whole: word.scrollWidth <= word.clientWidth + 1,
+    },
+    `${label}_OUTCOME_SHOWN`,
+  ).toEqual({ inside: true, inCard: true, whole: true });
+  if (width === "narrow") {
+    const read = root.querySelector<HTMLElement>("[data-google-answer-operation]")!;
+    const squeezed = read.getBoundingClientRect().width <= 1;
+    await expect(
+      read.scrollWidth > read.clientWidth || squeezed,
+      `${label}_OPERATION_GIVES_WAY`,
+    ).toBe(true);
+    await expect(
+      document.documentElement.scrollWidth,
+      `${label}_NO_PAGE_OVERFLOW`,
+    ).toBeLessThanOrEqual(document.documentElement.clientWidth);
+  }
+}
+
+/** How many lines the settled line's outcome takes. */
+const outcomeLines = (root: HTMLElement) => {
+  const word = root.querySelector<HTMLElement>("[data-google-answer-outcome]")!;
+  return word.getBoundingClientRect().height / parseFloat(getComputedStyle(word).lineHeight);
+};
+
+/**
+ * Answered with a value Brain does not know (#5604 item 37): the line quotes
+ * Google's label after "Chose". At 320px the whole outcome still shows; what
+ * was read and Google's first line give way.
+ */
+export const AnsweredUnknownLabel = meta.story({
+  args: { request: unknownChoiceLabelled, answer: { choice: "ALLOW_DOMAIN_ALWAYS" } },
+  ...desktop,
+  play: async ({ canvasElement, parameters }) => {
+    await holdsTogether(canvasElement, widthOf(parameters), { controls: 1 });
+    const outcome = canvasElement.querySelector<HTMLElement>("[data-google-answer-outcome]")!;
+    await expect(outcome.textContent, "SETTLED_UNKNOWN_QUOTES_GOOGLE").toMatch(
+      /^Chose Always allow mail from /,
+    );
+    await settledOutcomeShown(canvasElement, widthOf(parameters), "SETTLED_UNKNOWN");
+  },
+});
+export const AnsweredUnknownLabelNarrow = AnsweredUnknownLabel.extend({ ...narrow });
+
+/**
+ * Google's label at its 256-character bound, unbroken (#5604 item 37): the
+ * outcome is wider than the whole line at either width, so it wraps inside
+ * the card rather than being cut; nothing of it is hidden.
+ */
+export const AnsweredLongLabel = meta.story({
+  args: { request: unknownChoiceLongLabel, answer: { choice: "ALLOW_DOMAIN_ALWAYS" } },
+  ...desktop,
+  play: async ({ canvasElement, parameters }) => {
+    await holdsTogether(canvasElement, widthOf(parameters), { controls: 1 });
+    const outcome = canvasElement.querySelector<HTMLElement>("[data-google-answer-outcome]")!;
+    await expect(outcome.textContent, "SETTLED_LONG_LABEL_WHOLE").toBe(
+      `Chose Alwaysallow${"ithaca".repeat(40)}`,
+    );
+    await settledOutcomeShown(canvasElement, widthOf(parameters), "SETTLED_LONG_LABEL");
+    await expect(outcomeLines(canvasElement), "SETTLED_LONG_LABEL_WRAPS").toBeGreaterThan(1.5);
+  },
+});
+export const AnsweredLongLabelNarrow = AnsweredLongLabel.extend({ ...narrow });
+
 /** Settled without an answer from this screen: answered on another, or closed by the host. No choice is named. */
 export const ClosedElsewhere = meta.story({
   args: { request: threadRead, closed: "answered" },

@@ -191,6 +191,14 @@ export interface GoogleEndpointView {
    * calls that need them. Absent, null or empty: none.
    */
   missingTools?: readonly string[] | null;
+  /**
+   * For an endpoint that answered, the tools Brain uses that its catalog
+   * still lists but changed, so their input no longer takes what Brain sends
+   * (#5604 item 39): Brain can't make the calls that need them either. Name
+   * each tool in one list only: one here is not also in `missingTools`.
+   * Absent, null or empty: none.
+   */
+  incompatibleTools?: readonly string[] | null;
 }
 
 const SCOPE_WORDS: Record<string, string> = {

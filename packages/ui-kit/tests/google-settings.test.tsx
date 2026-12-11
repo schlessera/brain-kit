@@ -2190,6 +2190,60 @@ describe("GoogleSettingsSection", () => {
     }
   });
 
+  test("an endpoint that answered with changed tools names them on their own line, after the missing ones (#5604 item 39)", async () => {
+    await render(
+      <GoogleSettingsSection
+        state="ready"
+        account={fx.connected()}
+        endpoints={fx.answeringWithChangedTools()}
+      />,
+    );
+    const row = $("[data-google-endpoint]");
+    expect(row.getAttribute("data-google-endpoint"), "it answered").toBe("answering");
+    expect(
+      [
+        ...row.querySelectorAll("[data-google-endpoint-missing], [data-google-endpoint-changed]"),
+      ].map((el) => [
+        el.hasAttribute("data-google-endpoint-changed") ? "changed" : "missing",
+        el.textContent,
+      ]),
+      "SECTION_ENDPOINT_NAMES_CHANGED_TOOLS",
+    ).toEqual([
+      ["missing", "Doesn't offer a tool Brain uses: get_draft. The calls that need it fail."],
+      ["changed", "Changed a tool Brain uses: send_message. The calls that need it fail."],
+    ]);
+    await render(
+      <GoogleSettingsSection
+        state="ready"
+        account={fx.connected()}
+        endpoints={[{ ...fx.answering()[0]!, incompatibleTools: ["get_thread", "send_message"] }]}
+      />,
+    );
+    expect(
+      $$("[data-google-endpoint-changed]").map((el) => el.textContent),
+      "SECTION_ENDPOINT_NAMES_TWO_CHANGED_TOOLS",
+    ).toEqual([
+      "Changed 2 tools Brain uses: get_thread, send_message. The calls that need them fail.",
+    ]);
+    expect(
+      $$("[data-google-endpoint-missing]"),
+      "SECTION_ENDPOINT_CHANGED_IS_NOT_MISSING",
+    ).toHaveLength(0);
+    for (const incompatibleTools of [[], null, undefined]) {
+      await render(
+        <GoogleSettingsSection
+          state="ready"
+          account={fx.connected()}
+          endpoints={[{ ...fx.answering()[0]!, incompatibleTools }]}
+        />,
+      );
+      expect(
+        $$("[data-google-endpoint-changed]"),
+        `SECTION_ENDPOINT_NO_CHANGE_SAYS_NOTHING ${JSON.stringify(incompatibleTools)}`,
+      ).toHaveLength(0);
+    }
+  });
+
   test("a disconnect kept on this host is drawn with its phase, its cause and its date (#5599 item 36)", async () => {
     await render(
       <GoogleSettingsSection

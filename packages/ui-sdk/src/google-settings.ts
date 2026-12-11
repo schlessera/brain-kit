@@ -90,6 +90,15 @@ export interface GoogleEndpointRead {
    * catalog was not listed.
    */
   missingTools: string[] | null;
+  /**
+   * Additive (#5604 item 39): for `answered`, those of `missingTools` the
+   * catalog does list, in a shape the host does not accept (their input no
+   * longer takes what the host sends, or the tool is listed twice), in
+   * allow-list order; empty when there are none. The rest of `missingTools`
+   * are absent from `tools/list`. Null for any other state. Live tools the
+   * allow-list does not name are never reported.
+   */
+  incompatibleTools: string[] | null;
   checkedAt: string | null;
 }
 
