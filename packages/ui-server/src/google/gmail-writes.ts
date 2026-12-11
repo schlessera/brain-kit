@@ -24,7 +24,7 @@ import {
   type GmailDraftProvenance,
   type GmailWriteHooks,
 } from "@schlessera/brain-common/internal/google-mcp";
-import type { GoogleLedger } from "@schlessera/brain-common/internal/google-ledger";
+import { namesAKeyTwice, type GoogleLedger } from "@schlessera/brain-common/internal/google-ledger";
 import {
   GooglePreparationError,
   MCP_NOT_DISPATCHED,
@@ -133,7 +133,8 @@ function cardFor(
  * What this chat's own records say about a draft: whether brain-kit created
  * it, and its last post-write fingerprint. Scoped to the chat's session, owner,
  * brain and account; a missing, unconfirmed or unreadable record is no proof,
- * so the update escalates.
+ * so the update escalates. A record that names a key twice reads two ways
+ * (`namesAKeyTwice`), and is unreadable here too (#5599 item 47).
  */
 export function gmailDraftProvenance(
   db: Database,
@@ -156,6 +157,8 @@ export function gmailDraftProvenance(
         created_by_brain_kit?: unknown;
         result?: { id?: unknown; fingerprint?: unknown };
       };
+      // Unreadable, as one that does not parse: nothing in it, or after it, is proof.
+      if (namesAKeyTwice(row.inverse_json)) break;
       if (inverse.draft_id !== draftId && inverse.result?.id !== draftId) continue;
       const fingerprint = inverse.result?.fingerprint;
       return {
