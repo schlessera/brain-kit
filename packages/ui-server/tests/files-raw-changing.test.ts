@@ -101,9 +101,9 @@ async function changedBeforeTransmission(path: string, headers: HeadersInit, cha
 }
 
 /** Start a transfer of `path` in process, read its first chunk, then run `change`. */
-async function changedDuringTransfer(path: string, change: () => void) {
-  const response = await app.fetch(fileUrl(path));
-  expect(response.status).toBe(200);
+async function changedDuringTransfer(path: string, change: () => void, headers: HeadersInit = {}) {
+  const response = await app.fetch(fileUrl(path), { headers });
+  expect(response.status).toBe(new Headers(headers).has("Range") ? 206 : 200);
   const reader = response.body!.getReader();
   const first = await reader.read();
   expect(first.done).toBe(false);
@@ -151,6 +151,19 @@ describe("a raw file over the buffer bound that changes while it is sent", () =>
 
     expect([null, 206]).toContain(result.status);
     if (result.status === 206) expect(result.contentRange).toBe(`bytes 0-${end}/${SIZE}`);
+    expect(result.received).toBeLessThan(end + 1);
+    expect(result.failed).toBe(true);
+  });
+
+  test("a range on a file that shrinks in place during the transfer never completes short of its Content-Range", async () => {
+    const absolute = writeOriginal("ithaca-shrinking-midway.bin");
+    const end = 11 * MiB - 1;
+    const result = await changedDuringTransfer(
+      "ithaca-shrinking-midway.bin",
+      () => truncateSync(absolute, 10.5 * MiB),
+      { Range: `bytes=0-${end}` },
+    );
+
     expect(result.received).toBeLessThan(end + 1);
     expect(result.failed).toBe(true);
   });
