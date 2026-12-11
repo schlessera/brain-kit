@@ -490,6 +490,51 @@ export const EndpointMissingTools = meta.story({
 });
 export const EndpointMissingToolsNarrow = EndpointMissingTools.extend({ ...narrow });
 
+/**
+ * The endpoint answered, but it no longer offers one tool Brain uses and
+ * changed another so Brain's calls no longer fit (#5604 item 39): each has
+ * its own line under the endpoint's name and state, the missing one first.
+ * A tool Google lists that Brain does not use is never shown.
+ */
+export const EndpointChangedTools = meta.story({
+  ...desktop,
+  args: { endpoints: fx.answeringWithChangedTools() },
+  play: async (context) => {
+    await holdsTogether(context, { controls: 2 });
+    const root = drawn(context.canvasElement);
+    const row = root.querySelector<HTMLElement>("[data-google-endpoint]")!;
+    await expect(row, "ENDPOINT_CHANGED_STILL_ANSWERING").toHaveAttribute(
+      "data-google-endpoint",
+      "answering",
+    );
+    const missing = row.querySelector<HTMLElement>("[data-google-endpoint-missing]");
+    const changed = row.querySelector<HTMLElement>("[data-google-endpoint-changed]");
+    await expect(changed, "ENDPOINT_CHANGED_LINE_IN_ITS_ROW").not.toBeNull();
+    await expect(missing!.textContent, "ENDPOINT_CHANGED_MISSING_LINE").toBe(
+      "Doesn't offer a tool Brain uses: get_draft. The calls that need it fail.",
+    );
+    await expect(changed!.textContent, "ENDPOINT_CHANGED_LINE").toBe(
+      "Changed a tool Brain uses: send_message. The calls that need it fail.",
+    );
+    const state = row.querySelector("[data-google-endpoint-state]")!.getBoundingClientRect();
+    const first = missing!.getBoundingClientRect(),
+      second = changed!.getBoundingClientRect(),
+      box = row.getBoundingClientRect();
+    await expect(
+      first.top >= state.bottom - 1 && second.top >= first.bottom - 1,
+      "ENDPOINT_CHANGED_UNDER_THE_MISSING_LINE",
+    ).toBe(true);
+    await expect(
+      [first, second].every((line) => line.left >= box.left && line.right <= box.right),
+      "ENDPOINT_CHANGED_INSIDE_THE_ROW",
+    ).toBe(true);
+    await expect(getComputedStyle(changed!).color, "ENDPOINT_CHANGED_INK_AS_MISSING").toBe(
+      getComputedStyle(missing!).color,
+    );
+  },
+});
+export const EndpointChangedToolsNarrow = EndpointChangedTools.extend({ ...narrow });
+
 /** Loading, and a read that failed. */
 export const Loading = meta.story({
   ...desktop,

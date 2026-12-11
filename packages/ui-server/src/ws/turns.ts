@@ -383,6 +383,8 @@ interface ToolResolutionRecord {
   reason?: string;
   networkScope?: NetworkApprovalScope;
   grantedByGrant?: boolean;
+  /** A Google read card's allowing answer never left (#5604 item 9): only on `granted`, only ever added. */
+  withheld?: { reason: string };
 }
 
 /** Provisional expiry state held while durable withdrawal writes commit (#4966). */
@@ -1361,6 +1363,23 @@ export class TurnCoordinator {
     if (record.outcome !== "expired" || record.expiryCause === "grant_storage_failed")
       return "unconfirmed";
     return record.expiryCause === "safety_changed" ? "superseded" : "expired";
+  }
+
+  /**
+   * A Google read card's allowing answer that never left (#5604 item 9): the
+   * request that carried it was stopped before it reached Google. Its granted
+   * outcome is marked with the host's reason token and told again, so every
+   * connection that asked for host outcomes learns it under the card's id, and
+   * a late reply's resolution carries it. Only a granted outcome of the same
+   * turn is marked, once; an evicted one is left unknown. Says whether it
+   * marked one.
+   */
+  markApprovalWithheld(toolUseId: string, turnId: string, withheld: { reason: string }): boolean {
+    const record = this.#resolvedApprovals.get(toolUseId);
+    if (!record || record.outcome !== "granted" || record.turnId !== turnId || record.withheld)
+      return false;
+    this.recordApprovalOutcome(toolUseId, { ...record, withheld: { reason: withheld.reason } });
+    return true;
   }
 
   /** Record a settled permission outcome and tell the host. */

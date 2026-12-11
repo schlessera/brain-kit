@@ -403,6 +403,10 @@ function applyExternalServices(
       policy: () => governance?.policy.policy.google ?? null,
       policyHash: () => governance?.policy.hash ?? null,
       requestPermission: (request) => bridge.requestPermission(request),
+      // A read card's allowing answer that never left (#5604 item 9): its resolution is marked and sent again.
+      cardAnswerWithheld: (toolUseId, withheld) => {
+        host.coordinator.markApprovalWithheld(toolUseId, turnId, withheld);
+      },
       toolName,
       isCurrent: () => !signal.aborted && isAuthorized(),
       routing,

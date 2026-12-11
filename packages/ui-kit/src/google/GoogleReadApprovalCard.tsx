@@ -47,6 +47,10 @@ import { accessibleName, CAPS, Field, META, When, type GmailDate } from "./share
  *   carried it was stopped before it reached Google. The line says "Withheld"
  *   in red where it would say the choice, and its details say Google never
  *   received it, with the host's cause.
+ * - **The outcome always shows** (#5604 item 37), as on an answered item's
+ *   line: on a narrow line what was read is cut first, and Google's first
+ *   line takes only the room left. An outcome wider than the whole line (a
+ *   long label of Google's) wraps instead of being cut.
  */
 
 /** The read operations the host relays (`GOOGLE_READ_OPERATIONS`). */
@@ -819,6 +823,37 @@ function Choices({
   );
 }
 
+/**
+ * The settled line's three parts, side by side, by an answered item's rule
+ * (#5604 item 37, as `GoogleReadAnsweredLine` draws its own): the outcome
+ * ("Allowed once", "Withheld", "Chose" and Google's label), never cut, which
+ * wraps only when it alone is wider than the line; then what was read, cut
+ * first; then Google's first line, which takes only what is left. `pre` keeps
+ * the space each part starts with, which a flex item would otherwise drop.
+ */
+const settledText: CSSProperties = { flex: 1, minWidth: 0, display: "flex", overflow: "hidden" };
+const settledOutcome: CSSProperties = {
+  flex: "none",
+  maxWidth: "100%",
+  whiteSpace: "normal",
+  overflowWrap: "anywhere",
+  fontWeight: 600,
+};
+const settledAsk: CSSProperties = {
+  flex: "0 1 auto",
+  minWidth: 0,
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  whiteSpace: "pre",
+};
+const settledRest: CSSProperties = {
+  flex: "1 1 0",
+  minWidth: 0,
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  whiteSpace: "nowrap",
+};
+
 export function GoogleReadApprovalCard(p: GoogleReadApprovalCardProps) {
   const words = OPERATION[p.request.operation];
   const [open, setOpen] = useState(false);
@@ -880,18 +915,9 @@ export function GoogleReadApprovalCard(p: GoogleReadApprovalCardProps) {
                   : accent.teal.ink
             }
           />
-          <span
-            style={{
-              flex: 1,
-              minWidth: 0,
-              overflow: "hidden",
-              textOverflow: "ellipsis",
-              whiteSpace: "nowrap",
-            }}
-            data-google-answered-text=""
-          >
+          <span style={settledText} data-google-answered-text="">
             <span
-              style={{ fontWeight: 600, color: held ? accent.red.ink : undefined }}
+              style={{ ...settledOutcome, color: held ? accent.red.ink : undefined }}
               data-google-answer-outcome=""
             >
               {held
@@ -902,13 +928,14 @@ export function GoogleReadApprovalCard(p: GoogleReadApprovalCardProps) {
                     </>
                   ))}
             </span>
-            {" · "}
-            {words.short}
+            <span style={settledAsk} data-google-answer-operation="">
+              {` · ${words.short}`}
+            </span>
             {summary ? (
-              <>
-                {" · "}
+              <span style={settledRest} data-google-answer-message="">
+                <span style={{ whiteSpace: "pre" }}>{" · "}</span>
                 <Field text={summary} />
-              </>
+              </span>
             ) : null}
           </span>
           <span

@@ -551,6 +551,7 @@ export class WsHost {
           ...(record.expiryCause ? { expiryCause: record.expiryCause } : {}),
           ...(record.networkScope ? { networkScope: record.networkScope } : {}),
           ...(record.grantedByGrant ? { grantedByGrant: true } : {}),
+          ...(record.withheld ? { withheld: { reason: record.withheld.reason } } : {}),
         });
       },
       // Every change to a session's pending follow-ups reaches the connections
