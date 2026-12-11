@@ -1134,4 +1134,39 @@ describe("the standalone writes and disconnect in one order (#5128)", () => {
       "odysseus@example.com:confirmed",
     ]);
   });
+
+  test("google standalone write: a reconnect after the write's check under the lock refuses connection_changed at its token, with no Google request (#5340)", async () => {
+    const w = await writable();
+    const reader = createGoogleTokenReader();
+    let reads = 0;
+    const result = await w
+      .command({
+        tokenReader: {
+          read: async (home, key) => {
+            const answer = await reader.read(home, key);
+            // The write's own check under the lock (its second read) passed: the same email is connected again with
+            // another subject before the write's first token loads.
+            if (++reads === 2)
+              await w.token({
+                scopes: GOOGLE_TEST_WRITE_SCOPES,
+                account: { email: "odysseus@example.com", subject: "ithaca-returned-owner" },
+                connectedAt: "2026-07-12T10:00:00Z",
+              });
+            return answer;
+          },
+          forget: () => reader.forget(),
+        },
+      })
+      .write("gmail.draft.save", DRAFT);
+    expect(reads, "WRITE_TOKEN_WINDOW_DRIVEN").toBeGreaterThan(2);
+    expect(result, "WRITE_TOKEN_REFUSES_CHANGED_CONNECTION").toMatchObject({
+      ok: false,
+      operation: "gmail.draft.save",
+      error: { code: "unavailable", reason: "connection_changed" },
+    });
+    expect(
+      [w.fake.requests.length, w.google.calls.length, w.rows()],
+      "WRITE_TOKEN_CONNECTION_SENDS_AND_RECORDS_NOTHING",
+    ).toEqual([0, 0, []]);
+  });
 });

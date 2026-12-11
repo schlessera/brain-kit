@@ -1574,6 +1574,52 @@ describe("google availability probe", () => {
     expect(token.calls, "NO_REFRESH_AFTER_DISCONNECT").toHaveLength(3);
   });
 
+  test("google: a token goes out only while the token file holds the connection its caller was admitted under, checked before any refresh (#5340)", async () => {
+    const f = layout();
+    await connect(f.home);
+    const token = endpoint(granted("ya29.odysseus"), granted("ya29.odysseus-returned"));
+    const { google } = credential(f.home, f.homeLayout, { fetch: token.fetch });
+    const probed = await google.status("odysseus@example.com");
+    const seen: unknown[] = [];
+    // The host's admission: the identity its call was admitted under, as the probe reported it.
+    const admitted = (identity: {
+      account: { email: string; subject: string | null };
+      connectedAt: string | null;
+    }) => {
+      seen.push(identity);
+      return (
+        identity.account.email === probed.account!.email &&
+        identity.account.subject === probed.account!.subject
+      );
+    };
+    expect(
+      await google.accessToken(signal(), "odysseus@example.com", undefined, admitted),
+      "ADMITTED_CONNECTION_SERVED",
+    ).toBe("ya29.odysseus");
+    // Asked with the identity of the record each load read, as `issued` is told it: before the refresh and after.
+    const identity = { account: probed.account, connectedAt: probed.connectedAt };
+    expect(seen, "ADMITTED_CHECK_SEES_THE_LOADED_IDENTITY").toEqual([identity, identity]);
+    // The same email connected again with another subject: the earlier admission gets no token, and nothing refreshes.
+    await connect(f.home, {
+      account: { email: "odysseus@example.com", subject: "110248495921238986499" },
+      connectedAt: "2026-07-12T10:00:00.000Z",
+    });
+    expect(
+      await failureOf(google.accessToken(signal(), "odysseus@example.com", undefined, admitted)),
+      "OTHER_CONNECTION_REFUSED",
+    ).toBe("connection_changed");
+    expect(
+      await failureOf(google.onInvalidToken(signal(), "odysseus@example.com", admitted)),
+      "OTHER_CONNECTION_REJECTION_REFUSED",
+    ).toBe("connection_changed");
+    expect(token.calls, "REFUSED_BEFORE_ANY_REFRESH").toHaveLength(1);
+    // A caller admitted under the connection the file holds now is served.
+    expect(
+      await google.accessToken(signal(), "odysseus@example.com"),
+      "NEW_CONNECTION_SERVED",
+    ).toBe("ya29.odysseus-returned");
+  });
+
   test("google: the host never writes the token file across refreshes, a rotation and a revocation, keeps only the revocation beside it, and logs a rotation once without the token", async () => {
     const f = layout();
     await connect(f.home);

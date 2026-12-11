@@ -1,11 +1,15 @@
+import { mayActOnSession, mayActOnTurn } from "../session-recovery.js";
 import type { ClientMessageHandler } from "./context.js";
 
 export const handleCancel: ClientMessageHandler<"cancel"> = ({ host, ws, connection }, msg) => {
   const { coordinator } = host;
+  const { principalId } = connection.authorization;
   if (msg.sessionId) {
+    // A chat outside the caller's account is cancelled as an unknown one is: nothing happens (#5931).
+    if (!mayActOnSession(host, msg.sessionId, principalId)) return;
     const turn = coordinator.bySession.get(msg.sessionId);
     if (turn) {
-      coordinator.recordCancellation(turn, connection.authorization.principalId);
+      coordinator.recordCancellation(turn, principalId);
       coordinator.cancelTurn(turn, "Cancelled by user");
     }
     // A cancel drops the session's queued follow-ups; a conversation's
@@ -26,9 +30,11 @@ export const handleCancel: ClientMessageHandler<"cancel"> = ({ host, ws, connect
     }
     return;
   }
-  // No sessionId: cancel the sole running session; ambiguous if several run.
-  if (coordinator.running.size === 0) return;
-  if (coordinator.running.size > 1) {
+  // No sessionId: cancel the caller's sole running session; ambiguous if several run. Only the turns the caller
+  // may act on count, so another account's turn is neither cancelled nor made known (#5931).
+  const running = [...coordinator.running].filter((turn) => mayActOnTurn(host, turn, principalId));
+  if (running.length === 0) return;
+  if (running.length > 1) {
     host.sendMessage(ws, {
       type: "error",
       code: "CANCEL_AMBIGUOUS",
@@ -36,8 +42,8 @@ export const handleCancel: ClientMessageHandler<"cancel"> = ({ host, ws, connect
     });
     return;
   }
-  const turn = [...coordinator.running][0]!;
-  coordinator.recordCancellation(turn, connection.authorization.principalId);
+  const turn = running[0]!;
+  coordinator.recordCancellation(turn, principalId);
   coordinator.cancelTurn(turn, "Cancelled by user");
   if (turn.sessionId) host.conversations?.sessionCancelled(turn.sessionId);
 };

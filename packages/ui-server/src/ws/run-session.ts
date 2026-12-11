@@ -35,6 +35,7 @@ import {
   requestLifecycle,
 } from "./session-run/slot.js";
 import { publishTurnStatus } from "./session-run/teardown.js";
+import { mayActOnSession, sessionNotFound } from "./session-recovery.js";
 import { runSlotTurn } from "./session-run/turn.js";
 import type { HandoffHooks, RunSessionInput, TurnLifecycle } from "./session-run/types.js";
 import { REVOKED_REASON } from "./turns.js";
@@ -441,6 +442,13 @@ export async function handleChatMessage(
     work,
   } = msg;
   const { coordinator } = host;
+  // A chat outside the sender's account is answered as an unknown one: nothing is recorded, queued, delivered or
+  // started in it (#5931).
+  if (sessionId && !mayActOnSession(host, sessionId, authorization.principalId)) {
+    host.sendMessage(ws, sessionNotFound(sessionId, requestId));
+    work?.settle("refused", { reason: "This conversation is not available on this host." });
+    return;
+  }
   const sendOrder = ++host.nextSendOrder;
   // Exchanges sent with a message to a session that already exists are
   // recorded like `local_exchange` frames: the prompt handed over next

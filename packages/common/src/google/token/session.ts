@@ -49,6 +49,14 @@
  *   refreshed again, and one whose refresh was pending is not handed out
  *   (`token_changed`). So `issued` names the connection the token was
  *   issued under, which is the one the file holds as it goes out.
+ * - **A caller is bound to the connection it was admitted under** (#5340).
+ *   A caller that passes `bound` is asked, synchronously after each load of
+ *   the file, whether the record it read is that connection. The answer is
+ *   checked before a cached token is used, a refresh starts or a token is
+ *   returned. A false answer, or a check that throws, refuses the call
+ *   `connection_changed` before any request to Google. The cache is unchanged,
+ *   so a caller admitted under the connection the file holds now is served as
+ *   before.
  *
  * Every identity a refresh acts on (the grant its token is cached under,
  * the grant a refusal or a rotation is recorded against, the refresh token
@@ -122,20 +130,30 @@ export interface GoogleTokenSession {
    * A bearer token for the next request, bound to expectedAccount when
    * supplied. Throws {@link GoogleTokenError} when there is none. `issued` is
    * told, synchronously immediately before the token is returned, the record
-   * whose grant it belongs to (#5563).
+   * whose grant it belongs to (#5563). `bound`, when supplied, says whether a
+   * record the file holds is the connection the caller was admitted under
+   * (#5340). It is asked of each record loaded, and a false answer or a throw
+   * refuses `connection_changed` before any request to Google.
    */
   accessToken(
     signal?: AbortSignal,
     expectedAccount?: string,
     issued?: (record: GoogleTokenRecord) => void,
+    bound?: (record: GoogleTokenRecord) => boolean,
   ): Promise<string>;
   /**
    * Google rejected a token: true when the refresh this forces is refused as
    * revoked, false with a fresh token. Throws otherwise. A false answer hands
    * out no token: the transport's retry asks `accessToken` again, which reads
-   * the file before it returns one.
+   * the file before it returns one. `bound` as for `accessToken`: a file that
+   * no longer holds the caller's connection refuses `connection_changed`
+   * before the refresh (#5340).
    */
-  onInvalidToken(signal?: AbortSignal, expectedAccount?: string): Promise<boolean>;
+  onInvalidToken(
+    signal?: AbortSignal,
+    expectedAccount?: string,
+    bound?: (record: GoogleTokenRecord) => boolean,
+  ): Promise<boolean>;
   /**
    * Whether Google refused the grant, as a refresh this session saw or a
    * readable kept record says: for `record`'s grant when one is given,
@@ -339,12 +357,32 @@ export function createGoogleTokenSession(options: GoogleTokenSessionOptions): Go
     if (epoch !== started) throw new GoogleTokenError("token_changed");
   }
 
+  /**
+   * Refuses a caller whose admitted connection is not the record just loaded (#5340). Runs with no await after the
+   * load. A check that cannot answer refuses too.
+   */
+  function admitted(
+    bound: ((record: GoogleTokenRecord) => boolean) | undefined,
+    record: GoogleTokenRecord,
+  ): void {
+    if (!bound) return;
+    let same = false;
+    try {
+      same = bound(record) === true;
+    } catch {
+      /* Unknown is not the admitted connection. */
+    }
+    if (!same) throw new GoogleTokenError("connection_changed");
+  }
+
   return {
-    async accessToken(signal, expectedAccount, issued) {
+    async accessToken(signal, expectedAccount, issued, bound) {
       // The forget epoch this operation runs in, fixed before its first await.
       const started = epoch;
       const { record, grant, restricted } = await current(signal, started, expectedAccount);
       still(started);
+      // Before the cache or a refresh: a caller admitted under another connection gets nothing from this one.
+      admitted(bound, record);
       if (refused.has(grant) || restricted) throw new GoogleTokenError("revoked");
       const connection = connectionOf(record);
       const hit = cache.get(grant);
@@ -368,14 +406,18 @@ export function createGoogleTokenSession(options: GoogleTokenSessionOptions): Go
       still(started);
       if (latest.grant !== grant || connectionOf(latest.record) !== connection)
         throw new GoogleTokenError("token_changed");
+      // The file still holds the record the refresh started from, but the caller's connection may be gone (#5340).
+      admitted(bound, latest.record);
       if (refused.has(grant) || latest.restricted) throw new GoogleTokenError("revoked");
       issued?.(latest.record);
       return outcome.token;
     },
-    async onInvalidToken(signal, expectedAccount) {
+    async onInvalidToken(signal, expectedAccount, bound) {
       const started = epoch;
       const { record, grant, restricted } = await current(signal, started, expectedAccount);
       still(started);
+      // A rejection of a token from another connection forces no refresh of this one (#5340).
+      admitted(bound, record);
       if (refused.has(grant) || restricted) return true;
       cache.delete(grant);
       const outcome = await until(refresh(record, grant, connectionOf(record)), signal);

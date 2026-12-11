@@ -456,8 +456,10 @@ any ledger entry, card or Google request; the message says to run
 `brain google connect --write`. `brain google` checks the scope when the write
 starts and reads the connection again once it holds the write lock: a
 disconnect or a reconnect while it waited for the lock refuses
-`disconnected` or `connection_changed` before anything is sent or recorded,
-and a reconnect after that does not stop it; the host reads the
+`disconnected` or `connection_changed` before anything is sent or recorded.
+Since #5340 a reconnect after that refuses the write's next request
+`connection_changed` before it is sent, as it refuses each request of a
+`brain google` read; the host reads the
 account again after recording and before sending (see the integration
 contract).
 Reads work on either connection, and status reports the grant's state as

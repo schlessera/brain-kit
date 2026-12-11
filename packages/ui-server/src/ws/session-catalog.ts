@@ -10,7 +10,7 @@ import {
   type DialogueOwner,
   type DialogueTarget,
 } from "./dialogue-storage.js";
-import { sameAccount } from "../middleware/account-partition.js";
+import { principalAccount, sameAccount } from "../middleware/account-partition.js";
 import {
   createActivityStore,
   priceUsage,
@@ -47,6 +47,7 @@ import { loadConversation } from "./conversation-storage.js";
 import type { HostChatStore } from "./chat-store-cleanup.js";
 import {
   authorizedToRetire,
+  chatOwnedBy,
   chatRetirement,
   retirableBy,
   isRetired,
@@ -148,6 +149,13 @@ export interface SessionCatalog {
   unfinishedChatRetirements?(): Promise<ReturnType<typeof unfinishedChatRetirements>>;
   /** Whether a chat identity is retired. Readers treat a retired chat as absent. */
   chatRetired?(target: ChatTarget | { conversationId: string }): boolean;
+  /**
+   * Whether `principalId` may act on session `sessionId` (#5931): `chatOwnedBy` over the chat's ownership records
+   * (`resolveChat`), the rule chat deletion and the HTTP chat routes use. A new session's creator binding commits
+   * with its row (#3337), so until that write lands it is read from the pending row. Null when the chat has no
+   * ownership record at all. Throws when the read fails.
+   */
+  sessionOwnedBy?(sessionId: string, principalId: string): boolean | null;
   saveConversationEpoch?(
     state: import("./conversation-storage.js").StoredConversationEpoch,
   ): Promise<void>;
@@ -498,7 +506,15 @@ export function createSessionCatalog(
   // submission, as it was when it committed inline. Each effect goes when its
   // own write settles: a failed one stops counting at once.
   type RowEffect =
-    | { upsert: { providerId: string | null; backendId: string | null; outputSpeed?: OutputSpeed } }
+    | {
+        upsert: {
+          providerId: string | null;
+          backendId: string | null;
+          outputSpeed?: OutputSpeed;
+          /** The creator binding this write records with a new row (#3337). */
+          creator?: string;
+        };
+      }
     | { label: { label: string; source: string } };
   const rowEffects = new Map<string, RowEffect[]>();
   const pendingExchanges = new Map<string, LocalExchange[]>();
@@ -538,6 +554,13 @@ export function createSessionCatalog(
   const hasRow = (sessionId: string) =>
     pendingRow(sessionId) ||
     db().query("SELECT 1 FROM sessions WHERE id = ?").get(sessionId) !== null;
+  /** The creator a pending write binds to a session with no committed row: the binding is written only with a new row. */
+  const pendingCreator = (sessionId: string): string | undefined => {
+    if (committedRow(sessionId)) return undefined;
+    for (const effect of rowEffects.get(sessionId) ?? [])
+      if ("upsert" in effect && effect.upsert.creator) return effect.upsert.creator;
+    return undefined;
+  };
   const upsert = (
     sessionId: string,
     promptText: string,
@@ -563,7 +586,14 @@ export function createSessionCatalog(
     return trackPendingEffect(
       rowEffects,
       sessionId,
-      { upsert: { providerId, backendId, ...(outputSpeed ? { outputSpeed } : {}) } },
+      {
+        upsert: {
+          providerId,
+          backendId,
+          ...(outputSpeed ? { outputSpeed } : {}),
+          ...(ownerPrincipalId ? { creator: ownerPrincipalId } : {}),
+        },
+      },
       submit("upsertSession", row),
     );
   };
@@ -609,6 +639,21 @@ export function createSessionCatalog(
       return row ? live(dialogueOwner(db(), { ownerId: row.owner_id }, principalId)) : null;
     },
     dialogueAudience: (owner, principalId) => sameAccount(db(), ownerRecord(owner), principalId),
+    sessionOwnedBy: (sessionId, principalId) => {
+      const chat = resolveChat(db(), { sessionId }, { ownershipOnly: true });
+      if (!("refused" in chat)) return chatOwnedBy(db(), chat, principalId);
+      const creator = pendingCreator(sessionId);
+      if (creator)
+        return chatOwnedBy(
+          db(),
+          { owners: [{ principalId: creator, account: principalAccount(db(), creator) }] },
+          principalId,
+        );
+      // No pending creator: the row is committed, or there is none. The write worker commits on its own connection,
+      // so the row and its binding may have landed after the read above; they commit together, so read again.
+      const committed = resolveChat(db(), { sessionId }, { ownershipOnly: true });
+      return "refused" in committed ? null : chatOwnedBy(db(), committed, principalId);
+    },
     dialogueOwnerForId: (ownerId, principalId) =>
       isRetired(db(), "dialogue_owner", ownerId)
         ? null

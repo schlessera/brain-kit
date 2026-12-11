@@ -4,7 +4,7 @@ import {
 } from "@schlessera/brain-ui-sdk/protocol";
 import { sendSessionHistory } from "../history.js";
 import { resendPendingApprovals, resendPendingAsks, resendWithheldResolutions } from "../resend.js";
-import { requireKnownSession } from "../session-recovery.js";
+import { requireOwnedSession } from "../session-recovery.js";
 import { ChatRetiredError } from "../chat-lifecycle.js";
 import { chatHoldsGoogleData } from "../bridge-capabilities/turn-error.js";
 import type { ClientMessageHandler } from "./context.js";
@@ -15,8 +15,9 @@ export const handleSessionResume: ClientMessageHandler<"session_resume"> = async
 ) => {
   const { coordinator, catalog } = host;
   let lookupError: string | undefined;
+  // A chat outside the caller's account is answered as an unknown one, before any of it is replayed (#5931).
   if (
-    !(await requireKnownSession(host, ws, connection, msg.sessionId, true, undefined, (error) => {
+    !(await requireOwnedSession(host, ws, connection, msg.sessionId, true, undefined, (error) => {
       lookupError = error instanceof Error ? error.message : "Failed to load session";
     }))
   ) {

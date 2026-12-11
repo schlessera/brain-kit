@@ -1413,7 +1413,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         if (readGeneration === null)
           report(
             () =>
-              "Google connection generation is unreadable or invalid. Gmail cache reuse and pagination are disabled. Run brain google connect to repair it.",
+              "Google connection generation is unreadable or invalid. A Gmail call admitted while it cannot be read refuses connection_changed and sends nothing. Run brain google connect to repair it.",
           );
       }
       const generation = readGeneration ?? Symbol("unknown generation");
@@ -1421,6 +1421,15 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
       observeConnection(connection);
       let cached = clients.get(identity);
       if (!cached || cached.generation !== generation) {
+        // A client serves only the connection it was built for, the one every call that uses it was admitted under
+        // (#5340): a token goes out only while the token file holds that identity and the home's marker that
+        // generation, read again on each token load. An unknown generation (a symbol) equals no generation read, so a
+        // call admitted under one gets no token.
+        const home = status.home.path;
+        const admitted = (issued: { account: { email: string; subject: string | null } }) =>
+          home !== null &&
+          JSON.stringify([home, issued.account.email, issued.account.subject]) === identity &&
+          readGoogleGeneration(home) === generation;
         // One observing wrapper per client (#5268), so the label cache keyed by it still holds.
         const transport = observed(
           createGoogleMcpClient({
@@ -1430,12 +1439,18 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
             // Each token names the connection it was issued under, so a write binds its draft to the credential it used (#5563).
             accessToken: async (signal) => {
               let credential: string | null = null;
-              const token = await options.credential.accessToken(signal, account, (issued) => {
-                credential = googleCredentialKey({ state: "available", ...issued });
-              });
+              const token = await options.credential.accessToken(
+                signal,
+                account,
+                (issued) => {
+                  credential = googleCredentialKey({ state: "available", ...issued });
+                },
+                admitted,
+              );
               return { token, credential };
             },
-            onInvalidToken: (signal) => options.credential.onInvalidToken(signal, account),
+            onInvalidToken: (signal) =>
+              options.credential.onInvalidToken(signal, account, admitted),
             admitRequest,
             // Google's read approval (#4207): the owner's card, a session grant, or the search the read belongs to.
             approve: (request, signal) => {
