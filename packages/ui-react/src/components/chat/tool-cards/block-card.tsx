@@ -44,6 +44,7 @@ import { classifyLink } from "@schlessera/brain-ui-kit/links";
 import type { Block, ShowBlockPayload } from "@schlessera/brain-ui-sdk/client";
 import { memo } from "react";
 
+import { linkifyPaths } from "../brain-markdown-links.js";
 import { SupportingFiles } from "./supporting-files.js";
 
 import { TrackBlockCard } from "./track-block.js";
@@ -148,6 +149,9 @@ function BlockView({
           title={text(title)}
           titleIcon={kitIcon(titleIcon)}
           footnote={text(footnote)}
+          // A path or wikilink in a value opens as it does in prose; a render
+          // nothing will update (a share, a print) keeps the plain text.
+          renderValue={isStatic ? undefined : (row) => linkifyPaths(row.v)}
         />
       );
     }

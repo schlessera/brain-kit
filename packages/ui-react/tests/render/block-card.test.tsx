@@ -203,6 +203,37 @@ describe("BlockCard", () => {
     }
   });
 
+  test("a receipt's repo paths open like prose paths; a static render keeps the text", async () => {
+    const block: Block = {
+      kind: "receipt",
+      rows: [
+        { k: "Chart", v: "knowledge/scylla.md" },
+        { k: "Copy for sharing", v: "See people/circe.md and [[ithaca]]", tone: "teal" },
+        { k: "Oars", v: "50" },
+      ],
+    };
+    const live = render(<BlockCard block={block} />);
+    const links = [...live.container.querySelectorAll<HTMLAnchorElement>("a.brain-file-link")];
+    expect(links.map((a) => [a.getAttribute("href"), a.textContent])).toEqual([
+      ["#/files/knowledge/scylla.md", "knowledge/scylla.md"],
+      ["#/files/people/circe.md", "people/circe.md"],
+    ]);
+    expect(live.container.textContent).toContain("See people/circe.md and ");
+    expect(live.container.textContent).toContain("50");
+    const root = roots.at(-1)!;
+    await act(async () => {
+      links[0]!.click();
+    });
+    // The real viewer opens the path, as a click on it in prose does.
+    expect(root.stores.ui.getState().filePanelOpen).toBe(true);
+    expect(root.stores.file.getState().currentPath).toBe("knowledge/scylla.md");
+    cleanup();
+
+    const shared = render(<BlockCard block={block} isStatic />);
+    expect(shared.container.querySelector("a")).toBeNull();
+    expect(shared.container.textContent).toContain("knowledge/scylla.md");
+  });
+
   test("an icon key the kit does not know is dropped, a known one passes", () => {
     expect(kitIcon("wallet")).toBe("wallet");
     expect(kitIcon("not-a-kit-icon")).toBeUndefined();
