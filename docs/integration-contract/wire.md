@@ -1871,8 +1871,11 @@ with a host restart, still reaches a card a tab kept open when it resumes the
 chat. Each card is replayed once, the retained outcome first; one only the
 audit holds carries `toolUseId`, `outcome` `granted`, `sessionId`, the
 `turnId` of the turn whose call recorded the line, and `withheld`, nothing
-more. Only the resumed chat's lines are read, at most its 512 newest that name
-a card; `client_hello` replays the retained outcomes only. A line recorded
+more. Only the resumed chat's lines are read, at most its 512 newest that
+mention a card id; `client_hello` replays the retained outcomes only, so a
+chat a tab holds in the background gets an audit-only mark when it is next
+resumed, not on reconnect. A line is filed under the chat its call was
+running in when the line was written (#5604 item 75). A line recorded
 before #5604 item 67 names no card and replays nothing. A line that cannot be
 read is skipped and logged once per resume, and the resume goes on.
 
