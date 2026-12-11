@@ -435,7 +435,7 @@ describe("host inference refusals", () => {
   test("a Google training refusal says why, one reviewed sentence per reason", () => {
     const why: Record<string, string> = {
       training_unconfirmed:
-        "This chat holds Google results the owner has not confirmed this model provider may receive, so nothing was sent; confirm on Brain's warning in a typed conversation, or continue in a new chat.",
+        "This chat holds Google results the owner has not confirmed this model provider may receive, so nothing was sent; confirm on Brain's warning in a typed conversation, or continue in a new chat. If a typed conversation shows no warning, the results may come from an account no confirmation can cover, so continue in a new chat.",
       training_declined:
         "This chat holds Google results the owner chose not to send to this model provider, so nothing was sent; continue in a new chat, or choose Proceed when Brain asks again.",
       training_recipient_unknown:

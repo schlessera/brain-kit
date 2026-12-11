@@ -1,5 +1,11 @@
 # One workspace build per CI run
 
+> **2026-12-10 — Partly amended by [early-ci-build.md](early-ci-build.md)
+> (maintainer decision D5 on #5808).** On pushes to `main` and other events
+> that are not pull requests, the one build starts beside the metadata job
+> instead of after it. Pull requests keep the build described here. One
+> build per run still holds.
+
 **2026-12-04, rollout of maintainer Re-ruling 4 ([epic #5253](https://github.com/schlessera/brain-kit/issues/5253), [#5257](https://github.com/schlessera/brain-kit/issues/5257)).**
 It implements item 5 of "Go, with these adjustments for the rollout" in
 [tsc-build-references.md](tsc-build-references.md) and supersedes one sentence

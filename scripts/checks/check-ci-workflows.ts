@@ -5,6 +5,7 @@ import {
   BROWSER_DETERMINISM_PARTITIONS,
   DETERMINISM_PARTITIONS,
   PROOF_SHARDS,
+  runtimeHostParts,
   shardNumbers,
   type ShardedDomain,
 } from "../proof-shards";
@@ -21,6 +22,14 @@ export const WORKSPACE_BUILD_CONSUMERS = [
 ] as const;
 /** The build job's artifact: a tar uploaded unzipped, so the bins keep their modes. */
 export const WORKSPACE_BUILD_ARTIFACT = "workspace-build.tar";
+/** The same build on every event but a pull request, started with the run beside the metadata job (#5808). */
+export const EARLY_BUILD = "build_early";
+/** Its check name: the first word is the build's, so red-main records its failure as pack's (`jobCategory`). */
+export const EARLY_BUILD_NAME = "build (early)";
+/** The condition that splits the build: a pull request builds after its plan, every other event early. */
+const PULL_REQUEST = "github.event_name == 'pull_request'";
+/** A consumer runs on whichever build its event started; the two never both run. */
+const EITHER_BUILD = "(needs.build.result == 'success' || needs.build_early.result == 'success')";
 import { actionPinProblems, pinned } from "../github/action-pins";
 import { listTree } from "../lib/source";
 
@@ -39,7 +48,10 @@ const CATEGORY_JOBS = [
   "determinism",
   "browser_determinism",
 ] as const;
-/** Jobs the category jobs need that are not categories themselves: the run's one workspace build (#5257). */
+/**
+ * Jobs the category jobs need that are not categories themselves: the run's one workspace build (#5257).
+ * Draft heavy feedback plans a pull request, so ci.yml's early build (#5808) has no copy there.
+ */
 const SUPPORT_JOBS = ["build"] as const;
 export const FEEDBACK_GROUP = "heavy-feedback-${{ github.event.pull_request.number || inputs.pr }}";
 const REPOSITORY_ROOT = resolve(import.meta.dir, "../..");
@@ -89,6 +101,7 @@ const SHARED_STEPS: Record<string, readonly string[]> = {
   setup: [
     "changeset",
     "build",
+    EARLY_BUILD,
     "pack",
     "unit",
     "runtime",
@@ -116,7 +129,7 @@ const SHARED_STEPS: Record<string, readonly string[]> = {
   "workspace-build": ["pack", "browser", "layout", "endurance", "browser_determinism"],
   // Started beside setup and waited for before the proof (#5808): the prepared tree reuses what it verifiably built.
   "seed-build": ["unit"],
-  "build-workspace": ["build"],
+  "build-workspace": ["build", EARLY_BUILD],
   "pack-probe": ["pack"],
   "runtime-summary": ["unit", "runtime", "runtime_host", "determinism"],
   "native-host-trace-start": ["runtime_host"],
@@ -322,6 +335,7 @@ export function workflowProblems(
           "browser",
           "browser_determinism",
           "build",
+          EARLY_BUILD,
           "captures",
           "changeset",
           "determinism",
@@ -378,12 +392,13 @@ export function workflowProblems(
     ];
     for (const name of names) {
       const job = workflow.jobs?.[name];
-      // The categories that run built packages consume the run's one workspace build (#5257);
-      // every other category depends only on metadata.
+      // The categories that run built packages consume the run's one workspace build (#5257),
+      // from whichever of the two build jobs the event started (#5808); every other category
+      // depends only on metadata.
       const consumer = (WORKSPACE_BUILD_CONSUMERS as readonly string[]).includes(name);
       if (
         JSON.stringify(job?.needs) !==
-        JSON.stringify(consumer ? ["changeset", "build"] : "changeset")
+        JSON.stringify(consumer ? ["changeset", "build", EARLY_BUILD] : "changeset")
       ) {
         fail(
           consumer
@@ -398,7 +413,7 @@ export function workflowProblems(
       // consumer, and the aggregate refuses a selected category that did not pass.
       if (
         job?.if !==
-        `\${{ !cancelled() && (needs.changeset.result == 'success' || github.event_name == 'push') && ${selection}${consumer ? " && needs.build.result == 'success'" : ""} }}`
+        `\${{ !cancelled() && (needs.changeset.result == 'success' || github.event_name == 'push') && ${selection}${consumer ? ` && ${EITHER_BUILD}` : ""} }}`
       )
         fail(`${name}: proof must run on its explicit planner selection alone`);
       if (consumer) {
@@ -433,7 +448,9 @@ export function workflowProblems(
         }
       }
     }
-    // The one workspace build runs whenever any consumer is selected, and uploads the archive they unpack.
+    // A pull request's one workspace build waits for its plan and runs whenever any consumer is
+    // selected; every other event starts the same build with the run (#5808). The two conditions
+    // are complements, so one run never builds twice. Each uploads the archive the consumers unpack.
     const build = workflow.jobs?.build;
     const anyConsumer = WORKSPACE_BUILD_CONSUMERS.map(
       (name) => `needs.changeset.outputs.${name} == 'true'`,
@@ -441,12 +458,27 @@ export function workflowProblems(
     if (
       build?.needs !== "changeset" ||
       build?.if !==
-        `\${{ !cancelled() && (needs.changeset.result == 'success' || github.event_name == 'push') && (${anyConsumer}) }}`
+        `\${{ !cancelled() && ${PULL_REQUEST} && needs.changeset.result == 'success' && (${anyConsumer}) }}`
     ) {
       fail(
-        "build: must run on metadata whenever a consumer of the shared workspace build is selected",
+        "build: must run on a pull request's metadata whenever a consumer of the shared workspace build is selected",
       );
     }
+    const early = workflow.jobs?.[EARLY_BUILD];
+    if (
+      early?.needs !== undefined ||
+      early?.name !== EARLY_BUILD_NAME ||
+      early?.if !== "${{ github.event_name != 'pull_request' }}"
+    ) {
+      fail(
+        `${EARLY_BUILD}: every event but a pull request must start the build with the run, as "${EARLY_BUILD_NAME}"`,
+      );
+    }
+    if (
+      !Bun.deepEquals(early?.steps, build?.steps, true) ||
+      early?.["timeout-minutes"] !== build?.["timeout-minutes"]
+    )
+      fail(`${EARLY_BUILD}: must run the build job's own steps within its limit`);
     const buildSteps = build?.steps ?? [];
     const packStep = buildSteps.findIndex(
       (step) =>
@@ -548,6 +580,27 @@ export function workflowProblems(
       )
         fail(`${domain}: matrix and shard divisor must match PROOF_SHARDS`);
     }
+    // One native proof per runtime_host job (#5808): the matrix is the fixed inventory's part
+    // numbers and nothing else, and the divisor is its length. A failed part must not cancel the
+    // others, and each part uploads its own receipts: a shared name fails every upload after the first.
+    const host = workflow.jobs?.runtime_host as any;
+    const parts = runtimeHostParts();
+    if (
+      !Bun.deepEquals(host?.strategy, { "fail-fast": false, matrix: { shard: parts } }, true) ||
+      host?.steps?.find((step: Step) => step.id === "runtime_proof")?.run !==
+        `bun scripts/ci-proof.ts runtime_host --shard=\${{ matrix.shard }}/${parts.length}`
+    )
+      fail(
+        "runtime_host: matrix and part divisor must match RUNTIME_HOST_PROOFS, one proof per job",
+      );
+    if (
+      !host?.steps?.some(
+        (step: Step) =>
+          step.uses?.startsWith("actions/upload-artifact@") &&
+          step.with?.name === "runtime-host-proof-${{ matrix.shard }}",
+      )
+    )
+      fail("runtime_host: each part must upload its own receipts");
     // The unit partition count has one owner, UNIT_PARTITIONS, read by the planner per cadence (#4108).
     // A literal matrix, a second matrix dimension or a literal divisor would disagree with it.
     const unit = workflow.jobs?.unit as any,
@@ -913,9 +966,11 @@ const HEAD = "${{ inputs.head_sha }}";
 
 /**
  * ci.yml's job as draft heavy feedback runs it (#3272): it checks out the
- * requested head and plans it against the admitted PR base. Nothing else differs.
+ * requested head and plans it against the admitted PR base. It plans a pull
+ * request, so it runs as one does: the build waits for the admitted plan, and
+ * the consumers need no early build (#5808). Nothing else differs.
  */
-function feedbackJob<J extends { steps?: Step[] }>(job: J): J {
+function feedbackJob<J extends { steps?: Step[]; if?: string; needs?: unknown }>(job: J): J {
   const copy = structuredClone(job);
   for (const step of copy.steps ?? []) {
     if (step.uses?.startsWith("actions/checkout@")) step.with = { ...step.with, ref: HEAD };
@@ -926,6 +981,11 @@ function feedbackJob<J extends { steps?: Step[] }>(job: J): J {
         "feedback-pr": "${{ inputs.pr }}",
       };
   }
+  if (Array.isArray(copy.needs)) copy.needs = copy.needs.filter((need) => need !== EARLY_BUILD);
+  if (copy.if !== undefined)
+    copy.if = copy.if
+      .replace(`${PULL_REQUEST} && `, "")
+      .replace(EITHER_BUILD, "needs.build.result == 'success'");
   return copy;
 }
 
@@ -960,6 +1020,9 @@ export function heavyFeedbackWorkflowProblems(
       );
     }
   }
+  // A build that starts with the run would check out the head before admission refused it (#5808).
+  if (workflow.jobs?.[EARLY_BUILD])
+    fail(`${EARLY_BUILD}: feedback builds after its admitted plan, as a pull request does`);
   if (/\bsecrets\.|\bpull_request_target\b|\bworkflow_run\b/.test(text))
     fail("feedback must not expose secrets or privileged triggers");
   if (

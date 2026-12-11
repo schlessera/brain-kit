@@ -25,7 +25,12 @@ import {
 } from "../checks/check-ci-workflows.ts";
 import { ACTION_PINS, actionPinProblems, pinned } from "../github/action-pins.ts";
 import { expandWorkflow, loadActions } from "../merge/workflow-actions.ts";
-import { BROWSER_DETERMINISM_PARTITIONS, DETERMINISM_PARTITIONS } from "../proof-shards.ts";
+import {
+  BROWSER_DETERMINISM_PARTITIONS,
+  DETERMINISM_PARTITIONS,
+  RUNTIME_HOST_PROOFS,
+  runtimeHostParts,
+} from "../proof-shards.ts";
 import { git } from "../../packages/core/tests/git-fixture";
 const ROOT = resolve(import.meta.dir, "../..");
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
@@ -87,6 +92,8 @@ const pullRequest = (headRepo: string | null, extra: Obj = {}): Obj => ({
   },
 });
 function runs(workflow: Workflow, job: Job, context: Obj): boolean {
+  // A pull request builds after its plan; every other event starts the early build instead (#5808).
+  const pr = context.event_name === "pull_request";
   return (
     String(context.event_name) in workflow.on &&
     (job.if === undefined ||
@@ -110,7 +117,8 @@ function runs(workflow: Workflow, job: Job, context: Obj): boolean {
             },
           },
           pack: { result: "success" },
-          build: { result: "success" },
+          build: { result: pr ? "success" : "skipped" },
+          build_early: { result: pr ? "skipped" : "success" },
         },
       }) === true)
   );
@@ -191,10 +199,15 @@ describe("GitHub is the sole provider for every contribution", () => {
     for (const [label, context] of Object.entries(events)) {
       test(`${file}: ${label} selects all intended jobs`, () => {
         expect(Object.keys(workflow.jobs).length).toBeGreaterThan(0);
-        const expected =
+        const intended =
           label !== "retired Depot api event" && (file === "ci.yml" || label !== "push to main");
+        // One build per run: a pull request's waits for its plan, a push starts early (#5808).
+        const otherBuild = label === "push to main" ? "build" : "build_early";
         for (const [id, job] of Object.entries(workflow.jobs))
-          expect({ id, runs: runs(workflow, job, context) }).toEqual({ id, runs: expected });
+          expect({ id, runs: runs(workflow, job, context) }).toEqual({
+            id,
+            runs: intended && id !== otherBuild,
+          });
       });
     }
   test("no duplicate provider definitions or fallback workflows remain", () => {
@@ -235,6 +248,7 @@ describe("the authoritative jobs retain their important phases", () => {
       "changeset",
       "verify",
       "build",
+      "build_early",
       "pack",
       "unit",
       "runtime",
@@ -462,7 +476,12 @@ describe("CI concurrency configuration (live scheduler proof remains separate)",
 });
 
 describe("independent hosted proof after cheap gates", () => {
-  const context = (selected = "true", result = "success", build = "success") => ({
+  const context = (
+    selected = "true",
+    result = "success",
+    build = "success",
+    early = "skipped",
+  ) => ({
     needs: {
       changeset: {
         result,
@@ -481,8 +500,11 @@ describe("independent hosted proof after cheap gates", () => {
         },
       },
       build: { result: build },
+      build_early: { result: early },
     },
   });
+  /** `context` as the jobs of one event see it. */
+  const on = (event_name: string, c = context()) => ({ ...c, github: { event_name } });
   test("independent categories depend only on metadata; the built-package categories also on the one workspace build (#5257)", () => {
     for (const name of [
       "verify",
@@ -498,23 +520,60 @@ describe("independent hosted proof after cheap gates", () => {
       "browser_determinism",
     ]) {
       const consumer = (WORKSPACE_BUILD_CONSUMERS as readonly string[]).includes(name);
-      expect(ci.jobs[name]!.needs).toEqual(consumer ? ["changeset", "build"] : "changeset");
+      expect(ci.jobs[name]!.needs).toEqual(
+        consumer ? ["changeset", "build", "build_early"] : "changeset",
+      );
       expect(evaluate(ci.jobs[name]!.if!, context())).toBe(true);
       expect(evaluate(ci.jobs[name]!.if!, context("false"))).toBe(false);
       // A failed or skipped build skips a consumer; the aggregate then refuses the selected category.
-      for (const build of ["failure", "skipped", "cancelled"])
+      for (const build of ["failure", "skipped", "cancelled"]) {
         expect(
           evaluate(ci.jobs[name]!.if!, context("true", "success", build)),
           `BUILD_${build}:${name}`,
         ).toBe(!consumer);
+        // A main push consumes the early build, under the same rule (#5808).
+        expect(
+          evaluate(ci.jobs[name]!.if!, on("push", context("true", "failure", "skipped", build))),
+          `EARLY_BUILD_${build}:${name}`,
+        ).toBe(!consumer);
+      }
+      expect(
+        evaluate(ci.jobs[name]!.if!, on("push", context("true", "failure", "skipped", "success"))),
+        `EARLY_BUILD_success:${name}`,
+      ).toBe(true);
     }
     expect(ci.jobs.build!.needs).toBe("changeset");
-    expect(evaluate(ci.jobs.build!.if!, context("false"))).toBe(false);
+    expect(evaluate(ci.jobs.build!.if!, on("pull_request", context("false")))).toBe(false);
     for (const name of WORKSPACE_BUILD_CONSUMERS) {
       const one = context("false");
       (one.needs.changeset.outputs as Record<string, string>)[name] = "true";
-      expect(evaluate(ci.jobs.build!.if!, one), `BUILD_FOR:${name}`).toBe(true);
+      expect(evaluate(ci.jobs.build!.if!, on("pull_request", one)), `BUILD_FOR:${name}`).toBe(true);
     }
+  });
+  test("a pull request builds after its plan; main pushes, schedules and manual runs start the build with the run (#5808)", () => {
+    expect(ci.jobs.build_early, "THE_EARLY_BUILD").toBeDefined();
+    const build = ci.jobs.build!,
+      early = ci.jobs.build_early!;
+    // A job without a condition runs on every event.
+    const starts = (job: Job, c: Obj) => job.if === undefined || evaluate(job.if, c) === true;
+    expect(early.needs, "EARLY_BUILD_WAITS_FOR_NOTHING").toBeUndefined();
+    expect(early.name, "EARLY_BUILD_FAILS_AS_PACK_ON_MAIN").toBe("build (early)");
+    expect(early.steps, "THE_SAME_BUILD").toEqual(build.steps);
+    expect(early["timeout-minutes"], "THE_SAME_LIMIT").toBe(build["timeout-minutes"]);
+    for (const event of ["pull_request", "push", "schedule", "workflow_dispatch"]) {
+      const pr = event === "pull_request";
+      // A pull request builds only for a selected consumer; every other event builds before its plan exists.
+      expect(starts(build, on(event)), `BUILD_AFTER_PLAN:${event}`).toBe(pr);
+      expect(starts(build, on(event, context("false"))), `NO_CONSUMER:${event}`).toBe(false);
+      expect(starts(early, on(event, context("false"))), `EARLY_BUILD:${event}`).toBe(!pr);
+      expect(
+        [build, early].filter((job) => starts(job, on(event))),
+        `ONE_BUILD_PER_RUN:${event}`,
+      ).toHaveLength(1);
+    }
+    // A failed metadata job skips a pull request's build; a main push's build is already running.
+    expect(starts(build, on("pull_request", context("true", "failure")))).toBe(false);
+    expect(starts(early, on("push", context("true", "failure")))).toBe(true);
   });
   test("the aggregate observes every category even after an intentional skip or failed prerequisite", () => {
     expect(ci.jobs.proof!.needs).toEqual([
@@ -570,7 +629,7 @@ describe("independent hosted proof after cheap gates", () => {
       "browser_determinism",
     ]) {
       const build = (WORKSPACE_BUILD_CONSUMERS as readonly string[]).includes(name)
-        ? " && needs.build.result == 'success'"
+        ? " && (needs.build.result == 'success' || needs.build_early.result == 'success')"
         : "";
       expect(ci.jobs[name]!.if, `SELECTION_ALONE:${name}`).toBe(
         `\${{ !cancelled() && (needs.changeset.result == 'success' || github.event_name == 'push') && needs.changeset.outputs.${name} == 'true'${build} }}`,
@@ -1106,8 +1165,15 @@ test("workflow cannot check out a different tree or impersonate candidate proof 
 test("browser and layout matrices match the shared shard table (#2414)", () => {
   const text = readFileSync(join(ROOT, ".github/workflows/ci.yml"), "utf8");
   expect(workflowProblems(text, "ci.yml")).toEqual([]);
+  const browserMatrix = text.indexOf("shard: [1, 2, 3]\n", text.indexOf("  browser:\n"));
+  expect(browserMatrix).toBeGreaterThan(0);
   expect(
-    workflowProblems(text.replace("shard: [1, 2, 3]", "shard: [1, 2]"), "ci.yml").join("\n"),
+    workflowProblems(
+      text.slice(0, browserMatrix) +
+        "shard: [1, 2]\n" +
+        text.slice(browserMatrix + "shard: [1, 2, 3]\n".length),
+      "ci.yml",
+    ).join("\n"),
   ).toContain("browser: matrix and shard divisor must match PROOF_SHARDS");
   expect(
     workflowProblems(
@@ -1118,22 +1184,97 @@ test("browser and layout matrices match the shared shard table (#2414)", () => {
       "ci.yml",
     ).join("\n"),
   ).toContain("browser: matrix and shard divisor must match PROOF_SHARDS");
-  expect(
-    workflowProblems(
-      text.replace("layout --shard=${{ matrix.shard }}/3", "layout --shard=${{ matrix.shard }}/2"),
-      "ci.yml",
-    ).join("\n"),
-  ).toContain("layout: matrix and shard divisor must match PROOF_SHARDS");
-  const layoutMatrix = text.indexOf("shard: [1, 2, 3]\n", text.indexOf("  layout:\n"));
+  // Layout runs in four shards (#5808): the former three, in the matrix or the divisor, is refused.
+  const layoutProblem = "ci.yml: layout: matrix and shard divisor must match PROOF_SHARDS";
+  const layoutCommand = "layout --shard=${{ matrix.shard }}/4";
+  expect(text.split(layoutCommand), "ONE_LAYOUT_COMMAND").toHaveLength(2);
+  const layoutMatrix = text.indexOf("shard: [1, 2, 3, 4]\n", text.indexOf("  layout:\n"));
   expect(layoutMatrix).toBeGreaterThan(0);
+  const withLayoutMatrix = (matrix: string) =>
+    text.slice(0, layoutMatrix) +
+    matrix +
+    text.slice(layoutMatrix + "shard: [1, 2, 3, 4]\n".length);
+  for (const [label, mutated] of [
+    [
+      "FORMER_THREE_SHARDS",
+      withLayoutMatrix("shard: [1, 2, 3]\n").replace(
+        layoutCommand,
+        "layout --shard=${{ matrix.shard }}/3",
+      ),
+    ],
+    ["THREE_SHARD_MATRIX", withLayoutMatrix("shard: [1, 2, 3]\n")],
+    ["THREE_SHARD_DIVISOR", text.replace(layoutCommand, "layout --shard=${{ matrix.shard }}/3")],
+    ["FIVE_SHARD_MATRIX", withLayoutMatrix("shard: [1, 2, 3, 4, 5]\n")],
+    ["TWO_SHARD_DIVISOR", text.replace(layoutCommand, "layout --shard=${{ matrix.shard }}/2")],
+  ] as const)
+    expect(workflowProblems(mutated, "ci.yml"), label).toContain(layoutProblem);
+});
+
+test("runtime_host runs one native proof per matrix job, numbered by RUNTIME_HOST_PROOFS (#5808)", () => {
+  const text = read("ci.yml"),
+    problem =
+      "ci.yml: runtime_host: matrix and part divisor must match RUNTIME_HOST_PROOFS, one proof per job",
+    upload = "ci.yml: runtime_host: each part must upload its own receipts";
+  expect(workflowProblems(text, "ci.yml")).toEqual([]);
+  expect(ci.jobs.runtime_host!.strategy, "PARTS_FROM_THE_INVENTORY").toEqual({
+    "fail-fast": false,
+    matrix: { shard: runtimeHostParts() },
+  });
   expect(
-    workflowProblems(
-      text.slice(0, layoutMatrix) +
-        "shard: [1, 2]\n" +
-        text.slice(layoutMatrix + "shard: [1, 2, 3]\n".length),
-      "ci.yml",
-    ).join("\n"),
-  ).toContain("layout: matrix and shard divisor must match PROOF_SHARDS");
+    ci.jobs.runtime_host!.steps.find((s) => s.id === "runtime_proof")!.run,
+    "ONE_PROOF_PER_JOB",
+  ).toBe(
+    `bun scripts/ci-proof.ts runtime_host --shard=\${{ matrix.shard }}/${RUNTIME_HOST_PROOFS.length}`,
+  );
+  // The job's own strategy, found by the comment above it: browser's matrix reads the same.
+  const anchor = "each job's divisor is that list's length (#5808).\n";
+  const strategy = (body: string) => `${anchor}    strategy:\n${body}    steps:\n`;
+  const current = strategy("      fail-fast: false\n      matrix:\n        shard: [1, 2, 3]\n");
+  const command = "run: bun scripts/ci-proof.ts runtime_host --shard=${{ matrix.shard }}/3\n";
+  const artifact = "name: runtime-host-proof-${{ matrix.shard }}\n";
+  for (const site of [current, command, artifact])
+    expect(text.split(site), `ONE_SITE: ${site}`).toHaveLength(2);
+  const former = text
+    .replace(current, `${anchor}    steps:\n`)
+    .replace(command, "run: bun scripts/ci-proof.ts runtime_host\n")
+    .replace(artifact, "name: runtime-host-proof\n");
+  // The former single job running all three proofs serially is refused on both counts.
+  expect(workflowProblems(former, "ci.yml"), "FORMER_SINGLE_JOB").toEqual([problem, upload]);
+  for (const [label, from, to, refusal] of [
+    ["NO_MATRIX", current, `${anchor}    steps:\n`, problem],
+    [
+      "TWO_PARTS",
+      current,
+      strategy("      fail-fast: false\n      matrix:\n        shard: [1, 2]\n"),
+      problem,
+    ],
+    [
+      "FOUR_PARTS",
+      current,
+      strategy("      fail-fast: false\n      matrix:\n        shard: [1, 2, 3, 4]\n"),
+      problem,
+    ],
+    [
+      "SECOND_MATRIX_DIMENSION",
+      current,
+      strategy(
+        "      fail-fast: false\n      matrix:\n        shard: [1, 2, 3]\n        worker: [1, 2]\n",
+      ),
+      problem,
+    ],
+    ["FAIL_FAST", current, strategy("      matrix:\n        shard: [1, 2, 3]\n"), problem],
+    ["ALL_PROOFS_IN_EACH_JOB", command, "run: bun scripts/ci-proof.ts runtime_host\n", problem],
+    [
+      "WRONG_DIVISOR",
+      command,
+      "run: bun scripts/ci-proof.ts runtime_host --shard=${{ matrix.shard }}/2\n",
+      problem,
+    ],
+    ["SHARED_ARTIFACT", artifact, "name: runtime-host-proof\n", upload],
+  ] as const) {
+    expect(text.split(from), `ONE_SITE: ${label}`).toHaveLength(2);
+    expect(workflowProblems(text.replace(from, to), "ci.yml"), label).toContain(refusal);
+  }
 });
 
 test("small exact inventories wire bounded planner partitions into actual unit execution", () => {
@@ -1596,14 +1737,17 @@ test("runtime categories have distinct complete commands and strict aggregate de
     workflowProblems(
       original.replace(
         "run: bun scripts/ci-proof.ts runtime\n",
-        "run: bun scripts/ci-proof.ts runtime_host\n",
+        "run: bun scripts/ci-proof.ts runtime_host --shard=${{ matrix.shard }}/3\n",
       ),
       "ci.yml",
     ),
   ).toContain("ci.yml: runtime: complete proof command is missing");
   expect(
     workflowProblems(
-      original.replace("run: bun scripts/ci-proof.ts runtime_host\n", "run: echo omitted\n"),
+      original.replace(
+        "run: bun scripts/ci-proof.ts runtime_host --shard=${{ matrix.shard }}/3\n",
+        "run: echo omitted\n",
+      ),
       "ci.yml",
     ),
   ).toContain("ci.yml: runtime_host: complete proof command is missing");
@@ -1832,7 +1976,7 @@ test("the browser repetition job enters the pinned container as the browser jobs
     REPEAT,
   ]);
   expect(job.if).toBe(
-    "${{ !cancelled() && (needs.changeset.result == 'success' || github.event_name == 'push') && needs.changeset.outputs.browser_determinism == 'true' && needs.build.result == 'success' }}",
+    "${{ !cancelled() && (needs.changeset.result == 'success' || github.event_name == 'push') && needs.changeset.outputs.browser_determinism == 'true' && (needs.build.result == 'success' || needs.build_early.result == 'success') }}",
   );
   expect((ci.jobs.changeset!.outputs as Obj).browser_determinism).toBe(
     "${{ steps.plan.outputs.browser_determinism }}",
@@ -1860,8 +2004,8 @@ test("the browser repetition job enters the pinned container as the browser jobs
   expect(
     workflowProblems(
       original.replace(
-        "needs.changeset.outputs.browser_determinism == 'true' && needs.build.result == 'success' }}",
-        "needs.changeset.outputs.browser == 'true' && needs.build.result == 'success' }}",
+        "needs.changeset.outputs.browser_determinism == 'true' && (needs.build.result == 'success' || needs.build_early.result == 'success') }}",
+        "needs.changeset.outputs.browser == 'true' && (needs.build.result == 'success' || needs.build_early.result == 'success') }}",
       ),
       "ci.yml",
     ),
@@ -2151,11 +2295,11 @@ test("one workspace build per run feeds every built-package category, which neve
       "BUILD_MISSES_A_CONSUMER",
       " || needs.changeset.outputs.endurance == 'true' || ",
       " || ",
-      "build: must run on metadata whenever a consumer of the shared workspace build is selected",
+      "build: must run on a pull request's metadata whenever a consumer of the shared workspace build is selected",
     ],
     [
       "CONSUMER_IGNORES_A_FAILED_BUILD",
-      "needs.changeset.outputs.layout == 'true' && needs.build.result == 'success' }}",
+      "needs.changeset.outputs.layout == 'true' && (needs.build.result == 'success' || needs.build_early.result == 'success') }}",
       "needs.changeset.outputs.layout == 'true' }}",
       "layout: proof must run on its explicit planner selection alone",
     ],
@@ -2177,6 +2321,67 @@ test("one workspace build per run feeds every built-package category, which neve
   expect(workflowProblems(original, "ci.yml", zippedBuildAction), "ZIPPED_UPLOAD").toContain(
     "ci.yml: build: must build, pack and upload the unzipped workspace build archive",
   );
+});
+
+test("the guard owns the early build: complementary conditions, the build's own steps, consumers of either build (#5808)", () => {
+  const original = read("ci.yml");
+  const early = original.slice(original.indexOf("  build_early:\n"), original.indexOf("  pack:\n"));
+  expect(early, "FIXTURE:EARLY_JOB").toContain("    name: build (early)\n");
+  const starts =
+    'build_early: every event but a pull request must start the build with the run, as "build (early)"';
+  for (const [label, from, to, refusal] of [
+    [
+      "BUILD_ON_EVERY_EVENT",
+      "${{ !cancelled() && github.event_name == 'pull_request' && needs.changeset.result == 'success' && (",
+      "${{ !cancelled() && needs.changeset.result == 'success' && (",
+      "build: must run on a pull request's metadata whenever a consumer of the shared workspace build is selected",
+    ],
+    [
+      "EARLY_BUILD_WAITS_FOR_METADATA",
+      "    name: build (early)\n",
+      "    name: build (early)\n    needs: changeset\n",
+      starts,
+    ],
+    [
+      "EARLY_BUILD_ON_PULL_REQUESTS",
+      "    if: ${{ github.event_name != 'pull_request' }}\n",
+      "",
+      starts,
+    ],
+    // red-main reads the first word of a check name: "build_early" would be no category at all.
+    ["EARLY_BUILD_UNNAMED", "    name: build (early)\n", "", starts],
+    [
+      "EARLY_BUILD_WITHOUT_THE_BUILD",
+      "      - uses: ./.github/actions/build-workspace\n\n  pack:\n",
+      "\n  pack:\n",
+      "build_early: must run the build job's own steps within its limit",
+    ],
+    [
+      "EARLY_BUILD_LIMIT",
+      "    if: ${{ github.event_name != 'pull_request' }}\n    timeout-minutes: 10\n",
+      "    if: ${{ github.event_name != 'pull_request' }}\n    timeout-minutes: 15\n",
+      "build_early: must run the build job's own steps within its limit",
+    ],
+    [
+      "CONSUMER_WITHOUT_THE_EARLY_BUILD",
+      "  pack:\n    needs: [changeset, build, build_early]\n",
+      "  pack:\n    needs: [changeset, build]\n",
+      "pack: proof must depend only on metadata and the shared workspace build",
+    ],
+    // The pre-#5808 condition: a main push would skip endurance, its build being build_early.
+    [
+      "CONSUMER_OF_THE_PULL_REQUEST_BUILD_ONLY",
+      "needs.changeset.outputs.endurance == 'true' && (needs.build.result == 'success' || needs.build_early.result == 'success') }}",
+      "needs.changeset.outputs.endurance == 'true' && needs.build.result == 'success' }}",
+      "endurance: proof must run on its explicit planner selection alone",
+    ],
+    ["EARLY_BUILD_MISSING", early, "", "missing or unexpected CI jobs"],
+  ] as const) {
+    expect(original.includes(from), `FIXTURE:${label}`).toBe(true);
+    expect(workflowProblems(original.replace(from, to), "ci.yml"), label).toContain(
+      `ci.yml: ${refusal}`,
+    );
+  }
 });
 
 describe("the server-side merge workflow (#5259, #5620)", () => {

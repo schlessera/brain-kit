@@ -636,13 +636,17 @@ test("Pi Gmail calls keep source ids out of results and preserve provider histor
 // refusal add nothing to what the provider received: every request still carries every earlier one, byte for byte.
 test("Pi warns before inference in a chat that holds Google results, and refuses an unattended turn before the provider", () => {
   const capture = captures[RETAINED_GMAIL_SCENARIO]!;
-  expect(capture.sessions, "RETAINED_TWO_TURNS_RAN").toHaveLength(2);
+  // Turns 0, 1 and 3 ran; turn 2 was refused.
+  expect(capture.sessions, "RETAINED_THREE_TURNS_RAN").toHaveLength(3);
   expect(new Set(capture.sessions).size, "RETAINED_ONE_SESSION").toBe(1);
   expect(capture.gmail!.warningTools, "RETAINED_WARNS_BEFORE_INFERENCE").toEqual([
     "brain_google_gmail_search",
     "google_retained_history",
+    "google_retained_history",
   ]);
   expect(capture.gmail!.order, "RETAINED_WARNING_BEFORE_THE_TURNS_READ").toEqual([
+    "training",
+    "read",
     "training",
     "read",
     "training",
@@ -651,11 +655,40 @@ test("Pi warns before inference in a chat that holds Google results, and refuses
   expect(
     main(capture).map((exchange) => exchange.turn),
     "RETAINED_UNATTENDED_SENDS_NOTHING",
-  ).toEqual([0, 0, 1, 1]);
+  ).toEqual([0, 0, 1, 1, 3, 3]);
   for (const [a, b] of pairs(capture)) history(a, b);
-  expect(capture.gmail!.confirmations, "RETAINED_UNATTENDED_RECORDS_NOTHING").toEqual([]);
+  expect(capture.refusedConfirmations, "RETAINED_UNATTENDED_RECORDS_NOTHING").toEqual([]);
   expect(capture.refused, "RETAINED_UNATTENDED_REFUSED").toMatchObject({
     type: "result",
     outcome: "error",
   });
+  // #5612 item 25: pi says why in the reviewed words Claude's refusal uses, never the relay's 403 text.
+  expect(
+    (capture.refused as { failure?: unknown }).failure,
+    "RETAINED_UNATTENDED_SAYS_WHY",
+  ).toEqual({
+    errorClass: "host_refused",
+    status: 403,
+    message:
+      "The host refused this model request. This chat holds Google results the owner has not confirmed this model provider may receive, so nothing was sent; confirm on Brain's warning in a typed conversation, or continue in a new chat. If a typed conversation shows no warning, the results may come from an account no confirmation can cover, so continue in a new chat.",
+  });
+});
+
+// #5612 item 32: the append-only proof across the turns that resume a chat holding Google results. Every request
+// carries the same tools and system as every earlier one, and the turn that resumes after the refused one still
+// carries every earlier request and answer byte for byte, so a refusal that rewrote the history would show here.
+test("Pi's retained Gmail turns keep the tools and the system byte-identical across every resumed turn", () => {
+  const capture = captures[RETAINED_GMAIL_SCENARIO]!;
+  for (const [a, b] of pairs(capture)) {
+    identical(body(a).tools, body(b).tools, `RETAINED_TOOLS_STABLE ${a.turn} -> ${b.turn}`);
+    identical(system(a), system(b), `RETAINED_SYSTEM_STABLE ${a.turn} -> ${b.turn}`);
+  }
+});
+test("Pi resumes after the refused turn with nothing rewritten", () => {
+  const capture = captures[RETAINED_GMAIL_SCENARIO]!;
+  const before = main(capture).findLast((exchange) => exchange.turn === 1)!,
+    resumed = main(capture).find((exchange) => exchange.turn === 3);
+  expect(resumed, "RETAINED_RESUMES_AFTER_REFUSAL").toBeDefined();
+  const prefix = [...messages(before), before.answer];
+  identical(prefix, messages(resumed!).slice(0, prefix.length), "RETAINED_RESUME_KEEPS_HISTORY");
 });

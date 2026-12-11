@@ -1,0 +1,453 @@
+/**
+ * #5537's rule outside Activity (#5612 item 28): in a chat that holds Google
+ * data, a backend's text can repeat what the model read. The host log's
+ * "turn failed" record (`reportTurnFailed`) then keeps only its code, whatever
+ * ended the turn (the host's time limit included, review F1), and the host
+ * work receipt a live conversation keeps (and returns to its voice provider)
+ * keeps only the failure's class from a fixed list, never the error's own
+ * name (review F2), nor an error frame's text (review F5). A history that
+ * cannot be read, and a follow-up the backend refuses, log no text either
+ * (review F4). A mark that cannot be read counts as one. Outside such a chat
+ * each keeps the message, as before.
+ *
+ * Through `runSession` on a real `WsHost` with a real ui.db Activity store
+ * and recording observability, and through the host's real socket handlers
+ * (session resume, and the live conversation with a keyless voice provider).
+ */
+import { afterEach, expect, test } from "bun:test";
+import type { SessionHistoryMessage } from "@schlessera/brain-ui-sdk";
+import {
+  BackendRequestError,
+  type AgentBackend,
+  type BackendCapabilities,
+} from "@schlessera/brain-ui-sdk/server";
+import type { HostWorkOutcome } from "../src/ws/turns.js";
+import { createUiDb } from "../src/db/client.js";
+import { createActivityStore } from "../src/activity/store.js";
+import { createActivityStream } from "../src/activity/stream.js";
+import { createStaticBackendRegistry } from "../src/agent/backend.js";
+import { createRecordingObservability } from "../src/observability/index.js";
+import type { WSContext } from "../src/ws/clients.js";
+import { createWsHandlers } from "../src/ws/connection.js";
+import { WsHost } from "../src/ws/host.js";
+import { handleChatMessage, runSession } from "../src/ws/run-session.js";
+import { createSessionCatalog } from "../src/ws/session-catalog.js";
+import { makeFakeBackend } from "./helpers/fake-backend.js";
+import { fakeLiveProvider, SILENCE } from "./helpers/live-conversation.js";
+import { testAuthorization, testPrincipal } from "./helpers/principal.js";
+import { until } from "../../../tests/helpers/until";
+
+/** Text a Gmail result carried, which the runtime's failure repeats. */
+const MARKER = "ODYSSEUSMAILMARKER28c4";
+const SESSION = "ithaca-failure-text";
+const MESSAGE = `The runtime could not start: the hall thread says ${MARKER}`;
+/** What the receipt keeps in such a chat: the failure's class, never its text. */
+const RECEIPT_REASON =
+  "The runtime reported an error (Error). Its text is not kept in a chat that holds Google data.";
+/** What it keeps when the failure's class is not one the host knows, or there is no error at all: no class. */
+const RECEIPT_FALLBACK =
+  "The runtime reported an error. Its text is not kept in a chat that holds Google data.";
+
+type Chat = "marked" | "unreadable" | "none";
+const CHATS: readonly Chat[] = ["marked", "unreadable", "none"];
+
+const cleanups: (() => void | Promise<void>)[] = [];
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+});
+
+interface HostOptions {
+  /** Serve a live conversation through the keyless voice provider. */
+  conversation?: boolean;
+  /** The backend's start; by default it rejects with `MESSAGE`. */
+  startTurn?: AgentBackend["startTurn"];
+  followUp?: AgentBackend["followUp"];
+  capabilities?: Partial<BackendCapabilities>;
+  getHistory?: (sessionId: string) => Promise<SessionHistoryMessage[]>;
+  turnTimeoutMs?: number;
+  /** Replaces the catalog's settlement, which a session resume awaits first. */
+  catalogSettled?: () => Promise<void>;
+}
+
+/** A host whose backend fails as `options` say, on a chat `SESSION` marked as `chat` says. */
+function chatHost(chat: Chat, options: HostOptions = {}) {
+  const db = createUiDb(":memory:"),
+    store = createActivityStore(db),
+    stream = createActivityStream(store),
+    observability = createRecordingObservability();
+  const live = fakeLiveProvider();
+  let entered = 0;
+  const start =
+    options.startTurn ??
+    (async () => {
+      throw new Error(MESSAGE);
+    });
+  const backend = makeFakeBackend({
+    id: "pi",
+    async startTurn(request) {
+      entered++;
+      return await start(request);
+    },
+    ...(options.followUp ? { followUp: options.followUp } : {}),
+    ...(options.capabilities ? { capabilities: options.capabilities } : {}),
+    ...(options.getHistory ? { getHistory: options.getHistory } : {}),
+  });
+  const catalog = createSessionCatalog(() => db);
+  catalog.persistSessionStub(SESSION, "Ithaca", "pi", "pi");
+  if (options.catalogSettled) catalog.settled = options.catalogSettled;
+  if (chat === "marked")
+    db.query(
+      "INSERT INTO google_chat_markers (session_id, account, marked_at) VALUES (?, ?, ?)",
+    ).run(SESSION, "odysseus@example.com", Date.parse("2026-07-12T09:05:00Z"));
+  if (chat === "unreadable")
+    db.run("ALTER TABLE google_chat_markers RENAME TO google_chat_markers_moved");
+  const host = new WsHost({
+    registry: createStaticBackendRegistry([backend], "pi"),
+    catalog,
+    activity: { store, stream, governanceDb: db },
+    observability,
+    ...(options.conversation ? { conversationProvider: live.provider } : {}),
+    ...(options.turnTimeoutMs !== undefined ? { turnTimeoutMs: options.turnTimeoutMs } : {}),
+  });
+  cleanups.push(async () => {
+    await host.close();
+    stream.close();
+    db.close();
+  });
+  return { host, observability, live, entered: () => entered };
+}
+
+/** One request through `runSession`, as host work: what its receipt settled first. */
+async function runWork(host: WsHost) {
+  const settled: { outcome: HostWorkOutcome; reason: string | undefined }[] = [];
+  await runSession(host, {
+    authorization: testAuthorization("odysseus"),
+    text: "Read Penelope's letter again.",
+    sessionId: SESSION,
+    attachments: [],
+    work: {
+      posture: "interactive",
+      started() {},
+      observe() {},
+      // As the live conversation's work does: the first settlement is the receipt's, and later ones change nothing.
+      settle(outcome, detail) {
+        if (settled.length === 0) settled.push({ outcome, reason: detail?.reason });
+      },
+    },
+  });
+  return settled;
+}
+
+/** The "turn failed" records' codes and `error` attributes. */
+function turnFailed(
+  observability: ReturnType<typeof createRecordingObservability>,
+): { code: unknown; error: unknown }[] {
+  return observability.logs
+    .find({ body: "turn failed" })
+    .map((record) => ({ code: record.attributes.code, error: record.attributes.error }));
+}
+
+/** Whether anything the host logged repeats the backend's text. */
+function loggedMarker(observability: ReturnType<typeof createRecordingObservability>): boolean {
+  return JSON.stringify(observability.logs.records()).includes(MARKER);
+}
+
+for (const chat of CHATS)
+  test(`a backend start that rejects in a ${chat} chat: the host log and the work receipt`, async () => {
+    const { host, observability, entered } = chatHost(chat);
+    const settled = await runWork(host);
+    expect(entered(), "FAILURE_TEXT_BACKEND_ENTERED").toBe(1);
+    const failed = observability.logs.find({ body: "turn failed" });
+    expect(
+      failed.map((record) => record.attributes.code),
+      `FAILURE_TEXT_LOG_KEEPS_CODE ${chat}`,
+    ).toEqual(["BACKEND_ERROR"]);
+    expect(
+      failed[0]!.attributes.error as string | undefined,
+      `FAILURE_TEXT_LOG_WITHHOLDS_TEXT ${chat}`,
+    ).toBe(chat === "none" ? MESSAGE : undefined);
+    expect(settled, `FAILURE_TEXT_RECEIPT_KEEPS_CLASS ${chat}`).toEqual([
+      { outcome: "error", reason: chat === "none" ? MESSAGE : RECEIPT_REASON },
+    ]);
+    expect(
+      JSON.stringify([observability.logs.records(), settled]).includes(MARKER),
+      `FAILURE_TEXT_KEEPS_NO_BACKEND_TEXT ${chat}`,
+    ).toBe(chat === "none");
+  });
+
+// Review F1: the host's time limit ends the turn, so the receipt keeps the host's reason; the backend's rejection that
+// unwinds it is still the backend's text, and the log withholds it because the chat holds Google data, whatever reason
+// the receipt keeps.
+for (const chat of CHATS)
+  test(`a backend start that rejects when the host's time limit ends it, in a ${chat} chat, logs no text there`, async () => {
+    const { host, observability, entered } = chatHost(chat, {
+      // Admission takes milliseconds; the backend is entered long before this.
+      turnTimeoutMs: 1_000,
+      async startTurn(request) {
+        await new Promise<void>((resolve) => {
+          if (request.signal?.aborted) resolve();
+          else request.signal?.addEventListener("abort", () => resolve(), { once: true });
+        });
+        throw new Error(MESSAGE);
+      },
+    });
+    const settled = await runWork(host);
+    expect(entered(), "TIMEOUT_BACKEND_ENTERED").toBe(1);
+    expect(observability.logs.find({ body: "turn timed out" }).length, "TIMEOUT_FIRED").toBe(1);
+    expect(settled, `TIMEOUT_RECEIPT_KEEPS_HOST_REASON ${chat}`).toEqual([
+      { outcome: "cancelled", reason: "Turn timed out" },
+    ]);
+    expect(turnFailed(observability), `TIMEOUT_LOG_WITHHOLDS_TEXT ${chat}`).toEqual([
+      { code: "BACKEND_ERROR", error: chat === "none" ? MESSAGE : undefined },
+    ]);
+    expect(loggedMarker(observability), `TIMEOUT_LOG_KEEPS_NO_BACKEND_TEXT ${chat}`).toBe(
+      chat === "none",
+    );
+  });
+
+// Review F2: an error's `name` is the backend's to set. Only a class from the host's fixed list is named.
+test("a rejection's class is named only from the host's fixed list, never from the error's own name", async () => {
+  const cases: { error: () => Error; reason: string; label: string }[] = [
+    {
+      label: "ERROR_NAME_IS_BACKEND_TEXT",
+      error: () => Object.assign(new Error("Nothing to see."), { name: `Mail${MARKER}` }),
+      reason: RECEIPT_FALLBACK,
+    },
+    {
+      label: "ERROR_NAME_PLATFORM_CLASS",
+      error: () => new TypeError(MESSAGE),
+      reason: RECEIPT_REASON.replace("(Error)", "(TypeError)"),
+    },
+    {
+      label: "ERROR_NAME_HOST_CLASS",
+      error: () => new BackendRequestError(MESSAGE),
+      reason: RECEIPT_REASON.replace("(Error)", "(BackendRequestError)"),
+    },
+    {
+      // A host class's name set to backend text is still the host's class.
+      label: "ERROR_NAME_HOST_CLASS_RENAMED",
+      error: () => Object.assign(new BackendRequestError(MESSAGE), { name: `Mail${MARKER}` }),
+      reason: RECEIPT_REASON.replace("(Error)", "(BackendRequestError)"),
+    },
+  ];
+  for (const { error, reason, label } of cases) {
+    const { host, observability } = chatHost("marked", {
+      async startTurn() {
+        throw error();
+      },
+    });
+    expect(await runWork(host), label).toEqual([{ outcome: "error", reason }]);
+    expect(loggedMarker(observability), `${label} LOG`).toBe(false);
+  }
+});
+
+/** One spoken request through the live conversation's real socket handlers: its receipts and what the voice provider received. */
+async function liveRequest(host: WsHost, live: ReturnType<typeof fakeLiveProvider>) {
+  const handlers = createWsHandlers(host, testPrincipal());
+  const sent: string[] = [];
+  const ws = { send: (data: string) => sent.push(data) } as WSContext;
+  const frames = (type: string): any[] =>
+    sent.map((text) => JSON.parse(text)).filter((frame) => frame.type === type);
+  const send = (frame: Record<string, unknown>) =>
+    handlers.onMessage(
+      {
+        data: JSON.stringify(
+          frame.type === "conversation_start"
+            ? { ...frame, disclosed: host.conversations!.profile(false) }
+            : frame,
+        ),
+      } as MessageEvent,
+      ws,
+    );
+  await handlers.onOpen(undefined as never, ws);
+  send({ type: "conversation_start", sessionId: SESSION });
+  await until(() => frames("conversation_opened").length === 1);
+  const opened = frames("conversation_opened")[0];
+  send({
+    type: "conversation_audio",
+    conversationId: opened.conversationId,
+    epoch: 1,
+    utteranceId: "u1",
+    sequence: 0,
+    rate: 16_000,
+    pcm: SILENCE,
+  });
+  await until(() => live.sessions[0]!.audio.length === 1);
+  live.sessions[0]!.emit({
+    kind: "input_fragment",
+    utteranceId: "u1",
+    sequence: 0,
+    text: "Read Penelope's letter again.",
+    finalization: "final",
+    certainty: "unknown",
+    origin: "user",
+  });
+  await until(() => frames("conversation_event").length === 1);
+  send({
+    type: "conversation_commit",
+    conversationId: opened.conversationId,
+    epoch: 1,
+    utteranceId: "u1",
+    requestId: "r1",
+    text: "Read Penelope's letter again.",
+  });
+  await until(() =>
+    frames("conversation_work").some(
+      (frame) => frame.state !== "queued" && frame.state !== "running",
+    ),
+  );
+  await until(() => live.sessions[0]!.returned.length === 1);
+  return {
+    receipts: frames("conversation_work"),
+    returned: live.sessions[0]!.returned.map(({ result }) => result),
+  };
+}
+
+// The live-conversation receipt, as its client sees it and as the voice provider receives the failed result.
+test("a live conversation's request whose backend start rejects in a marked chat keeps no backend text", async () => {
+  const { host, live } = chatHost("marked", { conversation: true });
+  const { receipts, returned } = await liveRequest(host, live);
+  expect(receipts.at(-1), "LIVE_RECEIPT_KEEPS_CLASS").toMatchObject({
+    state: "error",
+    reason: RECEIPT_REASON,
+  });
+  expect(returned, "LIVE_RESULT_KEEPS_CLASS").toEqual([
+    { outcome: "error", facts: RECEIPT_REASON, delivery: "quiet" },
+  ]);
+  expect(
+    JSON.stringify([receipts, returned]).includes(MARKER),
+    "LIVE_RECEIPT_KEEPS_NO_BACKEND_TEXT",
+  ).toBe(false);
+});
+
+// Review F2, as the voice provider receives it.
+test("a live conversation's rejection whose error names itself with backend text keeps no class", async () => {
+  const { host, live } = chatHost("marked", {
+    conversation: true,
+    async startTurn() {
+      throw Object.assign(new Error("Nothing to see."), { name: `Mail${MARKER}` });
+    },
+  });
+  const { receipts, returned } = await liveRequest(host, live);
+  expect(receipts.at(-1), "LIVE_ERROR_NAME_RECEIPT_FALLBACK").toMatchObject({
+    state: "error",
+    reason: RECEIPT_FALLBACK,
+  });
+  expect(returned, "LIVE_ERROR_NAME_RESULT_FALLBACK").toEqual([
+    { outcome: "error", facts: RECEIPT_FALLBACK, delivery: "quiet" },
+  ]);
+});
+
+// Review F5: a backend that emits only an error frame and resolves has no result; the receipt is an error, and its
+// reason is the frame's text only outside a chat that holds Google data. The error frame itself still reaches the
+// owner's own client.
+for (const chat of CHATS)
+  test(`a live conversation's turn that ends on only an error frame, in a ${chat} chat`, async () => {
+    const { host, live } = chatHost(chat, {
+      conversation: true,
+      async startTurn(request) {
+        request.bridge.emit({ type: "error", code: "agent_error", message: MESSAGE });
+      },
+    });
+    const { receipts, returned } = await liveRequest(host, live);
+    const reason = chat === "none" ? MESSAGE : RECEIPT_FALLBACK;
+    expect(receipts.at(-1), `ERROR_FRAME_RECEIPT ${chat}`).toMatchObject({
+      state: "error",
+      reason,
+    });
+    expect(returned, `ERROR_FRAME_RESULT ${chat}`).toEqual([
+      { outcome: "error", facts: reason, delivery: "quiet" },
+    ]);
+    expect(
+      JSON.stringify([receipts, returned]).includes(MARKER),
+      `ERROR_FRAME_KEEPS_NO_BACKEND_TEXT ${chat}`,
+    ).toBe(chat === "none");
+  });
+
+// Review F4: a resumed chat whose history cannot be read, or which cannot be looked up, logs the failure without its
+// text in a chat that holds Google data. The client is told the host's own words either way.
+for (const chat of CHATS)
+  for (const failing of ["history", "lookup"] as const)
+    test(`a session resume whose ${failing} read fails, in a ${chat} chat, logs no text there`, async () => {
+      const { host, observability } = chatHost(
+        chat,
+        failing === "history"
+          ? {
+              async getHistory() {
+                throw new Error(MESSAGE);
+              },
+            }
+          : { catalogSettled: async () => Promise.reject(new Error(MESSAGE)) },
+      );
+      const handlers = createWsHandlers(host, testPrincipal());
+      const sent: string[] = [];
+      const ws = { send: (data: string) => sent.push(data) } as WSContext;
+      await handlers.onOpen(undefined as never, ws);
+      handlers.onMessage(
+        { data: JSON.stringify({ type: "session_resume", sessionId: SESSION }) } as MessageEvent,
+        ws,
+      );
+      await until(() => turnFailed(observability).length === 1);
+      const text = chat === "none" ? MESSAGE : undefined;
+      expect(turnFailed(observability), `RESUME_TURN_FAILED_LOG ${failing} ${chat}`).toEqual([
+        { code: "SESSION_LOAD_ERROR", error: text },
+      ]);
+      expect(
+        observability.logs
+          .find({ body: "session resume" })
+          .map((record): { outcome: unknown; error: unknown } => ({
+            outcome: record.attributes.outcome,
+            error: record.attributes.error,
+          })),
+        `RESUME_LOG ${failing} ${chat}`,
+      ).toEqual([{ outcome: "error", error: text }]);
+      expect(
+        loggedMarker(observability),
+        `RESUME_LOG_KEEPS_NO_BACKEND_TEXT ${failing} ${chat}`,
+      ).toBe(chat === "none");
+      expect(
+        sent.join("\n").includes(MARKER),
+        `RESUME_CLIENT_TOLD_NO_TEXT ${failing} ${chat}`,
+      ).toBe(false);
+    });
+
+// Review F4: a follow-up the backend refuses while its turn runs is logged without the refusal's text in a chat that
+// holds Google data.
+for (const chat of CHATS)
+  test(`a follow-up the backend refuses, in a ${chat} chat, logs no text there`, async () => {
+    let release: (() => void) | undefined;
+    const { host, observability } = chatHost(chat, {
+      capabilities: { followUp: true },
+      async startTurn() {
+        await new Promise<void>((resolve) => (release = resolve));
+      },
+      async followUp() {
+        throw new Error(MESSAGE);
+      },
+    });
+    cleanups.push(() => release?.());
+    const authorization = testAuthorization("odysseus");
+    const first = runSession(host, {
+      authorization,
+      text: "Read Penelope's letter again.",
+      sessionId: SESSION,
+      attachments: [],
+    });
+    await until(() => host.coordinator.bySession.get(SESSION)?.backendStarted === true);
+    // A message to the running session, as a client's chat_message hands it over.
+    await handleChatMessage(host, { send: () => {} } as unknown as WSContext, {
+      authorization,
+      text: "And the suitors' replies?",
+      sessionId: SESSION,
+      attachments: [],
+    });
+    await until(() => turnFailed(observability).length === 1);
+    expect(turnFailed(observability), `FOLLOWUP_LOG ${chat}`).toEqual([
+      { code: "FOLLOWUP_FAILED", error: chat === "none" ? MESSAGE : undefined },
+    ]);
+    expect(loggedMarker(observability), `FOLLOWUP_LOG_KEEPS_NO_BACKEND_TEXT ${chat}`).toBe(
+      chat === "none",
+    );
+    release?.();
+    await first;
+  });
