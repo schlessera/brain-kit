@@ -36,7 +36,7 @@ import {
   type AwaitableActionNotifier,
 } from "../inbox/notify-writes.js";
 import { digestRetentionFloor } from "./digest.js";
-import { runActivityQuery } from "./query.js";
+import { callerActivityViewer, runActivityQuery, type ActivityQueryCaller } from "./query.js";
 import { createSettingsWrites, type SettingsWrites } from "../db/settings-writes.js";
 import {
   createRuntimeStatus,
@@ -71,8 +71,12 @@ export interface ActivityRuntime {
     /** Retain the last launch refused for private state (#4301); the durable write is off the launch path. */
     recordPrivateStateExposure(exposure: PrivateStateExposure): void;
   };
-  /** The agent-facing read seam (bridge.queryActivity). */
-  query(query: ActivityQuery): ActivityQueryResult;
+  /**
+   * The agent-facing read seam (bridge.queryActivity): what the calling turn's
+   * principal may read, and nothing for a principal that is unknown or no
+   * longer usable (#5942).
+   */
+  query(query: ActivityQuery, caller: ActivityQueryCaller): ActivityQueryResult;
   /**
    * The governance-event writer (#1651), for the turn recorders. Throws on an
    * invalid event. With a write worker the row commits there (#2850); the
@@ -365,7 +369,8 @@ export function createActivityRuntime(
         };
       },
     },
-    query: (query) => runActivityQuery(db, store, query, notifier),
+    query: (query, caller) =>
+      runActivityQuery(db, store, query, callerActivityViewer(db, caller), notifier),
     governance: (input) =>
       governanceWrites.record(input).then(
         () => {},

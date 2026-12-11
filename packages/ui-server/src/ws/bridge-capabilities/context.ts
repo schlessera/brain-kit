@@ -21,6 +21,7 @@ import {
 import type { TurnRecorder } from "../../activity/recorder.js";
 import type { RunningTurn } from "../turns.js";
 import type { WsHost } from "../host.js";
+import { hostActivityViewer } from "../activity-viewer.js";
 import { createEffectiveSafety } from "../../governance/effective-safety.js";
 
 /** What one turn's bridge is built from, besides its host and turn (#2516). */
@@ -137,8 +138,14 @@ export interface BridgeContext {
   readonly recorder: TurnRecorder | undefined;
   readonly mainModel: MainModelBinding | undefined;
   readonly workerProfile: WorkerProfileBinding | undefined;
-  /** Read when the bridge is built, like the identity above. */
-  readonly queryActivity: NonNullable<WsHost["activity"]>["query"] | undefined;
+  /**
+   * Read when the bridge is built, like the identity above. It reads what the
+   * turn's principal may read, through the reader the Activity stream builds
+   * for a connection of that principal (#5942).
+   */
+  readonly queryActivity:
+    | ((query: import("@schlessera/brain-ui-sdk/server").ActivityQuery) => Record<string, unknown>)
+    | undefined;
   /** This bridge's announced session identity must commit before its first approval snapshot. */
   readonly sessionBinding: { pending?: Promise<void>; failed: boolean };
   /** The turn's own authority: its identity, authorization and principal are current. */
@@ -173,6 +180,7 @@ export function createBridgeContext(
   const { backendId, recorder, mainModel, workerProfile, providerMasks } = options;
   const turnId = turn.turnId;
   const principalId = turn.principalId;
+  const activityQuery = host.activity?.query;
   const authorization = turn.authorization;
   const signal = turn.abortController.signal;
   const work = turn.work;
@@ -315,7 +323,13 @@ export function createBridgeContext(
     recorder,
     mainModel,
     workerProfile,
-    queryActivity: host.activity?.query,
+    queryActivity: activityQuery
+      ? (query) =>
+          activityQuery(query, {
+            principalId,
+            viewer: (principal) => hostActivityViewer(host, principal),
+          })
+      : undefined,
     sessionBinding: { failed: false },
     principalIsAuthorized,
     recordingAvailable,

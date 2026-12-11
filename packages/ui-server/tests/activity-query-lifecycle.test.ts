@@ -5,7 +5,7 @@ import { createActivityStore } from "../src/activity/store.js";
 import { createTurnLifecycle } from "../src/activity/turn-lifecycle.js";
 import { runActivityQuery } from "../src/activity/query.js";
 import { createActivityRoutes } from "../src/routes/activity.js";
-import { asOwner, hostOwnerRule } from "./helpers/activity-viewer.js";
+import { asOwner, everyRun, hostOwnerRule } from "./helpers/activity-viewer.js";
 
 test("query_activity never serializes current or pre-existing lifecycle diagnostics to the provider", async () => {
   const db = createUiDb(":memory:");
@@ -58,7 +58,8 @@ test("query_activity never serializes current or pre-existing lifecycle diagnost
             behavior: "deny" as const,
             message: "Ithaca permission unavailable",
           }),
-          queryActivity: (query) => Promise.resolve(runActivityQuery(db, store, query)),
+          queryActivity: (query) =>
+            Promise.resolve(runActivityQuery(db, store, query, everyRun("odysseus"))),
         },
       );
     const assertProvider = (text: string) => {

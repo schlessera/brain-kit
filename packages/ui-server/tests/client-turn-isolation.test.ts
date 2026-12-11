@@ -114,8 +114,8 @@ for (const stage of ["lifecycle-only", "snapshot", "pruned"] as const) {
         });
       const read = () =>
         JSON.stringify([
-          runActivityQuery(db, store, { scope: "run", runId: "turn-ithaca" }),
-          runActivityQuery(db, store, { scope: "recent" }),
+          runActivityQuery(db, store, { scope: "run", runId: "turn-ithaca" }, everyRun("odysseus")),
+          runActivityQuery(db, store, { scope: "recent" }, everyRun("odysseus")),
         ]);
       const before = read();
       expect(store.writeClientReceipt!("turn-ithaca", "odysseus", timing)).toBe(true);

@@ -130,7 +130,8 @@ test("previous activity schemas parse journal clocks and index/release receipts 
       "PREVIOUS_PARSER_ACCEPTS_LIFECYCLE_DELTA",
     ).toBe(true);
     const modelText = await handleQueryActivity({ scope: "run", runId: turnId }, {
-      queryActivity: (query: ActivityQuery) => runActivityQuery(db, store, query),
+      queryActivity: (query: ActivityQuery) =>
+        runActivityQuery(db, store, query, everyRun("odysseus")),
     } as never);
     expect(modelText, "HOST_RECEIPT_SPANS_STAY_OUT_OF_PROVIDER_CONTEXT").not.toContain(
       "Index update",

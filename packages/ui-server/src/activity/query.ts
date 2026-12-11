@@ -8,11 +8,27 @@
  * stderr tails, subagent transcript excerpts) are DATA, not instructions —
  * the tool layer labels them as such before they reach a model.
  * Host lifecycle envelopes are UI diagnostics and never enter this result.
+ *
+ * Every scope reads only what its reader may read (#5942), by the rule the
+ * Activity stream and REST reads follow (#5933, `activityViewer`,
+ * `packages/ui-server/src/activity/audience.ts`): a run reaches its account,
+ * and host material (a run with no principal or a system principal's) and the
+ * host-wide aggregates reach the host's owner only. Lists choose their rows
+ * before their limit. Whatever a reader may not read is answered as if it were
+ * never recorded.
  */
 import type { Database } from "bun:sqlite";
 import type { ActivityQuery, ActivityQueryResult } from "@schlessera/brain-ui-sdk/server";
 
+import { isUsablePrincipal, resolvePrincipal, type Principal } from "../db/principals.js";
 import { queryRoadblockReport } from "../governance/roadblock-report.js";
+import {
+  runPrincipalOf,
+  visiblePrincipals,
+  visibleRows,
+  type ActivityViewer,
+  type RunPrincipal,
+} from "./audience.js";
 import { latestActivityDigest } from "./digest.js";
 import type { ActivityNotifier } from "./notify.js";
 import {
@@ -23,36 +39,83 @@ import {
   type SpanRow,
 } from "./store.js";
 
+/**
+ * The turn that calls `query_activity` (#5942): the principal that started
+ * it, and the reader a principal is on the host, the one the Activity stream
+ * reads through (`hostActivityViewer`, `packages/ui-server/src/ws/activity-viewer.ts`).
+ */
+export interface ActivityQueryCaller {
+  readonly principalId: string;
+  viewer(principal: Principal): ActivityViewer;
+}
+
+/**
+ * The reader a turn's `query_activity` reads through (#5942): the caller's
+ * reader for its principal's current row. A principal the host does not know,
+ * one revoked or expired, or a row that cannot be read reads nothing, so every
+ * scope answers as it does when nothing is recorded.
+ */
+export function callerActivityViewer(
+  db: Database,
+  caller: ActivityQueryCaller,
+  now = Date.now(),
+): ActivityViewer {
+  try {
+    const principal = resolvePrincipal(db, caller.principalId);
+    if (principal && isUsablePrincipal(principal, now)) return caller.viewer(principal);
+  } catch {
+    // An unreadable row proves no principal: the caller reads nothing.
+  }
+  return { principalId: caller.principalId, sees: () => false };
+}
+
+/** A run nobody started: whoever sees it is the host's owner (#5933). */
+const HOST_MATERIAL: RunPrincipal = { principalId: null, kind: null };
+
 export function runActivityQuery(
   db: Database,
   store: AwaitableActivityStore,
   query: ActivityQuery,
+  viewer: ActivityViewer,
   notifier?: ActivityNotifier,
 ): ActivityQueryResult {
   const limit = Math.min(Math.max(query.limit ?? 20, 1), 100);
   const hoursBack = Math.min(Math.max(query.hoursBack ?? 24, 1), 24 * 90);
   const since = Date.now() - hoursBack * 60 * 60 * 1000;
+  /** Whether the reader may read run `runId`: its root's principal's, else its turn's. */
+  const sees = (runId: string) => viewer.sees(runPrincipalOf(store, runId));
+  const running = () =>
+    store
+      .openRootSpans()
+      .filter((span) => sees(span.runId))
+      .map(liveSummary);
 
   switch (query.scope) {
     case "roadblocks":
-      return queryRoadblockReport(db, query);
+      // Each episode is its turn's run's; one no turn names is host material.
+      return queryRoadblockReport(db, query, Date.now(), (turnId) =>
+        turnId === null ? viewer.sees(HOST_MATERIAL) : sees(turnId),
+      );
     case "running": {
       return {
-        running: store.openRootSpans().map(liveSummary),
+        running: running(),
       };
     }
 
     case "recent": {
+      // Chosen before the limit, so another account's runs never crowd the reader's out.
+      const visible = visibleRows("principal_id", visiblePrincipals(viewer, store, "rollups"));
       const rows = (
         db
           .query(
-            "SELECT * FROM activity_run_rollups WHERE started_at >= ? ORDER BY started_at DESC LIMIT ?",
+            `SELECT * FROM activity_run_rollups WHERE started_at >= ? AND ${visible.sql}
+             ORDER BY started_at DESC LIMIT ?`,
           )
-          .all(since, limit) as RunRollupDbRow[]
+          .all(since, ...visible.params, limit) as RunRollupDbRow[]
       ).map(rowToRunRollup);
       return {
         windowHours: hoursBack,
-        running: store.openRootSpans().map(liveSummary),
+        running: running(),
         finished: rows.map((r) => ({
           runId: r.runId,
           origin: r.origin,
@@ -78,8 +141,14 @@ export function runActivityQuery(
 
     case "run": {
       if (!query.runId) return { error: "scope 'run' needs runId" };
-      const lifecycle = store.lifecycle(query.runId) ?? undefined;
-      const snapshot = store.snapshotRun(query.runId);
+      // A run this reader may not read is answered as one nobody recorded. Its
+      // rows are its root's principal's, its lifecycle its turn's (#5933).
+      const unknown = { error: `unknown run ${query.runId}` };
+      const runShown = sees(query.runId);
+      const lifecycleShown = sees(`lifecycle:${query.runId}`);
+      if (!runShown && !lifecycleShown) return unknown;
+      const lifecycle = lifecycleShown ? (store.lifecycle(query.runId) ?? undefined) : undefined;
+      const snapshot = runShown ? store.snapshotRun(query.runId) : null;
       if (snapshot) {
         // The cost facts live on the rollup, not the spans — attach them here
         // the same way the REST detail route does, so the agent sees the
@@ -118,10 +187,12 @@ export function runActivityQuery(
             })),
         };
       }
-      const row = db
-        .query("SELECT * FROM activity_run_rollups WHERE run_id = ?")
-        .get(query.runId) as RunRollupDbRow | null;
-      if (!row) return lifecycle ? { runId: query.runId } : { error: `unknown run ${query.runId}` };
+      const row = runShown
+        ? (db
+            .query("SELECT * FROM activity_run_rollups WHERE run_id = ?")
+            .get(query.runId) as RunRollupDbRow | null)
+        : null;
+      if (!row) return lifecycle ? { runId: query.runId } : unknown;
       const rollup = rowToRunRollup(row);
       return {
         runId: query.runId,
@@ -145,12 +216,15 @@ export function runActivityQuery(
     }
 
     case "rollups": {
+      // The sums count only the runs this reader may read; the stored digest
+      // counts every run on the host, so its time is the host owner's (#5933).
+      const visible = visibleRows("principal_id", visiblePrincipals(viewer, store, "rollups"));
       const rows = (
         db
-          .query("SELECT * FROM activity_run_rollups WHERE started_at >= ?")
-          .all(since) as RunRollupDbRow[]
+          .query(`SELECT * FROM activity_run_rollups WHERE started_at >= ? AND ${visible.sql}`)
+          .all(since, ...visible.params) as RunRollupDbRow[]
       ).map(rowToRunRollup);
-      const digest = latestActivityDigest(db);
+      const digest = viewer.sees(HOST_MATERIAL) ? latestActivityDigest(db) : null;
       const summary = summarizeRollups(rows);
       return {
         windowHours: hoursBack,
@@ -170,6 +244,9 @@ export function runActivityQuery(
     case "inbox": {
       // The unacknowledged notification inbox — the same list the UI shows.
       if (!notifier) return { error: "inbox unavailable" };
+      // Its intents name no principal and are acknowledged once for every
+      // reader: the host owner's alone (#5933). Anyone else reads it empty.
+      if (!viewer.sees(HOST_MATERIAL)) return { intents: [] };
       return {
         intents: notifier.inbox(limit).map((i) => ({
           kind: i.kind,

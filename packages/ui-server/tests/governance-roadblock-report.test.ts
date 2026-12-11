@@ -8,6 +8,7 @@ import { createTurnContext } from "../../ui-backend-pi/src/turn-context";
 import { createPrincipal } from "../src/db/principals";
 import { createActivityStore } from "../src/activity/store";
 import { runActivityQuery } from "../src/activity/query";
+import { everyRun } from "./helpers/activity-viewer";
 import { recordTurnRoadblocks, type TurnTrace } from "../src/governance/roadblocks";
 import { recordGovernanceEvent, type GovernanceEventPayload } from "../src/governance/events";
 import { httpContractApp, type HttpContractApp } from "./helpers/http-contract-app";
@@ -222,7 +223,8 @@ test("query_activity roadblocks forwards validated inputs and returns exactly th
           behavior: "deny",
           message: "No write permission in report fixture",
         }),
-        queryActivity: async (query) => runActivityQuery(t.app.db, store, query),
+        queryActivity: async (query) =>
+          runActivityQuery(t.app.db, store, query, everyRun("odysseus")),
       },
     );
     expect(JSON.parse(wrapped.split("\n").slice(2, -1).join("\n"))).toEqual(expected);
@@ -401,7 +403,8 @@ test("both backend tools accept the roadblocks scope and preserve the HTTP repor
         behavior: "deny",
         message: "No write permission in report fixture",
       }),
-      queryActivity: async (query) => runActivityQuery(t.app.db, store, query),
+      queryActivity: async (query) =>
+        runActivityQuery(t.app.db, store, query, everyRun("odysseus")),
     };
     const claude = createActivityQueryTool(bridge.queryActivity!);
     const claudeResult = await claude.handler(
@@ -487,7 +490,8 @@ test("abandoned filter runs before mixed-signature aggregation and matches HTTP 
         {
           emit: () => {},
           requestPermission: async () => ({ behavior: "deny", message: "read only" }),
-          queryActivity: async (query) => runActivityQuery(t.app.db, store, query),
+          queryActivity: async (query) =>
+            runActivityQuery(t.app.db, store, query, everyRun("odysseus")),
         },
       );
       expect(JSON.parse(wrapped.split("\n").slice(2, -1).join("\n"))).toEqual(http);
@@ -538,7 +542,12 @@ test("abandoned filter runs before mixed-signature aggregation and matches HTTP 
       QUERY_ACTIVITY_INPUT_SCHEMA.safeParse({ scope: "roadblocks", remedy: "other" }).success,
     ).toBe(false);
     expect(() =>
-      runActivityQuery(t.app.db, store, { scope: "roadblocks", remedy: "other" } as never),
+      runActivityQuery(
+        t.app.db,
+        store,
+        { scope: "roadblocks", remedy: "other" } as never,
+        everyRun("odysseus"),
+      ),
     ).toThrow();
   });
 });

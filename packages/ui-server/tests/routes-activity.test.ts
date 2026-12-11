@@ -14,7 +14,7 @@ import { createSessionRoutes } from "../src/routes/sessions";
 import { createStaticBackendRegistry } from "../src/agent/backend";
 import { setSetting } from "../src/db/settings";
 import { makeFakeBackend } from "./helpers/fake-backend";
-import { asOwner, hostOwnerRule } from "./helpers/activity-viewer.js";
+import { asOwner, everyRun, hostOwnerRule, ROUTE_OWNER } from "./helpers/activity-viewer.js";
 
 function seeded(): { db: ReturnType<typeof createUiDb>; store: ActivityStore } {
   const db = createUiDb(":memory:");
@@ -432,16 +432,26 @@ describe("activity aggregation: effective cost + unpriced counts (U5)", () => {
         expect(group.effectiveCostUsd).toBe(0); // sum of knowns is empty
         expect(group.unpricedRuns).toBe(1); // the run is unknown, never free
       }
-      const run = runActivityQuery(db, store, { scope: "run", runId: "cron-unknown" }) as any;
+      const run = runActivityQuery(
+        db,
+        store,
+        { scope: "run", runId: "cron-unknown" },
+        everyRun(ROUTE_OWNER),
+      ) as any;
       expect(run.billingMode).toBeNull();
       expect(run.effectiveCostUsd).toBeNull();
       expect(run.pricingEstimate).toBeNull();
       expect(run.costUsd).toBeCloseTo(0.3, 10);
-      const recent = runActivityQuery(db, store, { scope: "recent" }) as any;
+      const recent = runActivityQuery(db, store, { scope: "recent" }, everyRun(ROUTE_OWNER)) as any;
       expect(recent.finished).toHaveLength(1);
       expect(recent.finished[0].billingMode).toBeNull();
       expect(recent.finished[0].effectiveCostUsd).toBeNull();
-      const summary = runActivityQuery(db, store, { scope: "rollups" }) as any;
+      const summary = runActivityQuery(
+        db,
+        store,
+        { scope: "rollups" },
+        everyRun(ROUTE_OWNER),
+      ) as any;
       expect(summary.runs).toBe(1);
       expect(summary.costUsd).toBeCloseTo(0.3, 10);
       expect(summary.effectiveCostUsd).toBe(0);
@@ -470,10 +480,12 @@ describe("activity aggregation: effective cost + unpriced counts (U5)", () => {
 
     // Finished, NOT pruned — the common case, which previously dropped the
     // triple entirely. Explicit values, mirroring the REST detail route.
-    const priced = runActivityQuery(db, store, { scope: "run", runId: "api-1" }) as Record<
-      string,
-      unknown
-    >;
+    const priced = runActivityQuery(
+      db,
+      store,
+      { scope: "run", runId: "api-1" },
+      everyRun(ROUTE_OWNER),
+    ) as Record<string, unknown>;
     expect(priced.effectiveCostUsd).toBeCloseTo(0.3, 10);
     expect(priced.billingMode).toBe("api");
     expect(priced.pricingEstimate).toBe(false);
@@ -481,7 +493,12 @@ describe("activity aggregation: effective cost + unpriced counts (U5)", () => {
     expect(Array.isArray(priced.spans)).toBe(true);
 
     // Unknown effective cost stays an explicit null, never omitted.
-    const unknown = runActivityQuery(db, store, { scope: "run", runId: "api-null" });
+    const unknown = runActivityQuery(
+      db,
+      store,
+      { scope: "run", runId: "api-null" },
+      everyRun(ROUTE_OWNER),
+    );
     expect(JSON.stringify(unknown)).toContain('"effectiveCostUsd":null');
     expect(JSON.stringify(unknown)).toContain('"billingMode":"api"');
 
@@ -494,16 +511,20 @@ describe("activity aggregation: effective cost + unpriced counts (U5)", () => {
       origin: "session",
       sessionId: "sess-1",
     });
-    const live = runActivityQuery(db, store, { scope: "run", runId: "live-1" }) as Record<
-      string,
-      unknown
-    >;
+    const live = runActivityQuery(
+      db,
+      store,
+      { scope: "run", runId: "live-1" },
+      everyRun(ROUTE_OWNER),
+    ) as Record<string, unknown>;
     expect(live.effectiveCostUsd).toBeNull();
     expect(live.billingMode).toBeNull();
     expect(Array.isArray(live.spans)).toBe(true);
 
     // The never-existed error path is untouched.
-    expect(runActivityQuery(db, store, { scope: "run", runId: "nope" })).toEqual({
+    expect(
+      runActivityQuery(db, store, { scope: "run", runId: "nope" }, everyRun(ROUTE_OWNER)),
+    ).toEqual({
       error: "unknown run nope",
     });
     db.close();
@@ -512,7 +533,7 @@ describe("activity aggregation: effective cost + unpriced counts (U5)", () => {
   test("query_activity scopes emit explicit nulls and the aggregate pair (AE3)", () => {
     const { db, store } = seededPriced();
 
-    const recent = runActivityQuery(db, store, { scope: "recent" }) as {
+    const recent = runActivityQuery(db, store, { scope: "recent" }, everyRun(ROUTE_OWNER)) as {
       finished: Array<Record<string, unknown>>;
     };
     const priced = recent.finished.find((r) => r.runId === "api-1")!;
@@ -525,7 +546,12 @@ describe("activity aggregation: effective cost + unpriced counts (U5)", () => {
     expect(JSON.stringify(unknown)).toContain('"effectiveCostUsd":null');
     expect(JSON.stringify(unknown)).toContain('"pricingEstimate":null');
 
-    const rollups = runActivityQuery(db, store, { scope: "rollups" }) as Record<string, unknown>;
+    const rollups = runActivityQuery(
+      db,
+      store,
+      { scope: "rollups" },
+      everyRun(ROUTE_OWNER),
+    ) as Record<string, unknown>;
     expect(rollups.effectiveCostUsd).toBeCloseTo(0.3, 10);
     expect(rollups.unpricedRuns).toBe(2);
     // This scope and the runtime stats channel share one fold
@@ -541,7 +567,12 @@ describe("activity aggregation: effective cost + unpriced counts (U5)", () => {
       hardCeilingMs: 0,
       now: Date.now() + 1000,
     });
-    const run = runActivityQuery(db, store, { scope: "run", runId: "api-null" }) as {
+    const run = runActivityQuery(
+      db,
+      store,
+      { scope: "run", runId: "api-null" },
+      everyRun(ROUTE_OWNER),
+    ) as {
       rollup: Record<string, unknown>;
     };
     expect(JSON.stringify(run.rollup)).toContain('"effectiveCostUsd":null');
@@ -569,7 +600,13 @@ describe("activity query inbox scope", () => {
     store.endSpan("cron-2:root", { outcome: "error", reason: "boom" });
     notifier.tick();
 
-    const result = runActivityQuery(db, store, { scope: "inbox" }, notifier) as {
+    const result = runActivityQuery(
+      db,
+      store,
+      { scope: "inbox" },
+      everyRun(ROUTE_OWNER),
+      notifier,
+    ) as {
       intents: Array<Record<string, unknown>>;
     };
     expect(result.intents).toHaveLength(1);
@@ -583,7 +620,13 @@ describe("activity query inbox scope", () => {
 
     // Acknowledged intents leave the inbox view.
     notifier.acknowledgeAll();
-    const after = runActivityQuery(db, store, { scope: "inbox" }, notifier) as {
+    const after = runActivityQuery(
+      db,
+      store,
+      { scope: "inbox" },
+      everyRun(ROUTE_OWNER),
+      notifier,
+    ) as {
       intents: unknown[];
     };
     expect(after.intents).toHaveLength(0);
@@ -592,7 +635,7 @@ describe("activity query inbox scope", () => {
 
   test("without a notifier the scope degrades to an explicit error", () => {
     const { db, store } = seeded();
-    expect(runActivityQuery(db, store, { scope: "inbox" })).toEqual({
+    expect(runActivityQuery(db, store, { scope: "inbox" }, everyRun(ROUTE_OWNER))).toEqual({
       error: "inbox unavailable",
     });
     db.close();

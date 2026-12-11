@@ -33,14 +33,32 @@ interface RoadblockGroup {
   exampleTurnIds: string[];
 }
 
-/** The same retained, host-local report serves HTTP and the agent activity bridge. */
+/**
+ * The same retained, host-local report serves HTTP and the agent activity
+ * bridge. With `visible`, only the episodes of turns it admits are folded,
+ * before any ranking or total: the bridge passes its reader's (#5942).
+ */
 export function queryRoadblockReport(
   db: Database,
   input: z.input<typeof ROADBLOCK_REPORT_QUERY>,
   now = Date.now(),
+  visible?: (turnId: string | null) => boolean,
 ) {
   const { hoursBack, limit, remedy } = ROADBLOCK_REPORT_QUERY.parse(input);
   const since = now - hoursBack * 3_600_000;
+  // Decided before the fold, which keeps its statement open while it reads.
+  const admitted = visible
+    ? new Set(
+        (
+          db
+            .query(`SELECT DISTINCT turn_id FROM governance_events
+              WHERE kind = 'roadblock' AND at >= ? AND at <= ?`)
+            .all(since, now) as { turn_id: string | null }[]
+        )
+          .map((row) => row.turn_id)
+          .filter((turnId) => visible(turnId)),
+      )
+    : null;
   const groups = new Map<string, RoadblockGroup>();
   let episodes = 0;
   let unavailableEpisodes = 0;
@@ -58,6 +76,7 @@ export function queryRoadblockReport(
     .iterate(since, now);
   for (const raw of rows) {
     const row = rowSchema.parse(raw);
+    if (admitted && !admitted.has(row.turn_id)) continue;
     if (row.schema_version !== GOVERNANCE_EVENT_SCHEMAS.roadblock.version) {
       unavailableEpisodes++;
       continue;

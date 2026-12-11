@@ -57,9 +57,10 @@ export interface ActivityRuntime {
   stream: ActivityStream;
   /** Push bindings invalidated through the same principal-revocation boundary. */
   pushSender?: Pick<AwaitablePushSender, "unbindPrincipal">;
-  /** Read seam for the agent-facing query tool (bridge.queryActivity). */
+  /** Read seam for the agent-facing query tool (bridge.queryActivity): what `caller` may read (#5942). */
   query?: (
     query: import("@schlessera/brain-ui-sdk/server").ActivityQuery,
+    caller: import("../activity/query.js").ActivityQueryCaller,
   ) => Record<string, unknown>;
   /** Where each turn's runtime report and auth failures are kept for /api/status. */
   runtime?: Pick<RuntimeStatus, "observe" | "authFailure"> &
