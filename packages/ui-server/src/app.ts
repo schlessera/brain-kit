@@ -1227,11 +1227,17 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         options.conversationProviders ??
         (options.conversationProvider ? [options.conversationProvider] : []),
     });
+    // The epoch is this host instance's id: its lease (#5604) and every row its start must not let another
+    // host's start settle or drop carry it.
+    const googleEpoch = crypto.randomUUID();
     const activity = createActivityRuntime(db, {
       settingsWrites,
       log: observability.logger("activity"),
       pricing,
       writer,
+      // Each turn's safety collection names this host (#5604 item 65): the allowance policy trigger compares its
+      // policy hash only with the last one this host recorded (migration 119).
+      hostEpoch: googleEpoch,
       pricingConfig: {
         brainPath: config.brainPath,
         enabled: config.pricing.enabled,
@@ -1712,9 +1718,6 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     // account and never the owner of the host's Google credential. The
     // session's G6 taint commits before any content view reaches a turn, and a
     // record that is not made withholds it; a structured view records nothing.
-    // The epoch is this host instance's id: its lease (#5604) and every row its start must not let another
-    // host's start settle or drop carry it.
-    const googleEpoch = crypto.randomUUID();
     const googleState = createGoogleStateWrites(db, writer, googleEpoch);
     const googleAllowances = createGoogleAllowances(db, writer);
     const googleReadGrants = createGoogleReadGrants(

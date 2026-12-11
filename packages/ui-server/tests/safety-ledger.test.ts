@@ -190,12 +190,12 @@ test("real upgrade classifies old sessions both with and without first-taint row
       .query("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'safety_%'")
       .all() as { name: string }[];
     for (const { name } of tables) f.db.exec(`DROP TABLE ${name}`);
-    // 085, 089 and 104 extend the safety tables 081 recreates, so they replay
-    // with them; 089's column on dialogue_owners goes too.
+    // 085, 089, 104 and 119 extend the safety tables 081 recreates, so they
+    // replay with them; 089's column on dialogue_owners goes too.
     f.db.exec("ALTER TABLE dialogue_owners DROP COLUMN principal_account");
     f.db
       .query(
-        "DELETE FROM _migrations WHERE filename IN ('081_session_safety.sql','085_safety_recording_containment.sql','089_safety_durable_account.sql','104_safety_tool_reuse.sql')",
+        "DELETE FROM _migrations WHERE filename IN ('081_session_safety.sql','085_safety_recording_containment.sql','089_safety_durable_account.sql','104_safety_tool_reuse.sql','119_google_allowance_policy_hosts.sql')",
       )
       .run();
     f.db.exec(
