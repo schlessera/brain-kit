@@ -590,7 +590,11 @@ ancestor linked, changed or owned by another user, passes the check, as no
 worker reaches the home, while the launches that hold it refuse on their
 own; or, additively since #5612 item 49, `home_unverified_acl`: that search
 finds no directory that denies the identity, because an access ACL may let
-it search one its mode bits close (`aclDenies`), or that ACL cannot be read,
+it search one its mode bits close (`aclDenies`), or that ACL cannot be read
+(a directory's search comes from its access ACL where it has one, not from
+its mode bits alone: for one in the server's own group, the ACL's own entry
+for the owning group under its mask closes it, since #5612 item 88, not the
+mode's group bits, which then show the mask),
 and the mask widened to that directory is not safe to lay, so the root bind
 lays the home's own mask through it; the check passes on that mask where
 the kernel enforces that ACL on every such directory, and refuses with this
@@ -599,9 +603,11 @@ reason where one lies on a filesystem the server cannot verify enforces it
 `packages/host-runtime/src/server/worker-private-homes.ts`); or, additively
 since #5612 item 59, `home_barrier_lapsed`: a worker view still running was
 built while a directory on the home's path kept the separate worker identity
-out, so it lays no mask over the home, and that directory no longer does (the
-launcher's own search from that view's bind root, against the uid that launch
-judged it by, stops at the directory that view relied on and no longer finds a
+out, so it lays no mask over the home and needs none while that directory
+does, and that directory no longer does (the launcher's own search from that
+view's bind root, against the uid that launch judged it by, that uid's own
+access-ACL entry deciding first where the ACL names it, stops at the
+directory that view relied on and no longer finds a
 credited barrier there or above it, or, since #5612 item 66, one of the
 directories from that root down to it is no longer the node its launch
 recorded at that place, each compared by its device and inode:

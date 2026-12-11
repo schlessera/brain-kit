@@ -697,14 +697,24 @@ names a home's old place or leads to where it moved.
 
 Under the separate worker identity, a directory between the bind's root
 (included) and the home that the identity cannot search leaves the home
-behind it, as boot does for a home it left unmasked. A server-owned
-directory counts when its mode bits give neither the server's shared group
-nor others search. Another user's directory counts only when a real probe
-verified the identity's uid (`verifiedWorkerIdentity`,
-`packages/host-runtime/src/server/worker-launcher.ts`), that uid does not own
-it, and its mode bits give neither the shared group (the only group the
-identity keeps) nor others search. A barrier above the bind's root does not
-count: a bind below it rebuilds the path without it and gets the mask.
+behind it, as boot does for a home it left unmasked. Who may search a
+directory comes from its access ACL where it has one, not from its mode bits
+alone. A server-owned directory counts when it gives the identity no search.
+Where a real probe verified the identity's uid (`verifiedWorkerIdentity`,
+`packages/host-runtime/src/server/worker-launcher.ts`) and the directory's
+ACL names that uid, that entry decides under the ACL's mask, whatever the
+owning group or others may do (`identitySearches`,
+`packages/host-runtime/src/server/worker-private-homes.ts`). Otherwise the
+directory counts when neither the server's shared group, by the owning
+group's class where the directory is in that group, nor others may search
+it. For a directory in the server's own group that has an access ACL, that
+class is the ACL's own entry for the owning group (`group::`) under its
+mask, not the mode's group bits, which then show the mask (#5612 item 88).
+Another user's directory counts only when a probe verified the identity's
+uid, that uid does not own it, and its mode bits give neither the shared
+group (the only group the identity keeps) nor others search. A barrier above
+the bind's root does not count: a bind below it rebuilds the path without it
+and gets the mask.
 
 Either way, the mode bits must tell the whole story. When a directory's
 group-class search bit is set, that bit may be an access ACL's mask standing
@@ -779,7 +789,13 @@ can lay it, so the root bind of a full view keeps launching. A directory in
 the server's own group that has an access ACL is judged by that ACL's own
 entry for the owning group, not by the mode's group bits, which then show
 the ACL's mask (#5612 item 88): `group::---` with a named user's `--x`
-reads 0710, yet the shared group cannot search it. Where that wider
+reads 0710, yet the shared group cannot search it. A launch for which a
+probe verified the identity's uid judges each directory above a mask by that
+uid's own entry first, where the ACL names it, as the barrier search does: a
+directory whose ACL grants that uid search is no cover, so the mask below
+it is laid exactly, and one whose ACL denies it is a cover whatever the
+owning group grants (#5612). Boot and the home's check judge the cover with
+no verified uid, by the shared group alone. Where that wider
 mask would hold the brain or a directory workers must see, boot lays none,
 and every launch whose bind holds the home with an unverified directory
 between the bind's root and the home, the root bind of a full view included,
@@ -808,9 +824,11 @@ widened mask could have been laid, until the server restarts, and
 `home_unverified_barrier` where it could not.
 
 A worker view keeps the mounts it was built with. One started while a
-directory on the home's path kept the identity out lays no mask over the
-home, so once that directory no longer does (an access ACL lets the identity
-search it, its mode bits open, or its filesystem is no longer credited), the
+credited directory on the home's path kept the identity out lays no mask
+over the home, and needs none while that directory does, since the identity
+cannot pass it. Once that directory no longer keeps the identity out (an
+access ACL lets the identity search it, its mode bits open, or its
+filesystem is no longer credited), the
 check refuses `home_barrier_lapsed` while that worker runs, even where a
 launch planned now lays the home's own mask and the check would pass on it.
 The launcher holds what each live view relied on until its worker's end is

@@ -116,8 +116,8 @@ import { workerEnvironmentArgs } from "./worker-environment.js";
 import {
   holdLiveViewBarriers,
   privateHomeMasks,
-  sharedGroupSearches,
   WORKER_BIND_ROLES,
+  workerIdentitySearches,
   type HomeBarrierReliance,
 } from "./worker-private-homes.js";
 import {
@@ -700,23 +700,28 @@ function serverSocketDirectory(
 /**
  * What a maintenance worker's mask over `path` (canonical) actually covers:
  * `path` itself, unless a separate worker identity is configured and an
- * ancestor is one that identity cannot search: no search for the server's
- * shared group, by its owning group's class where it is in that group (for
- * one with an access ACL, whose mode's group bits show the ACL's mask, the
- * ACL's own entry for that group, #5612 item 88), else by others'. Then the
- * highest such ancestor
+ * ancestor is one that identity cannot search. Where a probe verified the
+ * identity's uid (`workerUid`) and the ancestor's access
+ * ACL names that uid, that entry decides under the ACL's mask (#5612 N1
+ * review F1); otherwise no search for the server's shared group, by its
+ * owning group's class where it is in that group (for one with an access
+ * ACL, whose mode's group bits show the ACL's mask, the ACL's own entry for
+ * that group, #5612 item 88), else by others'. Then the highest such ancestor
  * is covered with an empty tmpfs instead, never its real contents: a worker
  * of another user could not pass it anyway. The launcher refuses the launch
  * when that wider cover overlaps the brain or the runtime (#4206 lets the
  * host's Google masks skip such a path only for the separate identity;
- * server-identity maintenance uses an exact mask instead).
+ * server-identity maintenance uses an exact mask instead). Without a
+ * verified uid, as the Google home's check judges a home (`separation`,
+ * `packages/ui-server/src/google/home.ts`), any named user's grant may or
+ * may not be the identity's, and the shared group's reading stands alone.
  *
  * Throws {@link WorkerHostError} when an ancestor changed or is linked, or an
  * unsearchable ancestor is not server-owned.
  *
  * @internal First-party implementation; no compatibility guarantee.
  */
-export function workerMaskCover(path: string): string {
+export function workerMaskCover(path: string, workerUid?: number): string {
   if (!workerIdentityHelper()) return path;
   const serverUid = process.getuid?.(),
     sharedGid = process.getgid?.();
@@ -727,7 +732,7 @@ export function workerMaskCover(path: string): string {
       throw new WorkerHostError("a private mask ancestor changed or is linked");
     }
     // The verified helper keeps only the server's primary shared group.
-    if (sharedGroupSearches(parent, info, sharedGid)) continue;
+    if (workerIdentitySearches(parent, info, sharedGid, workerUid)) continue;
     if (info.uid !== serverUid)
       throw new WorkerHostError("a private mask ancestor is not server-owned");
     covered = parent;
@@ -740,18 +745,24 @@ export function workerMaskCover(path: string): string {
  * the host masks, the runtime bound back below them, the server's home for a
  * credentialed worker, then the brain read-write. A credential-free worker
  * gets the brain's `.env*` files covered, so Bun loads no key into it.
+ * `workerUid` is the separate identity's uid a probe verified, whichever
+ * identity runs the launch: each mask's cover is judged against it
+ * (`workerMaskCover`).
  */
 function maintenanceMounts(
   envelope: MaintenanceEnvelope,
   brain: string,
   egressMounts: readonly string[] = [],
+  workerUid?: number,
 ): string[] {
   const masks: string[] = [];
   const fileMasks = new Set<string>();
   // Every mask as asked, before nested ones fold into an ancestor.
   const resolved: string[] = [];
   const coverageRoot = (path: string): string => {
-    const covered = envelope.exactMaskPaths?.includes(path) ? path : workerMaskCover(path);
+    const covered = envelope.exactMaskPaths?.includes(path)
+      ? path
+      : workerMaskCover(path, workerUid);
     if (
       covered !== path &&
       (holds(covered, brain) ||
@@ -1188,12 +1199,18 @@ export function workerCommand(
           (path, _at, roots) => !roots.some((other) => other !== path && isWithin(other, path)),
         )
       : [];
+  // The separate identity's uid as a real probe of this brain verified it (#5565), or none. Each mask's
+  // cover judges that identity whichever identity runs this launch (`workerMaskCover`); the private
+  // homes' masks judge it only for a launch that runs as it (`privateHomeMasks`).
+  const separateIdentity = separateWorkerIdentity(input);
+  const verifiedUid = verifiedWorkerUid(brain);
+  const workerUid = separateIdentity ? verifiedUid : undefined;
   const runtimeViewMounts = [
     ...(input.restricted ? restrictedMounts(input.restricted, brain) : []),
     ...(transport
       ? transportMounts(transport, brain)
       : maintenance
-        ? maintenanceMounts(maintenance, brain)
+        ? maintenanceMounts(maintenance, brain, [], verifiedUid)
         : input.sandbox?.profile
           ? maintenanceMounts(
               {
@@ -1206,6 +1223,7 @@ export function workerCommand(
               },
               brain,
               egressMounts,
+              verifiedUid,
             )
           : ["--ro-bind", brain, brain]),
   ];
@@ -1404,8 +1422,6 @@ export function workerCommand(
   // holds one gets the home's mask after every other mount, unless the table
   // already hides it there, except in a Git transport, where it refuses: a
   // mask never changes what the transport does.
-  const separateIdentity = separateWorkerIdentity(input);
-  const workerUid = separateIdentity ? verifiedWorkerUid(brain) : undefined;
   argv.push(
     ...privateHomeMasks(brain, argv, {
       separateIdentity,

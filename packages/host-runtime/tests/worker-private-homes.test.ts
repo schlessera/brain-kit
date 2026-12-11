@@ -1124,6 +1124,23 @@ describe("a bind or a home the server cannot look at (#5589)", () => {
 describe("a separate worker identity and a home it cannot reach (#5565)", () => {
   type Planned = { argv: string[] } | { error: string };
   type Pair = { unregistered: Planned; registered: Planned };
+  /** A maintenance launch masking a storeroom under an ACL'd directory that holds the brain, by the uid verified. */
+  type Cover = {
+    root: string;
+    storeroom: string;
+    laid: number;
+    mode: number;
+    directoryGroupIsShared: boolean;
+  } & Record<
+    | "named"
+    | "unnamed"
+    | "unverified"
+    | "agentNamed"
+    | "agentUnverified"
+    | "serverNamed"
+    | "serverUnverified",
+    Planned
+  >;
   /**
    * The plans of `fixtures/private-homes-identity.ts`, made in a namespace
    * where this test's user is root, so the keep it makes is server-owned and
@@ -1192,6 +1209,7 @@ describe("a separate worker identity and a home it cannot reach (#5565)", () => 
       separateShelf: Pair;
       separateKeep: Pair;
       serverKeep: Pair;
+      nestor: Record<"granted" | "denied" | "masked", Cover>;
     } & Record<
       | "foreignVerified"
       | "foreignUnverified"
@@ -1205,6 +1223,73 @@ describe("a separate worker identity and a home it cannot reach (#5565)", () => 
     expect("argv" in planned ? "planned" : planned.error, label).toBe("planned");
     return "argv" in planned ? planned.argv : [];
   };
+
+  test("a maintenance mask under a directory whose access ACL lets the verified worker uid search it is laid exactly, though the owning group's entry keeps none; one whose ACL denies that uid widens, though the owning group's entry grants (#5612 N1 review F1)", () => {
+    const seen = identityPlans();
+    const { granted, denied, masked } = seen.nestor;
+    const tmpfs = (planned: Planned) =>
+      "argv" in planned
+        ? planned.argv.flatMap((arg, at) => (arg === "--tmpfs" ? [planned.argv[at + 1]!] : []))
+        : [];
+    const refused = {
+      error: expect.stringContaining(
+        "a private mask ancestor overlaps the brain or required runtime",
+      ),
+    };
+    // Each directory holds the brain, its mode reads the ACL's mask, and it is in the server's shared group.
+    for (const [name, cover, mode] of [
+      ["granted", granted, 0o710],
+      ["denied", denied, 0o710],
+      ["masked", masked, 0o700],
+    ] as const)
+      expect(
+        { laid: cover.laid, mode: cover.mode, shared: cover.directoryGroupIsShared },
+        `NESTOR_ACL_LAID_AND_READS_ITS_MASK_CONTROL: ${name}`,
+      ).toEqual({ laid: 0, mode, shared: true });
+    // `user:<verified uid>:--x`, `group::---`: the identity passes the directory, so the storeroom's own mask is
+    // laid there, exactly, and the launch plans.
+    argvOf(granted.named, "NAMED_GRANT_LAUNCH_PLANS");
+    expect(tmpfs(granted.named), "NAMED_GRANT_MASKS_THE_STOREROOM_EXACTLY").toContain(
+      granted.storeroom,
+    );
+    expect(tmpfs(granted.named), "NAMED_GRANT_DOES_NOT_WIDEN_OVER_THE_BRAIN").not.toContain(
+      granted.root,
+    );
+    // A governed agent worker's masks take the same cover.
+    argvOf(granted.agentNamed, "NAMED_GRANT_AGENT_LAUNCH_PLANS");
+    expect(tmpfs(granted.agentNamed), "NAMED_GRANT_AGENT_MASKS_THE_STOREROOM_EXACTLY").toContain(
+      granted.storeroom,
+    );
+    expect(granted.agentUnverified, "OWNING_GROUP_CLOSED_WIDENS_THE_AGENT_COVER_CONTROL").toEqual(
+      refused,
+    );
+    // So does a maintenance launch that runs as the server: the cover judges the identity, whichever runs it.
+    argvOf(granted.serverNamed, "NAMED_GRANT_SERVER_LAUNCH_PLANS");
+    expect(tmpfs(granted.serverNamed), "NAMED_GRANT_SERVER_MASKS_THE_STOREROOM_EXACTLY").toContain(
+      granted.storeroom,
+    );
+    expect(granted.serverUnverified, "OWNING_GROUP_CLOSED_WIDENS_THE_SERVER_COVER_CONTROL").toEqual(
+      refused,
+    );
+    // The controls: for a verified uid the ACL does not name, or none verified, the owning group's entry closes
+    // the directory, so the cover widens to it, over the brain, and the launch refuses (#5612 item 88).
+    for (const name of ["unnamed", "unverified"] as const)
+      expect(granted[name], `OWNING_GROUP_CLOSED_WIDENS_OVER_THE_BRAIN_CONTROL: ${name}`).toEqual(
+        refused,
+      );
+    // `user:<verified uid>:---`, `group::--x`: the uid's own entry decides, whatever the owning group's grants, so
+    // the identity cannot pass the directory and the cover widens to it, over the brain.
+    expect(denied.named, "NAMED_DENIAL_WIDENS_OVER_THE_BRAIN").toEqual(refused);
+    // `user:<verified uid>:--x` under `mask::---`: the mask grants the entry nothing, so the cover widens too.
+    expect(masked.named, "NAMED_GRANT_UNDER_A_CLOSED_MASK_WIDENS_OVER_THE_BRAIN").toEqual(refused);
+    // The controls: for a verified uid the ACL does not name, or none verified, the owning group's entry opens it.
+    for (const name of ["unnamed", "unverified"] as const) {
+      argvOf(denied[name], `OWNING_GROUP_OPEN_LAUNCH_PLANS_CONTROL: ${name}`);
+      expect(tmpfs(denied[name]), `OWNING_GROUP_OPEN_MASKS_EXACTLY_CONTROL: ${name}`).toContain(
+        denied.storeroom,
+      );
+    }
+  }, 90_000);
 
   test("a bind below the keep that holds a permissive home gets the home's mask; the permission barrier it skips is not relied on", () => {
     const seen = identityPlans();
@@ -1744,6 +1829,37 @@ describe("a separate worker identity and a home it cannot reach (#5565)", () => 
           foreign: KEEP_HOME_MASK,
           passage: undefined,
         });
+    },
+  );
+
+  (NO_ACL ? test.skip : test)(
+    "a server-owned directory whose access ACL names the verified worker uid without search denies that uid, whatever its owning group's entry grants: the root bind's search finds a barrier (#5612 N1 review F1)",
+    () => {
+      // `user:<verified uid>:---`, `group::--x`, `mask::--x`: the mode reads 0710 and the shared group may search it.
+      const acl: Acl = { users: [[MAPPED_UID, 0]], group: 0o1, mask: 0o1 };
+      const named = keepMasks(acl, { sharedGroup: true, workerUid: MAPPED_UID });
+      expect(
+        { mode: named.mode, shared: lstatSync(named.keep).gid === process.getgid!() },
+        "NAMED_DENIAL_KEEP_READS_0710_IN_THE_SHARED_GROUP_CONTROL",
+      ).toEqual({ mode: 0o710, shared: true });
+      expect(named.masks, "NAMED_DENIAL_OF_THE_VERIFIED_UID_IS_A_BARRIER").toEqual([]);
+      // The controls: a verified uid the ACL does not name, or none verified, passes by the owning group's entry.
+      expect(
+        keepMasks(acl, { sharedGroup: true, workerUid: OTHER_UID }).masks,
+        "NAMED_DENIAL_OF_ANOTHER_UID_KEEPS_THE_MASK_CONTROL",
+      ).toEqual(KEEP_HOME_MASK);
+      expect(
+        keepMasks(acl, { sharedGroup: true }).masks,
+        "NAMED_DENIAL_UNVERIFIED_KEEPS_THE_MASK_CONTROL",
+      ).toEqual(KEEP_HOME_MASK);
+      // The verified uid's own grant, the owning group's entry closed: it passes, and the home's mask is laid.
+      expect(
+        keepMasks(
+          { users: [[MAPPED_UID, 0o1]], mask: 0o1 },
+          { sharedGroup: true, workerUid: MAPPED_UID },
+        ).masks,
+        "NAMED_GRANT_OF_THE_VERIFIED_UID_KEEPS_THE_MASK_CONTROL",
+      ).toEqual(KEEP_HOME_MASK);
     },
   );
 
