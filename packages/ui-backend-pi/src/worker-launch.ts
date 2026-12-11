@@ -63,6 +63,7 @@ import {
   type InferenceRelayEvent,
   type InferenceRelayForwarding,
   InferenceRefusalEvidence,
+  inferenceRefusalText,
 } from "@schlessera/brain-host-runtime/internal";
 
 import { piAutonomousEnvelope } from "./autonomous-envelope.js";
@@ -72,7 +73,7 @@ import {
   type PiHostInference,
 } from "./host-inference.js";
 import type { BackendLogFn, CreatePiBackendOptions, SessionEnv } from "./backend-options.js";
-import type { RelayRefusal } from "./turn-failure.js";
+import { piBrokenStream, type RelayRefusal } from "./turn-failure.js";
 import { configuredProfiles } from "./profiles.js";
 import type { TurnContext } from "./turn-context.js";
 import { subprocessEnv, operatorAdmittedEnvNames } from "./config/env.js";
@@ -109,7 +110,8 @@ interface PiRelayRefusals {
   unsettled(event: InferenceRelayEvent): void;
   /**
    * The refusal the failure pi reported as `text` explains, spending it (#5612 item 64): its cause and status, each
-   * undefined when unknown; undefined when the relay binds none to it.
+   * undefined when unknown; undefined when the relay binds none to it. For a broken connection (`piBrokenStream`), the
+   * relay's own stop of that stream (#5612 item 86), whose status is unknown.
    */
   refusal(text: string): RelayRefusal | undefined;
   /**
@@ -155,7 +157,10 @@ export function piRelayRefusals(log: BackendLogFn | undefined): PiRelayRefusals 
       unsettled(event);
     },
     unsettled,
-    refusal: (text) => evidence.claim(text),
+    refusal: (text) =>
+      piBrokenStream(text) && !inferenceRefusalText(text)
+        ? evidence.claimStop()
+        : evidence.claim(text),
     forwarding: (sent) => evidence.forwarding(sent),
   };
 }

@@ -61,7 +61,7 @@ interface Probed {
   sent: { refused: string[]; resumed: string[] };
 }
 
-async function probe(mode: "identity" | "stop" | "helper" = "identity"): Promise<Probed> {
+async function probe(mode: "identity" | "stop" | "mixed" | "helper" = "identity"): Promise<Probed> {
   const scratch = mkdtempSync(join(tmpdir(), "relay-refusal-identity-"));
   try {
     mkdirSync(join(scratch, "egress"));
@@ -184,11 +184,13 @@ test("the installed runtime repeats a relay refusal's identity, which alone bind
 const UNCONFIRMED =
   "The host refused this model request. This chat holds Google results the owner has not confirmed this model provider may receive, so nothing was sent; confirm on Brain's warning in a typed conversation, or continue in a new chat. If a typed conversation shows no warning, the results may come from an account no confirmation can cover, so continue in a new chat.";
 
-// #5612 item 77: the relay ends each answer's stream itself, as its byte allowance does. The installed runtime reads a
-// broken connection: it retries, falls back to a request that does not stream, and reports a lost connection, never
-// the relay's words. The relay names each stop with its cause, and the turn's failure, the last request's stop by order,
-// says the host stopped it.
-test("a stream the relay ends itself: the runtime reports a lost connection, which the relay's own stop binds", async () => {
+// #5612 item 77: the relay ends each answer's stream itself, the first for its byte allowance and every later one for a
+// change in the turn's safety (#5612 item 87). The installed runtime reads a broken connection: it retries, falls back
+// to a request that does not stream, and reports a lost connection, never the relay's words. The relay names each stop
+// with its cause, and the turn's failure, the last request's stop by order, says the host stopped it for the last
+// attempt's cause. Each answer carried the provider's `request-id`; the runtime reports none with a lost connection,
+// so no identity of the attempt reaches the failure (#5612 item 86) and the binding stays by order.
+test("a stream the relay ends itself: the runtime reports a lost connection, which the last attempt's stop binds", async () => {
   const observed = await probe("stop");
   const outcomes: string[] = observed.events.map((event) => event.outcome);
   expect(outcomes.length, "RELAY_STOPPED_EVERY_ATTEMPT").toBeGreaterThanOrEqual(4);
@@ -196,18 +198,22 @@ test("a stream the relay ends itself: the runtime reports a lost connection, whi
     Array.from({ length: outcomes.length / 2 }, () => ["forwarded", "failed"]).flat(),
   );
   const stops = observed.events.filter((event) => event.outcome === "failed");
-  for (const stop of stops)
-    expect(stop, "RELAY_NAMES_ITS_STOP").toEqual({
+  for (const [attempt, stop] of stops.entries())
+    expect(stop, `RELAY_NAMES_ITS_STOP ${attempt}`).toEqual({
       method: "POST",
       path: "/v1/messages",
       outcome: "failed",
       status: 200,
-      reason: "Inference egress limit exceeded",
-      denialReason: "max_bytes_per_turn",
+      ...(attempt === 0
+        ? { reason: "Inference egress limit exceeded", denialReason: "max_bytes_per_turn" }
+        : { reason: "Inference network admission refused", denialReason: "safety_changed" }),
       refusal: expect.stringMatching(/^brain-refusal-[0-9a-f]{32}$/),
     });
   expect(observed.refused.retries, "RUNTIME_RETRIED_THE_BROKEN_STREAM").toBeGreaterThan(0);
-  expect(observed.refused.apiErrors, "RUNTIME_REPORTS_A_LOST_CONNECTION").toEqual([
+  expect(
+    observed.refused.apiErrors,
+    "RUNTIME_REPORTS_A_LOST_CONNECTION_WITH_NO_REQUEST_ID",
+  ).toEqual([
     {
       error: "server_error",
       text: expect.stringMatching(/^API Error: Connection to the API was lost\b/),
@@ -215,14 +221,37 @@ test("a stream the relay ends itself: the runtime reports a lost connection, whi
   ]);
   const [reported] = observed.refused.apiErrors;
   expect(reported!.text, "RUNTIME_NEVER_READS_THE_STOPS_WORDS").not.toContain("Inference");
-  expect(observed.refused.failure, "LOST_CONNECTION_BOUND_TO_THE_RELAYS_STOP").toEqual({
+  expect(observed.refused.failure, "LOST_CONNECTION_BOUND_TO_THE_LAST_ATTEMPTS_STOP").toEqual({
     attempts: observed.refused.retries,
     errorClass: "host_refused",
-    message: "The host refused this model request (the turn's network byte limit was reached).",
+    message: "The host refused this model request (safety changed during admission).",
   });
   for (const body of observed.sent.refused)
     for (const stop of stops)
       expect(body.includes(stop.refusal!), "PROVIDER_NEVER_SEES_A_STOPS_IDENTITY").toBe(false);
+}, 120_000);
+
+// #5612 item 87: the provider breaks the first attempt's stream itself and the relay ends every later one. The relay
+// names only its own stops; the upstream break before them keeps the runtime's lost connection the provider's.
+test("an upstream break before the relay's own stops: the runtime's lost connection stays the provider's", async () => {
+  const observed = await probe("mixed");
+  const failed = observed.events.filter((event) => event.outcome === "failed");
+  expect(failed.length, "RELAY_SAW_EVERY_ATTEMPT_FAIL").toBeGreaterThanOrEqual(2);
+  expect(
+    failed.map((event) => [event.denialReason, event.refusal !== undefined]),
+    "UPSTREAM_BREAK_THEN_RELAY_STOPS",
+  ).toEqual([[undefined, false], ...failed.slice(1).map(() => ["safety_changed", true])]);
+  expect(observed.refused.apiErrors, "RUNTIME_REPORTS_A_LOST_CONNECTION_AFTER_A_MIX").toEqual([
+    {
+      error: "server_error",
+      text: expect.stringMatching(/^API Error: Connection to the API was lost\b/),
+    },
+  ]);
+  expect(observed.refused.failure, "MIXED_FAILURE_KEEPS_PROVIDER_CLASS").toEqual({
+    attempts: observed.refused.retries,
+    errorClass: "server_error",
+    message: observed.refused.apiErrors[0]!.text,
+  });
 }, 120_000);
 
 // #5612 item 78: on a host whose managed settings name an `apiKeyHelper` that fails, the installed runtime rewords a

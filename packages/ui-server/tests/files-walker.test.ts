@@ -1,4 +1,5 @@
 import { describe, test, expect, beforeAll, afterAll, spyOn } from "bun:test";
+import { closeSync } from "node:fs";
 import * as fsp from "node:fs/promises";
 import { mkdir, writeFile, symlink, rm, realpath } from "node:fs/promises";
 import { join, win32 } from "node:path";
@@ -464,9 +465,14 @@ describe("the brain's scratch area (#310)", () => {
 describe("resolveForRaw", () => {
   test("returns abs path and mime for image-style request", async () => {
     const r = await resolveForRaw("binary.bin", root);
-    expect(r.kind).toBe("binary");
-    expect(r.mime).toBe("application/octet-stream");
-    expect(r.abs).toContain(root);
+    try {
+      expect(r.kind).toBe("binary");
+      expect(r.mime).toBe("application/octet-stream");
+      expect(r.abs).toContain(root);
+    } finally {
+      // The caller owns the descriptor the route streams from.
+      closeSync(r.fd);
+    }
   });
 });
 

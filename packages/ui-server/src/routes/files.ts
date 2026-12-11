@@ -107,8 +107,35 @@ function byteRange(
 const RAW_CHUNK_BYTES = 64 * 1024;
 const RAW_BUFFER_LIMIT_BYTES = 10 * 1024 * 1024;
 
-/** The stream owns the anchored descriptor until EOF, a read failure or cancellation. */
-function streamDescriptor(fd: number, start: number, length: number, log?: Logger) {
+/** What a streamed file looked like when the response's headers were built. */
+interface StreamBaseline {
+  size: number;
+  mtimeNs: bigint;
+}
+
+/**
+ * Whether the open file changed in place since the headers were built. Only
+ * the size and mtime count: replacing the file by rename changes the old
+ * version's ctime and link count, and that version is still served whole.
+ */
+function changedInPlace(fd: number, baseline: StreamBaseline): boolean {
+  const now = fstatSync(fd, { bigint: true });
+  return now.size !== BigInt(baseline.size) || now.mtimeNs !== baseline.mtimeNs;
+}
+
+/**
+ * The stream owns the descriptor until EOF, a read failure or cancellation.
+ * Before each chunk goes out it checks the file against `baseline`, and on a
+ * change it errors, so the body ends short of its advertised length instead of
+ * passing a mixed or short file off as complete.
+ */
+function streamDescriptor(
+  fd: number,
+  start: number,
+  length: number,
+  baseline: StreamBaseline,
+  log?: Logger,
+) {
   let position = start;
   const end = start + length;
   let pending: Promise<number> | undefined;
@@ -122,7 +149,8 @@ function streamDescriptor(fd: number, start: number, length: number, log?: Logge
         try {
           const count = await pending;
           if (cancelled) return;
-          if (count === 0) throw new Error("file changed while streaming");
+          if (count === 0 || changedInPlace(fd, baseline))
+            throw new Error("file changed while streaming");
           position += count;
           controller.enqueue(bytes.subarray(0, count));
           if (position === end) {
@@ -153,20 +181,6 @@ function streamDescriptor(fd: number, start: number, length: number, log?: Logge
   );
 }
 
-/**
- * Hono's header middleware rebuilds the Response from its body. Restore the
- * native slice after middleware so Bun doesn't lose its bounds or reapply an
- * ignored Range. Reproduced on Bun 1.4.2 as well as the older slice issue.
- */
-const nativeFileBodies = new WeakMap<Request, Blob>();
-
-export function finishRawFileResponse(request: Request, response: Response): Response {
-  const file = nativeFileBodies.get(request);
-  if (!file) return response;
-  nativeFileBodies.delete(request);
-  return response.ok ? new Response(file, response) : response;
-}
-
 type RawFile = Awaited<ReturnType<typeof resolveForRaw>>;
 
 function attachmentDisposition(path: string): string {
@@ -180,7 +194,8 @@ function attachmentDisposition(path: string): string {
 /**
  * Snapshot an agent-writable file within the buffer limit. Read and verify
  * ranges within that limit before sending headers, with one remeasurement
- * after a short read. Larger agent-writable transfers stream from the fd.
+ * after a short read. Any larger transfer streams from the descriptor its
+ * headers were measured on (#5864).
  */
 async function rawFileResponse(
   request: Request,
@@ -189,7 +204,7 @@ async function rawFileResponse(
   headers: Record<string, string>,
   log?: Logger,
 ): Promise<Response> {
-  const { abs, fd } = file;
+  const { abs, fd, anchored } = file;
   let size = file.size;
   let handedOff = false;
   try {
@@ -197,7 +212,7 @@ async function rawFileResponse(
       return new Response(null, { headers: { ...headers, "Content-Length": String(size) } });
     }
     const snapshot =
-      fd !== undefined && size <= RAW_BUFFER_LIMIT_BYTES
+      anchored && size <= RAW_BUFFER_LIMIT_BYTES
         ? await readDescriptorBytes(fd, 0, size)
         : undefined;
     size = snapshot?.length ?? size;
@@ -218,15 +233,14 @@ async function rawFileResponse(
       } else if (length <= RAW_BUFFER_LIMIT_BYTES && (range || requested !== null)) {
         // A file that grows before transmission can look like a whole native
         // file body to Bun, which then applies the original ignored Range.
-        const bytes =
-          fd === undefined
-            ? await Bun.file(abs)
-                .slice(start, start + length)
-                .bytes()
-            : await readDescriptorBytes(fd, start, length);
+        const bytes = anchored
+          ? await readDescriptorBytes(fd, start, length)
+          : await Bun.file(abs)
+              .slice(start, start + length)
+              .bytes();
         if (range && bytes.length < length) {
           if (attempt === 0) {
-            size = fd === undefined ? (await stat(abs)).size : fstatSync(fd).size;
+            size = anchored ? fstatSync(fd).size : (await stat(abs)).size;
             continue;
           }
           if (bytes.length === 0) break;
@@ -234,19 +248,14 @@ async function rawFileResponse(
         }
         body = bytes;
         sent = bytes.length;
-      } else if (fd !== undefined) {
-        body = streamDescriptor(fd, start, length, log);
+      } else if (length > RAW_BUFFER_LIMIT_BYTES) {
+        // A stream is a body Bun cannot re-slice or re-measure at send time.
+        body = streamDescriptor(fd, start, length, { size: file.size, mtimeNs: file.mtimeNs }, log);
         handedOff = true;
       } else {
-        const blob = Bun.file(abs);
-        if (requested === null) body = blob;
-        else {
-          // A slice ending one past the observed size opts out of Bun's
-          // automatic whole-file Range handling. Bun clamps the body to EOF.
-          const slice = range ? blob.slice(start, start + length) : blob.slice(0, size + 1);
-          nativeFileBodies.set(request, slice);
-          body = slice;
-        }
+        // Only an ordinary file within the bound, requested without Range,
+        // gets here. Bun sends it natively.
+        body = Bun.file(abs);
       }
       return new Response(body, {
         status: range ? 206 : 200,
@@ -265,7 +274,7 @@ async function rawFileResponse(
     if ((error as NodeJS.ErrnoException).code === "ENOENT") throw new NotFoundError(rel);
     throw error;
   } finally {
-    if (fd !== undefined && !handedOff) closeSync(fd);
+    if (!handedOff) closeSync(fd);
   }
 }
 
