@@ -93,15 +93,25 @@ export class TurnInferenceRelay {
   /** What this turn's relay refused and forwarded, as its runtime's failures are bound to it (#5612 item 63). */
   readonly #evidence = new InferenceRefusalEvidence();
   /**
-   * The refusal a live turn's runtime error explains, handed over once (#5612 items 50, 55 and 63): the evidence a
+   * The refusal a live turn's runtime error explains, handed over once (#5612 items 50, 55, 63 and 78): the evidence a
    * runtime error needs to be the host's refusal, since the relay's text is a provider's too. `text` is the error as
-   * the runtime reported it: one that repeats a refusal's identity is that refusal's, and one that repeats none is
-   * bound by order, the rule pi shares (`InferenceRefusalEvidence`, `packages/host-runtime/src/server/inference-relay.ts`).
-   * Each call spends what it explains, so a later failure needs another refusal.
+   * the runtime reported it and `requestId` the request identifier it reported with it: one that repeats a refusal's
+   * identity is that refusal's, and one that repeats none is bound by order, the rule pi shares
+   * (`InferenceRefusalEvidence`, `packages/host-runtime/src/server/inference-relay.ts`). Each call spends what it
+   * explains, so a later failure needs another refusal.
    */
-  claimRefusal(text: string): RelayRefusal | undefined {
-    const refusal = this.#evidence.claim(text);
+  claimRefusal(text: string, requestId?: string): RelayRefusal | undefined {
+    const refusal = this.#evidence.claim(text, requestId);
     return refusal ? { reason: refusal.reason } : undefined;
+  }
+
+  /**
+   * The relay's own stop of a forwarded stream that a runtime error worded as a lost connection explains, handed over
+   * once and spent (#5612 item 77): the runtime never reads the stop's words, only a broken stream.
+   */
+  claimStop(): RelayRefusal | undefined {
+    const stop = this.#evidence.claimStop();
+    return stop ? { reason: stop.reason } : undefined;
   }
   /** Causes already logged as refused before their audit line settled (#5612 item 47): one WARN per cause. */
   readonly #unsettled = new Set<string>();
