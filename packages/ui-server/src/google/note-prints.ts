@@ -16,19 +16,28 @@
  *   110 marks every chat that held Google data before the record existed
  *   (`predates_record`); the gate marks a chat whose record it found missing
  *   (`record_missing`) or damaged (`record_malformed`); a result whose prints
- *   the record has no room for marks it full (`record_full`). A gap stays for
- *   the chat's life: a later result covers what it returns, never what came
- *   before.
+ *   the record has no room for marks it full (`record_full`, below). A gap
+ *   stays for the chat's life: a later result covers what it returns, never
+ *   what came before.
+ *
+ * A body's key names the window version its windows were made under
+ * (`bodyKeyVersion`, `./note-rule.ts`, #5612 item 38): a bare digest for
+ * version 1, which every record kept before version 2 holds, `v2:` and a
+ * digest since. Both are read; a key of neither shape is a damaged row.
  *
  * Bound (#5612). A chat's record holds at most
  * {@link GOOGLE_NOTE_RECORD_LIMITS} ids and bodies, the most Gmail items the
  * chat's read-item record names (`GOOGLE_READ_ITEM_LIMITS`, `./read-grants.ts`).
  * A full record never evicts: what it already holds stays, a result's prints
- * that find no room are not kept, and the chat is marked `record_full` in the
- * same transaction, so its coverage is unknown from then on and only that
- * chat's writes ask the owner. The mark is the overflowing commit's own row:
- * a result withheld after its commit takes it back with the rest, unless
- * another delivered commit overflowed too, which leaves the row shared.
+ * that find no room are not kept, and the chat is marked full in the same
+ * transaction, so its coverage is unknown from then on and only that chat's
+ * writes ask the owner. Each overflowing commit holds its own mark (#5612
+ * item 36): a `gap` row keyed `record_full:<its token>`, which only it owns,
+ * so a result withheld after its commit takes back exactly its own mark, and
+ * the chat stays full while any commit that overflowed is delivered. At most
+ * {@link GOOGLE_NOTE_FULL_HOLDERS} commits hold one; a later overflow marks
+ * the chat full for good (`record_full`, owned by none), as the gate's
+ * `markGap` and a handoff's copy do.
  *
  * A result's rows are committed only once it is delivered (review F5), each
  * under the commit's own token (`owner`); a row another commit also holds
@@ -40,19 +49,25 @@ import type { Database } from "bun:sqlite";
 import { z } from "zod";
 import { procedureCaller, type SqliteWriter } from "../db/write-worker.js";
 import { assertLive } from "../ws/chat-lifecycle.js";
-import type { GoogleNotePrints, NoteRecord } from "./note-rule.js";
+import { bodyKeyVersion, type GoogleNotePrints, type NoteRecord } from "./note-rule.js";
 import { GOOGLE_READ_ITEM_LIMITS } from "./read-grants.js";
 
 const sessionId = z.string().min(1).max(2048);
 const at = z.number().int().nonnegative();
 const owner = z.uuid();
 const hash = z.string().regex(/^[0-9a-f]{32,64}$/);
+/** A body's key: a digest under any window version's key shape. */
+const bodyKey = z.string().refine((key) => bodyKeyVersion(key) !== null);
 const prints = z.strictObject({
   content: z.boolean(),
   ids: z.array(hash).max(10_000),
   // Base64 of whole 8-byte windows; a body's are bounded by the model's 32 KiB cap.
-  bodies: z.array(z.strictObject({ key: hash, windows: z.string().max(4_000_000) })).max(1_000),
+  bodies: z.array(z.strictObject({ key: bodyKey, windows: z.string().max(4_000_000) })).max(1_000),
 });
+
+/** The key of the full mark one overflowing commit holds (#5612 item 36). */
+const FULL_MARK = "record_full:";
+const FULL_MARK_KEY = /^record_full:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /** Why a chat's coverage is unknown. */
 export const GOOGLE_NOTE_GAP_CAUSES = [
@@ -76,6 +91,16 @@ export const GOOGLE_NOTE_RECORD_LIMITS = Object.freeze({
   ids: GOOGLE_READ_ITEM_LIMITS.perSession,
   bodies: GOOGLE_READ_ITEM_LIMITS.perSession,
 });
+
+/**
+ * The most overflowing commits that hold a chat's full mark each (#5612 item
+ * 36), so a full chat's marks stay bounded however many results it reads. A
+ * commit's take-back runs within the call that committed it, so this many
+ * overflowing results of one chat all still able to be withheld is past what
+ * any turn's parallel calls make: past it the chat is marked full for good,
+ * which at worst asks the owner where a withheld result's mark need not have.
+ */
+export const GOOGLE_NOTE_FULL_HOLDERS = 32;
 
 export const url = import.meta.url;
 export function setup(db: Database) {
@@ -107,9 +132,9 @@ export function setup(db: Database) {
      * commit's `token`. A row another commit already holds is shared and
      * keeps no owner from then on. A print the chat's record has no room for
      * (`GOOGLE_NOTE_RECORD_LIMITS`) is not kept, nothing already kept is
-     * evicted, and the chat is marked `record_full` under the same token: the
-     * mark is this commit's, shared like any row when another commit
-     * overflowed too (#5612). A retired chat refuses.
+     * evicted, and the chat is marked full by this commit's own mark (#5612
+     * item 36), or for good once {@link GOOGLE_NOTE_FULL_HOLDERS} commits hold
+     * one. A retired chat refuses.
      */
     record(chat: string, given: unknown, when: number, token: string): void {
       sessionId.parse(chat);
@@ -124,6 +149,12 @@ export function setup(db: Database) {
       );
       const kept = db.query(
         "SELECT 1 FROM google_note_prints WHERE session_id = ? AND kind = ? AND key = ?",
+      );
+      const fullForGood = db.query(
+        "SELECT 1 FROM google_note_prints WHERE session_id = ? AND kind = 'gap' AND key = 'record_full' AND owner IS NULL",
+      );
+      const fullHolders = db.query(
+        "SELECT COUNT(*) AS n FROM google_note_prints WHERE session_id = ? AND kind = 'gap' AND key GLOB 'record_full:*'",
       );
       db.transaction(() => {
         assertLive(db, [["session", chat]]);
@@ -156,15 +187,20 @@ export function setup(db: Database) {
           keep("body", body.key, windows);
         }
         // In the same transaction: a print with no room is never read as "no mail" (#5612). The mark is this
-        // commit's, so taking it back takes the mark too; one another commit's overflow already holds is
-        // shared, and stays while either result is delivered.
-        if (full) upsert.run(chat, "gap", "record_full", null, when, token);
+        // commit's own (#5612 item 36), so taking it back takes exactly that mark, and another overflowing
+        // commit's stays while its result is delivered. Past the bound on such marks, or where the chat is
+        // already full for good, the chat is full for good.
+        if (full && !fullForGood.get(chat)) {
+          if ((fullHolders.get(chat) as { n: number }).n < GOOGLE_NOTE_FULL_HOLDERS)
+            upsert.run(chat, "gap", `${FULL_MARK}${token}`, null, when, token);
+          else upsert.run(chat, "gap", "record_full", null, when, null);
+        }
       }).immediate();
     },
     /**
      * Takes back exactly the rows one commit alone added: its result was
-     * withheld after all. A full mark only its overflow made goes with them
-     * (#5612); one another delivered commit's overflow shares stays.
+     * withheld after all. Its own full mark goes with them (#5612 item 36);
+     * another overflowing commit's stays.
      */
     forget(chat: string, token: string): void {
       sessionId.parse(chat);
@@ -195,7 +231,7 @@ export interface GoogleNoteState {
   covered: boolean;
   /** The chat received a content result. */
   content: boolean;
-  /** Every recorded reason its coverage is unknown, in order, each once; a row naming no known cause reads as `record_malformed` (#5612). */
+  /** Every recorded reason its coverage is unknown, in order, each once; a commit's own full mark reads as `record_full` (#5612 item 36), and a row naming no known cause as `record_malformed` (#5612). */
   gaps: GoogleNoteGapCause[];
 }
 
@@ -218,7 +254,9 @@ export function googleNoteState(db: Database, chat: string): GoogleNoteState {
     gaps.add(
       typeof key === "string" && (GOOGLE_NOTE_GAP_CAUSES as readonly string[]).includes(key)
         ? (key as GoogleNoteGapCause)
-        : "record_malformed",
+        : typeof key === "string" && FULL_MARK_KEY.test(key)
+          ? "record_full"
+          : "record_malformed",
     );
   return {
     marked: row.marked === 1,
@@ -233,10 +271,13 @@ export interface GoogleNoteRecordRead extends NoteRecord {
   malformed: boolean;
 }
 
-const ID_KEY = /^[0-9a-f]{32}$/,
-  BODY_KEY = /^[0-9a-f]{64}$/;
+const ID_KEY = /^[0-9a-f]{32}$/;
 
-/** The chat's ids and body fingerprints; a damaged row (NULL, empty or ragged windows, a key of the wrong shape) is reported, never read as no mail. */
+/**
+ * The chat's ids and body fingerprints, each body under the window version its
+ * key names (#5612 item 38); a damaged row (NULL, empty or ragged windows, a
+ * key of no version's shape) is reported, never read as no mail.
+ */
 export function googleNoteRecord(db: Database, chat: string): GoogleNoteRecordRead {
   const rows = db
     .query(
@@ -244,23 +285,26 @@ export function googleNoteRecord(db: Database, chat: string): GoogleNoteRecordRe
     )
     .all(chat) as { kind: "id" | "body"; key: unknown; windows: unknown }[];
   const ids = new Set<string>(),
-    bodies: Uint8Array[] = [];
+    bodies: Uint8Array[] = [],
+    v1Bodies: Uint8Array[] = [];
   let malformed = false;
   for (const row of rows) {
     if (row.kind === "id") {
       if (typeof row.key === "string" && ID_KEY.test(row.key)) ids.add(row.key);
       else malformed = true;
-    } else if (
-      typeof row.key === "string" &&
-      BODY_KEY.test(row.key) &&
+      continue;
+    }
+    const version = bodyKeyVersion(row.key);
+    if (
+      version !== null &&
       row.windows instanceof Uint8Array &&
       row.windows.byteLength > 0 &&
       row.windows.byteLength % 8 === 0
-    ) {
-      bodies.push(row.windows);
-    } else malformed = true;
+    )
+      (version === 1 ? v1Bodies : bodies).push(row.windows);
+    else malformed = true;
   }
-  return { ids, bodies, malformed };
+  return { ids, bodies, v1Bodies, malformed };
 }
 
 export function createGoogleNotePrints(db: Database, writer?: SqliteWriter) {

@@ -510,15 +510,16 @@ test("Google ledger settles an interrupted write with an unreadable record unkno
       ["draft", "gmail.draft.save", draft],
     ])
       db.query(
-        "INSERT INTO standalone_inverses VALUES(?,'ithaca','odysseus@example.com',?,'prepared',?,'{}',?,?)",
+        "INSERT INTO standalone_inverses (id,brain_id,account_identity,operation,state,inverse_json,precondition_json,created_at,expires_at) VALUES(?,'ithaca','odysseus@example.com',?,'prepared',?,'{}',?,?)",
       ).run(id, operation, json, Date.now(), Date.now() + 60_000);
   } finally {
     db.close();
   }
   // One unreadable record never stops the settlement: a throw here is the failure this asserts against.
+  const T = 1_000_000;
   const settled = (() => {
     try {
-      return ledger.settleInterruptedStandalone();
+      return ledger.settleInterruptedStandalone(T);
     } catch (cause) {
       return String(cause);
     }
@@ -545,6 +546,83 @@ test("Google ledger settles an interrupted write with an unreadable record unkno
         }),
       },
       { id: "misshapen", state: "unknown", inverse_json: misshapen },
+    ]);
+  } finally {
+    read.close();
+  }
+  // Why and when each was set aside stays beside it (#5604), and a later settlement keeps both.
+  const causes = () => {
+    const db = new Database(path, { readonly: true });
+    try {
+      return db
+        .query("SELECT id,set_aside_reason,set_aside_at FROM standalone_inverses ORDER BY id")
+        .all();
+    } finally {
+      db.close();
+    }
+  };
+  const stored = [
+    { id: "corrupt", set_aside_reason: "write_record_unreadable", set_aside_at: T },
+    { id: "draft", set_aside_reason: "write_record_unreadable", set_aside_at: T },
+    { id: "interrupted", set_aside_reason: null, set_aside_at: null },
+    { id: "misshapen", set_aside_reason: "write_record_unreadable", set_aside_at: T },
+  ];
+  expect(causes(), "STANDALONE_SET_ASIDE_CAUSE_STORED").toEqual(stored);
+  expect(
+    ledger.settleInterruptedStandalone(T + 60_000),
+    "STANDALONE_SET_ASIDE_LATER_SKIPS",
+  ).toEqual({ settled: 0, unreadable: [] });
+  expect(causes(), "STANDALONE_SET_ASIDE_CAUSE_KEPT").toEqual(stored);
+});
+
+test("a standalone store made before the set-aside cause takes its columns, and keeps an unreadable row's cause (#5604)", () => {
+  const path = resolve(scratch(), "ledger.sqlite"),
+    ledger = openGoogleLedger(path);
+  cleanups.push(() => ledger.close());
+  ledger.prepareStandalone({
+    id: "ready",
+    brain_id: "ithaca",
+    account_identity: "odysseus@example.com",
+    operation: "gmail.modify",
+    inverse: { kind: "gmail.modify", changes: [] },
+    precondition: {},
+    created_at: Date.now(),
+    expires_at: Date.now() + 60_000,
+  });
+  // The store exactly as a ledger made before #5604 holds it, with one unreadable write.
+  const db = new Database(path);
+  try {
+    db.exec(`DROP TABLE standalone_inverses;
+      CREATE TABLE standalone_inverses (
+        id TEXT PRIMARY KEY, brain_id TEXT NOT NULL, account_identity TEXT NOT NULL, operation TEXT NOT NULL,
+        state TEXT NOT NULL, inverse_json TEXT NOT NULL, precondition_json TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);`);
+    db.query(
+      "INSERT INTO standalone_inverses VALUES('scylla','ithaca','odysseus@example.com','gmail.modify','prepared','{\"kind\":',' {}',?,?)",
+    ).run(Date.now(), Date.now() + 60_000);
+  } finally {
+    db.close();
+  }
+  const T = 2_000_000;
+  const settled = (() => {
+    try {
+      return ledger.settleInterruptedStandalone(T);
+    } catch (cause) {
+      return String(cause);
+    }
+  })();
+  expect(settled, "OLD_STORE_UNREADABLE_SETTLED").toEqual({ settled: 1, unreadable: ["scylla"] });
+  const read = new Database(path, { readonly: true });
+  try {
+    expect(
+      read.query("SELECT id,state,set_aside_reason,set_aside_at FROM standalone_inverses").all(),
+      "OLD_STORE_SET_ASIDE_CAUSE_STORED",
+    ).toEqual([
+      {
+        id: "scylla",
+        state: "unknown",
+        set_aside_reason: "write_record_unreadable",
+        set_aside_at: T,
+      },
     ]);
   } finally {
     read.close();

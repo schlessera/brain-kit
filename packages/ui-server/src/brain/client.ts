@@ -86,9 +86,15 @@ export interface BrainClient {
   hygiene?(args: readonly string[], opts?: { signal?: AbortSignal }): Promise<unknown>;
   /** argv prefix for invoking the brain CLI inside the repo. */
   cliCommand(): string[];
-  /** Additive settings support; older injected clients may omit it. Its signal cancels only before execution admission. */
+  /**
+   * Additive settings support; older injected clients may omit it. Its
+   * signal cancels only before execution admission; `runSignal` also ends an
+   * admitted run, stopping its process and releasing its hold on the writer
+   * gate (the note rule's bounded read, #5612).
+   */
   modules?(opts?: {
     signal?: AbortSignal;
+    runSignal?: AbortSignal;
   }): Promise<{ enabled: ConfiguredModule[]; available: unknown[] }>;
   moduleSettings?(
     name: string,
@@ -702,7 +708,7 @@ export function createBrainClient(opts: BrainClientOptions): BrainClient {
           ? AbortSignal.any([options.signal, opts.closing])
           : (options?.signal ?? opts.closing);
       return parseJsonOutput(
-        await execBrain(["module", "list", "--json"], undefined, undefined, undefined, {
+        await execBrain(["module", "list", "--json"], options?.runSignal, undefined, undefined, {
           admissionSignal,
         }),
       );

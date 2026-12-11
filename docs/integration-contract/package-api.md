@@ -1542,9 +1542,13 @@ character shown as its marker.
 - `GoogleReadApprovalCard` (`GoogleReadApprovalCardProps`,
   `packages/ui-kit/src/google/GoogleReadApprovalCard.tsx`): a required
   `request` (`GoogleReadRequest`), and optional `item` (`GoogleReadItem`),
-  `tainted`, `answer` (`GoogleReadAnswer`), `closed` (`GoogleReadClosure`) and
-  `onAnswer(answer)`. Without `onAnswer` its choices are drawn but cannot be
-  tapped. `GoogleReadRequest` is the payload's `operation`
+  `tainted`, `answer` (`GoogleReadAnswer`), `closed` (`GoogleReadClosure`),
+  `withheld` and `onAnswer(answer)`. Without `onAnswer` its choices are drawn
+  but cannot be tapped. `withheld: { reason }` (additive since #5604) marks
+  an allowing `answer` chosen on the card that never reached Google: the card
+  draws it as withheld, in the answered line's words, with `reason`, the
+  host's own token, as its cause. It is ignored without an allowing `answer`,
+  and a closure never takes it. `GoogleReadRequest` is the payload's `operation`
   (`GoogleReadOperation`, the five read operations), `tool`, `arguments`,
   `choices`, `labels`, `message`, `question`, their `…Truncated` flags and
   `sessionGrant`. `GoogleReadItem` is `{ known: true, subject,
@@ -6664,6 +6668,17 @@ every metadata request still waiting for admission as soon as it begins.
 Admitted metadata is a shared run: it drains within `close()`'s 10 s grace
 period and is then cancelled with the other shared runs (#2473). The response
 shapes and status codes are unchanged.
+
+## Module metadata run cancellation (additive, #5612)
+
+`BrainClient.modules({ signal, runSignal })` also accepts `runSignal`. When it
+aborts it cancels the metadata wherever it is: waiting for admission, as
+`signal` does, or admitted, when the run's process (in a worker or on the
+host) is stopped and its hold on the writer gate released. `signal` keeps its
+meaning, so a call without `runSignal` behaves as before. The Google note
+rule's read of the brain's module tools passes one, so a read that has not
+answered in 5 seconds leaves no listing running behind it. The optional input
+is an additive public TypeScript change and ships in a minor.
 
 ## Pi provider sign-in export (additive, #2485)
 

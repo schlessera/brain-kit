@@ -75,7 +75,11 @@ import {
 } from "@schlessera/brain-common/internal/google-operations";
 import type { GoogleCallAudit } from "./host.js";
 import type { GoogleReadApprovalAudit } from "./read-approvals.js";
-import type { createGoogleStateWrites, GoogleUndoSettlement } from "./state-writes.js";
+import type {
+  createGoogleStateWrites,
+  GoogleSetAsideReason,
+  GoogleUndoSettlement,
+} from "./state-writes.js";
 
 /** Why an inverse offers no Undo now. */
 const GOOGLE_UNDO_REASONS = [
@@ -123,6 +127,8 @@ interface GoogleUnknownChange {
   unnamedDraft: boolean;
   /** Messages and drafts, the unnamed one included. */
   count: number;
+  /** Present when host start set the row aside, its record unreadable and kept as stored: why, and when (#5604). */
+  setAside?: { reason: GoogleSetAsideReason; at: number };
 }
 
 export interface GoogleUndoListing {
@@ -156,10 +162,12 @@ interface InverseRow {
   snapshot: Uint8Array | null;
   created_at: number;
   expires_at: number;
+  set_aside_reason: GoogleSetAsideReason | null;
+  set_aside_at: number | null;
 }
 
 const COLUMNS =
-  "inverse_id,call_id,turn_id,account_identity,operation,state,inverse_json,snapshot,created_at,expires_at";
+  "inverse_id,call_id,turn_id,account_identity,operation,state,inverse_json,snapshot,created_at,expires_at,set_aside_reason,set_aside_at";
 
 /** Reads this chat's inverses; never a write. */
 export function createGoogleInverseReader(db: Database) {
@@ -346,6 +354,9 @@ function unknownChange(row: InverseRow, now: number): GoogleUnknownChange {
     draftIds,
     unnamedDraft,
     count: messageIds.length + draftIds.length + (unnamedDraft ? 1 : 0),
+    ...(row.set_aside_reason !== null && row.set_aside_at !== null
+      ? { setAside: { reason: row.set_aside_reason, at: row.set_aside_at } }
+      : {}),
   };
 }
 

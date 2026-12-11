@@ -694,7 +694,8 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
             /* An owner diagnostic cannot change the write. */
           }
         }
-        // One unreadable record stops nothing: it is kept as stored and named once (#5592).
+        // One unreadable record stops nothing: it is kept as stored and named once (#5592), and why and when it was set
+        // aside stay beside it in the ledger (#5604).
         for (const unreadable of interrupted.unreadable) {
           try {
             stderr(
