@@ -637,7 +637,9 @@ export const GOVERNANCE_EVENT_SCHEMAS = {
    * change: `state` and `reason` are what it changed to (`reason` null when
    * available), `previous` the home reason it left, or null when it entered
    * one. A server event, in no session: what `/api/status` and the host log
-   * said, kept after the cause is fixed or the host restarts.
+   * said, kept after the cause is fixed or the host restarts. The newest one
+   * outlives the unbound retention, as the baseline the next start compares
+   * with (#5612 item 67). Each name is at most 64 characters (#5612 item 69).
    */
   google_availability: kind(
     1,
@@ -743,7 +745,8 @@ export const GOVERNANCE_PAYLOAD_MAX_BYTES = 64 * 1024;
 /**
  * Events whose turn never named a session (a new conversation refused at
  * admission, a crash before `session_info`) have no catalog row to live with.
- * They are kept this long, matching the Activity hard ceiling.
+ * They are kept this long, matching the Activity hard ceiling; the newest
+ * `google_availability` event is kept past it (#5612 item 67).
  */
 export const UNBOUND_GOVERNANCE_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
 
@@ -890,8 +893,11 @@ export function insertGovernanceEvent(
           "INSERT INTO governance_turn_bindings(turn_id,session_id) VALUES (?,?) ON CONFLICT DO NOTHING",
         ).run(row.turnId, sessionId);
       }
+      // The newest `google_availability` event is the baseline the next start's
+      // availability record compares with (#5612 item 67): kept past the retention.
       db.query(
-        "DELETE FROM governance_events WHERE session_id IS NULL AND kind NOT IN ('taint', 'taint_exposure') AND at < ?",
+        "DELETE FROM governance_events WHERE session_id IS NULL AND kind NOT IN ('taint', 'taint_exposure') AND at < ? " +
+          "AND id IS NOT (SELECT MAX(id) FROM governance_events WHERE kind = 'google_availability')",
       ).run(row.at - UNBOUND_GOVERNANCE_RETENTION_MS);
       const stored = db
         .query(`INSERT INTO governance_events

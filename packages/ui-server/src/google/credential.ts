@@ -243,7 +243,9 @@ export interface GoogleCredentialOptions {
   /**
    * Told once each time the availability itself changes, as `status()`
    * answers it, after `report` logs it; never a refresh's or a disconnect's
-   * outcome (#5612 item 60). Never told a secret.
+   * outcome (#5612 item 60). It keeps its own last answer, so a refresh's
+   * revocation line, which logs `revoked` before `status()` answers it, never
+   * hides a change from it (#5612 item 68). Never told a secret.
    */
   onAvailability?: (change: {
     state: GoogleAvailabilityStatus["state"];
@@ -371,6 +373,13 @@ export function createGoogleCredential(options: GoogleCredentialOptions): Google
   const reader = options.tokenReader ?? createGoogleTokenReader();
   const now = options.now ?? Date.now;
   let reported: string | undefined;
+  /**
+   * What `onAvailability` was last told, kept apart from `reported`: a
+   * refresh's revocation line sets that one without telling the availability
+   * observation, so sharing it would hide the next change from the record
+   * (#5612 item 68).
+   */
+  let told: string | undefined;
   let refreshNoted: string | undefined;
 
   function tell(message: string, report: GoogleCredentialReport) {
@@ -633,6 +642,9 @@ export function createGoogleCredential(options: GoogleCredentialOptions): Google
           reason: status.reason,
         },
       );
+    }
+    if (told !== key) {
+      told = key;
       try {
         options.onAvailability?.({ state: status.state, reason: status.reason });
       } catch {

@@ -844,10 +844,13 @@ than asked.
 the outward receipts; reversible calls show Undo while the inverse is live, and
 so does an escalated draft update's receipt (#4217). Session allowances and read grants are listed on the session.
 
-**Settings.** A Google panel: the connected account and any revocation, granted
-scopes against what the policy needs, the catalog check, remembered approvals
-and training confirmations with revoke, disconnect, and policy edits through
-policy proposals.
+**Settings.** Calendar ([#4220](https://github.com/schlessera/brain-kit/issues/4220))
+extends Settings › Google, whose routes the
+[HTTP contract](../integration-contract/http.md#google-settings-additive-4218)
+describes: a policy edit for the `calendar.invite` list, proposed and reviewed
+as `gmail.send_to` is (`GooglePolicyEdit`, `packages/ui-kit/src/google/google-settings.ts`),
+and Calendar's scopes among those it compares with what the policy needs. The
+endpoint check needs nothing new: it checks each endpoint the policy turns on.
 
 ## 10. Postures, front doors and the credential boundary
 

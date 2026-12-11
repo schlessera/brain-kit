@@ -2927,7 +2927,12 @@ inverse recorded before the fence stays as it was, for the purge.
   it recorded, never a draft id Google's lost answer may have held. A write
   whose record is unreadable is settled `unknown` with its record kept
   exactly as stored, and the host log names its id once; it stops no other
-  write's settlement and never keeps writes from becoming ready (#5592). A
+  write's settlement and never keeps writes from becoming ready (#5592). No
+  settlement or unknown marking replaces or edits a record that does not read
+  one way (it is not a JSON object, or names a key twice), the inverse a
+  stopped modify earned included: its confirmation or narrowing fails, and an
+  unknown marking changes only its state, its record kept exactly as stored
+  (#5599). A
   write Google confirmed whose inverse the host could not confirm reads the
   inverse back: one already confirmed with this write's own result (the
   confirmation committed, its reply was lost) answers the write's success
@@ -3153,8 +3158,10 @@ exists; inputs and results follow Google's public reference.
   `{ draft_id, message_id, thread_id }` and claims no cleanup.
 - **The send lock** is held while the send card is open. A draft save of that
   draft refuses `draft_locked/draft_locked`, whether it starts while the card
-  is open or its own card is answered after the lock was taken, and a second
-  send of it refuses the same way. After the card, the host reads the draft
+  is open, its own card is answered after the lock was taken, or a send card
+  on this host or another host on the same UI database takes the lock before
+  the save's request leaves: the lock is read again immediately before each
+  request (#5604). A second send of it refuses the same way. After the card, the host reads the draft
   again under the account's write lock; any change to what the card showed
   or to the facts its decision used (the input, the recipients, the labels)
   refuses `policy_denied/prepared_changed`, and a draft that became
