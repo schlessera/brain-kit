@@ -99,7 +99,7 @@ import {
   destinationPaint,
   destinationMotion,
   destinationSafeArea,
-  destinationFilesImportGate,
+  destinationImportGate,
 } from "./tests/visual/overlay-pointer.ts";
 import {
   rankFooterFonts,
@@ -246,7 +246,7 @@ const railProject = (mode: "fine" | "coarse" | "mixed") => ({
         destinationPaint,
         destinationMotion,
         destinationSafeArea,
-        destinationFilesImportGate,
+        destinationImportGate,
         dictationMotion,
       },
       provider: chromiumProvider({
