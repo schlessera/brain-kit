@@ -967,8 +967,8 @@ const UNREADABLE_CAUSE = {
   errorClass: "SQLiteError:SQLITE_ERROR",
   message: "no such table: google_chat_markers",
 };
-/** The helper's WARN for such a read: the chat and the failure's class from the host's fixed list, no text. */
-const MARK_WARNING = { "session.id": SESSION, "error.class": "unknown" };
+/** The helper's WARN for such a read: the chat and the failure's class from the host's fixed list, no text (#5612 item 89). */
+const MARK_WARNING = { "session.id": SESSION, "error.class": "SQLiteError" };
 
 /** The causes the helper paths' `google_mark_unreadable` events kept, oldest first. */
 function hostLogCauses(db: ReturnType<typeof createUiDb>) {
