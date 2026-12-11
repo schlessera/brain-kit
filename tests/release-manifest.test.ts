@@ -420,7 +420,7 @@ describe("the publishable package list", () => {
     expect(install).toBeGreaterThanOrEqual(0);
     expect(unpack).toBeGreaterThan(install);
     expect(commands.slice(unpack + 1)).toEqual(["bun scripts/ci-pack.ts"]);
-    expect(workflow.jobs.pack.needs).toEqual(["changeset", "build"]);
+    expect(workflow.jobs.pack.needs).toEqual(["changeset", "build", "build_early"]);
     const build = workflow.jobs.build.steps.map((step) => step.run ?? "");
     expect(build.some((command) => command.includes("bun run build --jobs=2"))).toBe(true);
   });

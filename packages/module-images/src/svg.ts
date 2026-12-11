@@ -69,11 +69,46 @@ function withoutEmbeddedFonts(text: string): string {
 
 /** A raster layer: an `<image>` href that is a PNG, JPEG or WebP `data:` URL. */
 const DATA_RASTER_HREF =
-  /(\s(?:xlink:)?href\s*=\s*)(["'])data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=\s]+\2/gi;
+  /(\s(?:xlink:)?href\s*=\s*)(["'])data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/=\s]+)\2/gi;
+
+/** An `<image>` element's start tag. */
+const IMAGE_TAG = /<\s*image\b[^<>]*>/gi;
+
+/** One raster layer the check admits: where its `data:` URL sits in the text. */
+export interface RasterLayer {
+  /** Offset of the `data:` URL, just inside its quotes. */
+  start: number;
+  /** Offset just past the URL, at its closing quote. */
+  end: number;
+  type: "png" | "jpeg" | "webp";
+  /** The payload as written; base64 decoding skips any whitespace in it. */
+  base64: string;
+}
+
+/**
+ * Every raster layer in `text`, as `staticSvgProblem` admits them: the same
+ * tags and the same hrefs, so re-encoding one (#5857) touches only what the
+ * check let through.
+ */
+export function rasterLayers(text: string): RasterLayer[] {
+  const layers: RasterLayer[] = [];
+  for (const tag of text.matchAll(IMAGE_TAG)) {
+    for (const href of tag[0].matchAll(DATA_RASTER_HREF)) {
+      const start = tag.index + href.index + href[1].length + href[2].length;
+      layers.push({
+        start,
+        end: start + href[0].length - href[1].length - 2 * href[2].length,
+        type: href[3].toLowerCase() as RasterLayer["type"],
+        base64: href[4],
+      });
+    }
+  }
+  return layers;
+}
 
 /** `text` with each `<image>` raster layer's `data:` href read as a fragment. */
 function withoutRasterLayers(text: string): string {
-  return text.replace(/<\s*image\b[^<>]*>/gi, (tag) =>
+  return text.replace(IMAGE_TAG, (tag) =>
     tag.replace(
       DATA_RASTER_HREF,
       (_match, name: string, quote: string) => `${name}${quote}#${quote}`,

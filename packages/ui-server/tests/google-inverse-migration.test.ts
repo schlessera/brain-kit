@@ -20,6 +20,9 @@ afterEach(() => {
 });
 
 const MIGRATION = "114_google_inverse_undo_states.sql";
+/** 115 (#5604) runs after 114 on the same upgrade and adds these columns to the table. */
+const LEASE_MIGRATION = "115_google_host_leases.sql";
+const LEASE_COLUMNS = ["host_epoch", "set_aside_reason", "set_aside_at"];
 const DAY = 86_400_000;
 const AT = Date.now();
 
@@ -157,10 +160,10 @@ test("an existing database with inverses in every 111 state upgrades through 114
   const dir = mkdtempSync(join(tmpdir(), "odysseus-inverse-migration-"));
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
   const path = join(dir, "ui.db");
-  // The database as it stood before 114: google_inverses exactly as 111 made it, and no receipt for 114.
+  // The database as it stood before 114: google_inverses exactly as 111 made it, and no receipt for 114 or 115.
   const before = createUiDb(path);
-  before.exec(`DROP TABLE google_inverses; ${tableOf111()}`);
-  before.query("DELETE FROM _migrations WHERE filename=?").run(MIGRATION);
+  before.exec(`DROP TABLE google_inverses; DROP TABLE google_host_leases; ${tableOf111()}`);
+  before.query("DELETE FROM _migrations WHERE filename IN (?, ?)").run(MIGRATION, LEASE_MIGRATION);
   before.exec(
     "INSERT INTO sessions(id,created_at,last_active_at) VALUES ('ithaca',1,1),('ogygia',1,1)",
   );
@@ -201,7 +204,10 @@ test("an existing database with inverses in every 111 state upgrades through 114
   ]);
   expect(triggers(after), "MIGRATION_114_TRIGGERS_KEPT").toEqual(old.triggers);
   expect(foreignKeys(after), "MIGRATION_114_FOREIGN_KEY_KEPT").toEqual(old.keys);
-  expect(columns(after), "MIGRATION_114_COLUMNS_KEPT").toEqual(old.columns);
+  expect(
+    columns(after).filter((column) => !LEASE_COLUMNS.includes((column as { name: string }).name)),
+    "MIGRATION_114_COLUMNS_KEPT",
+  ).toEqual(old.columns);
   expect(
     after.query("SELECT name FROM sqlite_master WHERE name LIKE 'google_inverses_next%'").all(),
     "MIGRATION_114_NOTHING_LEFT_OVER",
@@ -281,4 +287,76 @@ test("a new database creates google_inverses through 111 and 114 alike", () => {
   expect(foreignKeys(db), "MIGRATION_114_FRESH_FOREIGN_KEY").toEqual([
     { table: "sessions", from: "session_id", to: "id", on_delete: "CASCADE" },
   ]);
+});
+
+/** `google_inverses` and its index exactly as 114 leaves them: the table a database that ran main's 114 has. */
+function tableOf114(): string {
+  const sql = readFileSync(
+    join(import.meta.dir, "../migrations/114_google_inverse_undo_states.sql"),
+    "utf8",
+  );
+  const table = /CREATE TABLE google_inverses_next \([\s\S]*?\n\);/.exec(sql);
+  if (!table) throw new Error("114 no longer creates google_inverses_next as this test expects");
+  return `${table[0].replace("google_inverses_next", "google_inverses")}
+CREATE INDEX google_inverses_expiry ON google_inverses(expires_at);`;
+}
+
+test("a database that ran 114 upgrades through 115 with nothing lost, and takes the host lease and the set-aside cause (#5604)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "odysseus-lease-migration-"));
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "ui.db");
+  // The database as it stood after main's 114: no lease table, google_inverses as 114 left it, no receipt for 115.
+  const before = createUiDb(path);
+  before.exec(`DROP TABLE google_host_leases; DROP TABLE google_inverses; ${tableOf114()}`);
+  before.query("DELETE FROM _migrations WHERE filename=?").run(LEASE_MIGRATION);
+  before.exec(
+    "INSERT INTO sessions(id,created_at,last_active_at) VALUES ('ithaca',1,1),('ogygia',1,1)",
+  );
+  const insert = before.query(
+    `INSERT INTO google_inverses (${COLUMNS.join(",")}) VALUES (${COLUMNS.map(() => "?").join(",")})`,
+  );
+  for (const item of ROWS)
+    insert.run(...(Object.values(item) as (string | number | Uint8Array | null)[]));
+  const old = { rows: rows(before), indexes: indexes(before), keys: foreignKeys(before) };
+  before.close();
+
+  const after = createUiDb(path);
+  cleanup.push(() => after.close());
+  expect(
+    after.query("SELECT COUNT(*) AS n FROM _migrations WHERE filename=?").get(LEASE_MIGRATION),
+    "MIGRATION_115_APPLIED",
+  ).toEqual({ n: 1 });
+  expect(rows(after), "MIGRATION_115_ROWS_KEPT").toEqual(old.rows);
+  expect(indexes(after), "MIGRATION_115_INDEXES_KEPT").toEqual(old.indexes);
+  expect(foreignKeys(after), "MIGRATION_115_FOREIGN_KEY_KEPT").toEqual(old.keys);
+  expect(
+    after
+      .query(
+        "SELECT host_epoch, set_aside_reason, set_aside_at FROM google_inverses WHERE host_epoch IS NOT NULL OR set_aside_reason IS NOT NULL OR set_aside_at IS NOT NULL",
+      )
+      .all(),
+    "MIGRATION_115_EXISTING_ROWS_HAVE_NO_HOST_OR_CAUSE",
+  ).toEqual([]);
+  expect(
+    after
+      .query("SELECT name FROM pragma_table_info('google_host_leases') ORDER BY cid")
+      .all()
+      .map((column) => (column as { name: string }).name),
+    "MIGRATION_115_LEASE_TABLE",
+  ).toEqual(["host_epoch", "started_at", "heartbeat_at", "expires_at"]);
+  expect(
+    refused(
+      after,
+      "UPDATE google_inverses SET set_aside_reason='write_record_unreadable' WHERE inverse_id='inv-confirmed'",
+    ),
+    "MIGRATION_115_SET_ASIDE_PAIRED",
+  ).toBe(true);
+  expect(
+    refused(
+      after,
+      "UPDATE google_inverses SET set_aside_reason='write_record_unreadable', set_aside_at=? WHERE inverse_id='inv-confirmed'",
+      AT,
+    ),
+    "MIGRATION_115_SET_ASIDE_STORED",
+  ).toBe(false);
 });

@@ -4,6 +4,8 @@
 #
 # The jobs from `verify` to `browser_determinism` are ci.yml's own, except that
 # each checks out the requested head and plans it against the admitted PR base.
+# They run as on a pull request: the build waits for the admitted plan, and
+# ci.yml's early build for other events (#5808) has no copy here.
 # Edit them in both files: `bun run lint` refuses any other difference
 # (`heavyFeedbackWorkflowProblems`, scripts/checks/check-ci-workflows.ts).
 name: Draft heavy feedback
@@ -144,7 +146,7 @@ jobs:
     # browser_determinism unpack this job's dist/ and build info instead of
     # compiling every package again. A tar archive keeps the bins' modes.
     needs: changeset
-    if: ${{ !cancelled() && (needs.changeset.result == 'success' || github.event_name == 'push') && (needs.changeset.outputs.pack == 'true' || needs.changeset.outputs.browser == 'true' || needs.changeset.outputs.layout == 'true' || needs.changeset.outputs.endurance == 'true' || needs.changeset.outputs.browser_determinism == 'true') }}
+    if: ${{ !cancelled() && needs.changeset.result == 'success' && (needs.changeset.outputs.pack == 'true' || needs.changeset.outputs.browser == 'true' || needs.changeset.outputs.layout == 'true' || needs.changeset.outputs.endurance == 'true' || needs.changeset.outputs.browser_determinism == 'true') }}
     timeout-minutes: 10
     runs-on: ubuntu-24.04
     steps:
@@ -181,8 +183,9 @@ jobs:
     if: ${{ !cancelled() && (needs.changeset.result == 'success' || github.event_name == 'push') && needs.changeset.outputs.unit == 'true' }}
     runs-on: ubuntu-24.04
     # Separate network setup from the unchanged proof budget (#2658).
-    # 12 minutes setup + 30 minutes proof + 3 minutes for other steps.
-    timeout-minutes: 45
+    # 12 minutes setup + 5 minutes for the build started beside it (#5808)
+    # + 30 minutes proof + 3 minutes for other steps.
+    timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
@@ -197,6 +200,12 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           backend: copyfile
+      # The prepared tree's private build otherwise starts only after planning,
+      # runtime setup and Chrome warm-up; it reuses what this build verifiably matches (#5808).
+      - name: Start the workspace build beside setup
+        uses: ./.github/actions/seed-build
+        with:
+          phase: start
       - name: Recompute affected proof on the actual checkout
         uses: ./.github/actions/plan
         with:
@@ -211,6 +220,11 @@ jobs:
         if: matrix.shard == 1
         timeout-minutes: 3
         run: sudo -n python3 scripts/offline-command-proof.py --uid "$(id -u)" --gid "$(id -g)" --groups "$(id -G | tr ' ' ',')"
+      - name: Finish the workspace build started beside setup
+        timeout-minutes: 5
+        uses: ./.github/actions/seed-build
+        with:
+          phase: wait
       - name: Docker-driving tests in network-disabled containers
         timeout-minutes: 30
         env:
@@ -290,6 +304,12 @@ jobs:
     runs-on: ubuntu-24.04
     # 12 minutes setup + 45 minutes proof + 3 minutes for other steps (#2658, #4242).
     timeout-minutes: 60
+    # One native proof per job, in the order of RUNTIME_HOST_PROOFS
+    # (scripts/proof-shards.ts); each job's divisor is that list's length (#5808).
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -313,7 +333,7 @@ jobs:
         # A hang catch-all, not a product timing: green proof took 596-810 s
         # over 37 main runs, so 15 minutes cut off a slow runner (#4242).
         timeout-minutes: 45
-        run: bun scripts/ci-proof.ts runtime_host
+        run: bun scripts/ci-proof.ts runtime_host --shard=${{ matrix.shard }}/3
       - if: always()
         uses: ./.github/actions/native-host-trace-stop
       - name: Environment setup and proof outcomes
@@ -327,7 +347,7 @@ jobs:
         if: always()
         uses: ./.github/actions/proof-diagnostics
         with:
-          name: runtime-host-proof
+          name: runtime-host-proof-${{ matrix.shard }}
           paths: |
             tmp/native-host-proof/
             tmp/reference-pool-proof/
@@ -384,7 +404,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -403,7 +423,7 @@ jobs:
       - name: Complete layout proof
         env:
           BRAIN_WORKSPACE_BUILD: tmp/workspace-build.tar
-        run: bun scripts/ci-proof.ts layout --shard=${{ matrix.shard }}/3
+        run: bun scripts/ci-proof.ts layout --shard=${{ matrix.shard }}/4
       - name: Proof receipts and failure diagnostics
         if: always()
         uses: ./.github/actions/proof-diagnostics

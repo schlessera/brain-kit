@@ -8,7 +8,10 @@
  *
  * 1. A chat with no Google data goes on exactly as before: one statement of
  *    primary-key lookups, and nothing else is read. So does a chat whose
- *    record covers it and holds no content result.
+ *    record covers it and holds no content result. A module tool is one with
+ *    the name Claude gives a module tool, or one the brain's own registry
+ *    lists (`./note-module-tools.ts`, #5612 item 34), read at most once a turn
+ *    and only once the chat needs the rule.
  * 2. A record that cannot be read refuses this write only, with nothing
  *    written; the next write reads it again.
  * 3. A chat whose coverage is unknown (review F4): marked as holding Google
@@ -49,11 +52,13 @@ import {
   GOOGLE_NOTE_GUIDANCE,
   GOOGLE_NOTE_RUN_WORDS,
   judgeNoteWrite,
+  moduleToolShape,
   notePreview,
   noteWords,
   noteWriteTexts,
   type NoteRecord,
 } from "./note-rule.js";
+import type { GoogleNoteModuleTools } from "./note-module-tools.js";
 import type { GoogleNoteGapCause, GoogleNoteState } from "./note-prints.js";
 
 /** The turn a write belongs to, bound by the host. */
@@ -127,6 +132,8 @@ function inputKey(value: unknown): string {
 export function createGoogleNoteGuard(options: {
   store: GoogleNoteStore;
   principal(principalId: string): GooglePrincipalKind;
+  /** The brain's registry of module tools (#5612 item 34); without one, a module tool is recognised by the name Claude gives it. */
+  moduleTools?: GoogleNoteModuleTools;
   /** Where a failure is recorded; a failing report changes nothing. */
   report?: (message: string) => void;
 }): GoogleNoteGuard {
@@ -160,6 +167,13 @@ export function createGoogleNoteGuard(options: {
   };
   /** Per turn, each call the owner allowed and the exact input they allowed it for (review F2). */
   const consents = new WeakMap<GoogleNoteTurn, Map<string, string>>();
+  /** Per turn, the registry's mark when the guard first saw it: a read begun since lists every module tool the turn can call. */
+  const marks = new WeakMap<GoogleNoteTurn, number>();
+  const markOf = (turn: GoogleNoteTurn, modules: GoogleNoteModuleTools) => {
+    let mark = marks.get(turn);
+    if (mark === undefined) marks.set(turn, (mark = modules.mark()));
+    return mark;
+  };
   /** Chats whose unknown coverage this host has logged: once per chat and cause. */
   const logged = new Set<string>();
 
@@ -185,8 +199,18 @@ export function createGoogleNoteGuard(options: {
     turn: GoogleNoteTurn,
     write: { toolUseId: string; toolName: string; input: unknown },
   ): Promise<string | null> {
-    const what = noteWriteTexts(write.toolName, write.input);
-    if (!what || (what.texts.length === 0 && !what.alone?.length)) return null;
+    // A module tool is Claude's name for one, or a name the brain's registry lists (#5612 item 34).
+    const modules = options.moduleTools;
+    const mark = modules ? markOf(turn, modules) : 0;
+    const isModuleTool = modules
+      ? (toolName: string) => modules.recognises(toolName)
+      : moduleToolShape;
+    const writes = (found: ReturnType<typeof noteWriteTexts>) =>
+      found && (found.texts.length > 0 || (found.alone?.length ?? 0) > 0) ? found : null;
+    let what = writes(noteWriteTexts(write.toolName, write.input, isModuleTool));
+    // A tool the registry may list though no read has yet this turn: read once the chat needs the rule.
+    const unsettled = !what && modules?.unsettled(write.toolName, mark) === true;
+    if (!what && !unsettled) return null;
     let chat: string | null;
     try {
       chat = turn.sessionId();
@@ -195,18 +219,34 @@ export function createGoogleNoteGuard(options: {
     }
     // A turn with no chat yet has had no result to copy.
     if (!chat) return null;
-    let state: GoogleNoteState, record: NoteRecord & { malformed: boolean };
-    try {
-      state = options.store.state(chat);
-      // No Google data, or a covered record with no content result: as before.
-      if (state.gaps.length === 0 && !state.content && (state.covered || !state.marked))
-        return null;
-      record = options.store.load(chat);
-    } catch (error) {
+    const unreadable = (error: unknown) => {
       report(
         `The Google note rule could not read chat ${chat}'s record (${error instanceof Error ? error.name : typeof error}); the write was refused.`,
       );
       return UNREADABLE;
+    };
+    let state: GoogleNoteState | null = null,
+      stateError: unknown = null;
+    try {
+      state = options.store.state(chat);
+    } catch (error) {
+      stateError = error;
+    }
+    // No Google data, or a covered record with no content result: as before.
+    if (state && state.gaps.length === 0 && !state.content && (state.covered || !state.marked))
+      return null;
+    if (unsettled && modules) {
+      await modules.settle(mark);
+      what = writes(noteWriteTexts(write.toolName, write.input, isModuleTool));
+    }
+    // Not a module tool after all: it writes nothing the rule reads, whatever the record says.
+    if (!what) return null;
+    if (!state) return unreadable(stateError);
+    let record: NoteRecord & { malformed: boolean };
+    try {
+      record = options.store.load(chat);
+    } catch (error) {
+      return unreadable(error);
     }
     // Unknown coverage is never "no mail" (review F4), and every cause of it reaches the owner (#5612): each
     // recorded gap, a missing record that no historical gap explains, and a damaged row.

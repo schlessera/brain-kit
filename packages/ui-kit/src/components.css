@@ -2789,3 +2789,12 @@ div.bk-storage-row-main:active { filter: none; }
 }
 .bk-storage-selection-status { min-width: 0; overflow-wrap: anywhere; }
 .bk-storage-selection-actions { display: flex; flex-wrap: wrap; gap: 16px; margin-left: auto; }
+
+/* A Google answered line (#5604 item 12). Its summary is the container. Where
+ * it is too narrow for "Google asked to …" to say anything, a phone beside End
+ * grant, the ask is clipped from view and the outcome stands alone (wrapping,
+ * if even it is wider than the line); the ask stays in the toggle's accessible
+ * name, as `.bk-sr-only` keeps it, and in the details. */
+@container bk-google-answered (max-width: 12rem) {
+  .bk-google-answered-ask { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}

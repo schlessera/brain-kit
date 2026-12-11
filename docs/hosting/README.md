@@ -504,6 +504,9 @@ by `brain index`. Preserve that database and the required secrets as part of
 your host's backup and restore procedure. See the server's
 [environment reference](../../packages/ui-server/README.md#environment)
 for `DB_PATH`; the future hosting template owns the operational procedure.
+Run one host per UI database; an old and a new host may overlap during a
+deploy, and [Google tools](google.md#one-host-per-database) says what a host
+start leaves alone then.
 A host connected to Google has two more pieces of state, the Google home and
 the Google ledger; [Google tools](google.md#backups) says what backing them up
 and restoring them does.

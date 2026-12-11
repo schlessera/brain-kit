@@ -956,6 +956,27 @@ describe("coordinator", () => {
     ).toEqual(["pack"]);
   });
 
+  test("a broken early build on a main push records main red under pack, by ci.yml's own name for it (#5808)", async () => {
+    const ci = Bun.YAML.parse(readFileSync(join(ROOT, ".github/workflows/ci.yml"), "utf8")) as {
+      jobs: Record<string, { name?: string }>;
+    };
+    const early = ci.jobs.build_early?.name ?? "build_early";
+    const gh = fakeGitHub({
+      jobs: [
+        { id: 1, name: "changeset", conclusion: "success" },
+        { id: 3, name: "build", conclusion: "skipped", steps: [] },
+        { id: 6, name: early, conclusion: "failure", steps: [] },
+        { id: 4, name: "pack", conclusion: "skipped", steps: [] },
+        { id: 5, name: "browser (1)", conclusion: "skipped", steps: [] },
+      ],
+    });
+    await coordinate(gh.io, mainRun(B, "failure"));
+    expect(
+      gh.record().open?.failures.map((f) => f.category),
+      "EARLY_BUILD_FAILURE_IS_PACK",
+    ).toEqual(["pack"]);
+  });
+
   test("two coordinator runs for the same bad SHA and test leave exactly one incident issue and cancel doomed PR proof", async () => {
     const gh = fakeGitHub({
       jobs: [

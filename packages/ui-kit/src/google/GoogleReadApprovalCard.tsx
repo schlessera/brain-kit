@@ -42,6 +42,11 @@ import { accessibleName, CAPS, Field, META, When, type GmailDate } from "./share
  *   choice's raw value beside Google's label, the tool name and the ids.
  * - **Answered, it is one line** (D7), with the whole card behind it. A
  *   card settled elsewhere, or closed unanswered, says so and names no choice.
+ * - **An answer chosen here that never left is withheld** (#5604 item 9), as
+ *   an answered item's is (#5576, `GoogleReadAnsweredLine`): the request that
+ *   carried it was stopped before it reached Google. The line says "Withheld"
+ *   in red where it would say the choice, and its details say Google never
+ *   received it, with the host's cause.
  */
 
 /** The read operations the host relays (`GOOGLE_READ_OPERATIONS`). */
@@ -129,8 +134,26 @@ export interface GoogleReadApprovalCardProps {
    * none. `answer` wins.
    */
   closed?: GoogleReadClosure;
+  /**
+   * The allowing `answer` chosen here never left (#5604 item 9, as #5576 marks
+   * an answered item): the request that carried it was stopped before it
+   * reached Google. `reason` is the host's own reason token, drawn as written.
+   * Ignored without an allowing `answer`: a denial is sent unchecked.
+   */
+  withheld?: { reason: string };
   /** Absent: the choices are drawn but cannot be tapped. */
   onAnswer?: (answer: GoogleReadAnswer) => void;
+}
+
+/** What the details say of one answer that never left (#5576): the read card's and an answered item's words. */
+export const WITHHELD_NOTE = "Google never received this answer: it was stopped before it left.";
+
+/** The withheld mark an allowing answer carries, or none: a denial, or a card that closed, has none. */
+function heldMark(
+  settled: GoogleReadAnswer | GoogleReadClosure,
+  withheld: { reason: string } | undefined,
+): { reason: string } | undefined {
+  return typeof settled !== "string" && settled.choice !== "DENY_ONCE" ? withheld : undefined;
 }
 
 export const OPERATION: Record<
@@ -249,7 +272,8 @@ function answeredWords(
 /**
  * What a read card is called once it settled (#5588): "Google read approval:",
  * then its outcome in the answered line's own words, then what was read
- * ("Google read approval: allowed once, read thread"). The name a host gives
+ * ("Google read approval: allowed once, read thread"; "withheld" for an
+ * answer that never left, #5604 item 9). The name a host gives
  * the group it wraps an answered or closed card in, so the transcript reads
  * it as settled, never as still asking. A choice Brain does not know is named
  * by Google's label, as the line quotes it, every hidden character spoken.
@@ -257,9 +281,10 @@ function answeredWords(
 export function googleReadSettledName(
   request: GoogleReadRequest,
   settled: GoogleReadAnswer | GoogleReadClosure,
+  withheld?: { reason: string },
 ): string {
   const lower = (text: string) => text.charAt(0).toLowerCase() + text.slice(1);
-  let outcome = answeredWords(request, settled);
+  let outcome = heldMark(settled, withheld) ? "Withheld" : answeredWords(request, settled);
   if (outcome === null && typeof settled !== "string") {
     const chosen = request.choices.indexOf(settled.choice);
     outcome = `chose ${accessibleName(chosen === -1 ? settled.choice : choiceLabel(request, chosen).text)}`;
@@ -810,11 +835,14 @@ export function GoogleReadApprovalCard(p: GoogleReadApprovalCardProps) {
           ? { text: p.answer.choice, known: false }
           : choiceLabel(p.request, chosen);
     const declined = p.answer ? p.answer.choice === "DENY_ONCE" : p.closed !== "answered";
+    // An answer chosen here whose request never reached Google (#5604 item 9): drawn as an answered item's (#5576).
+    const held = heldMark(settled, p.withheld);
     return (
       <div
         style={{ ...box, gap: 8, padding: open ? 12 : "0 12px", borderWidth: 1 }}
         data-google-read-approval=""
         data-answered=""
+        data-withheld={held ? "" : undefined}
       >
         <button
           type="button"
@@ -840,9 +868,17 @@ export function GoogleReadApprovalCard(p: GoogleReadApprovalCardProps) {
           data-google-answered-line=""
         >
           <Icon
-            icon={declined ? (p.answer ? "deny" : "withdrawn") : "confirm"}
+            icon={held ? "withdrawn" : declined ? (p.answer ? "deny" : "withdrawn") : "confirm"}
             size={13}
-            color={declined ? (p.answer ? accent.red.ink : color.inkMute) : accent.teal.ink}
+            color={
+              held
+                ? accent.red.ink
+                : declined
+                  ? p.answer
+                    ? accent.red.ink
+                    : color.inkMute
+                  : accent.teal.ink
+            }
           />
           <span
             style={{
@@ -854,12 +890,17 @@ export function GoogleReadApprovalCard(p: GoogleReadApprovalCardProps) {
             }}
             data-google-answered-text=""
           >
-            <span style={{ fontWeight: 600 }}>
-              {answeredWords(p.request, settled) ?? (
-                <>
-                  Chose <Field text={chosenLabel!.text} />
-                </>
-              )}
+            <span
+              style={{ fontWeight: 600, color: held ? accent.red.ink : undefined }}
+              data-google-answer-outcome=""
+            >
+              {held
+                ? "Withheld"
+                : (answeredWords(p.request, settled) ?? (
+                    <>
+                      Chose <Field text={chosenLabel!.text} />
+                    </>
+                  ))}
             </span>
             {" · "}
             {words.short}
@@ -900,6 +941,39 @@ export function GoogleReadApprovalCard(p: GoogleReadApprovalCardProps) {
                     You chose:{" "}
                     {chosenLabel.known ? chosenLabel.text : <Field text={chosenLabel.text} />}
                   </p>
+                ) : null}
+                {held ? (
+                  <>
+                    <p
+                      style={{ ...note, color: accent.red.ink }}
+                      data-google-answer-withheld-note=""
+                    >
+                      {WITHHELD_NOTE}
+                    </p>
+                    <dl
+                      style={{
+                        margin: 0,
+                        display: "grid",
+                        gridTemplateColumns: "auto minmax(0, 1fr)",
+                        columnGap: 10,
+                        alignItems: "baseline",
+                      }}
+                    >
+                      <dt style={CAPS}>Cause</dt>
+                      <dd
+                        style={{
+                          margin: 0,
+                          minWidth: 0,
+                          font: `400 11px/1.5 ${font.mono}`,
+                          color: color.ink,
+                          overflowWrap: "anywhere",
+                        }}
+                        data-google-answer-withheld=""
+                      >
+                        {held.reason}
+                      </dd>
+                    </dl>
+                  </>
                 ) : null}
               </Request>
             </>

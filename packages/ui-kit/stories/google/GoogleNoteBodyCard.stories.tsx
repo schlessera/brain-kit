@@ -232,6 +232,35 @@ export const Answers = meta.story({
   },
 });
 
+/**
+ * #5560: a held Enter or Space, or one pressed inside a composition, answers
+ * nothing, as on Google's read card; a fresh Enter answers once. Counted, not
+ * asserted absent: a subject run keeps its spies.
+ */
+export const HeldKeys = meta.story({
+  ...desktop,
+  play: async ({ args, canvas }) => {
+    const answers = () =>
+      (args.onAnswer as unknown as { mock: { calls: unknown[] } }).mock.calls.length;
+    const before = answers();
+    for (const name of [
+      "Write it once: this whole mail goes into the note",
+      "Don't write, nothing enters your brain",
+    ]) {
+      const button = canvas.getByRole("button", { name });
+      for (const key of ["Enter", " "])
+        for (const init of [{ repeat: true }, { isComposing: true }])
+          button.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, ...init }));
+    }
+    await expect(answers(), "NOTE_HELD_OR_COMPOSING_NOTHING").toBe(before);
+    canvas
+      .getByRole("button", { name: "Write it once: this whole mail goes into the note" })
+      .dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await expect(answers(), "NOTE_FRESH_ENTER_ONCE").toBe(before + 1);
+    await expect(args.onAnswer, "NOTE_FRESH_ENTER_WRITES").toHaveBeenLastCalledWith("write");
+  },
+});
+
 /** Written: one line, no choice offered again. */
 export const Written = meta.story({
   args: { answer: "write" },

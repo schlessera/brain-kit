@@ -60,6 +60,21 @@ export const answeredWithheld: GoogleReadAnsweredEntry = { ...answeredThread, id
 /** A change's two reads, the second withheld: the policy changed before its answer left (#5576). */
 export const changeReadsPartlyWithheld: GoogleReadAnsweredEntry[] = [changeReads[0]!, { ...changeReads[1]!, withheld: { reason: "policy_changed" } }];
 
+/**
+ * Two thread reads from one call that the session grant answered, the second
+ * withheld (#5576): the longest outcome a line beside End grant carries
+ * ("allowed for this session, 1 withheld"), wider than a 320px line leaves it.
+ */
+export const grantReadsPartlyWithheld: GoogleReadAnsweredEntry[] = [
+  { id: "answered-grant-1", choice: "ALLOW_ONCE", request: threadRead },
+  {
+    id: "answered-grant-2",
+    choice: "ALLOW_ONCE",
+    request: { ...threadRead, arguments: { threadId: "19a1b2c94e7d3302", messageFormat: "full" }, message: "Read the thread **Wool for the shroud** · Eurycleia · 11 Jul" },
+    withheld: { reason: "recipient_restricted" },
+  },
+];
+
 /** A thread read whose dialog runs past three lines. */
 export const answeredLong: GoogleReadAnsweredEntry = { id: "answered-long", request: messageLong, choice: "ALLOW_ONCE" };
 
