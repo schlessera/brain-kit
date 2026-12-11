@@ -19,13 +19,20 @@ export function createNetworkGrantRoutes(deps: {
   governanceWrites: GovernanceWrites;
   isPrincipalValid: (principal: Principal) => boolean;
   onGrantsChanged?: (sessionId: string) => void;
+  /** The rule every message acting on a session asks (`mayActOnSession`, #5931, #5939). */
+  owns?: (sessionId: string, principalId: string) => boolean;
 }): Hono<AppEnv> {
-  const { db, governanceWrites, isPrincipalValid, onGrantsChanged } = deps;
+  const { db, governanceWrites, isPrincipalValid, onGrantsChanged, owns } = deps;
 
+  /**
+   * Another account's chat is answered as an unknown one before anything of it is read, its #3595 owner and its
+   * grants included (#5939).
+   */
   function authorizeSession(
     sessionId: string,
     principal: Principal,
-  ): "ok" | "not_found" | "forbidden" | "retired" {
+  ): "ok" | "not_found" | "retired" {
+    if (owns && !owns(sessionId, principal.id)) return "not_found";
     try {
       assertLive(db, [["session", sessionId]]);
     } catch (error) {
@@ -37,7 +44,7 @@ export function createNetworkGrantRoutes(deps: {
     const owner = resolveSessionOwner(db, sessionId);
     // Fail closed: an unowned or unproven session grants no read/revoke access (#3595).
     if (!owner) return "not_found";
-    if (!sameAccount(db, owner, principal.id)) return "forbidden";
+    if (!sameAccount(db, owner, principal.id)) return "not_found";
     return "ok";
   }
 
@@ -51,7 +58,6 @@ export function createNetworkGrantRoutes(deps: {
       if (!/^[A-Za-z0-9_-]{1,128}$/.test(sessionId))
         return c.json({ error: "Invalid session id" }, 400);
       const auth = authorizeSession(sessionId, principal);
-      if (auth === "forbidden") return c.json({ error: "Forbidden" }, 403);
       if (auth === "not_found" || auth === "retired")
         return c.json({ error: "Session not found" }, 404);
       const generation = sessionHistoryGeneration(db, null, sessionId);
@@ -72,7 +78,6 @@ export function createNetworkGrantRoutes(deps: {
         return c.json({ error: "Invalid identifier" }, 400);
       }
       const auth = authorizeSession(sessionId, principal);
-      if (auth === "forbidden") return c.json({ error: "Forbidden" }, 403);
       if (auth === "not_found" || auth === "retired")
         return c.json({ error: "Session not found" }, 404);
       const generation = sessionHistoryGeneration(db, null, sessionId);

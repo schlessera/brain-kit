@@ -170,6 +170,7 @@ import { createChatDeletion } from "./ws/chat-deletion.js";
 import { createDraftRoutes } from "./routes/drafts.js";
 import { createMarkupRoutes } from "./routes/markup.js";
 import { createSessionRecoveryRoutes } from "./routes/session-recovery.js";
+import { mayActOnSession } from "./ws/session-recovery.js";
 import { supportsSessionRecovery } from "./ws/recovery.js";
 import { createDraftWrites } from "./drafts/writes.js";
 import { createAttachmentRoutes } from "./attachments/routes.js";
@@ -2597,7 +2598,10 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         boundary,
       }),
     );
-    app.route("/api", createSessionProfileRoutes(sessionProfiles));
+    // The rule every WebSocket message acting on a session asks (#5931), for every HTTP route naming one (#5939).
+    const ownsSession = (sessionId: string, principalId: string) =>
+      mayActOnSession(host, sessionId, principalId);
+    app.route("/api", createSessionProfileRoutes(sessionProfiles, ownsSession));
     app.route(
       "/api",
       createSessionRoutes({
@@ -2617,6 +2621,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         prepareHistory: (id, messages) => host.prepareHistory(id, messages),
         settled: () => host.historySettled(),
         retired: (target) => host.catalog.chatRetired?.(target) === true,
+        owns: ownsSession,
       }),
     );
     // GitHub detail pages and avatars for the chat components (#3796): display
@@ -2811,7 +2816,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         }),
       }),
     );
-    app.route("/api", createJournalRoutes({ journal, codeHistory }));
+    app.route("/api", createJournalRoutes({ journal, codeHistory, owns: ownsSession }));
     const storageHistory = createStorageHistory(db, config.brainPath, { writer });
     disposal.own("storage-history-flush", async () => {
       await storageHistory.flush();
@@ -3063,7 +3068,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       );
       await hygieneReview.recover();
     }
-    app.route("/api", createTurnRevertRoutes(reverts));
+    app.route("/api", createTurnRevertRoutes(reverts, ownsSession));
     // Only where server_hello advertises it: elsewhere the route is absent,
     // which a client reads as a host too old to answer (#964).
     if (supportsSessionRecovery(host)) app.route("/api", createSessionRecoveryRoutes(host));
@@ -3078,6 +3083,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         governanceWrites: activity.governanceWrites,
         isPrincipalValid: (principal) => host.isPrincipalValid(principal),
         onGrantsChanged: (sessionId) => host.broadcastNetworkGrants(sessionId),
+        owns: ownsSession,
       }),
     );
 

@@ -1,4 +1,4 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { readJsonBody } from "../middleware/body-limit.js";
 import type { AppEnv } from "../app-env.js";
 import { isHumanOwner, type Principal } from "../db/principals.js";
@@ -12,29 +12,49 @@ const INLINE_LINES = 5_000;
  * Option B (#4392): owner, ambient, and the delegated principal that ran the
  * turn may read its journal details and retained versions. Every other caller
  * — including a delegated principal on an unattributed/missing turn — is refused.
+ * `known: false` is another account's chat, whose turn reads as a missing one (#5939).
  */
 function canReadTurnJournal(
   journal: TurnJournal,
   principal: Principal | undefined,
   sessionId: string,
   turnId: string,
+  known: boolean,
 ): boolean {
   if (!principal) return false;
   if (isHumanOwner(principal)) return true;
   if (principal.kind !== "agent" || principal.authMethod !== "delegated") return false;
-  if (typeof journal.turnPrincipal !== "function") return false;
+  if (!known || typeof journal.turnPrincipal !== "function") return false;
   const owner = journal.turnPrincipal(sessionId, turnId);
   return typeof owner === "string" && owner.length > 0 && owner === principal.id;
 }
 
-/** Mounted behind the authenticated API boundary; per-turn reads enforce Option B (#4392). */
+/**
+ * Mounted behind the authenticated API boundary; per-turn reads enforce Option B (#4392). `owns` is the rule every
+ * message acting on a session asks (`mayActOnSession`, #5931): another account's chat is answered exactly as one the
+ * journal holds nothing of, and nothing of it is read or changed (#5939).
+ */
 export function createJournalRoutes({
   journal,
   codeHistory,
+  owns,
 }: {
   journal: TurnJournal;
   codeHistory?: CodeChangeHistory;
+  owns?: (sessionId: string, principalId: string) => boolean;
 }): Hono<AppEnv> {
+  /** Whether the caller's account may see the named chat's journal. */
+  const known = (c: Context<AppEnv>) => {
+    const principal = c.get("principal");
+    return !owns || !principal || owns(c.req.param("sessionId")!, principal.id);
+  };
+  const evidenceUnavailable = (c: Context<AppEnv>) =>
+    c.json({ error: "Code change evidence is unavailable." }, 409);
+  const revertUnavailable = (c: Context<AppEnv>) =>
+    c.json(
+      { error: "Code history is unavailable or no longer eligible; no effect was retried." },
+      409,
+    );
   return (
     new Hono<AppEnv>()
       // Brain-wide, not per turn: what the latest complete turn could not trace (#3257).
@@ -45,10 +65,11 @@ export function createJournalRoutes({
       .get("/sessions/:sessionId/turns/:turnId/journal", (c) => {
         c.header("Cache-Control", "private, no-store");
         const session = c.req.param("sessionId"),
-          turn = c.req.param("turnId");
-        if (!canReadTurnJournal(journal, c.get("principal"), session, turn))
+          turn = c.req.param("turnId"),
+          seen = known(c);
+        if (!canReadTurnJournal(journal, c.get("principal"), session, turn, seen))
           return c.json({ error: "Journal read authorization required." }, 403);
-        const details = journal.details(session, turn);
+        const details = seen ? journal.details(session, turn) : null;
         return details
           ? c.json(details)
           : c.json({ error: "No retained journal is available for this turn." }, 404);
@@ -60,12 +81,13 @@ export function createJournalRoutes({
           return c.json({ error: "Owner authorization required." }, 403);
         const checkout = c.req.query("checkout");
         if (!checkout) return c.json({ error: "Choose a checkout receipt." }, 400);
+        if (!known(c)) return evidenceUnavailable(c);
         try {
           return c.json(
             await journal.codePreview(c.req.param("sessionId"), c.req.param("turnId"), checkout),
           );
         } catch {
-          return c.json({ error: "Code change evidence is unavailable." }, 409);
+          return evidenceUnavailable(c);
         }
       })
       .get("/sessions/:sessionId/turns/:turnId/journal/code/revert/:id", (c) => {
@@ -73,12 +95,14 @@ export function createJournalRoutes({
         const principal = c.get("principal");
         if (!principal || !isHumanOwner(principal))
           return c.json({ error: "Owner authorization required." }, 403);
-        const result = codeHistory?.read(
-          c.req.param("id"),
-          principal.id,
-          c.req.param("sessionId"),
-          c.req.param("turnId"),
-        );
+        const result = known(c)
+          ? codeHistory?.read(
+              c.req.param("id"),
+              principal.id,
+              c.req.param("sessionId"),
+              c.req.param("turnId"),
+            )
+          : null;
         return result ? c.json(result) : c.json({ error: "No such code history operation." }, 404);
       })
       .post("/sessions/:sessionId/turns/:turnId/journal/code/revert", async (c) => {
@@ -105,6 +129,7 @@ export function createJournalRoutes({
         )
           return c.json({ error: "Invalid code history selection." }, 400);
         if (!codeHistory) return c.json({ error: "Code history actions are unavailable." }, 503);
+        if (!known(c)) return revertUnavailable(c);
         try {
           return c.json(
             await codeHistory.revert(
@@ -116,22 +141,20 @@ export function createJournalRoutes({
             ),
           );
         } catch {
-          return c.json(
-            { error: "Code history is unavailable or no longer eligible; no effect was retried." },
-            409,
-          );
+          return revertUnavailable(c);
         }
       })
       .get("/sessions/:sessionId/turns/:turnId/journal/:sequence/preview", (c) => {
         c.header("Cache-Control", "private, no-store");
         const session = c.req.param("sessionId"),
-          turn = c.req.param("turnId");
-        if (!canReadTurnJournal(journal, c.get("principal"), session, turn))
+          turn = c.req.param("turnId"),
+          seen = known(c);
+        if (!canReadTurnJournal(journal, c.get("principal"), session, turn, seen))
           return c.json({ error: "Journal read authorization required." }, 403);
         const sequence = Number(c.req.param("sequence"));
         if (!Number.isSafeInteger(sequence) || sequence < 1)
           return c.json({ error: "Invalid observation." }, 400);
-        const details = journal.details(session, turn),
+        const details = seen ? journal.details(session, turn) : null,
           change = details?.changes.find((item) => item.sequence === sequence);
         if (!change || details?.summary.state === "expired")
           return c.json({ error: "Journal detail expired or unavailable." }, 404);
@@ -172,14 +195,17 @@ export function createJournalRoutes({
       .get("/sessions/:sessionId/turns/:turnId/journal/:sequence/:side", async (c) => {
         c.header("Cache-Control", "private, no-store");
         const session = c.req.param("sessionId"),
-          turn = c.req.param("turnId");
-        if (!canReadTurnJournal(journal, c.get("principal"), session, turn))
+          turn = c.req.param("turnId"),
+          seen = known(c);
+        if (!canReadTurnJournal(journal, c.get("principal"), session, turn, seen))
           return c.json({ error: "Journal read authorization required." }, 403);
         const sequence = Number(c.req.param("sequence")),
           side = c.req.param("side");
         if (!Number.isSafeInteger(sequence) || sequence < 1 || !["before", "after"].includes(side))
           return c.json({ error: "Invalid retained version." }, 400);
-        const version = journal.version(session, turn, sequence, side as "before" | "after");
+        const version = seen
+          ? journal.version(session, turn, sequence, side as "before" | "after")
+          : null;
         if (!version) return c.json({ error: "Journal detail expired or unavailable." }, 404);
         try {
           const stream = await version.stream();

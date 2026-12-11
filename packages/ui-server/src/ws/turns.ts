@@ -467,6 +467,8 @@ export interface StartingSession {
 /** A handoff creation in flight (#61); `sessionId` is set once its destination exists. */
 interface PendingHandoff {
   sessionId?: string;
+  /** The principal that started it: until the destination is named, its account alone may ask after the key (#5939). */
+  principalId: string;
 }
 
 /**

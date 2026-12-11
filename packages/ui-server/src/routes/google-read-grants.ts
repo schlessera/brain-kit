@@ -31,6 +31,8 @@ export function createGoogleReadGrantRoutes(deps: {
   routes.get(path, async (c) => {
     const principalId = c.get("principal")!.id,
       sessionId = c.req.param("id");
+    // The middleware above answered another account's chat as unknown before this ran, so its context is never
+    // computed (#5939). The check below asks again after the await.
     const context = await deps.context(principalId, sessionId);
     if (!deps.authorized(principalId) || !deps.owns(principalId, sessionId))
       return c.json({ error: "Session unavailable." }, 404);
