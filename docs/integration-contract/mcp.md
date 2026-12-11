@@ -2351,12 +2351,25 @@ fetched to name it, and nothing of it enters a result
 and a refusal's code and reason. A returned result withheld after its line was
 written, because the turn's model recipient changed while it was being written
 (#5573), records that line's correction: a second line with the same `callId`,
-outcome `withheld`, `view` null, and the withholding's code and reason. Lines of
+outcome `withheld`, `view` null, and the withholding's code and reason.
+Additively since #5604, an answer chosen for one of the call's reads that is
+withheld after the call's line was written (a pre-read its write factory did
+not await, refused at its request once the call moved on, `admission_closed`)
+records that line's correction too: a further line with the same `callId`,
+`tool`, `operation`, `view`, `outcome`, `code` and `reason`, `corrects`
+`approvals`, and the call's `approvals` as they ended. Each line keeps its
+`approvals` as they stood when it was written. A reader that presents a
+call's final state folds its lines by `callId` and keeps each line as written:
+a `withheld` line replaces the call's outcome, `view`, code and reason, and a
+`corrects` `approvals` line replaces only its `approvals`, so one written after
+a `withheld` line never restores the outcome it repeats. The governance events
+route returns every line as written. Lines of
 different calls never share a `callId`, so one withheld call is never read as
 two calls; a Gmail write's line carries the `callId` its decision receipt names
 (#4211). A call the disconnect fence takes while one of its lines is being
 written answers `disconnected`, never Google's answer nor a training refusal,
-and writes no further line (#5573); a Gmail write one of whose requests may
+and writes no further line (#5573), a correction of its `approvals` included;
+a Gmail write one of whose requests may
 have reached Google answers `outcome_unknown/cancelled` instead, and records
 its one cancellation line after it unless the disconnect's purge counted it
 (#5756, below). Optional `cause` says why a refusal's reason
@@ -2378,7 +2391,17 @@ allowing answer never left (its request refused at its last check, or failed
 before it) carries `withheld: true`, keeps the `answeredBy` that chose it, and
 has `choice` null and `reason` saying why; such a card-less answer's
 `google_read_answered` item is marked withheld too
-([wire](wire.md#google-read-approvals-additive-4207)). Since #5612, a turn's
+([wire](wire.md#google-read-approvals-additive-4207)). The mark is held in the
+host's memory, which replays carry, and written to the item's row; a row
+write that fails is reported once and written again (#5604), at each later
+replay of the chat that draws the item and on a timer that backs off from one
+second to a minute, until it lands. A host restart before then loses the
+memory, and the item replays as answered: that residual stays. Once the
+disconnect fence took the read's call (#5604), its withheld answer is
+recorded so in the call's audit and its item is still marked withheld, but
+not sent again: a chat the owner keeps replays it withheld, and the mark
+finds no row of a chat the purge emptied or deleted, so it recreates none.
+Since #5612, a turn's
 allowing answer (`card`, `grant`, `search` or `write`) is recorded as it is
 sent: its request's last check, after the wait for its token, first checks
 again what the answer was decided under (the turn still current and its
@@ -2799,7 +2822,13 @@ that changes after a pre-read stops the write before it leaves
 and after each await on the way to the model, before its line is written and
 after: a result it withholds becomes the training refusal, and a refusal that
 carries Gmail ids (a stopped modify's or trash's `partial`, an unverified
-draft's `draft_id`) keeps its own error and drops them. A write whose request may have
+draft's `draft_id`) keeps its own error and drops them. Since #5604 a refusal
+that says what may have happened at Google keeps its own error too:
+`outcome_unknown` (a send's says the mail may have gone), and
+`recording_unavailable` saying the write may have been made, because its chat
+could not be marked or recorded (below), the recipient changing meanwhile
+included; it carries nothing to withhold, and the model still needs its
+warning. A write whose request may have
 reached Google, or whose pre-read returned mail, covers its chat in the note
 rule's record and marks it with the policy's account before it answers,
 whatever its outcome, refusal included, so disconnect lists the chat; one that
@@ -2813,15 +2842,16 @@ withdrawn; one cancelled once a request of it may have reached Google answers
 whichever step the fence takes it at (its requests, its note record or one of
 its lines): one content-free `google_call` line, or, once the disconnect's
 purge began, the disconnect answer's `unrecordedWrites`, never both
-([disconnect](http.md#google-disconnect)). Once the fence takes a write,
-whatever ended its turn first, the engine adds or changes nothing more of it
-in the Google stores the disconnect empties (#5604): no decision receipt, a
-refusal included, and no inverse narrowing, mark or confirmation, a cleanup
-retry's included. Withdrawing the write's own prepared inverse, which nothing
-can need once no request left or Google refused the write outright, only
-deletes, so it still runs: a row whose admission commit lands after the purge
-is removed all the same. Any other inverse recorded before the fence stays as
-it was, for the purge.
+([disconnect](http.md#google-disconnect)). That count is an upper bound
+(#5604): a write it counts may later prove that its request never left. Once
+the fence takes a write, whatever ended its turn first, the engine adds or
+changes nothing more of it in the Google stores the disconnect empties
+(#5604): no decision receipt, a refusal included, and no inverse narrowing,
+mark or confirmation, a cleanup retry's included. Withdrawing the write's own
+prepared inverse, which nothing can need once no request left or Google
+refused the write outright, only deletes, so it still runs: a row whose
+admission commit lands after the purge is removed all the same. Any other
+inverse recorded before the fence stays as it was, for the purge.
 
 - **Allow-list.** The transport calls `update_message_labels`, `create_draft`
   and `update_draft` with strict inputs: plain addresses only, no `htmlBody`,

@@ -4591,7 +4591,12 @@ its last check (routing, policy or authority changed while it waited), or
 failed before it reached that check (the call was cancelled, or its token
 failed). `reason` is the host's reason token (1–64 characters of `a`–`z`,
 `0`–`9` and `_`), never Google's text. The host marks the record and emits it
-again under its id, and a replay carries the mark; a client replaces the record
+again under its id, and a replay carries the mark. A mark whose write to the
+stored record fails is carried from the host's memory and written again until
+it lands (#5604); a host restart before then replays the record unmarked. Once
+the disconnect fence took the read's call (#5604), its record is still marked,
+so a replay of a chat the owner keeps carries the mark, but it is not emitted
+again; the record of a chat the purge emptied or deleted stays gone. A client replaces the record
 it holds for that id with the marked one and never lets an unmarked one replace
 a marked one. A mark is only ever added. A client whose schema lacks `withheld`
 drops the marked record. The answered line draws a withheld answer as such. They do not enter canonical dialogue or provider history.

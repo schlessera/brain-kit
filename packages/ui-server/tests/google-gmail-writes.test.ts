@@ -14,6 +14,7 @@ import { afterEach, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { until } from "../../../tests/helpers/until";
 import {
   GOOGLE_GENERATION_FILE,
   GoogleTokenError,
@@ -116,6 +117,9 @@ interface FixtureOptions {
   turn?: Partial<GoogleToolsTurn>;
   /** The note rule's record of what a call returned (#5126, #5756); none by default. */
   noted?: Parameters<typeof createGoogleToolsHost>[0]["noted"];
+  /** The chat's cover in the note rule's record and its Google mark, a write's provenance (#5756); none by default. */
+  covered?: Parameters<typeof createGoogleToolsHost>[0]["covered"];
+  marked?: Parameters<typeof createGoogleToolsHost>[0]["marked"];
   /** Runs once each `google_call` audit line is recorded, before the call goes on. */
   audited?: (event: GoogleCallAudit) => void;
 }
@@ -267,6 +271,8 @@ function fixture(mode: "ask" | "allow" = "ask", options: FixtureOptions = {}) {
       options.audited?.(event);
     },
     ...(options.noted ? { noted: options.noted } : {}),
+    ...(options.covered ? { covered: options.covered } : {}),
+    ...(options.marked ? { marked: options.marked } : {}),
     credential: {
       status: async () => structuredClone(status),
       accessToken: async (_signal, _account, issued) => {
@@ -4408,3 +4414,256 @@ test("host modify that stops at a failed call and whose model recipient changes 
     "PARTIAL_RECHECK_ONE_LINE",
   ).toEqual([["refused", "forbidden", "http_403"]]);
 });
+
+// ------------------------------------------------------------------ #5604 item 25: an outcome-bearing refusal keeps its own error
+
+/** When the turn's model recipient changes after a send's request left: before the call's line, or while it is written. */
+const SEND_OUTCOME_STAGES: Array<["the send request" | "the call's line", boolean]> = [
+  ["the send request", false],
+  ["the call's line", true],
+];
+for (const [after, whileLined] of SEND_OUTCOME_STAGES)
+  test(`host send whose outcome is unknown keeps "may have gone" when its model recipient changes after ${after} (#5604 item 25)`, async () => {
+    let changed = false;
+    const f = fixture("ask", {
+      training: admittedUntil(() => changed),
+      onCall: (name) => {
+        if (name === "send_message" && !whileLined) changed = true;
+      },
+      audited: () => {
+        if (whileLined) changed = true;
+      },
+    });
+    const draftId = f.mailbox.seedDraft(SEND_FIELDS);
+    f.mailbox.script("send_message", { status: 503 });
+    const result = await f.call(sendCall(draftId));
+    expect(sendRequests(f), `SEND_OUTCOME_REQUEST_LEFT ${after}`).toBe(1);
+    expect(changed, `SEND_OUTCOME_RECIPIENT_CHANGED_CONTROL ${after}`).toBe(true);
+    // The model is told the mail may have gone, never the generic training refusal that says nothing was sent.
+    expect(result, `SEND_OUTCOME_KEEPS_MAY_HAVE_GONE ${after}`).toEqual({
+      ok: false,
+      tool: "brain_google_gmail_send",
+      error: { code: "outcome_unknown", reason: "transient_http", message: SEND_MAY_HAVE_GONE },
+    });
+    expect(valid(result), `SEND_OUTCOME_SCHEMA ${after}`).toBe(true);
+    // Its line says how the call ended, which the change does not alter: no correction follows.
+    expect(
+      f.audits.map((line) => [line.outcome, line.code, line.reason]),
+      `SEND_OUTCOME_ONE_LINE ${after}`,
+    ).toEqual([["refused", "outcome_unknown", "transient_http"]]);
+  });
+
+// ------------------------------------------------------------------ #5604 review F4: a write that may have been made keeps saying so
+
+/**
+ * Which record of a successful write's chat fails while the turn's model recipient changes: its cover in the note
+ * rule's record, its Google mark (the write's provenance), or the note rule's record of the ids it returned.
+ */
+const UNRECORDED_STAGES: Array<["covered" | "marked" | "noted", string]> = [
+  ["covered", "note_record_unavailable"],
+  ["marked", "chat_not_marked"],
+  ["noted", "note_record_unavailable"],
+];
+for (const [stage, reason] of UNRECORDED_STAGES)
+  test(`host write whose ${stage} record fails while its model recipient changes keeps saying it may have been made (#5604 review F4)`, async () => {
+    let changed = false;
+    const fail = async () => {
+      changed = true;
+      throw new Error("The loom's ledger is closed.");
+    };
+    const f = fixture("allow", {
+      training: admittedUntil(() => changed),
+      ...(stage === "covered"
+        ? { covered: fail }
+        : stage === "marked"
+          ? { marked: fail }
+          : { noted: fail }),
+    });
+    const result = await f.call({
+      tool: "brain_google_gmail_modify",
+      input: { message_ids: [HALL], remove_label_ids: ["INBOX"] },
+    });
+    expect(f.writes().length, `UNRECORDED_WRITE_LEFT ${stage}`).toBe(1);
+    expect(changed, `UNRECORDED_RECIPIENT_CHANGED_CONTROL ${stage}`).toBe(true);
+    // The model is told the change may have been made, never the training refusal that says its request was not sent.
+    expect(result, `UNRECORDED_KEEPS_MAY_HAVE_BEEN_MADE ${stage}`).toEqual({
+      ok: false,
+      tool: "brain_google_gmail_modify",
+      error: {
+        code: "recording_unavailable",
+        reason,
+        message: expect.stringContaining("It may have been made"),
+      },
+    });
+    expect(valid(result), `UNRECORDED_SCHEMA ${stage}`).toBe(true);
+    expect(
+      f.audits.map((line) => [line.outcome, line.code, line.reason]),
+      `UNRECORDED_ONE_LINE ${stage}`,
+    ).toEqual([["refused", "recording_unavailable", reason]]);
+  });
+
+// ------------------------------------------------------------------ #5604 review F2: no audit write starts after the purge
+
+/**
+ * Where the disconnect fences the host and begins its purge: while the note record of a result its changed model
+ * recipient withholds is taken back, before the call's line is written, or after it and before its correction.
+ */
+const PURGED_WHILE_TAKEN_BACK: Array<["the call's line" | "the line's correction", boolean]> = [
+  ["the call's line", false],
+  ["the line's correction", true],
+];
+for (const [before, afterLine] of PURGED_WHILE_TAKEN_BACK)
+  test(`host write fenced and purged while its note record is taken back for a changed recipient starts no audit write before ${before} (#5604 review F2)`, async () => {
+    let changed = false,
+      purged = false,
+      fenced: Promise<void> | undefined;
+    const late: GoogleCallAudit[] = [];
+    const f = fixture("allow", {
+      training: admittedUntil(() => changed),
+      noted: async () => {
+        // Before the line: the recipient changes while the record is written, so the result is withheld at once.
+        if (!afterLine) changed = true;
+        return async () => {
+          fenced = f.host.fence();
+          f.host.purge();
+          purged = true;
+        };
+      },
+      audited: (event) => {
+        if (purged) late.push(event);
+        // After the line: the recipient changes while it is written, so the returned result is withheld after it.
+        if (afterLine) changed = true;
+      },
+    });
+    const result = await f.call({
+      tool: "brain_google_gmail_modify",
+      input: { message_ids: [HALL], remove_label_ids: ["INBOX"] },
+    });
+    await fenced;
+    expect(f.writes().length, `PURGED_TAKEN_BACK_WRITE_LEFT ${before}`).toBe(1);
+    expect(purged, `PURGED_TAKEN_BACK_CONTROL ${before}`).toBe(true);
+    expect(late, `PURGED_TAKEN_BACK_NO_LINE_AFTER_PURGE ${before}`).toEqual([]);
+    // The fence wins: the write's request reached Google, so its outcome is unknown, and the purge counted it.
+    expect(result, `PURGED_TAKEN_BACK_ANSWER ${before}`).toMatchObject({
+      ok: false,
+      tool: "brain_google_gmail_modify",
+      error: { code: "outcome_unknown", reason: "cancelled" },
+    });
+    expect(f.audits.length, `PURGED_TAKEN_BACK_LINES ${before}`).toBe(afterLine ? 1 : 0);
+  });
+
+// ------------------------------------------------------------------ #5604 item 11: a late refusal corrects the call's line
+
+for (const fenced of [false, true])
+  test(`host write whose unawaited pre-read is refused after the call's line was written ${fenced ? "and after the disconnect fence, records no correction" : "records a correction of that line's approvals, content-free"} (#5604 item 11)`, async () => {
+    // Each line as the audit store serializes it when it is recorded, never the host's objects by reference.
+    const lines: string[] = [];
+    let lined!: () => void;
+    const written = new Promise<void>((resolve) => {
+      lined = resolve;
+    });
+    let strayRead: Promise<unknown> | undefined;
+    const f = fixture("allow", {
+      approvals: true,
+      audited: (event) => {
+        lines.push(JSON.stringify(event));
+        lined();
+      },
+      factories: (base) => ({
+        ...base,
+        "gmail.modify": async (turn, call, account, io) => {
+          // A pre-read the factory never awaits (a thread read, so its audit entry is told apart from the
+          // modify's own message reads): it is still waiting on its card when the call writes its line.
+          strayRead = io
+            .transport(account)
+            .then((opened) =>
+              opened.ok
+                ? opened.client.execute(
+                    "gmail.thread.get",
+                    { threadId: LOOM, messageFormat: "MINIMAL" },
+                    turn.write?.signal,
+                  )
+                : null,
+            )
+            .catch(() => null);
+          return base["gmail.modify"]!(turn, call, account, io);
+        },
+      }),
+    });
+    let strayCard = false,
+      unfence!: () => void;
+    const afterFence = new Promise<void>((resolve) => {
+      unfence = resolve;
+    });
+    f.answer(async (card) => {
+      const input = card.input as { request?: string; arguments?: { threadId?: string } };
+      if (input.request !== "read") return { behavior: "allow" };
+      // The stray read's card is answered only once the call's line is written, or once the fence went up.
+      if (input.arguments?.threadId === LOOM) {
+        strayCard = true;
+        await (fenced ? afterFence : written);
+      }
+      return { behavior: "allow", updatedInput: { choice: "ALLOW_ONCE" } };
+    });
+    const result = await f.call({
+      tool: "brain_google_gmail_modify",
+      input: { message_ids: [HALL], remove_label_ids: ["INBOX"] },
+    });
+    expect(result, "STRAY_CALL_RETURNS").toMatchObject({ ok: true });
+    expect(strayCard, "the stray read raised its card").toBe(true);
+    const stray = (entries: GoogleCallAudit["approvals"]) =>
+      entries?.filter((entry) => entry.tool === "get_thread");
+    if (fenced) {
+      // The owner disconnects after the call returned and before the stray answer is refused: the fence wins.
+      await f.host.fence();
+      unfence();
+      // The stray answer is refused at its request, as in the unfenced case, and the call writes nothing more.
+      expect(await strayRead, "STRAY_FENCED_REFUSED_CONTROL").toMatchObject({
+        ok: false,
+        error: { reason: "admission_closed" },
+      });
+      await Bun.sleep(5);
+      expect(lines.length, "STRAY_FENCED_WRITES_NO_CORRECTION").toBe(1);
+      return;
+    }
+    await until(() => lines.length >= 2, "the correction line", 2_000).catch(() => undefined);
+    const [line, ...rest] = lines.map((text) => JSON.parse(text) as GoogleCallAudit);
+    // The line was written while the stray answer waited: it could not say how that answer ended.
+    expect(stray(line!.approvals), "STRAY_LINE_HAD_IT_UNSETTLED").toEqual([
+      { tool: "get_thread", answeredBy: "none", choice: null, reason: null },
+    ]);
+    // Once its request was refused, the same call's line is corrected: content-free, the approvals as they ended.
+    expect(rest, "STRAY_REFUSAL_CORRECTS_THE_LINE").toEqual([
+      {
+        callId: line!.callId,
+        tool: "brain_google_gmail_modify",
+        operation: "gmail.modify",
+        view: null,
+        outcome: "returned",
+        code: null,
+        reason: null,
+        corrects: "approvals",
+        approvals: line!.approvals!.map((entry) =>
+          entry.tool === "get_thread"
+            ? {
+                tool: "get_thread",
+                answeredBy: "card",
+                choice: null,
+                reason: "admission_closed",
+                withheld: true,
+              }
+            : entry,
+        ),
+      },
+    ]);
+    expect(JSON.stringify(rest), "STRAY_CORRECTION_NAMES_NO_MAIL").not.toContain(LOOM);
+    // The audit store takes the correction as a `google_call` line.
+    expect(
+      GOVERNANCE_EVENT_SCHEMAS.google_call.payload.safeParse(rest[0]).success,
+      "STRAY_CORRECTION_IS_A_GOOGLE_CALL_LINE",
+    ).toBe(true);
+    // The line the audit sink was handed stays as it was written, whenever the sink reads it.
+    expect(stray(f.audits[0]!.approvals), "STRAY_LINE_KEPT_AS_WRITTEN").toEqual([
+      { tool: "get_thread", answeredBy: "none", choice: null, reason: null },
+    ]);
+  });
