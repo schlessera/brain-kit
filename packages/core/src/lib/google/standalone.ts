@@ -343,12 +343,14 @@ const connectionOf = (record: GoogleTokenRecord) =>
  * the write mutex, so a write that holds it finishes before its row goes. The mutex comes first: the ledger's first
  * write may hold it before it has created the ledger, so only one still missing under the mutex holds none. A
  * write that takes the mutex after the disconnect was kept refuses before it opens the ledger. `failed` when the
- * ledger or its mutex is refused or busy, or a row it selects remains.
+ * ledger or its mutex is refused or busy, or a row it selects remains. A purge that committed before the ledger
+ * failed to close keeps its own outcome, and `report` is told of the close (#5604 item 34).
  */
 async function purgeStandaloneInverses(
   name: string,
   root: string,
   account: string | null,
+  report: (message: string) => void,
 ): Promise<"purged" | "failed"> {
   try {
     const path = googleLedgerPath(name, root);
@@ -356,7 +358,7 @@ async function purgeStandaloneInverses(
     if (!lock) return "failed";
     try {
       if (!existsSync(path)) return "purged";
-      const ledger = openGoogleLedger(path);
+      const ledger = openGoogleLedger(path, report);
       try {
         return ledger.purge("standalone_inverses", account) === 0 ? "purged" : "failed";
       } finally {
@@ -707,7 +709,8 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
             "connection_changed",
             "The Google connection changed while this write waited for the write lock. Nothing was sent; run it again.",
           );
-        ledger = openGoogleLedger(path);
+        // A failure to close the ledger after an operation is told on stderr; the operation's own outcome stands (#5604 item 34).
+        ledger = openGoogleLedger(path, stderr);
         // Under the lock no other standalone write runs, and this one has no row yet: every prepared row died before it settled (#5520, #5577).
         const interrupted = ledger.settleInterruptedStandalone();
         if (interrupted.settled > 0) {
@@ -824,8 +827,10 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
         if (!result.ok && result.notDispatched) dispatched = false;
         const row = id;
         /**
-         * Whether a settlement that failed did commit (#5604 B item 2): the ledger can fail to close after it.
-         * The record is read back as the host reads its own (`inverseState`); a read that fails finds nothing.
+         * Whether a settlement that failed did commit (#5604 B item 2). A failure to close the ledger no longer fails a
+         * settlement that committed (#5604 item 34); this still reads back one whose own failure may have followed
+         * its commit. The record is read back as the host reads its own (`inverseState`); a read that fails finds
+         * nothing.
          */
         const committed = (
           state: "confirmed" | "unknown",
@@ -1183,6 +1188,7 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
                 ledgerName,
                 options.root,
                 record ? record.account.email.toLowerCase() : null,
+                stderr,
               ),
             },
           ]

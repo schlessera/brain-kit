@@ -694,6 +694,41 @@ test("google inverse read-back reads a confirmed record as confirmed only with t
   );
 });
 
+test("google draft record confirmed with another result leaves confirmed when its write is marked unverified; only this write's own stays (#5604 item 35)", async () => {
+  const { db, state, event, inverse } = fixture();
+  const own = { id: "r123", fingerprint: "a".repeat(64) },
+    other = { ...own, fingerprint: "b".repeat(64) };
+  /** The record's state and the result it keeps. */
+  const row = () => {
+    const read = db
+      .query(
+        "SELECT state,json_extract(inverse_json,'$.result') AS result FROM google_inverses WHERE inverse_id='inverse'",
+      )
+      .get() as { state: string; result: string };
+    return [read.state, JSON.parse(read.result)];
+  };
+  await state.commitGoogleDecision(event, inverse);
+  // The confirmation committed this write's own result: the record is this write's, and stays confirmed.
+  await state.confirmInverse("ithaca", "inverse", own);
+  await state.markInverseUnverified("ithaca", "inverse", "r123", own);
+  expect(row(), "UNVERIFIED_OWN_CONFIRMED_STAYS").toEqual(["confirmed", own]);
+  // Marked for a write whose own result is another, or that has none: no longer confirmed, its undo never offered.
+  for (const [name, result] of [
+    ["another fingerprint", other],
+    ["another id", { ...own, id: "r456" }],
+    ["no result", undefined],
+  ] as const) {
+    db.query(
+      "UPDATE google_inverses SET state='confirmed', inverse_json=json_set(inverse_json,'$.result',json(?)) WHERE inverse_id='inverse'",
+    ).run(JSON.stringify(own));
+    await state.markInverseUnverified("ithaca", "inverse", "r123", result);
+    expect(row(), `UNVERIFIED_OTHER_CONFIRMED_LEAVES ${name}`).toEqual([
+      "unknown",
+      { id: "r123", verified: false },
+    ]);
+  }
+});
+
 test("google inverse read-back of a confirmed modify matches only a write that carries no draft result (#5604 B item 5)", async () => {
   const { state, event, inverse } = fixture();
   const modify = {
