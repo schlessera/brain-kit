@@ -2513,7 +2513,7 @@ describe("no write or answer after the fence (#5571)", () => {
   });
 });
 
-describe("a line on its way when the purge begins (#5604 item 23)", () => {
+describe("a line on its way when the purge begins (#5604 item 23, item 43)", () => {
   /**
    * A fixture whose next call's audit line is held before it is recorded, until `release` and then `landing` ms more;
    * `entered` once it is held.
@@ -2559,7 +2559,7 @@ describe("a line on its way when the purge begins (#5604 item 23)", () => {
     return { f, state, release, sweeps, lines, purge };
   }
 
-  test("google disconnect: a line still being written when the purge begins lands before a second sweep, so none outlives the purge", async () => {
+  test("google disconnect: a line still being written when the purge begins, landing just after the audit store was emptied, is refused there with no second sweep (#5604 review F1, item 43)", async () => {
     // The line lands a little after the purge emptied the audit store, well inside the drain bound.
     const h = await heldLine(1_000, 30);
     h.state.holding = true;
@@ -2572,7 +2572,7 @@ describe("a line on its way when the purge begins (#5604 item 23)", () => {
       await answer.catch(() => {});
     });
     await until(() => h.state.entered, "the held audit line");
-    // The line lands once the purge has emptied the audit store for the first time.
+    // The line goes on once the purge has emptied the audit store.
     h.f.store.purge = async (...args: Parameters<typeof h.purge>) => {
       const left = await h.purge(...args);
       if (args[0] === "google_call_events") {
@@ -2593,11 +2593,12 @@ describe("a line on its way when the purge begins (#5604 item 23)", () => {
       ok: false,
       error: { code: "unavailable", reason: "disconnected" },
     });
-    expect(h.sweeps.length, "LINE_ON_ITS_WAY_SWEPT_AGAIN").toBe(2);
-    expect(h.lines(), "LINE_ON_ITS_WAY_DOES_NOT_OUTLIVE_THE_PURGE").toBe(0);
+    await until(() => h.state.written === 1, "the released line reaching the audit store");
+    expect(h.sweeps, "LINE_ON_ITS_WAY_SWEPT_ONCE").toEqual([0]);
+    expect(h.lines(), "LINE_ON_ITS_WAY_REFUSED_BY_THE_STORE").toBe(0);
   });
 
-  test("google disconnect: a line still being written past the drain bound does not hold the disconnect, which says so, and the audit store refuses it once it lands (#5604 review F1)", async () => {
+  test("google disconnect: a line still being written past the drain bound does not hold the disconnect, and the audit store refuses it once it lands (#5604 review F1, item 43)", async () => {
     const h = await heldLine();
     h.state.holding = true;
     const answer = h.f.call("ithaca", "brain_google_gmail_search", {
@@ -2609,7 +2610,7 @@ describe("a line on its way when the purge begins (#5604 item 23)", () => {
       await answer.catch(() => {});
     });
     await until(() => h.state.entered, "the held audit line");
-    // A watchdog, not a product timing: the drain bound is 50 ms, waited for twice at most.
+    // A watchdog, not a product timing: the drain bound is 50 ms.
     const outcome = await Promise.race([
       h.f.disconnect.confirm(h.f.owner, { reviewed: ["ithaca"], keep: ["ithaca"] }),
       Bun.sleep(5_000).then(() => "held" as const),
@@ -2618,7 +2619,7 @@ describe("a line on its way when the purge begins (#5604 item 23)", () => {
       ok: true,
       result: { status: "complete" },
     });
-    expect(h.sweeps.length, "LINE_PAST_BOUND_SWEPT_AGAIN").toBe(2);
+    expect(h.sweeps, "LINE_PAST_BOUND_SWEPT_ONCE").toEqual([0]);
     expect(h.lines(), "LINE_PAST_BOUND_STORE_EMPTY_AT_COMPLETE").toBe(0);
     // The writer the bound left behind goes on after the disconnect reported complete: its line reaches the store,
     // which refuses it, since the purge fenced the generation the call was admitted in.
@@ -2629,12 +2630,38 @@ describe("a line on its way when the purge begins (#5604 item 23)", () => {
     });
     expect(h.state.written, "LINE_PAST_BOUND_WRITE_REACHED_THE_STORE").toBe(1);
     expect(h.lines(), "LINE_PAST_BOUND_LINE_REFUSED").toBe(0);
-    expect(
-      h.f.reports.filter((message) => message.includes("swept its audit lines again")),
-      "LINE_PAST_BOUND_REPORTED",
-    ).toEqual([
-      "Google disconnect swept its audit lines again while 1 still on its way passed the drain bound; the audit store refuses any of them that lands after the purge.",
-    ]);
+  });
+
+  test("google disconnect: a line on its way holds the disconnect no longer than the fence's own drain bound, with no second wait for the line (#5604 item 43)", async () => {
+    // The call is held in its audit line until the end, so the fence waits its whole drain bound for it.
+    const bound = 1_500;
+    const h = await heldLine(bound);
+    h.state.holding = true;
+    const answer = h.f.call("ithaca", "brain_google_gmail_search", {
+      query: "from:penelope",
+      view: "structured",
+    });
+    cleanups.push(async () => {
+      h.release();
+      await answer.catch(() => {});
+    });
+    await until(() => h.state.entered, "the held audit line");
+    // A product timing: the disconnect waits one drain bound for the calls it cancelled, and none more for their
+    // lines, which the store refuses whenever they land. Measured on the clock the bound runs on.
+    const started = performance.now();
+    const outcome = await h.f.disconnect.confirm(h.f.owner, {
+      reviewed: ["ithaca"],
+      keep: ["ithaca"],
+    });
+    const elapsed = performance.now() - started;
+    expect(outcome, "ONE_BOUND_CONFIRM_COMPLETE").toMatchObject({
+      ok: true,
+      result: { status: "complete" },
+    });
+    expect(elapsed < 2 * bound, `DISCONNECT_WAITS_ONE_DRAIN_BOUND ${Math.round(elapsed)} ms`).toBe(
+      true,
+    );
+    expect([h.state.written, h.sweeps], "ONE_BOUND_LINE_STILL_HELD_SWEPT_ONCE").toEqual([0, [0]]);
   });
 
   test("google disconnect: with no line on its way, the audit store is swept once", async () => {
