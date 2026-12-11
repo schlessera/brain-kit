@@ -18,7 +18,7 @@ test("every runtime package hook has one inventoried actual forward closure and 
       name.endsWith(".test.ts") &&
       /runtimePackageBuild\(|startRuntimeHost\(/.test(readFileSync(join(directory, name), "utf8")),
   );
-  expect(hooks).toHaveLength(25);
+  expect(hooks).toHaveLength(27);
   expect(hooks.map((name) => `packages/ui-react/tests/${name}`).sort()).toEqual(
     Object.keys(runtimeBuildInventory).sort(),
   );
