@@ -608,8 +608,10 @@ const liveViews: Set<readonly HomeBarrierReliance[]> = ((globalThis as Record<sy
  * identity from a home it lays no mask over (#5612 item 59), from the moment
  * the view exists until its worker is gone: the launcher calls it with what
  * planning the view recorded (`privateHomeMasks`' `barriers`) and calls the
- * answer once that worker has exited. The answer is idempotent. A view that
- * relied on nothing holds nothing.
+ * answer only once that worker's end is confirmed (`launchAgentWorkerSteps`,
+ * `worker-launcher.ts`): an end it cannot confirm keeps the hold until a
+ * later cleanup confirms it. The answer is idempotent. A view that relied on
+ * nothing holds nothing.
  *
  * @internal First-party implementation; no compatibility guarantee.
  */

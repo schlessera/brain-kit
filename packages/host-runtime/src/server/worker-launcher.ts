@@ -2394,12 +2394,16 @@ export function awaitWorkerExitSteps(
  * A failed separate-UID supervisor/control path, which is never eligible for
  * publication: independently authorized termination, then the broker close,
  * both awaited off the event loop (#2854, #4894 round 8 F3). Always rejects,
- * with the close's refusal or the original failure.
+ * with the close's refusal or the original failure. `confirmed` is told only
+ * once the termination has confirmed and the release has not refused: the
+ * worker's end is known then, and a refusal alone never says whether it is
+ * (#5612 E2 F1).
  */
 export async function settleFailedSupervision(
   broker: { terminateSteps(): WorkerSteps<void> },
   release: () => Promise<void>,
   error: unknown,
+  confirmed?: () => void,
 ): Promise<never> {
   await runWorkerStepsAsync(broker.terminateSteps());
   try {
@@ -2409,6 +2413,7 @@ export async function settleFailedSupervision(
       `${(failure as Error).message}; original failure: ${String(error)}`,
     );
   }
+  confirmed?.();
   throw error;
 }
 
@@ -2755,6 +2760,9 @@ export function* launchAgentWorkerSteps(input: WorkerLaunch): WorkerSteps<Launch
         : new WorkerIdentityCleanupError(`worker_identity_cleanup_unconfirmed: ${String(error)}`);
     }
     for (const reader of identityReaders) reader.confirmCleanup();
+    // The supervisor terminated the worker and confirmed its cleanup: its view
+    // is gone, whichever close confirmed it, a retry included (#5612 E2 F2).
+    releaseBarriers?.();
   }
   const releaseIdentity = () => {
     if (!identityReleasable()) return;
@@ -3000,7 +3008,8 @@ export function* launchAgentWorkerSteps(input: WorkerLaunch): WorkerSteps<Launch
       }
       return { hits, fatal };
     };
-    const spawned = child;
+    const spawned = child,
+      heldBarriers = releaseBarriers;
     // A separate-UID worker's exit settles once its broker is closed, when no
     // handle holds it, and never waits for a held handle: a backend releases
     // its handles only after the exit. A failed supervision is terminated
@@ -3024,14 +3033,20 @@ export function* launchAgentWorkerSteps(input: WorkerLaunch): WorkerSteps<Launch
         ).catch(async (error: unknown) => {
           // The worker exited and only its broker's close was refused.
           if (exitReleaseRefused) throw error;
-          return settleFailedSupervision(identityBroker!, releaseIdentityAsync, error);
+          return settleFailedSupervision(
+            identityBroker!,
+            releaseIdentityAsync,
+            error,
+            heldBarriers,
+          );
         })
       : spawned.exited;
-    // A worker whose end is not confirmed may still see through that directory: its hold stays.
-    const heldBarriers = releaseBarriers;
-    void workerExit.then(heldBarriers, (error: unknown) => {
-      if (!workerCleanupUnconfirmed(error)) heldBarriers();
-    });
+    // Released only once the worker's end is confirmed (#5612 E2 F1): its exit,
+    // a failed supervision whose termination and release both confirmed
+    // (above), or a broker close that confirmed its cleanup, a retry included
+    // (`closeIdentitySteps`). Any other refusal keeps it, ordinary or not: a
+    // worker whose end is unknown may still see through that directory.
+    void workerExit.then(heldBarriers, () => {});
     if (input.preparedOutput) bindPreparedWorkerOutputExit(input.preparedOutput, workerExit);
     void workerExit.then(
       () => completeMaintenanceSetup?.(),
@@ -3056,7 +3071,13 @@ export function* launchAgentWorkerSteps(input: WorkerLaunch): WorkerSteps<Launch
         // A failed supervisor/control path is never eligible for publication; the
         // worker's exit has already terminated it and closed its broker.
         cgroup?.remove();
-        await releaseLaunchInputs();
+        try {
+          await releaseLaunchInputs();
+        } catch (failure) {
+          // An end not confirmed stays this exit's refusal whatever the inputs'
+          // release did: an ordinary error here would read as a confirmed end (#5612 E2 F1).
+          if (!workerCleanupUnconfirmed(error)) throw failure;
+        }
         throw error;
       },
     );

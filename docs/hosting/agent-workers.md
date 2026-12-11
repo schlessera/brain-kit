@@ -809,11 +809,15 @@ home, so once that directory no longer does (an access ACL lets the identity
 search it, its mode bits open, or its filesystem is no longer credited), the
 check refuses `home_barrier_lapsed` while that worker runs, even where a
 launch planned now lays the home's own mask and the check would pass on it.
-The launcher holds what each live view relied on until its worker's exit is
-confirmed (`holdLiveViewBarriers`, `liveViewBarrierLapsed`,
+The launcher holds what each live view relied on until its worker's end is
+confirmed: its exit, a confirmed termination, or a later cleanup that
+confirms it, as a turn's cleanup retries do (`holdLiveViewBarriers`,
+`liveViewBarrierLapsed`,
 `packages/host-runtime/src/server/worker-private-homes.ts`, #5612 item 59).
 The refusal clears by itself once those workers end or the directory keeps
-the identity out again; no running worker is stopped for it.
+the identity out again; no running worker is stopped for it. A launch whose
+end is never confirmed keeps its hold until the directory keeps the identity
+out again or the server restarts.
 
 To clear an `unverified_barrier` refusal, an owner can:
 
