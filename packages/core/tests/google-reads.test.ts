@@ -2,6 +2,7 @@ import { afterEach, expect, spyOn, test } from "bun:test";
 import { fakeMcp, prompt } from "../../common/tests/support/google-mcp.ts";
 import { googleFixture, googlePolicy, fakeTokenFetch } from "./support/google.ts";
 import type { McpApproval } from "@schlessera/brain-common/internal/google-mcp";
+import { createGoogleTokenReader } from "@schlessera/brain-common/internal/google-token";
 const dispose: (() => unknown)[] = [];
 afterEach(() => {
   for (const close of dispose.splice(0).reverse()) close();
@@ -92,6 +93,90 @@ test.each([
     ).toMatchObject({ ok: false, error: { code, reason } });
   },
 );
+
+test("standalone read: a reconnect between the command's admission and its token refuses connection_changed, with no request to Google (#5340)", async () => {
+  const h = await harness();
+  const reader = createGoogleTokenReader();
+  let reads = 0,
+    refreshes = 0;
+  const service = h.service({
+    fetch: h.fake.fetch,
+    tokenFetch: async () => {
+      refreshes++;
+      return fakeTokenFetch();
+    },
+    tokenReader: {
+      read: async (home, key) => {
+        const answer = await reader.read(home, key);
+        // The command's admission has read the connection: the same email is connected again with another subject.
+        if (++reads === 1)
+          await h.token({
+            account: { email: "odysseus@example.com", subject: "ithaca-returned-owner" },
+            connectedAt: "2026-07-12T10:00:00Z",
+          });
+        return answer;
+      },
+      forget: () => reader.forget(),
+    },
+  });
+  expect(
+    await service.read("gmail.search", { query: "loom" }),
+    "STANDALONE_READ_RECONNECT_REFUSED",
+  ).toMatchObject({
+    ok: false,
+    operation: "gmail.search",
+    error: { code: "unavailable", reason: "connection_changed" },
+  });
+  expect([h.fake.requests.length, refreshes], "STANDALONE_READ_RECONNECT_SENDS_NOTHING").toEqual([
+    0, 0,
+  ]);
+  // The next command is admitted under the connection the home holds now, and reads.
+  expect(
+    await h
+      .service({ fetch: h.fake.fetch, tokenFetch: fakeTokenFetch })
+      .read("gmail.search", { query: "loom" }),
+    "STANDALONE_READ_NEXT_COMMAND_READS",
+  ).toMatchObject({ ok: true });
+});
+
+test("standalone read: a token Google rejects after a reconnect refuses connection_changed without refreshing the new connection (#5340)", async () => {
+  let reconnected: Promise<void> | undefined;
+  const h = await harness({
+    // Google rejects the admitted connection's token after the same email was connected again under another account.
+    respond: (name) =>
+      name === "search_threads"
+        ? {
+            status: 401,
+            wait: (reconnected ??= h.token({
+              account: { email: "odysseus@example.com", subject: "ithaca-returned-owner" },
+              connectedAt: "2026-07-12T10:00:00Z",
+            })),
+          }
+        : undefined,
+  });
+  let refreshes = 0;
+  const result = await h
+    .service({
+      fetch: h.fake.fetch,
+      tokenFetch: async () => {
+        refreshes++;
+        return fakeTokenFetch();
+      },
+    })
+    .read("gmail.search", { query: "loom" });
+  expect(result, "STANDALONE_REJECTED_AFTER_RECONNECT_REFUSED").toMatchObject({
+    ok: false,
+    error: { code: "unavailable", reason: "connection_changed" },
+  });
+  // The admitted connection's own refresh only: none for the new connection, and the page is not sent again.
+  expect(
+    [
+      refreshes,
+      h.fake.requests.filter((request) => request.params.name === "search_threads").length,
+    ],
+    "STANDALONE_REJECTED_AFTER_RECONNECT_REFRESHES_AND_RETRIES_NOTHING",
+  ).toEqual([1, 1]);
+});
 
 test("standalone search without hidden labels preserves the failure byte for byte", async () => {
   const h = await harness({

@@ -13,6 +13,7 @@ import { join } from "node:path";
 import {
   GOOGLE_GENERATION_FILE,
   GOOGLE_TOKEN_FILE,
+  googleConnectionMarker,
   writeGoogleTokenFile,
   type GoogleTokenRecord,
 } from "@schlessera/brain-common/internal/google-token";
@@ -630,13 +631,15 @@ function labelsIn(value: unknown): { id: string; name: string | null }[] {
  * A connected home and host, with the real credential. `race` drives the window the host's own read of the
  * connection marker covers (#5612): `between` runs once after the credential's check passed and before the host
  * reads the marker itself, `beforeToken` once before the next token load. Outside it, the credential keeps Google
- * closed while the marker cannot be read.
+ * closed while the marker cannot be read. `beforeInvalid` runs once before the credential is told Google rejected a
+ * token (#5340). `refreshes` counts the requests to the fake OAuth endpoint.
  */
 async function connectedHarness(scenario: Record<string, Step | Step[]> = {}) {
   const home = googleHome();
   const layout = { brainPath: join(home, "../ithaca-brain"), workerMounts: [], tempAreas: [] };
   const masks = googleWorkerMasks(home, layout, { hold: true });
   cleanups.push(() => masks.close());
+  const refreshes = { count: 0 };
   const credential = createGoogleCredential({
     env: googleHostEnv("/ithaca/state/ui.db", {
       BRAIN_UI_GOOGLE_HOME: home,
@@ -644,7 +647,10 @@ async function connectedHarness(scenario: Record<string, Step | Step[]> = {}) {
     }),
     layout,
     masks,
-    fetch: googleTokenFetch,
+    fetch: async () => {
+      refreshes.count++;
+      return googleTokenFetch();
+    },
   });
   const token = (
     account: GoogleTokenRecord["account"] = {
@@ -666,12 +672,17 @@ async function connectedHarness(scenario: Record<string, Step | Step[]> = {}) {
     );
   await token();
   generation(home, "11111111111111111111111111111111");
-  const race: { between?: () => void; beforeToken?: () => void } = {};
+  const race: {
+    between?: () => void;
+    beforeToken?: () => unknown;
+    beforeInvalid?: () => unknown;
+  } = {};
   const once = (step: keyof typeof race) => {
     const run = race[step];
     delete race[step];
-    run?.();
+    return run?.();
   };
+  // Every argument the host passes reaches the real credential: the connection it binds a token to included (#5340).
   const raced: GoogleCredential = {
     ...credential,
     status: async (expectedAccount) => {
@@ -679,9 +690,13 @@ async function connectedHarness(scenario: Record<string, Step | Step[]> = {}) {
       once("between");
       return status;
     },
-    accessToken: (signal, expectedAccount, issued) => {
-      once("beforeToken");
-      return credential.accessToken(signal, expectedAccount, issued);
+    accessToken: async (...args: Parameters<GoogleCredential["accessToken"]>) => {
+      await once("beforeToken");
+      return credential.accessToken(...args);
+    },
+    onInvalidToken: async (...args: Parameters<GoogleCredential["onInvalidToken"]>) => {
+      await once("beforeInvalid");
+      return credential.onInvalidToken(...args);
     },
   };
   const h = harness({
@@ -716,7 +731,7 @@ async function connectedHarness(scenario: Record<string, Step | Step[]> = {}) {
       ? first.result.next_cursor
       : null;
   expect(cursor, "GOOGLE_CONNECTION_INITIAL_CURSOR").toMatch(/^gc_/);
-  return { ...h, home, token, search, cursor: cursor!, credential, race };
+  return { ...h, home, token, search, cursor: cursor!, credential, race, refreshes };
 }
 
 test("a new connection generation reloads label names and refuses the earlier search cursor", async () => {
@@ -817,7 +832,7 @@ test("removing the token and advancing the generation prevents old account cache
   });
 });
 
-test("a marker that turns unreadable between the credential's check and the host's own read offers no cursor, warns once and recovers without restart (#5612)", async () => {
+test("a marker that turns unreadable between the credential's check and the host's own read refuses the call it admitted, warns once and recovers without restart (#5612, #5340)", async () => {
   const h = await connectedHarness();
   const path = join(h.home, GOOGLE_GENERATION_FILE);
   const restore = (value: string) => {
@@ -835,26 +850,24 @@ test("a marker that turns unreadable between the credential's check and the host
     h.race.beforeToken = () => restore(value);
   };
   raced();
-  const second = await h.search();
+  const sent = h.fake.requests.length;
+  // A call admitted under a generation the host could not read is bound to none, so no token goes out for it (#5340),
+  // even though the marker reads the same again by then.
+  expect(await h.search(), "GOOGLE_UNKNOWN_CALL_REFUSED").toMatchObject({
+    ok: false,
+    error: { code: "unavailable", reason: "connection_changed" },
+  });
   expect(Object.keys(h.race), "GOOGLE_RACE_WINDOW_DRIVEN").toEqual([]);
-  expect(labelsIn(second), "GOOGLE_UNKNOWN_FRESH_LABEL_NAME").toContainEqual({
-    id: "Label_12",
-    name: "Ithaca/Loom",
-  });
-  expect(second, "GOOGLE_UNKNOWN_OFFERS_NO_CURSOR").toMatchObject({
-    ok: true,
-    result: { kind: "search", next_cursor: null },
-  });
+  expect(h.fake.requests, "GOOGLE_UNKNOWN_CALL_SENDS_NOTHING").toHaveLength(sent);
   expect(h.reports, "GOOGLE_UNKNOWN_REPAIR_WARNING").toEqual([
     expect.stringContaining("brain google connect"),
   ]);
   raced();
-  const sent = h.fake.calls.length;
   expect(await h.search(h.cursor), "GOOGLE_UNKNOWN_CURSOR_REFUSED").toMatchObject({
     ok: false,
     error: { reason: "connection_changed" },
   });
-  expect(h.fake.calls, "GOOGLE_UNKNOWN_REFUSAL_SENDS_NOTHING").toHaveLength(sent);
+  expect(h.fake.requests, "GOOGLE_UNKNOWN_REFUSAL_SENDS_NOTHING").toHaveLength(sent);
   // The cursor is refused before any token loads.
   expect(Object.keys(h.race), "GOOGLE_UNKNOWN_CURSOR_LOADS_NO_TOKEN").toEqual(["beforeToken"]);
   delete h.race.beforeToken;
@@ -865,17 +878,18 @@ test("a marker that turns unreadable between the credential's check and the host
   ).toBe("connection_marker_unreadable");
   restore("11111111111111111111111111111111");
   raced();
-  expect(labelsIn(await h.search()), "GOOGLE_UNKNOWN_EVERY_CALL_REREADS_LABELS").toContainEqual({
-    id: "Label_12",
-    name: "Ithaca/Voyage",
+  expect(await h.search(), "GOOGLE_UNKNOWN_EVERY_CALL_REFUSED").toMatchObject({
+    ok: false,
+    error: { code: "unavailable", reason: "connection_changed" },
   });
-  expect(h.fake.callsOf("list_labels"), "GOOGLE_UNKNOWN_NO_CACHE_REUSE").toHaveLength(3);
+  expect(h.fake.requests, "GOOGLE_UNKNOWN_EVERY_CALL_SENDS_NOTHING").toHaveLength(sent);
   expect(h.reports, "GOOGLE_UNKNOWN_WARNING_NOT_REPEATED").toHaveLength(1);
   restore("33333333333333333333333333333333");
   const recovered = await h.search();
+  // The refused calls read no label list: the repaired generation's call reads the next one.
   expect(labelsIn(recovered), "GOOGLE_GENERATION_REPAIR_LABELS").toContainEqual({
     id: "Label_12",
-    name: "Ithaca/Harbor",
+    name: "Ithaca/Loom",
   });
   const fresh =
     recovered.ok && "kind" in recovered.result && recovered.result.kind === "search"
@@ -885,9 +899,9 @@ test("a marker that turns unreadable between the credential's check and the host
   expect(await h.search(fresh!), "GOOGLE_GENERATION_REPAIR_RECOVERS").toMatchObject({ ok: true });
   h.race.between = () => writeFileSync(path, "unravelled by night\n");
   h.race.beforeToken = () => restore("33333333333333333333333333333333");
-  expect(await h.search(), "GOOGLE_UNKNOWN_AGAIN_OFFERS_NO_CURSOR").toMatchObject({
-    ok: true,
-    result: { next_cursor: null },
+  expect(await h.search(), "GOOGLE_UNKNOWN_AGAIN_REFUSED").toMatchObject({
+    ok: false,
+    error: { code: "unavailable", reason: "connection_changed" },
   });
   expect(h.reports, "GOOGLE_UNKNOWN_WARNING_AFTER_RECOVERY").toEqual([
     expect.stringContaining("brain google connect"),
@@ -1071,6 +1085,101 @@ for (const observed of [false, true])
       });
     }
   });
+
+/** The same email connected again under another Google account: the address deleted and recreated (#5340). */
+const RETURNED_OWNER = { email: "odysseus@example.com", subject: "ithaca-returned-owner" };
+
+for (const change of ["identity", "generation", "reconnect"] as const)
+  test(`a request admitted before a ${change} change reaches its token refuses connection_changed, with nothing sent to Google (#5340)`, async () => {
+    const h = await connectedHarness();
+    const label = `GOOGLE_ADMITTED_${change.toUpperCase()}`;
+    const sent = h.fake.requests.length,
+      refreshed = h.refreshes.count;
+    // After the call was admitted and before its token loads: the same email with another subject (the generation held
+    // fixed), a new generation for the same identity, or both, as a completed connect leaves them, its marker naming
+    // the token record it stored (#5612).
+    h.race.beforeToken = async () => {
+      if (change === "generation") return generation(h.home, "22222222222222222222222222222222");
+      if (change === "identity") return h.token(RETURNED_OWNER);
+      const returned: GoogleTokenRecord = {
+        version: 1,
+        clientId: "ithaca-client",
+        refreshToken: "loom-refresh-returned",
+        account: RETURNED_OWNER,
+        scopes: ["https://www.googleapis.com/auth/gmail.readonly"],
+        connectedAt: "2026-07-12T10:00:00Z",
+      };
+      await writeGoogleTokenFile(h.home, returned, GOOGLE_TEST_KEY);
+      generation(h.home, googleConnectionMarker(returned));
+    };
+    expect(await h.search(), `${label}_REFUSED`).toMatchObject({
+      ok: false,
+      error: { code: "unavailable", reason: "connection_changed" },
+    });
+    expect(Object.keys(h.race), `${label}_WINDOW_DRIVEN`).toEqual([]);
+    // Refused at the token: no request reached the MCP server, and no refresh the OAuth endpoint.
+    expect(h.fake.requests, `${label}_SENDS_NOTHING`).toHaveLength(sent);
+    expect(h.refreshes.count, `${label}_REFRESHES_NOTHING`).toBe(refreshed);
+    // The call's audit line records the refusal and its reason.
+    expect(h.audits.at(-1), `${label}_AUDITED`).toMatchObject({
+      outcome: "refused",
+      code: "unavailable",
+      reason: "connection_changed",
+    });
+    // The next call is admitted under the connection the home holds now, and reads.
+    expect(await h.search(), `${label}_NEXT_CALL_READS`).toMatchObject({ ok: true });
+  });
+
+for (const hidden of [false, true])
+  test(`a search whose hit reads cross a reconnect refuses whole as connection_changed and omits no hit, ${hidden ? "with" : "without"} hidden labels (#5340)`, async () => {
+    // Hits that do not list their whole thread are each read before they are exposed (#4553), each with its own token.
+    const h = await connectedHarness({
+      search_threads: {
+        data: { threads: [{ id: HALL }, { id: SWINE }], nextPageToken: "09876543210987654321" },
+      },
+    });
+    const turn = h.turn({ policy: POLICY(hidden ? ["Label_12"] : []) });
+    const pages = h.fake.callsOf("search_threads").length,
+      reads = h.fake.callsOf("get_thread").length,
+      refreshed = h.refreshes.count;
+    // The page's token is the admitted connection's; the reconnect lands before the first hit's token loads.
+    h.race.beforeToken = () => {
+      h.race.beforeToken = () => h.token(RETURNED_OWNER);
+    };
+    expect(await h.search(undefined, turn), "GOOGLE_CROSSING_SEARCH_REFUSED_WHOLE").toMatchObject({
+      ok: false,
+      error: { code: "unavailable", reason: "connection_changed" },
+    });
+    expect(Object.keys(h.race), "GOOGLE_CROSSING_SEARCH_WINDOW_DRIVEN").toEqual([]);
+    expect(
+      [
+        h.fake.callsOf("search_threads").length - pages,
+        h.fake.callsOf("get_thread").length - reads,
+        h.refreshes.count - refreshed,
+      ],
+      "GOOGLE_CROSSING_SEARCH_READS_NO_HIT",
+    ).toEqual([1, 0, 0]);
+    // The reconnect is the call's cause, never a hit's: nothing is recorded as omitted.
+    expect(h.audits.at(-1), "GOOGLE_CROSSING_SEARCH_OMITS_NOTHING").not.toHaveProperty("omitted");
+  });
+
+test("a request Google rejects after a reconnect refuses connection_changed without refreshing the new connection (#5340)", async () => {
+  const page = ithacaMail().search_threads!;
+  const h = await connectedHarness({ search_threads: [page, { status: 401 }, page] });
+  const pages = h.fake.callsOf("search_threads").length,
+    refreshed = h.refreshes.count;
+  // Google rejects the admitted connection's token (HTTP 401, invalid_token) after the same email was connected again.
+  h.race.beforeInvalid = () => h.token(RETURNED_OWNER);
+  expect(await h.search(), "GOOGLE_REJECTED_AFTER_RECONNECT_REFUSED").toMatchObject({
+    ok: false,
+    error: { code: "unavailable", reason: "connection_changed" },
+  });
+  expect(Object.keys(h.race), "GOOGLE_REJECTED_AFTER_RECONNECT_WINDOW_DRIVEN").toEqual([]);
+  expect(
+    [h.fake.callsOf("search_threads").length - pages, h.refreshes.count - refreshed],
+    "GOOGLE_REJECTED_AFTER_RECONNECT_REFRESHES_AND_RETRIES_NOTHING",
+  ).toEqual([1, 0]);
+});
 
 test("label names come from the label list, so a result names labels only where the policy admits reading it", async () => {
   // The draft carries the owner's label too, so its name could only come from the cached list.
