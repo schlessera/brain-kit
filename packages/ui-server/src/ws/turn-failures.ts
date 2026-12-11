@@ -7,7 +7,7 @@ import {
   type TurnFailure,
 } from "@schlessera/brain-ui-sdk/protocol";
 import type { AgentBackend } from "@schlessera/brain-ui-sdk/server";
-import { turnFailureSchema } from "@schlessera/brain-ui-sdk/internal";
+import { nativeMessageIdentity, turnFailureSchema } from "@schlessera/brain-ui-sdk/internal";
 import { inferenceRefusalText } from "@schlessera/brain-host-runtime/internal";
 import type { SessionCatalog } from "./session-catalog.js";
 import { failureClass } from "./session-run/outcome.js";
@@ -21,6 +21,7 @@ export interface ReplayAttribution {
 export interface RecordedTurnFailure {
   turnId: string;
   assistantOrdinal: number;
+  /** The answer's transcript digest, with the entry that ended it where the transcript names one (`recordDigest`). */
   prefixDigest: string;
   failure: TurnFailure;
 }
@@ -63,9 +64,9 @@ export function updatePrefix(hash: Bun.CryptoHasher, message: SessionHistoryMess
  * So is a failure the live turn bound to its relay as the host's refusal (#5612 item 86) while its transcript keeps
  * the runtime's other words for it: a stop the runtime reports as a lost connection, a refusal it rewords and names
  * only by its request identifier, or a refusal whose cause the text does not keep. Replay reads those as an unknown
- * failure or as the host's refusal with no cause; the record, host-only and keyed to that answer's position and
- * transcript, shows the live classification again. Provider history is untouched. A host refusal never relabels a
- * failure the transcript keeps in another class.
+ * failure or as the host's refusal with no cause; the record, host-only and keyed to that answer's entry, position and
+ * transcript (`recordDigest`), shows the live classification again. Provider history is untouched. A host refusal never
+ * relabels a failure the transcript keeps in another class.
  */
 function replayedAs(live: TurnFailure, replayed: TurnFailure | undefined): boolean {
   if (!replayed) return false;
@@ -119,6 +120,27 @@ export function prefixDigest(messages: SessionHistoryMessage[], end: number): st
   return hash.digest("hex");
 }
 
+/**
+ * The digest a failure record is keyed by, for the answer whose transcript up to and including it `hash` has read
+ * (#5612 item 91): that transcript's, and with it the identity of the entry that ended the answer where its transcript
+ * names one (`nativeMessageIdentity`: Claude's entry `uuid`, pi's entry `id`, each unique in its transcript and fixed to
+ * its branch). An edit or a rebranch that writes the same words at the same position as a new entry therefore keeps no
+ * record of the old answer, and the words still check the record against the transcript. An answer whose transcript
+ * names no entry is keyed by its transcript alone, as every record was before.
+ */
+function recordDigest(hash: Bun.CryptoHasher, identity: string | undefined): string {
+  const keyed = hash.copy();
+  if (identity !== undefined) keyed.update(`${JSON.stringify(["entry", identity])}\n`);
+  return keyed.digest("hex");
+}
+
+/** The digest a failure record of `messages[end]` is keyed by (`recordDigest`). */
+function answerDigest(messages: SessionHistoryMessage[], end: number): string {
+  const hash = new Bun.CryptoHasher("sha256");
+  for (const message of messages.slice(0, end + 1)) updatePrefix(hash, message);
+  return recordDigest(hash, nativeMessageIdentity(messages[end]!));
+}
+
 export function saveTurnFailure(
   db: Database,
   sessionId: string,
@@ -149,9 +171,11 @@ export function saveTurnFailure(
 }
 
 /**
- * Joins each recorded live failure onto the replayed answer at its position and transcript prefix. A record there that
- * is malformed replays its answer as one whose record cannot be read (`unreadRecord`) and calls `unreadable`, which
- * never receives the record's content.
+ * Joins each recorded live failure onto the replayed answer at its position and transcript prefix, and the entry that
+ * ended it where its transcript names one (`recordDigest`). A record that names no entry, written before answers
+ * carried one, keeps that position and prefix key alone (#5612 item 91). A record there that is malformed replays its
+ * answer as one whose record cannot be read (`unreadRecord`) and calls `unreadable`, which never receives the record's
+ * content.
  */
 export function attachTurnFailures(
   db: Database,
@@ -176,8 +200,15 @@ export function attachTurnFailures(
   return messages.map((message) => {
     updatePrefix(hash, message);
     if (message.role !== "assistant") return message;
-    const row = stored.get(`${ordinal++}:${hash.copy().digest("hex")}`);
-    if (!row || !message.failure) return message;
+    const position = ordinal++;
+    if (!message.failure) return message;
+    const identity = nativeMessageIdentity(message);
+    const row =
+      stored.get(`${position}:${recordDigest(hash, identity)}`) ??
+      (identity === undefined
+        ? undefined
+        : stored.get(`${position}:${recordDigest(hash, undefined)}`));
+    if (!row) return message;
     let recorded: TurnFailure | undefined;
     try {
       const parsed = turnFailureSchema.safeParse(JSON.parse(row.failure_json));
@@ -424,7 +455,7 @@ export class FailureReplay {
                 this.catalog.recordTurnFailure(sid, backend.id, {
                   turnId,
                   assistantOrdinal: count - 1,
-                  prefixDigest: prefixDigest(messages, messages.length - 1),
+                  prefixDigest: answerDigest(messages, messages.length - 1),
                   failure: live,
                 }),
                 recording,
