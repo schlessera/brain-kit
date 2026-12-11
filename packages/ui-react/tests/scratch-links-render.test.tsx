@@ -9,6 +9,7 @@ import {
   FileLink,
   linkifyPaths,
   renderBarePathsInText,
+  scanBarePaths,
   WikiLink,
 } from "../src/components/chat/brain-markdown-links.js";
 import { BrainUiProvider } from "../src/root-context.js";
@@ -52,6 +53,17 @@ describe("the actual bare-path scanner", () => {
     ]);
     const [wiki] = renderBarePathsInText("[[ithaca|https://ithaca.example]]");
     expect(React.isValidElement(wiki) && wiki.type === WikiLink).toBe(true);
+  });
+
+  test("many addresses beside many paths scan in linear time", () => {
+    const text = Array.from(
+      { length: 10_000 },
+      (_, i) => `https://ithaca.example/${i} notes/raft-${i}.md`,
+    ).join("\n");
+    const started = performance.now();
+    expect(scanBarePaths(text)).toHaveLength(10_000);
+    // Checking every path against every address took about 500 ms here.
+    expect(performance.now() - started).toBeLessThan(150);
   });
 
   test("a long token without an address scans in linear time", () => {

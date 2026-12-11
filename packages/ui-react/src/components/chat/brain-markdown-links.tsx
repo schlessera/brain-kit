@@ -345,14 +345,18 @@ export function scanBarePaths(text: string): PathMatch[] {
     });
   }
   out.sort((a, b) => a.start - b.start);
+  // Addresses come sorted and disjoint, candidates sorted by start: one
+  // forward pass decides each candidate, so many of both stay linear.
   const addresses = [...text.matchAll(URL_TOKEN_RE)].map((u) => [u.index, u.index + u[0].length]);
-  // A wikilink names its target inside its brackets; only a bare path can sit
-  // inside an address.
-  const outside = out.filter(
-    (cand) =>
-      cand.kind === "wikilink" ||
-      !addresses.some(([start, end]) => cand.start < end && cand.end > start),
-  );
+  const outside: PathMatch[] = [];
+  let next = 0;
+  for (const cand of out) {
+    while (next < addresses.length && addresses[next]![1] <= cand.start) next++;
+    // A wikilink names its target inside its brackets; only a bare path can
+    // sit inside an address.
+    const inAddress = next < addresses.length && addresses[next]![0] < cand.end;
+    if (cand.kind === "wikilink" || !inAddress) outside.push(cand);
+  }
 
   // Drop overlapping matches — keep the first (earlier) when ranges collide
   const merged: PathMatch[] = [];
