@@ -43,5 +43,16 @@ export function setup(db: Database, options: { table: string; outliveClose?: boo
       }
       throw new OdysseusProbeError(message);
     },
+    /**
+     * Refuses as `kind` says (#5612 item 89): SQLite itself (the log's label is NOT NULL, so Bun throws its
+     * `SQLiteError`, whose constructor is named `Error`), an `Error` renamed by its `name` field, or an error
+     * class of its own.
+     */
+    refuseAs(kind: "sqlite" | "renamed" | "own_class") {
+      if (kind === "sqlite") return db.query(`INSERT INTO ${options.table} (label) VALUES (NULL)`).run().changes;
+      if (kind === "renamed") throw Object.assign(new Error("Charybdis swallows the sea"), { name: "TimeoutError" });
+      class CirceError extends Error {}
+      throw new CirceError("Circe turns the crew to swine");
+    },
   };
 }

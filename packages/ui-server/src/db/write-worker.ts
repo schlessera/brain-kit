@@ -13,7 +13,7 @@
  * writer runs the same procedures inline on the caller's connection, in the
  * same order, behind the same asynchronous calls.
  */
-import type { Database } from "bun:sqlite";
+import { SQLiteError, type Database } from "bun:sqlite";
 import { STORAGE_SETTLEMENT_MS, StorageSettlementIndeterminate } from "./settlement.js";
 
 /** Every procedure is synchronous: it runs and commits before the next call starts. */
@@ -224,13 +224,24 @@ export class SqliteWriterClosed extends Error {
   }
 }
 
+/**
+ * The class an error crosses the thread boundary with: its constructor's name, except Bun's `SQLiteError`, whose
+ * constructor is named `Error`. It is told apart by Bun's own `instanceof` test (which reads the error's `name`), so
+ * a database refusal keeps its class (#5612 item 89).
+ */
+function wireErrorName(error: Error): string {
+  const named = error.constructor?.name;
+  if (named === "Error" && error instanceof SQLiteError) return "SQLiteError";
+  return named || error.name;
+}
+
 export function encodeError(error: unknown): WireError {
   if (!(error instanceof Error)) return { name: "Error", message: String(error), fields: {} };
   const fields: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(error))
     if (["string", "number", "boolean"].includes(typeof value) || value === null)
       fields[key] = value;
-  return { name: error.constructor?.name || error.name, message: error.message, fields };
+  return { name: wireErrorName(error), message: error.message, fields };
 }
 
 const wireErrorCodecs = new Map<string, WireErrorReviver>([
