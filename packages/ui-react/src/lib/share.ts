@@ -68,30 +68,42 @@ export async function shareFile(
   return true;
 }
 
-/** True unless the browser reports that the last click's activation has lapsed. */
-function activationIsLive(): boolean {
-  const activation = (navigator as { userActivation?: UserActivation }).userActivation;
-  return activation ? activation.isActive : true;
+/** The browser's activation state, where it reports one. */
+function userActivation(): UserActivation | undefined {
+  return typeof navigator === "undefined"
+    ? undefined
+    : (navigator as { userActivation?: UserActivation }).userActivation;
 }
+
+/** What a share the browser refused, with the click's activation live, tells the user. */
+const SHARE_REFUSED = "The browser refused to share this file";
 
 /**
  * Share a File that took time to prepare (#5861). Browsers allow
  * `navigator.share` only within a short activation after a click, so a slow
  * preparation can outlast it. Returns "activation" when it has: the caller
- * keeps the file and asks for a fresh click, which shares at once. Where the
- * browser has no `navigator.userActivation`, a `NotAllowedError` says the
- * same. A platform that cannot share files still gets the download fallback.
+ * keeps the file and asks for a fresh click, which shares at once. That is
+ * the case when `navigator.userActivation` reports the activation inactive,
+ * or, where the browser has no such API, when the attempt right after the
+ * preparation (`afterPreparation`) is refused with `NotAllowedError`. Any
+ * other `NotAllowedError` (a live activation, or the tap on a kept file) is
+ * the browser refusing the file: it throws `SHARE_REFUSED` and never
+ * downloads. A platform that cannot share files still gets the download
+ * fallback.
  */
 export async function sharePreparedFile(
   file: File,
-  opts: { title?: string } = {},
+  opts: { title?: string; afterPreparation?: boolean } = {},
 ): Promise<"shared" | "cancelled" | "activation"> {
-  if (isShareSupported() && canShareFiles([file]) && !activationIsLive()) return "activation";
+  const activation = userActivation();
+  if (activation && !activation.isActive && isShareSupported() && canShareFiles([file]))
+    return "activation";
   try {
-    return (await shareFile(file, opts)) ? "shared" : "cancelled";
+    return (await shareFile(file, { title: opts.title })) ? "shared" : "cancelled";
   } catch (err) {
-    if (isNotAllowed(err)) return "activation";
-    throw err;
+    if (!isNotAllowed(err)) throw err;
+    if (!activation && opts.afterPreparation) return "activation";
+    throw new Error(SHARE_REFUSED, { cause: err });
   }
 }
 

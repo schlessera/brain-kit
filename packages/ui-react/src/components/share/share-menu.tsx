@@ -186,6 +186,7 @@ export function ShareMenu({ options, title = "Share", className, renderTrigger }
         // Nothing awaits before a kept file is shared, so a click on a ready
         // option reaches navigator.share inside its own activation.
         let share = prepared.current.get(opt.id);
+        const afterPreparation = !share;
         if (!share) {
           setWaiting(null);
           setOpen(true);
@@ -201,7 +202,10 @@ export function ShareMenu({ options, title = "Share", className, renderTrigger }
           prepared.current.set(opt.id, share);
           setPreparing(null);
         }
-        const outcome = await sharePreparedFile(share.file, { title: share.title });
+        const outcome = await sharePreparedFile(share.file, {
+          title: share.title,
+          afterPreparation,
+        });
         if (token !== lifetime.current) return;
         if (outcome === "activation") {
           setWaiting(opt.id);
@@ -223,7 +227,9 @@ export function ShareMenu({ options, title = "Share", className, renderTrigger }
       }, 1200);
     } catch (err) {
       if (token !== lifetime.current) return;
+      // A failure is shown on the trigger; a ready option would offer the same refusal again.
       setPreparing(null);
+      setWaiting(null);
       console.error("[share-menu]", err);
       setError(err instanceof Error ? err.message : "Share failed");
       setStatus("error");

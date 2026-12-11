@@ -152,7 +152,15 @@ afterAll(() =>
  * every Playwright evaluation, binding reply and locator query runs with a
  * user gesture, which would renew the very activation the test waits out.
  */
-function installShareProbe({ prefix, ready }: { prefix: string; ready: string }) {
+function installShareProbe({
+  prefix,
+  ready,
+  refuseAbove,
+}: {
+  prefix: string;
+  ready: string;
+  refuseAbove?: number;
+}) {
   const report = (event: Record<string, unknown>) => console.log(prefix + JSON.stringify(event));
   const activation = Object.getOwnPropertyDescriptor(Navigator.prototype, "userActivation")!.get!;
   const isActive = () => (activation.call(navigator) as UserActivation).isActive;
@@ -172,6 +180,11 @@ function installShareProbe({ prefix, ready }: { prefix: string; ready: string })
         throw new DOMException("Share needs transient user activation", "NotAllowedError");
       }
       const file = data.files![0]!;
+      // A browser that caps the size of a shared file refuses it however live the activation.
+      if (refuseAbove !== undefined && file.size > refuseAbove) {
+        report({ kind: "refused" });
+        throw new DOMException("Share refused by the browser", "NotAllowedError");
+      }
       const bytes = new Uint8Array(await file.arrayBuffer());
       const digest = [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))]
         .map((byte) => byte.toString(16).padStart(2, "0"))
@@ -239,9 +252,13 @@ async function lapse(viewer: Viewer) {
   );
 }
 
-async function openViewer(path: string, hold: boolean): Promise<Viewer> {
+async function openViewer(
+  path: string,
+  hold: boolean,
+  share: { refuseAbove?: number } = {},
+): Promise<Viewer> {
   const context = await browser!.newContext({ viewport: { width: 1280, height: 900 } });
-  await context.addInitScript(installShareProbe, { prefix: PROBE, ready: READY });
+  await context.addInitScript(installShareProbe, { prefix: PROBE, ready: READY, ...share });
   const page = await context.newPage();
   const viewer: Viewer = { page, context, events: [], raw: [], renders: [], outside: [], mark: 0 };
   await context.route("**/*", async (route) => {
@@ -428,6 +445,45 @@ describe.skipIf(!executablePath)("sharing a file that takes time to prepare", ()
       );
       expect(viewer.raw).toEqual([LARGE, LARGE]);
       expect(since(viewer, 0, ["ready", "refused", "download"])).toEqual([]);
+    } finally {
+      await viewer.context.close();
+    }
+  }, 60_000);
+
+  test("a share the browser refuses on the ready tap, with the activation live, shows the refusal instead of the ready state again or a download", async () => {
+    const viewer = await openViewer(LARGE, true, { refuseAbove: 1_048_576 });
+    try {
+      expect(await clickAndSettle(viewer, () => shareButton(viewer.page).click())).toEqual({
+        kind: "ready",
+        text: `Share file${READY}`,
+      });
+      const tap = viewer.events.length;
+      await viewer.page.getByRole("menuitem").filter({ hasText: READY }).click();
+      await until(
+        () => since(viewer, tap, ["refused"]).length > 0,
+        () => ({ waitingFor: "the browser's refusal", events: viewer.events }),
+        30_000,
+      );
+      // The tap has settled once the trigger is no longer busy; the activation no longer matters.
+      await viewer.page.waitForFunction(
+        () => !document.querySelector<HTMLButtonElement>('button[aria-label="Share"]')!.disabled,
+      );
+      expect(
+        await viewer.page.evaluate(
+          (ready) => ({
+            error:
+              document
+                .querySelector('button[aria-label="Share"]')!
+                .parentElement!.getAttribute("title") ?? null,
+            ready: [...document.querySelectorAll('[role="menuitem"]')].filter((item) =>
+              item.textContent?.includes(ready),
+            ).length,
+          }),
+          READY,
+        ),
+      ).toEqual({ error: "The browser refused to share this file", ready: 0 });
+      expect(since(viewer, tap, ["refused", "share", "download"])).toEqual([{ kind: "refused" }]);
+      expect(viewer.raw).toEqual([LARGE]);
     } finally {
       await viewer.context.close();
     }

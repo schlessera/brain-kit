@@ -115,7 +115,7 @@ describe("sharing a prepared file", () => {
       downloaded: [],
     },
     {
-      when: "the browser reports no activation and refuses the share, it asks for a new click",
+      when: "the browser reports no activation and refuses the attempt right after preparing, it asks for a new click",
       browser: { canShare: true, activation: undefined, answer: refuse("NotAllowedError") },
       outcome: "activation",
       shared: ["aegean-chart.pdf"],
@@ -137,8 +137,40 @@ describe("sharing a prepared file", () => {
     },
   ])("when $when", async ({ browser: options, outcome, shared, downloaded }) => {
     const browser = stubBrowser(options);
-    expect(await sharePreparedFile(chart(), { title: "Aegean chart" })).toBe(outcome);
+    expect(
+      await sharePreparedFile(chart(), { title: "Aegean chart", afterPreparation: true }),
+    ).toBe(outcome);
     expect(browser).toEqual({ shared, downloaded });
+  });
+
+  // A refusal that a lapsed activation cannot explain would come back on
+  // every tap, so it is reported rather than turned into another ready state.
+  test.each<{
+    when: string;
+    browser: Parameters<typeof stubBrowser>[0];
+    afterPreparation: boolean;
+  }>([
+    {
+      when: "the activation is live and the browser refuses the file",
+      browser: { canShare: true, activation: true, answer: refuse("NotAllowedError") },
+      afterPreparation: true,
+    },
+    {
+      when: "the browser reports no activation and refuses the tap on a kept file",
+      browser: { canShare: true, activation: undefined, answer: refuse("NotAllowedError") },
+      afterPreparation: false,
+    },
+  ])("when $when, it fails with the refusal", async ({ browser: options, afterPreparation }) => {
+    const browser = stubBrowser(options);
+    const settled = await sharePreparedFile(chart(), {
+      title: "Aegean chart",
+      afterPreparation,
+    }).then(
+      (outcome) => ({ outcome }),
+      (error: Error) => ({ error: error.message }),
+    );
+    expect(settled).toEqual({ error: "The browser refused to share this file" });
+    expect(browser).toEqual({ shared: ["aegean-chart.pdf"], downloaded: [] });
   });
 
   test("a refused share is never turned into a download", async () => {
