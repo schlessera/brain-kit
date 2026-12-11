@@ -21,7 +21,15 @@
  */
 import { afterEach, describe, expect, test } from "bun:test";
 import type { Database } from "bun:sqlite";
-import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { join, resolve } from "node:path";
 import { GOOGLE_GENERATION_FILE } from "@schlessera/brain-common/internal/google-token";
 import {
@@ -236,6 +244,38 @@ describe("what a write is checked for", () => {
     }
   });
 
+  // #5612 item 38: two escapes a reader still decodes, which the first window version left as written.
+  test("an unclosed numeric reference before a letter and a braced unicode escape decode too", () => {
+    const encodings: Record<string, string> = {
+      // An HTML reader ends a decimal reference at its first non-digit: `T&#101lemachus` reads "Telemachus".
+      "unclosed decimal before a letter": PARAGRAPH.replace(/e/g, "&#101"),
+      // A hexadecimal one ends at its first character that is not a hex digit.
+      "unclosed hex before a letter": PARAGRAPH.replace(/o(?=[g-zG-Z])/g, "&#x6f"),
+      "braced unicode escape": PARAGRAPH.replace(/e/g, "\\u{65}"),
+      "braced unicode escape, zero-padded": PARAGRAPH.replace(/a/g, "\\u{000061}"),
+    };
+    for (const [name, encoded] of Object.entries(encodings))
+      expect(
+        judgeNoteWrite([encoded], record(LETTER)),
+        `NOTE_ESCAPE_V2_NORMALISED ${name}`,
+      ).toMatchObject({ kind: "copy" });
+    expect(noteWords("Penelope&#64ithaca harbour"), "NOTE_V2_UNCLOSED_BEFORE_LETTER").toEqual([
+      "penelope",
+      "ithaca",
+      "harbour",
+    ]);
+    expect(noteWords("Mentor\\u{2C}\\u{20}the pilot"), "NOTE_V2_BRACED_ESCAPE").toEqual([
+      "mentor",
+      "the",
+      "pilot",
+    ]);
+    // Neither is decoded where it is not one: a reference past the last code point, a brace never closed.
+    expect(
+      noteWords("&#99999999x and \\u{110000} and \\u{41"),
+      "NOTE_V2_INVALID_ESCAPES_STAY",
+    ).toEqual(["99999999x", "and", "u", "110000", "and", "u", "41"]);
+  });
+
   test("a copy split over one write's fields is still a copy: a multi-edit's edits, a staged change's files, a capture's title and content", () => {
     const thirds = [run(0, 30), run(30, 30), run(60, 30)];
     expect(
@@ -432,6 +472,51 @@ describe("what a write is checked for", () => {
       expect(
         judgeNoteWrite([`Plans.\n\nSource: Gmail, ${sender}, thread ${HALL}`], record(LETTER)),
         `NOTE_SOURCE_SENDER_NO_ADDRESS ${sender}`,
+      ).toEqual({ kind: "clean" });
+  });
+
+  // #5612 item 39: the link is held to the characters a read result's view_url may carry.
+  test("a link the projection would not pass on for its characters makes no source line: a quote, an angle bracket or a broken escape refuses", () => {
+    for (const link of [
+      'https://mail.google.com/mail/u/0/#inbox/FMfcg"zQbfLmZpWvB',
+      "https://mail.google.com/mail/u/0/#inbox/<FMfcgzQbfLmZpWvB>",
+      "https://mail.google.com/mail/u/0/#inbox/FMfcgzQbf>LmZpWvB",
+      "https://mail.google.com/mail/u/0/#search/ithaca%zzharbour",
+    ]) {
+      expect(isGmailWebLink(link), `NOTE_SOURCE_LINK_NOT_PROJECTED ${link}`).toBe(false);
+      expect(
+        judgeNoteWrite([`Plans.\n\n${SOURCE}, ${link}`], record(LETTER)),
+        `NOTE_SOURCE_LINK_CHARACTERS ${link}`,
+      ).toEqual({ kind: "refuse", message: expect.stringContaining("cannot read") });
+    }
+  });
+
+  // #5612 item 40: the subject follows the display name's rule.
+  test("a source line's subject holding an address, in any encoding the judge reads, refuses as a display name's does", () => {
+    for (const subject of [
+      "Re: the shroud, from penelope@ithaca.example",
+      "Re: penelope&#64ithaca.example",
+      "Fwd: penelope%2540ithaca.example",
+      "Re: penelope\\u{40}ithaca.example",
+    ])
+      expect(
+        judgeNoteWrite(
+          [`Plans.\n\nSource: Gmail, Penelope, 2026-07-11, "${subject}", thread ${HALL}`],
+          record(LETTER),
+        ),
+        `NOTE_SOURCE_SUBJECT_ADDRESS ${subject}`,
+      ).toEqual({ kind: "refuse", message: expect.stringContaining("subject") });
+    for (const subject of [
+      "Re: the shroud, again",
+      "Telemachus & Mentor: 100% ready",
+      'The "Argo" sails at first light',
+    ])
+      expect(
+        judgeNoteWrite(
+          [`Plans.\n\nSource: Gmail, Penelope, 2026-07-11, "${subject}", thread ${HALL}`],
+          record(LETTER),
+        ),
+        `NOTE_SOURCE_SUBJECT_NO_ADDRESS ${subject}`,
       ).toEqual({ kind: "clean" });
   });
 
@@ -1037,6 +1122,173 @@ describe("the record each Google result keeps for its chat", () => {
     );
     expect(cards, "NOTE_RULE_SURVIVES_RESTART").toHaveLength(1);
     expect(answer ?? "", "NOTE_DENIED_AFTER_RESTART").toContain("The owner chose not to write it.");
+  });
+});
+
+// #5612 item 38: decoding two more escapes changes the words, so a body is kept under a new window version.
+describe("the window version (#5612 item 38)", () => {
+  /** Penelope's paragraph as an HTML mail spells it: every `e` an unclosed reference, which the first version kept as written. */
+  const SPELLED = QUOTED.replace(/e/g, "&#101");
+
+  async function chatWith(prints: { key: string; windows: Buffer }[]) {
+    const db = createUiDb(":memory:");
+    cleanups.push(() => db.close());
+    const store = createGoogleNotePrints(db);
+    await store.cover("ithaca", RECORDED_AT);
+    await store.record(
+      "ithaca",
+      { content: true, ids: [idPrint(HALL)], bodies: prints },
+      RECORDED_AT,
+    );
+    const rows = db
+      .query("SELECT key FROM google_note_prints WHERE session_id = 'ithaca' AND kind = 'body'")
+      .all() as { key: string }[];
+    return { store, keys: rows.map((row) => row.key) };
+  }
+
+  test("a new result's body is kept under the second version: its own key and its own window hashes", async () => {
+    const v2 = bodyPrints(LETTER)!;
+    expect(v2.key, "NOTE_BODY_KEY_V2").toMatch(/^v2:[0-9a-f]{64}$/);
+    expect(
+      Buffer.compare(v2.windows, bodyPrints(LETTER, 1)!.windows) !== 0,
+      "NOTE_WINDOW_V2_HASHED_APART",
+    ).toBe(true);
+    const { store, keys } = await chatWith([v2]);
+    expect(keys, "NOTE_BODY_KEPT_AS_V2").toEqual([v2.key]);
+    const kept = store.load("ithaca");
+    expect(kept.malformed, "NOTE_V2_RECORD_READS").toBe(false);
+    expect(
+      judgeNoteWrite([QUOTED.replace(/e/g, "&#101")], kept),
+      "NOTE_V2_RECORD_MATCHES_NEW_ESCAPES",
+    ).toEqual({ kind: "copy", words: noteWords(QUOTED).length });
+  });
+
+  test("a chat's first-version record, as the revision before the second version wrote it, still reads, and still matches what it matched before", async () => {
+    // The rows a chat already holds: bytes the parent revision's own bodyPrints made (the fixture), never ones
+    // current code makes, so a version 1 hash changed in both the writer and the reader still fails here.
+    const pinned = JSON.parse(
+      readFileSync(join(import.meta.dir, "fixtures/google-note-v1-prints.json"), "utf8"),
+    ) as Record<"letter" | "spelled", { key: string; windows: string }>;
+    const v1 = [pinned.letter, pinned.spelled].map((print) => ({
+      key: print.key,
+      windows: Buffer.from(print.windows, "hex"),
+    }));
+    expect(
+      v1.map((print) => /^[0-9a-f]{64}$/.test(print.key)),
+      "NOTE_BODY_KEY_V1_UNCHANGED",
+    ).toEqual([true, true]);
+    const { store, keys } = await chatWith(v1);
+    expect(keys.sort(), "NOTE_V1_RECORD_KEPT").toEqual(v1.map((print) => print.key).sort());
+    const kept = store.load("ithaca");
+    expect(kept.malformed, "NOTE_V1_RECORD_READS").toBe(false);
+    // What the first version matched, word for word: a whole mail, a copied run, a closed reference, its own spelling.
+    expect(judgeNoteWrite([LETTER], kept), "NOTE_V1_MATCHES_WHOLE_MAIL").toEqual({
+      kind: "copy",
+      words: WORDS.length,
+    });
+    expect(judgeNoteWrite([run(10, 40)], kept), "NOTE_V1_MATCHES_A_RUN").toEqual({
+      kind: "copy",
+      words: 40,
+    });
+    expect(judgeNoteWrite([run(10, 39)], kept), "NOTE_V1_RUN_UNDER_THRESHOLD").toEqual({
+      kind: "clean",
+    });
+    expect(
+      judgeNoteWrite([PARAGRAPH.replace(/e/g, "&#x65;")], kept),
+      "NOTE_V1_MATCHES_CLOSED_REFERENCE",
+    ).toMatchObject({ kind: "copy" });
+    expect(judgeNoteWrite([SPELLED], kept), "NOTE_V1_MATCHES_ITS_OWN_SPELLING").toEqual({
+      kind: "copy",
+      words: noteWords(SPELLED, 1).length,
+    });
+    // And a write in a new escape, of a mail the first version kept plain, is a copy too.
+    expect(
+      judgeNoteWrite([PARAGRAPH.replace(/e/g, "\\u{65}")], kept),
+      "NOTE_V1_RECORD_MATCHES_NEW_ESCAPES",
+    ).toMatchObject({ kind: "copy" });
+    // Version 1 prints made today are still the parent's bytes.
+    expect(
+      [bodyPrints(LETTER, 1)!, bodyPrints(SPELLED, 1)!].map((print) => ({
+        key: print.key,
+        windows: print.windows.toString("hex"),
+      })),
+      "NOTE_V1_PRINTS_AS_THE_PARENT_MADE_THEM",
+    ).toEqual([pinned.letter, pinned.spelled]);
+  });
+
+  test("words a write copies under either version add up, and a word both versions match counts once", () => {
+    const NAMES = [
+      "Telemachus",
+      "Penelope",
+      "Eumaeus",
+      "Mentor",
+      "Nestor",
+      "Athena",
+      "Laertes",
+      "Eurycleia",
+    ];
+    /** Forty names, each first letter an unclosed reference: the first version reads `84elemachus`, the second `telemachus`. */
+    const SPELLED_NAMES = Array.from({ length: 40 }, (_, at) => {
+      const name = NAMES[at % NAMES.length]!;
+      return `&#${name.charCodeAt(0)}${name.slice(1)}`;
+    }).join(" ");
+    /** Forty plain words of the letter, the same in either version. */
+    const PLAIN = run(0, 40);
+    const kept = (bodies: Uint8Array[], v1Bodies: Uint8Array[]): NoteRecord => ({
+      ids: new Set<string>(),
+      bodies,
+      v1Bodies,
+    });
+    const v1Only = bodyPrints(SPELLED_NAMES, 1)!.windows;
+    const v2Only = bodyPrints(PLAIN)!.windows;
+    expect(
+      [
+        judgeNoteWrite([SPELLED_NAMES], kept([], [v1Only])),
+        judgeNoteWrite([PLAIN], kept([v2Only], [])),
+      ],
+      "NOTE_EACH_VERSION_ALONE",
+    ).toEqual([
+      { kind: "copy", words: 40 },
+      { kind: "copy", words: 40 },
+    ]);
+    const both = kept([v2Only], [v1Only]);
+    expect(
+      judgeNoteWrite([`${SPELLED_NAMES} ${PLAIN}`], both),
+      "NOTE_MIXED_VERSIONS_ADD_UP",
+    ).toEqual({
+      kind: "copy",
+      words: 80,
+    });
+    expect(
+      judgeNoteWrite([PLAIN, SPELLED_NAMES], both),
+      "NOTE_MIXED_VERSIONS_ADD_UP_ACROSS_FIELDS",
+    ).toEqual({ kind: "copy", words: 80 });
+    expect(
+      judgeNoteWrite([`${SPELLED_NAMES} ${PLAIN} ${SPELLED_NAMES}`], both),
+      "NOTE_MIXED_VERSIONS_ADD_UP_AROUND",
+    ).toEqual({ kind: "copy", words: 120 });
+    // The same words, matched under both versions: once, whether the versions read them alike or not.
+    expect(
+      judgeNoteWrite([PLAIN], kept([v2Only], [bodyPrints(PLAIN, 1)!.windows])),
+      "NOTE_BOTH_VERSIONS_COUNT_ONCE",
+    ).toEqual({ kind: "copy", words: 40 });
+    expect(
+      judgeNoteWrite([SPELLED_NAMES], kept([bodyPrints(SPELLED_NAMES)!.windows], [v1Only])),
+      "NOTE_BOTH_READINGS_COUNT_ONCE",
+    ).toEqual({ kind: "copy", words: 40 });
+    expect(
+      judgeNoteWrite(
+        [`${SPELLED_NAMES} ${PLAIN}`],
+        kept([bodyPrints(SPELLED_NAMES)!.windows, v2Only], [v1Only]),
+      ),
+      "NOTE_BOTH_READINGS_COUNT_ONCE_BEFORE_SHARED_WORDS",
+    ).toEqual({ kind: "copy", words: 80 });
+    // Readings that differ in more words than the alignment pairs (800 edits here) still count the copy.
+    const LONG = Array.from({ length: 10 }, () => SPELLED_NAMES).join(" ");
+    expect(
+      judgeNoteWrite([LONG], kept([], [bodyPrints(LONG, 1)!.windows])),
+      "NOTE_MIXED_VERSIONS_PAST_THE_BOUND",
+    ).toEqual({ kind: "copy", words: 400 });
   });
 });
 
@@ -1854,7 +2106,8 @@ describe("a tool a module contributes to the brain's MCP server (#5612)", () => 
       path: null,
       card: true,
     });
-    // Core's own tools keep their mapping, and only the brain's MCP server serves module tools.
+    // Core's own tools keep their mapping; where the brain's registry gave no answer (#5612 item 34), only the
+    // name Claude gives a module tool on the brain's MCP server is one.
     expect(
       noteWriteTexts("mcp__brain__brain_search", { query: LETTER }),
       "NOTE_CORE_READ_NOT_A_MODULE",
@@ -1986,6 +2239,53 @@ describe("a tool a module contributes to the brain's MCP server (#5612)", () => 
       words: 50,
     });
   });
+
+  // #5612 item 34: the brain's own record of its module tools decides, not the name one runtime gives them.
+  test("a tool the brain's registry lists as a module's is checked under whatever prefix a runtime gives it; one it does not list, under another server's prefix, is not", async () => {
+    const cards: PermissionRequest[] = [];
+    /** The registry as the guard reads it, already read this turn: it lists the household log. */
+    const listed = ["household_log"];
+    const listing = createGoogleNoteGuard({
+      principal: (id) => (id === "odysseus" ? "owner" : "not_owner"),
+      store: {
+        state: (chat) =>
+          chat === "ogygia" ? CHECKED : { marked: false, covered: false, content: false, gaps: [] },
+        load: () => ({ ...record(LETTER), malformed: false }),
+        markGap: async () => {},
+      },
+      moduleTools: {
+        mark: () => 0,
+        recognises: (tool: string) =>
+          listed.some((name) => tool === name || tool.endsWith(`__${name}`)),
+        unsettled: () => false,
+        settle: async () => {},
+      },
+    });
+    const names = ["household_log", "mcp__brain-ui__household_log", LOG];
+    for (const toolName of names)
+      expect(
+        await listing.check(owner(cards), {
+          toolUseId: `toolu_${toolName}`,
+          toolName,
+          input: { entry: { body: LETTER } },
+        }),
+        `NOTE_MODULE_LISTED_ALLOWED ${toolName}`,
+      ).toBeNull();
+    expect(
+      cards.map((card) => card.toolName),
+      "NOTE_MODULE_LISTED_UNDER_ANY_PREFIX",
+    ).toEqual(names);
+    // Not `mcp__brain__…`: the name Claude gives a module tool is always one (`./note-module-tools.ts`).
+    expect(
+      await listing.check(owner(cards), {
+        toolUseId: "toolu_loom",
+        toolName: "mcp__brain-ui__loom_weave",
+        input: { pattern: LETTER },
+      }),
+      "NOTE_MODULE_UNLISTED_GOES_ON",
+    ).toBeNull();
+    expect(cards, "NOTE_MODULE_UNLISTED_NO_CARD").toHaveLength(names.length);
+  });
 });
 
 // #5612 item 13: the record is bounded, and a full one fails closed for its chat alone.
@@ -2014,12 +2314,8 @@ describe("a chat's record is bounded, and a full one asks the owner (#5612)", ()
           .query("SELECT COUNT(*) AS n FROM google_note_prints WHERE session_id = ? AND kind = ?")
           .get(chatId, kind) as { n: number }
       ).n;
-    const gaps = (chatId = session) =>
-      (
-        db
-          .query("SELECT key FROM google_note_prints WHERE session_id = ? AND kind = 'gap'")
-          .all(chatId) as { key: string }[]
-      ).map((row) => row.key);
+    /** The chat's recorded causes of unknown coverage, as the gate reads them. */
+    const gaps = (chatId = session) => store.state(chatId).gaps;
     return { db, store, guard, reports, count, gaps };
   }
   /** A chat as the host leaves it: covered, then marked, with a content result's ids and the letter's body. */
@@ -2169,8 +2465,8 @@ describe("a chat's record is bounded, and a full one asks the owner (#5612)", ()
     );
     await c.guard.check(noteTurn("ithaca", { connected: [] }), write);
     expect(c.gaps(), "NOTE_FULL_RECORD_BESIDE_ANOTHER_GAP").toEqual([
-      "record_full",
       "record_missing",
+      "record_full",
     ]);
     expect(
       [
@@ -2355,6 +2651,114 @@ describe("a chat's record is bounded, and a full one asks the owner (#5612)", ()
     expect([d.count("id", "pylos") < LIMIT, d.gaps("pylos")], "NOTE_FULL_STAYS_AFTER_ROOM").toEqual(
       [true, ["record_full"]],
     );
+  });
+
+  // #5612 item 36: each overflowing commit holds its own mark, so withholding every one of them leaves none.
+  test("two overflowing results that are both withheld leave no full mark; a delivered one keeps it", async () => {
+    const c = chat("ithaca");
+    await readMail(c, "ithaca");
+    await c.store.record(
+      "ithaca",
+      { content: true, ids: Array.from({ length: LIMIT - 1 }, (_, at) => idHash(at)), bodies: [] },
+      RECORDED_AT,
+    );
+    const first = await c.store.record(
+      "ithaca",
+      { content: true, ids: [idHash(LIMIT)], bodies: [] },
+      RECORDED_AT + 1,
+    );
+    const second = await c.store.record(
+      "ithaca",
+      { content: true, ids: [idHash(LIMIT + 1)], bodies: [] },
+      RECORDED_AT + 2,
+    );
+    expect(c.gaps(), "NOTE_FULL_TWO_OVERFLOWS_MARKED").toEqual(["record_full"]);
+    await first();
+    expect(c.gaps(), "NOTE_FULL_ONE_STILL_HOLDS_IT").toEqual(["record_full"]);
+    await second();
+    expect(c.gaps(), "NOTE_FULL_BOTH_WITHHELD_UNMARKED").toEqual([]);
+    const cards: PermissionRequest[] = [];
+    const own = {
+      toolUseId: "toolu_own",
+      toolName: "Write",
+      input: { file_path: "notes/plans.md", content: OWN_WORDS },
+    };
+    const turn = () =>
+      noteTurn("ithaca", {
+        decide: async (request) => {
+          cards.push(request);
+          return ALLOW;
+        },
+      });
+    expect(await c.guard.check(turn(), own), "NOTE_FULL_BOTH_WITHHELD_WRITES").toBeNull();
+    expect(cards, "NOTE_FULL_BOTH_WITHHELD_NO_CARD").toHaveLength(0);
+    // A delivered overflow keeps the mark, whatever happens to a later one.
+    await c.store.record(
+      "ithaca",
+      { content: true, ids: [idHash(LIMIT + 2)], bodies: [] },
+      RECORDED_AT + 3,
+    );
+    const third = await c.store.record(
+      "ithaca",
+      { content: true, ids: [idHash(LIMIT + 3)], bodies: [] },
+      RECORDED_AT + 4,
+    );
+    await third();
+    expect(c.gaps(), "NOTE_FULL_DELIVERED_KEEPS_IT").toEqual(["record_full"]);
+    await c.guard.check(turn(), own);
+    expect(cards[0]?.input, "NOTE_FULL_DELIVERED_ASKS").toMatchObject({
+      check: "unverified",
+      record: "full",
+    });
+  });
+
+  test("a full mark one commit owns under the shared key is not the chat's for good: a later delivered overflow still holds its own", async () => {
+    const c = chat("ithaca");
+    await readMail(c, "ithaca");
+    await c.store.record(
+      "ithaca",
+      { content: true, ids: Array.from({ length: LIMIT - 1 }, (_, at) => idHash(at)), bodies: [] },
+      RECORDED_AT,
+    );
+    // A mark as the shared key kept it before each commit held its own: owned by a commit still pending.
+    const pending = "6f1d2c3b-4a59-4e8f-9a0b-1c2d3e4f5a6b";
+    c.db
+      .prepare(
+        "INSERT INTO google_note_prints (session_id, kind, key, windows, recorded_at, owner) VALUES ('ithaca', 'gap', 'record_full', NULL, ?, ?)",
+      )
+      .run(RECORDED_AT, pending);
+    await c.store.record(
+      "ithaca",
+      { content: true, ids: [idHash(LIMIT)], bodies: [] },
+      RECORDED_AT + 1,
+    );
+    await notePrints.setup(c.db).forget("ithaca", pending);
+    expect(c.gaps(), "NOTE_FULL_OWNED_SHARED_KEY_NOT_FOR_GOOD").toEqual(["record_full"]);
+  });
+
+  test("the marks a chat's overflowing commits hold are bounded: past the bound, the chat is full for good", async () => {
+    const c = chat("ithaca");
+    await readMail(c, "ithaca");
+    await c.store.record(
+      "ithaca",
+      { content: true, ids: Array.from({ length: LIMIT - 1 }, (_, at) => idHash(at)), bodies: [] },
+      RECORDED_AT,
+    );
+    const holders = notePrints.GOOGLE_NOTE_FULL_HOLDERS;
+    expect(holders, "NOTE_FULL_HOLDERS_SMALL").toBeLessThanOrEqual(64);
+    const undos: (() => Promise<void>)[] = [];
+    // Three overflows past the bound: the holders' marks, then one mark for good, and nothing more.
+    for (let at = 0; at < holders + 3; at++)
+      undos.push(
+        await c.store.record(
+          "ithaca",
+          { content: true, ids: [idHash(LIMIT + at)], bodies: [] },
+          RECORDED_AT + 1 + at,
+        ),
+      );
+    expect(c.count("gap"), "NOTE_FULL_MARK_ROWS_BOUNDED").toBe(holders + 1);
+    for (const undo of undos) await undo();
+    expect(c.gaps(), "NOTE_FULL_PAST_THE_BOUND_STAYS").toEqual(["record_full"]);
   });
 });
 

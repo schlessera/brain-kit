@@ -58,7 +58,18 @@ export interface HostWork {
   started(turnId: string): void;
   /** Every frame the turn emits, after host scoping. */
   observe(frame: import("@schlessera/brain-ui-sdk/protocol").ServerMessage): void;
-  settle(outcome: HostWorkOutcome, detail?: { sessionId?: string | null; reason?: string }): void;
+  settle(outcome: HostWorkOutcome, detail?: HostWorkSettlement): void;
+}
+
+/** What a turn's end tells its host work beside the outcome. */
+export interface HostWorkSettlement {
+  sessionId?: string | null;
+  reason?: string;
+  /**
+   * The turn's chat holds Google data, as its recorder knows it (`TurnRecorder.holdsGoogleData`): the work keeps no
+   * backend text it observed itself, such as an error frame's (#5612 item 28, review F5).
+   */
+  googleChat?: boolean;
 }
 
 export interface QueuedFollowUp {

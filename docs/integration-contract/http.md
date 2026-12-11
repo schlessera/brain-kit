@@ -2029,7 +2029,7 @@ scoped 503.
 
 | Method and path | Request | Response |
 | --- | --- | --- |
-| `GET /api/sessions/:id/google/inverses` | none | `{ inverses: [{ inverseId, callId, turnId, operation, createdAt, expiresAt, undo: { available, reason } }], truncated, unknown: { count, changes: [{ inverseId, callId, turnId, operation, cause, expired, messageIds, draftIds, unnamedDraft, count }] } }` |
+| `GET /api/sessions/:id/google/inverses` | none | `{ inverses: [{ inverseId, callId, turnId, operation, createdAt, expiresAt, undo: { available, reason } }], truncated, unknown: { count, changes: [{ inverseId, callId, turnId, operation, cause, expired, messageIds, draftIds, unnamedDraft, count, setAside? }] } }` |
 | `POST /api/sessions/:id/google/inverses/undo` | strict JSON `{ inverseId: string }` | `{ ok: true, inverseId, operation, restored }` or `{ ok: false, inverseId, error: { code, reason, message }, partial?: { restored, unchanged }, mayHaveChanged?: <an unknown change> }`, HTTP 200 either way; malformed input is 400 |
 
 `@schlessera/brain-ui-sdk/protocol` names the two responses `GoogleUndoListing`
@@ -2050,7 +2050,13 @@ of the chat whose outcome is unknown, expired ones included, until the chat's
 deletion or disconnect removes it: `cause` is `write` or `undo`, `messageIds`
 and `draftIds` what it may have touched, `unnamedDraft` a new draft Google may
 hold whose id never came back, and `count` their total; `unknown.count` is the
-sum.
+sum. Additively since #5604, `setAside: { reason, at }` is present only on a
+change host start set aside: the record a stopped host left could not be read
+or settled, so the row became unknown with its record kept as stored.
+`reason` is `write_record_unreadable` (the write's record) or
+`undo_record_unreadable` (an undo's claim on it), and `at` when, in epoch
+milliseconds; both stay with the row, and a later start keeps them. Such a
+change names only what its unreadable record still shows, often nothing.
 
 An undo runs, in order, past the owner check, the inverse's state (only
 `confirmed`, unexpired and unused runs; one call claims it, so of two

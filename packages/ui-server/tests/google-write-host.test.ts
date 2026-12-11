@@ -19,6 +19,7 @@ import {
   GOOGLE_MODIFY,
   GOOGLE_SEND,
   GOOGLE_SAFETY,
+  engineRetries,
   googleModifyPrepared,
   googleSendPrepared,
   googlePolicy,
@@ -879,6 +880,51 @@ test("google startup cleanup failure restricts writes until a retry restores rea
     }
   } finally {
     startup.close();
+  }
+}, 30_000);
+
+test("google startup whose lease cannot be written keeps writes unready and settles nothing until a retry writes it (#5604)", async () => {
+  let failing = true;
+  const steps: string[] = [];
+  const startup = await initializeGoogleWrites(
+    {
+      clearSendLocksAtHostStart: async () => {
+        steps.push("locks");
+      },
+      pruneExpiredInverses: async () => 0,
+      settleInterruptedInversesAtHostStart: async () => {
+        steps.push("settle");
+        return { settled: 0, unreadable: [] };
+      },
+    } as unknown as Parameters<typeof initializeGoogleWrites>[0],
+    () => {},
+    async () => {
+      steps.push("allowances");
+    },
+    {
+      lease: {
+        hostEpoch: "ithaca-epoch",
+        acquire: async () => {
+          if (failing) throw new Error("lease table locked");
+        },
+        renew: async () => null,
+        release: async () => {},
+      },
+    },
+  );
+  try {
+    expect(startup.ready(), "GOOGLE_STARTUP_UNLEASED_RESTRICTS").toBe(false);
+    expect(steps, "GOOGLE_STARTUP_UNLEASED_SETTLES_NOTHING").toEqual([]);
+    failing = false;
+    const until = Date.now() + watchdogMs(10_000);
+    while (!startup.ready()) {
+      if (Date.now() > until)
+        throw new Error("GOOGLE_STARTUP_LEASED_READY: writes never became ready again");
+      await Bun.sleep(20);
+    }
+    expect(steps, "GOOGLE_STARTUP_LEASED_SETTLES").toEqual(["allowances", "locks", "settle"]);
+  } finally {
+    await startup.close();
   }
 }, 30_000);
 
@@ -1757,4 +1803,207 @@ test("google engine: a write whose preparation outlives a disconnect is never di
     ok: false,
     error: { code: "unavailable", reason: "disconnected" },
   });
+});
+
+/** The decision receipts the engine recorded in `ui.db`, in order: each one's kind and decision. */
+const decisions = (f: ReturnType<typeof fixture>) =>
+  (
+    f.db
+      .query(
+        "SELECT kind,payload FROM governance_events WHERE kind IN ('google_reversible_action','outward_action') ORDER BY id",
+      )
+      .all() as { kind: string; payload: string }[]
+  ).map((row) => `${row.kind} ${(JSON.parse(row.payload) as { decision: string }).decision}`);
+const inverseStates = (f: ReturnType<typeof fixture>) =>
+  (f.db.query("SELECT state FROM google_inverses").all() as { state: string }[]).map(
+    (row) => row.state,
+  );
+
+test("google engine: a write the fence took during its preparation records no refusal and keeps no inverse (#5604 B item 19)", async () => {
+  const f = fixture("allow");
+  const entered = deferred<void>(),
+    resume = deferred<void>();
+  f.prepare(async (call) => {
+    entered.resolve();
+    await resume.promise;
+    return googleModifyPrepared(call);
+  });
+  const answer = f.call();
+  await entered.promise;
+  const fenced = f.host.fence();
+  resume.resolve();
+  await fenced;
+  expect(await answer, "FENCED_PREPARATION_ANSWER").toMatchObject({
+    ok: false,
+    error: { code: "unavailable", reason: "disconnected" },
+  });
+  expect([decisions(f), inverseStates(f)], "FENCED_PREPARATION_RECORDS_NOTHING").toEqual([[], []]);
+});
+
+test("google engine: a card the fence withdrew records no declined decision (#5604 B item 19)", async () => {
+  const f = fixture("ask");
+  const shown = deferred<void>();
+  // The owner never answers: only the fence settles the card.
+  f.answer(() => {
+    shown.resolve();
+    return new Promise<PermissionDecision>(() => {});
+  });
+  const answer = f.call();
+  await shown.promise;
+  await f.host.fence();
+  expect(await answer, "FENCED_CARD_ANSWER").toMatchObject({
+    ok: false,
+    error: { code: "unavailable", reason: "disconnected" },
+  });
+  expect(f.cards, "FENCED_CARD_SHOWN").toHaveLength(1);
+  expect(decisions(f), "FENCED_CARD_RECORDS_NO_DECLINE").toEqual([]);
+});
+
+/** A modify whose one request goes out, then waits for `answered` before Google's answer: confirmed, ambiguous, or proven unsent. */
+const heldModify =
+  (outcome: "confirmed" | "ambiguous" | "unsent", sent: () => void, answered: Promise<void>) =>
+  async (call: GoogleToolCall): Promise<PreparedGoogleWrite> => ({
+    ...googleModifyPrepared(call),
+    execute: async (finalAdmission) => {
+      const refusal = finalAdmission();
+      if (refusal) return { ok: false, error: refusal };
+      sent();
+      await answered;
+      if (outcome === "confirmed")
+        return { ok: true, result: structuredClone(GOOGLE_CARD.payload) };
+      const error = { code: "outcome_unknown", reason: "timeout", message: "timed out" } as const;
+      return outcome === "ambiguous"
+        ? { ok: false, error }
+        : { ok: false, error, notDispatched: true };
+    },
+  });
+
+test("google engine: a write the fence took while its request was out neither confirms nor marks its inverse, and withdraws one no request left for (#5604 B item 19)", async () => {
+  for (const outcome of ["confirmed", "ambiguous", "unsent"] as const) {
+    const f = fixture("allow");
+    const sent = deferred<void>(),
+      answered = deferred<void>();
+    f.prepare(heldModify(outcome, () => sent.resolve(), answered.promise));
+    const answer = f.call();
+    await sent.promise;
+    const fenced = f.host.fence();
+    answered.resolve();
+    await fenced;
+    expect(await answer, `FENCED_DISPATCH_ANSWER ${outcome}`).toMatchObject({
+      ok: false,
+      error:
+        outcome === "unsent"
+          ? { code: "unavailable", reason: "disconnected" }
+          : { code: "outcome_unknown", reason: "cancelled" },
+    });
+    // The admission and its inverse committed before the fence; nothing after it is written. A withdrawal only
+    // deletes, so it still removes the inverse of a write no request left for, and records no refusal (#5604 B Q2).
+    expect([decisions(f), inverseStates(f)], `FENCED_DISPATCH_WRITES_NOTHING ${outcome}`).toEqual([
+      ["google_reversible_action allowed"],
+      outcome === "unsent" ? [] : ["prepared"],
+    ]);
+  }
+});
+
+test("google engine: an admission that commits while the fence rises, its reply lost, still withdraws its own inverse and records nothing more (#5604 B Q2)", async () => {
+  const f = fixture("allow");
+  let fenced: Promise<void> | undefined;
+  const turn: GoogleToolsTurn = {
+    ...f.turn,
+    write: {
+      ...f.turn.write!,
+      // The admission commits; the fence rises before its reply is read, and the reply is lost.
+      record: async (...args) => {
+        await f.state.commitGoogleDecision(...args);
+        fenced ??= f.host.fence();
+        throw new Error("The decision's reply was lost.");
+      },
+    },
+  };
+  const answer = await f.call(GOOGLE_MODIFY, turn);
+  await fenced;
+  expect(answer, "FENCED_LOST_ADMISSION_ANSWER").toMatchObject({
+    ok: false,
+    error: { code: "unavailable", reason: "disconnected" },
+  });
+  // Nothing dispatched and no refusal recorded; the withdrawal, a deletion only, removed the committed inverse.
+  expect(
+    [decisions(f), inverseStates(f), f.dispatched()],
+    "FENCED_LOST_ADMISSION_WITHDRAWN",
+  ).toEqual([["google_reversible_action allowed"], [], 0]);
+});
+
+test("google engine: a preparation that completes after the turn ended and then the fence took the call records nothing (#5604 B review F1)", async () => {
+  const f = fixture("allow");
+  const entered = deferred<void>(),
+    resume = deferred<void>();
+  f.prepare(async (call) => {
+    entered.resolve();
+    await resume.promise;
+    return googleModifyPrepared(call);
+  });
+  const prepared = f.call();
+  await entered.promise;
+  f.controller.abort();
+  const fenced = f.host.fence();
+  resume.resolve();
+  await fenced;
+  expect(await prepared, "TURN_FIRST_PREPARATION_ANSWER").toMatchObject({
+    ok: false,
+    error: { code: "unavailable", reason: "disconnected" },
+  });
+  expect([decisions(f), inverseStates(f)], "TURN_FIRST_PREPARATION_RECORDS_NOTHING").toEqual([
+    [],
+    [],
+  ]);
+});
+
+test("google engine: a settlement that completes after the turn ended and then the fence took the call records nothing (#5604 B review F1)", async () => {
+  // The turn ends while the request is out, the fence takes the call, then Google answers.
+  for (const outcome of ["confirmed", "ambiguous"] as const) {
+    const g = fixture("allow");
+    const sent = deferred<void>(),
+      answered = deferred<void>();
+    g.prepare(heldModify(outcome, () => sent.resolve(), answered.promise));
+    const answer = g.call();
+    await sent.promise;
+    g.controller.abort();
+    const fenced = g.host.fence();
+    answered.resolve();
+    await fenced;
+    expect(await answer, `TURN_FIRST_SETTLEMENT_ANSWER ${outcome}`).toMatchObject({
+      ok: false,
+      error: { code: "outcome_unknown", reason: "cancelled" },
+    });
+    expect(
+      [decisions(g), inverseStates(g)],
+      `TURN_FIRST_SETTLEMENT_RECORDS_NOTHING ${outcome}`,
+    ).toEqual([["google_reversible_action allowed"], ["prepared"]]);
+  }
+});
+
+test("google engine: a cleanup retry that runs after the turn ended and then the fence took the call records nothing (#5604 B review F1)", async () => {
+  // The unknown marking fails once and is retried; the turn ends and the fence rises before the retry runs.
+  const h = fixture("allow");
+  h.db.exec(
+    "CREATE TRIGGER google_unknown_failure BEFORE UPDATE ON google_inverses WHEN NEW.state='unknown' BEGIN SELECT RAISE(ABORT, 'unknown failed'); END",
+  );
+  const retries = engineRetries((restore) => cleanup.push(restore));
+  h.prepare(heldModify("ambiguous", () => {}, Promise.resolve()));
+  expect(await h.call(), "TURN_FIRST_CLEANUP_ANSWER").toMatchObject({
+    ok: false,
+    error: { code: "outcome_unknown", reason: "timeout" },
+  });
+  expect([inverseStates(h), retries.pending()], "TURN_FIRST_CLEANUP_RETRY_REGISTERED").toEqual([
+    ["prepared"],
+    1,
+  ]);
+  h.db.exec("DROP TRIGGER google_unknown_failure");
+  h.controller.abort();
+  await h.host.fence();
+  await retries.run();
+  expect([decisions(h), inverseStates(h)], "TURN_FIRST_CLEANUP_RETRY_RECORDS_NOTHING").toEqual([
+    ["google_reversible_action allowed"],
+    ["prepared"],
+  ]);
 });

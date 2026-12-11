@@ -997,12 +997,20 @@ run of 40 consecutive normalised words of each message body. No text is kept.
 In a chat with a content mark, every write that would put text into the brain
 is checked on both backends: a native write, edit or notebook edit, a brain
 write tool, a server application, a tool a module contributes to the brain's
-MCP server (every string in its input, #5612) and a shell command, each on
-every text it persists (the path, the body, and every frontmatter field) and
-on the input that will actually run. A chat with no Google data writes as
-before. A chat's record holds at most 1,000 ids and 1,000 bodies, as many as
-its read-item record names Gmail items; a full one evicts nothing and marks
-the chat full (#5612).
+MCP server (every value and every key in its input, #5612) and a shell
+command, each on every text it persists (the path, the body, and every
+frontmatter field) and on the input that will actually run. A module tool is
+one Claude names `mcp__brain__<module>_<tool>`, always, or one the brain's own
+registry lists (`brain module list --json`, its `tools`) under whatever
+prefix a runtime gives it, read at most once a turn and only for a chat the
+rule checks. The registry only adds names, so a module removed after its MCP
+server started keeps its tool checked (#5612). A chat with no Google
+data writes as before. A chat's record holds at most 1,000 ids and 1,000
+bodies, as many as its read-item record names Gmail items; a full one evicts
+nothing and marks the chat full. The mark is each overflowing result's own,
+so a chat whose every overflowing result was withheld is not full; at most 32
+results hold one (`GOOGLE_NOTE_FULL_HOLDERS`), and a later overflow marks the
+chat full for good, even when that result is withheld (#5612).
 
 - **The threshold is 40 normalised words in a row** shared with one result's
   body (`GOOGLE_NOTE_RUN_WORDS`). An English sentence runs 15 to 20 words, so
@@ -1027,10 +1035,10 @@ the chat full (#5612).
 - **Unknown coverage is never "no mail".** A marked chat whose record is
   missing, a record with a damaged row, a chat that held Google results
   before the record began (migration 110 marks these) and a chat whose record
-  is full (#5612) cannot be checked. The cause is recorded on the chat and
-  logged once, and there every write of 40 or more words asks the owner, with
-  the card saying Brain cannot check it and, for a full record, why; voice, an
-  unseen turn and a shell command refuse.
+  is full (#5612) cannot be checked. Every cause the chat has is recorded on
+  it and logged once per cause, and there every write of 40 or more words asks
+  the owner, with the card saying Brain cannot check it and, for a full
+  record, why; voice, an unseen turn and a shell command refuse.
 - **Never in a note, even on request:** raw message headers, Gmail's metadata
   fields (`labelIds`, `historyId`, `internalDate`, `attachmentIds`) where they
   appear as a field (a `key: value` line, a JSON or YAML key; prose that names
@@ -1040,20 +1048,32 @@ the chat full (#5612).
   `Source: Gmail, <sender's display name>, <YYYY-MM-DD>, "<subject>", thread <threadId>, message <message id>`,
   each field but the thread optional, and Gmail's web link after it. A web
   link that holds an address (a draft's does, §8) is left out, as is an
-  address in place of the display name. Each message of a thread, message or
-  draft read carries Gmail's web link as `view_url` only when it holds no
+  address in place of the display name, and the subject follows the display
+  name's rule: a subject that holds an address makes the line invalid, so the
+  write is refused (#5612). The link holds only what a read's `view_url` may
+  (`isGmailWebLink`): Gmail's origin, URL characters (no quote, no angle
+  bracket) and well-formed escapes (#5612). Each message of a thread, message
+  or draft read carries Gmail's web link as `view_url` only when it holds no
   address (#5612); the live shape check of 2026-12-10 saw thread and message
   links that hold one, so for such an account the field is absent.
-- **Normalisation** decodes JSON escapes, every HTML character reference
-  (named, decimal and hex, closed or not, doubly encoded) and tags and
-  percent-encoding, folds compatibility forms, drops invisible characters,
-  list syntax (numbered, lettered and roman markers, nested or bracketed,
-  task boxes) and case, and splits words on everything else, so the obvious
-  re-encodings of a copy still match.
+- **Normalisation** decodes JSON escapes and braced unicode escapes
+  (`\u{40}`), every HTML character reference (named, decimal and hex, closed
+  or not, an unclosed numeric one before a letter as an HTML reader ends it,
+  doubly encoded) and tags and percent-encoding, folds compatibility forms,
+  drops invisible characters, list syntax (numbered, lettered and roman
+  markers, nested or bracketed, task boxes) and case, and splits words on
+  everything else, so the obvious re-encodings of a copy still match. The
+  braced escape and the unclosed numeric reference before a letter came with
+  the second window version (`brain-note-window-v2`, #5612); a body kept under
+  the first is still read, and a write is compared with it as the first
+  version read it and as the current one does, each copied word counted once.
 - **Residual risks.** The check sees one write at a time, its fields in
   order (paths, then frontmatter with the title and summary last, then the
   body), so a copy split across them still counts unless another field is
-  put between two of its parts. It misses a copy split over several writes
+  put between two of its parts. A module tool's keys are each checked on
+  their own, never joined with each other or with a value, so by design it
+  misses a copy split across several keys, or between a key and its value.
+  It misses a copy split over several writes
   or edits, each under 40 words in a row; a copy with a word slipped in every
   39 words or fewer; a paraphrase or a translation; base64, hex, rot13,
   quoted-printable or look-alike letters; a Gmail id shorter than eight hex

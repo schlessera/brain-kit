@@ -47,6 +47,9 @@ describe("malformed historical JSON containment (#5132)", () => {
       await first.close();
 
       // Seed one malformed interrupted turn row and one valid interrupted turn row with dead PIDs.
+      // The completed row ends now, inside the journal's retention, so the rebooted app's first idle pass keeps it
+      // for the details() read below (#5532).
+      const ended = Date.now();
       const db = createUiDb(dbPath);
       db.query(
         `UPDATE ${JOURNAL_SCHEMA}.turn_journal_allocation SET writing = 1 WHERE id = 1`,
@@ -58,7 +61,7 @@ describe("malformed historical JSON containment (#5132)", () => {
           ('corrupt-turn', 'ithaca', 'interactive', NULL, 'governed', 'hash-1', 999999, 'dead-start', 1000, NULL, 'recording', '{not-json', ''),
           ('corrupt-null-item', 'ithaca', 'interactive', NULL, 'governed', 'hash-1', 999999, 'dead-start', 1001, NULL, 'recording', '[null]', ''),
           ('corrupt-missing-path', 'ithaca', 'interactive', NULL, 'governed', 'hash-1', 999999, 'dead-start', 1002, NULL, 'recording', '[{"reason":"only-reason"}]', ''),
-          ('completed-null-item', 'ithaca', 'interactive', NULL, 'governed', 'hash-1', 999999, 'dead-start', 1003, 1004, 'recorded', '[null]', ''),
+          ('completed-null-item', 'ithaca', 'interactive', NULL, 'governed', 'hash-1', 999999, 'dead-start', ${ended - 1}, ${ended}, 'recorded', '[null]', ''),
           ('valid-turn', 'ithaca', 'interactive', NULL, 'governed', 'hash-1', 999999, 'dead-start', 1005, NULL, 'recording', '[]', '')`,
       ).run();
       db.query(
