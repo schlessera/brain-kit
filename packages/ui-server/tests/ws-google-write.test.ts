@@ -807,6 +807,15 @@ for (const backend of ["claude", "pi"] as const)
       f.app.db.query("SELECT COUNT(*) n FROM google_send_locks").get(),
       "WS_SEND_LOCK_RELEASED",
     ).toEqual({ n: 0 });
+    // The turn's safety collection names this host, as its lease does (#5604 item 65).
+    const leases = f.app.db.query("SELECT host_epoch FROM google_host_leases").all();
+    expect(leases, "WS_HOST_HOLDS_ITS_LEASE").toEqual([{ host_epoch: expect.any(String) }]);
+    expect(
+      f.app.db
+        .query("SELECT DISTINCT host_epoch FROM safety_collections WHERE session_id=?")
+        .all(SESSION),
+      "WS_TURN_COLLECTION_NAMES_THIS_HOST",
+    ).toEqual(leases);
   }, 60_000);
 
 test("google WebSocket send: the same draft sent twice in one turn goes once, and its edited approval sends nothing", async () => {

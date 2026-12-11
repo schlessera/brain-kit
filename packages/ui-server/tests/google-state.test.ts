@@ -1249,6 +1249,45 @@ test("a draft write on one host respects another host's send lock while that hos
   expect(locked("ithaca"), "OWN_SEND_LOCK_HOLDS_WITHOUT_LEASE").toBe(true);
 });
 
+test("a host's state reads send locks synchronously: its draft check holds what isDraftSendLocked holds, a state naming no host is held by every unexpired lock, and a card holds only its own row (#5604 item 63, I1 D10)", async () => {
+  const f = fixture();
+  // A send card on a host with no live lease: it holds its own host's draft writes, not another running host's.
+  await f.state.acquireSendLock({ ...f.lock, hostEpoch: "ithaca" });
+  const at = Date.now();
+  const states = [
+    createGoogleStateWrites(f.db, f.writer, "ithaca"),
+    createGoogleStateWrites(f.db, f.writer, "aeaea"),
+    createGoogleStateWrites(f.db, f.writer),
+  ];
+  expect(
+    states.map((state) => state.draftSendLocked("brain", "mail", "r123", at)),
+    "STATE_DRAFT_LOCK_AS_ITS_HOST_SEES_IT",
+  ).toEqual([true, false, true]);
+  expect(
+    [
+      f.state.holdsSendLock("ithaca", "card", "r123", at),
+      f.state.holdsSendLock("ithaca", "card", "r123", f.lock.expiresAt),
+      f.state.holdsSendLock("ithaca", "other-card", "r123", at),
+    ],
+    "SEND_CARD_HOLDS_ITS_OWN_UNEXPIRED_ROW",
+  ).toEqual([true, false, false]);
+  // The card's lock ended and another card took the draft: the draft is held, but not by this card.
+  f.db.query("DELETE FROM google_send_locks").run();
+  await f.state.acquireSendLock({
+    ...f.lock,
+    sessionId: "aeaea",
+    cardId: "card-aeaea",
+    hostEpoch: "ithaca",
+  });
+  expect(
+    [
+      states[0]!.draftSendLocked("brain", "mail", "r123", at),
+      f.state.holdsSendLock("ithaca", "card", "r123", at),
+    ],
+    "SEND_LOCK_TAKEN_BY_ANOTHER_CARD_IS_NOT_THIS_CARDS",
+  ).toEqual([true, false]);
+});
+
 test("an inverse a departed host wrote, claimed for undo by a live host, is the live host's: a further start keeps the claim (#5604 item 32)", async () => {
   const { f, host, start } = sharedDatabase();
   // Troy wrote and confirmed it, then stopped without a clean shutdown: its lease ran out exactly now.

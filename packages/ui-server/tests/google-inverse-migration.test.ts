@@ -678,3 +678,96 @@ test("a database that ran 117 upgrades through 118 with every host's read grants
     "MIGRATION_118_ANSWER_LIMIT_KEPT",
   ).toBe(true);
 });
+
+/** 119 (#5604 item 65): each safety collection names its host, and the allowance trigger compares a host's own hashes. */
+const ALLOWANCE_HOST_MIGRATION = "119_google_allowance_policy_hosts.sql";
+
+/** 112's allowance policy trigger exactly as 112 creates it, ending in its semicolon. */
+function policyTriggerOf112(): string {
+  const text = readFileSync(
+    join(import.meta.dir, "../migrations/112_google_allowance_invalidation.sql"),
+    "utf8",
+  );
+  return /CREATE TRIGGER google_allowances_policy_change[\s\S]*?END;/.exec(text)![0];
+}
+
+test("a database that ran 118 upgrades through 119 with every safety collection kept, each naming no host, and the allowance trigger compares a host's own hashes (#5604 item 65)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "odysseus-allowance-host-migration-"));
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "ui.db");
+  // The database as it stood after 118: safety_collections with no host, 112's trigger, no receipt for 119.
+  const before = createUiDb(path);
+  before.exec(`DROP TRIGGER google_allowances_policy_change; DROP INDEX IF EXISTS safety_collections_host;
+    ${policyTriggerOf112()}`);
+  if (
+    before
+      .query("SELECT 1 FROM pragma_table_info('safety_collections') WHERE name='host_epoch'")
+      .get()
+  )
+    before.exec("ALTER TABLE safety_collections DROP COLUMN host_epoch");
+  before.query("DELETE FROM _migrations WHERE filename=?").run(ALLOWANCE_HOST_MIGRATION);
+  before.exec(`INSERT INTO sessions(id,created_at,last_active_at) VALUES ('ithaca',1,1);
+    INSERT INTO safety_collections(id,turn_id,session_id,backend_id,started_at,start_revision,policy_hash)
+      VALUES ('loom','turn-loom',NULL,'claude',1,'1','${"a".repeat(64)}'),('bow','turn-bow',NULL,'claude',2,'2',NULL);
+    INSERT INTO google_session_allowances VALUES('ithaca','odysseus','brain','odysseus@example.com','gmail.modify',
+      'archive','ithaca-epoch','${"a".repeat(64)}','card',1,86400001,100);`);
+  const collections = (db: Database) =>
+    db
+      .query("SELECT id, turn_id, policy_hash, started_at FROM safety_collections ORDER BY id")
+      .all();
+  const columns = (db: Database) =>
+    db
+      .query(
+        "SELECT name, type, \"notnull\", dflt_value, pk FROM pragma_table_info('safety_collections') ORDER BY cid",
+      )
+      .all();
+  const allowances = (db: Database) =>
+    db.query("SELECT entity, host_epoch, policy_hash FROM google_session_allowances").all();
+  const old = {
+    rows: collections(before),
+    columns: columns(before),
+    allowances: allowances(before),
+  };
+  expect(old.rows, "MIGRATION_119_BASELINE_ROWS").toHaveLength(2);
+  before.close();
+
+  const after = createUiDb(path);
+  cleanup.push(() => after.close());
+  expect(
+    after
+      .query("SELECT COUNT(*) AS n FROM _migrations WHERE filename=?")
+      .get(ALLOWANCE_HOST_MIGRATION),
+    "MIGRATION_119_APPLIED",
+  ).toEqual({ n: 1 });
+  expect(collections(after), "MIGRATION_119_COLLECTIONS_KEPT").toEqual(old.rows);
+  expect(columns(after), "MIGRATION_119_HOST_COLUMN_ADDED").toEqual([
+    ...old.columns,
+    { name: "host_epoch", type: "TEXT", notnull: 0, dflt_value: null, pk: 0 },
+  ]);
+  expect(
+    after.query("SELECT id, host_epoch FROM safety_collections ORDER BY id").all(),
+    "MIGRATION_119_EXISTING_COLLECTIONS_NAME_NO_HOST",
+  ).toEqual([
+    { id: "bow", host_epoch: null },
+    { id: "loom", host_epoch: null },
+  ]);
+  expect(allowances(after), "MIGRATION_119_ALLOWANCES_KEPT").toEqual(old.allowances);
+  expect(
+    after
+      .query(
+        "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='safety_collections' AND name='safety_collections_host'",
+      )
+      .all(),
+    "MIGRATION_119_HOST_INDEX",
+  ).toEqual([{ name: "safety_collections_host" }]);
+  // The recreated trigger: a host's first collection under another hash voids nothing; an older binary's still does.
+  after
+    .query(
+      "INSERT INTO safety_collections(id,turn_id,session_id,backend_id,started_at,start_revision,host_epoch) VALUES ('raft','turn-raft',NULL,'claude',3,'3','aeaea-epoch')",
+    )
+    .run();
+  after.query("UPDATE safety_collections SET policy_hash=? WHERE id='raft'").run("b".repeat(64));
+  expect(allowances(after), "MIGRATION_119_HOST_FIRST_LOOK_VOIDS_NOTHING").toEqual(old.allowances);
+  after.query("UPDATE safety_collections SET policy_hash=? WHERE id='bow'").run("b".repeat(64));
+  expect(allowances(after), "MIGRATION_119_NO_HOST_KEEPS_112").toEqual([]);
+});

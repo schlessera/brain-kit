@@ -345,6 +345,10 @@ mode is also `allow`, with their undo records in `BRAIN_GOOGLE_LEDGER`.
 `brain google` refuses the server's home for these writes (`host_home`), so no
 undo record lands where neither disconnect reaches it.
 
+Standalone cannot see a running host's send locks: they live in the host's UI
+database, which `brain google` never opens. A standalone draft write or undo
+beside a host's open send card is not held off by it.
+
 ## When Google changes its MCP server
 
 Google can change its tools at any time. When a host client starts, and again
@@ -442,16 +446,31 @@ Google state alone:
   leaves. Each host compares the policy with the one it saw last itself, never
   with another host's, so an old and a new host that read one policy
   differently end nothing.
+- A policy change any host sees as a turn starts ends the write allowances
+  every host granted under another policy. Each turn's safety record names its
+  host, and a host compares its turn's policy only with the one its own last
+  turn recorded, so two hosts that read one policy differently end no
+  allowance, and a host's first turn after it starts ends none: a change only
+  such a turn sees, undone before any host's next turn, ends nothing. A turn
+  that names no host (an older release's, during its deploy) still compares
+  with every allowance, as before.
+- The host log names each void by a policy change: its cause, the brain and
+  how many read grants or allowances it ended. A read grant's is a warning
+  beside the one a credential change writes; an allowance's is a structured
+  `Google session allowances voided` line.
 - A credential change (a disconnect, a revocation, a token for another
   account) ends every host's read grants, a running host's included: the
   hosts share the credential.
-- A send card's lock holds its draft against every host's send cards and
-  draft saves from the card until its send leaves or is refused, not only
-  until the card is answered. It ends sooner only when it expires or the
-  lease of the host that took it runs out, and a send whose lock ended that
-  way is refused before it leaves. A save checks the lock as it starts and
-  again immediately before its request to Google, so a lock another host's
-  card took meanwhile refuses it too.
+- A send card's lock holds its draft against every host's send cards, draft
+  saves and draft undos from the card until its send leaves or is refused,
+  not only until the card is answered. It ends sooner only when it expires or
+  the lease of the host that took it runs out, and a send whose own lock ended
+  that way is refused before it leaves, even when another card has taken the
+  draft since. A save checks the lock as it starts and again immediately
+  before its request to Google, and an undo of a draft update as its request
+  leaves and as it answers Google's confirmation, so a lock another host's
+  card took meanwhile refuses them too (`draft_locked`); the undo stays
+  offered. A lock that cannot be read refuses them (`state_unavailable`).
 - A host that stops without a clean shutdown (a crash, a killed container)
   holds its lease for up to five minutes more. The first host start after that
   settles what it left; until then its interrupted writes are listed as still
@@ -487,6 +506,15 @@ host cannot store a read you allow for the session, so it declines that read
 host also still releases its send cards' locks when they are answered, so a
 save on the new host between such an answer and the old host's send can still
 go through.
+
+The release that names each turn's host in its safety record has a one-time
+residual too: during its deploy, the old host's turns name no host, so each
+still compares its policy with every allowance, and one that reads the policy
+differently from the new host ends the new host's allowances, which are asked
+for again. The old host's undo of a draft update does not check the draft's
+send lock, and the old host's send treats any card's lock on its draft as its
+own, so another card that took the draft does not stop it; the draft's sent
+digest still lets only one send go.
 
 Two hosts serving one database side by side, beyond a deploy's overlap, stay
 unsupported.

@@ -115,16 +115,18 @@ export function setup(db: Database) {
    * The brain's policy changes so far, as every host has seen them (#5604 item 47). A host that sees the policy differ
    * from the one it last saw itself counts one more, so every grant issued before stops serving, another running
    * host's included. A host never compares its hash with another host's: two versions that hash one policy
-   * differently count nothing, and a host's first look at the policy is no change.
+   * differently count nothing, and a host's first look at the policy is no change. Answers the count, and how many
+   * grants the change this host saw voids (#5604 item 66): every host's issued under the count just before it.
    */
-  function policyGeneration(c: GoogleReadGrantContext): number {
+  function policyGeneration(c: GoogleReadGrantContext): { generation: number; voided: number } {
     const seen = db
       .query<{ policy_hash: string }, [string, string]>(
         "SELECT policy_hash FROM google_read_policy_views WHERE host_epoch=? AND brain_id=?",
       )
       .get(c.hostEpoch, c.brainId);
+    const changed = !!seen && seen.policy_hash !== c.policyHash;
     if (seen?.policy_hash !== c.policyHash) {
-      if (seen)
+      if (changed)
         db.query(`INSERT INTO google_read_policy_changes (brain_id,generation,changed_at,host_epoch) VALUES (?,1,?,?)
           ON CONFLICT(brain_id) DO UPDATE SET generation=generation+1,changed_at=excluded.changed_at,
             host_epoch=excluded.host_epoch`).run(c.brainId, c.now, c.hostEpoch);
@@ -136,15 +138,27 @@ export function setup(db: Database) {
         c.now,
       );
     }
-    return currentGeneration(db, c.brainId);
+    const generation = currentGeneration(db, c.brainId);
+    const voided = changed
+      ? (
+          db
+            .query(
+              "SELECT COUNT(*) AS voided FROM google_read_grants WHERE brain_id=? AND policy_generation=?",
+            )
+            .get(c.brainId, generation - 1) as { voided: number }
+        ).voided
+      : 0;
+    return { generation, voided };
   }
   /**
    * This host's own grants that lost their authority go, and so do those issued before a policy change any host saw
    * (#5604 item 47). Another host's go only once its lease lapsed at `now`, or it never had one (#5604 item 30): a
-   * running host checks its own, and none of them can serve this host's reads. Answers the brain's policy count.
+   * running host checks its own, and none of them can serve this host's reads. Answers the brain's policy count, and
+   * how many grants a policy change this host saw voided (#5604 item 66).
    */
-  function reconcile(c: GoogleReadGrantContext): number {
-    const generation = policyGeneration(c);
+  function reconcile(c: GoogleReadGrantContext): { generation: number; voided: number } {
+    const seen = policyGeneration(c),
+      generation = seen.generation;
     db.query(`DELETE FROM google_read_grants WHERE brain_id=? AND
       ((host_epoch=? AND (policy_hash<>? OR policy_generation<>? OR account_identity<>? OR expires_at<=?
       OR (principal_id=? AND ?=0) OR principal_id NOT IN
@@ -162,7 +176,7 @@ export function setup(db: Database) {
       c.hostEpoch,
       c.now,
     );
-    return generation;
+    return seen;
   }
   return {
     /**
@@ -194,52 +208,60 @@ export function setup(db: Database) {
         "DELETE FROM google_read_grants WHERE brain_id=? AND id NOT IN (SELECT value FROM json_each(?))",
       ).run(brainId, JSON.stringify(keep));
     },
-    reconcile(raw: GoogleReadGrantContext): void {
+    /** Answers how many grants a policy change this host saw voided (#5604 item 66). */
+    reconcile(raw: GoogleReadGrantContext): number {
       const c = contextSchema.parse(raw);
-      db.transaction(() => reconcile(c)).immediate();
+      return db.transaction(() => reconcile(c).voided).immediate();
     },
     /**
      * A grant is unique per host (#5604 item 62, migration 118): granting it again replaces only this host's own row,
      * and the same grant on another running host stays that host's. A stopped host's goes in the reconcile before it
      * (#5604 item 30).
      */
-    grant(raw: GoogleReadGrantContext, operation: Operation, grantId: string): void {
+    grant(raw: GoogleReadGrantContext, operation: Operation, grantId: string): number {
       const c = contextSchema.parse(raw);
       z.enum(GOOGLE_READ_OPERATIONS).parse(operation);
       id.parse(grantId);
-      db.transaction(() => {
-        const generation = reconcile(c);
-        if (!currentPrincipal(db, c))
-          throw new Error("Google read grant requires current owner authority");
-        assertLive(db, [["session", c.sessionId]]);
-        db.query(`INSERT INTO google_read_grants
+      return db
+        .transaction(() => {
+          const { generation, voided } = reconcile(c);
+          if (!currentPrincipal(db, c))
+            throw new Error("Google read grant requires current owner authority");
+          assertLive(db, [["session", c.sessionId]]);
+          db.query(`INSERT INTO google_read_grants
           (id,session_id,principal_id,brain_id,account_identity,operation,host_epoch,policy_hash,granted_at,expires_at,answered_count,policy_generation)
           VALUES(?,?,?,?,?,?,?,?,?,?,0,?) ON CONFLICT(session_id,principal_id,brain_id,account_identity,operation,host_epoch)
           DO UPDATE SET id=excluded.id,policy_hash=excluded.policy_hash,
             granted_at=excluded.granted_at,expires_at=excluded.expires_at,answered_count=0,
             policy_generation=excluded.policy_generation`).run(
-          grantId,
-          ...scope(c),
-          operation,
-          c.hostEpoch,
-          c.policyHash,
-          c.now,
-          c.now + GOOGLE_READ_GRANT_LIMITS.lifetimeMs,
-          generation,
-        );
-      }).immediate();
+            grantId,
+            ...scope(c),
+            operation,
+            c.hostEpoch,
+            c.policyHash,
+            c.now,
+            c.now + GOOGLE_READ_GRANT_LIMITS.lifetimeMs,
+            generation,
+          );
+          return voided;
+        })
+        .immediate();
     },
-    reserve(raw: GoogleReadGrantContext, operation: Operation): GrantRow | null {
+    /** The grant this read reserved, if any, and how many grants a policy change this host saw voided (#5604 item 66). */
+    reserve(
+      raw: GoogleReadGrantContext,
+      operation: Operation,
+    ): { grant: GrantRow | null; voided: number } {
       const c = contextSchema.parse(raw);
       z.enum(GOOGLE_READ_OPERATIONS).parse(operation);
       return db
         .transaction(() => {
-          const generation = reconcile(c);
-          if (!currentPrincipal(db, c)) return null;
+          const { generation, voided } = reconcile(c);
+          if (!currentPrincipal(db, c)) return { grant: null, voided };
           assertLive(db, [["session", c.sessionId]]);
           // One atomic reservation. A failed or uncertain send is never refunded. It takes only a grant issued under
           // the brain's policy count, itself, not only through the reconcile above (#5604 G1 fix round O2).
-          return db
+          const grant = db
             .query<
               GrantRow,
               (string | number)[]
@@ -255,6 +277,7 @@ export function setup(db: Database) {
               c.now,
               GOOGLE_READ_GRANT_LIMITS.requests,
             );
+          return { grant, voided };
         })
         .immediate();
     },
@@ -467,6 +490,13 @@ export function createGoogleReadGrants(
       /* Dropped. */
     }
   };
+  /** Grants a policy change this host saw voided, in the host log beside the credential's voids (#5604 item 66). */
+  const tellVoided = (brainId: string, voided: number) => {
+    if (voided > 0)
+      tell(
+        `Google read grants voided: a policy change was seen for brain ${brainId}; ${voided} grant${voided === 1 ? "" : "s"} issued before it no longer serve${voided === 1 ? "s" : ""}.`,
+      );
+  };
   /**
    * Writes a held withheld mark to its row (#5576), or joins the write already on its way. Lands: the mark leaves
    * memory, since the row now carries it, or the chat's deletion or a disconnect's purge already removed the row.
@@ -554,11 +584,11 @@ export function createGoogleReadGrants(
           },
         );
       }
-      await call("reconcile", c);
+      tellVoided(c.brainId, await call("reconcile", c));
     },
-    grant: (c: GoogleReadGrantContext, operation: Operation, grantId: string) => {
+    grant: async (c: GoogleReadGrantContext, operation: Operation, grantId: string) => {
       voided.get(c.brainId)?.after.add(grantId);
-      return call("grant", c, operation, grantId);
+      tellVoided(c.brainId, await call("grant", c, operation, grantId));
     },
     /**
      * How many policy changes any host has seen for the brain (#5604 item 47), read synchronously on this host's
@@ -571,7 +601,8 @@ export function createGoogleReadGrants(
     },
     /** A withdrawn or voided grant answers nothing, even though its reservation was counted. */
     reserve: async (c: GoogleReadGrantContext, operation: Operation) => {
-      const grant = await call("reserve", c, operation);
+      const { grant, voided: count } = await call("reserve", c, operation);
+      tellVoided(c.brainId, count);
       return grant && !withdrawn.has(grant.id) && !hidden(grant.brain_id, grant.id) ? grant : null;
     },
     /** Called before the end of a grant the approval declined, so the grant is skipped even if the end fails. */

@@ -2146,7 +2146,13 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         runtime: activity.runtime,
         governance: activity.governance,
         governanceDb: db,
-        governanceWrites: activity.governanceWrites,
+        // Each turn's safety collection names this host (#5604 item 65): the allowance policy trigger compares its
+        // policy hash only with the last one this host recorded (migration 119).
+        governanceWrites: {
+          ...activity.governanceWrites,
+          safetyBegin: (input) =>
+            activity.governanceWrites.safetyBegin({ ...input, hostEpoch: googleEpoch }),
+        },
       },
     });
     // Refuse new requests immediately; every remaining owner drains even when a

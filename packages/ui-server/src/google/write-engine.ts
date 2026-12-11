@@ -544,14 +544,15 @@ export function createGoogleWriteEngine(
     let reserved: GoogleAllowanceRow[] | undefined;
     /**
      * Whether the card's own send lock is gone (#5604 item 64): it expired, or another host's start took it once this
-     * host's lease lapsed. Read synchronously, as any live lock on the draft: there is one per draft (migration 111),
-     * so while this card's stands no other card holds the draft, and a draft with none lost this card's. One lost and
-     * then taken by another send card reads as held; the draft's sent digest still lets only one of the two go.
+     * host's lease lapsed. Read synchronously, as the card's own row (#5604 I1 D10): a lock another card took once
+     * this one's ended is that card's, so this send refuses too. The draft's sent digest stays the second guard.
      */
     const ownLockLost = (): GoogleError | null => {
       if (!sendLocked) return null;
       try {
-        return options.isDraftLocked(account, sendLocked, hostEpoch, now()) ? null : cardLockLost;
+        return options.state.holdsSendLock(sessionId, cardId, sendLocked, now())
+          ? null
+          : cardLockLost;
       } catch {
         return stateUnavailable;
       }

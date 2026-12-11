@@ -1028,3 +1028,24 @@ test("a later void hides every grant written before it, and an earlier void that
     "GOOGLE_5450_SECOND_VOID_STILL_UNUSED",
   ).toBeNull();
 });
+
+test("read grants a policy change voids are logged on the host with the cause, the brain and how many; a first look and an unchanged policy log nothing (#5604 item 66)", async () => {
+  const h = fixture();
+  const reports: string[] = [];
+  const store = createGoogleReadGrants(h.db, undefined, (message) => reports.push(message), {
+    hostEpoch: "loom-host",
+  });
+  await store.grant(h.context, "gmail.search", "grant-loom");
+  await store.grant(h.context, "gmail.thread.get", "grant-bow");
+  expect(reports, "READ_GRANT_FIRST_LOOK_LOGS_NOTHING").toEqual([]);
+  const changed: GoogleReadGrantContext = { ...h.context, policyHash: "newer-policy" };
+  await store.reconcile(changed);
+  expect(store.list(changed), "READ_GRANT_POLICY_CHANGE_VOIDS").toEqual([]);
+  expect(reports, "READ_GRANT_POLICY_VOID_LOGGED").toEqual([
+    "Google read grants voided: a policy change was seen for brain ithaca; 2 grants issued before it no longer serve.",
+  ]);
+  // The same policy again changes nothing, and a change with no grant left voids none: neither is logged.
+  await store.reconcile(changed);
+  await store.reconcile({ ...h.context, policyHash: "newest-policy" });
+  expect(reports, "READ_GRANT_NOTHING_VOIDED_NOTHING_LOGGED").toHaveLength(1);
+});

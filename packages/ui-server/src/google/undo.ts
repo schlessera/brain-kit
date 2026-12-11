@@ -467,6 +467,12 @@ const ADMISSION_CLOSED = refusal(
   "This undo's admission closed when it ended. Nothing was changed.",
 );
 const ALREADY_DISPATCHED = refusal("already_dispatched", "This undo already used its admission.");
+/** A send card holds the draft this undo would write (#5604 item 63), as it holds a draft save. */
+const UNDO_DRAFT_LOCKED = refusal(
+  "draft_locked",
+  "This draft is waiting on an open send card, so its undo did not run. Nothing was changed; try again once the card is answered.",
+  "draft_locked",
+);
 const UNDO_UNKNOWN: GoogleError = {
   code: "outcome_unknown",
   reason: "undo_outcome_unknown",
@@ -1088,6 +1094,23 @@ export function createGoogleUndo(options: GoogleUndoOptions) {
       };
       // Every read of this undo, and every answer to Google's approval of one, passes them as it leaves (`admitUndoRead`).
       reads.live = live;
+      /**
+       * A draft's undo also needs no send card holding its draft (#5604 item 63), as a draft save does: read
+       * synchronously as its request leaves and as it answers Google, so a lock any host's card takes before then
+       * refuses it, and a lock store that cannot be read refuses it too. Nothing is sent, and the undo is offered again.
+       */
+      const lockedDraft = "draft_id" in target ? target.draft_id : null;
+      const admitted = (): GoogleError | null => {
+        const failure = live();
+        if (failure || !lockedDraft) return failure;
+        try {
+          return state.draftSendLocked(options.brainId, identity.value, lockedDraft, now())
+            ? UNDO_DRAFT_LOCKED
+            : null;
+        } catch {
+          return STATE_UNAVAILABLE;
+        }
+      };
       try {
         release = await options.accountLock(identity.value, {
           signal: controller.signal,
@@ -1163,14 +1186,14 @@ export function createGoogleUndo(options: GoogleUndoOptions) {
         admit: () => {
           if (settled) return ADMISSION_CLOSED;
           if (dispatches >= prepared.dispatches) return ALREADY_DISPATCHED;
-          const refused = live();
+          const refused = admitted();
           if (refused) return refused;
           dispatches++;
           return null;
         },
         // The owner's Undo click confirms exactly the request in flight, once: the one this dispatch sent.
         ...googleUndoConfirmations({
-          live,
+          live: admitted,
           audit: confirmations,
           current: () => {
             const request =

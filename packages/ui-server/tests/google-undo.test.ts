@@ -37,6 +37,7 @@ import {
   type GoogleUndoSettlement,
 } from "../src/google/state-writes.js";
 import { initializeGoogleWrites } from "../src/google/startup.js";
+import { createGoogleHostLease } from "../src/google/host-lease.js";
 import {
   createGoogleToolsHost,
   type GoogleCallAudit,
@@ -2298,4 +2299,178 @@ test("an undo whose settlement fails on its own record logs it once and is not r
     [asStored(storedRows(f.db), [unreadable]), log.slice(1)],
     "UNDO_RECORD_FAILURE_SET_ASIDE",
   ).toEqual([unknownAsStored(before, [unreadable]), [unreadableUndoLine(unreadable)]]);
+});
+
+// ------------------------------------------------------------------ a draft's undo honours its send lock (#5604 item 63)
+
+/**
+ * Another host on the same database whose lease is live (#5604 item 63): `take` opens its send card on a draft, as its
+ * own write path would, at the moment a test chooses.
+ */
+async function otherHost(f: Fixture) {
+  f.db.query("INSERT INTO sessions(id,created_at,last_active_at) VALUES ('aeaea',1,1)").run();
+  await createGoogleHostLease(f.db, "aeaea-epoch").acquire(Date.now());
+  return {
+    take: (draftId: string) => {
+      const now = Date.now();
+      f.db
+        .query(`INSERT INTO google_send_locks (session_id,card_id,turn_id,principal_id,brain_id,account,draft_id,host_epoch,
+          created_at,expires_at) VALUES ('aeaea','card-aeaea','turn-aeaea','odysseus','brain',?,?,'aeaea-epoch',?,?)`)
+        .run(ACCOUNT, draftId, now, now + 60 * 60_000);
+    },
+  };
+}
+const UNDO_DRAFT_LOCKED = { code: "draft_locked", reason: "draft_locked" };
+/** What a refused draft undo leaves: no write sent, the draft as its update left it, and the undo offered again. */
+const undoUntouched = (f: Fixture, draftId: string, inverseId: string, writes: number) => [
+  f.writes().length - writes,
+  f.mailbox.drafts.get(draftId)!.plaintextBody,
+  inverses(f.db).find((row) => row.inverse_id === inverseId)!.state,
+  f.list().inverses.find((entry) => entry.inverseId === inverseId)!.undo,
+];
+const UNDO_UNTOUCHED = [
+  0,
+  "The ship sails at dawn.",
+  "confirmed",
+  { available: true, reason: null },
+];
+
+test("a draft update's undo refuses draft_locked while this host's send card holds the draft, writes nothing, and runs once the card ends (#5604 item 63)", async () => {
+  const f = fixture();
+  const { draftId, inverseId } = await updatedDraft(f);
+  let decide: (answer: PermissionDecision) => void = () => {};
+  f.answer(() => new Promise<PermissionDecision>((resolve) => (decide = resolve)) as never);
+  const sending = f.call({ tool: "brain_google_gmail_send", input: { draft_id: draftId } });
+  await until(() => f.cards.length === 1, "the send card");
+  const writes = f.writes().length;
+  expect(await f.run(inverseId), "UNDO_HELD_BY_THIS_HOSTS_SEND_CARD").toMatchObject({
+    ok: false,
+    inverseId,
+    error: UNDO_DRAFT_LOCKED,
+  });
+  expect(
+    undoUntouched(f, draftId, inverseId, writes),
+    "UNDO_HELD_BY_SEND_CARD_NOTHING_WRITTEN",
+  ).toEqual(UNDO_UNTOUCHED);
+  decide({ behavior: "deny", message: "Not to Penelope yet" });
+  expect(await sending, "UNDO_HOLDING_SEND_DECLINED").toMatchObject({ ok: false });
+  expect(await f.run(inverseId), "UNDO_RUNS_ONCE_THE_CARD_ENDED").toMatchObject({
+    ok: true,
+    restored: [draftId],
+  });
+  expect(f.mailbox.drafts.get(draftId)!.plaintextBody).toBe("The ship is ready.");
+});
+
+test("a draft update's undo whose earlier checks passed refuses at its dispatch once another running host's send card took the draft (#5604 item 63)", async () => {
+  let onCall: (name: string) => void = () => {};
+  const f = fixture(
+    "allow",
+    (policy) => policy,
+    (name) => onCall(name),
+  );
+  const { draftId, inverseId } = await updatedDraft(f);
+  const aeaea = await otherHost(f);
+  // The other host takes the draft while the undo reads its precondition, after every check before it.
+  let taken = false;
+  onCall = (name) => {
+    if (name !== "get_draft" || taken) return;
+    taken = true;
+    aeaea.take(draftId);
+  };
+  const writes = f.writes().length;
+  expect(await f.run(inverseId), "UNDO_REFUSED_AT_DISPATCH_BY_OTHER_HOST").toMatchObject({
+    ok: false,
+    error: UNDO_DRAFT_LOCKED,
+  });
+  expect(taken, "OTHER_HOST_TOOK_DRAFT_DURING_UNDO_READ").toBe(true);
+  expect(undoUntouched(f, draftId, inverseId, writes), "UNDO_AT_DISPATCH_NOTHING_WRITTEN").toEqual(
+    UNDO_UNTOUCHED,
+  );
+});
+
+test("a draft update's undo whose send lock cannot be read at its dispatch refuses state_unavailable and writes nothing (#5604 item 63)", async () => {
+  let onCall: (name: string) => void = () => {};
+  const f = fixture(
+    "allow",
+    (policy) => policy,
+    (name) => onCall(name),
+  );
+  const { draftId, inverseId } = await updatedDraft(f);
+  let failed = false;
+  onCall = (name) => {
+    if (name !== "get_draft" || failed) return;
+    failed = true;
+    f.db.exec("ALTER TABLE google_send_locks RENAME TO google_send_locks_away");
+  };
+  const writes = f.writes().length;
+  expect(await f.run(inverseId), "UNDO_UNREADABLE_LOCK_REFUSED").toMatchObject({
+    ok: false,
+    error: { code: "unavailable", reason: "state_unavailable" },
+  });
+  expect(failed, "LOCK_STORE_FAILED_DURING_UNDO_READ").toBe(true);
+  expect(
+    undoUntouched(f, draftId, inverseId, writes),
+    "UNDO_UNREADABLE_LOCK_NOTHING_WRITTEN",
+  ).toEqual(UNDO_UNTOUCHED);
+});
+
+test("a draft update's undo withholds its confirmation answer once another running host's send card took the draft after Google asked (#5604 item 63)", async () => {
+  let armed = false;
+  const f: Fixture = fixture(
+    "allow",
+    (policy) => policy,
+    (name) => {
+      // Google asks to confirm the undo's write; the other host takes the draft as the answer's token is issued.
+      if (armed && name === "update_draft") {
+        armed = false;
+        f.onToken(() => aeaea.take(draftId));
+      }
+    },
+  );
+  const { draftId, inverseId } = await updatedDraft(f);
+  const aeaea = await otherHost(f);
+  f.mailbox.script(`update_draft ${draftId}`, { result: prompt() });
+  const requests = f.fake.requests.length,
+    audits = f.audits.length;
+  armed = true;
+  expect(await f.run(inverseId), "UNDO_ANSWER_HELD_BY_OTHER_HOST").toMatchObject({
+    ok: false,
+    error: UNDO_DRAFT_LOCKED,
+  });
+  expect(
+    sent(f, requests).filter(([, , answer]) => answer),
+    "UNDO_ANSWER_HELD_NOT_SENT",
+  ).toEqual([]);
+  expect(f.mailbox.drafts.get(draftId)!.plaintextBody, "UNDO_ANSWER_HELD_DRAFT_KEPT").toBe(
+    "The ship sails at dawn.",
+  );
+  expect(
+    f.audits.slice(audits).map((audit) => audit.confirmations),
+    "UNDO_ANSWER_HELD_AUDITED",
+  ).toEqual([
+    [
+      {
+        tool: "update_draft",
+        choices: ["ALLOW_ONCE", "ALLOW_TOOL_ALWAYS", "DENY_ONCE"],
+        answeredBy: "undo",
+        choice: null,
+        reason: "draft_locked",
+        withheld: true,
+      },
+    ],
+  ]);
+  expect(inverses(f.db).at(-1)!.state, "UNDO_ANSWER_HELD_STAYS_OFFERED").toBe("confirmed");
+});
+
+test("a draft create's undo under another card's send lock still refuses draft_cannot_be_deleted before any read: it has no dispatch to hold (#5604 item 63)", async () => {
+  const f = fixture();
+  const { draftId, createInverse } = await updatedDraft(f);
+  const aeaea = await otherHost(f);
+  aeaea.take(draftId);
+  const before = f.fake.requests.length;
+  expect(await f.run(createInverse), "UNDO_DRAFT_CREATE_UNDER_LOCK").toMatchObject({
+    ok: false,
+    error: { reason: "draft_cannot_be_deleted" },
+  });
+  expect(f.fake.requests.length, "UNDO_DRAFT_CREATE_UNDER_LOCK_SENDS_NOTHING").toBe(before);
 });
