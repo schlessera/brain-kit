@@ -3,6 +3,8 @@ import { expect, fn } from "storybook/test";
 
 import { toasts } from "../../fixtures/actions.js";
 import { InlineToast } from "../../src/conversation/InlineToast.js";
+import { accent } from "../../src/tokens.js";
+import { desktop, narrow, widthOf } from "../google/_gmail.js";
 import { overflowing, stage, wide } from "../_stage.js";
 
 const meta = preview.meta({
@@ -37,6 +39,55 @@ export const Failed = Default.extend({
     undoLabel: "Retry",
   },
 });
+
+/**
+ * The Actions pane's receipt for a Google read answer that never left (#5604
+ * item 57): the owner allowed the read on its card, and the request carrying
+ * the answer was stopped before it reached Google. It says "Withheld", the
+ * word the read card's own line takes, in the card's red, as a closure's
+ * receipt says how the card closed. Nothing ran, so there is nothing to undo.
+ * At 320px the read's tool name wraps beside the word rather than being cut,
+ * and the effect chip stays inside the toast.
+ */
+export const GoogleAnswerWithheld = meta.story({
+  args: {
+    text: "Withheld",
+    target: "brain_google_gmail_read",
+    effect: "google_read",
+    tone: "red",
+    undoLabel: "",
+    onUndo: undefined,
+  },
+  ...desktop,
+  play: async ({ canvasElement, parameters }) => {
+    const toast = canvasElement.querySelector<HTMLElement>('[aria-live="polite"]')!;
+    await expect(toast.textContent, "TOAST_WITHHELD_SAYS_SO").toBe(
+      "Withheldbrain_google_gmail_readgoogle_read",
+    );
+    await expect(toast.querySelector('[role="button"]'), "TOAST_WITHHELD_NO_UNDO").toBeNull();
+    // The card's red: the verb takes the same ink as the read card's "Withheld".
+    const probe = document.createElement("span");
+    probe.style.color = accent.red.ink;
+    toast.appendChild(probe);
+    const red = getComputedStyle(probe).color;
+    probe.remove();
+    const verb = toast.querySelector<HTMLElement>("span")!;
+    await expect(getComputedStyle(verb).color, "TOAST_WITHHELD_RED").toBe(red);
+    await expect(overflowing(toast), "TOAST_WITHHELD_CONTAINED").toEqual([]);
+    if (widthOf(parameters) === "narrow")
+      await expect(window.innerWidth, "TOAST_WITHHELD_AT_320").toBe(320);
+    else
+      await expect(
+        (canvasElement.firstElementChild as HTMLElement).getBoundingClientRect().width,
+        "TOAST_WITHHELD_IN_THE_DESKTOP_COLUMN",
+      ).toBe(680);
+    await expect(
+      document.documentElement.scrollWidth,
+      "TOAST_WITHHELD_NO_PAGE_OVERFLOW",
+    ).toBeLessThanOrEqual(document.documentElement.clientWidth);
+  },
+});
+export const GoogleAnswerWithheldNarrow = GoogleAnswerWithheld.extend({ ...narrow });
 
 /** `undoLabel: ""` renders no undo. Reserved for an effect that genuinely
  * cannot be reversed — and by the design's own rule, one of those should never

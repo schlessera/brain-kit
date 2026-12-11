@@ -560,10 +560,14 @@ export const AnsweredWithheldOpenNarrow = AnsweredWithheldOpen.extend({ ...narro
 
 /**
  * Whether the settled line's outcome shows whole (#5604 item 37), by an
- * answered item's rule: inside the line's visible box and the card, and not
- * cut itself. At 320px what was read gives way (cut by the ellipsis, or
- * squeezed out where the outcome takes the whole line), and an outcome wider
- * than the line wraps instead of being cut.
+ * answered item's rule: inside the line's visible box and the card, both
+ * across and down, and not cut itself in either direction, so an outcome
+ * capped at a number of lines with the rest hidden fails as one cut short
+ * does (#5604 item 58). At 320px what was read gives way (cut by the
+ * ellipsis, or squeezed out where the outcome takes the whole line), and an
+ * outcome wider than the line wraps instead of being cut. Google's first
+ * line takes only what is left: it never keeps room while what was read is
+ * cut (#5604 item 58).
  */
 async function settledOutcomeShown(root: HTMLElement, width: "narrow" | "desktop", label: string) {
   const line = root
@@ -574,7 +578,11 @@ async function settledOutcomeShown(root: HTMLElement, width: "narrow" | "desktop
     box = word.getBoundingClientRect();
   await expect(
     {
-      inside: box.left >= line.left - 0.5 && box.right <= line.right + 0.5,
+      inside:
+        box.left >= line.left - 0.5 &&
+        box.right <= line.right + 0.5 &&
+        box.top >= line.top - 0.5 &&
+        box.bottom <= line.bottom + 0.5,
       inCard:
         box.left >= frame.left - 0.5 &&
         box.right <= frame.right + 0.5 &&
@@ -582,16 +590,21 @@ async function settledOutcomeShown(root: HTMLElement, width: "narrow" | "desktop
         box.bottom <= frame.bottom + 0.5,
       // One pixel of rounding slack, as the kit's other label checks allow.
       whole: word.scrollWidth <= word.clientWidth + 1,
+      // Nothing of it hidden below its own box: every line it wraps to is drawn.
+      wholeDown: word.scrollHeight <= word.clientHeight + 1,
     },
     `${label}_OUTCOME_SHOWN`,
-  ).toEqual({ inside: true, inCard: true, whole: true });
-  if (width === "narrow") {
-    const read = root.querySelector<HTMLElement>("[data-google-answer-operation]")!;
-    const squeezed = read.getBoundingClientRect().width <= 1;
+  ).toEqual({ inside: true, inCard: true, whole: true, wholeDown: true });
+  const read = root.querySelector<HTMLElement>("[data-google-answer-operation]")!;
+  const message = root.querySelector<HTMLElement>("[data-google-answer-message]");
+  const readCut = read.scrollWidth > read.clientWidth || read.getBoundingClientRect().width <= 1;
+  if (message)
     await expect(
-      read.scrollWidth > read.clientWidth || squeezed,
-      `${label}_OPERATION_GIVES_WAY`,
-    ).toBe(true);
+      { readCut, messageShown: readCut && message.getBoundingClientRect().width > 1 },
+      `${label}_MESSAGE_TAKES_ONLY_WHAT_IS_LEFT`,
+    ).toEqual({ readCut, messageShown: false });
+  if (width === "narrow") {
+    await expect(readCut, `${label}_OPERATION_GIVES_WAY`).toBe(true);
     await expect(
       document.documentElement.scrollWidth,
       `${label}_NO_PAGE_OVERFLOW`,

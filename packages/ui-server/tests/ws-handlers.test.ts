@@ -607,6 +607,31 @@ describe("tool permission frames", () => {
     );
   });
 
+  test("a Google read card that expired without an answer is never marked withheld (#5604 item 58)", () => {
+    const told: string[] = [];
+    const coordinator = new TurnCoordinator({
+      onApprovalSettled: (id) => {
+        told.push(id);
+      },
+    });
+    coordinator.recordApprovalOutcome("tu-expired", {
+      outcome: "expired",
+      turnId: "t1",
+      sessionId: "s1",
+      expiryCause: "turn_ended",
+      reason: "turn_ended",
+    });
+    expect(
+      coordinator.markApprovalWithheld("tu-expired", "t1", { reason: "stale_authority" }),
+      "WITHHELD_NOT_ON_EXPIRED",
+    ).toBe(false);
+    expect(
+      coordinator.resolvedApprovals.get("tu-expired"),
+      "WITHHELD_EXPIRED_RECORD_UNCHANGED",
+    ).not.toHaveProperty("withheld");
+    expect(told, "WITHHELD_EXPIRED_TOLD_ONCE").toEqual(["tu-expired"]);
+  });
+
   test("tool_approval for nothing pending is answered unknown to a resolution-aware client", async () => {
     const h = harness({}, { capabilities: { toolResolution: true } });
     await handleToolApproval(

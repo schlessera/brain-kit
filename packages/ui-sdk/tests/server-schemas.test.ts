@@ -983,6 +983,16 @@ describe("a Google read card's resolution marked withheld (#5604 item 9)", () =>
       "RESOLUTION_WITHHELD_PARSES",
     ).toEqual({ ok: true, message: { ...granted, withheld: { reason: "recipient_restricted" } } });
   });
+  test("a reason token at its 64-character bound is kept, and one past it is dropped (#5604 item 58)", () => {
+    expect(
+      parse({ ...granted, withheld: { reason: "a".repeat(64) } }) as unknown,
+      "RESOLUTION_MARK_AT_BOUND_KEPT",
+    ).toEqual({ ok: true, message: { ...granted, withheld: { reason: "a".repeat(64) } } });
+    expect(
+      parse({ ...granted, withheld: { reason: "a".repeat(65) } }) as unknown,
+      "RESOLUTION_MARK_PAST_BOUND_DROPPED",
+    ).toEqual({ ok: true, message: granted });
+  });
   test("a mark that is not a reason token is dropped, never the resolution", () => {
     for (const withheld of [
       { reason: "Penelope's loom refused" },

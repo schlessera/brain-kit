@@ -95,6 +95,12 @@ export interface GoogleReadContinuation {
   request(refusal: GoogleError | null): GoogleError | null;
   /** The read ended with `cause`: an answer still waiting never left, and one chosen after this never will. */
   ended(cause: GoogleError): void;
+  /**
+   * The approval itself refused the waiting answer before its request was built (#5604 item 55): the answer was
+   * accepted, then a check after it failed. It never leaves and is withheld with `cause`, as one its request never
+   * carried is.
+   */
+  refused(cause: GoogleError): void;
 }
 
 /** An answer whose final admission could not be read: withheld, never sent. */
@@ -140,6 +146,9 @@ export function googleReadContinuation(): GoogleReadContinuation {
       over ??= cause;
       settle(cause);
     },
+    refused(cause) {
+      settle(cause);
+    },
   };
 }
 
@@ -157,6 +166,24 @@ const ANSWER_STALE: GoogleError = {
 /** A cause as the record and the audit carry it: the host's reason token, or its code when the reason is not one. */
 const withheldReason = (cause: GoogleError) =>
   cause.reason !== null && /^[a-z0-9_]{1,64}$/.test(cause.reason) ? cause.reason : cause.code;
+
+/**
+ * Why the approval refused an answer it had accepted, before its request was built (#5604 item 55): the host's own
+ * reason token, as a decline names it.
+ */
+const refusedAs = (reason: string): GoogleError => ({
+  code: "approval_denied",
+  reason,
+  message: "This read's answer was refused before its request was built, so it was not sent.",
+});
+
+/** An allowing answer the approval holds from the moment it is accepted until its request carries it (#5604 item 55). */
+interface GoogleReadAnswerHeld {
+  /** Handed to its request. With no continuation nothing reports that request, so it is recorded sent now. */
+  go(): void;
+  /** Refused before its request was built: withheld with `cause`, never sent. Always null, the approval's answer. */
+  refuse(cause: GoogleError): null;
+}
 
 /**
  * One Gmail write call's own reads (#5517): the host keeps it with the call,
@@ -570,6 +597,9 @@ export function createGoogleReadApprovals(options: {
     if (!turn || !current(turn, signal)) return decline("no_card");
     const approval = payload(request, false);
     if (!approval) return decline("invalid_payload");
+    // The owner's allowing card answer, held from the moment the host accepts it (#5604 item 55): an exit after that
+    // which does not send it refuses it through `held`, so it is withheld rather than declined.
+    let held: GoogleReadAnswerHeld | null = null;
     try {
       const before = await options.credential.status(turn.policy()?.account ?? undefined);
       if (
@@ -617,34 +647,53 @@ export function createGoogleReadApprovals(options: {
             turn.policyHash?.() === c.policyHash &&
             turn.sessionId() === c.sessionId));
       /**
-       * The chosen answer is recorded in the audit as its request leaves, after its final admission: `stable()` as it
-       * reads then (#5612 item 15). Without a continuation nothing reports the request, so it is recorded now.
-       * `withheld` adds what else a withheld answer records, told whether the fence took the read's call.
+       * A chosen answer, pending from here until its request leaves (#5604 item 55). It is recorded in the audit as
+       * that request leaves, after its final admission: `stable()` as it reads then (#5612 item 15). It is withheld,
+       * through the read's continuation, when that request never leaves, or when the approval refuses it before the
+       * request is built (`refuse`), so both reach the same withholding: the audit, `withheld`, and the fence's
+       * suppression the continuation applies. Without a continuation nothing reports the request: `go` records the
+       * answer sent and `refuse` withholds it here. `withheld` adds what else a withheld answer records, told whether
+       * the fence took the read's call.
        */
-      const sending = (
+      const pending = (
         kind: GoogleReadApprovalAudit["answeredBy"],
         choice: string,
         withheld?: (cause: GoogleError, fenced: boolean) => void,
-      ) => {
+      ): GoogleReadAnswerHeld => {
         const sent = () => {
           entry.answeredBy = kind;
           entry.choice = choice;
           entry.reason = null;
         };
-        if (!continuation) return sent();
-        continuation.served({
+        const withhold = (cause: GoogleError, fenced?: boolean) => {
+          entry.answeredBy = kind;
+          unsent(cause);
+          withheld?.(cause, fenced === true);
+        };
+        continuation?.served({
           // After the token wait: a reconnect meanwhile gave the request a token from another connection (#5612 item 45).
           check: () =>
             stable() && generation !== null && connectionGeneration(before) === generation
               ? null
               : ANSWER_STALE,
           sent,
-          withhold: (cause, fenced) => {
-            entry.answeredBy = kind;
-            unsent(cause);
-            withheld?.(cause, fenced === true);
-          },
+          withhold,
         });
+        return {
+          go: () => {
+            if (!continuation) sent();
+          },
+          refuse: (cause) => {
+            if (continuation) continuation.refused(cause);
+            else
+              try {
+                withhold(cause);
+              } catch {
+                /* The audit is marked before anything else is told. */
+              }
+            return null;
+          },
+        };
       };
       const credentialsCurrent = async () => {
         const after = await options.credential.status(turn.policy()?.account ?? undefined);
@@ -677,14 +726,14 @@ export function createGoogleReadApprovals(options: {
       }
       // A write's preparation read is completed by its answer: the engine's fact-free check passes first (#5519), its
       // synchronous half immediately after, so nothing awaited inside the check escapes it (#5563).
-      const writeStopped = async () => {
-        const stop = (await admitGoogleWriteRead(write)) ?? admitGoogleWriteRequest(write);
-        return stop && (stop.reason ?? stop.code);
-      };
+      const writeStopped = async () =>
+        (await admitGoogleWriteRead(write)) ?? admitGoogleWriteRequest(write);
+      /** A write's refusal as a decline names it. */
+      const stopReason = (stop: GoogleError) => stop.reason ?? stop.code;
       if (answeredBy) {
         if (!stable()) return decline("stale_authority");
         const stop = await writeStopped();
-        if (stop) return decline(stop);
+        if (stop) return decline(stopReason(stop));
         // Without session storage there can be no honest answered chat item.
         if (!storage || !c) return decline("answer_recording_unavailable");
         // The causing call's id (#5343) lets a client draw one call's answers as one line; never authority. One
@@ -724,7 +773,7 @@ export function createGoogleReadApprovals(options: {
           const late = await writeStopped();
           if (late) {
             await storage.store.discardAnswer(answer.sessionId, answer.id);
-            return decline(late);
+            return decline(stopReason(late));
           }
         } catch {
           await storage.store.discardAnswer(answer.sessionId, answer.id);
@@ -746,7 +795,7 @@ export function createGoogleReadApprovals(options: {
         // nothing more of the call is sent to the chat.
         const store = storage.store,
           served = answer;
-        sending(answeredBy.kind, "ALLOW_ONCE", (cause, fenced) => {
+        pending(answeredBy.kind, "ALLOW_ONCE", (cause, fenced) => {
           const withheld = { reason: withheldReason(cause) };
           store.withholdAnswer(served.sessionId, served.id, withheld).catch(() => {
             /* Reported by the store; marked in memory. */
@@ -757,7 +806,7 @@ export function createGoogleReadApprovals(options: {
           } catch {
             /* Replay carries the mark. */
           }
-        });
+        }).go();
         return "ALLOW_ONCE";
       }
       if (!stable()) return decline("no_card");
@@ -784,11 +833,34 @@ export function createGoogleReadApprovals(options: {
         input: approval,
         description: "Allow Google to complete this mail read?",
       });
-      if (!stable()) return decline("stale_authority");
-      if (!(await credentialsCurrent())) return decline("credential_changed");
+      // The owner's answer, read before anything else is awaited (#5604 item 55). An allowing choice the card offered
+      // is accepted here and held until its request carries it: every exit below that does not send it is withheld,
+      // in the audit and on the card, as one whose request never left is (#5576, #5604 item 9). A denial is sent
+      // unchecked, and an answer the card did not offer is declined as invalid, as before.
+      let accepted: string | null = null;
+      if (decision.behavior !== "deny") {
+        const offered = GOOGLE_READ_ANSWER_SCHEMA.safeParse(decision.updatedInput);
+        if (
+          offered.success &&
+          approval.choices.includes(offered.data.choice) &&
+          (!decision.forSession || (offered.data.choice === "ALLOW_ONCE" && approval.sessionGrant))
+        )
+          accepted = offered.data.choice;
+      }
+      // A withheld one is told to the card too (#5604 item 9), so its line says it never left, as the audit does;
+      // once the fence took the read's call, nothing more of it is sent to the chat (#5604 item 15).
+      if (accepted !== null && accepted !== "DENY_ONCE")
+        held = pending("card", accepted, (cause, fenced) => {
+          // A throw is the continuation's to swallow: the audit is already marked (`unsent`).
+          if (!fenced) turn.cardAnswerWithheld?.(toolUseId, { reason: withheldReason(cause) });
+        });
+      const refuse = (reason: string, cause = refusedAs(reason)) =>
+        held ? held.refuse(cause) : decline(reason);
+      if (!stable()) return refuse("stale_authority");
+      if (!(await credentialsCurrent())) return refuse("credential_changed");
       if (decision.behavior !== "deny") {
         const stop = await writeStopped();
-        if (stop) return decline(stop);
+        if (stop) return refuse(stopReason(stop), stop);
       }
       let choice: string;
       if (decision.behavior === "deny") {
@@ -796,14 +868,8 @@ export function createGoogleReadApprovals(options: {
           return decline("unanswered");
         choice = "DENY_ONCE";
       } else {
-        const answer = GOOGLE_READ_ANSWER_SCHEMA.safeParse(decision.updatedInput);
-        if (
-          !answer.success ||
-          !approval.choices.includes(answer.data.choice) ||
-          (decision.forSession && (answer.data.choice !== "ALLOW_ONCE" || !approval.sessionGrant))
-        )
-          return decline("invalid_answer");
-        choice = answer.data.choice;
+        if (accepted === null) return decline("invalid_answer");
+        choice = accepted;
         if (decision.forSession) {
           const grantId = randomUUID();
           // A grant this read cannot stand behind is withdrawn in the store before its end, so no reader of the
@@ -817,7 +883,7 @@ export function createGoogleReadApprovals(options: {
             } catch {
               /* Withdrawn until the host restarts. */
             }
-            return decline("grant_storage_failed");
+            return refuse("grant_storage_failed");
           }
           // A check that throws (a credential that cannot be read, or grants that cannot be voided) withdraws it too.
           let kept = false;
@@ -828,31 +894,28 @@ export function createGoogleReadApprovals(options: {
           }
           if (!kept) {
             await storage!.store.end(c!.sessionId, c!.principalId, c!.brainId, grantId);
-            return decline("stale_authority");
+            return refuse("stale_authority");
           }
           // A write's check again after the grant's storage waits, immediately before the answer is sent (#5563). The
           // owner's session choice stands; only this read's answer is withheld.
           const late = await writeStopped();
-          if (late) return decline(late);
+          if (late) return refuse(stopReason(late), late);
         }
       }
       if (choice === "ALLOW_ONCE" && write?.phase === "prepare")
         write.answered.add(writeReadKey(request));
       // An allowing card answer is recorded as its request leaves, and one that never leaves as withheld (#5576,
       // #5612 item 15). A denial is sent unchecked, so nothing reports its request: the audit keeps the denial chosen.
-      // A withheld one is told to the card too (#5604 item 9), so its line says it never left, as the audit does;
-      // once the fence took the read's call, nothing more of it is sent to the chat (#5604 item 15).
       if (choice === "DENY_ONCE") {
         entry.answeredBy = "card";
         entry.choice = choice;
-      } else
-        sending("card", choice, (cause, fenced) => {
-          // A throw is the continuation's to swallow: the audit is already marked (`unsent`).
-          if (!fenced) turn.cardAnswerWithheld?.(toolUseId, { reason: withheldReason(cause) });
-        });
+      } else held!.go();
       return choice;
     } catch {
-      return decline("approval_storage_unavailable");
+      // A failure after the owner's allowing answer was accepted withholds it, as any other exit does (#5604 item 55).
+      return held
+        ? held.refuse(refusedAs("approval_storage_unavailable"))
+        : decline("approval_storage_unavailable");
     }
   }
   return { context, approve };

@@ -1310,10 +1310,12 @@ for (const fault of [
     const approvals = outcome.audit.flatMap(
       (event) => (event.payload as { approvals?: unknown[] }).approvals ?? [],
     );
-    // Each fault's reason before #5433: the failed write's own, and the fail-closed catch for a check that throws.
+    // Each fault's reason before #5433: the failed write's own, and the fail-closed catch for a check that throws. The
+    // owner's accepted Allow for this session is withheld with it (#5604 item 55).
     expect(approvals.at(-1), "GOOGLE_WS_5433_DECLINE_REASON").toEqual({
       tool: "get_thread",
-      answeredBy: "none",
+      answeredBy: "card",
+      withheld: true,
       choice: null,
       reason:
         fault === "the write's reply is lost"

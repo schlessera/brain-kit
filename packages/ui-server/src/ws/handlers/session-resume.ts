@@ -3,7 +3,7 @@ import {
   NETWORK_GRANTS_CAPABILITY,
 } from "@schlessera/brain-ui-sdk/protocol";
 import { sendSessionHistory } from "../history.js";
-import { resendPendingApprovals, resendPendingAsks } from "../resend.js";
+import { resendPendingApprovals, resendPendingAsks, resendWithheldResolutions } from "../resend.js";
 import { requireKnownSession } from "../session-recovery.js";
 import { ChatRetiredError } from "../chat-lifecycle.js";
 import { chatHoldsGoogleData } from "../bridge-capabilities/turn-error.js";
@@ -81,6 +81,8 @@ export const handleSessionResume: ClientMessageHandler<"session_resume"> = async
         // after all chunks, then the whole waiting follow-up queue.
         resendPendingApprovals(host, ws, msg.sessionId);
         resendPendingAsks(host, ws, msg.sessionId);
+        // A read card's withheld mark this tab may have missed, or never saw before a reload (#5604 item 56).
+        resendWithheldResolutions(host, ws, msg.sessionId);
         if (connection.capabilities?.[FOLLOW_UP_QUEUE_CAPABILITY] === true) {
           host.sendMessage(ws, host.followUpQueueFrame(msg.sessionId));
         }
