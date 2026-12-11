@@ -78,6 +78,7 @@ import { createTurnRevertRoutes } from "./routes/turn-revert.js";
 import { createGoogleCredential } from "./google/credential.js";
 import { createGoogleStateWrites, isDraftSendLocked } from "./google/state-writes.js";
 import { initializeGoogleWrites } from "./google/startup.js";
+import { createGoogleHostLease } from "./google/host-lease.js";
 import { createGoogleToolsHost, googlePrincipalKind } from "./google/host.js";
 import { createGmailWriteFactories } from "./google/gmail-writes.js";
 import { governancePolicyReaderFor } from "./brain/governance-policy.js";
@@ -92,6 +93,7 @@ import { createGoogleDisconnect, googleWritePurgeSteps } from "./google/disconne
 import { createGoogleDisconnectStore } from "./google/disconnect-store.js";
 import { createGoogleNotePrints } from "./google/note-prints.js";
 import { createGoogleNoteGuard } from "./google/note-guard.js";
+import { googleNoteModuleToolsOf } from "./google/note-module-tools.js";
 import { createGoogleTrainingConfirmations } from "./google/training-confirmations.js";
 import {
   createGoogleHistoryAdmission,
@@ -1698,13 +1700,16 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     // account and never the owner of the host's Google credential. The
     // session's G6 taint commits before any content view reaches a turn, and a
     // record that is not made withholds it; a structured view records nothing.
+    // The epoch is this host instance's id: its lease (#5604) and every row its start must not let another
+    // host's start settle or drop carry it.
     const googleEpoch = crypto.randomUUID();
-    const googleState = createGoogleStateWrites(db, writer);
+    const googleState = createGoogleStateWrites(db, writer, googleEpoch);
     const googleAllowances = createGoogleAllowances(db, writer);
     const googleStartup = await initializeGoogleWrites(
       googleState,
       (message) => brainLog.emit({ severityText: "WARN", body: message }),
       () => googleAllowances.clearOldEpochs(googleEpoch),
+      { lease: createGoogleHostLease(db, googleEpoch, writer) },
     );
     disposal.own("google-startup", () => googleStartup.close());
     const openCurrentGoogleLedger = () => {
@@ -1783,9 +1788,14 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     const googleDisconnectStore = createGoogleDisconnectStore(db, writer);
     // The note rule (#5126): each Google result's content-free record for its chat, and the gate every brain write passes in a chat that read mail.
     const googleNotePrints = createGoogleNotePrints(db, writer);
+    // A module tool is one Claude names as one, or one the brain's own registry lists under any prefix (#5612 item 34).
+    const googleNoteModuleTools = googleNoteModuleToolsOf(brain, (body) =>
+      brainLog.emit({ severityText: "WARN", body }),
+    );
     const googleNoteGuard = createGoogleNoteGuard({
       store: googleNotePrints,
       principal: (id) => googlePrincipalKind(resolvePrincipal(db, id), authMode, Date.now()),
+      ...(googleNoteModuleTools ? { moduleTools: googleNoteModuleTools } : {}),
       report: (body) => brainLog.emit({ severityText: "WARN", body }),
     });
     const googleTools = createGoogleToolsHost({

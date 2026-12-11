@@ -8,12 +8,14 @@ import {
   ANTHROPIC_INFERENCE_ROUTES,
   startInferenceRelay,
   type InferenceRelay,
+  type InferenceRelayEvent,
 } from "@schlessera/brain-host-runtime/internal";
 
 import { apiKeyRelayCredential, type ApiKeyRelayCredential } from "./api-key-relay.js";
 import { resolveEnv } from "./config/env.js";
 import { authorizeDestination, resolveClaudeHostOAuth } from "./host-oauth.js";
 import type { retainNativeRouteInputs } from "./native-route-inputs.js";
+import type { BackendLogFn } from "./options.js";
 import type { InferenceProfile } from "./profiles.js";
 import { selectedInferenceUpstream } from "./sdk-options.js";
 import { settingsRefusal, type CliSettingsReport } from "./subscription.js";
@@ -90,6 +92,9 @@ export class TurnInferenceRelay {
   get refusalReason(): string | undefined {
     return this.#refusalReasons.size === 1 ? this.#refusalReasons.values().next().value : undefined;
   }
+  /** Causes already logged as refused before their audit line settled (#5612 item 47): one WARN per cause. */
+  readonly #unsettled = new Set<string>();
+  readonly #log: BackendLogFn | undefined;
   routeInputs: Awaited<ReturnType<typeof retainNativeRouteInputs>> | undefined;
   #relay: InferenceRelay | undefined;
   #link: string | undefined;
@@ -118,8 +123,10 @@ export class TurnInferenceRelay {
     profile: InferenceProfile;
     turnEnvironment: Environment | undefined;
     brainPath: string;
+    log?: BackendLogFn;
   }) {
     const { req, profile, turnEnvironment } = inputs;
+    this.#log = inputs.log;
     this.#startupTiming = req.startupTiming;
     this.#turnEnvironment = turnEnvironment;
     this.egress = !req.autonomous ? req.workerSandbox?.egress : undefined;
@@ -169,9 +176,7 @@ export class TurnInferenceRelay {
         if (!path.endsWith("/count_tokens")) this.#startupTiming?.received();
       },
       ...(this.#recipient ? { recipientOrigin: this.#recipient.origin } : {}),
-      observe: (event) => {
-        if (event.outcome === "refused") this.#refusalReasons.add(event.denialReason);
-      },
+      observe: (event) => this.observe(event),
       credentials: async (signal, target) => {
         if (!this.#authorized) throw new Error("Native inference has not passed its prompt gate");
         this.routeInputs?.assertUnchanged();
@@ -198,6 +203,28 @@ export class TurnInferenceRelay {
       this.#reportOrigin?.(new URL(this.selectedUpstream).origin, this.#billing);
     } catch {
       /* The host names no recipient. */
+    }
+  }
+
+  /**
+   * The relay's observer, for each request it forwards or refuses (#5612 items 17 and 47): a refusal's cause names
+   * the turn's failure, and one answered before what it recorded settled (`recording: "unsettled"`, its Google audit
+   * line) is logged at WARN once per cause, by its code alone, since that line may be missing.
+   */
+  observe(event: InferenceRelayEvent): void {
+    if (event.outcome !== "refused") return;
+    this.#refusalReasons.add(event.denialReason);
+    const code = event.denialReason ?? "unknown";
+    if (event.recording !== "unsettled" || this.#unsettled.has(code)) return;
+    this.#unsettled.add(code);
+    try {
+      this.#log?.(
+        "warn",
+        `A model request was refused (${code}) before its audit line was recorded; the audit line may be missing.`,
+        { reason: code },
+      );
+    } catch {
+      /* Observability must not fail the observed turn. */
     }
   }
 

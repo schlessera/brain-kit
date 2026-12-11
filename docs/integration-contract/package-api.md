@@ -1713,6 +1713,14 @@ sharing under the internal entry's classification: the reviewed sentence
 that says why a model request was refused because its chat holds Google
 results, for each of `GOOGLE_TRAINING_REFUSAL_REASONS` and
 `"inference_admission_unavailable"`, or undefined for any other reason.
+`@schlessera/brain-ui-sdk/server` exports `hostRefusalMessage(reason):
+string` (`packages/ui-sdk/src/server/host-refusal.ts`, #5612),
+`@experimental` backend toolkit until 1.0: the message of a `host_refused`
+failure for the one host cause the relay observed, which both backends'
+refusals share: that sentence for a Google refusal reason, a named host
+denial cause, or none. Both first-party backends import it, so the toolkit
+rule ([the backend-authoring toolkit](../decisions/backend-authoring-toolkit.md))
+makes it public rather than first-party sharing.
 
 `SessionCatalog` (`@schlessera/brain-ui-server/internal`, #5612) records a
 handoff from what the destination inherited when it started:
@@ -6656,6 +6664,17 @@ every metadata request still waiting for admission as soon as it begins.
 Admitted metadata is a shared run: it drains within `close()`'s 10 s grace
 period and is then cancelled with the other shared runs (#2473). The response
 shapes and status codes are unchanged.
+
+## Module metadata run cancellation (additive, #5612)
+
+`BrainClient.modules({ signal, runSignal })` also accepts `runSignal`. When it
+aborts it cancels the metadata wherever it is: waiting for admission, as
+`signal` does, or admitted, when the run's process (in a worker or on the
+host) is stopped and its hold on the writer gate released. `signal` keeps its
+meaning, so a call without `runSignal` behaves as before. The Google note
+rule's read of the brain's module tools passes one, so a read that has not
+answered in 5 seconds leaves no listing running behind it. The optional input
+is an additive public TypeScript change and ships in a minor.
 
 ## Pi provider sign-in export (additive, #2485)
 

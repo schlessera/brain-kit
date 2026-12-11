@@ -1222,7 +1222,13 @@ function notePrints(r: Rig, sessionId: string) {
       .query(
         "SELECT kind, key, windows, recorded_at AS recordedAt, owner FROM google_note_prints WHERE session_id = ? ORDER BY kind, key",
       )
-      .all(sessionId) as { windows: Uint8Array | null }[]
+      .all(sessionId) as {
+      kind: string;
+      key: string;
+      windows: Uint8Array | null;
+      recordedAt: number;
+      owner: string | null;
+    }[]
   ).map((row) => ({
     ...row,
     windows: row.windows ? Buffer.from(row.windows).toString("hex") : null,
@@ -1243,7 +1249,27 @@ function handoffChat(sourceSessionId: string, handoffId: string): Frame {
 // so the note rule knows what the destination's summary may quote instead of treating its coverage as unknown.
 describe("a handoff copies its source's Google note record with the marks (#5612 item 19)", () => {
   test("the destination holds the source's prints, owned by no commit, and its coverage is known", async () => {
-    const r = rig({ startTurn: answering() });
+    // #5612 item 32: the destination already holds a record of its own when the link lands, as its first turn's
+    // Google result may have recorded before the write: a print the source holds too, and one only it holds, each
+    // owned by that result's commit.
+    const own = "4d5e6f70-8192-4a3b-9c4d-5e6f708192a3";
+    const later = Date.parse("2026-07-12T09:07:00Z");
+    let held: unknown[] = [];
+    const r = rig({
+      startTurn: answering(),
+      recordHandoff:
+        (fallback) =>
+        async (...args) => {
+          const [destination] = args;
+          const prior = r.db.query(
+            "INSERT INTO google_note_prints (session_id, kind, key, windows, recorded_at, owner) VALUES (?, ?, ?, NULL, ?, ?)",
+          );
+          prior.run(destination, "id", "a".repeat(32), later, own);
+          prior.run(destination, "id", "c".repeat(32), later, own);
+          held = notePrints(r, destination);
+          return fallback(...args);
+        },
+    });
     const source = seedSource(r, "claude");
     markGoogle(r, source);
     const at = Date.parse("2026-07-12T09:05:00Z");
@@ -1264,9 +1290,15 @@ describe("a handoff copies its source's Google note record with the marks (#5612
     expect(markers(r, destination), "HANDOFF_CARRIES_THE_MARKS").toEqual([
       { account: "odysseus@example.com" },
     ]);
-    expect(notePrints(r, destination), "HANDOFF_COPIES_NOTE_PRINTS").toEqual(
-      notePrints(r, source).map((print) => ({ ...print, owner: null })),
-    );
+    expect(held, "HANDOFF_DESTINATION_HELD_A_RECORD").toHaveLength(2);
+    // Every source print, owned by no commit; the print both held becomes shared and keeps the destination's own
+    // record of it; the destination's own print keeps its commit.
+    const copied = notePrints(r, source).map((print) => ({ ...print, owner: null }));
+    expect(notePrints(r, destination), "HANDOFF_COPIES_NOTE_PRINTS").toEqual([
+      ...copied.filter((print) => print.kind !== "id"),
+      { kind: "id", key: "a".repeat(32), windows: null, recordedAt: later, owner: null },
+      { kind: "id", key: "c".repeat(32), windows: null, recordedAt: later, owner: own },
+    ]);
     const state = r.db
       .query(
         "SELECT EXISTS (SELECT 1 FROM google_note_prints WHERE session_id = ?1 AND kind = 'covered') AS covered, EXISTS (SELECT 1 FROM google_note_prints WHERE session_id = ?1 AND kind = 'gap') AS gap",
