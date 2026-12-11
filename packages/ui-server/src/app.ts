@@ -1705,11 +1705,22 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     const googleEpoch = crypto.randomUUID();
     const googleState = createGoogleStateWrites(db, writer, googleEpoch);
     const googleAllowances = createGoogleAllowances(db, writer);
+    const googleReadGrants = createGoogleReadGrants(
+      db,
+      writer,
+      (body) => brainLog.emit({ severityText: "WARN", body }),
+      { hostEpoch: googleEpoch },
+    );
+    // Stopped hosts' read grants and pending read answers go once this host holds its lease (#5604 item 29). Old
+    // epochs are unusable even if that cleanup fails; the next read reconciles again.
     const googleStartup = await initializeGoogleWrites(
       googleState,
       (message) => brainLog.emit({ severityText: "WARN", body: message }),
       () => googleAllowances.clearOldEpochs(googleEpoch),
-      { lease: createGoogleHostLease(db, googleEpoch, writer) },
+      {
+        lease: createGoogleHostLease(db, googleEpoch, writer),
+        clearOldReads: () => googleReadGrants.clearOldEpochs(googleEpoch),
+      },
     );
     disposal.own("google-startup", () => googleStartup.close());
     const openCurrentGoogleLedger = () => {
@@ -1719,9 +1730,6 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         );
       return openGoogleLedger(googleLedgerPath(googleEnv.ledgerPath, config.brainPath));
     };
-    const googleReadGrants = createGoogleReadGrants(db, writer, (body) =>
-      brainLog.emit({ severityText: "WARN", body }),
-    );
     // The admitted policy's `google` block and hash from one read, so a grant is checked against the policy a read decides with.
     const googlePolicy = () => {
       const loaded = governancePolicyReaderFor(config.brainPath).load();
@@ -1730,13 +1738,6 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     const googlePolicyHash = () => googlePolicy().hash;
     const googleOwner = (principal: Principal) =>
       googlePrincipalKind(resolvePrincipal(db, principal.id), authMode, Date.now()) === "owner";
-    // Old epochs are unusable even if cleanup fails; the next read reconciles again.
-    await googleReadGrants.clearOldEpochs(googleEpoch).catch(() =>
-      brainLog.emit({
-        severityText: "WARN",
-        body: "Old Google read grants could not be removed; old epochs remain unusable.",
-      }),
-    );
     const googleReadStorage: GoogleReadApprovalStorage = {
       store: googleReadGrants,
       brainId: googleBrain,
