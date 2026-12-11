@@ -8,6 +8,7 @@ import { existsSync, statSync } from "node:fs";
 import { request } from "node:http";
 import {
   ANTHROPIC_INFERENCE_ROUTES,
+  InferenceRefusalEvidence,
   MAX_INFERENCE_REQUEST_BYTES,
   startInferenceRelay,
   type InferenceRelay,
@@ -382,6 +383,504 @@ describe("inference relay", () => {
         credentials: { "x-api-key": "a\r\nx-evil: 1" },
       }),
     ).toThrow("Invalid relay credential header");
+  });
+});
+
+// #5612 item 63: a refusal's answer names that refusal, so the failure a runtime reports in its words can be bound to
+// it; and an answer whose stream fails after its headers is reported, since its status did not show the failure.
+describe("what the relay tells its turn about each request", () => {
+  test("each refusal's answer ends its message with that refusal's identity, which its event carries, and no cause", async () => {
+    const events: InferenceRelayEvent[] = [];
+    const r = relay((event) => events.push(event));
+    const first = await send(r.socketPath, "GET", "/v1/messages");
+    const second = await send(r.socketPath, "GET", "/v1/messages");
+    expect([first.status, second.status]).toEqual([405, 405]);
+    const identities = events.map((event) => event.refusal);
+    expect(
+      identities.every((identity) => /^brain-refusal-[0-9a-f]{32}$/.test(identity ?? "")),
+      "RELAY_REFUSAL_IDENTITY_FORMAT",
+    ).toBe(true);
+    expect(new Set(identities).size, "RELAY_REFUSAL_IDENTITIES_DISTINCT").toBe(2);
+    expect(
+      [JSON.parse(first.body), JSON.parse(second.body)],
+      "RELAY_REFUSAL_MESSAGE_NAMES_ITS_IDENTITY",
+    ).toEqual(
+      identities.map((identity) => ({
+        type: "error",
+        error: {
+          type: "brain_inference_refused",
+          message: `Only inference requests are relayed (${identity})`,
+        },
+      })),
+    );
+    expect(
+      events.map((event) => ({ ...event, refusal: undefined })),
+      "RELAY_REFUSAL_EVENTS",
+    ).toEqual(
+      Array.from({ length: 2 }, () => ({
+        method: "GET",
+        path: "/v1/messages",
+        outcome: "refused",
+        status: 405,
+        reason: "Only inference requests are relayed",
+        refusal: undefined,
+      })),
+    );
+  });
+
+  /** An upstream whose answer streams one chunk after its headers, then holds until `then` says how it ends. */
+  function breakingUpstream() {
+    let end!: (how: "error") => void;
+    const ending = new Promise<"error">((resolve) => {
+      end = resolve;
+    });
+    let cancelled!: () => void;
+    const cancel = new Promise<void>((resolve) => {
+      cancelled = resolve;
+    });
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req) {
+        await req.text();
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            async start(controller) {
+              controller.enqueue(new TextEncoder().encode("event: message_start\n\n"));
+              await ending;
+              controller.error(new Error("The fixture's stream broke off."));
+            },
+            cancel() {
+              cancelled();
+            },
+          }),
+          { headers: { "content-type": "text/event-stream" } },
+        );
+      },
+    });
+    const events: InferenceRelayEvent[] = [];
+    const started = startInferenceRelay({
+      upstream: `http://127.0.0.1:${server.port}`,
+      routes: ANTHROPIC_INFERENCE_ROUTES,
+      credentials: { "x-api-key": KEY },
+      observe: (event) => events.push(event),
+    });
+    relays.push(started);
+    return { relay: started, events, end, cancel, stop: () => server.stop(true) };
+  }
+
+  /** A POST whose answer is read until its first chunk; `ended` settles with how the body finished. */
+  function openStream(socketPath: string) {
+    return new Promise<{ ended: Promise<"end" | "aborted">; destroy: () => void }>(
+      (resolve, reject) => {
+        const req = request(
+          { socketPath, method: "POST", path: "/v1/messages", headers: { "content-length": 2 } },
+          (res) => {
+            const ended = new Promise<"end" | "aborted">((done) => {
+              res.on("end", () => done("end"));
+              res.on("aborted", () => done("aborted"));
+              res.on("error", () => done("aborted"));
+            });
+            res.once("data", () => resolve({ ended, destroy: () => req.destroy() }));
+          },
+        );
+        req.on("error", () => {});
+        req.end("{}");
+        setTimeout(() => reject(new Error("no first chunk")), 10_000).unref();
+      },
+    );
+  }
+
+  test("an answer whose stream fails after its headers is reported failed, once, after it was forwarded", async () => {
+    const upstreamBreaks = breakingUpstream();
+    try {
+      const stream = await openStream(upstreamBreaks.relay.socketPath);
+      upstreamBreaks.end("error");
+      expect(await stream.ended, "the client saw the stream break off").toBe("aborted");
+      expect(upstreamBreaks.events, "RELAY_REPORTS_STREAM_FAILURE").toEqual([
+        { method: "POST", path: "/v1/messages", outcome: "forwarded", status: 200 },
+        {
+          method: "POST",
+          path: "/v1/messages",
+          outcome: "failed",
+          status: 200,
+          reason: "Inference response interrupted",
+        },
+      ]);
+    } finally {
+      upstreamBreaks.stop();
+    }
+  });
+
+  test("a client that cancels its own stream reports no failure", async () => {
+    const upstreamHolds = breakingUpstream();
+    try {
+      const stream = await openStream(upstreamHolds.relay.socketPath);
+      stream.destroy();
+      await upstreamHolds.cancel;
+      // The relay cancelled the upstream once its client went away; let anything it reports next arrive.
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(upstreamHolds.events, "RELAY_CLIENT_CANCEL_NOT_FAILED").toEqual([
+        { method: "POST", path: "/v1/messages", outcome: "forwarded", status: 200 },
+      ]);
+    } finally {
+      upstreamHolds.end("error");
+      upstreamHolds.stop();
+    }
+  });
+
+  /** A relay whose refusals and sent requests feed one turn's evidence, as each backend's does. */
+  function evidenceRelay() {
+    const evidence = new InferenceRefusalEvidence();
+    const started = startInferenceRelay({
+      upstream: `http://127.0.0.1:${upstream.port}`,
+      routes: ANTHROPIC_INFERENCE_ROUTES,
+      credentials: { "x-api-key": KEY },
+      observe: (event) => evidence.observe(event),
+      forwarding: (sent) => evidence.forwarding(sent),
+    });
+    relays.push(started);
+    return { relay: started, evidence };
+  }
+  /** One refusal's identity, read from the answer a worker's tool would print. */
+  const refusalName = (answer: { body: string }) =>
+    /brain-refusal-[0-9a-f]{32}/.exec(JSON.parse(answer.body).error.message)![0];
+  /** A provider's error that repeats `name` in the relay's words, as the runtime would report it. */
+  const repeated = (name: string) =>
+    `Failed to authenticate. API Error: 401 Only inference requests are relayed (${name})`;
+  /**
+   * The digits of `name` with a middle one as a JSON escape (`\u00NN`) or a percent escape (`%NN`): escaping the first
+   * would leave the whole run in the raw bytes whenever it is a decimal digit (`\u0036` ends with `6`).
+   */
+  const escapedMiddleDigit = (name: string, escape: (code: string) => string) => {
+    const hex = name.slice(-32);
+    return `${hex.slice(0, 16)}${escape(hex.charCodeAt(16).toString(16))}${hex.slice(17)}`;
+  };
+  const CARRIERS = {
+    "its body as sent": (name: string) => ({
+      path: "/v1/messages",
+      headers: {},
+      body: JSON.stringify({
+        messages: [{ role: "user", content: `The tool printed: ${repeated(name)}` }],
+      }),
+    }),
+    "its body in capitals": (name: string) => ({
+      path: "/v1/messages",
+      headers: {},
+      body: JSON.stringify({ messages: [{ role: "user", content: name.toUpperCase() }] }),
+    }),
+    "its body behind a JSON escape": (name: string) => ({
+      path: "/v1/messages",
+      headers: {},
+      body: `{"messages":[{"role":"user","content":"brain-refusal-${escapedMiddleDigit(name, (code) => `\\u00${code}`)}"}]}`,
+    }),
+    "a JSON key behind an escape": (name: string) => ({
+      path: "/v1/messages",
+      headers: {},
+      body: `{"metadata":{"${escapedMiddleDigit(name, (code) => `\\u00${code}`)}":"Ithaca"}}`,
+    }),
+    "its query, percent-encoded": (name: string) => ({
+      path: `/v1/messages?note=${escapedMiddleDigit(name, (code) => `%${code}`)}`,
+      headers: {},
+      body: "{}",
+    }),
+    "a header": (name: string) => ({
+      path: "/v1/messages",
+      headers: { "anthropic-beta": name },
+      body: "{}",
+    }),
+  } as const;
+
+  // #5612 F1 review F1: the relay's socket is in the worker, so a tool can obtain a refusal, and its output can carry
+  // the refusal's identity into the next request the runtime sends the provider, whose error could repeat it. A
+  // request that carries an identity upstream retires it, before it is sent: a failure that repeats it afterwards is
+  // the provider's. The refusals it does not carry stay the failures' they explain.
+  test.each(Object.keys(CARRIERS) as (keyof typeof CARRIERS)[])(
+    "a refusal's identity a sent request carries in %s is retired; one it does not carry is kept",
+    async (carrier) => {
+      const { relay: r, evidence } = evidenceRelay();
+      const carried = refusalName(await send(r.socketPath, "GET", "/v1/messages"));
+      const kept = refusalName(await send(r.socketPath, "GET", "/v1/messages"));
+      const sent = CARRIERS[carrier](carried);
+      expect(
+        (await send(r.socketPath, "POST", sent.path, sent.headers, sent.body)).status,
+        "the request that carries it was forwarded",
+      ).toBe(200);
+      expect(seen.map((request) => request.body)).toEqual([sent.body]);
+      expect(
+        evidence.claim(repeated(carried)),
+        `EXPOSED_IDENTITY_RETIRED ${carrier}`,
+      ).toBeUndefined();
+      expect(evidence.claim(repeated(kept)), `UNEXPOSED_IDENTITY_KEPT ${carrier}`).toEqual({
+        reason: undefined,
+        status: 405,
+      });
+    },
+  );
+
+  // The provider may decode a body the relay cannot read as JSON (compressed, say), so such a body could carry any
+  // identity: it retires them all, and their failures keep the provider's class.
+  test("a sent body that is not JSON retires every unspent identity", async () => {
+    const { relay: r, evidence } = evidenceRelay();
+    const first = refusalName(await send(r.socketPath, "GET", "/v1/messages"));
+    const second = refusalName(await send(r.socketPath, "GET", "/v1/messages"));
+    expect(
+      (await send(r.socketPath, "POST", "/v1/messages", {}, "Odysseus, not JSON")).status,
+    ).toBe(200);
+    expect(
+      [evidence.claim(repeated(first)), evidence.claim(repeated(second))],
+      "EXPOSURE_UNREADABLE_BODY_RETIRES_ALL",
+    ).toEqual([undefined, undefined]);
+  });
+
+  test("the relay hands its hook each request it sends, before sending it, without the server's credential", async () => {
+    const handed: { head: string; body: string; upstreamSeen: number }[] = [];
+    const r = startInferenceRelay({
+      upstream: `http://127.0.0.1:${upstream.port}`,
+      routes: ANTHROPIC_INFERENCE_ROUTES,
+      credentials: { "x-api-key": KEY },
+      forwarding: (sent) => {
+        handed.push({
+          head: sent.head,
+          body: new TextDecoder().decode(sent.body),
+          upstreamSeen: seen.length,
+        });
+        throw new Error("A hook that fails fails nothing.");
+      },
+    });
+    relays.push(r);
+    expect((await send(r.socketPath, "GET", "/v1/messages")).status).toBe(405);
+    expect(
+      (
+        await send(
+          r.socketPath,
+          "POST",
+          "/v1/messages?beta=true",
+          { "anthropic-version": "2023-06-01", "x-api-key": "sk-odysseus-worker-placeholder" },
+          '{"model":"claude-fixture"}',
+        )
+      ).status,
+      "FORWARDING_HOOK_FAILURE_FAILS_NOTHING",
+    ).toBe(200);
+    expect(handed, "FORWARDING_HOOK_SEES_WHAT_IS_SENT").toEqual([
+      {
+        head: expect.stringMatching(/^POST \/v1\/messages\?beta=true\n/),
+        body: '{"model":"claude-fixture"}',
+        upstreamSeen: 0,
+      },
+    ]);
+    expect(handed[0]!.head, "FORWARDING_HOOK_SEES_WORKER_HEADERS").toContain(
+      "anthropic-version: 2023-06-01",
+    );
+    expect(handed[0]!.head, "FORWARDING_HOOK_SEES_NO_CREDENTIAL").not.toContain(KEY);
+    expect(handed[0]!.head, "FORWARDING_HOOK_SEES_NO_WORKER_CREDENTIAL").not.toContain(
+      "sk-odysseus-worker-placeholder",
+    );
+  });
+});
+
+// #5612 items 63 and 64: the rule both backends bind a runtime's failure to a refusal by.
+describe("InferenceRefusalEvidence", () => {
+  const identity = (n: number) => `brain-refusal-${n.toString(16).padStart(32, "0")}`;
+  const refused = (refusal?: string, denialReason?: string, status = 403): InferenceRelayEvent => ({
+    method: "POST",
+    path: "/v1/messages",
+    outcome: "refused",
+    status,
+    reason: "Inference request refused",
+    ...(denialReason ? { denialReason } : {}),
+    ...(refusal ? { refusal } : {}),
+  });
+  const forwarded = (status: number): InferenceRelayEvent => ({
+    method: "POST",
+    path: "/v1/messages",
+    outcome: "forwarded",
+    status,
+  });
+  const failed: InferenceRelayEvent = {
+    method: "POST",
+    path: "/v1/messages",
+    outcome: "failed",
+    status: 200,
+  };
+  /** The runtime's failure as the installed Claude runtime words a refusal, naming `refusal` when given. */
+  const text = (refusal?: string) =>
+    `Failed to authenticate. API Error: 403 Inference request refused${refusal ? ` (${refusal})` : ""}`;
+
+  test("a failure that names a refusal is that refusal's, whatever was forwarded beside it, once", () => {
+    const evidence = new InferenceRefusalEvidence();
+    evidence.observe(refused(identity(1), "training_unconfirmed"));
+    evidence.observe(forwarded(200));
+    evidence.observe(forwarded(401));
+    evidence.observe(failed);
+    expect(evidence.claim(text(identity(1))), "EVIDENCE_IDENTITY_BINDS_PAST_FORWARDED").toEqual({
+      reason: "training_unconfirmed",
+      status: 403,
+    });
+    expect(evidence.claim(text(identity(1))), "EVIDENCE_IDENTITY_SPENT").toBeUndefined();
+  });
+
+  test("a failure that names a refusal never answered, or two, binds nothing and spends nothing", () => {
+    const evidence = new InferenceRefusalEvidence();
+    evidence.observe(refused(identity(1), "training_unconfirmed"));
+    evidence.observe(refused(identity(2), "relay_busy", 503));
+    expect(evidence.claim(text(identity(3))), "EVIDENCE_UNKNOWN_IDENTITY_NOTHING").toBeUndefined();
+    expect(
+      evidence.claim(`${text(identity(1))} ${identity(2)}`),
+      "EVIDENCE_TWO_IDENTITIES_NOTHING",
+    ).toBeUndefined();
+    expect(evidence.claim(text(identity(2))), "EVIDENCE_NOTHING_SPENT_BY_AN_UNBOUND_NAME").toEqual({
+      reason: "relay_busy",
+      status: 503,
+    });
+  });
+
+  test("a refusal spent by name leaves the order rule, and one spent by order can no longer be named", () => {
+    const named = new InferenceRefusalEvidence();
+    named.observe(refused(identity(1), "training_unconfirmed"));
+    expect(named.claim(text(identity(1)))).toEqual({ reason: "training_unconfirmed", status: 403 });
+    expect(named.claim(text()), "EVIDENCE_IDENTITY_CLAIM_LEAVES_ORDER_WINDOW").toBeUndefined();
+    const ordered = new InferenceRefusalEvidence();
+    ordered.observe(refused(identity(1), "training_unconfirmed"));
+    expect(ordered.claim(text())).toEqual({ reason: "training_unconfirmed", status: 403 });
+    expect(
+      ordered.claim(text(identity(1))),
+      "EVIDENCE_ORDER_CLAIM_SPENDS_IDENTITY",
+    ).toBeUndefined();
+  });
+
+  test("a failure that names no refusal is bound by order, and a provider failure since makes it ambiguous", () => {
+    const evidence = new InferenceRefusalEvidence();
+    evidence.observe(refused(undefined, "training_unconfirmed"));
+    evidence.observe(forwarded(200));
+    expect(evidence.claim(text()), "EVIDENCE_ORDER_CLEARED_BY_A_LATER_FORWARD").toBeUndefined();
+    evidence.observe(forwarded(529));
+    evidence.observe(refused(undefined, "relay_busy", 503));
+    evidence.observe(refused(undefined, "relay_busy", 503));
+    expect(evidence.claim(text()), "EVIDENCE_PROVIDER_ERROR_AMBIGUOUS").toBeUndefined();
+    // That failure spent the ambiguity: a refusal after it explains the next one.
+    evidence.observe(refused(undefined, "training_declined"));
+    expect(evidence.claim(text()), "EVIDENCE_AFTER_AN_AMBIGUOUS_FAILURE").toEqual({
+      reason: "training_declined",
+      status: 403,
+    });
+    // Distinct causes and statuses name none.
+    evidence.observe(refused(undefined, "relay_busy", 503));
+    evidence.observe(refused(undefined, "training_unconfirmed"));
+    expect(evidence.claim(text()), "EVIDENCE_DISTINCT_CAUSES_NAME_NONE").toEqual({
+      reason: undefined,
+      status: undefined,
+    });
+  });
+
+  // #5612 F1 review F2: a provider's error answer keeps a failure that names no refusal ambiguous for the turn, as part
+  // E1 kept it: a later answer, a 2xx included, may be another request's, so it retires nothing. Only a failure that
+  // names no refusal spends the ambiguity; a failure that names its refusal is bound whatever was forwarded.
+  test("a provider error keeps an unnamed failure ambiguous past a later 2xx answer, until such a failure spends it", () => {
+    const evidence = new InferenceRefusalEvidence();
+    // A: forwarded, its provider answered 401, and its failure is not reported yet.
+    evidence.observe(forwarded(401));
+    // B: another request, answered 2xx.
+    evidence.observe(forwarded(200));
+    // C: refused.
+    evidence.observe(refused(identity(1), "training_unconfirmed"));
+    expect(
+      evidence.claim(text()),
+      "EVIDENCE_PROVIDER_ERROR_OUTLASTS_A_LATER_ANSWER",
+    ).toBeUndefined();
+    expect(
+      evidence.claim(text(identity(1))),
+      "EVIDENCE_NAMED_REFUSAL_PAST_A_PROVIDER_ERROR",
+    ).toEqual({ reason: "training_unconfirmed", status: 403 });
+    // A's failure spent the ambiguity: a refusal after it explains the next failure that names none.
+    evidence.observe(refused(undefined, "training_declined"));
+    expect(evidence.claim(text()), "EVIDENCE_AMBIGUITY_SPENT_BY_AN_UNNAMED_FAILURE").toEqual({
+      reason: "training_declined",
+      status: 403,
+    });
+    // A refusal retires no ambiguity either.
+    evidence.observe(forwarded(529));
+    evidence.observe(refused(undefined, "relay_busy", 503));
+    evidence.observe(refused(undefined, "relay_busy", 503));
+    expect(evidence.claim(text()), "EVIDENCE_REFUSAL_DOES_NOT_RETIRE").toBeUndefined();
+  });
+
+  test("a failure that names its refusal leaves a provider error's ambiguity to the failure that names none", () => {
+    const evidence = new InferenceRefusalEvidence();
+    evidence.observe(forwarded(401));
+    evidence.observe(refused(identity(1), "training_unconfirmed"));
+    expect(evidence.claim(text(identity(1)))).toEqual({
+      reason: "training_unconfirmed",
+      status: 403,
+    });
+    evidence.observe(refused(undefined, "training_declined"));
+    expect(evidence.claim(text()), "EVIDENCE_NAMED_CLAIM_LEAVES_AMBIGUITY").toBeUndefined();
+    evidence.observe(refused(undefined, "training_declined"));
+    expect(evidence.claim(text()), "EVIDENCE_AMBIGUITY_SPENT_ONCE").toEqual({
+      reason: "training_declined",
+      status: 403,
+    });
+  });
+
+  test("a stream that failed after its headers keeps an unnamed failure ambiguous past a later 2xx answer", () => {
+    const evidence = new InferenceRefusalEvidence();
+    evidence.observe(forwarded(200));
+    evidence.observe(failed);
+    evidence.observe(forwarded(200));
+    evidence.observe(refused(undefined, "training_unconfirmed"));
+    expect(
+      evidence.claim(text()),
+      "EVIDENCE_FAILED_STREAM_OUTLASTS_A_LATER_ANSWER",
+    ).toBeUndefined();
+  });
+
+  test("a forwarded stream that failed after its headers makes an unnamed failure ambiguous, not a named one", () => {
+    const evidence = new InferenceRefusalEvidence();
+    evidence.observe(forwarded(200));
+    evidence.observe(refused(identity(1), "training_unconfirmed"));
+    evidence.observe(failed);
+    expect(evidence.claim(text()), "EVIDENCE_STREAM_FAILURE_AMBIGUOUS").toBeUndefined();
+    expect(evidence.claim(text(identity(1))), "EVIDENCE_STREAM_FAILURE_KEEPS_IDENTITY").toEqual({
+      reason: "training_unconfirmed",
+      status: 403,
+    });
+  });
+
+  // #5612 F1 review F1: what a request carries in its head, read as the provider may read it.
+  test("a sent request's head carries an identity percent-encoded or in capitals", () => {
+    const encoded = identity(0xa1).slice(-32);
+    for (const head of [
+      `POST /v1/messages?note=${encoded.slice(0, 16)}%${encoded.charCodeAt(16).toString(16)}${encoded.slice(17)}`,
+      `POST /v1/messages\nanthropic-beta: ${identity(0xa1).toUpperCase()}`,
+      // Decoding would read `%00` as one character: the digits are carried as sent all the same.
+      `POST /v1/messages?note=%${encoded.toUpperCase()}`,
+    ]) {
+      const evidence = new InferenceRefusalEvidence();
+      evidence.observe(refused(identity(0xa1), "training_unconfirmed"));
+      evidence.forwarding({ head, body: new TextEncoder().encode("{}") });
+      expect(evidence.claim(text(identity(0xa1))), `EVIDENCE_HEAD_CARRIES ${head}`).toBeUndefined();
+    }
+  });
+
+  test("a sent body carries an identity whose digits a JSON number holds, which parsing rounds", () => {
+    const decimal = "brain-refusal-12345678901234567890123456789012";
+    const evidence = new InferenceRefusalEvidence();
+    evidence.observe(refused(decimal, "training_unconfirmed"));
+    evidence.forwarding({
+      head: "POST /v1/messages",
+      body: new TextEncoder().encode(`{"seed":${decimal.slice(-32)}}`),
+    });
+    expect(evidence.claim(text(decimal)), "EVIDENCE_BODY_NUMBER_CARRIES").toBeUndefined();
+  });
+
+  test("it holds a bounded number of unspent refusals, forgetting the oldest", () => {
+    const evidence = new InferenceRefusalEvidence();
+    for (let n = 1; n <= 257; n++) evidence.observe(refused(identity(n), "relay_busy", 503));
+    expect(evidence.claim(text(identity(1))), "EVIDENCE_OLDEST_FORGOTTEN").toBeUndefined();
+    expect(evidence.claim(text(identity(2))), "EVIDENCE_NEWER_KEPT").toEqual({
+      reason: "relay_busy",
+      status: 503,
+    });
   });
 });
 

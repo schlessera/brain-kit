@@ -277,7 +277,7 @@ async function runAdmittedTurn(runner: TurnRunnerState, claim: ClaimedTurn): Pro
   const { req, profile, abortController, input } = claim;
   let relay: TurnInferenceRelay | undefined;
   const adapter = new StreamAdapter(req.bridge.activity, {
-    claimRelayRefusal: () => relay?.claimRefusal(),
+    claimRelayRefusal: (text) => relay?.claimRefusal(text),
     subscriptionAuth: profile.billing !== "api",
     autonomousUsage: req.autonomous?.containment === "restricted",
     freshRuntimeUsage: req.autonomous?.persistence === "none" && req.sessionId === undefined,
@@ -623,8 +623,9 @@ async function buildSdkTurn(
     turnLock: claim.turnLock,
     log: options.log,
     // A restricted autonomous turn's own relay is the envelope's: its refusals are this turn's evidence too (#5612
-    // item 50).
+    // item 50), and so are the requests it sends (#5612 F1 review F1).
     relayObserve: (event) => relay.observe(event),
+    relayForwarding: (sent) => relay.forwarding(sent),
   });
 }
 

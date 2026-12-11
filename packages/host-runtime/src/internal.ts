@@ -77,8 +77,16 @@ export {
   ANTHROPIC_INFERENCE_ROUTES,
   INFERENCE_PLACEHOLDER,
   WORKER_INFERENCE_SOCKET,
+  InferenceRefusalEvidence,
+  INFERENCE_REFUSAL_MESSAGES,
+  inferenceRefusalText,
 } from "./server/inference-relay.js";
-export type { InferenceRelay, InferenceRelayEvent } from "./server/inference-relay.js";
+export type {
+  InferenceRelay,
+  InferenceRelayEvent,
+  InferenceRelayForwarding,
+  InferenceRefusalClaim,
+} from "./server/inference-relay.js";
 export {
   startEgressProxy,
   canonicalEgressHost,

@@ -375,11 +375,12 @@ test("a relay denial keeps its host admission reason out of the unchanged wire b
   try {
     const response = await send(relay.socketPath, "/v1/messages");
     expect(response.status).toBe(403);
+    // The body names the refusal by its opaque identity (#5612 item 63), never by its host cause.
     expect(JSON.parse(response.body)).toEqual({
       type: "error",
       error: {
         type: "brain_inference_refused",
-        message: "Inference network admission refused",
+        message: `Inference network admission refused (${events[0]?.refusal})`,
       },
     });
     expect(records).toHaveLength(1);
@@ -392,6 +393,7 @@ test("a relay denial keeps its host admission reason out of the unchanged wire b
         status: 403,
         reason: "Inference network admission refused",
         denialReason: "call_not_admitted",
+        refusal: expect.stringMatching(/^brain-refusal-[0-9a-f]{32}$/),
       },
     ]);
   } finally {

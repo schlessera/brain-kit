@@ -1978,9 +1978,14 @@ arguments are additive and optional; callers that omit them retain the global
 view. Independent inputs, cards, human decisions and
 authority or trust changes still invalidate the pending approval. These host
 exclusions never remove occurrences from safety history or effective taint.
-Inference refusal wire messages retain their existing fixed text (including
-`Inference network admission refused`); the specific cause stays in the host's
-`denialReason`, preserving runtime classification and stored-history readers.
+Inference refusal wire messages keep their fixed text (including
+`Inference network admission refused`) as a prefix; the specific cause stays in
+the host's `denialReason`. Since #5612 (item 63) each message is that fixed
+text followed by ` (brain-refusal-<32 lowercase hex digits>)`, the refusal's
+opaque identity, which names no cause: a reader that matched the whole
+message must match its prefix. Brain-kit's own runtime classification and
+stored-history readers read every refusal message with or without the
+identity.
 
 Egress audit records add optional `failureReason` with the stored terminal
 category: `budget`, `safety_changed`, `policy_denied`, `unavailable` or

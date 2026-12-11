@@ -22,6 +22,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { WebModelAccess } from "@schlessera/brain-ui-sdk/tool-contracts";
 import type { InferenceRelayEvent } from "@schlessera/brain-host-runtime/internal";
+import { hostRefusalMessage } from "@schlessera/brain-ui-sdk/server";
 import { piWebModelAccess } from "../../ui-backend-pi/src/host-inference.js";
 import * as piInternal from "../../ui-backend-pi/src/internal.js";
 import { piRelayRefusals } from "../../ui-backend-pi/src/worker-launch.js";
@@ -724,7 +725,15 @@ for (const step of ["admission", "dispatch"] as const)
               : { admit: async () => null, holds: () => "training_unconfirmed" },
         },
       );
-      expect(envelope, "LENT_REFUSAL_SETTLES_THE_CALL").toMatchObject({ ok: false });
+      // #5612 item 65: the whole envelope the web call is told, so a field added to it (the gate's reason) fails here.
+      expect(envelope, "LENT_REFUSAL_SETTLES_THE_CALL").toEqual({
+        ok: false,
+        tool: "web_search",
+        error: {
+          code: "policy_denied",
+          message: `The host refused the web search's model request. ${hostRefusalMessage("training_unconfirmed").replace("The host refused this model request. ", "")}`,
+        },
+      });
       expect(requests, "LENT_REFUSAL_SENDS_NOTHING").toEqual([]);
       const refused = events.filter((event) => event.outcome === "refused");
       expect(
