@@ -9,6 +9,7 @@ import { credentialedIndexRefresh } from "./brain/credentialed-index-refresh.js"
 import { indexFailureLog } from "./brain/index-failure.js";
 import {
   recordMaintenanceReceipt,
+  nativeStageDeletionRecorder,
   startupReleaseFailure,
 } from "./brain/host-maintenance-receipts.js";
 import {
@@ -67,6 +68,8 @@ import { createTurnScope } from "./brain/turn-scope.js";
 import {
   onUnqualifiedLaunch,
   prepareNativeWorkerStartupView,
+  processCleanupReconciler,
+  setNativeStageDeletionSink,
   unqualifiedLaunches,
   type WorkerPrivateStateEvent,
 } from "@schlessera/brain-host-runtime/internal";
@@ -664,7 +667,11 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
   const disposal = createAppDisposal();
   // The Google masks (#4206) are released last, once every worker that could see under them has ended.
   disposal.own("google-masks", () => googleMasks.close());
-  disposal.own("native-leases", () => nativeLeases.close());
+  disposal.own("native-leases", () => {
+    // Its native stages' retried deletions end with it, not with the process (#5612 item 90).
+    processCleanupReconciler().stop(nativeLeases.client);
+    return nativeLeases.close();
+  });
   // An ephemeral journal's siblings go with it, once their users have drained.
   if (ephemeralJournal)
     disposal.own("ephemeral-state", () => {
@@ -1351,6 +1358,11 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
           ).catch(() => {});
         }
       }),
+    );
+    // Its native stages' retried deletions reach the owner the same way (#5612 item 90).
+    setNativeStageDeletionSink(
+      nativeManager,
+      nativeStageDeletionRecorder(activity.store, settingsWrites),
     );
     const governedTurns = createGovernedTurns({
       nativeManager,

@@ -19,7 +19,7 @@ import { IDENTITY_HELPER, identitySeam } from "./helpers/identity-seam.js";
 import { expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import {
   launchAgentWorkerAsync,
   type IdentityWorkerStatus,
@@ -27,7 +27,11 @@ import {
 } from "../src/server/worker-launcher";
 import * as launcher from "../src/server/worker-launcher";
 import { launchMaintenanceWorkerAsync, maintenanceLaunch } from "../src/server/maintenance-worker";
-import { prepareNativeMaintenanceMasks } from "../src/server/worker-native-output";
+import {
+  prepareNativeMaintenanceMasks,
+  setNativeStageDeletionSink,
+  type NativeStageDeletionNotice,
+} from "../src/server/worker-native-output";
 import { retainWorkerStartupView } from "../src/server/worker-startup-view";
 import * as admission from "../src/server/maintenance-temp-budget";
 import * as reconcilers from "../src/server/cleanup-reconciler";
@@ -619,16 +623,20 @@ test("a maintenance helper whose admission release refuses after its close confi
       })),
     );
   } finally {
-    stderr.mockRestore();
     try {
-      if (pid !== undefined) process.kill(pid, "SIGKILL");
-    } catch {
-      /* already gone */
+      stderr.mockRestore();
+      try {
+        if (pid !== undefined) process.kill(pid, "SIGKILL");
+      } catch {
+        /* already gone */
+      }
+      db?.close();
+      reconciler.close();
+    } finally {
+      // The spies go whatever the cleanup before them does (#5612 item 90).
+      owner.mockRestore();
+      reservations.mockRestore();
     }
-    db?.close();
-    reconciler.close();
-    owner.mockRestore();
-    reservations.mockRestore();
     await s.restore();
     view.cleanup();
     f.cleanup();
@@ -995,6 +1003,7 @@ for (const where of ["exit", "setup"] as const)
 function manualReconciler() {
   const retries: Array<() => void> = [];
   const logged: string[] = [];
+  const closes: Promise<void>[] = [];
   const reconciler = reconcilers.createCleanupReconciler({
     schedule: (run) => {
       retries.push(run);
@@ -1004,6 +1013,17 @@ function manualReconciler() {
       logged.push(error === undefined ? message : `${message} ${String(error)}`);
     },
   });
+  // Each close the reconciler runs, kept so a case can await one it stopped (#5612 item 90).
+  const retain = reconciler.retain.bind(reconciler);
+  reconciler.retain = (cleanup, error, options) => {
+    const close = cleanup.close.bind(cleanup);
+    cleanup.close = (stopped) => {
+      const closing = close(stopped);
+      closes.push(closing);
+      return closing;
+    };
+    retain(cleanup, error, options);
+  };
   const owner = spyOn(reconcilers, "processCleanupReconciler").mockReturnValue(reconciler);
   return {
     reconciler,
@@ -1011,6 +1031,12 @@ function manualReconciler() {
     logged: () => [...logged],
     /** Whether its entry is settled: a retry scheduled after a refusal, or no entry left. */
     settled: () => retries.length > 0 || reconciler.held === 0,
+    /** Starts every retry scheduled so far, without waiting for any of them. */
+    start: () => {
+      for (const run of retries.splice(0)) run();
+    },
+    /** Settles once every close the reconciler has run so far has settled. */
+    closed: () => Promise.allSettled(closes),
     /** Runs every retry scheduled so far, whatever has happened to the reconciler since. */
     retry: async () => {
       for (const run of retries.splice(0)) run();
@@ -1020,16 +1046,28 @@ function manualReconciler() {
       ).catch(() => {});
     },
     restore: () => {
-      reconciler.close();
-      owner.mockRestore();
+      try {
+        reconciler.close();
+      } finally {
+        owner.mockRestore();
+      }
     },
   };
 }
 
-/** The host's `native_stage` cleanup lines, as its recorder writes them, until `restore`. */
-function hostLines() {
+/**
+ * The host's `native_stage` cleanup lines, as its recorder writes them, until
+ * `restore`. With `refuseFirst`, the first such write throws, as a closed or
+ * failing stderr does, and is not recorded (#5612 item 90).
+ */
+function hostLines(options: { refuseFirst?: boolean } = {}) {
   const recorded: string[] = [];
+  let refuse = options.refuseFirst === true;
   const stderr = spyOn(process.stderr, "write").mockImplementation((chunk: unknown) => {
+    if (refuse && String(chunk).includes('"native_stage"')) {
+      refuse = false;
+      throw Object.assign(new Error("Ithaca's host log is closed"), { code: "EPIPE" });
+    }
     recorded.push(String(chunk));
     return true;
   });
@@ -1058,12 +1096,38 @@ const strangeFailure = () =>
   });
 
 /**
+ * #5612 item 90 (part P2): the sink an app sets for its native manager's
+ * stage deletions, keeping each notice it is handed. `refuse` says, for each
+ * call (1-based), whether its write throws at once or rejects, as a failing
+ * store does, its message naming the brain's place.
+ */
+function stageSink(
+  manager: object,
+  refuse: (call: number) => "throws" | "rejects" | undefined = () => undefined,
+) {
+  const notices: NativeStageDeletionNotice[] = [];
+  setNativeStageDeletionSink(manager, (notice) => {
+    notices.push(notice);
+    const refusal = refuse(notices.length);
+    if (refusal === "throws") throw new Error(`Ithaca's ledger under ${BRAIN_PLACE} is closed`);
+    if (refusal === "rejects")
+      return Promise.reject(
+        Object.assign(new Error(`Ithaca's ledger under ${BRAIN_PLACE} is full`), {
+          code: "ENOSPC",
+        }),
+      );
+  });
+  return { notices: () => [...notices], states: () => notices.map(({ state }) => state) };
+}
+
+/**
  * A native stage's manager whose deletions fail as `fail` says for each
- * attempt (1-based), and which counts them, and its checkpoint releases.
+ * attempt (1-based), and which counts them, and its checkpoint releases. A
+ * promise `fail` answers is the manager's reply, awaited before it deletes.
  */
 function failingDeletions(
   native: Awaited<ReturnType<typeof nativeOutputFixture>>,
-  fail: (attempt: number) => Error | undefined,
+  fail: (attempt: number) => Error | undefined | Promise<Error | undefined>,
 ) {
   const { manager } = native,
     releaseStage = manager.releaseStage.bind(manager),
@@ -1071,7 +1135,7 @@ function failingDeletions(
   let deletions = 0,
     checkpointReleases = 0;
   manager.releaseStage = async (id: string) => {
-    const failure = fail(++deletions);
+    const failure = await fail(++deletions);
     if (failure) throw failure;
     return releaseStage(id);
   };
@@ -1277,9 +1341,12 @@ for (const where of ["exit", "setup"] as const)
         unconfirmed: false,
       });
     } finally {
-      lines.restore();
-      await run?.cleanup();
-      owner.restore();
+      try {
+        lines.restore();
+        await run?.cleanup();
+      } finally {
+        owner.restore();
+      }
     }
   });
 
@@ -1388,9 +1455,12 @@ test("a native maintenance stage whose deletion keeps failing after its command'
     ).toEqual(["retrying", "retrying", "retrying", "retrying"]);
   } finally {
     healed = true;
-    lines.restore();
-    await run?.cleanup();
-    owner.restore();
+    try {
+      lines.restore();
+      await run?.cleanup();
+    } finally {
+      owner.restore();
+    }
   }
 });
 
@@ -1501,16 +1571,625 @@ test("a prepared native output whose deletion fails once after the confirming cl
       "OUTPUTS_RECOVERY_RECORDED_ONCE",
     ).toEqual(["retrying", "resolved"]);
   } finally {
-    lines.restore();
     try {
-      if (pid !== undefined) process.kill(pid, "SIGKILL");
-    } catch {
-      /* already gone */
+      lines.restore();
+      try {
+        if (pid !== undefined) process.kill(pid, "SIGKILL");
+      } catch {
+        /* already gone */
+      }
+      await native?.close().catch(() => {});
+      await s?.restore();
+    } finally {
+      // Whatever the fixture's cleanup does, the next case gets the process's own reconciler.
+      owner.restore();
+      f.cleanup();
     }
-    await native?.close().catch(() => {});
-    await s?.restore();
-    owner.restore();
-    f.cleanup();
+  }
+});
+
+/**
+ * #5612 item 90 (part L1's review F1): a native stage's retried deletion is
+ * fenced where its owner stops, across the asynchronous boundary. The
+ * retry's deletion has been asked of the manager and awaits its reply when
+ * the reconciler shuts down, or when the app whose native manager the stage
+ * belongs to is disposed. The reply then deletes the stage, or fails; either
+ * way the attempt records nothing, releases neither the stage's capacity nor
+ * its checkpoint reference, and no attempt follows it.
+ */
+for (const stop of ["shutdown", "disposal"] as const)
+  for (const reply of ["deletes", "fails"] as const)
+    test(`a native stage's retried deletion awaiting the manager's reply at its owner's ${stop} ${reply === "deletes" ? "deletes the stage" : "fails"}, and records and releases nothing after it (#5612 item 90)`, async () => {
+      const owner = manualReconciler(),
+        lines = hostLines();
+      let run: Awaited<ReturnType<typeof nativeMaintenanceCommand>> | undefined;
+      try {
+        run = await nativeMaintenanceCommand("exit");
+        expect(await ask(run.stage, "cleanup"), "UNKNOWN_END_REFUSES_DELETION_CONTROL").toEqual({
+          message: run.refusal.message,
+          unconfirmed: true,
+        });
+        const answer = Promise.withResolvers<Error | undefined>();
+        const sink = stageSink(run.native.manager);
+        const counts = failingDeletions(run.native, (attempt) =>
+          attempt === 1 ? unavailable() : attempt === 2 ? answer.promise : undefined,
+        );
+        await run.seam.answer();
+        expect(await settle(run.refusal.close!()), "CONFIRMING_RETRY_CONTROL").toBeUndefined();
+        await until(owner.settled, "the stage's first deletion").catch(() => {});
+        // The retry's deletion is asked of the manager, which has not answered yet.
+        owner.start();
+        await until(() => counts.deletions() === 2, "the retry's deletion");
+        if (stop === "shutdown") owner.reconciler.close();
+        else owner.reconciler.stop(run.native.manager);
+        answer.resolve(reply === "deletes" ? undefined : diskFailure("EIO"));
+        await owner.closed();
+        expect(
+          {
+            ...run.retained(),
+            owned: owner.reconciler.held,
+            deletions: counts.deletions(),
+            checkpointReleases: counts.checkpointReleases(),
+          },
+          "STOPPED_ATTEMPT_FINISHES_ITS_DELETION_AND_RELEASES_NOTHING_AFTER_IT",
+        ).toEqual({
+          stages: reply === "deletes" ? 0 : 1,
+          checkpoints: 1,
+          reservations: 1,
+          staging: true,
+          // Shutdown reports what it still holds; a disposed owner's entries are forgotten.
+          owned: stop === "shutdown" ? 1 : 0,
+          deletions: 2,
+          checkpointReleases: 0,
+        });
+        expect(
+          lines.stage().map(({ state }) => state),
+          "STOPPED_ATTEMPT_RECORDS_NOTHING_AFTER_IT",
+        ).toEqual(["retrying"]);
+        expect(sink.states(), "STOPPED_ATTEMPT_HANDS_ITS_SINK_NOTHING_AFTER_IT").toEqual([
+          "retrying",
+        ]);
+        await owner.retry();
+        expect(counts.deletions(), "NO_ATTEMPT_AFTER_ITS_OWNER_STOPPED").toBe(2);
+      } finally {
+        try {
+          lines.restore();
+          await run?.cleanup();
+        } finally {
+          owner.restore();
+        }
+      }
+    });
+
+/**
+ * #5612 item 90: the same fence at the attempt's other boundaries. Stopped
+ * once the retry has started but before its deletion reaches the manager
+ * (it awaits the worker's confirmed end), the attempt never asks for the
+ * deletion. Stopped while the stage's checkpoint reference is being
+ * released, after the stage went and its capacity was released, that
+ * release finishes, and no recovery is recorded after it.
+ */
+for (const stop of ["shutdown", "disposal"] as const)
+  for (const phase of ["before the manager is asked", "releasing the checkpoint"] as const)
+    test(`a native stage's retried deletion stopped at its owner's ${stop} ${phase} does no more and records nothing after it (#5612 item 90)`, async () => {
+      const owner = manualReconciler(),
+        lines = hostLines();
+      let run: Awaited<ReturnType<typeof nativeMaintenanceCommand>> | undefined;
+      const released = Promise.withResolvers<void>();
+      try {
+        run = await nativeMaintenanceCommand("exit");
+        expect(await ask(run.stage, "cleanup"), "UNKNOWN_END_REFUSES_DELETION_CONTROL").toEqual({
+          message: run.refusal.message,
+          unconfirmed: true,
+        });
+        const sink = stageSink(run.native.manager);
+        const counts = failingDeletions(run.native, (attempt) =>
+          attempt === 1 ? unavailable() : undefined,
+        );
+        // The checkpoint's release waits for the manager's reply.
+        const { manager } = run.native,
+          release = manager.release.bind(manager);
+        let releasing = false;
+        manager.release = async (id: string) => {
+          releasing = true;
+          await released.promise;
+          return release(id);
+        };
+        const stopNow = () => {
+          if (stop === "shutdown") owner.reconciler.close();
+          else owner.reconciler.stop(run!.native.manager);
+        };
+        await run.seam.answer();
+        expect(await settle(run.refusal.close!()), "CONFIRMING_RETRY_CONTROL").toBeUndefined();
+        await until(owner.settled, "the stage's first deletion").catch(() => {});
+        owner.start();
+        if (phase === "before the manager is asked") stopNow();
+        else {
+          await until(() => releasing, "the checkpoint's release");
+          stopNow();
+        }
+        released.resolve();
+        await owner.closed();
+        const owned = stop === "shutdown" ? 1 : 0;
+        expect(
+          {
+            ...run.retained(),
+            owned: owner.reconciler.held,
+            deletions: counts.deletions(),
+            checkpointReleases: counts.checkpointReleases(),
+          },
+          "STOPPED_ATTEMPT_DOES_NOTHING_IT_HAD_NOT_STARTED",
+        ).toEqual(
+          phase === "before the manager is asked"
+            ? {
+                stages: 1,
+                checkpoints: 1,
+                reservations: 1,
+                staging: true,
+                owned,
+                deletions: 1,
+                checkpointReleases: 0,
+              }
+            : {
+                stages: 0,
+                checkpoints: 0,
+                reservations: 0,
+                staging: false,
+                owned,
+                deletions: 2,
+                checkpointReleases: 1,
+              },
+        );
+        expect(
+          lines.stage().map(({ state }) => state),
+          "STOPPED_ATTEMPT_RECORDS_NOTHING_AFTER_IT",
+        ).toEqual(["retrying"]);
+        expect(sink.states(), "STOPPED_ATTEMPT_HANDS_ITS_SINK_NOTHING_AFTER_IT").toEqual([
+          "retrying",
+        ]);
+        await owner.retry();
+        expect(counts.deletions(), "NO_ATTEMPT_AFTER_ITS_OWNER_STOPPED").toBe(
+          phase === "before the manager is asked" ? 1 : 2,
+        );
+      } finally {
+        released.resolve();
+        try {
+          lines.restore();
+          await run?.cleanup();
+        } finally {
+          owner.restore();
+        }
+      }
+    });
+
+/**
+ * #5612 item 90 (part L1's review F1): an app's disposal stops its native
+ * stages' retried deletions, not only the process's exit, and leaves another
+ * app's entries in the same process alone. A deletion handed over after its
+ * app was disposed is never attempted.
+ */
+test("a native stage's retried deletion stops with its app's disposal before its next retry, while another app's entry goes on (#5612 item 90)", async () => {
+  const owner = manualReconciler(),
+    lines = hostLines();
+  let run: Awaited<ReturnType<typeof nativeMaintenanceCommand>> | undefined;
+  try {
+    run = await nativeMaintenanceCommand("exit");
+    expect(await ask(run.stage, "cleanup"), "UNKNOWN_END_REFUSES_DELETION_CONTROL").toEqual({
+      message: run.refusal.message,
+      unconfirmed: true,
+    });
+    const counts = failingDeletions(run.native, (attempt) =>
+      attempt === 1 ? unavailable() : undefined,
+    );
+    // Another app's native manager, and its own entry, whose close refuses once.
+    const otherApp = {};
+    let otherCloses = 0,
+      otherReleases = 0;
+    owner.reconciler.retain(
+      {
+        bytes: 0,
+        turnTempBytes: 0,
+        close: async () => {
+          if (++otherCloses === 1) throw unavailable();
+        },
+        release: () => {
+          otherReleases++;
+        },
+      },
+      undefined,
+      { owner: otherApp },
+    );
+    await run.seam.answer();
+    expect(await settle(run.refusal.close!()), "CONFIRMING_RETRY_CONTROL").toBeUndefined();
+    await until(owner.settled, "the stage's first deletion").catch(() => {});
+    expect(
+      { owned: owner.reconciler.held, deletions: counts.deletions() },
+      "BOTH_APPS_ENTRIES_HELD_CONTROL",
+    ).toEqual({ owned: 2, deletions: 1 });
+    expect(
+      owner.reconciler.stop(run.native.manager),
+      "DISPOSAL_STOPS_ONLY_ITS_OWN_APPS_ENTRY",
+    ).toEqual({ held: 1, bytes: 0, turnTempBytes: 0 });
+    // Both retries were scheduled before the disposal: only the other app's runs.
+    await owner.retry();
+    await owner.retry();
+    expect(
+      {
+        ...run.retained(),
+        owned: owner.reconciler.held,
+        deletions: counts.deletions(),
+        otherCloses,
+        otherReleases,
+      },
+      "DISPOSED_APPS_STAGE_IS_NOT_RETRIED_AND_THE_OTHER_APPS_ENTRY_CONFIRMS",
+    ).toEqual({
+      stages: 1,
+      checkpoints: 1,
+      reservations: 1,
+      staging: true,
+      owned: 0,
+      deletions: 1,
+      otherCloses: 2,
+      otherReleases: 1,
+    });
+    expect(
+      owner.logged().filter((line) => line.includes("owner's disposal")),
+      "DISPOSAL_LOGS_WHAT_STAYS_UNCONFIRMED",
+    ).toEqual([
+      "Worker cleanup reconciliation stopped with its owner's disposal, 1 unconfirmed cleanup still holding 0 MiB of runtime state and 0 MiB of turn temp.",
+    ]);
+    expect(
+      lines.stage().map(({ state }) => state),
+      "DISPOSAL_RECORDS_NO_RECOVERY",
+    ).toEqual(["retrying"]);
+  } finally {
+    try {
+      lines.restore();
+      await run?.cleanup();
+    } finally {
+      owner.restore();
+    }
+  }
+});
+
+test("a native stage's deletion whose worker's end is confirmed after its app's disposal is never attempted (#5612 item 90)", async () => {
+  const owner = manualReconciler(),
+    lines = hostLines();
+  let run: Awaited<ReturnType<typeof nativeMaintenanceCommand>> | undefined;
+  try {
+    run = await nativeMaintenanceCommand("exit");
+    expect(await ask(run.stage, "cleanup"), "UNKNOWN_END_REFUSES_DELETION_CONTROL").toEqual({
+      message: run.refusal.message,
+      unconfirmed: true,
+    });
+    const sink = stageSink(run.native.manager);
+    const counts = failingDeletions(run.native, () => undefined);
+    owner.reconciler.stop(run.native.manager);
+    await run.seam.answer();
+    expect(await settle(run.refusal.close!()), "CONFIRMING_RETRY_CONTROL").toBeUndefined();
+    await until(
+      () => owner.logged().some((line) => line.includes("after its owner was disposed")),
+      "the handover after disposal",
+    );
+    await owner.retry();
+    expect(
+      { ...run.retained(), owned: owner.reconciler.held, deletions: counts.deletions() },
+      "DELETION_HANDED_OVER_AFTER_DISPOSAL_IS_NEVER_ATTEMPTED",
+    ).toEqual({
+      stages: 1,
+      checkpoints: 1,
+      reservations: 1,
+      staging: true,
+      owned: 0,
+      deletions: 0,
+    });
+    expect(lines.stage(), "NOTHING_RECORDED_FOR_A_DELETION_NEVER_ATTEMPTED").toEqual([]);
+    expect(sink.notices(), "NOTHING_HANDED_TO_THE_SINK_FOR_A_DELETION_NEVER_ATTEMPTED").toEqual([]);
+  } finally {
+    try {
+      lines.restore();
+      await run?.cleanup();
+    } finally {
+      owner.restore();
+    }
+  }
+});
+
+/**
+ * #5612 item 90 (part L1's review F2): a cause is recorded once, but only
+ * once a record of it was written. A write that fails leaves the cause
+ * unrecorded, so its next failure writes it; the recovery follows.
+ */
+test("a native stage's failed deletion whose record could not be written is recorded at its next failure, not suppressed for good (#5612 item 90)", async () => {
+  const owner = manualReconciler(),
+    lines = hostLines({ refuseFirst: true });
+  let run: Awaited<ReturnType<typeof nativeMaintenanceCommand>> | undefined;
+  try {
+    run = await nativeMaintenanceCommand("exit");
+    expect(await ask(run.stage, "cleanup"), "UNKNOWN_END_REFUSES_DELETION_CONTROL").toEqual({
+      message: run.refusal.message,
+      unconfirmed: true,
+    });
+    const counts = failingDeletions(run.native, (attempt) =>
+      attempt <= 2 ? unavailable() : undefined,
+    );
+    await run.seam.answer();
+    expect(await settle(run.refusal.close!()), "CONFIRMING_RETRY_CONTROL").toBeUndefined();
+    await until(owner.settled, "the stage's first deletion").catch(() => {});
+    expect(
+      { deletions: counts.deletions(), lines: lines.stage() },
+      "REFUSED_WRITE_RECORDS_NOTHING_CONTROL",
+    ).toEqual({ deletions: 1, lines: [] });
+    await owner.retry();
+    expect(
+      lines.stage().map(({ state, errorClass, errorCode }) => ({ state, errorClass, errorCode })),
+      "UNWRITTEN_CAUSE_RECORDED_AT_ITS_NEXT_FAILURE",
+    ).toEqual([
+      { state: "retrying", errorClass: "NativeBrainManagerError", errorCode: "unavailable" },
+    ]);
+    await owner.retry();
+    expect(
+      {
+        ...run.retained(),
+        deletions: counts.deletions(),
+        states: lines.stage().map(({ state }) => state),
+      },
+      "RECOVERY_RECORDED_AFTER_THE_WRITTEN_CAUSE",
+    ).toEqual({
+      stages: 0,
+      checkpoints: 0,
+      reservations: 0,
+      staging: false,
+      deletions: 3,
+      states: ["retrying", "resolved"],
+    });
+  } finally {
+    try {
+      lines.restore();
+      await run?.cleanup();
+    } finally {
+      owner.restore();
+    }
+  }
+});
+
+/**
+ * #5612 item 90, its durable-cause half (part P2): the app that owns a native
+ * stage's manager sets where that stage's retained deletion is recorded for
+ * its owner. Each record the host's log line gets, the sink gets too, with
+ * the stage's checkpoint: each distinct cause of a failure once, by its class
+ * and code only, and the deletion that succeeds after one once. The log line
+ * stays. A manager's sink is set once.
+ */
+test("a native stage's retained deletion hands each distinct cause and its recovery to the sink its manager's app set, with its checkpoint and never the failure's message, and keeps its host log line (#5612 item 90)", async () => {
+  const owner = manualReconciler(),
+    lines = hostLines();
+  let run: Awaited<ReturnType<typeof nativeMaintenanceCommand>> | undefined;
+  try {
+    run = await nativeMaintenanceCommand("exit");
+    expect(await ask(run.stage, "cleanup"), "UNKNOWN_END_REFUSES_DELETION_CONTROL").toEqual({
+      message: run.refusal.message,
+      unconfirmed: true,
+    });
+    const sink = stageSink(run.native.manager);
+    expect(
+      () => setNativeStageDeletionSink(run!.native.manager, () => {}),
+      "A_MANAGERS_SINK_IS_SET_ONCE",
+    ).toThrow("Native stage deletion sink already initialized");
+    const staged = run.stagingBytes(),
+      checkpointId = basename(run.native.view.root);
+    const counts = failingDeletions(run.native, (attempt) =>
+      attempt <= 2 ? unavailable() : attempt === 3 ? strangeFailure() : undefined,
+    );
+    await run.seam.answer();
+    expect(await settle(run.refusal.close!()), "CONFIRMING_RETRY_CONTROL").toBeUndefined();
+    await until(owner.settled, "the stage's first deletion").catch(() => {});
+    expect(sink.notices() as unknown, "FAILED_DELETION_HANDED_TO_ITS_MANAGERS_SINK").toEqual([
+      {
+        state: "retrying",
+        stage: run.stageId,
+        checkpointId,
+        attempt: 1,
+        at: expect.any(Number),
+        durationMs: expect.any(Number),
+        errorClass: "NativeBrainManagerError",
+        errorCode: "unavailable",
+        keeps: STAGE_KEEPS,
+        outputStagingBytes: staged,
+      },
+    ]);
+    for (const attempt of [2, 3, 4]) {
+      await owner.retry();
+      expect(counts.deletions(), `RETRY_${attempt}_RAN_CONTROL`).toBe(attempt);
+    }
+    expect(
+      {
+        ...run.retained(),
+        handed: sink.notices().map(({ state, attempt, errorClass, errorCode }) => ({
+          state,
+          attempt,
+          errorClass,
+          errorCode,
+        })),
+      },
+      "EACH_DISTINCT_CAUSE_AND_THE_RECOVERY_HANDED_OVER_ONCE",
+    ).toEqual({
+      stages: 0,
+      checkpoints: 0,
+      reservations: 0,
+      staging: false,
+      handed: [
+        {
+          state: "retrying",
+          attempt: 1,
+          errorClass: "NativeBrainManagerError",
+          errorCode: "unavailable",
+        },
+        { state: "retrying", attempt: 3, errorClass: "unknown", errorCode: undefined },
+        { state: "resolved", attempt: 4, errorClass: undefined, errorCode: undefined },
+      ],
+    });
+    expect(
+      JSON.stringify(sink.notices()).includes(BRAIN_PLACE),
+      "SINK_NEVER_GETS_THE_FAILURES_MESSAGE",
+    ).toBe(false);
+    expect(
+      lines.stage().map(({ state }) => state),
+      "HOST_LOG_LINE_KEPT_BESIDE_THE_SINK",
+    ).toEqual(["retrying", "retrying", "resolved"]);
+  } finally {
+    try {
+      lines.restore();
+      await run?.cleanup();
+    } finally {
+      owner.restore();
+    }
+  }
+});
+
+/**
+ * #5612 item 90 (part P2): a sink's write that fails, at once or later,
+ * never breaks the retries or the deletion. Each refused write is one host
+ * line, by the stage and the refusal's class and code only, and the cause it
+ * carried is handed over again at its next failure, as a log line that could
+ * not be written is.
+ */
+test("a sink that refuses a native stage's record never holds up its retries: each refused write is logged once on the host and its cause is handed over again at its next failure (#5612 item 90)", async () => {
+  const owner = manualReconciler(),
+    lines = hostLines();
+  let run: Awaited<ReturnType<typeof nativeMaintenanceCommand>> | undefined;
+  try {
+    run = await nativeMaintenanceCommand("exit");
+    expect(await ask(run.stage, "cleanup"), "UNKNOWN_END_REFUSES_DELETION_CONTROL").toEqual({
+      message: run.refusal.message,
+      unconfirmed: true,
+    });
+    const sink = stageSink(run.native.manager, (call) =>
+      call === 1 ? "throws" : call === 2 ? "rejects" : undefined,
+    );
+    const counts = failingDeletions(run.native, (attempt) =>
+      attempt <= 3 ? unavailable() : undefined,
+    );
+    await run.seam.answer();
+    expect(await settle(run.refusal.close!()), "CONFIRMING_RETRY_CONTROL").toBeUndefined();
+    await until(owner.settled, "the stage's first deletion").catch(() => {});
+    for (const attempt of [2, 3, 4]) {
+      await owner.retry();
+      expect(counts.deletions(), `RETRY_${attempt}_RAN_CONTROL`).toBe(attempt);
+    }
+    const unrecorded = () =>
+      lines.stage().filter(({ kind }) => kind === "worker_cleanup_unrecorded");
+    await until(() => unrecorded().length >= 2, "the refused writes' host lines").catch(() => {});
+    expect(
+      {
+        ...run.retained(),
+        handed: sink.notices().map(({ state, attempt }) => ({ state, attempt })),
+      },
+      "REFUSED_WRITES_NEITHER_STOP_THE_RETRIES_NOR_SUPPRESS_THE_CAUSE",
+    ).toEqual({
+      stages: 0,
+      checkpoints: 0,
+      reservations: 0,
+      staging: false,
+      handed: [
+        { state: "retrying", attempt: 1 },
+        { state: "retrying", attempt: 2 },
+        { state: "retrying", attempt: 3 },
+        { state: "resolved", attempt: 4 },
+      ],
+    });
+    expect(unrecorded(), "EACH_REFUSED_WRITE_LOGGED_ONCE_ON_THE_HOST").toEqual([
+      {
+        kind: "worker_cleanup_unrecorded",
+        site: "native_stage",
+        stage: run.stageId,
+        state: "retrying",
+        errorClass: "Error",
+      },
+      {
+        kind: "worker_cleanup_unrecorded",
+        site: "native_stage",
+        stage: run.stageId,
+        state: "retrying",
+        errorClass: "Error",
+        errorCode: "ENOSPC",
+      },
+    ]);
+    expect(lines.raw().includes(BRAIN_PLACE), "REFUSAL_LINE_NEVER_CARRIES_ITS_MESSAGE").toBe(false);
+    expect(
+      lines
+        .stage()
+        .filter(({ kind }) => kind === "worker_cleanup")
+        .map(({ state }) => state),
+      "HOST_LOG_LINE_UNAFFECTED_BY_THE_SINK",
+    ).toEqual(["retrying", "resolved"]);
+  } finally {
+    try {
+      lines.restore();
+      await run?.cleanup();
+    } finally {
+      owner.restore();
+    }
+  }
+});
+
+/**
+ * #5612 item 90 (the P2 review's F2): a failure whose write the sink refused
+ * was still handed over, and part of it can have landed (its receipt, say,
+ * without `lastFailure`), so the deletion that succeeds after it is handed
+ * over too, and that failure's durable record never stands without its
+ * recovery.
+ */
+test("the deletion that succeeds after a failure whose write the sink refused is still handed to the sink (#5612 item 90)", async () => {
+  const owner = manualReconciler(),
+    lines = hostLines();
+  let run: Awaited<ReturnType<typeof nativeMaintenanceCommand>> | undefined;
+  try {
+    run = await nativeMaintenanceCommand("exit");
+    expect(await ask(run.stage, "cleanup"), "UNKNOWN_END_REFUSES_DELETION_CONTROL").toEqual({
+      message: run.refusal.message,
+      unconfirmed: true,
+    });
+    const sink = stageSink(run.native.manager, (call) => (call === 1 ? "rejects" : undefined));
+    const counts = failingDeletions(run.native, (attempt) =>
+      attempt === 1 ? unavailable() : undefined,
+    );
+    await run.seam.answer();
+    expect(await settle(run.refusal.close!()), "CONFIRMING_RETRY_CONTROL").toBeUndefined();
+    await until(owner.settled, "the stage's first deletion").catch(() => {});
+    await until(
+      () => lines.stage().some(({ kind }) => kind === "worker_cleanup_unrecorded"),
+      "the refused write's host line",
+    ).catch(() => {});
+    expect(
+      lines.stage().filter(({ kind }) => kind === "worker_cleanup_unrecorded").length,
+      "THE_FAILURES_WRITE_WAS_REFUSED_CONTROL",
+    ).toBe(1);
+    await owner.retry();
+    expect(counts.deletions(), "RETRY_RAN_CONTROL").toBe(2);
+    expect(
+      {
+        ...run.retained(),
+        handed: sink.notices().map(({ state, attempt }) => ({ state, attempt })),
+      },
+      "RECOVERY_HANDED_OVER_AFTER_A_REFUSED_FAILURE_WRITE",
+    ).toEqual({
+      stages: 0,
+      checkpoints: 0,
+      reservations: 0,
+      staging: false,
+      handed: [
+        { state: "retrying", attempt: 1 },
+        { state: "resolved", attempt: 2 },
+      ],
+    });
+  } finally {
+    try {
+      lines.restore();
+      await run?.cleanup();
+    } finally {
+      owner.restore();
+    }
   }
 });
 

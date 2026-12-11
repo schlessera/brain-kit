@@ -873,11 +873,36 @@ same capped backoff until it succeeds, the stage, its checkpoint reference
 and its output-staging capacity kept meanwhile and released once. Each
 distinct cause of a failed deletion, named by the error's class and code and
 never by its message, is one `worker_cleanup` line on the host's log with
-`site: "native_stage"`, the stage's id and what it keeps, and a deletion that
-succeeds after one is one `resolved` line. The process's shutdown stops the
-retries: no attempt starts after it, though one already running may still
-finish, and the stage then stays until the server restarts (#5612 items 84
-and 90). An exit refused with its cleanup unconfirmed stays that
+`site: "native_stage"`, the stage's id and what it keeps, written again at
+its next failure if that write failed, and a deletion that succeeds after one
+is one `resolved` line. The app whose native manager acquired the stage also
+records each of them where its owner reads them, as it records a startup
+checkpoint's release: each is a `native_stage_deletion` maintenance receipt in
+the stage's own Activity run (`native-stage:` and the stage's id), and each
+failure also becomes the historical `journalCleanup.lastFailure` of
+authenticated status, which a later recovery leaves in place
+(`nativeStageDeletionRecorder`,
+`packages/ui-server/src/brain/host-maintenance-receipts.ts`). Neither
+carries the failure's message or a path. A write of them that fails is one
+`worker_cleanup_unrecorded` line on the host's log, holds up neither the
+retries nor the deletion, and is made again at that cause's next failure,
+without repeating the other write if that one landed. The recovery's
+receipt follows any failure handed to the app, even one whose write failed.
+With no app to record them, as for an embedder that sets no sink
+(`setNativeStageDeletionSink`,
+`packages/host-runtime/src/server/worker-native-output.ts`), the log line is
+the only record, and a redeploy that discards the host's log loses it. The
+entry belongs to the app whose native
+manager acquired the stage's view, so the process's shutdown and that app's
+disposal each stop it, and another app's entries in the same process go on.
+Once it is stopped no attempt starts. One whose deletion the manager is
+already performing finishes it, but records nothing and releases neither the
+stage's output-staging capacity, which stays charged until the process exits,
+nor its checkpoint reference. The app's native lease owner deletes a stage it
+still owns as it closes, and the next start's owner recovery deletes one left
+by a process that exited (`processCleanupReconciler`,
+`packages/host-runtime/src/server/cleanup-reconciler.ts`, #5612 items 84 and
+90). An exit refused with its cleanup unconfirmed stays that
 execution's result even then: the stage is never published and runs no
 further command (`bindPreparedWorkerOutputExit`,
 `packages/host-runtime/src/server/worker-native-output.ts`, #5612 item 81).

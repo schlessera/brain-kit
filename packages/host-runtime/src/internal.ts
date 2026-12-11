@@ -251,6 +251,9 @@ export { parseNativeBrainDelta } from "./server/native-brain-delta.js";
 export type { NativeBrainDeltaCandidate } from "./server/native-brain-delta.js";
 export {
   prepareNativeWorkerOutput,
+  setNativeStageDeletionSink,
+  type NativeStageDeletionNotice,
+  type NativeStageDeletionSink,
   type PreparedWorkerOutput,
   type WorkerOutputStorage,
 } from "./server/worker-native-output.js";

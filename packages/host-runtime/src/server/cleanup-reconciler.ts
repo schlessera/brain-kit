@@ -8,7 +8,9 @@
  * retries the close indefinitely with capped backoff, and releases the
  * reservation exactly once, only after a close is confirmed. The transition
  * to slow reconciliation is logged with its cause and retained allowance. Shutdown stops the retries, reports what is still held and
- * releases nothing.
+ * releases nothing. An entry retained for an owner (an app's native
+ * manager, #5612 item 90) stops the same way when that owner is disposed,
+ * while every other entry goes on.
  */
 import { mib } from "./worker-state-limits.js";
 
@@ -30,8 +32,14 @@ export interface RetainedCleanup {
   readonly bytes: number;
   /** The turn-temp bytes the reservation keeps charged. */
   readonly turnTempBytes: number;
-  /** Resolves only once the cleanup is confirmed; rejects, retryably, while it is not. */
-  close(): Promise<void>;
+  /**
+   * Resolves only once the cleanup is confirmed; rejects, retryably, while it
+   * is not. `stopped` aborts once the entry is stopped, by the reconciler's
+   * shutdown or its owner's disposal (#5612 item 90): a close then in flight
+   * may finish what it is doing, but starts nothing more and neither records
+   * nor releases anything after it.
+   */
+  close(stopped?: AbortSignal): Promise<void>;
   /** Releases the reservation; called once, after a confirmed close. */
   release(): void;
 }
@@ -54,16 +62,31 @@ export interface CleanupReconciler {
    * Takes ownership of a refused cleanup and its reservation. With `now`, its
    * first attempt runs at once instead of after the first delay: the refusal
    * it is handed with was not an attempt of it (a native stage's deletion the
-   * unknown end refused, #5612 item 84). After shutdown nothing is attempted.
+   * unknown end refused, #5612 item 84). With `owner`, the entry ends with
+   * that owner's disposal (`stop`), not only with the process. After
+   * shutdown, or after its owner's disposal, nothing is attempted.
    */
-  retain(cleanup: RetainedCleanup, error?: unknown, options?: { now?: boolean }): void;
+  retain(
+    cleanup: RetainedCleanup,
+    error?: unknown,
+    options?: { now?: boolean; owner?: object },
+  ): void;
   /** Cleanups still charged, awaiting confirmation. */
   readonly held: number;
   /**
    * Stops every retry without releasing anything or waiting for a close in
-   * flight, and logs what is still charged. Idempotent.
+   * flight, whose `stopped` signal aborts, and logs what is still charged.
+   * Idempotent.
    */
   close(): { held: number; bytes: number; turnTempBytes: number };
+  /**
+   * Stops, as `close` does, every entry retained for `owner`, which is being
+   * disposed (#5612 item 90), and forgets them: their retries are cancelled,
+   * a close in flight is told by its `stopped` signal, nothing is released,
+   * and a later `retain` for that owner attempts nothing. Other entries go
+   * on. Logs what the stopped entries still charge. Idempotent.
+   */
+  stop(owner: object): { held: number; bytes: number; turnTempBytes: number };
 }
 
 export const CLEANUP_RETRY_ATTEMPTS = 5;
@@ -90,18 +113,31 @@ export function createCleanupReconciler(options: CleanupReconcilerOptions = {}):
       else console.error(message, error);
     });
   const schedule = options.schedule ?? unreferencedTimer;
-  /** Every cleanup still charged, with its pending retry's cancel, if any. */
-  const held = new Map<RetainedCleanup, (() => void) | undefined>();
+  /**
+   * Every cleanup still charged: its pending retry's cancel, if any, what
+   * stops it (aborted at shutdown or at its owner's disposal), and its owner.
+   */
+  const held = new Map<
+    RetainedCleanup,
+    { cancel?: () => void; stopped: AbortController; owner?: object }
+  >();
   const completed = new WeakSet<RetainedCleanup>();
+  /** Owners already disposed: an entry retained for one is never attempted. */
+  const disposed = new WeakSet<object>();
   let closed = false;
+  /** Whether `entry` is still the live, unstopped entry of `cleanup`. */
+  const live = (cleanup: RetainedCleanup, entry: { stopped: AbortController }) =>
+    !closed && !entry.stopped.signal.aborted && held.get(cleanup) === entry;
 
   const attempt = (cleanup: RetainedCleanup, made: number) => {
-    held.set(cleanup, undefined);
+    const entry = held.get(cleanup);
+    if (!entry) return;
+    entry.cancel = undefined;
     void (async () => {
       try {
-        await cleanup.close();
+        await cleanup.close(entry.stopped.signal);
       } catch (error) {
-        if (closed || !held.has(cleanup)) return;
+        if (!live(cleanup, entry)) return;
         if (made + 1 === Math.max(1, attempts)) {
           try {
             log(
@@ -116,8 +152,9 @@ export function createCleanupReconciler(options: CleanupReconcilerOptions = {}):
         plan(cleanup, Math.min(made + 1, 1024));
         return;
       }
-      // Shutdown releases nothing, even a close confirmed after it began.
-      if (closed || !held.delete(cleanup)) return;
+      // Shutdown, or the owner's disposal, releases nothing, even a close confirmed after it began.
+      if (!live(cleanup, entry)) return;
+      held.delete(cleanup);
       completed.add(cleanup);
       cleanup.release();
       try {
@@ -133,13 +170,29 @@ export function createCleanupReconciler(options: CleanupReconcilerOptions = {}):
   };
 
   const plan = (cleanup: RetainedCleanup, made: number) => {
+    const entry = held.get(cleanup);
+    if (!entry) return;
     const delay = Math.min(baseDelayMs * 2 ** made, maxDelayMs);
-    held.set(
-      cleanup,
-      schedule(() => {
-        if (!closed && held.has(cleanup)) attempt(cleanup, made);
-      }, delay),
-    );
+    entry.cancel = schedule(() => {
+      if (live(cleanup, entry)) attempt(cleanup, made);
+    }, delay);
+  };
+  /** Cancels and stops what `entries` hold, and sums what they still charge. */
+  const halt = (
+    entries: Iterable<[RetainedCleanup, { cancel?: () => void; stopped: AbortController }]>,
+  ) => {
+    let count = 0,
+      bytes = 0,
+      turnTempBytes = 0;
+    for (const [cleanup, entry] of entries) {
+      entry.cancel?.();
+      entry.cancel = undefined;
+      entry.stopped.abort();
+      count++;
+      bytes += cleanup.bytes;
+      turnTempBytes += cleanup.turnTempBytes;
+    }
+    return { held: count, bytes, turnTempBytes };
   };
 
   return {
@@ -159,8 +212,17 @@ export function createCleanupReconciler(options: CleanupReconcilerOptions = {}):
       } catch {
         /* Observation only. */
       }
+      const owner = options?.owner;
+      if (owner && disposed.has(owner)) {
+        log(
+          `Worker cleanup is unconfirmed after its owner was disposed; ${allowance(cleanup.bytes, cleanup.turnTempBytes)} stay charged.`,
+        );
+        return;
+      }
+      const entry = { stopped: new AbortController(), ...(owner ? { owner } : {}) };
+      held.set(cleanup, entry);
       if (closed) {
-        held.set(cleanup, undefined);
+        entry.stopped.abort();
         log(
           `Worker cleanup is unconfirmed during shutdown; ${allowance(cleanup.bytes, cleanup.turnTempBytes)} stay charged.`,
         );
@@ -171,22 +233,31 @@ export function createCleanupReconciler(options: CleanupReconcilerOptions = {}):
       else plan(cleanup, 0);
     },
     close() {
-      let bytes = 0,
-        turnTempBytes = 0;
-      for (const [cleanup, cancel] of held) {
-        cancel?.();
-        held.set(cleanup, undefined);
-        bytes += cleanup.bytes;
-        turnTempBytes += cleanup.turnTempBytes;
-      }
-      const summary = { held: held.size, bytes, turnTempBytes };
+      const summary = halt(held);
       if (!closed && summary.held) {
         log(
           `Worker cleanup reconciliation stopped with ${summary.held} unconfirmed cleanup${summary.held === 1 ? "" : "s"} ` +
-            `still holding ${allowance(bytes, turnTempBytes)}.`,
+            `still holding ${allowance(summary.bytes, summary.turnTempBytes)}.`,
         );
       }
       closed = true;
+      return summary;
+    },
+    stop(owner) {
+      disposed.add(owner);
+      const stopped = [...held].filter(([, entry]) => entry.owner === owner);
+      for (const [cleanup] of stopped) held.delete(cleanup);
+      const summary = halt(stopped);
+      if (!closed && summary.held) {
+        try {
+          log(
+            `Worker cleanup reconciliation stopped with its owner's disposal, ${summary.held} unconfirmed cleanup${summary.held === 1 ? "" : "s"} ` +
+              `still holding ${allowance(summary.bytes, summary.turnTempBytes)}.`,
+          );
+        } catch {
+          /* Diagnostics cannot stop the owner's disposal. */
+        }
+      }
       return summary;
     },
   };
@@ -227,13 +298,17 @@ export interface HostCleanupScope {
  * notices a turn's `worker_cleanup` Activity event never carries. Each notice
  * becomes one structured host diagnostic line, as `worker_cleanup_stranded`
  * does (`reportStrandedWorkerCleanup`, `worker-identity.ts`), with its scope.
+ * It answers whether the line was written, so a caller that records a cause
+ * once records it again after a write that failed (#5612 item 90).
  */
-export function hostCleanupRecorder(scope: HostCleanupScope): (notice: CleanupNotice) => void {
+export function hostCleanupRecorder(scope: HostCleanupScope): (notice: CleanupNotice) => boolean {
   return (notice) => {
     try {
       process.stderr.write(JSON.stringify({ kind: "worker_cleanup", ...scope, ...notice }) + "\n");
+      return true;
     } catch {
       /* Diagnostics cannot strand cleanup. */
+      return false;
     }
   };
 }
@@ -305,7 +380,11 @@ export function cleanupFailureCause(error: unknown): { errorClass: string; error
 const PROCESS_RECONCILER = Symbol.for(
   ["@schlessera", "brain-backend-claude", "cleanup-reconciler"].join("/"),
 );
-/** The server process's one reconciler; it stops and reports when the process exits. */
+/**
+ * The server process's one reconciler; it stops and reports when the process
+ * exits. An app's disposal stops the entries retained for it (`stop`, #5612
+ * item 90), and leaves every other app's.
+ */
 export function processCleanupReconciler(): CleanupReconciler {
   const slot = globalThis as { [PROCESS_RECONCILER]?: CleanupReconciler };
   if (!slot[PROCESS_RECONCILER]) {

@@ -1905,6 +1905,20 @@ Authenticated `GET /api/status` adds `journalCleanup`: `retained` contains
 recovery and restart; it does not assert a currently blocked turn. Current
 charges remain separate in `retained`. No field changes public `/health`.
 
+A native stage's retained deletion that fails (additive, #5612) records
+`kind: "native_stage_deletion_retry"` and `scope: "native_stage"`. Its
+`checkpointId` is the checkpoint the stage was prepared on, never null; its
+`errorClass` and `cause` name the failure's class, and its code where the host
+knows one, never its message. It adds `stage` (the stage's id), `errorCode`
+where known, `keeps` (`native_stage`, `output_staging`,
+`checkpoint_reference`) and `outputStagingBytes`. A later failure of the same
+cause on the same stage does not record it again. Each such failure, and the
+deletion that succeeds after one, is also a `native_stage_deletion` Activity
+event in the run `native-stage:<stage>` with `stage`, `checkpointId`,
+`attempt`, `outcome` (`retry` or `deleted`), `at`, `durationMs`, `errorClass`
+and `errorCode` where known, `keeps` and `outputStagingBytes`. A recovery never
+clears `lastFailure`.
+
 
 ### Prospective origin enforcement (breaking before 1.0, #3609)
 
