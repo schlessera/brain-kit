@@ -505,10 +505,12 @@ async function runOnTree(options: {
     });
   } catch (error) {
     // An end the launcher could not confirm keeps the view until its retried close releases it (#5612 items 70, 71).
-    if (!retainUnheldWorkerCleanup(error)) await view.cleanup();
+    if (!retainUnheldWorkerCleanup(error, "turn_data_tree", options.label)) await view.cleanup();
     throw error;
   }
-  void worker.exited.catch(retainUnheldWorkerCleanup);
+  void worker.exited.catch((error: unknown) =>
+    retainUnheldWorkerCleanup(error, "turn_data_tree", options.label),
+  );
   const timeoutMs = options.timeoutMs ?? PRIVATE_INDEX_BUILD_MS;
   const stop = () => worker.kill("SIGKILL");
   // The request goes to a worker that may be gone: killed for an abort during

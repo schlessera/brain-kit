@@ -6,7 +6,9 @@
  * identity search the directory, the home's check refuses
  * `home_barrier_lapsed` until that worker's end is confirmed, then clears by
  * itself: a launch planned now would lay the home's own mask through the
- * ACL. Invoked only inside the disposable identity fixture
+ * ACL. Its exit confirms that end while its runtime-state and turn-temp
+ * handles are still open, so the refusal clears before they close (#5612 G1
+ * review T13). Invoked only inside the disposable identity fixture
  * (`identity-broker-qualification.native.ts`, `scripts/prove-worker-identity.ts`).
  */
 import { expect } from "bun:test";
@@ -121,6 +123,12 @@ try {
     });
     worker.stdin.end();
     exit = await worker.exited;
+    expect(exit, "NATIVE_LAPSE_WORKER_EXITS").toBe(0);
+    // Its exit confirmed its end, its handles still open: the hold goes with the end, not with a handle's close.
+    expect(check(), "NATIVE_CONFIRMED_EXIT_CLEARS_THE_LAPSE_WHILE_ITS_HANDLES_ARE_OPEN").toEqual({
+      ok: true,
+      path: home,
+    });
   } finally {
     if (exit === undefined) {
       worker.kill("SIGKILL");
@@ -129,8 +137,7 @@ try {
     await worker.state?.closeAsync();
     await worker.turnTemp?.closeAsync();
   }
-  expect(exit, "NATIVE_LAPSE_WORKER_EXITS").toBe(0);
-  // Its end confirmed, nothing relies on the harbour: the root bind lays the home's own mask through the ACL.
+  // Nothing relies on the harbour: the root bind lays the home's own mask through the ACL.
   expect(check(), "NATIVE_ENDED_WORKER_CLEARS_THE_LAPSE").toEqual({ ok: true, path: home });
   console.log(JSON.stringify({ liveViewBarrierHold: "pass", workerUid: WORKER_UID }));
 } finally {

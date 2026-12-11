@@ -16,13 +16,25 @@ import { createFixtureWorkerStartupView } from "./helpers/worker-startup-view-fi
 import { until } from "../../../tests/helpers/until";
 import { identityControl } from "./helpers/identity-control-fixture.js";
 import { expect, spyOn, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
+import { Database } from "bun:sqlite";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readlinkSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import {
   launchAgentWorkerAsync,
   type IdentityWorkerStatus,
   type LaunchedWorker,
 } from "../src/server/worker-launcher";
+import { launchMaintenanceWorkerAsync } from "../src/server/maintenance-worker";
+import * as admission from "../src/server/maintenance-temp-budget";
+import * as reconcilers from "../src/server/cleanup-reconciler";
 import * as identity from "../src/server/worker-identity";
 import {
   liveViewBarrierLapsed,
@@ -170,12 +182,15 @@ async function launch(
     terminate?: () => never;
     /** The launch's view refuses its release with an ordinary error. */
     viewRefuses?: boolean;
+    /** The launch's view refuses this many releases with an ordinary error, then releases. */
+    viewRefusals?: number;
   } = {},
 ) {
   const f = fixture(),
     view = createFixtureWorkerStartupView(f.brain);
   let ended = false,
     viewReleases = 0;
+  const refuses = () => options.viewRefuses === true || viewReleases <= (options.viewRefusals ?? 0);
   const s = seam(f, () => (ended ? (options.answer ?? { exited: true, code: 0 }) : RUNNING), {
     ...(options.replies ? { replies: options.replies } : {}),
     ...(options.terminate ? { terminate: options.terminate } : {}),
@@ -191,7 +206,7 @@ async function launch(
         cleanup() {
           viewReleases++;
           const released = view.cleanup();
-          if (options.viewRefuses) throw new Error("Ithaca's startup view could not be released");
+          if (refuses()) throw new Error("Ithaca's startup view could not be released");
           return released;
         },
       },
@@ -251,6 +266,26 @@ test("an agent launch holds its view's barrier from its sandbox's start while th
     expect(run.held(), "CONFIRMED_EXIT_RELEASES_THE_HOLD").toBe(false);
     expect(run.viewReleases(), "CONFIRMED_EXIT_RELEASES_THE_LAUNCH_INPUTS_CONTROL").toBe(1);
   } finally {
+    await run.cleanup();
+  }
+});
+
+/**
+ * #5612 G1 review T13, beside the native case: a worker whose handles hold
+ * the broker ends, and its confirmed exit releases the hold while those
+ * handles are still open. The hold goes with the confirmed end, not with the
+ * last handle's close.
+ */
+test("a confirmed exit releases the hold while the worker's handles are still open", async () => {
+  const run = await launch();
+  try {
+    expect(run.held(), "HELD_WHILE_THE_HANDLED_WORKER_RUNS").toBe(true);
+    run.end();
+    expect(await run.settled(), "HANDLED_CONFIRMED_EXIT_CONTROL").toEqual({ code: 0 });
+    expect(run.held(), "CONFIRMED_EXIT_RELEASES_THE_HOLD_WITH_HANDLES_OPEN").toBe(false);
+  } finally {
+    await run.worker.state!.closeAsync();
+    await run.worker.turnTemp!.closeAsync();
     await run.cleanup();
   }
 });
@@ -435,6 +470,181 @@ test("an unheld exit's retry whose inputs refuse their release stays refused, it
     ).toEqual({ message: "Ithaca's startup view could not be released", releases: 2 });
   } finally {
     await run.cleanup();
+  }
+});
+
+/**
+ * #5612 G1 review F2: with handles holding the broker, the close that
+ * confirms the worker's end owns the release of the inputs its refused exit
+ * kept. It awaits that release and stays refused while the release refuses,
+ * so the handle is not released for good, and each later close of it, as a
+ * turn's cleanup reconciler retries one, repeats the release until it lands.
+ */
+test("a held worker whose inputs refuse their release after its end is confirmed keeps the confirming handle's close refused, and each retry of it repeats the release until it lands", async () => {
+  const run = await launch({
+    answer: FAILED,
+    replies: { signal: { ok: false } },
+    viewRefusals: 2,
+  });
+  try {
+    run.end();
+    const settled = (await run.settled()) as { error?: unknown };
+    expect(
+      identity.workerCleanupUnconfirmed(settled.error),
+      "HELD_UNCONFIRMED_EXIT_KEEPS_ITS_INPUTS_CONTROL",
+    ).toBe(true);
+    expect(run.viewReleases(), "HELD_UNCONFIRMED_EXIT_ASKS_NO_RELEASE_CONTROL").toBe(0);
+    await run.seam.answer();
+    await run.worker.state!.closeAsync();
+    const retry = () =>
+      run.worker.turnTemp!.closeAsync().then(
+        () => ({ refused: undefined, releases: run.viewReleases() }),
+        (error: unknown) => ({ refused: (error as Error).message, releases: run.viewReleases() }),
+      );
+    const refused = "Ithaca's startup view could not be released";
+    expect(await retry(), "CONFIRMING_CLOSE_REFUSES_WHILE_ITS_INPUTS_REFUSE").toEqual({
+      refused,
+      releases: 1,
+    });
+    expect(run.held(), "CONFIRMED_END_RELEASES_THE_HOLD_WHATEVER_THE_INPUTS_DO").toBe(false);
+    expect(await retry(), "SECOND_CLOSE_REPEATS_THE_INPUTS_RELEASE").toEqual({
+      refused,
+      releases: 2,
+    });
+    expect(await retry(), "THIRD_CLOSE_RELEASES_THE_INPUTS").toEqual({
+      refused: undefined,
+      releases: 3,
+    });
+    expect(await retry(), "RELEASED_INPUTS_STAY_RELEASED_CONTROL").toEqual({
+      refused: undefined,
+      releases: 3,
+    });
+  } finally {
+    await run.cleanup();
+  }
+});
+
+/**
+ * #5612 G1 review F3 (and the review's T9): the maintenance helper through
+ * the real launcher, its supervisor answered at the identity seam. Its exit
+ * cannot confirm its close, so the helper's owner hands the refusal's close
+ * to the process's cleanup reconciler (#5612 item 70). The retry that
+ * confirms the close then frees the admission reservation in the same
+ * retried operation: a release the ledger refuses keeps the entry, and the
+ * next retry frees it. Each notice reaches the host's recorder (review F4).
+ */
+test("a maintenance helper whose admission release refuses after its close confirms keeps its reconciler entry, and the next retry frees the admission", async () => {
+  const f = fixture(),
+    view = createFixtureWorkerStartupView(f.brain),
+    state = join(f.root, "maintenance-state");
+  mkdirSync(state);
+  let ended = false,
+    refusals = 1;
+  const s = seam(f, () => (ended ? { exited: true, code: 0 } : RUNNING), {
+    replies: { close: { ok: false } },
+  });
+  // The process's reconciler, its retries run by hand.
+  const retries: Array<() => void> = [];
+  const reconciler = reconcilers.createCleanupReconciler({
+    schedule: (run) => {
+      retries.push(run);
+      return () => {};
+    },
+    log() {},
+  });
+  const retry = async () => {
+    for (const run of retries.splice(0)) run();
+    await until(() => retries.length > 0 || reconciler.held === 0, "the reconciler's retry");
+  };
+  const owner = spyOn(reconcilers, "processCleanupReconciler").mockReturnValue(reconciler);
+  const reserve = admission.reserveMaintenanceTemp;
+  const reservations = spyOn(admission, "reserveMaintenanceTemp").mockImplementation(
+    (...args: Parameters<typeof reserve>) => {
+      const real = reserve(...args);
+      return {
+        ...real,
+        release() {
+          if (refusals-- > 0) throw new Error("Ithaca's admission ledger is busy");
+          real.release();
+        },
+      };
+    },
+  );
+  const recorded: string[] = [];
+  const stderr = spyOn(process.stderr, "write").mockImplementation((chunk: unknown) => {
+    recorded.push(String(chunk));
+    return true;
+  });
+  let db: Database | undefined, pid: number | undefined;
+  try {
+    const worker = await launchMaintenanceWorkerAsync({
+      brainPath: f.brain,
+      startupView: view,
+      command: ["/bin/true"],
+      env: { PATH: "/usr/bin:/bin" },
+      credentials: false,
+      tempLimits: { allowanceBytes: 4096, budgetBytes: 4096 },
+      tempDomain: { statePath: join(state, "ui.db") },
+    });
+    pid = worker.pid;
+    void new Response(worker.stdout).text();
+    void new Response(worker.stderr).text();
+    const ledger = readdirSync(state).find((name) => name.endsWith(".db"))!;
+    db = new Database(join(state, ledger));
+    const rows = () => db!.query("SELECT released FROM reservations").all();
+    expect(rows(), "MAINTENANCE_ADMITTED_CONTROL").toEqual([{ released: 0 }]);
+    ended = true;
+    const refusal = await worker.exited.then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(
+      identity.workerCleanupUnconfirmed(refusal),
+      "MAINTENANCE_EXIT_CLOSE_UNCONFIRMED_CONTROL",
+    ).toBe(true);
+    expect(reconciler.held, "UNCONFIRMED_MAINTENANCE_EXIT_HANDED_TO_THE_RECONCILER").toBe(1);
+    expect(rows(), "UNCONFIRMED_MAINTENANCE_EXIT_KEEPS_ADMISSION").toEqual([{ released: 0 }]);
+    // The supervisor confirms the close now; the ledger refuses the first release.
+    await s.answer();
+    await retry();
+    expect(
+      { held: reconciler.held, rows: rows(), lapsed: f.held() },
+      "REFUSED_ADMISSION_RELEASE_KEEPS_THE_ENTRY",
+    ).toEqual({ held: 1, rows: [{ released: 0 }], lapsed: false });
+    await retry();
+    // Released: the ledger drops the row once the stand-in supervisor it names is gone too.
+    expect({ held: reconciler.held, rows: rows() }, "NEXT_RETRY_FREES_THE_ADMISSION").toEqual({
+      held: 0,
+      rows: [{ released: 1 }],
+    });
+    const notices = recorded
+      .flatMap((line) => line.split("\n"))
+      .filter((line) => line.includes('"worker_cleanup"'))
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(
+      notices.map(({ site, state: notice, keeps }) => ({ site, notice, keeps })),
+      "MAINTENANCE_CLEANUP_NOTICES_REACH_THE_HOST_RECORDER",
+    ).toEqual(
+      ["retrying", "resolved"].map((notice) => ({
+        site: "maintenance_helper",
+        notice,
+        keeps: ["broker", "live_view_hold", "startup_view", "maintenance_reservation"],
+      })),
+    );
+  } finally {
+    stderr.mockRestore();
+    try {
+      if (pid !== undefined) process.kill(pid, "SIGKILL");
+    } catch {
+      /* already gone */
+    }
+    db?.close();
+    reconciler.close();
+    owner.mockRestore();
+    reservations.mockRestore();
+    await s.restore();
+    view.cleanup();
+    f.cleanup();
   }
 });
 

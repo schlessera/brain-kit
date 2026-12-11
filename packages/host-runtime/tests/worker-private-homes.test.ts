@@ -1587,15 +1587,18 @@ describe("a separate worker identity and a home it cannot reach (#5565)", () => 
     const { f, harbour, home, place, plan, lapsed, credited } = relianceFixture();
     const planned = plan();
     expect(planned.masks, "BARRIER_BIND_LAYS_NO_MASK_CONTROL").toEqual([]);
-    const node = lstatSync(harbour);
+    const node = lstatSync(harbour),
+      root = lstatSync(f.root);
     expect(planned.barriers, "BARRIER_BIND_RECORDS_ITS_RELIANCE").toEqual([
       {
         home,
         root: f.root,
         below: "harbour/google-home",
         barrier: harbour,
-        dev: node.dev,
-        ino: node.ino,
+        chain: [
+          { dev: root.dev, ino: root.ino },
+          { dev: node.dev, ino: node.ino },
+        ],
       },
     ]);
     expect(lapsed(), "NO_LIVE_VIEW_NOTHING_LAPSED_CONTROL").toBe(false);
@@ -1642,8 +1645,10 @@ describe("a separate worker identity and a home it cannot reach (#5565)", () => 
           root: expect.any(String),
           below: "harbour/google-home",
           barrier: harbour,
-          dev: expect.any(Number),
-          ino: expect.any(Number),
+          chain: [
+            { dev: expect.any(Number), ino: expect.any(Number) },
+            { dev: expect.any(Number), ino: expect.any(Number) },
+          ],
           workerUid,
         },
       ]);
@@ -1668,10 +1673,12 @@ describe("a separate worker identity and a home it cannot reach (#5565)", () => 
    * directory that now stands at the barrier's place on the host, put there or
    * mounted over it after the launch, says nothing of what that view can
    * search. The bind's root is the realm; the harbour below it is the barrier
-   * the launch found first, so its record keeps the harbour's device and
-   * inode; the quay below the harbour is a directory the launch never judged.
-   * Only the realm and the harbour are credited filesystems until a case says
-   * otherwise.
+   * the launch found first, so its record keeps the device and inode of the
+   * realm and of the harbour, the chain from the bind's root down to it (#5612
+   * G1 review F1); the quay below the harbour is a directory the launch never
+   * judged. Only the realm and the harbour are credited filesystems until a
+   * case says otherwise. A case that declares `lstat` reads each directory of
+   * that chain through it, by its host path.
    */
   function identityFixture() {
     const f = layout();
@@ -1725,14 +1732,18 @@ describe("a separate worker identity and a home it cannot reach (#5565)", () => 
   test("a live view's record keeps the identity of the directory it relied on, and that directory unchanged holds (#5612 item 66)", () => {
     const { realm, harbour, home, node, masks, barriers, lapsed } = identityFixture();
     expect(masks, "IDENTITY_VIEW_LAYS_NO_MASK_CONTROL").toEqual([]);
+    const root = lstatSync(realm);
     expect(barriers, "RELIANCE_RECORDS_THE_BARRIER_DIRECTORYS_IDENTITY").toEqual([
       {
         home,
         root: realm,
         below: "harbour/quay/google-home",
         barrier: harbour,
-        dev: node.dev,
-        ino: node.ino,
+        // Every directory from the bind's root down to the barrier, as the launch read it (#5612 G1 review F1).
+        chain: [
+          { dev: root.dev, ino: root.ino },
+          { dev: node.dev, ino: node.ino },
+        ],
       },
     ]);
     expect(lapsed(), "UNCHANGED_BARRIER_DIRECTORY_HOLDS").toBe(false);
@@ -1762,7 +1773,7 @@ describe("a separate worker identity and a home it cannot reach (#5565)", () => 
     const overmounted: WorkerFilesystemReads = {
       ...credited,
       lstat: (path: string) =>
-        path === harbour ? { dev: node.dev + 1, ino: node.ino } : lstatSync(path),
+        path === harbour ? { ...lstatSync(path), dev: node.dev + 1 } : lstatSync(path),
     };
     expect(lapsed(overmounted), "OVERMOUNTED_BARRIER_DIRECTORY_LAPSES_THE_LIVE_VIEW").toBe(true);
     // The same read of the directory the view relied on: the control.
@@ -1793,6 +1804,88 @@ describe("a separate worker identity and a home it cannot reach (#5565)", () => 
     // The harbour closed again: the record's own directory keeps the view out.
     chmodSync(harbour, 0o700);
     expect(lapsed(), "RECORDED_BARRIER_DIRECTORY_CLOSED_AGAIN_HOLDS").toBe(false);
+  });
+
+  /**
+   * #5612 G1 review F1: what a live view's directory denies is judged from
+   * the very read that showed it to be the recorded node. A second read by
+   * path may find another directory put there in between, so a seam read
+   * that disagrees with the disk decides, either way.
+   */
+  test("a live view's directory is judged by the read that showed its identity, not by a later read of its path (#5612 G1 review F1)", () => {
+    const { harbour, credited, lapsed } = identityFixture();
+    const S_IFDIR = 0o040000;
+    const readAs = (mode: number): WorkerFilesystemReads => ({
+      ...credited,
+      lstat: (path: string) =>
+        path === harbour ? { ...lstatSync(path), mode: S_IFDIR | mode } : lstatSync(path),
+    });
+    expect(lstatSync(harbour).mode & 0o777, "HARBOUR_CLOSED_ON_DISK_CONTROL").toBe(0o700);
+    // The walk read the recorded node open to the shared group; the path, read again, would show a closed one.
+    expect(lapsed(readAs(0o710)), "PERMISSION_JUDGED_FROM_THE_IDENTITY_READ_LAPSES").toBe(true);
+    // And the other way round: the recorded node read closed keeps the view out, whatever the path shows later.
+    chmodSync(harbour, 0o710);
+    expect(lapsed(readAs(0o700)), "CLOSED_IDENTITY_READ_HOLDS_WHATEVER_A_LATER_READ_FINDS").toBe(
+      false,
+    );
+  });
+
+  /**
+   * #5612 G1 review F1: the recorded directory under an ancestor that is not
+   * the one the launch found. On the host a closed directory now stands at
+   * the realm's place with the view's own harbour, opened, bound beneath it:
+   * the harbour is the recorded node, and the new realm keeps the identity
+   * out on the host, while the running view keeps the old, open realm.
+   */
+  test("a live view's directory found under another ancestor lapses that view: each directory from the bind's root down to it must be the node its launch read (#5612 G1 review F1)", () => {
+    const { realm, harbour, credited, lapsed } = identityFixture();
+    chmodSync(realm, 0o700);
+    chmodSync(harbour, 0o710);
+    const root = lstatSync(realm);
+    const realmAs = (identity: { dev?: number; ino?: number }): WorkerFilesystemReads => ({
+      ...credited,
+      lstat: (path: string) =>
+        path === realm ? { ...lstatSync(path), ...identity } : lstatSync(path),
+    });
+    expect(
+      lapsed(realmAs({ dev: root.dev + 1 })),
+      "ANCESTOR_ON_ANOTHER_DEVICE_LAPSES_THE_LIVE_VIEW",
+    ).toBe(true);
+    expect(
+      lapsed(realmAs({ ino: root.ino + 1 })),
+      "ANCESTOR_OF_ANOTHER_INODE_LAPSES_THE_LIVE_VIEW",
+    ).toBe(true);
+    // The realm the launch read, closed itself: the view's own path passes it too (D10's directories above).
+    expect(lapsed(realmAs({})), "SAME_CLOSED_ANCESTOR_HOLDS_CONTROL").toBe(false);
+  });
+
+  test("the directory a live view relied on is that node only by both its device and its inode (#5612 G1 review F1)", () => {
+    const { harbour, node, credited, lapsed } = identityFixture();
+    const harbourAs = (identity: { dev?: number; ino?: number }): WorkerFilesystemReads => ({
+      ...credited,
+      lstat: (path: string) =>
+        path === harbour ? { ...lstatSync(path), ...identity } : lstatSync(path),
+    });
+    expect(lapsed(harbourAs({ dev: node.dev + 1 })), "SAME_INODE_ON_ANOTHER_DEVICE_LAPSES").toBe(
+      true,
+    );
+    expect(
+      lapsed(harbourAs({ ino: node.ino + 1 })),
+      "ANOTHER_INODE_ON_THE_SAME_DEVICE_LAPSES",
+    ).toBe(true);
+    expect(lapsed(harbourAs({})), "SAME_DEVICE_AND_INODE_HOLDS_CONTROL").toBe(false);
+  });
+
+  test("a live view's chain is walked without following a link: its bind's root moved behind a link on the host lapses that view (#5612 G1 review F1)", () => {
+    const { f, realm, lapsed } = identityFixture();
+    // The realm the view opened, moored elsewhere, with a link at its place: the path leads to the same nodes.
+    const moored = join(f.root, "realm-moored");
+    renameSync(realm, moored);
+    symlinkSync(moored, realm);
+    expect(lapsed(), "LINKED_ROOT_LAPSES_THE_LIVE_VIEW").toBe(true);
+    rmSync(realm);
+    renameSync(moored, realm);
+    expect(lapsed(), "ROOT_BACK_IN_PLACE_HOLDS_CONTROL").toBe(false);
   });
 
   /**

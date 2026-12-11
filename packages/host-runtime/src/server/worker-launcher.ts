@@ -2755,9 +2755,9 @@ export function* launchAgentWorkerSteps(input: WorkerLaunch): WorkerSteps<Launch
    * Whether the worker's end is confirmed, and whether its exit, refused
    * before it was, left the launch's inputs for the close that confirms it to
    * release (#5612 item 71): any confirming close, or only the retryable close
-   * an unheld exit's refusal brings, which awaits their release itself. The
-   * release runs once at a time; a refused one is tried again by the next
-   * request.
+   * an unheld exit's refusal brings. Either awaits their release itself and
+   * stays refused while it refuses (#5612 G1 review F2). The release runs
+   * once at a time; a refused one is tried again by the next request.
    */
   let endConfirmed = false,
     inputsAwaitEnd: "any_close" | "its_close" | undefined;
@@ -2769,17 +2769,22 @@ export function* launchAgentWorkerSteps(input: WorkerLaunch): WorkerSteps<Launch
     }));
   /**
    * The worker's end is confirmed: its view is gone, so what it relied on is
-   * released (#5612 E2 F2), and so are the inputs a refused exit kept for it
-   * (#5612 item 71).
+   * released (#5612 E2 F2). The inputs a refused exit kept for it go with the
+   * close that confirmed it (`inputsAfterEnd`, #5612 item 71).
    */
   const confirmEnd = () => {
     endConfirmed = true;
     releaseBarriers?.();
-    if (inputsAwaitEnd === "any_close")
-      void releaseInputsAtEnd().catch(() => {
-        /* The next confirmed close, a retry included, asks again. */
-      });
   };
+  /**
+   * For a handle's close, once the worker's end is confirmed: the release of
+   * the inputs its refused exit kept (#5612 item 71). An awaited close
+   * refuses while it refuses (#5612 G1 review F2), so the handle is not
+   * released for good and a later close of it, as a turn's cleanup
+   * reconciler retries one, repeats the release.
+   */
+  const inputsAfterEnd = (): Promise<void> =>
+    endConfirmed && inputsAwaitEnd === "any_close" ? releaseInputsAtEnd() : Promise.resolve();
   function* closeIdentitySteps(): WorkerSteps<void> {
     try {
       yield* identityBroker!.closeSteps();
@@ -2955,10 +2960,15 @@ export function* launchAgentWorkerSteps(input: WorkerLaunch): WorkerSteps<Launch
         sync: () => {
           drop();
           releaseIdentity();
+          // A synchronous close cannot wait for the inputs' release: it sets it off.
+          void inputsAfterEnd().catch(() => {
+            /* Only an awaited close can refuse with it and be retried. */
+          });
         },
-        async: () => {
+        async: async () => {
           drop();
-          return releaseIdentityAsync();
+          await releaseIdentityAsync();
+          await inputsAfterEnd();
         },
       });
       identityHandles.push(handle);

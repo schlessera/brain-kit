@@ -4004,8 +4004,7 @@ describe("google masks under a separate worker identity", () => {
         root: string;
         below: string;
         barrier: string;
-        dev: number;
-        ino: number;
+        chain: { dev: number; ino: number }[];
         workerUid?: number;
       }[];
     };
@@ -4034,15 +4033,17 @@ describe("google masks under a separate worker identity", () => {
     // The view planned then lays no mask over the home: it relies on the directory, and records that it does.
     expect(seen.before, "LIVE_VIEW_PLANNED_BEHIND_THE_BARRIER_RECORDS_ITS_RELIANCE").toEqual({
       masked: false,
-      // The directory it relied on, by its place and its identity (#5612 item 66).
+      // The directory it relied on, by its place, and every directory from the bind's root down to it by its identity (#5612 item 66, G1 review F1).
       barriers: [
         {
           home,
           root: "/",
           below: home.slice(1),
           barrier: "/opt/laertes",
-          dev: expect.any(Number),
-          ino: expect.any(Number),
+          chain: ["/", "/opt", "/opt/laertes"].map(() => ({
+            dev: expect.any(Number),
+            ino: expect.any(Number),
+          })),
         },
       ],
     });

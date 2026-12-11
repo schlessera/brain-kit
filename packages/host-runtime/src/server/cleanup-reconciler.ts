@@ -183,6 +183,43 @@ export function createCleanupReconciler(options: CleanupReconcilerOptions = {}):
   };
 }
 
+/**
+ * What a retained cleanup that no turn's Activity owns keeps, for the host's
+ * recorder (#5612 G1 review F4): the site that launched it, the run it made
+ * there (`label`), what it keeps until a close confirms it (`keeps`: the
+ * worker identity's broker, its live view's hold, the launch's startup view
+ * reference, the maintenance admission reservation), and that reservation's
+ * maintenance temp allowance.
+ */
+export interface HostCleanupScope {
+  readonly site: "maintenance_helper" | "masked_brain_cli" | "turn_data_tree";
+  readonly label?: string;
+  readonly keeps: readonly (
+    | "broker"
+    | "live_view_hold"
+    | "startup_view"
+    | "maintenance_reservation"
+  )[];
+  readonly maintenanceTempBytes?: number;
+}
+
+/**
+ * The host's recorder for a retained cleanup that no turn's Activity owns
+ * (#5612 G1 review F4): a separate-identity launch no handle holds, whose
+ * notices a turn's `worker_cleanup` Activity event never carries. Each notice
+ * becomes one structured host diagnostic line, as `worker_cleanup_stranded`
+ * does (`reportStrandedWorkerCleanup`, `worker-identity.ts`), with its scope.
+ */
+export function hostCleanupRecorder(scope: HostCleanupScope): (notice: CleanupNotice) => void {
+  return (notice) => {
+    try {
+      process.stderr.write(JSON.stringify({ kind: "worker_cleanup", ...scope, ...notice }) + "\n");
+    } catch {
+      /* Diagnostics cannot strand cleanup. */
+    }
+  };
+}
+
 // Both backends share this owner, just as they share the reservation ledger.
 const PROCESS_RECONCILER = Symbol.for(
   ["@schlessera", "brain-backend-claude", "cleanup-reconciler"].join("/"),

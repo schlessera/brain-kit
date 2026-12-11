@@ -22,6 +22,7 @@ import { chmodSync, chownSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
+  hostCleanupRecorder,
   launchAgentWorkerAsync,
   prepareWorkerSandbox,
   privateStateRefusalOf,
@@ -41,12 +42,29 @@ import { privateIndexArgv, workerBrainCliCommand } from "./client.js";
  * Nothing else retries it: the launcher's close releases the broker, the
  * live view's hold and the launch's inputs, the caller's view reference
  * included, so a caller keeps that reference for it while this is true.
+ * The entry's notices go to the host's recorder with `site`, the run it made
+ * there (`label`) and what it keeps (#5612 G1 review F4).
  */
-export function retainUnheldWorkerCleanup(error: unknown): boolean {
+export function retainUnheldWorkerCleanup(
+  error: unknown,
+  site: "masked_brain_cli" | "turn_data_tree",
+  label: string,
+): boolean {
   if (!workerCleanupUnconfirmed(error)) return false;
   if (error.close)
     processCleanupReconciler().retain(
-      { bytes: 0, turnTempBytes: 0, close: error.close, release() {} },
+      {
+        // It charges neither allowance: what it keeps is the broker, the hold and the view.
+        bytes: 0,
+        turnTempBytes: 0,
+        close: error.close,
+        release() {},
+        report: hostCleanupRecorder({
+          site,
+          label,
+          keeps: ["broker", "live_view_hold", "startup_view"],
+        }),
+      },
       error,
     );
   return true;
@@ -170,12 +188,14 @@ export async function runMaskedBrainCli(options: {
     });
   } catch (error) {
     // An end the launcher could not confirm keeps the view until its retried close releases it (#5612 items 70, 71).
-    if (!retainUnheldWorkerCleanup(error)) await view.cleanup();
+    if (!retainUnheldWorkerCleanup(error, "masked_brain_cli", options.label)) await view.cleanup();
     // A private-state refusal is the launch's verdict, not an index failure (#4301).
     if (privateStateRefusalOf(error)) throw error;
     return { ok: false, detail: error instanceof Error ? error.message : String(error) };
   }
-  void worker.exited.catch(retainUnheldWorkerCleanup);
+  void worker.exited.catch((error: unknown) =>
+    retainUnheldWorkerCleanup(error, "masked_brain_cli", options.label),
+  );
   let timedOut = false;
   const stop = () => worker.kill("SIGKILL");
   const timer = setTimeout(() => {

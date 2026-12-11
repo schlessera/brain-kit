@@ -67,12 +67,28 @@ function fixture() {
   });
   const owner = spyOn(internal, "processCleanupReconciler").mockReturnValue(reconciler);
   cleanups.push(() => owner.mockRestore());
+  // The host's recorder writes each of the entry's notices as one diagnostic line (#5612 G1 review F4).
+  const lines: string[] = [];
+  const stderr = spyOn(process.stderr, "write").mockImplementation((chunk: unknown) => {
+    lines.push(String(chunk));
+    return true;
+  });
+  cleanups.push(() => stderr.mockRestore());
   return {
     brain,
     view,
     reconciler,
     /** The site's own references to the view, beyond the caller's. */
     references: () => references - 1,
+    /** The retained cleanup's notices, as the host's recorder wrote them. */
+    notices: () =>
+      lines
+        .flatMap((line) => line.split("\n"))
+        .filter((line) => line.includes('"worker_cleanup"'))
+        .map((line) => {
+          const { site, label, keeps, state } = JSON.parse(line) as Record<string, unknown>;
+          return { site, label, keeps, state };
+        }),
     /** Whether a live view still holds what it relied on to keep the identity from `HOME`. */
     held: () => liveViewBarrierLapsed(HOME, NOTHING_CREDITED),
     retry: async () => {
@@ -91,7 +107,7 @@ function unconfirmedLauncher(at: "launch" | "exit") {
   let closes = 0;
   const refusal = (input: WorkerLaunch) => {
     const release = holdLiveViewBarriers([
-      { home: HOME, root: "/", below: HOME.slice(1), barrier: "/odysseus", dev: 0, ino: 0 },
+      { home: HOME, root: "/", below: HOME.slice(1), barrier: "/odysseus", chain: [] },
     ]);
     cleanups.push(release);
     return new WorkerIdentityCleanupError(
@@ -160,6 +176,14 @@ async function observeRetries(
 const KEPT = { handed: 1, held: true, references: 1 };
 const RETRIED_ONCE = { closes: 1, ...KEPT };
 const RELEASED = { closes: 2, handed: 0, held: false, references: 0 };
+/** What the site's entry names to the host's recorder: the retry it began, then the one that confirmed. */
+const recorded = (site: string, label: string) =>
+  ["retrying", "resolved"].map((state) => ({
+    site,
+    label,
+    keeps: ["broker", "live_view_hold", "startup_view"],
+    state,
+  }));
 
 for (const at of ["launch", "exit"] as const) {
   test(`a private index build hands an unconfirmed ${at} refusal's close to the reconciler, and keeps its view and hold until that close confirms (#5612 item 70)`, async () => {
@@ -197,6 +221,9 @@ for (const at of ["launch", "exit"] as const) {
     expect(seen.confirmed, "PRIVATE_INDEX_CONFIRMED_RETRY_RELEASES_VIEW_AND_HOLD").toEqual(
       RELEASED,
     );
+    expect(f.notices(), "PRIVATE_INDEX_CLEANUP_NOTICES_REACH_THE_HOST_RECORDER").toEqual(
+      recorded("masked_brain_cli", "brain index"),
+    );
   });
 
   test(`a turn data tree's run hands an unconfirmed ${at} refusal's close to the reconciler, and keeps its view and hold until that close confirms (#5612 item 70)`, async () => {
@@ -220,5 +247,8 @@ for (const at of ["launch", "exit"] as const) {
     expect(seen.refused, "TURN_TREE_HANDS_ITS_UNCONFIRMED_CLEANUP_TO_THE_RECONCILER").toEqual(KEPT);
     expect(seen.retriedOnce, "TURN_TREE_REFUSED_RETRY_KEEPS_VIEW_AND_HOLD").toEqual(RETRIED_ONCE);
     expect(seen.confirmed, "TURN_TREE_CONFIRMED_RETRY_RELEASES_VIEW_AND_HOLD").toEqual(RELEASED);
+    expect(f.notices(), "TURN_TREE_CLEANUP_NOTICES_REACH_THE_HOST_RECORDER").toEqual(
+      recorded("turn_data_tree", "capture planning on the turn's tree"),
+    );
   });
 }

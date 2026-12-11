@@ -145,17 +145,18 @@ describe("launch sites (#4301 A6)", () => {
         "packages/ui-server/src/brain/turn-data-tree.ts:runOnTree",
       ].sort(),
     );
-    const unheld = [
-      "if (!retainUnheldWorkerCleanup(error)) await view.cleanup();",
-      "void worker.exited.catch(retainUnheldWorkerCleanup);",
+    // Each names its site to the host's recorder (#5612 G1 review F4).
+    const unheld = (site: string) => [
+      `if (!retainUnheldWorkerCleanup(error, "${site}", options.label))`,
+      `void worker.exited.catch((error: unknown) =>\n    retainUnheldWorkerCleanup(error, "${site}", options.label),`,
     ];
     for (const [path, hands] of [
       [
         "packages/host-runtime/src/server/maintenance-worker.ts",
         ["retainUnconfirmed(error, async () => {", "else retainUnconfirmed(error, complete);"],
       ],
-      ["packages/ui-server/src/brain/private-index.ts", unheld],
-      ["packages/ui-server/src/brain/turn-data-tree.ts", unheld],
+      ["packages/ui-server/src/brain/private-index.ts", unheld("masked_brain_cli")],
+      ["packages/ui-server/src/brain/turn-data-tree.ts", unheld("turn_data_tree")],
     ] as const)
       expect(
         hands.map((call) => read(path).includes(call)),
