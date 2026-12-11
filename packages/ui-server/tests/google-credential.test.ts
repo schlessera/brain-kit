@@ -86,6 +86,9 @@ import {
   type GoogleCredentialReport,
   type GoogleUnavailableReason,
 } from "../src/google/credential.js";
+import { createGoogleAvailabilityRecord } from "../src/google/availability-record.js";
+import { createUiDb } from "../src/db/client.js";
+import { queryGovernanceEvents, recordGovernanceEvent } from "../src/governance/events.js";
 import {
   BRAIN_GOOGLE_DEFAULT_DIR,
   checkGoogleHome,
@@ -1430,6 +1433,70 @@ describe("google availability probe", () => {
       "REVOCATION_LOGGED_ONCE",
     ).toEqual(["WARN"]);
     expect(secretsIn(JSON.stringify(reports)), "LOG_HOLDS_NO_SECRET").toEqual([]);
+  });
+
+  test("google: a refresh refused as revoked while the home check refuses never hides that refusal's end from the availability record (#5612 item 68)", async () => {
+    const f = layout();
+    await connect(f.home);
+    let answer: ((response: Response) => void) | undefined;
+    const token = endpoint(
+      granted("ya29.odysseus-1"),
+      () => new Promise<Response>((resolve) => (answer = resolve)),
+    );
+    const d = createUiDb(":memory:");
+    cleanups.push(() => d.close());
+    const record = createGoogleAvailabilityRecord({
+      db: d,
+      record: (input) => Promise.resolve(recordGovernanceEvent(d, input)),
+      report: (body) => {
+        throw new Error(`unexpected WARN: ${body}`);
+      },
+    });
+    cleanups.push(() => record.close());
+    const told: unknown[] = [];
+    const { google, reports } = credential(f.home, f.homeLayout, {
+      fetch: token.fetch,
+      onAvailability: (change) => {
+        told.push(change);
+        record.observe(change);
+      },
+    });
+    expect(await google.accessToken(signal()), "FIRST_TOKEN").toBe("ya29.odysseus-1");
+    // Google rejects the token: a refresh starts, and waits at the token endpoint.
+    const invalid = google.onInvalidToken(signal());
+    await until(() => answer !== undefined, "the refresh to reach the token endpoint");
+    // Meanwhile the home's mode opens it to a worker, and the check refuses it.
+    chmodSync(f.home, 0o755);
+    expect(reasonOf(await google.status()), "HOME_REFUSED_WHILE_THE_REFRESH_RUNS").toBe(
+      "home_mode",
+    );
+    // Google refuses the refresh as revoked; the refresh's own line logs it.
+    answer!(refused("invalid_grant")());
+    expect(await invalid, "REFRESH_REFUSED_AS_REVOKED").toBe(true);
+    expect(
+      reports
+        .filter((line) => line.report.reason === "revoked")
+        .map((line) => line.report.severity),
+      "REFRESH_REVOCATION_LOGGED",
+    ).toEqual(["WARN"]);
+    // The home is repaired: Google stays closed, now because the grant was revoked.
+    chmodSync(f.home, 0o700);
+    expect(reasonOf(await google.status()), "REVOKED_ONCE_THE_HOME_IS_REPAIRED").toBe("revoked");
+    expect(reasonOf(await google.status()), "STILL_REVOKED").toBe("revoked");
+    expect(told, "AVAILABILITY_HEARS_EACH_CHANGE_PAST_A_REFRESH_REVOCATION").toEqual([
+      { state: "available", reason: null },
+      { state: "unavailable", reason: "home_mode" },
+      { state: "unavailable", reason: "revoked" },
+    ]);
+    const kept = () =>
+      queryGovernanceEvents(d, { kinds: ["google_availability"], limit: 10 }).map(
+        (event) => event.payload,
+      );
+    await until(() => kept().length >= 2, "both changes kept").catch(() => {});
+    expect(kept(), "HOME_REFUSAL_END_RECORDED_AFTER_A_REFRESH_REVOCATION").toEqual([
+      { state: "unavailable", reason: "home_mode", previous: null },
+      { state: "unavailable", reason: "revoked", previous: "home_mode" },
+    ]);
   });
 
   test("google: a reconnect to another account clears the revocation, and the probe and the transport follow the new grant at once; a disconnect fails the next call", async () => {
