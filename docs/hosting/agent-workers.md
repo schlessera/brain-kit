@@ -844,7 +844,9 @@ confirmed (#5612 item 71). A prepared native output, and a native
 maintenance stage across its commands, is deleted only once that end is
 confirmed, not when the exit settles: a retry of the broker's close that
 confirms it lets the stage, its checkpoint reference and its output-staging
-capacity go. An exit refused with its cleanup unconfirmed stays that
+capacity go. A deletion the owner asked for while the end was unknown runs
+again by itself once, when the end is confirmed; if that run fails, the stage
+stays until the server restarts. An exit refused with its cleanup unconfirmed stays that
 execution's result even then: the stage is never published and runs no
 further command (`bindPreparedWorkerOutputExit`,
 `packages/host-runtime/src/server/worker-native-output.ts`, #5612 item 81).
@@ -861,7 +863,8 @@ part of the same close: the inputs a refused exit kept, and for the
 maintenance helper the owner's view and admission reservation. While one of
 those releases refuses, that close stays refused and is retried, through the
 handle's close or the reconciler's entry, and keeps only what it has not yet
-released (#5612 G1 review F2, F3).
+released (#5612 G1 review F2, F3). A native stage's deletion is not one of
+those releases: it follows the confirmation on its own.
 
 To clear an `unverified_barrier` refusal, an owner can:
 
