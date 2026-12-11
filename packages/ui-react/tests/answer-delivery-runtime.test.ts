@@ -864,6 +864,10 @@ describe.skipIf(!executablePath)("answer delivery in a real browser", () => {
         expect(up.indexOf("ask_answer_status")).toBeLessThan(up.lastIndexOf(`${kind}_response`));
         // One card for the request after history replay and re-delivery.
         await page.getByText(`Completed ${kind}`, { exact: true }).first().waitFor();
+        // "Completed" is the backend's reply to the answer, which can render
+        // before the reconnect's history replay restores the exchange. Wait
+        // for the exchange, then require exactly one (#5918).
+        await page.waitForFunction("window.__answers.cards() > 0");
         expect(
           await page.evaluate(() =>
             (window as unknown as { __answers: { cards(): number } }).__answers.cards(),
