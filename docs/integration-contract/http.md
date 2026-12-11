@@ -781,9 +781,10 @@ reads give it. No shape changes.
 
 ### Governance reads and a turn's Apify spend answer only the caller's account (additive, #5946)
 
-`GET /api/governance/events`, `GET /api/governance/roadblocks` and the turn
-scope of `GET /api/apify` answer only what the caller's account may read. No
-shape changes; a caller no longer receives another account's records.
+`GET /api/governance/events`, `GET /api/governance/roadblocks`, and the turn
+scope and unresolved runs of `GET /api/apify` answer only what the caller's
+account may read. No shape changes; a caller no longer receives another
+account's records.
 
 - **Governance events.** An event of a chat reaches the chat's account, by the
   rule the session routes follow (`mayActOnSession`,
@@ -806,13 +807,23 @@ shape changes; a caller no longer receives another account's records.
   answers exactly as an unknown session: a turn scope with nothing spent and
   no unresolved run. The human-owner gate, the provider state, the policy and
   the account-wide and brain scopes are unchanged.
+- **Unresolved Apify runs.** Without `?session=&turn=`, `spend.unresolved`
+  lists only the runs of chats the caller may act on, by the same rule
+  (#5951). They are chosen before the list's cap of 50, so another account's
+  runs never crowd the caller's out. `day`, `brain_day` and `coverage` describe
+  the brain's one shared budget and still count every run; `?refresh=1` still
+  settles every open run.
 
 A chat ownership that cannot be read hides that chat's events and answers its
 `?session=` as unknown, with the WARN `mayActOnSession` logs; a run placement
-that cannot be read hides that episode; a host-owner check that fails hides
-host material from that request; a reader that cannot be built reads an empty
-report. A chat with no ownership record keeps the admission the session reads
-give it: every signed-in caller reads its events and its turns' spend.
+or audience that cannot be read hides that episode; a host-owner check that
+fails hides host material from that request; a reader that cannot be built
+reads an empty report. The last three are each recorded once per request
+as a WARN in the host log, naming the failed check (`governance.check`:
+`run_placement`, `run_audience`, `host_owner` or `reader`) and the failure's
+class (`error.class`), never a chat, a turn or a payload. A chat with no
+ownership record keeps the admission the session reads give it: every
+signed-in caller reads its events, its turns' spend and its unresolved runs.
 
 <a id="root-server-warning-additive-1638"></a>
 

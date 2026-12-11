@@ -38,7 +38,7 @@ interface ApifyRoutesDeps {
   /**
    * Whether `principalId`'s account may read chat `sessionId` (#5946): `mayActOnSession`, the rule every message and
    * HTTP route acting on a session asks (#5931, #5939). A turn's spend in another account's chat reads as an unknown
-   * session's.
+   * session's, and another account's chats' runs are left out of the unresolved list (#5951).
    */
   owns(sessionId: string, principalId: string): boolean;
   /** The brain whose governance policy holds the `apify` block (#3163). */
@@ -88,18 +88,35 @@ export function createApifyRoutes(deps: ApifyRoutesDeps): Hono<AppEnv> {
       (session !== undefined && (!SESSION.test(session) || !SESSION.test(turn!)))
     )
       return c.json({ error: "Name both session and turn, or neither." }, 400);
+    // Each chat's ownership is read once per request; one that cannot be read admits nothing (#5946).
+    const principalId = c.get("principal")!.id;
+    const chats = new Map<string, boolean>();
+    const owns = (sessionId: string): boolean => {
+      let owned = chats.get(sessionId);
+      if (owned === undefined) {
+        try {
+          owned = deps.owns(sessionId, principalId);
+        } catch {
+          owned = false;
+        }
+        chats.set(sessionId, owned);
+      }
+      return owned;
+    };
     // Another account's chat reads as an unknown session: no spend, and nothing of its runs (#5946).
     const scope =
       session === undefined
         ? undefined
-        : deps.owns(session, c.get("principal")!.id)
+        : owns(session)
           ? { session_id: session, turn_id: turn! }
           : NO_RUN;
     if (refresh && deps.reconcile) await deps.reconcile();
     const policy = readApifyPolicy(deps.brainPath, status, (deps.now ?? Date.now)());
     const account = status.pending_account?.id ?? status.account?.id ?? null;
+    // The unresolved runs are those of chats the caller may act on, chosen before the list's cap (#5951); the
+    // brain-wide figures describe one shared budget and count every run.
     const spend = deps.spend
-      ? readApifySpend(deps.spend, account, scope)
+      ? readApifySpend(deps.spend, account, scope, owns)
       : {
           ledger: "absent" as const,
           observed_at: new Date().toISOString(),

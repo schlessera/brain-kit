@@ -3300,6 +3300,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         hostOwner: googleOwner,
         viewer: (principal) => hostActivityViewer(host, principal),
         store: activity.store,
+        log: observability.logger("governance"),
       }),
     );
     app.route(

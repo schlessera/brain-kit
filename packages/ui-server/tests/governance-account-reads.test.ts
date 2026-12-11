@@ -20,9 +20,11 @@ import {
   createApifyRuns,
   openApifyLedger,
   type ApifyAuthority,
+  type ApifyLedger,
   type ApifyReservation,
 } from "@schlessera/brain-apify/internal";
 import { runActivityQuery } from "../src/activity/query";
+import { createActivityRuntime } from "../src/activity/runtime";
 import { createActivityStore, type ActivityStore } from "../src/activity/store";
 import type { AppEnv } from "../src/app-env";
 import { apifyLedgerPath } from "../src/config/env";
@@ -36,6 +38,7 @@ import {
 import * as eventsModule from "../src/governance/events";
 import { recordGovernanceEvent, type GovernanceEventPayload } from "../src/governance/events";
 import { principalAccount } from "../src/middleware/account-partition";
+import { createRecordingLoggerProvider, type LogReader } from "../src/observability";
 import { createApifyRoutes } from "../src/routes/apify";
 import { createGovernanceRoutes, type GovernanceRoutesDeps } from "../src/routes/governance";
 import { hostActivityViewer } from "../src/ws/activity-viewer";
@@ -123,10 +126,12 @@ const READS = {
 
 /**
  * The governance routes over the fixture's host and database, mounted as `createApp` mounts them; the caller names
- * itself by header. `overrides` replaces a rule, for a test of what a failing one does.
+ * itself by header. `overrides` replaces a rule, for a test of what a failing one does. `logs` holds what the routes
+ * recorded.
  */
 function governance(f: OwnershipFixture, overrides: Partial<GovernanceRoutesDeps> = {}) {
   const store = createActivityStore(f.db, { writer: "ithaca-seed" });
+  const logs = createRecordingLoggerProvider();
   const http = new Hono<AppEnv>();
   http.use("*", async (c, next) => {
     const id = c.req.header("x-odysseus-principal");
@@ -142,12 +147,39 @@ function governance(f: OwnershipFixture, overrides: Partial<GovernanceRoutesDeps
       hostOwner: (principal) => f.host.googleOwner?.(principal) === true,
       viewer: (principal) => hostActivityViewer(f.host, principal),
       store,
+      log: logs.getLogger("governance"),
       ...overrides,
     }),
   );
   const get = (principal: Principal, path: string) =>
     http.request(`/api${path}`, { headers: { "x-odysseus-principal": principal.id } });
-  return { store, get };
+  return { store, get, logs };
+}
+
+/** What each WARN recorded names: its attributes, in emit order. */
+const warned = (logs: LogReader) => logs.find({ severity: "WARN" }).map((log) => log.attributes);
+
+/** Every chat, turn and run id the fixtures name, and an event payload: none may reach a record. */
+const NEVER_RECORDED = [
+  SESSION,
+  LOOM,
+  HALL,
+  "voyage-1",
+  "loom-1",
+  "hall-1",
+  "harbour-1",
+  "ship-voyage",
+  "home-council",
+  "penelope-loom",
+  "mentor-counsel",
+  "argo-unplaced",
+  ".claude/settings.json",
+];
+
+/** Whether anything a record holds names a chat, a turn, a run or a payload. */
+function recordsNothingOfAChat(logs: LogReader, label: string) {
+  const text = JSON.stringify(logs.records());
+  for (const id of NEVER_RECORDED) expect(text.includes(id), `${label}_NAMES_NO_${id}`).toBe(false);
 }
 
 type Page = { events: { id: number; turnId: string }[]; nextAfter: number | null };
@@ -493,6 +525,127 @@ test("an unreadable run placement hides only its episode, and a reader that cann
   });
 });
 
+/**
+ * A check a governance read cannot make is recorded where the host's owner sees it (#5946, AGENTS.md's containment
+ * rule): one WARN per request, naming which check failed and the failure's class, and nothing of a chat, a turn or a
+ * payload.
+ */
+test("a host-owner check the events read cannot make is recorded once per request, with its class and no chat", async () => {
+  const f = await ownershipFixture(cleanups);
+  seedChats(f);
+  for (const [sessionId, turnId] of EVENTS) record(f, sessionId, turnId);
+  const { get, logs } = governance(f, {
+    hostOwner: () => {
+      throw new TypeError("the principal rows are unreadable");
+    },
+  });
+
+  // Three host-material events in one page: one record.
+  expect(
+    await turns(await get(f.home, "/governance/events")),
+    "UNREADABLE_HOST_OWNER_STILL_READS_OWN_CHAT",
+  ).toEqual(["voyage-1", "voyage-2", "voyage-3"]);
+  expect(warned(logs), "UNREADABLE_HOST_OWNER_RECORDED_ONCE_PER_REQUEST").toEqual([
+    { "governance.check": "host_owner", "error.class": "TypeError" },
+  ]);
+  // Each request records its own; one that meets no host material asks nothing and records nothing.
+  await get(f.penelope, "/governance/events");
+  expect(warned(logs).length, "UNREADABLE_HOST_OWNER_RECORDED_PER_REQUEST").toBe(2);
+  await get(f.home, `/governance/events?session=${SESSION}`);
+  expect(warned(logs).length, "NO_HOST_MATERIAL_NOTHING_RECORDED").toBe(2);
+  recordsNothingOfAChat(logs, "HOST_OWNER_RECORD");
+});
+
+test("a roadblock report records an unreadable placement or audience and an unbuilt reader once per request, with no chat or turn", async () => {
+  const f = await ownershipFixture(cleanups);
+  const { store, get, logs } = governance(f);
+  seedRoadblocks(f, store);
+  const query = "/governance/roadblocks?hoursBack=2160&remedy=all&limit=100";
+  const hostMaterial = ["argo:no record names the turn", "harbour:the writer gate stuck"];
+
+  // Two placements fail in one report: one record.
+  const place = store.runPrincipal!.bind(store);
+  const read = spyOn(store, "runPrincipal").mockImplementation((runId) => {
+    if (runId === "ship-voyage" || runId === "home-council")
+      throw new RangeError("the voyage's runs are unreadable");
+    return place(runId);
+  });
+  cleanups.push(() => read.mockRestore());
+  expect(
+    counted(await (await get(f.home, query)).json()).signatures,
+    "UNREADABLE_PLACEMENTS_HIDE_ONLY_THEIR_EPISODES",
+  ).toEqual(hostMaterial);
+  expect(warned(logs), "UNREADABLE_PLACEMENT_RECORDED_ONCE_PER_REQUEST").toEqual([
+    { "governance.check": "run_placement", "error.class": "RangeError" },
+  ]);
+  recordsNothingOfAChat(logs, "PLACEMENT_RECORD");
+  read.mockRestore();
+
+  // The account rule every placed run is read by fails: one record.
+  logs.clear();
+  const audience = spyOn(f.host, "audience").mockImplementation(() => () => {
+    throw new SyntaxError("the account rows are unreadable");
+  });
+  cleanups.push(() => audience.mockRestore());
+  expect(
+    counted(await (await get(f.home, query)).json()).signatures,
+    "UNREADABLE_AUDIENCE_HIDES_ONLY_PLACED_EPISODES",
+  ).toEqual(hostMaterial);
+  expect(warned(logs), "UNREADABLE_AUDIENCE_RECORDED_ONCE_PER_REQUEST").toEqual([
+    { "governance.check": "run_audience", "error.class": "SyntaxError" },
+  ]);
+  recordsNothingOfAChat(logs, "AUDIENCE_RECORD");
+  audience.mockRestore();
+
+  // A reader that cannot be built: one record, and an empty report.
+  const unbuilt = governance(f, {
+    viewer: () => {
+      throw new EvalError("the host cannot say who reads");
+    },
+  });
+  expect(
+    counted(await (await unbuilt.get(f.home, query)).json()).episodes,
+    "UNBUILT_READER_STILL_EMPTY",
+  ).toBe(0);
+  expect(warned(unbuilt.logs), "UNBUILT_READER_RECORDED").toEqual([
+    { "governance.check": "reader", "error.class": "EvalError" },
+  ]);
+  recordsNothingOfAChat(unbuilt.logs, "READER_RECORD");
+
+  // A report whose every check reads records nothing.
+  logs.clear();
+  await get(f.home, query);
+  expect(warned(logs), "READABLE_REPORT_RECORDS_NOTHING").toEqual([]);
+});
+
+test("query_activity records an unreadable run placement once per call, in the Activity runtime's log", async () => {
+  const f = await ownershipFixture(cleanups);
+  const logs = createRecordingLoggerProvider();
+  const runtime = createActivityRuntime(f.db, { log: logs.getLogger("activity") });
+  cleanups.push(() => runtime.close());
+  seedRoadblocks(f, createActivityStore(f.db, { writer: "ithaca-seed" }));
+  const place = runtime.store.runPrincipal!.bind(runtime.store);
+  const read = spyOn(runtime.store, "runPrincipal").mockImplementation((runId) => {
+    if (runId === "ship-voyage" || runId === "home-council")
+      throw new RangeError("the voyage's runs are unreadable");
+    return place(runId);
+  });
+  cleanups.push(() => read.mockRestore());
+
+  const report = runtime.query(
+    { scope: "roadblocks", ...ROADBLOCK_QUERY },
+    { principalId: f.home.id, viewer: (principal) => hostActivityViewer(f.host, principal) },
+  ) as Parameters<typeof counted>[0];
+  expect(
+    counted(report).signatures,
+    "QUERY_ACTIVITY_UNREADABLE_PLACEMENTS_HIDE_ONLY_THEIR_EPISODES",
+  ).toEqual(["argo:no record names the turn", "harbour:the writer gate stuck"]);
+  expect(warned(logs), "QUERY_ACTIVITY_UNREADABLE_PLACEMENT_RECORDED_ONCE").toEqual([
+    { "governance.check": "run_placement", "error.class": "RangeError" },
+  ]);
+  recordsNothingOfAChat(logs, "QUERY_ACTIVITY_RECORD");
+});
+
 const NOW = Date.parse("2026-07-12T09:00:00Z");
 const BRAIN = "ithaca-brain";
 /** Room for every reservation below. */
@@ -540,10 +693,16 @@ const reservation = (
 });
 
 /**
- * The Apify routes over the fixture's host and database, with a real ledger holding one run of the voyage's turn and
- * one of the loom's, read through the real coverage. The human-owner gate is `createApp`'s.
+ * The Apify routes over the fixture's host and database, with a real ledger read through the real coverage. `seed`
+ * reserves its runs; by default one of the voyage's turn and one of the loom's. The human-owner gate is `createApp`'s.
  */
-function apify(f: OwnershipFixture) {
+function apify(
+  f: OwnershipFixture,
+  seed: (ledger: ApifyLedger) => void = (ledger) => {
+    ledger.reserve(reservation(SESSION, "voyage-turn", "d1", 1_250_000), WIDE, NOW, 32);
+    ledger.reserve(reservation(LOOM, "loom-turn", "d2", 500_000), WIDE, NOW, 32);
+  },
+) {
   const root = mkdtempSync(join(tmpdir(), "apify-spend-ownership-"));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
   const brainPath = join(root, "brain");
@@ -551,8 +710,7 @@ function apify(f: OwnershipFixture) {
   const ledgerPath = join(root, "ledger.sqlite");
   const ledger = openApifyLedger(ledgerPath);
   cleanups.push(() => ledger.close());
-  ledger.reserve(reservation(SESSION, "voyage-turn", "d1", 1_250_000), WIDE, NOW, 32);
-  ledger.reserve(reservation(LOOM, "loom-turn", "d2", 500_000), WIDE, NOW, 32);
+  seed(ledger);
   const runs = createApifyRuns({
     authority: {} as never,
     consent: {} as never,
@@ -657,6 +815,85 @@ test("another account's turn spend in GET /api/apify reads as an unknown session
     (await get(f.mentor, `/apify?session=${HALL}&turn=hall-turn`)).status,
     "MENTOR_STILL_REFUSED",
   ).toBe(403);
+});
+
+/** What `GET /api/apify` lists as unresolved: each run's chat and turn, in list order. */
+async function unresolved(response: Response): Promise<string[][]> {
+  expect(response.status, "SPEND_READ_STATUS").toBe(200);
+  return ((await response.json()) as SpendRead).spend.unresolved.map((run) => [
+    run.session_id,
+    run.turn_id,
+  ]);
+}
+
+/**
+ * Without `?session=&turn=`, the unresolved runs are those of chats the caller may act on (#5951), by the rule the
+ * turn scope asks (`mayActOnSession`). The brain-wide figures describe one shared budget and stay whole.
+ */
+test("GET /api/apify lists only the unresolved runs of chats the caller may act on, and the brain-wide figures stay whole", async () => {
+  const f = await ownershipFixture(cleanups);
+  seedChats(f);
+  const get = apify(f, (ledger) => {
+    ledger.reserve(reservation(HALL, "hall-turn", "d0", 250_000), WIDE, NOW - 2, 32);
+    ledger.reserve(reservation(SESSION, "voyage-turn", "d1", 1_250_000), WIDE, NOW - 1, 32);
+    ledger.reserve(reservation(LOOM, "loom-turn", "d2", 500_000), WIDE, NOW, 32);
+  });
+
+  expect(
+    await unresolved(await get(f.penelope, "/apify")),
+    "PROXY_USER_LISTS_ONLY_OWN_ACCOUNT_RUNS",
+  ).toEqual([[LOOM, "loom-turn"]]);
+  for (const [label, login] of [
+    ["SHIP", f.ship],
+    ["HOME", f.home],
+  ] as const)
+    expect(
+      await unresolved(await get(login, "/apify")),
+      `${label}_LISTS_ONLY_OWN_ACCOUNT_RUNS`,
+    ).toEqual([[SESSION, "voyage-turn"]]);
+
+  const figures = async (caller: Principal) => {
+    const { spend } = (await (await get(caller, "/apify")).json()) as {
+      spend: Record<string, unknown>;
+    };
+    return { coverage: spend.coverage, day: spend.day, brain_day: spend.brain_day };
+  };
+  const whole = await figures(f.home);
+  expect(whole.brain_day, "BRAIN_DAY_COUNTS_EVERY_RUN").toMatchObject({ runs: 3 });
+  expect(await figures(f.penelope), "PROXY_USER_READS_THE_WHOLE_BUDGET").toEqual(whole);
+});
+
+test("the caller's own unresolved runs are listed behind more than 50 of another account's", async () => {
+  const f = await ownershipFixture(cleanups);
+  seedChats(f);
+  const many = {
+    ...WIDE,
+    session_micro: 1e9,
+    day_micro: 1e9,
+    brain_day_micro: 1e9,
+    max_concurrent_runs: 100,
+  };
+  const get = apify(f, (ledger) => {
+    // Mentor's chat started 60 runs before Odysseus's and Penelope's.
+    for (let n = 0; n < 60; n++)
+      ledger.reserve(
+        reservation(HALL, `hall-gale-${n}`, `gale-${n}`, 100_000),
+        many,
+        NOW - 1_000 + n,
+        32,
+      );
+    ledger.reserve(reservation(SESSION, "voyage-turn", "d1", 1_250_000), many, NOW - 1, 32);
+    ledger.reserve(reservation(LOOM, "loom-turn", "d2", 500_000), many, NOW, 32);
+  });
+
+  expect(
+    await unresolved(await get(f.penelope, "/apify")),
+    "PROXY_USER_OWN_RUN_LISTED_BEHIND_60_FOREIGN",
+  ).toEqual([[LOOM, "loom-turn"]]);
+  expect(
+    await unresolved(await get(f.home, "/apify")),
+    "SECOND_LOGIN_OWN_RUN_LISTED_BEHIND_60_FOREIGN",
+  ).toEqual([[SESSION, "voyage-turn"]]);
 });
 
 /**
@@ -785,6 +1022,25 @@ test("createApp answers governance reads by the caller's account", async () => {
     "harbour:the writer gate stuck",
     "odysseus:the bow will not string",
   ]);
+
+  // The composition root hands the governance routes a log: a check they cannot make is recorded there.
+  const audience = spyOn(t.app.wsHost, "audience").mockImplementation(() => () => {
+    throw new RangeError("the account rows are unreadable");
+  });
+  try {
+    expect(
+      await signatures(home!.id),
+      "APP_UNREADABLE_AUDIENCE_HIDES_ONLY_PLACED_EPISODES",
+    ).toEqual(["harbour:the writer gate stuck"]);
+  } finally {
+    audience.mockRestore();
+  }
+  expect(
+    t.observability.logs
+      .find({ scope: "governance", severity: "WARN" })
+      .map((log) => log.attributes),
+    "APP_UNREADABLE_AUDIENCE_RECORDED",
+  ).toEqual([{ "governance.check": "run_audience", "error.class": "RangeError" }]);
 });
 
 /**
@@ -850,4 +1106,13 @@ test("createApp answers another account's turn spend as an unknown session's und
     liability_usd: 1.25,
     runs: 1,
   });
+
+  // Without a turn, the unresolved runs are the caller's account's only (#5951).
+  expect(
+    await unresolved(await get("penelope", "/apify")),
+    "APP_PROXY_USER_LISTS_NO_FOREIGN_RUN",
+  ).toEqual([]);
+  expect(await unresolved(await get("odysseus", "/apify")), "APP_OWNER_LISTS_ITS_RUN").toEqual([
+    [SESSION, "voyage-turn"],
+  ]);
 });

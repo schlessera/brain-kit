@@ -219,11 +219,16 @@ export interface ApifySpendSource {
   now?: () => number;
 }
 
-/** This brain's Apify spend from its ledger. A missing ledger is `absent`; a failed read is `unavailable`, never zero. */
+/**
+ * This brain's Apify spend from its ledger. A missing ledger is `absent`; a failed read is `unavailable`, never zero.
+ * With `readable`, `unresolved` lists only the runs of the chats it admits, chosen before the list's cap, so another
+ * account's runs never crowd the reader's out (#5951); the brain-wide figures still count every run.
+ */
 export function readApifySpend(
   source: ApifySpendSource,
   account_id: string | null,
   scope?: { session_id: string; turn_id: string },
+  readable?: (session_id: string) => boolean,
 ): ApifySpendRead {
   const observed_at = new Date((source.now ?? Date.now)()).toISOString();
   if (!existsSync(source.ledgerPath))
@@ -248,7 +253,9 @@ export function readApifySpend(
       .ledger()
       .unsettled(source.brain_id)
       .filter(
-        (row) => !scope || (row.turn_id === scope.turn_id && row.session_id === scope.session_id),
+        (row) =>
+          (!scope || (row.turn_id === scope.turn_id && row.session_id === scope.session_id)) &&
+          (!readable || readable(row.session_id)),
       );
     const unresolved: ApifyUnresolvedRunRead[] = rows.slice(0, 50).map((row) => ({
       key: createHash("sha256").update(row.handle).digest("hex").slice(0, 16),

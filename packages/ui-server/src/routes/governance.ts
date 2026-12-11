@@ -1,9 +1,11 @@
 import { Hono } from "hono";
 import type { Database } from "bun:sqlite";
+import type { Logger } from "@opentelemetry/api-logs";
 
 import type { ActivityViewer, HostOwner, RunPrincipal } from "../activity/audience.js";
 import {
   queryRoadblockReport,
+  recordUnreadableCheck,
   roadblockEpisodesVisibleTo,
   ROADBLOCK_REPORT_QUERY,
 } from "../governance/roadblock-report.js";
@@ -39,13 +41,19 @@ export interface GovernanceRoutesDeps {
   viewer(principal: Principal): ActivityViewer;
   /** The Activity record, which places a turn's run with the principal that started it. */
   store: { runPrincipal?(runId: string): RunPrincipal };
+  /**
+   * The host log, where a check these reads cannot make is recorded once per request, by which check and the
+   * failure's class (`recordUnreadableCheck`).
+   */
+  log: Logger;
 }
 
-/** Whether `read` admits, with a read that throws admitting nothing (#5946). */
-function admits(read: () => boolean): boolean {
+/** Whether `read` admits, with a read that throws admitting nothing (#5946) and handing its error to `failed`. */
+function admits(read: () => boolean, failed?: (error: unknown) => void): boolean {
   try {
     return read();
-  } catch {
+  } catch (error) {
+    failed?.(error);
     return false;
   }
 }
@@ -61,10 +69,13 @@ function admits(read: () => boolean): boolean {
  * event, before the page's limit. `?session=` naming a chat the caller may not
  * read is answered exactly as an id the host does not know. A roadblock
  * episode is counted only when the caller may read its turn's run, as the
- * caller's `query_activity` counts it (`roadblockEpisodesVisibleTo`).
+ * caller's `query_activity` counts it (`roadblockEpisodesVisibleTo`). A
+ * host-owner check, a reader, or a run's placement or audience that cannot be
+ * read leaves out what it decides, and the request records it once in
+ * `deps.log`.
  */
 export function createGovernanceRoutes(deps: GovernanceRoutesDeps): Hono<AppEnv> {
-  const { db } = deps;
+  const { db, log } = deps;
   return new Hono<AppEnv>()
     .get("/governance/roadblocks", (c) => {
       const input: Record<string, number | string> = {};
@@ -94,9 +105,9 @@ export function createGovernanceRoutes(deps: GovernanceRoutesDeps): Hono<AppEnv>
       let visible: (turnId: string | null) => boolean = () => false;
       if (principal)
         try {
-          visible = roadblockEpisodesVisibleTo(deps.viewer(principal), deps.store);
-        } catch {
-          // Nothing is visible.
+          visible = roadblockEpisodesVisibleTo(deps.viewer(principal), deps.store, log);
+        } catch (error) {
+          recordUnreadableCheck(log, "reader", error);
         }
       try {
         c.header("Cache-Control", "no-store");
@@ -153,7 +164,11 @@ export function createGovernanceRoutes(deps: GovernanceRoutesDeps): Hono<AppEnv>
       let hostMaterial: boolean | undefined;
       const visible = (session: string | null): boolean => {
         if (!principal) return false;
-        if (session === null) return (hostMaterial ??= admits(() => deps.hostOwner(principal)));
+        if (session === null)
+          return (hostMaterial ??= admits(
+            () => deps.hostOwner(principal),
+            (error) => recordUnreadableCheck(log, "host_owner", error),
+          ));
         let owned = chats.get(session);
         if (owned === undefined) {
           owned = admits(() => deps.owns(session, principal.id));
