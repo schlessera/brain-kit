@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import { expectRejection } from "./helpers/expect-rejection.js";
+import { expectRejection, rejection } from "./helpers/expect-rejection.js";
 import { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -129,6 +129,39 @@ test("writes reach the database in submission order across channels, and refusal
       "Penelope waits",
     )) as Error & { reason?: string };
     expect(refusal.reason, "WRITE_WORKER_REFUSAL_FIELDS").toBe("odysseus_refused");
+  } finally {
+    await f.close();
+  }
+});
+
+test("a refusal SQLite raises in the worker crosses as SQLiteError with its code, and every other error keeps the class it crossed with before (#5612 item 89)", async () => {
+  const f = fixture();
+  try {
+    expect(f.writer.offloop, "WRITE_WORKER_THREAD_CONTROL").toBe(true);
+    const voyage = f.writer.channel(probe, { table: "odysseus_log" });
+    const crossed = async (kind: "sqlite" | "renamed" | "own_class") => {
+      const error = (await rejection(voyage.call("refuseAs", kind))) as Error & {
+        code?: unknown;
+        errno?: unknown;
+      };
+      return { name: error.name, message: error.message, code: error.code, errno: error.errno };
+    };
+    // Bun's SQLiteError is built by a constructor named `Error`: the worker names it by Bun's own test.
+    expect(await crossed("sqlite"), "WRITE_WORKER_SQLITE_REFUSAL_CROSSES_AS_SQLITE_ERROR").toEqual({
+      name: "SQLiteError",
+      message: "NOT NULL constraint failed: odysseus_log.label",
+      code: "SQLITE_CONSTRAINT_NOTNULL",
+      errno: 1299,
+    });
+    // Only that class changed: an `Error` renamed by its field still crosses as `Error`, an own class by its own name.
+    expect(
+      [
+        (await crossed("renamed")).name,
+        (await crossed("own_class")).name,
+        ((await rejection(voyage.call("refuse", "Penelope waits"))) as Error).name,
+      ],
+      "WRITE_WORKER_OTHER_ERROR_CLASSES_UNCHANGED",
+    ).toEqual(["Error", "CirceError", "Error"]);
   } finally {
     await f.close();
   }
