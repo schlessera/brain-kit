@@ -1176,6 +1176,103 @@ describe("google token: the session", () => {
     expect(google.calls, "ONE_REFRESH_IN_ALL").toHaveLength(1);
   });
 
+  test("google: a caller bound to the connection it was admitted under gets no token once the file holds another, cached or refreshed, and nothing is refreshed for it (#5340)", async () => {
+    const dir = home();
+    await writeGoogleTokenFile(dir, record(), KEY);
+    const google = endpoint(granted("ya29.odysseus"), granted("ya29.odysseus-returned"));
+    const { tokens } = session(dir, google);
+    const admitted = record();
+    const checked: string[] = [];
+    // The caller's admission: the account and the connection it was admitted under.
+    const bound = (held: GoogleTokenRecord) => {
+      checked.push(`${held.account.subject} ${held.connectedAt}`);
+      return (
+        held.account.subject === admitted.account.subject &&
+        held.connectedAt === admitted.connectedAt
+      );
+    };
+    expect(
+      await tokens.accessToken(undefined, undefined, undefined, bound),
+      "BOUND_TOKEN_ISSUED",
+    ).toBe("ya29.odysseus");
+    // Checked on the load before the refresh, and on the load after it.
+    expect(checked, "BOUND_CHECKED_ON_EACH_LOAD").toEqual([
+      `${admitted.account.subject} ${admitted.connectedAt}`,
+      `${admitted.account.subject} ${admitted.connectedAt}`,
+    ]);
+    // The same email connected again under another account: same grant, another subject.
+    await writeGoogleTokenFile(
+      dir,
+      record({
+        account: { email: "odysseus@example.com", subject: "110248495921238986499" },
+        connectedAt: "2026-07-12T10:00:00.000Z",
+      }),
+      KEY,
+    );
+    expect(
+      await reasonOf(tokens.accessToken(undefined, undefined, undefined, bound)),
+      "BOUND_OTHER_CONNECTION_REFUSED",
+    ).toBe("connection_changed");
+    expect(
+      await reasonOf(tokens.onInvalidToken(undefined, undefined, bound)),
+      "BOUND_REJECTION_ON_OTHER_CONNECTION_REFUSED",
+    ).toBe("connection_changed");
+    expect(google.calls, "BOUND_REFUSAL_REFRESHES_NOTHING").toHaveLength(1);
+    // A check that cannot answer refuses too.
+    const unanswered = () => {
+      throw new Error("the marker could not be read");
+    };
+    expect(
+      await reasonOf(tokens.accessToken(undefined, undefined, undefined, unanswered)),
+      "BOUND_CHECK_THAT_THROWS_REFUSES",
+    ).toBe("connection_changed");
+    // A caller admitted under the connection the file holds now is served.
+    expect(await tokens.accessToken(), "NEW_CONNECTION_SERVED").toBe("ya29.odysseus-returned");
+    // A cached token is not handed out either once its caller's connection is gone.
+    let current = true;
+    expect(
+      await tokens.accessToken(undefined, undefined, undefined, () => current),
+      "BOUND_CACHED_TOKEN_ISSUED",
+    ).toBe("ya29.odysseus-returned");
+    current = false;
+    expect(
+      await reasonOf(tokens.accessToken(undefined, undefined, undefined, () => current)),
+      "BOUND_CACHED_TOKEN_REFUSED",
+    ).toBe("connection_changed");
+    expect(google.calls, "BOUND_CACHED_REFUSAL_REFRESHES_NOTHING").toHaveLength(2);
+  });
+
+  test("google: a bound caller whose connection changes while its refresh runs gets no token from it, and the refreshed token serves its own connection (#5340)", async () => {
+    const dir = home();
+    await writeGoogleTokenFile(dir, record(), KEY);
+    const answer = Promise.withResolvers<void>();
+    const google = endpoint(async () => {
+      await answer.promise;
+      return granted("ya29.odysseus")();
+    });
+    const { tokens } = session(dir, google);
+    const named: string[] = [];
+    let current = true;
+    const pending = tokens.accessToken(
+      undefined,
+      undefined,
+      (held) => named.push(held.connectedAt),
+      () => current,
+    );
+    await untilCount(() => google.calls.length, 1);
+    // The caller's connection is gone by the time the refresh returns (the file itself is unchanged).
+    current = false;
+    answer.resolve();
+    expect(await reasonOf(pending), "BOUND_CHANGED_DURING_REFRESH_REFUSED").toBe(
+      "connection_changed",
+    );
+    expect(named, "BOUND_CHANGED_DURING_REFRESH_NAMES_NOTHING").toEqual([]);
+    expect(await tokens.accessToken(), "REFRESHED_TOKEN_SERVES_ITS_CONNECTION").toBe(
+      "ya29.odysseus",
+    );
+    expect(google.calls, "ONE_REFRESH_FOR_BOTH").toHaveLength(1);
+  });
+
   test("google: a revocation clears when the file holds a new grant; the same grant, rewritten, stays revoked without a fetch", async () => {
     const dir = home();
     await writeGoogleTokenFile(dir, record(), KEY);

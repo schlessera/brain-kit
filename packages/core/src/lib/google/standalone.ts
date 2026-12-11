@@ -360,6 +360,12 @@ const connectionOf = (record: GoogleTokenRecord) =>
     record.account.subject ?? null,
     record.connectedAt,
   ]);
+/**
+ * A token session's `bound` for a command admitted under `connection` (#5340): a token goes out only while the token
+ * file holds that connection, so a reconnect since the command's admission refuses `connection_changed`.
+ */
+const sameConnection = (connection: string) => (record: GoogleTokenRecord) =>
+  connectionOf(record) === connection;
 
 /**
  * Disconnect's purge of the account's standalone inverses (#5128), every one when the account is unknown, under
@@ -701,12 +707,14 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
           "This Google account was connected without Gmail write access; nothing was sent. Run brain google connect --write to grant it.",
         );
       const account = data.account.email.toLowerCase();
+      // The check under the lock below covers the wait for the lock; this covers every token after it (#5340).
+      const admitted = sameConnection(connection);
       const client = createGoogleMcpClient({
         account: policy.account!,
         server: "gmail",
         fetch: options.fetch,
-        accessToken: (signal) => session.accessToken(signal),
-        onInvalidToken: (signal) => session.onInvalidToken(signal),
+        accessToken: (signal) => session.accessToken(signal, undefined, undefined, admitted),
+        onInvalidToken: (signal) => session.onInvalidToken(signal, undefined, admitted),
         approve: googleApproval(options.terminal === undefined ? googleTerminal : options.terminal),
       });
       let release: (() => void) | undefined,
@@ -1331,19 +1339,22 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
                   message: "This call needs an approval surface.",
                 },
         };
-      const { data } = await inspect();
-      if (data.state !== "available")
+      const { data, record } = await inspect();
+      if (data.state !== "available" || !record)
         return refusal(
           operation,
-          data.reason!,
+          data.reason ?? "token_missing",
           "The Google credential is unavailable. Run brain google status for the reason.",
         );
+      // Every request runs with a token of the connection this read was admitted under, a search's hit reads
+      // included: a reconnect since refuses the read `connection_changed`, before any request to Google (#5340).
+      const admitted = sameConnection(connectionOf(record));
       const transport = createGoogleMcpClient({
         account: policy.account!,
         server: "gmail",
         fetch: options.fetch,
-        accessToken: (signal) => session.accessToken(signal),
-        onInvalidToken: (signal) => session.onInvalidToken(signal),
+        accessToken: (signal) => session.accessToken(signal, undefined, undefined, admitted),
+        onInvalidToken: (signal) => session.onInvalidToken(signal, undefined, admitted),
         approve: googleApproval(options.terminal === undefined ? googleTerminal : options.terminal),
       });
       const reads = createGmailReads();
