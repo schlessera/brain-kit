@@ -883,6 +883,51 @@ test("google startup cleanup failure restricts writes until a retry restores rea
   }
 }, 30_000);
 
+test("google startup whose lease cannot be written keeps writes unready and settles nothing until a retry writes it (#5604)", async () => {
+  let failing = true;
+  const steps: string[] = [];
+  const startup = await initializeGoogleWrites(
+    {
+      clearSendLocksAtHostStart: async () => {
+        steps.push("locks");
+      },
+      pruneExpiredInverses: async () => 0,
+      settleInterruptedInversesAtHostStart: async () => {
+        steps.push("settle");
+        return { settled: 0, unreadable: [] };
+      },
+    } as unknown as Parameters<typeof initializeGoogleWrites>[0],
+    () => {},
+    async () => {
+      steps.push("allowances");
+    },
+    {
+      lease: {
+        hostEpoch: "ithaca-epoch",
+        acquire: async () => {
+          if (failing) throw new Error("lease table locked");
+        },
+        renew: async () => null,
+        release: async () => {},
+      },
+    },
+  );
+  try {
+    expect(startup.ready(), "GOOGLE_STARTUP_UNLEASED_RESTRICTS").toBe(false);
+    expect(steps, "GOOGLE_STARTUP_UNLEASED_SETTLES_NOTHING").toEqual([]);
+    failing = false;
+    const until = Date.now() + watchdogMs(10_000);
+    while (!startup.ready()) {
+      if (Date.now() > until)
+        throw new Error("GOOGLE_STARTUP_LEASED_READY: writes never became ready again");
+      await Bun.sleep(20);
+    }
+    expect(steps, "GOOGLE_STARTUP_LEASED_SETTLES").toEqual(["allowances", "locks", "settle"]);
+  } finally {
+    await startup.close();
+  }
+}, 30_000);
+
 test("google write records a changed message only into its own prepared modify inverse, after a dispatch and while the call runs (#5520)", async () => {
   const f = fixture("allow");
   const message = GOOGLE_CARD.payload.message_ids[0]!;

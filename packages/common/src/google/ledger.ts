@@ -173,10 +173,12 @@ export interface GoogleLedger {
    * with (#5577). Nothing is run again. An expired one is settled too, before
    * `prepareStandalone` removes the expired inverses, which keeps it (#5577).
    * A row whose record is unreadable becomes unknown with its record kept as
-   * stored, and stops no other row (#5592). Returns how many settled, and
-   * the ids of the unreadable ones.
+   * stored, and stops no other row (#5592); why and when it was set aside stay
+   * beside it (`set_aside_reason` `write_record_unreadable`, `set_aside_at`
+   * `now`, #5604), and a later settlement, which skips it, keeps both.
+   * Returns how many settled, and the ids of the unreadable ones.
    */
-  settleInterruptedStandalone(): { settled: number; unreadable: string[] };
+  settleInterruptedStandalone(now?: number): { settled: number; unreadable: string[] };
   list(brainId: string, principalId?: string): GoogleApproval[];
   approvals(scope: GoogleApprovalScope): GoogleApproval[];
   remember(
@@ -246,6 +248,24 @@ export function googleLedgerPath(path: string, brainRoot: string): string {
   return canonical;
 }
 
+/**
+ * Adds the set-aside columns (#5604) to a standalone store made before them: `CREATE TABLE IF NOT EXISTS` keeps
+ * an older table as it is. Such a table holds no set-aside row, so it needs no paired check.
+ */
+function withSetAsideColumns(db: Database): void {
+  const columns = new Set(
+    db
+      .query<{ name: string }, []>("SELECT name FROM pragma_table_info('standalone_inverses')")
+      .all()
+      .map((column) => column.name),
+  );
+  if (!columns.size) return;
+  if (!columns.has("set_aside_reason"))
+    db.exec("ALTER TABLE standalone_inverses ADD COLUMN set_aside_reason TEXT");
+  if (!columns.has("set_aside_at"))
+    db.exec("ALTER TABLE standalone_inverses ADD COLUMN set_aside_at INTEGER");
+}
+
 /** Reopen per operation: deletion/replacement must never retain an unlinked approval database.
  * Reads of a missing file are empty and do not create state. Only a grant creates it. */
 export function openGoogleLedger(path: string): GoogleLedger {
@@ -301,7 +321,9 @@ export function openGoogleLedger(path: string): GoogleLedger {
           created_at INTEGER NOT NULL, cause TEXT, PRIMARY KEY(account_identity,digest));
         CREATE TABLE IF NOT EXISTS standalone_inverses (
           id TEXT PRIMARY KEY, brain_id TEXT NOT NULL, account_identity TEXT NOT NULL, operation TEXT NOT NULL,
-          state TEXT NOT NULL, inverse_json TEXT NOT NULL, precondition_json TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);`);
+          state TEXT NOT NULL, inverse_json TEXT NOT NULL, precondition_json TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL,
+          set_aside_reason TEXT, set_aside_at INTEGER, CHECK ((set_aside_reason IS NULL) = (set_aside_at IS NULL)));`);
+      if (create) withSetAsideColumns(db);
       return work(db);
     } finally {
       db.close();
@@ -395,7 +417,8 @@ export function openGoogleLedger(path: string): GoogleLedger {
             db.query(
               "DELETE FROM standalone_inverses WHERE expires_at<=? AND state<>'unknown'",
             ).run(inverse.created_at);
-            db.query("INSERT INTO standalone_inverses VALUES(?,?,?,?,'prepared',?,?,?,?)").run(
+            db.query(`INSERT INTO standalone_inverses (id,brain_id,account_identity,operation,state,inverse_json,
+              precondition_json,created_at,expires_at) VALUES(?,?,?,?,'prepared',?,?,?,?)`).run(
               inverse.id,
               inverse.brain_id,
               inverse.account_identity,
@@ -536,10 +559,11 @@ export function openGoogleLedger(path: string): GoogleLedger {
       );
       if (!recorded) throw new Error("Standalone inverse store is missing");
     },
-    settleInterruptedStandalone: () =>
+    settleInterruptedStandalone: (now = Date.now()) =>
       use(false, { settled: 0, unreadable: [] }, (db) =>
         db
           .transaction(() => {
+            z.number().int().nonnegative().parse(now);
             // A ledger that never held a standalone write has nothing to settle.
             if (
               !db
@@ -561,8 +585,13 @@ export function openGoogleLedger(path: string): GoogleLedger {
                 row.operation,
                 row.inverse_json,
               );
-              if (unread) unreadable.push(row.id);
-              if (inverse)
+              if (unread) {
+                unreadable.push(row.id);
+                withSetAsideColumns(db);
+                db.query(
+                  "UPDATE standalone_inverses SET state='unknown', set_aside_reason='write_record_unreadable', set_aside_at=? WHERE id=? AND state='prepared'",
+                ).run(now, row.id);
+              } else if (inverse)
                 db.query(
                   "UPDATE standalone_inverses SET state='unknown', inverse_json=? WHERE id=? AND state='prepared'",
                 ).run(JSON.stringify(inverse), row.id);

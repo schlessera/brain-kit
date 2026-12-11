@@ -540,6 +540,8 @@ export async function preparePiHostInference(options: {
   environment: Readonly<Record<string, string | undefined>>;
   signal?: AbortSignal;
   received?: Parameters<typeof startInferenceRelay>[0]["received"];
+  /** Every request the relay forwards or refuses (#5612 item 25), with the host's cause of a refusal. */
+  observe?: Parameters<typeof startInferenceRelay>[0]["observe"];
 }): Promise<PiHostInference> {
   const { provider, agentDir } = options;
   const brain = realpathSync(options.brainPath);
@@ -648,6 +650,7 @@ export async function preparePiHostInference(options: {
       routes,
       egress: options.egress,
       received: options.received,
+      ...(options.observe ? { observe: options.observe } : {}),
       publicHeader: publicHeaders(configured),
       ...(options.recipientOrigin !== undefined
         ? { recipientOrigin: options.recipientOrigin }
@@ -757,6 +760,8 @@ export function piWebModelAccess(options: {
   /** The turn's own relay, from the configuration snapshot it started with: the recipient the host named. */
   primary: Pick<PiHostInference, "origin" | "billing">;
   environment: Readonly<Record<string, string | undefined>>;
+  /** Each request's outcome on the lent model's relay, as the turn's own relay reports them (#5612 review F6). */
+  observe?: Parameters<typeof preparePiHostInference>[0]["observe"];
 }): import("@schlessera/brain-ui-sdk/tool-contracts").WebModelAccess {
   const { primary, ...relayed } = options;
   return {

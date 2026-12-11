@@ -456,9 +456,10 @@ async function runShard(shardScenarios: readonly string[], outFile: string) {
         { gmail: { record: scenario === "gmail_named", retained } },
       );
       try {
-        for (turnIndex = 0; turnIndex < 3; turnIndex++) {
+        // #5612 item 32: the retained scenario resumes once more after its refused turn.
+        for (turnIndex = 0; turnIndex < (retained ? 4 : 3); turnIndex++) {
           turnOpen = true;
-          // #5612 item 18: the owner withdraws the confirmation before each later turn; the last runs unattended.
+          // #5612 item 18: the owner withdraws the confirmation before each later turn; turn 2 runs unattended.
           if (retained && turnIndex > 0) gmailHost.withdrawConfirmations();
           if (retained && turnIndex === 2) {
             gmailHost.unattended();
@@ -467,6 +468,9 @@ async function runShard(shardScenarios: readonly string[], outFile: string) {
               { formFactor: "tablet", viewportWidth: 800, camera: true },
               capture.sessions.at(-1),
             );
+            capture.refusedConfirmations = gmailHost.gmail().confirmations;
+            // #5612 item 32: the owner's client returns for the turn that resumes after the refusal.
+            gmailHost.attended();
             continue;
           }
           capture.sessions.push(

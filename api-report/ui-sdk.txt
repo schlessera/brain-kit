@@ -3822,6 +3822,7 @@ export "./server" (./src/server/index.ts)
   handleShowBlock
   handleTurnTemp
   handleWebTool
+  hostRefusalMessage
   hostStopFromOutcomeDetail
   hostStopOutcomeDetail
   isBillingMode
@@ -13874,6 +13875,7 @@ signatures (every public export and the types it is made of)
             store: string;
             outcome: "purged" | "failed";
         }>;
+        unrecordedWrites: number;
         chats: {
             deleted: string[];
             kept: Array<{
@@ -13897,6 +13899,7 @@ signatures (every public export and the types it is made of)
         url: string;
         state: GoogleEndpointState;
         reason: string | null;
+        missingTools: string[] | null;
         checkedAt: string | null;
     }
   GoogleEndpointState (packages/ui-sdk/src/google-settings.ts)
@@ -13964,6 +13967,7 @@ signatures (every public export and the types it is made of)
             phase: "started" | "ended" | null;
             cause: "revocation_failed" | "token_not_removed" | "record_unreadable" | null;
             at: string | null;
+            manualStep: string | null;
         } | null;
     }
   GoogleSettingsPolicyRead (packages/ui-sdk/src/google-settings.ts)
@@ -14119,6 +14123,10 @@ signatures (every public export and the types it is made of)
         draftIds: string[];
         unnamedDraft: boolean;
         count: number;
+        setAside?: {
+            reason: "write_record_unreadable" | "undo_record_unreadable";
+            at: number;
+        };
     }
   GoogleView (packages/common/src/google/catalog.ts)
     export type GoogleView = (typeof GOOGLE_VIEWS)[number];
@@ -20238,6 +20246,8 @@ signatures (every public export and the types it is made of)
     }>;
   handoffRequestSchema (packages/ui-sdk/src/schemas.ts)
     const handoffRequestSchema: z.ZodType<HandoffRequest>;
+  hostRefusalMessage (packages/ui-sdk/src/server/host-refusal.ts)
+    export function hostRefusalMessage(reason: string | undefined): string;
   hostStopFromOutcomeDetail (packages/ui-sdk/src/protocol.ts)
     export function hostStopFromOutcomeDetail(detail: string | undefined): HostStopCause | null | undefined;
   hostStopOutcomeDetail (packages/ui-sdk/src/protocol.ts)

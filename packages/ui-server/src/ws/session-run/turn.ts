@@ -256,6 +256,8 @@ async function executeTurn(run: TurnRun): Promise<TurnOutcome> {
       /* A missing timing mark cannot fail cleanup. */
     }
     await settleBudgetWrites(run);
+    // Read once: the log's withholding and the receipt's class read the same answer.
+    const googleChat = recorder?.holdsGoogleData() ?? false;
     const failed = classifyFailedTurn({
       ...abortFacts(run),
       lastResult: turn.lastResult,
@@ -264,7 +266,7 @@ async function executeTurn(run: TurnRun): Promise<TurnOutcome> {
       egressFailure: held.turnEgress?.recordingFailure(),
       enteredBackend: held.enteredBackend,
       backendRejected: rejection !== undefined && rejection.error === err,
-      googleChat: recorder?.holdsGoogleData() ?? false,
+      googleChat,
     });
     if (failed.admissionBlock) {
       recorder?.recordBudgetStop(failed.admissionBlock.message);
@@ -280,7 +282,10 @@ async function executeTurn(run: TurnRun): Promise<TurnOutcome> {
     if (failed.budgetUnavailable)
       recorder?.recordBudgetStop((failed.terminal as Error).message, "budget_unavailable");
     turn.backendStarted = false;
-    if (failed.delivery === "reported") emitTurnError(host, turn, failed.terminal);
+    // In a chat that holds Google data, the host log keeps a failure's code, never its text (#5612 item 28), whatever
+    // ended the turn and whichever reason its receipt keeps: a time limit's receipt keeps the host's reason, while the
+    // rejection that unwound the turn is still the backend's (review F1).
+    if (failed.delivery === "reported") emitTurnError(host, turn, failed.terminal, googleChat);
     outcome = failed;
     recorder?.finish(failed.recorder, failed.recorderReason);
   } finally {

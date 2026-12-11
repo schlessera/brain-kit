@@ -599,7 +599,10 @@ export const GOVERNANCE_EVENT_SCHEMAS = {
    * refused (`model_request`); a live conversation withheld the chat's Google
    * text because its mark (`live_history`), or its voice provider's
    * confirmation for the accounts the mark names (`live_confirmation`), could
-   * not be read. It names the chat and the error, never anything Google returned.
+   * not be read; additively since #5612 item 27, the extraction judge sent
+   * nothing because the turn's history marks could not be read
+   * (`extraction_judge`). It names the chat and the error, never anything
+   * Google returned.
    */
   google_mark_unreadable: kind(
     1,
@@ -610,6 +613,7 @@ export const GOVERNANCE_EVENT_SCHEMAS = {
         "model_request",
         "live_history",
         "live_confirmation",
+        "extraction_judge",
       ]),
       sessionId: z.string().min(1).max(2048),
       errorClass: z.string().min(1).max(64),

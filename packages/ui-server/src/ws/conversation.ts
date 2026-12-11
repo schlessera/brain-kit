@@ -51,7 +51,8 @@ import {
 import type { WSContext } from "./clients.js";
 import type { ConnectionState } from "./dispatch.js";
 import type { WsHost } from "./host.js";
-import type { HostWork, HostWorkOutcome } from "./turns.js";
+import type { HostWork, HostWorkOutcome, HostWorkSettlement } from "./turns.js";
+import { googleChatFailureReason } from "./session-run/outcome.js";
 import { MAX_RETAINED_RESULT_CHARS } from "./conversation-storage.js";
 import { handleChatMessage } from "./run-session.js";
 import { handoffInherits, refuseUnlinkedHandoff } from "./handoff-links.js";
@@ -1811,15 +1812,26 @@ export class ConversationHost {
     conversation: Conversation,
     work: Work,
     outcome: HostWorkOutcome,
-    detail?: { sessionId?: string | null; reason?: string },
+    detail?: HostWorkSettlement,
   ): void {
     if (work.settled) return;
     work.settled = true;
     // A backend may end a turn with only an `error` frame (one that failed
     // before naming a session) and still resolve: that is not a completion.
+    // The frame's text is the backend's: in a chat that holds Google data the
+    // receipt, and the result returned to the voice provider, keep only that
+    // the runtime failed (#5612 item 28, review F5).
     if (outcome === "completed" && !work.sawResult) {
       outcome = "error";
-      detail = { ...detail, reason: work.error ?? "The turn ended without a result." };
+      detail = {
+        ...detail,
+        reason:
+          work.error === undefined
+            ? "The turn ended without a result."
+            : detail?.googleChat
+              ? googleChatFailureReason()
+              : work.error,
+      };
     }
     work.receipt.state = outcome;
     if (detail?.sessionId) {

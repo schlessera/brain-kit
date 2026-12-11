@@ -39,6 +39,8 @@ export interface HistoryCapture {
   };
   /** #5612 item 18: how a turn the host refused before inference ended, as its client saw it. */
   refused?: unknown;
+  /** #5612 item 32: the training confirmations recorded when that refused turn ended, before the turn after it. */
+  refusedConfirmations?: unknown[];
 }
 export type Captures = Record<string, HistoryCapture>;
 

@@ -1,6 +1,6 @@
 import { linkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { sameAuthority } from "@schlessera/brain-ui-sdk/internal";
+import { googleHistoryRefusal, sameAuthority } from "@schlessera/brain-ui-sdk/internal";
 import { type AdmissionSafetySnapshot } from "@schlessera/brain-ui-sdk/server";
 import {
   PROVIDER_RELAY_KEYS_NAME,
@@ -482,6 +482,32 @@ function holdsGoogleData(host: WsHost, sessions: readonly string[]): boolean {
 }
 
 /**
+ * Whether the chats this turn's history carries hold Google data, for the extraction judge (#5612 item 23), each chat
+ * read on its own, so a read that throws keeps its cause for the chat that failed (#5612 item 27): the
+ * `google_mark_unreadable` event, `read` `extraction_judge`, once per chat and read while that pair is among the most
+ * recent, as the turn's own inference check keeps its (`model_request`). Throws as that read did, which the judge
+ * counts as holding them.
+ */
+function judgeSeesGoogleData(run: TurnRun): boolean {
+  const { host, turn, origin } = run;
+  return historySessions(run).some((sessionId) => {
+    try {
+      return holdsGoogleData(host, [sessionId]);
+    } catch (error) {
+      try {
+        host.googleHistory?.unreadable?.("extraction_judge", sessionId, error, {
+          turnId: turn.turnId,
+          actor: origin === "voice" ? "voice" : "interactive",
+        });
+      } catch {
+        /* The judge sends nothing either way. */
+      }
+      throw error;
+    }
+  });
+}
+
+/**
  * The turn the training gate decides its inference under (#5547): the
  * bridge's own Google turn, the one each Gmail call runs under, or for a
  * backend without the host Google tools a turn that names no recipient.
@@ -503,11 +529,16 @@ function historyTurn(run: TurnRun, bridge: BackendBridge): GoogleToolsTurn {
   };
 }
 
-/** Why a turn did not start: its chat holds Google results that no recipient this host can name may receive (#5547). */
+/**
+ * Why a turn did not start: its chat holds Google results that no recipient this host can name may receive (#5547).
+ * The client is told in the reviewed sentence every such refusal shares (#5612 item 31), never the reason's code; a
+ * reason that has none gets a sentence that claims no cause it cannot know. The admission's own report logs the code.
+ */
 export class GoogleHistoryRefused extends Error {
   constructor(reason: string) {
     super(
-      `This chat holds Google results, and this turn's model provider cannot be named or is not confirmed to receive them, so nothing was sent to it (${reason}).`,
+      googleHistoryRefusal(reason) ??
+        "This chat may hold Google results, and the host could not confirm this turn's model provider may receive them, so nothing was sent; try again, or continue in a new chat.",
     );
     this.name = "GoogleHistoryRefused";
   }
@@ -580,8 +611,8 @@ export async function prepareRelayedEgress(
     budgets: host.budgets,
     observe: observeAttempt,
     // The chats whose history this turn carries, as its inference check reads them (#5612 item 23), whatever the
-    // host's training host (part A2's review F6).
-    googleData: () => holdsGoogleData(host, historySessions(run)),
+    // host's training host (part A2's review F6); a read that fails keeps its cause (#5612 item 27).
+    googleData: () => judgeSeesGoogleData(run),
     stopped: () =>
       abortController.signal.aborted
         ? "The turn was stopped."
@@ -765,7 +796,10 @@ function googleHistoryGate(
   const reason = (refusal: { code: string; reason: string | null } | null) =>
     refusal ? (refusal.reason ?? refusal.code) : null;
   return {
-    admit: async () => reason(await history.admit(turn, historySessions(run))),
+    // A refusal's wait for its audit line ends with the request its caller passes, and one answered first says so
+    // through `unsettled` (#5612 item 46). The lent web model's admission passes neither (part C1's review F2).
+    admit: async (signal, unsettled) =>
+      reason(await history.admit(turn, historySessions(run), { signal, unsettled })),
     holds: (recorded) => reason(history.holds(turn, historySessions(run), recorded)),
   };
 }

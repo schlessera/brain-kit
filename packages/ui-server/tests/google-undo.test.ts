@@ -684,6 +684,45 @@ test("an expired inverse refuses and is not offered; an unknown one refuses, exp
   expect(f.fake.requests.length, "UNDO_REFUSALS_SEND_NOTHING").toBe(before);
 });
 
+test("a row host start set aside is listed unknown with why and when it was set aside; another unknown change says nothing of it (#5604)", async () => {
+  const f = fixture();
+  await archive(f, [HALL]);
+  // A modify whose second call may have run: unknown in the running process, never set aside.
+  f.mailbox.script(`update_message_labels ${SWINE}`, { result: { isError: true } });
+  await f.call({
+    tool: "brain_google_gmail_modify",
+    input: { message_ids: [LOOM, SWINE], remove_label_ids: ["INBOX"] },
+  });
+  const unknown = latest(f.db);
+  // A write a stopped host left whose record is not JSON (only a bypassed check stores that).
+  const at = Date.now();
+  f.db.exec("PRAGMA ignore_check_constraints=ON");
+  f.db
+    .query(`INSERT INTO google_inverses (session_id,inverse_id,call_id,turn_id,principal_id,brain_id,account_identity,
+    operation,decision_event_id,state,inverse_json,precondition_json,snapshot,created_at,expires_at)
+    VALUES ('ithaca','corrupt','call-corrupt','turn-ithaca','odysseus','brain',?,'gmail.modify',999,'prepared',?,'{}',NULL,?,?)`)
+    .run(ACCOUNT, '{"kind":"gmail.modify","changes":[', at, at + 60_000);
+  f.db.exec("PRAGMA ignore_check_constraints=OFF");
+  const T = at + 1;
+  expect(await f.state.settleInterruptedInversesAtHostStart(T)).toEqual({
+    settled: 1,
+    unreadable: ["corrupt"],
+  });
+  const changes = f.list().unknown.changes;
+  expect(
+    changes.find((change) => change.inverseId === "corrupt"),
+    "UNDO_LIST_SET_ASIDE_CAUSE",
+  ).toMatchObject({
+    cause: "write",
+    messageIds: [],
+    setAside: { reason: "write_record_unreadable", at: T },
+  });
+  expect(
+    "setAside" in changes.find((change) => change.inverseId === unknown)!,
+    "UNDO_LIST_NO_SET_ASIDE_OTHERWISE",
+  ).toBe(false);
+});
+
 test("an undo whose request may have run is stored unknown, never done, listed as the undo's, and never offered again", async () => {
   const f = fixture();
   const id = await archive(f, [HALL, LOOM]);

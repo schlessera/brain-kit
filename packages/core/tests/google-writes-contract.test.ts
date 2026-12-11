@@ -913,12 +913,14 @@ test("google standalone write after an interrupted write with an unreadable reco
       ["misshapen", misshapen],
     ])
       db.query(
-        "INSERT INTO standalone_inverses VALUES(?,'ithaca',?,'gmail.modify','prepared',?,'{}',?,?)",
+        "INSERT INTO standalone_inverses (id,brain_id,account_identity,operation,state,inverse_json,precondition_json,created_at,expires_at) VALUES(?,'ithaca',?,'gmail.modify','prepared',?,'{}',?,?)",
       ).run(id, "odysseus@example.com", json, Date.now(), Date.now() + 60_000);
   } finally {
     db.close();
   }
+  const before = Date.now();
   const next = await s.runWithStderr("modify", LOOM, "--remove", "INBOX");
+  const after = Date.now();
   expect([next.code, next.json.ok], "CLI_UNREADABLE_ORPHAN_WRITES").toEqual([0, true]);
   const read = new Database(s.ledger, { readonly: true });
   try {
@@ -941,6 +943,24 @@ test("google standalone write after an interrupted write with an unreadable reco
         }),
       },
       { id: "misshapen", state: "unknown", inverse_json: misshapen },
+    ]);
+    // Why and when each unreadable one was set aside stays beside it, not only on stderr (#5604).
+    const causes = read
+      .query(
+        "SELECT id,set_aside_reason,set_aside_at FROM standalone_inverses WHERE id IN ('corrupt','interrupted','misshapen') ORDER BY id",
+      )
+      .all() as { id: string; set_aside_reason: string | null; set_aside_at: number | null }[];
+    expect(
+      causes.map((row) => [
+        row.id,
+        row.set_aside_reason,
+        row.set_aside_at !== null && row.set_aside_at >= before && row.set_aside_at <= after,
+      ]),
+      "CLI_SET_ASIDE_CAUSE_STORED",
+    ).toEqual([
+      ["corrupt", "write_record_unreadable", true],
+      ["interrupted", null, false],
+      ["misshapen", "write_record_unreadable", true],
     ]);
   } finally {
     read.close();

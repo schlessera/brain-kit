@@ -2004,7 +2004,7 @@ scoped 503.
 
 | Method and path | Request | Response |
 | --- | --- | --- |
-| `GET /api/sessions/:id/google/inverses` | none | `{ inverses: [{ inverseId, callId, turnId, operation, createdAt, expiresAt, undo: { available, reason } }], truncated, unknown: { count, changes: [{ inverseId, callId, turnId, operation, cause, expired, messageIds, draftIds, unnamedDraft, count }] } }` |
+| `GET /api/sessions/:id/google/inverses` | none | `{ inverses: [{ inverseId, callId, turnId, operation, createdAt, expiresAt, undo: { available, reason } }], truncated, unknown: { count, changes: [{ inverseId, callId, turnId, operation, cause, expired, messageIds, draftIds, unnamedDraft, count, setAside? }] } }` |
 | `POST /api/sessions/:id/google/inverses/undo` | strict JSON `{ inverseId: string }` | `{ ok: true, inverseId, operation, restored }` or `{ ok: false, inverseId, error: { code, reason, message }, partial?: { restored, unchanged }, mayHaveChanged?: <an unknown change> }`, HTTP 200 either way; malformed input is 400 |
 
 `@schlessera/brain-ui-sdk/protocol` names the two responses `GoogleUndoListing`
@@ -2025,7 +2025,13 @@ of the chat whose outcome is unknown, expired ones included, until the chat's
 deletion or disconnect removes it: `cause` is `write` or `undo`, `messageIds`
 and `draftIds` what it may have touched, `unnamedDraft` a new draft Google may
 hold whose id never came back, and `count` their total; `unknown.count` is the
-sum.
+sum. Additively since #5604, `setAside: { reason, at }` is present only on a
+change host start set aside: the record a stopped host left could not be read
+or settled, so the row became unknown with its record kept as stored.
+`reason` is `write_record_unreadable` (the write's record) or
+`undo_record_unreadable` (an undo's claim on it), and `at` when, in epoch
+milliseconds; both stay with the row, and a later start keeps them. Such a
+change names only what its unreadable record still shows, often nothing.
 
 An undo runs, in order, past the owner check, the inverse's state (only
 `confirmed`, unexpired and unused runs; one call claims it, so of two
@@ -2371,10 +2377,14 @@ is 401, any other principal is 403, and a failure is a scoped 503
   some write operation's mode is not `deny` (`policyWrites`); `null` when the
   token could not be opened. `write` is whether the grant holds the write
   scope (#5518). `revocation` and `disconnect` are as `/api/status` reports
-  them ([Google availability](#google-availability)). `endpoints` lists the
+  them ([Google availability](#google-availability)); `disconnect` here adds
+  `manualStep` (additive, #5599): for a `cause` of `revocation_failed`, the
+  same words the disconnect's answer gives for ending the grant by hand,
+  otherwise `null`. An `ended` record means its steps in the Google home
+  ended, not that the purge of the host's stores and chats did. `endpoints` lists the
   Workspace MCP endpoint of each service the policy in force turns on
-  (`{ service, url, state, reason, checkedAt }`) as the last check found it,
-  `unchecked` until one ran. `checking` is whether a check is running.
+  (`{ service, url, state, reason, missingTools, checkedAt }`) as the last
+  check found it, `unchecked` until one ran. `checking` is whether a check is running.
   `policy` is the policy file's `google` block as Settings edits it (`{ path,
   hash, valid, enabled, account, services, modes, operations, sendTo,
   hiddenLabels }`, every operation in catalog order with its base class and
@@ -2411,7 +2421,14 @@ is 401, any other principal is 403, and a failure is a scoped 503
   failure, a timeout, a server error, or an answer that is not a catalog) or
   `refused` (the endpoint or the credential refused the request), with the
   host's own reason code (`http_403`, `transient_http`, `catalog_shape`, …);
-  no Google text is copied into the answer.
+  no Google text is copied into the answer. `missingTools` (additively,
+  #5599) is, for `answered`, every allow-listed tool the catalog lacks, in
+  allow-list order: absent from `tools/list`, listed twice, or listed in a
+  shape the host's catalog reader drops (`catalogMissing`,
+  `packages/common/src/google/mcp/tools.ts`), so no call can use it; `[]`
+  when the catalog offers them all, and `null` for any other state, whose
+  catalog was not listed. The names are the allow-list's own, never Google's
+  text. The status read keeps the last check's list.
 - **Policy edits** never write policy. `edit` is the complete new value of
   one key (`GOOGLE_POLICY_EDIT_SCHEMA`, `@schlessera/brain-ui-sdk/tool-contracts`):
   `{ modes }` (all three class modes), `{ operations }` (the whole override
