@@ -476,7 +476,7 @@ test("a turn is refused outright only when even its restricted begin cannot comm
       failures: unknown[] = [];
     emitTurnError(
       {
-        sendToClients: (frame: unknown) => frames.push(frame),
+        sendToTurnAudience: (_principalId: unknown, frame: unknown) => frames.push(frame),
         reportTurnFailed: (...args: unknown[]) => failures.push(args),
       } as never,
       { requestId: "request-siege", turnId: "siege", sessionId: undefined } as never,
@@ -1010,7 +1010,10 @@ test("spent safety room says what to do instead of asking for a retry", async ()
         )) as SafetyRecordingUnavailable;
       const frames: { code: string; failure: { errorClass: string; message: string } }[] = [];
       emitTurnError(
-        { sendToClients: (frame: never) => frames.push(frame), reportTurnFailed() {} } as never,
+        {
+          sendToTurnAudience: (_principalId: unknown, frame: never) => frames.push(frame),
+          reportTurnFailed() {},
+        } as never,
         { turnId, requestId: `request-${turnId}` } as never,
         refused,
       );

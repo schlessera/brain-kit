@@ -18,6 +18,7 @@ export const SLOT_ENDED_REASON = "The session stopped before it ran.";
  */
 export function beginSlotStart(host: WsHost, initial: RunSessionInput): StartingSession {
   const starting: StartingSession = {
+    principalId: initial.authorization.principalId,
     queue: [],
     cancelled: false,
     ...(initial.revision !== undefined ? { revision: initial.revision } : {}),
@@ -60,7 +61,7 @@ export function reportRoutingFailure(
   for (const entry of starting.queue) entry.work?.settle("error", settlement);
   if (initial.sessionId) host.coordinator.dropStartingQueue(initial.sessionId, starting, message);
   else for (const entry of starting.queue.splice(0)) entry.releaseAuthorization();
-  host.sendToClients({
+  host.sendToTurnAudience(initial.authorization.principalId, {
     type: "error",
     code: "BACKEND_ERROR",
     message,
@@ -103,7 +104,7 @@ export function registerSessionSlot(
       body: "pinned profile unavailable; running on the default profile",
       attributes: { "session.id": initial.sessionId, profile: target.droppedPin },
     });
-    host.sendToClients({
+    host.sendToTurnAudience(initial.authorization.principalId, {
       type: "status",
       status: "thinking",
       turnId: initialTurnId,

@@ -401,10 +401,10 @@ beforeAll(async () => {
     observability,
     turnTimeoutMs: 600_000,
   });
-  const originalSend = app.wsHost.sendToClients;
-  app.wsHost.sendToClients = function (frame) {
+  const originalSend = app.wsHost.sendToTurnAudience;
+  app.wsHost.sendToTurnAudience = function (principalId, frame) {
     recordLifecycle("host-broadcast", describeFrame(JSON.stringify(frame)));
-    return originalSend.call(this, frame);
+    return originalSend.call(this, principalId, frame);
   };
   listen();
   browser = await launchTestBrowser(chromium, {

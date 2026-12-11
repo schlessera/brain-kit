@@ -57,7 +57,8 @@ export function createPolicyProposal(
             return decision.behavior === "allow" && decision.updatedInput === undefined;
           },
           emit: (review) =>
-            host.sendToClients(
+            host.sendToTurnAudience(
+              principalId,
               withTurnScope(
                 {
                   type: "tool_result",

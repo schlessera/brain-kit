@@ -8,17 +8,28 @@ import type { WsHost } from "./host.js";
 import { failureClass } from "./session-run/outcome.js";
 
 /**
- * Re-send every pending approval and ask-user card to a client that just
- * connected. These survive disconnects (see drainClientBoundForTurn) precisely
- * so this re-delivery can happen: a phone that dropped its socket at screen
- * lock reconnects and finds the card waiting instead of a dead turn. The
- * frames carry their original turn scope, so answering them resolves the
- * correct turn's promise through the normal dispatch path.
+ * Whether `principalId`, the connection's own, is in a turn's audience
+ * (#4594): it is the principal that started the turn, or another login of its
+ * account. Every re-delivery below sends a turn's card or outcome only where
+ * this admits it.
  */
-export function resendPendingInteractive(host: WsHost, ws: WSContext): void {
-  resendPendingApprovals(host, ws);
-  resendPendingAsks(host, ws);
-  resendWithheldResolutions(host, ws);
+function audienceOf(host: WsHost, principalId: string): (turnPrincipalId: string) => boolean {
+  return (turnPrincipalId) => host.turnAudience(turnPrincipalId)(principalId);
+}
+
+/**
+ * Re-send every pending approval and ask-user card to a client that just
+ * connected, when it is of the card's turn's account (#4594). These survive
+ * disconnects (see drainClientBoundForTurn) precisely so this re-delivery can
+ * happen: a phone that dropped its socket at screen lock reconnects and finds
+ * the card waiting instead of a dead turn. The frames carry their original
+ * turn scope, so answering them resolves the correct turn's promise through
+ * the normal dispatch path.
+ */
+export function resendPendingInteractive(host: WsHost, ws: WSContext, principalId: string): void {
+  resendPendingApprovals(host, ws, principalId);
+  resendPendingAsks(host, ws, principalId);
+  resendWithheldResolutions(host, ws, principalId);
 }
 
 /**
@@ -46,12 +57,20 @@ export function resendPendingInteractive(host: WsHost, ws: WSContext): void {
  * replay as it was: either is reported once per resume at WARN, and the resume
  * goes on.
  */
-export function resendWithheldResolutions(host: WsHost, ws: WSContext, sessionId?: string): void {
+export function resendWithheldResolutions(
+  host: WsHost,
+  ws: WSContext,
+  principalId: string,
+  sessionId?: string,
+): void {
   if (!host.clients.declares(ws, "toolResolution")) return;
+  const mine = audienceOf(host, principalId);
   const replayed = new Set<string>();
   for (const [toolUseId, record] of host.coordinator.resolvedApprovals) {
     if (record.outcome !== "granted" || !record.withheld) continue;
     if (sessionId !== undefined && record.sessionId !== sessionId) continue;
+    // Only the outcomes of this connection's account's turns (#4594).
+    if (!mine(record.principalId)) continue;
     replayed.add(toolUseId);
     host.sendMessage(ws, {
       type: "tool_resolution",
@@ -107,9 +126,16 @@ function unreadMarks(host: WsHost, sessionId: string, errorClass: string): void 
  * is still pending goes out, under its original turn, so a settled approval
  * is never revived and a repeated resume re-sends the same card, not a new one.
  */
-export function resendPendingApprovals(host: WsHost, ws: WSContext, sessionId?: string): void {
+export function resendPendingApprovals(
+  host: WsHost,
+  ws: WSContext,
+  principalId: string,
+  sessionId?: string,
+): void {
+  const mine = audienceOf(host, principalId);
   for (const p of host.coordinator.pendingApprovals.values()) {
     if (sessionId !== undefined && p.turn.sessionId !== sessionId) continue;
+    if (!mine(p.turn.principalId)) continue;
     host.sendMessage(
       ws,
       withTurnScope(
@@ -126,10 +152,16 @@ export function resendPendingApprovals(host: WsHost, ws: WSContext, sessionId?: 
  * of one session. `session_resume` uses the filtered form after its history
  * replaced the client's transcript (#910).
  */
-export function resendPendingAsks(host: WsHost, ws: WSContext, sessionId?: string): void {
+export function resendPendingAsks(
+  host: WsHost,
+  ws: WSContext,
+  principalId: string,
+  sessionId?: string,
+): void {
   const { coordinator } = host;
-  const wanted = (p: { turn: { sessionId: string | null } }) =>
-    sessionId === undefined || p.turn.sessionId === sessionId;
+  const mine = audienceOf(host, principalId);
+  const wanted = (p: { turn: { sessionId: string | null; principalId: string } }) =>
+    (sessionId === undefined || p.turn.sessionId === sessionId) && mine(p.turn.principalId);
   for (const p of coordinator.pendingAsks("ask_user").values()) {
     if (!wanted(p)) continue;
     host.sendMessage(

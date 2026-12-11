@@ -260,7 +260,8 @@ function queueFollowUp(
   host: WsHost,
   ws: WSContext,
   sessionId: string,
-  slot: { queue: QueuedFollowUp[] },
+  /** A running turn or a session start: its principal's account is told (#4594). */
+  slot: { queue: QueuedFollowUp[]; principalId: string },
   entry: QueuedFollowUp,
 ): void {
   const parked = queuedBytes(slot);
@@ -363,7 +364,8 @@ function queueFollowUp(
       },
     });
   }
-  host.sendToClients(
+  host.sendToTurnAudience(
+    slot.principalId,
     withSessionId(
       {
         type: "status",
@@ -564,6 +566,10 @@ export async function handleChatMessage(
       // Never carries attachments: they need a draftRef, which never joins natively.
       const prompt = withLocalContext(withChatFiles(text, files, attachmentFiles), exchanges);
       const deliveries = (runningTurn.deliveries ??= new Set());
+      // The turn this follow-up joins: a later queued turn can take over the slot (and its principal) before a
+      // delivery that outlives FOLLOW_UP_SETTLE_MS fails, and its failure is still this turn's (#4594 review F5).
+      const joinedPrincipal = runningTurn.principalId,
+        joinedTurnId = runningTurn.turnId;
       const delivery: Promise<void> = (async () => {
         const releaseFollowUp = authorization.retain();
         try {
@@ -604,8 +610,13 @@ export async function handleChatMessage(
                 actor: "interactive",
               });
           host.reportTurnFailed("FOLLOWUP_FAILED", runningTurn, googleChat ? undefined : message);
-          host.sendToClients(
-            withTurnScope({ type: "error", code: "FOLLOWUP_FAILED", message }, runningTurn),
+          host.sendToTurnAudience(
+            joinedPrincipal,
+            withTurnScope(
+              { type: "error", code: "FOLLOWUP_FAILED", message },
+              runningTurn,
+              joinedTurnId,
+            ),
           );
         } finally {
           releaseFollowUp();
@@ -645,7 +656,8 @@ export async function handleChatMessage(
       requestId,
       host.catalog.getStoredBackendId(sessionId),
     );
-    host.sendToClients(
+    host.sendToTurnAudience(
+      authorization.principalId,
       withSessionId(
         { type: "status", status: "thinking", ...(requestId ? { requestId } : {}) },
         sessionId,

@@ -376,6 +376,8 @@ export interface PendingApproval {
  */
 interface ToolResolutionRecord {
   outcome: "granted" | "denied" | "expired";
+  /** The principal whose turn raised the request: only that turn's audience is told (#4594). Never sent. */
+  principalId: string;
   expiryCause?: ApprovalExpiryCause;
   turnId: string;
   sessionId: string | null;
@@ -390,6 +392,8 @@ interface ToolResolutionRecord {
 /** Provisional expiry state held while durable withdrawal writes commit (#4966). */
 interface ExpiringApprovalRecord {
   turnId: string;
+  /** The principal whose turn raised the request (#4594). Never sent. */
+  principalId: string;
   sessionId: string | null;
   reason: string;
   expiryCause: ApprovalExpiryCause;
@@ -453,6 +457,8 @@ type PendingAskEntry<K extends AskKind> = Extract<PendingAsk, { kind: K }>["entr
 
 /** A session start reserved before asynchronous backend routing finishes. */
 export interface StartingSession {
+  /** The principal whose request starts the session: its queue's audience until a turn runs (#4594). */
+  principalId: string;
   queue: QueuedFollowUp[];
   cancelled: boolean;
   revision?: number;
@@ -493,8 +499,15 @@ interface TurnCoordinatorOptions {
   log?: Logger;
   /** Told about every settled permission request, whichever path settled it. */
   onApprovalSettled?: (toolUseId: string, record: ToolResolutionRecord) => void;
-  /** Told whenever a session's pending follow-ups change (#1002). */
-  onQueueChanged?: (sessionId: string, change: FollowUpQueueChange) => void;
+  /**
+   * Told whenever a session's pending follow-ups change (#1002), with whose
+   * turn or start the session runs (#4594); null when it runs neither.
+   */
+  onQueueChanged?: (
+    sessionId: string,
+    change: FollowUpQueueChange,
+    principalId: string | null,
+  ) => void;
 }
 
 /**
@@ -506,6 +519,8 @@ interface AskOutcome {
   requestId: string;
   sessionId: string | null;
   turnId: string;
+  /** The principal whose turn asked: only its audience learns the outcome (#4594). Never sent. */
+  turnPrincipalId: string;
   state: "accepted" | "closed";
   /** On `closed`: the turn ended, or the question was dismissed. */
   reason?: "ended" | "cancelled";
@@ -582,7 +597,11 @@ const ASK_KINDS: readonly AskKind[] = [
 export class TurnCoordinator {
   readonly #log?: Logger;
   readonly #onApprovalSettled?: (toolUseId: string, record: ToolResolutionRecord) => void;
-  readonly #onQueueChanged?: (sessionId: string, change: FollowUpQueueChange) => void;
+  readonly #onQueueChanged?: (
+    sessionId: string,
+    change: FollowUpQueueChange,
+    principalId: string | null,
+  ) => void;
 
   readonly #running = new Set<RunningTurn>();
   readonly #bySession = new Map<string, RunningTurn>();
@@ -739,12 +758,32 @@ export class TurnCoordinator {
     return [...ids];
   }
 
-  /** Report a change to a session's pending follow-ups; a no-op without a session. */
-  queueChanged(sessionId: string | null, change: FollowUpQueueChange = {}): void {
+  /**
+   * Report a change to a session's pending follow-ups; a no-op without a
+   * session. `principalId` is whose turn or start it belongs to (#4594), by
+   * default the one the session runs now.
+   */
+  queueChanged(
+    sessionId: string | null,
+    change: FollowUpQueueChange = {},
+    principalId: string | null = sessionId ? this.sessionPrincipal(sessionId) : null,
+  ): void {
     if (!sessionId) return;
     // Dropping nothing changed nothing.
     if (change.dropped?.entries.length === 0 && !change.started) return;
-    this.#onQueueChanged?.(sessionId, change);
+    this.#onQueueChanged?.(sessionId, change, principalId);
+  }
+
+  /**
+   * The principal whose turn a session's slot runs, or whose start reserved
+   * it (#4594); null when it has neither.
+   */
+  sessionPrincipal(sessionId: string): string | null {
+    return (
+      this.#bySession.get(sessionId)?.principalId ??
+      this.#startingBySession.get(sessionId)?.principalId ??
+      null
+    );
   }
 
   /**
@@ -764,12 +803,12 @@ export class TurnCoordinator {
   /** Drop a session start's queue, releasing each lease, and report it. */
   dropStartingQueue(
     sessionId: string,
-    starting: { queue: QueuedFollowUp[] },
+    starting: Pick<StartingSession, "queue" | "principalId">,
     reason: string,
   ): void {
     const dropped = starting.queue.splice(0);
     for (const entry of dropped) entry.releaseAuthorization();
-    this.queueChanged(sessionId, { dropped: { entries: dropped, reason } });
+    this.queueChanged(sessionId, { dropped: { entries: dropped, reason } }, starting.principalId);
   }
 
   /**
@@ -877,6 +916,7 @@ export class TurnCoordinator {
       requestId: p.requestId,
       sessionId: p.turn.sessionId,
       turnId: p.turnId,
+      turnPrincipalId: p.turn.principalId,
       state: "closed",
       reason,
       at: Date.now(),
@@ -926,6 +966,7 @@ export class TurnCoordinator {
       requestId: entry.requestId,
       sessionId: entry.turn.sessionId,
       turnId: entry.turnId,
+      turnPrincipalId: entry.turn.principalId,
       state: "accepted",
       submissionId: submission.submissionId,
       principalId: submission.principalId,
@@ -1012,6 +1053,7 @@ export class TurnCoordinator {
     this.recordApprovalOutcome(toolUseId, {
       outcome: "granted",
       turnId: p.turnId,
+      principalId: p.turn.principalId,
       sessionId: p.turn.sessionId,
       ...(scope ? { networkScope: scope } : {}),
       grantedByGrant: true,
@@ -1060,6 +1102,7 @@ export class TurnCoordinator {
     this.#claimedApprovals.delete(toolUseId);
     this.#expiringApprovals.set(toolUseId, {
       turnId: p.turnId,
+      principalId: p.turn.principalId,
       sessionId: p.turn.sessionId,
       reason,
       expiryCause: cause,
@@ -1069,6 +1112,7 @@ export class TurnCoordinator {
       this.recordApprovalOutcome(toolUseId, {
         outcome: "expired",
         turnId: p.turnId,
+        principalId: p.turn.principalId,
         sessionId: p.turn.sessionId,
         expiryCause: cause,
         reason,
@@ -1109,6 +1153,7 @@ export class TurnCoordinator {
     this.recordApprovalOutcome(toolUseId, {
       outcome: decision.behavior === "deny" ? "denied" : "granted",
       turnId: claimed.turnId,
+      principalId: claimed.turn.principalId,
       sessionId: claimed.turn.sessionId,
       ...(response.channel ? { channel: response.channel } : {}),
       ...(response.networkScope ? { networkScope: response.networkScope } : {}),

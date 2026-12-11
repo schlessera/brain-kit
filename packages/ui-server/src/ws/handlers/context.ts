@@ -85,3 +85,30 @@ export function turnIdMatches(
   if (echoed === undefined) return !requireEcho;
   return echoed === pending.turnId;
 }
+
+/**
+ * Whether this connection is in the audience of the turn `turnPrincipalId`
+ * started (#4594): that principal and the other logins of its account. Only
+ * they may answer the turn's cards and questions. A turn whose principal is
+ * unknown (null) has nobody in its audience.
+ */
+export function inTurnAudience(
+  { host, connection }: Pick<HandlerContext, "host" | "connection">,
+  turnPrincipalId: string | null,
+): boolean {
+  return host.turnAudience(turnPrincipalId)(connection.principal.id);
+}
+
+/**
+ * Whether this connection's reply, echoing `turnId`, answers a pending
+ * request: its turn echo matches (`turnIdMatches`) and the connection is in
+ * the request's turn's audience (#4594).
+ */
+export function answersRequest(
+  ctx: Pick<HandlerContext, "host" | "connection" | "requireEcho">,
+  turnId: string | undefined,
+): (pending: { turn: { principalId: string }; turnId: string }) => boolean {
+  return (pending) =>
+    turnIdMatches(pending, turnId, ctx.requireEcho) &&
+    inTurnAudience(ctx, pending.turn.principalId);
+}

@@ -857,11 +857,14 @@ export function createTurnScope(
     /**
      * Settles once every scope write the turn made before the decision has
      * committed, the decision has run against its committed row, and the
-     * writes the decision made have committed too (#2850).
+     * writes the decision made have committed too (#2850). `admits` says
+     * whose decision it may be, by the principal recorded on the turn's row
+     * (#4594); one it refuses is told what a decision of an unknown turn is.
      */
     async decide(
       msg: ClientScopeDecision,
       authorized: boolean,
+      admits?: (turnPrincipalId: string) => boolean,
     ): Promise<ServerScopeDecisionReceipt> {
       if (!authorized)
         return {
@@ -873,7 +876,7 @@ export function createTurnScope(
       // Checked again after every wait, with nothing awaited between the last
       // check and the decision: a concurrent one waits for this one's writes.
       for (let tail = tails.get(msg.turnId); tail; tail = tails.get(msg.turnId)) await tail;
-      const receipt = decideCommitted(msg);
+      const receipt = decideCommitted(msg, admits);
       for (let tail = tails.get(msg.turnId); tail; tail = tails.get(msg.turnId)) await tail;
       return receipt;
     },
@@ -909,7 +912,10 @@ export function createTurnScope(
     },
   };
   /** A decision, synchronous from its read of the committed row through the writes it submits. */
-  function decideCommitted(msg: ClientScopeDecision): ServerScopeDecisionReceipt {
+  function decideCommitted(
+    msg: ClientScopeDecision,
+    admits?: (turnPrincipalId: string) => boolean,
+  ): ServerScopeDecisionReceipt {
     const response = (
       state: ServerScopeDecisionReceipt["state"],
       reason?: string,
@@ -920,13 +926,14 @@ export function createTurnScope(
       ...(reason ? { reason } : {}),
     });
     const row = db
-      .query("SELECT session_id,summary,ended_at FROM turn_scope WHERE turn_id=?")
+      .query("SELECT session_id,principal_id,summary,ended_at FROM turn_scope WHERE turn_id=?")
       .get(msg.turnId) as {
       session_id: string | null;
+      principal_id: string;
       summary: string;
       ended_at: number | null;
     } | null;
-    if (!row || row.session_id !== msg.sessionId)
+    if (!row || row.session_id !== msg.sessionId || (admits && !admits(row.principal_id)))
       return response("refused", "This decision does not match the turn and session.");
     const summary = JSON.parse(row.summary) as TurnScopeSummary,
       receipt = summary.receipts.find((receipt) => receipt.eventId === msg.eventId);

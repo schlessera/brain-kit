@@ -28,7 +28,7 @@ test("idle eligibility never reads lifecycle storage", () => {
         },
       },
     },
-    sendToClients: (frame: unknown) => frames.push(frame),
+    sendToTurnAudience: (_principalId: unknown, frame: unknown) => frames.push(frame),
     log: { emit() {} },
   } as unknown as WsHost;
   publishTurnStatus(
@@ -63,7 +63,7 @@ test("file-backed writer cannot hold idle and a receipt waits for its late termi
     activity: { store, stream: { pump() {} } },
     dialogue: { retireTurn() {} },
     log: { emit() {} },
-    sendToClients: (frame: unknown) => frames.push(frame),
+    sendToTurnAudience: (_principalId: unknown, frame: unknown) => frames.push(frame),
     reportDroppedFrame: (reason: string) => refused.push(reason),
   } as unknown as WsHost;
   try {

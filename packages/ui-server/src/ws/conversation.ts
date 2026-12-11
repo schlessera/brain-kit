@@ -48,7 +48,7 @@ import {
   type ConversationWorkRef,
   type ConversationWorkResult,
 } from "@schlessera/brain-ui-sdk/server";
-import type { WSContext } from "./clients.js";
+import { EVERY_CONNECTION, type WSContext } from "./clients.js";
 import type { ConnectionState } from "./dispatch.js";
 import type { WsHost } from "./host.js";
 import type { HostWork, HostWorkOutcome, HostWorkSettlement } from "./turns.js";
@@ -262,7 +262,11 @@ export class ConversationHost {
    */
   broadcastSettings(): void {
     const { conversationProfiles, liveDefault } = this.helloFields();
-    this.host.clients.broadcast({ type: "live_settings", liveDefault, conversationProfiles });
+    // Host-wide settings, no turn's or session's material (#4594).
+    this.host.clients.broadcast(
+      { type: "live_settings", liveDefault, conversationProfiles },
+      EVERY_CONNECTION,
+    );
   }
 
   /** Public disclosure only; persona support is described beside it (#3617). */

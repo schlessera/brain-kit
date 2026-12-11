@@ -92,7 +92,7 @@ describe("one typed refusal at every wrap and flatten site (A18)", () => {
         failures: unknown[] = [];
       emitTurnError(
         {
-          sendToClients: (frame: unknown) => frames.push(frame),
+          sendToTurnAudience: (_principalId: unknown, frame: unknown) => frames.push(frame),
           reportTurnFailed: (...args: unknown[]) => failures.push(args),
         } as never,
         { requestId: "request-ithaca", turnId: "ithaca", sessionId: undefined } as never,

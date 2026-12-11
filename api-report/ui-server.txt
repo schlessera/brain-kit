@@ -2546,7 +2546,7 @@ signatures (every public export and the types it is made of)
         dialogueOwnerForConversation?(conversationId: string, principalId: string): DialogueOwner | null;
         dialogueOwnerForId?(ownerId: string, principalId: string): DialogueOwner | null;
         dialogueOwnerForSession?(sessionId: string): DialogueOwner | null;
-        dialogueAudience?(owner: DialogueOwner, principalId: string): boolean;
+        dialogueAudience?(owner: Pick<DialogueOwner, "principal_id" | "principal_account">, principalId: string): boolean;
         dialogueClose?(conversationId: string, principalId: string, epoch: number, partial: boolean): Promise<void>;
         dialogueOpen?(input: DialogueOpen): Promise<DialogueOwner>;
         dialogueAppend?(input: DialogueAppend): Promise<import("@schlessera/brain-ui-sdk/protocol").DialogueRecord>;

@@ -1,5 +1,5 @@
 import { describe, test, expect, beforeEach } from "bun:test";
-import { ClientSet, sendTo, type WSContext } from "../src/ws/clients";
+import { ClientSet, EVERY_CONNECTION, sendTo, type WSContext } from "../src/ws/clients";
 // Independent default frame budget, so the cap cannot drift with its oracle.
 const FRAME_BUDGET_BYTES = 512_000;
 import type { ServerMessage } from "@schlessera/brain-ui-sdk/protocol";
@@ -25,7 +25,7 @@ beforeEach(() => {
 
 const addClient = (ws: WSContext) => clients.add(ws, "test-principal");
 const removeClient = (ws: WSContext) => clients.remove(ws);
-const broadcast = (msg: ServerMessage) => clients.broadcast(msg);
+const broadcast = (msg: ServerMessage) => clients.broadcast(msg, EVERY_CONNECTION);
 const hasClients = () => clients.hasClients();
 const clientCount = () => clients.count();
 
@@ -135,7 +135,7 @@ describe("ws client registry", () => {
     clients.add(b, "principal-b");
 
     clients.closeFor("principal-a", 1008, "revoked");
-    clients.broadcast(IDLE);
+    clients.broadcast(IDLE, EVERY_CONNECTION);
 
     expect(closedA).toEqual(["a1:revoked", "a2:revoked"]);
     expect(closedB).toEqual([]);

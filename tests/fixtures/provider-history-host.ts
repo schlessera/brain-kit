@@ -113,6 +113,14 @@ export function historyHost(brainPath: string, backend: AgentBackend, options: {
         ...(frame.kind === "google" ? { updatedInput: { choice: training ? "PROCEED" : "ALLOW_ONCE" } } : {}) });
   }
   host.clients.add(client as never, principal.id);
+  /** Every frame the host addresses to the owner's account, whether or not a socket of theirs is attached to take it:
+   * an unattended turn's refusal reaches no live socket, since another account's connection no longer receives it (#4594). */
+  const addressed: ServerMessage[] = [];
+  const broadcast = host.clients.broadcast.bind(host.clients);
+  host.clients.broadcast = (msg, audience, options) => {
+    if (typeof audience === "symbol" || (typeof audience === "string" ? audience === principal.id : audience(principal.id))) addressed.push(msg);
+    broadcast(msg, audience, options);
+  };
   return {
     host, db, principalId: principal.id,
     async turn(text: string, client: ClientEnvironment, sessionId?: string): Promise<string> {
@@ -122,11 +130,11 @@ export function historyHost(brainPath: string, backend: AgentBackend, options: {
       if (!result || result.outcome !== "success") throw new Error(`Hosted turn failed: ${JSON.stringify(frames)}`);
       return result.sessionId;
     },
-    /** A turn that may fail (#5612 item 18): its terminal result, or the error frame that ended it. */
+    /** A turn that may fail (#5612 item 18): the terminal result the host addressed to the owner, or the error frame that ended it. */
     async attempt(text: string, client: ClientEnvironment, sessionId?: string): Promise<ServerMessage | undefined> {
-      frames.length = 0;
+      addressed.length = 0;
       await runSession(host, { authorization, text, client, sessionId, attachments: [], providerId: "fixture" });
-      return frames.findLast(frame => frame.type === "result") ?? frames.findLast(frame => frame.type === "error");
+      return addressed.findLast(frame => frame.type === "result") ?? addressed.findLast(frame => frame.type === "error");
     },
     /** The owner withdraws every training confirmation, as Settings does. */
     withdrawConfirmations() { db.query("DELETE FROM google_training_confirmations").run(); },

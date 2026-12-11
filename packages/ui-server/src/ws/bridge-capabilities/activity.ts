@@ -101,6 +101,7 @@ export function createActivity(
     host,
     turn,
     turnId,
+    principalId,
     signal,
     work,
     recorder,
@@ -147,7 +148,10 @@ export function createActivity(
       from: link.originalLink,
       to: link.rewrittenLink,
     }));
-    host.sendToClients(withTurnScope({ type: "message_links", sessionId, links }, turn, turnId));
+    host.sendToTurnAudience(
+      principalId,
+      withTurnScope({ type: "message_links", sessionId, links }, turn, turnId),
+    );
   };
   return {
     // Always present: a promotion also reaches the live view (#1698).
@@ -163,6 +167,7 @@ export function createActivity(
         coordinator.recordApprovalOutcome(event.toolUseId, {
           outcome: "denied",
           turnId,
+          principalId,
           sessionId: turn.sessionId,
           reason: "voice_posture",
         });
@@ -216,7 +221,8 @@ export function createActivity(
           const priced = onUsage?.(event.usage);
           recorder?.observeActivity({ ...event, usage: priced ?? event.usage });
           if (!onUsage)
-            host.sendToClients(
+            host.sendToTurnAudience(
+              principalId,
               withTurnScope(
                 { type: "usage", turnId, usage: event.usage, observedAt: Date.now() },
                 turn,

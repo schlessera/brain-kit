@@ -80,7 +80,8 @@ export function emitTurnError(
     // A launch, or the admission probe, refused before its payload started (#4301): never a backend error.
     const message = exposure?.message ?? (err as Error).message;
     report("PRIVATE_STATE_EXPOSED", message);
-    host.sendToClients(
+    host.sendToTurnAudience(
+      turn.principalId,
       withTurnScope(
         {
           type: "error",
@@ -98,7 +99,8 @@ export function emitTurnError(
   ) {
     const message = exposure?.message ?? (err as Error).message;
     report("PRIVATE_STATE_UNVERIFIED", message);
-    host.sendToClients(
+    host.sendToTurnAudience(
+      turn.principalId,
       withTurnScope(
         {
           type: "error",
@@ -113,7 +115,8 @@ export function emitTurnError(
   } else if (err instanceof BudgetExceeded) {
     const budget = host.budgets?.saved(turn.turnId);
     if (budget && turn.sessionId && host.journal)
-      host.sendToClients(
+      host.sendToTurnAudience(
+        turn.principalId,
         withTurnScope(
           {
             type: "turn_journal",
@@ -125,7 +128,8 @@ export function emitTurnError(
         ),
       );
     report("BUDGET_EXCEEDED", err.message);
-    host.sendToClients(
+    host.sendToTurnAudience(
+      turn.principalId,
       withTurnScope(
         {
           type: "error",
@@ -144,7 +148,8 @@ export function emitTurnError(
     );
   } else if (err instanceof BudgetUnavailable) {
     report("BUDGET_UNAVAILABLE", err.message);
-    host.sendToClients(
+    host.sendToTurnAudience(
+      turn.principalId,
       withTurnScope(
         {
           type: "error",
@@ -161,7 +166,8 @@ export function emitTurnError(
       err instanceof JournalCapacityError ? "journal_capacity" : "journal_unavailable";
     const message = err.message;
     report(errorClass.toUpperCase(), message);
-    host.sendToClients(
+    host.sendToTurnAudience(
+      turn.principalId,
       withTurnScope(
         {
           type: "error",
@@ -187,7 +193,8 @@ export function emitTurnError(
             ? "safety_recording_paused"
             : "safety_recording_unavailable";
     report("SAFETY_RECORDING_UNAVAILABLE", err.message);
-    host.sendToClients(
+    host.sendToTurnAudience(
+      turn.principalId,
       withTurnScope(
         {
           type: "error",
@@ -201,7 +208,8 @@ export function emitTurnError(
     );
   } else if (err instanceof BackendBusyError) {
     report("SESSION_BUSY");
-    host.sendToClients(
+    host.sendToTurnAudience(
+      turn.principalId,
       withTurnScope(
         {
           type: "error",
@@ -214,7 +222,8 @@ export function emitTurnError(
     );
   } else if (err instanceof BackendRequestError) {
     report("BACKEND_REQUEST_ERROR", err.message);
-    host.sendToClients(
+    host.sendToTurnAudience(
+      turn.principalId,
       withTurnScope(
         {
           type: "error",
@@ -231,7 +240,8 @@ export function emitTurnError(
   } else {
     const message = err instanceof Error ? err.message : String(err);
     report("BACKEND_ERROR", message);
-    host.sendToClients(
+    host.sendToTurnAudience(
+      turn.principalId,
       withTurnScope({ type: "error", code: "BACKEND_ERROR", message, ...correlation }, turn),
     );
   }

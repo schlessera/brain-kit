@@ -1,5 +1,5 @@
 import { handleAskAnswer, handleAskAnswerStatus } from "../ask-answers.js";
-import { turnIdMatches, type ClientMessageHandler } from "./context.js";
+import { inTurnAudience, turnIdMatches, type ClientMessageHandler } from "./context.js";
 
 type AskAnswerType =
   | "ask_user_response"
@@ -29,7 +29,12 @@ export const handleAskUserCancel: ClientMessageHandler<"ask_user_cancel"> = (
   const { coordinator } = host;
   // Dismisses any ask kind: the ids share one space.
   const pending = coordinator.pendingAsk(msg.requestId)?.entry;
-  if (pending && turnIdMatches(pending, msg.turnId, requireEcho)) {
+  // Only the turn's account may dismiss its question (#4594).
+  if (
+    pending &&
+    turnIdMatches(pending, msg.turnId, requireEcho) &&
+    inTurnAudience({ host, connection }, pending.turn.principalId)
+  ) {
     // Recorded as `cancelled`, so a queued answer arriving later is told
     // the question was dismissed instead of meeting silence.
     coordinator.cancelAsk(msg.requestId);

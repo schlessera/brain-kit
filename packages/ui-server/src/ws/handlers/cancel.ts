@@ -17,7 +17,7 @@ export const handleCancel: ClientMessageHandler<"cancel"> = ({ host, ws, connect
       // Releasing here, not in runSession: a start cancelled before it
       // becomes a turn never reaches the loop that would drain its queue.
       coordinator.dropStartingQueue(msg.sessionId, starting, "Cancelled by user");
-      host.sendToClients({
+      host.sendToTurnAudience(starting.principalId, {
         type: "status",
         status: "idle",
         sessionId: msg.sessionId,

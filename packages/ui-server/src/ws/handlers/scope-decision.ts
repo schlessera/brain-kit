@@ -1,13 +1,15 @@
-import type { ClientMessageHandler } from "./context.js";
+import { inTurnAudience, type ClientMessageHandler } from "./context.js";
 
 export const handleScopeDecision: ClientMessageHandler<"scope_decision"> = async (
   { host, ws, connection },
   msg,
 ) => {
   // Resolves once the decision's own scope writes have committed, so the summary below reads them (#2850).
+  // Only the turn's account decides its scope; anyone else is told what an unknown turn is (#4594).
   const receipt = (await host.scope?.decide(
     msg,
     connection.authorization.valid && connection.authorization.expiresAt > Date.now(),
+    (turnPrincipalId) => inTurnAudience({ host, connection }, turnPrincipalId),
   )) ?? {
     ...msg,
     type: "scope_decision_receipt" as const,

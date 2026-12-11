@@ -259,7 +259,9 @@ Independent hard time, resource and storage limits remain effective.
 A client sends `scope_decision` with required `sessionId`, `turnId`, `eventId`,
 `submissionId` and `action` (`continue`, `stop`, `readback`). Current authenticated
 approval authority and the exact session/turn/event binding are checked before
-any effect. An exact submission replay has one effect. Another submission
+any effect, and only a login of the account of the principal the turn ran for
+may decide; anyone else is refused exactly as a decision of an unknown turn
+is (#4594). An exact submission replay has one effect. Another submission
 receives `answered_elsewhere`; an interrupted/ended event cannot be revived.
 The host replies `scope_decision_receipt` with the same identities, `state`
 (`accepted`, `pending`, `answered_elsewhere`, `ended_before_answer`, `refused`,
@@ -341,6 +343,39 @@ Both directions are now schema-validated at the boundary
   clients. Unknown object keys are preserved in both directions, except the new strict
   durable-inbox client commands described below. Existing frames retain their
   validation policy.
+
+**Who receives a frame (#4594).** A frame that carries a turn's or a
+session's material reaches only the connections of that turn's account: the
+principal that started the turn, and every other login of its account by the
+rule retained history follows
+([#3963](#retained-voice-history-belongs-to-its-account-additive-0450-3963)).
+That covers the turn's stream (`session_info`, text, thinking, tool calls and
+results, `message_blocks`, `message_links`), its `status`, `usage`,
+`turn_journal` and the `error` frames that name its session, its approval,
+ask, location and mask requests and their `tool_resolution`, its
+`session_queue`, `local_exchange_result` and `attachment_read`. Two owner
+logins are one account; a proxy user, an agent login and a system principal
+are each their own. A turn whose account the host cannot read reaches its own
+login only, and one whose principal nobody recorded reaches no connection.
+Re-delivery follows the same rule: a socket's open, its `client_hello` and
+`approval_resend` send again only the cards, questions, withheld marks and
+follow-up queues of its own account's turns, `session_resume` sends again only
+the pending cards and questions of its own account's turns, and a socket
+opened while another account's turn runs is not given that turn's snapshot.
+The rest of a `session_resume` replay (history, queue, withheld marks read
+from the chat's audit) is not yet limited to the session's account (#5931).
+An answer from outside the turn's account (`tool_approval`, `tool_denial`,
+the four ask answers, `ask_user_cancel`, `ask_answer_status`,
+`location_response`, `location_error`, `mask_response`, `mask_error`,
+`scope_decision`) settles nothing and records nothing; the card or question
+stays pending, and the sender is told exactly what a request it does not know
+is told: `tool_resolution` `unknown`, `ask_answer_receipt` `closed` with
+`not_recognized`, `scope_decision_receipt` `refused` with the unknown-turn
+reason, or nothing. A Google card's owner-only answer, a markup request's
+exact principal and a chat deletion's notice keep their own narrower rules.
+Frames that carry no turn or session (`server_hello`, `live_settings`, the
+host's connected `status`) still reach every connection. No frame's shape
+changes; a client of the turn's account receives exactly what it did before.
 
 A third-party client may rely on that: adding a frame type, or an optional
 field to an existing one, is not a breaking change. `BrainUiClient`
@@ -1854,8 +1889,9 @@ receives exactly the frames it received before. `turnId` is the turn that
 raised the request.
 
 - **granted** / **denied** — a card or reply settled the request. Every
-  opted-in connection is told, including the one that answered. `channel` is
-  the decision's channel.
+  opted-in connection of the turn's account is told, including the one that
+  answered ([#4594](#server--client-frames)). `channel` is the decision's
+  channel.
 - **expired** — the turn ended first (cancel, timeout, session end) and
   resolved the request itself. No `tool_result` is required or implied; a
   client clears the card on this frame. `reason` is the host's reason.
@@ -1865,8 +1901,9 @@ raised the request.
   a replacement request.
 
 A `tool_approval` or `tool_denial` that applies to no pending request is
-answered to its sender with the settled outcome when the echoed turn matches,
-and `unknown` otherwise. A spoken denial that loses to a card grant is
+answered to its sender with the settled outcome when the echoed turn matches
+and the turn is of the sender's account, and `unknown` otherwise; so is one
+from outside the account of a request still pending. A spoken denial that loses to a card grant is
 therefore told `granted`; the grant is never undone or reported as refused.
 A voice-attributed grant is still refused and produces no resolution: the
 request stays pending and its card is re-sent. The host retains the last 512
@@ -1881,7 +1918,8 @@ a client that ignores `withheld` keeps the card as granted. Since #5604 item
 56 the mark is replayed, as the same `tool_resolution`, to a connection that
 declared `toolResolution`: `session_resume` sends the chat's marked outcomes
 again after its history, and a connection's `client_hello` that declares it
-sends every chat's, so a tab whose socket was down when the mark went out
+sends those of every chat of its account (#4594), so a tab whose socket was
+down when the mark went out
 still marks the card it kept. A tab that reloads draws no settled read card,
 so the replayed frame has nothing to mark there. A replayed mark changes no
 chat's run state. Only a marked `granted` outcome is replayed, from the
@@ -1915,11 +1953,12 @@ client → { type: "approval_resend", sessionId, toolUseId }
 A client that holds a pending approval it cannot answer for want of its turn
 (a rev-3 host refuses a reply that names none) asks a host advertising
 `approvalResend` to announce that one request again. While `toolUseId` is
-pending in session `sessionId`, the host sends that request's
+pending in session `sessionId`, in a turn of the asking connection's account
+(#4594), the host sends that request's
 `tool_approval_request` to the asking socket again, under its own turn and
 with the same fields it carried before, exactly as it re-sends pending cards
-on reconnect. A request of another session, one already settled, or one never
-pending is answered with nothing. Nothing else is replayed: no
+on reconnect. A request of another session or of another account's turn, one
+already settled, or one never pending is answered with nothing. Nothing else is replayed: no
 `session_history`, no other card, no status. The frame decides nothing; who
 may answer the card is the answer's own check. A host without the capability
 does not know the frame, and a client then falls back to `session_resume`,
@@ -2520,8 +2559,9 @@ restart every request is `not_recognized`, and replay stops. A queued
 answer cannot resurrect an ended request or start a turn.
 
 **Re-delivery.** On every socket open the host re-sends each pending
-question, as before. After a `session_resume` it also re-sends that
-session's pending questions, after the replacing history frame, because the
+question of a turn of the connection's account (#4594). After a
+`session_resume` it also re-sends that session's pending questions of such a
+turn, after the replacing history frame, because the
 history replaced the client's live card.
 
 **Liveness (Liveness B).** `ping` is answered at once with a `pong` carrying
@@ -2948,10 +2988,11 @@ show it. A host that advertises `followUpQueue` sends `session_queue` only to
 connections whose `client_hello` declared the same flag; a client that does
 not declare it receives exactly the frames it received before.
 
-- **When.** After that `client_hello`, one frame for every session with a
-  non-empty queue. After every `session_resume`, one frame for that session,
-  even an empty one, after its history. And to every declaring connection on
-  each change: a follow-up queued, started or dropped.
+- **When.** After that `client_hello`, one frame for every session of the
+  connection's account with a non-empty queue. After every `session_resume`,
+  one frame for that session, even an empty one, after its history. And to
+  every declaring connection of the session's account on each change: a
+  follow-up queued, started or dropped (#4594).
 - **`followUps`** is the whole pending list, replacing what the client held.
   "Pending" means not yet handed to the agent: an entry taken off the queue
   stays in it while its turn is still being routed and billed, and leaves the

@@ -93,8 +93,16 @@ export interface SessionCatalog {
   dialogueOwnerForConversation?(conversationId: string, principalId: string): DialogueOwner | null;
   dialogueOwnerForId?(ownerId: string, principalId: string): DialogueOwner | null;
   dialogueOwnerForSession?(sessionId: string): DialogueOwner | null;
-  /** Whether `principalId` may receive this owner's retained history: a login of its account (#3963). */
-  dialogueAudience?(owner: DialogueOwner, principalId: string): boolean;
+  /**
+   * Whether `principalId` is a login of the owner's account (#3963): it may
+   * receive the owner's retained history, and, with a turn's principal as the
+   * owner, that turn's live frames and cards (#4594). Only the owner's
+   * principal and stored account are read.
+   */
+  dialogueAudience?(
+    owner: Pick<DialogueOwner, "principal_id" | "principal_account">,
+    principalId: string,
+  ): boolean;
   dialogueClose?(
     conversationId: string,
     principalId: string,
