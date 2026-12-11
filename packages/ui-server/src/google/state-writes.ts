@@ -7,6 +7,7 @@ import {
   GMAIL_DRAFT_ID_PATTERN,
 } from "@schlessera/brain-common/internal/google-operations";
 import {
+  namesAKeyTwice,
   recordGmailModifyChange,
   settledGmailInverse,
   unknownGmailModifyInverse,
@@ -96,41 +97,6 @@ const undoSchema = z
     interrupted: z.boolean().optional(),
   })
   .extend(settlementSchema.partial().shape);
-/**
- * Whether a record names one key twice in an object, at any depth (#5599).
- * `JSON.parse` keeps the last of them and SQLite's JSON functions the first,
- * so such a record reads two ways and nothing may act on either reading.
- * `text` is a record `JSON.parse` already read.
- */
-function namesAKeyTwice(text: string): boolean {
-  // One entry per open container: an object's keys so far, or null for an array.
-  const open: (Set<string> | null)[] = [];
-  let atKey = false;
-  for (let at = 0; at < text.length; at++) {
-    const char = text[at];
-    if (char === '"') {
-      let end = at + 1;
-      while (end < text.length && text[end] !== '"') end += text[end] === "\\" ? 2 : 1;
-      if (atKey) {
-        const keys = open.at(-1)!;
-        const key = JSON.parse(text.slice(at, end + 1)) as string;
-        if (keys.has(key)) return true;
-        keys.add(key);
-        atKey = false;
-      }
-      at = end;
-    } else if (char === "{") {
-      open.push(new Set());
-      atKey = true;
-    } else if (char === "[") open.push(null);
-    else if (char === "}" || char === "]") {
-      open.pop();
-      atKey = false;
-    } else if (char === ",") atKey = open.at(-1) instanceof Set;
-  }
-  return false;
-}
-
 /** A stored record as the one object both JSON readers agree on; null when it is not JSON, not an object, or names a key twice. */
 function storedRecord(text: string): Record<string, unknown> | null {
   let stored: unknown;
@@ -454,8 +420,10 @@ export function setup(db: Database) {
      * one SQLite's JSON functions or the table's checks refuse, and an
      * undo's whose claim is not one. Such a row keeps why and when beside it
      * (`set_aside_reason`, `set_aside_at`, #5604), which a later start, which
-     * skips it, keeps too. Returns how many settled, and the inverse ids of
-     * the unreadable ones.
+     * skips it, keeps too. Returns how many settled, the inverse ids of the
+     * unreadable ones, and the places in that list of those that were an
+     * interrupted undo's, so the host log names each as what it was, even
+     * where two chats' rows share an id (#5599 item 37).
      *
      * Another host sharing the database keeps its rows (#5604): only a row
      * whose `host_epoch` holds no lease live at `now` is a stopped host's, one
@@ -464,11 +432,12 @@ export function setup(db: Database) {
      */
     settleInterruptedInversesAtHostStart: (
       now: number = Date.now(),
-    ): { settled: number; unreadable: string[] } =>
+    ): { settled: number; unreadable: string[]; unreadableUndos: number[] } =>
       db
         .transaction(() => {
           clock.parse(now);
-          const unreadable: string[] = [];
+          const unreadable: string[] = [],
+            unreadableUndos: number[] = [];
           /**
            * Settles each row in a savepoint of its own (#5599). `settle` answers
            * whether the row's record was readable. A row whose record is not, or
@@ -490,6 +459,7 @@ export function setup(db: Database) {
                 /* Its own write failed: unreadable, as stored. */
               }
               if (readable) continue;
+              if (from === "undoing") unreadableUndos.push(unreadable.length);
               unreadable.push(row.inverse_id);
               const reason: GoogleSetAsideReason =
                 from === "prepared" ? "write_record_unreadable" : "undo_record_unreadable";
@@ -511,11 +481,12 @@ export function setup(db: Database) {
           }[];
           // A write a stopped process left never executes as prepared (#5592).
           settleEach(rows, "prepared", (row) => {
+            // A record that names a key twice is unreadable to it too (`namesAKeyTwice`, #5599).
             const { inverse, unreadable: unread } = settledGmailInverse(
               row.operation,
               row.inverse_json,
             );
-            if (unread || namesAKeyTwice(row.inverse_json)) return false;
+            if (unread) return false;
             if (inverse)
               db.query(
                 "UPDATE google_inverses SET state='unknown', inverse_json=? WHERE session_id=? AND inverse_id=? AND state='prepared'",
@@ -562,7 +533,11 @@ export function setup(db: Database) {
             ).run(JSON.stringify(undo), row.session_id, row.inverse_id);
             return true;
           });
-          return { settled: rows.length + undos.length - confirmedAgain, unreadable };
+          return {
+            settled: rows.length + undos.length - confirmedAgain,
+            unreadable,
+            unreadableUndos,
+          };
         })
         .immediate(),
     /** A recorded admission whose write never reached dispatch leaves nothing to undo. */
