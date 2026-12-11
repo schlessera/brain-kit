@@ -2344,6 +2344,17 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       }
     });
 
+    // Every answer on a Google route is private, no-store (#5604 item 59), the
+    // origin policy's 403 and the auth guard's refusal included: both answer
+    // before any Google route's own header is set. Registered ahead of both, and
+    // set once the answer exists, so no earlier answer goes without it. Each
+    // route still sets its own, for where it is mounted alone.
+    for (const googlePath of ["/api/google/*", "/api/sessions/:id/google/*"])
+      app.use(googlePath, async (c, next) => {
+        await next();
+        c.header("Cache-Control", "private, no-store");
+      });
+
     // The origin boundary precedes every API route, including the public login
     // and passkey POSTs registered below. Hono composes middleware in registration
     // order, so moving this next to the auth guard would leave those routes out.

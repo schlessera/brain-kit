@@ -2637,47 +2637,95 @@ describe("a line on its way when the purge begins (#5604 item 23, item 43)", () 
   });
 
   /**
-   * The drain bound's clock, which the test holds (#5604 item 44): every timer armed for exactly `bound` ms is counted
-   * and passes only on `pass`, and one armed after `pass` passes at once, so a second wait is counted, not waited out.
-   * Every other timer runs as it would. `restore` puts the global back as it was, its descriptor included.
+   * The drain bound's clock, which the test holds (#5604 items 44 and 61). Only the fence's own drain timer counts:
+   * one `fence` (`createGoogleToolsHost`, `packages/ui-server/src/google/host.ts`) arms for exactly `bound` ms. It is
+   * never armed for real and passes only on `pass`; one armed after `pass` passes at once, so a second wait is
+   * counted, not waited out; and one the fence clears is no longer held, so `pass` never fires it. Every other timer,
+   * one of the same delay included, runs as it would. `restore` puts both globals back as they were, their
+   * descriptors included.
    */
   function drainClock(bound: number) {
-    const descriptor = Object.getOwnPropertyDescriptor(globalThis, "setTimeout")!,
-      original = globalThis.setTimeout;
-    const held = new Map<ReturnType<typeof setTimeout>, () => void>();
+    const descriptors = {
+      setTimeout: Object.getOwnPropertyDescriptor(globalThis, "setTimeout")!,
+      clearTimeout: Object.getOwnPropertyDescriptor(globalThis, "clearTimeout")!,
+    };
+    const original = globalThis.setTimeout,
+      clear = globalThis.clearTimeout;
+    // A held timer's handle is an object of the clock's own: no real timer stands behind it.
+    const handles = new WeakSet<object>();
+    const held = new Map<object, () => void>();
     let armed = 0,
       passing = false;
+    /** Whether the fence's own drain is arming this timer: its frame is on the stack. */
+    const drains = () => /\bfence\b.*google[\\/]host\.ts/.test(new Error().stack ?? "");
     const controlled = (handler: unknown, delay?: number, ...args: unknown[]) => {
-      if (delay !== bound || typeof handler !== "function")
+      if (delay !== bound || typeof handler !== "function" || !drains())
         return original(handler as () => void, delay, ...args);
       armed++;
       const fire = () => (handler as (...params: unknown[]) => void)(...args);
       if (passing) return original(fire, 0);
-      // Armed for the bound itself, which no run reaches: only `pass` or `restore` ends it.
-      const timer = original(fire, bound);
+      const timer = { drainBound: armed };
+      handles.add(timer);
       held.set(timer, fire);
       return timer;
     };
-    Object.defineProperty(globalThis, "setTimeout", {
-      configurable: true,
-      enumerable: descriptor.enumerable ?? true,
-      writable: true,
-      value: controlled,
-    });
+    const cleared = (timer?: unknown) => {
+      if (typeof timer === "object" && timer !== null && handles.has(timer)) {
+        held.delete(timer);
+        return;
+      }
+      clear(timer as Parameters<typeof clearTimeout>[0]);
+    };
+    for (const [name, value] of [
+      ["setTimeout", controlled],
+      ["clearTimeout", cleared],
+    ] as const)
+      Object.defineProperty(globalThis, name, {
+        configurable: true,
+        enumerable: descriptors[name].enumerable ?? true,
+        writable: true,
+        value,
+      });
     return {
       armed: () => armed,
+      /** How many drain timers wait for `pass`: none the fence cleared. */
+      held: () => held.size,
       pass() {
         passing = true;
         for (const [timer, fire] of [...held]) {
           held.delete(timer);
-          clearTimeout(timer);
           fire();
         }
       },
       restore() {
-        Object.defineProperty(globalThis, "setTimeout", descriptor);
-        for (const timer of held.keys()) clearTimeout(timer);
+        Object.defineProperty(globalThis, "setTimeout", descriptors.setTimeout);
+        Object.defineProperty(globalThis, "clearTimeout", descriptors.clearTimeout);
         held.clear();
+      },
+    };
+  }
+
+  /**
+   * What reaches the real `setTimeout` for `delay` ms, beneath a clock installed after it: each timer's handler.
+   * `restore` puts the global back as it was.
+   */
+  function realTimers(delay: number) {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, "setTimeout")!,
+      original = globalThis.setTimeout;
+    const handlers: unknown[] = [];
+    Object.defineProperty(globalThis, "setTimeout", {
+      configurable: true,
+      enumerable: descriptor.enumerable ?? true,
+      writable: true,
+      value: (handler: () => void, ms?: number, ...args: unknown[]) => {
+        if (ms === delay) handlers.push(handler);
+        return original(handler, ms, ...args);
+      },
+    });
+    return {
+      handlers: () => handlers,
+      restore() {
+        Object.defineProperty(globalThis, "setTimeout", descriptor);
       },
     };
   }
@@ -2697,8 +2745,15 @@ describe("a line on its way when the purge begins (#5604 item 23, item 43)", () 
       await answer.catch(() => {});
     });
     await until(() => h.state.entered, "the held audit line");
+    const real = realTimers(bound);
+    cleanups.push(() => real.restore());
     const clock = drainClock(bound);
     cleanups.push(() => clock.restore());
+    // A timer of the bound's own delay that is not the drain's (#5604 item 61): not counted, not held, armed for real.
+    const decoy = () => {};
+    const other = setTimeout(decoy, bound);
+    cleanups.push(() => clearTimeout(other));
+    expect([clock.armed(), clock.held()], "DRAIN_CLOCK_COUNTS_ONLY_THE_DRAIN").toEqual([0, 0]);
     let settled = false;
     const confirming = h.f.disconnect
       .confirm(h.f.owner, { reviewed: ["ithaca"], keep: ["ithaca"] })
@@ -2723,6 +2778,32 @@ describe("a line on its way when the purge begins (#5604 item 23, item 43)", () 
     // for their lines, which the store refuses whenever they land.
     expect(clock.armed(), "DISCONNECT_WAITS_ONE_DRAIN_BOUND").toBe(1);
     expect([h.state.written, h.sweeps], "ONE_BOUND_LINE_STILL_HELD_SWEPT_ONCE").toEqual([0, [0]]);
+    // The drain's bound never reached a real timer: the only one of its delay is the decoy's (#5604 item 61).
+    expect(real.handlers(), "DRAIN_CLOCK_ARMS_NO_REAL_TIMER").toEqual([decoy]);
+  });
+
+  test("google disconnect: a drain that ends before its bound clears its timer, which the clock then no longer holds (#5604 item 61)", async () => {
+    const bound = 600_000;
+    const h = await heldLine(bound);
+    expect(
+      await h.f.call("ithaca", "brain_google_gmail_search", {
+        query: "from:penelope",
+        view: "structured",
+      }),
+      "CLEARED_DRAIN_CALL_CONTROL",
+    ).toMatchObject({ ok: true });
+    const clock = drainClock(bound);
+    cleanups.push(() => clock.restore());
+    // Nothing is on its way: the drain ends at once, and the fence clears the timer it armed for the bound.
+    const outcome = await Promise.race([
+      h.f.disconnect.confirm(h.f.owner, { reviewed: ["ithaca"], keep: ["ithaca"] }),
+      Bun.sleep(watchdogMs(20_000)).then(() => "still waiting" as const),
+    ]);
+    expect(outcome, "CLEARED_DRAIN_CONFIRM_COMPLETE").toMatchObject({
+      ok: true,
+      result: { status: "complete" },
+    });
+    expect([clock.armed(), clock.held()], "DRAIN_CLOCK_CLEARED_TIMER_NOT_HELD").toEqual([1, 0]);
   });
 
   test("google disconnect: with no line on its way, the audit store is swept once", async () => {
