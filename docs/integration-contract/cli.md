@@ -1855,11 +1855,13 @@ kept as stored ([below](#gmail-write-command-availability-4213-4214)), and
 `null` otherwise. `readable` is `false` when the row's record does not read
 one way (it is not a JSON object, or names a key twice) or it stores an
 operation, state, set-aside cause or time the ledger never writes, or an id or
-account that is not text; each such value is then `null`. An id or account is
-checked as text only. An unreadable row
+account no write stores: one that is not text of 1 to 2048 characters, an
+empty one included (#5599); each such value is then `null`. An unreadable row
 is listed, never skipped. The command reads only the ledger, without opening
-the credential home and without changing a row: a missing ledger lists no
-writes and is not created. `BRAIN_GOOGLE_LEDGER` unset refuses
+the credential home, and opens it read-only (#5599): it changes no row, adds no
+column to a store made before the set-aside cause, and leaves a log a stopped
+writer left to the next write rather than copying it into the ledger. A missing
+ledger lists no writes and is not created. `BRAIN_GOOGLE_LEDGER` unset refuses
 `unavailable/ledger_unset`, and a ledger that cannot be opened or read
 `unavailable/ledger_unavailable`, exit 1. It takes no argument.
 `brain google status` does not open the ledger.
