@@ -1892,8 +1892,10 @@ audit holds carries `toolUseId`, `outcome` `granted`, `sessionId`, the
 more. Only the resumed chat's lines are read, at most its 512 newest that
 mention a card id; `client_hello` replays the retained outcomes only, so a
 chat a tab holds in the background gets an audit-only mark when it is next
-resumed, not on reconnect. A line is filed under the chat its call was
-running in when the line was written (#5604 item 75). A line recorded
+resumed, not on reconnect. Every line of a call, its corrections included,
+is filed under the chat the call started in, the one its card was shown in,
+even when the turn's chat changes while the card waits (#5604 item 75): that
+chat's resume replays the mark, and no other chat's does. A line recorded
 before #5604 item 67 names no card and replays nothing. A line that cannot be
 read is skipped and logged once per resume, and the resume goes on.
 

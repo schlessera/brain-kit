@@ -62,7 +62,8 @@ import type {
 } from "@schlessera/brain-ui-sdk/tool-contracts";
 import type { GoogleAvailabilityStatus } from "../src/google/credential.js";
 import { createHash } from "node:crypto";
-import { GOVERNANCE_EVENT_SCHEMAS } from "../src/governance/events.js";
+import { GOVERNANCE_EVENT_SCHEMAS, recordGovernanceEvent } from "../src/governance/events.js";
+import { googleWithheldCardMarks } from "../src/activity/google-call-marks.js";
 import { watchdogMs } from "../../../scripts/test-deadlines.js";
 import {
   GOOGLE_SAFETY,
@@ -5468,4 +5469,71 @@ for (const fenced of [false, true])
     expect(stray(f.audits[0]!.approvals), "STRAY_LINE_KEPT_AS_WRITTEN").toEqual([
       { tool: "get_thread", answeredBy: "none", choice: null, reason: null },
     ]);
+  });
+
+// ------------------------------------------------------------------ #5604 item 75: a fenced card answer names no card
+
+/**
+ * A draft create reaches Google, and its read-back goes to the owner's card, since the write's token named no
+ * credential (#5563). The owner allows it, and as the request carrying that answer asks for its token, the disconnect
+ * fences the host before its purge: the one line the fence keeps for a write that reached Google (#5756) carries the
+ * answer withheld and names no card, so no resume marks it (#5604 items 15 and 67). Unfenced, the turn ends there
+ * instead: the answer is withheld at its last check, and the line names its card, which a resume marks.
+ */
+for (const fenced of [true, false])
+  test(`host draft that reached Google, whose read-back card's answer is then ${fenced ? "taken by the disconnect fence before the purge, keeps a line that names no card and marks nothing" : "withheld because its turn ended, keeps a line that names its card and marks it"} (#5604 item 75)`, async () => {
+    let fence: Promise<void> | undefined,
+      stopped = false;
+    const f: ReturnType<typeof fixture> = fixture("allow", {
+      approvals: true,
+      // The line as the audit store keeps it: in the chat's governance events, read back as a resume reads it.
+      audited: (event) => {
+        recordGovernanceEvent(f.db, {
+          kind: "google_call",
+          payload: event,
+          sessionId: "ithaca",
+          turnId: "turn-ithaca",
+          actor: "interactive",
+          model: null,
+          profile: null,
+        });
+      },
+    });
+    f.unidentified();
+    f.beforeToken(() => {
+      // The read-back's card was answered; this token is for the request carrying that answer.
+      if (stopped || f.readCards().length === 0) return;
+      stopped = true;
+      if (fenced) fence = f.host.fence();
+      else f.end();
+    });
+    const result = await f.call(CREATE_ITHACA);
+    await fence;
+    expect(stopped, "the read-back card was answered and its request stopped").toBe(true);
+    expect(f.writes().length, `FENCED_CARD_WRITE_REACHED_GOOGLE ${fenced}`).toBe(1);
+    expect(readTools(f.readCards()), `FENCED_CARD_READ_BACK_CARD ${fenced}`).toEqual([
+      expect.stringMatching(/^get_draft /),
+    ]);
+    if (fenced)
+      expect(result, "FENCED_CARD_OUTCOME_UNKNOWN").toMatchObject({
+        ok: false,
+        error: { code: "outcome_unknown", reason: "cancelled" },
+      });
+    const card = f.readCards()[0]!.toolUseId;
+    const entries = f.audits.flatMap((line) => line.approvals ?? []);
+    // The line keeps the read-back's answer withheld; fenced, it names no card (#5604 item 15).
+    expect(entries, `FENCED_CARD_LINE_ENTRY ${fenced}`).toEqual([
+      {
+        tool: "get_draft",
+        answeredBy: "card",
+        choice: null,
+        reason: expect.any(String),
+        withheld: true,
+        ...(fenced ? {} : { toolUseId: card }),
+      },
+    ]);
+    expect(
+      googleWithheldCardMarks(f.db, "ithaca").marks.map((mark) => mark.toolUseId),
+      `FENCED_CARD_MARKS ${fenced}`,
+    ).toEqual(fenced ? [] : [card]);
   });

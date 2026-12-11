@@ -363,7 +363,8 @@ interface GoogleToolsHostOptions {
    * reads, and a second, `withheld`, line for a call whose returned result was
    * withheld after its line was written (#5573), and a `corrects: "approvals"`
    * line for one whose read answer was withheld after it (#5604 item 11). Each
-   * line is handed its own copy of the call's approvals. A Gmail write the fence took
+   * line is handed its own copy of the call's approvals, and the scope's chat is
+   * the one the call started in, for every line of the call (#5604 item 75). A Gmail write the fence took
    * once a request of it may have reached Google records one further line,
    * `outcome_unknown/cancelled`, unless a purge counted it (#5756). Awaited, but
    * never load-bearing: a failure to record it is reported and changes no answer.
@@ -1760,6 +1761,14 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
       const flight = enter();
       try {
         const turn = fenced(given, flight);
+        // The chat the call started in, read once (#5604 item 75): every line of the call, each correction included, is
+        // filed there, the chat its cards were shown in, even when the turn's chat changes while one waits.
+        let callSession: string | null = null;
+        try {
+          callSession = turn.sessionId();
+        } catch {
+          /* Unbound. */
+        }
         const approvalAudit: GoogleReadApprovalAudit[] = [];
         const callScope: GoogleCallContext = {
           turn,
@@ -1792,15 +1801,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
             message: "The Gmail read failed.",
           });
         }
-        const scope = () => {
-          let sessionId: string | null = null;
-          try {
-            sessionId = turn.sessionId();
-          } catch {
-            /* Unbound. */
-          }
-          return { turnId: turn.turnId, sessionId, actor: turn.posture };
-        };
+        const scope = () => ({ turnId: turn.turnId, sessionId: callSession, actor: turn.posture });
         const operation = () => (parsed?.ok ? parsed.call.operation : null);
         /**
          * Every way the fence takes this call ends here (#5124, #5756 review F2): nothing of it returns, and it

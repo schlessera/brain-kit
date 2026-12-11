@@ -794,7 +794,9 @@ optional `callId`, `effect`, `target`, `decision`, `admission` and
 `decisionEventId` metadata. Additively (#5604 item 67), a `google_call`
 `approvals` entry for a card answer that never left names the card it marked
 (`toolUseId`), which `session_resume` replays the mark from
-([wire](wire.md#tool-resolution-receipts-additive-957)). The separate audit remains best-effort and is
+([wire](wire.md#tool-resolution-receipts-additive-957)). Every line of a call, its corrections included, is
+filed under the chat the call started in, the one its card was shown in, even when the turn's chat changes while
+the card waits (#5604 item 75). The separate audit remains best-effort and is
 never safety evidence; neither are Google action receipts. Only the decision
 and inverse commit is required before dispatch. No mail body, snapshot or
 serialized message belongs in these governance payloads.
@@ -2046,7 +2048,9 @@ runs included: the origin policy's 403 to another site's request and the
 authentication guard's refusal (401, or 403 on a `tailscale` host), and the
 503 a host gives while it shuts down. Each Google route sets the header on its
 own answers too. The sections below name their
-routes' own refusals.
+routes' own refusals. A file or `index.html` fallback that an embedder's
+static serving answers under one of these paths is no route's answer: it keeps
+its own static `Cache-Control` (#5604 item 74).
 
 <a id="private-routes-5604"></a>
 
@@ -2069,7 +2073,10 @@ another site's request, the authentication guard's refusal (401, or 403 on a
 - Every route under `/api/trust-settings`, its receipts included
   ([HTTP inventory](../http-api.md#human-trust-settings-publication)).
 
-Each of these routes sets the header on its own answers too.
+Each of these routes sets the header on its own answers too. A file or
+`index.html` fallback that an embedder's static serving answers under one of
+these paths keeps its own static `Cache-Control`, as under the Google paths
+(#5604 item 74).
 
 ## Google read grants (additive, #4207)
 
