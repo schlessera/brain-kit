@@ -273,7 +273,9 @@ test("the owner reads a returned message's full body; detail reads leave the ses
     const path = `/sessions/${read}/google/gmail/messages/${HALL_REPLY}/body`;
     const response = await get(path, owner);
     expect(response.status, "GMAIL_DETAIL_APP_BODY").toBe(200);
-    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(response.headers.get("cache-control"), "GMAIL_DETAIL_APP_PRIVATE").toBe(
+      "private, no-store",
+    );
     expect(await response.json(), "GMAIL_DETAIL_APP_FULL_BODY").toEqual({
       message_id: HALL_REPLY,
       body_text: LETTER.text,

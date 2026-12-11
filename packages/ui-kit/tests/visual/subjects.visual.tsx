@@ -90,6 +90,7 @@ import { page, commands } from "vitest/browser";
 import * as agentOrbit from "../../stories/agents/AgentOrbit.stories.js";
 import * as agentRunCard from "../../stories/agents/AgentRunCard.stories.js";
 import * as turnErrorCard from "../../stories/conversation/TurnErrorCard.stories.js";
+import * as inlineToast from "../../stories/conversation/InlineToast.stories.js";
 import * as graphView from "../../stories/agents/GraphView.stories.js";
 import * as laneChart from "../../stories/agents/LaneChart.stories.js";
 import * as inPrint from "../../stories/blocks/InPrint.stories.js";
@@ -791,6 +792,9 @@ const GOOGLE_READ: [story: unknown, name: string, width: 320 | 760 | 1280, heigh
   [gReadApproval.AnsweredUnknownLabelNarrow, "google-read-answered-unknown-label-phone", 320, 160],
   [gReadApproval.AnsweredLongLabel, "google-read-answered-long-label", 760, 200],
   [gReadApproval.AnsweredLongLabelNarrow, "google-read-answered-long-label-phone", 320, 360],
+  // #5604 item 57: the Actions pane's receipt for an answer chosen on the card that never left.
+  [inlineToast.GoogleAnswerWithheld, "google-read-withheld-toast", 760, 100],
+  [inlineToast.GoogleAnswerWithheldNarrow, "google-read-withheld-toast-phone", 320, 120],
   // #5268: the mail a read is for, named from this chat's own results.
   [gReadApproval.ItemThread, "google-read-item-thread", 760, 700],
   [gReadApproval.ItemThreadNarrow, "google-read-item-thread-phone", 320, 880],

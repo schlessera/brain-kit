@@ -2366,6 +2366,36 @@ test.each([
   },
 );
 
+test("a read card that missed its withheld mark takes it from the resumed chat's replay, after the history (#5604 item 56)", async () => {
+  const s = socketScene(readFor("ithaca-loom-thread"), "timeline");
+  await settle();
+  fireEvent.click(within(s.card()!).getByRole("button", { name: "Allow once" }));
+  await settle();
+  act(() => s.socket.deliver(readGranted()));
+  await settle();
+  const line = () => readRow(s).querySelector("[data-google-answered-text]")!.textContent;
+  expect(line(), "MISSED_CARD_ALLOWED").toMatch(/^Allowed once · Read thread/);
+  // The marked frame went out while this tab's socket was down. The chat is resumed while its turn still runs: its
+  // history, which ends before the answer on screen, then the host's replay of the mark.
+  act(() => {
+    s.socket.deliver({
+      type: "session_history",
+      sessionId: "ithaca",
+      messages: [{ role: "user", content: "Prepare the voyage home", toolCalls: [] }],
+    });
+    s.socket.deliver(readGranted({ withheld: { reason: "stale_authority" } }));
+    s.socket.deliver({
+      type: "status",
+      status: "thinking",
+      detail: "Session in progress",
+      sessionId: "ithaca",
+      turnId: "turn-ithaca",
+    });
+  });
+  await settle();
+  expect(line(), "MISSED_CARD_REPLAYED_WITHHELD").toMatch(/^Withheld · Read thread/);
+});
+
 test("a withheld mark changes no denied read card and no card answered elsewhere (#5604 item 9)", async () => {
   const denied = socketScene(readFor("ithaca-loom-thread"), "timeline");
   await settle();

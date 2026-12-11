@@ -342,6 +342,7 @@ function availability(
 /**
  * What an unknown change may have touched: every message its record names, and its draft. A record read two ways
  * still names what `JSON.parse` reads: listing acts on nothing, and naming none would hide what may have changed.
+ * The one reader of a stored record that does not go through `storedRecord`, as it only displays (#5599 item 54).
  */
 function unknownChange(row: InverseRow, now: number): GoogleUnknownChange {
   const inverse = parse(row.inverse_json);

@@ -4,13 +4,20 @@
 // The fake session below emits the events the real AgentSession emits for
 // that — `message_end`, `auto_retry_start` — through the real turn runner.
 import { describe, expect, test } from "bun:test";
+import { request } from "node:http";
+import { complete } from "@earendil-works/pi-ai/compat";
+import {
+  ANTHROPIC_INFERENCE_ROUTES,
+  INFERENCE_REFUSAL_MESSAGES,
+  startInferenceRelay,
+} from "@schlessera/brain-host-runtime/internal";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { AgentSessionEvent, SessionEntry } from "@earendil-works/pi-coding-agent";
 import type { ServerMessage } from "@schlessera/brain-ui-sdk/server";
 
 import { createPiBackend, type PiSessionLike } from "../src/backend";
 import { normalizeMessages, retriedAttempts } from "../src/history";
-import { failureFromPiError } from "../src/turn-failure";
+import { createTurnFailureTracker, failureFromPiError } from "../src/turn-failure";
 import { piRelayRefusals } from "../src/worker-launch";
 
 const PROVIDER_400 =
@@ -209,7 +216,7 @@ describe("a refusal by the host inference relay", () => {
 
   test("says why in the reviewed words, with the status the relay refused with", () => {
     expect(
-      failureFromPiError(RELAYED_403, { reason: "training_declined", status: 403 }),
+      failureFromPiError(RELAYED_403, () => ({ reason: "training_declined", status: 403 })),
       "PI_HOST_REFUSAL_SAYS_WHY",
     ).toEqual({
       errorClass: "host_refused",
@@ -218,7 +225,7 @@ describe("a refusal by the host inference relay", () => {
         "The host refused this model request. This chat holds Google results the owner chose not to send to this model provider, so nothing was sent; continue in a new chat, or choose Proceed when Brain asks again.",
     });
     expect(
-      failureFromPiError(RELAYED_403, { reason: "max_bytes_per_turn", status: 403 }),
+      failureFromPiError(RELAYED_403, () => ({ reason: "max_bytes_per_turn", status: 403 })),
       "PI_HOST_REFUSAL_NAMES_A_HOST_CAUSE",
     ).toEqual({
       errorClass: "host_refused",
@@ -230,7 +237,7 @@ describe("a refusal by the host inference relay", () => {
   test("claims no finer cause from causes that conflict, and keeps the status the text names", () => {
     // The relay refused, with causes and statuses that conflict: the status is the one pi's text names.
     expect(
-      failureFromPiError(RELAYED_403, { reason: undefined, status: undefined }),
+      failureFromPiError(RELAYED_403, () => ({ reason: undefined, status: undefined })),
       "PI_HOST_REFUSAL_NO_CAUSE",
     ).toEqual({
       errorClass: "host_refused",
@@ -239,7 +246,7 @@ describe("a refusal by the host inference relay", () => {
     });
     // A provider's own failure is unchanged, whatever the relay refused earlier.
     expect(
-      failureFromPiError(PROVIDER_400, { reason: "training_declined", status: 403 }),
+      failureFromPiError(PROVIDER_400, () => ({ reason: "training_declined", status: 403 })),
       "PI_PROVIDER_FAILURE_NOT_A_HOST_REFUSAL",
     ).toEqual({ errorClass: "invalid_request", status: 400, message: PROVIDER_400 });
   });
@@ -288,9 +295,135 @@ describe("a refusal by the host inference relay", () => {
   });
 });
 
+// #5612 items 63 and 64: each refusal's answer names that refusal, and pi's providers repeat its message, so a pi
+// failure is bound to the refusal of its own request whatever was answered beside it, as Claude's is.
+describe("a refusal the relay names", () => {
+  /**
+   * A real relay that refuses each model request at its dispatch boundary, as a turn's Google check does, reporting to
+   * a turn's collector. Nothing reaches its upstream.
+   */
+  function refusingRelay() {
+    const refusals = piRelayRefusals(undefined);
+    const relay = startInferenceRelay({
+      upstream: "http://127.0.0.1:9",
+      routes: ANTHROPIC_INFERENCE_ROUTES,
+      credentials: { "x-api-key": "sk-odysseus-fixture" },
+      egress: {
+        inference: () => {
+          const controller = new AbortController();
+          let outcome: string | undefined;
+          return {
+            admit: async () => true,
+            prepare: () => ({ ok: true }),
+            charge: () => ({ ok: true }),
+            failure: () => undefined,
+            dispatch() {
+              outcome = "denied";
+              controller.abort();
+              return { ok: false, reason: "policy_denied" };
+            },
+            signal: controller.signal,
+            outcome: () => outcome,
+            reason: () => (outcome === "denied" ? "training_unconfirmed" : undefined),
+            refusal: () => undefined,
+            finish(value: string) {
+              outcome ??= value;
+            },
+            mark() {},
+            observeUsage() {},
+          } as never;
+        },
+      },
+      observe: refusals.observe,
+    });
+    return { relay, refusals };
+  }
+  const UNCONFIRMED =
+    "The host refused this model request. This chat holds Google results the owner has not confirmed this model provider may receive, so nothing was sent; confirm on Brain's warning in a typed conversation, or continue in a new chat. If a typed conversation shows no warning, the results may come from an account no confirmation can cover, so continue in a new chat.";
+
+  test("worded with its body or its message alone, a refusal's failure is bound to it after a request answered beside it", async () => {
+    const { relay, refusals } = refusingRelay();
+    try {
+      const answer = await new Promise<{ status: number; body: string }>((resolve, reject) => {
+        const sent = request(
+          { socketPath: relay.socketPath, method: "POST", path: "/v1/messages" },
+          (res) => {
+            let body = "";
+            res.on("data", (chunk) => (body += chunk));
+            res.on("end", () => resolve({ status: res.statusCode!, body }));
+          },
+        );
+        sent.on("error", reject);
+        sent.end("{}");
+      });
+      expect(answer.status).toBe(403);
+      // A request answered beside it is forwarded: the refusal's failure is still its own.
+      refusals.observe({ method: "POST", path: "/v1/messages", outcome: "forwarded", status: 200 });
+      const message = JSON.parse(answer.body).error.message as string;
+      const failures = createTurnFailureTracker((text) => refusals.refusal(text));
+      failures.observe(assistantEnd("error", { errorMessage: `403 ${message}` }));
+      expect(failures.failure(), "PI_NAMED_REFUSAL_BY_ITS_MESSAGE").toEqual({
+        errorClass: "host_refused",
+        status: 403,
+        message: UNCONFIRMED,
+      });
+      // The same name again explains nothing more: it was spent.
+      failures.observe(assistantEnd("error", { errorMessage: `403 ${answer.body}` }));
+      expect(failures.failure(), "PI_NAMED_REFUSAL_SPENT").toEqual({
+        errorClass: "unknown",
+        status: 403,
+        message: `403 ${answer.body}`,
+      });
+    } finally {
+      relay.stop();
+    }
+  });
+
+  // Offline, the installed pi-ai Anthropic provider against the real relay: its failure repeats the refusal's message,
+  // name included, so the turn binds it.
+  test("pi's installed Anthropic provider repeats the refusal's name, and its failure is bound to it", async () => {
+    const { relay, refusals } = refusingRelay();
+    try {
+      const result = await complete(
+        {
+          id: "claude-fixture",
+          name: "Fixture",
+          api: "anthropic-messages",
+          provider: "anthropic",
+          baseUrl: "http://localhost",
+          reasoning: false,
+          input: ["text"],
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+          contextWindow: 200_000,
+          maxTokens: 1024,
+        } as never,
+        { messages: [{ role: "user", content: "Odysseus counts the ships.", timestamp: 1 }] },
+        {
+          apiKey: "brain-inference-relay-placeholder",
+          fetch: ((input: RequestInfo | URL, init?: RequestInit) =>
+            fetch(input, { ...init, unix: relay.socketPath } as RequestInit)) as typeof fetch,
+        } as never,
+      );
+      expect(result.stopReason, "PI_PROVIDER_FAILED_ON_THE_REFUSAL").toBe("error");
+      expect(result.errorMessage, "PI_PROVIDER_REPEATS_REFUSAL_NAME").toMatch(
+        /Inference network admission refused \(brain-refusal-[0-9a-f]{32}\)/,
+      );
+      expect(
+        failureFromPiError(result.errorMessage, (text) => refusals.refusal(text)),
+        "PI_PROVIDER_FAILURE_BOUND_TO_ITS_REFUSAL",
+      ).toEqual({ errorClass: "host_refused", status: 403, message: UNCONFIRMED });
+    } finally {
+      relay.stop();
+    }
+  });
+});
+
 // #5612 items 25 and 47: what one worker's relay refused, as the turn's failure reads it, and the WARN for a refusal
 // whose audit line may be missing.
 describe("piRelayRefusals", () => {
+  /** A relay refusal as pi's providers word it, naming no refusal's identity. */
+  const RELAYED =
+    'OpenAI API error (403): {"type":"brain_inference_refused","message":"Inference network admission refused"}';
   const refused = {
     method: "POST",
     path: "/v1/responses",
@@ -301,18 +434,55 @@ describe("piRelayRefusals", () => {
 
   test("names the one cause and status, and none when causes conflict", () => {
     const refusals = piRelayRefusals(undefined);
-    expect(refusals.refusal(), "PI_RELAY_NO_REFUSAL_YET").toBeUndefined();
+    expect(refusals.refusal(RELAYED), "PI_RELAY_NO_REFUSAL_YET").toBeUndefined();
     refusals.observe({ method: "POST", path: "/v1/responses", outcome: "forwarded", status: 200 });
-    expect(refusals.refusal(), "PI_RELAY_FORWARDED_IS_NO_REFUSAL").toBeUndefined();
+    expect(refusals.refusal(RELAYED), "PI_RELAY_FORWARDED_IS_NO_REFUSAL").toBeUndefined();
     refusals.observe({ ...refused, denialReason: "training_unconfirmed" });
-    expect(refusals.refusal(), "PI_RELAY_ONE_CAUSE").toEqual({
+    expect(refusals.refusal(RELAYED), "PI_RELAY_ONE_CAUSE").toEqual({
       reason: "training_unconfirmed",
       status: 403,
     });
+    refusals.observe({ ...refused, denialReason: "training_unconfirmed" });
     refusals.observe({ ...refused, status: 499, denialReason: "client_disconnected" });
-    expect(refusals.refusal(), "PI_RELAY_CONFLICTING_CAUSES_NAME_NONE").toEqual({
+    expect(refusals.refusal(RELAYED), "PI_RELAY_CONFLICTING_CAUSES_NAME_NONE").toEqual({
       reason: undefined,
       status: undefined,
+    });
+  });
+
+  // #5612 item 64: pi binds a refusal to a failure by Claude's rule, shared through the relay
+  // (`InferenceRefusalEvidence`). A refusal is spent by the failure it explains, and a failure in the relay's words after
+  // a forwarded provider error keeps the provider's class.
+  const PROVIDER_401 =
+    '401 {"type":"error","error":{"type":"brain_inference_refused","message":"Inference request refused"}}';
+  test("a refused request and then a forwarded provider error in the relay's words: the provider's class", () => {
+    const refusals = piRelayRefusals(undefined);
+    const failures = createTurnFailureTracker((text) => refusals.refusal(text));
+    refusals.observe({ ...refused, denialReason: "training_unconfirmed" });
+    refusals.observe({ method: "POST", path: "/v1/responses", outcome: "forwarded", status: 401 });
+    failures.observe(assistantEnd("error", { errorMessage: PROVIDER_401 }));
+    expect(failures.failure(), "PI_REFUSED_THEN_PROVIDER_ERROR_KEEPS_PROVIDER_CLASS").toEqual({
+      errorClass: "authentication_failed",
+      status: 401,
+      message: PROVIDER_401,
+    });
+  });
+
+  test("a refusal explains one failure: a later failure in the relay's words with no other refusal is the provider's", () => {
+    const refusals = piRelayRefusals(undefined);
+    const failures = createTurnFailureTracker((text) => refusals.refusal(text));
+    refusals.observe({ ...refused, denialReason: "training_unconfirmed" });
+    failures.observe(assistantEnd("error", { errorMessage: RELAYED }));
+    expect(failures.failure(), "PI_REFUSAL_EXPLAINS_ITS_FAILURE").toEqual({
+      errorClass: "host_refused",
+      status: 403,
+      message:
+        "The host refused this model request. This chat holds Google results the owner has not confirmed this model provider may receive, so nothing was sent; confirm on Brain's warning in a typed conversation, or continue in a new chat. If a typed conversation shows no warning, the results may come from an account no confirmation can cover, so continue in a new chat.",
+    });
+    failures.observe(assistantEnd("error", { errorMessage: RELAYED }));
+    expect(failures.failure(), "PI_REFUSAL_SPENT_BY_ITS_FAILURE").toEqual({
+      errorClass: "unknown",
+      message: RELAYED,
     });
   });
 
@@ -344,6 +514,152 @@ describe("piRelayRefusals", () => {
       "Inference network admission refused",
     );
   });
+});
+
+// #5612 F1 review F3: a live pi turn binds a refusal in any of the relay's messages by the identity its failure
+// repeats, whether pi's provider keeps the relay's body or its message alone, so a replay reads each of them too: the
+// host's refusal in the reviewed words, never the identity. A refusal with no cause replays exactly as it failed live,
+// the equality the host's durable failure record needs before it keeps the live failure (`FailureReplay`,
+// `packages/ui-server/src/ws/turn-failures.ts`).
+describe("every relay refusal a live pi turn binds replays as the host's refusal", () => {
+  const NAME = `brain-refusal-${"0b".repeat(16)}`;
+  const refusalBody = (message: string) =>
+    JSON.stringify({
+      type: "error",
+      error: { type: "brain_inference_refused", message: `${message} (${NAME})` },
+    });
+  test.each(
+    INFERENCE_REFUSAL_MESSAGES.flatMap((message) => [
+      [message, `403 ${message} (${NAME})`],
+      [message, `403 ${refusalBody(message)}`],
+      [message, `OpenAI API error (403): ${refusalBody(message)}`],
+    ]),
+  )("a live refusal in the relay's words %s replays as it failed: %s", (_, text) => {
+    const refusals = piRelayRefusals(undefined);
+    refusals.observe({
+      method: "POST",
+      path: "/v1/messages",
+      outcome: "refused",
+      status: 403,
+      reason: "Inference request refused",
+      refusal: NAME,
+    });
+    const live = failureFromPiError(text, (claimed) => refusals.refusal(claimed));
+    expect(live, `PI_LIVE_BINDS_THE_REFUSAL ${text}`).toEqual({
+      errorClass: "host_refused",
+      status: 403,
+      message: "The host refused this model request.",
+    });
+    const [, replayed] = normalizeMessages([
+      { role: "user", content: "Continue", timestamp: 1 } as unknown as AgentMessage,
+      {
+        role: "assistant",
+        content: [],
+        stopReason: "error",
+        errorMessage: text,
+        model: "m",
+        usage: {},
+        timestamp: 2,
+      } as unknown as AgentMessage,
+    ]);
+    expect(replayed!.failure, `PI_REPLAY_READS_WHAT_LIVE_BINDS ${text}`).toEqual(live);
+    expect(JSON.stringify(replayed), `PI_REPLAY_SHOWS_NO_IDENTITY ${text}`).not.toContain(
+      "brain-refusal-",
+    );
+  });
+
+  // The words, not the identity alone: a provider's error that repeats an identity without the relay's message is the
+  // provider's, and the turn's relay is not asked.
+  test("an identity without the relay's words is the provider's", () => {
+    const refusals = piRelayRefusals(undefined);
+    refusals.observe({
+      method: "POST",
+      path: "/v1/messages",
+      outcome: "refused",
+      status: 403,
+      reason: "Inference request refused",
+      refusal: NAME,
+    });
+    const text = `401 {"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key (${NAME})"}}`;
+    expect(
+      failureFromPiError(text, (claimed) => refusals.refusal(claimed)),
+      "PI_LIVE_IDENTITY_WITHOUT_RELAY_WORDS",
+    ).toEqual({ errorClass: "authentication_failed", status: 401, message: text });
+  });
+});
+
+// #5612 F1 review F1: the relay's socket is in the worker, so a tool can obtain a refusal and its output can carry the
+// refusal's identity into the next request pi sends the provider, whose error could repeat it. The request that
+// carries it upstream retires it: that provider failure keeps the provider's class.
+describe("a refusal's identity carried to the provider", () => {
+  test.each(["as printed", "behind a JSON escape"] as const)(
+    "carried %s, a provider failure that repeats it keeps the provider's class",
+    async (carried) => {
+      const refusals = piRelayRefusals(undefined);
+      let name = "";
+      const provider = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        async fetch(incoming) {
+          await incoming.text();
+          return Response.json(
+            {
+              type: "error",
+              error: {
+                type: "authentication_error",
+                message: `Only inference requests are relayed (${name})`,
+              },
+            },
+            { status: 401 },
+          );
+        },
+      });
+      const relay = startInferenceRelay({
+        upstream: `http://127.0.0.1:${provider.port}`,
+        routes: ANTHROPIC_INFERENCE_ROUTES,
+        credentials: { "x-api-key": "sk-odysseus-fixture" },
+        observe: refusals.observe,
+        forwarding: refusals.forwarding,
+      });
+      const exchange = (method: string, body?: string) =>
+        new Promise<{ status: number; body: string }>((resolve, reject) => {
+          const sent = request(
+            { socketPath: relay.socketPath, method, path: "/v1/messages" },
+            (res) => {
+              let text = "";
+              res.on("data", (chunk) => (text += chunk));
+              res.on("end", () => resolve({ status: res.statusCode!, body: text }));
+            },
+          );
+          sent.on("error", reject);
+          sent.end(body);
+        });
+      try {
+        const refused = await exchange("GET");
+        expect(refused.status, "a tool's request was refused").toBe(405);
+        const printed = JSON.parse(refused.body).error.message as string;
+        name = /brain-refusal-[0-9a-f]{32}/.exec(printed)![0];
+        const hex = name.slice(-32);
+        const content =
+          carried === "as printed"
+            ? JSON.stringify(`The tool printed: ${printed}`)
+            : `"brain-refusal-${hex.slice(0, 16)}\\u00${hex.charCodeAt(16).toString(16)}${hex.slice(17)}"`;
+        const answer = await exchange(
+          "POST",
+          `{"messages":[{"role":"user","content":${content}}]}`,
+        );
+        expect(answer.status, "the provider failed the request that carried it").toBe(401);
+        const text = `401 ${answer.body}`;
+        expect(
+          failureFromPiError(text, (claimed) => refusals.refusal(claimed)),
+          `PI_CARRIED_IDENTITY_KEEPS_PROVIDER_CLASS ${carried}`,
+        ).toEqual({ errorClass: "authentication_failed", status: 401, message: text });
+      } finally {
+        relay.stop();
+        void provider.stop(true);
+      }
+    },
+  );
 });
 
 describe("pi history keeps the failure", () => {

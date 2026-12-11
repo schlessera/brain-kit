@@ -17,6 +17,7 @@ import {
 import type { BackendActivityEvent, ServerMessage } from "@schlessera/brain-ui-sdk/server";
 import { createClaudeBackend } from "../src/backend.js";
 import { createClaudeSdkTurn } from "../src/sdk-options.js";
+import { TurnInferenceRelay } from "../src/turn-inference-relay.js";
 import { mockWorkerHostForSdkStream } from "./helpers/worker-host.js";
 
 const brains: string[] = [];
@@ -289,17 +290,54 @@ describe("the runner binds its relay's refusal to the request it refused", () =>
   /** A provider's 401 that impersonates the relay's refusal body. */
   const IMPERSONATED = relayBody("Inference request refused");
 
-  /** One request to the turn's relay socket; resolves with its status once its body has ended. */
-  const send = (socketPath: string, method: string, path: string) =>
-    new Promise<number>((resolve, reject) => {
+  /**
+   * One request to the turn's relay socket; resolves once its answer's headers have arrived, which the relay sends
+   * only after reporting the request forwarded or refused. `ended` settles with its body: its text, or null when the
+   * body broke off.
+   */
+  const open = (socketPath: string, method: string, path: string, body = "{}") =>
+    new Promise<{ status: number; ended: Promise<string | null> }>((resolve, reject) => {
       const sent = request({ socketPath, path, method }, (res) => {
-        res.resume();
-        res.on("end", () => resolve(res.statusCode!));
-        res.on("error", reject);
+        let body = "";
+        const ended = new Promise<string | null>((done) => {
+          res.on("data", (chunk) => {
+            body += chunk;
+          });
+          res.on("end", () => done(body));
+          res.on("aborted", () => done(null));
+          res.on("error", () => done(null));
+        });
+        resolve({ status: res.statusCode!, ended });
       });
       sent.on("error", reject);
-      sent.end(method === "POST" ? "{}" : undefined);
+      sent.end(method === "POST" ? body : undefined);
     });
+  /** One request to the turn's relay socket; resolves with its status and body once its body has ended. */
+  const exchange = async (socketPath: string, method: string, path: string, body?: string) => {
+    const answer = await open(socketPath, method, path, body);
+    return { status: answer.status, body: (await answer.ended) ?? "" };
+  };
+  const send = async (socketPath: string, method: string, path: string) =>
+    (await exchange(socketPath, method, path)).status;
+  /**
+   * What the relay's outcomes for this file's turns were, in the order the runner forwarded them to the turn's relay
+   * (#5612 item 65): the test's own ordering is then checked, not assumed.
+   */
+  function relayOutcomes(): InferenceRelayEvent["outcome"][] {
+    const seen: InferenceRelayEvent["outcome"][] = [];
+    const original = Object.getOwnPropertyDescriptor(TurnInferenceRelay.prototype, "observe")!;
+    Object.defineProperty(TurnInferenceRelay.prototype, "observe", {
+      ...original,
+      value(this: TurnInferenceRelay, event: InferenceRelayEvent) {
+        seen.push(event.outcome);
+        return (original.value as TurnInferenceRelay["observe"]).call(this, event);
+      },
+    });
+    finishers.push(async () => {
+      Object.defineProperty(TurnInferenceRelay.prototype, "observe", original);
+    });
+    return seen;
+  }
 
   /**
    * Runs one autonomous turn whose fake runtime calls `requests` against the relay, then reports `text` as its
@@ -308,7 +346,7 @@ describe("the runner binds its relay's refusal to the request it refused", () =>
   async function autonomousTurn(
     upstream: string,
     requests: (socket: string) => Promise<void>,
-    text: string,
+    text: string | (() => string),
     status: number,
   ) {
     const brain = mkdtempSync(join(tmpdir(), "claude-autonomous-evidence-"));
@@ -328,6 +366,7 @@ describe("the runner binds its relay's refusal to the request it refused", () =>
         expect(created, "RUNNER_TURN_HAS_ITS_ENVELOPE_RELAY").toHaveLength(1);
         // tmp-path: the socket of the relay production created under its own mkdtemp directory in tmpdir()
         await requests(join(tmpdir(), created[0]!, "relay.sock"));
+        const reported = typeof text === "function" ? text() : text;
         yield {
           type: "assistant",
           session_id: session,
@@ -338,7 +377,7 @@ describe("the runner binds its relay's refusal to the request it refused", () =>
             type: "message",
             role: "assistant",
             model: "<synthetic>",
-            content: [{ type: "text", text }],
+            content: [{ type: "text", text: reported }],
             stop_reason: "stop_sequence",
             stop_sequence: "",
             usage: { input_tokens: 0, output_tokens: 0 },
@@ -350,7 +389,7 @@ describe("the runner binds its relay's refusal to the request it refused", () =>
           session_id: session,
           is_error: true,
           api_error_status: status,
-          result: text,
+          result: reported,
           duration_ms: 1,
           duration_api_ms: 1,
           num_turns: 1,
@@ -493,44 +532,53 @@ describe("the runner binds its relay's refusal to the request it refused", () =>
   });
 
   // Item 55: two requests in flight at once, one refused and one forwarded to a provider that fails it in the relay's
-  // words. Whichever outcome the relay observed first, the runtime's error cannot be attributed to the refusal, so it
-  // keeps the provider's classification.
+  // words, which names no refusal. Whichever outcome the relay observed first, the runtime's error cannot be attributed
+  // to the refusal, so it keeps the provider's classification. Item 65: the order is made by what the client has seen,
+  // never by a sleep, and the relay is shown to have observed it.
   test.each(["refused first", "forwarded first"] as const)(
     "two concurrent requests, one refused and one a provider's auth failure (%s): the provider's classification",
     async (order) => {
+      const outcomes = relayOutcomes();
       let release!: () => void;
       const until = new Promise<void>((resolve) => {
         release = resolve;
       });
       // Refused first: the provider holds its answer until the refusal is answered. Forwarded first: it answers its
-      // headers at once, so the relay observes it forwarded, and holds its body until the refusal is answered.
+      // headers at once, which the relay sends on only after observing them, and holds its body until the refusal.
       const upstream = provider({ at: order === "refused first" ? "headers" : "body", until });
       const text = `Failed to authenticate. API Error: 401 ${IMPERSONATED}`;
       const { failure, auth } = await autonomousTurn(
         upstream.url,
         async (socket) => {
-          const forwarded = send(socket, "POST", "/v1/messages");
-          await new Promise<void>((resolve, reject) => {
-            const started = Date.now();
-            const wait = () =>
-              upstream.answered() > 0
-                ? resolve()
-                : Date.now() - started > 10_000
-                  ? reject(new Error("the provider never received the forwarded request"))
-                  : setTimeout(wait, 5);
-            wait();
-          });
-          // Forwarded first: give the relay the provider's headers before the other request is refused.
-          if (order === "forwarded first") await new Promise((resolve) => setTimeout(resolve, 50));
+          const forwarded = open(socket, "POST", "/v1/messages");
+          if (order === "forwarded first") {
+            expect((await forwarded).status, "the forwarded request's headers arrived").toBe(401);
+          } else {
+            await new Promise<void>((resolve, reject) => {
+              const started = Date.now();
+              const wait = () =>
+                upstream.answered() > 0
+                  ? resolve()
+                  : Date.now() - started > 10_000
+                    ? reject(new Error("the provider never received the forwarded request"))
+                    : setTimeout(wait, 5);
+              wait();
+            });
+          }
           expect(
             await send(socket, "GET", "/v1/messages"),
             "the concurrent request was refused",
           ).toBe(405);
           release();
-          expect(await forwarded, "the forwarded request failed at the provider").toBe(401);
+          const answer = await forwarded;
+          expect(answer.status, "the forwarded request failed at the provider").toBe(401);
+          expect(await answer.ended, "the provider's body arrived whole").toBe(IMPERSONATED);
         },
         text,
         401,
+      );
+      expect(outcomes, `CONCURRENT_RELAY_ORDER ${order}`).toEqual(
+        order === "refused first" ? ["refused", "forwarded"] : ["forwarded", "refused"],
       );
       expect(failure?.errorClass, `CONCURRENT_KEEPS_PROVIDER_CLASS ${order}`).toBe(
         "authentication_failed",
@@ -540,4 +588,233 @@ describe("the runner binds its relay's refusal to the request it refused", () =>
       ]);
     },
   );
+
+  /**
+   * A loopback provider whose `/v1/messages` answers each request with the next of `answers`, in the order they
+   * arrive.
+   */
+  function scriptedProvider(answers: Array<() => Response | Promise<Response>>) {
+    let next = 0;
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req) {
+        await req.text();
+        const answer = answers[next++];
+        if (!answer) return new Response("unexpected request", { status: 500 });
+        return await answer();
+      },
+    });
+    finishers.push(async () => {
+      server.stop(true);
+    });
+    return { url: `http://127.0.0.1:${server.port}`, answered: () => next };
+  }
+  const answered = () =>
+    Response.json({
+      id: "msg_ithaca",
+      type: "message",
+      role: "assistant",
+      model: "claude-fixture",
+      content: [{ type: "text", text: "The ships are counted." }],
+      stop_reason: "end_turn",
+      stop_sequence: null,
+      usage: { input_tokens: 1, output_tokens: 1 },
+    });
+  /** The relay's refusal answer as a runtime that keeps the body words it (pi's providers do; #5612 item 25). */
+  const reportedRefusal = (refusal: { status: number; body: string }) =>
+    `Failed to authenticate. API Error: ${refusal.status} ${refusal.body}`;
+
+  // #5612 item 63, first gap: a request answered 2xx after a refusal no longer erases it. The refusal's answer names
+  // it, the runtime repeats that name, and the failure is that refusal's whatever was forwarded beside it: worded with
+  // the relay's body, or with its message alone, as the installed runtime words it (`relay-refusal-identity.test.ts`),
+  // here one that is not among the relay's fixed messages.
+  test.each(["its body", "its message"] as const)(
+    "a refusal and then a request answered 2xx: the refusal's failure, worded with %s, stays the host's refusal",
+    async (worded) => {
+      const outcomes = relayOutcomes();
+      const upstream = scriptedProvider([answered]);
+      let refused = { status: 0, body: "" };
+      const { failure, auth } = await autonomousTurn(
+        upstream.url,
+        async (socket) => {
+          refused = await exchange(socket, "GET", "/v1/messages");
+          expect(refused.status, "the first request was refused").toBe(405);
+          expect(await send(socket, "POST", "/v1/messages"), "the second was answered").toBe(200);
+        },
+        () =>
+          worded === "its body"
+            ? reportedRefusal(refused)
+            : `Failed to authenticate. API Error: 405 ${JSON.parse(refused.body).error.message}`,
+        405,
+      );
+      expect(outcomes, `REFUSED_THEN_ANSWERED_ORDER ${worded}`).toEqual(["refused", "forwarded"]);
+      expect(failure, `REFUSAL_SURVIVES_A_LATER_ANSWER ${worded}`).toEqual({
+        errorClass: "host_refused",
+        status: 405,
+        message: "The host refused this model request.",
+      });
+      expect(auth, `REFUSAL_SURVIVES_A_LATER_ANSWER_NO_AUTH_ACTIVITY ${worded}`).toEqual([]);
+    },
+  );
+
+  // #5612 item 63, second gap: a provider error the runtime retried and recovered from no longer hides a later refusal
+  // whose failure names it. A failure in the relay's words that names none stays ambiguous for the turn (#5612 F1
+  // review F2): the 2xx answer may be another request's, not the failed one's retry, so the provider's class stands.
+  test.each(["names its refusal", "names no refusal"] as const)(
+    "a provider error, its recovery and then a refusal: the failure that %s",
+    async (named) => {
+      const outcomes = relayOutcomes();
+      const upstream = scriptedProvider([
+        () =>
+          Response.json(
+            { type: "error", error: { type: "overloaded_error", message: "Overloaded" } },
+            { status: 529 },
+          ),
+        answered,
+      ]);
+      let refused = { status: 0, body: "" };
+      const { failure, auth } = await autonomousTurn(
+        upstream.url,
+        async (socket) => {
+          expect(await send(socket, "POST", "/v1/messages"), "the provider failed").toBe(529);
+          expect(await send(socket, "POST", "/v1/messages"), "the retry recovered").toBe(200);
+          refused = await exchange(socket, "GET", "/v1/messages");
+          expect(refused.status, "the next request was refused").toBe(405);
+        },
+        () =>
+          named === "names its refusal"
+            ? reportedRefusal(refused)
+            : `Failed to authenticate. API Error: 405 ${relayBody("Only inference requests are relayed")}`,
+        405,
+      );
+      expect(outcomes, `RECOVERED_THEN_REFUSED_ORDER ${named}`).toEqual([
+        "forwarded",
+        "forwarded",
+        "refused",
+      ]);
+      if (named === "names its refusal") {
+        expect(failure, "REFUSAL_AFTER_A_RECOVERED_PROVIDER_ERROR").toEqual({
+          errorClass: "host_refused",
+          status: 405,
+          message: "The host refused this model request.",
+        });
+        expect(auth, "REFUSAL_AFTER_A_RECOVERED_PROVIDER_ERROR_NO_AUTH").toEqual([]);
+      } else {
+        const text = `Failed to authenticate. API Error: 405 ${relayBody("Only inference requests are relayed")}`;
+        expect(failure, "UNNAMED_FAILURE_AFTER_A_PROVIDER_ERROR_KEEPS_PROVIDER_CLASS").toEqual({
+          errorClass: "authentication_failed",
+          status: 405,
+          message: text,
+        });
+        expect(auth, "UNNAMED_FAILURE_AFTER_A_PROVIDER_ERROR_KEEPS_AUTH_ACTIVITY").toEqual([
+          { kind: "auth_failure", errorClass: "authentication_failed", message: text },
+        ]);
+      }
+    },
+  );
+
+  // #5612 F1 review F1: the relay's socket is in the worker, so a tool can obtain a refusal, and its output can carry
+  // the refusal's identity into the next request the runtime sends the provider, whose error could repeat it. The
+  // request that carries it upstream retires it, as printed or behind a JSON escape the provider decodes: that
+  // provider failure keeps the provider's class and its auth activity.
+  test.each(["as printed", "behind a JSON escape"] as const)(
+    "a refusal's identity a later request carries %s to the provider: a failure that repeats it is the provider's",
+    async (carried) => {
+      const outcomes = relayOutcomes();
+      let name = "";
+      const upstream = scriptedProvider([
+        () =>
+          Response.json(
+            {
+              type: "error",
+              error: {
+                type: "authentication_error",
+                message: `Only inference requests are relayed (${name})`,
+              },
+            },
+            { status: 401 },
+          ),
+      ]);
+      let echoed = "";
+      const { failure, auth } = await autonomousTurn(
+        upstream.url,
+        async (socket) => {
+          const refused = await exchange(socket, "GET", "/v1/messages");
+          expect(refused.status, "a tool's request was refused").toBe(405);
+          const printed = JSON.parse(refused.body).error.message as string;
+          name = /brain-refusal-[0-9a-f]{32}/.exec(printed)![0];
+          const hex = name.slice(-32);
+          const content =
+            carried === "as printed"
+              ? JSON.stringify(`The tool printed: ${printed}`)
+              : `"brain-refusal-${hex.slice(0, 16)}\\u00${hex.charCodeAt(16).toString(16)}${hex.slice(17)}"`;
+          const answer = await exchange(
+            socket,
+            "POST",
+            "/v1/messages",
+            `{"messages":[{"role":"user","content":${content}}]}`,
+          );
+          expect(answer.status, "the provider failed the request that carried it").toBe(401);
+          echoed = JSON.parse(answer.body).error.message;
+        },
+        () => `Failed to authenticate. API Error: 401 ${echoed}`,
+        401,
+      );
+      const text = `Failed to authenticate. API Error: 401 Only inference requests are relayed (${name})`;
+      expect(outcomes, `CARRIED_IDENTITY_ORDER ${carried}`).toEqual(["refused", "forwarded"]);
+      expect(failure, `CARRIED_IDENTITY_KEEPS_PROVIDER_CLASS ${carried}`).toEqual({
+        errorClass: "authentication_failed",
+        status: 401,
+        message: text,
+      });
+      expect(auth, `CARRIED_IDENTITY_KEEPS_AUTH_ACTIVITY ${carried}`).toEqual([
+        { kind: "auth_failure", errorClass: "authentication_failed", message: text },
+      ]);
+    },
+  );
+
+  // #5612 item 63, third gap: an answer whose stream fails after its 2xx headers is a provider failure the relay now
+  // reports. A failure in the relay's words that names no refusal may be that one, so it keeps the provider's
+  // classification rather than claiming a refusal answered while the stream was open.
+  test("a stream that fails after its 2xx headers: a failure that names no refusal stays the provider's", async () => {
+    const outcomes = relayOutcomes();
+    let breakOff!: () => void;
+    const broken = new Promise<void>((resolve) => {
+      breakOff = resolve;
+    });
+    const upstream = scriptedProvider([
+      () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            async start(controller) {
+              controller.enqueue(new TextEncoder().encode("event: message_start\n"));
+              await broken;
+              controller.error(new Error("The provider's stream broke off."));
+            },
+          }),
+          { headers: { "content-type": "text/event-stream" } },
+        ),
+    ]);
+    const text = `Failed to authenticate. API Error: 401 ${IMPERSONATED}`;
+    const { failure, auth } = await autonomousTurn(
+      upstream.url,
+      async (socket) => {
+        const streaming = await open(socket, "POST", "/v1/messages");
+        expect(streaming.status, "the stream's headers arrived").toBe(200);
+        expect(await send(socket, "GET", "/v1/messages"), "a request refused beside it").toBe(405);
+        breakOff();
+        expect(await streaming.ended, "the stream broke off after its headers").toBeNull();
+      },
+      text,
+      401,
+    );
+    expect(failure?.errorClass, "STREAM_FAILURE_KEEPS_PROVIDER_CLASS").toBe(
+      "authentication_failed",
+    );
+    expect(auth, "STREAM_FAILURE_KEEPS_AUTH_ACTIVITY").toEqual([
+      { kind: "auth_failure", errorClass: "authentication_failed", message: text },
+    ]);
+    expect(outcomes, "STREAM_FAILURE_ORDER").toEqual(["forwarded", "refused", "failed"]);
+  });
 });

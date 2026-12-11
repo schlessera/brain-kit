@@ -76,8 +76,42 @@ const RECIPIENTS = {
   },
 } satisfies Record<"pi" | "claude", GoogleTrainingModelRecipient>;
 const cleanups: Array<() => void | Promise<void>> = [];
-afterEach(async () => {
-  for (const close of cleanups.splice(0).reverse()) await close();
+/**
+ * Runs every cleanup, newest first, even when one throws, then throws what failed (#5604 item 61): a spy registered
+ * before a fixture is still restored when that fixture's cleanup fails, and never leaks into a later test.
+ */
+async function closeAll(steps: Array<() => void | Promise<void>>) {
+  const errors: unknown[] = [];
+  for (const close of steps.splice(0).reverse())
+    try {
+      await close();
+    } catch (error) {
+      errors.push(error);
+    }
+  if (errors.length) throw new AggregateError(errors, "Test cleanup failed");
+}
+afterEach(() => closeAll(cleanups));
+
+test("test cleanup restores a spy registered before a fixture whose cleanup fails, and still reports the failure (#5604 item 61)", async () => {
+  const close = Database.prototype.close;
+  const spy = spyOn(Database.prototype, "close");
+  // Restored after this test whatever the runner below does.
+  cleanups.push(() => spy.mockRestore());
+  const failure = new Error("The app's temporary directory could not be removed.");
+  const outcome = await closeAll([
+    () => spy.mockRestore(),
+    () => {
+      throw failure;
+    },
+  ]).then(
+    () => null,
+    (error: unknown) => error,
+  );
+  expect(Database.prototype.close, "CLEANUP_RESTORES_SPY_PAST_A_FAILED_CLEANUP").toBe(close);
+  expect(
+    outcome instanceof AggregateError ? outcome.errors : outcome,
+    "CLEANUP_REPORTS_THE_FAILED_CLEANUP",
+  ).toEqual([failure]);
 });
 type App = Awaited<ReturnType<typeof createApp>>;
 interface Options {

@@ -127,6 +127,8 @@ for (const mode of ["sse", "websocket", "relay"] as const) {
           outcome: "refused",
           status: 405,
           reason: "Only inference requests are relayed",
+          // Each refusal is named in its answer (#5612 item 63).
+          refusal: expect.stringMatching(/^brain-refusal-[0-9a-f]{32}$/),
         },
         ...Array.from({ length: 3 }, () => ({
           method: "POST",

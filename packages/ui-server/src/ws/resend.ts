@@ -13,6 +13,42 @@ import type { WsHost } from "./host.js";
 export function resendPendingInteractive(host: WsHost, ws: WSContext): void {
   resendPendingApprovals(host, ws);
   resendPendingAsks(host, ws);
+  resendWithheldResolutions(host, ws);
+}
+
+/**
+ * Re-send the withheld marks of Google read cards (#5604 item 56), optionally
+ * only those of one session. The host marks a card's granted outcome when the
+ * allowing answer chosen on it never left (#5604 item 9), and tells it once,
+ * to the connections attached then: a tab whose socket was down misses it. The
+ * mark is replayed from the settled outcomes the host keeps
+ * (`TurnCoordinator.resolvedApprovals`, the last 512), as the same
+ * `tool_resolution` frame, after `session_resume`'s history so a card the
+ * client still draws takes it, and for every session once a connection's
+ * `client_hello` declares host outcomes (the re-announcement as a socket opens
+ * comes before it). Only a marked outcome is replayed, and only to a
+ * connection that asked for host outcomes; an outcome evicted from the record
+ * is not, as a late reply to it learns `unknown`. A display frame only: nothing
+ * of it enters a chat's history.
+ */
+export function resendWithheldResolutions(host: WsHost, ws: WSContext, sessionId?: string): void {
+  if (!host.clients.declares(ws, "toolResolution")) return;
+  for (const [toolUseId, record] of host.coordinator.resolvedApprovals) {
+    if (record.outcome !== "granted" || !record.withheld) continue;
+    if (sessionId !== undefined && record.sessionId !== sessionId) continue;
+    host.sendMessage(ws, {
+      type: "tool_resolution",
+      toolUseId,
+      outcome: record.outcome,
+      ...(record.sessionId ? { sessionId: record.sessionId } : {}),
+      turnId: record.turnId,
+      ...(record.channel ? { channel: record.channel } : {}),
+      ...(record.reason ? { reason: record.reason } : {}),
+      ...(record.networkScope ? { networkScope: record.networkScope } : {}),
+      ...(record.grantedByGrant ? { grantedByGrant: true } : {}),
+      withheld: { reason: record.withheld.reason },
+    });
+  }
 }
 
 /**

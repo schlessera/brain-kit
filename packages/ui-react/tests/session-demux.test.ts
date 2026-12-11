@@ -213,6 +213,65 @@ describe("session demux (handleServerMessage)", () => {
     ).toEqual(before);
   });
 
+  test("a replayed withheld mark leaves every session's run state and queue note as it was (#5604 item 56)", () => {
+    const store = useChatStore.getState();
+    useChatStore.setState({ queueNotes: {} });
+    for (const id of ["A", "B", "C"]) store.setMessages(id, []);
+    store.setActiveSession("A");
+    // A finished, B running, C queued behind other work with the host's note.
+    handleServerMessage({
+      type: "result",
+      sessionId: "A",
+      turnId: "t1",
+      costUsd: 0,
+      durationMs: 1,
+      numTurns: 1,
+      isError: false,
+    } as ServerMessage);
+    handleServerMessage({
+      type: "text_delta",
+      text: "Sailing.",
+      sessionId: "B",
+      turnId: "t2",
+    } as ServerMessage);
+    handleServerMessage({
+      type: "status",
+      status: "queued",
+      detail: "Two ahead",
+      sessionId: "C",
+    } as ServerMessage);
+    flushChatDeltas();
+    const before = {
+      runStates: { ...useChatStore.getState().runStates },
+      queueNotes: { ...useChatStore.getState().queueNotes },
+    };
+    expect(before).toEqual({
+      runStates: { B: "streaming", C: "queued" },
+      queueNotes: { C: "Two ahead" },
+    });
+    // Resume and a client's hello replay the marks of finished turns' read cards.
+    for (const [sessionId, turnId] of [
+      ["A", "t1"],
+      ["B", "t2"],
+      ["C", "t3"],
+    ]) {
+      handleServerMessage({
+        type: "tool_resolution",
+        toolUseId: `google-read-${sessionId}`,
+        outcome: "granted",
+        sessionId,
+        turnId,
+        channel: "card",
+        withheld: { reason: "stale_authority" },
+      } as ServerMessage);
+    }
+    const after = useChatStore.getState();
+    expect(
+      { runStates: after.runStates, queueNotes: after.queueNotes },
+      "WITHHELD_MARK_NO_RUN_STATE",
+    ).toEqual(before);
+  });
+
   test("message_links rewrites the turn's links outside code, never reopens a finished session, and leaves other turns alone (#1698)", () => {
     const store = useChatStore.getState();
     store.setMessages("A", []);

@@ -1274,6 +1274,8 @@ await worker.exited;`;
     },
   );
   await import("./egress-identity-qualification.native.js");
+  // #5612 item 69: a live view's hold behind a directory an ACL opens, with a real separate-identity worker.
+  await import("./live-view-barrier-hold.native.js");
   console.log(
     JSON.stringify({
       identityQualification: "pass",

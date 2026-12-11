@@ -1149,6 +1149,8 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         }),
       request: (refusal) => inner.request(refusal),
       ended: (cause) => inner.ended(cause),
+      // An answer the approval refused before its request was built (#5604 item 55) is withheld as `served` wraps it.
+      refused: (cause) => inner.refused(cause),
     };
   }
 

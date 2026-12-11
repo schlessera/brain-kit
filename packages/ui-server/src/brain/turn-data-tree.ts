@@ -80,6 +80,7 @@ import {
   createPrivateIndexDirectory,
   PRIVATE_INDEX_BUILD_MS,
   removePrivateIndexDirectory,
+  retainUnheldWorkerCleanup,
 } from "./private-index.js";
 import { MAINTENANCE_ENTRY } from "./host-boundary.js";
 
@@ -503,9 +504,13 @@ async function runOnTree(options: {
       command: [process.execPath, MAINTENANCE_ENTRY],
     });
   } catch (error) {
-    await view.cleanup();
+    // An end the launcher could not confirm keeps the view until its retried close releases it (#5612 items 70, 71).
+    if (!retainUnheldWorkerCleanup(error, "turn_data_tree", options.label)) await view.cleanup();
     throw error;
   }
+  void worker.exited.catch((error: unknown) =>
+    retainUnheldWorkerCleanup(error, "turn_data_tree", options.label),
+  );
   const timeoutMs = options.timeoutMs ?? PRIVATE_INDEX_BUILD_MS;
   const stop = () => worker.kill("SIGKILL");
   // The request goes to a worker that may be gone: killed for an abort during

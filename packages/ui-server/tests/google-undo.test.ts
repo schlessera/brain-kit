@@ -2474,3 +2474,120 @@ test("a draft create's undo under another card's send lock still refuses draft_c
   });
   expect(f.fake.requests.length, "UNDO_DRAFT_CREATE_UNDER_LOCK_SENDS_NOTHING").toBe(before);
 });
+
+/**
+ * The undo's settlement retries on a logical clock (#5599 item 56): the first timer of a second or more registered
+ * after a failed attempt is the retry it schedules, and is held (`fire` runs it, at its own due time); every other
+ * timer runs natively. Restores the complete descriptors.
+ */
+function retryClock() {
+  const descriptors = (["setTimeout", "clearTimeout"] as const).map((name) =>
+    Object.getOwnPropertyDescriptor(globalThis, name)!,
+  );
+  const nativeSet = globalThis.setTimeout,
+    nativeClear = globalThis.clearTimeout;
+  type Held = { due: number; delay: number; fn: () => void; unref(): Held };
+  const held = new Set<Held>();
+  let now = 0,
+    armed = false;
+  Object.defineProperty(globalThis, "setTimeout", {
+    ...descriptors[0],
+    value: ((fn: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
+      // A retry waits a second or more; a shorter timer (the test's own polling) runs natively.
+      if (!armed || (delay ?? 0) < 1_000) return nativeSet(fn, delay, ...args);
+      armed = false;
+      const timer: Held = {
+        due: now + (delay ?? 0),
+        delay: delay ?? 0,
+        fn: () => fn(...args),
+        unref: () => timer,
+      };
+      held.add(timer);
+      return timer as unknown as ReturnType<typeof setTimeout>;
+    }) as typeof setTimeout,
+  });
+  Object.defineProperty(globalThis, "clearTimeout", {
+    ...descriptors[1],
+    value: ((handle: unknown) => {
+      if (!held.delete(handle as Held)) nativeClear(handle as ReturnType<typeof setTimeout>);
+    }) as typeof clearTimeout,
+  });
+  return {
+    get now() {
+      return now;
+    },
+    /** The next timer registered is the retry a failed attempt schedules. */
+    arm() {
+      armed = true;
+    },
+    next: () => [...held].sort((a, b) => a.due - b.due)[0],
+    fire(timer: Held) {
+      held.delete(timer);
+      now = timer.due;
+      timer.fn();
+    },
+    restore() {
+      Object.defineProperty(globalThis, "setTimeout", descriptors[0]);
+      Object.defineProperty(globalThis, "clearTimeout", descriptors[1]);
+    },
+  };
+}
+
+test("an undo settlement that keeps failing for another reason is retried on a backoff that doubles to its 30-second cap until it lands, on a controlled clock (#5599 item 56)", async () => {
+  let failingOn: string | null = null;
+  // When each settlement of the failing inverse ran, on the logical clock.
+  const attempts: number[] = [];
+  let clock: ReturnType<typeof retryClock> | undefined;
+  const f = fixture("allow", undefined, undefined, (state) => ({
+    ...state,
+    settleInverseUndo: async (...args: Parameters<State["settleInverseUndo"]>) => {
+      if (args[1] !== failingOn) return state.settleInverseUndo(...args);
+      attempts.push(clock!.now);
+      // The settlement and its first six unknown markings fail; the seventh marking, past the cap, lands.
+      if (attempts.length <= 7) {
+        clock!.arm();
+        throw new Error("database is locked");
+      }
+      return state.settleInverseUndo(...args);
+    },
+  }));
+  const inverseId = await archive(f, [LOOM]);
+  failingOn = inverseId;
+  clock = retryClock();
+  try {
+    expect((await f.run(inverseId)).ok, "UNDO_RETRY_SETUP").toBe(false);
+    const landed = () => storedRows(f.db).get(inverseId)?.state === "unknown";
+    // Each retry runs at its due time; a failing one schedules the next before the wait ends.
+    for (let timer = clock.next(); timer; timer = clock.next()) {
+      const ran = attempts.length;
+      clock.fire(timer);
+      const settled = await until(
+        () => attempts.length > ran && (clock!.next() !== undefined || landed()),
+        "the retry's attempt",
+        2_000,
+      ).then(
+        () => true,
+        () => false,
+      );
+      if (!settled) break;
+    }
+    expect(attempts, "UNDO_RETRY_BACKOFF_CAPPED").toEqual([
+      0, 0, 1_000, 3_000, 7_000, 15_000, 31_000, 61_000,
+    ]);
+    // Landed, nothing left to retry, and each failed marking logged once.
+    expect(
+      [
+        landed(),
+        clock.next() === undefined,
+        f.reports.filter((line) => line.startsWith("Google undo unknown marking failed")),
+      ],
+      "UNDO_RETRY_LANDS_AFTER_CAP",
+    ).toEqual([
+      true,
+      true,
+      Array(6).fill("Google undo unknown marking failed: Error: database is locked"),
+    ]);
+  } finally {
+    clock.restore();
+  }
+});

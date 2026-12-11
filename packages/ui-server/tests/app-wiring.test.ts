@@ -861,6 +861,20 @@ describe("app wiring — health and shutdown", () => {
     }
   });
 
+  test("a Google route's shutdown refusal is private, no-store, as its every answer is (#5604 item 59)", async () => {
+    const wired = await createApp();
+    try {
+      await wired.close();
+      const res = await wired.fetch(new Request("http://localhost/api/google/status"));
+      expect([res.status, res.headers.get("Cache-Control")], "SHUTDOWN_GOOGLE_PRIVATE").toEqual([
+        503,
+        "private, no-store",
+      ]);
+    } finally {
+      await wired.close();
+    }
+  });
+
   test("the public health route reports only unhealthy for a dead SQLite handle", async () => {
     const db = createUiDb(":memory:");
     const route = createHealthRoutes({ db });

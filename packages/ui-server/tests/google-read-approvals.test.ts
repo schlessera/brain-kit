@@ -39,6 +39,7 @@ import {
   admitGoogleWriteRead,
   admitGoogleWriteRequest,
   createGoogleReadApprovals,
+  googleReadContinuation,
   googleWriteReads,
 } from "../src/google/read-approvals.js";
 import { createGoogleReadGrantRoutes } from "../src/routes/google-read-grants.js";
@@ -1056,6 +1057,198 @@ test("a card that cannot be told its answer never left changes neither the read 
   ]);
 });
 
+// ── #5604 item 55: an allowing card answer is pending from the moment the host accepts it, so an exit before its
+// request is built is withheld through the read's one withholding path, as one its request never carried is. ──
+
+test("an accepted card answer whose credential cannot be read after the card is withheld, never sent (#5604 item 55)", async () => {
+  const h = harness();
+  const seen = cardWithheld(h);
+  // The card is answered; the credential's check after it throws.
+  h.state.onStatus = () => {
+    if (h.cards.length === 1) throw new Error("The loom's key ledger cannot be read");
+  };
+  expect(await h.read(seen.turn), "W55_UNREADABLE_REFUSED").toMatchObject({
+    ok: false,
+    error: { code: "approval_denied" },
+  });
+  expect(h.answers(), "W55_UNREADABLE_NOT_SENT").toEqual([]);
+  expect(h.audits[0]?.approvals, "W55_UNREADABLE_AUDIT").toEqual([
+    {
+      tool: "get_thread",
+      answeredBy: "card",
+      choice: null,
+      reason: "approval_storage_unavailable",
+      withheld: true,
+    },
+  ]);
+  expect(seen.told, "W55_UNREADABLE_TOLD").toEqual([
+    { toolUseId: seen.card(), withheld: { reason: "approval_storage_unavailable" } },
+  ]);
+});
+
+test("an accepted card answer whose call the disconnect fence takes before its request is built tells its card nothing (#5604 items 15 and 55)", async () => {
+  const h = harness();
+  const seen = cardWithheld(h);
+  let fenced: Promise<void> | undefined;
+  // The card is answered; the fence goes up as the host checks the credential after it.
+  h.state.onStatus = () => {
+    if (h.cards.length === 1 && !fenced) {
+      h.state.onStatus = undefined;
+      fenced = h.tools.fence();
+    }
+  };
+  const result = await h.read(seen.turn);
+  await fenced;
+  expect(fenced, "the fence went up after the card was answered").toBeDefined();
+  expect(result, "W55_FENCED_DISCONNECTED").toMatchObject({
+    ok: false,
+    error: { code: "unavailable", reason: "disconnected" },
+  });
+  expect(h.answers(), "W55_FENCED_NOT_SENT").toEqual([]);
+  expect(seen.told, "W55_FENCED_TOLD_NOTHING").toEqual([]);
+});
+
+/** One thread read's dialog, as Google asks it and the approval sees it. */
+const THREAD_DIALOG = {
+  operation: "gmail.thread.get",
+  tool: "get_thread",
+  arguments: { threadId: HALL },
+  choices: CHOICES,
+  labels: LABELS,
+} as const;
+
+/**
+ * The approval itself, asked directly for one read of a write call's preparation (#5517): its engine's check
+ * (`beforeRead`) answers from `stops`, one per check, null once they run out. With `continuation`, the read's
+ * requests are reported as the host's client reports them; without one, nothing is.
+ */
+function writeApproval(
+  h: ReturnType<typeof harness>,
+  stops: Array<GoogleError | null>,
+  continuation = true,
+) {
+  const approvals = createGoogleReadApprovals({
+    credential: { status: async () => structuredClone(h.state.status) },
+    principal: () => (h.state.owner ? "owner" : "none"),
+    storage: {
+      store: h.store,
+      brainId: "ithaca",
+      hostEpoch: h.state.epoch,
+      policyHash: () => h.state.hash,
+      answered: (answer) => {
+        h.events.push(answer);
+      },
+    },
+    now: () => h.state.now,
+  });
+  const write = googleWriteReads();
+  write.beforeRead = async () => stops.shift() ?? null;
+  write.atRequest = () => null;
+  const audit: Array<Record<string, unknown>> = [];
+  const seen = cardWithheld(h);
+  return {
+    audit,
+    seen,
+    write,
+    approve: () =>
+      approvals.approve(
+        THREAD_DIALOG,
+        h.turn(seen.turn),
+        audit as never,
+        new AbortController().signal,
+        write,
+        continuation ? googleReadContinuation() : undefined,
+      ),
+  };
+}
+
+const WRITE_STOP: GoogleError = {
+  code: "policy_denied",
+  reason: "recipient_restricted",
+  message: "The suitors may not read Penelope's mail.",
+};
+
+for (const continuation of [true, false])
+  test(`an accepted card answer a write's own check refuses after the card is withheld, ${continuation ? "through the read's continuation" : "with no continuation to report it"} (#5604 item 55)`, async () => {
+    const h = harness();
+    const w = writeApproval(h, [WRITE_STOP], continuation);
+    expect(await w.approve(), "W55_WRITE_STOP_NOTHING_SENT").toBeNull();
+    expect(h.cards, "the card was raised and answered").toHaveLength(1);
+    expect(w.audit, "W55_WRITE_STOP_AUDIT").toEqual([
+      {
+        tool: "get_thread",
+        answeredBy: "card",
+        choice: null,
+        reason: "recipient_restricted",
+        withheld: true,
+      },
+    ]);
+    expect(w.seen.told, "W55_WRITE_STOP_TOLD").toEqual([
+      { toolUseId: w.seen.card(), withheld: { reason: "recipient_restricted" } },
+    ]);
+  });
+
+test("a withheld answer's reason is the host's token, at most 64 characters, or else its code (#5604 items 55 and 58)", async () => {
+  for (const [reason, recorded] of [
+    ["a".repeat(64), "a".repeat(64)],
+    ["a".repeat(65), "policy_denied"],
+    ["Penelope refused", "policy_denied"],
+  ] as const) {
+    const h = harness();
+    const w = writeApproval(h, [{ ...WRITE_STOP, reason }]);
+    expect(await w.approve(), `W58_REASON_NOTHING_SENT ${reason.length}`).toBeNull();
+    expect(w.audit, `W58_REASON_BOUND_AUDIT ${reason.length}`).toEqual([
+      { tool: "get_thread", answeredBy: "card", choice: null, reason: recorded, withheld: true },
+    ]);
+    expect(w.seen.told, `W58_REASON_BOUND_TOLD ${reason.length}`).toEqual([
+      { toolUseId: w.seen.card(), withheld: { reason: recorded } },
+    ]);
+  }
+});
+
+test("an accepted session answer a write's own check refuses once its grant is written is withheld, and the grant stands (#5604 item 55)", async () => {
+  const h = harness();
+  h.decide(SESSION_CHOICE);
+  // The check after the card passes; the one after the grant's write refuses.
+  const w = writeApproval(h, [null, WRITE_STOP]);
+  expect(await w.approve(), "W55_LATE_STOP_NOTHING_SENT").toBeNull();
+  expect(w.audit, "W55_LATE_STOP_AUDIT").toEqual([
+    {
+      tool: "get_thread",
+      answeredBy: "card",
+      choice: null,
+      reason: "recipient_restricted",
+      withheld: true,
+    },
+  ]);
+  expect(w.seen.told, "W55_LATE_STOP_TOLD").toEqual([
+    { toolUseId: w.seen.card(), withheld: { reason: "recipient_restricted" } },
+  ]);
+  // The owner's session choice stands; only this read's answer was withheld.
+  expect(grantIds(h), "W55_LATE_STOP_GRANT_KEPT").toEqual([expect.any(String)]);
+});
+
+test("a denial and an answer the card did not offer are never withheld when the host refuses them after the card (#5604 item 55)", async () => {
+  for (const decision of [
+    { behavior: "deny", message: "Keep the loom closed", userDenied: true },
+    { behavior: "allow", updatedInput: { choice: "UNRAVEL_AT_NIGHT" } },
+  ] as const) {
+    const h = harness();
+    h.decide(async () => decision as PermissionDecision);
+    const w = writeApproval(h, [WRITE_STOP]);
+    const answered = await w.approve();
+    expect(w.seen.told, `W55_NOT_ALLOWING_UNTOLD ${decision.behavior}`).toEqual([]);
+    expect(
+      w.audit.some((entry) => entry.withheld),
+      `W55_NOT_ALLOWING_NOT_WITHHELD ${decision.behavior}`,
+    ).toBe(false);
+    // A denial is sent unchecked; the unoffered choice is declined as invalid, as #5389 row 3 audits it.
+    expect(answered, `W55_NOT_ALLOWING_ANSWER ${decision.behavior}`).toBe(
+      decision.behavior === "deny" ? "DENY_ONCE" : null,
+    );
+  }
+});
+
 for (const lapse of [
   "24 hours",
   "host process",
@@ -1268,17 +1461,22 @@ async function grantSession(h: ReturnType<typeof harness>) {
 // #5380, #5381: a declined thread read ends locally. The reason lives only in the owner's audit; Google gets no
 // answer for the read, and the host records and delivers nothing for it. `before` is what an earlier read left:
 // its answer to Google, and the grants left live, so none this read made outlives it. `row` names the issue row
-// a test pins (#5389), and is appended to each assertion's name.
+// a test pins (#5389), and is appended to each assertion's name. `withheld`: the owner's card had already answered
+// with an allowing choice the host accepted, so the audit keeps the card's answer as one that never left (#5604
+// item 55) rather than as a decline.
 function expectReadDeclined(
   h: ReturnType<typeof harness>,
   result: unknown,
   reason: string,
   before: { answers: number; grants: string[] } = { answers: 0, grants: [] },
   row?: string,
+  withheld = false,
 ) {
   const name = (assertion: string) => (row ? `${assertion} [${row}]` : assertion);
   expect(h.audits.at(-1)?.approvals, name("GOOGLE_READ_DECLINE_REASON")).toEqual([
-    { tool: "get_thread", answeredBy: "none", choice: null, reason },
+    withheld
+      ? { tool: "get_thread", answeredBy: "card", choice: null, reason, withheld: true }
+      : { tool: "get_thread", answeredBy: "none", choice: null, reason },
   ]);
   expect(h.answers().slice(before.answers), name("GOOGLE_READ_DECLINE_NO_ANSWER")).toEqual([]);
   // Counted across every chat: a row left under another session is still a recorded answer.
@@ -1392,7 +1590,8 @@ test("a grant withdrawal that throws after the credential changes ends the read 
     const result = await h.read();
     expect(granting, "GOOGLE_FAIL_CLOSED_GRANT_WRITTEN").toHaveBeenCalledTimes(1);
     expect(ending, "GOOGLE_FAIL_CLOSED_WITHDRAWAL_TRIED").toHaveBeenCalledTimes(1);
-    expectReadDeclined(h, result, "approval_storage_unavailable");
+    // The owner's Allow for this session was accepted before the grant was written: it never left (#5604 item 55).
+    expectReadDeclined(h, result, "approval_storage_unavailable", undefined, undefined, true);
   } finally {
     granting.mockRestore();
     ending.mockRestore();
@@ -1777,7 +1976,7 @@ test("a session grant that commits before its write fails is ended, not only wit
     const result = await h.read();
     expect(written, "GOOGLE_UNCERTAIN_GRANT_WRITTEN [row 5]").toEqual([expect.any(String)]);
     expect(grantCount(h), "GOOGLE_UNCERTAIN_GRANT_ENDED [row 5]").toEqual({ n: 0 });
-    expectReadDeclined(h, result, "grant_storage_failed", undefined, "row 5");
+    expectReadDeclined(h, result, "grant_storage_failed", undefined, "row 5", true);
   } finally {
     fault.mockRestore();
   }
@@ -1810,6 +2009,17 @@ test("a session grant that goes stale as it commits and cannot be ended answers 
     ok: false,
     error: { code: "approval_denied" },
   });
+  // The owner's Allow for this session was accepted, then went stale, and its grant's end failed: it never left
+  // (#5604 item 55), and the failed end reaches the approval's fail-closed catch (#5380).
+  expect(h.audits[0]?.approvals, "GOOGLE_STALE_GRANT_WITHHELD [row 6]").toEqual([
+    {
+      tool: "get_thread",
+      answeredBy: "card",
+      choice: null,
+      reason: "approval_storage_unavailable",
+      withheld: true,
+    },
+  ]);
   // The failed end leaves the row; only this process's memory withdraws it.
   expect(grantIds(h), "GOOGLE_STALE_GRANT_ROW_LEFT [row 6]").toEqual(written);
   // A later turn that can raise no card: only the left grant could answer it.
@@ -1837,7 +2047,7 @@ for (const change of ["turn end", "policy edit", "chat change"] as const)
       const result = await h.read({ sessionId: () => session });
       expect(written, "GOOGLE_STALE_GRANT_WRITTEN [row 7]").toEqual([expect.any(String)]);
       expect(grantCount(h), "GOOGLE_STALE_GRANT_ENDED [row 7]").toEqual({ n: 0 });
-      expectReadDeclined(h, result, "stale_authority", undefined, "row 7");
+      expectReadDeclined(h, result, "stale_authority", undefined, "row 7", true);
     } finally {
       granting.mockRestore();
     }
@@ -1868,7 +2078,7 @@ for (const identity of ["policy hash", "chat"] as const) {
     });
     const result = await h.read(overrides);
     expect(sessionChoicesOf(h), `GOOGLE_TURN_IDENTITY_CONTEXTLESS_CARD [${row}]`).toEqual([false]);
-    expectReadDeclined(h, result, "stale_authority", undefined, row);
+    expectReadDeclined(h, result, "stale_authority", undefined, row, true);
   });
 
   test(`a turn whose own ${identity} changes once the approval holds its grant context raises no card (#5389 ${row})`, async () => {
@@ -2046,6 +2256,7 @@ test("an uncertain grant commit whose end fails too is audited as grant_storage_
     "grant_storage_failed",
     { answers: 0, grants: written },
     "#5407 C3",
+    true,
   );
 });
 
@@ -2642,13 +2853,15 @@ test("a session grant whose check fails after its write, and whose end fails, is
   const allow = refuseGrantDeletes(h.db);
   try {
     const result = await h.read();
-    // The reason this path has had since #5380: the failed end reaches the approval's fail-closed catch.
+    // The reason this path has had since #5380: the failed end reaches the approval's fail-closed catch. The owner's
+    // accepted answer is withheld with it (#5604 item 55).
     expect(h.audits.at(-1)?.approvals, "GOOGLE_5433_DECLINE_REASON").toEqual([
       {
         tool: "get_thread",
-        answeredBy: "none",
+        answeredBy: "card",
         choice: null,
         reason: "approval_storage_unavailable",
+        withheld: true,
       },
     ]);
     expect(result, "GOOGLE_5433_READ_DECLINED").toMatchObject({
@@ -2727,8 +2940,15 @@ test("a withdrawn grant answers no later read: the store's reserve skips it (#54
   } finally {
     restore();
   }
+  // The owner's accepted answer never left (#5604 item 55).
   expect(h.audits.at(-1)?.approvals, "GOOGLE_5433_DECLINE_REASON").toEqual([
-    { tool: "get_thread", answeredBy: "none", choice: null, reason: "grant_storage_failed" },
+    {
+      tool: "get_thread",
+      answeredBy: "card",
+      choice: null,
+      reason: "grant_storage_failed",
+      withheld: true,
+    },
   ]);
   expect(result, "GOOGLE_5433_READ_DECLINED").toMatchObject({
     ok: false,
@@ -2954,8 +3174,9 @@ for (const forSession of [false, true])
     "credential identity",
     "chat",
   ] as const)
-    test(`google ${change} while the card waits sends nothing${forSession ? " and keeps no grant" : ""}`, async () => {
+    test(`google ${change} while the card waits sends nothing${forSession ? " and keeps no grant" : ""}, and its accepted answer is withheld (#5604 item 55)`, async () => {
       const h = harness();
+      const seen = cardWithheld(h);
       let session = "session-ithaca";
       h.decide(async () => {
         if (change === "turn end") h.state.current = false;
@@ -2965,7 +3186,10 @@ for (const forSession of [false, true])
         if (change === "chat") session = "session-ithaca-fork";
         return { behavior: "allow", updatedInput: { choice: "ALLOW_ONCE" }, forSession };
       });
-      expect(await h.read({ sessionId: () => session }), "GOOGLE_POST_CARD_RECHECK").toMatchObject({
+      expect(
+        await h.read({ ...seen.turn, sessionId: () => session }),
+        "GOOGLE_POST_CARD_RECHECK",
+      ).toMatchObject({
         ok: false,
         error: { code: "approval_denied" },
       });
@@ -2973,13 +3197,14 @@ for (const forSession of [false, true])
       expect(h.answers(), "GOOGLE_POST_CARD_NO_ANSWER").toEqual([]);
       expect(h.rows(), "GOOGLE_POST_CARD_NO_GRANT").toEqual([]);
       // #5381: the turn's own check refuses first; only a changed credential is left for the credential's check.
-      expect(h.audits[0]?.approvals, "GOOGLE_POST_CARD_REASON").toEqual([
-        {
-          tool: "get_thread",
-          answeredBy: "none",
-          choice: null,
-          reason: change === "credential identity" ? "credential_changed" : "stale_authority",
-        },
+      const reason = change === "credential identity" ? "credential_changed" : "stale_authority";
+      // The card had already answered Allow: the audit keeps that answer, as one that never left (#5604 item 55).
+      expect(h.audits[0]?.approvals, "GOOGLE_POST_CARD_WITHHELD_AUDIT").toEqual([
+        { tool: "get_thread", answeredBy: "card", choice: null, reason, withheld: true },
+      ]);
+      // And the card is told, under its own id, so its line no longer reads as allowed.
+      expect(seen.told, "GOOGLE_POST_CARD_WITHHELD_TOLD").toEqual([
+        { toolUseId: seen.card(), withheld: { reason } },
       ]);
     });
 

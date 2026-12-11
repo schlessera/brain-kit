@@ -40,8 +40,12 @@ export "./internal" (./src/internal.ts)
   FIRST_PARTY_PROVIDER_RECIPIENTS
   HOST_MASKS
   INFERENCE_PLACEHOLDER
+  INFERENCE_REFUSAL_MESSAGES
+  type InferenceRefusalClaim
+  InferenceRefusalEvidence
   type InferenceRelay
   type InferenceRelayEvent
+  type InferenceRelayForwarding
   type InferenceTimingMark
   type LaunchedWorker
   MAINTENANCE_HOME
@@ -146,8 +150,10 @@ export "./internal" (./src/internal.ts)
   hasManagedNativeStorage
   hasNativeBrainBoundary
   heldCustomProviderKeys
+  hostCleanupRecorder
   hostMaintenanceTempLimits
   hostOutputStagingLimits
+  inferenceRefusalText
   isManagedWorkerStartupView
   kernelEnforcesPermissions
   kernelRealpath

@@ -1805,3 +1805,67 @@ test("host start's count line names interrupted writes and interrupted undos apa
     );
   }
 });
+
+/* ── The last inline reader and narrowing's probes (#5599 items 54 and 56) ── */
+
+test("host start sets aside a write whose record is JSON but not an object, a draft's included, with its cause and time (#5599 item 54)", async () => {
+  const f = fixture();
+  // Only a bypassed check stores such a record: the table's checks take an object only.
+  const probes = { scalar: "5", array: "[]", text: '"penelope"', none: "null" };
+  const ids = Object.keys(probes) as (keyof typeof probes)[];
+  for (const id of ids) await inverseWith(f, id, "gmail.draft.save", probes[id]);
+  await inverseWith(f, "modify-array", "gmail.modify", "[]");
+  await inverseWith(f, "readable", "gmail.draft.save", null);
+  const before = new Map(storedInverses(f.db).map((row) => [row.inverse_id, row.inverse_json]));
+  const T = 5_000_000;
+  const settled = await f.state.settleInterruptedInversesAtHostStart(T);
+  const unreadable = [...ids, "modify-array"].sort();
+  expect([...settled.unreadable].sort(), "HOST_START_NON_OBJECT_NAMED").toEqual(unreadable);
+  expect(
+    f.db
+      .query(
+        "SELECT inverse_id,state,inverse_json,set_aside_reason,set_aside_at FROM google_inverses ORDER BY inverse_id",
+      )
+      .all(),
+    "HOST_START_NON_OBJECT_SET_ASIDE_AS_STORED",
+  ).toEqual(
+    [...before]
+      .sort(([a], [b]) => (a < b ? -1 : 1))
+      .map(([inverseId, json]) => ({
+        inverse_id: inverseId,
+        state: "unknown",
+        inverse_json: json,
+        set_aside_reason: unreadable.includes(inverseId) ? "write_record_unreadable" : null,
+        set_aside_at: unreadable.includes(inverseId) ? T : null,
+      })),
+  );
+});
+
+test("google narrowing refuses a modify record that does not parse or is not an object: it stays prepared as stored, and host start sets it aside (#5599 item 56)", async () => {
+  const f = fixture();
+  const narrowed = { kind: "gmail.modify", changes: [JSON.parse(labelChange("hall"))] };
+  // Neither names a key twice: each fails only because it does not read as one object.
+  const probes = { corrupt: '{"kind":"gmail.modify","changes":[', array: "[]", scalar: "5" };
+  const ids = Object.keys(probes) as (keyof typeof probes)[];
+  for (const id of ids) await inverseWith(f, id, "gmail.modify", probes[id]);
+  await inverseWith(f, "readable", "gmail.modify", null);
+  const before = storedInverses(f.db);
+  expect(
+    [
+      ...(await Promise.all(
+        ids.map((id) => settles(f.state.narrowInverse("ithaca", id, narrowed))),
+      )),
+      await settles(f.state.narrowInverse("ithaca", "readable", narrowed)),
+    ],
+    "NARROWING_UNREADABLE_REFUSED",
+  ).toEqual(["refused", "refused", "refused", "done"]);
+  expect(storedInverses(f.db), "NARROWING_UNREADABLE_LEFT_AS_STORED").toEqual(
+    before.map((row) =>
+      row.inverse_id === "readable"
+        ? { ...row, state: "confirmed", inverse_json: JSON.stringify(narrowed) }
+        : row,
+    ),
+  );
+  const settled = await f.state.settleInterruptedInversesAtHostStart();
+  expect([...settled.unreadable].sort(), "NARROWING_UNREADABLE_SET_ASIDE").toEqual([...ids].sort());
+});

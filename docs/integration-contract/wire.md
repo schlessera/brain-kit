@@ -1399,16 +1399,29 @@ SessionHistoryMessage.failure?: TurnFailure   // on the assistant message the fa
   #5612, in the same words. A live Claude or pi turn reports it only when the
   turn's own relay observed a refusal (#5612): a provider's text that carries
   the relay's refusal body or one of its fixed messages without one keeps the
-  provider's handling, an authentication failure included. A Claude turn
-  binds a refusal to a failure by order, not by request (#5612 item 55): a
-  failure in the relay's words counts only a refusal observed after the newest
-  request the relay forwarded and since the previous such failure, and spends
-  it; while a provider's error answer forwarded since that previous failure
-  could be the one reported, as with two requests at once, the failure keeps
-  the provider's handling. It carries no `authAction` and
+  provider's handling, an authentication failure included. A Claude or pi
+  turn binds a refusal to the failure of its own request (#5612 items 63 and
+  64): each refusal's message ends with an opaque identity,
+  `(brain-refusal-…)`, that the runtime's failure repeats, and a failure that
+  repeats one is that refusal's, once, whatever the relay forwarded beside it;
+  one that names an identity the relay never answered, one already spent, or
+  one that a request the relay sent carried to the provider (in its body, its
+  query or its headers, as sent or once decoded, so a provider error could
+  repeat it), keeps the provider's handling. A failure in the relay's words
+  that names no refusal is bound by order: it counts only the refusals
+  observed after the newest request the relay forwarded and since the
+  previous such failure, and spends them; while a provider failure since that
+  previous failure could be the one reported (an error status, or a forwarded
+  answer whose stream failed after its headers), as with two requests at
+  once, the failure keeps the provider's handling; that ambiguity lasts until
+  the next failure in the relay's words that names no refusal, whatever the
+  relay forwards or refuses meanwhile. It carries no `authAction` and
   does not update subscription authentication status. Its message names a
   known, unambiguous host denial cause; conflicting observed causes and replay
-  with only relay text claim no finer cause. A request refused because its
+  with only relay text claim no finer cause. Replay reads the relay's words
+  as a live turn does: any of its refusal messages, with or without the
+  identity, or its refusal body, shown in the reviewed words and never with
+  the identity. A request refused because its
   chat holds Google results (#5547) says why in one reviewed sentence per
   refusal reason, the one the lent web model's refusal uses (#5612).
   `session_roster_incompatible` means the retained native tool roster cannot
@@ -1825,7 +1838,16 @@ a Google read card's allowing answer never left, because the request carrying
 it was stopped before it reached Google ([Google read approvals](#google-read-approvals-additive-4207)).
 The host sends the request's resolution again with the mark once that is
 known, and a later reply's resolution carries it. A mark is only ever added;
-a client that ignores `withheld` keeps the card as granted.
+a client that ignores `withheld` keeps the card as granted. Since #5604 item
+56 the mark is replayed, as the same `tool_resolution`, to a connection that
+declared `toolResolution`: `session_resume` sends the chat's marked outcomes
+again after its history, and a connection's `client_hello` that declares it
+sends every chat's, so a tab whose socket was down when the mark went out
+still marks the card it kept. A tab that reloads draws no settled read card,
+so the replayed frame has nothing to mark there. A replayed mark changes no
+chat's run state. Only a marked `granted` outcome is replayed, from the
+settled outcomes the host retains: one evicted from them, or lost with a host
+restart, is not.
 
 <a id="pending-approval-re-announcement-additive-5599"></a>
 
@@ -4591,10 +4613,16 @@ host sends the card's `tool_resolution` again, still `granted`, with
 `withheld: { reason }`, the same reason token the audit records, and the card's
 answered line says the answer never left instead of naming it. Once the
 disconnect fence took the read's call, nothing more is sent to the chat and the
-card keeps its answer. A denial is sent unchecked and is never marked. An
-answer whose read is refused after it is chosen but before its request is built
-(stale authority, a credential change, a failed session-grant write) is neither
-marked in the audit nor told to the card yet (#5604 item 55).
+card keeps its answer. A denial is sent unchecked and is never marked. Since
+#5604 item 55 the same holds for an allowing answer the host refuses after the
+card gave it and before its request is built: the answer is held from the
+moment the host accepts it, so the turn's authority, policy or chat moving
+while the card waited (`stale_authority`), a changed credential
+(`credential_changed`), a write's own check refusing the read (that check's
+reason), a session grant that could not be written (`grant_storage_failed`) or
+a check the host could not run (`approval_storage_unavailable`) marks it in the
+audit and tells the card. An answer the card did not offer is declined as
+invalid and is not marked.
 
 `google_read_answered` is a server frame with `sessionId`, `turnId` and
 `answer: GoogleReadAnswered`. The answer has `id`, `sessionId`, `turnId`, `at`
