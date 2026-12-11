@@ -1011,7 +1011,9 @@ export function createGoogleUndo(options: GoogleUndoOptions) {
     signal?.addEventListener("abort", stop, { once: true });
     if (signal?.aborted) controller.abort();
     let release: (() => void) | undefined,
-      settled = false;
+      settled = false,
+      // Whether this undo asked for its draft's reservation (#5604 item 72): its `finally` ends it once.
+      reserved = false;
     // The disconnect waits for an undo its fence took, so its release or settlement lands before the purge. Once the
     // purge began after that fence (#5604 item 20: past the drain bound, or on a later retry), the claim is the purge's
     // to remove, and none is written: it would land after the purge. Were the purge to fail, host start settles the
@@ -1172,6 +1174,29 @@ export function createGoogleUndo(options: GoogleUndoOptions) {
         await free();
         return refuse(failure);
       }
+      // A draft's undo takes the draft's reservation with its last send-lock check, in one transaction (#5604 item 72):
+      // until the undo settles, no host's send card takes the draft, so none opens between that check and its request.
+      // A reservation that cannot be written refuses the undo, which stays offered; nothing was sent.
+      if (lockedDraft) {
+        reserved = true;
+        let reservation: "reserved" | "draft_locked";
+        try {
+          reservation = await state.reserveDraftMutation(
+            callId,
+            options.brainId,
+            identity.value,
+            lockedDraft,
+          );
+        } catch (cause) {
+          report(`Google undo draft reservation failed: ${String(cause)}`);
+          await free();
+          return refuse(STATE_UNAVAILABLE);
+        }
+        if (reservation !== "reserved") {
+          await free();
+          return refuse(UNDO_DRAFT_LOCKED);
+        }
+      }
       // Durable before the first request: from here a process that stops leaves this undo unknown, never done.
       try {
         await state.markUndoDispatching(sessionId, inverseId, callId);
@@ -1253,6 +1278,14 @@ export function createGoogleUndo(options: GoogleUndoOptions) {
       return refuse(STATE_UNAVAILABLE);
     } finally {
       settled = true;
+      // The draft's reservation goes once the undo's request settled, or it was refused, retried until it lands. It
+      // only deletes this undo's own row, so it runs whether or not a disconnect's purge began.
+      if (reserved) {
+        reserved = false;
+        await cleanup("Google undo draft reservation release", () =>
+          state.releaseDraftMutation(callId),
+        );
+      }
       release?.();
       signal?.removeEventListener("abort", stop);
       controllers.delete(controller);

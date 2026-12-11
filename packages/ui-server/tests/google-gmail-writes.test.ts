@@ -10,7 +10,7 @@
  *
  * Keyless and offline.
  */
-import { afterEach, expect, spyOn, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -5470,6 +5470,128 @@ for (const fenced of [false, true])
       { tool: "get_thread", answeredBy: "none", choice: null, reason: null },
     ]);
   });
+
+describe("host draft save's reservation of its draft against every host's send cards (#5604 item 72)", () => {
+  /** A send card another running host opens on `draftId`, through its own state, as its write path takes the lock. */
+  const aeaeaCard = (draftId: string, cardId = "card-aeaea") => {
+    const now = Date.now();
+    return {
+      sessionId: "aeaea",
+      cardId,
+      turnId: "turn-aeaea",
+      principalId: "odysseus",
+      brainId: "brain",
+      account: ACCOUNT,
+      draftId,
+      hostEpoch: "aeaea-epoch",
+      createdAt: now,
+      expiresAt: now + 60 * 60_000,
+    };
+  };
+  /** A draft brain-kit created: under allow its update runs card-less, so only the send lock can stop it. */
+  const created = async (f: ReturnType<typeof fixture>) => {
+    const draft = await f.call({
+      tool: "brain_google_gmail_draft",
+      input: {
+        action: "create",
+        to: ["penelope@example.com"],
+        subject: "The suitors",
+        body: "Keep the suitors at the hall.",
+      },
+    });
+    return (draft as { result: { draft_id: string } }).result.draft_id;
+  };
+  const update = (draftId: string): GoogleToolCall => ({
+    tool: "brain_google_gmail_draft",
+    input: { action: "update", draft_id: draftId, body: "Send the suitors home." },
+  });
+  const reservations = (f: ReturnType<typeof fixture>) =>
+    f.db.query("SELECT COUNT(*) AS n FROM google_draft_mutations").get();
+
+  test("another running host's send card opened while the save's request is on its way refuses, and takes the draft once the save settled", async () => {
+    let onCall: (name: string) => void = () => {};
+    const f = fixture("allow", { onCall: (name) => onCall(name) });
+    const draftId = await created(f);
+    // Two running hosts, each with its live lease.
+    await createGoogleHostLease(f.db, "ithaca-epoch").acquire(Date.now());
+    await otherHost(f);
+    const aeaea = createGoogleStateWrites(f.db, undefined, "aeaea-epoch");
+    // The other host's card opens as the save's request reaches Google: after the save's last lock check.
+    let attempt: Promise<"acquired" | "draft_locked"> | undefined;
+    onCall = (name) => {
+      if (name !== "update_draft" || attempt) return;
+      attempt = aeaea.acquireSendLock(aeaeaCard(draftId));
+    };
+    expect(await f.call(update(draftId)), "SAVE_WENT").toMatchObject({ ok: true });
+    expect(attempt, "OTHER_HOST_CARD_OPENED_DURING_THE_REQUEST").toBeDefined();
+    expect(await attempt, "OTHER_HOST_CARD_HELD_OFF_WHILE_SAVE_IN_FLIGHT").toBe("draft_locked");
+    expect(reservations(f), "SAVE_RESERVATION_ENDED").toEqual({ n: 0 });
+    expect(await aeaea.acquireSendLock(aeaeaCard(draftId)), "OTHER_HOST_CARD_AFTER_SAVE").toBe(
+      "acquired",
+    );
+    expect(f.mailbox.drafts.get(draftId)?.plaintextBody, "SAVE_WROTE_ITS_DRAFT").toBe(
+      "Send the suitors home.",
+    );
+  });
+
+  test("a save whose reservation cannot be written refuses state_unavailable, sends nothing, and goes through when called again", async () => {
+    let failing = true;
+    const f = fixture("allow", {
+      state: (base) => ({
+        ...base,
+        reserveDraftMutation: (...args: Parameters<typeof base.reserveDraftMutation>) =>
+          failing
+            ? Promise.reject(new Error("The draft reservation store is unavailable."))
+            : base.reserveDraftMutation(...args),
+      }),
+    });
+    const draftId = await created(f);
+    const before = f.writes().length;
+    expect(await f.call(update(draftId)), "SAVE_RESERVATION_UNWRITABLE_REFUSED").toMatchObject({
+      ok: false,
+      error: { code: "unavailable", reason: "state_unavailable" },
+    });
+    expect(
+      [f.writes().length - before, f.mailbox.drafts.get(draftId)?.plaintextBody, reservations(f)],
+      "SAVE_RESERVATION_UNWRITABLE_NOTHING_SENT",
+    ).toEqual([0, "Keep the suitors at the hall.", { n: 0 }]);
+    failing = false;
+    expect(await f.call(update(draftId)), "SAVE_AFTER_RESERVATION_RECOVERED").toMatchObject({
+      ok: true,
+    });
+  });
+
+  test("a save whose reservation found another running host's send card refuses draft_locked, even once that card ended before its request", async () => {
+    let aeaea: ReturnType<typeof createGoogleStateWrites> | undefined;
+    // The other host's card holds the draft as the save reserves it, and ends right after.
+    const f = fixture("allow", {
+      state: (base) => ({
+        ...base,
+        reserveDraftMutation: async (...args: Parameters<typeof base.reserveDraftMutation>) => {
+          if (!aeaea) return base.reserveDraftMutation(...args);
+          await aeaea.acquireSendLock(aeaeaCard(args[3]));
+          try {
+            return await base.reserveDraftMutation(...args);
+          } finally {
+            await aeaea.releaseSendLock("aeaea", "card-aeaea");
+          }
+        },
+      }),
+    });
+    const draftId = await created(f);
+    await otherHost(f);
+    aeaea = createGoogleStateWrites(f.db, undefined, "aeaea-epoch");
+    const before = f.writes().length;
+    expect(await f.call(update(draftId)), "SAVE_RESERVATION_REFUSED_BY_CARD").toMatchObject({
+      ok: false,
+      error: { code: "draft_locked", reason: "draft_locked" },
+    });
+    expect(
+      [f.writes().length - before, f.mailbox.drafts.get(draftId)?.plaintextBody, reservations(f)],
+      "SAVE_RESERVATION_REFUSED_NOTHING_SENT",
+    ).toEqual([0, "Keep the suitors at the hall.", { n: 0 }]);
+  });
+});
 
 // ------------------------------------------------------------------ #5604 item 75: a fenced card answer names no card
 

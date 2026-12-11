@@ -114,9 +114,10 @@ export function setup(db: Database) {
   /**
    * The brain's policy changes so far, as every host has seen them (#5604 item 47). A host that sees the policy differ
    * from the one it last saw itself counts one more, so every grant issued before stops serving, another running
-   * host's included. A host never compares its hash with another host's: two versions that hash one policy
-   * differently count nothing, and a host's first look at the policy is no change. Answers the count, and how many
-   * grants the change this host saw voids (#5604 item 66): every host's issued under the count just before it.
+   * host's included. A host's first look, with no policy of its own to compare with, compares with the one each other
+   * host saw last instead (#5604 item 72): the hash is the policy file's bytes, so any that differs is a change, and
+   * with none that differs it is none. Answers the count, and how many grants the change this host saw voids (#5604
+   * item 66): every host's issued under the count just before it.
    */
   function policyGeneration(c: GoogleReadGrantContext): { generation: number; voided: number } {
     const seen = db
@@ -124,7 +125,13 @@ export function setup(db: Database) {
         "SELECT policy_hash FROM google_read_policy_views WHERE host_epoch=? AND brain_id=?",
       )
       .get(c.hostEpoch, c.brainId);
-    const changed = !!seen && seen.policy_hash !== c.policyHash;
+    const changed = seen
+      ? seen.policy_hash !== c.policyHash
+      : !!db
+          .query<{ n: number }, [string, string, string]>(
+            "SELECT 1 AS n FROM google_read_policy_views WHERE brain_id=? AND host_epoch<>? AND policy_hash<>? LIMIT 1",
+          )
+          .get(c.brainId, c.hostEpoch, c.policyHash);
     if (seen?.policy_hash !== c.policyHash) {
       if (changed)
         db.query(`INSERT INTO google_read_policy_changes (brain_id,generation,changed_at,host_epoch) VALUES (?,1,?,?)

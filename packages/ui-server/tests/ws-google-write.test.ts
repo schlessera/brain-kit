@@ -20,7 +20,7 @@ import { watchdogMs } from "../../../scripts/test-deadlines.js";
  * executable Google transport, credentials, network or ambient Google homes. */
 import { installFixtureNativeStartupViews } from "./helpers/fixture-native-startup.js";
 installFixtureNativeStartupViews();
-import { afterEach, expect, spyOn, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile, symlink } from "node:fs/promises";
 import { resolve } from "node:path";
 import { Database } from "bun:sqlite";
@@ -836,11 +836,16 @@ for (const backend of ["claude", "pi"] as const)
           seeding.run(
             "INSERT INTO sessions(id,created_at,last_active_at) VALUES('aeaea-voyage',1,1)",
           );
+          // The earlier turn's collection records its policy as a turn does, so the trigger keeps it as this
+          // host's last observation (migration 120).
           seeding
             .query(
-              "INSERT INTO safety_collections(id,turn_id,session_id,backend_id,started_at,start_revision,policy_hash,host_epoch) VALUES ('ithaca-earlier','ithaca-earlier',NULL,'claude',1,'1',?,?)",
+              "INSERT INTO safety_collections(id,turn_id,session_id,backend_id,started_at,start_revision,host_epoch) VALUES ('ithaca-earlier','ithaca-earlier',NULL,'claude',1,'1',?)",
             )
-            .run(earlier, epoch);
+            .run(epoch);
+          seeding
+            .query("UPDATE safety_collections SET policy_hash=? WHERE id='ithaca-earlier'")
+            .run(earlier);
           seeding
             .query(
               "INSERT INTO google_session_allowances VALUES('aeaea-voyage','odysseus','brain','odysseus@example.com','gmail.modify','archive',?,?,'card',?,?,100)",
@@ -1418,3 +1423,44 @@ for (const backend of ["claude", "pi"] as const)
       });
       expect(f.fake.requests, `WS_WRITE_NOTHING_REACHES_GOOGLE ${call.tool}`).toEqual([]);
     }, 60_000);
+
+describe("the real app names allowance voids in its brain log (#5604 item 72)", () => {
+  test("a turn under another policy than the one its host saw last voids the allowances granted under that one, and the brain log says so", async () => {
+    const OLD_POLICY = "e".repeat(64);
+    const f = await hosted("pi", {
+      // Once the host holds its lease: it saw another policy last, and an allowance was granted under that one.
+      prepare: (app) => {
+        const { host_epoch: epoch } = app.db
+          .query("SELECT host_epoch FROM google_host_leases")
+          .get() as { host_epoch: string };
+        seedServingDb(app.db, (seeding) => {
+          seeding.run("INSERT INTO sessions(id,created_at,last_active_at) VALUES('aeaea-old',1,1)");
+          seeding
+            .query("INSERT INTO google_policy_observations(host_epoch,policy_hash) VALUES (?,?)")
+            .run(epoch, OLD_POLICY);
+          seeding
+            .query(
+              `INSERT INTO google_session_allowances VALUES('aeaea-old','odysseus','ithaca-brain','odysseus@example.com',
+                'gmail.modify','archive',?,?,'card-old',1,86400001,100)`,
+            )
+            .run(epoch, OLD_POLICY);
+        });
+      },
+    });
+    expect(
+      f.app.db.query("SELECT COUNT(*) AS n FROM google_session_allowances").get(),
+      "APP_TURN_VOIDED_THE_OLD_POLICYS_ALLOWANCE",
+    ).toEqual({ n: 0 });
+    expect(
+      f.observability.logs
+        .find({ scope: "brain", body: "Google session allowances voided" })
+        .map((record) => [record.severity, record.body]),
+      "APP_ALLOWANCE_VOID_IN_BRAIN_LOG",
+    ).toEqual([
+      [
+        "WARN",
+        "Google session allowances voided: a policy change was seen for brain ithaca-brain; 1 allowance granted under another policy no longer serves.",
+      ],
+    ]);
+  });
+});

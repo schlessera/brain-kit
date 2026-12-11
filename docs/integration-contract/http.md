@@ -2102,8 +2102,9 @@ that host's own, and neither host's replaces the other's (#5604). It expires aft
 24 hours or 100 automatic answers, at host restart, policy-hash change,
 disconnect, reconnection or authority loss. A policy-hash change any host on
 the same UI database sees ends every grant issued before it, another running
-host's included; each host compares the hash with the one it saw last itself
-(#5604). An answer a grant already chose is not sent when such a change is
+host's included; each host compares the hash with the one it saw last itself,
+and a host's first look, with none of its own, with the one each other host saw
+last, where any that differs is a change (#5604). An answer a grant already chose is not sent when such a change is
 seen before its request to Google leaves, or when the host cannot read whether
 one was (#5604). A credential that becomes unavailable or names another
 account ends every host's grants, a running host's included (#5604). Taint
@@ -2197,7 +2198,10 @@ as a draft save does (#5604): as its request leaves, and again as it answers
 Google's confirmation, a send card on any host holding the draft refuses it
 `draft_locked/draft_locked`, and a lock that cannot be read refuses it
 `unavailable/state_unavailable`; nothing is written, and the undo stays
-offered. A refusal's `reason`
+offered. Its last lock check before its request reserves the draft until that
+request settles, so no send card on any host sharing the UI database takes the
+draft meanwhile; a reservation that cannot be written refuses the undo
+`unavailable/state_unavailable` the same way. A refusal's `reason`
 names the guard or the precondition (`not_owner`, `no_such_undo`, an
 availability reason, the credential's own reason, `account_changed`, the
 policy's refusal cause, `draft_locked`, `precondition_failed`, `already_restored`,

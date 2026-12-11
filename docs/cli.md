@@ -408,7 +408,9 @@ policy's `google.standalone.reversible: allow` it also archives, marks, stars
 and labels messages and creates plain-text drafts, card-less, with each
 change's inverse kept in `BRAIN_GOOGLE_LEDGER`. It never opens a running host's
 UI database, so it cannot see the host's send locks: a standalone draft write
-or undo beside a host's open send card is not held off by it.
+or undo beside a host's open send card is not held off by it. It takes no
+draft reservation either, so a host's send card opened while a standalone
+draft write is on its way is not held off.
 
 | Command | Behavior |
 |---|---|

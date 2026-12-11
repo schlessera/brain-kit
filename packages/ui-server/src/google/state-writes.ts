@@ -36,6 +36,14 @@ const sendLockSchema = z
   })
   .refine((value) => value.expiresAt > value.createdAt, "lock must expire after creation");
 export type GoogleSendLock = z.infer<typeof sendLockSchema>;
+/**
+ * How long a draft save's or draft undo's reservation of its draft lasts (#5604 item 72), when its call does not end
+ * it first: well past the requests it covers, each of which the transport stops after 60 seconds
+ * (`packages/common/src/google/mcp/request.ts`). Only a call that stopped without ending it waits this long, and a
+ * running host's own calls always end theirs; a stopped host's lapses with its lease sooner.
+ */
+export const GOOGLE_DRAFT_MUTATION_TTL_MS = 10 * 60_000;
+const draftIdSchema = z.string().regex(GMAIL_DRAFT_ID_PATTERN);
 /** Storage envelope only. Operation implementations construct and validate concrete
  * inverse/precondition objects. A prepared record never executes, and no unknown one
  * executes what was prepared: an unknown modify keeps only the inverse of the calls
@@ -146,11 +154,24 @@ export function setup(db: Database) {
       .get(sessionId, inverseId) as { inverse_json: string } | null;
     return row ? (claimOf(row.inverse_json)?.call_id ?? null) : null;
   };
+  /**
+   * Whether a draft save's or undo's reservation of the draft is live at `now` (#5604 item 72): unexpired, and taken by
+   * `hostEpoch`'s own host or one whose lease is live. A stopped host's reservation confers nothing, as its send
+   * lock does not; one that names no host holds until it expires.
+   */
+  const draftMutationLive = (brainId: string, draftId: string, hostEpoch: string, now: number) =>
+    !!db
+      .query(
+        `SELECT 1 FROM google_draft_mutations WHERE brain_id=? AND draft_id=? AND expires_at>?
+        AND (host_epoch IS NULL OR host_epoch=? OR NOT ${leaseLapsed("host_epoch")}) LIMIT 1`,
+      )
+      .get(brainId, draftId, now, hostEpoch, now);
   return {
     /**
      * Takes the draft's send lock for this card, or answers `draft_locked` when another card holds it. An expired
      * lock is replaced, and so is another host's once that host's lease lapsed, or it never had one (#5604 item 31):
-     * a running host's lock holds the draft against every host's cards.
+     * a running host's lock holds the draft against every host's cards. A live draft save's or undo's reservation of
+     * the draft (`reserveDraftMutation`) refuses it too (#5604 item 72): that call's request may be on its way.
      */
     acquireSendLock: (input: GoogleSendLock): "acquired" | "draft_locked" =>
       db
@@ -181,6 +202,8 @@ export function setup(db: Database) {
             return existing.session_id === lock.sessionId && existing.card_id === lock.cardId
               ? "acquired"
               : "draft_locked";
+          if (draftMutationLive(lock.brainId, lock.draftId, lock.hostEpoch, now))
+            return "draft_locked";
           db.query(`INSERT INTO google_send_locks
         (session_id,card_id,turn_id,principal_id,brain_id,account,draft_id,host_epoch,created_at,expires_at)
         VALUES (?,?,?,?,?,?,?,?,?,?)`).run(
@@ -219,13 +242,59 @@ export function setup(db: Database) {
           );
         })
         .immediate(),
+    /**
+     * Reserves `draftId` for one draft save's or draft undo's request (#5604 item 72), or answers `draft_locked` when a
+     * send card holds the draft against this host (`isDraftSendLocked`). The check and the reservation are one
+     * immediate transaction, and `acquireSendLock` refuses while the reservation is live, so no card on any host takes
+     * the draft between the call's last lock check and its request. The call ends it once its request settles
+     * (`releaseDraftMutation`); one it never ends lapses at its expiry, evaluated on this writer's clock, or with its
+     * host's lease.
+     */
+    reserveDraftMutation: (
+      reservationId: string,
+      brainId: string,
+      account: string,
+      draftId: string,
+      hostEpoch: string | null,
+    ): "reserved" | "draft_locked" =>
+      db
+        .transaction(() => {
+          id.parse(reservationId);
+          id.parse(brainId);
+          id.parse(account);
+          draftIdSchema.parse(draftId);
+          id.nullable().parse(hostEpoch);
+          const now = Date.now();
+          if (isDraftSendLocked(db, brainId, account, draftId, hostEpoch, now))
+            return "draft_locked";
+          db.query(`INSERT INTO google_draft_mutations
+        (reservation_id,brain_id,draft_id,host_epoch,created_at,expires_at) VALUES (?,?,?,?,?,?)`).run(
+            reservationId,
+            brainId,
+            draftId,
+            hostEpoch,
+            now,
+            now + GOOGLE_DRAFT_MUTATION_TTL_MS,
+          );
+          return "reserved";
+        })
+        .immediate(),
+    /** Ends a draft save's or undo's reservation once its request settled; one already gone is no error. */
+    releaseDraftMutation: (reservationId: string): void => {
+      id.parse(reservationId);
+      db.query("DELETE FROM google_draft_mutations WHERE reservation_id=?").run(reservationId);
+    },
     // Cleanup is intentionally allowed for retired sessions too, like chat cleanup. Only a lock whose host's
-    // lease lapsed at `now`, or that names no leased host, is a stopped host's (#5604).
+    // lease lapsed at `now`, or that names no leased host, is a stopped host's (#5604). A stopped host's draft
+    // reservations, and any that expired, go too (#5604 item 72).
     clearSendLocksAtHostStart: (now: number = Date.now()): void =>
       db
         .transaction(() => {
           clock.parse(now);
           db.query(`DELETE FROM google_send_locks WHERE ${leaseLapsed("host_epoch")}`).run(now);
+          db.query(
+            `DELETE FROM google_draft_mutations WHERE expires_at<=? OR (host_epoch IS NOT NULL AND ${leaseLapsed("host_epoch")})`,
+          ).run(now, now);
         })
         .immediate(),
     /** `hostEpoch` is the host whose write it is (#5604): host start settles its prepared row only once that host's lease lapsed. */
@@ -866,6 +935,17 @@ export function createGoogleStateWrites(db: Database, writer?: SqliteWriter, hos
     acquireSendLock: (lock: GoogleSendLock) => call("acquireSendLock", lock),
     releaseSendLock: (sessionId: string, cardId: string, requireLive = false) =>
       call("releaseSendLock", sessionId, cardId, requireLive),
+    /**
+     * Reserves a draft for one draft save's or undo's request, with the last send-lock check, as this host
+     * (`reserveDraftMutation`, #5604 item 72); `reservationId` is the call's own id, which ends it.
+     */
+    reserveDraftMutation: (
+      reservationId: string,
+      brainId: string,
+      account: string,
+      draftId: string,
+    ) => call("reserveDraftMutation", reservationId, brainId, account, draftId, host),
+    releaseDraftMutation: (reservationId: string) => call("releaseDraftMutation", reservationId),
     clearSendLocksAtHostStart: (now?: number) => call("clearSendLocksAtHostStart", now),
     commitGoogleDecision: (event: GoogleDecisionEvent, inverse: GoogleInversePrepared | null) =>
       call("commitGoogleDecision", event, inverse, host),
