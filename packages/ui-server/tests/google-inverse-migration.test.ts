@@ -164,6 +164,8 @@ test("an existing database with inverses in every 111 state upgrades through 114
   const path = join(dir, "ui.db");
   // The database as it stood before 114: google_inverses exactly as 111 made it, and no receipt for 114 or 115.
   const before = createUiDb(path);
+  // Closed on every path, an assertion that fails before its own close included; closing twice is a no-op.
+  cleanup.push(() => before.close());
   before.exec(`DROP TABLE google_inverses; DROP TABLE google_host_leases; ${tableOf111()}`);
   before.query("DELETE FROM _migrations WHERE filename IN (?, ?)").run(MIGRATION, LEASE_MIGRATION);
   before.exec(
@@ -309,6 +311,8 @@ test("a database that ran 114 upgrades through 115 with nothing lost, and takes 
   const path = join(dir, "ui.db");
   // The database as it stood after main's 114: no lease table, google_inverses as 114 left it, no receipt for 115.
   const before = createUiDb(path);
+  // Closed on every path, an assertion that fails before its own close included; closing twice is a no-op.
+  cleanup.push(() => before.close());
   before.exec(`DROP TABLE google_host_leases; DROP TABLE google_inverses; ${tableOf114()}`);
   before.query("DELETE FROM _migrations WHERE filename=?").run(LEASE_MIGRATION);
   before.exec(
@@ -373,6 +377,8 @@ test("a database that ran 115 upgrades through 116 with every read answer kept, 
   // The database as it stood after main's 115: google_read_answers as 107 made it, its index included, no receipt for
   // 116. The index comes from 107's own text, never from the run above, which has already applied 116 (#5604 item 49).
   const before = createUiDb(path);
+  // Closed on every path, an assertion that fails before its own close included; closing twice is a no-op.
+  cleanup.push(() => before.close());
   before.exec("ALTER TABLE google_read_answers DROP COLUMN host_epoch");
   before.exec(`DROP INDEX IF EXISTS google_read_answers_session; ${answerIndexOf107()};`);
   before.query("DELETE FROM _migrations WHERE filename=?").run(ANSWER_HOST_MIGRATION);
@@ -442,16 +448,20 @@ function answerIndexOf107(): string {
 /** 117 (#5604 item 47): a policy change any host saw voids the read grants issued before it. */
 const POLICY_CHANGE_MIGRATION = "117_google_read_policy_changes.sql";
 
-test("a database that ran 116 upgrades through 117 with every read grant kept, each issued before any policy change, and takes the policy record (#5604 item 47)", () => {
+test("a database that ran 116 upgrades through 117 and 118 with every read grant kept, each issued before any policy change, and takes the policy record (#5604 items 47 and 62)", () => {
   const dir = mkdtempSync(join(tmpdir(), "odysseus-policy-change-migration-"));
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
   const path = join(dir, "ui.db");
-  // The database as it stood after main's 116: google_read_grants as 107 made it, no policy record, no receipt for 117.
-  // The table comes from 107's own text, never from the run above, which has already applied 118 (#5604 item 62).
+  // The database as it stood after main's 116: google_read_grants as 107 made it, no policy record, and no receipt for
+  // 117 or 118, so the upgrade runs both, as a real one does (#5604 item 71). The table comes from 107's own text.
   const before = createUiDb(path);
+  // Closed on every path, an assertion that fails before its own close included; closing twice is a no-op.
+  cleanup.push(() => before.close());
   before.exec(`DROP TABLE google_read_policy_views; DROP TABLE google_read_policy_changes;
     DROP TABLE google_read_grants; ${grantsTableOf107()}`);
-  before.query("DELETE FROM _migrations WHERE filename=?").run(POLICY_CHANGE_MIGRATION);
+  before
+    .query("DELETE FROM _migrations WHERE filename IN (?, ?)")
+    .run(POLICY_CHANGE_MIGRATION, GRANT_HOST_MIGRATION);
   const insert =
     before.query(`INSERT INTO google_read_grants (id,session_id,principal_id,brain_id,account_identity,
     operation,host_epoch,policy_hash,granted_at,expires_at,answered_count) VALUES (?,?,?,?,?,?,?,?,?,?,?)`);
@@ -507,6 +517,10 @@ test("a database that ran 116 upgrades through 117 with every read grant kept, e
       .query("SELECT COUNT(*) AS n FROM _migrations WHERE filename=?")
       .get(POLICY_CHANGE_MIGRATION),
     "MIGRATION_117_APPLIED",
+  ).toEqual({ n: 1 });
+  expect(
+    after.query("SELECT COUNT(*) AS n FROM _migrations WHERE filename=?").get(GRANT_HOST_MIGRATION),
+    "MIGRATION_117_THEN_118_APPLIED",
   ).toEqual({ n: 1 });
   expect(grants(after), "MIGRATION_117_GRANTS_KEPT").toEqual(old.rows);
   expect(grantIndexes(after), "MIGRATION_117_INDEXES_KEPT").toEqual(old.indexes);
@@ -576,6 +590,8 @@ test("a database that ran 117 upgrades through 118 with every host's read grants
   const path = join(dir, "ui.db");
   // The database as it stood after 117: google_read_grants as 107 made it with 117's column, no receipt for 118.
   const before = createUiDb(path);
+  // Closed on every path, an assertion that fails before its own close included; closing twice is a no-op.
+  cleanup.push(() => before.close());
   before.exec(`DROP TABLE google_read_grants; ${grantsTableOf107()} ${grantColumnOf117()}`);
   before.query("DELETE FROM _migrations WHERE filename=?").run(GRANT_HOST_MIGRATION);
   const insert =
@@ -677,6 +693,15 @@ test("a database that ran 117 upgrades through 118 with every host's read grants
     ),
     "MIGRATION_118_ANSWER_LIMIT_KEPT",
   ).toBe(true);
+  // The check's floor too (#5604 item 71): an answered count below zero is refused, as 107's check refuses it.
+  expect(
+    refused(
+      after,
+      `INSERT INTO google_read_grants (id,session_id,principal_id,brain_id,account_identity,operation,host_epoch,
+        policy_hash,granted_at,expires_at,answered_count) VALUES ('grant-keel','ithaca','odysseus','brain','resolved-ithaca','gmail.message.get','aeaea','p',1,2,-1)`,
+    ),
+    "MIGRATION_118_ANSWER_FLOOR_KEPT",
+  ).toBe(true);
 });
 
 /** 119 (#5604 item 65): each safety collection names its host, and the allowance trigger compares a host's own hashes. */
@@ -697,6 +722,8 @@ test("a database that ran 118 upgrades through 119 with every safety collection 
   const path = join(dir, "ui.db");
   // The database as it stood after 118: safety_collections with no host, 112's trigger, no receipt for 119.
   const before = createUiDb(path);
+  // Closed on every path, an assertion that fails before its own close included; closing twice is a no-op.
+  cleanup.push(() => before.close());
   before.exec(`DROP TRIGGER google_allowances_policy_change; DROP INDEX IF EXISTS safety_collections_host;
     ${policyTriggerOf112()}`);
   if (
@@ -768,6 +795,16 @@ test("a database that ran 118 upgrades through 119 with every safety collection 
     .run();
   after.query("UPDATE safety_collections SET policy_hash=? WHERE id='raft'").run("b".repeat(64));
   expect(allowances(after), "MIGRATION_119_HOST_FIRST_LOOK_VOIDS_NOTHING").toEqual(old.allowances);
+  // The same host's next collection under another hash is a change after its first look (#5604 item 73): it voids.
+  after
+    .query(
+      "INSERT INTO safety_collections(id,turn_id,session_id,backend_id,started_at,start_revision,host_epoch) VALUES ('mast','turn-mast',NULL,'claude',4,'4','aeaea-epoch')",
+    )
+    .run();
+  after.query("UPDATE safety_collections SET policy_hash=? WHERE id='mast'").run("c".repeat(64));
+  expect(allowances(after), "MIGRATION_119_HOST_CHANGE_AFTER_FIRST_LOOK_VOIDS").toEqual([]);
+  after.exec(`INSERT INTO google_session_allowances VALUES('ithaca','odysseus','brain','odysseus@example.com',
+    'gmail.modify','archive','ithaca-epoch','${"c".repeat(64)}','card',1,86400001,100)`);
   after.query("UPDATE safety_collections SET policy_hash=? WHERE id='bow'").run("b".repeat(64));
   expect(allowances(after), "MIGRATION_119_NO_HOST_KEEPS_112").toEqual([]);
 });

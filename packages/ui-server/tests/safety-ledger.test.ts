@@ -235,6 +235,33 @@ test("real upgrade classifies old sessions both with and without first-taint row
         replayWrites.safety("legacy-provisional-resume", null).coverage.state,
         "SAFETY_LEGACY_PROVISIONAL_NO_ROW_IS_NOT_CLEAN",
       ).toBe("incomplete");
+      // 119 replays with the tables it extends (#5604 item 73): two versions' hashes of one policy void no allowance,
+      // and a host's own change voids it.
+      restored.exec(`INSERT INTO google_session_allowances VALUES('legacy-clean','odysseus','brain',
+        'odysseus@example.com','gmail.modify','archive','ithaca-epoch','${"a".repeat(64)}','card',1,86400001,100)`);
+      const allowances = () =>
+        restored.query("SELECT entity FROM google_session_allowances").all() as {
+          entity: string;
+        }[];
+      const begin = (turnId: string, hostEpoch: string, hash: string) =>
+        replayWrites.safetyBegin({
+          turnId,
+          bindingId: turnId,
+          sessionId: null,
+          principalId: "odysseus",
+          backendId: "claude",
+          at: 1,
+          policyHash: hash.repeat(64),
+          hostEpoch,
+        });
+      await begin("ithaca-p", "ithaca-epoch", "a");
+      await begin("aeaea-p", "aeaea-epoch", "b");
+      await begin("ithaca-p-again", "ithaca-epoch", "a");
+      expect(allowances(), "SAFETY_UPGRADE_119_TWO_VERSIONS_VOID_NOTHING").toEqual([
+        { entity: "archive" },
+      ]);
+      await begin("ithaca-q", "ithaca-epoch", "c");
+      expect(allowances(), "SAFETY_UPGRADE_119_HOST_CHANGE_VOIDS").toEqual([]);
     } finally {
       await replayWriter.close();
       restored.close();
