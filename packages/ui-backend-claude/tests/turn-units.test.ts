@@ -351,6 +351,56 @@ describe("TurnInferenceRelay", () => {
   /** A failure in the relay's words that names no refusal: bound by order (#5612 items 55 and 63). */
   const UNNAMED = "Failed to authenticate. API Error: 403 Inference request refused";
 
+  // #5612 item 77: a stream the relay ends itself binds only a failure the runtime words as a lost connection; any
+  // other wording of a failure after it stays the provider's, and leaves the stop to the failure it explains.
+  test("the relay's own stop binds the runtime's lost connection, and no failure in other words", () => {
+    const relay = new TurnInferenceRelay({
+      req: {} as StartTurnRequest,
+      profile: DEFAULT_PROFILES[0]!,
+      turnEnvironment: { CLAUDE_CONFIG_DIR: tempDir() },
+      brainPath: tempDir(),
+    });
+    relay.observe({ method: "POST", path: "/v1/messages", outcome: "forwarded", status: 200 });
+    relay.observe({
+      method: "POST",
+      path: "/v1/messages",
+      outcome: "failed",
+      status: 200,
+      reason: "Inference egress limit exceeded",
+      denialReason: "max_bytes_per_turn",
+      refusal: `brain-refusal-${"4d".repeat(16)}`,
+    });
+    const failureFor = (error: string, text: string) => {
+      const adapter = new StreamAdapter(undefined, {
+        subscriptionAuth: true,
+        claimRelayRefusal: (claimed, requestId) => relay.claimRefusal(claimed, requestId),
+        claimRelayStop: () => relay.claimStop(),
+      });
+      adapter.adapt({
+        type: "assistant",
+        error,
+        message: { content: [{ type: "text", text }] },
+      } as SDKMessage);
+      return adapter.pendingFailure();
+    };
+    const overloaded = "API Error: 529 Overloaded";
+    expect(failureFor("overloaded", overloaded), "STOP_BINDS_NO_OTHER_WORDING").toEqual({
+      errorClass: "overloaded",
+      status: 529,
+      message: overloaded,
+    });
+    expect(
+      failureFor(
+        "server_error",
+        "API Error: Connection to the API was lost (ECONNRESET). This is usually temporary, try again.",
+      ),
+      "STOP_BINDS_THE_LOST_CONNECTION",
+    ).toEqual({
+      errorClass: "host_refused",
+      message: "The host refused this model request (the turn's network byte limit was reached).",
+    });
+  });
+
   // #5612 item 63: each refusal's answer names that refusal and no cause, and the runtime repeats the name in the
   // failure it reports (`relay-refusal-identity.test.ts`), so a failure reported after later refusals still says why
   // its own request was refused.

@@ -3,6 +3,10 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, readlinkSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import {
+  startInferenceRelay,
+  type InferenceRelayEvent,
+} from "@schlessera/brain-host-runtime/internal";
 
 async function nativeFixture(name: string, ...args: string[]) {
   const home = mkdtempSync(join(tmpdir(), "odysseus-pi-native-qualification-"));
@@ -137,6 +141,28 @@ for (const mode of ["sse", "websocket", "relay"] as const) {
           status: 200,
         })),
       ]);
+      // #5612 item 79: a refusal another relay answers is named apart from the fixture's.
+      const besideEvents: InferenceRelayEvent[] = [];
+      const beside = startInferenceRelay({
+        upstream: "http://127.0.0.1:9",
+        routes: ["/backend-api/codex/responses"],
+        credentials: {},
+        observe: (event) => besideEvents.push(event),
+      });
+      try {
+        await fetch("http://localhost/backend-api/codex/responses", {
+          unix: beside.socketPath,
+        } as RequestInit);
+      } finally {
+        beside.stop();
+      }
+      expect(besideEvents[0]?.refusal, "RELAY_REFUSALS_NAMED_APART_ACROSS_RELAYS").toMatch(
+        /^brain-refusal-[0-9a-f]{32}$/,
+      );
+      expect(
+        (result.relayEvents as InferenceRelayEvent[])[0]?.refusal,
+        "RELAY_REFUSALS_NAMED_APART_ACROSS_RELAYS",
+      ).not.toBe(besideEvents[0]?.refusal);
       expect(result.requestCredentials, "HOST_BOUND_HEADER_REPLACES_WORKER_CREDENTIALS").toEqual(
         Array.from({ length: 3 }, () => ({
           hostAuthorization: true,

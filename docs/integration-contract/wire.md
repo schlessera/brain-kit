@@ -1402,8 +1402,11 @@ SessionHistoryMessage.failure?: TurnFailure   // on the assistant message the fa
   provider's handling, an authentication failure included. A Claude or pi
   turn binds a refusal to the failure of its own request (#5612 items 63 and
   64): each refusal's message ends with an opaque identity,
-  `(brain-refusal-…)`, that the runtime's failure repeats, and a failure that
-  repeats one is that refusal's, once, whatever the relay forwarded beside it;
+  `(brain-refusal-…)`, that the runtime's failure repeats (since #5612 item
+  78 a Claude failure may instead report it as its request identifier, the
+  refusal answer's `request-id`, which the installed runtime keeps where a
+  host's managed `apiKeyHelper` that fails rewords the message), and a failure
+  that repeats one is that refusal's, once, whatever the relay forwarded beside it;
   one that names an identity the relay never answered, one already spent, or
   one that a request the relay sent carried to the provider (in its body, its
   query or its headers, as sent or once decoded, so a provider error could
@@ -1415,13 +1418,22 @@ SessionHistoryMessage.failure?: TurnFailure   // on the assistant message the fa
   answer whose stream failed after its headers), as with two requests at
   once, the failure keeps the provider's handling; that ambiguity lasts until
   the next failure in the relay's words that names no refusal, whatever the
-  relay forwards or refuses meanwhile. It carries no `authAction` and
+  relay forwards or refuses meanwhile. A forwarded answer whose stream the
+  relay ended itself (its byte budget, its recording or its admission, #5612
+  item 77) is the host's stop, not a provider failure: its runtime reads only
+  a broken connection, so a Claude failure the runtime words as a lost
+  connection is `host_refused`, with the stop's cause, when the relay stopped
+  a stream after the newest request it forwarded and since the previous
+  failure that names no refusal, with no provider failure since; a stream that
+  failed upstream keeps the provider's handling. It carries no `authAction` and
   does not update subscription authentication status. Its message names a
   known, unambiguous host denial cause; conflicting observed causes and replay
   with only relay text claim no finer cause. Replay reads the relay's words
   as a live turn does: any of its refusal messages, with or without the
   identity, or its refusal body, shown in the reviewed words and never with
-  the identity. A request refused because its
+  the identity; where the host recorded the live turn's failure, a failure
+  the live turn kept as the provider's replays as it did, never as the
+  host's refusal (#5612). A request refused because its
   chat holds Google results (#5547) says why in one reviewed sentence per
   refusal reason, the one the lent web model's refusal uses (#5612).
   `session_roster_incompatible` means the retained native tool roster cannot

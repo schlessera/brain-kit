@@ -8,9 +8,12 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Model } from "@earendil-works/pi-ai";
+import { request } from "node:http";
 import * as internal from "@schlessera/brain-host-runtime/internal";
 import { INFERENCE_PLACEHOLDER } from "@schlessera/brain-host-runtime/internal";
 import { piAutonomousEnvelope } from "../src/autonomous-envelope.js";
+import { failureFromPiError } from "../src/turn-failure.js";
+import { piRelayRefusals } from "../src/worker-launch.js";
 
 const anthropic = {
   provider: "anthropic",
@@ -40,7 +43,66 @@ function agentDir(files: Record<string, unknown> = {}): string {
   return dir;
 }
 
+/** One request to a relay socket: its status and body. */
+function exchange(socketPath: string, method: string, body?: string) {
+  return new Promise<{ status: number; body: string }>((resolve, reject) => {
+    const sent = request({ socketPath, method, path: "/v1/messages" }, (res) => {
+      let text = "";
+      res.on("data", (chunk) => (text += chunk));
+      res.on("end", () => resolve({ status: res.statusCode!, body: text }));
+    });
+    sent.on("error", reject);
+    sent.end(body);
+  });
+}
+
 describe("pi autonomous envelope", () => {
+  // #5612 item 76: the restricted relay keeps the turn's refusal evidence, as the main pi relay does: its refusal binds
+  // the failure that names it, and a request it sends that carries an identity upstream retires it.
+  test("the restricted relay's refusal binds the turn's failure, and a request carrying it upstream retires it", async () => {
+    process.env.ANTHROPIC_API_KEY = "sk-odysseus-real";
+    const provider = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(incoming) {
+        await incoming.text();
+        return new Response("{}", { headers: { "content-type": "application/json" } });
+      },
+    });
+    stops.push(() => void provider.stop(true));
+    const refusals = piRelayRefusals(undefined);
+    const { relay } = piAutonomousEnvelope(
+      anthropic,
+      agentDir({
+        "models.json": {
+          providers: { anthropic: { baseUrl: `http://127.0.0.1:${provider.port}` } },
+        },
+      }),
+      undefined,
+      refusals,
+    );
+    stops.push(relay.stop);
+    const claim = (text: string) => refusals.refusal(text);
+    const first = await exchange(relay.socketPath, "GET");
+    expect(first.status).toBe(405);
+    const named = `405 ${JSON.parse(first.body).error.message}`;
+    expect(failureFromPiError(named, claim), "PI_RESTRICTED_RELAY_BINDS_ITS_REFUSAL").toEqual({
+      errorClass: "host_refused",
+      status: 405,
+      message: "The host refused this model request.",
+    });
+    const second = await exchange(relay.socketPath, "GET");
+    const carried = JSON.parse(second.body).error.message as string;
+    expect(
+      (await exchange(relay.socketPath, "POST", JSON.stringify({ messages: [carried] }))).status,
+      "a request carrying the refusal was forwarded",
+    ).toBe(200);
+    expect(
+      failureFromPiError(`405 ${carried}`, claim),
+      "PI_RESTRICTED_RELAY_RETIRES_A_CARRIED_IDENTITY",
+    ).toEqual({ errorClass: "unknown", status: 405, message: `405 ${carried}` });
+  });
+
   test("an API key from the server environment stays in the relay; the worker gets a placeholder and the base path", () => {
     process.env.ANTHROPIC_API_KEY = "sk-odysseus-real";
     const { relay, inference } = piAutonomousEnvelope(anthropic, agentDir());
