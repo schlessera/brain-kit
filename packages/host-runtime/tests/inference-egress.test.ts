@@ -396,6 +396,15 @@ test("a relay denial keeps its host admission reason out of the unchanged wire b
         refusal: expect.stringMatching(/^brain-refusal-[0-9a-f]{32}$/),
       },
     ]);
+    // #5612 item 79: each refusal is named apart, in its message and its request identifier.
+    const again = await send(relay.socketPath, "/v1/messages");
+    expect(again.status).toBe(403);
+    expect(new Set(events.map((event) => event.refusal)).size, "EGRESS_REFUSALS_NAMED_APART").toBe(
+      2,
+    );
+    expect(JSON.parse(again.body).error.message, "EGRESS_REFUSAL_NAMES_ITS_OWN").toBe(
+      `Inference network admission refused (${events[1]?.refusal})`,
+    );
   } finally {
     relay.stop();
     proxy.stop();

@@ -1991,9 +1991,11 @@ Inference refusal wire messages keep their fixed text (including
 the host's `denialReason`. Since #5612 (item 63) each message is that fixed
 text followed by ` (brain-refusal-<32 lowercase hex digits>)`, the refusal's
 opaque identity, which names no cause: a reader that matched the whole
-message must match its prefix. Brain-kit's own runtime classification and
-stored-history readers read every refusal message with or without the
-identity.
+message must match its prefix. Since #5612 (item 78) each refusal answer also
+carries that identity as its `request-id` header. Brain-kit's own runtime
+classification and stored-history readers read every refusal message with or
+without the identity. A forwarded answer whose stream the relay ends itself
+still ends as a broken stream, with no refusal body (#5612 item 77).
 
 Egress audit records add optional `failureReason` with the stored terminal
 category: `budget`, `safety_changed`, `policy_denied`, `unavailable` or

@@ -8,8 +8,10 @@ export interface HostProcess {
   readonly startTime: string;
 }
 
+/** The process left between listing and reading: its /proc entry is gone (ENOENT), or reading it fails once it was reaped (ESRCH). */
 function missing(error: unknown): boolean {
-  return (error as NodeJS.ErrnoException)?.code === "ENOENT";
+  const code = (error as NodeJS.ErrnoException)?.code;
+  return code === "ENOENT" || code === "ESRCH";
 }
 
 function processStat(pid: number): HostProcess & { state: string } {

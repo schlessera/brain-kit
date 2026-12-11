@@ -221,7 +221,7 @@ interface PiWorkerAdmission {
   envelope: ReturnType<typeof piAutonomousEnvelope> | undefined;
   egress: WorkerSandbox["egress"] | undefined;
   hostInference: PiHostInference | undefined;
-  /** What the turn's relay refused (#5612 item 25); only a relayed turn has one. */
+  /** What the turn's relay refused (#5612 items 25 and 76); a relayed or restricted turn has one. */
   relayRefusals: PiRelayRefusals | undefined;
   /** The relayed turn's model, lent to the host web executor (#3688); never the worker's to name. */
   webModel: import("@schlessera/brain-ui-sdk/tool-contracts").WebModelAccess | undefined;
@@ -256,11 +256,18 @@ export async function admitPiWorker(request: PiWorkerAdmissionRequest): Promise<
   const agentFiles: Record<string, string> = {};
   const agentDir = piSessionDirectory(backend.brainPath, getAgentDir());
   // A restricted autonomous turn copies no native state into the worker: no
-  // stored login, provider override or settings (#676). The relay holds the key.
+  // stored login, provider override or settings (#676). The relay holds the key,
+  // and keeps the same refusal evidence as a relayed turn's (#5612 item 76).
+  const restrictedRefusals = restricted ? piRelayRefusals(backend.log) : undefined;
   const envelope = restricted
-    ? piAutonomousEnvelope(declared, agentDir, (path) => {
-        if (!path.endsWith("/count_tokens")) startupTiming?.received();
-      })
+    ? piAutonomousEnvelope(
+        declared,
+        agentDir,
+        (path) => {
+          if (!path.endsWith("/count_tokens")) startupTiming?.received();
+        },
+        restrictedRefusals,
+      )
     : undefined;
   // A governed or strict turn on the turn proxy: the host holds the credential
   // and the worker's pi reaches inference only through the relay (#1665).
@@ -280,7 +287,8 @@ export async function admitPiWorker(request: PiWorkerAdmissionRequest): Promise<
     );
   // Acquired inside the admission scope below, so every later failure releases it.
   let hostInference: PiHostInference | undefined;
-  const relayRefusals = egress && relayedModel ? piRelayRefusals(backend.log) : undefined;
+  const relayRefusals =
+    restrictedRefusals ?? (egress && relayedModel ? piRelayRefusals(backend.log) : undefined);
   // A relayed worker gets only settings: the host keeps credentials and endpoints.
   if (!envelope)
     for (const name of egress ? ["settings.json"] : ["auth.json", "models.json", "settings.json"]) {

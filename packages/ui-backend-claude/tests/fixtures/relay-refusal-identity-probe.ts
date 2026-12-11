@@ -1,11 +1,21 @@
 /**
  * How the installed native runtime reports a host relay refusal (#5612 item 63). The caller denies all external
  * network and binds a scratch directory at the worker's egress directory. A real relay serves the runtime there. The
- * turn's first model request is forwarded to a loopback provider that fails it (529, overloaded), and the runtime's
- * retry is refused at the relay's dispatch boundary, as a turn's Google check refuses one: with a provider error
- * forwarded before it, only the identity the runtime's failure repeats can bind that failure to the refusal (#5612 F1
- * review). The resumed turn's requests are forwarded and answered. Each turn has evidence of its own, as each
- * production turn's relay does. The turn's options come from the production assembly; only the launcher is replaced.
+ * turn's options come from the production assembly; only the launcher is replaced. Each turn has evidence of its own,
+ * as each production turn's relay does. By the mode the caller names:
+ *
+ * - `identity`: the turn's first model request is forwarded to a loopback provider that fails it (529, overloaded),
+ *   and the runtime's retry is refused at the relay's dispatch boundary, as a turn's Google check refuses one: with a
+ *   provider error forwarded before it, only the identity the runtime's failure repeats can bind that failure to the
+ *   refusal (#5612 F1 review). The resumed turn's requests are forwarded and answered.
+ * - `stop` (#5612 item 77): every model request is forwarded, and the relay itself ends each answer's stream after its
+ *   first chunk, as its byte allowance does. The runtime reads a broken connection, retries and falls back to a
+ *   request that does not stream, which the relay ends too.
+ * - `helper` (#5612 item 78): the caller gives the runtime managed settings that name an `apiKeyHelper` that fails,
+ *   and the relay refuses every model request at its dispatch boundary.
+ *
+ * `stop` and `helper` lower the runtime's retries (`CLAUDE_CODE_MAX_RETRIES`), which change how often it retries and
+ * not how it words the failure.
  */
 import { query, type SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { spawn } from "node:child_process";
@@ -23,6 +33,7 @@ import { StreamAdapter } from "../../src/stream-adapter.js";
 import { nativeModelReply } from "../helpers/native-model-reply.js";
 
 const scratch = process.argv[2]!;
+const mode = (process.argv[3] ?? "identity") as "identity" | "stop" | "helper";
 /** What the provider received, by turn. */
 const sent: { refused: string[]; resumed: string[] } = { refused: [], resumed: [] };
 let current: keyof typeof sent = "refused";
@@ -33,6 +44,23 @@ const provider = Bun.serve({
   async fetch(request) {
     const body = await request.text();
     sent[current].push(body);
+    // The relay ends each answer after its first chunk: the provider streams on.
+    if (mode === "stop") {
+      const chunk = new TextEncoder().encode(`event: ping\ndata: {"type":"ping"}\n\n`);
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          async pull(controller) {
+            controller.enqueue(chunk);
+            await Bun.sleep(20);
+          },
+        }),
+        {
+          headers: {
+            "content-type": body.includes('"stream":true') ? "text/event-stream" : "application/json",
+          },
+        },
+      );
+    }
     // The turn's first model request fails at the provider: an error forwarded before the refusal.
     if (!failedOnce) {
       failedOnce = true;
@@ -64,15 +92,23 @@ let dispatches = 0;
 function operation() {
   const controller = new AbortController();
   let outcome: string | undefined;
+  /** `stop`: the answer's first chunk is within the allowance, and the next is past it. */
+  let firstChunk = false,
+    spent = false;
   return {
     async admit() {
       return true;
     },
     prepare: () => ({ ok: true }),
-    charge: () => ({ ok: true }),
-    failure: () => undefined,
+    charge(count: number) {
+      if (mode !== "stop" || !firstChunk || count === 0) return { ok: true };
+      spent = true;
+      outcome ??= "denied";
+      return { ok: false, reason: "budget" };
+    },
+    failure: () => (spent ? { ok: false, reason: "budget" } : undefined),
     dispatch(send: () => void) {
-      if (++dispatches === 2) {
+      if (mode === "helper" || (mode === "identity" && ++dispatches === 2)) {
         outcome = "denied";
         controller.abort();
         return { ok: false, reason: "policy_denied" };
@@ -82,12 +118,15 @@ function operation() {
     },
     signal: controller.signal,
     outcome: () => outcome,
-    reason: () => (outcome === "denied" ? "training_unconfirmed" : undefined),
+    reason: () =>
+      outcome !== "denied" ? undefined : spent ? "max_bytes_per_turn" : "training_unconfirmed",
     refusal: () => undefined,
     finish(value: string) {
       outcome ??= value;
     },
-    mark() {},
+    mark(name: string) {
+      if (name === "firstChunkMs") firstChunk = true;
+    },
     observeUsage() {},
   };
 }
@@ -158,9 +197,13 @@ async function turn(sessionId?: string) {
   const turnEvidence = evidence;
   const adapter = new StreamAdapter(undefined, {
     subscriptionAuth: true,
-    claimRelayRefusal: (text) => {
-      const refusal = turnEvidence.claim(text);
+    claimRelayRefusal: (text, requestId) => {
+      const refusal = turnEvidence.claim(text, requestId);
       return refusal ? { reason: refusal.reason } : undefined;
+    },
+    claimRelayStop: () => {
+      const stop = turnEvidence.claimStop();
+      return stop ? { reason: stop.reason } : undefined;
     },
   });
   const messages: SDKMessage[] = [];
@@ -173,7 +216,7 @@ async function turn(sessionId?: string) {
         spawnClaudeCodeProcess: (input) =>
           spawn(input.command, input.args, {
             cwd: input.cwd,
-            env: input.env,
+            env: mode === "identity" ? input.env : { ...input.env, CLAUDE_CODE_MAX_RETRIES: "1" },
             signal: input.signal,
             stdio: ["pipe", "pipe", "pipe"],
           }),
@@ -192,7 +235,7 @@ async function turn(sessionId?: string) {
 
 const refused = await turn();
 const session = refused.messages.find((message) => message.type === "system")?.session_id;
-const resumed = await turn(session);
+const resumed = mode === "identity" ? await turn(session) : { messages: [] };
 relay.stop();
 void provider.stop(true);
 
@@ -205,6 +248,7 @@ const apiErrors = (messages: SDKMessage[]) =>
             text: message.message.content
               .map((block) => (block.type === "text" ? block.text : ""))
               .join(""),
+            ...(message.request_id !== undefined ? { requestId: message.request_id } : {}),
           },
         ]
       : [],
@@ -213,7 +257,13 @@ writeFileSync(
   join(scratch, "result.json"),
   JSON.stringify({
     events,
-    refused: { apiErrors: apiErrors(refused.messages), failure: refused.failure },
+    refused: {
+      apiErrors: apiErrors(refused.messages),
+      retries: refused.messages.filter(
+        (message) => message.type === "system" && message.subtype === "api_retry",
+      ).length,
+      failure: refused.failure,
+    },
     resumed: {
       result: resumed.messages.find((message) => message.type === "result"),
       apiErrors: apiErrors(resumed.messages),

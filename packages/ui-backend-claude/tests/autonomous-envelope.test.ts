@@ -341,13 +341,15 @@ describe("the runner binds its relay's refusal to the request it refused", () =>
 
   /**
    * Runs one autonomous turn whose fake runtime calls `requests` against the relay, then reports `text` as its
-   * top-level API error with the runtime's auth class, and ends on the error result.
+   * top-level API error with the runtime's auth class (or `reportedAs.error`) and the request identifier
+   * `reportedAs.requestId`, when given, and ends on the error result.
    */
   async function autonomousTurn(
     upstream: string,
     requests: (socket: string) => Promise<void>,
     text: string | (() => string),
-    status: number,
+    status: number | undefined,
+    reportedAs: { error?: string; requestId?: () => string } = {},
   ) {
     const brain = mkdtempSync(join(tmpdir(), "claude-autonomous-evidence-"));
     brains.push(brain);
@@ -371,7 +373,8 @@ describe("the runner binds its relay's refusal to the request it refused", () =>
           type: "assistant",
           session_id: session,
           parent_tool_use_id: null,
-          error: "authentication_failed",
+          error: reportedAs.error ?? "authentication_failed",
+          ...(reportedAs.requestId ? { request_id: reportedAs.requestId() } : {}),
           message: {
             id: "msg-5612",
             type: "message",
@@ -388,7 +391,7 @@ describe("the runner binds its relay's refusal to the request it refused", () =>
           subtype: "success",
           session_id: session,
           is_error: true,
-          api_error_status: status,
+          ...(status !== undefined ? { api_error_status: status } : {}),
           result: reported,
           duration_ms: 1,
           duration_api_ms: 1,
@@ -817,4 +820,134 @@ describe("the runner binds its relay's refusal to the request it refused", () =>
     ]);
     expect(outcomes, "STREAM_FAILURE_ORDER").toEqual(["forwarded", "refused", "failed"]);
   });
+
+  // #5612 item 78: a host whose managed `apiKeyHelper` failed has the installed runtime reword a relay refusal, keeping
+  // neither its words nor its name, but it reports the answer's `request-id`, the refusal's identity, as the failure's
+  // request identifier (`relay-refusal-identity.test.ts`). That binds it; a provider's own request identifier does not.
+  test.each(["the refusal's identity", "a provider's request identifier"] as const)(
+    "a refusal the runtime rewords, reported with %s as its request identifier",
+    async (named) => {
+      const upstream = scriptedProvider([answered]);
+      let refusal = "";
+      const text = "The runtime reworded this failure.";
+      const { failure, auth } = await autonomousTurn(
+        upstream.url,
+        async (socket) => {
+          const refused = await open(socket, "GET", "/v1/messages");
+          expect(refused.status, "a request refused").toBe(405);
+          refusal = /brain-refusal-[0-9a-f]{32}/.exec((await refused.ended) ?? "")![0];
+          // Named by its identity, the refusal is bound past a request answered after it, where order binds none.
+          // A provider's identifier is left where order would bind the refusal, were the relay asked.
+          if (named === "the refusal's identity")
+            expect(await send(socket, "POST", "/v1/messages"), "a request answered after it").toBe(
+              200,
+            );
+        },
+        text,
+        403,
+        {
+          requestId: () =>
+            named === "the refusal's identity" ? refusal : "req_ithaca0000000000000000",
+        },
+      );
+      if (named === "the refusal's identity") {
+        expect(failure, "REWORDED_REFUSAL_BOUND_BY_ITS_REQUEST_ID").toEqual({
+          errorClass: "host_refused",
+          status: 403,
+          message: "The host refused this model request.",
+        });
+        expect(auth, "REWORDED_REFUSAL_NO_AUTH_ACTIVITY").toEqual([]);
+      } else {
+        expect(failure, "PROVIDER_REQUEST_ID_KEEPS_PROVIDER_CLASS").toEqual({
+          errorClass: "authentication_failed",
+          status: 403,
+          message: text,
+        });
+        expect(auth, "PROVIDER_REQUEST_ID_KEEPS_AUTH_ACTIVITY").toEqual([
+          { kind: "auth_failure", errorClass: "authentication_failed", message: text },
+        ]);
+      }
+    },
+  );
+
+  // #5612 item 77: a stream the relay ends itself (its byte budget, its recording or its admission) reaches the runtime
+  // only as a broken connection, which the installed runtime words as a lost connection (`relay-refusal-identity.test.ts`).
+  // That failure is the host's refusal when the relay's own stop is the one the turn's relay binds to it; a stream that
+  // broke upstream keeps the provider's class. The restricted relay has no egress operation to stop a stream, so the
+  // relay's report of this one is made its own stop where the runner hands it to the turn's relay; the relay's naming of
+  // its own stops is `inference-relay.test.ts`'s.
+  test.each(["the relay's own stop", "the provider's stream"] as const)(
+    "a stream that broke after its headers, ended by %s: the runtime's lost connection",
+    async (ended) => {
+      const pristine = Object.getOwnPropertyDescriptor(TurnInferenceRelay.prototype, "observe")!;
+      if (ended === "the relay's own stop") {
+        const original = pristine;
+        Object.defineProperty(TurnInferenceRelay.prototype, "observe", {
+          ...original,
+          value(this: TurnInferenceRelay, event: InferenceRelayEvent) {
+            const stop =
+              event.outcome === "failed"
+                ? {
+                    ...event,
+                    reason: "Inference egress limit exceeded",
+                    denialReason: "max_bytes_per_turn",
+                    refusal: `brain-refusal-${"5a".repeat(16)}`,
+                  }
+                : event;
+            return (original.value as TurnInferenceRelay["observe"]).call(this, stop);
+          },
+        });
+        finishers.push(async () => {
+          Object.defineProperty(TurnInferenceRelay.prototype, "observe", original);
+        });
+      }
+      const outcomes = relayOutcomes();
+      // Teardown runs in order, so the descriptor this test found is put back last.
+      finishers.push(async () => {
+        Object.defineProperty(TurnInferenceRelay.prototype, "observe", pristine);
+      });
+      let breakOff!: () => void;
+      const broken = new Promise<void>((resolve) => {
+        breakOff = resolve;
+      });
+      const upstream = scriptedProvider([
+        () =>
+          new Response(
+            new ReadableStream<Uint8Array>({
+              async start(controller) {
+                controller.enqueue(new TextEncoder().encode("event: message_start\n"));
+                await broken;
+                controller.error(new Error("The stream broke off."));
+              },
+            }),
+            { headers: { "content-type": "text/event-stream" } },
+          ),
+      ]);
+      const text =
+        "API Error: Connection to the API was lost (ECONNRESET). This is usually temporary, try again.";
+      const { failure, auth } = await autonomousTurn(
+        upstream.url,
+        async (socket) => {
+          const streaming = await open(socket, "POST", "/v1/messages");
+          expect(streaming.status, "the stream's headers arrived").toBe(200);
+          breakOff();
+          expect(await streaming.ended, "the stream broke off after its headers").toBeNull();
+        },
+        text,
+        undefined,
+        { error: "server_error" },
+      );
+      expect(outcomes, `LOST_CONNECTION_ORDER ${ended}`).toEqual(["forwarded", "failed"]);
+      expect(failure, `LOST_CONNECTION_CLASS ${ended}`).toEqual(
+        ended === "the relay's own stop"
+          ? {
+              errorClass: "host_refused",
+              message:
+                "The host refused this model request (the turn's network byte limit was reached).",
+            }
+          : { errorClass: "server_error", message: text },
+      );
+      expect(auth, `LOST_CONNECTION_NO_AUTH_ACTIVITY ${ended}`).toEqual([]);
+    },
+  );
 });

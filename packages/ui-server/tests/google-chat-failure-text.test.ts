@@ -82,6 +82,8 @@ interface HostOptions {
   googleHistory?: true;
   /** The backend's id; `pi` by default. A voice turn needs one that declares a voice posture (#5612 item 61). */
   backendId?: "pi" | "claude";
+  /** Replaces the catalog's write of a turn's failure record (#5612 item 79). */
+  recordTurnFailure?: NonNullable<ReturnType<typeof createSessionCatalog>["recordTurnFailure"]>;
 }
 
 /** A host whose backend fails as `options` say, on a chat `SESSION` marked as `chat` says. */
@@ -112,6 +114,7 @@ function chatHost(chat: Chat, options: HostOptions = {}) {
   const catalog = createSessionCatalog(() => db);
   catalog.persistSessionStub(SESSION, "Ithaca", backendId, backendId);
   if (options.catalogSettled) catalog.settled = options.catalogSettled;
+  if (options.recordTurnFailure) catalog.recordTurnFailure = options.recordTurnFailure;
   if (chat === "marked")
     db.query(
       "INSERT INTO google_chat_markers (session_id, account, marked_at) VALUES (?, ?, ?)",
@@ -327,6 +330,41 @@ for (const chat of CHATS)
     ]);
   });
 
+// #5612 item 79: the queued request above is settled by the test's own recording work, which hides whether the host's
+// work treats a repeated settlement as a no-op. Here the queued request is a live conversation's, whose work is the
+// host's own: its receipt keeps the failure the routing failure settled it with, and the queue lease's later
+// settlement as removed changes nothing.
+for (const chat of CHATS)
+  test(`a routing failure in a ${chat} chat settles a live conversation's request queued behind it once, with the failure`, async () => {
+    let armed = false,
+      asked = false,
+      fail!: () => void;
+    const failing = new Promise<void>((resolve) => (fail = resolve));
+    const { host, live } = chatHost(chat, {
+      conversation: true,
+      listProfiles: async () => {
+        if (!armed) return [{ id: "pi", label: "PI" }];
+        asked = true;
+        await failing;
+        throw new Error(MESSAGE);
+      },
+    });
+    armed = true;
+    const first = runWork(host);
+    await until(() => asked);
+    const { allReceipts } = await liveRequest(host, live, false, () => fail());
+    await first;
+    const reason = chat === "none" ? MESSAGE : RECEIPT_REASON;
+    // Whatever the host sends after the failure, the receipt the client keeps is the failure's.
+    await until(() => allReceipts().at(-1)?.state !== "queued");
+    expect(
+      allReceipts()
+        .filter((receipt) => receipt.state !== "queued" && receipt.state !== "running")
+        .map((receipt) => ({ state: receipt.state, reason: receipt.reason })),
+      `LIVE_QUEUED_SETTLED_ONCE_WITH_THE_FAILURE ${chat}`,
+    ).toEqual([{ state: "error", reason }]);
+  });
+
 // #5612 item 51: a live conversation's request whose chat message fails before any turn settles its work with the
 // failure. In a chat that holds Google data its receipt keeps only the failure's class. It never started a turn, so the
 // voice provider is returned nothing.
@@ -396,6 +434,8 @@ async function liveRequest(
   host: WsHost,
   live: ReturnType<typeof fakeLiveProvider>,
   returns = true,
+  /** Called once the request's receipt says it is queued, when it is (#5612 item 79). */
+  whenQueued?: () => void,
 ) {
   const handlers = createWsHandlers(host, testPrincipal());
   const sent: string[] = [];
@@ -445,6 +485,10 @@ async function liveRequest(
     requestId: "r1",
     text: "Read Penelope's letter again.",
   });
+  if (whenQueued) {
+    await until(() => frames("conversation_work").some((frame) => frame.state === "queued"));
+    whenQueued();
+  }
   await until(() =>
     frames("conversation_work").some(
       (frame) => frame.state !== "queued" && frame.state !== "running",
@@ -453,6 +497,8 @@ async function liveRequest(
   if (returns) await until(() => live.sessions[0]!.returned.length === 1);
   return {
     receipts: frames("conversation_work"),
+    /** Every receipt so far, read when asked. */
+    allReceipts: () => frames("conversation_work"),
     returned: live.sessions[0]!.returned.map(({ result }) => result),
   };
 }
@@ -639,6 +685,57 @@ for (const chat of CHATS)
       ),
     );
     expect(loggedMarker(observability), `FAILURE_RECORD_READ_KEEPS_NO_BACKEND_TEXT ${chat}`).toBe(
+      chat === "none",
+    );
+  });
+
+// #5612 item 79: the test above fails the failure record's read, before its write. Here the reads succeed and the turn's
+// failure is in its history, so the failure record is written; that write fails, and is logged as the read is: its
+// class and no text in a chat that holds Google data.
+for (const chat of CHATS)
+  test(`a turn whose failure-record write fails, in a ${chat} chat, logs no text there`, async () => {
+    let reads = 0;
+    const failure = { errorClass: "server_error", message: "The model call failed." };
+    const written: unknown[] = [];
+    const { host, observability } = chatHost(chat, {
+      async startTurn(request) {
+        request.bridge.emit({
+          type: "result",
+          sessionId: SESSION,
+          numTurns: 1,
+          durationMs: 1,
+          isError: true,
+          outcome: "error",
+          failure,
+        });
+      },
+      async getHistory() {
+        if (++reads === 1) return [];
+        return [
+          { role: "user", content: "Read Penelope's letter again.", toolCalls: [] },
+          { role: "assistant", content: "", toolCalls: [], failure },
+        ] as unknown as SessionHistoryMessage[];
+      },
+      recordTurnFailure(_sessionId, _backendId, record) {
+        written.push(record.failure);
+        throw new Error(MESSAGE);
+      },
+    });
+    await runWork(host);
+    expect(written, `FAILURE_RECORD_WRITE_REACHED ${chat}`).toEqual([failure]);
+    const logged: unknown[] = observability.logs
+      .find({ body: "turn failure could not be recorded for replay" })
+      .map((record) => ({
+        session: record.attributes["session.id"],
+        error: record.attributes.error,
+        errorClass: record.attributes["error.class"],
+      }));
+    expect(logged, `FAILURE_RECORD_WRITE_LOG ${chat}`).toEqual([
+      chat === "none"
+        ? { session: SESSION, error: MESSAGE, errorClass: undefined }
+        : { session: SESSION, error: undefined, errorClass: "Error" },
+    ]);
+    expect(loggedMarker(observability), `FAILURE_RECORD_WRITE_KEEPS_NO_BACKEND_TEXT ${chat}`).toBe(
       chat === "none",
     );
   });

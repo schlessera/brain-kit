@@ -8,6 +8,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
+import ts from "typescript";
 
 const ROOT = resolve(import.meta.dir, "../../..");
 const sources = [...new Bun.Glob("packages/*/src/**/*.ts").scanSync({ cwd: ROOT })].sort();
@@ -40,6 +41,141 @@ function body(path: string, name: string): string {
   expect(start, `${name} exists`).toBeGreaterThanOrEqual(0);
   return text.slice(start, text.indexOf("\n}\n", start));
 }
+
+const LAUNCHER = "packages/host-runtime/src/server/worker-launcher.ts";
+const AGENT_LAUNCHES: ReadonlySet<string> = new Set([
+  "launchAgentWorker",
+  "launchAgentWorkerAsync",
+  "launchAgentWorkerSteps",
+]);
+const parse = (path: string, text = read(path)) =>
+  ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+/** The top-level declaration a node lies in, by name, as `enclosing` names a line's. */
+function topLevel(node: ts.Node): string {
+  let at = node;
+  while (!ts.isSourceFile(at.parent)) at = at.parent;
+  if ((ts.isFunctionDeclaration(at) || ts.isClassDeclaration(at)) && at.name) return at.name.text;
+  const declared = ts.isVariableStatement(at) ? at.declarationList.declarations[0] : undefined;
+  return declared && ts.isIdentifier(declared.name) ? declared.name.text : "<module>";
+}
+/**
+ * Each place in `file`'s code that names one of `names`, by its top-level
+ * declaration (#5612 item 82): a call, whatever its spacing or line breaks,
+ * one through an import alias, a namespace or a computed member, and a
+ * reference that hands the function on. An import or export clause only
+ * names a binding, and a type only describes one; comments and strings are
+ * not code.
+ */
+function references(file: ts.SourceFile, names: ReadonlySet<string>): ts.Node[] {
+  const watched = new Set(names);
+  const imports = (node: ts.Node): void => {
+    if (ts.isImportSpecifier(node) && names.has((node.propertyName ?? node.name).text))
+      watched.add(node.name.text);
+    ts.forEachChild(node, imports);
+  };
+  imports(file);
+  const found: ts.Node[] = [];
+  const visit = (node: ts.Node): void => {
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node) || ts.isTypeNode(node)) return;
+    if (
+      (ts.isIdentifier(node) && watched.has(node.text)) ||
+      (ts.isElementAccessExpression(node) &&
+        ts.isStringLiteralLike(node.argumentExpression) &&
+        watched.has(node.argumentExpression.text))
+    )
+      found.push(node);
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  return found;
+}
+/**
+ * Every code reference to an agent launch outside the launcher, as
+ * `path:top-level declaration`. Only a file whose text names a launch can
+ * reference one, an alias's import, a namespace's member and a computed
+ * member's string included, so no other file is parsed.
+ */
+const agentLaunchCallers = (files: readonly { path: string; text: string }[]) =>
+  [
+    ...new Set(
+      files
+        .filter(({ path, text }) => path !== LAUNCHER && text.includes("launchAgentWorker"))
+        .flatMap(({ path, text }) =>
+          references(parse(path, text), AGENT_LAUNCHES).map((node) => `${path}:${topLevel(node)}`),
+        ),
+    ),
+  ].sort();
+/** A call, as code, of `callee` whose arguments include the string `site`, where one is given. */
+const isHandoff = (node: ts.Node, callee: string, site?: string): node is ts.CallExpression =>
+  ts.isCallExpression(node) &&
+  ts.isIdentifier(node.expression) &&
+  node.expression.text === callee &&
+  (site === undefined ||
+    node.arguments.some((argument) => ts.isStringLiteralLike(argument) && argument.text === site));
+/**
+ * Where, in `owner`, the code hands an unconfirmed end's close on with a
+ * call of `callee`: `launch`, inside the catch clause of a try that launches
+ * an agent worker; `exit`, inside a rejection handler of its worker's
+ * `exited` (`.catch(handler)` or `.then(_, handler)`).
+ */
+function handoffs(path: string, text: string, owner: string, callee: string, site?: string) {
+  const file = parse(path, text),
+    seen = new Set<"launch" | "exit">();
+  const visit = (node: ts.Node): void => {
+    if (isHandoff(node, callee, site) && topLevel(node) === owner)
+      for (let at: ts.Node = node; !ts.isSourceFile(at); at = at.parent) {
+        const parent = at.parent;
+        if (
+          ts.isCatchClause(at) &&
+          ts.isTryStatement(parent) &&
+          references(parse(path, parent.tryBlock.getText(file)), AGENT_LAUNCHES).length
+        )
+          seen.add("launch");
+        if (
+          (ts.isArrowFunction(at) || ts.isFunctionExpression(at)) &&
+          ts.isCallExpression(parent) &&
+          ts.isPropertyAccessExpression(parent.expression) &&
+          ts.isPropertyAccessExpression(parent.expression.expression) &&
+          parent.expression.expression.name.text === "exited" &&
+          ((parent.expression.name.text === "catch" && parent.arguments[0] === at) ||
+            (parent.expression.name.text === "then" && parent.arguments[1] === at))
+        )
+          seen.add("exit");
+      }
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  return [...seen].sort();
+}
+/** The callers that hold no handle, and the call each hands an unconfirmed launch's and exit's close on with. */
+const UNHELD_HANDOFFS = [
+  [
+    "packages/host-runtime/src/server/maintenance-worker.ts",
+    "launchMaintenanceWorkerSteps",
+    "retainUnconfirmed",
+    undefined,
+  ],
+  [
+    "packages/ui-server/src/brain/private-index.ts",
+    "runMaskedBrainCli",
+    "retainUnheldWorkerCleanup",
+    "masked_brain_cli",
+  ],
+  [
+    "packages/ui-server/src/brain/turn-data-tree.ts",
+    "runOnTree",
+    "retainUnheldWorkerCleanup",
+    "turn_data_tree",
+  ],
+] as const;
+const CLASSIFIED_AGENT_LAUNCH_CALLERS = [
+  // Hold handles.
+  "packages/ui-backend-claude/src/brain-tool-forwarder.ts:startBrainToolWorker",
+  "packages/ui-backend-claude/src/worker-spawn.ts:createWorkerSpawn",
+  "packages/ui-backend-pi/src/worker-launch.ts:launchPiWorker",
+  // Hold none: each hands an unconfirmed launch's and exit's close on.
+  ...UNHELD_HANDOFFS.map(([path, owner]) => `${path}:${owner}`),
+].sort();
 
 describe("launch sites (#4301 A6)", () => {
   test("bubblewrap argv is built in exactly two files: the worker launcher and the web executor (L7, not qualified)", () => {
@@ -128,39 +264,84 @@ describe("launch sites (#4301 A6)", () => {
    * prove it by behaviour). A new caller fails here until it is classified.
    */
   test("every agent launch caller holds a handle or hands an unconfirmed end's close to the reconciler", () => {
-    const callers = [
-      ...calls("launchAgentWorker"),
-      ...calls("launchAgentWorkerAsync"),
-      ...calls("launchAgentWorkerSteps"),
-    ].filter((site) => !site.startsWith("packages/host-runtime/src/server/worker-launcher.ts:"));
-    expect([...new Set(callers)].sort(), "AGENT_LAUNCH_CALLERS_CLASSIFIED").toEqual(
-      [
-        // Hold handles.
-        "packages/ui-backend-claude/src/brain-tool-forwarder.ts:startBrainToolWorker",
-        "packages/ui-backend-claude/src/worker-spawn.ts:createWorkerSpawn",
-        "packages/ui-backend-pi/src/worker-launch.ts:launchPiWorker",
-        // Hold none: each hands an unconfirmed launch's and exit's close on.
-        "packages/host-runtime/src/server/maintenance-worker.ts:launchMaintenanceWorkerSteps",
-        "packages/ui-server/src/brain/private-index.ts:runMaskedBrainCli",
-        "packages/ui-server/src/brain/turn-data-tree.ts:runOnTree",
-      ].sort(),
+    const files = sources.map((path) => ({ path, text: read(path) }));
+    expect(agentLaunchCallers(files), "AGENT_LAUNCH_CALLERS_CLASSIFIED").toEqual(
+      CLASSIFIED_AGENT_LAUNCH_CALLERS,
     );
-    // Each names its site to the host's recorder (#5612 G1 review F4).
-    const unheld = (site: string) => [
-      `if (!retainUnheldWorkerCleanup(error, "${site}", options.label))`,
-      `void worker.exited.catch((error: unknown) =>\n    retainUnheldWorkerCleanup(error, "${site}", options.label),`,
-    ];
-    for (const [path, hands] of [
-      [
-        "packages/host-runtime/src/server/maintenance-worker.ts",
-        ["retainUnconfirmed(error, async () => {", "else retainUnconfirmed(error, complete);"],
-      ],
-      ["packages/ui-server/src/brain/private-index.ts", unheld("masked_brain_cli")],
-      ["packages/ui-server/src/brain/turn-data-tree.ts", unheld("turn_data_tree")],
-    ] as const)
+    // Each hands both refusals on in code, and names its site to the host's recorder (#5612 G1 review F4).
+    for (const [path, owner, callee, site] of UNHELD_HANDOFFS)
       expect(
-        hands.map((call) => read(path).includes(call)),
+        handoffs(path, read(path), owner, callee, site),
         `${path}_HANDS_ITS_LAUNCH_AND_EXIT_REFUSALS_ON`,
-      ).toEqual([true, true]);
+      ).toEqual(["exit", "launch"]);
+  });
+  /**
+   * #5612 item 82 (part G1's review Q6, T12): the pin reads code, not text.
+   * A caller it was not told of fails it however the call is written, and a
+   * handoff that is only text does not count as one.
+   */
+  test("the agent launch pin finds a call however it is written, and no handoff that is only text", () => {
+    const files = sources.map((path) => ({ path, text: read(path) }));
+    const ithaca = "packages/ui-server/src/brain/ithaca.ts";
+    const added = (body: string, imported = "launchAgentWorkerAsync") =>
+      agentLaunchCallers([
+        ...files,
+        {
+          path: ithaca,
+          text: `import { ${imported} } from "@schlessera/brain-host-runtime/internal";\nimport * as runtime from "@schlessera/brain-host-runtime/internal";\nexport async function sailHome(input: never) {\n  ${body}\n}\n`,
+        },
+      ]).filter((site) => site.startsWith(ithaca));
+    expect(
+      {
+        plain: added("return launchAgentWorkerAsync(input);"),
+        spaced: added("return launchAgentWorkerAsync (input);"),
+        broken: added("return launchAgentWorkerAsync\n    (input);"),
+        aliased: added("return sail(input);", "launchAgentWorkerAsync as sail"),
+        namespaced: added("return runtime.launchAgentWorkerAsync(input);"),
+        computed: added('return runtime["launchAgentWorkerAsync"](input);'),
+        handedOn: added("const sail = launchAgentWorkerAsync;\n  return sail(input);"),
+      },
+      "UNCLASSIFIED_CALLERS_FOUND_HOWEVER_WRITTEN",
+    ).toEqual({
+      plain: [`${ithaca}:sailHome`],
+      spaced: [`${ithaca}:sailHome`],
+      broken: [`${ithaca}:sailHome`],
+      aliased: [`${ithaca}:sailHome`],
+      namespaced: [`${ithaca}:sailHome`],
+      computed: [`${ithaca}:sailHome`],
+      handedOn: [`${ithaca}:sailHome`],
+    });
+    expect(
+      {
+        commented: added("// return launchAgentWorkerAsync(input);"),
+        quoted: added('return "launchAgentWorkerAsync(input)";'),
+        typed: added("let worker: Awaited<ReturnType<typeof launchAgentWorkerAsync>>;"),
+      },
+      "TEXT_AND_TYPES_ARE_NO_CALLERS_CONTROL",
+    ).toEqual({ commented: [], quoted: [], typed: [] });
+    // A site whose handoffs are only a comment or a string hands nothing on.
+    const [path, owner, callee, site] = UNHELD_HANDOFFS[1];
+    const text = read(path);
+    const call = `retainUnheldWorkerCleanup(error, "${site}", options.label)`;
+    expect(text.split(call).length - 1, "PRIVATE_INDEX_HANDOFF_CALLS_CONTROL").toBe(2);
+    expect(
+      {
+        commented: handoffs(
+          path,
+          text.replaceAll(call, `false /* ${call} */`),
+          owner,
+          callee,
+          site,
+        ),
+        quoted: handoffs(
+          path,
+          text.replaceAll(call, `Boolean(${JSON.stringify(call)})`),
+          owner,
+          callee,
+          site,
+        ),
+      },
+      "HANDOFFS_KEPT_ONLY_AS_TEXT_HAND_NOTHING_ON",
+    ).toEqual({ commented: [], quoted: [] });
   });
 });

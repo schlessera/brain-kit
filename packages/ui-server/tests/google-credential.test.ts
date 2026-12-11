@@ -4089,7 +4089,10 @@ describe("google masks under a separate worker identity", () => {
         booted: GoogleHomeCheck;
         before: Agent;
         rebuilt: Agent;
-      } & Record<"live" | "opened" | "closedAgain" | "reopened" | "ended", GoogleHomeCheck>;
+      } & Record<
+        "live" | "opened" | "closedAgain" | "reopened" | "replaced" | "ended",
+        GoogleHomeCheck
+      >;
     };
     expect(uid, "NAMESPACE_ROOT_IS_THE_SERVER").toBe(0);
     const { home } = seen;
@@ -4144,6 +4147,13 @@ describe("google masks under a separate worker identity", () => {
     expect(seen.reopened, "REOPENED_BARRIER_REFUSES_AGAIN").toMatchObject({
       ok: false,
       reason: "home_barrier_lapsed",
+    });
+    // Another directory in its place, closed as it was when the check passed again: the view still walks the
+    // node its launch read, not this one, so the check refuses (#5612 item 66, item 82).
+    expect(seen.replaced, "REPLACED_BARRIER_DIRECTORY_REFUSES_THE_CHECK").toEqual({
+      ok: false,
+      reason: "home_barrier_lapsed",
+      detail: expect.stringContaining("running worker"),
     });
     // Once that worker ends, no live view relies on the directory, and the check passes on the home's own mask.
     expect(seen.ended, "ENDED_VIEW_CLEARS_THE_REFUSAL").toEqual({ ok: true, path: home });
