@@ -1507,19 +1507,18 @@ test("google standalone modify whose call failed ambiguously and whose narrowing
   ]);
 });
 
-test("google standalone write whose confirmation committed before the ledger failed to close answers its success; one it cannot read back is lost (#5604 B item 2)", async () => {
+test("google standalone write whose confirmation committed before the ledger failed to close answers its success, whether or not later closes fail too, and says the ledger did not close (#5604 B item 2, item 34)", async () => {
   for (const name of ["modify", "draft create"] as const) {
-    for (const readBack of ["read", "unreadable"] as const) {
-      // Closing the ledger fails once its record is confirmed: once, or on every later close too, the read-back's.
+    for (const closes of ["once", "always"] as const) {
+      // Closing the ledger fails once its record is confirmed: once, or on every later close too.
       const close = failLedgerClose("confirmed");
       const s = await standalone(ALLOW, (called) => {
-        if (called === "update_message_labels" || called === "create_draft")
-          close.fail(readBack === "read" ? "once" : "always");
+        if (called === "update_message_labels" || called === "create_draft") close.fail(closes);
       });
-      const result =
+      const { code, json, stderr } =
         name === "modify"
-          ? await s.run("modify", HALL, "--remove", "INBOX")
-          : await s.run(
+          ? await s.runWithStderr("modify", HALL, "--remove", "INBOX")
+          : await s.runWithStderr(
               "draft",
               "create",
               "--to",
@@ -1531,36 +1530,24 @@ test("google standalone write whose confirmation committed before the ledger fai
             );
       close.fail("off");
       const id = [...s.mailbox.drafts.keys()][0];
-      if (readBack === "read")
-        expect(result, `CLI_CLOSE_FAILED_CONFIRMED_SUCCESS ${name}`).toEqual({
-          code: 0,
-          json: {
-            ok: true,
-            operation: name === "modify" ? "gmail.modify" : "gmail.draft.save",
-            data:
-              name === "modify"
-                ? { message_ids: [HALL], add_label_ids: [], remove_label_ids: ["INBOX"] }
-                : { draft_id: id, fingerprint: expect.stringMatching(/^[a-f0-9]{64}$/) },
-          },
-        });
-      else
-        expect(result, `CLI_CLOSE_FAILED_UNREAD_LOST ${name}`).toEqual({
-          code: 1,
-          json: {
-            ok: false,
-            operation: name === "modify" ? "gmail.modify" : "gmail.draft.save",
-            error: {
-              code: "unavailable",
-              reason: "recording_unavailable",
-              message:
-                "Gmail made this change, but its undo record could not be kept in the ledger. Do not repeat it.",
-            },
-            ...(name === "modify" ? {} : { draft_id: id }),
-          },
-        });
-      // Either way the record is the confirmed one the commit made: its state and its undo, a draft's id and
-      // fingerprint included, untouched by the fallback.
-      expect(s.inverses(), `CLI_CLOSE_FAILED_RECORD_CONFIRMED ${name} ${readBack}`).toEqual([
+      // The settlement committed: a failure to close the ledger after it never replaces its result (#5604 item 34).
+      expect({ code, json }, `CLI_CLOSE_FAILED_CONFIRMED_SUCCESS ${name} ${closes}`).toEqual({
+        code: 0,
+        json: {
+          ok: true,
+          operation: name === "modify" ? "gmail.modify" : "gmail.draft.save",
+          data:
+            name === "modify"
+              ? { message_ids: [HALL], add_label_ids: [], remove_label_ids: ["INBOX"] }
+              : { draft_id: id, fingerprint: expect.stringMatching(/^[a-f0-9]{64}$/) },
+        },
+      });
+      expect(
+        stderr.split("\n").filter((line) => line.includes("could not be closed")).length > 0,
+        `CLI_CLOSE_FAILED_TOLD ${name} ${closes}`,
+      ).toBe(true);
+      // The record is the confirmed one the commit made: its state and its undo, a draft's id and fingerprint included.
+      expect(s.inverses(), `CLI_CLOSE_FAILED_RECORD_CONFIRMED ${name} ${closes}`).toEqual([
         name === "modify"
           ? {
               operation: "gmail.modify",
@@ -1572,13 +1559,7 @@ test("google standalone write whose confirmation committed before the ledger fai
               state: "confirmed",
               inverse: expect.objectContaining({
                 kind: "gmail.draft.delete",
-                result: {
-                  id,
-                  fingerprint:
-                    readBack === "read"
-                      ? (result.json.data as { fingerprint: string }).fingerprint
-                      : expect.stringMatching(/^[a-f0-9]{64}$/),
-                },
+                result: { id, fingerprint: (json.data as { fingerprint: string }).fingerprint },
               }),
             },
       ]);

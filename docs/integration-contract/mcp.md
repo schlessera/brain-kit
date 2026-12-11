@@ -2044,6 +2044,10 @@ reaches Google:
    refusal at admission waits for its line the same way, at most 30 seconds
    and no longer than its own request or the turn, and its relay reports one
    answered before its record settled, as the turn's own relay does (#5612).
+   Its refusal by the check, at admission or at dispatch, names the check's
+   reason code on its egress record and its relay's refusal event, and so in
+   pi's WARN above, as the turn's own relay does; the web search is told the
+   reviewed sentence below, never the code (#5612 item 58).
    A turn no relay carries cannot name its recipient, so in a chat that holds
    Google results it is refused before it starts, its error frame saying why
    in the reviewed sentence below and naming no reason code (#5612). A
@@ -2085,17 +2089,22 @@ reaches Google:
    be read counts as one), the host log keeps no failure text: its records of
    a failed turn, whatever ended it, of a follow-up the backend refused and of
    a resume whose chat could not be loaded keep their code and outcome and no
-   message. Additively since #5612 item 52, where such a record is written
-   outside a turn's recorder (a resume, or a follow-up the backend refused
-   once its turn ended) and the chat's mark cannot be read, that read keeps
+   message, and its record of a turn's history read for its failure replay
+   that failed keeps the failure's class from the host's fixed list and no
+   message (#5612 item 61). Additively since #5612 item 52, where such a record is written
+   outside a turn's recorder (a resume, a follow-up the backend refused
+   once its turn ended, or that replay read) and the chat's mark cannot be read, that read keeps
    its cause as `google_mark_unreadable`, `read` `host_log` (with the
-   follow-up's turn, actor `interactive`; a resume's has no turn), once per
+   follow-up's turn, actor `interactive`, or the replayed turn and its actor; a resume's has no turn), once per
    chat and read as above. A live
    conversation's work receipt (the result returned to its voice provider
    included) keeps, for a rejected backend start, only the failure's class
    from the host's fixed list, or no class, and for a turn that ended on only
    an error frame only that the runtime reported an error; never the
-   backend's text (#5612). A
+   backend's text (#5612). These rules cover what the host keeps and what it
+   returns to a provider, not the owner's own signed-in clients, which already
+   show the chat's content: a failure's error frame, a routing failure's
+   included, and a queued request's drop reason keep its text (#5612 item 56). A
    handoff's destination carries its source's marks and Google note record
    (#5126) with its link, in one write (#5612), as they were read when the
    handoff started: a retried write records that, even once the source is
@@ -2923,11 +2932,13 @@ inverse recorded before the fence stays as it was, for the purge.
   draft's `draft_id`. A record still prepared is kept `unknown` with every
   message Google confirmed the modify changed, the last one included when
   its own record failed too (#5592), or the draft's id as
-  `result: { id, verified: false }`. When the read-back itself fails after a
+  `result: { id, verified: false }`, and so is a draft's record confirmed
+  with another result, so its undo is never offered under a fingerprint this
+  write did not leave (#5604). When the read-back itself fails after a
   confirmation that did commit, a modify's record is marked `unknown` and
   keeps the undo it was confirmed with, and a draft's stays confirmed with
-  its fingerprint, since that mark changes only a draft record that is not
-  confirmed (#5604). An inverse
+  its fingerprint, since that mark keeps a draft record confirmed with this
+  write's own result (#5604). An inverse
   expires seven days after its write, and host start and, since #5128, every
   hour of a running host prune expired ones, each with its snapshot,
   except an `unknown` one (a modify whose outcome is unknown or that stopped
@@ -3112,9 +3123,11 @@ exists; inputs and results follow Google's public reference.
   token refresh that fails, the turn ending) reserves nothing. Once Google
   answers that it sent, the digest is recorded as sent
   (`outcome_unknown/digest_confirmation_failed` when it cannot be, which still
-  never sends it again). When the transport proves Google ran nothing (the
-  request never left, or Google asked to confirm and the host declined or its
-  answer never left), the reservation is released with the cause
+  never sends it again; a record that committed before the ledger failed to
+  close stands, and the failure goes to the host log, #5604). When the
+  transport proves Google ran nothing (the request never left, or Google
+  asked to confirm and the host declined or its answer never left), the
+  reservation is released with the cause
   `mcp/not_dispatched`, the only cause that releases one, and the call
   answers that failure (a cancellation as `policy_denied/cancelled`); if the
   release cannot be recorded, the call answers

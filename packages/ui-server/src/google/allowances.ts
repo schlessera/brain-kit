@@ -65,9 +65,11 @@ export const url = import.meta.url;
 export function setup(db: Database) {
   const reconcile = (raw: GoogleAllowanceContext) => {
     const c = contextSchema.parse(raw);
-    // Remove invalid authority; migration 113 also catches unobserved durable normal intervals.
-    db.query(`DELETE FROM google_session_allowances WHERE brain_id=? AND (host_epoch<>? OR policy_hash<>? OR expires_at<=?
-      OR (principal_id=? AND ?=0) OR (session_id=? AND ?=0))`).run(
+    // Remove invalid authority; migration 113 also catches unobserved durable normal intervals. Another host's
+    // allowances go only once its lease lapsed at `now`, or it never had one (#5604 item 30): a running host checks
+    // its own, and none of them can admit this host's writes.
+    db.query(`DELETE FROM google_session_allowances WHERE brain_id=? AND ((host_epoch=? AND (policy_hash<>? OR expires_at<=?
+      OR (principal_id=? AND ?=0) OR (session_id=? AND ?=0))) OR (host_epoch<>? AND ${leaseLapsed("host_epoch")}))`).run(
       c.brainId,
       c.hostEpoch,
       c.policyHash,
@@ -76,6 +78,8 @@ export function setup(db: Database) {
       +c.authorized,
       c.sessionId,
       +c.tainted,
+      c.hostEpoch,
+      c.now,
     );
   };
   return {

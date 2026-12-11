@@ -181,7 +181,10 @@ export class StreamAdapter {
           );
         } else if (!parentToolUseId && msg.error) {
           const text = textOfParts(msg.message.content, "").trim();
-          if (!this.hostRefused(text, statusFromText(text)) && AUTH_ERROR_CLASSES.has(msg.error)) {
+          const status = statusFromText(text);
+          // Asked once for this failure: a refusal the relay hands over is spent on it (#5612 item 55).
+          const refused = this.hostRefused(text, status);
+          if (!refused && AUTH_ERROR_CLASSES.has(msg.error)) {
             this.report({
               kind: "auth_failure",
               errorClass: msg.error,
@@ -191,7 +194,7 @@ export class StreamAdapter {
           // The runtime's API-error message: its text arrives here and never
           // as deltas, so it is kept for the terminal frame rather than
           // streamed as if the model had said it (#575).
-          this.apiError = this.failure(msg.error, text || msg.error, statusFromText(text));
+          this.apiError = refused ?? this.providerFailure(msg.error, text || msg.error, status);
         }
         for (const block of msg.message.content) {
           if (block.type === "tool_use") {
@@ -459,13 +462,16 @@ export class StreamAdapter {
     apiStatus: number | null | undefined,
   ): TurnFailure {
     const status = typeof apiStatus === "number" ? apiStatus : this.apiError?.status;
-    const message = this.apiError?.message ?? (text?.trim() || "The model call failed.");
+    // The API-error message that preceded the result was classified once, as it arrived; the result's text, when
+    // none did, is classified here (#5612 item 55).
     return this.observedFailure(
-      this.failure(
-        this.apiError?.errorClass ?? FIRST_PARTY_FAILURE_CLASSES.unknown,
-        message,
-        status,
-      ),
+      this.apiError
+        ? this.providerFailure(this.apiError.errorClass, this.apiError.message, status)
+        : this.failure(
+            FIRST_PARTY_FAILURE_CLASSES.unknown,
+            text?.trim() || "The model call failed.",
+            status,
+          ),
     );
   }
 
@@ -478,16 +484,23 @@ export class StreamAdapter {
   }
 
   /**
-   * The runtime's error as the host's refusal, only once the turn's own relay observed refusing a request (#5612 item
-   * 50): the relay's text alone is a provider's too.
+   * The runtime's error as the host's refusal, only with a refusal the turn's own relay binds to it (#5612 items 50
+   * and 55): the relay's text alone is a provider's too. Asks the relay at most once per failure.
    */
   private hostRefused(text: string, status: number | undefined): TurnFailure | null {
-    return liveHostRefusal(text, status, this.options.relayRefusal?.());
+    return liveHostRefusal(text, status, this.options.claimRelayRefusal);
   }
 
   private failure(errorClass: string, message: string, status: number | undefined): TurnFailure {
-    const refused = this.hostRefused(message, status);
-    if (refused) return refused;
+    return this.hostRefused(message, status) ?? this.providerFailure(errorClass, message, status);
+  }
+
+  /** A failure as the runtime classified it, never asking the relay. */
+  private providerFailure(
+    errorClass: string,
+    message: string,
+    status: number | undefined,
+  ): TurnFailure {
     return {
       errorClass,
       ...(status !== undefined ? { status } : {}),
@@ -503,10 +516,12 @@ export class StreamAdapter {
 
 export interface StreamAdapterOptions {
   /**
-   * What the turn's own relay observed refusing, undefined while it refused nothing (#5612 item 50): a runtime error
-   * is the host's refusal only with it, and names its cause from it. Host-only; never added to provider history.
+   * Hands over the refusal the turn's own relay binds to the failure being reported, spending it, or undefined when it
+   * has none or cannot attribute one (#5612 items 50 and 55): a runtime error is the host's refusal only with it, and
+   * names its cause from it. Asked once per failure whose text is the relay's. Host-only; never added to provider
+   * history.
    */
-  relayRefusal?: () => RelayRefusal | undefined;
+  claimRelayRefusal?: () => RelayRefusal | undefined;
   /** A fresh nonpersistent helper has no resumed history in its terminal totals. */
   freshRuntimeUsage?: boolean;
   /** Restricted autonomous accounting; no additional client frames. */

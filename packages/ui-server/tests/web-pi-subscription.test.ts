@@ -24,6 +24,7 @@ import type { WebModelAccess } from "@schlessera/brain-ui-sdk/tool-contracts";
 import type { InferenceRelayEvent } from "@schlessera/brain-host-runtime/internal";
 import { piWebModelAccess } from "../../ui-backend-pi/src/host-inference.js";
 import * as piInternal from "../../ui-backend-pi/src/internal.js";
+import { piRelayRefusals } from "../../ui-backend-pi/src/worker-launch.js";
 import type { GoogleToolsTurn } from "../src/google/host.js";
 import * as training from "../src/google/training.js";
 import type { WebBroker, WebReceipt } from "../src/web-tools/broker.js";
@@ -693,6 +694,64 @@ test("a lent model's admission refusal whose audit line never settles ends with 
     "WEB_MODEL_ADMISSION_UNSETTLED_LOGGED",
   ).toHaveLength(1);
 }, 60_000);
+
+// #5612 item 58: the lent model's refusal names why the turn's gate refused it, as the turn's own relay does: on its
+// relay's refusal event, on the egress record and in pi's warning for one answered before its audit line settled.
+// #5612 item 57: a refusal whose line settled is not reported unsettled, and pi logs nothing for it.
+for (const step of ["admission", "dispatch"] as const)
+  for (const line of ["settled", "unsettled"] as const) {
+    if (step === "dispatch" && line === "unsettled") continue;
+    test(`a lent model request the turn's gate refuses at ${step}, its line ${line}, names the gate's reason (#5612 items 57 and 58)`, async () => {
+      startBroker();
+      const events: InferenceRelayEvent[] = [];
+      const logs: { level: string; message: string }[] = [];
+      const pi = piRelayRefusals((level, message) => logs.push({ level, message }));
+      const envelope = await search(
+        turnModel(MODEL, PRIMARY, (event) => {
+          events.push(event);
+          pi.unsettled(event);
+        }),
+        {
+          gate:
+            step === "admission"
+              ? {
+                  admit: async (_signal, unsettled) => {
+                    if (line === "unsettled") unsettled?.();
+                    return "training_unconfirmed";
+                  },
+                  holds: () => null,
+                }
+              : { admit: async () => null, holds: () => "training_unconfirmed" },
+        },
+      );
+      expect(envelope, "LENT_REFUSAL_SETTLES_THE_CALL").toMatchObject({ ok: false });
+      expect(requests, "LENT_REFUSAL_SENDS_NOTHING").toEqual([]);
+      const refused = events.filter((event) => event.outcome === "refused");
+      expect(
+        refused.map((event) => event.denialReason),
+        `LENT_REFUSAL_EVENT_NAMES_GATE_REASON ${step}`,
+      ).toEqual(["training_unconfirmed"]);
+      expect(
+        refused.map((event) => event.recording),
+        `LENT_REFUSAL_RECORDING_${line.toUpperCase()} ${step}`,
+      ).toEqual([line === "unsettled" ? "unsettled" : undefined]);
+      expect(
+        egress.filter((record) => record.outcome === "denied").map((record) => record.reason),
+        `LENT_REFUSAL_EGRESS_RECORD_NAMES_GATE_REASON ${step}`,
+      ).toEqual(["training_unconfirmed"]);
+      expect(logs, `LENT_REFUSAL_PI_WARNING ${step} ${line}`).toEqual(
+        line === "unsettled"
+          ? [
+              {
+                level: "warn",
+                message:
+                  "A model request was refused (training_unconfirmed) before its audit line was recorded; the audit line may be missing.",
+              },
+            ]
+          : [],
+      );
+    }, 60_000);
+  }
 
 test("a lent model request the turn's check admits runs as before (#5547)", async () => {
   startBroker();
