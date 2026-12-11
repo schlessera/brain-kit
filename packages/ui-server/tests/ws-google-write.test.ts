@@ -836,11 +836,16 @@ for (const backend of ["claude", "pi"] as const)
           seeding.run(
             "INSERT INTO sessions(id,created_at,last_active_at) VALUES('aeaea-voyage',1,1)",
           );
+          // The earlier turn's collection records its policy as a turn does, so the trigger keeps it as this
+          // host's last observation (migration 120).
           seeding
             .query(
-              "INSERT INTO safety_collections(id,turn_id,session_id,backend_id,started_at,start_revision,policy_hash,host_epoch) VALUES ('ithaca-earlier','ithaca-earlier',NULL,'claude',1,'1',?,?)",
+              "INSERT INTO safety_collections(id,turn_id,session_id,backend_id,started_at,start_revision,host_epoch) VALUES ('ithaca-earlier','ithaca-earlier',NULL,'claude',1,'1',?)",
             )
-            .run(earlier, epoch);
+            .run(epoch);
+          seeding
+            .query("UPDATE safety_collections SET policy_hash=? WHERE id='ithaca-earlier'")
+            .run(earlier);
           seeding
             .query(
               "INSERT INTO google_session_allowances VALUES('aeaea-voyage','odysseus','brain','odysseus@example.com','gmail.modify','archive',?,?,'card',?,?,100)",

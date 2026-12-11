@@ -263,16 +263,22 @@ test("a database that ran 119 upgrades through 120 with each host's last policy 
   expect(allowances(after), "MIGRATION_120_BASELINE_OUTLIVES_COLLECTIONS").toEqual([
     { entity: "archive", host_epoch: "aeaea-epoch", policy_hash: P },
   ]);
-  // A host's first observation compares with nothing (the residual #5604 item 72 keeps), and becomes its row.
-  turn("keel", R, "circe-epoch");
-  expect(allowances(after), "MIGRATION_120_FIRST_LOOK_VOIDS_NOTHING").toHaveLength(1);
+  // A host's first observation compares with every other host's last, a seeded one included: on the policy they all
+  // saw last it is no change, and it becomes its row.
+  turn("keel", P, "circe-epoch");
+  expect(allowances(after), "MIGRATION_120_FIRST_LOOK_SAME_POLICY_VOIDS_NOTHING").toHaveLength(1);
   expect(observations(), "MIGRATION_120_ROW_FOLLOWS_EACH_HOST").toEqual([
     { host_epoch: "aeaea-epoch", policy_hash: P },
-    { host_epoch: "circe-epoch", policy_hash: R },
+    { host_epoch: "circe-epoch", policy_hash: P },
     { host_epoch: "ithaca-epoch", policy_hash: P },
   ]);
   // A collection that names no host compares with every allowance, as 112 did, and is no host's observation.
   turn("tiller", S, null);
   expect(allowances(after), "MIGRATION_120_NO_HOST_KEEPS_112").toEqual([]);
   expect(observations(), "MIGRATION_120_NO_HOST_NO_ROW").toHaveLength(3);
+  // A new host's first observation under another policy than the others saw last is a change: it voids.
+  after.exec(`INSERT INTO google_session_allowances VALUES
+    ('ithaca','odysseus','brain','${ACCOUNT}','gmail.modify','archive','aeaea-epoch','${P}','card-p-again',1,86400001,100)`);
+  turn("rudder", R, "calypso-epoch");
+  expect(allowances(after), "MIGRATION_120_FIRST_LOOK_OTHER_POLICY_VOIDS").toEqual([]);
 });

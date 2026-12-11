@@ -2089,8 +2089,9 @@ that host's own, and neither host's replaces the other's (#5604). It expires aft
 24 hours or 100 automatic answers, at host restart, policy-hash change,
 disconnect, reconnection or authority loss. A policy-hash change any host on
 the same UI database sees ends every grant issued before it, another running
-host's included; each host compares the hash with the one it saw last itself
-(#5604). An answer a grant already chose is not sent when such a change is
+host's included; each host compares the hash with the one it saw last itself,
+and a host's first look, with none of its own, with the one each other host saw
+last, where any that differs is a change (#5604). An answer a grant already chose is not sent when such a change is
 seen before its request to Google leaves, or when the host cannot read whether
 one was (#5604). A credential that becomes unavailable or names another
 account ends every host's grants, a running host's included (#5604). Taint

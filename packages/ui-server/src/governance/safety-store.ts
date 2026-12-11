@@ -61,9 +61,9 @@ export interface SafetyCollectionInput {
   /**
    * The host epoch of the host that begins the turn (#5604 item 65, `googleEpoch` in
    * `packages/ui-server/src/app.ts`): the allowance policy trigger (migration 120) compares this collection's policy
-   * hash only with the last one the same host recorded, its row in `google_policy_observations`, which outlives the
-   * chats it was seen in (#5604 item 72). Without one the collection names no host and the trigger compares across
-   * hosts, as before.
+   * hash with the last one the same host recorded, its row in `google_policy_observations`, which outlives the chats
+   * it was seen in, and a host's first with every other host's row (#5604 item 72). Without one the collection names
+   * no host and the trigger compares across hosts, as before.
    */
   hostEpoch?: string | null;
   at: number;

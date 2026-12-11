@@ -29,16 +29,22 @@ INSERT INTO google_policy_observations(host_epoch, policy_hash)
       WHERE d.host_epoch=c.host_epoch AND d.policy_hash IS NOT NULL);
 
 -- 119's comparison, against the host's row instead of its surviving collections:
--- a difference voids every allowance whose hash differs, a host's first
--- observation voids nothing, and a collection that names no host keeps 112's
--- comparison. Missing evidence still affects only its chat. Each known hash a
--- host's collection records then becomes that host's row.
+-- a difference voids every allowance whose hash differs. A host's first
+-- observation (no row yet) compares with every other host's row instead: the
+-- hash is the policy file's bytes', so every release hashes one policy the
+-- same, and another host's different last hash is a change (#5604 item 72).
+-- With no other row, or every other on its hash, it voids nothing. A
+-- collection that names no host keeps 112's comparison. Missing evidence still
+-- affects only its chat. Each known hash a host's collection records then
+-- becomes that host's row.
 DROP TRIGGER google_allowances_policy_change;
 CREATE TRIGGER google_allowances_policy_change AFTER UPDATE OF policy_hash ON safety_collections
 BEGIN
   DELETE FROM google_session_allowances WHERE (NEW.policy_hash IS NOT NULL AND policy_hash<>NEW.policy_hash
       AND (NEW.host_epoch IS NULL OR COALESCE((SELECT o.policy_hash FROM google_policy_observations o
-        WHERE o.host_epoch=NEW.host_epoch),NEW.policy_hash)<>NEW.policy_hash))
+        WHERE o.host_epoch=NEW.host_epoch),(SELECT o.policy_hash FROM google_policy_observations o
+        WHERE o.host_epoch<>NEW.host_epoch AND o.policy_hash<>NEW.policy_hash LIMIT 1),
+        NEW.policy_hash)<>NEW.policy_hash))
     OR (NEW.policy_hash IS NULL AND session_id=NEW.session_id);
   DELETE FROM google_policy_observations WHERE NEW.policy_hash IS NOT NULL AND host_epoch=NEW.host_epoch;
   INSERT INTO google_policy_observations(host_epoch, policy_hash)

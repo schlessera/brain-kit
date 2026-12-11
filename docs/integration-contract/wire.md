@@ -4352,13 +4352,15 @@ call between normal and restricted states. A grant requires durable restriction;
 in-process-only restriction receives once-only approval if it cannot be kept.
 A null policy hash invalidates only its collection's session. A collection
 names the host that began its turn (#5604): its known full policy hash is
-compared only with the last one that host recorded, and a difference
+compared with the last one that host recorded, and a difference
 invalidates every allowance, on any host, whose hash differs. That last hash
 is kept per host apart from the chat-owned collections, so deleting the chats
 it was recorded in does not erase it (#5604 item 72). A host's first
-collection after it starts, or two hosts that hash one policy differently,
-invalidate nothing. A collection that names no host (an older release's)
-compares with every allowance's hash, as before. Each invalidation by a
+collection after it starts, with no last hash of its own, is compared with the
+last one each other host recorded instead: any that differs is a change, which
+invalidates as above, and with none that differs it invalidates nothing. A
+collection that names no host (an older release's) compares with every
+allowance's hash, as before. Each invalidation by a
 policy hash is logged on the host with its cause, the brain and the count, as
 a structured line and as a brain-log warning; no event or frame carries it. An entirely unobserved policy A→B→A file
 edit, with no intervening turn or Google call, cannot be detected.

@@ -444,19 +444,20 @@ Google state alone:
 - A policy change any host sees ends the read grants every host issued
   before it, a running host's included, and an answer such a grant already
   chose is not sent when the change is seen before its request to Google
-  leaves. Each host compares the policy with the one it saw last itself, never
-  with another host's, so an old and a new host that read one policy
-  differently end nothing.
+  leaves. Each host compares the policy with the one it saw last itself. A
+  host's first look compares it with the one each other host saw last instead,
+  so a host that starts on another policy than a running host's ends the read
+  grants issued under that one.
 - A policy change any host sees as a turn starts ends the write allowances
   every host granted under another policy. Each chat turn's safety record names its
-  host, and a host compares its turn's policy only with the one it saw last
-  itself, so two hosts that read one policy differently end no allowance. The
-  host keeps the policy it saw last apart from the chats it saw it in, so
-  deleting those chats does not make its next turn look like its first. A
-  host's first turn after it starts ends none: a change only such a turn sees,
-  undone before any host's next turn, ends nothing. A turn that names no host
-  (an older release's, during its deploy) still compares with every
-  allowance, as before.
+  host, and a host compares its turn's policy with the one it saw last itself.
+  A host's first turn after it starts compares it with the one each other host
+  saw last instead, so a host that starts on another policy than a running
+  host's ends the allowances granted under that one. The host keeps the policy
+  it saw last apart from the chats it saw it in, so deleting those chats does
+  not make its next turn look like its first. A turn that names no host (an
+  older release's, during its deploy) still compares with every allowance, as
+  before.
 - The host log names each void by a policy change: its cause, the brain and
   how many read grants or allowances it ended, as a warning beside the one a
   credential change writes. An allowance's also keeps its structured
