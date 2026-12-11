@@ -24,11 +24,15 @@ export function createNetworkGrantRoutes(deps: {
 }): Hono<AppEnv> {
   const { db, governanceWrites, isPrincipalValid, onGrantsChanged, owns } = deps;
 
-  /** Another account's chat is answered as an unknown one, before any of its grants is read (#5939). */
+  /**
+   * Another account's chat is answered as an unknown one before anything of it is read, its #3595 owner and its
+   * grants included (#5939).
+   */
   function authorizeSession(
     sessionId: string,
     principal: Principal,
   ): "ok" | "not_found" | "retired" {
+    if (owns && !owns(sessionId, principal.id)) return "not_found";
     try {
       assertLive(db, [["session", sessionId]]);
     } catch (error) {
@@ -41,7 +45,6 @@ export function createNetworkGrantRoutes(deps: {
     // Fail closed: an unowned or unproven session grants no read/revoke access (#3595).
     if (!owner) return "not_found";
     if (!sameAccount(db, owner, principal.id)) return "not_found";
-    if (owns && !owns(sessionId, principal.id)) return "not_found";
     return "ok";
   }
 

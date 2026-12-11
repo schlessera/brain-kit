@@ -31,13 +31,17 @@ import {
   resolvePrincipal,
   type Principal,
 } from "../src/db/principals";
+import { createGoogleReadGrants, type GoogleReadGrantContext } from "../src/google/read-grants";
 import type { GovernanceWrites } from "../src/governance/event-writes";
+import * as networkGrantsModule from "../src/governance/network-grants";
 import { principalAccount } from "../src/middleware/account-partition";
 import { createAttachmentReadRoutes } from "../src/routes/attachment-reads";
+import { createGoogleReadGrantRoutes } from "../src/routes/google-read-grants";
 import { createJournalRoutes } from "../src/routes/journal";
 import { createNetworkGrantRoutes } from "../src/routes/network-grants";
 import { createSessionProfileRoutes } from "../src/routes/session-profiles";
 import { createTurnRevertRoutes } from "../src/routes/turn-revert";
+import { chatOwnedBy, resolveChat } from "../src/ws/chat-lifecycle";
 import type { WsHost } from "../src/ws/host";
 import { createSessionProfiles } from "../src/ws/session-profiles";
 import { mayActOnSession } from "../src/ws/session-recovery";
@@ -298,6 +302,160 @@ test("another account's network grants are listed and revoked as an unknown chat
     await (await as(f.home).delete(`/sessions/${SESSION}/network-grants/ng-voyage`)).json(),
     "HOME_REVOKE_REACHES_THE_GRANTS",
   ).toEqual({ error: "Grant not found" });
+});
+
+/**
+ * The network grants ask the chat's account before they read who owns the chat by #3595's records: a read of them that
+ * fails for another account's chat would answer 500 instead of the unknown 404 (#5939).
+ */
+test("another account's network grants are the unknown 404 before the chat's #3595 owner is read", async () => {
+  const f = await ownershipFixture(cleanups);
+  const ship = await f.device(f.ship);
+  await finishedChat(f, ship, "Set sail for Ithaca");
+  let outsiderAsking = true;
+  /** Every chat whose #3595 owner was read. An outsider's read of the voyage's fails, as unreadable storage would. */
+  const owners: string[] = [];
+  const resolve = networkGrantsModule.resolveSessionOwner;
+  const spy = spyOn(networkGrantsModule, "resolveSessionOwner").mockImplementation(
+    (db, sessionId) => {
+      owners.push(sessionId);
+      if (sessionId === SESSION && outsiderAsking)
+        throw new Error("the voyage's owner records are unreadable");
+      return resolve(db, sessionId);
+    },
+  );
+  cleanups.push(() => spy.mockRestore());
+  const governanceWrites = {
+    safety: () => ({ coverage: { state: "complete" } }),
+    async record() {},
+  } as unknown as GovernanceWrites;
+  const as = mount(
+    f,
+    createNetworkGrantRoutes({
+      db: f.db,
+      governanceWrites,
+      isPrincipalValid: (principal) => f.host.isPrincipalValid(principal),
+      owns: ownsOn(f),
+    }),
+  );
+  for (const [label, outsider] of outsiders(f)) {
+    expect(
+      await said(await as(outsider).get(`/sessions/${SESSION}/network-grants`), SESSION, UNKNOWN),
+      `${label}_UNREAD_GRANTS_ANSWERED_AS_UNKNOWN`,
+    ).toEqual(await said(await as(outsider).get(`/sessions/${UNKNOWN}/network-grants`)));
+    expect(
+      await said(
+        await as(outsider).delete(`/sessions/${SESSION}/network-grants/ng-voyage`),
+        SESSION,
+        UNKNOWN,
+      ),
+      `${label}_UNREAD_GRANT_REVOKE_ANSWERED_AS_UNKNOWN`,
+    ).toEqual(
+      await said(await as(outsider).delete(`/sessions/${UNKNOWN}/network-grants/ng-voyage`)),
+    );
+  }
+  expect(owners, "FOREIGN_GRANT_OWNER_NOT_READ").not.toContain(SESSION);
+  outsiderAsking = false;
+  const own = await as(f.home).get(`/sessions/${SESSION}/network-grants`);
+  expect(own.status, "HOME_STILL_LISTS_THE_GRANTS").toBe(200);
+  expect(owners, "HOME_GRANT_OWNER_READ").toContain(SESSION);
+});
+
+/**
+ * The Google read grants ask whose chat it is before its read context is computed (#5939 audit O1): a context that
+ * fails for another account's chat would answer 503 instead of the unknown 404. Every usable principal is admitted as
+ * a Google owner here, so the chat's account is the only gate under test; `owns` is `createApp`'s.
+ */
+test("another account's Google read grants are listed and ended as an unknown chat's, and its read context is never computed", async () => {
+  const f = await ownershipFixture(cleanups);
+  const ship = await f.device(f.ship);
+  await finishedChat(f, ship, "Set sail for Ithaca");
+  const store = createGoogleReadGrants(f.db);
+  const AT = Date.parse("2026-07-12T09:00:00Z");
+  const contextOf = (principalId: string, sessionId: string): GoogleReadGrantContext => ({
+    sessionId,
+    principalId,
+    brainId: "ithaca",
+    accountIdentity: "odysseus-account",
+    hostEpoch: "ithaca-host",
+    policyHash: "ithaca-policy",
+    now: AT,
+    authorized: true,
+  });
+  store.grant(contextOf(f.home.id, SESSION), "gmail.search", "grant-voyage");
+  const outsiderIds = new Set([f.penelope.id, f.mentor.id]);
+  /** Every read context computed, as [chat, caller]. One of the voyage for an outsider fails. */
+  const computed: [string, string][] = [];
+  const ended: string[] = [];
+  const grants = Object.create(store, {
+    end: {
+      value: (sessionId: string, principalId: string, brainId: string, grantId: string) => {
+        ended.push(sessionId);
+        return store.end(sessionId, principalId, brainId, grantId);
+      },
+    },
+  }) as typeof store;
+  const as = mount(
+    f,
+    createGoogleReadGrantRoutes({
+      brainId: "ithaca",
+      store: grants,
+      authorized: (id) => {
+        const principal = resolvePrincipal(f.db, id);
+        return principal !== null && isUsablePrincipal(principal, Date.now());
+      },
+      owns: (id, sessionId) => {
+        const chat = resolveChat(f.db, { sessionId });
+        return (
+          !("refused" in chat) &&
+          chatOwnedBy(f.db, chat, id) &&
+          !f.host.catalog.chatRetired?.({ sessionId })
+        );
+      },
+      context: async (principalId, sessionId) => {
+        computed.push([sessionId, principalId]);
+        if (sessionId === SESSION && outsiderIds.has(principalId))
+          throw new Error("the voyage's Google account is unreadable");
+        return contextOf(principalId, sessionId);
+      },
+    }),
+  );
+  const path = (sessionId: string) => `/sessions/${sessionId}/google/read-grants`;
+
+  for (const [label, outsider] of outsiders(f)) {
+    const unknown = await said(await as(outsider).get(path(UNKNOWN)));
+    expect(unknown, `${label}_UNKNOWN_GOOGLE_GRANTS_ARE_404`).toEqual({
+      status: 404,
+      headers: { "cache-control": "private, no-store", "content-type": "application/json" },
+      body: JSON.stringify({ error: "Session unavailable." }),
+    });
+    expect(
+      await said(await as(outsider).get(path(SESSION))),
+      `${label}_GOOGLE_GRANTS_ANSWERED_AS_UNKNOWN`,
+    ).toEqual(unknown);
+    expect(
+      await said(await as(outsider).post(`${path(SESSION)}/end`, { id: "grant-voyage" })),
+      `${label}_GOOGLE_GRANT_END_ANSWERED_AS_UNKNOWN`,
+    ).toEqual(await said(await as(outsider).post(`${path(UNKNOWN)}/end`, { id: "grant-voyage" })));
+  }
+  expect(
+    computed.filter(([, caller]) => outsiderIds.has(caller)),
+    "FOREIGN_GOOGLE_CONTEXT_NOT_COMPUTED",
+  ).toEqual([]);
+  expect(ended, "FOREIGN_GOOGLE_GRANT_NOT_ENDED").toEqual([]);
+
+  // Another login of the owner's account lists its grant on the chat and ends it.
+  const own = await as(f.home).get(path(SESSION));
+  expect(own.status, "HOME_LISTS_THE_GOOGLE_GRANTS").toBe(200);
+  expect(
+    ((await own.json()) as { grants: { id: string }[] }).grants.map((grant) => grant.id),
+    "HOME_GOOGLE_GRANT_LIST",
+  ).toEqual(["grant-voyage"]);
+  expect(computed, "HOME_GOOGLE_CONTEXT_COMPUTED").toEqual([[SESSION, f.home.id]]);
+  expect(
+    await (await as(f.home).post(`${path(SESSION)}/end`, { id: "grant-voyage" })).json(),
+    "HOME_ENDS_THE_GOOGLE_GRANT",
+  ).toEqual({ ended: true });
 });
 
 /** A real turn journal and history operations on the fixture's chat: the ship's turn changed one file. */

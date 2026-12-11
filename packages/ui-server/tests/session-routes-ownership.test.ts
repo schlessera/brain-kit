@@ -15,6 +15,7 @@ import { until } from "../../../tests/helpers/until";
 import { createStaticBackendRegistry } from "../src/agent/backend";
 import { createPrincipal } from "../src/db/principals";
 import { principalAccount } from "../src/middleware/account-partition";
+import * as recoveryModule from "../src/ws/recovery";
 import { httpContractApp } from "./helpers/http-contract-app";
 import { seedServingDb } from "./helpers/serving-seed.js";
 import {
@@ -183,6 +184,100 @@ test("another account's GET /api/sessions/:id/recovery is the unknown session's 
   const recovery = await own.json();
   expect(recovery.sessionId, "HOME_READS_THE_RECOVERY").toBe(SESSION);
   expect(JSON.stringify(recovery), "HOME_RECOVERY_CARRIES_THE_CARD").toContain("sail");
+});
+
+/**
+ * The ownership check runs before any recovery state is read: a read of another account's chat would read its accepted
+ * work, rollup and pending interactions, and one that fails would answer 500 instead of the unknown 404 (#5939).
+ */
+test("another account's recovery is the unknown 404 before any of its recovery state is read", async () => {
+  const f = await ownershipFixture(cleanups);
+  const ship = await f.device(f.ship),
+    home = await f.device(f.home);
+  await finishedChat(f, ship, "Set sail for Ithaca");
+  const outsiders = new Set([f.penelope.id, f.mentor.id]);
+  /** Every recovery read, as [chat, caller]. An outsider's read of the voyage fails, as unreadable storage would. */
+  const reads: [string, string][] = [];
+  const read = recoveryModule.readSessionRecovery;
+  const spy = spyOn(recoveryModule, "readSessionRecovery").mockImplementation(
+    async (host, sessionId, principal) => {
+      reads.push([sessionId, principal.id]);
+      if (sessionId === SESSION && outsiders.has(principal.id))
+        throw new Error("the voyage's accepted work is unreadable");
+      return read(host, sessionId, principal);
+    },
+  );
+  cleanups.push(() => spy.mockRestore());
+  const penelope = await f.device(f.penelope),
+    mentor = await f.device(f.mentor);
+  for (const [label, outsider] of [
+    ["PENELOPE", penelope],
+    ["MENTOR", mentor],
+  ] as const) {
+    const unknown = await said(await outsider.get(`/sessions/${UNKNOWN}/recovery`));
+    expect(unknown.status, `${label}_UNKNOWN_RECOVERY_STATUS`).toBe(404);
+    expect(
+      await said(await outsider.get(`/sessions/${SESSION}/recovery`)),
+      `${label}_UNREAD_RECOVERY_ANSWERED_AS_UNKNOWN`,
+    ).toEqual(unknown);
+  }
+  expect(
+    reads.filter(([id, caller]) => id === SESSION && outsiders.has(caller)),
+    "FOREIGN_RECOVERY_NOT_READ",
+  ).toEqual([]);
+  // A revoked caller is still told 401 first, on another account's chat as on any other.
+  const valid = spyOn(f.host, "isPrincipalValid").mockImplementation(
+    (principal) => principal.id !== f.penelope.id,
+  );
+  cleanups.push(() => valid.mockRestore());
+  const revoked = await said(await penelope.get(`/sessions/${SESSION}/recovery`));
+  expect(revoked, "REVOKED_CALLER_TOLD_401_FIRST").toEqual({
+    status: 401,
+    headers: { "cache-control": "no-store", "content-type": "application/json" },
+    body: JSON.stringify({ error: "Authentication required", authRequired: true }),
+  });
+  valid.mockRestore();
+  const own = await home.get(`/sessions/${SESSION}/recovery`);
+  expect(own.status, "HOME_STILL_RECOVERS").toBe(200);
+  expect((await own.json()).sessionId, "HOME_RECOVERY_IS_THE_VOYAGE").toBe(SESSION);
+  expect(reads, "HOME_RECOVERY_READ").toContainEqual([SESSION, f.home.id]);
+});
+
+/**
+ * A chat the backend alone holds (imported history) is read only after a probe of its backend. Ownership is asked
+ * again once the read is done: a chat another account took meanwhile is answered as unknown.
+ */
+test("a chat another account takes while its recovery is read is answered as an unknown one", async () => {
+  const f = await ownershipFixture(cleanups);
+  const ship = await f.device(f.ship),
+    penelope = await f.device(f.penelope);
+  const BAG = "aeolus-bag";
+  f.held.add(BAG);
+  const [backend] = await f.host.registry.getBackends();
+  const replay = backend!.getHistory.bind(backend);
+  const probe = spyOn(backend!, "getHistory").mockImplementation(async (sessionId: string) => {
+    // While Penelope's read probes it, the ship's typed request stores the chat with its creator binding (#3337).
+    if (sessionId === BAG && !f.db.query("SELECT 1 FROM sessions WHERE id=?").get(BAG)) {
+      f.db.run(
+        "INSERT INTO sessions(id,title,created_at,last_active_at,backend_id) VALUES (?,'The bag of winds',0,0,'fake')",
+        [BAG],
+      );
+      f.db.run(
+        "INSERT INTO chat_session_owners(session_id,principal_id,principal_account,created_at) VALUES (?,?,?,1)",
+        [BAG, f.ship.id, principalAccount(f.db, f.ship.id)],
+      );
+    }
+    return replay(sessionId);
+  });
+  cleanups.push(() => probe.mockRestore());
+  expect(
+    await said(await penelope.get(`/sessions/${BAG}/recovery`)),
+    "PENELOPE_TAKEN_RECOVERY_ANSWERED_AS_UNKNOWN",
+  ).toEqual(await said(await penelope.get(`/sessions/${UNKNOWN}/recovery`)));
+  expect(probe, "TAKEN_CHAT_WAS_PROBED").toHaveBeenCalledWith(BAG);
+  expect((await ship.get(`/sessions/${BAG}/recovery`)).status, "SHIP_RECOVERS_THE_TAKEN_CHAT").toBe(
+    200,
+  );
 });
 
 for (const mode of ["none", "tailscale", "passkey"] as const)
