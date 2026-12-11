@@ -370,9 +370,11 @@ test("a database that ran 115 upgrades through 116 with every read answer kept, 
   const dir = mkdtempSync(join(tmpdir(), "odysseus-answer-host-migration-"));
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
   const path = join(dir, "ui.db");
-  // The database as it stood after main's 115: google_read_answers as 107 made it, no receipt for 116.
+  // The database as it stood after main's 115: google_read_answers as 107 made it, its index included, no receipt for
+  // 116. The index comes from 107's own text, never from the run above, which has already applied 116 (#5604 item 49).
   const before = createUiDb(path);
   before.exec("ALTER TABLE google_read_answers DROP COLUMN host_epoch");
+  before.exec(`DROP INDEX IF EXISTS google_read_answers_session; ${answerIndexOf107()};`);
   before.query("DELETE FROM _migrations WHERE filename=?").run(ANSWER_HOST_MIGRATION);
   const insert = before.query(
     "INSERT INTO google_read_answers (id,session_id,turn_id,at,answer_json,selected) VALUES (?,?,?,?,?,?)",
@@ -392,6 +394,10 @@ test("a database that ran 115 upgrades through 116 with every read answer kept, 
       )
       .all();
   const old = { rows: answers(before), indexes: answerIndexes(before) };
+  expect(old.indexes, "MIGRATION_116_BASELINE_HAS_ANSWER_INDEX").toEqual([
+    { name: "google_read_answers_session", sql: answerIndexOf107() },
+    { name: "sqlite_autoindex_google_read_answers_1", sql: null },
+  ]);
   before.close();
 
   const after = createUiDb(path);
@@ -419,4 +425,118 @@ test("a database that ran 115 upgrades through 116 with every read answer kept, 
       .all(),
     "MIGRATION_116_HOST_COLUMN",
   ).toEqual([{ name: "host_epoch", type: "TEXT", notnull: 0 }]);
+});
+
+/** The read-answer index exactly as 107 creates it, without its semicolon, as `sqlite_master` keeps it. */
+function answerIndexOf107(): string {
+  const sql = readFileSync(
+    join(import.meta.dir, "../migrations/107_google_read_grants.sql"),
+    "utf8",
+  );
+  const index = /CREATE INDEX google_read_answers_session ON [^;]*/.exec(sql);
+  if (!index)
+    throw new Error("107 no longer creates google_read_answers_session as this test expects");
+  return index[0];
+}
+
+/** 117 (#5604 item 47): a policy change any host saw voids the read grants issued before it. */
+const POLICY_CHANGE_MIGRATION = "117_google_read_policy_changes.sql";
+
+test("a database that ran 116 upgrades through 117 with every read grant kept, each issued before any policy change, and takes the policy record (#5604 item 47)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "odysseus-policy-change-migration-"));
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "ui.db");
+  // The database as it stood after main's 116: google_read_grants as 107 made it, no policy record, no receipt for 117.
+  const before = createUiDb(path);
+  before.exec(`DROP TABLE google_read_policy_views; DROP TABLE google_read_policy_changes;
+    ALTER TABLE google_read_grants DROP COLUMN policy_generation;`);
+  before.query("DELETE FROM _migrations WHERE filename=?").run(POLICY_CHANGE_MIGRATION);
+  const insert =
+    before.query(`INSERT INTO google_read_grants (id,session_id,principal_id,brain_id,account_identity,
+    operation,host_epoch,policy_hash,granted_at,expires_at,answered_count) VALUES (?,?,?,?,?,?,?,?,?,?,?)`);
+  insert.run(
+    "grant-loom",
+    "ithaca",
+    "odysseus",
+    "brain",
+    "resolved-ithaca",
+    "gmail.search",
+    "ithaca",
+    "policy",
+    AT,
+    AT + DAY,
+    3,
+  );
+  insert.run(
+    "grant-bow",
+    "ogygia",
+    "odysseus",
+    "brain",
+    "resolved-ithaca",
+    "gmail.thread.get",
+    "aeaea",
+    "policy",
+    AT,
+    AT + DAY,
+    0,
+  );
+  const grants = (db: Database) =>
+    db
+      .query(
+        "SELECT id, session_id, principal_id, brain_id, account_identity, operation, host_epoch, policy_hash, granted_at, expires_at, answered_count FROM google_read_grants ORDER BY id",
+      )
+      .all();
+  const grantIndexes = (db: Database) =>
+    db
+      .query(
+        "SELECT name, sql FROM sqlite_master WHERE type='index' AND tbl_name='google_read_grants' AND sql IS NOT NULL ORDER BY name",
+      )
+      .all();
+  const old = { rows: grants(before), indexes: grantIndexes(before) };
+  expect(
+    old.indexes.map((index) => (index as { name: string }).name),
+    "MIGRATION_117_BASELINE_HAS_GRANT_INDEX",
+  ).toEqual(["google_read_grants_brain"]);
+  before.close();
+
+  const after = createUiDb(path);
+  cleanup.push(() => after.close());
+  expect(
+    after
+      .query("SELECT COUNT(*) AS n FROM _migrations WHERE filename=?")
+      .get(POLICY_CHANGE_MIGRATION),
+    "MIGRATION_117_APPLIED",
+  ).toEqual({ n: 1 });
+  expect(grants(after), "MIGRATION_117_GRANTS_KEPT").toEqual(old.rows);
+  expect(grantIndexes(after), "MIGRATION_117_INDEXES_KEPT").toEqual(old.indexes);
+  expect(
+    after.query("SELECT id, policy_generation FROM google_read_grants ORDER BY id").all(),
+    "MIGRATION_117_EXISTING_GRANTS_BEFORE_ANY_CHANGE",
+  ).toEqual([
+    { id: "grant-bow", policy_generation: 0 },
+    { id: "grant-loom", policy_generation: 0 },
+  ]);
+  const columns = (table: string) =>
+    after
+      .query(`SELECT name, type, "notnull", pk FROM pragma_table_info('${table}') ORDER BY cid`)
+      .all();
+  expect(columns("google_read_policy_views"), "MIGRATION_117_VIEWS_TABLE").toEqual([
+    { name: "host_epoch", type: "TEXT", notnull: 1, pk: 1 },
+    { name: "brain_id", type: "TEXT", notnull: 1, pk: 2 },
+    { name: "policy_hash", type: "TEXT", notnull: 1, pk: 0 },
+    { name: "seen_at", type: "INTEGER", notnull: 1, pk: 0 },
+  ]);
+  expect(columns("google_read_policy_changes"), "MIGRATION_117_CHANGES_TABLE").toEqual([
+    { name: "brain_id", type: "TEXT", notnull: 1, pk: 1 },
+    { name: "generation", type: "INTEGER", notnull: 1, pk: 0 },
+    { name: "changed_at", type: "INTEGER", notnull: 1, pk: 0 },
+    { name: "host_epoch", type: "TEXT", notnull: 1, pk: 0 },
+  ]);
+  expect(
+    refused(
+      after,
+      "INSERT INTO google_read_policy_changes (brain_id,generation,changed_at,host_epoch) VALUES ('brain',0,1,'ithaca')",
+    ),
+    "MIGRATION_117_GENERATION_POSITIVE",
+  ).toBe(true);
 });
