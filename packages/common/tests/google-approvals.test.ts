@@ -4,15 +4,22 @@ import { resolveGooglePolicy } from "../src/google/policy.js";
 import { afterEach, expect, spyOn, test } from "bun:test";
 import {
   chmodSync,
+  copyFileSync,
   statSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   existsSync,
   renameSync,
 } from "node:fs";
+import { createHash } from "node:crypto";
 import { resolve } from "node:path";
-import { openGoogleLedger, type GoogleStandaloneWrite } from "../src/google/ledger.js";
+import {
+  openGoogleLedger,
+  settledGmailInverse,
+  type GoogleStandaloneWrite,
+} from "../src/google/ledger.js";
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
@@ -1345,4 +1352,237 @@ test("Google ledger lists a brain's standalone writes with their state and a set
   ]);
   rawLedger(path, (db) => db.exec("DROP TABLE standalone_inverses"));
   expect(ledger.standaloneWrites("ithaca"), "WRITES_NO_STORE_EMPTY").toEqual([]);
+});
+
+/* ── The last inline readers, read-only listings and what the writer accepts (#5599 items 54, 55 and 56) ── */
+
+/** A standalone write of `brain` prepared at `at`, its record the one `prepareStandalone` writes. */
+function prepared(
+  ledger: ReturnType<typeof openGoogleLedger>,
+  id: string,
+  operation: "gmail.modify" | "gmail.draft.save",
+  at: number,
+  brain = "ithaca",
+) {
+  ledger.prepareStandalone({
+    id,
+    brain_id: brain,
+    account_identity: "odysseus@example.com",
+    operation,
+    inverse:
+      operation === "gmail.modify"
+        ? { kind: "gmail.modify", changes: [] }
+        : { action: "delete_created" },
+    precondition: {},
+    created_at: at,
+    expires_at: at + 60_000,
+  });
+}
+
+test("Google ledger sets aside an interrupted write whose record is JSON but not an object, a draft's included, with its cause and time, and lists it unreadable (#5599 item 54)", () => {
+  // Valid JSON that is no object reads no way (`storedRecord`), a draft's as much as a modify's.
+  const probes = { scalar: "5", array: "[]", text: '"penelope"', none: "null" };
+  const path = resolve(scratch(), "ledger.sqlite"),
+    ledger = openGoogleLedger(path);
+  cleanups.push(() => ledger.close());
+  const at = Date.now();
+  const ids = Object.keys(probes) as (keyof typeof probes)[];
+  ids.forEach((id, offset) => prepared(ledger, id, "gmail.draft.save", at + offset));
+  prepared(ledger, "modify-array", "gmail.modify", at + ids.length);
+  prepared(ledger, "readable", "gmail.draft.save", at + ids.length + 1);
+  rawLedger(path, (db) => {
+    for (const id of ids)
+      db.query("UPDATE standalone_inverses SET inverse_json=? WHERE id=?").run(probes[id], id);
+    db.query("UPDATE standalone_inverses SET inverse_json='[]' WHERE id='modify-array'").run();
+  });
+  const T = 4_000_000;
+  const unreadable = [...ids, "modify-array"];
+  const settled = ledger.settleInterruptedStandalone(T);
+  expect(
+    [settled.settled, [...settled.unreadable].sort()],
+    "NON_OBJECT_RECORD_SETTLED_AS_UNREADABLE",
+  ).toEqual([unreadable.length + 1, [...unreadable].sort()]);
+  // Each is set aside like any other unreadable record, its record as stored; the readable draft is not.
+  expect(
+    ledger
+      .standaloneWrites("ithaca")
+      .map((write) => [write.id, write.state, write.set_aside, write.readable]),
+    "NON_OBJECT_RECORD_SET_ASIDE_AND_LISTED",
+  ).toEqual([
+    ...unreadable.map((id) => [
+      id,
+      "unknown",
+      { reason: "write_record_unreadable" as const, at: T },
+      false,
+    ]),
+    ["readable", "unknown", null, true],
+  ]);
+  // Set aside as stored: each record's bytes are the ones it was written with.
+  const stored: Record<string, string> = {};
+  rawLedger(path, (db) => {
+    for (const id of unreadable)
+      stored[id] = (
+        db.query("SELECT inverse_json FROM standalone_inverses WHERE id=?").get(id) as {
+          inverse_json: string;
+        }
+      ).inverse_json;
+  });
+  expect(stored, "NON_OBJECT_RECORD_KEPT_AS_STORED").toEqual({ ...probes, "modify-array": "[]" });
+  // The host's start reads each so too (`settleInterruptedInversesAtHostStart`).
+  expect(
+    Object.values(probes).map((json) => settledGmailInverse("gmail.draft.save", json)),
+    "SETTLED_NON_OBJECT_DRAFT_UNREADABLE",
+  ).toEqual(Object.values(probes).map(() => ({ inverse: null, unreadable: true })));
+});
+
+/** The ledger's bytes and its write-ahead log's, as digests: null for a file that does not exist. */
+const fileDigests = (path: string) =>
+  [path, `${path}-wal`].map((file) =>
+    existsSync(file) ? createHash("sha256").update(readFileSync(file)).digest("hex") : null,
+  );
+/** Every table, index and column definition the ledger keeps, read on a connection of its own. */
+function schemaOf(path: string, readonly = false) {
+  const db = readonly ? new Database(path, { readonly: true }) : new Database(path);
+  try {
+    return db.query("SELECT type,name,sql FROM sqlite_master ORDER BY type,name").all();
+  } finally {
+    db.close();
+  }
+}
+/** A ledger holding one remembered approval and one prepared modify of `ithaca`, both written at `at`. */
+function listedLedger(at: number) {
+  const path = resolve(scratch(), "ledger.sqlite"),
+    ledger = openGoogleLedger(path);
+  cleanups.push(() => ledger.close());
+  ledger.remember(
+    { brain_id: "ithaca", principal_id: "odysseus", account_identity: "odysseus@example.com" },
+    "gmail.modify",
+    ["archive"],
+    1,
+  );
+  prepared(ledger, "archive", "gmail.modify", at);
+  return { path, ledger };
+}
+
+test("Google ledger listings open it read-only: a log a stopped writer left is read and kept, never copied into the ledger (#5599 item 55)", () => {
+  const at = Date.now();
+  const { path: source } = listedLedger(at);
+  // A writer that stopped before it closed: its last transaction committed to the log, not yet into the ledger.
+  const path = resolve(scratch(), "ledger.sqlite");
+  const writer = new Database(source);
+  try {
+    writer.exec("PRAGMA wal_autocheckpoint=0");
+    writer
+      .query(
+        "INSERT INTO remembered_approvals VALUES('starred','odysseus','ithaca','odysseus@example.com','gmail.modify','label:STARRED',2)",
+      )
+      .run();
+    writer
+      .query(
+        "INSERT INTO standalone_inverses (id,brain_id,account_identity,operation,state,inverse_json,precondition_json,created_at,expires_at) VALUES('loom','ithaca','odysseus@example.com','gmail.modify','confirmed','{\"kind\":\"gmail.modify\",\"changes\":[]}','{}',?,?)",
+      )
+      .run(at + 1, at + 60_000);
+    copyFileSync(source, path);
+    copyFileSync(`${source}-wal`, `${path}-wal`);
+  } finally {
+    writer.close();
+  }
+  chmodSync(path, 0o600);
+  chmodSync(`${path}-wal`, 0o600);
+  const stopped = openGoogleLedger(path);
+  cleanups.push(() => stopped.close());
+  const before = fileDigests(path);
+  expect(
+    before.every((digest) => digest !== null),
+    "PROBE_STOPPED_WRITER_LEFT_A_LOG",
+  ).toBe(true);
+  // The listings read what the log committed, and leave the log to the next write: a read-write close would copy it
+  // into the ledger and delete it.
+  expect(
+    [
+      stopped.standaloneWrites("ithaca").map((write) => [write.id, write.state]),
+      stopped.list("ithaca").map((approval) => approval.entity),
+    ],
+    "LISTINGS_READ_STOPPED_WRITERS_LOG",
+  ).toEqual([
+    [
+      ["archive", "prepared"],
+      ["loom", "confirmed"],
+    ],
+    ["archive", "label:STARRED"],
+  ]);
+  expect(fileDigests(path), "LISTINGS_KEEP_STOPPED_WRITERS_LOG").toEqual(before);
+});
+
+test("Google ledger listings leave a store made before the set-aside cause byte for byte: listed as it is, its columns never added (#5599 items 55 and 56)", () => {
+  const at = Date.now();
+  const { path: source, ledger } = listedLedger(at);
+  // The store as a ledger made before the cause holds it, with no live connection and no log.
+  rawLedger(source, (db) =>
+    db.exec(`ALTER TABLE standalone_inverses RENAME TO kept;
+      CREATE TABLE standalone_inverses (
+        id TEXT PRIMARY KEY, brain_id TEXT NOT NULL, account_identity TEXT NOT NULL, operation TEXT NOT NULL,
+        state TEXT NOT NULL, inverse_json TEXT NOT NULL, precondition_json TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
+      INSERT INTO standalone_inverses SELECT id,brain_id,account_identity,operation,state,inverse_json,precondition_json,created_at,expires_at FROM kept;
+      DROP TABLE kept;`),
+  );
+  const schema = schemaOf(source);
+  const old = fileDigests(source);
+  expect(
+    [old[1], existsSync(`${source}-shm`), JSON.stringify(schema).includes("set_aside")],
+    "PROBE_OLD_STORE_HAS_NO_LOG_AND_NO_CAUSE",
+  ).toEqual([null, false, false]);
+  expect(
+    [ledger.standaloneWrites("ithaca"), ledger.list("ithaca").map((approval) => approval.entity)],
+    "OLD_STORE_LISTED",
+  ).toEqual([
+    [
+      {
+        id: "archive",
+        operation: "gmail.modify",
+        account_identity: "odysseus@example.com",
+        state: "prepared",
+        created_at: at,
+        expires_at: at + 60_000,
+        set_aside: null,
+        readable: true,
+      },
+    ],
+    ["archive"],
+  ]);
+  // Its schema as it was, read without changing it, and the ledger byte for byte with no frame in a log: a
+  // read-only connection may leave an empty one beside it.
+  expect(schemaOf(source, true), "OLD_STORE_SCHEMA_KEPT").toEqual(schema);
+  expect(
+    [fileDigests(source)[0], existsSync(`${source}-wal`) ? statSync(`${source}-wal`).size : 0],
+    "OLD_STORE_LEFT_BYTE_FOR_BYTE",
+  ).toEqual([old[0], 0]);
+});
+
+test("Google ledger lists a standalone write whose id or account no write stores, an empty one included, as unreadable (#5599 item 56)", () => {
+  const path = resolve(scratch(), "ledger.sqlite"),
+    ledger = openGoogleLedger(path);
+  cleanups.push(() => ledger.close());
+  const at = Date.now();
+  prepared(ledger, "archive", "gmail.modify", at);
+  // What `prepareStandalone` refuses (`key`): an empty id or account, or one longer than 2048 characters.
+  rawLedger(path, (db) => {
+    const insert = db.query(
+      "INSERT INTO standalone_inverses (id,brain_id,account_identity,operation,state,inverse_json,precondition_json,created_at,expires_at) VALUES(?,'ithaca',?,'gmail.modify','confirmed','{\"kind\":\"gmail.modify\",\"changes\":[]}','{}',?,?)",
+    );
+    insert.run("", "odysseus@example.com", at + 1, at + 60_000);
+    insert.run("nameless", "", at + 2, at + 60_000);
+    insert.run("overlong", "o".repeat(2049), at + 3, at + 60_000);
+  });
+  expect(
+    ledger
+      .standaloneWrites("ithaca")
+      .map((write) => [write.id, write.account_identity, write.readable]),
+    "WRITES_EMPTY_ID_OR_ACCOUNT_UNREADABLE",
+  ).toEqual([
+    ["archive", "odysseus@example.com", true],
+    [null, "odysseus@example.com", false],
+    ["nameless", null, false],
+    ["overlong", null, false],
+  ]);
 });
