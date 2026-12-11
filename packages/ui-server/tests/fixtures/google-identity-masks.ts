@@ -17,7 +17,7 @@ import { watchdogMs } from "../../../../scripts/test-deadlines.js";
 import { brainGitSync, runMaintenanceWorker } from "../../../host-runtime/src/server/maintenance-worker.js";
 import { parseMountinfo, WORKER_NAMESPACE_SEAL } from "../../../host-runtime/src/server/namespace-qualification.js";
 import { workerCommand, type WorkerLaunch } from "../../../host-runtime/src/server/worker-launcher.js";
-import { privateHomeMasks, registerWorkerPrivateHomes, WorkerPrivateHomeError, type WorkerFilesystemReads } from "../../../host-runtime/src/server/worker-private-homes.js";
+import { holdLiveViewBarriers, privateHomeMasks, registerWorkerPrivateHomes, WorkerPrivateHomeError, type HomeBarrierReliance, type WorkerFilesystemReads } from "../../../host-runtime/src/server/worker-private-homes.js";
 import { unqualifiedLaunches, workerPrivateStateProviders, type WorkerPrivateStateEvent } from "../../../host-runtime/src/server/worker-private-state.js";
 import { createFixtureWorkerStartupView } from "../../../host-runtime/tests/helpers/worker-startup-view-fixture.js";
 import { createHostBoundary } from "../../src/brain/host-boundary.js";
@@ -45,6 +45,8 @@ const directories: [path: string, mode: number][] = [
   ["/opt/eurycleia-server-home", 0o755],
   // Below it, a vault whose mode bits close it and which no ACL opens, with a second home inside.
   ["/opt/eurycleia/vault", 0o700], ["/opt/eurycleia/vault/google-home", 0o700],
+  // #5612 item 59: Laertes's brain and home lie under a server-owned directory whose mode bits close it, and no ACL opens it yet.
+  ["/opt/laertes", 0o700], ["/opt/laertes/brain", 0o755], ["/opt/laertes/google-home", 0o700], ["/opt/laertes-server-home", 0o755],
   ...(process.argv[2] === "parent" ? [
     ["/root/odysseus", 0o700], ["/root/odysseus/brain", 0o755], ["/root/odysseus/brain/.brain/scratch", 0o755], ["/root/odysseus/google-home", 0o700],
     ["/root/odysseus/.local/share/brain/google", 0o700], ["/root/odysseus/private-state", 0o700], ["/root/odysseus/native-private", 0o700],
@@ -322,10 +324,62 @@ function aclCase() {
     return result;
   });
 }
+/**
+ * #5612 item 59: Laertes's brain and home lie under one server-owned
+ * directory whose mode bits close it to the worker identity, so boot leaves
+ * the home to the root bind, and an agent launch planned then lays no mask
+ * over it: its view relies on that directory. A live process holds that
+ * view's record as the launcher holds it while its worker runs
+ * (`holdLiveViewBarriers`, released when the process exits). Then an access
+ * ACL lets the identity search the directory: the root bind of a view
+ * planned now lays the home's own mask, and the home's check, which would
+ * pass on that mask, refuses `home_barrier_lapsed` while the earlier view
+ * lives, passes again while the directory is closed again, and passes once
+ * that process ends.
+ */
+async function lapseCase() {
+  const root = "/opt/laertes", serverHome = "/opt/laertes-server-home", sharedGid = 4242;
+  const shared = <T>(body: () => T) => withSharedGroup(sharedGid, body);
+  const booted = shared(() => boot(root, serverHome));
+  const { brain, layout, masks } = booted, home = booted.result.home;
+  const check = () => shared(() => checkGoogleHome(home, googleHomeAreas(layout), { mask: masks.home }));
+  const dispose = registerWorkerPrivateHomes(brain, { homes: masks.homes });
+  // An agent worker's launch as the separate identity: the plan the launcher builds, and what its view relies on.
+  const agent = () => shared(() => {
+    const barriers: HomeBarrierReliance[] = [];
+    try {
+      const argv = workerCommand({ brainPath: brain, command: [process.execPath, "-e", "0"], env: { PATH: "/usr/bin:/bin" },
+        sandbox: { brain, profile: "governed", restricted: false, areas: [], scratchAliasesRemoved: [], readPaths: [process.execPath], maskPaths: masks.paths } }, undefined, false, barriers);
+      return { masked: argv.some((arg, at) => arg === "--tmpfs" && argv[at + 1] === home), barriers };
+    } catch (error) { return { error: error instanceof Error ? error.message : String(error), barriers }; }
+  });
+  try {
+    const before = agent();
+    // The live worker: a process whose view was built with that plan.
+    const worker = Bun.spawn(["/bin/sh", "-c", "read line"], { stdin: "pipe", stdout: "ignore", stderr: "ignore" });
+    const release = holdLiveViewBarriers(before.barriers);
+    void worker.exited.finally(release);
+    const live = check();
+    const laid = layAccessAcl(root);
+    const opened = check();
+    const rebuilt = agent();
+    // Closed again by its mode bits, which set the ACL's mask: the earlier view's barrier holds again.
+    chmodSync(root, 0o700);
+    const closedAgain = check();
+    chmodSync(root, 0o710);
+    const reopened = check();
+    worker.kill("SIGKILL");
+    await worker.exited;
+    const ended = check();
+    return { home, laid, unreachable: booted.result.unreachable, masks: booted.result.masks, booted: booted.result.check,
+      before, live, opened, rebuilt, closedAgain, reopened, ended };
+  } finally { dispose(); masks.close(); }
+}
+const lapse = process.argv[2] === "lapse" ? await lapseCase() : undefined;
 const parent = process.argv[2] === "parent" ? boot("/root/odysseus", "/root/odysseus") : undefined;
-const launch = parent ? await qualified(parent, false, true) : process.argv[2] ? await qualified(process.argv[2] === "open" ? open : closed, process.argv[2] === "sync") : undefined;
+const launch = parent ? await qualified(parent, false, true) : process.argv[2] && !lapse ? await qualified(process.argv[2] === "open" ? open : closed, process.argv[2] === "sync") : undefined;
 // Opened to the worker identity after boot: the home boot left unmasked is reachable now.
 chmodSync("/opt/odysseus", 0o755);
 const reopened = checkGoogleHome(closed.result.home, googleHomeAreas(closed.layout), { mask: closed.masks.home });
 closed.masks.close(); open.masks.close(); parent?.masks.close();
-console.log(JSON.stringify({ uid: process.getuid?.(), closed: closed.result, open: open.result, reopened, launch, penelope }));
+console.log(JSON.stringify({ uid: process.getuid?.(), closed: closed.result, open: open.result, reopened, launch, penelope, lapse }));
