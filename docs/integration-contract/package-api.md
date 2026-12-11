@@ -902,10 +902,12 @@ payload contract changes here.
   account is connected. The write line names the grant's write permission,
   never whether a change is allowed. `GoogleEndpointView` is `{ service,
   url, state: "answering" | "not_answering" | "refused" | "unchecked",
-  checkedAt?, missingTools? }`; `refused` (additive, #4218 wiring) is an
+  checkedAt?, missingTools?, incompatibleTools? }`; `refused` (additive, #4218 wiring) is an
   endpoint, or the host's credential, that refused the check's request, drawn
   apart from one that did not answer. `missingTools` (additive, #5599) names
-  the allow-listed tools an answering endpoint no longer offers.
+  the allow-listed tools an answering endpoint no longer offers, and
+  `incompatibleTools` (additive, #5604) the ones it changed so Brain's calls
+  no longer fit, each on its own line; a consumer names a tool in one list only.
 - `GooglePolicyControls` (`GooglePolicyControlsProps`,
   `packages/ui-kit/src/google/GooglePolicyControls.tsx`): `policy`
   (`GooglePolicyView`: `{ modes, operations, sendTo, hiddenLabels }`, where
@@ -1118,6 +1120,11 @@ additive; nothing existing changes shape.
   GoogleUnknownChange[]`, optional `headingLevel`) lists the Gmail changes
   whose outcome is unknown, with the messages and drafts each may have
   touched and their count (`googleUnknownCount`); nothing in it is pressable.
+  Additively since #5604, a `GoogleUnknownChange` takes an optional
+  `setAside: { reason, at }` (`GoogleUnknownSetAsideReason`:
+  `write_record_unreadable` or `undo_record_unreadable`; `at` a host-formatted
+  `GmailDate`), and the list then says under that change that Brain could not
+  read its record, or its undo's, when it restarted, and set it aside then.
 
 `@schlessera/brain-ui-sdk/protocol` exports the routes' shapes:
 `GoogleUndoListing`, `GoogleUndoEntry`, `GoogleUndoUnknownChange`,
@@ -1417,7 +1424,9 @@ without it the output is unchanged. Shapes are documented in
 `google_call` kind and the `taint` source `google_result`
 ([governance events](../http-api.md)), and since #5537 and #5553 the
 `google_mark_unreadable` kind, whose `read` gains `model_request`, `live_history`,
-`live_confirmation` and `extraction_judge` additively since #5612. No existing export changes.
+`live_confirmation` and `extraction_judge` additively since #5612, and `host_log`
+additively since #5612 item 52, and since #5612 item 60 the `google_availability`
+kind. No existing export changes.
 
 ## Google read approvals
 
@@ -1606,7 +1615,8 @@ carry the read approvals:
   `packages/ui-react/src/stores/chat-state.ts`): `ToolCall.approvalKind`
   includes `"google"`. The rest is display data only:
   `ToolCall.googleAnswer` (`{ choice, forSession? }`) is the owner's answer on
-  a read card, `ToolCall.googleClosed` (`"answered" | "expired" |
+  a read card, `ToolCall.googleWithheld` (`{ reason }`, additive, #5604) marks
+  an allowing one the host's resolution said never left, `ToolCall.googleClosed` (`"answered" | "expired" |
   "unlisted"`) marks a card settled without an answer from this screen,
   `SessionChat.googleReadAnswers` (`GoogleReadAnswered[]`, oldest first) holds
   the reads the host answered without a card, and
@@ -1634,7 +1644,11 @@ disconnect's `GoogleDisconnectPreviewRead` and `GoogleDisconnectResultRead`
 (#5124), all types only. Additively (#5599), `GoogleEndpointRead` gains
 `missingTools` (`string[] | null`), `GoogleSettingsAccountRead.disconnect`
 gains `manualStep` (`string | null`), and `GoogleDisconnectResultRead` types
-the answer's `unrecordedWrites` (#5756).
+the answer's `unrecordedWrites` (#5756). Additively (#5604),
+`GoogleEndpointRead` gains an optional `incompatibleTools` (`string[] | null`;
+the host always sends it), and
+`ServerToolResolution` gains `withheld` (`{ reason: string }`) for a Google
+read card's allowing answer that never left.
 
 `@schlessera/brain-ui-sdk/tool-contracts` exports, from
 `packages/ui-sdk/src/tool-contracts/google.ts`:

@@ -5,13 +5,19 @@
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { SDKMessage, query } from "@anthropic-ai/claude-agent-sdk";
 import {
   INFERENCE_PLACEHOLDER,
   WORKER_INFERENCE_SOCKET,
+  type InferenceRelayEvent,
 } from "@schlessera/brain-host-runtime/internal";
+import type { BackendActivityEvent, ServerMessage } from "@schlessera/brain-ui-sdk/server";
+import { createClaudeBackend } from "../src/backend.js";
 import { createClaudeSdkTurn } from "../src/sdk-options.js";
+import { mockWorkerHostForSdkStream } from "./helpers/worker-host.js";
 
 const brains: string[] = [];
 const finishers: Array<() => Promise<void>> = [];
@@ -65,6 +71,7 @@ function turn(
   allowedTools = ["Bash", "mcp__brain-ui__show_block"],
   containment: "restricted" | "none" = "restricted",
   workerProviderMasks?: { folders: string[]; index: string },
+  relayObserve?: (event: InferenceRelayEvent) => void,
 ) {
   const brain = mkdtempSync(join(tmpdir(), "claude-autonomous-envelope-"));
   brains.push(brain);
@@ -107,6 +114,7 @@ function turn(
     confirmPatterns: [],
     turnLock: { acquire: () => undefined, release: () => undefined } as never,
     log: () => undefined,
+    ...(relayObserve ? { relayObserve } : {}),
   });
   finishers.push(sdkTurn.finishWorker);
   return sdkTurn;
@@ -218,6 +226,44 @@ describe("autonomous Claude envelope", () => {
     expect((options.env as Record<string, string>).ANTHROPIC_UNIX_SOCKET).toBe("");
   });
 
+  // #5612 item 50: a live turn's failure is the host's refusal only with its relay's evidence, so a restricted turn's
+  // relay reports each request it refuses to the turn's observer.
+  test("the restricted relay reports each refusal to the turn's observer", async () => {
+    const before = relayDirs();
+    const events: InferenceRelayEvent[] = [];
+    turn(
+      { billing: "api", env: { ANTHROPIC_API_KEY: "sk-odysseus-real" } },
+      undefined,
+      "restricted",
+      undefined,
+      (event) => events.push(event),
+    );
+    const created = [...relayDirs()].filter((name) => !before.has(name));
+    expect(created).toHaveLength(1);
+    const status = await new Promise<number>((resolve, reject) => {
+      const sent = request(
+        {
+          // tmp-path: the socket of the relay production created under its own mkdtemp directory in tmpdir()
+          socketPath: join(tmpdir(), created[0]!, "relay.sock"),
+          path: "/v1/not-an-inference-route",
+          method: "POST",
+        },
+        (res) => {
+          res.resume();
+          res.on("end", () => resolve(res.statusCode!));
+          res.on("error", reject);
+        },
+      );
+      sent.on("error", reject);
+      sent.end("{}");
+    });
+    expect(status, "AUTONOMOUS_RELAY_REFUSED").toBe(403);
+    expect(
+      events.map((event) => event.outcome),
+      "AUTONOMOUS_RELAY_REFUSAL_OBSERVED",
+    ).toEqual(["refused"]);
+  });
+
   test("finishing the turn stops its relay", async () => {
     const before = relayDirs();
     const sdkTurn = turn({ billing: "api", env: { ANTHROPIC_API_KEY: "sk-odysseus-real" } });
@@ -227,4 +273,271 @@ describe("autonomous Claude envelope", () => {
     // tmp-path: asserts production removed the mkdtemp relay directory it created under tmpdir()
     expect(existsSync(join(tmpdir(), created[0]!))).toBe(false);
   });
+});
+
+/**
+ * #5612 items 55 and 57: a restricted autonomous turn driven through the runner (`turn-runner.ts`), whose relay is the
+ * envelope's. The fake runtime sends its requests to that relay's own socket and then reports the failure the way the
+ * runtime words one; the turn's terminal failure and its auth activity show whose failure the turn named.
+ */
+describe("the runner binds its relay's refusal to the request it refused", () => {
+  mockWorkerHostForSdkStream();
+
+  /** The relay's refusal body: text a provider can return too (#5612 item 50). */
+  const relayBody = (message: string) =>
+    JSON.stringify({ type: "error", error: { type: "brain_inference_refused", message } });
+  /** A provider's 401 that impersonates the relay's refusal body. */
+  const IMPERSONATED = relayBody("Inference request refused");
+
+  /** One request to the turn's relay socket; resolves with its status once its body has ended. */
+  const send = (socketPath: string, method: string, path: string) =>
+    new Promise<number>((resolve, reject) => {
+      const sent = request({ socketPath, path, method }, (res) => {
+        res.resume();
+        res.on("end", () => resolve(res.statusCode!));
+        res.on("error", reject);
+      });
+      sent.on("error", reject);
+      sent.end(method === "POST" ? "{}" : undefined);
+    });
+
+  /**
+   * Runs one autonomous turn whose fake runtime calls `requests` against the relay, then reports `text` as its
+   * top-level API error with the runtime's auth class, and ends on the error result.
+   */
+  async function autonomousTurn(
+    upstream: string,
+    requests: (socket: string) => Promise<void>,
+    text: string,
+    status: number,
+  ) {
+    const brain = mkdtempSync(join(tmpdir(), "claude-autonomous-evidence-"));
+    brains.push(brain);
+    const before = new Set(
+      readdirSync(tmpdir()).filter((name) => name.startsWith("brain-inference-")),
+    );
+    const frames: ServerMessage[] = [];
+    const activity: BackendActivityEvent[] = [];
+    const session = "00000000-0000-4000-8000-000000005612";
+    const queryFn = (() =>
+      (async function* () {
+        yield { type: "system", subtype: "init", session_id: session } as unknown as SDKMessage;
+        const created = readdirSync(tmpdir()).filter(
+          (name) => name.startsWith("brain-inference-") && !before.has(name),
+        );
+        expect(created, "RUNNER_TURN_HAS_ITS_ENVELOPE_RELAY").toHaveLength(1);
+        // tmp-path: the socket of the relay production created under its own mkdtemp directory in tmpdir()
+        await requests(join(tmpdir(), created[0]!, "relay.sock"));
+        yield {
+          type: "assistant",
+          session_id: session,
+          parent_tool_use_id: null,
+          error: "authentication_failed",
+          message: {
+            id: "msg-5612",
+            type: "message",
+            role: "assistant",
+            model: "<synthetic>",
+            content: [{ type: "text", text }],
+            stop_reason: "stop_sequence",
+            stop_sequence: "",
+            usage: { input_tokens: 0, output_tokens: 0 },
+          },
+        } as unknown as SDKMessage;
+        yield {
+          type: "result",
+          subtype: "success",
+          session_id: session,
+          is_error: true,
+          api_error_status: status,
+          result: text,
+          duration_ms: 1,
+          duration_api_ms: 1,
+          num_turns: 1,
+          stop_reason: "stop_sequence",
+          total_cost_usd: 0,
+          usage: { input_tokens: 0, output_tokens: 0 },
+          modelUsage: {},
+          permission_denials: [],
+        } as unknown as SDKMessage;
+      })()) as unknown as typeof query;
+    const backend = createClaudeBackend({
+      brainPath: brain,
+      queryFn,
+      log() {},
+      profiles: [
+        {
+          id: "fixture",
+          label: "Fixture",
+          billing: "api",
+          requiredEnvKeys: [],
+          buildEnv: () => ({
+            ANTHROPIC_API_KEY: "sk-odysseus-fixture",
+            ANTHROPIC_AUTH_TOKEN: "",
+            CLAUDE_CODE_OAUTH_TOKEN: "",
+            ANTHROPIC_BASE_URL: upstream,
+          }),
+        },
+      ],
+    });
+    await backend.startTurn({
+      prompt: "Odysseus counts the ships.",
+      signal: new AbortController().signal,
+      enforceAllowedTools: true,
+      noGrantSurface: true,
+      autonomous: {
+        origin: "autonomous",
+        persistence: "none",
+        containment: "restricted",
+        allowedTools: [],
+        systemPromptAppend: "Server snapshot.",
+      },
+      bridge: {
+        checkpointPermission() {},
+        emit: (frame) => frames.push(frame),
+        activity: (event) => activity.push(event),
+        async requestPermission() {
+          return { behavior: "deny", message: "The fixture cannot grant." };
+        },
+      },
+    });
+    const results = frames.filter((frame) => frame.type === "result");
+    expect(results, JSON.stringify(frames)).toHaveLength(1);
+    return {
+      failure: (
+        results[0] as { failure?: { errorClass: string; status?: number; message: string } }
+      ).failure,
+      auth: activity.filter((event) => event.kind === "auth_failure"),
+    };
+  }
+
+  /**
+   * A loopback provider whose `/v1/messages` answers 401 with the relay-shaped body. `hold` keeps its answer back
+   * until it settles: before the headers (`headers`) or after them, before the body ends (`body`).
+   */
+  function provider(hold?: { at: "headers" | "body"; until: Promise<void> }) {
+    let answered = 0;
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req) {
+        await req.text();
+        answered++;
+        if (hold?.at === "headers") await hold.until;
+        const bytes = new TextEncoder().encode(IMPERSONATED);
+        const body =
+          hold?.at === "body"
+            ? new ReadableStream<Uint8Array>({
+                async start(controller) {
+                  controller.enqueue(bytes.subarray(0, 1));
+                  await hold.until;
+                  controller.enqueue(bytes.subarray(1));
+                  controller.close();
+                },
+              })
+            : bytes;
+        return new Response(body, { status: 401, headers: { "content-type": "application/json" } });
+      },
+    });
+    finishers.push(async () => {
+      server.stop(true);
+    });
+    return { url: `http://127.0.0.1:${server.port}`, answered: () => answered };
+  }
+
+  // Item 57: only the runner forwards its envelope relay's events to the turn's evidence; a relay refusal the turn's
+  // relay observed makes the runtime's relay-shaped error the host's refusal, with no auth activity.
+  test("a refusal its relay observed makes the turn's failure the host's refusal", async () => {
+    const upstream = provider();
+    const body = relayBody("This path is not an authorized inference route");
+    const { failure, auth } = await autonomousTurn(
+      upstream.url,
+      async (socket) => {
+        expect(await send(socket, "POST", "/v1/not-an-inference-route")).toBe(403);
+      },
+      `Failed to authenticate. API Error: 403 ${body}`,
+      403,
+    );
+    expect(failure, "RUNNER_FORWARDS_RELAY_EVIDENCE").toEqual({
+      errorClass: "host_refused",
+      status: 403,
+      message: "The host refused this model request.",
+    });
+    expect(auth, "RUNNER_HOST_REFUSAL_NO_AUTH_ACTIVITY").toEqual([]);
+  });
+
+  // Item 55: a refusal is evidence for the request it refused, not for the turn. A later request the relay forwarded,
+  // whose provider answered 401 in the relay's words, is the provider's failure, its auth activity kept.
+  test("a refused request and then a forwarded one: the provider's auth failure stays the provider's", async () => {
+    const upstream = provider();
+    const text = `Failed to authenticate. API Error: 401 ${IMPERSONATED}`;
+    const { failure, auth } = await autonomousTurn(
+      upstream.url,
+      async (socket) => {
+        expect(await send(socket, "GET", "/v1/messages"), "the first request was refused").toBe(
+          405,
+        );
+        expect(await send(socket, "POST", "/v1/messages"), "the second was forwarded").toBe(401);
+      },
+      text,
+      401,
+    );
+    expect(upstream.answered(), "the provider answered the forwarded request").toBe(1);
+    expect(failure?.errorClass, "REFUSED_THEN_FORWARDED_KEEPS_PROVIDER_CLASS").toBe(
+      "authentication_failed",
+    );
+    expect(failure?.message, "REFUSED_THEN_FORWARDED_KEEPS_PROVIDER_TEXT").toBe(text);
+    expect(auth, "REFUSED_THEN_FORWARDED_KEEPS_AUTH_ACTIVITY").toEqual([
+      { kind: "auth_failure", errorClass: "authentication_failed", message: text },
+    ]);
+  });
+
+  // Item 55: two requests in flight at once, one refused and one forwarded to a provider that fails it in the relay's
+  // words. Whichever outcome the relay observed first, the runtime's error cannot be attributed to the refusal, so it
+  // keeps the provider's classification.
+  test.each(["refused first", "forwarded first"] as const)(
+    "two concurrent requests, one refused and one a provider's auth failure (%s): the provider's classification",
+    async (order) => {
+      let release!: () => void;
+      const until = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      // Refused first: the provider holds its answer until the refusal is answered. Forwarded first: it answers its
+      // headers at once, so the relay observes it forwarded, and holds its body until the refusal is answered.
+      const upstream = provider({ at: order === "refused first" ? "headers" : "body", until });
+      const text = `Failed to authenticate. API Error: 401 ${IMPERSONATED}`;
+      const { failure, auth } = await autonomousTurn(
+        upstream.url,
+        async (socket) => {
+          const forwarded = send(socket, "POST", "/v1/messages");
+          await new Promise<void>((resolve, reject) => {
+            const started = Date.now();
+            const wait = () =>
+              upstream.answered() > 0
+                ? resolve()
+                : Date.now() - started > 10_000
+                  ? reject(new Error("the provider never received the forwarded request"))
+                  : setTimeout(wait, 5);
+            wait();
+          });
+          // Forwarded first: give the relay the provider's headers before the other request is refused.
+          if (order === "forwarded first") await new Promise((resolve) => setTimeout(resolve, 50));
+          expect(
+            await send(socket, "GET", "/v1/messages"),
+            "the concurrent request was refused",
+          ).toBe(405);
+          release();
+          expect(await forwarded, "the forwarded request failed at the provider").toBe(401);
+        },
+        text,
+        401,
+      );
+      expect(failure?.errorClass, `CONCURRENT_KEEPS_PROVIDER_CLASS ${order}`).toBe(
+        "authentication_failed",
+      );
+      expect(auth, `CONCURRENT_KEEPS_AUTH_ACTIVITY ${order}`).toEqual([
+        { kind: "auth_failure", errorClass: "authentication_failed", message: text },
+      ]);
+    },
+  );
 });

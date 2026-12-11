@@ -365,6 +365,14 @@ export function createApprovalsSlice(ctx: ChatSliceContext): ApprovalsSliceSlice
           toolCalls: holder.toolCalls.map((t) => {
             if (t.id !== msg.toolUseId) return t;
             if (t.approvalKind === "google" && t.googleAnswer) {
+              // An allowing answer chosen here that never left (#5604 item 9): the host's resolution comes again
+              // marked, and the card's line says so. A denial is sent unchecked; nothing unmarks a card.
+              if (
+                msg.outcome === "granted" &&
+                msg.withheld &&
+                t.googleAnswer.choice !== "DENY_ONCE"
+              )
+                return { ...t, googleWithheld: { reason: msg.withheld.reason } };
               // A card choice reaches the host as an allow, so granted and denied both mean it was answered.
               if (msg.outcome === "granted" || msg.outcome === "denied") return t;
               const { googleAnswer: _dropped, ...rest } = t;

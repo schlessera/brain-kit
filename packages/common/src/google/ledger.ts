@@ -144,6 +144,25 @@ export function namesAKeyTwice(text: string): boolean {
 }
 
 /**
+ * A stored inverse record's one reading (#5599 items 47 and 53): the object
+ * `JSON.parse` reads, or null when it is not JSON, not an object, or names a
+ * key twice (`namesAKeyTwice`), which reads two ways. Every reader that acts on
+ * a stored record reads it so: the CLI's ledger here, the host's state
+ * procedures (`packages/ui-server/src/google/state-writes.ts`) and its undo
+ * (`packages/ui-server/src/google/undo.ts`).
+ */
+export function storedRecord(text: string): Record<string, unknown> | null {
+  let stored: unknown;
+  try {
+    stored = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (stored === null || typeof stored !== "object" || Array.isArray(stored)) return null;
+  return namesAKeyTwice(text) ? null : (stored as Record<string, unknown>);
+}
+
+/**
  * An orphaned row's settlement (#5520, #5577, #5592): the modify inverse it
  * settles to, or null for a row kept exactly as stored. `unreadable` when its
  * `inverse_json` does not parse, names a key twice (it reads two ways,
@@ -166,6 +185,57 @@ export function settledGmailInverse(
   return { inverse, unreadable: inverse === null };
 }
 
+const STANDALONE_OPERATIONS = ["gmail.modify", "gmail.draft.save"] as const;
+const STANDALONE_STATES = ["prepared", "confirmed", "unknown"] as const;
+const SET_ASIDE_REASONS = ["write_record_unreadable"] as const;
+/**
+ * One standalone write as `brain google writes` lists it (#5604 item 51): the write, its state, and why and when the
+ * next write's settlement set it aside (`settleInterruptedStandalone`), its record unreadable and kept as stored.
+ * `readable` is false when its record does not read one way (`storedRecord`), or it stores an operation, state, cause
+ * or time this ledger never writes, or an id or account that is not text; each such value is null. Ids, the account
+ * and times only: nothing of the record itself.
+ */
+export interface GoogleStandaloneWrite {
+  id: string | null;
+  operation: (typeof STANDALONE_OPERATIONS)[number] | null;
+  account_identity: string | null;
+  state: (typeof STANDALONE_STATES)[number] | null;
+  created_at: number | null;
+  expires_at: number | null;
+  set_aside: { reason: (typeof SET_ASIDE_REASONS)[number]; at: number } | null;
+  readable: boolean;
+}
+
+/** A stored row as the listing reads it, never refusing one (#5604 item 51). */
+function listedWrite(row: Record<string, unknown>): GoogleStandaloneWrite {
+  const text = (value: unknown) => (typeof value === "string" ? value : null);
+  const time = (value: unknown) => (Number.isSafeInteger(value) ? (value as number) : null);
+  const oneOf = <T extends string>(values: readonly T[], value: unknown): T | null =>
+    (values as readonly unknown[]).includes(value) ? (value as T) : null;
+  const reason = oneOf(SET_ASIDE_REASONS, row.set_aside_reason),
+    at = time(row.set_aside_at);
+  // A store made before the cause has no such columns: nothing was set aside there.
+  const unmarked = (row.set_aside_reason ?? null) === null && (row.set_aside_at ?? null) === null;
+  const write = {
+    id: text(row.id),
+    operation: oneOf(STANDALONE_OPERATIONS, row.operation),
+    account_identity: text(row.account_identity),
+    state: oneOf(STANDALONE_STATES, row.state),
+    created_at: time(row.created_at),
+    expires_at: time(row.expires_at),
+    set_aside: reason !== null && at !== null ? { reason, at } : null,
+  };
+  const record = text(row.inverse_json);
+  return {
+    ...write,
+    readable:
+      Object.entries(write).every(([field, value]) => field === "set_aside" || value !== null) &&
+      (unmarked || write.set_aside !== null) &&
+      record !== null &&
+      storedRecord(record) !== null,
+  };
+}
+
 export interface GoogleLedger {
   /** Account-wide replay protection. Pending means the send may have happened. */
   sentDigest(account: string, digest: string): "pending" | "sent" | null;
@@ -182,6 +252,10 @@ export interface GoogleLedger {
    * answered with, unverified (`verified: false`), as a known target that never executes (#4213).
    * Settling a dispatched write (`confirmed`, `unknown`) throws when the ledger or its row is missing, so its
    * caller never answers as if the undo were recorded; withdrawing one that never dispatched needs neither.
+   * Every settlement that keeps, derives from or replaces the stored record, one with a supplied `inverse`
+   * included, throws too when that record reads two ways (it names a key twice, `namesAKeyTwice`) or none
+   * (`storedRecord`, #5599 items 47 and 50): it is left prepared, as stored, never executable, until the next run's
+   * `settleInterruptedStandalone` sets it aside.
    */
   settleStandalone(
     id: string,
@@ -190,17 +264,22 @@ export interface GoogleLedger {
     inverse?: Record<string, unknown>,
   ): void;
   /**
-   * The state a standalone inverse has now, read back after its settlement failed (#5604): the settlement can
-   * commit before the ledger fails to close. Null when there is no such row or no ledger. A confirmed record is
+   * The state a standalone inverse has now, read back after its settlement failed (#5604): a failure to close the
+   * ledger no longer fails a settlement that committed (#5604 item 34), so it checks a settlement whose own failure
+   * may still have committed. Null when there is no such row or no ledger. A confirmed record is
    * this write's only when it keeps this write's own `result`, a draft's id and fingerprint, or none for a modify:
    * any other reads `unknown`, never `confirmed`, as the host's read-back does (`inverseState`,
-   * `packages/ui-server/src/google/state-writes.ts`).
+   * `packages/ui-server/src/google/state-writes.ts`), and so does a confirmed record that reads two ways (it names
+   * a key twice, `namesAKeyTwice`) or none, whatever result it keeps (#5599 item 47).
    */
   standaloneState(
     id: string,
     result?: { id: string; fingerprint: string },
   ): "prepared" | "confirmed" | "unknown" | null;
-  /** A prepared modify's call Google confirmed: recorded before the next call goes (#5520). */
+  /**
+   * A prepared modify's call Google confirmed: recorded before the next call goes (#5520). A record that reads two
+   * ways (it names a key twice, `namesAKeyTwice`) or none records nothing, stays as stored, and throws (#5599 item 47).
+   */
   recordStandaloneChange(id: string, messageId: string): void;
   /**
    * Under the write lock and before the write that holds it prepares its own
@@ -219,6 +298,12 @@ export interface GoogleLedger {
    * Returns how many settled, and the ids of the unreadable ones.
    */
   settleInterruptedStandalone(now?: number): { settled: number; unreadable: string[] };
+  /**
+   * A brain's standalone writes (#5604 item 51), oldest first: each one this ledger keeps, an unreadable row listed
+   * as unreadable, never skipped (`GoogleStandaloneWrite`). Empty when there is no ledger or no store; never creates
+   * the ledger, never changes a row.
+   */
+  standaloneWrites(brainId: string): GoogleStandaloneWrite[];
   list(brainId: string, principalId?: string): GoogleApproval[];
   approvals(scope: GoogleApprovalScope): GoogleApproval[];
   remember(
@@ -307,9 +392,29 @@ function withSetAsideColumns(db: Database): void {
 }
 
 /** Reopen per operation: deletion/replacement must never retain an unlinked approval database.
- * Reads of a missing file are empty and do not create state. Only a grant creates it. */
-export function openGoogleLedger(path: string): GoogleLedger {
+ * Reads of a missing file are empty and do not create state. Only a grant creates it.
+ * `report` is told when the ledger fails to close after an operation (#5604 item 34): an operation whose work
+ * finished, its transaction committed, answers its own result all the same, and one whose work failed throws its own
+ * failure. A report that throws is dropped. Default: a warning on stderr. */
+export function openGoogleLedger(
+  path: string,
+  report: (message: string) => void = (message) => console.warn(message),
+): GoogleLedger {
   let closed = false;
+  /** Closes `db` after its work; a failure to close is reported, never thrown (#5604 item 34). */
+  const release = (db: Database) => {
+    try {
+      db.close();
+    } catch (cause) {
+      try {
+        report(
+          `The Google ledger could not be closed after its operation (${cause instanceof Error ? cause.name : typeof cause}); the operation's own outcome stands.`,
+        );
+      } catch {
+        /* Dropped: the outcome stands either way. */
+      }
+    }
+  };
   function use<T>(create: boolean, absent: T, work: (db: Database) => T): T {
     if (closed) throw new Error("Google ledger is closed");
     if (!create && !lstatSync(path, { throwIfNoEntry: false })) return absent;
@@ -364,9 +469,11 @@ export function openGoogleLedger(path: string): GoogleLedger {
           state TEXT NOT NULL, inverse_json TEXT NOT NULL, precondition_json TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL,
           set_aside_reason TEXT, set_aside_at INTEGER, CHECK ((set_aside_reason IS NULL) = (set_aside_at IS NULL)));`);
       if (create) withSetAsideColumns(db);
+      // Work that returned has committed (its transaction, or each statement on its own): closing cannot undo it,
+      // so a failure to close never replaces its result (#5604 item 34).
       return work(db);
     } finally {
-      db.close();
+      release(db);
     }
   }
   const digestKey = (account: string, digest: string) => {
@@ -505,18 +612,22 @@ export function openGoogleLedger(path: string): GoogleLedger {
               if (row?.operation !== "gmail.modify")
                 throw new Error("Only a modify narrows its inverse");
             }
+            // Every settlement reads the stored record one way first, one that replaces it with a supplied `inverse`
+            // included (#5599 items 47 and 50): one that reads two ways, or none, is neither settled from, edited nor
+            // replaced. It stays prepared, as stored, never executable, and the next run's settlement sets it aside
+            // (`settleInterruptedStandalone`).
+            const prepared = db
+              .query<{ operation: string; inverse_json: string }, [string]>(
+                "SELECT operation,inverse_json FROM standalone_inverses WHERE id=? AND state='prepared'",
+              )
+              .get(id);
+            const record = prepared ? storedRecord(prepared.inverse_json) : null;
+            if (prepared && record === null)
+              throw new Error("Standalone inverse record is unreadable");
             // A modify whose outcome is unknown keeps the inverse of only the calls it recorded (#5520).
-            const prepared =
-              state === "unknown" && !result
-                ? db
-                    .query<{ operation: string; inverse_json: string }, [string]>(
-                      "SELECT operation,inverse_json FROM standalone_inverses WHERE id=? AND state='prepared'",
-                    )
-                    .get(id)
-                : null;
             const unknown =
-              prepared?.operation === "gmail.modify"
-                ? unknownGmailModifyInverse(JSON.parse(prepared.inverse_json))
+              state === "unknown" && !result && prepared?.operation === "gmail.modify" && record
+                ? unknownGmailModifyInverse(record)
                 : null;
             const replacement = inverse ?? unknown ?? undefined;
             // A confirmed modify drops its record of the calls; a whole or narrowed inverse is what it keeps.
@@ -555,19 +666,17 @@ export function openGoogleLedger(path: string): GoogleLedger {
         )
           return null;
         const row = db
-          .query<{ state: string; result: string | null }, [string]>(
-            "SELECT state,json_extract(inverse_json,'$.result') AS result FROM standalone_inverses WHERE id=?",
+          .query<{ state: string; inverse_json: string }, [string]>(
+            "SELECT state,inverse_json FROM standalone_inverses WHERE id=?",
           )
           .get(id);
         if (!row) return null;
         if (row.state !== "confirmed") return row.state === "prepared" ? "prepared" : "unknown";
-        if (expected === null) return row.result === null ? "confirmed" : "unknown";
-        let stored: unknown = null;
-        try {
-          stored = row.result === null ? null : JSON.parse(row.result);
-        } catch {
-          return "unknown";
-        }
+        // The whole record, read one way (#5599 item 47): one that reads two ways, or none, is no match.
+        const record = storedRecord(row.inverse_json);
+        if (record === null) return "unknown";
+        const stored = record.result ?? null;
+        if (expected === null) return stored === null ? "confirmed" : "unknown";
         return typeof stored === "object" &&
           stored !== null &&
           (stored as { id?: unknown }).id === expected.id &&
@@ -587,12 +696,12 @@ export function openGoogleLedger(path: string): GoogleLedger {
               )
               .get(id, Date.now());
             if (!row) throw new Error("Only a prepared, live modify inverse records a change");
+            // A record that reads two ways, or none, records nothing and stays as stored (#5599 item 47).
+            const record = storedRecord(row.inverse_json);
+            if (record === null) throw new Error("Standalone inverse record is unreadable");
             db.query(
               "UPDATE standalone_inverses SET inverse_json=? WHERE id=? AND state='prepared'",
-            ).run(
-              JSON.stringify(recordGmailModifyChange(JSON.parse(row.inverse_json), messageId)),
-              id,
-            );
+            ).run(JSON.stringify(recordGmailModifyChange(record, messageId)), id);
             return true;
           })
           .immediate(),
@@ -644,6 +753,24 @@ export function openGoogleLedger(path: string): GoogleLedger {
           })
           .immediate(),
       ),
+    standaloneWrites: (brainId) => {
+      key.parse(brainId);
+      return use(false, [], (db) => {
+        // A ledger that never held a standalone write lists none.
+        if (
+          !db
+            .query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='standalone_inverses'")
+            .get()
+        )
+          return [];
+        return db
+          .query<Record<string, unknown>, [string]>(
+            "SELECT * FROM standalone_inverses WHERE brain_id=? ORDER BY created_at,id",
+          )
+          .all(brainId)
+          .map(listedWrite);
+      });
+    },
     list: (brainId, principalId) => {
       key.parse(brainId);
       if (principalId !== undefined) key.parse(principalId);

@@ -157,6 +157,7 @@ export "./internal" (./src/internal.ts)
   launchMaintenanceWorkerAsync
   limitFailureMessage
   liveDescendantMounts
+  liveViewBarrierLapsed
   maintenanceGitEntry
   maintenanceLaunch
   mergeLimitReports
@@ -208,6 +209,7 @@ export "./internal" (./src/internal.ts)
   restrictedReadPaths
   retainWorkerStartupView
   rewriteWorkerRtk
+  rootBindAclPassage
   rootBindBarrier
   runMaintenanceWorker
   runMaintenanceWorkerSync

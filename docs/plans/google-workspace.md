@@ -494,7 +494,13 @@ in common; the host supplies what only it knows.
     a list #4976 later removed).
     A failure to record it withholds the result. A `structured` result records
     no safety occurrence; the call's collector obligation is discharged with
-    nothing to record. An audit line for every Google call goes to a separate
+    nothing to record. A Gmail write has provenance too (#5756): a write whose
+    request may have reached Google, or whose pre-read returned mail, marks
+    its chat as a read result does, whatever its outcome, and a failure to
+    mark it withholds the Gmail ids its answer would carry (`async function provenance`,
+    `packages/ui-server/src/google/host.ts`). The owner's undo returns nothing
+    to a model, so it records none (`createGoogleUndo`, `packages/ui-server/src/google/undo.ts`).
+    An audit line for every Google call goes to a separate
     governance event that the safety projection never reads.
 
 **Google's approval requests.** Google's servers answer a call that needs
@@ -823,7 +829,12 @@ backend or voice provider with no recorded "does not train on my data"
 confirmation for that recipient and account, an interactive owner sees a
 warning naming the recipient, and can confirm and proceed on that first call.
 An unattended result, voice included, is withheld until a confirmation exists
-(#5127). A brain write that overlaps a Google content result beyond the
+(#5127). A Gmail write passes the same gate once, before its first Google
+request, its pre-reads included, since what they return and the write's
+answer reach the model too (`GoogleWriteCallHooks`, `packages/ui-server/src/google/write-engine.ts`).
+The owner's undo passes none: nothing it reads or writes reaches a model
+(`createGoogleUndo`, `packages/ui-server/src/google/undo.ts`). A brain write
+that overlaps a Google content result beyond the
 threshold (40 normalised words in a row, §10) asks on a card that says the
 full text will be committed and pushed and that disconnect cannot remove it
 (#5126). Voice never grants it, and a turn no owner can see is refused rather
@@ -833,10 +844,13 @@ than asked.
 the outward receipts; reversible calls show Undo while the inverse is live, and
 so does an escalated draft update's receipt (#4217). Session allowances and read grants are listed on the session.
 
-**Settings.** A Google panel: the connected account and any revocation, granted
-scopes against what the policy needs, the catalog check, remembered approvals
-and training confirmations with revoke, disconnect, and policy edits through
-policy proposals.
+**Settings.** Calendar ([#4220](https://github.com/schlessera/brain-kit/issues/4220))
+extends Settings › Google, whose routes the
+[HTTP contract](../integration-contract/http.md#google-settings-additive-4218)
+describes: a policy edit for the `calendar.invite` list, proposed and reviewed
+as `gmail.send_to` is (`GooglePolicyEdit`, `packages/ui-kit/src/google/google-settings.ts`),
+and Calendar's scopes among those it compares with what the policy needs. The
+endpoint check needs nothing new: it checks each endpoint the policy turns on.
 
 ## 10. Postures, front doors and the credential boundary
 
@@ -961,6 +975,16 @@ each through the chat-deletion lifecycle unless the owner keeps it; the output
 says which chats were kept and that they still hold Google data. Notes normally
 hold L3 material and stay. A whole mail body enters a note only on the owner's
 explicit request and card approval, and it stays in git history.
+
+**The admission fence.** Once the owner confirms a disconnect, the host
+refuses every new Google call `unavailable` / `disconnected`: the model's reads
+and Gmail writes, a display read and the owner's undo alike. It cancels those
+running: a read's result is withheld, a write one of whose requests may have
+reached Google answers that it may have happened, and an undo is aborted. The
+purge waits for the calls it cancelled to end, for at most 30 seconds, and then
+goes on without one still running, whose result stays withheld
+(`fence(): Promise<void>`, `packages/ui-server/src/google/host.ts`).
+Only a connect completed after it lifts the fence.
 
 **Revocation.** When a refresh is refused because access was revoked, including
 the refresh a call's HTTP 401 with `invalid_token` sets off (§8), the account is

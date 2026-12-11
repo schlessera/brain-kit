@@ -965,6 +965,9 @@ signatures (every public export and the types it is made of)
             choice: string;
             forSession?: boolean;
         };
+        googleWithheld?: {
+            reason: string;
+        };
         googleClosed?: "answered" | "expired" | "unlisted";
         restored?: true;
         approvalTurnId?: string;

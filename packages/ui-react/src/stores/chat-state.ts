@@ -234,6 +234,13 @@ export interface ToolCall {
    */
   googleAnswer?: { choice: string; forSession?: boolean };
   /**
+   * The allowing `googleAnswer` never left (#5604 item 9): the host's
+   * resolution said the request that carried it was stopped before it
+   * reached Google, with the host's reason token. Display only; only ever
+   * added, and only to a card answered here with an allowing choice.
+   */
+  googleWithheld?: { reason: string };
+  /**
    * A Google read card the host settled without an answer from this screen
    * (#5208): answered on another one, or closed before anyone answered.
    * The choice is not known, so the card's line names none.

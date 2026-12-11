@@ -135,14 +135,17 @@ test("a refused lent web model request says why in the words a refused model req
       "The host refused this model request. ",
       "",
     );
+    // The code itself is the host's (#5612 item 58): its egress record and relay event name it, never the message.
     expect(refusals, `WEB_MODEL_REFUSAL_SAYS_WHY ${reason}`).toEqual([
       {
         code: "policy_denied",
         message: `The host refused the web search's model request. ${sentence}`,
+        reason,
       },
       {
         code: "policy_denied",
         message: `The host refused the web search's model request. ${sentence}`,
+        reason,
       },
     ]);
     expect(sentence.includes(reason), `WEB_MODEL_REFUSAL_NAMES_NO_CODE ${reason}`).toBe(false);
@@ -151,9 +154,9 @@ test("a refused lent web model request says why in the words a refused model req
 
 // #5612 item 46: the lent web model's admission takes the turn's own check, so its refusal waits for its audit line
 // at most the same 30 seconds, and no longer than the turn, and is still answered in the refusal's reviewed words.
-// Part C1's review F2: its request's own signal and an unsettled flag are not handed to that check yet, so the wait
-// does not end with the request, and its relay's event carries no recording; the host's log alone reports it.
-test("a lent web model's refusal at admission whose audit line never settles is answered at 30 seconds, or when its turn ends (#5612 item 46)", async () => {
+// #5612 item 53: its request's own signal ends that wait too, and one answered first is reported through `unsettled`,
+// which its relay's refusal event carries, as well as in the host's log.
+test("a lent web model's refusal at admission whose audit line never settles is answered at 30 seconds, or when its turn or its request ends (#5612 items 46 and 53)", async () => {
   // The product's timing the contract promises, as a literal (part C1's review F4).
   const clock = refusalRecordClock(30_000);
   cleanups.push(() => clock.restore());
@@ -175,7 +178,8 @@ test("a lent web model's refusal at admission whose audit line never settles is 
     },
   });
   /** A lent web model request of a turn ending with `turnEnds`, as the broker's route admits it. */
-  const lent = async (turnEnds: AbortSignal) => {
+  const lent = async (turnEnds: AbortSignal, request = new AbortController().signal) => {
+    let unsettled = 0;
     const turn = {
       turnId: "t-voyage",
       principalId: "p-penelope",
@@ -201,9 +205,9 @@ test("a lent web model's refusal at admission whose audit line never settles is 
         call: { tool: string },
         _signal: AbortSignal,
         _live: () => boolean,
-        authority: { inference(): Promise<unknown> },
+        authority: { inference(signal?: AbortSignal, unsettled?: () => void): Promise<unknown> },
       ) => {
-        inference = authority.inference();
+        inference = authority.inference(request, () => unsettled++);
         return { ok: true, tool: call.tool, text: "" };
       },
     } as unknown as WebBroker;
@@ -229,7 +233,7 @@ test("a lent web model's refusal at admission whose audit line never settles is 
     void inference!.then(() => {
       answered = true;
     });
-    return { inference: inference!, answered: () => answered };
+    return { inference: inference!, answered: () => answered, unsettled: () => unsettled };
   };
   const answeredWithin = (answered: () => boolean) =>
     until(answered, "the refusal answered").then(
@@ -259,9 +263,23 @@ test("a lent web model's refusal at admission whose audit line never settles is 
   turnEnds.abort();
   expect(await answeredWithin(second.answered), "WEB_MODEL_REFUSAL_ENDS_WITH_ITS_TURN").toBe(true);
   expect(clock.live, "WEB_MODEL_ENDED_WAIT_CLEARS_ITS_BOUND").toBe(0);
-  // Each refusal answered first is reported in the host's log.
+  // Its own request's end ends the wait too, while its turn runs on (#5612 item 53).
+  const request = new AbortController();
+  const third = await lent(new AbortController().signal, request.signal);
+  await turnOfLoop();
+  expect(third.answered(), "WEB_MODEL_REFUSAL_WAITS_UNTIL_ITS_REQUEST_ENDS").toBe(false);
+  request.abort();
+  expect(await answeredWithin(third.answered), "WEB_MODEL_REFUSAL_ENDS_WITH_ITS_REQUEST").toBe(
+    true,
+  );
+  expect(clock.live, "WEB_MODEL_REQUEST_ENDED_WAIT_CLEARS_ITS_BOUND").toBe(0);
+  // Each refusal answered first is reported to its caller, for its relay's event, and in the host's log.
+  expect(
+    [first.unsettled(), second.unsettled(), third.unsettled()],
+    "WEB_MODEL_UNSETTLED_REPORTED_TO_ITS_RELAY",
+  ).toEqual([1, 1, 1]);
   expect(
     reports.filter((message) => message.includes("before its Google audit line")),
     "WEB_MODEL_UNSETTLED_LOGGED",
-  ).toHaveLength(2);
+  ).toHaveLength(3);
 });

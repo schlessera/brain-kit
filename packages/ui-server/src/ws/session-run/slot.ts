@@ -1,9 +1,12 @@
+import { GOOGLE_CHAT_RUN_ERROR_REASON } from "../../activity/google-spans.js";
 import { createTurnLifecycle } from "../../activity/turn-lifecycle.js";
+import { chatHoldsGoogleData } from "../bridge-capabilities/turn-error.js";
 import type { WsHost } from "../host.js";
 import type { resolveTurnTarget } from "../routing.js";
 import type { QueuedFollowUp, RunningTurn, StartingSession } from "../turns.js";
 import { REVOKED_REASON } from "../turns.js";
 import type { RunSessionInput, SessionSlot, TurnLifecycle } from "./types.js";
+import { googleChatFailureReason } from "./outcome.js";
 import { bindTurnRequest, releaseRevokedRequest, takeNextRequest } from "./turn-state.js";
 
 /** Why a follow-up leaves when its session's slot ends without running it (#1002). */
@@ -26,6 +29,12 @@ export function beginSlotStart(host: WsHost, initial: RunSessionInput): Starting
 /**
  * Routing failed before a turn was minted: report it with only the session
  * identity the client asked for, and settle everything queued behind it.
+ *
+ * Routing reads the backend (the session's backend and its profiles), so the
+ * failure's text can be the backend's. In a chat that holds Google data the
+ * host's own records keep only its code (the host log), its class from the
+ * host's fixed list (the work receipts) or the fixed reason (Activity), never
+ * its text, as a failed turn's do (#5612 item 51). The clients are still told.
  */
 export function reportRoutingFailure(
   host: WsHost,
@@ -35,12 +44,20 @@ export function reportRoutingFailure(
   initialLifecycle: TurnLifecycle | undefined,
 ): void {
   const message = err instanceof Error ? err.message : String(err);
-  initialLifecycle?.finish("error", message);
-  host.reportTurnFailed("BACKEND_ERROR", { sessionId: initial.sessionId }, message);
-  initial.work?.settle("error", { reason: message });
+  const googleChat = chatHoldsGoogleData(host, initial.sessionId);
+  const settlement = googleChat
+    ? { reason: googleChatFailureReason(err), googleChat: true }
+    : { reason: message };
+  initialLifecycle?.finish("error", googleChat ? GOOGLE_CHAT_RUN_ERROR_REASON : message);
+  host.reportTurnFailed(
+    "BACKEND_ERROR",
+    { sessionId: initial.sessionId },
+    googleChat ? undefined : message,
+  );
+  initial.work?.settle("error", settlement);
   // Messages queued behind this start have no runner now: settle their
   // work and release their leases instead of stranding them.
-  for (const entry of starting.queue) entry.work?.settle("error", { reason: message });
+  for (const entry of starting.queue) entry.work?.settle("error", settlement);
   if (initial.sessionId) host.coordinator.dropStartingQueue(initial.sessionId, starting, message);
   else for (const entry of starting.queue.splice(0)) entry.releaseAuthorization();
   host.sendToClients({

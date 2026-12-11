@@ -313,13 +313,31 @@ const GOOGLE_CONFIRMATIONS_AUDITED = 26;
 type ConfirmationAudit = NonNullable<GoogleCallAudit["confirmations"]>[number];
 
 /**
+ * A confirmation's Allow once that never left (#5599 item 49): one rule with an approval's answer (#5576), so it keeps
+ * the `answeredBy` that chose it (`card`, or `undo` for the owner's Undo click), with `withheld: true`, no choice, and
+ * why.
+ */
+export function withholdConfirmation(
+  item: ConfirmationAudit,
+  answeredBy: "card" | "undo",
+  failure: GoogleError,
+): void {
+  item.answeredBy = answeredBy;
+  item.choice = null;
+  item.reason = failure.reason ?? failure.code;
+  item.withheld = true;
+}
+
+/**
  * Google's confirmation of one call's dispatched writes (#4211 scope 6). Allow
  * once goes only for this call's own approved, unedited card, and only when
  * the live re-check passes again immediately before the answer is sent. Every
  * request is kept with the call's audit as metadata (never Google's text),
  * and its answer is recorded where it is decided to go: `answeredBy: "card"`
- * only once `answer` passed; otherwise `none`, with why it was declined,
- * withheld, or never sent (the call's own failure before the answer left).
+ * only once `answer` passed; `none`, with why, when it was declined. An Allow
+ * once decided and never sent (its last check refused it, or the call failed
+ * before it left) is withheld (#5599 item 49): `card`, `withheld: true`, no
+ * choice, and why, the rule an approval's answer follows (#5576).
  */
 export function googleWriteConfirmations(options: {
   /** How the call was admitted and the owner's answer on its own card. */
@@ -373,7 +391,7 @@ export function googleWriteConfirmations(options: {
         );
       const failure = options.current();
       if (failure) {
-        item.reason = failure.reason;
+        withholdConfirmation(item, "card", failure);
         return failure;
       }
       item.answeredBy = "card";
@@ -383,11 +401,11 @@ export function googleWriteConfirmations(options: {
     unanswered: (request) => {
       entry(request).reason = request.reason;
     },
-    // An allowed answer that failed before it left keeps the failure's reason; nothing was sent.
+    // An allowed answer that failed before it left is withheld with the failure's reason; nothing was sent.
     unsent: (failure) => {
       const item = pending;
       pending = null;
-      if (item) item.reason = failure.reason ?? failure.code;
+      if (item) withholdConfirmation(item, "card", failure);
     },
   };
 }
@@ -1363,11 +1381,12 @@ export function createGoogleWriteEngine(
           const draftId =
             result.operation === "gmail.draft.save" ? result.result.draft_id : undefined;
           const changed = result.operation === "gmail.modify" ? result.result.message_ids : [];
+          // A draft's record confirmed with another result leaves `confirmed` too (#5604 item 35); only its own stays.
           await cleanup(
             "Google inverse unknown marking",
             unlessFenced(() =>
               draftId
-                ? options.state.markInverseUnverified(sessionId, id, draftId)
+                ? options.state.markInverseUnverified(sessionId, id, draftId, outcome.inverseResult)
                 : options.state.markInverseUnknown(sessionId, id, changed),
             ),
           );

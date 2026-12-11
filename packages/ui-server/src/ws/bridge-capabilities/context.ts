@@ -30,8 +30,7 @@ import { createEffectiveSafety } from "../../governance/effective-safety.js";
  * `recorded` its audit line, which never rejects, for the caller that answers the refusal to wait for (#5612 item 22).
  * A refusal at `admit` waits for its own line, at most a bound and no longer than `signal` (the request) or the turn;
  * one answered before its line settled calls `unsettled` (#5612 item 46). The model lent to pi's web search passes
- * neither yet (part C1's review F2): its wait ends at the bound or with the turn, and only the host's log reports one
- * answered first.
+ * both for each of its requests (#5612 item 53).
  */
 export interface GoogleInferenceGate {
   admit(signal?: AbortSignal, unsettled?: () => void): Promise<string | null>;

@@ -7,11 +7,14 @@
  *   policy file the controls edit. Nothing here contacts Google for it, and
  *   no field carries a token, a secret or mail.
  * - **The endpoint check** lists each turned-on endpoint's tool catalog once
- *   (`tools/list` through a fresh `createGoogleMcpClient`, whose memory-only
- *   catalog is then dropped), never a mail read and never a tool call. An
- *   endpoint the policy names twice is checked once. An endpoint that answered
- *   also names the allow-listed tools its catalog lacks (`missingTools`,
- *   #5599 item 33), which the host can no longer call. One check runs at a
+ *   (`tools/list`, every page, through `checkGoogleMcpCatalog`, as `brain
+ *   google status --catalog` does, which keeps nothing), never a mail read and
+ *   never a tool call. An endpoint the policy names twice is checked once. An
+ *   endpoint that answered also names the allow-listed tools its catalog lacks
+ *   (`missingTools`, #5599 item 33), which the host can no longer call, and of
+ *   those the ones it lists in a shape the host does not accept: their input
+ *   no longer takes what Brain sends (`incompatibleTools`, #5604 item 39).
+ *   Live tools the allow-list does not name are not reported. One check runs at a
  *   time per host: a check asked for while one runs joins it and gets its
  *   answer. It runs only while the host's credential is available, so a
  *   restricted or disconnected account sends nothing, and only as one of the
@@ -40,8 +43,9 @@ import {
   type GooglePolicy,
 } from "@schlessera/brain-common/internal/google-operations";
 import {
-  createGoogleMcpClient,
+  checkGoogleMcpCatalog,
   GOOGLE_MCP_ENDPOINTS,
+  mcpAllowedTools,
   type McpFetch,
   type McpServer,
 } from "@schlessera/brain-common/internal/google-mcp";
@@ -240,6 +244,8 @@ type EndpointSeen = {
   reason: string | null;
   /** The allow-listed tools an answered catalog lacks; null when no catalog was listed. */
   missingTools: string[] | null;
+  /** Of those, the ones it lists in a shape the host does not accept (#5604 item 39); null when no catalog was listed. */
+  incompatibleTools: string[] | null;
   at: string;
 };
 
@@ -265,6 +271,7 @@ export function createGoogleEndpointCheck(options: GoogleEndpointCheckOptions) {
         state: seen?.state ?? "unchecked",
         reason: seen?.reason ?? null,
         missingTools: seen?.missingTools ? [...seen.missingTools] : null,
+        incompatibleTools: seen?.incompatibleTools ? [...seen.incompatibleTools] : null,
         checkedAt: seen?.at ?? null,
       };
     });
@@ -288,24 +295,47 @@ export function createGoogleEndpointCheck(options: GoogleEndpointCheckOptions) {
       for (const service of services) {
         // The caller's authority is current when a request starts and again when it leaves (review F3).
         if (!authorized()) return { refused: "not_authorized" };
-        // A fresh client per check, so its catalog is listed now; it is dropped with the client.
-        const client = createGoogleMcpClient({
-          account,
-          server: service,
-          ...(options.fetch ? { fetch: options.fetch } : {}),
-          ...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}),
-          accessToken: (tokenSignal) => options.credential.accessToken(tokenSignal, account),
-          onInvalidToken: (tokenSignal) => options.credential.onInvalidToken(tokenSignal, account),
-          admitRequest: () => (authorized() ? null : "not_authorized"),
-        });
         let outcome: Omit<EndpointSeen, "at">;
         try {
-          const listed = await client.start(stop);
-          outcome = listed.ok
-            ? { state: "answered", reason: null, missingTools: [...listed.value.missing] }
-            : { ...endpointFailure(listed.error), missingTools: null };
+          // The catalog is listed now, as a call's discovery reads it, and compared with the allow-list; nothing is kept.
+          const listed = await checkGoogleMcpCatalog(
+            {
+              // One of the account's read slots, as the client's discovery took before (review F2).
+              account,
+              server: service,
+              ...(options.fetch ? { fetch: options.fetch } : {}),
+              ...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}),
+              accessToken: (tokenSignal) => options.credential.accessToken(tokenSignal, account),
+              onInvalidToken: (tokenSignal) =>
+                options.credential.onInvalidToken(tokenSignal, account),
+              admitRequest: () => (authorized() ? null : "not_authorized"),
+            },
+            stop,
+          );
+          if (listed.ok) {
+            // Every tool the host can no longer call, in allow-list order, as before; the changed ones are named too.
+            const changed = new Set(listed.value.incompatible),
+              lacking = new Set([...listed.value.missing, ...changed]);
+            const order = mcpAllowedTools(service);
+            outcome = {
+              state: "answered",
+              reason: null,
+              missingTools: order.filter((tool) => lacking.has(tool)),
+              incompatibleTools: order.filter((tool) => changed.has(tool)),
+            };
+          } else
+            outcome = {
+              ...endpointFailure(listed.error),
+              missingTools: null,
+              incompatibleTools: null,
+            };
         } catch {
-          outcome = { state: "not_answered", reason: "unexpected", missingTools: null };
+          outcome = {
+            state: "not_answered",
+            reason: "unexpected",
+            missingTools: null,
+            incompatibleTools: null,
+          };
         }
         seen.set(service, { ...outcome, at: new Date(now()).toISOString() });
       }

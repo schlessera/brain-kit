@@ -5,8 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createUiDb } from "../src/db/client.js";
 import { openSqliteWriter } from "../src/db/write-worker.js";
+import type { GoogleReadAnswered } from "@schlessera/brain-ui-sdk/tool-contracts";
 import {
   createGoogleStateWrites,
+  isDraftSendLocked,
   type GoogleDecisionEvent,
   type GoogleInversePrepared,
 } from "../src/google/state-writes.js";
@@ -19,6 +21,7 @@ import {
 } from "../src/google/host-lease.js";
 import { createGoogleReadGrants } from "../src/google/read-grants.js";
 import { initializeGoogleWrites } from "../src/google/startup.js";
+import { until } from "../../../tests/helpers/until";
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -322,6 +325,7 @@ test("google modify inverse records each changed message in call order, settles 
   // what it recorded and gains no id Google never answered with (#5577).
   expect(await state.settleInterruptedInversesAtHostStart(), "MODIFY_SETTLED_COUNT").toEqual({
     settled: 3,
+    settledUndos: 0,
     unreadable: [],
     unreadableUndos: [],
   });
@@ -345,6 +349,7 @@ test("google modify inverse records each changed message in call order, settles 
   // Settling again changes nothing, and a settled row records no further change.
   expect(await state.settleInterruptedInversesAtHostStart(), "MODIFY_SETTLE_IDEMPOTENT").toEqual({
     settled: 0,
+    settledUndos: 0,
     unreadable: [],
     unreadableUndos: [],
   });
@@ -378,19 +383,44 @@ test("google modify inverse records each changed message in call order, settles 
 // ------------------------------------------------------------------ #5604: the host instance lease
 
 const DAY = 86_400_000;
-/** The rows host start settles or drops, by name: each inverse's state, and the send locks, allowances and grants left. */
+/**
+ * The rows host start settles or drops, by name: each inverse's state, and the send locks, allowances, grants and
+ * pending read answers left.
+ */
 type HostRows = {
   inverses: Record<string, string>;
   locks: string[];
   allowances: string[];
   grants: string[];
+  answers: string[];
 };
+
+/** A read answer the host recorded and the owner has not chosen yet (#5388): pending, never shown. */
+const pendingAnswer = (id: string, at: number): GoogleReadAnswered => ({
+  id,
+  sessionId: "ithaca",
+  turnId: "turn",
+  at,
+  operation: "gmail.search",
+  tool: "search_threads",
+  choice: "ALLOW_ONCE",
+  answeredBy: { kind: "grant", id: "grant-loom" },
+  approval: {
+    request: "read",
+    operation: "gmail.search",
+    tool: "search_threads",
+    arguments: { query: "from:penelope" },
+    choices: ["ALLOW_ONCE"],
+    message: "Penelope waits at the loom",
+    sessionGrant: false,
+  },
+});
 
 /**
  * One database that hosts share (#5604), on a clock the test sets. `work` leaves the live state one host's own work
- * holds, as that host writes it: a prepared write, an undo running, a send lock, a session allowance and a read grant
- * (a null epoch: written before the lease). `start` is one host's start as the app runs it, its renewals and prunes
- * on a scheduler the test fires.
+ * holds, as that host writes it: a prepared write, an undo running, a send lock, a session allowance, a read grant
+ * and a read answer waiting to be chosen (a null epoch: written before the lease). `start` is one host's start as the
+ * app runs it, its renewals and prunes on a scheduler the test fires.
  */
 function sharedDatabase() {
   const f = fixture();
@@ -401,6 +431,9 @@ function sharedDatabase() {
   let drafts = 0;
   const work = async (epoch: string | null) => {
     const tag = epoch ?? "unleased";
+    await createGoogleReadGrants(f.db, f.writer, undefined, {
+      ...(epoch ? { hostEpoch: epoch } : {}),
+    }).recordAnswer(pendingAnswer(`answer-${tag}`, f.now));
     const state = createGoogleStateWrites(f.db, f.writer, epoch ?? undefined);
     const commit = (inverseId: string) =>
       state.commitGoogleDecision(
@@ -450,12 +483,12 @@ function sharedDatabase() {
       () => allowances.clearOldEpochs(epoch, host.clock),
       {
         ...(leased ? { lease: createGoogleHostLease(f.db, epoch, f.writer) } : {}),
+        // As the app does: stopped hosts' read grants and pending answers go once the lease is held (#5604 item 29).
+        clearOldReads: () => readGrants.clearOldEpochs(epoch, host.clock),
         now: () => host.clock,
         every,
       },
     );
-    // The app clears old read grants once its Google writes have started.
-    await readGrants.clearOldEpochs(epoch, host.clock);
     cleanups.unshift(() => startup.close());
     /** Fires this host's lease renewal now, and waits for it. */
     const renew = async () => {
@@ -487,17 +520,33 @@ function sharedDatabase() {
     grants: (
       f.db.query("SELECT id FROM google_read_grants ORDER BY id").all() as { id: string }[]
     ).map((row) => row.id),
+    answers: (
+      f.db.query("SELECT id FROM google_read_answers WHERE selected=0 ORDER BY id").all() as {
+        id: string;
+      }[]
+    ).map((row) => row.id),
   });
-  /** Whether each of a host's five rows is still as its work left it. */
+  /** Whether each of a host's six rows is still as its work left it. */
   const held = (tag: string, now = rows()) => ({
     prepared: now.inverses[`prepared-${tag}`] === "prepared",
     undoing: now.inverses[`undoing-${tag}`] === "undoing",
     lock: now.locks.includes(`card-${tag}`),
     allowance: now.allowances.includes(`allowance-${tag}`),
     grant: now.grants.includes(`grant-${tag}`),
+    answer: now.answers.includes(`answer-${tag}`),
   });
-  return { f, host, log, work, start, rows, held };
+  return { f, host, log, work, start, rows, held, allowances, readGrants };
 }
+
+/** Nothing of a host's work is left as it was. */
+const GONE = {
+  prepared: false,
+  undoing: false,
+  lock: false,
+  allowance: false,
+  grant: false,
+  answer: false,
+};
 
 test("two hosts on one database: the second host's start settles, deletes or drops none of the first host's live state, and settles the state of a host whose lease lapsed (#5604)", async () => {
   const { f, host, work, start, rows, held } = sharedDatabase();
@@ -519,6 +568,8 @@ test("two hosts on one database: the second host's start settles, deletes or dro
   expect(held("ithaca", after).lock, "SECOND_START_KEEPS_LIVE_SEND_LOCK").toBe(true);
   expect(held("ithaca", after).allowance, "SECOND_START_KEEPS_LIVE_ALLOWANCE").toBe(true);
   expect(held("ithaca", after).grant, "SECOND_START_KEEPS_LIVE_READ_GRANT").toBe(true);
+  // A read the first host asked about is still waiting for its answer (#5604 item 29).
+  expect(held("ithaca", after).answer, "SECOND_START_KEEPS_LIVE_PENDING_ANSWER").toBe(true);
   expect(after.inverses["prepared-troy"], "SECOND_START_SETTLES_LAPSED_PREPARED_INVERSE").toBe(
     "unknown",
   );
@@ -529,6 +580,7 @@ test("two hosts on one database: the second host's start settles, deletes or dro
   expect(held("troy", after).lock, "SECOND_START_DELETES_LAPSED_SEND_LOCK").toBe(false);
   expect(held("troy", after).allowance, "SECOND_START_DROPS_LAPSED_ALLOWANCE").toBe(false);
   expect(held("troy", after).grant, "SECOND_START_DROPS_LAPSED_READ_GRANT").toBe(false);
+  expect(held("troy", after).answer, "SECOND_START_DELETES_LAPSED_PENDING_ANSWER").toBe(false);
   // The upgrade's one-time residual: a row with no host is settled or dropped as before the lease.
   expect(
     [
@@ -537,17 +589,20 @@ test("two hosts on one database: the second host's start settles, deletes or dro
       held("unleased", after),
     ],
     "SECOND_START_SETTLES_UNLEASED_ROWS",
-  ).toEqual([
-    "unknown",
-    "confirmed",
-    { prepared: false, undoing: false, lock: false, allowance: false, grant: false },
-  ]);
+  ).toEqual(["unknown", "confirmed", GONE]);
 });
 
 test("a host's lease lives until exactly its expiry, its renewal extends it, and a clean shutdown expires it at once (#5604)", async () => {
   const { host, work, start, held } = sharedDatabase();
   const T = host.clock;
-  const live = { prepared: true, undoing: true, lock: true, allowance: true, grant: true };
+  const live = {
+    prepared: true,
+    undoing: true,
+    lock: true,
+    allowance: true,
+    grant: true,
+    answer: true,
+  };
   const ithaca = await start("ithaca");
   await work("ithaca");
   const quiet = await start("ogygia");
@@ -560,25 +615,13 @@ test("a host's lease lives until exactly its expiry, its renewal extends it, and
   // At its expiry exactly; a start's own lease would remove the lapsed row first, so this one runs without one.
   host.clock = T + GOOGLE_HOST_LEASE_TTL_MS;
   await start("probe-at-expiry", { leased: false });
-  expect(held("ogygia"), "LEASE_LAPSES_AT_EXPIRY").toEqual({
-    prepared: false,
-    undoing: false,
-    lock: false,
-    allowance: false,
-    grant: false,
-  });
+  expect(held("ogygia"), "LEASE_LAPSES_AT_EXPIRY").toEqual(GONE);
   expect(held("ithaca"), "LEASE_RENEWAL_EXTENDS_IT").toEqual(live);
   expect(quiet.startup.ready(), "UNRENEWED_HOST_STILL_RUNS").toBe(true);
   // A clean shutdown: the next start, at the same moment, settles what the host left.
   await ithaca.startup.close();
   await start("probe-after-release");
-  expect(held("ithaca"), "LEASE_RELEASED_AT_SHUTDOWN").toEqual({
-    prepared: false,
-    undoing: false,
-    lock: false,
-    allowance: false,
-    grant: false,
-  });
+  expect(held("ithaca"), "LEASE_RELEASED_AT_SHUTDOWN").toEqual(GONE);
 });
 
 test("a host says when its lease had lapsed before a renewal, or could not be renewed or released, and keeps running (#5604)", async () => {
@@ -611,6 +654,181 @@ test("a host says when its lease had lapsed before a renewal, or could not be re
     log.filter((line) => line.includes("lease could not be released")),
     "LEASE_RELEASE_FAILURE_LOGGED",
   ).toHaveLength(1);
+});
+
+test("host start removes stopped hosts' read grants and pending read answers only once it holds its lease, and a failure there restricts nothing (#5604 item 29)", async () => {
+  const { f, host, log } = sharedDatabase();
+  const steps: string[] = [];
+  const lease = createGoogleHostLease(f.db, "ithaca", f.writer);
+  let leaseDown = true;
+  const startup = await initializeGoogleWrites(
+    createGoogleStateWrites(f.db, f.writer, "ithaca"),
+    (message) => log.push(message),
+    async () => {},
+    {
+      lease: {
+        ...lease,
+        acquire: async (now: number) => {
+          if (leaseDown) throw new Error("injected lease failure");
+          await lease.acquire(now);
+          steps.push("lease");
+        },
+      },
+      clearOldReads: async () => {
+        steps.push("reads");
+      },
+      now: () => host.clock,
+      every: () => () => {},
+    },
+  );
+  cleanups.unshift(() => startup.close());
+  expect(steps, "READ_CLEANUP_WAITS_FOR_LEASE").toEqual([]);
+  leaseDown = false;
+  // Start-up's own retry, after its one-second backoff.
+  await until(() => startup.ready(), "READ_CLEANUP_RETRY_READY: start-up never retried", 10_000);
+  expect(steps, "READ_CLEANUP_ONCE_LEASED").toEqual(["lease", "reads"]);
+  // What it removes is never used or shown, so a failure is logged and Google writes still start.
+  const failing = await initializeGoogleWrites(
+    createGoogleStateWrites(f.db, f.writer, "aeaea"),
+    (message) => log.push(message),
+    async () => {},
+    {
+      lease: createGoogleHostLease(f.db, "aeaea", f.writer),
+      clearOldReads: async () => {
+        throw new Error("injected read cleanup failure");
+      },
+      now: () => host.clock,
+      every: () => () => {},
+    },
+  );
+  cleanups.unshift(() => failing.close());
+  expect(failing.ready(), "READ_CLEANUP_FAILURE_RESTRICTS_NOTHING").toBe(true);
+  expect(
+    log.filter((line) => line.includes("pending read answers")),
+    "READ_CLEANUP_FAILURE_LOGGED",
+  ).toHaveLength(1);
+});
+
+/** Another host's check of its own authority, as its writes and reads run it: same brain, policy and account. */
+const aeaeaCheck = (now: number) => ({
+  sessionId: "ithaca",
+  principalId: "odysseus",
+  brainId: "brain",
+  accountIdentity: "resolved-ithaca",
+  hostEpoch: "aeaea",
+  policyHash: "policy",
+  now,
+  authorized: true,
+});
+
+test("a running host's own check keeps another live host's session allowances, and drops them once that host's lease lapsed (#5604 item 30)", async () => {
+  const { host, work, start, held, allowances } = sharedDatabase();
+  await start("ithaca");
+  await work("ithaca");
+  await allowances.reconcile({ ...aeaeaCheck(host.clock), tainted: true });
+  expect(held("ithaca").allowance, "RUNNING_CHECK_KEEPS_LIVE_HOSTS_ALLOWANCE").toBe(true);
+  // What this host's check finds wrong with its own authority is ithaca's to find for its own.
+  await allowances.reconcile({
+    ...aeaeaCheck(host.clock),
+    policyHash: "newer-policy",
+    tainted: false,
+    authorized: false,
+  });
+  expect(held("ithaca").allowance, "OWN_CHECK_LEAVES_LIVE_HOSTS_ALLOWANCE").toBe(true);
+  // Ithaca stopped without a clean shutdown: once its lease ran out, the next check drops them.
+  host.clock += GOOGLE_HOST_LEASE_TTL_MS;
+  await allowances.reconcile({ ...aeaeaCheck(host.clock), tainted: true });
+  expect(held("ithaca").allowance, "RUNNING_CHECK_DROPS_LAPSED_HOSTS_ALLOWANCE").toBe(false);
+});
+
+test("a running host's own check keeps another live host's read grants, a reservation's check too, and drops them once that host's lease lapsed (#5604 item 30)", async () => {
+  const { host, work, start, held, readGrants } = sharedDatabase();
+  await start("ithaca");
+  await work("ithaca");
+  // A reservation checks first; this host has no grant of its own, so it finds none.
+  expect(
+    await readGrants.reserve(aeaeaCheck(host.clock), "gmail.search"),
+    "OTHER_HOST_RESERVES_NOTHING",
+  ).toBeNull();
+  expect(held("ithaca").grant, "RUNNING_RESERVE_KEEPS_LIVE_HOSTS_READ_GRANT").toBe(true);
+  await readGrants.reconcile(aeaeaCheck(host.clock));
+  expect(held("ithaca").grant, "RUNNING_CHECK_KEEPS_LIVE_HOSTS_READ_GRANT").toBe(true);
+  await readGrants.reconcile({
+    ...aeaeaCheck(host.clock),
+    policyHash: "newer-policy",
+    accountIdentity: "resolved-aeaea",
+    authorized: false,
+  });
+  expect(held("ithaca").grant, "OWN_CHECK_LEAVES_LIVE_HOSTS_READ_GRANT").toBe(true);
+  host.clock += GOOGLE_HOST_LEASE_TTL_MS;
+  await readGrants.reconcile(aeaeaCheck(host.clock));
+  expect(held("ithaca").grant, "RUNNING_CHECK_DROPS_LAPSED_HOSTS_READ_GRANT").toBe(false);
+});
+
+test("a send lock whose host holds a live lease holds its draft against another host's send card; a lapsed host's lock is replaced (#5604 item 31)", async () => {
+  const { f } = sharedDatabase();
+  const ithaca = createGoogleHostLease(f.db, "ithaca", f.writer);
+  await ithaca.acquire(Date.now());
+  const locks = () =>
+    f.db.query("SELECT card_id, host_epoch FROM google_send_locks ORDER BY card_id").all();
+  expect(
+    await f.state.acquireSendLock({ ...f.lock, hostEpoch: "ithaca" }),
+    "LIVE_HOST_TAKES_SEND_LOCK",
+  ).toBe("acquired");
+  const aeaea = { ...f.lock, sessionId: "aeaea", cardId: "card-aeaea", hostEpoch: "aeaea" };
+  expect(
+    await f.state.acquireSendLock(aeaea),
+    "LIVE_HOSTS_SEND_LOCK_HOLDS_AGAINST_ANOTHER_HOST",
+  ).toBe("draft_locked");
+  expect(locks(), "LIVE_HOSTS_SEND_LOCK_KEPT").toEqual([{ card_id: "card", host_epoch: "ithaca" }]);
+  // Ithaca shuts down cleanly: its lease ends at once, and its lock no longer holds the draft.
+  await ithaca.release(Date.now());
+  expect(await f.state.acquireSendLock(aeaea), "LAPSED_HOSTS_SEND_LOCK_REPLACED").toBe("acquired");
+  expect(locks(), "LAPSED_HOSTS_SEND_LOCK_GONE").toEqual([
+    { card_id: "card-aeaea", host_epoch: "aeaea" },
+  ]);
+});
+
+test("a draft write on one host respects another host's send lock while that host's lease is live (#5604 item 31)", async () => {
+  const { f } = sharedDatabase();
+  const ithaca = createGoogleHostLease(f.db, "ithaca", f.writer);
+  await ithaca.acquire(Date.now());
+  await f.state.acquireSendLock({ ...f.lock, hostEpoch: "ithaca" });
+  const locked = (epoch: string) =>
+    isDraftSendLocked(f.db, "brain", "mail", "r123", epoch, Date.now());
+  expect(locked("aeaea"), "LIVE_HOSTS_SEND_LOCK_HOLDS_ANOTHER_HOSTS_DRAFT_WRITE").toBe(true);
+  expect(locked("ithaca"), "OWN_SEND_LOCK_HOLDS_DRAFT_WRITE").toBe(true);
+  await ithaca.release(Date.now());
+  expect(locked("aeaea"), "LAPSED_HOSTS_SEND_LOCK_FREES_DRAFT_WRITE").toBe(false);
+  // A host's own lock binds its own draft writes, whatever its lease.
+  expect(locked("ithaca"), "OWN_SEND_LOCK_HOLDS_WITHOUT_LEASE").toBe(true);
+});
+
+test("an inverse a departed host wrote, claimed for undo by a live host, is the live host's: a further start keeps the claim (#5604 item 32)", async () => {
+  const { f, host, start } = sharedDatabase();
+  // Troy wrote and confirmed it, then stopped without a clean shutdown: its lease ran out exactly now.
+  await createGoogleHostLease(f.db, "troy", f.writer).acquire(
+    host.clock - GOOGLE_HOST_LEASE_TTL_MS,
+  );
+  const troy = createGoogleStateWrites(f.db, f.writer, "troy");
+  await troy.commitGoogleDecision(f.event, f.inverse);
+  await troy.confirmInverse("ithaca", "inverse", { id: "r123", fingerprint: "a".repeat(64) });
+  await start("ithaca");
+  const ithaca = createGoogleStateWrites(f.db, f.writer, "ithaca");
+  expect(
+    await ithaca.claimInverseUndo("ithaca", "inverse", "undo-ithaca"),
+    "LIVE_HOST_CLAIMS_DEPARTED_HOSTS_INVERSE",
+  ).toBe(true);
+  await ithaca.markUndoDispatching("ithaca", "inverse", "undo-ithaca");
+  await start("aeaea");
+  expect(
+    f.db
+      .query(
+        "SELECT state, host_epoch, json_extract(inverse_json,'$.undo.call_id') AS claim FROM google_inverses WHERE inverse_id='inverse'",
+      )
+      .get(),
+    "FURTHER_START_KEEPS_LIVE_CLAIM",
+  ).toEqual({ state: "undoing", host_epoch: "ithaca", claim: "undo-ithaca" });
 });
 
 test("host start keeps why and when it set an unreadable row aside beside the row, and a later start keeps both (#5604)", async () => {
@@ -662,7 +880,7 @@ test("host start keeps why and when it set an unreadable row aside beside the ro
   expect(
     await state.settleInterruptedInversesAtHostStart(T + DAY),
     "SET_ASIDE_LATER_START_SKIPS",
-  ).toEqual({ settled: 0, unreadable: [], unreadableUndos: [] });
+  ).toEqual({ settled: 0, settledUndos: 0, unreadable: [], unreadableUndos: [] });
   expect(causes(), "SET_ASIDE_CAUSE_KEPT").toEqual(stored);
 });
 
@@ -694,6 +912,41 @@ test("google inverse read-back reads a confirmed record as confirmed only with t
   );
 });
 
+test("google draft record confirmed with another result leaves confirmed when its write is marked unverified; only this write's own stays (#5604 item 35)", async () => {
+  const { db, state, event, inverse } = fixture();
+  const own = { id: "r123", fingerprint: "a".repeat(64) },
+    other = { ...own, fingerprint: "b".repeat(64) };
+  /** The record's state and the result it keeps. */
+  const row = () => {
+    const read = db
+      .query(
+        "SELECT state,json_extract(inverse_json,'$.result') AS result FROM google_inverses WHERE inverse_id='inverse'",
+      )
+      .get() as { state: string; result: string };
+    return [read.state, JSON.parse(read.result)];
+  };
+  await state.commitGoogleDecision(event, inverse);
+  // The confirmation committed this write's own result: the record is this write's, and stays confirmed.
+  await state.confirmInverse("ithaca", "inverse", own);
+  await state.markInverseUnverified("ithaca", "inverse", "r123", own);
+  expect(row(), "UNVERIFIED_OWN_CONFIRMED_STAYS").toEqual(["confirmed", own]);
+  // Marked for a write whose own result is another, or that has none: no longer confirmed, its undo never offered.
+  for (const [name, result] of [
+    ["another fingerprint", other],
+    ["another id", { ...own, id: "r456" }],
+    ["no result", undefined],
+  ] as const) {
+    db.query(
+      "UPDATE google_inverses SET state='confirmed', inverse_json=json_set(inverse_json,'$.result',json(?)) WHERE inverse_id='inverse'",
+    ).run(JSON.stringify(own));
+    await state.markInverseUnverified("ithaca", "inverse", "r123", result);
+    expect(row(), `UNVERIFIED_OTHER_CONFIRMED_LEAVES ${name}`).toEqual([
+      "unknown",
+      { id: "r123", verified: false },
+    ]);
+  }
+});
+
 test("google inverse read-back of a confirmed modify matches only a write that carries no draft result (#5604 B item 5)", async () => {
   const { state, event, inverse } = fixture();
   const modify = {
@@ -712,4 +965,359 @@ test("google inverse read-back of a confirmed modify matches only a write that c
     await state.inverseState("ithaca", "inverse", { id: "r123", fingerprint: "a".repeat(64) }),
     "STATE_READ_BACK_MODIFY_WITH_RESULT_UNKNOWN",
   ).toBe("unknown");
+});
+
+/* ── Records that read two ways (#5599 item 47) ── */
+
+/** Stores `json` as the inverse's record, as only a bypassed check stores some. */
+function storeRecord(db: ReturnType<typeof fixture>["db"], inverseId: string, json: string) {
+  db.exec("PRAGMA ignore_check_constraints=ON");
+  try {
+    db.query("UPDATE google_inverses SET inverse_json=? WHERE inverse_id=?").run(json, inverseId);
+  } finally {
+    db.exec("PRAGMA ignore_check_constraints=OFF");
+  }
+}
+
+test("google modify inverse whose record names a key twice records no change and is marked unknown with its record as stored (#5599 item 47)", async () => {
+  const { db, state, event, inverse } = fixture();
+  const change = (id: string) =>
+    JSON.stringify({ message_id: id, add_label_ids: ["INBOX"], remove_label_ids: [] });
+  // JSON.parse keeps a key's last value and SQLite's JSON functions its first: each reading plans another message.
+  const twice = `{"kind":"gmail.modify","changes":[${change("hall")}],"changes":[${change("loom")}]}`;
+  for (const inverseId of ["recorded", "marked", "known"]) {
+    await state.commitGoogleDecision(
+      {
+        ...event,
+        payload: { ...event.payload, callId: inverseId, inverseId, operation: "gmail.modify" },
+      } as GoogleDecisionEvent,
+      {
+        ...inverse,
+        callId: inverseId,
+        inverseId,
+        operation: "gmail.modify",
+        inverse: { kind: "gmail.modify", changes: [] },
+        snapshot: null,
+      },
+    );
+    storeRecord(db, inverseId, twice);
+  }
+  const rows = () =>
+    db
+      .query("SELECT inverse_id,state,inverse_json FROM google_inverses ORDER BY inverse_id")
+      .all() as { inverse_id: string; state: string; inverse_json: string }[];
+  // Recording JSON.parse's next planned message would rewrite the record and drop SQLite's reading.
+  const recorded = await state.recordInverseChange("ithaca", "recorded", "loom").then(
+    () => "recorded",
+    () => "refused",
+  );
+  // Marking unknown keeps the record as stored, whatever Google confirmed: neither reading is narrowed to.
+  await state.markInverseUnknown("ithaca", "marked");
+  await state.markInverseUnknown("ithaca", "known", ["loom"]);
+  expect([recorded, rows()], "INVERSE_TWICE_RECORDS_NOTHING_MARKED_AS_STORED").toEqual([
+    "refused",
+    [
+      { inverse_id: "known", state: "unknown", inverse_json: twice },
+      { inverse_id: "marked", state: "unknown", inverse_json: twice },
+      { inverse_id: "recorded", state: "prepared", inverse_json: twice },
+    ],
+  ]);
+});
+
+test("google inverse read-back never reads a confirmed record that names a key twice as confirmed, whatever result it keeps (#5599 item 47)", async () => {
+  const { db, state, event, inverse } = fixture();
+  const own = { id: "r123", fingerprint: "a".repeat(64) };
+  const other = { ...own, fingerprint: "b".repeat(64) };
+  const probes: [string, "gmail.draft.save" | "gmail.modify", string, typeof own | undefined][] = [
+    // SQLite reads the first result, this write's; JSON.parse the last, another.
+    [
+      "result-twice",
+      "gmail.draft.save",
+      `{"action":"delete_created","result":${JSON.stringify(own)},"result":${JSON.stringify(other)}}`,
+      own,
+    ],
+    // This write's result, read one way, beside another key named twice.
+    [
+      "kind-twice",
+      "gmail.draft.save",
+      `{"action":"delete_created","action":"restore","result":${JSON.stringify(own)}}`,
+      own,
+    ],
+    // A modify, which keeps no result.
+    [
+      "modify-twice",
+      "gmail.modify",
+      '{"kind":"gmail.modify","changes":[],"changes":[]}',
+      undefined,
+    ],
+  ];
+  for (const [inverseId, operation, json, result] of probes) {
+    await state.commitGoogleDecision(
+      {
+        ...event,
+        payload: { ...event.payload, callId: inverseId, inverseId, operation },
+      } as GoogleDecisionEvent,
+      {
+        ...inverse,
+        callId: inverseId,
+        inverseId,
+        operation,
+        ...(operation === "gmail.modify"
+          ? { inverse: { kind: "gmail.modify", changes: [] }, snapshot: null }
+          : {}),
+      },
+    );
+    await state.confirmInverse("ithaca", inverseId, result);
+    storeRecord(db, inverseId, json);
+  }
+  expect(
+    await Promise.all(
+      probes.map(async ([inverseId, , , result]) => [
+        inverseId,
+        await state.inverseState("ithaca", inverseId, result),
+      ]),
+    ),
+    "INVERSE_TWICE_READ_BACK_UNKNOWN",
+  ).toEqual(probes.map(([inverseId]) => [inverseId, "unknown"]));
+});
+
+/* ── Rewriters of a stored record (#5599 items 50, 51 and 52) ── */
+
+const OWN = { id: "r123", fingerprint: "a".repeat(64) };
+const labelChange = (id: string) =>
+  JSON.stringify({ message_id: id, add_label_ids: ["INBOX"], remove_label_ids: [] });
+// JSON.parse keeps a key's last value and SQLite's JSON functions its first: each reading plans another message.
+const MODIFY_TWICE = `{"kind":"gmail.modify","changes":[${labelChange("hall")}],"changes":[${labelChange("loom")}]}`;
+// A draft record whose first result, SQLite's reading, is this write's own, and whose last, JSON.parse's, another's.
+const DRAFT_TWICE = `{"action":"delete_created","result":${JSON.stringify(OWN)},"result":${JSON.stringify({ ...OWN, fingerprint: "b".repeat(64) })}}`;
+/** An inverse `inverseId` of `operation`, prepared, then confirmed with `confirmed` when given, its record then stored as `json`. */
+async function inverseWith(
+  f: ReturnType<typeof fixture>,
+  inverseId: string,
+  operation: "gmail.modify" | "gmail.draft.save",
+  json: string | null,
+  confirmed?: typeof OWN,
+) {
+  await f.state.commitGoogleDecision(
+    {
+      ...f.event,
+      payload: { ...f.event.payload, callId: inverseId, inverseId, operation },
+    } as GoogleDecisionEvent,
+    {
+      ...f.inverse,
+      callId: inverseId,
+      inverseId,
+      operation,
+      ...(operation === "gmail.modify"
+        ? { inverse: { kind: "gmail.modify", changes: [] }, snapshot: null }
+        : {}),
+    },
+  );
+  if (confirmed) await f.state.confirmInverse("ithaca", inverseId, confirmed);
+  if (json !== null) storeRecord(f.db, inverseId, json);
+}
+const storedInverses = (db: ReturnType<typeof fixture>["db"]) =>
+  db
+    .query("SELECT inverse_id,state,inverse_json FROM google_inverses ORDER BY inverse_id")
+    .all() as { inverse_id: string; state: string; inverse_json: string }[];
+const settles = (work: Promise<unknown>) =>
+  work.then(
+    () => "done",
+    () => "refused",
+  );
+
+test("google unknown markings keep a record that names a key twice as stored, a supplied replacement included: only its state changes (#5599 item 50)", async () => {
+  const f = fixture();
+  const partial = {
+    kind: "gmail.modify",
+    changes: [JSON.parse(labelChange("hall"))],
+    unknown_message_ids: ["loom"],
+  };
+  await inverseWith(f, "partial", "gmail.modify", MODIFY_TWICE);
+  await inverseWith(
+    f,
+    "unverified",
+    "gmail.draft.save",
+    '{"action":"delete_created","action":"restore"}',
+  );
+  await inverseWith(f, "unverified-own", "gmail.draft.save", DRAFT_TWICE, OWN);
+  // A record read one way takes the supplied replacement.
+  await inverseWith(f, "readable", "gmail.modify", null);
+  const before = new Map(storedInverses(f.db).map((row) => [row.inverse_id, row.inverse_json]));
+  // The write's own replacement would drop both readings; a draft's id written in would rewrite it; SQLite's reading
+  // of the result as this write's own would keep a record that reads two ways confirmed.
+  await f.state.markInverseUnknown("ithaca", "partial", [], partial);
+  await f.state.markInverseUnverified("ithaca", "unverified", "r123");
+  await f.state.markInverseUnverified("ithaca", "unverified-own", "r123", OWN);
+  await f.state.markInverseUnknown("ithaca", "readable", [], partial);
+  expect(storedInverses(f.db), "UNKNOWN_MARKING_TWICE_KEPT_AS_STORED").toEqual([
+    { inverse_id: "partial", state: "unknown", inverse_json: before.get("partial")! },
+    { inverse_id: "readable", state: "unknown", inverse_json: JSON.stringify(partial) },
+    { inverse_id: "unverified", state: "unknown", inverse_json: before.get("unverified")! },
+    { inverse_id: "unverified-own", state: "unknown", inverse_json: before.get("unverified-own")! },
+  ]);
+});
+
+test("google settlements refuse a record that names a key twice, a narrowing's supplied replacement included: it stays prepared as stored, and host start sets it aside (#5599 item 50)", async () => {
+  const f = fixture();
+  const narrowed = { kind: "gmail.modify", changes: [JSON.parse(labelChange("hall"))] };
+  await inverseWith(f, "narrowed", "gmail.modify", MODIFY_TWICE);
+  await inverseWith(f, "confirmed-modify", "gmail.modify", MODIFY_TWICE);
+  await inverseWith(
+    f,
+    "confirmed-draft",
+    "gmail.draft.save",
+    '{"action":"delete_created","action":"restore"}',
+  );
+  await inverseWith(f, "narrowed-readable", "gmail.modify", null);
+  const before = storedInverses(f.db);
+  // Narrowing would replace both readings with the write's own and confirm it; a confirmation would confirm a
+  // record that reads two ways, or write a draft's result into it.
+  expect(
+    [
+      await settles(f.state.narrowInverse("ithaca", "narrowed", narrowed)),
+      await settles(f.state.confirmInverse("ithaca", "confirmed-modify")),
+      await settles(f.state.confirmInverse("ithaca", "confirmed-draft", OWN)),
+      await settles(f.state.narrowInverse("ithaca", "narrowed-readable", narrowed)),
+    ],
+    "SETTLEMENT_TWICE_REFUSED",
+  ).toEqual(["refused", "refused", "refused", "done"]);
+  const twice = ["confirmed-draft", "confirmed-modify", "narrowed"];
+  expect(
+    storedInverses(f.db).filter((row) => twice.includes(row.inverse_id)),
+    "SETTLEMENT_TWICE_LEFT_AS_STORED",
+  ).toEqual(before.filter((row) => twice.includes(row.inverse_id)));
+  const settled = await f.state.settleInterruptedInversesAtHostStart();
+  expect(
+    [[...settled.unreadable].sort(), storedInverses(f.db)],
+    "SETTLEMENT_TWICE_SET_ASIDE_AT_HOST_START",
+  ).toEqual([
+    twice,
+    [
+      ...before
+        .filter((row) => twice.includes(row.inverse_id))
+        .map((row) => ({ ...row, state: "unknown" })),
+      {
+        inverse_id: "narrowed-readable",
+        state: "confirmed",
+        inverse_json: JSON.stringify(narrowed),
+      },
+    ].sort((a, b) => (a.inverse_id < b.inverse_id ? -1 : 1)),
+  ]);
+});
+
+test("google unknown markings of a record the table's checks refuse change only its state, with the checks on (#5599 item 51)", async () => {
+  const f = fixture();
+  const corrupt = '{"kind":"gmail.modify","changes":[',
+    corruptDraft = '{"action":';
+  await inverseWith(f, "modify", "gmail.modify", corrupt);
+  await inverseWith(f, "modify-partial", "gmail.modify", corrupt);
+  await inverseWith(f, "draft", "gmail.draft.save", corruptDraft);
+  await inverseWith(f, "unverified", "gmail.draft.save", corruptDraft);
+  await inverseWith(f, "unverified-confirmed", "gmail.draft.save", corruptDraft, OWN);
+  // The checks are on: an edit that names the record is refused.
+  expect(
+    (() => {
+      try {
+        f.db
+          .query("UPDATE google_inverses SET inverse_json=inverse_json WHERE inverse_id='modify'")
+          .run();
+        return "written";
+      } catch (cause) {
+        return String(cause);
+      }
+    })(),
+    "CHECKS_ON_PROBE",
+  ).toContain("CHECK constraint failed");
+  const before = new Map(storedInverses(f.db).map((row) => [row.inverse_id, row.inverse_json]));
+  const outcomes = [
+    await settles(f.state.markInverseUnknown("ithaca", "modify", ["hall"])),
+    await settles(
+      f.state.markInverseUnknown("ithaca", "modify-partial", [], {
+        kind: "gmail.modify",
+        changes: [],
+        unknown_message_ids: ["hall"],
+      }),
+    ),
+    await settles(f.state.markInverseUnknown("ithaca", "draft")),
+    await settles(f.state.markInverseUnverified("ithaca", "unverified", "r123")),
+    await settles(f.state.markInverseUnverified("ithaca", "unverified-confirmed", "r123", OWN)),
+  ];
+  expect([outcomes, storedInverses(f.db)], "UNKNOWN_MARKING_MALFORMED_STATE_ONLY").toEqual([
+    ["done", "done", "done", "done", "done"],
+    [...before].map(([inverseId, json]) => ({
+      inverse_id: inverseId,
+      state: "unknown",
+      inverse_json: json,
+    })),
+  ]);
+});
+
+test("an undo settlement whose record reads two ways or none fails as the record's own failure, across the write worker; another call's claim does not (#5599 item 52)", async () => {
+  const f = fixture();
+  for (const inverseId of ["twice", "corrupt", "claimed"]) {
+    await inverseWith(f, inverseId, "gmail.modify", null);
+    await f.state.confirmInverse("ithaca", inverseId);
+    expect(await f.state.claimInverseUndo("ithaca", inverseId, `undo-${inverseId}`)).toBe(true);
+  }
+  const claim = (inverseId: string) =>
+    JSON.parse(storedInverses(f.db).find((row) => row.inverse_id === inverseId)!.inverse_json)
+      .undo as Record<string, unknown>;
+  storeRecord(
+    f.db,
+    "twice",
+    `{"kind":"gmail.modify","changes":[],"undo":${JSON.stringify(claim("twice"))},"undo":{}}`,
+  );
+  storeRecord(f.db, "corrupt", '{"kind":"gmail.modify","undo":');
+  const failure = (inverseId: string, callId: string) =>
+    f.state
+      .settleInverseUndo("ithaca", inverseId, callId, {
+        outcome: "unknown",
+        restored: [],
+        unchanged: [],
+        unknown: [],
+        partial: false,
+      })
+      .then(
+        () => "settled",
+        (cause: { code?: unknown }) => cause.code ?? "no code",
+      );
+  expect(
+    [
+      await failure("twice", "undo-twice"),
+      await failure("corrupt", "undo-corrupt"),
+      await failure("claimed", "another-undo"),
+    ],
+    "UNDO_SETTLEMENT_RECORD_FAILURE_CODED",
+  ).toEqual(["record_unreadable", "record_unreadable", "no code"]);
+});
+
+test("host start's count line names interrupted writes and interrupted undos apart, each only when there is one (#5599 item 48)", async () => {
+  for (const [settled, settledUndos, line] of [
+    [3, 1, "settled 2 interrupted Gmail writes and 1 interrupted Gmail undo as unknown."],
+    [1, 1, "settled 1 interrupted Gmail undo as unknown."],
+    [2, 0, "settled 2 interrupted Gmail writes as unknown."],
+    [0, 0, null],
+  ] as const) {
+    const log: string[] = [];
+    const startup = await initializeGoogleWrites(
+      {
+        clearSendLocksAtHostStart: async () => {},
+        settleInterruptedInversesAtHostStart: async () => ({
+          settled,
+          settledUndos,
+          unreadable: [],
+          unreadableUndos: [],
+        }),
+        pruneExpiredInverses: async () => 0,
+      } as unknown as Parameters<typeof initializeGoogleWrites>[0],
+      (message) => {
+        log.push(message);
+      },
+    );
+    cleanups.push(() => startup.close());
+    expect(log, `HOST_START_COUNTS_APART ${settled}/${settledUndos}`).toEqual(
+      line === null ? [] : [`Google writes: host start ${line}`],
+    );
+  }
 });

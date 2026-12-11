@@ -735,6 +735,85 @@ test("the chat's list draws nothing when there is no change, or the host offers 
   }
 });
 
+test("the chat's list says why and when host start set a change aside, as the listing returns it (#5604)", async () => {
+  // Two set-aside changes, each at its own time: neither shows the other's (#5604 item 54).
+  const at = Date.parse("2026-07-12T09:30:00Z"),
+    later = Date.parse("2026-07-12T11:00:00Z");
+  const { routes } = undoHost([
+    listing(
+      [],
+      [
+        { ...unknownWrite, setAside: { reason: "write_record_unreadable", at } },
+        {
+          ...unknownWrite,
+          inverseId: "inv-2",
+          callId: "call-2",
+          cause: "undo",
+          setAside: { reason: "undo_record_unreadable", at: later },
+        },
+        { ...unknownWrite, inverseId: "inv-3", callId: "call-3" },
+        // A cause this screen has no words for (a newer host's) is left out; the change is still listed.
+        {
+          ...unknownWrite,
+          inverseId: "inv-4",
+          callId: "call-4",
+          setAside: { reason: "ithaca_record_moved", at } as unknown as NonNullable<
+            GoogleUndoListing["unknown"]["changes"][number]["setAside"]
+          >,
+        },
+        // So is a time no date can hold: it never reaches the formatter.
+        {
+          ...unknownWrite,
+          inverseId: "inv-5",
+          callId: "call-5",
+          setAside: { reason: "write_record_unreadable", at: Number.MAX_SAFE_INTEGER },
+        },
+        // And a time the host never writes, a negative or a fractional one, though a date could hold it (#5604 item 54).
+        {
+          ...unknownWrite,
+          inverseId: "inv-6",
+          callId: "call-6",
+          setAside: { reason: "write_record_unreadable", at: -1 },
+        },
+        {
+          ...unknownWrite,
+          inverseId: "inv-7",
+          callId: "call-7",
+          setAside: { reason: "write_record_unreadable", at: at + 0.5 },
+        },
+      ],
+    ),
+  ]);
+  const root = withGoogleRow(journalRoot({}, routes));
+  const panel = render(
+    <BrainUiProvider root={root}>
+      <GoogleUnknownChangesPanel />
+    </BrainUiProvider>,
+  );
+  await waitFor(() =>
+    expect(
+      panel.container.querySelectorAll("[data-google-unknown-change]"),
+      "CHAT_UNKNOWN_UNREADABLE_SET_ASIDE_KEEPS_LISTING",
+    ).toHaveLength(7),
+  );
+  // Only the first two say why they were set aside: each of the others is still listed, with no such line.
+  expect(
+    [...panel.container.querySelectorAll("[data-google-unknown-change]")].map(
+      (el) => !!el.querySelector("[data-google-unknown-set-aside]"),
+    ),
+    "CHAT_UNKNOWN_SET_ASIDE_ONLY_READABLE_ONES",
+  ).toEqual([true, true, false, false, false, false, false]);
+  const lines = [...panel.container.querySelectorAll("[data-google-unknown-set-aside]")];
+  expect(
+    lines.map((el) => el.getAttribute("data-google-unknown-set-aside")),
+    "CHAT_UNKNOWN_SET_ASIDE_REASONS",
+  ).toEqual(["write_record_unreadable", "undo_record_unreadable"]);
+  expect(
+    lines.map((el) => el.querySelector("time")?.getAttribute("datetime")),
+    "CHAT_UNKNOWN_SET_ASIDE_AT_EACH_ITS_OWN",
+  ).toEqual([new Date(at).toISOString(), new Date(later).toISOString()]);
+});
+
 test("the chat's list reads nothing until this client knows the viewer is the Google owner, then reads (#5599 item 24)", async () => {
   let statusReads = 0,
     reads = 0;

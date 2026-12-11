@@ -8,6 +8,7 @@
  * never run. The parent-repository case uses a private `/root` tmpfs so its
  * homes fold into a host mask before Git binds their parent back. Prints one JSON line.
  */
+import { dlopen, ptr, read } from "bun:ffi";
 import { chmodSync, mkdirSync, readFileSync, statfsSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { GOOGLE_TOKEN_FILE } from "@schlessera/brain-common/internal/google-token";
@@ -16,7 +17,7 @@ import { watchdogMs } from "../../../../scripts/test-deadlines.js";
 import { brainGitSync, runMaintenanceWorker } from "../../../host-runtime/src/server/maintenance-worker.js";
 import { parseMountinfo, WORKER_NAMESPACE_SEAL } from "../../../host-runtime/src/server/namespace-qualification.js";
 import { workerCommand, type WorkerLaunch } from "../../../host-runtime/src/server/worker-launcher.js";
-import { privateHomeMasks, registerWorkerPrivateHomes, WorkerPrivateHomeError, type WorkerFilesystemReads } from "../../../host-runtime/src/server/worker-private-homes.js";
+import { holdLiveViewBarriers, privateHomeMasks, registerWorkerPrivateHomes, WorkerPrivateHomeError, type HomeBarrierReliance, type WorkerFilesystemReads } from "../../../host-runtime/src/server/worker-private-homes.js";
 import { unqualifiedLaunches, workerPrivateStateProviders, type WorkerPrivateStateEvent } from "../../../host-runtime/src/server/worker-private-state.js";
 import { createFixtureWorkerStartupView } from "../../../host-runtime/tests/helpers/worker-startup-view-fixture.js";
 import { createHostBoundary } from "../../src/brain/host-boundary.js";
@@ -39,6 +40,13 @@ const directories: [path: string, mode: number][] = [
   // #5612: Telemachus's brain lies under a server-owned 0700 directory, and his home under another one below it.
   ["/opt/telemachus", 0o700], ["/opt/telemachus/brain", 0o755], ["/opt/telemachus/vault", 0o700], ["/opt/telemachus/vault/google-home", 0o700],
   ["/opt/telemachus-server-home", 0o755],
+  // #5612 item 49: Eurycleia's brain and home lie under a server-owned directory whose mode bits close it, and whose access ACL opens it.
+  ["/opt/eurycleia", 0o700], ["/opt/eurycleia/brain", 0o755], ["/opt/eurycleia/google-home", 0o700],
+  ["/opt/eurycleia-server-home", 0o755],
+  // Below it, a vault whose mode bits close it and which no ACL opens, with a second home inside.
+  ["/opt/eurycleia/vault", 0o700], ["/opt/eurycleia/vault/google-home", 0o700],
+  // #5612 item 59: Laertes's brain and home lie under a server-owned directory whose mode bits close it, and no ACL opens it yet.
+  ["/opt/laertes", 0o700], ["/opt/laertes/brain", 0o755], ["/opt/laertes/google-home", 0o700], ["/opt/laertes-server-home", 0o755],
   ...(process.argv[2] === "parent" ? [
     ["/root/odysseus", 0o700], ["/root/odysseus/brain", 0o755], ["/root/odysseus/brain/.brain/scratch", 0o755], ["/root/odysseus/google-home", 0o700],
     ["/root/odysseus/.local/share/brain/google", 0o700], ["/root/odysseus/private-state", 0o700], ["/root/odysseus/native-private", 0o700],
@@ -203,11 +211,49 @@ const closed = boot("/opt/odysseus", "/opt/odysseus-server-home"), open = boot("
 const FUSE_SUPER_MAGIC = 0x65735546;
 const uncreditedAt = (...directories: string[]): WorkerFilesystemReads => ({
   statfs: path => ({ type: directories.includes(path) ? FUSE_SUPER_MAGIC : statfsSync(path).type }), mountinfo: () => "" });
-function rootBindPlan(brain: string, home: string, name: string, reads: WorkerFilesystemReads = {}) {
+function rootBindPlan(brain: string, home: string, name: string, reads: WorkerFilesystemReads = {}, workerUid?: number) {
   const dispose = registerWorkerPrivateHomes(brain, { homes: [{ path: home, name }] });
-  try { return privateHomeMasks(brain, ["--ro-bind", "/", "/"], { separateIdentity: true, ...reads }); }
+  try { return privateHomeMasks(brain, ["--ro-bind", "/", "/"], { separateIdentity: true, ...(workerUid === undefined ? {} : { workerUid }), ...reads }); }
   catch (error) { return error instanceof WorkerPrivateHomeError ? `refused: ${error.reason}` : String(error); }
   finally { dispose(); }
+}
+
+/**
+ * #5612 item 49: an access ACL laid on `path` as the kernel stores it
+ * (`system.posix_acl_access`): its owner `rwx`, a named user `--x`, its owning
+ * group and others nothing, and a mask of `--x`, so its mode reads 0710. The
+ * named user is the only uid the namespace maps (its root, the server): no
+ * probe verified the worker identity's uid, so any named user's grant may be
+ * its own. The answer is `lsetxattr(2)`'s errno, 0 when it is laid.
+ */
+function layAccessAcl(path: string): number {
+  const libc = dlopen("libc.so.6", {
+    lsetxattr: { args: ["ptr", "ptr", "ptr", "u64", "i32"], returns: "i32" },
+    __errno_location: { args: [], returns: "ptr" },
+  });
+  try {
+    const UNDEFINED_ID = 0xffffffff;
+    // ACL_USER_OBJ, ACL_USER, ACL_GROUP_OBJ, ACL_MASK, ACL_OTHER: tag, permission, id.
+    const entries = [[0x01, 0o7, UNDEFINED_ID], [0x02, 0o1, 0], [0x04, 0, UNDEFINED_ID], [0x10, 0o1, UNDEFINED_ID], [0x20, 0, UNDEFINED_ID]] as const;
+    const value = Buffer.alloc(4 + entries.length * 8);
+    value.writeUInt32LE(2, 0);
+    entries.forEach(([tag, perm, id], at) => { value.writeUInt16LE(tag, 4 + at * 8); value.writeUInt16LE(perm, 6 + at * 8); value.writeUInt32LE(id, 8 + at * 8); });
+    const laid = libc.symbols.lsetxattr(ptr(Buffer.from(`${path}\0`)), ptr(Buffer.from("system.posix_acl_access\0")), ptr(value), value.length, 0);
+    return laid === 0 ? 0 : read.i32(libc.symbols.__errno_location()!, 0);
+  } finally { libc.close(); }
+}
+
+/**
+ * #5612 item 49: runs `body` while the server's shared group, the only group
+ * the worker identity keeps, is `gid`. The namespace maps one group, so every
+ * directory here is in the process's own; this declares a directory's group
+ * another than the shared one, as a host's `staff` group is, where the
+ * launcher judges a directory's search by its other bits and its ACL alone.
+ */
+function withSharedGroup<T>(gid: number, body: () => T): T {
+  const own = Object.getOwnPropertyDescriptor(process, "getgid")!;
+  Object.defineProperty(process, "getgid", { ...own, value: () => gid });
+  try { return body(); } finally { Object.defineProperty(process, "getgid", own); }
 }
 const penelope = process.argv[2] ? undefined : (() => {
   const brain = "/opt/penelope-brain", serverHome = "/opt/penelope-server-home", reads = uncreditedAt("/opt/penelope");
@@ -234,14 +280,106 @@ const penelope = process.argv[2] ? undefined : (() => {
     restated: checkGoogleHome(home, googleHomeAreas(credited.layout), { mask: credited.masks.home, ...reads }),
     // #5612: the same for the directory that also holds the brain, where no mask is safe to lay.
     restatedOverBrain: checkGoogleHome(closed.result.home, googleHomeAreas(closed.layout), { mask: closed.masks.home, ...overReads }),
+    acl: aclCase(),
   };
   credited.masks.close(); uncredited.masks.close(); overBrain.masks.close(); lower.masks.close();
   return result;
 })();
+
+/**
+ * #5612 item 49: Eurycleia's brain and home lie under one server-owned
+ * directory whose group is not the server's shared group and whose mode bits
+ * close it to the worker identity, while its access ACL grants a named user
+ * search: the launcher's search finds no directory that denies the identity,
+ * and the mask widened to that directory would hold the brain. The root bind
+ * lays the home's own mask through it; the home's check passes on it where the
+ * kernel enforces that ACL, and refuses `home_unverified_acl` where it does not.
+ */
+function aclCase() {
+  const root = "/opt/eurycleia", serverHome = "/opt/eurycleia-server-home", sharedGid = 4242, verifiedUid = 4243;
+  const laid = layAccessAcl(root);
+  const info = statSync(root);
+  return withSharedGroup(sharedGid, () => {
+    const reads = uncreditedAt(root);
+    const credited = boot(root, serverHome), uncredited = boot(root, serverHome, { reads });
+    const home = credited.result.home, name = credited.masks.homes[0]?.name ?? "";
+    // The vault denies the identity on a filesystem not credited: the root bind refuses whatever the ACL above it opens.
+    const vaultReads = uncreditedAt(join(root, "vault"));
+    const vault = boot(join(root, "vault"), serverHome, { brain: credited.brain, reads: vaultReads });
+    const result = {
+      laid, mode: info.mode & 0o7777, directoryGroupIsShared: info.gid === sharedGid,
+      credited: credited.result, uncredited: uncredited.result,
+      planner: {
+        credited: rootBindPlan(credited.brain, home, name),
+        // A probe verified the identity's uid, which the ACL does not name: the kernel keeps it out there.
+        creditedVerified: rootBindPlan(credited.brain, home, name, {}, verifiedUid),
+        uncredited: rootBindPlan(credited.brain, home, name, reads),
+        uncreditedVerified: rootBindPlan(credited.brain, home, name, reads, verifiedUid),
+      },
+      // Boot saw the directory credited, and it is no longer: the check refuses as the uncredited boot's does.
+      restated: checkGoogleHome(home, googleHomeAreas(credited.layout), { mask: credited.masks.home, ...reads }),
+      vault: { check: vault.result.check, planner: rootBindPlan(vault.brain, vault.result.home, vault.masks.homes[0]?.name ?? "", vaultReads) },
+    };
+    credited.masks.close(); uncredited.masks.close(); vault.masks.close();
+    return result;
+  });
+}
+/**
+ * #5612 item 59: Laertes's brain and home lie under one server-owned
+ * directory whose mode bits close it to the worker identity, so boot leaves
+ * the home to the root bind, and an agent launch planned then lays no mask
+ * over it: its view relies on that directory. A live process holds that
+ * view's record as the launcher holds it while its worker runs
+ * (`holdLiveViewBarriers`, released when the process exits). Then an access
+ * ACL lets the identity search the directory: the root bind of a view
+ * planned now lays the home's own mask, and the home's check, which would
+ * pass on that mask, refuses `home_barrier_lapsed` while the earlier view
+ * lives, passes again while the directory is closed again, and passes once
+ * that process ends.
+ */
+async function lapseCase() {
+  const root = "/opt/laertes", serverHome = "/opt/laertes-server-home", sharedGid = 4242;
+  const shared = <T>(body: () => T) => withSharedGroup(sharedGid, body);
+  const booted = shared(() => boot(root, serverHome));
+  const { brain, layout, masks } = booted, home = booted.result.home;
+  const check = () => shared(() => checkGoogleHome(home, googleHomeAreas(layout), { mask: masks.home }));
+  const dispose = registerWorkerPrivateHomes(brain, { homes: masks.homes });
+  // An agent worker's launch as the separate identity: the plan the launcher builds, and what its view relies on.
+  const agent = () => shared(() => {
+    const barriers: HomeBarrierReliance[] = [];
+    try {
+      const argv = workerCommand({ brainPath: brain, command: [process.execPath, "-e", "0"], env: { PATH: "/usr/bin:/bin" },
+        sandbox: { brain, profile: "governed", restricted: false, areas: [], scratchAliasesRemoved: [], readPaths: [process.execPath], maskPaths: masks.paths } }, undefined, false, barriers);
+      return { masked: argv.some((arg, at) => arg === "--tmpfs" && argv[at + 1] === home), barriers };
+    } catch (error) { return { error: error instanceof Error ? error.message : String(error), barriers }; }
+  });
+  try {
+    const before = agent();
+    // The live worker: a process whose view was built with that plan.
+    const worker = Bun.spawn(["/bin/sh", "-c", "read line"], { stdin: "pipe", stdout: "ignore", stderr: "ignore" });
+    const release = holdLiveViewBarriers(before.barriers);
+    void worker.exited.finally(release);
+    const live = check();
+    const laid = layAccessAcl(root);
+    const opened = check();
+    const rebuilt = agent();
+    // Closed again by its mode bits, which set the ACL's mask: the earlier view's barrier holds again.
+    chmodSync(root, 0o700);
+    const closedAgain = check();
+    chmodSync(root, 0o710);
+    const reopened = check();
+    worker.kill("SIGKILL");
+    await worker.exited;
+    const ended = check();
+    return { home, laid, unreachable: booted.result.unreachable, masks: booted.result.masks, booted: booted.result.check,
+      before, live, opened, rebuilt, closedAgain, reopened, ended };
+  } finally { dispose(); masks.close(); }
+}
+const lapse = process.argv[2] === "lapse" ? await lapseCase() : undefined;
 const parent = process.argv[2] === "parent" ? boot("/root/odysseus", "/root/odysseus") : undefined;
-const launch = parent ? await qualified(parent, false, true) : process.argv[2] ? await qualified(process.argv[2] === "open" ? open : closed, process.argv[2] === "sync") : undefined;
+const launch = parent ? await qualified(parent, false, true) : process.argv[2] && !lapse ? await qualified(process.argv[2] === "open" ? open : closed, process.argv[2] === "sync") : undefined;
 // Opened to the worker identity after boot: the home boot left unmasked is reachable now.
 chmodSync("/opt/odysseus", 0o755);
 const reopened = checkGoogleHome(closed.result.home, googleHomeAreas(closed.layout), { mask: closed.masks.home });
 closed.masks.close(); open.masks.close(); parent?.masks.close();
-console.log(JSON.stringify({ uid: process.getuid?.(), closed: closed.result, open: open.result, reopened, launch, penelope }));
+console.log(JSON.stringify({ uid: process.getuid?.(), closed: closed.result, open: open.result, reopened, launch, penelope, lapse }));

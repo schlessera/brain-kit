@@ -63,7 +63,8 @@ export function createWebAccess(
   if (!broker || backendId !== "pi") return {};
   /**
    * A model request the turn's gate refused, as the web call's refusal: why, in the reviewed words a refused model
-   * request of the turn's own uses (#5612 item 21), never the refusal's code.
+   * request of the turn's own uses (#5612 item 21), never the refusal's code; the code goes only to the request's
+   * egress record and relay event, as the turn's own relay names it (#5612 item 58).
    */
   const gateRefusal = (reason: string): WebCallRefusal => ({
     code: "policy_denied",
@@ -71,6 +72,7 @@ export function createWebAccess(
       googleHistoryRefusal(reason) ??
       "This chat holds Google results the turn's model provider may not receive, so nothing was sent."
     }`,
+    reason,
   });
   const NO_GATE: WebCallRefusal = {
     code: "unavailable",
@@ -85,16 +87,15 @@ export function createWebAccess(
     }
   };
   const authority = (sessionId: string): WebCallAuthority => ({
-    async inference() {
+    async inference(signal, unsettled) {
       if (!host.googleHistory) return null;
       const current = gate();
       if (!current) return NO_GATE;
       let reason: string | null;
       try {
-        // Neither the request's signal nor an unsettled flag reaches the gate yet (part C1's review F2): a refusal's
-        // wait for its audit line ends at its 30-second bound or with the turn, not with this request, and one
-        // answered first is reported in the host's log only, never on the relay's event.
-        reason = await current.admit();
+        // As the turn's own relayed inference (#5612 item 53): a refusal's wait for its audit line ends with this
+        // request too, and one answered first is reported on the relay's refusal event, as well as in the host's log.
+        reason = await current.admit(signal, unsettled);
       } catch {
         reason = "inference_admission_unavailable";
       }

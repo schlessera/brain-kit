@@ -573,6 +573,8 @@ export const GOVERNANCE_EVENT_SCHEMAS = {
             answeredBy: z.enum(["card", "undo", "none"]),
             choice: z.string().max(128).nullable(),
             reason: z.string().max(64).nullable(),
+            // The allowed answer never left (#5599 item 49), as for an approval: `choice` is null and `reason` says why.
+            withheld: z.literal(true).optional(),
           }),
         )
         .max(26)
@@ -606,8 +608,10 @@ export const GOVERNANCE_EVENT_SCHEMAS = {
    * confirmation for the accounts the mark names (`live_confirmation`), could
    * not be read; additively since #5612 item 27, the extraction judge sent
    * nothing because the turn's history marks could not be read
-   * (`extraction_judge`). It names the chat and the error, never anything
-   * Google returned.
+   * (`extraction_judge`); additively since #5612 item 52, a host log record
+   * outside a turn's recorder (a resume's, or a follow-up's the backend refused
+   * once its turn ended) kept no failure text (`host_log`). It names the chat
+   * and the error, never anything Google returned.
    */
   google_mark_unreadable: kind(
     1,
@@ -619,11 +623,42 @@ export const GOVERNANCE_EVENT_SCHEMAS = {
         "live_history",
         "live_confirmation",
         "extraction_judge",
+        "host_log",
       ]),
       sessionId: z.string().min(1).max(2048),
       errorClass: z.string().min(1).max(64),
       message: z.string().max(500),
     }),
+  ),
+  /**
+   * Additive (#5612 item 60): the host's Google availability changed into or
+   * out of a refusal by the Google home's check (a `home_*` reason other than
+   * `home_unset`, where no home is configured and no check ran), once per
+   * change: `state` and `reason` are what it changed to (`reason` null when
+   * available), `previous` the home reason it left, or null when it entered
+   * one. A server event, in no session: what `/api/status` and the host log
+   * said, kept after the cause is fixed or the host restarts.
+   */
+  google_availability: kind(
+    1,
+    z
+      .strictObject({
+        state: z.enum(["available", "unavailable"]),
+        reason: z
+          .string()
+          .regex(/^[a-z_]{1,64}$/)
+          .nullable(),
+        previous: z
+          .string()
+          .regex(/^home_[a-z_]{1,59}$/)
+          .nullable(),
+      })
+      .refine((change) => (change.state === "available") === (change.reason === null), {
+        message: "an available state has no reason, and an unavailable one has one",
+      })
+      .refine((change) => change.reason?.startsWith("home_") || change.previous !== null, {
+        message: "a change neither enters nor leaves a home check refusal",
+      }),
   ),
   /** A provider a worker command needed but could not reach without a key (#1666). */
   provider_unavailable: kind(

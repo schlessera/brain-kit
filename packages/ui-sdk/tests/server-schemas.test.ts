@@ -967,3 +967,32 @@ describe("live-service roster (#3616)", () => {
     ).toBe(false);
   });
 });
+
+describe("a Google read card's resolution marked withheld (#5604 item 9)", () => {
+  const granted = {
+    type: "tool_resolution",
+    toolUseId: "google-read-loom",
+    outcome: "granted",
+    sessionId: "s1",
+    turnId: "turn-1",
+    channel: "card",
+  };
+  test("the mark reaches the client with its reason token", () => {
+    expect(
+      parse({ ...granted, withheld: { reason: "recipient_restricted" } }) as unknown,
+      "RESOLUTION_WITHHELD_PARSES",
+    ).toEqual({ ok: true, message: { ...granted, withheld: { reason: "recipient_restricted" } } });
+  });
+  test("a mark that is not a reason token is dropped, never the resolution", () => {
+    for (const withheld of [
+      { reason: "Penelope's loom refused" },
+      { reason: "" },
+      { reason: "recipient_restricted", extra: true },
+      "recipient_restricted",
+    ])
+      expect(
+        parse({ ...granted, withheld }) as unknown,
+        `RESOLUTION_BAD_MARK_DROPPED ${JSON.stringify(withheld)}`,
+      ).toEqual({ ok: true, message: granted });
+  });
+});

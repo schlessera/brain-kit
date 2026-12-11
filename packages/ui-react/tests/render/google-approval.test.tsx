@@ -2315,6 +2315,88 @@ test("a read card the host closed is a group named by how it closed and what was
   );
 });
 
+/** The host's settled outcome for the read card, as it reaches every connection that asked for one (#957). */
+const readGranted = (extra: Record<string, unknown> = {}) => ({
+  type: "tool_resolution",
+  sessionId: "ithaca",
+  turnId: "turn-ithaca",
+  toolUseId: "google-card",
+  outcome: "granted",
+  channel: "card",
+  ...extra,
+});
+
+test.each([
+  ["Allow once", "Allowed once"],
+  ["Allow for this session, Brain", "Allowed for this session"],
+] as const)(
+  "a read card answered %p whose answer never left reads Withheld, as the host's resolution says (#5604 item 9)",
+  async (press, allowed) => {
+    const s = socketScene(readFor("ithaca-loom-thread"), "timeline");
+    await settle();
+    fireEvent.click(within(s.card()!).getByRole("button", { name: press }));
+    await settle();
+    // The host took the owner's answer: the card says what was chosen.
+    act(() => s.socket.deliver(readGranted()));
+    await settle();
+    const line = () => readRow(s).querySelector("[data-google-answered-text]")!.textContent;
+    expect(line(), "READ_CARD_ALLOWED_BEFORE_WITHHELD").toMatch(
+      new RegExp(`^${allowed} · Read thread`),
+    );
+    // Then the request carrying it was stopped before it reached Google: the host says so under the card's id.
+    act(() => s.socket.deliver(readGranted({ withheld: { reason: "recipient_restricted" } })));
+    await settle();
+    expect(line(), "READ_CARD_WITHHELD_LINE").toMatch(/^Withheld · Read thread/);
+    expect(
+      readRow(s).querySelector("[data-google-read-approval]")!.hasAttribute("data-withheld"),
+      "READ_CARD_WITHHELD_MARKED",
+    ).toBe(true);
+    expect(announced(s, readRow(s)), "READ_CARD_WITHHELD_NAME").toBe(
+      "Google read approval: withheld, read thread",
+    );
+    fireEvent.click(within(readRow(s)).getByRole("button", { name: /^Withheld · Read thread/ }));
+    expect(
+      readRow(s).querySelector("[data-google-answer-withheld]")?.textContent,
+      "READ_CARD_WITHHELD_CAUSE",
+    ).toBe("recipient_restricted");
+    // A mark is only ever added: a later resolution without it, a late reply's, leaves the card withheld.
+    act(() => s.socket.deliver(readGranted()));
+    await settle();
+    expect(line(), "READ_CARD_WITHHELD_STAYS").toMatch(/^Withheld · Read thread/);
+  },
+);
+
+test("a withheld mark changes no denied read card and no card answered elsewhere (#5604 item 9)", async () => {
+  const denied = socketScene(readFor("ithaca-loom-thread"), "timeline");
+  await settle();
+  fireEvent.click(within(denied.card()!).getByRole("button", { name: "Don't allow" }));
+  await settle();
+  act(() => denied.socket.deliver(readGranted({ withheld: { reason: "recipient_restricted" } })));
+  await settle();
+  expect(
+    readRow(denied).querySelector("[data-google-answered-text]")!.textContent,
+    "READ_CARD_DENIAL_NOT_WITHHELD",
+  ).toMatch(/^Not allowed · Read thread/);
+  // A denial is sent unchecked: the chat keeps no mark for it.
+  expect(
+    activeChat(denied.root.stores.chat.getState())
+      .messages.flatMap((m) => m.toolCalls)
+      .find((t) => t.id === "google-card")?.googleWithheld,
+    "READ_CARD_DENIAL_STORE_UNMARKED",
+  ).toBeUndefined();
+  const elsewhere = socketScene(readFor("ithaca-loom-thread"), "timeline");
+  await settle();
+  act(() => elsewhere.socket.deliver(readGranted()));
+  act(() =>
+    elsewhere.socket.deliver(readGranted({ withheld: { reason: "recipient_restricted" } })),
+  );
+  await settle();
+  expect(
+    readRow(elsewhere).querySelector("[data-google-answered-text]")!.textContent,
+    "READ_CARD_ELSEWHERE_NOT_WITHHELD",
+  ).toMatch(/^Answered on another device · Read thread/);
+});
+
 /** The chat's group around one of Brain's own cards, whatever state the card is in. */
 const brainRow = (s: ReturnType<typeof socketScene>, kind: "training" | "note") =>
   s.view.container.querySelector<HTMLElement>(`[data-google-${kind}-row]`)!;
