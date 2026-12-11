@@ -9,6 +9,7 @@
 import { spawn } from "node:child_process";
 import { resolve } from "node:path";
 import type { BrowserCommand } from "vitest/node";
+import { watchdogMs } from "../../../../scripts/test-deadlines.ts";
 
 interface Chat {
   restriction: string;
@@ -101,6 +102,43 @@ export const safetyGapChats: BrowserCommand<[], SafetyGapChats> = async (ctx) =>
       await route.continue();
     });
     const page = await context.newPage();
+    // The page draws an answer before the host has finished its turn. The host
+    // ends the turn's safety collection in its cleanup and only then publishes
+    // the turn's idle status (`publishTurnStatus`), so the projections are read
+    // after that status, never on the drawn answer alone (#5871).
+    const results: string[] = [];
+    const idle = new Set<string>();
+    let framed = () => {};
+    page.on("websocket", (socket) =>
+      socket.on("framereceived", ({ payload }) => {
+        let frame: { type?: unknown; status?: unknown; turnId?: unknown };
+        try {
+          frame = JSON.parse(String(payload));
+        } catch {
+          return;
+        }
+        if (typeof frame.turnId !== "string") return;
+        if (frame.type === "result") results.push(frame.turnId);
+        else if (frame.type === "status" && frame.status === "idle") idle.add(frame.turnId);
+        else return;
+        framed();
+      }),
+    );
+    const settled = (after: number) =>
+      new Promise<void>((res, reject) => {
+        const done = () => results.length > after && results.every((turn) => idle.has(turn));
+        const timer = setTimeout(() => {
+          framed = () => {};
+          reject(new Error(`no idle status for turns ${JSON.stringify(results.slice(after))}`));
+        }, watchdogMs(10_000));
+        framed = () => {
+          if (!done()) return;
+          clearTimeout(timer);
+          framed = () => {};
+          res();
+        };
+        framed();
+      });
     await page.goto(`${origin}/safety-gap`);
     const field = page.locator("[data-composer] textarea");
     const send = async (text: string, answer: string) => {
@@ -112,9 +150,11 @@ export const safetyGapChats: BrowserCommand<[], SafetyGapChats> = async (ctx) =>
         undefined,
         { timeout: 10_000 },
       );
+      const before = results.length;
       await field.fill(text);
       await page.locator('[data-composer] [aria-label^="Send"]').click();
       await page.getByText(answer, { exact: false }).first().waitFor({ timeout: 10_000 });
+      await settled(before);
     };
     // The first chat's search result reaches the runtime; its record is refused.
     await send("Listen for the sirens.", "The wax is in the crew's ears.");
