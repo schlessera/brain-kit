@@ -24,6 +24,11 @@ for download. The preview limit bounds a whole-file read. A raw transfer can
 instead hold a fixed-size chunk at a time or use the runtime's native file
 body.
 
+> **2026-12-11 — Superseded in part.** A transfer of more than 10 MiB no
+> longer uses the native file body. [raw-transfer-change-check.md](raw-transfer-change-check.md)
+> reads every such transfer from one descriptor and fails it when the file
+> changes in place (#5864). The rest of this record still binds.
+
 Agent-writable files retain the [descriptor protection](worker-writable-areas.md#how-it-is-built)
 from #1626. This supersedes its use of a size cap to bound raw responses. The
 route opens the validated file without following links. Files up to 10 MiB

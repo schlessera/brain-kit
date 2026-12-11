@@ -13,6 +13,7 @@ import {
 import { createGovernanceWrites } from "../src/governance/event-writes.js";
 import { expectRejection } from "./helpers/expect-rejection.js";
 import { afterEach, expect, test } from "bun:test";
+import type { Database } from "bun:sqlite";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { resolve } from "node:path";
 import { createUiDb } from "../src/db/client.js";
@@ -259,3 +260,192 @@ for (const transition of ["latch recovery", "reservation release"])
     else reserveSafetyWrite(db, "normal-ithaca", "new-pending-ithaca", 100);
     expect(store.read(c), "GOOGLE_RESTRICTION_NO_REVIVAL").toEqual([]);
   });
+
+// ------------------------------------------------------------------ the policy trigger compares a host's hashes with its own (#5604 items 65 and 66)
+
+/** One policy as two versions hash it, and a second policy. */
+const P_ITHACA = "a".repeat(64),
+  P_AEAEA = "b".repeat(64),
+  Q = "c".repeat(64);
+/** A turn's safety collection on host `host` under `policyHash`; an older binary's names no host (`null`). */
+const collect = (
+  db: Database,
+  c: GoogleAllowanceContext,
+  turn: string,
+  policyHash: string | null,
+  host: string | null,
+) =>
+  beginSafetyCollection(db, {
+    turnId: turn,
+    bindingId: turn,
+    sessionId: null,
+    principalId: c.principalId,
+    backendId: "claude",
+    at: Date.now(),
+    policyHash,
+    ...(host ? { hostEpoch: host } : {}),
+  });
+/** Every structured line written to stderr until `restore`, as the host log receives them. */
+function captureStderr() {
+  const lines: string[] = [],
+    descriptor = Object.getOwnPropertyDescriptor(process.stderr, "write")!;
+  Object.defineProperty(process.stderr, "write", {
+    ...descriptor,
+    value: (chunk: string | Uint8Array) => {
+      lines.push(String(chunk));
+      return true;
+    },
+  });
+  return {
+    lines: () =>
+      lines
+        .flatMap((line) => line.split("\n"))
+        .filter(Boolean)
+        .map((line) => {
+          try {
+            return JSON.parse(line) as unknown;
+          } catch {
+            return { raw: line };
+          }
+        }),
+    restore: () => Object.defineProperty(process.stderr, "write", descriptor),
+  };
+}
+const voidLines = (lines: unknown[]) =>
+  lines.filter((line) => (line as { body?: unknown }).body === "Google session allowances voided");
+
+test("Google allowances survive two running hosts whose versions hash one policy differently, and each collection names its host (#5604 item 65)", async () => {
+  const { store, c, db, writer } = fixture();
+  c.hostEpoch = "ithaca-epoch";
+  c.policyHash = P_ITHACA;
+  await store.grant(c, "gmail.modify", ["archive"], "card");
+  // The two hosts' turns alternate during a deploy, each hashing the one policy its own way.
+  collect(db, c, "ithaca-1", P_ITHACA, "ithaca-epoch");
+  collect(db, c, "aeaea-1", P_AEAEA, "aeaea-epoch");
+  collect(db, c, "ithaca-2", P_ITHACA, "ithaca-epoch");
+  collect(db, c, "aeaea-2", P_AEAEA, "aeaea-epoch");
+  expect(
+    store.read(c).map((row) => row.entity),
+    "GOOGLE_TWO_VERSIONS_VOID_NO_ALLOWANCE",
+  ).toEqual(["archive"]);
+  // The governance writer carries the host across its boundary as the host's turns begin.
+  await createGovernanceWrites(db, writer).safetyBegin({
+    turnId: "aeaea-3",
+    bindingId: "aeaea-3",
+    sessionId: null,
+    principalId: c.principalId,
+    backendId: "claude",
+    at: Date.now(),
+    policyHash: P_AEAEA,
+    hostEpoch: "aeaea-epoch",
+  });
+  expect(store.read(c), "GOOGLE_WRITER_COLLECTION_VOIDS_NOTHING").toHaveLength(1);
+  expect(
+    db
+      .query(
+        "SELECT turn_id, host_epoch FROM safety_collections WHERE turn_id IN ('ithaca-1','aeaea-1','aeaea-3') ORDER BY turn_id",
+      )
+      .all(),
+    "SAFETY_COLLECTION_NAMES_ITS_HOST",
+  ).toEqual([
+    { turn_id: "aeaea-1", host_epoch: "aeaea-epoch" },
+    { turn_id: "aeaea-3", host_epoch: "aeaea-epoch" },
+    { turn_id: "ithaca-1", host_epoch: "ithaca-epoch" },
+  ]);
+});
+
+test("Google allowances: a policy change one host sees, P to Q and back to P, voids them and none returns (#5604 item 65)", async () => {
+  const { store, c, db } = fixture();
+  c.hostEpoch = "ithaca-epoch";
+  c.policyHash = P_ITHACA;
+  await store.grant(c, "gmail.modify", ["archive"], "card");
+  collect(db, c, "ithaca-p", P_ITHACA, "ithaca-epoch");
+  expect(store.read(c), "GOOGLE_HOST_SAME_POLICY_KEEPS").toHaveLength(1);
+  collect(db, c, "ithaca-q", Q, "ithaca-epoch");
+  expect(store.read(c), "GOOGLE_HOST_POLICY_CHANGE_VOIDS").toEqual([]);
+  collect(db, c, "ithaca-p-again", P_ITHACA, "ithaca-epoch");
+  expect(store.read(c), "GOOGLE_HOST_POLICY_RESTORE_NO_REVIVAL").toEqual([]);
+});
+
+test("Google allowances: a policy change only another running host sees voids this host's, and an older binary's collection keeps 112's comparison (#5604 item 65)", async () => {
+  const { store, c, db } = fixture();
+  c.hostEpoch = "ithaca-epoch";
+  c.policyHash = P_ITHACA;
+  await store.grant(c, "gmail.modify", ["archive"], "card");
+  collect(db, c, "ithaca-p", P_ITHACA, "ithaca-epoch");
+  // The other host's first look is no change; its next sees the policy change.
+  collect(db, c, "aeaea-p", P_AEAEA, "aeaea-epoch");
+  expect(store.read(c), "GOOGLE_OTHER_HOST_FIRST_LOOK_KEEPS").toHaveLength(1);
+  collect(db, c, "aeaea-q", Q, "aeaea-epoch");
+  expect(store.read(c), "GOOGLE_OTHER_HOST_POLICY_CHANGE_VOIDS").toEqual([]);
+  // A collection that names no host compares across hosts, as 112 did: fail closed.
+  await store.grant(c, "gmail.modify", ["archive"], "card-again");
+  collect(db, c, "ithaca-p-again", P_ITHACA, "ithaca-epoch");
+  expect(store.read(c), "GOOGLE_REGRANT_SERVES").toHaveLength(1);
+  collect(db, c, "old-binary", P_AEAEA, null);
+  expect(store.read(c), "GOOGLE_NO_HOST_COLLECTION_KEEPS_112").toEqual([]);
+});
+
+test("Google allowances a policy change voids are logged on the host with the cause, the brain and how many, at a turn's collection and at a write's own check (#5604 item 66)", async () => {
+  const { c, db } = fixture();
+  // In process, so the line the store writes reaches this test's stderr.
+  const store = createGoogleAllowances(db);
+  c.hostEpoch = "ithaca-epoch";
+  c.policyHash = P_ITHACA;
+  await store.grant(c, "gmail.modify", ["archive", "label:STARRED"], "card");
+  const stderr = captureStderr();
+  try {
+    collect(db, c, "ithaca-p", P_ITHACA, "ithaca-epoch");
+    collect(db, c, "ithaca-q", Q, "ithaca-epoch");
+    expect(store.read(c), "GOOGLE_LOGGED_VOID_VOIDS").toEqual([]);
+    // The write's own check under a policy the turns have not seen yet.
+    await store.grant({ ...c, policyHash: Q }, "gmail.modify", ["archive"], "card-q");
+    await store.reconcile({ ...c, policyHash: P_ITHACA });
+    // A collection that voids nothing logs nothing.
+    collect(db, c, "ithaca-p-again", P_ITHACA, "ithaca-epoch");
+    // A turn in the chat that records no policy voids that chat's allowances alone, and says so.
+    await store.grant(c, "gmail.modify", ["archive"], "card-p");
+    beginSafetyCollection(db, {
+      turnId: "ithaca-unrecorded",
+      bindingId: "ithaca-unrecorded",
+      sessionId: "ithaca",
+      principalId: c.principalId,
+      backendId: "claude",
+      at: Date.now(),
+      policyHash: null,
+      hostEpoch: "ithaca-epoch",
+    });
+    expect(store.read(c), "GOOGLE_UNRECORDED_POLICY_VOIDS_ITS_CHAT").toEqual([]);
+  } finally {
+    stderr.restore();
+  }
+  expect(voidLines(stderr.lines()), "GOOGLE_ALLOWANCE_VOID_LOGGED").toEqual([
+    {
+      severityText: "WARN",
+      body: "Google session allowances voided",
+      attributes: {
+        "google.cause": "policy_changed",
+        "google.brain_id": "brain",
+        "google.voided": 2,
+      },
+    },
+    {
+      severityText: "WARN",
+      body: "Google session allowances voided",
+      attributes: {
+        "google.cause": "policy_changed",
+        "google.brain_id": "brain",
+        "google.voided": 1,
+      },
+    },
+    {
+      severityText: "WARN",
+      body: "Google session allowances voided",
+      attributes: {
+        "google.cause": "policy_unrecorded",
+        "google.brain_id": "brain",
+        "google.voided": 1,
+      },
+    },
+  ]);
+});

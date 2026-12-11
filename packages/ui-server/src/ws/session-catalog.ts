@@ -62,7 +62,11 @@ import {
 } from "./chat-lifecycle.js";
 import * as retries from "./retry-requests.js";
 import * as work from "./session-work.js";
-import { attachTurnFailures, type RecordedTurnFailure } from "./turn-failures.js";
+import {
+  attachTurnFailures,
+  unreadTurnFailures,
+  type RecordedTurnFailure,
+} from "./turn-failures.js";
 import * as writes from "./session-catalog-writes.js";
 import type { HandoffProvenance } from "./session-catalog-writes.js";
 import {
@@ -819,10 +823,16 @@ export function createSessionCatalog(
     attachTurnFailures(sessionId, messages) {
       try {
         const backendId = storedBackendId(sessionId);
-        return backendId ? attachTurnFailures(db(), sessionId, backendId, messages) : messages;
+        return backendId
+          ? attachTurnFailures(db(), sessionId, backendId, messages, () =>
+              reportWriteFailure(sessionId, new Error("a turn failure record could not be read")),
+            )
+          : messages;
       } catch (err) {
+        // Records that cannot be read may hold a live provider classification: no answer claims the host refused from
+        // its text alone until a read succeeds (#5612 item 86).
         reportWriteFailure(sessionId, err);
-        return messages;
+        return unreadTurnFailures(messages);
       }
     },
     saveRetryRequest(sessionId, turnId, principalId, request, prompt, failure) {

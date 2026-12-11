@@ -198,7 +198,7 @@ if (!process.env[CHILD_MARKER]) {
         `Isolated expired-link render tests failed (${exitCode})\n${stdout}${stderr}`,
       );
     // A child that registered no tests also exits 0.
-    expect(`${stdout}${stderr}`).toMatch(/\b8 pass\b/);
+    expect(`${stdout}${stderr}`).toMatch(/\b9 pass\b/);
   }, 60_000);
 } else {
   const { GlobalRegistrator } = await import("@happy-dom/global-registrator");
@@ -246,6 +246,29 @@ if (!process.env[CHILD_MARKER]) {
       expect(screen.getByRole("link", { name: "the raft overview expired" })).toBe(expired[0]!);
       // Two references, one file, one question.
       expect(calls.filter((call) => call.method === "HEAD")).toHaveLength(1);
+    });
+
+    test("a wikilink to a cleared scratch file is expired too; one to a present file stays live", async () => {
+      const gone = ".brain/scratch/raft/old-plan.pdf";
+      const { root, calls } = rootWith((path) => (path === gone ? 404 : 200));
+      const { container } = show(
+        root,
+        <BrainMarkdown content={`See [[${gone}|the old plan]] and [[${pdf}]].`} fileLinks />,
+      );
+      // Until the answer arrives both are ordinary links.
+      expect(container.querySelectorAll("a.brain-wiki-link")).toHaveLength(2);
+      const expired = await screen.findByRole("link", { name: "the old plan expired" });
+      expect(expired.getAttribute("aria-disabled")).toBe("true");
+      expect(expired.closest("a")).toBeNull();
+      await waitFor(() =>
+        expect(calls.filter((call) => call.method === "HEAD").map((call) => call.url)).toHaveLength(
+          2,
+        ),
+      );
+      const live = [...container.querySelectorAll<HTMLAnchorElement>("a.brain-wiki-link")];
+      expect(live.map((a) => [a.getAttribute("href"), a.textContent])).toEqual([
+        [`#/files/${pdf}`, pdf],
+      ]);
     });
 
     test("a scratch image that fails to load and is gone becomes a placeholder named expired", async () => {

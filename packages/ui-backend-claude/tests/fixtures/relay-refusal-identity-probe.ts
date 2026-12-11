@@ -9,13 +9,18 @@
  *   provider error forwarded before it, only the identity the runtime's failure repeats can bind that failure to the
  *   refusal (#5612 F1 review). The resumed turn's requests are forwarded and answered.
  * - `stop` (#5612 item 77): every model request is forwarded, and the relay itself ends each answer's stream after its
- *   first chunk, as its byte allowance does. The runtime reads a broken connection, retries and falls back to a
- *   request that does not stream, which the relay ends too.
+ *   first chunk: the first for its byte allowance, every later one for a change in the turn's safety (#5612 item 87),
+ *   so the turn's failure shows which attempt's stop it is bound to. The runtime reads a broken connection, retries and
+ *   falls back to a request that does not stream, which the relay ends too. Each answer carries the provider's
+ *   `request-id`, which the runtime does not report with a lost connection (#5612 item 86).
+ * - `mixed` (#5612 item 87): the provider breaks the first answer's stream itself, and the relay ends every later one,
+ *   as in `stop`: an upstream break before the relay's stops keeps the lost connection the provider's.
  * - `helper` (#5612 item 78): the caller gives the runtime managed settings that name an `apiKeyHelper` that fails,
  *   and the relay refuses every model request at its dispatch boundary.
  *
- * `stop` and `helper` lower the runtime's retries (`CLAUDE_CODE_MAX_RETRIES`), which change how often it retries and
- * not how it words the failure.
+ * `stop`, `mixed` and `helper` lower the runtime's retries (`CLAUDE_CODE_MAX_RETRIES`), which change how often it
+ * retries and not how it words or binds the failure: with its default ten retries and their backoff, one `stop` turn
+ * takes about three minutes, past any test's watchdog (#5612 item 87).
  */
 import { query, type SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { spawn } from "node:child_process";
@@ -33,23 +38,31 @@ import { StreamAdapter } from "../../src/stream-adapter.js";
 import { nativeModelReply } from "../helpers/native-model-reply.js";
 
 const scratch = process.argv[2]!;
-const mode = (process.argv[3] ?? "identity") as "identity" | "stop" | "helper";
+const mode = (process.argv[3] ?? "identity") as "identity" | "stop" | "mixed" | "helper";
 /** What the provider received, by turn. */
 const sent: { refused: string[]; resumed: string[] } = { refused: [], resumed: [] };
 let current: keyof typeof sent = "refused";
 let failedOnce = false;
+let answers = 0;
 const provider = Bun.serve({
   hostname: "127.0.0.1",
   port: 0,
   async fetch(request) {
     const body = await request.text();
     sent[current].push(body);
-    // The relay ends each answer after its first chunk: the provider streams on.
-    if (mode === "stop") {
+    // The relay ends each answer after its first chunk: the provider streams on, except where it breaks the first.
+    if (mode === "stop" || mode === "mixed") {
+      const answer = ++answers;
       const chunk = new TextEncoder().encode(`event: ping\ndata: {"type":"ping"}\n\n`);
+      let pulled = 0;
       return new Response(
         new ReadableStream<Uint8Array>({
           async pull(controller) {
+            if (mode === "mixed" && answer === 1 && pulled > 0) {
+              controller.error(new Error("The provider's stream broke off."));
+              return;
+            }
+            pulled++;
             controller.enqueue(chunk);
             await Bun.sleep(20);
           },
@@ -57,6 +70,7 @@ const provider = Bun.serve({
         {
           headers: {
             "content-type": body.includes('"stream":true') ? "text/event-stream" : "application/json",
+            "request-id": `req_ithaca${String(answer).padStart(4, "0")}`,
           },
         },
       );
@@ -89,10 +103,18 @@ const provider = Bun.serve({
  * dispatch, as a turn's Google check refuses one.
  */
 let dispatches = 0;
+let operations = 0;
 function operation() {
   const controller = new AbortController();
   let outcome: string | undefined;
-  /** `stop`: the answer's first chunk is within the allowance, and the next is past it. */
+  /**
+   * `stop` and `mixed`: the answer's first chunk is within the turn's allowance and the next is not, the first
+   * request's for its byte budget, every later one's for a change in the turn's safety. `mixed` leaves the first, which
+   * the provider breaks, alone.
+   */
+  const attempt = ++operations;
+  const stops = mode === "stop" || (mode === "mixed" && attempt > 1);
+  const cause = attempt === 1 ? ("budget" as const) : ("safety_changed" as const);
   let firstChunk = false,
     spent = false;
   return {
@@ -101,12 +123,12 @@ function operation() {
     },
     prepare: () => ({ ok: true }),
     charge(count: number) {
-      if (mode !== "stop" || !firstChunk || count === 0) return { ok: true };
+      if (!stops || !firstChunk || count === 0) return { ok: true };
       spent = true;
       outcome ??= "denied";
-      return { ok: false, reason: "budget" };
+      return { ok: false, reason: cause };
     },
-    failure: () => (spent ? { ok: false, reason: "budget" } : undefined),
+    failure: () => (spent ? { ok: false, reason: cause } : undefined),
     dispatch(send: () => void) {
       if (mode === "helper" || (mode === "identity" && ++dispatches === 2)) {
         outcome = "denied";
@@ -119,7 +141,13 @@ function operation() {
     signal: controller.signal,
     outcome: () => outcome,
     reason: () =>
-      outcome !== "denied" ? undefined : spent ? "max_bytes_per_turn" : "training_unconfirmed",
+      outcome !== "denied"
+        ? undefined
+        : spent
+          ? cause === "budget"
+            ? "max_bytes_per_turn"
+            : "safety_changed"
+          : "training_unconfirmed",
     refusal: () => undefined,
     finish(value: string) {
       outcome ??= value;
