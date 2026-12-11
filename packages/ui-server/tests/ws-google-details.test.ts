@@ -276,21 +276,49 @@ test("the owner reads a returned message's full body; detail reads leave the ses
     expect(response.headers.get("cache-control"), "GMAIL_DETAIL_APP_PRIVATE").toBe(
       "private, no-store",
     );
+    // Through the app's own middleware (#5604 item 70): its refusals before the route runs, to no login and to another
+    // site's request, are private too, though the route never sees them.
+    const anonymous = await app.fetch(new Request(`http://localhost/api${path}`));
+    const foreign = await app.fetch(
+      new Request(`http://localhost/api${path}`, {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: "https://troy.example" },
+        body: "{}",
+      }),
+    );
+    expect(
+      [
+        [anonymous.status, anonymous.headers.get("cache-control")],
+        [foreign.status, foreign.headers.get("cache-control")],
+      ],
+      "GMAIL_DETAIL_APP_REFUSALS_BEFORE_THE_ROUTE_PRIVATE",
+    ).toEqual([
+      [401, "private, no-store"],
+      [403, "private, no-store"],
+    ]);
+    const answered = async (answer: Promise<Response>) => {
+      const read = await answer;
+      return [read.status, read.headers.get("cache-control")];
+    };
     expect(await response.json(), "GMAIL_DETAIL_APP_FULL_BODY").toEqual({
       message_id: HALL_REPLY,
       body_text: LETTER.text,
       body_length: LETTER.text.length,
       body_truncated: false,
     });
+    // The route's own refusals, through the app: each private.
     expect(
-      (await get(`/sessions/${read}/google/gmail/messages/${SWINE}/body`, owner)).status,
+      await answered(get(`/sessions/${read}/google/gmail/messages/${SWINE}/body`, owner)),
       "GMAIL_DETAIL_APP_NOT_IN_SESSION",
-    ).toBe(404);
-    expect((await get(path, agent)).status, "GMAIL_DETAIL_APP_AGENT_NOT_OWNER").toBe(403);
+    ).toEqual([404, "private, no-store"]);
+    expect(await answered(get(path, agent)), "GMAIL_DETAIL_APP_AGENT_NOT_OWNER").toEqual([
+      403,
+      "private, no-store",
+    ]);
     expect(
-      (await get(`/sessions/${read}/google/gmail/messages/Penelope/body`, owner)).status,
+      await answered(get(`/sessions/${read}/google/gmail/messages/Penelope/body`, owner)),
       "GMAIL_DETAIL_APP_ID",
-    ).toBe(400);
+    ).toEqual([400, "private, no-store"]);
     // Hidden since the turn read it: the current policy decides, and it reads as a miss.
     await policy(["Label_12"]);
     const hidden = await get(path, owner);

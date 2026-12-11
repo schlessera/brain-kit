@@ -51,6 +51,12 @@ export interface GoogleReadApprovalAudit {
    * before it. `choice` is then null, as nothing was sent, and `reason` says why.
    */
   withheld?: true;
+  /**
+   * The card a withheld `card` answer marked (#5604 item 67): its `toolUseId`, as its `tool_resolution` names it, set
+   * as the card is told. A session resume replays the mark from it once the host's memory of the card is gone. Absent
+   * for every other answer, and for one the disconnect fence took, whose card is told nothing (#5604 item 15).
+   */
+  toolUseId?: string;
 }
 
 /**
@@ -855,11 +861,14 @@ export function createGoogleReadApprovals(options: {
           accepted = offered.data.choice;
       }
       // A withheld one is told to the card too (#5604 item 9), so its line says it never left, as the audit does;
-      // once the fence took the read's call, nothing more of it is sent to the chat (#5604 item 15).
+      // once the fence took the read's call, nothing more of it is sent to the chat (#5604 item 15). The audit entry
+      // names the card it marks before the card is told (#5604 item 67), so a resume replays the mark from the line.
       if (accepted !== null && accepted !== "DENY_ONCE")
         held = pending("card", accepted, (cause, fenced) => {
+          if (fenced) return;
+          entry.toolUseId = toolUseId;
           // A throw is the continuation's to swallow: the audit is already marked (`unsent`).
-          if (!fenced) turn.cardAnswerWithheld?.(toolUseId, { reason: withheldReason(cause) });
+          turn.cardAnswerWithheld?.(toolUseId, { reason: withheldReason(cause) });
         });
       const refuse = (reason: string, cause = refusedAs(reason)) =>
         held ? held.refuse(cause) : decline(reason);
