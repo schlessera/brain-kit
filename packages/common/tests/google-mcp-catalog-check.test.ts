@@ -8,6 +8,7 @@ import {
   checkGoogleMcpCatalog,
   type McpServer,
 } from "@schlessera/brain-common/internal/google-mcp";
+import { accountCall } from "../src/google/mcp/concurrency.js";
 import { fakeMcp, fixture, type Listed, type Scenario } from "./support/google-mcp.js";
 
 const open: ReturnType<typeof fakeMcp>[] = [];
@@ -107,4 +108,35 @@ test("catalog check: a server with no allow-listed tool names every live tool as
     ok: true,
     value: { missing: [], incompatible: [], unlisted: ["get_thread", "search_threads"] },
   });
+});
+
+test("catalog check: given an account, the listing waits for one of its read slots, as a call's discovery does (#5604 item 39)", async () => {
+  const fake = fakeMcp();
+  open.push(fake);
+  const account = "odysseus@example.com";
+  const releases: (() => void)[] = [];
+  // The account's four read slots, each held by a read that has not finished.
+  const held = Array.from({ length: 4 }, () =>
+    accountCall(
+      account,
+      "read",
+      new AbortController().signal,
+      () => new Promise<void>((done) => releases.push(done)),
+    ),
+  );
+  while (releases.length < 4) await Bun.sleep(1);
+  const result = checkGoogleMcpCatalog({
+    account,
+    server: "gmail",
+    fetch: fake.fetch,
+    accessToken: () => "loom",
+    onInvalidToken: () => true,
+  });
+  await Bun.sleep(20);
+  expect(fake.requests.length, "MCP_CATALOG_CHECK_WAITS_FOR_A_READ_SLOT").toBe(0);
+  releases.shift()!();
+  expect((await result).ok, "MCP_CATALOG_CHECK_RUNS_ONCE_A_SLOT_FREES").toBe(true);
+  expect(fake.requests.map((request) => request.method)).toEqual(["tools/list"]);
+  for (const release of releases.splice(0)) release();
+  await Promise.all(held);
 });

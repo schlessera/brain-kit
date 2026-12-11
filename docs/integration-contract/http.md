@@ -2134,10 +2134,11 @@ which targets were restored), without its snapshot. One whose request may have
 run but whose answer was lost is recorded `unknown`, never done, and listed
 with what may have changed. Each request records a `google_call` audit event
 (`tool` `gmail_undo`), whose `confirmations` and `approvals` entries record each
-answer the Undo click sent (`answeredBy` `undo`). A confirmation decided but
-never sent records `none`, a null `choice` and why it did not leave; an
-approval so is withheld, since #5599, under
-[the rule for an answer that never left](mcp.md#host-gmail-tools-additive-0460-4207).
+answer the Undo click sent (`answeredBy` `undo`). An answer decided but
+never sent is withheld (`undo` with `withheld: true`, a null `choice` and why
+it did not leave) under
+[the rule for an answer that never left](mcp.md#host-gmail-tools-additive-0460-4207):
+an approval's and a confirmation's since #5599.
 
 <a id="google-disconnect"></a>
 
@@ -2455,7 +2456,7 @@ is 401, any other principal is 403, and a failure is a scoped 503
   otherwise `null`. An `ended` record means its steps in the Google home
   ended, not that the purge of the host's stores and chats did. `endpoints` lists the
   Workspace MCP endpoint of each service the policy in force turns on
-  (`{ service, url, state, reason, missingTools, checkedAt }`) as the last
+  (`{ service, url, state, reason, missingTools, incompatibleTools, checkedAt }`) as the last
   check found it, `unchecked` until one ran. `checking` is whether a check is running.
   `policy` is the policy file's `google` block as Settings edits it (`{ path,
   hash, valid, enabled, account, services, modes, operations, sendTo,
@@ -2464,8 +2465,10 @@ is 401, any other principal is 403, and a failure is a scoped 503
   voice check looks it up, and the live voice providers this host offers that
   a confirmation can name.
 - **The endpoint check** lists each turned-on endpoint's tool catalog once
-  (`tools/list` through a fresh Workspace MCP client), never a mail read and
-  never a tool call; an endpoint the policy names twice is checked once and
+  (`tools/list`, compared with the allow-list as `brain google status
+  --catalog` compares it, `checkGoogleMcpCatalog`,
+  `packages/common/src/google/mcp/client.ts`, keeping nothing), never a mail
+  read and never a tool call; an endpoint the policy names twice is checked once and
   answered in one row. A policy that turns no endpoint on answers
   `{ endpoints: [] }` without reading the credential. One check runs at a
   time per host: a request while one runs joins it and gets its answer. It
@@ -2499,8 +2502,14 @@ is 401, any other principal is 403, and a failure is a scoped 503
   shape the host's catalog reader drops (`catalogMissing`,
   `packages/common/src/google/mcp/tools.ts`), so no call can use it; `[]`
   when the catalog offers them all, and `null` for any other state, whose
-  catalog was not listed. The names are the allow-list's own, never Google's
-  text. The status read keeps the last check's list.
+  catalog was not listed. `incompatibleTools` (additively, #5604) is, for
+  `answered`, those of `missingTools` the catalog does list, in a shape the
+  host does not accept (their input schema no longer takes what the host
+  sends, or the tool is listed twice), in allow-list order; the rest of
+  `missingTools` are absent from `tools/list`. It is `[]` when there are none,
+  and `null` for any other state. Live tools the allow-list does not name are
+  never reported. The names are the allow-list's own, never Google's
+  text. The status read keeps the last check's lists.
 - **Policy edits** never write policy. `edit` is the complete new value of
   one key (`GOOGLE_POLICY_EDIT_SCHEMA`, `@schlessera/brain-ui-sdk/tool-contracts`):
   `{ modes }` (all three class modes), `{ operations }` (the whole override

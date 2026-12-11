@@ -35,6 +35,7 @@ export type GoogleReadApprovalTurn = Pick<
   | "policy"
   | "policyHash"
   | "requestPermission"
+  | "cardAnswerWithheld"
   | "isCurrent"
   | "toolName"
 >;
@@ -766,9 +767,10 @@ export function createGoogleReadApprovals(options: {
       approval.sessionGrant = !!c && !!storage && approval.choices.includes("ALLOW_ONCE");
       const item = itemFor(request, turn);
       if (item) approval.item = item;
+      const toolUseId = `google-read-${randomUUID()}`;
       const decision = await turn.requestPermission({
         kind: "google",
-        toolUseId: `google-read-${randomUUID()}`,
+        toolUseId,
         ...(turn.sourceToolUseId ? { sourceToolUseId: turn.sourceToolUseId } : {}),
         toolName:
           turn.toolName?.(
@@ -838,10 +840,16 @@ export function createGoogleReadApprovals(options: {
         write.answered.add(writeReadKey(request));
       // An allowing card answer is recorded as its request leaves, and one that never leaves as withheld (#5576,
       // #5612 item 15). A denial is sent unchecked, so nothing reports its request: the audit keeps the denial chosen.
+      // A withheld one is told to the card too (#5604 item 9), so its line says it never left, as the audit does;
+      // once the fence took the read's call, nothing more of it is sent to the chat (#5604 item 15).
       if (choice === "DENY_ONCE") {
         entry.answeredBy = "card";
         entry.choice = choice;
-      } else sending("card", choice);
+      } else
+        sending("card", choice, (cause, fenced) => {
+          // A throw is the continuation's to swallow: the audit is already marked (`unsent`).
+          if (!fenced) turn.cardAnswerWithheld?.(toolUseId, { reason: withheldReason(cause) });
+        });
       return choice;
     } catch {
       return decline("approval_storage_unavailable");

@@ -582,15 +582,29 @@ const ENDPOINT_WORDS: Record<
   unchecked: { words: "Not checked yet", tone: "neutral" },
 };
 
-/** "Doesn't offer 2 tools Brain uses: get_draft, send_message. The calls that need them fail." */
-function MissingTools({ tools }: { tools: readonly string[] }) {
+/**
+ * A line under an endpoint that answered, naming the tools Brain uses that it
+ * no longer offers (#5599 item 33) or changed (#5604 item 39): "Doesn't offer
+ * 2 tools Brain uses: get_draft, send_message. The calls that need them
+ * fail." or "Changed a tool Brain uses: send_message. The calls that need it
+ * fail."
+ */
+function EndpointTools({
+  tools,
+  change,
+}: {
+  tools: readonly string[];
+  change: "missing" | "changed";
+}) {
   const one = tools.length === 1;
   return (
     <p
       style={{ ...note, flex: "1 1 100%", color: accent.gold.ink }}
-      data-google-endpoint-missing=""
+      data-google-endpoint-missing={change === "missing" ? "" : undefined}
+      data-google-endpoint-changed={change === "changed" ? "" : undefined}
     >
-      Doesn't offer {one ? "a tool" : `${tools.length} tools`} Brain uses:{" "}
+      {change === "missing" ? "Doesn't offer" : "Changed"}{" "}
+      {one ? "a tool" : `${tools.length} tools`} Brain uses:{" "}
       {tools.map((tool, i) => (
         <span key={tool}>
           {i > 0 ? ", " : null}
@@ -690,7 +704,10 @@ function Endpoints({
                     </span>
                   </span>
                   {endpoint.missingTools && endpoint.missingTools.length > 0 ? (
-                    <MissingTools tools={endpoint.missingTools} />
+                    <EndpointTools tools={endpoint.missingTools} change="missing" />
+                  ) : null}
+                  {endpoint.incompatibleTools && endpoint.incompatibleTools.length > 0 ? (
+                    <EndpointTools tools={endpoint.incompatibleTools} change="changed" />
                   ) : null}
                 </li>
               );

@@ -31,7 +31,11 @@ import { until } from "../../../tests/helpers/until";
 import { createUiDb } from "../src/db/client.js";
 import { createPrincipal } from "../src/db/principals.js";
 import { createGoogleAllowances } from "../src/google/allowances.js";
-import { createGoogleStateWrites, isDraftSendLocked } from "../src/google/state-writes.js";
+import {
+  createGoogleStateWrites,
+  isDraftSendLocked,
+  type GoogleUndoSettlement,
+} from "../src/google/state-writes.js";
 import { initializeGoogleWrites } from "../src/google/startup.js";
 import {
   createGoogleToolsHost,
@@ -716,6 +720,7 @@ test("a row host start set aside is listed unknown with why and when it was set 
     "UNDO_LIST_SET_ASIDE_SETTLED",
   ).toEqual({
     settled: 2,
+    settledUndos: 1,
     unreadable: ["corrupt", archived],
     unreadableUndos: [1],
   });
@@ -1109,8 +1114,9 @@ test("host start settles an interrupted undo whose record is unreadable unknown 
     ["unknown", broken],
   ]);
   // Named as the undo it was, never as a write (#5599 item 37).
+  // Its count names undos as undos (#5599 item 48).
   expect(log, "UNDO_UNREADABLE_NAMED").toEqual([
-    "Google writes: host start settled 2 interrupted Gmail writes as unknown.",
+    "Google writes: host start settled 2 interrupted Gmail undos as unknown.",
     `Google writes: interrupted Gmail undo ${corrupt} has an unreadable record; it was settled unknown with its record kept as stored.`,
   ]);
 });
@@ -1255,7 +1261,7 @@ test("host start never confirms or offers an interrupted undo whose record names
     ids.map((inverseId) => [inverseId, undos.includes(inverseId) ? "undo" : "write"]),
   );
   expect([log[0], ...log.slice(1).sort()], "UNDO_TWICE_NAMED").toEqual([
-    "Google writes: host start settled 4 interrupted Gmail writes as unknown.",
+    "Google writes: host start settled 1 interrupted Gmail write and 3 interrupted Gmail undos as unknown.",
     ...[...undos.map(unreadableUndoLine), unreadableLine(twicePrepared)].sort(),
   ]);
 });
@@ -1314,7 +1320,7 @@ test("host start keeps a record SQLite's JSON functions refuse unknown as stored
     [deepPrepared, "write"],
   ]);
   expect([log[0], ...log.slice(1).sort()], "UNDO_SQLITE_REFUSED_NAMED").toEqual([
-    "Google writes: host start settled 4 interrupted Gmail writes as unknown.",
+    "Google writes: host start settled 1 interrupted Gmail write and 3 interrupted Gmail undos as unknown.",
     ...[
       unreadableUndoLine(deepUnsent),
       unreadableUndoLine(draftUpdate),
@@ -1363,7 +1369,7 @@ test("host start keeps an interrupted undo whose claim is not one unknown as sto
     invalid.map((inverseId) => [inverseId, "undo"]),
   );
   expect([log[0], ...log.slice(1).sort()], "UNDO_CLAIM_INVALID_NAMED").toEqual([
-    "Google writes: host start settled 2 interrupted Gmail writes as unknown.",
+    "Google writes: host start settled 2 interrupted Gmail undos as unknown.",
     ...invalid.map(unreadableUndoLine).sort(),
   ]);
 });
@@ -1872,7 +1878,7 @@ test("an undo's approval answer whose token fails is never sent: the audit recor
   expect(inverses(f.db)[0]!.state, "UNDO_READ_UNSENT_STAYS_LIVE").toBe("confirmed");
 });
 
-test("an undo's confirmation answer that never leaves, its token failed or its undo stopped, records no answer, with why", async () => {
+test("an undo's confirmation answer that never leaves, its token failed or its undo stopped, is withheld, with why (#5599 item 49)", async () => {
   const failures = [
     [
       "token failed",
@@ -1920,9 +1926,10 @@ test("an undo's confirmation answer that never leaves, its token failed or its u
         {
           tool: "update_message_labels",
           choices: ["ALLOW_ONCE", "ALLOW_TOOL_ALWAYS", "DENY_ONCE"],
-          answeredBy: "none",
+          answeredBy: "undo",
           choice: null,
           reason,
+          withheld: true,
         },
       ],
     ]);
@@ -2146,4 +2153,78 @@ test("an owner's undo whose write left and that the purge began behind settles n
   expect(row()?.state, "PURGED_UNDO_DISPATCHED_CLAIM_LEFT_FOR_THE_PURGE").toBe("undoing");
   await f.state.settleInterruptedInversesAtHostStart();
   expect(row()?.state, "PURGED_UNDO_DISPATCHED_HOST_START_UNKNOWN").toBe("unknown");
+});
+
+test("an undo's claim, dispatch, release and settlement act on no record that names a key twice: each refuses and leaves it as stored, and host start sets the claimed ones aside (#5599 item 47)", async () => {
+  const f = fixture();
+  const base = await archive(f, [HALL]);
+  const ids = {
+    claim: "inv-claim-twice",
+    dispatch: "inv-dispatch-twice",
+    release: "inv-release-twice",
+    settle: "inv-settle-twice",
+    sibling: "inv-sibling",
+  };
+  for (const inverseId of Object.values(ids)) copyInverse(f.db, base, inverseId);
+  const record = (inverseId: string) => storedRows(f.db).get(inverseId)!.inverse_json;
+  // JSON.parse keeps a key's last value and SQLite's JSON functions its first: one target's labels read two ways.
+  const twice = (inverseId: string) =>
+    storeRecord(
+      f.db,
+      inverseId,
+      record(inverseId).replace(
+        '"add_label_ids":["INBOX"]',
+        '"add_label_ids":["INBOX"],"add_label_ids":[]',
+      ),
+    );
+  const callOf = (inverseId: string) => `undo-${inverseId}`;
+  const done: GoogleUndoSettlement = {
+    outcome: "done",
+    restored: [HALL],
+    unchanged: [],
+    unknown: [],
+    partial: false,
+  };
+  const outcome = (work: Promise<unknown>) =>
+    work.then(
+      (value) => (value === undefined ? "done" : value),
+      () => "refused",
+    );
+  // Claimed, and dispatching, as each step finds it; the record then made to read two ways.
+  for (const inverseId of [ids.dispatch, ids.release, ids.settle, ids.sibling])
+    expect(await f.state.claimInverseUndo("ithaca", inverseId, callOf(inverseId))).toBe(true);
+  await f.state.markUndoDispatching("ithaca", ids.settle, callOf(ids.settle));
+  for (const inverseId of [ids.claim, ids.dispatch, ids.release, ids.settle]) twice(inverseId);
+  const before = storedRows(f.db);
+  expect(
+    [
+      await outcome(f.state.claimInverseUndo("ithaca", ids.claim, callOf(ids.claim))),
+      await outcome(f.state.markUndoDispatching("ithaca", ids.dispatch, callOf(ids.dispatch))),
+      await outcome(f.state.releaseInverseUndo("ithaca", ids.release, callOf(ids.release))),
+      await outcome(f.state.settleInverseUndo("ithaca", ids.settle, callOf(ids.settle), done)),
+    ],
+    "UNDO_TWICE_STEPS_REFUSED",
+  ).toEqual([false, "refused", 0, "refused"]);
+  const twiceIds = [ids.claim, ids.dispatch, ids.release, ids.settle];
+  expect(asStored(storedRows(f.db), twiceIds), "UNDO_TWICE_STEPS_LEAVE_AS_STORED").toEqual(
+    asStored(before, twiceIds),
+  );
+  // A record read one way takes every step.
+  await f.state.markUndoDispatching("ithaca", ids.sibling, callOf(ids.sibling));
+  await f.state.settleInverseUndo("ithaca", ids.sibling, callOf(ids.sibling), done);
+  expect(storedRows(f.db).get(ids.sibling)!.state, "UNDO_TWICE_SIBLING_UNDONE").toBe("undone");
+  // The confirmed one is refused unreadable; host start sets the claimed ones aside as undos that may have run.
+  expect(
+    f.list().inverses.find((item) => item.inverseId === ids.claim)?.undo,
+    "UNDO_TWICE_CLAIM_REFUSED_UNREADABLE",
+  ).toEqual({ available: false, reason: "record_unreadable" });
+  const { log } = await hostStart(f.db);
+  const claimed = [ids.dispatch, ids.release, ids.settle];
+  expect(asStored(storedRows(f.db), claimed), "UNDO_TWICE_CLAIMED_SET_ASIDE_AS_STORED").toEqual(
+    unknownAsStored(before, claimed),
+  );
+  expect([log[0], ...log.slice(1).sort()], "UNDO_TWICE_CLAIMED_NAMED").toEqual([
+    "Google writes: host start settled 3 interrupted Gmail undos as unknown.",
+    ...claimed.map(unreadableUndoLine).sort(),
+  ]);
 });

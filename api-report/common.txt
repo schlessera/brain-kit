@@ -108,6 +108,7 @@ export "./internal/google-mcp" (./src/google/mcp/index.ts)
   gmailMismatch
   gmailUndoCall
   gmailWriteConfirmation
+  mcpAllowedTools
   prepareGmailDraft
   prepareGmailModify
   prepareGmailSend

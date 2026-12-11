@@ -353,6 +353,96 @@ describe("the taint banner and the answered line", () => {
   });
 });
 
+describe("the settled line's outcome is never cut (#5604 item 37)", () => {
+  // The geometry at 320px, in both themes, is `AnsweredUnknownLabelNarrow` and `AnsweredLongLabelNarrow`'s play.
+  const parts = (doc: Document) => {
+    const text = doc.querySelector<HTMLElement>("[data-google-answered-text]")!;
+    return {
+      text,
+      outcome: text.querySelector<HTMLElement>("[data-google-answer-outcome]")!,
+      operation: text.querySelector<HTMLElement>("[data-google-answer-operation]")!,
+      message: text.querySelector<HTMLElement>("[data-google-answer-message]"),
+    };
+  };
+  const SETTLED: Array<[string, () => ReactElement]> = [
+    [
+      "allowed",
+      () => <GoogleReadApprovalCard request={threadRead} answer={{ choice: "ALLOW_ONCE" }} />,
+    ],
+    [
+      "Google's label",
+      () => (
+        <GoogleReadApprovalCard
+          request={unknownChoiceLabelled}
+          answer={{ choice: "ALLOW_DOMAIN_ALWAYS" }}
+        />
+      ),
+    ],
+    [
+      "withheld",
+      () => (
+        <GoogleReadApprovalCard
+          request={threadRead}
+          answer={{ choice: "ALLOW_ONCE" }}
+          withheld={{ reason: "recipient_restricted" }}
+        />
+      ),
+    ],
+    ["closed", () => <GoogleReadApprovalCard request={threadRead} closed="expired" />],
+  ];
+  for (const [what, element] of SETTLED)
+    test(`${what}: the outcome leads, never shrinks and wraps rather than being cut; what was read and Google's line are cut instead`, () => {
+      const { text, outcome, operation, message } = parts(draw(element()));
+      expect(
+        [...text.children].map(
+          (child) => child === outcome || child === operation || child === message,
+        ),
+        `SETTLED_PARTS_SIDE_BY_SIDE ${what}`,
+      ).toEqual([true, true, true]);
+      expect(text.firstElementChild, `SETTLED_OUTCOME_LEADS ${what}`).toBe(outcome);
+      expect(
+        {
+          line: text.style.display,
+          lineCuts: text.style.textOverflow,
+          shrinks: outcome.style.flexShrink,
+          maxWidth: outcome.style.maxWidth,
+          wraps: outcome.style.whiteSpace,
+          breaks: outcome.style.overflowWrap,
+          cut: outcome.style.textOverflow,
+        },
+        `SETTLED_OUTCOME_NEVER_SHRINKS ${what}`,
+      ).toEqual({
+        line: "flex",
+        lineCuts: "",
+        shrinks: "0",
+        maxWidth: "100%",
+        wraps: "normal",
+        breaks: "anywhere",
+        cut: "",
+      });
+      expect(
+        [operation, message!].map((part) => [
+          part.style.minWidth,
+          part.style.overflow,
+          part.style.textOverflow,
+        ]),
+        `SETTLED_REST_GIVES_WAY ${what}`,
+      ).toEqual([
+        ["0", "hidden", "ellipsis"],
+        ["0", "hidden", "ellipsis"],
+      ]);
+      // What was read is cut first: Google's line grows into only the room left.
+      expect(
+        [operation.style.flexGrow, operation.style.flexShrink, message!.style.flexGrow],
+        `SETTLED_OPERATION_BEFORE_MESSAGE ${what}`,
+      ).toEqual(["0", "1", "1"]);
+      expect(
+        parseFloat(message!.style.flexBasis),
+        `SETTLED_MESSAGE_TAKES_ONLY_THE_REST ${what}`,
+      ).toBe(0);
+    });
+});
+
 describe("an answer chosen here that never left (#5604 item 9)", () => {
   const CANCELLED = { reason: "cancelled" };
   const line = (doc: Document) => doc.querySelector("[data-google-answered-line]")?.textContent;

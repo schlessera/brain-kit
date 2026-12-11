@@ -325,6 +325,7 @@ test("google modify inverse records each changed message in call order, settles 
   // what it recorded and gains no id Google never answered with (#5577).
   expect(await state.settleInterruptedInversesAtHostStart(), "MODIFY_SETTLED_COUNT").toEqual({
     settled: 3,
+    settledUndos: 0,
     unreadable: [],
     unreadableUndos: [],
   });
@@ -348,6 +349,7 @@ test("google modify inverse records each changed message in call order, settles 
   // Settling again changes nothing, and a settled row records no further change.
   expect(await state.settleInterruptedInversesAtHostStart(), "MODIFY_SETTLE_IDEMPOTENT").toEqual({
     settled: 0,
+    settledUndos: 0,
     unreadable: [],
     unreadableUndos: [],
   });
@@ -878,7 +880,7 @@ test("host start keeps why and when it set an unreadable row aside beside the ro
   expect(
     await state.settleInterruptedInversesAtHostStart(T + DAY),
     "SET_ASIDE_LATER_START_SKIPS",
-  ).toEqual({ settled: 0, unreadable: [], unreadableUndos: [] });
+  ).toEqual({ settled: 0, settledUndos: 0, unreadable: [], unreadableUndos: [] });
   expect(causes(), "SET_ASIDE_CAUSE_KEPT").toEqual(stored);
 });
 
@@ -963,4 +965,148 @@ test("google inverse read-back of a confirmed modify matches only a write that c
     await state.inverseState("ithaca", "inverse", { id: "r123", fingerprint: "a".repeat(64) }),
     "STATE_READ_BACK_MODIFY_WITH_RESULT_UNKNOWN",
   ).toBe("unknown");
+});
+
+/* ── Records that read two ways (#5599 item 47) ── */
+
+/** Stores `json` as the inverse's record, as only a bypassed check stores some. */
+function storeRecord(db: ReturnType<typeof fixture>["db"], inverseId: string, json: string) {
+  db.exec("PRAGMA ignore_check_constraints=ON");
+  try {
+    db.query("UPDATE google_inverses SET inverse_json=? WHERE inverse_id=?").run(json, inverseId);
+  } finally {
+    db.exec("PRAGMA ignore_check_constraints=OFF");
+  }
+}
+
+test("google modify inverse whose record names a key twice records no change and is marked unknown with its record as stored (#5599 item 47)", async () => {
+  const { db, state, event, inverse } = fixture();
+  const change = (id: string) =>
+    JSON.stringify({ message_id: id, add_label_ids: ["INBOX"], remove_label_ids: [] });
+  // JSON.parse keeps a key's last value and SQLite's JSON functions its first: each reading plans another message.
+  const twice = `{"kind":"gmail.modify","changes":[${change("hall")}],"changes":[${change("loom")}]}`;
+  for (const inverseId of ["recorded", "marked", "known"]) {
+    await state.commitGoogleDecision(
+      {
+        ...event,
+        payload: { ...event.payload, callId: inverseId, inverseId, operation: "gmail.modify" },
+      } as GoogleDecisionEvent,
+      {
+        ...inverse,
+        callId: inverseId,
+        inverseId,
+        operation: "gmail.modify",
+        inverse: { kind: "gmail.modify", changes: [] },
+        snapshot: null,
+      },
+    );
+    storeRecord(db, inverseId, twice);
+  }
+  const rows = () =>
+    db
+      .query("SELECT inverse_id,state,inverse_json FROM google_inverses ORDER BY inverse_id")
+      .all() as { inverse_id: string; state: string; inverse_json: string }[];
+  // Recording JSON.parse's next planned message would rewrite the record and drop SQLite's reading.
+  const recorded = await state.recordInverseChange("ithaca", "recorded", "loom").then(
+    () => "recorded",
+    () => "refused",
+  );
+  // Marking unknown keeps the record as stored, whatever Google confirmed: neither reading is narrowed to.
+  await state.markInverseUnknown("ithaca", "marked");
+  await state.markInverseUnknown("ithaca", "known", ["loom"]);
+  expect([recorded, rows()], "INVERSE_TWICE_RECORDS_NOTHING_MARKED_AS_STORED").toEqual([
+    "refused",
+    [
+      { inverse_id: "known", state: "unknown", inverse_json: twice },
+      { inverse_id: "marked", state: "unknown", inverse_json: twice },
+      { inverse_id: "recorded", state: "prepared", inverse_json: twice },
+    ],
+  ]);
+});
+
+test("google inverse read-back never reads a confirmed record that names a key twice as confirmed, whatever result it keeps (#5599 item 47)", async () => {
+  const { db, state, event, inverse } = fixture();
+  const own = { id: "r123", fingerprint: "a".repeat(64) };
+  const other = { ...own, fingerprint: "b".repeat(64) };
+  const probes: [string, "gmail.draft.save" | "gmail.modify", string, typeof own | undefined][] = [
+    // SQLite reads the first result, this write's; JSON.parse the last, another.
+    [
+      "result-twice",
+      "gmail.draft.save",
+      `{"action":"delete_created","result":${JSON.stringify(own)},"result":${JSON.stringify(other)}}`,
+      own,
+    ],
+    // This write's result, read one way, beside another key named twice.
+    [
+      "kind-twice",
+      "gmail.draft.save",
+      `{"action":"delete_created","action":"restore","result":${JSON.stringify(own)}}`,
+      own,
+    ],
+    // A modify, which keeps no result.
+    [
+      "modify-twice",
+      "gmail.modify",
+      '{"kind":"gmail.modify","changes":[],"changes":[]}',
+      undefined,
+    ],
+  ];
+  for (const [inverseId, operation, json, result] of probes) {
+    await state.commitGoogleDecision(
+      {
+        ...event,
+        payload: { ...event.payload, callId: inverseId, inverseId, operation },
+      } as GoogleDecisionEvent,
+      {
+        ...inverse,
+        callId: inverseId,
+        inverseId,
+        operation,
+        ...(operation === "gmail.modify"
+          ? { inverse: { kind: "gmail.modify", changes: [] }, snapshot: null }
+          : {}),
+      },
+    );
+    await state.confirmInverse("ithaca", inverseId, result);
+    storeRecord(db, inverseId, json);
+  }
+  expect(
+    await Promise.all(
+      probes.map(async ([inverseId, , , result]) => [
+        inverseId,
+        await state.inverseState("ithaca", inverseId, result),
+      ]),
+    ),
+    "INVERSE_TWICE_READ_BACK_UNKNOWN",
+  ).toEqual(probes.map(([inverseId]) => [inverseId, "unknown"]));
+});
+
+test("host start's count line names interrupted writes and interrupted undos apart, each only when there is one (#5599 item 48)", async () => {
+  for (const [settled, settledUndos, line] of [
+    [3, 1, "settled 2 interrupted Gmail writes and 1 interrupted Gmail undo as unknown."],
+    [1, 1, "settled 1 interrupted Gmail undo as unknown."],
+    [2, 0, "settled 2 interrupted Gmail writes as unknown."],
+    [0, 0, null],
+  ] as const) {
+    const log: string[] = [];
+    const startup = await initializeGoogleWrites(
+      {
+        clearSendLocksAtHostStart: async () => {},
+        settleInterruptedInversesAtHostStart: async () => ({
+          settled,
+          settledUndos,
+          unreadable: [],
+          unreadableUndos: [],
+        }),
+        pruneExpiredInverses: async () => 0,
+      } as unknown as Parameters<typeof initializeGoogleWrites>[0],
+      (message) => {
+        log.push(message);
+      },
+    );
+    cleanups.push(() => startup.close());
+    expect(log, `HOST_START_COUNTS_APART ${settled}/${settledUndos}`).toEqual(
+      line === null ? [] : [`Google writes: host start ${line}`],
+    );
+  }
 });

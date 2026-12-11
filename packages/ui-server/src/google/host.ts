@@ -246,6 +246,14 @@ export interface GoogleToolsTurn {
   readonly tainted: () => boolean;
   readonly policyHash?: () => string | null;
   readonly requestPermission?: (request: PermissionRequest) => Promise<PermissionDecision>;
+  /**
+   * Told when the allowing answer the owner chose on one of this turn's read
+   * cards never left (#5604 item 9), by the card's `toolUseId` and the host's
+   * reason token: the card's resolution is marked and sent again, so its line
+   * says so. Not told once the disconnect fence took the read's call. A throw
+   * changes nothing.
+   */
+  readonly cardAnswerWithheld?: (toolUseId: string, withheld: { reason: string }) => void;
   readonly isCurrent?: () => boolean;
   readonly toolName?: (name: string) => string;
   /**
@@ -401,6 +409,12 @@ interface GoogleWriteConfirmationAudit {
   answeredBy: "card" | "undo" | "none";
   choice: string | null;
   reason: string | null;
+  /**
+   * The Allow once `answeredBy` chose never left (#5599 item 49), under the rule an approval's answer follows
+   * (`GoogleReadApprovalAudit`, #5576): refused at its last check, or failed before it. `choice` is then null and
+   * `reason` says why.
+   */
+  withheld?: true;
 }
 
 /**

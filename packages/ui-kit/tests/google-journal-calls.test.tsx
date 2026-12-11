@@ -280,4 +280,41 @@ describe("GoogleUnknownChanges (#4217)", () => {
     expect(doc.querySelector("p")!.textContent).toMatch(/^1 message or draft may have changed\./);
     expect(doc.querySelectorAll("[role='button'], button, a")).toHaveLength(0);
   });
+
+  test("a change host start set aside says why and when; one it did not says nothing of it (#5604)", () => {
+    const at = {
+      short: "Sun 12 Jul 11:30",
+      full: "Sunday 12 July 2026, 11:30",
+      iso: "2026-07-12T09:30:00.000Z",
+    };
+    const doc = drawUnknown([
+      change({ setAside: { reason: "write_record_unreadable", at } }),
+      change({ id: "inv-2", cause: "undo", setAside: { reason: "undo_record_unreadable", at } }),
+      change({ id: "inv-3" }),
+    ]);
+    const lines = [...doc.querySelectorAll("[data-google-unknown-set-aside]")];
+    expect(
+      lines.map((el) => [el.getAttribute("data-google-unknown-set-aside"), el.textContent]),
+      "UNKNOWN_SET_ASIDE_CAUSE",
+    ).toEqual([
+      [
+        "write_record_unreadable",
+        "Brain could not read this change's record when it restarted, and set it aside on Sun 12 Jul 11:30.",
+      ],
+      [
+        "undo_record_unreadable",
+        "Brain could not read the record of this change's undo when it restarted, and set it aside on Sun 12 Jul 11:30.",
+      ],
+    ]);
+    expect(
+      lines.map((el) => el.querySelector("time")?.getAttribute("datetime")),
+      "UNKNOWN_SET_ASIDE_TIME",
+    ).toEqual([at.iso, at.iso]);
+    expect(
+      doc
+        .querySelectorAll("[data-google-unknown-change]")[2]!
+        .querySelector("[data-google-unknown-set-aside]"),
+      "UNKNOWN_NOT_SET_ASIDE_SAYS_NOTHING",
+    ).toBeNull();
+  });
 });

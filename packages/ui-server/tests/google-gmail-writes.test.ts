@@ -1167,6 +1167,61 @@ test("host draft update escalates unless brain-kit created the draft and it is u
   });
 });
 
+test("host draft update escalates when the draft's own record names a key twice: that record is no proof of provenance (#5599 item 47)", async () => {
+  const scope = {
+    sessionId: "ithaca",
+    principalId: "odysseus",
+    brainId: "brain",
+    account: ACCOUNT,
+  };
+  // JSON.parse keeps a key's last value and SQLite's JSON functions its first, so each record reads two ways.
+  for (const [name, twice] of [
+    [
+      "created by brain-kit",
+      (json: string) =>
+        json.replace(
+          '"created_by_brain_kit":true',
+          '"created_by_brain_kit":false,"created_by_brain_kit":true',
+        ),
+    ],
+    [
+      "fingerprint",
+      (json: string) =>
+        json.replace(
+          /"fingerprint":("[^"]+")/,
+          `"fingerprint":"${"b".repeat(64)}","fingerprint":$1`,
+        ),
+    ],
+  ] as const) {
+    const f = fixture("allow");
+    const created = await f.call({
+      tool: "brain_google_gmail_draft",
+      input: {
+        action: "create",
+        to: ["penelope@example.com"],
+        subject: "Ithaca",
+        body: "The ship is ready.",
+      },
+    });
+    const id = (created as { result: { draft_id: string } }).result.draft_id;
+    const stored = inverses(f.db)[0]!.inverse_json;
+    expect(twice(stored), `PROBE_DRAFT_RECORD_NAMES_A_KEY_TWICE ${name}`).not.toBe(stored);
+    f.db.query("UPDATE google_inverses SET inverse_json=?").run(twice(stored));
+    expect(gmailDraftProvenance(f.db, scope, id), `DRAFT_TWICE_NO_PROVENANCE ${name}`).toEqual({
+      createdByBrainKit: false,
+      fingerprint: null,
+    });
+    // The update asks on a card, as for a draft brain-kit never created.
+    expect(
+      await f.call({
+        tool: "brain_google_gmail_draft",
+        input: { action: "update", draft_id: id, body: "The ship sails at dawn." },
+      }),
+      `DRAFT_TWICE_UPDATE_ESCALATES ${name}`,
+    ).toMatchObject({ ok: true, admission: "card", effect: "irreversible" });
+  }
+});
+
 test("host draft write Google refuses outright (401, 403) withdraws its prepared inverse; an ambiguous failure keeps it unknown (#5604 B item 7)", async () => {
   for (const [name, status, error, kept] of [
     ["a 403", 403, { code: "forbidden", reason: "http_403" }, []],
@@ -1750,9 +1805,10 @@ test("host confirmation audit records Allow once only when it was sent: a turn t
       {
         tool: "update_message_labels",
         choices: ["ALLOW_ONCE", "ALLOW_TOOL_ALWAYS", "DENY_ONCE"],
-        answeredBy: "none",
+        answeredBy: "card",
         choice: null,
         reason: "cancelled",
+        withheld: true,
       },
     ],
   ]);
@@ -1883,17 +1939,43 @@ test("engine confirmation hook never answers Allow once for an edited, declined 
     choice: "ALLOW_ONCE",
     reason: null,
   });
-  // A failing last check withholds the answer and keeps why.
+  // A failing check at the decision chooses nothing: declined, with why.
   late = { code: "policy_denied", reason: "safety_changed", message: "Safety changed." };
   expect(hooks.confirm(request)).toEqual(late);
+  // An allowed answer a failing last check withholds, or that fails before it leaves, is withheld under the rule an
+  // approval's follows (#5576, #5599 item 49): the card that chose it, no choice, and why.
   late = null;
   expect(hooks.confirm(request)).toBeNull();
   late = { code: "policy_denied", reason: "cancelled", message: "Cancelled." };
   expect(hooks.answer(), "ENGINE_ANSWER_WITHHELD").toEqual(late);
+  late = null;
+  expect(hooks.confirm(request)).toBeNull();
+  hooks.unsent({ code: "unavailable", reason: "token_unavailable", message: "No token." });
   expect(audit.confirmations!.slice(1), "ENGINE_WITHHELD_AUDIT").toEqual([
     { ...metadata, answeredBy: "none", choice: null, reason: "safety_changed" },
-    { ...metadata, answeredBy: "none", choice: null, reason: "cancelled" },
+    { ...metadata, answeredBy: "card", choice: null, reason: "cancelled", withheld: true },
+    { ...metadata, answeredBy: "card", choice: null, reason: "token_unavailable", withheld: true },
   ]);
+  // The event's schema takes a withheld confirmation, and still reads one recorded before as `none`.
+  const spec = GOVERNANCE_EVENT_SCHEMAS.google_call.payload;
+  const line = {
+    tool: "brain_google_gmail_modify",
+    operation: "gmail.modify",
+    view: null,
+    outcome: "returned",
+    code: null,
+    reason: null,
+  } as const;
+  expect(
+    [
+      spec.safeParse({ ...line, confirmations: audit.confirmations }).success,
+      spec.safeParse({
+        ...line,
+        confirmations: [{ ...metadata, answeredBy: "none", choice: null, reason: "cancelled" }],
+      }).success,
+    ],
+    "SCHEMA_CONFIRMATION_WITHHELD_READS",
+  ).toEqual([true, true]);
 });
 
 // ------------------------------------------------------------------ the undo snapshot must be one update_draft takes
@@ -1989,9 +2071,10 @@ test("host confirmation whose allowed answer never leaves did not run: the turn'
         {
           tool: "create_draft",
           choices: ["ALLOW_ONCE", "ALLOW_TOOL_ALWAYS", "DENY_ONCE"],
-          answeredBy: "none",
+          answeredBy: "card",
           choice: null,
           reason: error.reason,
+          withheld: true,
         },
       ],
     ]);
@@ -2058,9 +2141,10 @@ test("host modify whose allowed answer never leaves keeps what changed, reports 
       {
         tool: "update_message_labels",
         choices: ["ALLOW_ONCE", "ALLOW_TOOL_ALWAYS", "DENY_ONCE"],
-        answeredBy: "none",
+        answeredBy: "card",
         choice: null,
         reason: "cancelled",
+        withheld: true,
       },
     ],
   ]);

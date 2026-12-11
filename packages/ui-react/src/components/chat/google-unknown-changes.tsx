@@ -4,11 +4,16 @@ import { completedAllowanceWrites } from "../../lib/google-standing.js";
 import { useGoogleOwner } from "../../lib/google-owner.js";
 import { useGoogleUndo } from "../../lib/google-undo.js";
 import { useChatStore } from "../../stores/chat-store.js";
+import { gmailDate } from "./renderers/gmail-mapping.js";
+
+/** A host time, formatted in the reader's zone, as the read grants' are. */
+const when = (ms: number) => gmailDate(new Date(ms).toISOString(), { time: true })!;
 
 /**
  * The open chat's Gmail changes that may have happened (#4217, #5599): every
  * write, or undo of one, whose outcome is unknown, with what it may have
- * touched, drawn once per chat beside its read grants. It is the chat's
+ * touched and, for a change host start set aside, why and when (#5604),
+ * drawn once per chat beside its read grants. It is the chat's
  * record, kept past its seven days until the chat is deleted or the account
  * disconnected, so it never depends on a turn journal being open or still
  * kept. It reads the chat's listing of recorded inverses through the record
@@ -45,6 +50,10 @@ export function GoogleUnknownChangesPanel() {
         messageIds: change.messageIds,
         draftIds: change.draftIds,
         unnamedDraft: change.unnamedDraft,
+        // Why and when host start set it aside (#5604), in the reader's time: the kit never computes one.
+        ...(change.setAside
+          ? { setAside: { reason: change.setAside.reason, at: when(change.setAside.at) } }
+          : {}),
       })),
     [view.listing],
   );
