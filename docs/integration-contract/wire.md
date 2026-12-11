@@ -1828,11 +1828,13 @@ known, and a later reply's resolution carries it. A mark is only ever added;
 a client that ignores `withheld` keeps the card as granted. Since #5604 item
 56 the mark is replayed, as the same `tool_resolution`, to a connection that
 declared `toolResolution`: `session_resume` sends the chat's marked outcomes
-again after its history, and the re-announcement a connection gets as it
-opens sends every chat's, so a tab whose socket was down when the mark went
-out, or that reloaded, still learns it. Only a marked `granted` outcome is
-replayed, from the settled outcomes the host retains: one evicted from them,
-or lost with a host restart, is not.
+again after its history, and a connection's `client_hello` that declares it
+sends every chat's, so a tab whose socket was down when the mark went out
+still marks the card it kept. A tab that reloads draws no settled read card,
+so the replayed frame has nothing to mark there. A replayed mark changes no
+chat's run state. Only a marked `granted` outcome is replayed, from the
+settled outcomes the host retains: one evicted from them, or lost with a host
+restart, is not.
 
 <a id="pending-approval-re-announcement-additive-5599"></a>
 

@@ -1,9 +1,9 @@
 /**
- * A Google read card's withheld mark survives a missed frame and a reload (#5604 item 56): the host's
- * `tool_resolution` that marks the card's granted outcome `withheld` (#5604 item 9) goes out once, to the
- * connections attached then. A tab whose socket was down misses it, and a tab that reloads never saw it. The
- * host replays the mark from the settled outcomes it keeps: a `session_resume` replays the chat's marks after
- * its history, and a reconnect's re-announcement replays every chat's. Nothing is replayed to a connection that
+ * A Google read card's withheld mark survives a missed frame (#5604 item 56): the host's `tool_resolution`
+ * that marks the card's granted outcome `withheld` (#5604 item 9) goes out once, to the connections attached
+ * then. A tab whose socket was down misses it. The host replays the mark from the settled outcomes it keeps: a
+ * `session_resume` replays the chat's marks after its history, and a `client_hello` that declares host outcomes
+ * replays every chat's. Nothing is replayed to a connection that
  * did not ask for host outcomes, nothing but a mark is replayed, and nothing enters the chat's history.
  */
 import { afterEach, beforeEach, expect, test } from "bun:test";
@@ -203,4 +203,36 @@ test("a reconnect's re-announcement replays every chat's withheld marks to a tab
   const plain = tab(false);
   resendPendingInteractive(testHost(), plain.ws);
   expect(plain.resolutions(), "RECONNECT_WITHOUT_CAPABILITY_NOTHING").toEqual([]);
+});
+
+test("a tab that declares host outcomes in its hello, after the re-announcement as its socket opened, learns every chat's withheld marks (#5604 item 56)", async () => {
+  const c = await chat();
+  c.granted("google-read-loom");
+  c.granted("google-read-ogygia", "s2");
+  c.coordinator.markApprovalWithheld("google-read-loom", "voyage", { reason: "stale_authority" });
+  c.coordinator.markApprovalWithheld("google-read-ogygia", "voyage", {
+    reason: "recipient_restricted",
+  });
+  // The socket opens: the host re-announces before the client's hello, so no capability is known yet.
+  const opened = tab(false);
+  resendPendingInteractive(testHost(), opened.ws);
+  expect(opened.resolutions(), "OPEN_BEFORE_HELLO_NOTHING").toEqual([]);
+  await handleClientMessage(opened.ws, {
+    type: "client_hello",
+    protocolRev: 5,
+    capabilities: { toolResolution: true },
+  });
+  expect(opened.resolutions(), "HELLO_REPLAYED_MARKS").toEqual([
+    LOOM_WITHHELD,
+    {
+      ...LOOM_WITHHELD,
+      toolUseId: "google-read-ogygia",
+      sessionId: "s2",
+      withheld: { reason: "recipient_restricted" },
+    },
+  ]);
+  // A hello that does not ask for host outcomes is sent none.
+  const plain = tab(false);
+  await handleClientMessage(plain.ws, { type: "client_hello", protocolRev: 5, capabilities: {} });
+  expect(plain.resolutions(), "HELLO_WITHOUT_CAPABILITY_NOTHING").toEqual([]);
 });

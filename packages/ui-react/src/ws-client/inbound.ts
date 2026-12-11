@@ -401,13 +401,16 @@ export function createInbound(root: BrainUiServices, deps: InboundDeps) {
       // `message_links` may (#1698); neither may reopen a finished session
       // or touch a queued follow-up that may already be running, so they
       // take no part in run state. Nor does a Google answered record (#4207),
-      // which session resume replays for finished turns.
+      // which session resume replays for finished turns, or a read card's
+      // withheld mark (#5604 item 56), which resume and a client's hello
+      // replay for finished turns.
       if (
         msg.type !== "message_blocks" &&
         msg.type !== "message_links" &&
         msg.type !== "turn_journal" &&
         msg.type !== "usage" &&
         msg.type !== "google_read_answered" &&
+        !(msg.type === "tool_resolution" && msg.withheld) &&
         !(msg.type === "error" && msg.requestId && !msg.turnId)
       ) {
         state.setRunState(frameSessionId, runStateForFrame(msg), queueNote);

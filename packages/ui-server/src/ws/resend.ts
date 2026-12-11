@@ -20,12 +20,13 @@ export function resendPendingInteractive(host: WsHost, ws: WSContext): void {
  * Re-send the withheld marks of Google read cards (#5604 item 56), optionally
  * only those of one session. The host marks a card's granted outcome when the
  * allowing answer chosen on it never left (#5604 item 9), and tells it once,
- * to the connections attached then: a tab whose socket was down misses it, and
- * a tab that reloads never saw it. The mark is replayed from the settled
- * outcomes the host keeps (`TurnCoordinator.resolvedApprovals`, the last 512),
- * as the same `tool_resolution` frame, after `session_resume`'s history so a
- * card the client still draws takes it, and with a reconnect's re-announcement
- * for every session. Only a marked outcome is replayed, and only to a
+ * to the connections attached then: a tab whose socket was down misses it. The
+ * mark is replayed from the settled outcomes the host keeps
+ * (`TurnCoordinator.resolvedApprovals`, the last 512), as the same
+ * `tool_resolution` frame, after `session_resume`'s history so a card the
+ * client still draws takes it, and for every session once a connection's
+ * `client_hello` declares host outcomes (the re-announcement as a socket opens
+ * comes before it). Only a marked outcome is replayed, and only to a
  * connection that asked for host outcomes; an outcome evicted from the record
  * is not, as a late reply to it learns `unknown`. A display frame only: nothing
  * of it enters a chat's history.
