@@ -730,6 +730,9 @@ reason, since nothing was published or pushed.
 All are protected; access is to the shared server record, not solely the
 calling principal's runs or sessions. The session list and history read are
 the exception: they answer only the caller's account's chats (#5939).
+So does every other route that names a session (additive, #5939): another
+account's chat gets what an unknown id gets on that route
+([contract](integration-contract/http.md#every-session-route-answers-only-the-chats-account-additive-5939)).
 
 **GET /api/sessions.** Optional `includeRetainedConversations=true` adds the caller's account's host-only conversation metadata in `retainedConversations` (#3963) (`id`, `created_at`), without fabricating backend sessions or tasks. At most 200 metadata rows are returned; `retainedAfter` is the exclusive ID cursor for the next page. Omit it for the first page. Dialogue itself uses the separately negotiated bounded WebSocket history protocol. Returns `{ sessions: ChatSession[],
 unavailableBackends?: string[] }`, newest lastActiveAt first. Each session has
@@ -774,6 +777,8 @@ attribution is missing or unknown) receives HTTP 403 with
 returns `TurnJournalDetails`: summary, ordered observations, overlapping turn
 IDs and missing-detail reasons. No retained turn in that session is JSON 404 for
 an authorized human owner/ambient caller.
+Another account's chat (additive, #5939) reads as one with no retained turn,
+on all three routes and the checkout code routes, and nothing of it is read.
 An expired summary is still readable, with no raw detail or review actions.
 
 Journal details additionally expose optional `codeChanges` checkout receipts
@@ -846,7 +851,9 @@ the original receipt and never repeats the effect. Mismatched identity,
 unavailable source or no eligible paths are 409. Storage failure is 503; an
 unconfirmed response must be reconciled by the original receipt before any
 further effect is considered. GET latest returns `{ receipt: TurnRevertReceipt
-| null }`; GET identity returns that receipt or 404. Every answer is
+| null }`; GET identity returns that receipt or 404. Another account's chat
+(additive, #5939) answers as a session with no retained history: plan and POST
+409, latest `{ receipt: null }`, identity 404, and nothing is read or changed. Every answer is
 `Cache-Control: private, no-store`, the app's refusals before the route
 included ([contract](integration-contract/http.md#private-routes-5604)).
 
@@ -1374,8 +1381,9 @@ them served.
 Advertised by `server_hello.capabilities.attachmentReads`; absent on a host
 without composer files, which a client reads as "show no read state". Behind
 the same authentication guard as the other session routes, with the same
-authority a history replay of the session has: a usable principal of this host,
-whose namespace every authenticated principal shares. A revoked or expired one
+authority a history replay of the session has: a usable principal of the
+chat's account (#5939); another account's chat answers as an unknown one, with
+an empty list and none of its reads read. A revoked or expired one
 gets the guard's `401 { error: "Authentication required", authRequired: true }`
 and nothing about the session.
 
@@ -2864,6 +2872,6 @@ updated `network_grants` frame to subscribed connections and answers `200` with
 dispatched connections are not recalled.
 
 Both routes require an authenticated live principal belonging to the session's
-account (`401` unauthenticated/revoked, `400` malformed identifier, `403`
-another account's session, `404` unknown/retired session or unknown/inactive
-grant) and return `Cache-Control: no-store`.
+account (`401` unauthenticated/revoked, `400` malformed identifier, `404`
+unknown/retired session, another account's session (#5939; it was `403`), or
+unknown/inactive grant) and return `Cache-Control: no-store`.

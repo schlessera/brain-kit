@@ -23,6 +23,8 @@ import { reversibleJournalPath, restoreJournalPath, createJournalSibling } from 
 import { createGovernanceWrites, type GovernanceWrites } from "../governance/event-writes.js";
 
 export class RevertUnavailable extends Error {}
+/** What a turn with no retained user-operable history is told, an unknown chat's included. */
+const TURN_UNAVAILABLE = "This turn is not available for a user history operation.";
 type Selected = TurnRevertPath & {
   before: JournalVersion | null;
   after: JournalVersion | null;
@@ -76,7 +78,7 @@ export function createTurnReverts(
       !["complete", "partial"].includes(details.summary.state) ||
       !["interactive", "user"].includes(details.summary.actor ?? "")
     )
-      throw new RevertUnavailable("This turn is not available for a user history operation.");
+      throw new RevertUnavailable(TURN_UNAVAILABLE);
     const reconciliation = db
       .query(
         "SELECT reconciliation FROM governed_turn_manifests WHERE turn_id=? AND ended_at IS NOT NULL",
@@ -530,6 +532,7 @@ export function createTurnReverts(
     sessionId: string,
     sourceTurnId: string,
     request: TurnRevertRequest,
+    known: boolean,
   ): Promise<TurnRevertReceipt> {
     if (shutdown.signal.aborted || !options.isAuthorized(principalId))
       throw new RevertUnavailable("A current user authorization is required.");
@@ -585,6 +588,7 @@ export function createTurnReverts(
       .get(request.id) as Operation | null;
     if (existing) {
       if (
+        !known ||
         existing.principal_id !== principalId ||
         existing.session_id !== sessionId ||
         existing.source_turn_id !== sourceTurnId ||
@@ -593,6 +597,8 @@ export function createTurnReverts(
         throw new RevertUnavailable("Operation identity belongs to another request.");
       return receipt(request.id, principalId, sessionId, sourceTurnId)!;
     }
+    // Another account's chat is refused as an unknown one, before any of its history is read (#5939).
+    if (!known) throw new RevertUnavailable(TURN_UNAVAILABLE);
     const all = selection
         ? resolveSelection(sessionId, sourceTurnId, request)
         : select(sessionId, sourceTurnId, action as "revert" | "restore"),
@@ -655,14 +661,20 @@ export function createTurnReverts(
     ): TurnRevertPlan {
       return { turnId, action, paths: select(sessionId, turnId, action).map(publicPath) };
     },
-    /** Starts run one at a time, so an identity is reserved once even across their commits. */
+    /**
+     * Starts run one at a time, so an identity is reserved once even across their commits. `known: false` is another
+     * account's chat (#5939): it is answered exactly as a session this host holds no history of.
+     */
     start(
       principalId: string,
       sessionId: string,
       sourceTurnId: string,
       request: TurnRevertRequest,
+      known = true,
     ): Promise<TurnRevertReceipt> {
-      const started = starting.then(() => begin(principalId, sessionId, sourceTurnId, request));
+      const started = starting.then(() =>
+        begin(principalId, sessionId, sourceTurnId, request, known),
+      );
       starting = started.catch(() => {});
       return started;
     },

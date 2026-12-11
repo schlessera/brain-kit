@@ -7,14 +7,16 @@ import {
 import type { AppEnv } from "../app-env.js";
 import type { WsHost } from "../ws/host.js";
 import { toAttachmentReadEntry } from "../attachments/store.js";
+import { mayActOnSession } from "../ws/session-recovery.js";
 
 /**
  * `GET /api/sessions/:id/attachment-reads` (#3589). Mounted behind the auth
  * guard, and only where `server_hello` advertises `attachmentReads`. It
  * returns the recorded reads of the originals this session's messages name,
  * under the same authority a history replay of that session has: a usable
- * principal of this host. Outcome and scope only, never text, and nothing of
- * it is provider context. Responses are not cached.
+ * principal of the chat's account (#5939). Another account's chat reads as an
+ * unknown one, with no reads. Outcome and scope only, never text, and nothing
+ * of it is provider context. Responses are not cached.
  */
 export function createAttachmentReadRoutes(host: WsHost): Hono<AppEnv> {
   return new Hono<AppEnv>().get("/sessions/:id/attachment-reads", async (c) => {
@@ -32,7 +34,10 @@ export function createAttachmentReadRoutes(host: WsHost): Hono<AppEnv> {
     if (!host.isPrincipalValid(principal)) return unauthorized();
     const body: SessionAttachmentReadsResponse = {
       sessionId,
-      reads: host.drafts.attachmentReads(sessionId).map(toAttachmentReadEntry),
+      // Another account's chat is answered as an unknown one, and none of its reads is read (#5939).
+      reads: mayActOnSession(host, sessionId, principal.id)
+        ? host.drafts.attachmentReads(sessionId).map(toAttachmentReadEntry)
+        : [],
     };
     return c.json(body);
   });

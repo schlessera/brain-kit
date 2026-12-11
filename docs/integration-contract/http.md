@@ -744,6 +744,39 @@ their own. A chat with no ownership record is still read and listed for every
 signed-in caller, and one whose ownership cannot be read is answered as
 another account's, with a WARN in the host log. No shape changes.
 
+<a id="every-session-route-answers-only-the-chats-account-additive-5939"></a>
+
+### Every session route answers only the chat's account (additive, #5939)
+
+The other HTTP routes that name a session admit it by the same rule
+(`mayActOnSession`), after their own principal checks. Another account's chat
+gets exactly what an id the host does not know gets on that route (status,
+headers and body), and nothing of it is read, written or started:
+
+- `GET /api/sessions/:id/attachment-reads`: 200 `{ sessionId, reads: [] }`.
+- `GET` and `PUT /api/sessions/:id/profile`: 404
+  `{ error: "This chat is not known to the host." }`; nothing is saved.
+- `GET /api/sessions/:id/network-grants` and
+  `DELETE /api/sessions/:id/network-grants/:grantId`: 404
+  `{ error: "Session not found" }`. Another account was answered 403 before;
+  a chat whose recorded owners are not all the caller's account is now 404
+  too. Nothing is listed, revoked or recorded.
+- `GET /api/sessions/:sessionId/turns/:turnId/journal`, its `:sequence/preview`
+  and its `:sequence/:side`: as a turn the journal does not hold, 404 for a
+  human owner or ambient caller and 403 for a delegated one.
+- `GET .../journal/code/preview`: 409; `GET .../journal/code/revert/:id`: 404;
+  `POST .../journal/code/revert`: 409, with no effect started.
+- `GET .../revert/plan` and `POST .../revert`: their 409 for a turn with no
+  retained history (a replayed operation identity: its "belongs to another
+  request" 409); `GET .../revert`: `{ receipt: null }`;
+  `GET .../revert/:operationId`: 404. Nothing is reverted.
+
+The session safety read and reviews, the code-change preference, and the
+GitHub and Google routes under `/api/sessions/:id` already answered only the
+chat's account, and another account's chat as an unknown one; they are
+unchanged. A chat with no ownership record keeps the admission the session
+reads give it. No shape changes.
+
 <a id="root-server-warning-additive-1638"></a>
 
 ### Root server warning (additive, #1638)
@@ -793,7 +826,8 @@ revoked grants and grants from an older history generation.
 grant, records `network_grant_revoked`, notifies subscribed connections with
 `network_grants`, and answers `{ revoked: true, grantId }`; revocation affects
 later connections only. Both routes return `Cache-Control: no-store` and enforce
-session account ownership (`401`/`400`/`403`/`404`). See
+session account ownership (`401`/`400`/`404`; another account's session is the
+unknown session's `404`, #5939). See
 [the HTTP reference](../http-api.md#session-network-grants-3595).
 
 <a id="governance-events-additive-1651"></a>
