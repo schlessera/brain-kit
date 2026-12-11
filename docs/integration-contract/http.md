@@ -2087,10 +2087,12 @@ is a scoped 503. They never create authority.
 | Method and path | Request | Response |
 | --- | --- | --- |
 | `GET /api/sessions/:id/google/read-grants` | none | `{ grants: [{ id, operation, grantedAt, expiresAt, answeredCount, limit: 100 }] }` |
-| `POST /api/sessions/:id/google/read-grants/end` | strict JSON `{ id: string }` | `{ ended: boolean }`; malformed input is 400 |
+| `POST /api/sessions/:id/google/read-grants/end` | strict JSON `{ id: string }` | `{ ended: boolean }`; ends that one grant (the same read allowed on another running host is that host's own grant); malformed input is 400 |
 
 Times are epoch milliseconds. Only live grants are listed. A grant binds the
-session, principal, brain, account identity and operation. It expires after
+session, principal, brain, account identity, operation and the host that
+issued it: the same grant on another running host on the same UI database is
+that host's own, and neither host's replaces the other's (#5604). It expires after
 24 hours or 100 automatic answers, at host restart, policy-hash change,
 disconnect, reconnection or authority loss. A policy-hash change any host on
 the same UI database sees ends every grant issued before it, another running
@@ -2184,10 +2186,15 @@ so each label write's answer must be the state its inverse restores: every
 label it puts back, none it takes away, and neither Trash nor Spam unless it
 puts one back. A target that changed between its read and its write (moved to
 Trash while another target's inverse ran) leaves the undo `unknown`, never
-undone (#5599). A refusal's `reason`
+undone (#5599). An undo of a draft update also honours the draft's send lock,
+as a draft save does (#5604): as its request leaves, and again as it answers
+Google's confirmation, a send card on any host holding the draft refuses it
+`draft_locked/draft_locked`, and a lock that cannot be read refuses it
+`unavailable/state_unavailable`; nothing is written, and the undo stays
+offered. A refusal's `reason`
 names the guard or the precondition (`not_owner`, `no_such_undo`, an
 availability reason, the credential's own reason, `account_changed`, the
-policy's refusal cause, `precondition_failed`, `already_restored`,
+policy's refusal cause, `draft_locked`, `precondition_failed`, `already_restored`,
 `undo_target_missing`, `undo_target_unreadable`, `undo_read_not_approved`),
 and its `message` says what changed and that nothing was changed.
 

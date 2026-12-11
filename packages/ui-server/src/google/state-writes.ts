@@ -854,6 +854,15 @@ export function createGoogleStateWrites(db: Database, writer?: SqliteWriter, hos
   const call = procedureCaller(db, { url, setup }, undefined, writer);
   const host = hostEpoch ?? null;
   return {
+    /**
+     * Whether a send card holds `draftId` against this host's draft write now, read synchronously on this connection
+     * (`isDraftSendLocked`): a draft undo checks it as its request leaves and as it answers Google (#5604 item 63).
+     */
+    draftSendLocked: (brainId: string, account: string, draftId: string, now: number): boolean =>
+      isDraftSendLocked(db, brainId, account, draftId, host, now),
+    /** Whether a send card's own lock still holds its draft, read synchronously (`holdsSendLock`, #5604 I1 D10). */
+    holdsSendLock: (sessionId: string, cardId: string, draftId: string, now: number): boolean =>
+      holdsSendLock(db, sessionId, cardId, draftId, now),
     acquireSendLock: (lock: GoogleSendLock) => call("acquireSendLock", lock),
     releaseSendLock: (sessionId: string, cardId: string, requireLive = false) =>
       call("releaseSendLock", sessionId, cardId, requireLive),
@@ -903,20 +912,40 @@ export function createGoogleStateWrites(db: Database, writer?: SqliteWriter, hos
 /**
  * Only a current, live card owns a draft: whether a send card holds the draft against a draft write of the host
  * `hostEpoch`, by a live lock of this host's or of another host whose lease is live at `now` (#5604 item 31). A
- * stopped host's lock confers nothing; the next host start deletes it.
+ * stopped host's lock confers nothing; the next host start deletes it. A caller that names no host (`null`) cannot
+ * tell its own lock from a stopped host's, so every unexpired lock holds the draft against it.
  */
 export function isDraftSendLocked(
   db: Database,
   brainId: string,
   account: string,
   draftId: string,
-  hostEpoch: string,
+  hostEpoch: string | null,
   now: number,
 ): boolean {
   return !!db
     .query(
       `SELECT 1 FROM google_send_locks WHERE brain_id=? AND account=? AND draft_id=? AND expires_at>?
-        AND (host_epoch=? OR NOT ${leaseLapsed("host_epoch")})`,
+        AND (? IS NULL OR host_epoch=? OR NOT ${leaseLapsed("host_epoch")})`,
     )
-    .get(brainId, account, draftId, now, hostEpoch, now);
+    .get(brainId, account, draftId, now, hostEpoch, hostEpoch, now);
+}
+
+/**
+ * Whether the send card `cardId` of `sessionId` still holds its own lock on `draftId` at `now` (#5604 I1 D10): its
+ * own row, unexpired. A lock another card took once this card's expired, or once another host's start deleted it,
+ * is that card's, never this one's.
+ */
+export function holdsSendLock(
+  db: Database,
+  sessionId: string,
+  cardId: string,
+  draftId: string,
+  now: number,
+): boolean {
+  return !!db
+    .query(
+      "SELECT 1 FROM google_send_locks WHERE session_id=? AND card_id=? AND draft_id=? AND expires_at>?",
+    )
+    .get(sessionId, cardId, draftId, now);
 }

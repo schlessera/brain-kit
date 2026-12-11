@@ -1421,24 +1421,42 @@ SessionHistoryMessage.failure?: TurnFailure   // on the assistant message the fa
   relay forwards or refuses meanwhile. A forwarded answer whose stream the
   relay ended itself (its byte budget, its recording or its admission, #5612
   item 77) is the host's stop, not a provider failure: its runtime reads only
-  a broken connection, so a Claude failure the runtime words as a lost
-  connection is `host_refused`, with the stop's cause, when the relay stopped
-  a stream after the newest request it forwarded and since the previous
-  failure that names no refusal, with no provider failure since; a stream that
-  failed upstream, when the relay saw it fail since that previous failure,
-  keeps the provider's handling. A stop is bound by that order, not by its
-  request, so with two requests at once one request's stop can be read for the
-  other's lost connection (#5612 item 86). It carries no `authAction` and
+  a broken connection, so a failure the runtime words as one (a Claude lost
+  connection, or since #5612 item 86 a pi socket closed mid-answer) is
+  `host_refused`, with the stop's cause, when the relay stopped a stream after
+  the newest request it forwarded and since the previous failure that names no
+  refusal, with no provider failure since; a stream that failed upstream, when
+  the relay saw it fail since that previous failure, keeps the provider's
+  handling. Neither installed runtime reports an identity of the attempt with
+  a broken connection, so a stop is bound by that order (#5612 item 86):
+  while two forwarded answers stream at once, a stop or upstream failure of
+  either binds nothing, and each such failure keeps a failure that names no
+  refusal on the provider's handling until one such failure spends it, one
+  each. An unrelated failure still spends one such unit, so with several
+  failures still to be reported a later one can meet a stop the ambiguity no
+  longer covers (#5612 item 91). A request forwarded and stopped wholly between another
+  request's stop and that request's failure is read as the runtime's retry of
+  it; either way the failure is a host stop. It carries no `authAction` and
   does not update subscription authentication status. Its message names a
   known, unambiguous host denial cause; conflicting observed causes and replay
   with only relay text claim no finer cause. Replay reads the relay's words
   as a live turn does: any of its refusal messages, with or without the
   identity, or its refusal body, shown in the reviewed words and never with
-  the identity; where the host recorded the live turn's failure and can read
-  that record, a failure the live turn kept as the provider's replays as it
-  did, never as the host's refusal (#5612); a record that cannot be read
-  replays as the text alone does, and a stop or a reworded refusal the live
-  turn bound replays as the runtime's own words (#5612 item 86). A request refused because its
+  the identity. Where the host recorded the live turn's failure, a failure the
+  live turn kept as the provider's replays as it did, never as the host's
+  refusal (#5612), and since #5612 item 86 one the live turn bound as the
+  host's refusal replays as it showed it: with a cause the transcript's words
+  do not keep, and where the runtime worded it otherwise (a lost connection or
+  closed socket for a stop, or the Claude runtime's `apiKeyHelper` wording for
+  a refusal it rewords, which replay now reads as an `unknown` failure rather
+  than as answer text). That record is host-only, keyed to the answer's
+  position and the transcript's normalized words, so an edit or rebranch that
+  keeps those words at that position keeps its record (#5612 item 91), and it
+  changes nothing in provider history. A record
+  that exists but cannot be read, or records that cannot be read at all, never
+  let replay claim the host refused from the text alone: such an answer shows
+  an `unknown` failure with the status its text names until a read succeeds.
+  A request refused because its
   chat holds Google results (#5547) says why in one reviewed sentence per
   refusal reason, the one the lent web model's refusal uses (#5612).
   `session_roster_incompatible` means the retained native tool roster cannot
@@ -4333,9 +4351,16 @@ Durable normal transitions clear allowances at the underlying safety tables,
 including recorder-latch recovery and reservation release, even with no Google
 call between normal and restricted states. A grant requires durable restriction;
 in-process-only restriction receives once-only approval if it cannot be kept.
-A null policy hash invalidates only its collection's session. A known differing
-full policy hash invalidates all allowances. An entirely unobserved policy
-A→B→A file edit, with no intervening turn or Google call, cannot be detected.
+A null policy hash invalidates only its collection's session. A collection
+names the host that began its turn (#5604): its known full policy hash is
+compared only with the last one that host's collections recorded, and a
+difference invalidates every allowance, on any host, whose hash differs. A
+host's first collection after it starts, or two hosts that hash one policy
+differently, invalidate nothing. A collection that names no host (an older
+release's) compares with every allowance's hash, as before. Each invalidation
+by a policy hash is logged on the host with its cause, the brain and the
+count; no event or frame carries it. An entirely unobserved policy A→B→A file
+edit, with no intervening turn or Google call, cannot be detected.
 
 ### Gmail preparation (#4213)
 
@@ -4385,9 +4410,12 @@ not parse, a subject that is not one plain line, no sender),
 be refused, and `send_message` carries none. Every recipient is validated
 against `gmail.send_to` and `max_recipients`; display names grant no
 authority. A card-owned draft lock refuses a concurrent save or send of the
-draft (`draft_locked`). After allow, the host reacquires the account write
-lock and rechecks live authority, safety, the prepared input and competing
-send locks. Changes require a fresh card.
+draft, and the owner's undo of a draft update (`draft_locked`). After allow,
+the host reacquires the account write lock and rechecks live authority,
+safety and the prepared input, and that the card's own send lock row still
+holds the draft, which it keeps until the send settles or is refused (#5604):
+a lock another card took since is not this card's. Changes require a fresh
+card.
 
 The account-scoped digest ledger refuses a recorded digest as
 `already_sent/digest_recorded` and an uncertain one as

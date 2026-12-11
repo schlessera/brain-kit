@@ -182,7 +182,7 @@ client code has a gap. Source owners are listed after the table.
 | GET | `/api/sessions/:id/github/:owner/:repo/:number/:part` | I | Page one part of a GitHub object a session's GitHub tool result returned | Chat GitHub components (#3796, #3795); owner account only, display data never provider context, no compatibility guarantee. |
 | GET | `/api/sessions/:id/github/avatars/:login` | I | Serve the avatar of a login in a session's GitHub results from this origin | Chat GitHub components (#3796, #3795); owner account only, magic-byte image check, bounded in-memory cache, every failure 404. |
 | GET | `/api/sessions/:id/google/gmail/messages/:message/body` | I | Serve the whole text body of a Gmail message a session's Gmail read returned | Chat Gmail components (#4207); owner account only, decided again under the current policy and hidden labels, display data never provider context, no compatibility guarantee. |
-| GET | `/api/google/approvals` | I | List this owner's remembered Google approvals for this brain | Google approval management (#4212); current human owner only, `private, no-store`, never grants authority ([section](#google-approval-management-internal-4212)). |
+| GET | `/api/google/approvals` | I | List this owner's remembered Google approvals for this brain | Google approval management (#4212); current human owner only, `private, no-store`, read-only, never grants authority ([section](#google-approval-management-internal-4212)). |
 | POST | `/api/google/approvals/revoke` | I | Revoke one remembered Google approval | Google approval management (#4212); matches only this principal, brain and approval id. |
 | GET | `/api/sessions/:id/google/allowances` | I | List the live Google allowances of one owned chat | Google approval management (#4212); current chat owner only, old epochs, expired grants, changed policies and normal-policy chats excluded. |
 | POST | `/api/sessions/:id/google/allowances/revoke` | I | Revoke every entity granted on one card in one owned chat | Google approval management (#4212); current chat owner only, matches this principal's session and card. |
@@ -906,8 +906,13 @@ Suffix and open-ended ranges are supported. The server buffers at most
 agent-writable file. A short read during range verification triggers one
 remeasurement. If the file keeps changing, the route can report the bytes
 read with an unknown total `*`. Agent-writable files up to 10 MiB keep an exact
-`Content-Length`. Larger reads streamed from their descriptors use chunked
-framing on Bun 1.4.2.
+`Content-Length`. A transfer of more than 10 MiB streams from the descriptor
+its headers were measured on, with chunked framing on Bun 1.4.2. A file
+replaced by rename during that transfer is sent whole, as the version that was
+opened. A file changed in place (its size or mtime moves) ends the transfer
+with an error before the advertised length, or before the status line when the
+first chunk already fails
+([ruling](decisions/raw-transfer-change-check.md)).
 Missing path is 400 `missing_path`, unsafe path 400 `invalid_path`, missing file
 404 `not_found`, excess JSON text preview size 413
 `{ error:"file_too_large", size, mtime }`, and other failures 500
@@ -2750,7 +2755,7 @@ returns 403; storage failures return 503. POST requires JSON and accepts only
 
 | Method | Path | Result |
 | --- | --- | --- |
-| GET | `/api/google/approvals` | `{ approvals: [...] }`, only this principal and brain; rows contain `id`, `principal_id`, `brain_id`, `account_identity`, `operation`, `entity`, `approved_at`. |
+| GET | `/api/google/approvals` | `{ approvals: [...] }`, only this principal and brain; rows contain `id`, `principal_id`, `brain_id`, `account_identity`, `operation`, `entity`, `approved_at`. The host lists them read-only, opening the ledger as `brain google approvals` does (#5599): it changes no row, leaves a log a stopped writer left to the next write, and lists none from a missing ledger without creating it. |
 | POST | `/api/google/approvals/revoke` | `{ revoked: boolean }`, matching only this principal, brain and approval id. |
 | GET | `/api/sessions/:id/google/allowances` | `{ allowances: [...] }`, current principal's live rows in this owned session. |
 | POST | `/api/sessions/:id/google/allowances/revoke` | `{ revoked: boolean }`; body `id` is a `granted_card_id`, revoking all entities granted on that card in this principal's session. |

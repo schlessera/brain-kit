@@ -190,12 +190,7 @@ import { createSpeechProviderRegistry } from "./voice/speech-providers.js";
 import { createVoiceRoutes } from "./routes/voice.js";
 import { createVoicePersonaRoutes } from "./routes/voice-personas.js";
 import { createLivePersonaService } from "./voice/personas.js";
-import {
-  createFilesRoutes,
-  finishRawFileResponse,
-  HTML_PREVIEW_CSP,
-  HTML_PREVIEW_PATH,
-} from "./routes/files.js";
+import { createFilesRoutes, HTML_PREVIEW_CSP, HTML_PREVIEW_PATH } from "./routes/files.js";
 import { createInboxIntake } from "./inbox/intake.js";
 import { createQueueRoutes } from "./routes/queue.js";
 import { createScheduleRoutes } from "./routes/schedules.js";
@@ -1229,11 +1224,17 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         options.conversationProviders ??
         (options.conversationProvider ? [options.conversationProvider] : []),
     });
+    // The epoch is this host instance's id: its lease (#5604) and every row its start must not let another
+    // host's start settle or drop carry it.
+    const googleEpoch = crypto.randomUUID();
     const activity = createActivityRuntime(db, {
       settingsWrites,
       log: observability.logger("activity"),
       pricing,
       writer,
+      // Each turn's safety collection names this host (#5604 item 65): the allowance policy trigger compares its
+      // policy hash only with the last one this host recorded (migration 119).
+      hostEpoch: googleEpoch,
       pricingConfig: {
         brainPath: config.brainPath,
         enabled: config.pricing.enabled,
@@ -1714,9 +1715,6 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     // account and never the owner of the host's Google credential. The
     // session's G6 taint commits before any content view reaches a turn, and a
     // record that is not made withholds it; a structured view records nothing.
-    // The epoch is this host instance's id: its lease (#5604) and every row its start must not let another
-    // host's start settle or drop carry it.
-    const googleEpoch = crypto.randomUUID();
     const googleState = createGoogleStateWrites(db, writer, googleEpoch);
     const googleAllowances = createGoogleAllowances(db, writer);
     const googleReadGrants = createGoogleReadGrants(
@@ -3455,9 +3453,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         cancelBody(new HTTPException(503, { message: "Server shutting down" })),
       );
       try {
-        return Promise.resolve(app.fetch(request, env, executionCtx))
-          .then((response) => finishRawFileResponse(request, response))
-          .finally(complete);
+        return Promise.resolve(app.fetch(request, env, executionCtx)).finally(complete);
       } catch (error) {
         complete();
         throw error;

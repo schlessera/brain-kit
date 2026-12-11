@@ -406,7 +406,9 @@ approval can be reused across sessions, subject to current policy and budgets.
 policy, hidden-label checks and projections as the hosted tools. Under the
 policy's `google.standalone.reversible: allow` it also archives, marks, stars
 and labels messages and creates plain-text drafts, card-less, with each
-change's inverse kept in `BRAIN_GOOGLE_LEDGER`.
+change's inverse kept in `BRAIN_GOOGLE_LEDGER`. It never opens a running host's
+UI database, so it cannot see the host's send locks: a standalone draft write
+or undo beside a host's open send card is not held off by it.
 
 | Command | Behavior |
 |---|---|

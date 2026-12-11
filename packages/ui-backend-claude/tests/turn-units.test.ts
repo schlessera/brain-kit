@@ -389,15 +389,16 @@ describe("TurnInferenceRelay", () => {
       status: 529,
       message: overloaded,
     });
-    expect(
-      failureFor(
-        "server_error",
-        "API Error: Connection to the API was lost (ECONNRESET). This is usually temporary, try again.",
-      ),
-      "STOP_BINDS_THE_LOST_CONNECTION",
-    ).toEqual({
+    const lost =
+      "API Error: Connection to the API was lost (ECONNRESET). This is usually temporary, try again.";
+    expect(failureFor("server_error", lost), "STOP_BINDS_THE_LOST_CONNECTION").toEqual({
       errorClass: "host_refused",
       message: "The host refused this model request (the turn's network byte limit was reached).",
+    });
+    // #5612 item 87: the stop is spent by the failure it explained; a second lost connection is the provider's.
+    expect(failureFor("server_error", lost), "STOP_SPENT_BY_ITS_LOST_CONNECTION").toEqual({
+      errorClass: "server_error",
+      message: lost,
     });
   });
 
