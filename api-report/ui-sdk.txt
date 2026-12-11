@@ -13906,7 +13906,7 @@ signatures (every public export and the types it is made of)
         state: GoogleEndpointState;
         reason: string | null;
         missingTools: string[] | null;
-        incompatibleTools: string[] | null;
+        incompatibleTools?: string[] | null;
         checkedAt: string | null;
     }
   GoogleEndpointState (packages/ui-sdk/src/google-settings.ts)

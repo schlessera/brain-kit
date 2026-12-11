@@ -300,6 +300,8 @@ export function createGoogleEndpointCheck(options: GoogleEndpointCheckOptions) {
           // The catalog is listed now, as a call's discovery reads it, and compared with the allow-list; nothing is kept.
           const listed = await checkGoogleMcpCatalog(
             {
+              // One of the account's read slots, as the client's discovery took before (review F2).
+              account,
               server: service,
               ...(options.fetch ? { fetch: options.fetch } : {}),
               ...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}),

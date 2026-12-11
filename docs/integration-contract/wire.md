@@ -4575,7 +4575,10 @@ host sends the card's `tool_resolution` again, still `granted`, with
 `withheld: { reason }`, the same reason token the audit records, and the card's
 answered line says the answer never left instead of naming it. Once the
 disconnect fence took the read's call, nothing more is sent to the chat and the
-card keeps its answer. A denial is sent unchecked and is never marked.
+card keeps its answer. A denial is sent unchecked and is never marked. An
+answer whose read is refused after it is chosen but before its request is built
+(stale authority, a credential change, a failed session-grant write) is neither
+marked in the audit nor told to the card yet (#5604 item 55).
 
 `google_read_answered` is a server frame with `sessionId`, `turnId` and
 `answer: GoogleReadAnswered`. The answer has `id`, `sessionId`, `turnId`, `at`

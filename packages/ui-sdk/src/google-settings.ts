@@ -96,9 +96,11 @@ export interface GoogleEndpointRead {
    * longer takes what the host sends, or the tool is listed twice), in
    * allow-list order; empty when there are none. The rest of `missingTools`
    * are absent from `tools/list`. Null for any other state. Live tools the
-   * allow-list does not name are never reported.
+   * allow-list does not name are never reported. The host always sends it;
+   * it is optional so a producer of the older shape still typechecks, and a
+   * missing one reads as null.
    */
-  incompatibleTools: string[] | null;
+  incompatibleTools?: string[] | null;
   checkedAt: string | null;
 }
 

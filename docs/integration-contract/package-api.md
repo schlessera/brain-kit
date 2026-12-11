@@ -1639,7 +1639,8 @@ disconnect's `GoogleDisconnectPreviewRead` and `GoogleDisconnectResultRead`
 `missingTools` (`string[] | null`), `GoogleSettingsAccountRead.disconnect`
 gains `manualStep` (`string | null`), and `GoogleDisconnectResultRead` types
 the answer's `unrecordedWrites` (#5756). Additively (#5604),
-`GoogleEndpointRead` gains `incompatibleTools` (`string[] | null`), and
+`GoogleEndpointRead` gains an optional `incompatibleTools` (`string[] | null`;
+the host always sends it), and
 `ServerToolResolution` gains `withheld` (`{ reason: string }`) for a Google
 read card's allowing answer that never left.
 
