@@ -1399,7 +1399,12 @@ SessionHistoryMessage.failure?: TurnFailure   // on the assistant message the fa
   #5612, in the same words. A live Claude or pi turn reports it only when the
   turn's own relay observed a refusal (#5612): a provider's text that carries
   the relay's refusal body or one of its fixed messages without one keeps the
-  provider's handling, an authentication failure included. It carries no `authAction` and
+  provider's handling, an authentication failure included. A Claude turn's
+  refusal explains only the failure of the request it refused (#5612 item 55):
+  one observed after the newest request the relay forwarded, spent by the one
+  failure it explains, and none while a provider's error answer forwarded
+  since the last failure could be the one reported, as with two requests at
+  once. It carries no `authAction` and
   does not update subscription authentication status. Its message names a
   known, unambiguous host denial cause; conflicting observed causes and replay
   with only relay text claim no finer cause. A request refused because its

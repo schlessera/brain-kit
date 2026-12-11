@@ -5,6 +5,13 @@ import type { SessionHistoryMessage, TurnFailure } from "@schlessera/brain-ui-sd
 import type { AgentBackend } from "@schlessera/brain-ui-sdk/server";
 import { turnFailureSchema } from "@schlessera/brain-ui-sdk/internal";
 import type { SessionCatalog } from "./session-catalog.js";
+import { failureClass } from "./session-run/outcome.js";
+
+/** Who a turn's replay record is read for: its turn, and whether it serves a voice conversation. */
+export interface ReplayAttribution {
+  turnId: string;
+  actor: "interactive" | "voice";
+}
 
 export interface RecordedTurnFailure {
   turnId: string;
@@ -140,11 +147,19 @@ function recordingCompletion(
 /** One concrete host's in-flight writes; never shared across apps or sessions. */
 export class FailureReplay {
   private readonly pending = new Map<string, Set<Promise<void>>>();
-  /** `boundaryReadMs` bounds a boundary read and a result-to-finish hold; tests shorten it. */
+  /**
+   * `boundaryReadMs` bounds a boundary read and a result-to-finish hold; tests shorten it. `holdsGoogleData` says
+   * whether a chat holds Google data when a failed read of its history is logged (#5612 item 61; the host's
+   * `chatHoldsGoogleData`); without it every chat keeps the failure's text.
+   */
   constructor(
     private readonly catalog: SessionCatalog,
     private readonly log: Logger,
     private readonly boundaryReadMs = BOUNDARY_READ_MS,
+    private readonly holdsGoogleData?: (
+      sessionId: string,
+      attribution: ReplayAttribution,
+    ) => boolean,
   ) {}
 
   async wait(sessionId: string): Promise<void> {
@@ -155,13 +170,31 @@ export class FailureReplay {
     }
   }
 
-  private report(sessionId: string | undefined, err: unknown): void {
+  /**
+   * A history read or record write that failed. The read is the backend's, so its text can repeat what the model read:
+   * in a chat that holds Google data (a mark that cannot be read counts as one) the record keeps the failure's class
+   * from the host's fixed list and no text, as the host's other records do (#5612 items 28, 51 and 61).
+   */
+  private report(
+    sessionId: string | undefined,
+    err: unknown,
+    attribution: ReplayAttribution,
+  ): void {
+    let withhold = false;
+    if (sessionId && this.holdsGoogleData)
+      try {
+        withhold = this.holdsGoogleData(sessionId, attribution);
+      } catch {
+        withhold = true;
+      }
     this.log.emit({
       severityText: "WARN",
       body: "turn failure could not be recorded for replay",
       attributes: {
         ...(sessionId ? { "session.id": sessionId } : {}),
-        error: err instanceof Error ? err.message : String(err),
+        ...(withhold
+          ? { "error.class": failureClass(err) ?? "unknown" }
+          : { error: err instanceof Error ? err.message : String(err) }),
       },
     });
   }
@@ -202,10 +235,11 @@ export class FailureReplay {
   private boundary(
     backend: AgentBackend,
     sessionId: string,
-    turnId: string,
+    attribution: ReplayAttribution,
     before: number | null,
     state: RecordingState,
   ): Promise<boolean> {
+    const { turnId } = attribution;
     const write = (async () => {
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
@@ -240,7 +274,7 @@ export class FailureReplay {
           );
         return true;
       } catch (err) {
-        this.report(sessionId, err);
+        this.report(sessionId, err, attribution);
         return false;
       } finally {
         clearTimeout(timer);
@@ -258,6 +292,8 @@ export class FailureReplay {
     sessionId: string | undefined,
     turnId: string,
     signal: AbortSignal,
+    /** Whether the turn serves a voice conversation, for a failed read's Google mark record (#5612 item 61). */
+    actor: ReplayAttribution["actor"] = "interactive",
   ): Promise<{
     observe: (sessionId: string, failure: TurnFailure) => void;
     /** The turn's own result went out: history reads of its session wait for its end (`finish`). */
@@ -272,6 +308,7 @@ export class FailureReplay {
   }> {
     let before: number | null = null,
       complete = true;
+    const attribution: ReplayAttribution = { turnId, actor };
     const recording: RecordingState = { failed: false, pending: 0, settling: [] };
     if (this.catalog.recordTurnFailure || this.catalog.recordTurnBoundary) {
       try {
@@ -279,7 +316,7 @@ export class FailureReplay {
         before = sessionId ? assistantCount(await this.history(backend, sessionId, signal)) : 0;
       } catch (err) {
         complete = false;
-        this.report(sessionId, err);
+        this.report(sessionId, err, attribution);
       }
     }
     let release!: () => void;
@@ -323,7 +360,7 @@ export class FailureReplay {
               );
           } catch (err) {
             complete = false;
-            this.report(sid, err);
+            this.report(sid, err, attribution);
           }
         })();
         this.track(sid, write);
@@ -357,7 +394,8 @@ export class FailureReplay {
             sid &&
             ((before !== null && this.catalog.recordTurnBoundary) || this.catalog.recordScratchPins)
           ) {
-            complete = (await this.boundary(backend, sid, turnId, before, recording)) && complete;
+            complete =
+              (await this.boundary(backend, sid, attribution, before, recording)) && complete;
           }
         })();
         try {
