@@ -586,7 +586,15 @@ that holds the home refuses `unverified_barrier` for want of such a
 directory; a path whose mask cover the launcher refuses outright, an
 ancestor linked, changed or owned by another user, passes the check, as no
 worker reaches the home, while the launches that hold it refuse on their
-own),
+own; or, additively since #5612 item 49, `home_unverified_acl`: that search
+finds no directory that denies the identity, because an access ACL may let
+it search one its mode bits close (`aclDenies`), or that ACL cannot be read,
+and the mask widened to that directory is not safe to lay, so the root bind
+lays the home's own mask through it; the check passes on that mask where
+the kernel enforces that ACL on every such directory, and refuses with this
+reason where one lies on a filesystem the server cannot verify enforces it
+(`rootBindAclPassage`,
+`packages/host-runtime/src/server/worker-private-homes.ts`)),
 `revocation` the `{ cause, at, kept }` of a definite revocation, or `null`, and
 `disconnect` the owner's disconnect kept in the Google home, `{ phase, cause,
 at }`, or `null`, as `brain google status` reports them
