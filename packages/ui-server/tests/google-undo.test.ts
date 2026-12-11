@@ -27,6 +27,7 @@ import type {
 import type { GoogleToolCall } from "@schlessera/brain-ui-sdk/tool-contracts";
 import type { PermissionDecision } from "@schlessera/brain-ui-sdk/server";
 import { Hono } from "hono";
+import { until } from "../../../tests/helpers/until";
 import { createUiDb } from "../src/db/client.js";
 import { createPrincipal } from "../src/db/principals.js";
 import { createGoogleAllowances } from "../src/google/allowances.js";
@@ -686,7 +687,10 @@ test("an expired inverse refuses and is not offered; an unknown one refuses, exp
 
 test("a row host start set aside is listed unknown with why and when it was set aside; another unknown change says nothing of it (#5604)", async () => {
   const f = fixture();
-  await archive(f, [HALL]);
+  const archived = await archive(f, [HALL]);
+  // An undo a stopped host left once its request may have gone.
+  expect(await f.state.claimInverseUndo("ithaca", archived, "undo-archived")).toBe(true);
+  await f.state.markUndoDispatching("ithaca", archived, "undo-archived");
   // A modify whose second call may have run: unknown in the running process, never set aside.
   f.mailbox.script(`update_message_labels ${SWINE}`, { result: { isError: true } });
   await f.call({
@@ -694,9 +698,12 @@ test("a row host start set aside is listed unknown with why and when it was set 
     input: { message_ids: [LOOM, SWINE], remove_label_ids: ["INBOX"] },
   });
   const unknown = latest(f.db);
-  // A write a stopped host left whose record is not JSON (only a bypassed check stores that).
+  // A write a stopped host left, and the undo's record, neither JSON (only a bypassed check stores that).
   const at = Date.now();
   f.db.exec("PRAGMA ignore_check_constraints=ON");
+  f.db
+    .query("UPDATE google_inverses SET inverse_json=? WHERE inverse_id=?")
+    .run('{"kind":"gmail.modify","undo":{', archived);
   f.db
     .query(`INSERT INTO google_inverses (session_id,inverse_id,call_id,turn_id,principal_id,brain_id,account_identity,
     operation,decision_event_id,state,inverse_json,precondition_json,snapshot,created_at,expires_at)
@@ -704,9 +711,13 @@ test("a row host start set aside is listed unknown with why and when it was set 
     .run(ACCOUNT, '{"kind":"gmail.modify","changes":[', at, at + 60_000);
   f.db.exec("PRAGMA ignore_check_constraints=OFF");
   const T = at + 1;
-  expect(await f.state.settleInterruptedInversesAtHostStart(T)).toEqual({
-    settled: 1,
-    unreadable: ["corrupt"],
+  expect(
+    await f.state.settleInterruptedInversesAtHostStart(T),
+    "UNDO_LIST_SET_ASIDE_SETTLED",
+  ).toEqual({
+    settled: 2,
+    unreadable: ["corrupt", archived],
+    unreadableUndos: [1],
   });
   const changes = f.list().unknown.changes;
   expect(
@@ -717,10 +728,104 @@ test("a row host start set aside is listed unknown with why and when it was set 
     messageIds: [],
     setAside: { reason: "write_record_unreadable", at: T },
   });
+  // The undo kept as stored is listed as the undo that may have run, never as its write (#5599 item 41).
+  expect(
+    changes.find((change) => change.inverseId === archived),
+    "UNDO_LIST_SET_ASIDE_UNDO_CAUSE",
+  ).toMatchObject({
+    cause: "undo",
+    messageIds: [],
+    setAside: { reason: "undo_record_unreadable", at: T },
+  });
+  expect(
+    f.list().inverses.find((item) => item.inverseId === archived)?.undo,
+    "UNDO_LIST_SET_ASIDE_UNDO_REASON",
+  ).toEqual({ available: false, reason: "undo_outcome_unknown" });
+  expect(await f.run(archived), "UNDO_SET_ASIDE_POST_REASON").toMatchObject({
+    ok: false,
+    error: { reason: "undo_outcome_unknown" },
+  });
   expect(
     "setAside" in changes.find((change) => change.inverseId === unknown)!,
     "UNDO_LIST_NO_SET_ASIDE_OTHERWISE",
   ).toBe(false);
+});
+
+test("a write host start set aside is listed as a write, whatever its record says of an undo (#5599 item 41)", async () => {
+  const f = fixture();
+  const at = Date.now();
+  // A prepared write whose record parses but is not one, and claims an undo whose outcome is unknown.
+  f.db
+    .query(`INSERT INTO google_inverses (session_id,inverse_id,call_id,turn_id,principal_id,brain_id,account_identity,
+    operation,decision_event_id,state,inverse_json,precondition_json,snapshot,created_at,expires_at)
+    VALUES ('ithaca','undo-shaped','call-undo-shaped','turn-ithaca','odysseus','brain',?,'gmail.modify',999,'prepared',?,'{}',NULL,?,?)`)
+    .run(
+      ACCOUNT,
+      JSON.stringify({ kind: "gmail.modify", changes: null, undo: { outcome: "unknown" } }),
+      at,
+      at + 60_000,
+    );
+  const T = at + 1;
+  expect(
+    await f.state.settleInterruptedInversesAtHostStart(T),
+    "UNDO_SHAPED_WRITE_SET_ASIDE",
+  ).toMatchObject({ unreadable: ["undo-shaped"], unreadableUndos: [] });
+  expect(
+    f.list().unknown.changes.find((change) => change.inverseId === "undo-shaped"),
+    "SET_ASIDE_WRITE_NEVER_AN_UNDO",
+  ).toMatchObject({ cause: "write", setAside: { reason: "write_record_unreadable", at: T } });
+  expect(
+    f.list().inverses.find((item) => item.inverseId === "undo-shaped")?.undo,
+    "SET_ASIDE_WRITE_REASON",
+  ).toEqual({ available: false, reason: "outcome_unknown" });
+  expect(await f.run("undo-shaped"), "SET_ASIDE_WRITE_POST_REASON").toMatchObject({
+    ok: false,
+    error: { reason: "outcome_unknown" },
+  });
+});
+
+test("host start names each unreadable row as what it was, though two chats' rows share an id (#5599 item 37)", async () => {
+  const f = fixture();
+  f.db.query("INSERT INTO sessions(id,created_at,last_active_at) VALUES ('scheria',1,1)").run();
+  const at = Date.now();
+  const insert = f.db
+    .query(`INSERT INTO google_inverses (session_id,inverse_id,call_id,turn_id,principal_id,brain_id,account_identity,
+    operation,decision_event_id,state,inverse_json,precondition_json,snapshot,created_at,expires_at)
+    VALUES (?,'shared',?,?,'odysseus','brain',?,'gmail.modify',?,?,?,'{}',NULL,?,?)`);
+  // Neither record is JSON (only a bypassed check stores that): a write a stopped host left in one chat, an undo in another.
+  f.db.exec("PRAGMA ignore_check_constraints=ON");
+  insert.run(
+    "ithaca",
+    "call-ithaca",
+    "turn-ithaca",
+    ACCOUNT,
+    998,
+    "prepared",
+    '{"kind":"gmail.modify","changes":[',
+    at,
+    at + 60_000,
+  );
+  insert.run(
+    "scheria",
+    "call-scheria",
+    "turn-scheria",
+    ACCOUNT,
+    999,
+    "undoing",
+    '{"kind":"gmail.modify","undo":{',
+    at,
+    at + 60_000,
+  );
+  f.db.exec("PRAGMA ignore_check_constraints=OFF");
+  const log: string[] = [];
+  const startup = await initializeGoogleWrites(createGoogleStateWrites(f.db), (message) => {
+    log.push(message);
+  });
+  cleanup.unshift(() => startup.close());
+  expect(
+    log.filter((line) => line.includes(" shared ")).sort(),
+    "SHARED_ID_EACH_NAMED_AS_WHAT_IT_WAS",
+  ).toEqual([unreadableUndoLine("shared"), unreadableLine("shared")].sort());
 });
 
 test("an undo whose request may have run is stored unknown, never done, listed as the undo's, and never offered again", async () => {
@@ -1003,9 +1108,10 @@ test("host start settles an interrupted undo whose record is unreadable unknown 
     ["confirmed", null],
     ["unknown", broken],
   ]);
+  // Named as the undo it was, never as a write (#5599 item 37).
   expect(log, "UNDO_UNREADABLE_NAMED").toEqual([
     "Google writes: host start settled 2 interrupted Gmail writes as unknown.",
-    `Google writes: interrupted Gmail write ${corrupt} has an unreadable record; it was settled unknown with its record kept as stored.`,
+    `Google writes: interrupted Gmail undo ${corrupt} has an unreadable record; it was settled unknown with its record kept as stored.`,
   ]);
 });
 
@@ -1058,6 +1164,14 @@ async function hostStart(db: Database) {
 }
 const unreadableLine = (inverseId: string) =>
   `Google writes: interrupted Gmail write ${inverseId} has an unreadable record; it was settled unknown with its record kept as stored.`;
+/** The host log's line for an interrupted undo's unreadable record: named as the undo it was (#5599 item 37). */
+const unreadableUndoLine = (inverseId: string) =>
+  `Google writes: interrupted Gmail undo ${inverseId} has an unreadable record; it was settled unknown with its record kept as stored.`;
+/** Why each listed unknown change is listed (#5599 item 41): `undo` when an undo of it may have run, else `write`. */
+const causes = (f: Fixture, ids: readonly string[]) => {
+  const listed = new Map(f.list().unknown.changes.map((change) => [change.inverseId, change]));
+  return ids.map((inverseId) => [inverseId, listed.get(inverseId)?.cause]);
+};
 /** Each row as host start must leave an unreadable one: unknown, its record and snapshot as `before` held them. */
 const asStored = (rows: Map<string, StoredInverse>, ids: readonly string[]) =>
   ids.map((inverseId) => {
@@ -1118,18 +1232,31 @@ test("host start never confirms or offers an interrupted undo whose record names
     [after.get(sibling)!.state, JSON.parse(after.get(sibling)!.inverse_json).undo ?? null],
     "UNDO_TWICE_SIBLING_SETTLES",
   ).toEqual(["confirmed", null]);
+  const undos = [twiceUndo, twiceFlag, twiceTarget];
   const offered = new Map(f.list().inverses.map((item) => [item.inverseId, item.undo]));
+  // An undo kept as stored is refused as one that may have run; the write as one whose outcome is unknown (#5599 item 41).
   expect(
-    ids.map((inverseId) => offered.get(inverseId)),
+    ids.map((inverseId) => [inverseId, offered.get(inverseId)]),
     "UNDO_TWICE_NEVER_OFFERED",
-  ).toEqual(ids.map(() => ({ available: false, reason: "outcome_unknown" })));
+  ).toEqual(
+    ids.map((inverseId) => [
+      inverseId,
+      {
+        available: false,
+        reason: undos.includes(inverseId) ? "undo_outcome_unknown" : "outcome_unknown",
+      },
+    ]),
+  );
   expect(offered.get(sibling), "UNDO_TWICE_SIBLING_OFFERED").toEqual({
     available: true,
     reason: null,
   });
+  expect(causes(f, ids), "UNDO_TWICE_LISTED_BY_CAUSE").toEqual(
+    ids.map((inverseId) => [inverseId, undos.includes(inverseId) ? "undo" : "write"]),
+  );
   expect([log[0], ...log.slice(1).sort()], "UNDO_TWICE_NAMED").toEqual([
     "Google writes: host start settled 4 interrupted Gmail writes as unknown.",
-    ...ids.map(unreadableLine).sort(),
+    ...[...undos.map(unreadableUndoLine), unreadableLine(twicePrepared)].sort(),
   ]);
 });
 
@@ -1181,9 +1308,18 @@ test("host start keeps a record SQLite's JSON functions refuse unknown as stored
     ],
     "UNDO_SQLITE_REFUSED_SIBLINGS_SETTLE",
   ).toEqual(["confirmed", null, "unknown", "unknown", true]);
+  expect(causes(f, refused), "UNDO_SQLITE_REFUSED_LISTED_BY_CAUSE").toEqual([
+    [deepUnsent, "undo"],
+    [draftUpdate, "undo"],
+    [deepPrepared, "write"],
+  ]);
   expect([log[0], ...log.slice(1).sort()], "UNDO_SQLITE_REFUSED_NAMED").toEqual([
     "Google writes: host start settled 4 interrupted Gmail writes as unknown.",
-    ...refused.map(unreadableLine).sort(),
+    ...[
+      unreadableUndoLine(deepUnsent),
+      unreadableUndoLine(draftUpdate),
+      unreadableLine(deepPrepared),
+    ].sort(),
   ]);
 });
 
@@ -1223,10 +1359,71 @@ test("host start keeps an interrupted undo whose claim is not one unknown as sto
     [after.get(sibling)!.state, JSON.parse(after.get(sibling)!.inverse_json).undo ?? null],
     "UNDO_CLAIM_INVALID_SIBLING_SETTLES",
   ).toEqual(["confirmed", null]);
+  expect(causes(f, invalid), "UNDO_CLAIM_INVALID_LISTED_AS_UNDO").toEqual(
+    invalid.map((inverseId) => [inverseId, "undo"]),
+  );
   expect([log[0], ...log.slice(1).sort()], "UNDO_CLAIM_INVALID_NAMED").toEqual([
     "Google writes: host start settled 2 interrupted Gmail writes as unknown.",
-    ...invalid.map(unreadableLine).sort(),
+    ...invalid.map(unreadableUndoLine).sort(),
   ]);
+});
+
+test("a confirmed record that names a key twice is never offered or run: refused unreadable, nothing sent, its bytes as stored (#5599 item 40)", async () => {
+  const f = fixture();
+  const { inverseId: draftUpdate } = await updatedDraft(f);
+  const base = await archive(f, [HALL, LOOM]);
+  const sibling = "inv-sibling",
+    twiceChanges = "inv-twice-changes",
+    twiceLabels = "inv-twice-labels";
+  for (const inverseId of [sibling, twiceChanges, twiceLabels]) copyInverse(f.db, base, inverseId);
+  const record = (inverseId: string) => storedRows(f.db).get(inverseId)!.inverse_json;
+  const change = (messageId: string) =>
+    `{"message_id":"${messageId}","add_label_ids":["INBOX"],"remove_label_ids":[]}`;
+  // JSON.parse keeps a key's last value and SQLite's JSON functions its first, so each reads two ways.
+  const twice: Record<string, string> = {
+    // JS would restore LOOM alone, SQLite reads HALL alone.
+    [twiceChanges]: `{"kind":"gmail.modify","changes":[${change(HALL)}],"changes":[${change(LOOM)}]}`,
+    // One target whose labels to put back read two ways.
+    [twiceLabels]: record(twiceLabels).replace(
+      '"add_label_ids":["INBOX"]',
+      '"add_label_ids":["INBOX"],"add_label_ids":[]',
+    ),
+    // A draft update's undo naming its draft twice, the same both times: still two readings of one record.
+    [draftUpdate]: record(draftUpdate).replace(
+      /"draft_id":("[^"]+")/,
+      '"draft_id":$1,"draft_id":$1',
+    ),
+  };
+  for (const [inverseId, json] of Object.entries(twice)) {
+    expect(json, `PROBE_CONFIRMED_NAMES_A_KEY_TWICE ${inverseId}`).not.toBe(record(inverseId));
+    storeRecord(f.db, inverseId, json);
+  }
+  const ids = Object.keys(twice);
+  const before = storedRows(f.db);
+  expect(
+    ids.map((inverseId) => before.get(inverseId)!.state),
+    "PROBE_CONFIRMED_TWICE_STATE",
+  ).toEqual(ids.map(() => "confirmed"));
+  const offered = new Map(f.list().inverses.map((item) => [item.inverseId, item.undo]));
+  expect(
+    ids.map((inverseId) => [inverseId, offered.get(inverseId)]),
+    "UNDO_CONFIRMED_TWICE_NOT_OFFERED",
+  ).toEqual(ids.map((inverseId) => [inverseId, { available: false, reason: "record_unreadable" }]));
+  expect(offered.get(sibling), "UNDO_CONFIRMED_TWICE_SIBLING_OFFERED").toEqual({
+    available: true,
+    reason: null,
+  });
+  const requests = f.fake.requests.length;
+  for (const inverseId of ids)
+    expect(await f.run(inverseId), `UNDO_CONFIRMED_TWICE_REFUSED ${inverseId}`).toMatchObject({
+      ok: false,
+      inverseId,
+      error: { code: "unavailable", reason: "record_unreadable" },
+    });
+  expect(f.fake.requests.length, "UNDO_CONFIRMED_TWICE_SENDS_NOTHING").toBe(requests);
+  expect(asStored(storedRows(f.db), ids), "UNDO_CONFIRMED_TWICE_AS_STORED").toEqual(
+    asStored(before, ids),
+  );
 });
 
 test("undo HTTP routes: owner and chat only, strict body, the listing and the result", async () => {
@@ -1602,11 +1799,21 @@ test("an undo stopped while a precondition read's approval answer waits for its 
       `UNDO_READ_STOPPED_NO_WRITE ${name}`,
     ).toBe(0);
     expect(inverses(f.db)[0]!.state, `UNDO_READ_STOPPED_STAYS_LIVE ${name}`).toBe("confirmed");
-    // Decided, never sent: no answer is recorded, and the reason is what stopped it.
+    // Decided, never sent: withheld under the one rule (#5576, #5599 item 7), no choice, and the reason is what stopped it.
     expect(
       f.audits.slice(audits).map((audit) => audit.approvals),
       `UNDO_READ_STOPPED_AUDITED ${name}`,
-    ).toEqual([[{ tool: "get_message", answeredBy: "none", choice: null, reason: error.reason }]]);
+    ).toEqual([
+      [
+        {
+          tool: "get_message",
+          answeredBy: "undo",
+          choice: null,
+          reason: error.reason,
+          withheld: true,
+        },
+      ],
+    ]);
   }
 });
 
@@ -1639,10 +1846,28 @@ test("an undo's approval answer whose token fails is never sent: the audit recor
   expect(
     f.audits.slice(audits).map((audit) => audit.approvals),
     "UNDO_READ_UNSENT_AUDITED",
-  ).toEqual([[{ tool: "get_message", answeredBy: "none", choice: null, reason: "credential" }]]);
+  ).toEqual([
+    [
+      {
+        tool: "get_message",
+        answeredBy: "undo",
+        choice: null,
+        reason: "credential",
+        withheld: true,
+      },
+    ],
+  ]);
   expect(
     GOVERNANCE_EVENT_SCHEMAS.google_call.payload.safeParse(f.audits.at(-1)).success,
     "UNDO_READ_UNSENT_AUDIT_SCHEMA",
+  ).toBe(true);
+  // A line recorded before #5599 kept such an answer as `none` with its reason: it stays readable.
+  expect(
+    GOVERNANCE_EVENT_SCHEMAS.google_call.payload.safeParse({
+      ...f.audits.at(-1),
+      approvals: [{ tool: "get_message", answeredBy: "none", choice: null, reason: "credential" }],
+    }).success,
+    "UNDO_READ_UNSENT_OLD_SHAPE_READABLE",
   ).toBe(true);
   expect(inverses(f.db)[0]!.state, "UNDO_READ_UNSENT_STAYS_LIVE").toBe("confirmed");
 });
@@ -1813,4 +2038,112 @@ test("an owner's undo the fence takes is waited for, and writes no google_call l
   expect(result, "UNDO_PURGED_ANSWER").toMatchObject({ ok: false });
   expect(f.audits.length, "UNDO_NO_LINE_AFTER_PURGE").toBe(lines);
   expect(f.fake.requests.length, "UNDO_PURGED_SENDS_NOTHING").toBe(requests);
+});
+
+// ------------------------------------------------------------------ #5604 item 20: a fenced undo writes nothing more to its claim
+
+/** A fixture whose claim and undo writes are counted, and whose claim can be held while a test raises the fence. */
+function claimWatched() {
+  const held = Promise.withResolvers<void>(),
+    entered = Promise.withResolvers<void>();
+  const watch = { hold: false, releases: 0, settles: 0 };
+  const f = fixture("allow", undefined, undefined, (state) => ({
+    ...state,
+    claimInverseUndo: async (...args: Parameters<State["claimInverseUndo"]>) => {
+      if (watch.hold) {
+        entered.resolve();
+        await held.promise;
+      }
+      return state.claimInverseUndo(...args);
+    },
+    releaseInverseUndo: async (...args: Parameters<State["releaseInverseUndo"]>) => {
+      watch.releases++;
+      return state.releaseInverseUndo(...args);
+    },
+    settleInverseUndo: async (...args: Parameters<State["settleInverseUndo"]>) => {
+      watch.settles++;
+      return state.settleInverseUndo(...args);
+    },
+  }));
+  return { f, watch, held, entered };
+}
+
+test("the disconnect waits for an owner's undo its fence takes, so the undo's release of its claim lands before the purge (#5604 item 20)", async () => {
+  const { f, watch, held, entered } = claimWatched();
+  const id = await archive(f, [HALL]);
+  watch.hold = true;
+  const answer = f.run(id);
+  await entered.promise;
+  // The fence's drain is what the disconnect awaits before it purges (`confirm`, `./disconnect.ts`).
+  let releasesAtDrain = -1;
+  const fenced = f.host.fence().then(() => {
+    releasesAtDrain = watch.releases;
+  });
+  await Bun.sleep(20);
+  expect(releasesAtDrain, "UNDO_DRAIN_WAITS_FOR_THE_UNDO_CONTROL").toBe(-1);
+  held.resolve();
+  expect(await answer, "UNDO_DRAINED_DISCONNECTED").toMatchObject({
+    ok: false,
+    error: { code: "unavailable", reason: "disconnected" },
+  });
+  await fenced;
+  expect(releasesAtDrain, "UNDO_RELEASE_LANDS_BEFORE_THE_DRAIN_ENDS").toBe(1);
+  expect(
+    inverses(f.db).find((row) => row.inverse_id === id)?.state,
+    "UNDO_RELEASED_BEFORE_THE_PURGE",
+  ).toBe("confirmed");
+});
+
+test("an owner's undo still running when the purge began writes no release to its claim, now or on a retry: the purge removes it, and host start would confirm it again (#5604 item 20)", async () => {
+  const { f, watch, held, entered } = claimWatched();
+  const id = await archive(f, [HALL]);
+  const requests = f.fake.requests.length;
+  watch.hold = true;
+  const answer = f.run(id);
+  await entered.promise;
+  // Past the drain bound: the disconnect purges while the undo's claim is still on its way; the claim then lands.
+  const fenced = f.host.fence();
+  f.host.purge();
+  held.resolve();
+  const result = await answer;
+  await fenced;
+  expect(result, "PURGED_UNDO_DISCONNECTED").toMatchObject({
+    ok: false,
+    error: { code: "unavailable", reason: "disconnected" },
+  });
+  expect(f.fake.requests.length, "PURGED_UNDO_SENDS_NOTHING").toBe(requests);
+  await Bun.sleep(20);
+  expect(watch.releases, "PURGED_UNDO_WRITES_NO_RELEASE").toBe(0);
+  expect(
+    inverses(f.db).find((row) => row.inverse_id === id)?.state,
+    "PURGED_UNDO_CLAIM_LEFT_FOR_THE_PURGE",
+  ).toBe("undoing");
+  // Were the purge to fail, host start settles the claim by itself: it never reached its request, so it is offered again.
+  await f.state.settleInterruptedInversesAtHostStart();
+  expect(
+    inverses(f.db).find((row) => row.inverse_id === id)?.state,
+    "PURGED_UNDO_HOST_START_RECOVERS",
+  ).toBe("confirmed");
+});
+
+test("an owner's undo whose write left and that the purge began behind settles nothing: its claim stays for the purge, and host start would mark it unknown (#5604 item 20)", async () => {
+  const { f, watch } = claimWatched();
+  const id = await archive(f, [HALL]);
+  // The disconnect arrives while Google holds the undo's write: the write has left, and its answer never arrives.
+  const writes = f.writes().length;
+  f.mailbox.script("update_message_labels", { wait: new Promise<void>(() => {}) });
+  const pending = f.run(id);
+  await until(() => f.writes().length > writes, "the undo's write");
+  const fenced = f.host.fence();
+  f.host.purge();
+  const result = await pending;
+  await fenced;
+  expect(f.writes().length, "PURGED_UNDO_WRITE_LEFT_CONTROL").toBe(writes + 1);
+  expect(result, "PURGED_UNDO_AFTER_WRITE_ANSWERS").toMatchObject({ ok: false });
+  await Bun.sleep(20);
+  expect([watch.releases, watch.settles], "PURGED_UNDO_SETTLES_NOTHING").toEqual([0, 0]);
+  const row = () => inverses(f.db).find((entry) => entry.inverse_id === id);
+  expect(row()?.state, "PURGED_UNDO_DISPATCHED_CLAIM_LEFT_FOR_THE_PURGE").toBe("undoing");
+  await f.state.settleInterruptedInversesAtHostStart();
+  expect(row()?.state, "PURGED_UNDO_DISPATCHED_HOST_START_UNKNOWN").toBe("unknown");
 });

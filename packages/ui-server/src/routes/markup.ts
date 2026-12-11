@@ -117,8 +117,8 @@ export function createMarkupRoutes(
   coordinator: Pick<TurnCoordinator, "peekMarkup" | "claimMarkup">,
 ): Hono<AppEnv> {
   const app = new Hono<AppEnv>();
-  // The source the editor draws on, for as long as its request is open: the
-  // general file route stops at 10 MiB, and a markup source may be larger.
+  // The editor draws on the source bound to its open request. The source
+  // can exceed the file viewer's 25 MiB preview limit.
   app.get("/markup/:requestId/source", (c) => {
     let response: Response;
     const owns = ownership(c);

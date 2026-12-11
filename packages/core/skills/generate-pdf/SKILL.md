@@ -156,11 +156,10 @@ in the URL.
 
 ## Size
 
-The real ceiling is the file server's, currently 10 MB. A document over that
-cannot be previewed or downloaded at all. Below it, size is a judgement about
-the reader's connection: a few hundred KB is a comfortable one-pager, and a few
-MB is fine for something image-heavy. If a render is large, say so and why (it
-is almost always full-size images) and offer smaller ones.
+The file preview supports documents up to 25 MiB. Readers can download larger
+documents. A few hundred KB is comfortable for a one-pager, and a few MB is
+fine for something image-heavy. If a render is large, explain what makes it
+large and offer smaller images.
 
 ## Where the file goes
 
@@ -183,4 +182,4 @@ Never write to `/tmp`: the reader cannot open it, and `brain render` refuses it.
 - [ ] `pages` is what was asked for
 - [ ] Nothing from the skeleton's example content survives
 - [ ] The file is inside the brain repo, at a path that makes sense
-- [ ] Size is comfortably under the 10 MB server cap
+- [ ] Size is comfortably under the 25 MiB preview limit

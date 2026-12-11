@@ -10,7 +10,7 @@ import {
 } from "react";
 import { z } from "zod";
 import {
-  FILE_SIZE_CAP_BYTES,
+  FILE_PREVIEW_LIMIT_BYTES,
   type HygieneMediaPlan,
   type HygieneMediaProbe,
   type HygieneMediaReceipt,
@@ -244,7 +244,7 @@ function MediaFrame({
   const ext = extension(path),
     kind = KINDS[ext] ?? "none";
   const raw = `${root.apiBase()}/files/content?path=${encodeURIComponent(path)}&raw=1`;
-  const overCap = bytes > FILE_SIZE_CAP_BYTES;
+  const overCap = bytes > FILE_PREVIEW_LIMIT_BYTES;
   const deferred = !overCap && (large || (scratch && (kind === "video" || kind === "audio")));
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);

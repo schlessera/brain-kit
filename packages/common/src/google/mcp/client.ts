@@ -17,6 +17,8 @@ import {
   catalogMissing,
   inputFor,
   isMcpWriteTool,
+  mcpAllowedTools,
+  object,
   operations,
   readCatalog,
   type Catalog,
@@ -230,6 +232,77 @@ function listsWholeThread(hit: McpSearchPage["threads"][number]): boolean {
 /** Plan §8: the catalog stays in memory and is refreshed well within its 30-day bound. */
 const CATALOG_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
+/** The server's live tool list, every page of it: at most 32 cursors, a repeated one refused. */
+async function listTools(
+  request: ReturnType<typeof createRequester>,
+  signal: AbortSignal,
+): Promise<unknown[]> {
+  const entries: unknown[] = [];
+  const cursors = new Set<string>();
+  let cursor: string | undefined;
+  do {
+    const response = await request(
+      { method: "tools/list", params: cursor ? { cursor } : {} },
+      "read",
+      signal,
+    );
+    const page = listPage.safeParse(response);
+    if (!page.success) throw incompatible("catalog_shape");
+    for (const entry of page.data.tools) entries.push(entry);
+    cursor = page.data.nextCursor;
+    if (cursor && (cursors.has(cursor) || cursors.size >= 32))
+      throw incompatible("catalog_pagination");
+    if (cursor) cursors.add(cursor);
+  } while (cursor);
+  return entries;
+}
+
+/**
+ * One server's live tool list compared with the host's allow-list (#5604): tool names only, never Google's
+ * descriptions or schemas. Sorted, each name once.
+ */
+export interface GoogleMcpCatalogCheck {
+  /** Allowed tools the live list does not name: each operation that needs one answers `catalog_mismatch`. */
+  missing: string[];
+  /**
+   * Allowed tools the live list names that `readCatalog` does not accept (a schema that no longer takes the host's
+   * input, or a tool listed twice): the same answer.
+   */
+  incompatible: string[];
+  /** Live tools the allow-list does not name. The host never calls them. */
+  unlisted: string[];
+}
+
+/**
+ * Reads `connection`'s live tool list as a call's discovery reads it (the same requests, pages and `readCatalog`) and
+ * compares it with the allow-list (`mcpAllowedTools`), outside any call: `brain google status --catalog` (#5604). It
+ * calls no tool, so it never reads mail or asks for an approval, and it keeps nothing.
+ */
+export async function checkGoogleMcpCatalog(
+  connection: McpConnection,
+  signal: AbortSignal = new AbortController().signal,
+): Promise<McpResult<GoogleMcpCatalogCheck>> {
+  const request = createRequester(connection);
+  return result(async () => {
+    const entries = await listTools(request, signal);
+    const usable = readCatalog(connection.server, entries);
+    const live = new Set<string>();
+    for (const entry of entries)
+      if (object(entry) && typeof entry.name === "string") live.add(entry.name);
+    const allowed: readonly string[] = mcpAllowedTools(connection.server);
+    const sorted = (names: Iterable<string>) => [...new Set(names)].sort();
+    return {
+      missing: sorted(allowed.filter((name) => !live.has(name))),
+      incompatible: sorted(
+        allowed.filter(
+          (name) => live.has(name) && !(usable as ReadonlyMap<string, unknown>).has(name),
+        ),
+      ),
+      unlisted: sorted([...live].filter((name) => !allowed.includes(name))),
+    };
+  });
+}
+
 /** One stateless client and one memory-only catalog for this credential and server. */
 export function createGoogleMcpClient(options: GoogleMcpOptions): GoogleMcpClient {
   const request = createRequester(options);
@@ -244,24 +317,7 @@ export function createGoogleMcpClient(options: GoogleMcpOptions): GoogleMcpClien
     return initializing.run(signal, async () => {
       const known = current();
       if (known) return known;
-      const entries: unknown[] = [];
-      const cursors = new Set<string>();
-      let cursor: string | undefined;
-      do {
-        const response = await request(
-          { method: "tools/list", params: cursor ? { cursor } : {} },
-          "read",
-          signal,
-        );
-        const page = listPage.safeParse(response);
-        if (!page.success) throw incompatible("catalog_shape");
-        for (const entry of page.data.tools) entries.push(entry);
-        cursor = page.data.nextCursor;
-        if (cursor && (cursors.has(cursor) || cursors.size >= 32))
-          throw incompatible("catalog_pagination");
-        if (cursor) cursors.add(cursor);
-      } while (cursor);
-      catalog = readCatalog(options.server, entries);
+      catalog = readCatalog(options.server, await listTools(request, signal));
       discoveredAt = Date.now();
       return catalog;
     });

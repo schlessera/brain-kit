@@ -56,6 +56,7 @@ export "./internal/google-ledger" (./src/google/ledger.ts)
   type GoogleStandaloneInverse
   googleBrainId
   googleLedgerPath
+  namesAKeyTwice
   openGoogleLedger
   recordGmailModifyChange
   settledGmailInverse
@@ -77,6 +78,7 @@ export "./internal/google-mcp" (./src/google/mcp/index.ts)
   type GmailUndoUnavailable
   type GmailWriteConfirmationState
   type GmailWriteHooks
+  type GoogleMcpCatalogCheck
   type GoogleMcpClient
   type GoogleMcpOptions
   type McpApproval
@@ -96,6 +98,7 @@ export "./internal/google-mcp" (./src/google/mcp/index.ts)
   type McpValue
   type McpWriteConfirmation
   type McpWriteHooks
+  checkGoogleMcpCatalog
   createGmailReads
   createGoogleMcpClient
   gmailBodyLength

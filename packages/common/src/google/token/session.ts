@@ -61,7 +61,8 @@
  * access operation is bound to the forget epoch it started in, its first
  * load included (#5571): one that a forget overtakes, at any await, hands out
  * no token and starts no refresh. A refresh still in flight is aborted, and
- * stores nothing when it resolves.
+ * stores nothing when it resolves; so is one a later connection's refresh
+ * displaced, whose request would otherwise run on after the disconnect.
  */
 import type { GoogleTokenRecord } from "./envelope.js";
 import {
@@ -144,9 +145,10 @@ export interface GoogleTokenSession {
   revoked(record?: GoogleTokenRecord): boolean;
   /**
    * Drops every access token and every refresh token Google issued in place
-   * of a stored one (disconnect, #5124). A refresh in flight is aborted and
-   * stores nothing when it resolves, and an access operation that started
-   * before this, its first load included, hands out no token. Refusals, and
+   * of a stored one (disconnect, #5124). Every refresh still running, one a
+   * reconnect displaced included, is aborted and stores nothing when it
+   * resolves, and an access operation that started before this, its first
+   * load included, hands out no token. Refusals, and
    * refusals still to be kept beside the file, stay recorded as grant
    * digests, so a restricted grant stays restricted.
    */
@@ -202,6 +204,11 @@ export function createGoogleTokenSession(options: GoogleTokenSessionOptions): Go
   /** The grant the file held at the last load. */
   let loadedGrant: string | null = null;
   let inflight: Flight | null = null;
+  /**
+   * Every refresh still running, `inflight` and each flight a later connection's refresh displaced from it (#5604 item 16):
+   * `forget` aborts them all, so no credential-bearing request outlives a disconnect.
+   */
+  const flights = new Set<Flight>();
   /** Advanced by `forget`: a refresh that started before it stores nothing. */
   let epoch = 0;
   const tell = (event: GoogleTokenEvent) => {
@@ -311,9 +318,12 @@ export function createGoogleTokenSession(options: GoogleTokenSessionOptions): Go
     const promise = run(grant, connection, record, refreshToken, controller.signal)
       .catch((): Outcome => ({ ok: false, reason: "refresh_unavailable" }))
       .finally(() => {
+        flights.delete(flight);
         if (inflight === flight) inflight = null;
       });
     const flight: Flight = { grant, connection, refreshToken, controller, promise };
+    // A flight this one displaces keeps running for its own waiters, and stays in `flights` until it settles.
+    flights.add(flight);
     inflight = flight;
     return promise;
   }
@@ -384,8 +394,9 @@ export function createGoogleTokenSession(options: GoogleTokenSessionOptions): Go
       cache.clear();
       rotated.clear();
       reportedRotations.clear();
-      // The refresh in flight ends now: its request is aborted, and what it resolves with is never kept.
-      inflight?.controller.abort();
+      // Every refresh still running ends now, a displaced one included: its request is aborted, and what it resolves with is never kept.
+      for (const flight of flights) flight.controller.abort();
+      flights.clear();
       inflight = null;
     },
   };

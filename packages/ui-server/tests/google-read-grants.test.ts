@@ -18,6 +18,7 @@ import { createChatDeletion } from "../src/ws/chat-deletion.js";
 import { createStaticBackendRegistry } from "../src/agent/backend.js";
 import { WsHost } from "../src/ws/host.js";
 import { readSessionRecovery } from "../src/ws/recovery.js";
+import { until } from "../../../tests/helpers/until";
 import { makeFakeBackend } from "./helpers/fake-backend.js";
 import type { GoogleReadAnswered } from "@schlessera/brain-ui-sdk/tool-contracts";
 
@@ -504,6 +505,7 @@ test("a withheld mark whose row write fails is reported and still replays withhe
     }) as unknown as SqliteWriter["channel"],
   };
   const store = createGoogleReadGrants(db, failing, (message) => reports.push(message));
+  dispose.push(() => store.close?.());
   await answered(store, answer);
   expect(
     await store.withholdAnswer("voyage", answer.id, { reason: "credential" }).then(
@@ -522,8 +524,135 @@ test("a withheld mark whose row write fails is reported and still replays withhe
     { ...answer, withheld: { reason: "credential" } },
   ]);
   expect(reports, "GOOGLE_WITHHELD_FAILURE_REPORTED").toEqual([
-    "A Google read answer that never left could not be marked withheld (SQLiteError:SQLITE_FULL); it shows as withheld until the host restarts.",
+    "A Google read answer that never left could not be marked withheld on its row (SQLiteError:SQLITE_FULL); it shows as withheld from memory, and the host writes the mark again until it lands. A restart before then replays it as answered.",
   ]);
+});
+
+/**
+ * A write transport that refuses the withheld mark as a full disk does while `full()` says so, counting each attempt,
+ * and runs everything else.
+ */
+function fullDisk(db: ReturnType<typeof createUiDb>, full: () => boolean) {
+  const attempts = { withhold: 0 };
+  const writer: SqliteWriter = {
+    offloop: true,
+    idle: async () => {},
+    close: async () => {},
+    channel: ((module: WriteModule<unknown>, options: unknown) => {
+      const procedures = module.setup(db, options) as unknown as Record<
+        string,
+        (...args: unknown[]) => unknown
+      >;
+      return {
+        ready: Promise.resolve(),
+        close: async () => {},
+        call: async (name: string, ...args: unknown[]) => {
+          if (name === "withholdAnswer") {
+            attempts.withhold++;
+            if (full())
+              throw Object.assign(new Error("Disk full while marking Penelope's answer"), {
+                name: "SQLiteError",
+                code: "SQLITE_FULL",
+              });
+          }
+          return procedures[name]!(...args);
+        },
+      };
+    }) as unknown as SqliteWriter["channel"],
+  };
+  return { writer, attempts };
+}
+/** The withheld mark on the answer's row, or null. */
+const rowMark = (db: ReturnType<typeof createUiDb>, answerId: string) =>
+  (
+    db
+      .query(
+        "SELECT json_extract(answer_json,'$.withheld') AS withheld FROM google_read_answers WHERE id=?",
+      )
+      .get(answerId) as { withheld: string | null }
+  ).withheld;
+
+test("a withheld mark whose row write fails is written again at each later replay of its item, lands once the store recovers, and then outlives a restart (#5604 item 10)", async () => {
+  const { db, answer } = fixture();
+  const reports: string[] = [];
+  let full = true;
+  const disk = fullDisk(db, () => full);
+  // The timer is far off, so only the replays write the mark again here.
+  const store = createGoogleReadGrants(db, disk.writer, (message) => reports.push(message), {
+    withheldRetryMs: 60_000,
+  });
+  dispose.push(() => store.close?.());
+  await answered(store, answer);
+  expect(
+    await store.withholdAnswer("voyage", answer.id, { reason: "credential" }).then(
+      () => null,
+      (error: unknown) => error,
+    ),
+    "GOOGLE_WITHHELD_FIRST_WRITE_REJECTS",
+  ).toBeInstanceOf(Error);
+  const marked = { ...answer, withheld: { reason: "credential" } };
+  // A replay while the disk is still full: drawn withheld from memory, and the row write tried again.
+  expect(store.answers("voyage"), "GOOGLE_WITHHELD_REPLAY_WHILE_FULL").toEqual([marked]);
+  await until(() => disk.attempts.withhold >= 2, "the replay's write of the mark", 1_000).catch(
+    () => undefined,
+  );
+  expect(disk.attempts.withhold, "GOOGLE_WITHHELD_RETRIED_ON_REPLAY").toBe(2);
+  expect(rowMark(db, answer.id), "GOOGLE_WITHHELD_ROW_UNMARKED_WHILE_FULL").toBeNull();
+  // The store recovers: the next replay's write lands on the row.
+  full = false;
+  expect(store.answers("voyage"), "GOOGLE_WITHHELD_REPLAY_AFTER_RECOVERY").toEqual([marked]);
+  await until(() => rowMark(db, answer.id) !== null, "the mark on its row", 1_000).catch(
+    () => undefined,
+  );
+  expect(
+    JSON.parse(rowMark(db, answer.id) ?? "null"),
+    "GOOGLE_WITHHELD_MARK_LANDS_ON_REPLAY",
+  ).toEqual({
+    reason: "credential",
+  });
+  // A restart from here draws it withheld from its row alone.
+  expect(
+    createGoogleReadGrants(db).answers("voyage"),
+    "GOOGLE_WITHHELD_MARK_OUTLIVES_RESTART",
+  ).toEqual([marked]);
+  // Once landed, a replay writes nothing more.
+  const landed = disk.attempts.withhold;
+  store.answers("voyage");
+  await Bun.sleep(5);
+  expect(disk.attempts.withhold, "GOOGLE_WITHHELD_LANDED_NOT_WRITTEN_AGAIN").toBe(landed);
+  expect(reports, "GOOGLE_WITHHELD_FAILURE_REPORTED_ONCE").toEqual([
+    "A Google read answer that never left could not be marked withheld on its row (SQLiteError:SQLITE_FULL); it shows as withheld from memory, and the host writes the mark again until it lands. A restart before then replays it as answered.",
+    "A Google read answer's withheld mark landed on its row after 2 failed writes.",
+  ]);
+});
+
+test("a withheld mark whose row write fails is written again on a short timer with no replay, until it lands (#5604 item 10)", async () => {
+  const { db, answer } = fixture();
+  let full = true;
+  const disk = fullDisk(db, () => full);
+  const store = createGoogleReadGrants(db, disk.writer, () => {}, { withheldRetryMs: 5 });
+  dispose.push(() => store.close?.());
+  await answered(store, answer);
+  await store.withholdAnswer("voyage", answer.id, { reason: "cancelled" }).catch(() => undefined);
+  await until(() => disk.attempts.withhold >= 3, "the timer's writes of the mark", 2_000).catch(
+    () => undefined,
+  );
+  expect(disk.attempts.withhold >= 3, "GOOGLE_WITHHELD_RETRIED_ON_TIMER").toBe(true);
+  expect(rowMark(db, answer.id), "GOOGLE_WITHHELD_TIMER_ROW_UNMARKED_WHILE_FULL").toBeNull();
+  full = false;
+  await until(() => rowMark(db, answer.id) !== null, "the mark on its row", 2_000).catch(
+    () => undefined,
+  );
+  expect(
+    JSON.parse(rowMark(db, answer.id) ?? "null"),
+    "GOOGLE_WITHHELD_MARK_LANDS_ON_TIMER",
+  ).toEqual({
+    reason: "cancelled",
+  });
+  // Landed: the timer stops writing it.
+  const landed = disk.attempts.withhold;
+  await Bun.sleep(40);
+  expect(disk.attempts.withhold, "GOOGLE_WITHHELD_TIMER_STOPS_ONCE_LANDED").toBe(landed);
 });
 
 test("through the write worker, a withheld mark lands on its row (#5576)", async () => {
