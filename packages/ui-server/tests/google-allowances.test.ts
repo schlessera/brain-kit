@@ -285,12 +285,17 @@ const collect = (
     policyHash,
     ...(host ? { hostEpoch: host } : {}),
   });
-/** Every structured line written to stderr until `restore`, as the host log receives them. */
-function captureStderr() {
+/**
+ * Every structured line written to `stream` (stderr by default) until `restore`, as the host log receives them. A
+ * stream's own `write` is restored by its descriptor; one it inherits by removing the override (#5604 item 73).
+ */
+function captureStderr(stream: { write: unknown } = process.stderr) {
   const lines: string[] = [],
-    descriptor = Object.getOwnPropertyDescriptor(process.stderr, "write")!;
-  Object.defineProperty(process.stderr, "write", {
-    ...descriptor,
+    own = Object.getOwnPropertyDescriptor(stream, "write");
+  Object.defineProperty(stream, "write", {
+    configurable: true,
+    enumerable: own?.enumerable ?? false,
+    writable: true,
     value: (chunk: string | Uint8Array) => {
       lines.push(String(chunk));
       return true;
@@ -308,7 +313,10 @@ function captureStderr() {
             return { raw: line };
           }
         }),
-    restore: () => Object.defineProperty(process.stderr, "write", descriptor),
+    restore: () => {
+      if (own) Object.defineProperty(stream, "write", own);
+      else delete (stream as { write?: unknown }).write;
+    },
   };
 }
 const voidLines = (lines: unknown[]) =>
@@ -352,6 +360,38 @@ test("Google allowances survive two running hosts whose versions hash one policy
     { turn_id: "aeaea-3", host_epoch: "aeaea-epoch" },
     { turn_id: "ithaca-1", host_epoch: "ithaca-epoch" },
   ]);
+  // The alternation still voids on a real change either host then sees (#5604 item 73).
+  collect(db, c, "aeaea-q", Q, "aeaea-epoch");
+  expect(store.read(c), "GOOGLE_TWO_VERSIONS_STILL_VOID_ON_A_CHANGE").toEqual([]);
+});
+
+test("Google allowances on two running hosts whose versions hash one policy differently: a change P to Q and back to P each host sees voids them, and a host whose view is unchanged voids nothing (#5604 item 73)", async () => {
+  const { store, c, db } = fixture();
+  // Each version hashes P and Q its own way.
+  const Q_ITHACA = "d".repeat(64),
+    Q_AEAEA = "e".repeat(64);
+  c.hostEpoch = "ithaca-epoch";
+  c.policyHash = P_ITHACA;
+  await store.grant(c, "gmail.modify", ["archive"], "card-p");
+  collect(db, c, "ithaca-p", P_ITHACA, "ithaca-epoch");
+  collect(db, c, "aeaea-p", P_AEAEA, "aeaea-epoch");
+  expect(store.read(c), "GOOGLE_TWO_HOSTS_P_KEEPS").toHaveLength(1);
+  collect(db, c, "aeaea-q", Q_AEAEA, "aeaea-epoch");
+  expect(store.read(c), "GOOGLE_TWO_HOSTS_OTHER_HOSTS_CHANGE_VOIDS").toEqual([]);
+  collect(db, c, "ithaca-q", Q_ITHACA, "ithaca-epoch");
+  await store.grant({ ...c, policyHash: Q_ITHACA }, "gmail.modify", ["archive"], "card-q");
+  // Aeaea's view is still Q as it hashes it: no change, whichever host began the turn before.
+  collect(db, c, "aeaea-q-again", Q_AEAEA, "aeaea-epoch");
+  expect(
+    store.read({ ...c, policyHash: Q_ITHACA }),
+    "GOOGLE_TWO_HOSTS_UNCHANGED_VIEW_KEEPS",
+  ).toHaveLength(1);
+  collect(db, c, "aeaea-p-again", P_AEAEA, "aeaea-epoch");
+  expect(store.read({ ...c, policyHash: Q_ITHACA }), "GOOGLE_TWO_HOSTS_BACK_TO_P_VOIDS").toEqual(
+    [],
+  );
+  collect(db, c, "ithaca-p-again", P_ITHACA, "ithaca-epoch");
+  expect(store.read(c), "GOOGLE_TWO_HOSTS_P_NEVER_REVIVES").toEqual([]);
 });
 
 test("Google allowances: a policy change one host sees, P to Q and back to P, voids them and none returns (#5604 item 65)", async () => {
@@ -382,6 +422,13 @@ test("Google allowances: a policy change only another running host sees voids th
   await store.grant(c, "gmail.modify", ["archive"], "card-again");
   collect(db, c, "ithaca-p-again", P_ITHACA, "ithaca-epoch");
   expect(store.read(c), "GOOGLE_REGRANT_SERVES").toHaveLength(1);
+  // A host's last hash is the one it recorded last, not the one its clock dates latest (#5604 item 73): Aeaea's first
+  // turn began on a clock an hour ahead of its later ones, so the next turn, which sees Q again, voids nothing.
+  db.query(
+    "UPDATE safety_collections SET started_at=started_at+3600000 WHERE turn_id='aeaea-p'",
+  ).run();
+  collect(db, c, "aeaea-q-again", Q, "aeaea-epoch");
+  expect(store.read(c), "GOOGLE_HOST_LAST_HASH_BY_RECORD_NOT_CLOCK").toHaveLength(1);
   collect(db, c, "old-binary", P_AEAEA, null);
   expect(store.read(c), "GOOGLE_NO_HOST_COLLECTION_KEEPS_112").toEqual([]);
 });
@@ -448,4 +495,81 @@ test("Google allowances a policy change voids are logged on the host with the ca
       },
     },
   ]);
+});
+
+test("Google allowance voids whose commit fails are never logged, and the commit that voids them logs them once (#5604 item 73)", async () => {
+  const { c, db } = fixture();
+  // In process, so the line the store writes reaches this test's stderr.
+  const store = createGoogleAllowances(db);
+  c.hostEpoch = "ithaca-epoch";
+  c.policyHash = P_ITHACA;
+  await store.grant(c, "gmail.modify", ["archive"], "card");
+  collect(db, c, "ithaca-p", P_ITHACA, "ithaca-epoch");
+  const stderr = captureStderr();
+  let collected: unknown, reserved: unknown;
+  try {
+    // A turn's collection under Q whose commit fails after its policy is set: the trigger's void rolls back with it.
+    db.exec(`CREATE TRIGGER ithaca_collection_fails BEFORE UPDATE OF scope_rows ON safety_meta
+      BEGIN SELECT RAISE(ABORT, 'The collection could not commit'); END`);
+    try {
+      collect(db, c, "ithaca-q", Q, "ithaca-epoch");
+    } catch (error) {
+      collected = error;
+    }
+    db.exec("DROP TRIGGER ithaca_collection_fails");
+    expect(
+      [store.read(c).length, voidLines(stderr.lines())],
+      "GOOGLE_FAILED_COLLECTION_VOID_NOT_LOGGED",
+    ).toEqual([1, []]);
+    // A write's own check under Q whose reservation fails after its reconcile: that void rolls back with it too.
+    reserved = await store.reserve({ ...c, policyHash: Q }, "gmail.modify", ["archive"], 1).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    expect(
+      [store.read(c).length, voidLines(stderr.lines())],
+      "GOOGLE_FAILED_RESERVATION_VOID_NOT_LOGGED",
+    ).toEqual([1, []]);
+    // The check whose commit voids it logs it, once.
+    await store.reconcile({ ...c, policyHash: Q });
+  } finally {
+    stderr.restore();
+  }
+  expect([collected, reserved], "GOOGLE_VOIDING_COMMITS_FAILED").toEqual([
+    expect.any(Error),
+    expect.any(Error),
+  ]);
+  expect([store.read(c), voidLines(stderr.lines())], "GOOGLE_COMMITTED_VOID_LOGGED_ONCE").toEqual([
+    [],
+    [
+      {
+        severityText: "WARN",
+        body: "Google session allowances voided",
+        attributes: {
+          "google.cause": "policy_changed",
+          "google.brain_id": "brain",
+          "google.voided": 1,
+        },
+      },
+    ],
+  ]);
+});
+
+test("the stderr capture restores a stream's own write by its descriptor, and an inherited one by removing its override (#5604 item 73)", () => {
+  const inherited = () => true;
+  const stream = Object.create({ write: inherited }) as { write: unknown };
+  const capture = captureStderr(stream);
+  (stream.write as (chunk: string) => boolean)('{"loom":"woven"}\n');
+  capture.restore();
+  expect(
+    [Object.hasOwn(stream, "write"), stream.write, capture.lines()],
+    "STDERR_CAPTURE_RESTORES_AN_INHERITED_WRITE",
+  ).toEqual([false, inherited, [{ loom: "woven" }]]);
+  const own = { write: inherited },
+    descriptor = Object.getOwnPropertyDescriptor(own, "write");
+  captureStderr(own).restore();
+  expect(
+    Object.getOwnPropertyDescriptor(own, "write"),
+    "STDERR_CAPTURE_RESTORES_AN_OWN_WRITE",
+  ).toEqual(descriptor);
 });
