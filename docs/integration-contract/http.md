@@ -610,7 +610,10 @@ at }`, or `null`, as `brain google status` reports them
 change of `state` and `reason` into, between or out of a `home_*` reason
 other than `home_unset` is also kept as the governance event `google_availability`, once per change and
 across a restart ([governance events](../http-api.md#governance-event-kinds)),
-so the cause outlives its fix; the host-log WARN stays. After Google refuses the
+so the cause outlives its fix; the host-log WARN stays. Since #5612 item 67 a
+change that could not be recorded is tried again in order, before any later
+one, and the newest event outlives the 90-day retention of events in no
+session, so a restart compares with it. After Google refuses the
 connected grant's refresh as revoked, no Google call runs with that grant, its
 data stays until the owner confirms the purge through the
 [disconnect action](#google-disconnect), and reconnecting clears the

@@ -28,6 +28,9 @@ import {
   type GovernanceEventPayload,
 } from "../src/governance/events.js";
 import { createGoogleAvailabilityRecord } from "../src/google/availability-record.js";
+import { GOOGLE_UNAVAILABLE_REASONS } from "../src/google/credential.js";
+import { GOOGLE_HOME_REASONS } from "../src/google/home.js";
+import { until } from "../../../tests/helpers/until";
 import { httpSpecification } from "./helpers/http-spec";
 import { handleTurnTemp } from "@schlessera/brain-ui-sdk/server";
 
@@ -726,14 +729,29 @@ describe("google availability record (#5612 item 60)", () => {
   type Change = Parameters<ReturnType<typeof createGoogleAvailabilityRecord>["observe"]>[0];
   const available: Change = { state: "available", reason: null };
   const unavailable = (reason: string): Change => ({ state: "unavailable", reason });
-  /** A host's record over `d`, committing as the host's writer does once it commits. */
+  /** A host's record over `d`, committing as the host's writer does once it commits, its clock at `NOW`. */
   function host(
     d: Database,
     warnings: string[],
     record = (input: GovernanceEventInput) => Promise.resolve(recordGovernanceEvent(d, input)),
+    retryMs = 60_000,
   ) {
-    return createGoogleAvailabilityRecord({ db: d, record, report: (body) => warnings.push(body) });
+    return createGoogleAvailabilityRecord({
+      db: d,
+      record,
+      report: (body) => warnings.push(body),
+      now: () => NOW,
+      retryMs,
+    });
   }
+  /** Lets the record's settled writes run their continuations. */
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+  /** Waits, at most a watchdog's bound, for `condition`; the labelled assertion after it says what was missed. */
+  const eventually = (condition: () => boolean, what: string) =>
+    until(condition, what).catch(() => {});
+  const refused = () => Promise.reject(new GovernanceEventError("the writer is closed"));
+  const REFUSED_WRITE_WARN =
+    "could not be kept as a governance event (GovernanceEventError); the host log above still records it";
   const changes = (d: Database) =>
     queryGovernanceEvents(d, { kinds: ["google_availability"], limit: 100 }).map((e) => ({
       actor: e.actor,
@@ -748,10 +766,16 @@ describe("google availability record (#5612 item 60)", () => {
     payload,
   });
 
-  test("one event per change into, between or out of a home check refusal, judged across a restart against the last one recorded", () => {
+  test("one event per change into, between or out of a home check refusal, judged across a restart against the last one recorded", async () => {
     const d = db(),
       warnings: string[] = [];
     let record = host(d, warnings);
+    /** The host stops once its queued writes settled, and starts again over the same database. */
+    const restart = async () => {
+      await settle();
+      record.close();
+      record = host(d, warnings);
+    };
     // None is a home check refusal: no home configured is not one either. Nothing to keep.
     record.observe(unavailable("home_unset"));
     record.observe(available);
@@ -760,13 +784,15 @@ describe("google availability record (#5612 item 60)", () => {
     record.observe(unavailable("home_moved"));
     record.observe(unavailable("home_barrier_lapsed"));
     // A restart that finds the home as it was records nothing; one that finds it fixed records the end.
-    record = host(d, warnings);
+    await restart();
     record.observe(unavailable("home_barrier_lapsed"));
-    record = host(d, warnings);
+    await restart();
     record.observe(available);
     record.observe(unavailable("token_missing"));
-    record = host(d, warnings);
+    await restart();
     record.observe(available);
+    await settle();
+    record.close();
     expect(changes(d), "GOOGLE_AVAILABILITY_ONE_EVENT_PER_HOME_CHANGE").toEqual([
       server({ state: "unavailable", reason: "home_moved", previous: null }),
       server({ state: "unavailable", reason: "home_barrier_lapsed", previous: "home_moved" }),
@@ -775,25 +801,203 @@ describe("google availability record (#5612 item 60)", () => {
     expect(warnings, "GOOGLE_AVAILABILITY_NO_WARNING_CONTROL").toEqual([]);
   });
 
-  test("a change the writer refuses leaves a WARN, and the end of that refusal is still kept against what was observed", async () => {
+  test("a change the writer refuses stays queued with one WARN, and is kept before the next change, in order (#5612 item 67)", async () => {
     const d = db(),
       warnings: string[] = [];
     let refuse = true;
     const record = host(d, warnings, (input) =>
-      refuse
-        ? Promise.reject(new GovernanceEventError("the writer is closed"))
-        : Promise.resolve(recordGovernanceEvent(d, input)),
+      refuse ? refused() : Promise.resolve(recordGovernanceEvent(d, input)),
     );
     record.observe(unavailable("home_mode"));
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await settle();
     expect(warnings, "GOOGLE_AVAILABILITY_REFUSED_WRITE_WARNS").toEqual([
-      "Google availability (home_mode) could not be kept as a governance event (GovernanceEventError); the host log above still records it.",
+      expect.stringContaining(`Google availability (home_mode) ${REFUSED_WRITE_WARN}`),
     ]);
+    // The next change retries the refused one first; each event keeps the change it left.
     refuse = false;
     record.observe(unavailable("token_missing"));
-    expect(changes(d), "GOOGLE_AVAILABILITY_END_KEPT_AFTER_A_REFUSED_START").toEqual([
+    await eventually(() => changes(d).length >= 2, "both changes kept");
+    expect(changes(d), "GOOGLE_AVAILABILITY_REFUSED_CHANGE_KEPT_IN_ORDER").toEqual([
+      server({ state: "unavailable", reason: "home_mode", previous: null }),
       server({ state: "unavailable", reason: "token_missing", previous: "home_mode" }),
     ]);
+    expect(warnings, "GOOGLE_AVAILABILITY_ONE_WARN_PER_REFUSED_CHANGE").toHaveLength(1);
+    record.close();
+  });
+
+  test("a refused change is retried on the record's own timer without a further change, stamped when it was seen (#5612 item 67)", async () => {
+    const d = db(),
+      warnings: string[] = [];
+    let refusals = 2;
+    const record = host(
+      d,
+      warnings,
+      (input) => (refusals-- > 0 ? refused() : Promise.resolve(recordGovernanceEvent(d, input))),
+      5,
+    );
+    record.observe(unavailable("home_owner"));
+    await eventually(() => changes(d).length >= 1, "the retried change kept");
+    expect(changes(d), "GOOGLE_AVAILABILITY_RETRIED_WITHOUT_A_FURTHER_CHANGE").toEqual([
+      server({ state: "unavailable", reason: "home_owner", previous: null }),
+    ]);
+    expect(
+      queryGovernanceEvents(d, { kinds: ["google_availability"], limit: 1 })[0]!.at,
+      "GOOGLE_AVAILABILITY_STAMPED_WHEN_SEEN",
+    ).toBe(NOW);
+    expect(warnings, "GOOGLE_AVAILABILITY_ONE_WARN_FOR_TWO_REFUSALS").toEqual([
+      expect.stringContaining(`Google availability (home_owner) ${REFUSED_WRITE_WARN}`),
+    ]);
+    record.close();
+  });
+
+  test("the record runs one write at a time, head first, and a refused head holds every later change behind it (#5612 item 67)", async () => {
+    const d = db(),
+      warnings: string[] = [];
+    const writes: { payload: Record<string, unknown>; settle: (commit: boolean) => void }[] = [];
+    let running = 0,
+      most = 0;
+    const record = host(
+      d,
+      warnings,
+      (input) =>
+        new Promise((resolve, reject) => {
+          most = Math.max(most, ++running);
+          writes.push({
+            payload: input.payload,
+            settle: (commit) => {
+              running--;
+              if (commit) resolve(recordGovernanceEvent(d, input));
+              else reject(new GovernanceEventError("the writer is busy"));
+            },
+          });
+        }),
+    );
+    record.observe(unavailable("home_mode"));
+    record.observe(available);
+    record.observe(unavailable("home_owner"));
+    expect(writes.length, "GOOGLE_AVAILABILITY_ONE_WRITE_AT_A_TIME").toBe(1);
+    writes[0]!.settle(false);
+    await settle();
+    expect(writes.length, "GOOGLE_AVAILABILITY_REFUSED_HEAD_HOLDS_THE_QUEUE").toBe(1);
+    // An observation that changes nothing still retries the head.
+    record.observe(unavailable("home_owner"));
+    for (let i = 1; i <= 3; i++) {
+      expect(writes.length, `GOOGLE_AVAILABILITY_NEXT_WRITE_STARTS_AFTER_THE_LAST: ${i}`).toBe(
+        i + 1,
+      );
+      writes[i]!.settle(true);
+      await settle();
+    }
+    expect(
+      { most, payloads: writes.map((write) => write.payload) },
+      "GOOGLE_AVAILABILITY_WRITES_IN_ORDER",
+    ).toEqual({
+      most: 1,
+      payloads: [
+        { state: "unavailable", reason: "home_mode", previous: null },
+        { state: "unavailable", reason: "home_mode", previous: null },
+        { state: "available", reason: null, previous: "home_mode" },
+        { state: "unavailable", reason: "home_owner", previous: null },
+      ],
+    });
+    expect(
+      changes(d).map((change) => change.payload),
+      "GOOGLE_AVAILABILITY_QUEUE_COMMITTED",
+    ).toEqual(writes.slice(1).map((write) => write.payload));
+    record.close();
+  });
+
+  test("a retried change whose first write committed is kept once (#5612 item 67)", async () => {
+    const d = db(),
+      warnings: string[] = [];
+    let attempts = 0;
+    const record = host(
+      d,
+      warnings,
+      (input) => {
+        const stored = recordGovernanceEvent(d, input);
+        // The first write commits, and its answer is lost.
+        return ++attempts === 1
+          ? Promise.reject(new GovernanceEventError("the answer was lost"))
+          : Promise.resolve(stored);
+      },
+      5,
+    );
+    record.observe(unavailable("home_moved"));
+    await eventually(() => attempts >= 2, "the retry");
+    await settle();
+    expect({ attempts, changes: changes(d) }, "GOOGLE_AVAILABILITY_RETRY_NEVER_DUPLICATES").toEqual(
+      {
+        attempts: 2,
+        changes: [server({ state: "unavailable", reason: "home_moved", previous: null })],
+      },
+    );
+    record.close();
+  });
+
+  test("a closed record drops what is queued and never writes again", async () => {
+    const d = db(),
+      warnings: string[] = [];
+    let attempts = 0;
+    const record = host(
+      d,
+      warnings,
+      (input) => (++attempts === 1 ? refused() : Promise.resolve(recordGovernanceEvent(d, input))),
+      5,
+    );
+    record.observe(unavailable("home_mode"));
+    await settle();
+    record.close();
+    record.observe(available);
+    await Bun.sleep(50);
+    expect({ attempts, changes: changes(d) }, "GOOGLE_AVAILABILITY_CLOSED_RECORD_STOPS").toEqual({
+      attempts: 1,
+      changes: [],
+    });
+  });
+
+  test("the newest availability event outlives the unbound retention as the baseline a restart compares with; an older one does not (#5612 item 67)", async () => {
+    const d = db(),
+      warnings: string[] = [];
+    const old = NOW - UNBOUND_GOVERNANCE_RETENTION_MS - DAY;
+    const unbound = {
+      actor: "server" as const,
+      sessionId: null,
+      turnId: null,
+      model: null,
+      profile: null,
+    };
+    recordGovernanceEvent(d, {
+      ...unbound,
+      kind: "google_availability",
+      payload: { state: "unavailable", reason: "home_moved", previous: null },
+      at: old - DAY,
+    });
+    recordGovernanceEvent(d, {
+      ...unbound,
+      kind: "google_availability",
+      payload: { state: "unavailable", reason: "home_mode", previous: "home_moved" },
+      at: old,
+    });
+    // A later unbound event prunes what the retention has passed.
+    recordGovernanceEvent(d, event("budget_block", { sessionId: null, turnId: "turn-refused" }));
+    expect(changes(d), "GOOGLE_AVAILABILITY_BASELINE_SURVIVES_THE_PRUNE").toEqual([
+      server({ state: "unavailable", reason: "home_mode", previous: "home_moved" }),
+    ]);
+    // A restart that finds the refusal unchanged records nothing; one that finds it repaired records its end.
+    let record = host(d, warnings);
+    record.observe(unavailable("home_mode"));
+    await settle();
+    record.close();
+    record = host(d, warnings);
+    record.observe(available);
+    await eventually(() => changes(d).length >= 2, "the refusal's end kept");
+    expect(changes(d), "GOOGLE_AVAILABILITY_RESTART_JUDGED_AGAINST_THE_KEPT_BASELINE").toEqual([
+      server({ state: "unavailable", reason: "home_mode", previous: "home_moved" }),
+      server({ state: "available", reason: null, previous: "home_mode" }),
+    ]);
+    expect(warnings, "GOOGLE_AVAILABILITY_BASELINE_NO_WARNING_CONTROL").toEqual([]);
+    record.close();
   });
 
   test("a last change that cannot be read is a WARN, and a refusal that begins is still kept", () => {
@@ -827,10 +1031,33 @@ describe("google availability record (#5612 item 60)", () => {
       [{ state: "unavailable", reason: null, previous: "home_mode" }, false],
       [{ state: "unavailable", reason: "home_moved", previous: "token_missing" }, false],
       [{ state: "unavailable", reason: "Home Moved", previous: null }, false],
+      // #5612 item 69: each name is at most 64 characters.
+      [{ state: "unavailable", reason: `home_${"x".repeat(59)}`, previous: null }, true],
+      [{ state: "unavailable", reason: `home_${"x".repeat(60)}`, previous: null }, false],
+      [{ state: "unavailable", reason: "token_missing", previous: `home_${"x".repeat(59)}` }, true],
+      [
+        { state: "unavailable", reason: "token_missing", previous: `home_${"x".repeat(60)}` },
+        false,
+      ],
     ] as const)
       expect(
         { payload, valid: spec.safeParse(payload).success },
-        "GOOGLE_AVAILABILITY_PAYLOAD_RULES",
+        `GOOGLE_AVAILABILITY_PAYLOAD_RULES: ${payload.state}/${payload.reason}/${payload.previous}`,
       ).toEqual({ payload, valid });
+    // The record retries a refused write until it commits: every change it can queue is one the schema takes.
+    const homes = GOOGLE_HOME_REASONS.filter((reason) => reason !== "home_unset");
+    const refusedPayloads = homes.flatMap((home) => [
+      { state: "unavailable", reason: home, previous: null },
+      { state: "available", reason: null, previous: home },
+      ...GOOGLE_UNAVAILABLE_REASONS.map((reason) => ({
+        state: "unavailable",
+        reason,
+        previous: home,
+      })),
+    ]);
+    expect(
+      refusedPayloads.filter((payload) => !spec.safeParse(payload).success),
+      "GOOGLE_AVAILABILITY_EVERY_QUEUED_CHANGE_VALIDATES",
+    ).toEqual([]);
   });
 });
