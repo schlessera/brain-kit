@@ -221,32 +221,36 @@ declare module "vitest/browser" {
   }
 }
 
-type FilesImportGate = {
+type ImportGate = {
   owner: string;
+  pane: DestinationPane;
   arrived: Promise<void>;
   release(): void;
   finished: Promise<void>;
   requests: number;
   timer?: ReturnType<typeof setTimeout>;
 };
-const filesImportGates = new WeakMap<object, FilesImportGate>();
-const filesImportPattern = "**/file-viewer.*";
+const importGates = new WeakMap<object, ImportGate>();
+/** The first real chunk each lazy pane loads: Files' viewer, Settings' default Models tab. */
+const importPatterns = { files: "**/file-viewer.*", settings: "**/models-tab.*" } as const;
+type DestinationPane = keyof typeof importPatterns;
 
-/** Hold the first real Files chunk beyond the unchanged content poll (#2677). */
-export const destinationFilesImportGate: BrowserCommand<
-  [string, "hold" | "arrived" | "release" | "stop"],
+/** Hold a lazy pane's first real chunk beyond the unchanged content poll (#2677, #5869). */
+export const destinationImportGate: BrowserCommand<
+  [string, DestinationPane, "hold" | "arrived" | "release" | "stop"],
   number
-> = async (ctx, owner, action) => {
+> = async (ctx, owner, pane, action) => {
   if (action === "hold") {
-    if (filesImportGates.has(ctx.page)) throw new Error("A Files import gate is already installed");
+    if (importGates.has(ctx.page)) throw new Error("An import gate is already installed");
     let arrived!: () => void;
     let release!: () => void;
     let finished!: () => void;
     const held = new Promise<void>((resolve) => {
       release = resolve;
     });
-    const gate: FilesImportGate = {
+    const gate: ImportGate = {
       owner,
+      pane,
       arrived: new Promise<void>((resolve) => {
         arrived = resolve;
       }),
@@ -256,8 +260,8 @@ export const destinationFilesImportGate: BrowserCommand<
       }),
       requests: 0,
     };
-    filesImportGates.set(ctx.page, gate);
-    await ctx.page.route(filesImportPattern, async (route) => {
+    importGates.set(ctx.page, gate);
+    await ctx.page.route(importPatterns[pane], async (route) => {
       gate.requests++;
       arrived();
       try {
@@ -269,12 +273,13 @@ export const destinationFilesImportGate: BrowserCommand<
     });
     return 0;
   }
-  const gate = filesImportGates.get(ctx.page);
+  const gate = importGates.get(ctx.page);
   if (!gate) {
     if (action === "stop") return 0;
-    throw new Error("The Files import gate is not installed");
+    throw new Error("The import gate is not installed");
   }
-  if (gate.owner !== owner) throw new Error("The Files import gate belongs to another test");
+  if (gate.owner !== owner) throw new Error("The import gate belongs to another test");
+  if (gate.pane !== pane) throw new Error(`The import gate holds ${gate.pane}, not ${pane}`);
   if (action === "arrived") await gate.arrived;
   if (action === "release") {
     // Fixture hold, not a settling wait: omitting the import await must fail
@@ -285,16 +290,17 @@ export const destinationFilesImportGate: BrowserCommand<
     clearTimeout(gate.timer);
     gate.release();
     if (gate.requests) await gate.finished;
-    await ctx.page.unroute(filesImportPattern);
-    filesImportGates.delete(ctx.page);
+    await ctx.page.unroute(importPatterns[pane]);
+    importGates.delete(ctx.page);
   }
   return gate.requests;
 };
 
 declare module "vitest/browser" {
   interface BrowserCommands {
-    destinationFilesImportGate(
+    destinationImportGate(
       owner: string,
+      pane: DestinationPane,
       action: "hold" | "arrived" | "release" | "stop",
     ): Promise<number>;
   }

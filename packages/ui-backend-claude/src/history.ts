@@ -362,6 +362,13 @@ const API_ERROR_TEXTS: ReadonlyArray<{ pattern: RegExp; errorClass: string }> = 
     errorClass: FIRST_PARTY_FAILURE_CLASSES.billing_error,
   },
   { pattern: /^API Error\b/, errorClass: FIRST_PARTY_FAILURE_CLASSES.unknown },
+  // The installed runtime's words for an auth-class API error on a host whose managed `apiKeyHelper` failed, a relay
+  // refusal among them (#5612 item 78): a failure whose cause the text does not name, so the host's record of the live
+  // turn's classification can be joined onto it (#5612 item 86).
+  {
+    pattern: /^Your apiKeyHelper script is failing\b/,
+    errorClass: FIRST_PARTY_FAILURE_CLASSES.unknown,
+  },
 ];
 
 /** What Claude Code writes when a request is aborted: a cancellation. */
