@@ -361,6 +361,7 @@ describe("the status read", () => {
         state: "unchecked",
         reason: null,
         missingTools: null,
+        incompatibleTools: null,
         checkedAt: null,
       },
     ]);
@@ -466,6 +467,7 @@ describe("the endpoint check", () => {
           state: "answered",
           reason: null,
           missingTools: [],
+          incompatibleTools: [],
           checkedAt: new Date(NOW).toISOString(),
         },
       ],
@@ -486,8 +488,9 @@ describe("the endpoint check", () => {
     ).toMatchObject({
       state: "refused",
       reason: "http_403",
-      // A catalog it never listed says nothing about its tools (#5599 item 33).
+      // A catalog it never listed says nothing about its tools (#5599 item 33, #5604 item 39).
       missingTools: null,
+      incompatibleTools: null,
     });
     const down = settings({ fake: mcp([{ status: 503 }, { status: 503 }]) });
     expect(
@@ -528,10 +531,18 @@ describe("the endpoint check", () => {
       reason: null,
       missingTools: ["get_draft", "send_message"],
     });
+    // Of those, the one Google still lists, whose input no longer takes what Brain sends (#5604 item 39).
+    expect(answer.endpoints[0]!.incompatibleTools, "GOOGLE_CHECK_NAMES_INCOMPATIBLE_TOOLS").toEqual(
+      ["send_message"],
+    );
     expect(
       (await s.read()).endpoints[0]!.missingTools,
       "GOOGLE_STATUS_KEEPS_MISSING_TOOLS",
     ).toEqual(["get_draft", "send_message"]);
+    expect(
+      (await s.read()).endpoints[0]!.incompatibleTools,
+      "GOOGLE_STATUS_KEEPS_INCOMPATIBLE_TOOLS",
+    ).toEqual(["send_message"]);
     expect(
       s.fake.requests.map((request) => request.method),
       "still only the catalog",
@@ -545,10 +556,32 @@ describe("the endpoint check", () => {
     });
     cleanups.push(() => twice.stop());
     const again = settings({ fake: twice });
-    expect(
-      ((await (await again.check()).json()) as GoogleEndpointCheckRead).endpoints[0]!.missingTools,
-      "GOOGLE_CHECK_DUPLICATE_TOOL_MISSING",
-    ).toEqual([fixture.tools[1]!.name]);
+    const doubled = ((await (await again.check()).json()) as GoogleEndpointCheckRead).endpoints[0]!;
+    expect(doubled.missingTools, "GOOGLE_CHECK_DUPLICATE_TOOL_MISSING").toEqual([
+      fixture.tools[1]!.name,
+    ]);
+    // Listed, in a shape the host does not accept: it is the changed one, as `brain google status --catalog` says.
+    expect(doubled.incompatibleTools, "GOOGLE_CHECK_DUPLICATE_TOOL_INCOMPATIBLE").toEqual([
+      fixture.tools[1]!.name,
+    ]);
+  });
+
+  test("a live tool the allow-list does not name is not reported, and every allow-listed tool listed as Brain sends it is neither missing nor changed (#5604 item 39)", async () => {
+    const tools = [
+      ...(structuredClone(fixture.tools) as Listed[]),
+      { name: "ithaca_weave_shroud", inputSchema: { type: "object", properties: {} } },
+    ];
+    const fake = fakeMcp({ tools });
+    cleanups.push(() => fake.stop());
+    const s = settings({ fake });
+    const body = await (await s.check()).text();
+    expect(JSON.parse(body).endpoints[0], "GOOGLE_CHECK_UNLISTED_NOT_REPORTED").toMatchObject({
+      state: "answered",
+      missingTools: [],
+      incompatibleTools: [],
+    });
+    expect(body, "GOOGLE_CHECK_NAMES_NO_UNLISTED_TOOL").not.toContain("ithaca_weave_shroud");
+    expect(Object.keys(JSON.parse(body).endpoints[0]), "no other field").not.toContain("unlisted");
   });
 
   test("a failing check after one that named missing tools clears them to null: a catalog it never listed says nothing about its tools (#5599 item 46)", async () => {
@@ -568,11 +601,16 @@ describe("the endpoint check", () => {
     expect(
       ((await (await s.check()).json()) as GoogleEndpointCheckRead).endpoints[0],
       "GOOGLE_CHECK_FAILED_AFTER_ANSWER_CLEARS_MISSING_TOOLS",
-    ).toMatchObject({ state: "refused", reason: "http_403", missingTools: null });
+    ).toMatchObject({
+      state: "refused",
+      reason: "http_403",
+      missingTools: null,
+      incompatibleTools: null,
+    });
     expect(
       (await s.read()).endpoints[0],
       "GOOGLE_STATUS_FAILED_AFTER_ANSWER_CLEARS_MISSING_TOOLS",
-    ).toMatchObject({ state: "refused", missingTools: null });
+    ).toMatchObject({ state: "refused", missingTools: null, incompatibleTools: null });
     expect(
       s.fake.requests.map((request) => request.method),
       "two catalog requests, one per check",
