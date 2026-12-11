@@ -220,7 +220,10 @@ export function WikiLink({ target, label }: { target: string; label?: string }) 
 
   const resolved = resolveWikilinkTarget(target, slugMap);
   const display = label ?? target;
+  // A wikilink into scratch can outlive its file as a bare path can (#1657).
+  const expired = useScratchExpired(resolved ?? undefined);
 
+  if (expired && resolved) return <ExpiredFileLink path={resolved}>{display}</ExpiredFileLink>;
   if (!resolved) {
     return (
       <span
