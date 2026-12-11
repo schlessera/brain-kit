@@ -860,3 +860,160 @@ test("Google ledger reads a standalone record back as confirmed only with the wr
   ).toEqual(["unknown", "unknown", "unknown", "unknown"]);
   expect(ledger.standaloneState("gone", own), "STANDALONE_READ_BACK_MISSING").toBeNull();
 });
+
+test("Google ledger neither settles nor records a change in a standalone record that names a key twice: kept as stored until the next run sets it aside (#5599 item 47)", () => {
+  const path = resolve(scratch(), "ledger.sqlite"),
+    ledger = openGoogleLedger(path);
+  cleanups.push(() => ledger.close());
+  const own = { id: "r-1234567890123456789", fingerprint: "a".repeat(64) };
+  const change = (id: string) =>
+    JSON.stringify({ message_id: id, add_label_ids: ["INBOX"], remove_label_ids: [] });
+  // JSON.parse keeps a key's last value and SQLite's JSON functions its first, so each reads two ways.
+  const twice: [string, "gmail.modify" | "gmail.draft.save", string][] = [
+    // Each reading plans another message: recording or settling one reading rewrites the record and drops the other.
+    [
+      "record-change",
+      "gmail.modify",
+      `{"kind":"gmail.modify","changes":[${change("hall")}],"changes":[${change("loom")}]}`,
+    ],
+    [
+      "settle-unknown",
+      "gmail.modify",
+      `{"kind":"gmail.modify","changes":[${change("hall")}],"changes":[${change("loom")}]}`,
+    ],
+    // Its recorded calls read two ways: confirming one keeps the other's inverse executable.
+    [
+      "settle-confirmed",
+      "gmail.modify",
+      `{"kind":"gmail.modify","changes":[${change("hall")}],"changed_message_ids":[],"changed_message_ids":["hall"]}`,
+    ],
+    // A draft create's record whose provenance reads two ways.
+    [
+      "settle-draft",
+      "gmail.draft.save",
+      '{"kind":"gmail.draft.delete","created_by_brain_kit":false,"created_by_brain_kit":true}',
+    ],
+    [
+      "settle-unverified",
+      "gmail.draft.save",
+      '{"kind":"gmail.draft.delete","created_by_brain_kit":false,"created_by_brain_kit":true}',
+    ],
+  ];
+  for (const [id, operation] of twice)
+    ledger.prepareStandalone({
+      id,
+      brain_id: "ithaca",
+      account_identity: "odysseus@example.com",
+      operation,
+      inverse: { kind: operation === "gmail.modify" ? "gmail.modify" : "gmail.draft.delete" },
+      precondition: {},
+      created_at: Date.now(),
+      expires_at: Date.now() + 60_000,
+    });
+  const write = new Database(path);
+  try {
+    for (const [id, , json] of twice)
+      write.query("UPDATE standalone_inverses SET inverse_json=? WHERE id=?").run(json, id);
+  } finally {
+    write.close();
+  }
+  const stored = () => {
+    const read = new Database(path, { readonly: true });
+    try {
+      return read
+        .query("SELECT id,state,inverse_json,set_aside_reason FROM standalone_inverses ORDER BY id")
+        .all();
+    } finally {
+      read.close();
+    }
+  };
+  const before = stored();
+  const outcome = (work: () => unknown) => {
+    try {
+      work();
+      return "done";
+    } catch {
+      return "refused";
+    }
+  };
+  expect(
+    [
+      outcome(() => ledger.recordStandaloneChange("record-change", "loom")),
+      outcome(() => ledger.settleStandalone("settle-unknown", "unknown")),
+      outcome(() => ledger.settleStandalone("settle-confirmed", "confirmed")),
+      outcome(() => ledger.settleStandalone("settle-draft", "confirmed", own)),
+      outcome(() =>
+        ledger.settleStandalone("settle-unverified", "unknown", { id: own.id, verified: false }),
+      ),
+    ],
+    "STANDALONE_TWICE_REFUSED",
+  ).toEqual(["refused", "refused", "refused", "refused", "refused"]);
+  expect(stored(), "STANDALONE_TWICE_LEFT_AS_STORED").toEqual(before);
+  // The next run's settlement sets each aside as stored (#5599 item 39).
+  expect(
+    [...ledger.settleInterruptedStandalone(3_000_000).unreadable].sort(),
+    "STANDALONE_TWICE_SET_ASIDE_NEXT_RUN",
+  ).toEqual(twice.map(([id]) => id).sort());
+});
+
+test("Google ledger never reads back as confirmed a standalone record that names a key twice, whatever result it keeps (#5599 item 47)", () => {
+  const path = resolve(scratch(), "ledger.sqlite"),
+    ledger = openGoogleLedger(path);
+  cleanups.push(() => ledger.close());
+  const own = { id: "r-1234567890123456789", fingerprint: "a".repeat(64) };
+  const change = (id: string) =>
+    JSON.stringify({ message_id: id, add_label_ids: ["INBOX"], remove_label_ids: [] });
+  // The store, made as a write makes it.
+  ledger.prepareStandalone({
+    id: "made",
+    brain_id: "ithaca",
+    account_identity: "odysseus@example.com",
+    operation: "gmail.modify",
+    inverse: { kind: "gmail.modify", changes: [] },
+    precondition: {},
+    created_at: Date.now(),
+    expires_at: Date.now() + 60_000,
+  });
+  // A confirmed record whose result is this write's, though the record reads two ways, is never read back confirmed.
+  const confirmed: [string, string, { id: string; fingerprint: string } | undefined][] = [
+    // SQLite reads the first result, this write's; JSON.parse the last, another.
+    [
+      "read-back-result",
+      `{"kind":"gmail.draft.delete","result":${JSON.stringify(own)},"result":${JSON.stringify({ ...own, fingerprint: "b".repeat(64) })}}`,
+      own,
+    ],
+    // This write's result read one way, beside another key named twice.
+    [
+      "read-back-draft",
+      `{"kind":"gmail.draft.delete","created_by_brain_kit":false,"created_by_brain_kit":true,"result":${JSON.stringify(own)}}`,
+      own,
+    ],
+    // A modify, which keeps no result.
+    [
+      "read-back-modify",
+      `{"kind":"gmail.modify","changes":[${change("hall")}],"changes":[${change("loom")}]}`,
+      undefined,
+    ],
+  ];
+  const insert = new Database(path);
+  try {
+    for (const [id, json] of confirmed)
+      insert
+        .query(
+          "INSERT INTO standalone_inverses (id,brain_id,account_identity,operation,state,inverse_json,precondition_json,created_at,expires_at) VALUES(?,'ithaca','odysseus@example.com',?,'confirmed',?,'{}',?,?)",
+        )
+        .run(
+          id,
+          id === "read-back-modify" ? "gmail.modify" : "gmail.draft.save",
+          json,
+          Date.now(),
+          Date.now() + 60_000,
+        );
+  } finally {
+    insert.close();
+  }
+  expect(
+    confirmed.map(([id, , result]) => [id, ledger.standaloneState(id, result)]),
+    "STANDALONE_TWICE_READ_BACK_UNKNOWN",
+  ).toEqual(confirmed.map(([id]) => [id, "unknown"]));
+});

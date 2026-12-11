@@ -401,6 +401,12 @@ interface GoogleWriteConfirmationAudit {
   answeredBy: "card" | "undo" | "none";
   choice: string | null;
   reason: string | null;
+  /**
+   * The Allow once `answeredBy` chose never left (#5599 item 49), under the rule an approval's answer follows
+   * (`GoogleReadApprovalAudit`, #5576): refused at its last check, or failed before it. `choice` is then null and
+   * `reason` says why.
+   */
+  withheld?: true;
 }
 
 /**

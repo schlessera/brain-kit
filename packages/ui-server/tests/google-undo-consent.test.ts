@@ -126,8 +126,27 @@ test("the undo confirms only the request in flight, with its own tool and input,
   expect(e.hooks.confirm({ ...own, choices })).toBeNull();
   e.fail(stale);
   expect(e.hooks.answer(), "UNDO_CONFIRM_ANSWER_WITHHELD").toEqual(stale);
-  expect(e.audit, "UNDO_CONFIRM_WITHHELD_AUDITED").toEqual([
-    { tool: own.tool, choices, answeredBy: "none", choice: null, reason: "policy_changed" },
+  // The Undo click's answer that never left is withheld, as its approvals' are (#5599 item 49).
+  const g = confirmations();
+  expect(g.hooks.confirm({ ...own, choices })).toBeNull();
+  g.hooks.unsent({ code: "policy_denied", reason: "cancelled", message: "Cancelled." });
+  expect([...e.audit, ...g.audit], "UNDO_CONFIRM_WITHHELD_AUDITED").toEqual([
+    {
+      tool: own.tool,
+      choices,
+      answeredBy: "undo",
+      choice: null,
+      reason: "policy_changed",
+      withheld: true,
+    },
+    {
+      tool: own.tool,
+      choices,
+      answeredBy: "undo",
+      choice: null,
+      reason: "cancelled",
+      withheld: true,
+    },
   ]);
 });
 

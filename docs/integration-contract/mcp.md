@@ -2388,12 +2388,16 @@ and recorded only once that answer was sent), `choice` (the value sent or null) 
 host-owned `reason` (or null). A declined approval, for which nothing was
 chosen, keeps `none` with why. One rule covers an allowing answer that was
 chosen and never left (its request refused at its last check, or failed
-before it), whoever chose it: additively since #5576 for a turn's answers, and
-since #5599 for an owner's undo's, its entry carries `withheld: true`, keeps
-the `answeredBy` that chose it (`undo` for the Undo click), and has `choice`
-null and `reason` saying why. A line recorded before #5599 keeps such an
-answer of an undo as `none` with that reason; the event's schema reads both
-shapes, and no client reads an undo's approvals. A turn's card-less withheld
+before it), whoever chose it, for an approval and for a write's confirmation
+alike: additively since #5576 for a turn's approval answers, since #5599 for
+an owner's undo's and for a confirmation's Allow once
+(`confirmations`, below), its entry carries `withheld: true`, keeps the
+`answeredBy` that chose it (`card` for the call's own card, `undo` for the
+Undo click), and has `choice` null and `reason` saying why. A line recorded
+before #5599 keeps such an answer of an undo or of a confirmation as `none`
+with that reason; the event's schema
+reads both shapes, and no client reads an undo's approvals or any
+confirmation. A turn's card-less withheld
 answer's `google_read_answered` item
 ([wire](wire.md#google-read-approvals-additive-4207)) is marked withheld too;
 an undo's answers have none. The mark is held in the
@@ -2421,10 +2425,12 @@ the `choices` Google offered, `answeredBy` (`card` only once Allow once was sent
 for the call's own card, `undo`, additively since #4217, only once it was sent
 for the owner's undo's own request, otherwise `none`), `choice` (`ALLOW_ONCE` or
 null) and a host-owned
-`reason` (or null): why it was declined or withheld, the failure that kept an
+`reason` (or null): why it was declined, the failure that kept an
 allowed answer from being sent (`cancelled`, or the credential's reason), or
 the transport's own `confirmation_unreadable` (no choices kept) or
-`confirmation_repeated`. A successful search that omits unreadable hits
+`confirmation_repeated`. An Allow once chosen and never sent follows the rule
+above for an answer that never left: `card` or `undo` with `withheld: true`
+since #5599, `none` with that reason in a line recorded before. A successful search that omits unreadable hits
 while labels are hidden also records optional `omitted: { count, causes }`:
 one `{ code, reason }` per omitted hit, at most 25, with `count` equal to the
 number of causes. Codes and nullable reasons use the event's existing

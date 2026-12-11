@@ -144,6 +144,21 @@ export function namesAKeyTwice(text: string): boolean {
 }
 
 /**
+ * A stored record's one reading (#5599 item 47): `JSON.parse`'s, or undefined
+ * when it is not JSON or names a key twice (`namesAKeyTwice`), which reads
+ * two ways. Every reader that acts on a standalone record reads it so.
+ */
+function storedReading(text: string): unknown {
+  let stored: unknown;
+  try {
+    stored = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  return namesAKeyTwice(text) ? undefined : stored;
+}
+
+/**
  * An orphaned row's settlement (#5520, #5577, #5592): the modify inverse it
  * settles to, or null for a row kept exactly as stored. `unreadable` when its
  * `inverse_json` does not parse, names a key twice (it reads two ways,
@@ -182,6 +197,9 @@ export interface GoogleLedger {
    * answered with, unverified (`verified: false`), as a known target that never executes (#4213).
    * Settling a dispatched write (`confirmed`, `unknown`) throws when the ledger or its row is missing, so its
    * caller never answers as if the undo were recorded; withdrawing one that never dispatched needs neither.
+   * A settlement that keeps or derives from the stored record (no `inverse`) throws too when that record reads
+   * two ways (it names a key twice, `namesAKeyTwice`) or none (#5599 item 47): it is left prepared, as stored,
+   * never executable, until the next run's `settleInterruptedStandalone` sets it aside.
    */
   settleStandalone(
     id: string,
@@ -194,13 +212,17 @@ export interface GoogleLedger {
    * commit before the ledger fails to close. Null when there is no such row or no ledger. A confirmed record is
    * this write's only when it keeps this write's own `result`, a draft's id and fingerprint, or none for a modify:
    * any other reads `unknown`, never `confirmed`, as the host's read-back does (`inverseState`,
-   * `packages/ui-server/src/google/state-writes.ts`).
+   * `packages/ui-server/src/google/state-writes.ts`), and so does a confirmed record that reads two ways (it names
+   * a key twice, `namesAKeyTwice`) or none, whatever result it keeps (#5599 item 47).
    */
   standaloneState(
     id: string,
     result?: { id: string; fingerprint: string },
   ): "prepared" | "confirmed" | "unknown" | null;
-  /** A prepared modify's call Google confirmed: recorded before the next call goes (#5520). */
+  /**
+   * A prepared modify's call Google confirmed: recorded before the next call goes (#5520). A record that reads two
+   * ways (it names a key twice, `namesAKeyTwice`) or none records nothing, stays as stored, and throws (#5599 item 47).
+   */
   recordStandaloneChange(id: string, messageId: string): void;
   /**
    * Under the write lock and before the write that holds it prepares its own
@@ -505,17 +527,23 @@ export function openGoogleLedger(path: string): GoogleLedger {
               if (row?.operation !== "gmail.modify")
                 throw new Error("Only a modify narrows its inverse");
             }
+            // A settlement that keeps the stored record, or derives from it, reads it one way first (#5599 item 47): one
+            // that reads two ways, or none, is neither settled from nor rewritten. It stays prepared, as stored, never
+            // executable, and the next run's settlement sets it aside (`settleInterruptedStandalone`).
+            const prepared = db
+              .query<{ operation: string; inverse_json: string }, [string]>(
+                "SELECT operation,inverse_json FROM standalone_inverses WHERE id=? AND state='prepared'",
+              )
+              .get(id);
+            if (
+              inverse === undefined &&
+              prepared &&
+              storedReading(prepared.inverse_json) === undefined
+            )
+              throw new Error("Standalone inverse record is unreadable");
             // A modify whose outcome is unknown keeps the inverse of only the calls it recorded (#5520).
-            const prepared =
-              state === "unknown" && !result
-                ? db
-                    .query<{ operation: string; inverse_json: string }, [string]>(
-                      "SELECT operation,inverse_json FROM standalone_inverses WHERE id=? AND state='prepared'",
-                    )
-                    .get(id)
-                : null;
             const unknown =
-              prepared?.operation === "gmail.modify"
+              state === "unknown" && !result && prepared?.operation === "gmail.modify"
                 ? unknownGmailModifyInverse(JSON.parse(prepared.inverse_json))
                 : null;
             const replacement = inverse ?? unknown ?? undefined;
@@ -555,19 +583,17 @@ export function openGoogleLedger(path: string): GoogleLedger {
         )
           return null;
         const row = db
-          .query<{ state: string; result: string | null }, [string]>(
-            "SELECT state,json_extract(inverse_json,'$.result') AS result FROM standalone_inverses WHERE id=?",
+          .query<{ state: string; inverse_json: string }, [string]>(
+            "SELECT state,inverse_json FROM standalone_inverses WHERE id=?",
           )
           .get(id);
         if (!row) return null;
         if (row.state !== "confirmed") return row.state === "prepared" ? "prepared" : "unknown";
-        if (expected === null) return row.result === null ? "confirmed" : "unknown";
-        let stored: unknown = null;
-        try {
-          stored = row.result === null ? null : JSON.parse(row.result);
-        } catch {
-          return "unknown";
-        }
+        // The whole record, read one way (#5599 item 47): one that reads two ways, or none, is no match.
+        const record = storedReading(row.inverse_json);
+        if (record === null || typeof record !== "object") return "unknown";
+        const stored = (record as { result?: unknown }).result ?? null;
+        if (expected === null) return stored === null ? "confirmed" : "unknown";
         return typeof stored === "object" &&
           stored !== null &&
           (stored as { id?: unknown }).id === expected.id &&
@@ -587,12 +613,12 @@ export function openGoogleLedger(path: string): GoogleLedger {
               )
               .get(id, Date.now());
             if (!row) throw new Error("Only a prepared, live modify inverse records a change");
+            // A record that reads two ways, or none, records nothing and stays as stored (#5599 item 47).
+            const record = storedReading(row.inverse_json);
+            if (record === undefined) throw new Error("Standalone inverse record is unreadable");
             db.query(
               "UPDATE standalone_inverses SET inverse_json=? WHERE id=? AND state='prepared'",
-            ).run(
-              JSON.stringify(recordGmailModifyChange(JSON.parse(row.inverse_json), messageId)),
-              id,
-            );
+            ).run(JSON.stringify(recordGmailModifyChange(record, messageId)), id);
             return true;
           })
           .immediate(),
