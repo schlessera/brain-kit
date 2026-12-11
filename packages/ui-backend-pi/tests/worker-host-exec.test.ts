@@ -268,6 +268,13 @@ test("Pi restricted admission gives its envelope relay the turn's refusal eviden
   const launched: { turnContext: { relayRefusal?: (text: string) => unknown } }[] = [];
   const launch = spyOn(workerLaunch, "launchPiWorker").mockImplementation(async (options) => {
     launched.push(options as unknown as (typeof launched)[number]);
+    // As a real launch that fails does: its admission's turn-temp reservation and envelope relay go with it, so
+    // repeated admissions never exhaust the process's turn-temp budget.
+    const { admission } = options as unknown as {
+      admission: { reservation?: { release(): void }; envelope?: { relay: { stop(): void } } };
+    };
+    admission.reservation?.release();
+    admission.envelope?.relay.stop();
     throw new Error("worker launched");
   });
   type Evidence = {
