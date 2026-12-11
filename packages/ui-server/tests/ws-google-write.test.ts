@@ -23,7 +23,7 @@ installFixtureNativeStartupViews();
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile, symlink } from "node:fs/promises";
 import { resolve } from "node:path";
-import type { Database } from "bun:sqlite";
+import { Database } from "bun:sqlite";
 import { handleGoogleTool, type BackendBridge } from "@schlessera/brain-ui-sdk/server";
 import {
   googleTrainingRecipientKey,
@@ -208,6 +208,8 @@ async function hosted(backendId: "pi" | "claude", options: Options = {}) {
   backend.inferenceOrigin = async () => RECIPIENTS[backendId].origin;
   const native = createNativeJournalFixture(brain, root),
     broker = native.serve();
+  // The host's own logs, the brain log included.
+  const observability = createRecordingObservability();
   app = await createApp({
     config: testServerConfig(
       { brain: brainPath, db: dbPath },
@@ -225,7 +227,7 @@ async function hosted(backendId: "pi" | "claude", options: Options = {}) {
     googleMcpFetch: fake.fetch,
     googleOverrides: { fetch: googleTokenFetch },
     registry: createStaticBackendRegistry([backend], backend.id),
-    observability: createRecordingObservability(),
+    observability,
     googlePreparedWrites: options.concrete
       ? undefined
       : {
@@ -399,6 +401,7 @@ async function hosted(backendId: "pi" | "claude", options: Options = {}) {
     ledgerPath,
     owner,
     fake,
+    observability,
   };
 }
 for (const backend of ["claude", "pi"] as const) {
@@ -614,6 +617,58 @@ test("google default ledger keeps Allow always beside a 0755 database directory"
   });
   expect(listed.code, listed.stderr).toBe(0);
   expect(JSON.parse(listed.stdout).data.approvals, "GOOGLE_DEFAULT_LEDGER_0755").toHaveLength(1);
+});
+
+test("google real app: a ledger that fails to close after its operation is told to the host's brain log with the failure's class, and the operation's own outcome stands (#5604 item 46)", async () => {
+  class LedgerCloseRefused extends Error {
+    override name = "LedgerCloseRefused";
+  }
+  // Closing the host's ledger fails once Allow always is remembered in it: after the grant committed.
+  const close = Database.prototype.close;
+  let failed = 0;
+  const spy = spyOn(Database.prototype, "close").mockImplementation(function (
+    this: Database,
+    ...args: Parameters<Database["close"]>
+  ) {
+    let remembered = false;
+    if (this.filename.endsWith(".google-ledger.sqlite"))
+      try {
+        remembered = !!this.query("SELECT 1 FROM remembered_approvals").get();
+      } catch {
+        /* Not the approvals' store. */
+      }
+    close.apply(this, args);
+    if (!remembered || failed > 0) return;
+    failed++;
+    throw new LedgerCloseRefused("The ledger could not be closed.");
+  });
+  cleanups.push(() => spy.mockRestore());
+  const f = await hosted("pi", { answer: "always" });
+  spy.mockRestore();
+  expect([f.result, failed], "HOST_LEDGER_CLOSE_FAILED_OUTCOME_STANDS").toMatchObject([
+    { ok: true, admission: "card" },
+    1,
+  ]);
+  const ledger = new Database(f.ledgerPath, { readonly: true });
+  try {
+    expect(
+      ledger.query("SELECT COUNT(*) AS n FROM remembered_approvals").get(),
+      "HOST_LEDGER_CLOSE_FAILED_GRANT_KEPT",
+    ).toEqual({ n: 1 });
+  } finally {
+    ledger.close();
+  }
+  expect(
+    f.observability.logs
+      .find({ scope: "brain", body: "The Google ledger could not be closed" })
+      .map((record) => [record.severity, record.body]),
+    "HOST_LEDGER_CLOSE_FAILURE_IN_BRAIN_LOG",
+  ).toEqual([
+    [
+      "WARN",
+      "The Google ledger could not be closed after its operation (LedgerCloseRefused); the operation's own outcome stands.",
+    ],
+  ]);
 });
 
 test("google real app removes old allowances before its first turn", async () => {
