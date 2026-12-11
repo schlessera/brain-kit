@@ -18,6 +18,8 @@ import type {
 import type { GoogleHostTime } from "../src/google/shared.js";
 
 export const ODYSSEUS = "odysseus@example.com";
+/** A long Odysseus address: wider than a 320px line, and every part fits one (#5599 item 43). */
+export const ODYSSEUS_LONG = "odysseus.laertiades.king.of.ithaca@palace.household.ithaca.example";
 
 const at = (short: string, full: string): GoogleHostTime => ({ short, full });
 export const SUN_12 = at("Sun 12 Jul", "Sunday 12 July 2026 at 08:40");
@@ -238,7 +240,17 @@ export const VOICE_PROVIDERS = ["gemini-live", "gpt-live"] as const;
 /* ── Disconnect ─────────────────────────────────────────────────────────── */
 
 export const PURGES = ["google_home", "google_read_grants", "google_read_answers", "google_read_items", "google_read_item_gaps", "google_call_events"];
-export const UNREACHABLE = ["provider_copies", "backups", "exports", "note_history"];
+export const UNREACHABLE = [
+  "provider_copies",
+  "backups",
+  "exports",
+  "note_history",
+  "activity_records",
+  "gmail_write_receipts",
+  "turn_journals",
+  "offline_devices",
+  "google_always_choices",
+];
 
 export const preview = (): GoogleDisconnectPreview => ({
   account: ODYSSEUS,

@@ -107,10 +107,48 @@ export function unknownGmailModifyInverse(
 }
 
 /**
+ * Whether a record names one key twice in an object, at any depth (#5599).
+ * `JSON.parse` keeps the last of them and SQLite's JSON functions the first,
+ * so such a record reads two ways and nothing may act on either reading: host
+ * start's settlement and the CLI's (`settledGmailInverse`) keep it as stored,
+ * and the undo refuses it (`packages/ui-server/src/google/undo.ts`).
+ * `text` is a record `JSON.parse` already read.
+ */
+export function namesAKeyTwice(text: string): boolean {
+  // One entry per open container: an object's keys so far, or null for an array.
+  const open: (Set<string> | null)[] = [];
+  let atKey = false;
+  for (let at = 0; at < text.length; at++) {
+    const char = text[at];
+    if (char === '"') {
+      let end = at + 1;
+      while (end < text.length && text[end] !== '"') end += text[end] === "\\" ? 2 : 1;
+      if (atKey) {
+        const keys = open.at(-1)!;
+        const key = JSON.parse(text.slice(at, end + 1)) as string;
+        if (keys.has(key)) return true;
+        keys.add(key);
+        atKey = false;
+      }
+      at = end;
+    } else if (char === "{") {
+      open.push(new Set());
+      atKey = true;
+    } else if (char === "[") open.push(null);
+    else if (char === "}" || char === "]") {
+      open.pop();
+      atKey = false;
+    } else if (char === ",") atKey = open.at(-1) instanceof Set;
+  }
+  return false;
+}
+
+/**
  * An orphaned row's settlement (#5520, #5577, #5592): the modify inverse it
  * settles to, or null for a row kept exactly as stored. `unreadable` when its
- * `inverse_json` does not parse, or a modify's fails the prepared shape: that
- * row is kept as stored too, and stops no other row's settlement.
+ * `inverse_json` does not parse, names a key twice (it reads two ways,
+ * `namesAKeyTwice`, #5599), or a modify's fails the prepared shape: that row
+ * is kept as stored too, and stops no other row's settlement.
  */
 export function settledGmailInverse(
   operation: string,
@@ -122,6 +160,7 @@ export function settledGmailInverse(
   } catch {
     return { inverse: null, unreadable: true };
   }
+  if (namesAKeyTwice(json)) return { inverse: null, unreadable: true };
   if (operation !== "gmail.modify") return { inverse: null, unreadable: false };
   const inverse = unknownGmailModifyInverse(stored);
   return { inverse, unreadable: inverse === null };
@@ -150,6 +189,17 @@ export interface GoogleLedger {
     result?: { id: string; fingerprint: string } | { id: string; verified: false },
     inverse?: Record<string, unknown>,
   ): void;
+  /**
+   * The state a standalone inverse has now, read back after its settlement failed (#5604): the settlement can
+   * commit before the ledger fails to close. Null when there is no such row or no ledger. A confirmed record is
+   * this write's only when it keeps this write's own `result`, a draft's id and fingerprint, or none for a modify:
+   * any other reads `unknown`, never `confirmed`, as the host's read-back does (`inverseState`,
+   * `packages/ui-server/src/google/state-writes.ts`).
+   */
+  standaloneState(
+    id: string,
+    result?: { id: string; fingerprint: string },
+  ): "prepared" | "confirmed" | "unknown" | null;
   /** A prepared modify's call Google confirmed: recorded before the next call goes (#5520). */
   recordStandaloneChange(id: string, messageId: string): void;
   /**
@@ -161,7 +211,8 @@ export interface GoogleLedger {
    * keeps what it recorded and gains no draft id Google may have answered
    * with (#5577). Nothing is run again. An expired one is settled too, before
    * `prepareStandalone` removes the expired inverses, which keeps it (#5577).
-   * A row whose record is unreadable becomes unknown with its record kept as
+   * A row whose record is unreadable, one that names a key twice included
+   * (it reads two ways, #5599), becomes unknown with its record kept as
    * stored, and stops no other row (#5592); why and when it was set aside stay
    * beside it (`set_aside_reason` `write_record_unreadable`, `set_aside_at`
    * `now`, #5604), and a later settlement, which skips it, keeps both.
@@ -488,6 +539,42 @@ export function openGoogleLedger(path: string): GoogleLedger {
       // A dispatched write whose store is gone has no undo record: never a silent success.
       if (!settled && state !== "withdrawn") throw new Error("Standalone inverse store is missing");
     },
+    standaloneState: (id, result) =>
+      use(false, null, (db) => {
+        key.parse(id);
+        const expected =
+          result === undefined
+            ? null
+            : z
+                .strictObject({ id: key, fingerprint: z.string().regex(/^[a-f0-9]{64}$/) })
+                .parse(result);
+        if (
+          !db
+            .query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='standalone_inverses'")
+            .get()
+        )
+          return null;
+        const row = db
+          .query<{ state: string; result: string | null }, [string]>(
+            "SELECT state,json_extract(inverse_json,'$.result') AS result FROM standalone_inverses WHERE id=?",
+          )
+          .get(id);
+        if (!row) return null;
+        if (row.state !== "confirmed") return row.state === "prepared" ? "prepared" : "unknown";
+        if (expected === null) return row.result === null ? "confirmed" : "unknown";
+        let stored: unknown = null;
+        try {
+          stored = row.result === null ? null : JSON.parse(row.result);
+        } catch {
+          return "unknown";
+        }
+        return typeof stored === "object" &&
+          stored !== null &&
+          (stored as { id?: unknown }).id === expected.id &&
+          (stored as { fingerprint?: unknown }).fingerprint === expected.fingerprint
+          ? "confirmed"
+          : "unknown";
+      }),
     recordStandaloneChange: (id, messageId) => {
       const recorded = use(false, false, (db) =>
         db

@@ -173,8 +173,6 @@ describe("balanced shards run the root command for real", () => {
 describe("a Bun test file fits half a determinism partition (#4842)", () => {
   /** Files above the bound today, each with the issue that splits it. */
   const EXEMPT: Record<string, string> = {
-    "packages/ui-react/tests/parallel-sessions-runtime.test.ts":
-      "#2793 splits it by scenario group",
     "packages/ui-react/tests/association-signout-runtime.test.ts":
       "#2793 splits it by scenario group",
   };
@@ -214,7 +212,7 @@ describe("a Bun test file fits half a determinism partition (#4842)", () => {
     expect(result.bound).toBe(DETERMINISM_PARTITIONS.capacitySeconds / FLOOR_REPETITIONS);
     expect(result.unexempt).toEqual([]);
     expect(result.stale).toEqual([]);
-    expect(Object.keys(EXEMPT)).toHaveLength(2);
+    expect(Object.keys(EXEMPT)).toHaveLength(1);
   });
 
   test("a weight above the bound fails naming the file and both numbers", () => {
@@ -238,12 +236,14 @@ describe("a Bun test file fits half a determinism partition (#4842)", () => {
   });
 
   test("an exemption whose file dropped to the bound or disappeared is stale", () => {
+    const gone = "packages/ui-react/tests/sirens-runtime.test.ts";
+    const exempt = { ...EXEMPT, [gone]: "split into its scenario groups" };
     const costs: Record<string, number> = {
       ...reviewed(),
       "packages/ui-react/tests/association-signout-runtime.test.ts": 150,
     };
-    delete costs["packages/ui-react/tests/parallel-sessions-runtime.test.ts"];
-    expect(weightBound(costs, EXEMPT, 300, 2).stale).toEqual(Object.keys(EXEMPT).sort());
+    expect(costs[gone]).toBeUndefined();
+    expect(weightBound(costs, exempt, 300, 2).stale).toEqual(Object.keys(exempt).sort());
   });
 
   test("the bound follows the partition capacity and the repetition floor", () => {

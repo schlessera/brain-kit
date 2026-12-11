@@ -248,11 +248,14 @@ describe.skipIf(!executablePath)("real scratch output through a chat link and vi
             expect(await page.getByText("File not found.", { exact: true }).count()).toBe(0);
             const download = page.getByRole("link", { name: "Download", exact: true });
             const href = await download.getAttribute("href");
+            // Download asks for an attachment, so it saves even where the
+            // browser ignores a cross-origin `download` attribute (#5856).
             expect(href).toBe(
-              `/api/files/content?path=${encodeURIComponent(files[format]!)}&raw=1`,
+              `/api/files/content?path=${encodeURIComponent(files[format]!)}&raw=1&download=1`,
             );
             const raw = await fetch(new URL(href!, origin));
             expect(raw.status).toBe(200);
+            expect(raw.headers.get("content-disposition")).toStartWith("attachment");
             expect(raw.headers.get("content-type")).toBe(
               format === "pdf" ? "application/pdf" : "image/png",
             );

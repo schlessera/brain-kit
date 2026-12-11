@@ -1,9 +1,10 @@
 import { createStore } from "zustand/vanilla";
-import type {
-  FileEntry,
-  FileContentResponse,
-  FileResolveResponse,
-  WikilinkMapResponse,
+import {
+  FILE_PREVIEW_LIMIT_BYTES,
+  type FileEntry,
+  type FileContentResponse,
+  type FileResolveResponse,
+  type WikilinkMapResponse,
 } from "@schlessera/brain-ui-sdk/protocol";
 import type { StoreEnvironment } from "./store-environment.js";
 import { isMermaidPath } from "../lib/mermaid.js";
@@ -143,10 +144,53 @@ export function createFileStore(env: StoreEnvironment) {
     return data.entries;
   }
 
-  function fetchContent(path: string, signal: AbortSignal): Promise<FileContentResponse> {
-    return requestJson(fetch, `${apiBase()}/files/content?path=${encodeURIComponent(path)}`, {
-      signal,
-    });
+  async function fetchOversized(
+    path: string,
+    signal: AbortSignal,
+    mtime: number,
+  ): Promise<FileContentResponse | null> {
+    const response = await fetch(
+      `${apiBase()}/files/content?path=${encodeURIComponent(path)}&raw=1`,
+      {
+        method: "HEAD",
+        signal,
+      },
+    );
+    if (!response.ok) throw new ApiRequestError(`HTTP ${response.status}`, response.status);
+    const size = Number(response.headers.get("content-length"));
+    if (!Number.isSafeInteger(size) || size <= FILE_PREVIEW_LIMIT_BYTES) return null;
+    const mime = response.headers.get("content-type");
+    return {
+      path,
+      kind: "text",
+      mime: mime && mime !== "application/octet-stream" ? mime : "text/plain; charset=utf-8",
+      size,
+      mtime,
+    };
+  }
+
+  async function fetchContent(path: string, signal: AbortSignal): Promise<FileContentResponse> {
+    const url = `${apiBase()}/files/content?path=${encodeURIComponent(path)}`;
+    try {
+      return await requestJson(fetch, url, { signal });
+    } catch (error) {
+      const metadata =
+        error instanceof ApiRequestError && error.status === 413
+          ? (error.body as { error?: unknown; mtime?: unknown } | null | undefined)
+          : null;
+      if (
+        metadata?.error !== "file_too_large" ||
+        typeof metadata.mtime !== "number" ||
+        !Number.isFinite(metadata.mtime)
+      )
+        throw error;
+      // The raw route can still describe a text file that exceeded the preview
+      // bound. If it shrank after the JSON response, try the preview once more.
+      return (
+        (await fetchOversized(path, signal, metadata.mtime)) ??
+        (await requestJson(fetch, url, { signal }))
+      );
+    }
   }
 
   function fetchResolve(path: string, signal: AbortSignal): Promise<FileResolveResponse> {
@@ -384,6 +428,11 @@ export function createFileStore(env: StoreEnvironment) {
           const response = await fetch(url, { method: "HEAD", signal: owner!.signal });
           if (!ownsPreview()) return false;
           if (response.ok) return true;
+          if (html && response.status === 413) {
+            const updated = await fetchContent(content.path, owner!.signal);
+            if (ownsPreview()) set({ currentContent: updated });
+            return false;
+          }
           set(
             failureUpdate(
               content.path,

@@ -7,6 +7,7 @@ import {
   type StandaloneGoogle,
 } from "../../lib/google/standalone.js";
 import { inert } from "../../lib/google/approval.js";
+import { readGoogleToolCatalogs } from "../../lib/google/tool-catalog.js";
 import { parseArgs, UsageError } from "../io.js";
 import type { CoreCommand } from "../types.js";
 
@@ -14,7 +15,7 @@ const USAGE = `brain google <command> [--json]
 
   approvals                                        List remembered approvals
   revoke <approval-id>                             Revoke a remembered approval
-  status                                           Report policy, home, identity and scopes
+  status [--catalog]                               Report policy, home, identity and scopes
   connect [address] [--write] [--remote [--auth-url URL]] [--credentials FILE]
                                                    Connect a Desktop OAuth client
   disconnect [--yes]                               Revoke the grant at Google and empty the home
@@ -32,6 +33,12 @@ standalone home: a host home refuses them, as it refuses disconnect. A draft
 update needs a hosted card, and draft reply a hosted conversation. Send and
 trash always need the owner's card in a hosted conversation, so they refuse
 here before any credential, ledger or request.
+
+Status is local. --catalog also lists the live tools of each Google MCP
+server the policy turns on and compares them with the tools brain google
+calls: ones missing from the list, listed with an input they no longer
+accept, and listed ones it does not call. Names only; it calls no tool, and
+sends nothing while status says the credential is unavailable.
 
 Connect prints an authorization URL on stderr; open it in your browser.
 --remote saves a ten-minute attempt; finish it with the same command plus
@@ -132,7 +139,7 @@ function human(envelope: GoogleEnvelope): void {
 
 export const googleCommand: CoreCommand = {
   flags: {
-    boolean: ["remote", "write", "yes"],
+    boolean: ["catalog", "remote", "write", "yes"],
     value: [
       "add",
       "auth-url",
@@ -168,11 +175,27 @@ export const googleCommand: CoreCommand = {
           throw new UsageError("Usage: brain google approvals | revoke <approval-id> [--json]");
         envelope = googleApprovals(cli.brain.root, word, rest[0]);
         break;
-      case "status":
-        only(flags, [], "status");
+      case "status": {
+        only(flags, ["catalog"], "status");
         if (rest.length) throw new UsageError("brain google status takes no arguments.");
-        envelope = await service().status();
+        const google = service();
+        // Only on request: without --catalog, status sends Google nothing (#5604). The check never changes status's own answer.
+        if (flags.catalog !== true) {
+          envelope = await google.status();
+          break;
+        }
+        const inspection = await google.inspection();
+        envelope = inspection.status;
+        if (envelope.ok)
+          envelope = {
+            ...envelope,
+            data: {
+              ...(envelope.data as Record<string, unknown>),
+              catalog: await readGoogleToolCatalogs(inspection),
+            },
+          };
         break;
+      }
       case "connect": {
         only(flags, ["write", "remote", "auth-url", "credentials"], "connect");
         if (rest.length > 1)

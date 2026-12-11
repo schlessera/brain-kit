@@ -64,6 +64,7 @@ import {
   type McpWriteConfirmation,
   type McpWriteHooks,
 } from "@schlessera/brain-common/internal/google-mcp";
+import { namesAKeyTwice } from "@schlessera/brain-common/internal/google-ledger";
 import {
   decideGoogleCall,
   decideGoogleCallBeforePreReads,
@@ -239,11 +240,37 @@ const parse = (text: string): unknown => {
     return null;
   }
 };
+/**
+ * An inverse's record as the undo acts on it: null when it is not JSON, or
+ * names a key twice (#5599 item 40). `JSON.parse` keeps the last of such keys
+ * and SQLite the first (`markUndoDispatching`, `releaseInverseUndo`,
+ * `./state-writes.ts`), so the undo refuses it before offering or running it,
+ * as host start does (`namesAKeyTwice`).
+ */
+const recordOf = (text: string): unknown => {
+  const record = parse(text);
+  return record !== null && namesAKeyTwice(text) ? null : record;
+};
+/** Its undo record, when it has a readable one. */
+const undoOf = (row: InverseRow) =>
+  undoRecord.safeParse((recordOf(row.inverse_json) as { undo?: unknown } | null)?.undo).data;
+/**
+ * Whether an undo of an unknown change may have run (#5599 item 41): host
+ * start kept an interrupted undo as stored, whatever kept it (its record
+ * unreadable or read two ways, refused, or its claim not one), since it may
+ * have sent; or, for a row host start did not set aside, its undo record says
+ * so. A row host start set aside is what its marker says: a write it kept as
+ * stored is never an undo, whatever its record holds.
+ */
+const undoMayHaveRun = (row: InverseRow): boolean =>
+  row.set_aside_reason !== null
+    ? row.set_aside_reason === "undo_record_unreadable"
+    : undoOf(row)?.outcome === "unknown";
 const sorted = (values: readonly string[]) => [...new Set(values)].sort();
 
 /** What a confirmed inverse would run, or why it cannot. */
 function targetOf(row: InverseRow): { target: GmailUndoTarget } | { reason: GoogleUndoReason } {
-  const inverse = parse(row.inverse_json);
+  const inverse = recordOf(row.inverse_json);
   if (row.operation === "gmail.modify") {
     const parsed = modifyInverse.safeParse(inverse);
     if (!parsed.success) return { reason: "record_unreadable" };
@@ -292,19 +319,13 @@ function availability(
   row: InverseRow,
   now: number,
 ): { target: GmailUndoTarget } | { reason: GoogleUndoReason } {
-  const undo = undoRecord.safeParse((parse(row.inverse_json) as { undo?: unknown } | null)?.undo);
   switch (row.state) {
     case "unknown":
-      return {
-        reason:
-          undo.success && undo.data.outcome === "unknown"
-            ? "undo_outcome_unknown"
-            : "outcome_unknown",
-      };
+      return { reason: undoMayHaveRun(row) ? "undo_outcome_unknown" : "outcome_unknown" };
     case "undoing":
       return { reason: "undo_running" };
     case "undone":
-      return { reason: undo.success && undo.data.partial ? "undone_partly" : "undone" };
+      return { reason: undoOf(row)?.partial ? "undone_partly" : "undone" };
     case "prepared":
       return { reason: "write_in_progress" };
     case "confirmed": {
@@ -318,10 +339,12 @@ function availability(
   }
 }
 
-/** What an unknown change may have touched: every message its record names, and its draft. */
+/**
+ * What an unknown change may have touched: every message its record names, and its draft. A record read two ways
+ * still names what `JSON.parse` reads: listing acts on nothing, and naming none would hide what may have changed.
+ */
 function unknownChange(row: InverseRow, now: number): GoogleUnknownChange {
-  const inverse = parse(row.inverse_json) as { undo?: unknown } | null;
-  const undo = undoRecord.safeParse(inverse?.undo);
+  const inverse = parse(row.inverse_json);
   let messageIds: string[] = [],
     draftIds: string[] = [],
     unnamedDraft = false;
@@ -348,7 +371,7 @@ function unknownChange(row: InverseRow, now: number): GoogleUnknownChange {
     callId: row.call_id,
     turnId: row.turn_id,
     operation: row.operation,
-    cause: undo.success && undo.data.outcome === "unknown" ? "undo" : "write",
+    cause: undoMayHaveRun(row) ? "undo" : "write",
     expired: row.expires_at <= now,
     messageIds,
     draftIds,
@@ -601,7 +624,8 @@ export const googleUndoReads = (): GoogleUndoReads => ({ open: null, live: null,
 
 /**
  * One read of an undo, as the host sends it: the approval answer decided for
- * it and not yet sent. The answer is recorded only once it leaves.
+ * it and not yet sent. The answer is recorded only once it leaves, or as
+ * withheld when it never does (`withholdUndoAnswer`).
  */
 export interface GoogleUndoRead {
   pending: GoogleReadApprovalAudit | null;
@@ -626,11 +650,12 @@ const count = (remaining: Map<string, number>, key: string) => {
 /**
  * Google's approval of one of an undo's reads (#4217): Allow once for a
  * precondition read of the undo's own target that is still approvable, while
- * the live checks pass; null declines. Each request is kept in the undo's
- * audit line; an Allow once decided for `read` is recorded as answered
- * (`answeredBy: "undo"`, the owner by the Undo click) only once it is sent
- * (`admitUndoRead`). Without the read it belongs to, nothing can send it, so
- * it is declined.
+ * the live checks pass; null declines, recorded `none` with why. Each request
+ * is kept in the undo's audit line; an Allow once decided for `read` is
+ * recorded as answered (`answeredBy: "undo"`, the owner by the Undo click)
+ * only once it is sent (`admitUndoRead`), and one that never leaves as
+ * withheld under the same rule as a turn's (#5576, #5599 item 7). Without the
+ * read it belongs to, nothing can send it, so it is declined.
  */
 export function answerUndoRead(
   reads: GoogleUndoReads,
@@ -665,12 +690,24 @@ export function answerUndoRead(
 }
 
 /**
+ * An approval answer the Undo click chose that never left (#5599 item 7): one
+ * rule with a turn's (#5576), so it keeps the `answeredBy` that chose it,
+ * `undo`, with `withheld: true`, no choice, and why.
+ */
+function withholdUndoAnswer(answer: GoogleReadApprovalAudit, failure: GoogleError): void {
+  answer.answeredBy = "undo";
+  answer.choice = null;
+  answer.reason = failure.reason ?? failure.code;
+  answer.withheld = true;
+}
+
+/**
  * The final admission of each request of an undo's read (#4217): called
  * synchronously immediately before the request leaves, after every wait, the
  * token included, for the read, its retry and its approval answer alike. It
  * passes the undo's live checks; one that fails stops the read, nothing is
  * sent, and the undo ends with it. An approval answer decided for the read is
- * recorded as answered here, as it leaves, or keeps what withheld it.
+ * recorded as answered here, as it leaves, or as withheld, with what withheld it.
  */
 export function admitUndoRead(reads: GoogleUndoReads, read: GoogleUndoRead): GoogleError | null {
   const answer = read.pending;
@@ -678,7 +715,7 @@ export function admitUndoRead(reads: GoogleUndoReads, read: GoogleUndoRead): Goo
   const failure = undoLive(reads);
   if (failure) {
     reads.stopped ??= failure;
-    if (answer) answer.reason = failure.reason ?? failure.code;
+    if (answer) withholdUndoAnswer(answer, failure);
     return failure;
   }
   if (answer) {
@@ -688,11 +725,11 @@ export function admitUndoRead(reads: GoogleUndoReads, read: GoogleUndoRead): Goo
   return null;
 }
 
-/** A read that failed with an approval answer decided and never sent (its token failed, or it was cancelled): the answer keeps why. */
+/** A read that failed with an approval answer decided and never sent (its token failed, or it was cancelled): the answer is withheld, with why. */
 export function unsentUndoRead(read: GoogleUndoRead, failure: GoogleError): void {
   const answer = read.pending;
   read.pending = null;
-  if (answer) answer.reason = failure.reason ?? failure.code;
+  if (answer) withholdUndoAnswer(answer, failure);
 }
 
 /**
@@ -876,7 +913,9 @@ export function createGoogleUndo(options: GoogleUndoOptions) {
    * its reads with it (`admitUndoRead`); the undo opens it for approvals only
    * while it reads its precondition. `signal`: the host's disconnect fence
    * (#5756), which ends every read, write and wait of the undo; one it stops
-   * before its write can have left refuses `disconnected`.
+   * before its write can have left refuses `disconnected`. `purged`: whether
+   * the disconnect's purge began after the fence that took this undo (#5604
+   * item 20); from then on the undo writes nothing more to its claim.
    */
   async function undo(
     principalId: string,
@@ -885,6 +924,7 @@ export function createGoogleUndo(options: GoogleUndoOptions) {
     audit: Partial<GoogleCallAudit>,
     reads: GoogleUndoReads = googleUndoReads(),
     signal?: AbortSignal,
+    purged?: () => boolean,
   ): Promise<GoogleUndoResult> {
     const callId = randomUUID();
     Object.assign(audit, { callId, effect: "reversible", target: null });
@@ -954,10 +994,19 @@ export function createGoogleUndo(options: GoogleUndoOptions) {
     if (signal?.aborted) controller.abort();
     let release: (() => void) | undefined,
       settled = false;
+    // The disconnect waits for an undo its fence took, so its release or settlement lands before the purge. Once the
+    // purge began after that fence (#5604 item 20: past the drain bound, or on a later retry), the claim is the purge's
+    // to remove, and none is written: it would land after the purge. Were the purge to fail, host start settles the
+    // claim by itself (`settleInterruptedInversesAtHostStart`): offered again if it never reached its request,
+    // unknown if it may have.
+    const gone = () => purged?.() === true;
     const free = () =>
-      cleanup("Google undo release", () => state.releaseInverseUndo(sessionId, inverseId, callId));
-    const settle = (outcome: GoogleUndoSettlement) =>
-      state.settleInverseUndo(sessionId, inverseId, callId, outcome);
+      cleanup("Google undo release", async () => {
+        if (!gone()) await state.releaseInverseUndo(sessionId, inverseId, callId);
+      });
+    const settle = async (outcome: GoogleUndoSettlement) => {
+      if (!gone()) await state.settleInverseUndo(sessionId, inverseId, callId, outcome);
+    };
     const unknownAfter = (restored: string[], unchanged: string[], unknown: string[]) =>
       cleanup("Google undo unknown marking", () =>
         settle({ outcome: "unknown", restored, unchanged, unknown, partial: false }),
