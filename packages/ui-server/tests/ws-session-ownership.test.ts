@@ -933,3 +933,68 @@ test("a new chat's ownership is read from its pending row until its creator bind
   expect(catalog.sessionOwnedBy?.(SESSION, ship.id), "COMMITTED_BINDING_ADMITS_CREATOR").toBe(true);
   expect(catalog.sessionOwnedBy?.(UNKNOWN, penelope.id), "NO_RECORD_IS_UNKNOWN").toBeNull();
 });
+
+/**
+ * The write worker commits on its own connection, so it can land between the catalog's two synchronous reads: the
+ * ownership read that still saw no binding, and the row read that decides whether a pending creator applies. The
+ * row and its binding commit together, so a committed row means the binding can be read too (#5931 review F1).
+ */
+test("a creator binding that commits between the ownership read and the row read still refuses another account", async () => {
+  const root = mkdtempSync(join(tmpdir(), "odysseus-binding-race-"));
+  const db = createUiDb(join(root, "ui.db")),
+    writer = openSqliteWriter(db);
+  cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+  cleanups.push(() => db.close());
+  cleanups.push(() => writer.close());
+  const ship = createPrincipal(db, {
+    authMethod: "password",
+    label: "Odysseus on the ship",
+    ttlSeconds: 3600,
+  });
+  const penelope = resolveAmbientPrincipal(db, "proxy", "penelope", "Penelope");
+  const binding = () =>
+    db.query("SELECT 1 FROM chat_session_owners WHERE session_id=?").get(SESSION);
+  // The row read waits, blocking this thread, until the worker's commit is visible: the commit lands mid-check.
+  let midCheck: (() => void) | null = null;
+  let firstReadSawNoBinding = null as boolean | null;
+  let committedBeforeRowRead = null as boolean | null;
+  const racing = new Proxy(db, {
+    get(target, property) {
+      const value = Reflect.get(target, property, target);
+      if (property !== "query") return typeof value === "function" ? value.bind(target) : value;
+      return (sql: string) => {
+        if (
+          midCheck &&
+          sql.startsWith("SELECT provider_id AS providerId, backend_id AS backendId FROM sessions")
+        ) {
+          const run = midCheck;
+          midCheck = null;
+          firstReadSawNoBinding = !binding();
+          run();
+        }
+        return target.query(sql);
+      };
+    },
+  });
+  const catalog = createSessionCatalog(() => racing, undefined, undefined, {
+    writer,
+    pricing: { resolve: () => null },
+    store: createOffloopActivityStore(db, writer),
+  });
+  catalog.persistSessionStub(SESSION, "Set sail for Ithaca", null, "fake", ship.id, "voyage");
+  midCheck = () => {
+    const deadline = Date.now() + 10_000;
+    while (!binding() && Date.now() < deadline) {
+      /* The worker commits on its own thread. */
+    }
+    committedBeforeRowRead = !!binding();
+  };
+  const answer = catalog.sessionOwnedBy?.(SESSION, penelope.id);
+  expect(firstReadSawNoBinding, "RACE_OWNERSHIP_READ_RAN_BEFORE_THE_COMMIT").toBe(true);
+  expect(committedBeforeRowRead, "RACE_COMMIT_LANDED_MID_CHECK").toBe(true);
+  expect(answer, "COMMIT_BETWEEN_READS_REFUSES_OUTSIDER").toBe(false);
+  expect(catalog.sessionOwnedBy?.(SESSION, ship.id), "COMMIT_BETWEEN_READS_ADMITS_CREATOR").toBe(
+    true,
+  );
+  await catalog.settled?.();
+});

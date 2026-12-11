@@ -643,13 +643,16 @@ export function createSessionCatalog(
       const chat = resolveChat(db(), { sessionId }, { ownershipOnly: true });
       if (!("refused" in chat)) return chatOwnedBy(db(), chat, principalId);
       const creator = pendingCreator(sessionId);
-      return creator
-        ? chatOwnedBy(
-            db(),
-            { owners: [{ principalId: creator, account: principalAccount(db(), creator) }] },
-            principalId,
-          )
-        : null;
+      if (creator)
+        return chatOwnedBy(
+          db(),
+          { owners: [{ principalId: creator, account: principalAccount(db(), creator) }] },
+          principalId,
+        );
+      // No pending creator: the row is committed, or there is none. The write worker commits on its own connection,
+      // so the row and its binding may have landed after the read above; they commit together, so read again.
+      const committed = resolveChat(db(), { sessionId }, { ownershipOnly: true });
+      return "refused" in committed ? null : chatOwnedBy(db(), committed, principalId);
     },
     dialogueOwnerForId: (ownerId, principalId) =>
       isRetired(db(), "dialogue_owner", ownerId)
