@@ -852,9 +852,10 @@ and its output-staging capacity kept meanwhile and released once. Each
 distinct cause of a failed deletion, named by the error's class and code and
 never by its message, is one `worker_cleanup` line on the host's log with
 `site: "native_stage"`, the stage's id and what it keeps, and a deletion that
-succeeds after one is one `resolved` line. Shutdown stops the retries, and no
-deletion runs after it: the stage then stays until the server restarts
-(#5612 item 84). An exit refused with its cleanup unconfirmed stays that
+succeeds after one is one `resolved` line. The process's shutdown stops the
+retries: no attempt starts after it, though one already running may still
+finish, and the stage then stays until the server restarts (#5612 items 84
+and 90). An exit refused with its cleanup unconfirmed stays that
 execution's result even then: the stage is never published and runs no
 further command (`bindPreparedWorkerOutputExit`,
 `packages/host-runtime/src/server/worker-native-output.ts`, #5612 item 81).
