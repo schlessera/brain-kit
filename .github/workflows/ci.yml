@@ -146,8 +146,25 @@ jobs:
     # One workspace build per run (#5257): pack, browser, layout, endurance and
     # browser_determinism unpack this job's dist/ and build info instead of
     # compiling every package again. A tar archive keeps the bins' modes.
+    # A pull request builds here, after its plan and only for a selected
+    # consumer; every other event builds in build_early (#5808).
     needs: changeset
-    if: ${{ !cancelled() && (needs.changeset.result == 'success' || github.event_name == 'push') && (needs.changeset.outputs.pack == 'true' || needs.changeset.outputs.browser == 'true' || needs.changeset.outputs.layout == 'true' || needs.changeset.outputs.endurance == 'true' || needs.changeset.outputs.browser_determinism == 'true') }}
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changeset.result == 'success' && (needs.changeset.outputs.pack == 'true' || needs.changeset.outputs.browser == 'true' || needs.changeset.outputs.layout == 'true' || needs.changeset.outputs.endurance == 'true' || needs.changeset.outputs.browser_determinism == 'true') }}
+    timeout-minutes: 10
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - uses: ./.github/actions/build-workspace
+
+  build_early:
+    # Main pushes, schedules and manual runs start the same build with the
+    # run, beside the metadata job rather than after it (#5808). The name's
+    # first word keeps a failed build pack's failure on main (`jobCategory`).
+    name: build (early)
+    if: ${{ github.event_name != 'pull_request' }}
     timeout-minutes: 10
     runs-on: ubuntu-24.04
     steps:
@@ -158,8 +175,8 @@ jobs:
       - uses: ./.github/actions/build-workspace
 
   pack:
-    needs: [changeset, build]
-    if: ${{ !cancelled() && (needs.changeset.result == 'success' || github.event_name == 'push') && needs.changeset.outputs.pack == 'true' && needs.build.result == 'success' }}
+    needs: [changeset, build, build_early]
+    if: ${{ !cancelled() && (needs.changeset.result == 'success' || github.event_name == 'push') && needs.changeset.outputs.pack == 'true' && (needs.build.result == 'success' || needs.build_early.result == 'success') }}
     timeout-minutes: 5
     runs-on: ubuntu-24.04
     env:
@@ -332,8 +349,8 @@ jobs:
             tmp/worker-identity-proof/
 
   browser:
-    needs: [changeset, build]
-    if: ${{ !cancelled() && (needs.changeset.result == 'success' || github.event_name == 'push') && needs.changeset.outputs.browser == 'true' && needs.build.result == 'success' }}
+    needs: [changeset, build, build_early]
+    if: ${{ !cancelled() && (needs.changeset.result == 'success' || github.event_name == 'push') && needs.changeset.outputs.browser == 'true' && (needs.build.result == 'success' || needs.build_early.result == 'success') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
@@ -372,8 +389,8 @@ jobs:
             tmp/diagram-export-native-prepared/*/*/producer.json
 
   layout:
-    needs: [changeset, build]
-    if: ${{ !cancelled() && (needs.changeset.result == 'success' || github.event_name == 'push') && needs.changeset.outputs.layout == 'true' && needs.build.result == 'success' }}
+    needs: [changeset, build, build_early]
+    if: ${{ !cancelled() && (needs.changeset.result == 'success' || github.event_name == 'push') && needs.changeset.outputs.layout == 'true' && (needs.build.result == 'success' || needs.build_early.result == 'success') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     strategy:
@@ -429,8 +446,8 @@ jobs:
           name: captures-proof
 
   endurance:
-    needs: [changeset, build]
-    if: ${{ !cancelled() && (needs.changeset.result == 'success' || github.event_name == 'push') && needs.changeset.outputs.endurance == 'true' && needs.build.result == 'success' }}
+    needs: [changeset, build, build_early]
+    if: ${{ !cancelled() && (needs.changeset.result == 'success' || github.event_name == 'push') && needs.changeset.outputs.endurance == 'true' && (needs.build.result == 'success' || needs.build_early.result == 'success') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -514,8 +531,8 @@ jobs:
 
   browser_determinism:
     # A changed browser, layout or story spec that passes once can still fail on someone else's merge (#4163).
-    needs: [changeset, build]
-    if: ${{ !cancelled() && (needs.changeset.result == 'success' || github.event_name == 'push') && needs.changeset.outputs.browser_determinism == 'true' && needs.build.result == 'success' }}
+    needs: [changeset, build, build_early]
+    if: ${{ !cancelled() && (needs.changeset.result == 'success' || github.event_name == 'push') && needs.changeset.outputs.browser_determinism == 'true' && (needs.build.result == 'success' || needs.build_early.result == 'success') }}
     runs-on: ubuntu-24.04
     # 20 minutes proof (build, image and repeated passes) + 5 minutes for other steps.
     timeout-minutes: 25
