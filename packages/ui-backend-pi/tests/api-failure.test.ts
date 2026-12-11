@@ -11,6 +11,7 @@ import type { ServerMessage } from "@schlessera/brain-ui-sdk/server";
 import { createPiBackend, type PiSessionLike } from "../src/backend";
 import { normalizeMessages, retriedAttempts } from "../src/history";
 import { failureFromPiError } from "../src/turn-failure";
+import { piRelayRefusals } from "../src/worker-launch";
 
 const PROVIDER_400 =
   '400 {"type":"error","error":{"type":"invalid_request_error","message":"model: unsupported-model-id"}}';
@@ -197,6 +198,151 @@ describe("failureFromPiError", () => {
       errorClass: "unknown",
       message: "The model call failed.",
     });
+  });
+});
+
+// #5612 item 25: pi's providers keep the relay's refusal body in their text. The host relay's own refusal is
+// `host_refused`, in the host's words: why, from the one cause the turn's relay observed, and its status.
+describe("a refusal by the host inference relay", () => {
+  const RELAYED_403 =
+    'OpenAI API error (403): {"type":"brain_inference_refused","message":"Inference network admission refused"}';
+
+  test("says why in the reviewed words, with the status the relay refused with", () => {
+    expect(
+      failureFromPiError(RELAYED_403, { reason: "training_declined", status: 403 }),
+      "PI_HOST_REFUSAL_SAYS_WHY",
+    ).toEqual({
+      errorClass: "host_refused",
+      status: 403,
+      message:
+        "The host refused this model request. This chat holds Google results the owner chose not to send to this model provider, so nothing was sent; continue in a new chat, or choose Proceed when Brain asks again.",
+    });
+    expect(
+      failureFromPiError(RELAYED_403, { reason: "max_bytes_per_turn", status: 403 }),
+      "PI_HOST_REFUSAL_NAMES_A_HOST_CAUSE",
+    ).toEqual({
+      errorClass: "host_refused",
+      status: 403,
+      message: "The host refused this model request (the turn's network byte limit was reached).",
+    });
+  });
+
+  test("claims no finer cause from causes that conflict, and keeps the status the text names", () => {
+    // The relay refused, with causes and statuses that conflict: the status is the one pi's text names.
+    expect(
+      failureFromPiError(RELAYED_403, { reason: undefined, status: undefined }),
+      "PI_HOST_REFUSAL_NO_CAUSE",
+    ).toEqual({
+      errorClass: "host_refused",
+      status: 403,
+      message: "The host refused this model request.",
+    });
+    // A provider's own failure is unchanged, whatever the relay refused earlier.
+    expect(
+      failureFromPiError(PROVIDER_400, { reason: "training_declined", status: 403 }),
+      "PI_PROVIDER_FAILURE_NOT_A_HOST_REFUSAL",
+    ).toEqual({ errorClass: "invalid_request", status: 400, message: PROVIDER_400 });
+  });
+
+  // #5612 review F3: the relay's marker is text a provider can return too. A live turn's failure is the host's
+  // refusal only when the turn's relay observed one; the marker alone keeps today's handling.
+  test("is the host's refusal only when the turn's relay observed one, never from the text alone", () => {
+    expect(
+      failureFromPiError(RELAYED_403),
+      "PI_MARKER_WITHOUT_OBSERVATION_NOT_HOST_REFUSED",
+    ).toEqual({ errorClass: "unknown", message: RELAYED_403 });
+    const leading = `403 ${RELAYED_403.slice(RELAYED_403.indexOf("{"))}`;
+    expect(failureFromPiError(leading), "PI_LEADING_MARKER_WITHOUT_OBSERVATION").toEqual({
+      errorClass: "unknown",
+      status: 403,
+      message: leading,
+    });
+  });
+
+  test("ends a turn whose answer carries the relay's text but no observed refusal as before, through the turn runner", async () => {
+    const frames = await runTurn([assistantEnd("error", { errorMessage: RELAYED_403 })]);
+    expect(terminal(frames).failure, "PI_TURN_MARKER_WITHOUT_OBSERVATION").toEqual({
+      errorClass: "unknown",
+      message: RELAYED_403,
+    });
+  });
+
+  // A replay has no observation: pi's session keeps only the text. It reads the relay's text alone and claims no
+  // finer cause (wire.md), with the status the text names.
+  test("replays a failure that carries the relay's text as the host's refusal, naming no cause", () => {
+    const user = { role: "user", content: "Test", timestamp: 1 } as unknown as AgentMessage;
+    const refused = {
+      role: "assistant",
+      content: [],
+      stopReason: "error",
+      errorMessage: RELAYED_403,
+      model: "m",
+      usage: {},
+      timestamp: 2,
+    } as unknown as AgentMessage;
+    expect(normalizeMessages([user, refused])[1]!.failure, "PI_REPLAY_HOST_REFUSED").toEqual({
+      errorClass: "host_refused",
+      status: 403,
+      message: "The host refused this model request.",
+    });
+  });
+});
+
+// #5612 items 25 and 47: what one worker's relay refused, as the turn's failure reads it, and the WARN for a refusal
+// whose audit line may be missing.
+describe("piRelayRefusals", () => {
+  const refused = {
+    method: "POST",
+    path: "/v1/responses",
+    outcome: "refused" as const,
+    status: 403,
+    reason: "Inference network admission refused",
+  };
+
+  test("names the one cause and status, and none when causes conflict", () => {
+    const refusals = piRelayRefusals(undefined);
+    expect(refusals.refusal(), "PI_RELAY_NO_REFUSAL_YET").toBeUndefined();
+    refusals.observe({ method: "POST", path: "/v1/responses", outcome: "forwarded", status: 200 });
+    expect(refusals.refusal(), "PI_RELAY_FORWARDED_IS_NO_REFUSAL").toBeUndefined();
+    refusals.observe({ ...refused, denialReason: "training_unconfirmed" });
+    expect(refusals.refusal(), "PI_RELAY_ONE_CAUSE").toEqual({
+      reason: "training_unconfirmed",
+      status: 403,
+    });
+    refusals.observe({ ...refused, status: 499, denialReason: "client_disconnected" });
+    expect(refusals.refusal(), "PI_RELAY_CONFLICTING_CAUSES_NAME_NONE").toEqual({
+      reason: undefined,
+      status: undefined,
+    });
+  });
+
+  test("logs a refusal whose recording is unsettled once per cause at WARN, with no relay text", () => {
+    const logs: { level: string; message: string; attrs: unknown }[] = [];
+    const refusals = piRelayRefusals((level, message, attrs) =>
+      logs.push({ level, message, attrs }),
+    );
+    refusals.observe({ ...refused, denialReason: "training_declined" });
+    expect(logs, "PI_UNSETTLED_SETTLED_REFUSAL_NOT_LOGGED").toEqual([]);
+    refusals.observe({ ...refused, denialReason: "training_unconfirmed", recording: "unsettled" });
+    refusals.observe({ ...refused, denialReason: "training_unconfirmed", recording: "unsettled" });
+    refusals.observe({ ...refused, recording: "unsettled" });
+    expect(logs, "PI_UNSETTLED_REFUSAL_LOGGED_ONCE_PER_CAUSE").toEqual([
+      {
+        level: "warn",
+        message:
+          "A model request was refused (training_unconfirmed) before its audit line was recorded; the audit line may be missing.",
+        attrs: { reason: "training_unconfirmed" },
+      },
+      {
+        level: "warn",
+        message:
+          "A model request was refused (unknown) before its audit line was recorded; the audit line may be missing.",
+        attrs: { reason: "unknown" },
+      },
+    ]);
+    expect(JSON.stringify(logs), "PI_UNSETTLED_REFUSAL_LOG_HOLDS_NO_RELAY_TEXT").not.toContain(
+      "Inference network admission refused",
+    );
   });
 });
 

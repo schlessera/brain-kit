@@ -280,9 +280,12 @@ export async function prepareTurnEgress(options: {
    * that request, which sends nothing and is answered as refused; null lets
    * it go on. A throw refuses. A refusal at dispatch hands `recorded` its
    * audit line, which the relay waits for before it answers (#5612 item 22).
+   * A refusal at `admit` waits for its own line, ending with `signal`, and
+   * calls `unsettled` when it answered first; the operation's `recording()`
+   * then reports it to the relay (#5612 item 46).
    */
   inferenceAdmission?: {
-    admit(signal: AbortSignal): Promise<string | null>;
+    admit(signal: AbortSignal, unsettled?: () => void): Promise<string | null>;
     holds(recorded?: (line: Promise<void>) => void): string | null;
   };
 }) {
@@ -1463,15 +1466,20 @@ export async function prepareTurnEgress(options: {
     const settled = settleOperation(operation);
     const inferenceAdmission = options.inferenceAdmission;
     if (kind !== "inference" || !inferenceAdmission) return settled;
+    let recording: "unsettled" | undefined;
     const admitted = {
       ...settled,
+      /** `unsettled` once this request's refusal at admission was answered before its audit line settled (#5612 item 46). */
+      recording: () => recording,
       // The turn's own inference admission first (#5547): a model request that would carry what the host may not
       // send to this recipient sends nothing, before the operation is admitted or charged.
       async admit() {
         if (operation.signal.aborted) return false;
         let refusal: string | null;
         try {
-          refusal = await inferenceAdmission.admit(operation.signal);
+          refusal = await inferenceAdmission.admit(operation.signal, () => {
+            recording = "unsettled";
+          });
         } catch {
           refusal = "inference_admission_unavailable";
         }

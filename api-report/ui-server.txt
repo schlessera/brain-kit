@@ -316,6 +316,7 @@ signatures (every public export and the types it is made of)
         cliCommand(): string[];
         modules?(opts?: {
             signal?: AbortSignal;
+            runSignal?: AbortSignal;
         }): Promise<{
             enabled: ConfiguredModule[];
             available: unknown[];
@@ -871,6 +872,7 @@ signatures (every public export and the types it is made of)
                 read: z.ZodEnum<{
                     activity_turn: "activity_turn";
                     chat_deletion: "chat_deletion";
+                    extraction_judge: "extraction_judge";
                     live_confirmation: "live_confirmation";
                     live_history: "live_history";
                     model_request: "model_request";
@@ -3036,7 +3038,7 @@ signatures (every public export and the types it is made of)
   createGoogleReadGrants (packages/ui-server/src/google/read-grants.ts)
     export function createGoogleReadGrants(db: Database, writer?: SqliteWriter, report?: (message: string) => void): {
         answers(sessionId: string): GoogleReadAnswered[];
-        clearOldEpochs: (epoch: string) => Promise<void>;
+        clearOldEpochs: (epoch: string, now?: number) => Promise<void>;
         discardAnswer: (sessionId: string, answerId: string) => Promise<void>;
         end: (sessionId: string, principalId: string, brainId: string, grantId: string) => Promise<boolean>;
         grant: (c: GoogleReadGrantContext, operation: Operation, grantId: string) => Promise<void>;

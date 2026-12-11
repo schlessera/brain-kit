@@ -1416,8 +1416,8 @@ without it the output is unchanged. Shapes are documented in
 `@schlessera/brain-ui-server`'s exported `GOVERNANCE_EVENT_SCHEMAS` gains the
 `google_call` kind and the `taint` source `google_result`
 ([governance events](../http-api.md)), and since #5537 and #5553 the
-`google_mark_unreadable` kind, whose `read` gains `model_request`, `live_history` and
-`live_confirmation` additively since #5612. No existing export changes.
+`google_mark_unreadable` kind, whose `read` gains `model_request`, `live_history`,
+`live_confirmation` and `extraction_judge` additively since #5612. No existing export changes.
 
 ## Google read approvals
 
@@ -1542,9 +1542,13 @@ character shown as its marker.
 - `GoogleReadApprovalCard` (`GoogleReadApprovalCardProps`,
   `packages/ui-kit/src/google/GoogleReadApprovalCard.tsx`): a required
   `request` (`GoogleReadRequest`), and optional `item` (`GoogleReadItem`),
-  `tainted`, `answer` (`GoogleReadAnswer`), `closed` (`GoogleReadClosure`) and
-  `onAnswer(answer)`. Without `onAnswer` its choices are drawn but cannot be
-  tapped. `GoogleReadRequest` is the payload's `operation`
+  `tainted`, `answer` (`GoogleReadAnswer`), `closed` (`GoogleReadClosure`),
+  `withheld` and `onAnswer(answer)`. Without `onAnswer` its choices are drawn
+  but cannot be tapped. `withheld: { reason }` (additive since #5604) marks
+  an allowing `answer` chosen on the card that never reached Google: the card
+  draws it as withheld, in the answered line's words, with `reason`, the
+  host's own token, as its cause. It is ignored without an allowing `answer`,
+  and a closure never takes it. `GoogleReadRequest` is the payload's `operation`
   (`GoogleReadOperation`, the five read operations), `tool`, `arguments`,
   `choices`, `labels`, `message`, `question`, their `…Truncated` flags and
   `sessionGrant`. `GoogleReadItem` is `{ known: true, subject,
@@ -1713,6 +1717,14 @@ sharing under the internal entry's classification: the reviewed sentence
 that says why a model request was refused because its chat holds Google
 results, for each of `GOOGLE_TRAINING_REFUSAL_REASONS` and
 `"inference_admission_unavailable"`, or undefined for any other reason.
+`@schlessera/brain-ui-sdk/server` exports `hostRefusalMessage(reason):
+string` (`packages/ui-sdk/src/server/host-refusal.ts`, #5612),
+`@experimental` backend toolkit until 1.0: the message of a `host_refused`
+failure for the one host cause the relay observed, which both backends'
+refusals share: that sentence for a Google refusal reason, a named host
+denial cause, or none. Both first-party backends import it, so the toolkit
+rule ([the backend-authoring toolkit](../decisions/backend-authoring-toolkit.md))
+makes it public rather than first-party sharing.
 
 `SessionCatalog` (`@schlessera/brain-ui-server/internal`, #5612) records a
 handoff from what the destination inherited when it started:
@@ -6657,6 +6669,17 @@ Admitted metadata is a shared run: it drains within `close()`'s 10 s grace
 period and is then cancelled with the other shared runs (#2473). The response
 shapes and status codes are unchanged.
 
+## Module metadata run cancellation (additive, #5612)
+
+`BrainClient.modules({ signal, runSignal })` also accepts `runSignal`. When it
+aborts it cancels the metadata wherever it is: waiting for admission, as
+`signal` does, or admitted, when the run's process (in a worker or on the
+host) is stopped and its hold on the writer gate released. `signal` keeps its
+meaning, so a call without `runSignal` behaves as before. The Google note
+rule's read of the brain's module tools passes one, so a read that has not
+answered in 5 seconds leaves no listing running behind it. The optional input
+is an additive public TypeScript change and ships in a minor.
+
 ## Pi provider sign-in export (additive, #2485)
 
 The `@schlessera/brain-backend-pi` root exports `createPiAuth(options?)` again,
@@ -7733,7 +7756,8 @@ modify inverses. There is no registered production write factory yet.
 `GoogleLedger` additively provides `prepareStandalone`,
 `recordStandaloneChange`, `settleStandalone` and `settleInterruptedStandalone`
 for body-free standalone inverses (a modify records each changed message
-before its next call, #5520). The session store also
+before its next call, #5520), and `standaloneState`, the read-back of one
+after its settlement failed (#5604). The session store also
 records snapshots for approved irreversible draft updates in the same
 transaction as their outward-action decision; these do not become reversible
 journal receipts. Draft provenance is scoped to session, principal, brain and

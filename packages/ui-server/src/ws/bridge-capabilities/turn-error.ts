@@ -8,12 +8,54 @@ import { BudgetExceeded, BudgetUnavailable } from "../../brain/turn-budgets.js";
 import { JournalCapacityError } from "../../brain/journal-objects.js";
 import { JournalStorageUnavailable } from "../../brain/journal-accounting.js";
 import { SafetyRecordingUnavailable } from "../../governance/safety-store.js";
+import { googleChatMarked } from "../../google/authority.js";
 import { withTurnScope } from "../frames.js";
+import { handoffInherits } from "../handoff-links.js";
+import { failureClass } from "../session-run/outcome.js";
 import type { RunningTurn } from "../turns.js";
 import type { WsHost } from "../host.js";
 
-export function emitTurnError(host: WsHost, turn: RunningTurn, err: unknown): void {
+/**
+ * Whether a host log record about `sessionId` keeps no failure text, outside a running turn's recorder (#5612 item
+ * 28, review F4): its chat holds Google data, read from what a turn's recorder reads (`holdsGoogleData`,
+ * `packages/ui-server/src/activity/recorder.ts`): its mark, and what a handoff destination inherited while no write
+ * recorded its link. A mark that cannot be read counts as one; the read's class is logged at WARN, its text never.
+ */
+export function chatHoldsGoogleData(
+  host: Pick<WsHost, "activity" | "catalog" | "coordinator" | "log">,
+  sessionId: string | undefined,
+): boolean {
+  if (!sessionId) return false;
+  const db = host.activity?.governanceDb;
+  try {
+    return (
+      (db !== undefined && googleChatMarked(db, sessionId)) ||
+      handoffInherits(host, sessionId).length > 0
+    );
+  } catch (error) {
+    host.log.emit({
+      severityText: "WARN",
+      body: "Google chat mark unreadable; the host log keeps no failure text for this chat",
+      attributes: { "session.id": sessionId, "error.class": failureClass(error) ?? "unknown" },
+    });
+    return true;
+  }
+}
+
+/**
+ * Reports a turn's failure to its clients and the host log. With `withholdText` (a chat that holds Google data,
+ * #5612 item 28), the log's "turn failed" record keeps the code and no message, whatever failed: #5537's rule applied
+ * to the host log. The client is still told.
+ */
+export function emitTurnError(
+  host: WsHost,
+  turn: RunningTurn,
+  err: unknown,
+  withholdText = false,
+): void {
   const correlation = turn.requestId ? { requestId: turn.requestId } : {};
+  const report = (code: string, message?: string) =>
+    host.reportTurnFailed(code, turn, withholdText ? undefined : message);
   // startTurn resolves for runtime failures (it emits its own error frame); it
   // only rejects for caller errors. Each rejection is reported server-side
   // too — the frame alone leaves no trace once the browser tab is gone.
@@ -24,7 +66,7 @@ export function emitTurnError(host: WsHost, turn: RunningTurn, err: unknown): vo
   ) {
     // A launch, or the admission probe, refused before its payload started (#4301): never a backend error.
     const message = exposure?.message ?? (err as Error).message;
-    host.reportTurnFailed("PRIVATE_STATE_EXPOSED", turn, message);
+    report("PRIVATE_STATE_EXPOSED", message);
     host.sendToClients(
       withTurnScope(
         {
@@ -42,7 +84,7 @@ export function emitTurnError(host: WsHost, turn: RunningTurn, err: unknown): vo
     exposure?.reason === "private_state_unverified"
   ) {
     const message = exposure?.message ?? (err as Error).message;
-    host.reportTurnFailed("PRIVATE_STATE_UNVERIFIED", turn, message);
+    report("PRIVATE_STATE_UNVERIFIED", message);
     host.sendToClients(
       withTurnScope(
         {
@@ -69,7 +111,7 @@ export function emitTurnError(host: WsHost, turn: RunningTurn, err: unknown): vo
           turn,
         ),
       );
-    host.reportTurnFailed("BUDGET_EXCEEDED", turn, err.message);
+    report("BUDGET_EXCEEDED", err.message);
     host.sendToClients(
       withTurnScope(
         {
@@ -88,7 +130,7 @@ export function emitTurnError(host: WsHost, turn: RunningTurn, err: unknown): vo
       ),
     );
   } else if (err instanceof BudgetUnavailable) {
-    host.reportTurnFailed("BUDGET_UNAVAILABLE", turn, err.message);
+    report("BUDGET_UNAVAILABLE", err.message);
     host.sendToClients(
       withTurnScope(
         {
@@ -105,7 +147,7 @@ export function emitTurnError(host: WsHost, turn: RunningTurn, err: unknown): vo
     const errorClass =
       err instanceof JournalCapacityError ? "journal_capacity" : "journal_unavailable";
     const message = err.message;
-    host.reportTurnFailed(errorClass.toUpperCase(), turn, message);
+    report(errorClass.toUpperCase(), message);
     host.sendToClients(
       withTurnScope(
         {
@@ -131,7 +173,7 @@ export function emitTurnError(host: WsHost, turn: RunningTurn, err: unknown): vo
           : err.paused
             ? "safety_recording_paused"
             : "safety_recording_unavailable";
-    host.reportTurnFailed("SAFETY_RECORDING_UNAVAILABLE", turn, err.message);
+    report("SAFETY_RECORDING_UNAVAILABLE", err.message);
     host.sendToClients(
       withTurnScope(
         {
@@ -145,7 +187,7 @@ export function emitTurnError(host: WsHost, turn: RunningTurn, err: unknown): vo
       ),
     );
   } else if (err instanceof BackendBusyError) {
-    host.reportTurnFailed("SESSION_BUSY", turn);
+    report("SESSION_BUSY");
     host.sendToClients(
       withTurnScope(
         {
@@ -158,7 +200,7 @@ export function emitTurnError(host: WsHost, turn: RunningTurn, err: unknown): vo
       ),
     );
   } else if (err instanceof BackendRequestError) {
-    host.reportTurnFailed("BACKEND_REQUEST_ERROR", turn, err.message);
+    report("BACKEND_REQUEST_ERROR", err.message);
     host.sendToClients(
       withTurnScope(
         {
@@ -175,7 +217,7 @@ export function emitTurnError(host: WsHost, turn: RunningTurn, err: unknown): vo
     );
   } else {
     const message = err instanceof Error ? err.message : String(err);
-    host.reportTurnFailed("BACKEND_ERROR", turn, message);
+    report("BACKEND_ERROR", message);
     host.sendToClients(
       withTurnScope({ type: "error", code: "BACKEND_ERROR", message, ...correlation }, turn),
     );

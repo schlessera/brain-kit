@@ -37,7 +37,7 @@ import type {
 } from "@schlessera/brain-ui-sdk/server";
 import { textOfParts } from "@schlessera/brain-ui-sdk/server";
 
-import { failureFromPiError } from "./turn-failure.js";
+import { replayedFailureFromPiError } from "./turn-failure.js";
 import { isPiSessionId, piSessionHeader } from "./session-storage.js";
 import type { SessionRetirement } from "@schlessera/brain-host-runtime/internal";
 
@@ -322,7 +322,9 @@ function normalizeAssistant(
     parts,
     // The provider failure that ended the turn, as the live result reported
     // it (#575); the partial answer before it stays in `content`.
-    ...(msg.stopReason === "error" ? { failure: failureFromPiError(msg.errorMessage) } : {}),
+    ...(msg.stopReason === "error"
+      ? { failure: replayedFailureFromPiError(msg.errorMessage) }
+      : {}),
   };
 }
 

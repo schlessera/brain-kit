@@ -1422,6 +1422,8 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
           dispatched: (sent) => {
             flight.reached = sent;
           },
+          // Whether the fence has not taken the call, whatever ended its turn first (#5604 B review F1).
+          live: () => live(flight),
         },
       );
       // A recipient that changed after the admission stopped the next request at the transport (#5573): say so.

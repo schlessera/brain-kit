@@ -91,6 +91,26 @@ fetches nothing when it is opened. A font that cannot be fetched is dropped and
 named in the output, and the text falls back. Google bills the task by tokens
 without splitting text from image output, so its cost is unknown.
 
+Every SVG the module writes, from either provider, has its raster layers
+re-encoded after the check below passes (#5857), which took a live 4K layered
+SVG from 18.3 MB to 1.8 MB. No layer changes its pixel dimensions, so the SVG
+scales as before. Colour hidden under fully transparent pixels is dropped and
+each layer is written as lossless WebP. Only a texture-like layer, such as a
+photograph or a painted background, may become lossy WebP, and only when no
+visible pixel moves past a visibility threshold. Text, line art, interface
+pictures and flat illustration always stay lossless. A layer stays as it came
+when nothing is smaller, when it carries EXIF or a JPEG or WebP colour profile,
+or when it has more than 33.5 million pixels; a PNG with gamma or a colour
+profile is re-encoded only as PNG, its colour chunks kept. Every current
+browser shows WebP layers, but SVG 2 asks viewers for PNG and JPEG only, so an
+editor or viewer outside the browser may show a WebP layer blank. Each layer
+Google returns carries a signed C2PA content credential bound to its exact
+bytes, which the re-encode invalidates. When one is dropped, the SVG gains an
+unsigned `<metadata>` statement naming the model and the date, the IPTC digital
+source type `trainedAlgorithmicMedia`, and that the credentials were removed.
+The PNG preview keeps its credential. On a Bun older than 1.3.14, which has no
+`Bun.Image`, the layers are written as they came and the output says so.
+
 With `--model gpt-image-2.6-sunburst` or `-flare`, the 2.6 model authors a
 static SVG on new images only. `--mask`, `--transparent` and the 2.5 models are
 refused before any request on either provider.

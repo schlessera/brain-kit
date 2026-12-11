@@ -1,5 +1,6 @@
 import { useId, useState, type CSSProperties } from "react";
 
+import { guardApprovalActivation } from "../internal/approval-activation.js";
 import { Button } from "../primitives/Button.js";
 import { Chip } from "../primitives/Chip.js";
 import { Icon } from "../primitives/Icon.js";
@@ -67,6 +68,38 @@ const CLOSED_WORDS: Record<GoogleReadClosure, string> = {
   revoked: "No longer yours to answer",
   unlisted: "No longer waiting",
 };
+
+/** Brain's question, the card's title. */
+const trainingQuestion = (recipient: GoogleTrainingRecipientView): string =>
+  `Send your Gmail results to ${trainingRecipientName(recipient)}?`;
+
+/** The answered line's first words: what the owner chose here, or how the card closed. */
+const settledWords = (settled: GoogleTrainingAnswer | GoogleReadClosure): string =>
+  settled === "proceed" ? "Confirmed" : settled === "decline" ? "Not sent" : CLOSED_WORDS[settled];
+
+/**
+ * What a pending training warning is called (#5579): its group's accessible
+ * name, and the name a host gives the focus target it wraps the card in, so
+ * focus that comes back to the card after a redraw is announced as the card.
+ */
+export function googleTrainingCardName(recipient: GoogleTrainingRecipientView): string {
+  return `Brain asks: ${trainingQuestion(recipient)}`;
+}
+
+/**
+ * What a training warning is called once it settled (#5588), in its answered
+ * line's own words: "Brain's training warning:", the outcome, then where the
+ * results go ("Brain's training warning: confirmed, Gmail to Anthropic"). The
+ * name a host gives the group it wraps an answered or closed card in, so the
+ * transcript never reads it as still asking.
+ */
+export function googleTrainingSettledName(
+  recipient: GoogleTrainingRecipientView,
+  settled: GoogleTrainingAnswer | GoogleReadClosure,
+): string {
+  const words = settledWords(settled);
+  return `Brain's training warning: ${words.charAt(0).toLowerCase()}${words.slice(1)}, Gmail to ${trainingRecipientName(recipient)}`;
+}
 
 const title: CSSProperties = {
   margin: 0,
@@ -172,19 +205,14 @@ function Warning({
 
 export function GoogleTrainingWarningCard(p: GoogleTrainingWarningCardProps) {
   const name = trainingRecipientName(p.recipient);
-  const question = `Send your Gmail results to ${name}?`;
+  const question = trainingQuestion(p.recipient);
   const [open, setOpen] = useState(false);
   const detailsId = useId(),
     proceedNote = useId();
   const settled = p.answer ?? p.closed;
   if (settled) {
     const proceeded = p.answer ? p.answer === "proceed" : p.closed === "answered";
-    const words =
-      p.answer === "proceed"
-        ? "Confirmed"
-        : p.answer === "decline"
-          ? "Not sent"
-          : CLOSED_WORDS[p.closed!];
+    const words = settledWords(settled);
     return (
       <div
         style={{ ...box, gap: 8, padding: open ? 12 : "0 12px", borderWidth: 1 }}
@@ -277,12 +305,14 @@ export function GoogleTrainingWarningCard(p: GoogleTrainingWarningCardProps) {
     p.onAnswer ? () => p.onAnswer!(answer) : undefined;
   // A decision takes a 44px box, as the read card's do.
   const decision: CSSProperties = { minHeight: 44 };
+  // A held key's repeats, or a key inside a composition, answer nothing (#5560), as on the read card.
   return (
     <div
       role="group"
-      aria-label={`Brain asks: ${question}`}
+      aria-label={googleTrainingCardName(p.recipient)}
       style={box}
       data-google-training-warning=""
+      onKeyDownCapture={guardApprovalActivation}
     >
       <div style={head}>
         <Icon icon="attention" size={14} color={accent.amber.ink} />

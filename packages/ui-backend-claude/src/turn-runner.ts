@@ -319,6 +319,7 @@ async function runAdmittedTurn(runner: TurnRunnerState, claim: ClaimedTurn): Pro
       profile,
       turnEnvironment: claim.turnEnvironment,
       brainPath: options.backend.brainPath,
+      log: options.log,
     });
     relay.start();
     // A host without governed turns supplies no sandbox: Claude's own is

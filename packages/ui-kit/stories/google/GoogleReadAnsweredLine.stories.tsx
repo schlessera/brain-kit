@@ -8,6 +8,7 @@ import {
   answeredWithheld,
   changeReads,
   changeReadsPartlyWithheld,
+  grantReadsPartlyWithheld,
   searchHits,
 } from "../../fixtures/google-read-answered.js";
 import {
@@ -40,6 +41,10 @@ const summary = (root: HTMLElement) =>
   root.querySelector<HTMLElement>("[data-google-answered-summary]")!;
 const endControl = (root: HTMLElement) =>
   root.querySelector<HTMLElement>("[data-google-read-answered] [data-bk-button]");
+/** How many lines the closed line's summary takes (#5604): an outcome that fits keeps the line to one row. */
+const summaryLines = (root: HTMLElement) =>
+  summary(root).getBoundingClientRect().height /
+  parseFloat(getComputedStyle(summary(root)).lineHeight);
 
 /** One thread read the session grant answered: one line, with the first line of Google's message, and the control that ends the grant. */
 export const SingleAnswered = meta.story({
@@ -113,6 +118,8 @@ export const SearchGrouped = meta.story({
     await expect(summary(canvasElement).textContent).toBe(
       "Google asked to read 3 threads: allowed with the search",
     );
+    // Half a line of slack: two lines measure a hair under twice the line height.
+    await expect(summaryLines(canvasElement), "SEARCH_LINE_ONE_ROW").toBeLessThan(1.5);
     await expect(
       endControl(canvasElement),
       "SEARCH_NO_END_CONTROL: a search's reads have no grant to end",
@@ -155,6 +162,7 @@ export const ChangeReads = meta.story({
     await expect(summary(canvasElement).textContent).toBe(
       "Google asked to read 2 emails: allowed with the change",
     );
+    await expect(summaryLines(canvasElement), "WRITE_LINE_ONE_ROW").toBeLessThan(1.5);
     await expect(
       endControl(canvasElement),
       "WRITE_NO_END_CONTROL: a change's reads have no grant to end",
@@ -296,6 +304,45 @@ const outcome = (root: HTMLElement) =>
   root.querySelector<HTMLElement>("[data-google-answered-outcome]")!;
 
 /**
+ * Whether the outcome shows whole beside the summary (#5604 item 12): inside
+ * the line's visible box and the card, and not cut itself. At 320px "Google
+ * asked to …" no longer fits beside it, so there the ask gives way: cut by the
+ * ellipsis, or, where too little of it would show, clipped from view while the
+ * toggle's accessible name keeps it. An outcome wider than the whole line
+ * wraps instead of being cut, and a run's count stays with its word.
+ */
+async function outcomeShown(root: HTMLElement, width: "narrow" | "desktop", label: string) {
+  const line = summary(root).getBoundingClientRect(),
+    card = root.querySelector<HTMLElement>("[data-google-read-answered]")!.getBoundingClientRect(),
+    word = outcome(root),
+    box = word.getBoundingClientRect();
+  await expect(
+    {
+      inside: box.left >= line.left - 0.5 && box.right <= line.right + 0.5,
+      inCard:
+        box.left >= card.left - 0.5 &&
+        box.right <= card.right + 0.5 &&
+        box.top >= card.top - 0.5 &&
+        box.bottom <= card.bottom + 0.5,
+      // One pixel of rounding slack, as the kit's other label checks allow.
+      whole: word.scrollWidth <= word.clientWidth + 1,
+    },
+    `${label}_OUTCOME_SHOWN`,
+  ).toEqual({ inside: true, inCard: true, whole: true });
+  const held = word.querySelector<HTMLElement>("[data-google-answered-held]");
+  if (held) await expect(held.getClientRects().length, `${label}_COUNT_KEEPS_ITS_WORD`).toBe(1);
+  if (width === "narrow") {
+    const ask = root.querySelector<HTMLElement>("[data-google-answered-ask]")!;
+    const clipped = ask.getBoundingClientRect().width <= 1;
+    await expect(ask.scrollWidth > ask.clientWidth || clipped, `${label}_ASK_GIVES_WAY`).toBe(true);
+    await expect(
+      document.documentElement.scrollWidth,
+      `${label}_NO_PAGE_OVERFLOW`,
+    ).toBeLessThanOrEqual(document.documentElement.clientWidth);
+  }
+}
+
+/**
  * The session grant chose Allow once, and the request carrying it was stopped
  * before it reached Google (#5576): the line says "withheld" in red where it
  * would say what answered, and its grant can still be ended.
@@ -322,6 +369,8 @@ export const Withheld = meta.story({
       summary(canvasElement).getBoundingClientRect().height,
       "WITHHELD_LINE_ONE_LINE",
     ).toBeLessThan(1.5 * parseFloat(getComputedStyle(summary(canvasElement)).lineHeight));
+    // #5604 item 12: at 320px beside the grant's End, "withheld" still shows whole; "Google asked to …" is cut instead.
+    await outcomeShown(canvasElement, widthOf(parameters), "WITHHELD");
     await expect(
       canvas.getByRole("button", { name: "End this chat's grant for reading threads" }),
       "a withheld answer leaves its grant to end",
@@ -377,6 +426,9 @@ export const ChangeReadsPartlyWithheld = meta.story({
     await expect(summary(canvasElement).textContent, "PARTLY_WITHHELD_LINE").toBe(
       "Google asked to read 2 emails: allowed with the change, 1 withheld",
     );
+    await outcomeShown(canvasElement, widthOf(parameters), "PARTLY_WITHHELD");
+    // With no control beside it, this outcome fits a 320px line: only one that cannot fit takes a second line.
+    await expect(summaryLines(canvasElement), "PARTLY_WITHHELD_ONE_ROW").toBeLessThan(1.5);
     await userEvent.click(canvas.getByRole("button", { name: /^Google asked to read 2 emails/ }));
     await expect(canvasElement.querySelector("[data-google-answered-why]")!.textContent).toBe(
       "Brain answered Allow once for you: these reads belong to a change you allowed.",
@@ -393,3 +445,35 @@ export const ChangeReadsPartlyWithheld = meta.story({
   },
 });
 export const ChangeReadsPartlyWithheldNarrow = ChangeReadsPartlyWithheld.extend({ ...narrow });
+
+/**
+ * Two reads from one call that the session grant answered, one withheld
+ * (#5604): the longest outcome beside End grant. At 320px it is wider than
+ * the room the control leaves, so it wraps onto a second line, breaking before
+ * "1 withheld", rather than being cut; at desktop width it stays on one row.
+ */
+export const GrantReadsPartlyWithheld = meta.story({
+  args: { entries: grantReadsPartlyWithheld },
+  ...desktop,
+  play: async ({ canvas, canvasElement, parameters }) => {
+    const width = widthOf(parameters);
+    await holdsTogether(canvasElement, width, { controls: 2 });
+    await expect(summary(canvasElement).textContent, "GRANT_PARTLY_WITHHELD_LINE").toBe(
+      "Google asked to read 2 threads: allowed for this session, 1 withheld",
+    );
+    await expect(
+      canvas.getByRole("button", { name: "End this chat's grant for reading threads" }),
+      "GRANT_PARTLY_WITHHELD_END_OFFERED",
+    ).toBeVisible();
+    await outcomeShown(canvasElement, width, "GRANT_PARTLY_WITHHELD");
+    // Only where it cannot fit does the outcome take a second line; at desktop width the line stays one row.
+    if (width === "desktop")
+      await expect(summaryLines(canvasElement), "GRANT_PARTLY_WITHHELD_ONE_ROW").toBeLessThan(1.5);
+    else
+      await expect(
+        summaryLines(canvasElement),
+        "GRANT_PARTLY_WITHHELD_TWO_LINES_AT_MOST",
+      ).toBeLessThan(2.5);
+  },
+});
+export const GrantReadsPartlyWithheldNarrow = GrantReadsPartlyWithheld.extend({ ...narrow });

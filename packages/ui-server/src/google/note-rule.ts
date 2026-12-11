@@ -21,7 +21,7 @@
  * persists, in the order the document holds them: a new file's content, an
  * edit's new text, a capture's title, type, tags and content, an update's
  * summary, tags, dates and appended text, every other frontmatter value, a
- * shell command's text.
+ * shell command's text, and every value and key a module tool is given.
  *
  * 1. **Never in a note, whatever anyone allows:** raw message headers (two or
  *    more distinct transport or MIME header lines, `RAW_HEADERS`), Gmail's
@@ -36,22 +36,33 @@
  *    result's body needs the owner's card (`./note-guard.ts`).
  *
  * Normalisation (`noteWords`), applied alike to bodies and writes, so the
- * obvious re-encodings of the same text match: JSON escapes, every HTML
- * character reference (named, decimal and hex, closed or not, doubly
- * encoded) and tags, percent-encoding, Unicode compatibility forms (NFKC),
- * invisible characters, list syntax (numbered, lettered and roman markers,
- * nested or bracketed, task boxes), letter case, and everything that is not
- * a letter, a mark or a digit (punctuation, Markdown, quote markers, line
- * breaks and spacing) all fall away. What it does not catch is listed in the
- * plan as a residual: a copy split across several writes or interleaved with
- * other words every fewer than forty words, translation or paraphrase, and
- * encodings such as base64, hex, rot13, quoted-printable or look-alike
- * letters.
+ * obvious re-encodings of the same text match: JSON escapes and braced
+ * unicode escapes (`\u{40}`), every HTML character reference (named, decimal
+ * and hex, closed or not, an unclosed numeric one before a letter as an HTML
+ * reader ends it, doubly encoded) and tags, percent-encoding, Unicode
+ * compatibility forms (NFKC), invisible characters, list syntax (numbered,
+ * lettered and roman markers, nested or bracketed, task boxes), letter case,
+ * and everything that is not a letter, a mark or a digit (punctuation,
+ * Markdown, quote markers, line breaks and spacing) all fall away. What it
+ * does not catch is listed in the plan as a residual: a copy split across
+ * several writes or interleaved with other words every fewer than forty
+ * words, translation or paraphrase, and encodings such as base64, hex, rot13,
+ * quoted-printable or look-alike letters.
+ *
+ * Window versions (#5612 item 38). A body's windows are hashed over its words
+ * as one version of the normalisation reads them, under that version's own
+ * tag, and kept under a key that names the version (`bodyKeyVersion`).
+ * Version 2 decodes the braced escape and the unclosed numeric reference
+ * before a letter; version 1, which every record kept before it holds, does
+ * neither. A chat's version 1 record is still read: a write is compared with
+ * it in its version 1 words, so it matches all it matched before, and in its
+ * current words too, so a new escape of a mail that record kept plain is
+ * still a copy.
  */
 import { createHash } from "node:crypto";
 import { brainApplicationInput } from "@schlessera/brain-ui-sdk/server";
 import { decodeCharacterReferences } from "@schlessera/brain-ui-sdk/internal";
-import { holdsAddress } from "@schlessera/brain-common/internal/google-operations";
+import { holdsAddress, isGmailWebLink } from "@schlessera/brain-common/internal/google-operations";
 import {
   GOOGLE_NOTE_LIMITS,
   GOOGLE_NOTE_RUN_WORDS,
@@ -90,16 +101,41 @@ const REFERENCE_PASSES = 4;
 const LIST_MARKER =
   /(^|\s)(?:(?:\d{1,3}(?:\.\d{1,3}){0,3}|[A-Za-z]|[ivxIVX]{2,6})[.)]|\((?:\d{1,3}|[A-Za-z]|[ivxIVX]{2,6})\)|\[[ xX]\])(?=\s|$)/g;
 
+/** A version of the normalisation, and of the window hashes made over its words (#5612 item 38). */
+type NoteWindowVersion = 1 | 2;
+/** The version every body is kept under now. */
+const NOTE_WINDOW_VERSION = 2 satisfies NoteWindowVersion;
+
+/** A JavaScript braced escape (`\u{40}`, `\u{1F600}`): version 2 decodes it. */
+const BRACED_ESCAPE = /\\u\{0*([0-9a-fA-F]{1,6})\}/g;
 /**
- * The words of `text` as the rule compares them: escapes, references and
- * markup decoded, compatibility forms folded, invisible characters and list
- * syntax dropped, lower case, and split on everything that is not a letter, a
- * combining mark or a digit.
+ * A numeric reference an HTML reader still decodes with a letter after it
+ * (`&#64i` reads `@i`): a decimal one ends at its first non-digit and a
+ * hexadecimal one at its first character that is not a hex digit. Version 2
+ * decodes it; `decodeCharacterReferences` leaves one a letter follows as
+ * written.
  */
-export function noteWords(text: string): string[] {
-  let decoded = text
-    // JSON and JavaScript string escapes.
-    .replace(/\\u([0-9a-fA-F]{4})/g, (raw, hex: string) => codePoint(parseInt(hex, 16), raw))
+const NUMERIC_REFERENCE = /&#(?:0*([0-9]{1,7})(?![0-9])|[xX]0*([0-9a-fA-F]{1,6})(?![0-9a-fA-F]))/g;
+
+/**
+ * The words of `text` as the rule compares them under `version`: escapes,
+ * references and markup decoded, compatibility forms folded, invisible
+ * characters and list syntax dropped, lower case, and split on everything
+ * that is not a letter, a combining mark or a digit.
+ */
+export function noteWords(
+  text: string,
+  version: NoteWindowVersion = NOTE_WINDOW_VERSION,
+): string[] {
+  // JSON and JavaScript string escapes.
+  let decoded = text.replace(/\\u([0-9a-fA-F]{4})/g, (raw, hex: string) =>
+    codePoint(parseInt(hex, 16), raw),
+  );
+  if (version === 2)
+    decoded = decoded.replace(BRACED_ESCAPE, (raw, hex: string) =>
+      codePoint(parseInt(hex, 16), raw),
+    );
+  decoded = decoded
     .replace(/\\[nrt]/g, " ")
     // Percent-encoding, a run at a time, where it is valid UTF-8.
     .replace(/(?:%[0-9a-fA-F]{2})+/g, (run) => {
@@ -111,7 +147,11 @@ export function noteWords(text: string): string[] {
     });
   // Every HTML character reference, until none is left to decode, then tags (including the ones the references spelled).
   for (let pass = 0; pass < REFERENCE_PASSES; pass++) {
-    const next = decodeCharacterReferences(decoded);
+    let next = decodeCharacterReferences(decoded);
+    if (version === 2)
+      next = next.replace(NUMERIC_REFERENCE, (raw, decimal?: string, hex?: string) =>
+        codePoint(decimal ? parseInt(decimal, 10) : parseInt(hex!, 16), raw),
+      );
     if (next === decoded) break;
     decoded = next;
   }
@@ -127,26 +167,46 @@ export function noteWords(text: string): string[] {
   );
 }
 
-/** The hash a window of words is kept and looked up under. */
-function windowPrint(words: readonly string[], at: number): Buffer {
+/** The hash a window of words is kept and looked up under, tagged with the version that made the words. */
+function windowPrint(words: readonly string[], at: number, version: NoteWindowVersion): Buffer {
   return createHash("sha256")
-    .update("brain-note-window-v1\n")
+    .update(`brain-note-window-v${version}\n`)
     .update(words.slice(at, at + GOOGLE_NOTE_RUN_WORDS).join(" "))
     .digest()
     .subarray(0, PRINT_BYTES);
 }
 
-/** One body's fingerprints: a digest naming the body (to keep it once per chat) and every window's hash, packed. Null below the threshold. */
-export function bodyPrints(text: string): { key: string; windows: Buffer } | null {
-  const words = noteWords(text);
+/** A body's key: a version 1 key is a bare digest, which every record kept before version 2 holds; a later one names its version. */
+const BODY_KEYS: Readonly<Record<NoteWindowVersion, RegExp>> = {
+  1: /^[0-9a-f]{64}$/,
+  2: /^v2:[0-9a-f]{64}$/,
+};
+
+/** The window version a kept body's key names, or null for a key of no version's shape. */
+export function bodyKeyVersion(key: unknown): NoteWindowVersion | null {
+  if (typeof key !== "string") return null;
+  return BODY_KEYS[2].test(key) ? 2 : BODY_KEYS[1].test(key) ? 1 : null;
+}
+
+/**
+ * One body's fingerprints under `version`: a digest naming the body (to keep
+ * it once per chat), under a key naming the version, and every window's hash,
+ * packed. Null below the threshold.
+ */
+export function bodyPrints(
+  text: string,
+  version: NoteWindowVersion = NOTE_WINDOW_VERSION,
+): { key: string; windows: Buffer } | null {
+  const words = noteWords(text, version);
   if (words.length < GOOGLE_NOTE_RUN_WORDS) return null;
   const windows = Buffer.alloc((words.length - GOOGLE_NOTE_RUN_WORDS + 1) * PRINT_BYTES);
   for (let at = 0; at + GOOGLE_NOTE_RUN_WORDS <= words.length; at++)
-    windowPrint(words, at).copy(windows, at * PRINT_BYTES);
-  return {
-    key: createHash("sha256").update("brain-note-body-v1\n").update(words.join(" ")).digest("hex"),
-    windows,
-  };
+    windowPrint(words, at, version).copy(windows, at * PRINT_BYTES);
+  const digest = createHash("sha256")
+    .update(`brain-note-body-v${version}\n`)
+    .update(words.join(" "))
+    .digest("hex");
+  return { key: version === 1 ? digest : `v${version}:${digest}`, windows };
 }
 
 /** The hash a Gmail id is kept and looked up under; ids compare in lower case. */
@@ -359,13 +419,55 @@ const native = (input: Record<string, unknown>, pathKey: string, keys: string[])
   );
 
 /**
- * A tool a module contributes to the brain's MCP server (#5612): Claude names
- * it `mcp__brain__<module>_<tool>`. Core composes the name from the module's
- * declared name, which holds no `_` and is never `brain`, so the first `_`
- * ends the module, and every core tool on that server starts `brain_`
+ * A module tool's canonical name, as core composes it from the module's
+ * declared name, which holds no `_` and is never `brain`, and the tool's
+ * local name (`<module>_<local>`, `docs/decisions/module-mcp-tools.md` §2).
+ * Every core tool on the brain's MCP server starts `brain_`
  * (`registerModuleTools`, `packages/core/src/lib/module-mcp-tools.ts`).
  */
+const CANONICAL_MODULE_TOOL = /^(?!brain_)[a-z][a-z0-9-]{0,30}_[a-z][a-z0-9_]{0,31}$/;
+/** The name Claude gives a module tool on the brain's MCP server: `mcp__brain__<module>_<tool>`. */
 const MODULE_TOOL = /^mcp__brain__(?!brain_)[a-z][a-z0-9-]{0,30}_[a-z][a-z0-9_]{0,31}$/;
+
+/**
+ * Every tail of a runtime's tool name that may be a canonical name under a
+ * prefix: the whole name, what follows a `__` (an MCP client's
+ * `mcp__<server>__`), and what follows a character no canonical name holds.
+ */
+function nameTails(toolName: string): string[] {
+  const tails: string[] = [];
+  for (let at = 0; at < toolName.length; at++)
+    if (
+      at === 0 ||
+      (at >= 2 && toolName[at - 1] === "_" && toolName[at - 2] === "_") ||
+      /[^A-Za-z0-9_-]/.test(toolName[at - 1]!)
+    )
+      tails.push(toolName.slice(at));
+  return tails;
+}
+
+/**
+ * Whether `toolName` names a tool the brain's own registry lists as a
+ * module's (#5612 item 34), under whatever prefix a runtime gives it: bare as
+ * a runtime may serve it, `mcp__<server>__` as an MCP client names it.
+ */
+export function listedModuleTool(toolName: string, listed: ReadonlySet<string>): boolean {
+  return nameTails(toolName).some((tail) => listed.has(tail));
+}
+
+/** Whether some prefix of `toolName` could stand before a module tool's canonical name: the only names a registry read can tell anything about. */
+export function mayNameModuleTool(toolName: string): boolean {
+  return nameTails(toolName).some((tail) => CANONICAL_MODULE_TOOL.test(tail));
+}
+
+/**
+ * The name shape Claude gives a module tool on the brain's MCP server: always
+ * a module tool, whatever the brain's registry lists (`./note-module-tools.ts`,
+ * #5612), which only adds the names it lists under other prefixes.
+ */
+export function moduleToolShape(toolName: string): boolean {
+  return MODULE_TOOL.test(toolName);
+}
 
 /** One string of a module tool's input: a value, or a key of an object in it. */
 interface ModuleString extends NotePart {
@@ -420,7 +522,9 @@ function moduleWrite(input: Record<string, unknown>): NoteWrite {
  * tools, pi's `write_file` and `edit_file` and its brain tools, either
  * backend's shell (`Bash`, `bash`), whose command may write anywhere and so is
  * refused rather than asked about, and a tool a module contributes to the
- * brain's MCP server (`MODULE_TOOL`, #5612). A brain write's every persisted
+ * brain's MCP server, as `isModuleTool` recognises it: by Claude's name shape
+ * (`moduleToolShape`), always, or by the brain's own registry of module tools
+ * under any prefix (`listedModuleTool`, #5612 item 34). A brain write's every persisted
  * field counts (review F1), not a list of the ones known today. A module
  * tool's input names no note the rule can map, so every string in it, each key
  * included, is checked, as a core write's text is, and a hit takes the same
@@ -430,10 +534,14 @@ function moduleWrite(input: Record<string, unknown>): NoteWrite {
  * (`docs/decisions/module-mcp-tools.md` §6), so every module tool is checked.
  * Null for a tool that writes nothing the rule reads.
  */
-export function noteWriteTexts(toolName: string, input: unknown): NoteWrite | null {
+export function noteWriteTexts(
+  toolName: string,
+  input: unknown,
+  isModuleTool: (toolName: string) => boolean = moduleToolShape,
+): NoteWrite | null {
   if (!input || typeof input !== "object") return null;
   const value = input as Record<string, unknown>;
-  if (MODULE_TOOL.test(toolName)) return moduleWrite(value);
+  if (isModuleTool(toolName)) return moduleWrite(value);
   const application = brainApplicationInput.safeParse(value);
   if (application.success) {
     const operation = application.data;
@@ -539,14 +647,17 @@ export function notePreview(write: Pick<NoteWrite, "parts" | "path">): {
  *
  * `Source: Gmail` and the thread are required; the display name, the date,
  * the subject, the message and the web link are each optional, in that
- * order. The display name holds no address and no double quote. The web link
- * is Gmail's own (`https://mail.google.com/`) and holds no address: a link
- * that does (a draft's does) is left out. Both are judged by `holdsAddress`
+ * order. The display name holds no address and no double quote, and the
+ * subject follows the display name's rule (#5612 item 40): it holds no
+ * address. The web link is one a read result's message could carry as
+ * `view_url` (`isGmailWebLink`, #5612 item 39): Gmail's own origin, URL
+ * characters only (no quote, no angle bracket), every escape well formed, and
+ * no address, so a link that holds one (a draft's does) is left out. An
+ * address is judged by `holdsAddress`
  * (`@schlessera/brain-common/internal/google-operations`), in every encoding
- * and nesting, the same judge that lets a read result's message carry its
- * link as `view_url` (`isGmailWebLink`), so the two never disagree about an
- * address. A note may end with more than one. `GOOGLE_NOTE_SOURCE_LINE` is
- * the format as the brief states it.
+ * and nesting, the same judge `isGmailWebLink` uses, so the two never
+ * disagree about an address. A note may end with more than one.
+ * `GOOGLE_NOTE_SOURCE_LINE` is the format as the brief states it.
  */
 const SOURCE_LINE =
   /^Source: Gmail(?:, (?!\d{4}-\d{2}-\d{2}(?:,|$))(?<sender>[^",\n][^"\n]{0,255}?))?(?:, (?<date>\d{4}-\d{2}-\d{2}))?(?:, "(?<subject>[^\n]{0,512})")?, thread (?<thread>[0-9a-f]{1,32})(?:, message (?<message>[0-9a-f]{1,32}))?(?:, (?<url>https:\/\/mail\.google\.com\/\S{0,2000}))?$/;
@@ -576,12 +687,15 @@ function sourceLines(lines: readonly string[]): SourceLines {
       problem ??= "format";
       return;
     }
-    // The one judge of an address in any encoding, the one a read result's view_url passed (#5612).
-    if (
-      (groups.sender && holdsAddress(groups.sender)) ||
-      (groups.url && holdsAddress(groups.url))
-    ) {
+    // The one judge of an address in any encoding, the one a read result's view_url passed (#5612); the
+    // subject follows the display name's rule (#5612 item 40).
+    if ([groups.sender, groups.subject, groups.url].some((value) => value && holdsAddress(value))) {
       problem ??= "address";
+      return;
+    }
+    // The link holds only what a read result's view_url may (#5612 item 39): no quote or angle bracket, no broken escape.
+    if (groups.url && !isGmailWebLink(groups.url)) {
+      problem ??= "format";
       return;
     }
     if (groups.date && !validDate(groups.date)) {
@@ -655,7 +769,10 @@ function rawHeaders(lines: readonly string[]): boolean {
 /** What the chat's record holds, as the check reads it. */
 export interface NoteRecord {
   ids: ReadonlySet<string>;
+  /** The windows of each body kept under the current version ({@link NOTE_WINDOW_VERSION}). */
   bodies: readonly Uint8Array[];
+  /** The windows of each body kept under version 1, before #5612 item 38. */
+  v1Bodies?: readonly Uint8Array[];
 }
 
 type NoteVerdict =
@@ -668,7 +785,7 @@ type NoteVerdict =
 /** What the model is told to write instead. */
 export const GOOGLE_NOTE_GUIDANCE =
   `Save facts, a summary in your own words and short quotes (fewer than ${GOOGLE_NOTE_RUN_WORDS} words in a row) from mail into notes. ` +
-  `To name the mail, end the note with one source line: ${GOOGLE_NOTE_SOURCE_LINE}. Each field but the thread is optional; a Gmail web link may follow unless it holds an address (a read result's view_url holds none). ` +
+  `To name the mail, end the note with one source line: ${GOOGLE_NOTE_SOURCE_LINE}. Each field but the thread is optional, and the display name and the subject hold no address; a Gmail web link may follow unless it holds one (a read result's view_url holds none). ` +
   "Gmail ids go only in that line.";
 
 const NOTHING = "Nothing was written.";
@@ -677,32 +794,160 @@ const REFUSALS = {
   metadata: `This write carries Gmail metadata (a label id, or a history id, internal date or attachment id field), which never enters a note. ${NOTHING} ${GOOGLE_NOTE_GUIDANCE}`,
   id: `This write carries a Gmail id from this chat outside a source line. ${NOTHING} ${GOOGLE_NOTE_GUIDANCE}`,
   format: `This write has a Gmail source line Brain cannot read. ${NOTHING} ${GOOGLE_NOTE_GUIDANCE}`,
-  address: `This write has a Gmail source line holding an address; the display name and the web link must hold none, so leave such a link out. ${NOTHING} ${GOOGLE_NOTE_GUIDANCE}`,
+  address: `This write has a Gmail source line holding an address; its display name, subject and web link must hold none, so leave such a link out and the address out of the name and the subject. ${NOTHING} ${GOOGLE_NOTE_GUIDANCE}`,
   date: `This write has a Gmail source line whose date is not a calendar date. ${NOTHING} ${GOOGLE_NOTE_GUIDANCE}`,
   placement: `This write has a Gmail source line that is not at the end of what it writes. ${NOTHING} ${GOOGLE_NOTE_GUIDANCE}`,
 } as const;
 
-/** How many of `words` lie in a window the chat's bodies also hold. */
-function copiedWords(words: readonly string[], bodies: readonly Uint8Array[]): number {
-  if (words.length < GOOGLE_NOTE_RUN_WORDS || bodies.length === 0) return 0;
-  const starts = new Map<string, number[]>();
-  for (let at = 0; at + GOOGLE_NOTE_RUN_WORDS <= words.length; at++) {
-    const key = windowPrint(words, at).toString("hex");
-    const list = starts.get(key);
-    if (list) list.push(at);
-    else starts.set(key, [at]);
-  }
+/** Which of `words` lie in a window one of the bodies also holds (1) and which not (0), each set of bodies hashed under its own version. */
+function coveredWords(
+  words: readonly string[],
+  sets: readonly (readonly [NoteWindowVersion, readonly Uint8Array[]])[],
+): Uint8Array {
   const covered = new Uint8Array(words.length);
-  for (const body of bodies) {
-    const view = Buffer.from(body.buffer, body.byteOffset, body.byteLength);
-    for (let offset = 0; offset + PRINT_BYTES <= view.length; offset += PRINT_BYTES) {
-      const hits = starts.get(view.toString("hex", offset, offset + PRINT_BYTES));
-      if (!hits) continue;
-      for (const at of hits) covered.fill(1, at, at + GOOGLE_NOTE_RUN_WORDS);
-      starts.delete(view.toString("hex", offset, offset + PRINT_BYTES));
+  if (words.length < GOOGLE_NOTE_RUN_WORDS) return covered;
+  for (const [version, bodies] of sets) {
+    if (bodies.length === 0) continue;
+    const starts = new Map<string, number[]>();
+    for (let at = 0; at + GOOGLE_NOTE_RUN_WORDS <= words.length; at++) {
+      const key = windowPrint(words, at, version).toString("hex");
+      const list = starts.get(key);
+      if (list) list.push(at);
+      else starts.set(key, [at]);
+    }
+    for (const body of bodies) {
+      const view = Buffer.from(body.buffer, body.byteOffset, body.byteLength);
+      for (let offset = 0; offset + PRINT_BYTES <= view.length; offset += PRINT_BYTES) {
+        const hits = starts.get(view.toString("hex", offset, offset + PRINT_BYTES));
+        if (!hits) continue;
+        for (const at of hits) covered.fill(1, at, at + GOOGLE_NOTE_RUN_WORDS);
+        starts.delete(view.toString("hex", offset, offset + PRINT_BYTES));
+      }
     }
   }
-  return covered.reduce((sum, bit) => sum + bit, 0);
+  return covered;
+}
+
+/** How many of `bits` from `from` up to `to` are set. */
+function countOf(bits: Uint8Array, from = 0, to = bits.length): number {
+  let count = 0;
+  for (let at = from; at < to; at++) count += bits[at]!;
+  return count;
+}
+
+/**
+ * How far two readings of one write may differ, in words added or dropped,
+ * before the rest between their first and last difference is counted as one
+ * stretch: it bounds the alignment's work.
+ */
+const READING_EDITS = 256;
+
+/**
+ * Where two readings of one write hold the same word, as pairs of positions
+ * in order: their common start and end, and between them a longest common
+ * run of words (Myers' greedy diff) within {@link READING_EDITS} edits. Past
+ * that bound nothing between them is paired.
+ */
+function sameWords(a: readonly string[], b: readonly string[]): [number, number][] {
+  let head = 0;
+  while (head < a.length && head < b.length && a[head] === b[head]) head++;
+  let endA = a.length,
+    endB = b.length;
+  while (endA > head && endB > head && a[endA - 1] === b[endB - 1]) {
+    endA--;
+    endB--;
+  }
+  const pairs: [number, number][] = [];
+  for (let at = 0; at < head; at++) pairs.push([at, at]);
+  const n = endA - head,
+    m = endB - head;
+  const limit = Math.min(n + m, READING_EDITS);
+  // V[k] is the furthest position in `a` a path of d edits reaches on diagonal k (x - y = k).
+  const offset = limit + 1;
+  const v = new Int32Array(2 * limit + 3);
+  const trace: Int32Array[] = [];
+  const fromAbove = (row: Int32Array, d: number, k: number) =>
+    k === -d || (k !== d && row[offset + k - 1]! < row[offset + k + 1]!);
+  let edits = -1;
+  for (let d = 0; n > 0 && m > 0 && d <= limit && edits < 0; d++) {
+    trace.push(v.slice());
+    for (let k = -d; k <= d; k += 2) {
+      let x = fromAbove(v, d, k) ? v[offset + k + 1]! : v[offset + k - 1]! + 1;
+      let y = x - k;
+      while (x < n && y < m && a[head + x] === b[head + y]) {
+        x++;
+        y++;
+      }
+      v[offset + k] = x;
+      if (x >= n && y >= m) {
+        edits = d;
+        break;
+      }
+    }
+  }
+  const middle: [number, number][] = [];
+  if (edits >= 0) {
+    let x = n,
+      y = m;
+    for (let d = edits; d > 0; d--) {
+      const row = trace[d]!;
+      const k = x - y;
+      const from = fromAbove(row, d, k) ? k + 1 : k - 1;
+      const fromX = row[offset + from]!;
+      const fromY = fromX - from;
+      while (x > fromX && y > fromY) middle.push([head + --x, head + --y]);
+      x = fromX;
+      y = fromY;
+    }
+    while (x > 0 && y > 0) middle.push([head + --x, head + --y]);
+  }
+  pairs.push(...middle.reverse());
+  for (let at = 0; endA + at < a.length; at++) pairs.push([endA + at, endB + at]);
+  return pairs;
+}
+
+/**
+ * How many words of one write two readings of it cover together: a word both
+ * readings hold counts once when either covers it, and where they read the
+ * write differently (around an escape only one version decodes), the
+ * reading that covers more of that stretch counts.
+ */
+function coveredTogether(
+  a: readonly string[],
+  coveredA: Uint8Array,
+  b: readonly string[],
+  coveredB: Uint8Array,
+): number {
+  let total = 0,
+    nextA = 0,
+    nextB = 0;
+  for (const [atA, atB] of sameWords(a, b)) {
+    total +=
+      Math.max(countOf(coveredA, nextA, atA), countOf(coveredB, nextB, atB)) +
+      (coveredA[atA]! | coveredB[atB]!);
+    nextA = atA + 1;
+    nextB = atB + 1;
+  }
+  return total + Math.max(countOf(coveredA, nextA, a.length), countOf(coveredB, nextB, b.length));
+}
+
+/**
+ * How many words of `texts`, read as one run, repeat a body of the record.
+ * Its current words are compared with every body, each under its own
+ * version. Where version 1 bodies remain, its version 1 words are compared
+ * with them too (#5612 item 38), so they match all they matched before; each
+ * copied word counts once, whichever reading matched it (`coveredTogether`).
+ */
+function copiedIn(texts: readonly string[], record: NoteRecord): number {
+  const v1 = record.v1Bodies ?? [];
+  const words = texts.flatMap((text) => noteWords(text));
+  const current = coveredWords(words, [
+    [NOTE_WINDOW_VERSION, record.bodies],
+    [1, v1],
+  ]);
+  if (v1.length === 0) return countOf(current);
+  const first = texts.flatMap((text) => noteWords(text, 1));
+  return coveredTogether(first, coveredWords(first, [[1, v1]]), words, current);
 }
 
 /**
@@ -729,8 +974,8 @@ export function judgeNoteWrite(
       if (record.ids.has(idPrint(token))) return { kind: "refuse", message: REFUSALS.id };
     }
   }
-  const copied = [write.flatMap(noteWords), ...alone.map(noteWords)].reduce(
-    (sum, words) => sum + copiedWords(words, record.bodies),
+  const copied = [write, ...alone.map((value) => [value])].reduce(
+    (sum, texts) => sum + copiedIn(texts, record),
     0,
   );
   return copied > 0 ? { kind: "copy", words: copied } : { kind: "clean" };
