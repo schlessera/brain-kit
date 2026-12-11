@@ -1,5 +1,7 @@
 export {
+  checkGoogleMcpCatalog,
   createGoogleMcpClient,
+  type GoogleMcpCatalogCheck,
   type GoogleMcpClient,
   type GoogleMcpOptions,
   type McpApproval,

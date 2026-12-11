@@ -410,7 +410,7 @@ change's inverse kept in `BRAIN_GOOGLE_LEDGER`.
 
 | Command | Behavior |
 |---|---|
-| `google status` | Local policy, home and token-file checks, connected identity and granted scopes, and whether they hold the Gmail write scope; warns on broader scopes; reports a definite revocation's cause |
+| `google status [--catalog]` | Local policy, home and token-file checks, connected identity and granted scopes, and whether they hold the Gmail write scope; warns on broader scopes; reports a definite revocation's cause. `--catalog` also lists each Google MCP server's live tools and names, without descriptions, the ones brain-kit calls that are missing or no longer accept its input and the ones it does not call; it calls no tool and sends nothing while the credential is unavailable |
 | `google connect [address] [--credentials FILE] [--remote [--auth-url URL]] [--write]` | OAuth PKCE connect, read-only; `--write` also asks for the Gmail write scope every Gmail write needs |
 | `google disconnect [--yes]` | Revokes the grant at Google and deletes the home's Google files and the account's undo records in `BRAIN_GOOGLE_LEDGER`, after confirmation; refuses a host home |
 | `google gmail search <query…>` | One page of threads; accepts `--view structured\|content` and `--limit` (default 10, maximum 25) |

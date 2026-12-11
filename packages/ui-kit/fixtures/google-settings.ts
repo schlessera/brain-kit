@@ -240,7 +240,17 @@ export const VOICE_PROVIDERS = ["gemini-live", "gpt-live"] as const;
 /* ── Disconnect ─────────────────────────────────────────────────────────── */
 
 export const PURGES = ["google_home", "google_read_grants", "google_read_answers", "google_read_items", "google_read_item_gaps", "google_call_events"];
-export const UNREACHABLE = ["provider_copies", "backups", "exports", "note_history"];
+export const UNREACHABLE = [
+  "provider_copies",
+  "backups",
+  "exports",
+  "note_history",
+  "activity_records",
+  "gmail_write_receipts",
+  "turn_journals",
+  "offline_devices",
+  "google_always_choices",
+];
 
 export const preview = (): GoogleDisconnectPreview => ({
   account: ODYSSEUS,

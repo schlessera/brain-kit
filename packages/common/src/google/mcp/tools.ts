@@ -307,14 +307,20 @@ function headersFor(name: Tool, schema: unknown): HeaderParameter[] | undefined 
 }
 
 /**
+ * The tools the host may call on `server`, in allow-list order: the only tools `readCatalog` keeps, and what an
+ * operator's catalog check compares Google's live list with (#5604, `checkGoogleMcpCatalog`). None on Calendar yet.
+ */
+export function mcpAllowedTools(server: "gmail" | "calendar"): readonly Tool[] {
+  return server === "gmail" ? (Object.keys(tools) as Tool[]) : [];
+}
+
+/**
  * The allow-listed tools a server's catalog lacks (#5599 item 33), in
  * allow-list order: absent from its `tools/list`, listed twice, or listed in a
  * shape `readCatalog` drops. Calendar has no allow-listed tool, so it lacks none.
  */
 export function catalogMissing(server: "gmail" | "calendar", catalog: Catalog): Tool[] {
-  return server === "gmail"
-    ? (Object.keys(tools) as Tool[]).filter((name) => !catalog.has(name))
-    : [];
+  return mcpAllowedTools(server).filter((name) => !catalog.has(name));
 }
 
 export function readCatalog(server: "gmail" | "calendar", entries: unknown[]): Catalog {
