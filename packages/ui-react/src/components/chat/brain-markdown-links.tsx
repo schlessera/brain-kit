@@ -207,7 +207,10 @@ function resolveWikilinkTarget(raw: string, slugMap: Record<string, string>): st
     if (noAnchor.endsWith("/")) return null;
     return /\.[a-z0-9]{1,8}$/i.test(noAnchor) ? noAnchor : `${noAnchor}.md`;
   }
-  return slugMap[noAnchor.toLowerCase()] ?? null;
+  // Only the map's own entries name a note: `[[constructor]]` is not one.
+  const slug = noAnchor.toLowerCase();
+  const path = Object.hasOwn(slugMap, slug) ? slugMap[slug] : undefined;
+  return typeof path === "string" ? path : null;
 }
 
 /** Click target for `[[slug]]` / `[[slug|Label]]`. */
