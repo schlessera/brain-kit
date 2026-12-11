@@ -12,7 +12,7 @@ import {
   renameSync,
 } from "node:fs";
 import { resolve } from "node:path";
-import { openGoogleLedger } from "../src/google/ledger.js";
+import { openGoogleLedger, type GoogleStandaloneWrite } from "../src/google/ledger.js";
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
@@ -1166,4 +1166,183 @@ test("a ledger that fails to close after an operation answers that operation's o
         "The Google ledger could not be closed after its operation (Error); the operation's own outcome stands.",
     ),
   );
+});
+
+/** Runs `sql` against the ledger at `path` on a connection of its own, as only a hand edit or a corruption writes some rows. */
+function rawLedger(path: string, sql: (db: Database) => void) {
+  const db = new Database(path);
+  try {
+    sql(db);
+  } finally {
+    db.close();
+  }
+}
+
+test("Google ledger never replaces a standalone record that names a key twice, or does not parse, with a supplied inverse: kept as stored until the next run sets it aside (#5599 item 50)", () => {
+  const path = resolve(scratch(), "ledger.sqlite"),
+    ledger = openGoogleLedger(path);
+  cleanups.push(() => ledger.close());
+  const undo = (id: string) => ({ message_id: id, add_label_ids: ["INBOX"], remove_label_ids: [] });
+  const change = (id: string) => JSON.stringify(undo(id));
+  // JSON.parse keeps a key's last value and SQLite's JSON functions its first, so the record reads two ways.
+  const twice = `{"kind":"gmail.modify","changes":[${change("hall")}],"changes":[${change("loom")}]}`;
+  const probes: [string, "confirmed" | "unknown", string | null][] = [
+    ["narrow-confirmed", "confirmed", twice],
+    ["narrow-unknown", "unknown", twice],
+    ["narrow-corrupt", "confirmed", '{"kind":"gmail.modify","changes":['],
+    // A record read one way takes the supplied inverse.
+    ["narrow-readable", "confirmed", null],
+  ];
+  for (const [id] of probes)
+    ledger.prepareStandalone({
+      id,
+      brain_id: "ithaca",
+      account_identity: "odysseus@example.com",
+      operation: "gmail.modify",
+      inverse: { kind: "gmail.modify", changes: ["hall", "loom"].map(undo) },
+      precondition: {},
+      created_at: Date.now(),
+      expires_at: Date.now() + 60_000,
+    });
+  rawLedger(path, (db) => {
+    for (const [id, , json] of probes)
+      if (json !== null)
+        db.query("UPDATE standalone_inverses SET inverse_json=? WHERE id=?").run(json, id);
+  });
+  const stored = () => {
+    const read = new Database(path, { readonly: true });
+    try {
+      return read
+        .query("SELECT id,state,inverse_json FROM standalone_inverses ORDER BY id")
+        .all() as { id: string; state: string; inverse_json: string }[];
+    } finally {
+      read.close();
+    }
+  };
+  const before = stored();
+  // The write's own narrowing, what its calls earned, would replace both readings.
+  const narrowed = { kind: "gmail.modify", changes: [undo("hall")], unknown_message_ids: ["loom"] };
+  const outcome = (work: () => unknown) => {
+    try {
+      work();
+      return "done";
+    } catch {
+      return "refused";
+    }
+  };
+  expect(
+    probes.map(([id, state]) =>
+      outcome(() => ledger.settleStandalone(id, state, undefined, narrowed)),
+    ),
+    "STANDALONE_SUPPLIED_TWICE_REFUSED",
+  ).toEqual(["refused", "refused", "refused", "done"]);
+  const unreadable = ["narrow-confirmed", "narrow-corrupt", "narrow-unknown"];
+  expect(stored(), "STANDALONE_SUPPLIED_TWICE_LEFT_AS_STORED").toEqual(
+    before.map((row) =>
+      unreadable.includes(row.id)
+        ? row
+        : { ...row, state: "confirmed", inverse_json: JSON.stringify(narrowed) },
+    ),
+  );
+  // The next run's settlement sets each aside as stored (#5599 item 39).
+  expect(
+    [...ledger.settleInterruptedStandalone(3_000_000).unreadable].sort(),
+    "STANDALONE_SUPPLIED_TWICE_SET_ASIDE_NEXT_RUN",
+  ).toEqual(unreadable);
+});
+
+test("Google ledger lists a brain's standalone writes with their state and a set-aside row's cause and time, an unreadable row as unreadable, and nothing without a ledger (#5604 item 51)", () => {
+  const path = resolve(scratch(), "ledger.sqlite"),
+    ledger = openGoogleLedger(path);
+  cleanups.push(() => ledger.close());
+  // A missing ledger lists nothing, and the listing never creates one.
+  expect(
+    [ledger.standaloneWrites("ithaca"), existsSync(path)],
+    "WRITES_MISSING_LEDGER_EMPTY",
+  ).toEqual([[], false]);
+  const at = Date.now();
+  const write = (
+    id: string,
+    operation: "gmail.modify" | "gmail.draft.save",
+    offset: number,
+    brain = "ithaca",
+  ) =>
+    ledger.prepareStandalone({
+      id,
+      brain_id: brain,
+      account_identity: "odysseus@example.com",
+      operation,
+      inverse: {
+        kind: operation === "gmail.modify" ? "gmail.modify" : "gmail.draft.delete",
+        changes: [],
+      },
+      precondition: {},
+      created_at: at + offset,
+      expires_at: at + 60_000,
+    });
+  // A write the next run set aside, its record unreadable.
+  write("scylla", "gmail.modify", 0);
+  rawLedger(path, (db) =>
+    db.query("UPDATE standalone_inverses SET inverse_json='{\"kind\":' WHERE id='scylla'").run(),
+  );
+  const T = 3_000_000;
+  expect(ledger.settleInterruptedStandalone(T).unreadable).toEqual(["scylla"]);
+  write("archive", "gmail.modify", 1);
+  ledger.settleStandalone("archive", "confirmed");
+  write("draft", "gmail.draft.save", 2);
+  // A confirmed record that names a key twice, and a row whose state and operation no ledger writes.
+  write("twice", "gmail.modify", 3);
+  ledger.settleStandalone("twice", "confirmed");
+  write("aeaea", "gmail.modify", 4, "aeaea");
+  rawLedger(path, (db) => {
+    db.query(
+      'UPDATE standalone_inverses SET inverse_json=\'{"kind":"gmail.modify","changes":[],"changes":[]}\' WHERE id=\'twice\'',
+    ).run();
+    db.query(
+      "INSERT INTO standalone_inverses (id,brain_id,account_identity,operation,state,inverse_json,precondition_json,created_at,expires_at) VALUES('charybdis','ithaca','odysseus@example.com','gmail.send','sunk','{}','{}',?,?)",
+    ).run(at + 5, at + 60_000);
+  });
+  const row = (
+    id: string,
+    operation: GoogleStandaloneWrite["operation"],
+    state: GoogleStandaloneWrite["state"],
+    offset: number,
+    readable: boolean,
+    setAside: GoogleStandaloneWrite["set_aside"] = null,
+  ): GoogleStandaloneWrite => ({
+    id,
+    operation,
+    account_identity: "odysseus@example.com",
+    state,
+    created_at: at + offset,
+    expires_at: at + 60_000,
+    set_aside: setAside,
+    readable,
+  });
+  // Only this brain's, in the order they were written; another brain's is not listed.
+  expect(ledger.standaloneWrites("ithaca"), "WRITES_LISTED").toEqual([
+    row("scylla", "gmail.modify", "unknown", 0, false, {
+      reason: "write_record_unreadable",
+      at: T,
+    }),
+    row("archive", "gmail.modify", "confirmed", 1, true),
+    row("draft", "gmail.draft.save", "prepared", 2, true),
+    row("twice", "gmail.modify", "confirmed", 3, false),
+    row("charybdis", null, null, 5, false),
+  ]);
+  // A store made before the set-aside cause lists its rows with none; a ledger without the store lists nothing.
+  rawLedger(path, (db) =>
+    db.exec(`DELETE FROM standalone_inverses WHERE id<>'archive';
+      ALTER TABLE standalone_inverses RENAME TO kept;
+      CREATE TABLE standalone_inverses (
+        id TEXT PRIMARY KEY, brain_id TEXT NOT NULL, account_identity TEXT NOT NULL, operation TEXT NOT NULL,
+        state TEXT NOT NULL, inverse_json TEXT NOT NULL, precondition_json TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
+      INSERT INTO standalone_inverses SELECT id,brain_id,account_identity,operation,state,inverse_json,precondition_json,created_at,expires_at FROM kept;
+      DROP TABLE kept;`),
+  );
+  expect(ledger.standaloneWrites("ithaca"), "WRITES_OLD_STORE").toEqual([
+    row("archive", "gmail.modify", "confirmed", 1, true),
+  ]);
+  rawLedger(path, (db) => db.exec("DROP TABLE standalone_inverses"));
+  expect(ledger.standaloneWrites("ithaca"), "WRITES_NO_STORE_EMPTY").toEqual([]);
 });

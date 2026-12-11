@@ -1668,3 +1668,240 @@ test("google standalone stopped write whose settlement committed before the ledg
     1,
   ]);
 });
+
+/**
+ * Makes a ledger settlement's commit report a failure after it landed, once a record in the ledger has the armed
+ * state (#5604 item 45), as an I/O error on commit can: the settlement committed, but its caller is told it failed, so
+ * only the read-back can tell. `arm(state, "read")` lets that read-back find the record; `arm(state, "unreadable")`
+ * makes it fail too.
+ */
+function failLedgerCommitAmbiguously() {
+  let armed: "confirmed" | "unknown" | null = null,
+    unreadable = false,
+    failed = 0;
+  const ledger = (db: Database) => db.filename.endsWith(join("ledger", "google.sqlite"));
+  const transaction = Database.prototype.transaction;
+  const transactions = spyOn(Database.prototype, "transaction").mockImplementation(function (
+    this: Database,
+    ...args: Parameters<Database["transaction"]>
+  ) {
+    const run = transaction.apply(this, args);
+    if (!ledger(this)) return run;
+    // Arrows: `this` stays the ledger's database.
+    const ambiguous =
+      (begin: (...params: unknown[]) => unknown) =>
+      (...params: unknown[]) => {
+        const result = begin.apply(run, params);
+        let landed = false;
+        if (armed)
+          try {
+            landed = !!this.query("SELECT 1 FROM standalone_inverses WHERE state=?").get(armed);
+          } catch {
+            /* Not the ledger's store. */
+          }
+        if (!landed) return result;
+        armed = null;
+        failed++;
+        throw new Error("The ledger's commit reported a failure.");
+      };
+    return Object.assign(ambiguous(run), {
+      deferred: ambiguous(run.deferred),
+      immediate: ambiguous(run.immediate),
+      exclusive: ambiguous(run.exclusive),
+    });
+  } as Database["transaction"]);
+  disposals.push(() => transactions.mockRestore());
+  // The read-back's own query (`standaloneState`), refused once the commit reported its failure.
+  const query = Database.prototype.query;
+  const queries = spyOn(Database.prototype, "query").mockImplementation(function (
+    this: Database,
+    ...args: Parameters<Database["query"]>
+  ) {
+    if (
+      unreadable &&
+      failed > 0 &&
+      ledger(this) &&
+      args[0].startsWith("SELECT state,inverse_json FROM standalone_inverses")
+    )
+      throw new Error("The ledger could not be read.");
+    return query.apply(this, args);
+  } as Database["query"]);
+  disposals.push(() => queries.mockRestore());
+  return {
+    arm: (state: "confirmed" | "unknown", readBack: "read" | "unreadable") => {
+      armed = state;
+      unreadable = readBack === "unreadable";
+      failed = 0;
+    },
+    off: () => {
+      armed = null;
+      unreadable = false;
+    },
+    failed: () => failed,
+  };
+}
+
+test("google standalone write whose confirmation's commit reports a failure after it landed answers its success when the read-back finds it, and that its undo record is missing when the read-back fails too (#5604 item 45)", async () => {
+  const commit = failLedgerCommitAmbiguously();
+  for (const name of ["modify", "draft create"] as const) {
+    for (const readBack of ["read", "unreadable"] as const) {
+      const s = await standalone(ALLOW, (called) => {
+        if (called === "update_message_labels" || called === "create_draft")
+          commit.arm("confirmed", readBack);
+      });
+      const result =
+        name === "modify"
+          ? await s.run("modify", HALL, "--remove", "INBOX")
+          : await s.run(
+              "draft",
+              "create",
+              "--to",
+              "penelope@example.com",
+              "--subject",
+              "Ithaca",
+              "--body",
+              "The ship is ready.",
+            );
+      commit.off();
+      const id = [...s.mailbox.drafts.keys()][0];
+      const operation = name === "modify" ? "gmail.modify" : "gmail.draft.save";
+      if (readBack === "read")
+        expect([result, commit.failed()], `CLI_AMBIGUOUS_COMMIT_READ_BACK_SUCCESS ${name}`).toEqual(
+          [
+            {
+              code: 0,
+              json: {
+                ok: true,
+                operation,
+                data:
+                  name === "modify"
+                    ? { message_ids: [HALL], add_label_ids: [], remove_label_ids: ["INBOX"] }
+                    : { draft_id: id, fingerprint: expect.stringMatching(/^[a-f0-9]{64}$/) },
+              },
+            },
+            1,
+          ],
+        );
+      // The read-back failed too: nothing is claimed settled, and Gmail's change is never offered for a retry.
+      else
+        expect([result, commit.failed()], `CLI_AMBIGUOUS_COMMIT_UNREAD_LOST ${name}`).toEqual([
+          {
+            code: 1,
+            json: {
+              ok: false,
+              operation,
+              error: {
+                code: "unavailable",
+                reason: "recording_unavailable",
+                message:
+                  "Gmail made this change, but its undo record could not be kept in the ledger. Do not repeat it.",
+              },
+              ...(name === "modify" ? {} : { draft_id: id }),
+            },
+          },
+          1,
+        ]);
+      // Either way the record is the confirmed one the commit made, untouched by the fallback: its undo, a draft's id
+      // and fingerprint included.
+      expect(s.inverses(), `CLI_AMBIGUOUS_COMMIT_RECORD_AS_COMMITTED ${name} ${readBack}`).toEqual([
+        name === "modify"
+          ? {
+              operation: "gmail.modify",
+              state: "confirmed",
+              inverse: { kind: "gmail.modify", changes: [undoArchive(HALL)] },
+            }
+          : {
+              operation: "gmail.draft.save",
+              state: "confirmed",
+              inverse: expect.objectContaining({
+                kind: "gmail.draft.delete",
+                result: { id, fingerprint: expect.stringMatching(/^[a-f0-9]{64}$/) },
+              }),
+            },
+      ]);
+    }
+  }
+});
+
+test("google standalone stopped write whose settlement's commit reports a failure after it landed keeps its own answer when the read-back finds it, and adds that its record is missing when the read-back fails too (#5604 item 45)", async () => {
+  const commit = failLedgerCommitAmbiguously();
+  // A modify stopped at Google's refusal of its second call: its narrowing to the first commits, confirmed.
+  for (const readBack of ["read", "unreadable"] as const) {
+    const s = await standalone(ALLOW, (called) => {
+      if (called === "update_message_labels") commit.arm("confirmed", readBack);
+    });
+    s.mailbox.script(`update_message_labels ${LOOM}`, { status: 403 });
+    const stopped = await s.run("modify", HALL, LOOM, "--remove", "INBOX");
+    commit.off();
+    expect(
+      [stopped, commit.failed(), s.inverses().map((row) => row.state)],
+      `CLI_AMBIGUOUS_COMMIT_PARTIAL ${readBack}`,
+    ).toEqual([
+      {
+        code: 1,
+        json: {
+          ok: false,
+          operation: "gmail.modify",
+          error:
+            readBack === "read"
+              ? { code: "forbidden", reason: "http_403", message: "Google refused access." }
+              : {
+                  code: "unavailable",
+                  reason: "recording_unavailable",
+                  message:
+                    "Gmail made part of this change, but its undo record could not be kept in the ledger. The partial result lists what changed.",
+                },
+          partial: {
+            changed_message_ids: [HALL],
+            unchanged_message_ids: [LOOM],
+            unknown_message_ids: [],
+          },
+        },
+      },
+      1,
+      ["confirmed"],
+    ]);
+  }
+  // A draft create whose own read-back at Google fails: its unknown record, with the id Google answered with, commits.
+  for (const readBack of ["read", "unreadable"] as const) {
+    const d = await standalone(ALLOW, (called) => {
+      if (called === "create_draft") commit.arm("unknown", readBack);
+    });
+    d.mailbox.script("get_draft", { result: { isError: true } });
+    const unverified = await d.run(
+      "draft",
+      "create",
+      "--to",
+      "penelope@example.com",
+      "--subject",
+      "Ithaca",
+      "--body",
+      "The ship is ready.",
+    );
+    commit.off();
+    const id = [...d.mailbox.drafts.keys()][0];
+    expect(
+      [unverified, commit.failed(), d.inverses().map((row) => [row.state, row.inverse.result])],
+      `CLI_AMBIGUOUS_COMMIT_UNKNOWN ${readBack}`,
+    ).toEqual([
+      {
+        code: 1,
+        json: {
+          ok: false,
+          operation: "gmail.draft.save",
+          error: {
+            code: "outcome_unknown",
+            reason: "write_unconfirmed",
+            message:
+              readBack === "read"
+                ? "The write may have happened; check before trying again."
+                : "The write may have happened; check before trying again. Its record could not be kept in the ledger, so it has no undo.",
+          },
+          draft_id: id,
+        },
+      },
+      1,
+      [["unknown", { id, verified: false }]],
+    ]);
+  }
+});

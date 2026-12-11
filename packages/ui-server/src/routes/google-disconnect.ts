@@ -7,9 +7,10 @@
  * `requireJson`); the POST's body is read after it. Not every Google route
  * checks its owner first: the Gmail body route validates its ids before it
  * checks the chat's owner (`createGoogleDetailRoutes`, `./google-details.ts`).
- * Every answer from the owner check on is `private, no-store`.
+ * Every answer either route gives is `private, no-store`, the 415 included
+ * (#5604 item 52): the header is set before `requireJson` can answer.
  */
-import { Hono, type Context } from "hono";
+import { Hono, type Context, type MiddlewareHandler } from "hono";
 import type { AppEnv } from "../app-env.js";
 import type { GoogleDisconnect, GoogleDisconnectRefusal } from "../google/disconnect.js";
 import { readJsonBody } from "../middleware/body-limit.js";
@@ -45,9 +46,13 @@ export function createGoogleDisconnectRoutes(deps: {
 }): Hono<AppEnv> {
   const routes = new Hono<AppEnv>();
   const path = "/google/disconnect";
+  /** Every answer is private, a refusal before the owner check included: set first, so `requireJson`'s 415 carries it. */
+  const noStore: MiddlewareHandler<AppEnv> = async (c, next) => {
+    c.header("Cache-Control", "private, no-store");
+    await next();
+  };
   /** The Google owner, or the refusal: no middleware, so the guard stays with the two handlers. */
   const owner = (c: Context<AppEnv>): { id: string } | Response => {
-    c.header("Cache-Control", "private, no-store");
     const principal = c.get("principal");
     if (!principal) return c.json({ error: "Authentication required.", authRequired: true }, 401);
     if (!deps.authorized(principal.id))
@@ -62,7 +67,7 @@ export function createGoogleDisconnectRoutes(deps: {
       },
       503,
     );
-  routes.get(path, async (c) => {
+  routes.get(path, noStore, async (c) => {
     const principal = owner(c);
     if (principal instanceof Response) return principal;
     let preview;
@@ -76,7 +81,7 @@ export function createGoogleDisconnectRoutes(deps: {
       return c.json({ error: "Google disconnect requires owner access." }, 403);
     return c.json(preview);
   });
-  routes.post(path, requireJson(), async (c) => {
+  routes.post(path, noStore, requireJson(), async (c) => {
     const principal = owner(c);
     if (principal instanceof Response) return principal;
     const raw = await readJsonBody(c).catch(() => null);
