@@ -47,7 +47,7 @@ afterEach(async () => {
 
 type Frame = ServerMessage & Record<string, unknown>;
 
-async function fixture() {
+async function fixture(options: { followUp?: AgentBackend["followUp"] } = {}) {
   const db = createUiDb(":memory:");
   const ship = createPrincipal(db, {
     authMethod: "password",
@@ -67,6 +67,8 @@ async function fixture() {
   });
   const penelope = resolveAmbientPrincipal(db, "proxy", "penelope", "Penelope");
   const bridges: BackendBridge[] = [];
+  /** Ends each started turn, in start order, as its backend would on its own. */
+  const finishers: (() => void)[] = [];
   const backend: AgentBackend = {
     id: "fake",
     capabilities: {
@@ -77,15 +79,17 @@ async function fixture() {
       askUser: true,
       costReporting: false,
       concurrentSessions: true,
-      followUp: false,
+      followUp: options.followUp !== undefined,
     },
+    ...(options.followUp ? { followUp: options.followUp } : {}),
     listProfiles: () => [{ id: "default", label: "Default" }],
     async startTurn({ bridge, signal }: StartTurnRequest) {
       bridge.emit({ type: "session_info", sessionId: SESSION, isNew: true, providerId: "default" });
       bridges.push(bridge);
-      await new Promise<void>((resolve) =>
-        signal.addEventListener("abort", () => resolve(), { once: true }),
-      );
+      await new Promise<void>((resolve) => {
+        signal.addEventListener("abort", () => resolve(), { once: true });
+        finishers.push(resolve);
+      });
     },
     async listSessions() {
       return [];
@@ -162,7 +166,7 @@ async function fixture() {
     observer("voyage", { changedPaths, observedBytes: 0, workspacePaths: 0, partial: false });
     periodic.after(true);
   };
-  return { db, host, bridges, ship, home, mentor, penelope, device, observe };
+  return { db, host, bridges, finishers, ship, home, mentor, penelope, device, observe };
 }
 
 type Device = Awaited<ReturnType<Awaited<ReturnType<typeof fixture>>["device"]>>;
@@ -780,4 +784,44 @@ test("a request only the turn's account can answer is refused, or drained, when 
     "client is connected",
   );
   expect(penelope.of("mask_request"), "FOREIGN_RECEIVES_NO_MASK_REQUEST").toEqual([]);
+});
+
+test("a follow-up whose delivery fails after a later turn took its slot reports on the turn it joined (#4594 review F5)", async () => {
+  const deliveries: ((error: Error) => void)[] = [];
+  const f = await fixture({
+    followUp: () => new Promise<void>((_, reject) => deliveries.push(reject)),
+  });
+  const ship = await f.device(f.ship),
+    home = await f.device(f.home),
+    penelope = await f.device(f.penelope);
+  const { bridge, turnId } = await startVoyage(f, ship);
+  // Delivered live into the running turn (a request id would queue it), and never settled while the slot waits.
+  ship.send({ type: "chat_message", text: "Bind me to the mast", sessionId: SESSION });
+  await until(() => deliveries.length === 1, "the live follow-up");
+  // The turn holds its result: a message sent now waits for the next turn, which takes the slot.
+  bridge.emit({ type: "result", sessionId: SESSION, durationMs: 1, numTurns: 1, isError: false });
+  home.send({ type: "chat_message", text: "Row for home", sessionId: SESSION, requestId: "oars" });
+  await home.flush();
+  f.finishers[0]!();
+  // The slot waits out FOLLOW_UP_SETTLE_MS for the delivery, then starts the queued turn.
+  await until(() => f.bridges.length === 2, "the next turn", 20_000);
+  const nextTurnId = home.of("session_info").at(-1)!.turnId;
+  expect(nextTurnId, "THE_NEXT_TURN_IS_ANOTHER").not.toBe(turnId);
+  deliveries[0]!(new Error("The mast will not hold"));
+  const failures = (device: Device) =>
+    device.of("error").filter((frame) => frame.code === "FOLLOWUP_FAILED");
+  await until(
+    () => failures(ship).length > 0,
+    () => JSON.stringify(ship.of("error")),
+  );
+  for (const device of [ship, home, penelope]) await device.flush();
+  for (const [label, device] of [
+    ["SHIP", ship],
+    ["HOME", home],
+  ] as const)
+    expect(
+      failures(device).map((frame) => frame.turnId),
+      `${label}_RECEIVES_THE_FAILURE_ON_THE_TURN_IT_JOINED`,
+    ).toEqual([turnId]);
+  expect(failures(penelope), "ANOTHER_ACCOUNT_RECEIVES_NO_FAILURE").toEqual([]);
 });

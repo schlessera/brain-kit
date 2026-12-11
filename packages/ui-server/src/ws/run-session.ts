@@ -566,6 +566,10 @@ export async function handleChatMessage(
       // Never carries attachments: they need a draftRef, which never joins natively.
       const prompt = withLocalContext(withChatFiles(text, files, attachmentFiles), exchanges);
       const deliveries = (runningTurn.deliveries ??= new Set());
+      // The turn this follow-up joins: a later queued turn can take over the slot (and its principal) before a
+      // delivery that outlives FOLLOW_UP_SETTLE_MS fails, and its failure is still this turn's (#4594 review F5).
+      const joinedPrincipal = runningTurn.principalId,
+        joinedTurnId = runningTurn.turnId;
       const delivery: Promise<void> = (async () => {
         const releaseFollowUp = authorization.retain();
         try {
@@ -607,8 +611,12 @@ export async function handleChatMessage(
               });
           host.reportTurnFailed("FOLLOWUP_FAILED", runningTurn, googleChat ? undefined : message);
           host.sendToTurnAudience(
-            runningTurn.principalId,
-            withTurnScope({ type: "error", code: "FOLLOWUP_FAILED", message }, runningTurn),
+            joinedPrincipal,
+            withTurnScope(
+              { type: "error", code: "FOLLOWUP_FAILED", message },
+              runningTurn,
+              joinedTurnId,
+            ),
           );
         } finally {
           releaseFollowUp();

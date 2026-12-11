@@ -357,10 +357,13 @@ ask, location and mask requests and their `tool_resolution`, its
 logins are one account; a proxy user, an agent login and a system principal
 are each their own. A turn whose account the host cannot read reaches its own
 login only, and one whose principal nobody recorded reaches no connection.
-Re-delivery follows the same rule: a socket's open, its `client_hello`,
-`session_resume` and `approval_resend` send again only the cards, questions,
-withheld marks and follow-up queues of its own account's turns, and a socket
+Re-delivery follows the same rule: a socket's open, its `client_hello` and
+`approval_resend` send again only the cards, questions, withheld marks and
+follow-up queues of its own account's turns, `session_resume` sends again only
+the pending cards and questions of its own account's turns, and a socket
 opened while another account's turn runs is not given that turn's snapshot.
+The rest of a `session_resume` replay (history, queue, withheld marks read
+from the chat's audit) is not yet limited to the session's account (#5931).
 An answer from outside the turn's account (`tool_approval`, `tool_denial`,
 the four ask answers, `ask_user_cancel`, `ask_answer_status`,
 `location_response`, `location_error`, `mask_response`, `mask_error`,
