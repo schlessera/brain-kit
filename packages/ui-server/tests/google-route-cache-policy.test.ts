@@ -22,8 +22,9 @@ async function googleRoutes(): Promise<Array<{ file: string; method: string; pat
     const module = (await import(join(dir, file))) as Record<string, unknown>;
     for (const [name, factory] of Object.entries(module)) {
       if (!/^createGoogle\w*Routes$/.test(name) || typeof factory !== "function") continue;
-      // Registering a route reads none of its dependencies.
-      const app = (factory as (deps: never) => Hono<AppEnv>)({} as never);
+      // Registering a route reads none of its dependencies, except that the training confirmation's `confirm` is
+      // mounted only with its checks (`voice`), as `createApp` gives them: present, so every route registers.
+      const app = (factory as (deps: never) => Hono<AppEnv>)({ voice: {} } as never);
       // A route's middleware (`ALL`) and each of its handlers are entries of their own: one request per route.
       for (const route of app.routes) {
         if (route.method === "ALL") continue;
@@ -52,6 +53,14 @@ describe("Google routes stay private through the app's own refusals (#5604 item 
 
   test("another site's request and an unauthenticated one each get private, no-store on every Google route", async () => {
     const routes = await googleRoutes();
+    // The route mounted only with its checks is among them.
+    expect(
+      routes.some(
+        (route) =>
+          route.method === "POST" && route.path === "/api/google/training-confirmations/confirm",
+      ),
+      "GOOGLE_CONDITIONAL_ROUTE_FOUND",
+    ).toBe(true);
     // Every factory registers routes: the route families all take part.
     expect([...new Set(routes.map((route) => route.file))], "GOOGLE_ROUTE_FAMILIES_FOUND").toEqual([
       "google-approvals.ts",

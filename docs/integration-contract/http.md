@@ -2014,8 +2014,9 @@ measurement and does not reconstruct formatting that Fetch does not expose.
 Every answer under `/api/google/` and `/api/sessions/:id/google/` carries
 `Cache-Control: private, no-store`, a refusal the app gives before any route
 runs included: the origin policy's 403 to another site's request and the
-authentication guard's refusal (401, or 403 on a `tailscale` host). Each Google
-route sets the header on its own answers too. The sections below name their
+authentication guard's refusal (401, or 403 on a `tailscale` host), and the
+503 a host gives while it shuts down. Each Google route sets the header on its
+own answers too. The sections below name their
 routes' own refusals.
 
 ## Google read grants (additive, #4207)

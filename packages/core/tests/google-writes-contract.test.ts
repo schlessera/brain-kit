@@ -1967,8 +1967,9 @@ test("google standalone stopped write whose settlement's commit reports a failur
               : {
                   code: "unavailable",
                   reason: "recording_unavailable",
+                  // The ledger holds the confirmed record its read-back could not see: its state is unknown, never lost.
                   message:
-                    "Gmail made part of this change, but its undo record could not be kept in the ledger. The partial result lists what changed.",
+                    "Gmail made part of this change, but the state of its undo record is unknown: the ledger may hold it. The partial result lists what changed.",
                 },
           partial: {
             changed_message_ids: [HALL],

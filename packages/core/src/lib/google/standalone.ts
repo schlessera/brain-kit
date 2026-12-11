@@ -323,6 +323,8 @@ const UNRECORDED_NOOP =
 const UNREAD_CHANGE =
   "Gmail made this change, but the state of its undo record is unknown: the ledger may hold it. Do not repeat it.";
 const UNREAD_STOP = "The state of its record is unknown: the ledger may hold it.";
+const UNREAD_PART =
+  "Gmail made part of this change, but the state of its undo record is unknown: the ledger may hold it. The partial result lists what changed.";
 const UNREAD_NOOP =
   "No message needed this change, so nothing was sent, but the state of its record is unknown: the ledger may hold it.";
 
@@ -331,14 +333,16 @@ const UNREAD_NOOP =
  * next call then failed definitely is answered as the change whose undo
  * record is missing. Otherwise the write keeps its own answer, its
  * uncertainty included, and adds that the record is missing; a change is
- * claimed only where one was confirmed.
+ * claimed only where one was confirmed. When the record could not be read
+ * back (`unread`), its state is unknown rather than missing (#5604 item 60).
  */
-function unsettled(error: GoogleError, changed: number): GoogleError {
+function unsettled(error: GoogleError, changed: number, unread = false): GoogleError {
+  const part = unread ? UNREAD_PART : UNRECORDED_PART;
   if (changed > 0 && error.code !== "outcome_unknown")
-    return failure("unavailable", "recording_unavailable", UNRECORDED_PART);
+    return failure("unavailable", "recording_unavailable", part);
   return {
     ...error,
-    message: `${error.message} ${changed > 0 ? UNRECORDED_PART : UNRECORDED_STOP}`,
+    message: `${error.message} ${changed > 0 ? part : unread ? UNREAD_STOP : UNRECORDED_STOP}`,
   };
 }
 
@@ -885,7 +889,8 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
           try {
             ledger.settleStandalone(id, narrowed, undefined, result.partial.inverse);
           } catch {
-            if (!committed(narrowed)) {
+            const kept = committed(narrowed);
+            if (!kept) {
               // Not confirmed, so unknown, but with exactly what the modify earned and its own unknown set: the record
               // of every change Google confirmed survives, and no message never sent reads unknown (#5604 B item 3).
               if (result.partial.inverse)
@@ -895,7 +900,10 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
                   /* Left prepared: the next run settles it, never executable. */
                 }
               return {
-                ...refused(operation, unsettled(error, partial.changed_message_ids.length)),
+                ...refused(
+                  operation,
+                  unsettled(error, partial.changed_message_ids.length, kept === null),
+                ),
                 partial,
               } as GoogleEnvelope;
             }

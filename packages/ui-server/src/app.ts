@@ -3352,7 +3352,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
           {
             status: 503,
             headers: {
-              "Cache-Control": "no-store",
+              // Private too: a Google route's answers are all `private, no-store` (#5604 item 59).
+              "Cache-Control": "private, no-store",
               "X-Frame-Options": "DENY",
               "Content-Security-Policy": "frame-ancestors 'none'",
             },
