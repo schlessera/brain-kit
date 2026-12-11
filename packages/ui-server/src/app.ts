@@ -9,6 +9,7 @@ import { credentialedIndexRefresh } from "./brain/credentialed-index-refresh.js"
 import { indexFailureLog } from "./brain/index-failure.js";
 import {
   recordMaintenanceReceipt,
+  recordNativeStageDeletion,
   startupReleaseFailure,
 } from "./brain/host-maintenance-receipts.js";
 import {
@@ -68,6 +69,7 @@ import {
   onUnqualifiedLaunch,
   prepareNativeWorkerStartupView,
   processCleanupReconciler,
+  setNativeStageDeletionSink,
   unqualifiedLaunches,
   type WorkerPrivateStateEvent,
 } from "@schlessera/brain-host-runtime/internal";
@@ -1354,6 +1356,10 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
           ).catch(() => {});
         }
       }),
+    );
+    // Its native stages' retried deletions reach the owner the same way (#5612 item 90).
+    setNativeStageDeletionSink(nativeManager, (notice) =>
+      recordNativeStageDeletion(activity.store, settingsWrites, notice),
     );
     const governedTurns = createGovernedTurns({
       nativeManager,

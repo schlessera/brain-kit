@@ -544,6 +544,49 @@ function processStart(pid: number) {
     .text()
     .then((t) => parseProcStat(t).start);
 }
+/** What a native stage keeps until its deletion succeeds (#5612 item 84). */
+const STAGE_KEEPS = ["native_stage", "output_staging", "checkpoint_reference"] as const;
+/**
+ * One record of a native stage's retained deletion, for its app (#5612 item
+ * 90): a failed attempt (`retrying`), or the attempt that deleted the stage
+ * after a recorded failure (`resolved`). It names the stage, the checkpoint it
+ * was prepared on, the failure's class and code, each only where the host
+ * knows it (`cleanupFailureCause`), and what the stage keeps; never the
+ * failure's message or a path.
+ */
+export interface NativeStageDeletionNotice {
+  readonly state: "retrying" | "resolved";
+  /** The stage's id, a random UUID the host chose. */
+  readonly stage: string;
+  /** The id of the checkpoint the stage was prepared on. */
+  readonly checkpointId: string;
+  /** The retained deletion's attempt this records, from 1. */
+  readonly attempt: number;
+  /** When the attempt ended, in epoch milliseconds. */
+  readonly at: number;
+  readonly durationMs: number;
+  /** For `retrying`: the failure's class, or `unknown`. */
+  readonly errorClass?: string;
+  /** For `retrying`: the failure's code, where it is one the host knows. */
+  readonly errorCode?: string;
+  readonly keeps: readonly (typeof STAGE_KEEPS)[number][];
+  /** The output-staging capacity its reservation keeps. */
+  readonly outputStagingBytes: number;
+}
+/** Records a notice where the app's owner reads it; a rejection is a write that failed. */
+export type NativeStageDeletionSink = (notice: NativeStageDeletionNotice) => void | Promise<void>;
+const stageDeletionSinks = new WeakMap<object, NativeStageDeletionSink>();
+/**
+ * Where the retained deletions of the stages `manager` acquired are recorded
+ * (#5612 item 90), set once per native manager by the app that owns it, as
+ * its startup checkpoint releases are. With none set (an embedder, a test, a
+ * CLI path), the host's log line is the only record.
+ */
+export function setNativeStageDeletionSink(manager: object, sink: NativeStageDeletionSink): void {
+  if (stageDeletionSinks.has(manager))
+    throw new Error("Native stage deletion sink already initialized");
+  stageDeletionSinks.set(manager, sink);
+}
 /** Acquisition completes before any synchronous SDK spawn callback. No copy/userxattr fallback. */
 export async function prepareNativeWorkerOutput(
   brain: string,
@@ -639,43 +682,119 @@ export async function prepareNativeWorkerOutput(
    * cause of a failed attempt is recorded once through the host's cleanup
    * recorder, by its class and code only, since its message can name the
    * brain's paths, and again after a write of it that failed; a recovery
-   * after a recorded failure is recorded once.
+   * after a recorded failure is recorded once. The same records, with the
+   * stage's checkpoint, go to the sink its manager's app set
+   * (`setNativeStageDeletionSink`), each independently of the log line: a
+   * write the sink refuses is logged once on the host, never breaks the
+   * retries, and is written again at that cause's next failure.
    */
   let deletionOwned = false;
   const retainDeletion = () => {
     if (deletionOwned) return;
     deletionOwned = true;
+    const outputStagingBytes = reservation?.outputStagingBytes ?? 0;
     const record = hostCleanupRecorder({
       site: "native_stage",
       stage: id,
-      keeps: ["native_stage", "output_staging", "checkpoint_reference"],
-      outputStagingBytes: reservation?.outputStagingBytes ?? 0,
+      keeps: STAGE_KEEPS,
+      outputStagingBytes,
     });
-    const causes = new Set<string>();
-    let recovered = false;
+    /** Hands a notice to the app's sink; answers whether one took it. `refused` runs if its write fails. */
+    const persist = (
+      notice: Pick<
+        NativeStageDeletionNotice,
+        "state" | "attempt" | "at" | "durationMs" | "errorClass" | "errorCode"
+      >,
+      refused?: () => void,
+    ): boolean => {
+      const sink = stageDeletionSinks.get(native.manager);
+      if (!sink) return false;
+      let writing: Promise<void>;
+      try {
+        writing = Promise.resolve(
+          sink({
+            ...notice,
+            stage: id,
+            checkpointId: native.checkpoint.id,
+            keeps: STAGE_KEEPS,
+            outputStagingBytes,
+          }),
+        );
+      } catch (error) {
+        writing = Promise.reject(error);
+      }
+      void writing.catch((error: unknown) => {
+        refused?.();
+        try {
+          process.stderr.write(
+            JSON.stringify({
+              kind: "worker_cleanup_unrecorded",
+              site: "native_stage",
+              stage: id,
+              state: notice.state,
+              ...cleanupFailureCause(error),
+            }) + "\n",
+          );
+        } catch {
+          /* Diagnostics cannot strand cleanup. */
+        }
+      });
+      return true;
+    };
+    // Causes whose host log line was written, and causes a sink took whose write has not failed.
+    const causes = new Set<string>(),
+      persisted = new Set<string>();
+    let recovered = false,
+      persistedRecovery = false,
+      attempts = 0;
     processCleanupReconciler().retain(
       {
         // It charges neither allowance: what it keeps is the stage's own.
         bytes: 0,
         turnTempBytes: 0,
         async close(stopped) {
+          const attempt = ++attempts,
+            started = performance.now();
           try {
             await deleteStage(stopped);
           } catch (error) {
             const cause = cleanupFailureCause(error),
               named = `${cause.errorClass}${cause.errorCode ? ` ${cause.errorCode}` : ""}`;
             // Once stopped, nothing is recorded: the reconciler drops the result unread.
-            if (
-              !stopped?.aborted &&
-              !causes.has(named) &&
-              record({ state: "retrying", bytes: 0, turnTempBytes: 0, ...cause })
-            )
-              causes.add(named);
+            if (!stopped?.aborted) {
+              if (
+                !causes.has(named) &&
+                record({ state: "retrying", bytes: 0, turnTempBytes: 0, ...cause })
+              )
+                causes.add(named);
+              if (
+                !persisted.has(named) &&
+                persist(
+                  {
+                    state: "retrying",
+                    attempt,
+                    at: Date.now(),
+                    durationMs: performance.now() - started,
+                    ...cause,
+                  },
+                  () => persisted.delete(named),
+                )
+              )
+                persisted.add(named);
+            }
             // The reconciler logs a long refusal with its error: never the original's message.
             throw new Error(`Native stage ${id} is not deleted yet (${named}).`);
           }
-          if (!stopped?.aborted && causes.size && !recovered)
+          if (stopped?.aborted) return;
+          if (causes.size && !recovered)
             recovered = record({ state: "resolved", bytes: 0, turnTempBytes: 0 });
+          if (persisted.size && !persistedRecovery)
+            persistedRecovery = persist({
+              state: "resolved",
+              attempt,
+              at: Date.now(),
+              durationMs: performance.now() - started,
+            });
         },
         release() {},
       },

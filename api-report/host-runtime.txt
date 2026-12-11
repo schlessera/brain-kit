@@ -63,6 +63,8 @@ export "./internal" (./src/internal.ts)
   type NativePoolCheckpoint
   type NativePoolRecord
   type NativePoolStatus
+  type NativeStageDeletionNotice
+  type NativeStageDeletionSink
   type NativeTurnTree
   OUTWARD_VOICE_REFUSAL
   type ObservedWorkerFile
@@ -220,6 +222,7 @@ export "./internal" (./src/internal.ts)
   runMaintenanceWorker
   runMaintenanceWorkerSync
   securePrivateSocket
+  setNativeStageDeletionSink
   startEgressProxy
   startInferenceRelay
   startProviderRelay

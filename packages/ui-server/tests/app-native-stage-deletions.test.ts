@@ -7,12 +7,32 @@
  * entries, a pending retry and a close in flight alike, and leaves the other
  * app's entry retrying until it confirms. `live-view-barrier-hold.test.ts`
  * proves a real native stage's entry is keyed by its manager and fenced.
+ *
+ * Its durable-cause half (part P2): the app records that entry's failures and
+ * recovery where its owner reads them (`recordNativeStageDeletion`,
+ * `packages/ui-server/src/brain/host-maintenance-receipts.ts`), through the
+ * sink it sets for its native manager.
  */
 import { expect, spyOn, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import * as fs from "node:fs";
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import * as internal from "@schlessera/brain-host-runtime/internal";
+import { NativeBrainManagerError } from "@schlessera/brain-host-runtime/internal";
+import type { ActivityRunDetail } from "@schlessera/brain-ui-sdk/protocol";
+import * as reconcilers from "../../host-runtime/src/server/cleanup-reconciler.js";
+import * as startupViews from "../../host-runtime/src/server/worker-startup-view.js";
+import * as nativeOutputs from "../../host-runtime/src/server/worker-native-output.js";
 import { until } from "../../../tests/helpers/until";
 import { createApp } from "../src/app.js";
 import * as leases from "../src/brain/native-brain-leases.js";
@@ -20,6 +40,9 @@ import { testServerConfig } from "./helpers/test-config.js";
 import { createStaticBackendRegistry } from "../src/agent/backend.js";
 import { createRecordingObservability } from "../src/observability/index.js";
 import { createNativeAppFixture } from "./helpers/native-app-fixture.js";
+import { createUiDb } from "../src/db/client.js";
+import { createActivityStore } from "../src/activity/store.js";
+import { recordNativeStageDeletion } from "../src/brain/host-maintenance-receipts.js";
 import { makeFakeBackend } from "./helpers/fake-backend.js";
 
 function fixture(name: string) {
@@ -163,5 +186,337 @@ test("disposing one of two apps in one process stops its native stages' retried 
       await ithaca.close();
       await sparta.close();
     }
+  }
+});
+
+/** Where a manager's failure may name the brain: no record the owner reads may carry it. */
+const BRAIN_PLACE = "/srv/ithaca/brain";
+// The real acquisitions, taken before an app fixture stands in for them at turn admission.
+const { prepareNativeWorkerStartupView } = startupViews;
+const { prepareNativeWorkerOutput, bindPreparedWorkerOutputExit } = nativeOutputs;
+
+/**
+ * A real native stage on the app's own native manager, as a turn's prepared
+ * output is: the copied fixture qualifies no stage, so the manager's
+ * checkpoint and stage operations for this stage alone are answered by
+ * copies, and its stage deletion fails as `fail` says for each attempt
+ * (1-based). Every other call goes to the manager's own operation.
+ */
+async function stageOnTheAppsManager(
+  manager: Record<string, unknown>,
+  brainPath: string,
+  fail: (attempt: number) => Error | undefined,
+) {
+  const brain = realpathSync(brainPath),
+    root = dirname(brain);
+  const own = {
+    checkpoint: manager.checkpoint as (id: string, signal?: AbortSignal) => Promise<unknown>,
+    release: manager.release as (id: string, signal?: AbortSignal) => Promise<unknown>,
+    prepareStage: manager.prepareStage as (...args: unknown[]) => Promise<unknown>,
+    releaseStage: manager.releaseStage as (id: string, signal?: AbortSignal) => Promise<unknown>,
+  };
+  const checkpoints = new Map<string, string>(),
+    stages = new Set<string>();
+  let deletions = 0;
+  const start = readFileSync(`/proc/${process.pid}/stat`, "utf8")
+    .replace(/^.*\) /s, "")
+    .split(" ")[19]!;
+  manager.checkpoint = async (id: string) => {
+    const path = join(root, ".brain-native", "checkpoints", id);
+    cpSync(brain, path, { recursive: true });
+    checkpoints.set(id, path);
+    return {
+      id,
+      path,
+      uuid: "a".repeat(32),
+      sourceUuid: "b".repeat(32),
+      fsid: "11111111-1111-4111-8111-111111111790",
+      rootId: "257",
+      transaction: "1",
+      readOnly: true as const,
+    };
+  };
+  manager.release = async (id: string, signal?: AbortSignal) => {
+    const path = checkpoints.get(id);
+    if (!path) return own.release.call(manager, id, signal);
+    rmSync(path, { recursive: true, force: true });
+    return { id, state: "deleted" as const };
+  };
+  manager.prepareStage = async (id: string, checkpointId: string, allowanceBytes: number) => {
+    const path = join(root, ".brain-native", "stages", id);
+    cpSync(checkpoints.get(checkpointId)!, join(path, "merged"), { recursive: true });
+    stages.add(id);
+    const info = statSync(path, { bigint: true });
+    return {
+      id,
+      path,
+      checkpointId,
+      checkpointUuid: "a".repeat(32),
+      sourceUuid: "b".repeat(32),
+      allowanceBytes,
+      namespacePid: process.pid,
+      namespaceStart: start,
+      appUid: process.getuid!(),
+      appGid: process.getgid!(),
+      rootDevice: String(info.dev),
+      rootInode: String(info.ino),
+    };
+  };
+  manager.releaseStage = async (id: string, signal?: AbortSignal) => {
+    if (!stages.has(id)) return own.releaseStage.call(manager, id, signal);
+    const failure = fail(++deletions);
+    if (failure) throw failure;
+    rmSync(join(root, ".brain-native", "stages", id), { recursive: true, force: true });
+    stages.delete(id);
+    return { id, state: "deleted" as const };
+  };
+  const restore = () => Object.assign(manager, own);
+  // The copies stand on a filesystem the host takes for the managed Btrfs volume.
+  const actualStat = fs.statfsSync,
+    stat = spyOn(fs, "statfsSync").mockImplementation(((...args: unknown[]) => {
+      const value = Reflect.apply(actualStat, fs, args) as fs.StatsFs;
+      return { ...value, type: 0x9123683e };
+    }) as typeof fs.statfsSync);
+  try {
+    const view = await prepareNativeWorkerStartupView(brain, manager as never);
+    const output = await prepareNativeWorkerOutput(brain, { startupView: view });
+    await view.cleanup();
+    return {
+      output,
+      stageId: [...stages][0]!,
+      checkpointId: [...checkpoints.keys()][0]!,
+      deletions: () => deletions,
+      retained: () => ({
+        stages: stages.size,
+        checkpoints: readdirSync(join(root, ".brain-native", "checkpoints")).length,
+      }),
+      restore,
+    };
+  } catch (error) {
+    restore();
+    throw error;
+  } finally {
+    stat.mockRestore();
+  }
+}
+
+/**
+ * #5612 item 90, its durable-cause half (part P2): a native stage's retried
+ * deletion reaches the owner as a startup checkpoint release does. Through
+ * the app's own wiring, its failure becomes `journal.cleanup.lastFailure`,
+ * which authenticated status reads as `journalCleanup.lastFailure`, and a
+ * `native_stage_deletion` maintenance receipt in the stage's own Activity
+ * run; the deletion that then succeeds is a second receipt, and leaves the
+ * historical failure in place. Neither record carries the failure's message
+ * or a path. The host's log line stays as well.
+ */
+test("a native stage's failed retained deletion and its recovery reach authenticated status and the stage's Activity run through the app's wiring (#5612 item 90)", async () => {
+  const retries: Array<() => void> = [];
+  const reconciler = internal.createCleanupReconciler({
+    schedule: (run) => {
+      retries.push(run);
+      return () => {};
+    },
+    log() {},
+  });
+  const managers: Array<Record<string, unknown>> = [];
+  const create = leases.createNativeBrainLeaseManager;
+  const lines: string[] = [];
+  const spies = [
+    spyOn(reconcilers, "processCleanupReconciler").mockReturnValue(reconciler),
+    spyOn(leases, "createNativeBrainLeaseManager").mockImplementation(async (...args) => {
+      const owner = await create(...args);
+      managers.push(owner.client as unknown as Record<string, unknown>);
+      return owner;
+    }),
+  ];
+  const ithaca = fixture("ithaca");
+  let app: Awaited<ReturnType<typeof createApp>> | undefined,
+    stage: Awaited<ReturnType<typeof stageOnTheAppsManager>> | undefined,
+    stderr: ReturnType<typeof spyOn> | undefined;
+  const status = async () =>
+    (
+      (await (await app!.fetch(new Request("http://localhost/api/status"))).json()) as {
+        journalCleanup: { lastFailure: Record<string, unknown> | null };
+      }
+    ).journalCleanup.lastFailure;
+  /** What the write worker has committed, read without waiting on a route. */
+  const committed = (sql: string, ...args: string[]) =>
+    (app!.db.query(sql).get(...args) as { n: number }).n;
+  const receipts = async (run: string) => {
+    const response = await app!.fetch(
+      new Request(`http://localhost/api/activity/runs/${encodeURIComponent(run)}`),
+    );
+    if (response.status !== 200) return [];
+    const detail = (await response.json()) as ActivityRunDetail;
+    return (detail.events ?? [])
+      .filter((event) => event.eventType === "native_stage_deletion")
+      .map((event) => event.payload as Record<string, unknown>);
+  };
+  try {
+    app = await createApp(ithaca.options);
+    // The journal's first idle pass is done before the manager answers for the stage.
+    await app.wsHost.journal!.ready;
+    await app.wsHost.journal!.idle();
+    expect(await status(), "NO_CLEANUP_FAILURE_BEFORE_THE_STAGE_CONTROL").toBeNull();
+    stage = await stageOnTheAppsManager(managers[0]!, ithaca.options.config.brainPath, (attempt) =>
+      attempt === 1
+        ? new NativeBrainManagerError(
+            "unavailable",
+            `Ithaca's stage store at ${BRAIN_PLACE} is busy`,
+          )
+        : undefined,
+    );
+    const { output, stageId, checkpointId } = stage;
+    // The worker's end is unknown: the owner's deletion is refused, then handed over once it is confirmed.
+    let confirmed = false;
+    const end = Promise.withResolvers<void>(),
+      exited = Promise.reject(
+        Object.assign(new Error("Ithaca's worker end is unknown"), { cleanupUnconfirmed: true }),
+      );
+    exited.catch(() => {});
+    bindPreparedWorkerOutputExit(output, exited, {
+      confirmed: () => confirmed,
+      whenConfirmed: end.promise,
+    });
+    expect(
+      await output.cleanup().then(
+        () => "deleted",
+        () => "refused",
+      ),
+      "UNKNOWN_END_REFUSES_THE_DELETION_CONTROL",
+    ).toBe("refused");
+    stderr = spyOn(process.stderr, "write").mockImplementation((chunk: unknown) => {
+      lines.push(String(chunk));
+      return true;
+    });
+    confirmed = true;
+    end.resolve();
+    await until(
+      () => stage!.deletions() === 1 && retries.length > 0,
+      "the stage's first retained deletion",
+    );
+    await until(
+      () =>
+        committed(
+          "SELECT count(*) AS n FROM settings WHERE key='journal.cleanup.lastFailure' AND value <> 'null'",
+        ) > 0,
+      "the recorded failure",
+    ).catch(() => {});
+    const failure = await status();
+    expect(failure, "FAILED_STAGE_DELETION_REACHES_JOURNAL_CLEANUP_LAST_FAILURE").toEqual({
+      kind: "native_stage_deletion_retry",
+      scope: "native_stage",
+      checkpointId,
+      at: expect.any(Number),
+      errorClass: "NativeBrainManagerError",
+      cause: "NativeBrainManagerError unavailable",
+      retrying: true,
+      stage: stageId,
+      errorCode: "unavailable",
+      keeps: ["native_stage", "output_staging", "checkpoint_reference"],
+      outputStagingBytes: expect.any(Number),
+    });
+    const run = `native-stage:${stageId}`;
+    const recorded = () =>
+      committed(
+        "SELECT count(*) AS n FROM activity_events e JOIN activity_spans s ON s.span_id=e.span_id WHERE s.run_id=? AND e.event_type='native_stage_deletion'",
+        run,
+      );
+    await until(() => recorded() === 1, "the failure's receipt").catch(() => {});
+    expect(
+      (await receipts(run)).map(({ outcome, stage: named, errorClass, errorCode }) => ({
+        outcome,
+        named,
+        errorClass,
+        errorCode,
+      })),
+      "FAILED_STAGE_DELETION_IS_A_MAINTENANCE_RECEIPT_IN_THE_STAGES_RUN",
+    ).toEqual([
+      {
+        outcome: "retry",
+        named: stageId,
+        errorClass: "NativeBrainManagerError",
+        errorCode: "unavailable",
+      },
+    ]);
+    // The reconciler's retry deletes the stage.
+    for (const retry of retries.splice(0)) retry();
+    await until(() => reconciler.held === 0, "the retried deletion");
+    await until(() => recorded() === 2, "the recovery's receipt").catch(() => {});
+    expect(
+      {
+        ...stage.retained(),
+        deletions: stage.deletions(),
+        outcomes: (await receipts(run)).map(({ outcome }) => outcome),
+      },
+      "RECOVERY_IS_A_SECOND_RECEIPT",
+    ).toEqual({ stages: 0, checkpoints: 0, deletions: 2, outcomes: ["retry", "deleted"] });
+    expect(await status(), "RECOVERY_LEAVES_THE_HISTORICAL_FAILURE").toEqual(failure);
+    expect(
+      JSON.stringify({ failure, receipts: await receipts(run) }).includes(BRAIN_PLACE),
+      "OWNER_RECORDS_NEVER_CARRY_THE_FAILURES_MESSAGE",
+    ).toBe(false);
+    expect(
+      lines
+        .join("")
+        .split("\n")
+        .filter((line) => line.includes('"native_stage"'))
+        .map((line) => (JSON.parse(line) as { state: string }).state),
+      "THE_HOST_LOG_LINE_STAYS",
+    ).toEqual(["retrying", "resolved"]);
+  } finally {
+    try {
+      stderr?.mockRestore();
+      stage?.restore();
+      await app?.close().catch(() => {});
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+      reconciler.close();
+      await ithaca.close();
+    }
+  }
+});
+
+/**
+ * #5612 item 90 (part P2): the app's record of a stage's failure is two
+ * writes, its receipt and `journal.cleanup.lastFailure`. If either fails, the
+ * record rejects, so the host logs the refusal and hands the cause over again
+ * at its next failure; the write that did land stays.
+ */
+test("a native stage's failure record whose settings write fails rejects, keeping the receipt that landed (#5612 item 90)", async () => {
+  const db = createUiDb(":memory:"),
+    store = createActivityStore(db);
+  const notice = {
+    state: "retrying" as const,
+    stage: "a7e1c0de-0d15-4e05-9a1e-17ac0ffee000",
+    checkpointId: "b7e1c0de-0d15-4e05-9a1e-17ac0ffee000",
+    attempt: 1,
+    at: Date.UTC(2026, 6, 12),
+    durationMs: 3,
+    errorClass: "NativeBrainManagerError",
+    errorCode: "unavailable",
+    keeps: ["native_stage", "output_staging", "checkpoint_reference"] as const,
+    outputStagingBytes: 1024,
+  };
+  try {
+    const refusal = await recordNativeStageDeletion(
+      store,
+      { setSetting: () => Promise.reject(new Error("Ithaca's ledger is full")) },
+      notice,
+    ).then(
+      () => undefined,
+      (error: unknown) => (error as Error).message,
+    );
+    expect(refusal, "A_FAILED_SETTINGS_WRITE_REJECTS_THE_RECORD").toBe("Ithaca's ledger is full");
+    expect(
+      store.snapshotRun(`native-stage:${notice.stage}`)?.events.map(({ eventType, payload }) => ({
+        eventType,
+        outcome: (payload as { outcome: string }).outcome,
+      })),
+      "THE_RECEIPT_THAT_LANDED_STAYS",
+    ).toEqual([{ eventType: "native_stage_deletion", outcome: "retry" }]);
+  } finally {
+    db.close();
   }
 });
