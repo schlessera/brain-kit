@@ -36,17 +36,8 @@ test("a hosted app stopped with a refused Google availability write still queued
     state = join(root, "state"),
     path = join(state, "ui.sqlite"),
     home = join(root, "google-home");
-  // The database's directory holds host state: the home is beside it, never in it.
-  mkdirSync(brain);
-  mkdirSync(state);
-  mkdirSync(home, { mode: 0o700 });
-  // A home a worker could read through: the check refuses it.
-  chmodSync(home, 0o755);
-  const native = createNativeAppFixture(brain);
   const names = ["BRAIN_UI_GOOGLE_HOME", "BRAIN_UI_GOOGLE_TOKEN_KEY"] as const;
   const previous = Object.fromEntries(names.map((name) => [name, process.env[name]]));
-  process.env.BRAIN_UI_GOOGLE_HOME = home;
-  process.env.BRAIN_UI_GOOGLE_TOKEN_KEY = KEY;
   /** One statement on the app's database through a connection of the test's own. */
   const onDisk = (sql: string) => {
     const side = new Database(path);
@@ -65,66 +56,6 @@ test("a hosted app stopped with a refused Google availability write still queued
   const refusals: string[] = [];
   const hold: { armed: boolean; release?: () => void } = { armed: false };
   let closedAfter: number | undefined;
-  const openWriter = writeWorker.openSqliteWriter;
-  const writers = spyOn(writeWorker, "openSqliteWriter").mockImplementation((db, options) => {
-    const writer = openWriter(db, options);
-    if (db.filename !== path) return writer;
-    const close = writer.close.bind(writer),
-      channel = writer.channel.bind(writer);
-    writer.close = () => {
-      order.push("writer");
-      return close();
-    };
-    writer.channel = ((...args: Parameters<typeof channel>) => {
-      const opened = channel(...args);
-      const call = opened.call;
-      opened.call = ((name: string, ...rest: unknown[]) => {
-        const row = rest[0] as GovernanceEventRow | undefined;
-        if (name !== "record" || row?.kind !== "google_availability")
-          return (call as (name: string, ...rest: unknown[]) => Promise<unknown>)(name, ...rest);
-        handed.push(JSON.parse(row.payload));
-        const forward = () =>
-          (call as (name: string, ...rest: unknown[]) => Promise<unknown>)(name, ...rest).catch(
-            (error: unknown) => {
-              refusals.push(error instanceof Error ? error.message : String(error));
-              throw error;
-            },
-          );
-        if (!hold.armed) return forward();
-        hold.armed = false;
-        return new Promise((resolve, reject) => {
-          hold.release = () => {
-            hold.release = undefined;
-            forward().then(resolve, reject);
-          };
-        });
-      }) as typeof call;
-      return opened;
-    }) as typeof writer.channel;
-    return writer;
-  });
-  // The app's own record, its writer and database as the app wires them; only its retries are quick.
-  const create = availabilityRecord.createGoogleAvailabilityRecord;
-  const factory = spyOn(availabilityRecord, "createGoogleAvailabilityRecord").mockImplementation(
-    (options) => {
-      const record = create({ ...options, retryMs: 5 });
-      const closeDb = options.db.close.bind(options.db);
-      options.db.close = (...args: Parameters<typeof closeDb>) => {
-        order.push("db");
-        return closeDb(...args);
-      };
-      return {
-        observe: (change) => record.observe(change),
-        close() {
-          record.close();
-          order.push("record");
-          closedAfter = handed.length;
-          // The held retry reaches the write worker only now, while the app is stopping.
-          hold.release?.();
-        },
-      };
-    },
-  );
   const observability = createRecordingObservability();
   const warnings = () =>
     observability.logs
@@ -132,8 +63,81 @@ test("a hosted app stopped with a refused Google availability write still queued
       .map((log) => String(log.body))
       .filter((line) => line.includes("Google availability"));
   const REFUSED = "Google availability (home_mode) could not be kept as a governance event (";
+  // Taken inside the `try` whose `finally` gives them back, so a failure while taking one gives back the rest.
+  let native: ReturnType<typeof createNativeAppFixture> | undefined;
+  let writers: { mockRestore(): void } | undefined;
+  let factory: { mockRestore(): void } | undefined;
   let app: Awaited<ReturnType<typeof createApp>> | undefined;
   try {
+    // The database's directory holds host state: the home is beside it, never in it.
+    mkdirSync(brain);
+    mkdirSync(state);
+    mkdirSync(home, { mode: 0o700 });
+    // A home a worker could read through: the check refuses it.
+    chmodSync(home, 0o755);
+    native = createNativeAppFixture(brain);
+    process.env.BRAIN_UI_GOOGLE_HOME = home;
+    process.env.BRAIN_UI_GOOGLE_TOKEN_KEY = KEY;
+    const openWriter = writeWorker.openSqliteWriter;
+    writers = spyOn(writeWorker, "openSqliteWriter").mockImplementation((db, options) => {
+      const writer = openWriter(db, options);
+      if (db.filename !== path) return writer;
+      const close = writer.close.bind(writer),
+        channel = writer.channel.bind(writer);
+      writer.close = () => {
+        order.push("writer");
+        return close();
+      };
+      writer.channel = ((...args: Parameters<typeof channel>) => {
+        const opened = channel(...args);
+        const call = opened.call;
+        opened.call = ((name: string, ...rest: unknown[]) => {
+          const row = rest[0] as GovernanceEventRow | undefined;
+          if (name !== "record" || row?.kind !== "google_availability")
+            return (call as (name: string, ...rest: unknown[]) => Promise<unknown>)(name, ...rest);
+          handed.push(JSON.parse(row.payload));
+          const forward = () =>
+            (call as (name: string, ...rest: unknown[]) => Promise<unknown>)(name, ...rest).catch(
+              (error: unknown) => {
+                refusals.push(error instanceof Error ? error.message : String(error));
+                throw error;
+              },
+            );
+          if (!hold.armed) return forward();
+          hold.armed = false;
+          return new Promise((resolve, reject) => {
+            hold.release = () => {
+              hold.release = undefined;
+              forward().then(resolve, reject);
+            };
+          });
+        }) as typeof call;
+        return opened;
+      }) as typeof writer.channel;
+      return writer;
+    });
+    // The app's own record, its writer and database as the app wires them; only its retries are quick.
+    const create = availabilityRecord.createGoogleAvailabilityRecord;
+    factory = spyOn(availabilityRecord, "createGoogleAvailabilityRecord").mockImplementation(
+      (options) => {
+        const record = create({ ...options, retryMs: 5 });
+        const closeDb = options.db.close.bind(options.db);
+        options.db.close = (...args: Parameters<typeof closeDb>) => {
+          order.push("db");
+          return closeDb(...args);
+        };
+        return {
+          observe: (change) => record.observe(change),
+          close() {
+            record.close();
+            order.push("record");
+            closedAfter = handed.length;
+            // The held retry reaches the write worker only now, while the app is stopping.
+            hold.release?.();
+          },
+        };
+      },
+    );
     app = await createApp({
       config: { ...testServerConfig({ brain, db: path }), nativeBrain: native.nativeBrain },
       registry: createStaticBackendRegistry([makeFakeBackend({ id: "fake" })]),
@@ -153,6 +157,10 @@ test("a hosted app stopped with a refused Google availability write still queued
       warnings: [expect.stringContaining(REFUSED)],
       refusals: ["the suitors bar the hall"],
     });
+    // SQLite's refusal keeps its class across the write worker (#5612 item 89).
+    expect(warnings()[0], "THE_REFUSAL_WARN_NAMES_THE_SQLITE_CLASS").toContain(
+      `${REFUSED}SQLiteError); the host log above still records it`,
+    );
     // The next retry stays with the writer; the database would take it now.
     hold.armed = true;
     await until(() => hold.release !== undefined, "a retry held at the writer").catch(() => {});
@@ -199,15 +207,22 @@ test("a hosted app stopped with a refused Google availability write still queued
       ),
     ]);
   } finally {
-    hold.release?.();
-    factory.mockRestore();
-    writers.mockRestore();
-    await app?.close().catch(() => {});
-    await native.close();
-    for (const [name, value] of Object.entries(previous)) {
-      if (value === undefined) delete process.env[name];
-      else process.env[name] = value;
+    // Nested, so a step that throws (a rejecting native close) never skips the ones after it.
+    try {
+      try {
+        hold.release?.();
+        factory?.mockRestore();
+        writers?.mockRestore();
+        await app?.close().catch(() => {});
+      } finally {
+        await native?.close();
+      }
+    } finally {
+      for (const [name, value] of Object.entries(previous)) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+      rmSync(root, { recursive: true, force: true });
     }
-    rmSync(root, { recursive: true, force: true });
   }
 });

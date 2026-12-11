@@ -150,12 +150,21 @@ function fixture(mode: "ask" | "allow" = "ask", options: FixtureOptions = {}) {
   const mailbox = ithacaMailbox();
   // Each read is asked on its first request and answered on the one that carries the choice.
   const asked = new Map<string, number>();
-  const respond = (name: string, args: Record<string, unknown>) => {
+  const answerFor = (name: string, args: Record<string, unknown>) => {
     if (!options.approvals || !APPROVED_READS.has(name)) return mailbox.respond(name, args);
     const key = `${name} ${String(args.messageId ?? args.threadId ?? args.draftId)}`,
       n = asked.get(key) ?? 0;
     asked.set(key, n + 1);
     return n % 2 === 0 ? { result: prompt() } : mailbox.respond(name, args);
+  };
+  // A tool's next answer a test holds (`hold`): Google ran the request, and its answer waits until the test lets it go.
+  const holds = new Map<string, Promise<void>>();
+  const respond = (name: string, args: Record<string, unknown>) => {
+    const step = answerFor(name, args),
+      wait = holds.get(name);
+    if (!wait) return step;
+    holds.delete(name);
+    return { ...step, wait };
   };
   const fake = fakeMcp({ respond, onCall: (name) => options.onCall?.(name) });
   cleanup.push(() => {
@@ -256,14 +265,19 @@ function fixture(mode: "ask" | "allow" = "ask", options: FixtureOptions = {}) {
   // Each token names the credential it was issued under, as the token file holds it then (#5563), unless a test withholds it.
   let identified = true;
   const store = createGoogleReadGrants(db);
+  // What the host logs, in order.
+  const reports: string[] = [];
   const production = createGmailWriteFactories({
     db,
     brainId: "brain",
     ...(options.noLedger ? {} : { ledger: () => ledger }),
   });
-  const host = createGoogleToolsHost({
+  const hostOptions: Parameters<typeof createGoogleToolsHost>[0] = {
     training: options.training ? options.training(db) : TRAINING_CONFIRMED,
     fetch: fetchMcp,
+    report: (message) => {
+      reports.push(message);
+    },
     principal: () => "owner",
     untrusted: async () => {},
     audit: (_scope, event) => {
@@ -311,8 +325,28 @@ function fixture(mode: "ask" | "allow" = "ask", options: FixtureOptions = {}) {
         isDraftSendLocked(db, "brain", account, draft, epoch, at),
       preparedWrites: options.factories ? options.factories(production) : production,
     },
-  });
+  };
+  const host = createGoogleToolsHost(hostOptions);
   cleanup.unshift(() => host.close?.());
+  /**
+   * Another running host on this database and mailbox (#5604 item 71): its own write engine and state under `epoch`,
+   * and its own chat's turn, so its draft writes check this host's send locks as its own write path does.
+   */
+  const hostAs = (epoch: string, sessionId: string) => {
+    const hostState = createGoogleStateWrites(db, undefined, epoch);
+    const other = createGoogleToolsHost({
+      ...hostOptions,
+      writes: { ...hostOptions.writes!, hostEpoch: epoch, state: hostState },
+    });
+    cleanup.unshift(() => other.close?.());
+    const otherTurn: GoogleToolsTurn = {
+      ...turn,
+      turnId: `turn-${sessionId}`,
+      sessionId: () => sessionId,
+      write: { ...turn.write!, record: (...args) => hostState.commitGoogleDecision(...args) },
+    };
+    return { call: (call: GoogleToolCall) => other.call(otherTurn, call) };
+  };
   const writes = () =>
     fake.requests.filter((request) =>
       [
@@ -333,6 +367,14 @@ function fixture(mode: "ask" | "allow" = "ask", options: FixtureOptions = {}) {
     fake,
     mailbox,
     host,
+    hostAs,
+    reports,
+    /** Holds `tool`'s next answer until the returned release runs (Google ran the request meanwhile). */
+    hold: (tool: string) => {
+      const held = Promise.withResolvers<void>();
+      holds.set(tool, held.promise);
+      return () => held.resolve();
+    },
     cards,
     readCards,
     writeCards,
@@ -2732,12 +2774,19 @@ test("host send lock: a draft save while the send card is open refuses, and a sa
  * Another host on the same database (#5604 item 48): its lease is live, and `take` opens its send card on a draft,
  * as its own write path would, at the moment a test chooses. `saveHeldOff` is whether its draft save of a draft
  * refuses now (#5604 item 64): the lock read each check of its save makes, with its own host epoch
- * (`isDraftLocked`, `createGoogleWriteEngine`).
+ * (`isDraftLocked`, `createGoogleWriteEngine`). `save` is that save itself, through its own write engine (#5604
+ * item 71).
  */
 async function otherHost(f: ReturnType<typeof fixture>) {
   f.db.query("INSERT INTO sessions(id,created_at,last_active_at) VALUES ('aeaea',1,1)").run();
   await createGoogleHostLease(f.db, "aeaea-epoch").acquire(Date.now());
+  const aeaea = f.hostAs("aeaea-epoch", "aeaea");
   return {
+    save: (draftId: string) =>
+      aeaea.call({
+        tool: "brain_google_gmail_draft",
+        input: { action: "update", draft_id: draftId, body: "Bring the bow to the hall." },
+      }),
     take: (draftId: string) => {
       const now = Date.now();
       f.db
@@ -2853,16 +2902,33 @@ test("host draft save card answered before another running host's send card took
 /**
  * A send's fixture whose host counts each release of a send lock it sends (#5604 item 64), by card. `onCall` sees each
  * Google tool call as it arrives; `releaseFails` fails that many releases first, as a store that cannot be reached.
+ * `events` is what the call did, in order (#5604 item 71): each decision it recorded once that committed, its send's
+ * request as it reached Google, and each release.
  */
-function sendLockFixture(onCall: (name: string) => void, releaseFails = 0) {
-  const releases: string[] = [];
+function sendLockFixture(
+  onCall: (name: string) => void,
+  releaseFails = 0,
+  options: Pick<FixtureOptions, "factories"> = {},
+) {
+  const releases: string[] = [],
+    events: string[] = [];
   let failures = releaseFails;
   const f = fixture("allow", {
-    onCall,
+    ...options,
+    onCall: (name) => {
+      if (name === "send_message") events.push("request");
+      onCall(name);
+    },
     state: (base) => ({
       ...base,
+      commitGoogleDecision: async (...args: Parameters<typeof base.commitGoogleDecision>) => {
+        const receipt = await base.commitGoogleDecision(...args);
+        events.push(`decision ${String((args[0].payload as { decision?: unknown }).decision)}`);
+        return receipt;
+      },
       releaseSendLock: async (sessionId: string, cardId: string, requireLive?: boolean) => {
         releases.push(cardId);
+        events.push("release");
         if (failures > 0) {
           failures--;
           throw new Error("The send lock store is out of reach");
@@ -2873,34 +2939,56 @@ function sendLockFixture(onCall: (name: string) => void, releaseFails = 0) {
   });
   const locks = () =>
     (f.db.query("SELECT COUNT(*) AS n FROM google_send_locks").get() as { n: number }).n;
-  return { f, releases, locks };
+  return { f, releases, events, locks };
 }
 
-test("host send card holds its draft's lock until its send leaves: another running host's save is held off from the card's answer to the request, and the lock goes once after it (#5604 item 64)", async () => {
+test("host send card holds its draft's lock until its send leaves: another running host's save is refused from the card's answer to the request, and the lock goes once after it (#5604 items 64 and 71)", async () => {
   let onCall: (name: string) => void = () => {};
   const { f, releases, locks } = sendLockFixture((name) => onCall(name));
   const draftId = f.mailbox.seedDraft(SEND_FIELDS);
   const aeaea = await otherHost(f);
   // This host holds its lease, as a running host does: only then does another host honour its lock (#5604 item 31).
   await createGoogleHostLease(f.db, "ithaca-epoch").acquire(Date.now());
-  // The send reads the draft to prepare its card, and again to re-prepare once the card is answered.
-  const heldOff: Record<string, boolean> = {};
-  let reads = 0;
+  // The send reads the draft to prepare its card, and again to re-prepare once the card is answered. The re-read's
+  // answer and the send's are each held while the other host saves the draft through its own write engine.
+  const reread = Promise.withResolvers<void>(),
+    request = Promise.withResolvers<void>();
+  let reads = 0,
+    releaseReread = () => {};
   onCall = (name) => {
-    if (name === "get_draft" && ++reads === 2) heldOff.reread = aeaea.saveHeldOff(draftId);
-    if (name === "send_message") heldOff.request = aeaea.saveHeldOff(draftId);
+    if (name === "get_draft" && ++reads === 1) releaseReread = f.hold("get_draft");
+    else if (name === "get_draft" && reads === 2) reread.resolve();
+    if (name === "send_message") request.resolve();
   };
-  expect(await f.call(sendCall(draftId)), "HELD_SEND_SENT").toMatchObject({ ok: true });
-  expect([f.writeCards().length, f.mailbox.sent.length], "HELD_SEND_ONE_CARD_ONE_SEND").toEqual([
-    1, 1,
+  const releaseRequest = f.hold("send_message");
+  const sending = f.call(sendCall(draftId));
+  await reread.promise;
+  const atReread = await aeaea.save(draftId);
+  releaseReread();
+  // The send's request, unless the call ended without one (a save that went through changed the draft).
+  const requested = await Promise.race([
+    request.promise.then(() => true),
+    sending.then(() => false),
   ]);
-  expect(heldOff, "SEND_LOCK_HELD_FROM_ANSWER_TO_REQUEST").toEqual({
-    reread: true,
-    request: true,
-  });
+  const atRequest = requested ? await aeaea.save(draftId) : null;
+  const releasedInFlight = releases.length;
+  releaseRequest();
+  expect([atReread, atRequest], "SEND_LOCK_HELD_FROM_ANSWER_TO_REQUEST").toMatchObject([
+    { ok: false, error: { code: "draft_locked", reason: "draft_locked" } },
+    { ok: false, error: { code: "draft_locked", reason: "draft_locked" } },
+  ]);
+  expect(await sending, "HELD_SEND_SENT").toMatchObject({ ok: true });
+  expect(
+    [f.writeCards().length, f.mailbox.sent.length, releasedInFlight],
+    "HELD_SEND_ONE_CARD_ONE_SEND",
+  ).toEqual([1, 1, 0]);
   expect([locks(), releases.length], "SEND_LOCK_RELEASED_ONCE_AFTER_DISPATCH").toEqual([0, 1]);
   // Once released, the other host's save of the draft goes on.
   expect(aeaea.saveHeldOff(draftId), "SEND_LOCK_GONE_AFTER_DISPATCH").toBe(false);
+  expect(
+    [await aeaea.save(draftId), f.mailbox.drafts.get(draftId)?.plaintextBody],
+    "OTHER_HOSTS_SAVE_AFTER_THE_SEND",
+  ).toMatchObject([{ ok: true }, "Bring the bow to the hall."]);
 });
 
 /**
@@ -2940,20 +3028,28 @@ const SEND_EXITS: Array<
   ],
   ["the turn ended", "allow", (f) => f.end(), { code: "policy_denied", reason: "cancelled" }, 1],
   [
-    "the card's lock was lost while the card was open",
+    "the card's lock expired while the card was open",
     "allow",
     (f, draftId) => {
-      // Another host's start took it, as it would once this host's lease lapsed: refused before the draft is read again.
-      f.db.query("DELETE FROM google_send_locks WHERE draft_id=?").run(draftId);
+      // Its lifetime ran out (#5604 item 71): refused before the draft is read again, though the row is still there.
+      expireSendLock(f, draftId);
     },
     { code: "unavailable", reason: "card_lock_expired" },
     1,
   ],
 ];
+/** A send lock whose lifetime ran out, its row still in place: as if it began, and ended, before this test. */
+function expireSendLock(f: ReturnType<typeof fixture>, draftId: string) {
+  f.db
+    .query(
+      "UPDATE google_send_locks SET created_at=created_at-120000, expires_at=created_at-60000 WHERE draft_id=?",
+    )
+    .run(draftId);
+}
 
 for (const [exit, behavior, step, refusal, reads] of SEND_EXITS)
-  test(`host send card whose send is refused after its answer releases its lock exactly once: ${exit} (#5604 item 64)`, async () => {
-    const { f, releases, locks } = sendLockFixture(() => {});
+  test(`host send card whose send is refused after its answer releases its lock exactly once, once the refusal is recorded: ${exit} (#5604 items 64 and 71)`, async () => {
+    const { f, releases, events, locks } = sendLockFixture(() => {});
     const draftId = f.mailbox.seedDraft(SEND_FIELDS);
     f.answer(async () => {
       await step(f, draftId);
@@ -2973,6 +3069,88 @@ for (const [exit, behavior, step, refusal, reads] of SEND_EXITS)
       f.fetched.filter((request) => request.endsWith(" get_draft")).length,
       "SEND_EXIT_DRAFT_READS",
     ).toBe(reads);
+    // The lock is held until the call settled: its release follows the refusal's own record (#5604 item 71).
+    expect(events, "SEND_EXIT_RELEASED_AFTER_THE_REFUSAL").toEqual([
+      behavior === "allow" ? "decision refused" : "decision declined",
+      "release",
+    ]);
+  });
+
+/**
+ * Each way a send ends once its request reached Google (#5604 item 71): the step after it throws, the turn stops, or
+ * the owner disconnects, while its answer is on its way. Google ran it; the lock is held while the request is out,
+ * and goes exactly once after the call settled. A step that returns a promise (the disconnect's fence, which waits
+ * for the call) is awaited after the call's answer.
+ */
+const SENT_EXITS: Array<
+  [
+    string,
+    (f: ReturnType<typeof fixture>) => Promise<unknown> | void,
+    Pick<FixtureOptions, "factories">,
+    Record<string, unknown>,
+  ]
+> = [
+  [
+    "the send's own step throws once its request left",
+    () => {},
+    {
+      factories: (base) => ({
+        ...base,
+        "gmail.draft.send": async (...args) => {
+          const prepared = await base["gmail.draft.send"]!(...args);
+          return {
+            ...prepared,
+            execute: async (finalAdmission, hooks) => {
+              await prepared.execute(finalAdmission, hooks);
+              throw new Error("The loom unravelled after the send");
+            },
+          };
+        },
+      }),
+    },
+    { code: "outcome_unknown", reason: "dispatch_failed" },
+  ],
+  [
+    "the turn is stopped while its request is on its way",
+    (f) => {
+      f.end();
+      f.abort();
+    },
+    {},
+    { code: "outcome_unknown", reason: "cancelled" },
+  ],
+  [
+    "the owner disconnects while its request is on its way",
+    (f) => f.host.fence(),
+    {},
+    { code: "outcome_unknown", reason: "cancelled" },
+  ],
+];
+
+for (const [exit, step, options, refusal] of SENT_EXITS)
+  test(`host send card whose send ends once its request reached Google releases its lock exactly once, after the call settled: ${exit} (#5604 item 71)`, async () => {
+    let onCall: (name: string) => void = () => {};
+    const { f, releases, events, locks } = sendLockFixture((name) => onCall(name), 0, options);
+    const draftId = f.mailbox.seedDraft(SEND_FIELDS);
+    let inFlight: number[] = [];
+    const request = Promise.withResolvers<void>();
+    onCall = (name) => {
+      if (name !== "send_message") return;
+      inFlight = [releases.length, locks()];
+      request.resolve();
+    };
+    const releaseRequest = f.hold("send_message");
+    const sending = f.call(sendCall(draftId));
+    await request.promise;
+    const stepped = step(f);
+    releaseRequest();
+    expect(await sending, "SENT_EXIT_ANSWER").toMatchObject({ ok: false, error: refusal });
+    await stepped;
+    expect(
+      [f.mailbox.sent.length, inFlight, locks(), releases.length],
+      "SENT_EXIT_LOCK_HELD_IN_FLIGHT_RELEASED_ONCE",
+    ).toEqual([1, [0, 1], 0, 1]);
+    expect(events, "SENT_EXIT_RELEASED_LAST").toEqual(["decision approved", "request", "release"]);
   });
 
 test("host send card whose owner disconnects while it is open sends nothing and releases its lock exactly once (#5604 item 64)", async () => {
@@ -2992,15 +3170,14 @@ test("host send card whose owner disconnects while it is open sends nothing and 
   ).toEqual([0, 0, 1]);
 });
 
-test("host send card whose lock is lost after its answer refuses at its request, and sends nothing (#5604 item 64)", async () => {
+test("host send card whose lock expired after its answer refuses at its request, and sends nothing (#5604 items 64 and 71)", async () => {
   let onCall: (name: string) => void = () => {};
   const { f, releases, locks } = sendLockFixture((name) => onCall(name));
   const draftId = f.mailbox.seedDraft(SEND_FIELDS);
-  // Another host's start takes the lock while the send re-prepares, after the card's answer.
+  // The lock's lifetime runs out while the send re-prepares, after the card's answer (#5604 item 71): its row stays.
   let reads = 0;
   onCall = (name) => {
-    if (name === "get_draft" && ++reads === 2)
-      f.db.query("DELETE FROM google_send_locks WHERE draft_id=?").run(draftId);
+    if (name === "get_draft" && ++reads === 2) expireSendLock(f, draftId);
   };
   expect(await f.call(sendCall(draftId)), "SEND_LOCK_LOST_BEFORE_REQUEST").toMatchObject({
     ok: false,
@@ -3081,6 +3258,11 @@ test("host send card whose lock cannot be released after its send left answers t
   ).toEqual([1, 1, 1, 1]);
   await retries.run();
   expect([locks(), releases.length], "UNRELEASED_SEND_LOCK_RETRIED").toEqual([0, 2]);
+  // The failed release is told to the host log once; the retry that lands adds nothing (#5604 item 71).
+  expect(
+    f.reports.filter((message) => message.startsWith("Google card lock release")),
+    "UNRELEASED_SEND_LOCK_REPORTED",
+  ).toEqual(["Google card lock release failed: Error: The send lock store is out of reach"]);
 });
 
 test("host trash: always a card, one trash_message call per message, and no inverse recorded", async () => {
