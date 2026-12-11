@@ -30,8 +30,25 @@ export interface RelayRefusal {
   status: number | undefined;
 }
 
-/** Hands over the refusal the turn's relay binds to the failure pi reported as `text`, spending it (#5612 item 64). */
+/**
+ * Hands over the refusal the turn's relay binds to the failure pi reported as `text`, spending it (#5612 item 64): for
+ * the relay's words, a refusal; for a broken connection (`piBrokenStream`), the relay's own stop of that stream (#5612
+ * item 86).
+ */
 export type RelayRefusalClaim = (text: string) => RelayRefusal | undefined;
+
+/**
+ * The words a pi turn's failure has for a model answer whose stream broke after its headers (#5612 item 86): Bun's
+ * fetch, under the installed pi-ai providers, reports a socket closed mid-answer so, behind the worker's loopback route
+ * to the relay (`worker-entry.ts`), whether the relay ended the stream itself or it broke upstream
+ * (`api-failure.test.ts`). Other wordings are never read as the relay's stop.
+ */
+const BROKEN_STREAM = /^The socket connection was closed unexpectedly\b/;
+
+/** Whether pi's failure `text` is a broken connection, which only the relay's own stop can make the host's. */
+export function piBrokenStream(text: string): boolean {
+  return BROKEN_STREAM.test(text.trim());
+}
 
 export function createTurnFailureTracker(refusal?: RelayRefusalClaim): TurnFailureTracker {
   let current: TurnFailure | null = null;
@@ -86,14 +103,17 @@ export function createTurnFailureTracker(refusal?: RelayRefusalClaim): TurnFailu
  * only for the relay's words as both backends read them, live and on replay
  * (`inferenceRefusalText`), and spends what it hands over. It then says why
  * and with which status, in the words Claude's refusal uses. The text alone
- * keeps the provider's handling.
+ * keeps the provider's handling. A broken connection (`piBrokenStream`) is
+ * asked about too, once: the relay's own stop of that stream, when it binds
+ * one, makes it the host's refusal with the stop's cause (#5612 item 86); a
+ * stream that broke upstream keeps the provider's handling.
  */
 export function failureFromPiError(
   errorMessage: string | undefined,
   claim?: RelayRefusalClaim,
 ): TurnFailure {
   const message = errorMessage?.trim() || "The model call failed.";
-  if (claim && inferenceRefusalText(message)) {
+  if (claim && (inferenceRefusalText(message) || piBrokenStream(message))) {
     const refusal = claim(message);
     if (refusal) return hostRefused(message, refusal);
   }

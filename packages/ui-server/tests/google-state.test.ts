@@ -882,86 +882,93 @@ test("another host's reservation never takes a live host's read grant, and its o
   ).toBe("grant-ithaca");
 });
 
-test("the same read grant on two running hosts is two rows: neither host's grant replaces the other's, and a stopped host's goes (#5604 items 30 and 62)", async () => {
-  const { f, host, readGrants } = sharedDatabase();
-  currentOwner(f.db);
-  const T = host.clock;
-  for (const epoch of ["ithaca", "aeaea"])
-    await createGoogleHostLease(f.db, epoch, f.writer).acquire(T);
-  // Troy stopped holding the same grant: its lease lapsed (item 30).
-  await createGoogleHostLease(f.db, "troy", f.writer).acquire(T - GOOGLE_HOST_LEASE_TTL_MS);
-  await readGrants.grant(
-    readCheck("troy", T, "policy-as-troy-hashes-it"),
-    "gmail.search",
-    "grant-troy",
-  );
-  // The same chat, owner, brain, account and operation on each running host; each version hashes the policy its way.
-  await readGrants.grant(
-    readCheck("ithaca", T, "policy-as-ithaca-hashes-it"),
-    "gmail.search",
-    "grant-ithaca",
-  );
-  await readGrants.grant(
-    readCheck("aeaea", T + 1, "policy-as-aeaea-hashes-it"),
-    "gmail.search",
-    "grant-aeaea",
-  );
-  const rows = () =>
-    f.db
-      .query(
-        "SELECT id, host_epoch, policy_hash, granted_at, answered_count FROM google_read_grants ORDER BY id",
-      )
-      .all();
-  expect(rows(), "SAME_READ_GRANT_ONE_ROW_PER_RUNNING_HOST").toEqual([
-    {
-      id: "grant-aeaea",
-      host_epoch: "aeaea",
-      policy_hash: "policy-as-aeaea-hashes-it",
-      granted_at: T + 1,
-      answered_count: 0,
-    },
-    {
-      id: "grant-ithaca",
-      host_epoch: "ithaca",
-      policy_hash: "policy-as-ithaca-hashes-it",
-      granted_at: T,
-      answered_count: 0,
-    },
-  ]);
-  // Each host reserves and lists its own.
-  expect(
-    [
-      (
-        await readGrants.reserve(
-          readCheck("ithaca", T, "policy-as-ithaca-hashes-it"),
-          "gmail.search",
+// Both under one policy hash too (#5604 item 71): then only the host tells the two rows apart.
+for (const hashes of ["one hash", "each version's own hash"] as const)
+  test(`the same read grant on two running hosts is two rows: neither host's grant replaces the other's, and a stopped host's goes, with ${hashes} (#5604 items 30, 62 and 71)`, async () => {
+    const { f, host, readGrants } = sharedDatabase();
+    currentOwner(f.db);
+    const T = host.clock;
+    const policy = (epoch: string) =>
+      hashes === "one hash" ? "policy" : `policy-as-${epoch}-hashes-it`;
+    for (const epoch of ["ithaca", "aeaea"])
+      await createGoogleHostLease(f.db, epoch, f.writer).acquire(T);
+    // Troy stopped holding the same grant: its lease lapsed (item 30).
+    await createGoogleHostLease(f.db, "troy", f.writer).acquire(T - GOOGLE_HOST_LEASE_TTL_MS);
+    await readGrants.grant(readCheck("troy", T, policy("troy")), "gmail.search", "grant-troy");
+    // The same chat, owner, brain, account and operation on each running host.
+    await readGrants.grant(
+      readCheck("ithaca", T, policy("ithaca")),
+      "gmail.search",
+      "grant-ithaca",
+    );
+    await readGrants.grant(
+      readCheck("aeaea", T + 1, policy("aeaea")),
+      "gmail.search",
+      "grant-aeaea",
+    );
+    const rows = () =>
+      f.db
+        .query(
+          "SELECT id, host_epoch, policy_hash, granted_at, answered_count FROM google_read_grants ORDER BY id",
         )
-      )?.id,
-      (await readGrants.reserve(readCheck("aeaea", T, "policy-as-aeaea-hashes-it"), "gmail.search"))
-        ?.id,
-    ],
-    "SAME_READ_GRANT_EACH_HOST_RESERVES_ITS_OWN",
-  ).toEqual(["grant-ithaca", "grant-aeaea"]);
-  expect(
-    readGrants
-      .list(readCheck("aeaea", T, "policy-as-aeaea-hashes-it"))
-      .map((grant) => [grant.id, grant.answeredCount]),
-    "SAME_READ_GRANT_EACH_HOST_LISTS_ITS_OWN",
-  ).toEqual([["grant-aeaea", 1]]);
-  // A host granting it again replaces only its own row.
-  await readGrants.grant(
-    readCheck("ithaca", T + 2, "policy-as-ithaca-hashes-it"),
-    "gmail.search",
-    "grant-ithaca-again",
-  );
-  expect(
-    (rows() as { id: string; answered_count: number }[]).map((row) => [row.id, row.answered_count]),
-    "SAME_READ_GRANT_AGAIN_REPLACES_ONLY_ITS_OWN",
-  ).toEqual([
-    ["grant-aeaea", 1],
-    ["grant-ithaca-again", 0],
-  ]);
-});
+        .all();
+    expect(rows(), "SAME_READ_GRANT_ONE_ROW_PER_RUNNING_HOST").toEqual([
+      {
+        id: "grant-aeaea",
+        host_epoch: "aeaea",
+        policy_hash: policy("aeaea"),
+        granted_at: T + 1,
+        answered_count: 0,
+      },
+      {
+        id: "grant-ithaca",
+        host_epoch: "ithaca",
+        policy_hash: policy("ithaca"),
+        granted_at: T,
+        answered_count: 0,
+      },
+    ]);
+    // Each host reserves and lists its own, and only its own is counted.
+    expect(
+      [
+        (await readGrants.reserve(readCheck("ithaca", T, policy("ithaca")), "gmail.search"))?.id,
+        (await readGrants.reserve(readCheck("aeaea", T, policy("aeaea")), "gmail.search"))?.id,
+      ],
+      "SAME_READ_GRANT_EACH_HOST_RESERVES_ITS_OWN",
+    ).toEqual(["grant-ithaca", "grant-aeaea"]);
+    expect(
+      (rows() as { id: string; answered_count: number }[]).map((row) => [
+        row.id,
+        row.answered_count,
+      ]),
+      "SAME_READ_GRANT_EACH_RESERVATION_COUNTS_ITS_OWN",
+    ).toEqual([
+      ["grant-aeaea", 1],
+      ["grant-ithaca", 1],
+    ]);
+    expect(
+      readGrants
+        .list(readCheck("aeaea", T, policy("aeaea")))
+        .map((grant) => [grant.id, grant.answeredCount]),
+      "SAME_READ_GRANT_EACH_HOST_LISTS_ITS_OWN",
+    ).toEqual([["grant-aeaea", 1]]);
+    // A host granting it again replaces only its own row.
+    await readGrants.grant(
+      readCheck("ithaca", T + 2, policy("ithaca")),
+      "gmail.search",
+      "grant-ithaca-again",
+    );
+    expect(
+      (rows() as { id: string; answered_count: number }[]).map((row) => [
+        row.id,
+        row.answered_count,
+      ]),
+      "SAME_READ_GRANT_AGAIN_REPLACES_ONLY_ITS_OWN",
+    ).toEqual([
+      ["grant-aeaea", 1],
+      ["grant-ithaca-again", 0],
+    ]);
+  });
 
 test("a policy change only another host saw voids a live host's read grant: P to Q and back to P (#5604 item 47)", async () => {
   const { f, host, readGrants } = sharedDatabase();
@@ -1286,6 +1293,16 @@ test("a host's state reads send locks synchronously: its draft check holds what 
     ],
     "SEND_LOCK_TAKEN_BY_ANOTHER_CARD_IS_NOT_THIS_CARDS",
   ).toEqual([true, false]);
+  // A card of the same id in another chat is not this card either (#5604 item 73): its own row names its chat.
+  f.db.query("DELETE FROM google_send_locks").run();
+  await f.state.acquireSendLock({ ...f.lock, sessionId: "aeaea", hostEpoch: "ithaca" });
+  expect(
+    [
+      f.state.holdsSendLock("ithaca", f.lock.cardId, "r123", at),
+      f.state.holdsSendLock("aeaea", f.lock.cardId, "r123", at),
+    ],
+    "SEND_LOCK_SAME_CARD_ID_IN_ANOTHER_CHAT_IS_NOT_THIS_CARDS",
+  ).toEqual([false, true]);
 });
 
 test("an inverse a departed host wrote, claimed for undo by a live host, is the live host's: a further start keeps the claim (#5604 item 32)", async () => {

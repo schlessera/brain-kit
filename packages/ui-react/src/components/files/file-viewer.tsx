@@ -14,9 +14,15 @@ import { FileViewerHtml } from "./file-viewer-html.js";
 import { SvgSource } from "./svg-source.js";
 import { FileViewerRaw } from "./file-viewer-raw.js";
 import { FileDownload, FileViewerBinary } from "./file-viewer-binary.js";
-import { ShareMenu, type ShareOption } from "../share/share-menu.js";
+import { ShareMenu, type ShareMenuOption } from "../share/share-menu.js";
 import { useBrainUiRoot } from "../../root-context.js";
-import { fetchAsFile, shareFile, renderAndShare, supportsFileShare } from "../../lib/share.js";
+import {
+  fetchAsFile,
+  renderToFile,
+  shareFile,
+  supportsFileShare,
+  type PrepareControl,
+} from "../../lib/share.js";
 import { splitFrontmatter } from "../../lib/frontmatter.js";
 import { stripMarkdown } from "../../lib/strip-markdown.js";
 import { isMermaidPath } from "../../lib/mermaid.js";
@@ -26,6 +32,7 @@ import { buildImageShareOptions } from "../images/image-share.js";
 import {
   FILE_PREVIEW_LIMIT_BYTES,
   type FileContentResponse,
+  type RenderRequest,
 } from "@schlessera/brain-ui-sdk/protocol";
 import {
   ViewerEmpty,
@@ -254,7 +261,16 @@ function Toolbar({
       mode={viewMode}
       previewAvailable={previewAvailable}
       copied={copied}
-      share={shareOptions.length > 0 ? <ShareMenu options={shareOptions} title="Share" /> : null}
+      share={
+        content && shareOptions.length > 0 ? (
+          // Keyed by the file: a prepared share is dropped when the viewer shows another one.
+          <ShareMenu
+            key={`${content.path}@${content.mtime}`}
+            options={shareOptions}
+            title="Share"
+          />
+        ) : null
+      }
       openInTab={
         !tooLarge && content?.kind === "html" ? htmlPreviewUrl(root, content.path) : undefined
       }
@@ -280,21 +296,34 @@ function buildFileShareOptions(
   content: FileContentResponse,
   fileName: string,
   tooLarge: boolean,
-): ShareOption[] {
+): ShareMenuOption[] {
   const rawUrl = rawFileUrl(root, content.path);
+  // The bytes are fetched, or rendered on the server, before the share sheet
+  // can open, so these options prepare first and share after (#5861).
+  const fetched = async (control: PrepareControl) => ({
+    file: await fetchAsFile(root, rawUrl, fileName, content.mime, {
+      ...control,
+      size: content.size,
+    }),
+    title: fileName,
+  });
+  const rendered = async (
+    request: Pick<RenderRequest, "contentType" | "format">,
+    source: () => Promise<string> | string,
+    { signal }: PrepareControl,
+  ) => ({
+    file: await renderToFile(
+      root,
+      { ...request, content: await source(), title: fileName },
+      baseName(fileName),
+      { signal },
+    ),
+    title: fileName,
+  });
 
   if (tooLarge) {
     if (!supportsFileShare(fileName, content.mime)) return [];
-    return [
-      {
-        id: "file",
-        label: "Share file",
-        run: async () =>
-          shareFile(await fetchAsFile(root, rawUrl, fileName, content.mime), {
-            title: fileName,
-          }),
-      },
-    ];
+    return [{ id: "file", label: "Share file", prepare: fetched }];
   }
 
   if (content.kind === "binary") {
@@ -308,16 +337,7 @@ function buildFileShareOptions(
     }
     // A PDF ships as-is: there is no client-side recompression for one.
     if (content.mime === "application/pdf") {
-      return [
-        {
-          id: "file",
-          label: "Share file",
-          run: async () => {
-            const file = await fetchAsFile(root, rawUrl, fileName, content.mime);
-            return shareFile(file, { title: fileName });
-          },
-        },
-      ];
+      return [{ id: "file", label: "Share file", prepare: fetched }];
     }
     // Non-previewable binary: no share menu (user can still use Download link).
     return [];
@@ -353,29 +373,25 @@ function buildFileShareOptions(
         id: "md-png",
         label: "Share as image",
         hint: "Rendered PNG snapshot",
-        run: async () =>
-          renderAndShare(root, {
-            // The render page runs without JavaScript — mermaid fences are
-            // pre-rendered to inline SVG on the client.
-            content: await preRenderBrowserFences(body),
-            contentType: "markdown",
-            format: "png",
-            filename: baseName(fileName),
-            title: fileName,
-          }),
+        // The render page runs without JavaScript — mermaid fences are
+        // pre-rendered to inline SVG on the client.
+        prepare: (control) =>
+          rendered(
+            { contentType: "markdown", format: "png" },
+            () => preRenderBrowserFences(body),
+            control,
+          ),
       },
       {
         id: "md-pdf",
         label: "Share as PDF",
         hint: "Vector PDF, A4",
-        run: async () =>
-          renderAndShare(root, {
-            content: await preRenderBrowserFences(body),
-            contentType: "markdown",
-            format: "pdf",
-            filename: baseName(fileName),
-            title: fileName,
-          }),
+        prepare: (control) =>
+          rendered(
+            { contentType: "markdown", format: "pdf" },
+            () => preRenderBrowserFences(body),
+            control,
+          ),
       },
     ];
   }
@@ -400,26 +416,12 @@ function buildFileShareOptions(
       {
         id: "html-png",
         label: "Share as image",
-        run: () =>
-          renderAndShare(root, {
-            content: html,
-            contentType: "html",
-            format: "png",
-            filename: baseName(fileName),
-            title: fileName,
-          }),
+        prepare: (control) => rendered({ contentType: "html", format: "png" }, () => html, control),
       },
       {
         id: "html-pdf",
         label: "Share as PDF",
-        run: () =>
-          renderAndShare(root, {
-            content: html,
-            contentType: "html",
-            format: "pdf",
-            filename: baseName(fileName),
-            title: fileName,
-          }),
+        prepare: (control) => rendered({ contentType: "html", format: "pdf" }, () => html, control),
       },
     ];
   }

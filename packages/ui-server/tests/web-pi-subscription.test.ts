@@ -763,6 +763,29 @@ for (const step of ["admission", "dispatch"] as const)
     }, 60_000);
   }
 
+// #5612 item 87: each reason the gate gives says its own reviewed sentence, written out here, not only
+// `training_unconfirmed`'s.
+for (const step of ["admission", "dispatch"] as const)
+  test(`a lent model request the turn's gate refuses at ${step} as declined says the declined sentence`, async () => {
+    startBroker();
+    const envelope = await search(turnModel(), {
+      gate:
+        step === "admission"
+          ? { admit: async () => "training_declined", holds: () => null }
+          : { admit: async () => null, holds: () => "training_declined" },
+    });
+    expect(envelope, `LENT_DECLINED_REFUSAL_SETTLES_THE_CALL ${step}`).toEqual({
+      ok: false,
+      tool: "web_search",
+      error: {
+        code: "policy_denied",
+        message:
+          "The host refused the web search's model request. This chat holds Google results the owner chose not to send to this model provider, so nothing was sent; continue in a new chat, or choose Proceed when Brain asks again.",
+      },
+    });
+    expect(requests, `LENT_DECLINED_REFUSAL_SENDS_NOTHING ${step}`).toEqual([]);
+  }, 60_000);
+
 test("a lent model request the turn's check admits runs as before (#5547)", async () => {
   startBroker();
   const envelope = await search(turnModel(), {

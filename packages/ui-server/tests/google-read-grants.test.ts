@@ -1049,3 +1049,35 @@ test("read grants a policy change voids are logged on the host with the cause, t
   await store.reconcile({ ...h.context, policyHash: "newest-policy" });
   expect(reports, "READ_GRANT_NOTHING_VOIDED_NOTHING_LOGGED").toHaveLength(1);
 });
+
+test("read grants a policy change voids are never logged when the check that saw it fails to commit, and the commit that voids them logs them once (#5604 item 73)", async () => {
+  const h = fixture();
+  const reports: string[] = [];
+  const store = createGoogleReadGrants(h.db, undefined, (message) => reports.push(message), {
+    hostEpoch: "loom-host",
+  });
+  await store.grant(h.context, "gmail.search", "grant-loom");
+  await store.grant(h.context, "gmail.thread.get", "grant-bow");
+  const changed: GoogleReadGrantContext = { ...h.context, policyHash: "newer-policy" };
+  // A grant under the changed policy whose owner authority was lost: its transaction, the void in it, rolls back.
+  const failed = await store
+    .grant({ ...changed, authorized: false }, "gmail.message.get", "grant-oar")
+    .then(
+      () => null,
+      (error: unknown) => error,
+    );
+  expect(failed, "READ_GRANT_VOIDING_CHECK_FAILED").toBeInstanceOf(Error);
+  expect(
+    [store.list(h.context).map((grant) => grant.id), reports],
+    "READ_GRANT_FAILED_CHECK_VOIDS_NOTHING_LOGS_NOTHING",
+  ).toEqual([["grant-bow", "grant-loom"], []]);
+  // The check whose commit voids them logs them, once.
+  await store.reconcile(changed);
+  await store.reconcile(changed);
+  expect([store.list(h.context), reports], "READ_GRANT_COMMITTED_VOID_LOGGED_ONCE").toEqual([
+    [],
+    [
+      "Google read grants voided: a policy change was seen for brain ithaca; 2 grants issued before it no longer serve.",
+    ],
+  ]);
+});
