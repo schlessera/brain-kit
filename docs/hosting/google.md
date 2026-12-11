@@ -434,9 +434,20 @@ Google state alone:
   drop another host's allowances and grants on the same terms. A host still
   running keeps its writes in flight, its undos, its send cards, what you
   allowed for the session and the reads it is asking you about.
-- A send card's lock holds its draft against every host's send cards, and
-  against a save or delete that starts while it is held, until the card is
-  answered, the lock expires or the lease of the host that took it runs out.
+- A policy change any host sees ends the read grants every host issued
+  before it, a running host's included, and an answer such a grant already
+  chose is not sent when the change is seen before its request to Google
+  leaves. Each host compares the policy with the one it saw last itself, never
+  with another host's, so an old and a new host that read one policy
+  differently end nothing.
+- A credential change (a disconnect, a revocation, a token for another
+  account) ends every host's read grants, a running host's included: the
+  hosts share the credential.
+- A send card's lock holds its draft against every host's send cards and
+  draft saves, until the card is answered, the lock expires or the lease of
+  the host that took it runs out. A save checks the lock as it starts and
+  again immediately before its request to Google, so a lock another host's
+  card took meanwhile refuses it too.
 - A host that stops without a clean shutdown (a crash, a killed container)
   holds its lease for up to five minutes more. The first host start after that
   settles what it left; until then its interrupted writes are listed as still
@@ -456,9 +467,17 @@ the deploy included. A write that old host has in flight then ends unknown, and
 its send cards, session allowances, read grants and the reads it was asking
 you about are asked for again.
 
+The release that records policy changes for read grants has its own
+one-time residual: during its deploy, the old host does not read that
+record, so a policy change only the new host sees, undone before the old host
+checks again, leaves the old host's read grants serving until it stops. The
+same release first checks a draft's send lock again immediately before a
+save's request to Google. The old host still checks it only as a save starts,
+so during that deploy a draft save the old host started before another host's
+send card took the draft can still go through.
+
 Two hosts serving one database side by side, beyond a deploy's overlap, stay
-unsupported. During the overlap, a draft save or delete that passed its check
-before another host opened that draft's send card can still go through.
+unsupported.
 
 ## Where Google data is kept
 

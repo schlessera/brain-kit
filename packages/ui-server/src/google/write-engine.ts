@@ -1179,6 +1179,20 @@ export function createGoogleWriteEngine(
             "unavailable",
           ),
         );
+      /**
+       * Whether a send card holds the draft now (#5604 item 48). Another host's card can take it after every earlier
+       * check passed, since the account lock is this process's own; a lock that cannot be read refuses.
+       */
+      const draftHeld = (): GoogleError | null => {
+        if (!draft) return null;
+        try {
+          return options.isDraftLocked(account, draft, hostEpoch, now())
+            ? writeError("draft_locked", "draft_locked")
+            : null;
+        } catch {
+          return stateUnavailable;
+        }
+      };
       /** The live re-check every dispatch and every confirmation answer passes. */
       const current = (): GoogleError | null => {
         // A transport that kept the callback past its own answer can never dispatch late.
@@ -1194,7 +1208,8 @@ export function createGoogleWriteEngine(
           if (now.outcome !== "admitted") failure = now.outcome === "refused" ? now.error : stale;
           else if (now.admission !== admission) failure = stale;
         }
-        return failure;
+        // Synchronous with the admission it decides: nothing runs between this read and the request it lets go.
+        return failure ?? draftHeld();
       };
       const finalAdmission = (): GoogleError | null => {
         if (dispatches >= allowed)
