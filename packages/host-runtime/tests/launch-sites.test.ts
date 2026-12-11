@@ -89,22 +89,61 @@ function references(file: ts.SourceFile, names: ReadonlySet<string>): ts.Node[] 
   visit(file);
   return found;
 }
+type SourceText = { path: string; text: string };
+/** Whether `text` names one of `names`: only such a file can reference one. */
+const namesAny = (text: string, names: ReadonlySet<string>) =>
+  [...names].some((name) => text.includes(name));
+/**
+ * The names an agent launch is exported under (#5612 item 85): its own, and
+ * each alias a file re-exports one as, a barrel's (`export {
+ * launchAgentWorkerAsync as sail } from …`) or an imported alias's (`import
+ * { launchAgentWorkerAsync as sail } …; export { sail as voyage }`), followed
+ * from file to file until none adds another. A file that imports a launch by
+ * such a name reaches it as surely as by its own.
+ */
+function launchNames(files: readonly SourceText[]): ReadonlySet<string> {
+  const names = new Set(AGENT_LAUNCHES);
+  for (let known = 0; known !== names.size;) {
+    known = names.size;
+    for (const { path, text } of files) {
+      if (!namesAny(text, names)) continue;
+      const file = parse(path, text),
+        local = new Set(names);
+      const named = (node: ts.ImportSpecifier | ts.ExportSpecifier) =>
+        local.has((node.propertyName ?? node.name).text);
+      const imports = (node: ts.Node): void => {
+        if (ts.isImportSpecifier(node) && named(node)) local.add(node.name.text);
+        ts.forEachChild(node, imports);
+      };
+      const exports = (node: ts.Node): void => {
+        if (ts.isExportSpecifier(node) && named(node)) names.add(node.name.text);
+        ts.forEachChild(node, exports);
+      };
+      imports(file);
+      exports(file);
+    }
+  }
+  return names;
+}
 /**
  * Every code reference to an agent launch outside the launcher, as
- * `path:top-level declaration`. Only a file whose text names a launch can
- * reference one, an alias's import, a namespace's member and a computed
- * member's string included, so no other file is parsed.
+ * `path:top-level declaration`, by any name it is exported under
+ * (`launchNames`). Only a file whose text names a launch can reference one,
+ * an alias's import, a namespace's member and a computed member's string
+ * included, so no other file is parsed.
  */
-const agentLaunchCallers = (files: readonly { path: string; text: string }[]) =>
-  [
+const agentLaunchCallers = (files: readonly SourceText[]) => {
+  const names = launchNames(files);
+  return [
     ...new Set(
       files
-        .filter(({ path, text }) => path !== LAUNCHER && text.includes("launchAgentWorker"))
+        .filter(({ path, text }) => path !== LAUNCHER && namesAny(text, names))
         .flatMap(({ path, text }) =>
-          references(parse(path, text), AGENT_LAUNCHES).map((node) => `${path}:${topLevel(node)}`),
+          references(parse(path, text), names).map((node) => `${path}:${topLevel(node)}`),
         ),
     ),
   ].sort();
+};
 /** A call, as code, of `callee` whose arguments include the string `site`, where one is given. */
 const isHandoff = (node: ts.Node, callee: string, site?: string): node is ts.CallExpression =>
   ts.isCallExpression(node) &&
@@ -112,36 +151,157 @@ const isHandoff = (node: ts.Node, callee: string, site?: string): node is ts.Cal
   node.expression.text === callee &&
   (site === undefined ||
     node.arguments.some((argument) => ts.isStringLiteralLike(argument) && argument.text === site));
+/** An expression's truthiness where the code alone decides it, else `undefined`. */
+function constantTruth(node: ts.Expression): boolean | undefined {
+  if (ts.isParenthesizedExpression(node)) return constantTruth(node.expression);
+  if (node.kind === ts.SyntaxKind.TrueKeyword) return true;
+  if (constantNullish(node) === true || node.kind === ts.SyntaxKind.FalseKeyword) return false;
+  if (ts.isNumericLiteral(node)) return Number(node.text) !== 0;
+  if (ts.isBigIntLiteral(node)) return node.text !== "0n";
+  if (ts.isStringLiteralLike(node)) return node.text !== "";
+  if (
+    ts.isObjectLiteralExpression(node) ||
+    ts.isArrayLiteralExpression(node) ||
+    ts.isArrowFunction(node) ||
+    ts.isFunctionExpression(node) ||
+    ts.isClassExpression(node)
+  )
+    return true;
+  if (ts.isPrefixUnaryExpression(node) && node.operator === ts.SyntaxKind.ExclamationToken) {
+    const operand = constantTruth(node.operand);
+    return operand === undefined ? undefined : !operand;
+  }
+  if (ts.isBinaryExpression(node)) {
+    const left = constantTruth(node.left),
+      right = constantTruth(node.right);
+    switch (node.operatorToken.kind) {
+      case ts.SyntaxKind.AmpersandAmpersandToken:
+        return left === false || right === false ? false : left === true ? right : undefined;
+      case ts.SyntaxKind.BarBarToken:
+        return left === true || right === true ? true : left === false ? right : undefined;
+      case ts.SyntaxKind.QuestionQuestionToken: {
+        const nullish = constantNullish(node.left);
+        return nullish === true ? right : nullish === false ? left : undefined;
+      }
+      case ts.SyntaxKind.CommaToken:
+        return right;
+    }
+  }
+  return undefined;
+}
+/** Whether an expression is `null` or `undefined` where the code alone decides it, else `undefined`. */
+function constantNullish(node: ts.Expression): boolean | undefined {
+  if (ts.isParenthesizedExpression(node)) return constantNullish(node.expression);
+  if (
+    node.kind === ts.SyntaxKind.NullKeyword ||
+    ts.isVoidExpression(node) ||
+    (ts.isIdentifier(node) && node.text === "undefined")
+  )
+    return true;
+  if (
+    node.kind === ts.SyntaxKind.TrueKeyword ||
+    node.kind === ts.SyntaxKind.FalseKeyword ||
+    ts.isNumericLiteral(node) ||
+    ts.isBigIntLiteral(node) ||
+    ts.isStringLiteralLike(node) ||
+    ts.isObjectLiteralExpression(node) ||
+    ts.isArrayLiteralExpression(node) ||
+    ts.isArrowFunction(node) ||
+    ts.isFunctionExpression(node)
+  )
+    return false;
+  return undefined;
+}
+/**
+ * Whether the code never runs `at` where `parent` holds it (#5612 item 85):
+ * the right of a `&&`, `||` or `??` whose left decides it alone, a branch of
+ * `?:` or `if`, or the body of a `while` or `for`, that a constant condition
+ * skips, or a statement after one that leaves its block.
+ */
+function deadLink(at: ts.Node, parent: ts.Node): boolean {
+  if (ts.isBinaryExpression(parent) && parent.right === at)
+    switch (parent.operatorToken.kind) {
+      case ts.SyntaxKind.AmpersandAmpersandToken:
+        return constantTruth(parent.left) === false;
+      case ts.SyntaxKind.BarBarToken:
+        return constantTruth(parent.left) === true;
+      case ts.SyntaxKind.QuestionQuestionToken:
+        return constantNullish(parent.left) === false;
+    }
+  if (ts.isConditionalExpression(parent) || ts.isIfStatement(parent)) {
+    const truth = constantTruth(ts.isIfStatement(parent) ? parent.expression : parent.condition);
+    const [then, otherwise] = ts.isIfStatement(parent)
+      ? [parent.thenStatement, parent.elseStatement]
+      : [parent.whenTrue, parent.whenFalse];
+    return (at === then && truth === false) || (at === otherwise && truth === true);
+  }
+  if (ts.isWhileStatement(parent) && parent.statement === at)
+    return constantTruth(parent.expression) === false;
+  if (ts.isForStatement(parent) && parent.statement === at)
+    return parent.condition !== undefined && constantTruth(parent.condition) === false;
+  if (
+    ts.isBlock(parent) ||
+    ts.isSourceFile(parent) ||
+    ts.isCaseClause(parent) ||
+    ts.isDefaultClause(parent)
+  ) {
+    const statements: readonly ts.Statement[] = parent.statements,
+      index = statements.indexOf(at as ts.Statement);
+    return statements
+      .slice(0, Math.max(index, 0))
+      .some(
+        (statement) =>
+          ts.isReturnStatement(statement) ||
+          ts.isThrowStatement(statement) ||
+          ts.isBreakStatement(statement) ||
+          ts.isContinueStatement(statement),
+      );
+  }
+  return false;
+}
 /**
  * Where, in `owner`, the code hands an unconfirmed end's close on with a
  * call of `callee`: `launch`, inside the catch clause of a try that launches
  * an agent worker; `exit`, inside a rejection handler of its worker's
- * `exited` (`.catch(handler)` or `.then(_, handler)`).
+ * `exited` (`.catch(handler)` or `.then(_, handler)`). Only a call the code
+ * runs counts (#5612 item 85): none that a constant skips (`false && …`,
+ * `if (false)`, `0 ? … : …`, `while (false)`), none after a statement that
+ * leaves its block, and none inside a function defined between it and its
+ * catch clause or handler, which nothing shows is called.
  */
 function handoffs(path: string, text: string, owner: string, callee: string, site?: string) {
   const file = parse(path, text),
     seen = new Set<"launch" | "exit">();
   const visit = (node: ts.Node): void => {
-    if (isHandoff(node, callee, site) && topLevel(node) === owner)
-      for (let at: ts.Node = node; !ts.isSourceFile(at); at = at.parent) {
-        const parent = at.parent;
-        if (
-          ts.isCatchClause(at) &&
-          ts.isTryStatement(parent) &&
-          references(parse(path, parent.tryBlock.getText(file)), AGENT_LAUNCHES).length
-        )
-          seen.add("launch");
-        if (
-          (ts.isArrowFunction(at) || ts.isFunctionExpression(at)) &&
-          ts.isCallExpression(parent) &&
-          ts.isPropertyAccessExpression(parent.expression) &&
-          ts.isPropertyAccessExpression(parent.expression.expression) &&
-          parent.expression.expression.name.text === "exited" &&
-          ((parent.expression.name.text === "catch" && parent.arguments[0] === at) ||
-            (parent.expression.name.text === "then" && parent.arguments[1] === at))
-        )
-          seen.add("exit");
-      }
+    if (isHandoff(node, callee, site) && topLevel(node) === owner) {
+      const chain: ts.Node[] = [];
+      for (let at: ts.Node = node; !ts.isSourceFile(at); at = at.parent) chain.push(at);
+      // Inside a function of its own below the anchor: defined there, not run there.
+      let defined = false;
+      if (!chain.some((at) => deadLink(at, at.parent)))
+        for (const at of chain) {
+          const parent = at.parent;
+          if (
+            !defined &&
+            ts.isCatchClause(at) &&
+            ts.isTryStatement(parent) &&
+            references(parse(path, parent.tryBlock.getText(file)), AGENT_LAUNCHES).length
+          )
+            seen.add("launch");
+          if (
+            !defined &&
+            (ts.isArrowFunction(at) || ts.isFunctionExpression(at)) &&
+            ts.isCallExpression(parent) &&
+            ts.isPropertyAccessExpression(parent.expression) &&
+            ts.isPropertyAccessExpression(parent.expression.expression) &&
+            parent.expression.expression.name.text === "exited" &&
+            ((parent.expression.name.text === "catch" && parent.arguments[0] === at) ||
+              (parent.expression.name.text === "then" && parent.arguments[1] === at))
+          )
+            seen.add("exit");
+          if (ts.isFunctionLike(at)) defined = true;
+        }
+    }
     ts.forEachChild(node, visit);
   };
   visit(file);
@@ -343,5 +503,118 @@ describe("launch sites (#4301 A6)", () => {
       },
       "HANDOFFS_KEPT_ONLY_AS_TEXT_HAND_NOTHING_ON",
     ).toEqual({ commented: [], quoted: [] });
+  });
+  /**
+   * #5612 item 85 (part J1's review F3, Q4 T12 and T13): a caller that
+   * imports a launch by an alias some file re-exports it as is found, and a
+   * handoff the code never runs hands nothing on.
+   */
+  test("the agent launch pin finds a caller behind a re-export alias, and no handoff the code never runs", () => {
+    const files = sources.map((path) => ({ path, text: read(path) }));
+    const ithaca = "packages/ui-server/src/brain/ithaca.ts",
+      harbour = "packages/ui-server/src/brain/ithaca-harbour.ts",
+      quay = "packages/ui-server/src/brain/ithaca-quay.ts";
+    const caller = (name: string, from: string) => ({
+      path: ithaca,
+      text: `import { ${name} } from "${from}";\nexport async function sailHome(input: never) {\n  return ${name}(input);\n}\n`,
+    });
+    const found = (...added: SourceText[]) =>
+      agentLaunchCallers([...files, ...added]).filter(
+        (site) => site.startsWith(ithaca) || site.startsWith(harbour) || site.startsWith(quay),
+      );
+    const barrel = {
+      path: harbour,
+      text: 'export { launchAgentWorkerAsync as sailAway } from "@schlessera/brain-host-runtime/internal";\n',
+    };
+    expect(
+      {
+        barrel: found(barrel, caller("sailAway", "./ithaca-harbour.js")),
+        chained: found(
+          barrel,
+          { path: quay, text: 'export { sailAway as homeward } from "./ithaca-harbour.js";\n' },
+          caller("homeward", "./ithaca-quay.js"),
+        ),
+        importedAlias: found(
+          {
+            path: harbour,
+            text: 'import { launchAgentWorkerAsync as sail } from "@schlessera/brain-host-runtime/internal";\nexport { sail as sailAway };\n',
+          },
+          caller("sailAway", "./ithaca-harbour.js"),
+        ),
+      },
+      "CALLER_BEHIND_A_REEXPORT_ALIAS_FOUND",
+    ).toEqual({
+      barrel: [`${ithaca}:sailHome`],
+      chained: [`${ithaca}:sailHome`],
+      importedAlias: [`${ithaca}:sailHome`],
+    });
+    expect(found(barrel), "REEXPORT_ALONE_IS_NO_CALLER_CONTROL").toEqual([]);
+
+    // One owner whose launch and exit hand on as `handoff` says, `HANDOFF` standing for the call.
+    const sailing = (handoff: string) => {
+      const call = (handoff: string) =>
+        handoff.replaceAll("HANDOFF", 'retainUnheldWorkerCleanup(error, "masked_brain_cli")');
+      return handoffs(
+        ithaca,
+        [
+          'import { launchAgentWorkerAsync } from "@schlessera/brain-host-runtime/internal";',
+          'import { retainUnheldWorkerCleanup } from "../worker-cleanup.js";',
+          "export async function sailHome(input: never, aborted: boolean) {",
+          "  let worker;",
+          "  try {",
+          "    worker = await launchAgentWorkerAsync(input);",
+          "  } catch (error) {",
+          `    ${call(handoff)}`,
+          "    throw error;",
+          "  }",
+          "  void worker.exited.catch((error: unknown) => {",
+          `    ${call(handoff)}`,
+          "  });",
+          "}",
+        ].join("\n"),
+        "sailHome",
+        "retainUnheldWorkerCleanup",
+        "masked_brain_cli",
+      );
+    };
+    const live = {
+      plain: "HANDOFF;",
+      condition: "if (!HANDOFF) aborted = true;",
+      otherwise: "if (aborted) {} else HANDOFF;",
+      afterTrue: "true && HANDOFF;",
+      afterFalse: "false || HANDOFF;",
+      afterNull: "null ?? HANDOFF;",
+      unknown: "aborted && HANDOFF;",
+    };
+    expect(
+      Object.fromEntries(Object.entries(live).map(([name, handoff]) => [name, sailing(handoff)])),
+      "HANDOFFS_THE_CODE_RUNS_HAND_ON_CONTROL",
+    ).toEqual(Object.fromEntries(Object.keys(live).map((name) => [name, ["exit", "launch"]])));
+    const dead = {
+      afterFalse: "false && HANDOFF;",
+      afterParenthesisedFalse: "(aborted && false) && HANDOFF;",
+      afterTrue: "true || HANDOFF;",
+      afterString: '"Ithaca" ?? HANDOFF;',
+      conditional: "0 ? HANDOFF : undefined;",
+      ifFalse: "if (false) HANDOFF;",
+      elseOfTrue: "if (!0) {} else { HANDOFF; }",
+      whileFalse: "while (false) HANDOFF;",
+      afterReturn: "return; HANDOFF;",
+      afterThrow: "throw error; HANDOFF;",
+      uncalledArrow: "const later = () => HANDOFF;",
+      uncalledFunction: "function later() { HANDOFF; }",
+    };
+    expect(
+      Object.fromEntries(Object.entries(dead).map(([name, handoff]) => [name, sailing(handoff)])),
+      "HANDOFFS_THE_CODE_NEVER_RUNS_HAND_NOTHING_ON",
+    ).toEqual(Object.fromEntries(Object.keys(dead).map((name) => [name, []])));
+    // Part J1's review T12: the real site's handoffs behind a constant that skips them.
+    const [path, owner, callee, site] = UNHELD_HANDOFFS[1];
+    const text = read(path);
+    const call = `retainUnheldWorkerCleanup(error, "${site}", options.label)`;
+    expect(
+      handoffs(path, text.replaceAll(call, `(false && ${call})`), owner, callee, site),
+      "REAL_HANDOFFS_BEHIND_FALSE_HAND_NOTHING_ON",
+    ).toEqual([]);
   });
 });
