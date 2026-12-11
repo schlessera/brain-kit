@@ -778,6 +778,17 @@ signatures (every public export and the types it is made of)
             }, z.core.$strict>;
             version: number;
         };
+        readonly google_availability: {
+            payload: z.ZodObject<{
+                previous: z.ZodNullable<z.ZodString>;
+                reason: z.ZodNullable<z.ZodString>;
+                state: z.ZodEnum<{
+                    available: "available";
+                    unavailable: "unavailable";
+                }>;
+            }, z.core.$strict>;
+            version: number;
+        };
         readonly google_call: {
             payload: z.ZodObject<{
                 admission: z.ZodOptional<z.ZodNullable<z.ZodEnum<{

@@ -276,15 +276,20 @@ export interface GoogleMcpCatalogCheck {
 /**
  * Reads `connection`'s live tool list as a call's discovery reads it (the same requests, pages and `readCatalog`) and
  * compares it with the allow-list (`mcpAllowedTools`), outside any call: `brain google status --catalog` (#5604). It
- * calls no tool, so it never reads mail or asks for an approval, and it keeps nothing.
+ * calls no tool, so it never reads mail or asks for an approval, and it keeps nothing. Given an `account`, the listing
+ * takes one of that account's read slots, as a client's discovery does, so a host's check never runs beside its full
+ * share of reads (#5604 item 39).
  */
 export async function checkGoogleMcpCatalog(
-  connection: McpConnection,
+  connection: McpConnection & { account?: string },
   signal: AbortSignal = new AbortController().signal,
 ): Promise<McpResult<GoogleMcpCatalogCheck>> {
   const request = createRequester(connection);
   return result(async () => {
-    const entries = await listTools(request, signal);
+    const list = () => listTools(request, signal);
+    const entries = connection.account
+      ? await accountCall(connection.account, "read", signal, list)
+      : await list();
     const usable = readCatalog(connection.server, entries);
     const live = new Set<string>();
     for (const entry of entries)

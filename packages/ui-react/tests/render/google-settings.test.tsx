@@ -72,6 +72,7 @@ function status(over: Partial<GoogleSettingsRead["account"]> = {}): GoogleSettin
         state: "unchecked",
         reason: null,
         missingTools: null,
+        incompatibleTools: null,
         checkedAt: null,
       },
     ],
@@ -740,6 +741,86 @@ describe("the section's read", () => {
     expect(said(), "CHECK_COUNTS_EVERY_ENDPOINT_NO_LONGER_SHOWN").toBe(
       "Checked Google's endpoints: 2 of them changed.",
     );
+  });
+
+  test("Check again draws the tools an endpoint changed on their own line, apart from the ones it no longer offers (#5604 item 39)", async () => {
+    // The host names every tool it can no longer call, and of those the ones Google still lists in a changed shape.
+    answer("POST /api/google/endpoints/check", () => ({
+      body: {
+        endpoints: [
+          {
+            service: "gmail",
+            url: "https://gmailmcp.googleapis.com/mcp/v1",
+            state: "answered",
+            reason: null,
+            missingTools: ["get_draft", "send_message"],
+            incompatibleTools: ["send_message"],
+            checkedAt: new Date(NOW).toISOString(),
+          },
+        ],
+      },
+    }));
+    const s = mount();
+    await flush();
+    await s.click(s.named("Check again"));
+    expect(
+      [
+        ...s.view.container.querySelectorAll(
+          "[data-google-endpoint-missing], [data-google-endpoint-changed]",
+        ),
+      ].map((el) => el.textContent),
+      "GOOGLE_SECTION_CHECK_NAMES_CHANGED_TOOLS",
+    ).toEqual([
+      "Doesn't offer a tool Brain uses: get_draft. The calls that need it fail.",
+      "Changed a tool Brain uses: send_message. The calls that need it fail.",
+    ]);
+  });
+
+  test("Check again announces changed tools as changed, never as tools the endpoint no longer offers (#5604 item 39)", async () => {
+    const gmail = (missingTools: string[], incompatibleTools?: string[]) => ({
+      service: "gmail",
+      url: "https://gmailmcp.googleapis.com/mcp/v1",
+      state: "answered",
+      reason: null,
+      missingTools,
+      ...(incompatibleTools ? { incompatibleTools } : {}),
+      checkedAt: new Date(NOW).toISOString(),
+    });
+    const calendar = (missingTools: string[], incompatibleTools: string[]) => ({
+      ...gmail(missingTools, incompatibleTools),
+      service: "calendar",
+      url: "https://calendarmcp.googleapis.com/mcp/v1",
+    });
+    const s = mount();
+    await flush();
+    const said = () => s.$("[data-google-settings-container] > p[role='status']").textContent;
+    for (const [endpoints, words, label] of [
+      [
+        [gmail(["send_message"], ["send_message"])],
+        "Checked Google's endpoints: Gmail changed a tool Brain uses.",
+        "CHECK_SAYS_CHANGED_TOOL",
+      ],
+      [
+        [gmail(["get_draft", "get_thread", "send_message"], ["get_thread", "send_message"])],
+        "Checked Google's endpoints: Gmail doesn't offer a tool and changed 2 tools Brain uses.",
+        "CHECK_SAYS_MISSING_AND_CHANGED_TOOLS",
+      ],
+      // An older host names no changed tools: every tool it lacks reads as no longer offered, as before.
+      [
+        [gmail(["send_message"])],
+        "Checked Google's endpoints: Gmail doesn't offer a tool Brain uses.",
+        "CHECK_OLDER_HOST_SAYS_MISSING",
+      ],
+      [
+        [gmail(["send_message"], ["send_message"]), calendar(["list_events"], [])],
+        "Checked Google's endpoints: 2 of them changed or don't offer tools Brain uses.",
+        "CHECK_SAYS_HOW_MANY_CHANGED_OR_MISS_TOOLS",
+      ],
+    ] as const) {
+      answer("POST /api/google/endpoints/check", () => ({ body: { endpoints } }));
+      await s.click(s.named("Check again"));
+      expect(said(), label).toBe(words);
+    }
   });
 
   test("a check this screen did not start is read again until it settles, then Check again comes back (#5599 item 26)", async () => {

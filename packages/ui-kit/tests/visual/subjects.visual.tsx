@@ -787,6 +787,10 @@ const GOOGLE_READ: [story: unknown, name: string, width: 320 | 760 | 1280, heigh
     320,
     1240,
   ],
+  // #5604 item 37: the settled line's outcome is never cut; Google's long label wraps instead.
+  [gReadApproval.AnsweredUnknownLabelNarrow, "google-read-answered-unknown-label-phone", 320, 160],
+  [gReadApproval.AnsweredLongLabel, "google-read-answered-long-label", 760, 200],
+  [gReadApproval.AnsweredLongLabelNarrow, "google-read-answered-long-label-phone", 320, 360],
   // #5268: the mail a read is for, named from this chat's own results.
   [gReadApproval.ItemThread, "google-read-item-thread", 760, 700],
   [gReadApproval.ItemThreadNarrow, "google-read-item-thread-phone", 320, 880],
@@ -923,6 +927,9 @@ const GOOGLE_SETTINGS: [story: unknown, name: string, width: 320 | 760 | 1280, h
   // approvals and confirmations that take consent back; and the cancelled
   // Gmail writes a disconnect could not account for.
   [gSettings.EndpointMissingToolsNarrow, "google-settings-endpoint-missing-tools-phone", 320, 1100],
+  // #5604 item 39: an endpoint that changed a tool Brain uses, under the one it no longer offers.
+  [gSettings.EndpointChangedTools, "google-settings-endpoint-changed-tools", 760, 1000],
+  [gSettings.EndpointChangedToolsNarrow, "google-settings-endpoint-changed-tools-phone", 320, 1140],
   [gSettings.DisconnectUnfinishedNarrow, "google-settings-disconnect-unfinished-phone", 320, 900],
   [
     gSettings.RestrictedTakesConsentBackNarrow,
