@@ -200,7 +200,9 @@ end. When no complete turn has recorded one it is `{ state: "unknown" }`, never
 an empty list. A partial, expired or still recording turn never replaces the
 current set, and neither does a turn that changed nothing: capture takes the
 inventory only for an observation that saw a change. The route is authenticated
-like the other journal reads and is `Cache-Control: private, no-store`. The
+like the other journal reads, and every answer is `Cache-Control: private,
+no-store`, the app's refusals before the route included
+([other private routes](#private-routes-5604)). The
 per-turn `missing` entries are unchanged.
 
 ### Persisted Claude auto-memory history (additive, #1658)
@@ -2026,6 +2028,29 @@ authentication guard's refusal (401, or 403 on a `tailscale` host), and the
 503 a host gives while it shuts down. Each Google route sets the header on its
 own answers too. The sections below name their
 routes' own refusals.
+
+<a id="private-routes-5604"></a>
+
+## Other routes documented private (additive, #5604)
+
+These routes promise `Cache-Control: private, no-store` on every answer, and
+so do the app's own refusals before any of them runs, as on the
+[Google routes](#google-routes-are-private-5604): the origin policy's 403 to
+another site's request, the authentication guard's refusal (401, or 403 on a
+`tailscale` host) and the 503 a host gives while it shuts down.
+
+- Every route under `/api/storage`: inventory, maintenance, attachment
+  removal, history, pressure guidance and events
+  ([HTTP inventory](../http-api.md#storage-inventory)).
+- The user history restoration routes under
+  `/api/sessions/:sessionId/turns/:turnId/revert`
+  ([HTTP inventory](../http-api.md#retained-turn-journal)).
+- `GET /api/journal/configuration-coverage`
+  ([configuration coverage](#brain-wide-configuration-coverage-additive-3257)).
+- Every route under `/api/trust-settings`, its receipts included
+  ([HTTP inventory](../http-api.md#human-trust-settings-publication)).
+
+Each of these routes sets the header on its own answers too.
 
 ## Google read grants (additive, #4207)
 

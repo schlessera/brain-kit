@@ -113,6 +113,59 @@ test("test cleanup restores a spy registered before a fixture whose cleanup fail
     "CLEANUP_REPORTS_THE_FAILED_CLEANUP",
   ).toEqual([failure]);
 });
+/**
+ * Closes a fixture's app, then its native broker, then the native fixture, each even when an earlier one throws, and
+ * rethrows the first failure (#5604 item 70): an app that fails to close never leaves the broker's socket behind.
+ */
+async function closeHost(host: {
+  app: { close(): Promise<void> };
+  broker: { close(): void };
+  native: { close(): Promise<void> };
+}) {
+  let first: { error: unknown } | undefined;
+  for (const close of [
+    () => host.app.close(),
+    () => host.broker.close(),
+    () => host.native.close(),
+  ])
+    try {
+      await close();
+    } catch (error) {
+      first ??= { error };
+    }
+  if (first) throw first.error;
+}
+
+test("a fixture's compound cleanup closes the broker and the native fixture after its app fails to close, and rethrows that failure (#5604 item 70)", async () => {
+  const closed: string[] = [];
+  const failure = new Error("The app at Ithaca did not close.");
+  const outcome = await closeHost({
+    app: {
+      close: async () => {
+        closed.push("app");
+        throw failure;
+      },
+    },
+    broker: {
+      close: () => {
+        closed.push("broker");
+        throw new Error("The broker's socket did not close.");
+      },
+    },
+    native: {
+      close: async () => {
+        closed.push("native");
+      },
+    },
+  }).then(
+    () => null,
+    (error: unknown) => error,
+  );
+  expect([closed, outcome], "COMPOUND_CLEANUP_RUNS_EVERY_STEP_RETHROWS_THE_FIRST").toEqual([
+    ["app", "broker", "native"],
+    failure,
+  ]);
+});
 type App = Awaited<ReturnType<typeof createApp>>;
 interface Options {
   concrete?: boolean;
@@ -285,11 +338,7 @@ async function hosted(backendId: "pi" | "claude", options: Options = {}) {
           },
         },
   });
-  cleanups.push(async () => {
-    await app.close();
-    broker.close();
-    await native.close();
-  });
+  cleanups.push(() => closeHost({ app, broker, native }));
   options.prepare?.(app);
   const owner = seedServingDb(app.db, (seeding) =>
     createPrincipal(seeding, {
