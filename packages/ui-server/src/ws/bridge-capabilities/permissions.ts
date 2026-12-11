@@ -38,7 +38,7 @@ export function createPermissions(
   ctx: BridgeContext,
   self: () => BackendBridge,
 ): BridgeSlice<"requestPermission"> {
-  const { host, turn, turnId, recorder } = ctx;
+  const { host, turn, turnId, principalId, recorder } = ctx;
   const { coordinator } = host;
   // This bridge's turn: a late storage failure never stops the successor (#4565).
   const controller = turn.abortController;
@@ -50,6 +50,7 @@ export function createPermissions(
       coordinator.recordApprovalOutcome(req.toolUseId, {
         outcome: "expired",
         turnId,
+        principalId,
         sessionId: turn.sessionId,
         expiryCause: "turn_ended",
         reason: drained,
@@ -275,6 +276,7 @@ export function createPermissions(
         coordinator.recordApprovalOutcome(req.toolUseId, {
           outcome: "expired",
           turnId,
+          principalId,
           sessionId: turn.sessionId,
           expiryCause: "turn_ended",
           reason: drained,
@@ -338,6 +340,7 @@ export function createPermissions(
             coordinator.recordApprovalOutcome(req.toolUseId, {
               outcome: "expired",
               turnId,
+              principalId,
               sessionId,
               expiryCause: cause,
               reason,
@@ -355,6 +358,7 @@ export function createPermissions(
             coordinator.recordApprovalOutcome(req.toolUseId, {
               outcome: "expired",
               turnId,
+              principalId,
               sessionId,
               expiryCause: "grant_storage_failed",
               reason: failed,
@@ -411,7 +415,8 @@ export function createPermissions(
               ...(action.network ? { network: action.network } : {}),
             });
             if (updated && delivered) {
-              host.sendToClients(
+              host.sendToTurnAudience(
+                principalId,
                 withTurnScope(
                   approvalRequestFrame(updated.request, host.toolPermissions !== null),
                   turn,
@@ -504,7 +509,7 @@ export function createPermissions(
           return;
         }
       }
-      if (!host.clients.hasClients()) {
+      if (!host.clients.hasClients(host.turnAudience(principalId))) {
         // Not a failure — the card is parked and re-delivered on reconnect
         // (see resendPendingInteractive) — but the wait was invisible before
         // this line existed, and it is bounded only by the turn timeout.
@@ -516,14 +521,16 @@ export function createPermissions(
       }
       const liveRequest = coordinator.pendingApprovals.get(req.toolUseId)?.request ?? req;
       delivered = true;
-      host.sendToClients(
+      host.sendToTurnAudience(
+        principalId,
         withTurnScope(
           approvalRequestFrame(liveRequest, host.toolPermissions !== null),
           turn,
           turnId,
         ),
       );
-      host.sendToClients(
+      host.sendToTurnAudience(
+        principalId,
         withTurnScope(
           {
             type: "status",

@@ -149,7 +149,7 @@ test("a delivered card stays pending when the last client leaves and is redelive
     },
   };
   h.host.clients.add(ws, h.principalId);
-  resendPendingInteractive(h.host, ws as never);
+  resendPendingInteractive(h.host, ws as never, h.principalId);
   expect(
     back
       .filter((frame) => frame.type === "tool_approval_request")

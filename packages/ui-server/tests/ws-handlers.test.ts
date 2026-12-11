@@ -83,9 +83,11 @@ function harness(
     sendMessage: (_ws: WSContext, msg: ServerMessage) => {
       sent.push(msg);
     },
-    sendToClients: (msg: ServerMessage) => {
+    sendToTurnAudience: (_principalId: string | null, msg: ServerMessage) => {
       sent.push(msg);
     },
+    // The host's rule for a principal nobody's catalog knows: only itself (#4594).
+    turnAudience: (owner: string | null) => (principalId: string) => principalId === owner,
     log: {
       emit: (record: { body: string }) => {
         calls.push(`log:${record.body}`);
@@ -229,7 +231,12 @@ describe("client_hello", () => {
       }),
     });
     (h.coordinator as unknown as { sessionsWithFollowUps: () => string[] }).sessionsWithFollowUps =
-      () => ["s1", "s2"];
+      () => ["s1", "s2", "s3"];
+    // s3 runs another account's turn: its queue is not this connection's (#4594).
+    (
+      h.coordinator as unknown as { sessionPrincipal: (sessionId: string) => string | null }
+    ).sessionPrincipal = (sessionId) =>
+      sessionId === "s3" ? "another-principal" : "test-principal";
     handleClientHello(
       h.ctx,
       frame({ type: "client_hello", protocolRev: 4, capabilities: { followUpQueue: true } }),
@@ -574,7 +581,14 @@ describe("tool permission frames", () => {
     expect(coordinator.markApprovalWithheld("tu1", "t1", reason), "WITHHELD_MARKED").toBe(true);
     expect(told[1], "WITHHELD_TOLD_AGAIN").toEqual([
       "tu1",
-      { outcome: "granted", turnId: "t1", sessionId: "s1", channel: "card", withheld: reason },
+      {
+        outcome: "granted",
+        turnId: "t1",
+        principalId: "test-principal",
+        sessionId: "s1",
+        channel: "card",
+        withheld: reason,
+      },
     ]);
     expect(coordinator.markApprovalWithheld("tu1", "t1", reason), "WITHHELD_ONCE").toBe(false);
     expect(told, "WITHHELD_TOLD_ONCE").toHaveLength(2);
@@ -616,6 +630,7 @@ describe("tool permission frames", () => {
     });
     coordinator.recordApprovalOutcome("tu-expired", {
       outcome: "expired",
+      principalId: "test-principal",
       turnId: "t1",
       sessionId: "s1",
       expiryCause: "turn_ended",

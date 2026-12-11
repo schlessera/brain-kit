@@ -14,7 +14,7 @@ import { testServerConfig } from "./helpers/test-config";
 import { createUiDb } from "../src/db/client";
 import { createPrincipal, resolvePrincipal, revokePrincipal } from "../src/db/principals";
 import { createRecordingObservability } from "../src/observability/index";
-import type { WSContext } from "../src/ws/clients";
+import { EVERY_CONNECTION, type WSContext } from "../src/ws/clients";
 import { createWsHandlers } from "../src/ws/connection";
 import { WsHost } from "../src/ws/host";
 import { handleChatMessage, runSession } from "../src/ws/run-session";
@@ -575,7 +575,7 @@ describe("principal revocation boundary", () => {
     ]);
     const revokedFrameCount = revokedSocket.sent.length;
     const survivorFrameCount = survivorSocket.sent.length;
-    host.sendToClients({ type: "status", status: "thinking" });
+    host.clients.broadcast({ type: "status", status: "thinking" }, EVERY_CONNECTION);
     expect(revokedSocket.sent).toHaveLength(revokedFrameCount);
     expect(survivorSocket.sent).toHaveLength(survivorFrameCount + 1);
     releaseFirst.resolve();
@@ -1025,10 +1025,11 @@ describe("disconnect is not revocation, but it does end registration", () => {
       const handlers = createWsHandlers(host, principal);
       const socket = fakeSocket();
 
-      // One running turn puts onOpen on the snapshot-on-connect path.
+      // One running turn of the opener's own puts onOpen on the snapshot-on-connect path.
       const parked = {
         sessionId: "session-1",
         turnId: "turn-1",
+        principalId: principal.id,
         backend,
         providerId: null,
         draftId: null,

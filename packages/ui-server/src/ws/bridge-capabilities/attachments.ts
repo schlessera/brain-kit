@@ -22,10 +22,10 @@ function attachmentReaderOf(host: object): AttachmentReader {
  * the call names a file and a scope only. The budget is per turn.
  */
 export function createAttachmentRead(
-  ctx: Pick<BridgeContext, "host" | "turn" | "turnId" | "signal" | "backendId">,
+  ctx: Pick<BridgeContext, "host" | "turn" | "turnId" | "principalId" | "signal" | "backendId">,
   transcript: Pick<TurnTranscript, "collectedSessionId">,
 ): Partial<BridgeSlice<"readAttachment">> {
-  const { host, turn, turnId, signal, backendId } = ctx;
+  const { host, turn, turnId, principalId, signal, backendId } = ctx;
   if (!host.drafts || !host.brainPath || (backendId !== "claude" && backendId !== "pi")) return {};
   const drafts = host.drafts,
     brainRoot = host.brainPath,
@@ -42,7 +42,7 @@ export function createAttachmentRead(
     async recordAttachmentRead(read) {
       const recorded = await drafts.recordAttachmentRead(read);
       if (!host.catalog.chatRetired?.({ sessionId: read.sessionId })) {
-        host.sendToCapable(ATTACHMENT_READS_CAPABILITY, {
+        host.sendToCapable(ATTACHMENT_READS_CAPABILITY, principalId, {
           type: "attachment_read",
           sessionId: read.sessionId,
           read: toAttachmentReadEntry({ ...read, at: recorded.at }),

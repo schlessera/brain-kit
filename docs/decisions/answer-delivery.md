@@ -81,7 +81,7 @@ card had learned, and the card is drawn under the tool call whose id it
 carries, no longer by position.
 
 The host also re-sends a session's pending questions after `session_resume`
-(`resendPendingAsks(host, ws, msg.sessionId)`,
+(`resendPendingAsks(`,
 `packages/ui-server/src/ws/handlers/session-resume.ts`). Before this, a resume replaced
 the transcript and left only a history card behind, which was the second
 symptom.

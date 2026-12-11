@@ -151,6 +151,7 @@ async function chat() {
   const granted = (toolUseId: string, sessionId = "s1") =>
     coordinator.recordApprovalOutcome(toolUseId, {
       outcome: "granted",
+      principalId: testPrincipal().id,
       turnId: "voyage",
       sessionId,
       channel: "card",
@@ -455,6 +456,7 @@ test("a mark the host's memory evicted past its 512 most recent outcomes is repl
   const grant = (toolUseId: string) =>
     coordinator.recordApprovalOutcome(toolUseId, {
       outcome: "granted",
+      principalId: testPrincipal().id,
       turnId: "voyage",
       sessionId: "s1",
       channel: "card",
@@ -490,6 +492,7 @@ test("a chat's audit lines that cannot be read leave the memory's replay as it w
   const coordinator = h.host().coordinator;
   coordinator.recordApprovalOutcome("google-read-hall", {
     outcome: "granted",
+    principalId: testPrincipal().id,
     turnId: "voyage",
     sessionId: "s1",
     channel: "card",

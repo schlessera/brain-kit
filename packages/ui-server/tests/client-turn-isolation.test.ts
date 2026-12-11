@@ -346,7 +346,7 @@ for (const asynchronous of [false, true]) {
       await lifecycle.settled();
       const host = {
         activity: { store },
-        sendToClients: (frame: unknown) => frames.push(frame),
+        sendToTurnAudience: (_principalId: unknown, frame: unknown) => frames.push(frame),
         log: { emit() {} },
       } as unknown as WsHost;
       const run = {
@@ -467,7 +467,7 @@ test("stalled lifecycle timing cannot hold final idle or the next queued turn", 
     activity: { store: writes },
     dialogue: { retireTurn() {} },
     log: { emit() {} },
-    sendToClients: (frame: unknown) => frames.push(frame),
+    sendToTurnAudience: (_principalId: unknown, frame: unknown) => frames.push(frame),
   } as unknown as WsHost;
   const { watchdogMs } = await import("../../../scripts/test-deadlines.ts");
   const timeoutHandle = setTimeout(() => {}, watchdogMs(30000));

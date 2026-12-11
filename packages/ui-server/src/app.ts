@@ -1464,14 +1464,9 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
           }
         : {}),
       changed(turnId, sessionId, summary) {
-        host.clients.broadcast({
-          type: "turn_journal",
-          sessionId,
-          turnId,
-          journal: {
-            ...summary,
-            ...(host.budgets?.saved(turnId) ? { budget: host.budgets.saved(turnId) } : {}),
-          },
+        host.publishTurnJournal(turnId, sessionId, {
+          ...summary,
+          ...(host.budgets?.saved(turnId) ? { budget: host.budgets.saved(turnId) } : {}),
         });
       },
     });
@@ -1511,14 +1506,9 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       log: brainLog,
       connected: () => host.clients.hasClients(),
       changed(turnId, sessionId) {
-        host.clients.broadcast({
-          type: "turn_journal",
-          sessionId,
-          turnId,
-          journal: {
-            ...journal.summary(turnId),
-            ...(host.budgets?.saved(turnId) ? { budget: host.budgets.saved(turnId) } : {}),
-          },
+        host.publishTurnJournal(turnId, sessionId, {
+          ...journal.summary(turnId),
+          ...(host.budgets?.saved(turnId) ? { budget: host.budgets.saved(turnId) } : {}),
         });
       },
     });
@@ -1780,8 +1770,6 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
             turnId: answer.turnId,
             answer,
           },
-          undefined,
-          undefined,
           (principalId) => {
             const principal = resolvePrincipal(db, principalId),
               chat = resolveChat(db, { sessionId: answer.sessionId });

@@ -197,7 +197,7 @@ async function openScopeHarness() {
       onGrantsChanged: (sid) => host.broadcastNetworkGrants(sid),
       emitStandingReceipt: ({ connectionId, scope, reason }) => {
         if (!turn.sessionId) return;
-        host.sendToClients({
+        host.sendToTurnAudience(turn.principalId, {
           type: "tool_resolution",
           toolUseId: `network-grant:${connectionId}`,
           outcome: "granted",
@@ -898,6 +898,7 @@ describe("network approval scopes (#3595)", () => {
       const turnA = {
         sessionId: null,
         turnId: "unbound-a",
+        principalId: h.principal.id,
         abortController: new AbortController(),
         queue: [],
         cancelled: false,
@@ -905,6 +906,7 @@ describe("network approval scopes (#3595)", () => {
       const turnB = {
         sessionId: null,
         turnId: "unbound-b",
+        principalId: h.principal.id,
         abortController: new AbortController(),
         queue: [],
         cancelled: false,

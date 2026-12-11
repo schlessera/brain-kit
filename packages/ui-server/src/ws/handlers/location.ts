@@ -1,20 +1,15 @@
 import { locationErrorText } from "../frames.js";
-import { turnIdMatches, type ClientMessageHandler } from "./context.js";
+import { answersRequest, type ClientMessageHandler } from "./context.js";
 
-export const handleLocationResponse: ClientMessageHandler<"location_response"> = (
-  { host, requireEcho },
-  msg,
-) => {
-  host.coordinator
-    .claimLocation(msg.requestId, (p) => turnIdMatches(p, msg.turnId, requireEcho))
+// Only a connection of the turn's account answers its location request (#4594).
+export const handleLocationResponse: ClientMessageHandler<"location_response"> = (ctx, msg) => {
+  ctx.host.coordinator
+    .claimLocation(msg.requestId, answersRequest(ctx, msg.turnId))
     ?.resolve({ coords: msg.coords, timestamp: msg.timestamp });
 };
 
-export const handleLocationError: ClientMessageHandler<"location_error"> = (
-  { host, requireEcho },
-  msg,
-) => {
-  host.coordinator
-    .claimLocation(msg.requestId, (p) => turnIdMatches(p, msg.turnId, requireEcho))
+export const handleLocationError: ClientMessageHandler<"location_error"> = (ctx, msg) => {
+  ctx.host.coordinator
+    .claimLocation(msg.requestId, answersRequest(ctx, msg.turnId))
     ?.reject(new Error(locationErrorText(msg.code, msg.message)));
 };

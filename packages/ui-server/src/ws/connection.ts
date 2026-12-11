@@ -195,8 +195,11 @@ export function createWsHandlers(host: WsHost, principal: Principal) {
       // Snapshot-on-connect only for the single-running-session case (backward
       // compatible). With zero or several running sessions the client rehydrates
       // itself per-session via session_resume, and live frames (sessionId-scoped)
-      // fan out to it once it joins the broadcast set.
-      const runningTurns = [...coordinator.running].filter((t) => t.sessionId);
+      // fan out to it once it joins the broadcast set. Only a turn of this
+      // connection's account counts: another account's turn is not shown (#4594).
+      const runningTurns = [...coordinator.running].filter(
+        (t) => t.sessionId && host.turnAudience(t.principalId)(principal.id),
+      );
       if (runningTurns.length === 1) {
         const turn = runningTurns[0];
         const sid = turn.sessionId!;
@@ -228,7 +231,7 @@ export function createWsHandlers(host: WsHost, principal: Principal) {
               ? { status: "thinking", detail: "Session in progress", turnId: current.turnId }
               : { status: "idle", detail: "Session loaded" }),
           });
-          resendPendingInteractive(host, ws);
+          resendPendingInteractive(host, ws, principal.id);
         };
         try {
           const backend = await host.registry.getBackendForSession(
@@ -276,7 +279,7 @@ export function createWsHandlers(host: WsHost, principal: Principal) {
         status: "idle",
         detail: `Connected to ${host.appName}`,
       });
-      resendPendingInteractive(host, ws);
+      resendPendingInteractive(host, ws, principal.id);
     },
 
     onMessage(evt: MessageEvent, ws: WSContext) {
@@ -394,11 +397,12 @@ export function createWsHandlers(host: WsHost, principal: Principal) {
       // Capture ends with the socket; the conversation stays resumable as a
       // new epoch and its submitted work keeps running.
       host.conversations?.dropConnection(connection);
-      // Turns keep running in the background. Once the LAST client leaves,
-      // reject only the requests that need a live client RIGHT NOW (location,
-      // mask). Approvals and ask-user cards survive the disconnect and are
-      // re-delivered on reconnect — a phone drops its socket at every screen
-      // lock, and denying pending approvals on that signal killed real work.
+      // Turns keep running in the background. Once the LAST client of a
+      // turn's account leaves, reject only the requests that need a live
+      // client RIGHT NOW (location, mask). Approvals and ask-user cards
+      // survive the disconnect and are re-delivered on reconnect — a phone
+      // drops its socket at every screen lock, and denying pending approvals
+      // on that signal killed real work.
       // The turn timeout remains their upper bound.
       // A markup editor needs one of ITS principal's connections that can
       // draw (#3975): once the last of those leaves, nobody can answer it.
@@ -406,8 +410,9 @@ export function createWsHandlers(host: WsHost, principal: Principal) {
         (p) => !host.clients.anyDeclares(IMAGE_MARKUP_CAPABILITY, p.principalId),
         "Client disconnected",
       );
-      if (host.clients.hasClients()) return;
+      // Only a connection of the turn's account can answer it (#4594).
       for (const turn of host.coordinator.running) {
+        if (host.clients.hasClients(host.turnAudience(turn.principalId))) continue;
         host.coordinator.drainClientBoundForTurn(turn, "Client disconnected");
       }
     },

@@ -24,7 +24,7 @@ import { WsHost, type ToolPermissions } from "../src/ws/host";
 import { createSessionCatalog } from "../src/ws/session-catalog";
 import { readSessionRecovery } from "../src/ws/recovery";
 import { makeFakeBackend } from "./helpers/fake-backend";
-import { testPrincipal } from "./helpers/principal";
+import { seedOwnerLogins, testPrincipal } from "./helpers/principal";
 import { until } from "../../../tests/helpers/until";
 
 function fakeSocket(raw?: unknown): WSContext & { sent: string[]; frames: () => any[] } {
@@ -67,6 +67,8 @@ function setup(
   } = {},
 ): Setup {
   const db = createUiDb(":memory:");
+  // The turn's login and the other devices that answer it: one owner account (#4594).
+  seedOwnerLogins(db, "test-principal", "principal-b", "principal-c");
   const observability = createRecordingObservability();
   const store = createActivityStore(db, { writer: "server-test" });
   const stream = createActivityStream(store);

@@ -30,11 +30,26 @@ export function sendTo(ws: WSContext, msg: ServerMessage): void {
 }
 
 /**
- * The set of currently-attached client sockets belonging to ONE WsHost. All
- * sockets of a host observe the same conversations; streamed output fans out
- * to all of them. (Previously the server held a single `activeWs`, so a second
- * connection silently orphaned the first — and later a module-global set,
- * which would have cross-wired two coexisting app instances.)
+ * Which attached connections one fan-out reaches (#4594): one principal's
+ * connections, those of every principal a predicate admits, or, for host-wide
+ * state that carries no turn's or session's material, `EVERY_CONNECTION`.
+ * `broadcast` requires one, so a new fan-out cannot reach every account by
+ * leaving it out.
+ */
+export const EVERY_CONNECTION = Symbol("every connection");
+type BroadcastAudience = string | ((principalId: string) => boolean) | typeof EVERY_CONNECTION;
+
+function admits(audience: BroadcastAudience, principalId: string): boolean {
+  if (audience === EVERY_CONNECTION) return true;
+  return typeof audience === "string" ? audience === principalId : audience(principalId);
+}
+
+/**
+ * The set of currently-attached client sockets belonging to ONE WsHost. A
+ * turn's streamed output fans out to the sockets of its account (#4594), host
+ * state to all of them. (Previously the server held a single `activeWs`, so a
+ * second connection silently orphaned the first — and later a module-global
+ * set, which would have cross-wired two coexisting app instances.)
  */
 export class ClientSet {
   // Hono creates a new WSContext for every Bun open/message/close callback.
@@ -89,8 +104,11 @@ export class ClientSet {
     return this.clients.size < this.maxConnections;
   }
 
-  hasClients(): boolean {
-    return this.clients.size > 0;
+  /** Whether any socket is attached, or with `audience`, any socket of a principal it admits. */
+  hasClients(audience: BroadcastAudience = EVERY_CONNECTION): boolean {
+    for (const client of this.clients.values())
+      if (admits(audience, client.principalId)) return true;
+    return false;
   }
 
   /** The principals with at least one attached socket, each once. */
@@ -157,27 +175,25 @@ export class ClientSet {
   }
 
   /**
-   * Broadcast a frame to every attached client. Serializes once. A failing
-   * socket is skipped (its `onClose` will prune it) so one dead peer can't
-   * block delivery to the others; `onSendError` lets the owner count the skip.
+   * Send a frame to every attached client `audience` admits. Serializes once.
+   * A failing socket is skipped (its `onClose` will prune it) so one dead peer
+   * can't block delivery to the others; `onSendError` lets the owner count the
+   * skip.
    */
   broadcast(
     msg: ServerMessage,
-    onSendError?: (err: unknown) => void,
-    /** Only connections that declared this `client_hello` capability. */
-    requiredCapability?: string,
-    /** Only this principal's connections, or only those of the principals it admits. */
-    principalId?: string | ((principalId: string) => boolean),
+    audience: BroadcastAudience,
+    options: {
+      onSendError?: (err: unknown) => void;
+      /** Only connections that declared this `client_hello` capability. */
+      requiredCapability?: string;
+    } = {},
   ): void {
     if (this.clients.size === 0) return;
+    const { onSendError, requiredCapability } = options;
     const payload = JSON.stringify(shrinkForReplication(msg));
-    for (const { ws, capabilities, principalId: owner } of this.clients.values()) {
-      if (
-        typeof principalId === "string"
-          ? owner !== principalId
-          : principalId !== undefined && !principalId(owner)
-      )
-        continue;
+    for (const { ws, capabilities, principalId } of this.clients.values()) {
+      if (!admits(audience, principalId)) continue;
       if (requiredCapability !== undefined && capabilities?.[requiredCapability] !== true) continue;
       try {
         // Bun's ServerWebSocket reports a dropped write by RETURNING 0 (closed

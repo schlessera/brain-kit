@@ -295,7 +295,7 @@ async function hostedTurn(
         send: (text: string) => {
           sent.push(text);
           const answer = options.answer?.(JSON.parse(text) as ServerMessage, () =>
-            resendPendingInteractive(app.wsHost, ws),
+            resendPendingInteractive(app.wsHost, ws, principal.id),
           );
           if (answer)
             queueMicrotask(() => {
@@ -1469,6 +1469,7 @@ for (const loss of ["eviction", "restart"] as const)
                 for (let n = 0; n < 512; n++)
                   coordinator.recordApprovalOutcome(`ithaca-oar-${n}`, {
                     outcome: "granted",
+                    principalId: "turn-later-principal",
                     turnId: "turn-later",
                     sessionId: SESSION,
                     channel: "card",

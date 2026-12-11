@@ -651,7 +651,11 @@ describe("handleChatMessage concurrency", () => {
     const { host, sent, ws } = setupHost(backend, { maxConcurrentSessions: 2 });
     const existing = parkedTurn(backend);
     installParkedTurn(host, existing);
-    host.coordinator.beginStarting(undefined, { queue: [], cancelled: false });
+    host.coordinator.beginStarting(undefined, {
+      principalId: AUTHORIZATION.principalId,
+      queue: [],
+      cancelled: false,
+    });
 
     await handleChatMessage(host, ws, {
       text: "new session",

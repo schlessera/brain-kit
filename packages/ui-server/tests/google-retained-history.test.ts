@@ -1073,7 +1073,8 @@ test("a turn no relay carries is refused before it starts when its chat holds Go
     },
   };
   host.clients.add(client as never, "odysseus");
-  const authorization = testAuthorization();
+  // Odysseus's own turn: a turn's frames reach only its account (#4594).
+  const authorization = testAuthorization("odysseus");
   host.catalog.persistSessionStub?.("voyage", "Voyage", null, "fake", "odysseus");
   await runSession(host, {
     authorization,

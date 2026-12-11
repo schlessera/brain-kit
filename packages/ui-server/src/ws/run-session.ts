@@ -260,7 +260,8 @@ function queueFollowUp(
   host: WsHost,
   ws: WSContext,
   sessionId: string,
-  slot: { queue: QueuedFollowUp[] },
+  /** A running turn or a session start: its principal's account is told (#4594). */
+  slot: { queue: QueuedFollowUp[]; principalId: string },
   entry: QueuedFollowUp,
 ): void {
   const parked = queuedBytes(slot);
@@ -363,7 +364,8 @@ function queueFollowUp(
       },
     });
   }
-  host.sendToClients(
+  host.sendToTurnAudience(
+    slot.principalId,
     withSessionId(
       {
         type: "status",
@@ -604,7 +606,8 @@ export async function handleChatMessage(
                 actor: "interactive",
               });
           host.reportTurnFailed("FOLLOWUP_FAILED", runningTurn, googleChat ? undefined : message);
-          host.sendToClients(
+          host.sendToTurnAudience(
+            runningTurn.principalId,
             withTurnScope({ type: "error", code: "FOLLOWUP_FAILED", message }, runningTurn),
           );
         } finally {
@@ -645,7 +648,8 @@ export async function handleChatMessage(
       requestId,
       host.catalog.getStoredBackendId(sessionId),
     );
-    host.sendToClients(
+    host.sendToTurnAudience(
+      authorization.principalId,
       withSessionId(
         { type: "status", status: "thinking", ...(requestId ? { requestId } : {}) },
         sessionId,

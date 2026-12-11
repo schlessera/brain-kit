@@ -61,13 +61,15 @@ export function recordDraftExchanges(
   host: WsHost,
   sessionId: string,
   exchanges: readonly LocalExchange[],
+  /** The principal whose turn named the session: its account is told (#4594). */
+  principalId: string,
 ): void {
   for (const exchange of exchanges) {
     // Each is answered once it is stored (#2850).
     void (
       host.catalog.recordLocalExchange?.(sessionId, exchange, true) ?? Promise.resolve(false)
     ).then((saved) =>
-      host.sendToClients({
+      host.sendToTurnAudience(principalId, {
         type: "local_exchange_result",
         sessionId,
         exchangeId: exchange.id,
@@ -152,7 +154,7 @@ export async function openTurnBridge(
             /* Its exposures stay unbound: a later turn treats the session as unrecorded. */
           });
           recordSource(run, sid);
-          recordDraftExchanges(host, sid, drafted);
+          recordDraftExchanges(host, sid, drafted, turn.principalId);
           initial.handoffHooks?.onNamed(sid);
         },
     // A terminal failure is recorded against the session it ended.
@@ -642,7 +644,7 @@ export async function prepareRelayedEgress(
       ),
     onGrantsChanged: (sessionId) => host.broadcastNetworkGrants(sessionId),
     emitStandingReceipt: ({ connectionId, scope, reason }) => {
-      host.sendToCapable("toolResolution", {
+      host.sendToCapable("toolResolution", turn.principalId, {
         type: "tool_resolution",
         toolUseId: `grant:${connectionId}`,
         outcome: "granted",

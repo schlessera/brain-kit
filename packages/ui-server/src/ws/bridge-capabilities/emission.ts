@@ -445,7 +445,8 @@ export function createEmission(
       void host.classifier.run(sessionId, collector.textParts()).then((blocks) => {
         if (blocks.length === 0) return;
         transcript.persistPromotedBlocks();
-        host.sendToClients(
+        host.sendToTurnAudience(
+          principalId,
           withTurnScope({ type: "message_blocks", sessionId, blocks }, turn, turnId),
         );
       });
@@ -484,7 +485,7 @@ export function createEmission(
       if (turn.turnId === turnId) recorder?.observeFrame(msg);
       const scoped = withTurnScope(msg, turn, turnId);
       if (msg.type === "session_info") work?.observe(scoped);
-      host.sendToClients(scoped);
+      host.sendToTurnAudience(principalId, scoped);
       // Identity must reach the client before its first scoped journal receipt.
       // The journal publishes its receipt once the binding commits, after this frame.
       if (msg.type === "session_info" && turn.turnId === turnId) {

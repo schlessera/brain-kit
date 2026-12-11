@@ -6797,6 +6797,12 @@ argument after the unchanged page and `principalId`. Existing catalogs and
 callbacks keep compiling and behave as before. The
 [wire amendment](wire.md#retained-voice-history-belongs-to-its-account-additive-0450-3963)
 defines who may use the history.
+`dialogueAudience`'s owner is any `Pick<DialogueOwner, "principal_id" |
+"principal_account">` (additive, #4594): the host also asks it with a live
+turn's principal as the owner, to decide which connections receive that
+turn's frames and may answer its cards
+([wire](wire.md#server--client-frames)). An implementation reads only those
+two fields; one written for the narrower type keeps compiling.
 
 Failed-write live text exposes optional `ServerConversationEvent.retention` and
 `ServerError.historyOwnerId`, plus the existing client projection's explicit

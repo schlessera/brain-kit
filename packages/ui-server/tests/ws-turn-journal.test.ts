@@ -308,7 +308,7 @@ test("a real mid-turn journal capacity stop emits the named failure and an error
     objectsRoot: resolve(root, "ui.db.journal"),
     capBytes: 1024 * 1024,
     changed(turnId, sessionId, summary) {
-      host.sendToClients({ type: "turn_journal", sessionId, turnId, journal: summary });
+      host.publishTurnJournal(turnId, sessionId, summary);
     },
   });
   host = new WsHost({

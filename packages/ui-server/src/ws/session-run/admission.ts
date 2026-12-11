@@ -426,7 +426,7 @@ async function beginTurnScope(run: TurnRun): Promise<void> {
       stops.scope = reason;
       turn.cancelled = true;
       const frame = withTurnScope({ type: "text_delta", text: reason }, turn, turn.turnId);
-      host.sendToClients(frame);
+      host.sendToTurnAudience(turn.principalId, frame);
       work?.observe(frame);
       host.coordinator.drainPendingForTurn(turn, reason);
       abortController.abort(new Error(reason));

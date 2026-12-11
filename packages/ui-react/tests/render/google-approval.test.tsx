@@ -2403,6 +2403,7 @@ function readHost(from: "memory" | "audit") {
   if (from === "memory") {
     host.coordinator.recordApprovalOutcome("google-card", {
       outcome: "granted",
+      principalId: testPrincipal().id,
       turnId: "turn-ithaca",
       sessionId: "ithaca",
       channel: "card",

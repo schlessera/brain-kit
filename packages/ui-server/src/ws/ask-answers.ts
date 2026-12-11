@@ -44,15 +44,23 @@ function findPendingAsk(coordinator: TurnCoordinator, requestId: string): Pendin
   return coordinator.pendingAsk(requestId);
 }
 
+/** What an unknown request is told, and a question of another account's turn (#4594). */
+const NOT_RECOGNIZED = { state: "closed", reason: "not_recognized" } as const;
+
+/** Whether `principalId` is in the audience of the turn `turnPrincipalId` started (#4594). */
+function inAudience(host: WsHost, turnPrincipalId: string, principalId: string): boolean {
+  return host.turnAudience(turnPrincipalId)(principalId);
+}
+
 /** The receipt for a request that is no longer pending, from its recorded outcome. */
 function settledReceipt(
-  coordinator: TurnCoordinator,
+  host: WsHost,
   requestId: string,
   submissionId: string,
   principalId: string,
 ): Pick<ServerAskAnswerReceipt, "state" | "reason" | "sessionId" | "turnId"> {
-  const outcome = coordinator.askOutcome(requestId);
-  if (!outcome) return { state: "closed", reason: "not_recognized" };
+  const outcome = host.coordinator.askOutcome(requestId);
+  if (!outcome || !inAudience(host, outcome.turnPrincipalId, principalId)) return NOT_RECOGNIZED;
   const scope = {
     ...(outcome.sessionId ? { sessionId: outcome.sessionId } : {}),
     turnId: outcome.turnId,
@@ -62,7 +70,7 @@ function settledReceipt(
   // Accepted: by THIS submission from this principal, or by something else.
   // A receipt is bound to its caller, like a retry receipt: another principal
   // learns nothing about whose answer settled it.
-  if (outcome.principalId !== principalId) return { state: "closed", reason: "not_recognized" };
+  if (outcome.principalId !== principalId) return NOT_RECOGNIZED;
   if (outcome.submissionId === submissionId) return { state: "accepted", ...scope };
   return { state: "closed", reason: "answered_elsewhere", ...scope };
 }
@@ -109,8 +117,14 @@ export function handleAskAnswer(
       ws,
       msg.requestId,
       submissionId,
-      settledReceipt(coordinator, msg.requestId, submissionId, principalId),
+      settledReceipt(host, msg.requestId, submissionId, principalId),
     );
+    return;
+  }
+  // A question answers only to its turn's account; anyone else is told what
+  // an unknown request is told, settles nothing and leaves it waiting (#4594).
+  if (!inAudience(host, pending.entry.turn.principalId, principalId)) {
+    sendReceipt(host, ws, msg.requestId, submissionId, NOT_RECOGNIZED);
     return;
   }
   const { entry } = pending;
@@ -164,8 +178,12 @@ export function handleAskAnswerStatus(
       ws,
       msg.requestId,
       msg.submissionId,
-      settledReceipt(host.coordinator, msg.requestId, msg.submissionId, principalId),
+      settledReceipt(host, msg.requestId, msg.submissionId, principalId),
     );
+    return;
+  }
+  if (!inAudience(host, pending.entry.turn.principalId, principalId)) {
+    sendReceipt(host, ws, msg.requestId, msg.submissionId, NOT_RECOGNIZED);
     return;
   }
   const { entry } = pending;

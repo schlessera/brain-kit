@@ -538,7 +538,12 @@ describe("turn budget accounting", () => {
     });
     const run = {
       host,
-      turn: { turnId: "turn-1", sessionId: "session-1", cancelled: false },
+      turn: {
+        turnId: "turn-1",
+        sessionId: "session-1",
+        principalId: AUTHORIZATION.principalId,
+        cancelled: false,
+      },
       origin: "interactive",
       mainModel: "model-a",
       held: { governedHold: { sandbox: { profile: "governed" }, policy: { hash: "abc" } } },
@@ -1017,7 +1022,12 @@ describe("backend entry and status", () => {
           exchange.id === "kept",
       } as SessionCatalog,
     });
-    recordDraftExchanges(host, "session-1", [{ id: "kept" }, { id: "lost" }] as never);
+    recordDraftExchanges(
+      host,
+      "session-1",
+      [{ id: "kept" }, { id: "lost" }] as never,
+      AUTHORIZATION.principalId,
+    );
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(sent.filter((frame) => frame.type === "local_exchange_result")).toEqual([
       { type: "local_exchange_result", sessionId: "session-1", exchangeId: "kept", saved: true },
@@ -1034,15 +1044,37 @@ describe("backend entry and status", () => {
   test("the slot status is cancelled before start, idle for a named session, and silent otherwise", () => {
     const { host, sent } = setupHost();
     publishTurnStatus(
-      { host, turn: { turnId: "turn-1", sessionId: null, requestId: "req-1" } as never },
+      {
+        host,
+        turn: {
+          turnId: "turn-1",
+          sessionId: null,
+          requestId: "req-1",
+          principalId: AUTHORIZATION.principalId,
+        } as never,
+      },
       { cancelledBeforeStart: true },
     );
     publishTurnStatus(
-      { host, turn: { turnId: "turn-1", sessionId: "session-1" } as never },
+      {
+        host,
+        turn: {
+          turnId: "turn-1",
+          sessionId: "session-1",
+          principalId: AUTHORIZATION.principalId,
+        } as never,
+      },
       { cancelledBeforeStart: false },
     );
     publishTurnStatus(
-      { host, turn: { turnId: "turn-1", sessionId: null } as never },
+      {
+        host,
+        turn: {
+          turnId: "turn-1",
+          sessionId: null,
+          principalId: AUTHORIZATION.principalId,
+        } as never,
+      },
       { cancelledBeforeStart: false },
     );
     expect(sent).toEqual([

@@ -172,7 +172,8 @@ export function createTurnBudget(run: TurnRun): TurnBudget {
           warn(result.warnings);
           const { costUsd: reportedCost, ...counts } = usage;
           void reportedCost;
-          host.sendToClients(
+          host.sendToTurnAudience(
+            turn.principalId,
             withTurnScope(
               {
                 type: "usage",

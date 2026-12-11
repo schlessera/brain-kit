@@ -8,7 +8,12 @@ import {
   GOOGLE_TRAINING_WARNING_SCHEMA,
 } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { approvalRequestFrame, withTurnScope } from "../frames.js";
-import { turnIdMatches, type ClientMessageHandler, type HandlerContext } from "./context.js";
+import {
+  inTurnAudience,
+  turnIdMatches,
+  type ClientMessageHandler,
+  type HandlerContext,
+} from "./context.js";
 import type { PendingApproval } from "../turns.js";
 
 /** Arming window for revisionless replies after an in-place revision update (#4966). */
@@ -27,8 +32,11 @@ function replyResolution(
   echoed: string | undefined,
 ): void {
   if (connection.capabilities?.toolResolution !== true) return;
+  // Another account's turn's outcome is unknown to this connection (#4594).
+  const mine = (owner: { principalId: string }) =>
+    inTurnAudience({ host, connection }, owner.principalId);
   const record = host.coordinator.resolvedApprovals.get(toolUseId);
-  if (record && turnIdMatches(record, echoed, requireEcho)) {
+  if (record && mine(record) && turnIdMatches(record, echoed, requireEcho)) {
     host.sendMessage(ws, {
       type: "tool_resolution",
       toolUseId,
@@ -45,7 +53,7 @@ function replyResolution(
     return;
   }
   const expiring = host.coordinator.expiringApprovals.get(toolUseId);
-  if (expiring && turnIdMatches(expiring, echoed, requireEcho)) {
+  if (expiring && mine(expiring) && turnIdMatches(expiring, echoed, requireEcho)) {
     // Provisional expired with no cause while the durable write commits (#4966).
     host.sendMessage(ws, {
       type: "tool_resolution",
@@ -97,18 +105,43 @@ function isStaleOrArmingReply(
 }
 
 /**
- * Only a currently authorized owner can answer a Google card, including a
- * denial. A host built without `googleOwner` has no owner predicate, so the
- * turn's own principal answers every Google card, whatever its input parses
- * as (#5479): who may answer never depends on whether the payload is
- * readable. What an answer may be is `handleToolApproval`'s check below,
- * which still refuses any approval of a card that is neither shape.
+ * Why this connection may not answer a card, including a denial; null when it
+ * may. Every card answers only to its turn's audience (#4594): the principal
+ * that started the turn and the other logins of its account, by the rule
+ * retained history follows. An answer from anyone else settles nothing and is
+ * told what an unknown card is told, so it learns nothing of the turn.
+ *
+ * On top of that, only a currently authorized owner can answer a Google card.
+ * A host built without `googleOwner` has no owner predicate, so the turn's own
+ * principal answers every Google card, whatever its input parses as (#5479):
+ * who may answer never depends on whether the payload is readable. What an
+ * answer may be is `handleToolApproval`'s check below, which still refuses any
+ * approval of a card that is neither shape.
  */
-function mayAnswer(ctx: HandlerContext, pending: PendingApproval): boolean {
-  if (pending.request.kind !== "google") return true;
-  if (ctx.host.googleOwner) return ctx.host.googleOwner(ctx.connection.principal);
-  return ctx.connection.principal.id === pending.turn.principalId;
+function answerRefusal(
+  ctx: HandlerContext,
+  pending: PendingApproval,
+): "google_non_owner" | "outside_audience" | null {
+  const principal = ctx.connection.principal;
+  if (
+    pending.request.kind === "google" &&
+    !(ctx.host.googleOwner
+      ? ctx.host.googleOwner(principal)
+      : principal.id === pending.turn.principalId)
+  )
+    return "google_non_owner";
+  if (!inTurnAudience(ctx, pending.turn.principalId)) return "outside_audience";
+  return null;
 }
+
+const REFUSED_ANSWER = {
+  google_non_owner: "google card answer from a non-owner ignored",
+  outside_audience: "card answer from outside its turn's account ignored",
+} as const;
+const REFUSED_DENIAL = {
+  google_non_owner: "google card denial from a non-owner ignored",
+  outside_audience: "card denial from outside its turn's account ignored",
+} as const;
 
 export const handleToolApproval: ClientMessageHandler<"tool_approval"> = async (ctx, msg) => {
   const { host, connection, requireEcho } = ctx;
@@ -118,10 +151,11 @@ export const handleToolApproval: ClientMessageHandler<"tool_approval"> = async (
     replyResolution(ctx, msg.toolUseId, msg.turnId);
     return;
   }
-  if (!mayAnswer(ctx, pending)) {
+  const refused = answerRefusal(ctx, pending);
+  if (refused) {
     host.log.emit({
       severityText: "WARN",
-      body: "google card answer from a non-owner ignored",
+      body: REFUSED_ANSWER[refused],
       attributes: {
         "tool.name": pending.request.toolName,
         "toolUse.id": pending.request.toolUseId,
@@ -306,10 +340,11 @@ export const handleToolApproval: ClientMessageHandler<"tool_approval"> = async (
 export const handleToolDenial: ClientMessageHandler<"tool_denial"> = (ctx, msg) => {
   const { host, connection, requireEcho } = ctx;
   const waiting = host.coordinator.pendingApprovals.get(msg.toolUseId);
-  if (waiting && !mayAnswer(ctx, waiting)) {
+  const refused = waiting && answerRefusal(ctx, waiting);
+  if (waiting && refused) {
     host.log.emit({
       severityText: "WARN",
-      body: "google card denial from a non-owner ignored",
+      body: REFUSED_DENIAL[refused],
       attributes: {
         "tool.name": waiting.request.toolName,
         "toolUse.id": waiting.request.toolUseId,
@@ -328,7 +363,7 @@ export const handleToolDenial: ClientMessageHandler<"tool_denial"> = (ctx, msg) 
   }
   const pending = host.coordinator.claimApproval(
     msg.toolUseId,
-    (p) => turnIdMatches(p, msg.turnId, requireEcho) && mayAnswer(ctx, p),
+    (p) => turnIdMatches(p, msg.turnId, requireEcho) && answerRefusal(ctx, p) === null,
   );
   if (pending) {
     // The owner's own denial of a Google read card, the training warning (#5127, its Don't send) or the note card (#5126, its
@@ -358,12 +393,18 @@ export const handleToolDenial: ClientMessageHandler<"tool_denial"> = (ctx, msg) 
  * `approval_resend` (#5599): announce one pending approval request again, with
  * its turn, to the socket that asked, exactly as a reconnect re-sends it
  * (`resendPendingApprovals`, `../resend.ts`). Only a request pending in the
- * named session is announced; for anything else the host sends nothing, and
- * nothing else is replayed. It answers nothing: who may answer a card stays
- * the answer's own check (`mayAnswer`).
+ * named session, of a turn in the asking connection's account (#4594), is
+ * announced; for anything else the host sends nothing, and nothing else is
+ * replayed. It answers nothing: who may answer a card stays the answer's own
+ * check (`answerRefusal`).
  */
 export const handleApprovalResend: ClientMessageHandler<"approval_resend"> = (ctx, msg) => {
   const pending = ctx.host.coordinator.pendingApprovals.get(msg.toolUseId);
-  if (!pending || pending.turn.sessionId !== msg.sessionId) return;
+  if (
+    !pending ||
+    pending.turn.sessionId !== msg.sessionId ||
+    !inTurnAudience(ctx, pending.turn.principalId)
+  )
+    return;
   redeliverCard(ctx, pending);
 };

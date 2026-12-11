@@ -12,11 +12,13 @@ import type { BridgeContext, BridgeSlice, MakeBridgeOptions } from "./context.js
 export function createLocationAndMask(
   ctx: BridgeContext,
 ): BridgeSlice<"getLocation" | "requestMask"> {
-  const { host, turn, turnId } = ctx;
+  const { host, turn, turnId, principalId } = ctx;
   const { coordinator } = host;
+  // Only a connection of the turn's account can answer (#4594).
+  const answerable = () => host.clients.hasClients(host.turnAudience(principalId));
   return {
     getLocation: (options) => {
-      if (!host.clients.hasClients()) {
+      if (!answerable()) {
         return Promise.reject(
           new Error(`No ${host.appName} client is connected to read the location from.`),
         );
@@ -29,10 +31,12 @@ export function createLocationAndMask(
           reject(new Error("Duplicate location request id"));
           return;
         }
-        host.sendToClients(
+        host.sendToTurnAudience(
+          principalId,
           withTurnScope({ type: "location_request", requestId, options }, turn, turnId),
         );
-        host.sendToClients(
+        host.sendToTurnAudience(
+          principalId,
           withTurnScope(
             { type: "status", status: "tool_executing", detail: "Requesting your location" },
             turn,
@@ -42,7 +46,7 @@ export function createLocationAndMask(
       });
     },
     requestMask: (imagePath, instruction) => {
-      if (!host.clients.hasClients()) {
+      if (!answerable()) {
         return Promise.reject(
           new Error(`No ${host.appName} client is connected to paint a mask in.`),
         );
@@ -55,10 +59,12 @@ export function createLocationAndMask(
           reject(new Error("Duplicate mask request id"));
           return;
         }
-        host.sendToClients(
+        host.sendToTurnAudience(
+          principalId,
           withTurnScope({ type: "mask_request", requestId, imagePath, instruction }, turn, turnId),
         );
-        host.sendToClients(
+        host.sendToTurnAudience(
+          principalId,
           withTurnScope(
             {
               type: "status",

@@ -1010,7 +1010,7 @@ describe("socket-level failures are observable", () => {
     host.clients.add(dead, "test-principal");
     host.clients.add(congested, "test-principal");
 
-    host.sendToClients({ type: "status", status: "idle" });
+    host.sendToTurnAudience("test-principal", { type: "status", status: "idle" });
 
     expect(
       observability.metrics.value("ws.frames.dropped", {
@@ -1031,7 +1031,7 @@ describe("socket-level failures are observable", () => {
     host.clients.add(dead, "test-principal");
     host.clients.add(live, "test-principal");
 
-    host.sendToClients({ type: "status", status: "idle" });
+    host.sendToTurnAudience("test-principal", { type: "status", status: "idle" });
 
     // The live peer still got the frame; the dead one became a count.
     expect(live.sent.length).toBe(1);

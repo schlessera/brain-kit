@@ -121,11 +121,11 @@ export function createMarkupSlice(
             turn,
             turnId,
           ),
-          undefined,
-          IMAGE_MARKUP_CAPABILITY,
           principalId,
+          { requiredCapability: IMAGE_MARKUP_CAPABILITY },
         );
-        host.sendToClients(
+        host.sendToTurnAudience(
+          principalId,
           withTurnScope(
             {
               type: "status",

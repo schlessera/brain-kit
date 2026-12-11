@@ -408,6 +408,8 @@ export class WsHost {
   /** @internal Keep native leases/state open until cancelled runners settle. */
   readonly turnTasks = new Set<Promise<void>>();
   #closing = false;
+  /** The catalog's account rule threw since it last answered; its WARN is logged once per run. */
+  #audienceUnreadable = false;
   /** @internal Application shutdown refuses new runners; set once by `beginClosing`. */
   get closing(): boolean {
     return this.#closing;
@@ -540,7 +542,7 @@ export class WsHost {
       // Every settled permission request, by any path, reaches the connections
       // that asked for host outcomes (#957).
       onApprovalSettled: (toolUseId, record) => {
-        this.sendToCapable("toolResolution", {
+        this.sendToCapable("toolResolution", record.principalId, {
           type: "tool_resolution",
           toolUseId,
           outcome: record.outcome,
@@ -556,8 +558,12 @@ export class WsHost {
       },
       // Every change to a session's pending follow-ups reaches the connections
       // that asked for the queue (#1002).
-      onQueueChanged: (sessionId, change) => {
-        this.sendToCapable(FOLLOW_UP_QUEUE_CAPABILITY, this.followUpQueueFrame(sessionId, change));
+      onQueueChanged: (sessionId, change, principalId) => {
+        this.sendToCapable(
+          FOLLOW_UP_QUEUE_CAPABILITY,
+          principalId,
+          this.followUpQueueFrame(sessionId, change),
+        );
       },
     });
     this.wsRate = options.wsRate && options.wsRate.ratePerSecond > 0 ? options.wsRate : null;
@@ -577,22 +583,13 @@ export class WsHost {
         ? new ConversationHost(this, live, saved, options.livePersonas)
         : null;
     // Retained history reaches every login of its account (#3963), never another account.
-    const audience = (owner: DialogueOwner) => (principalId: string) => {
-      if (principalId === owner.principal_id) return true;
-      try {
-        return this.catalog.dialogueAudience?.(owner, principalId) === true;
-      } catch {
-        return false;
-      }
-    };
     this.dialogue = new DialogueJournal(
       this.catalog,
       (page, principalId, owner) => {
         this.clients.broadcast(
           { type: "dialogue_history", ...page },
-          undefined,
-          "sessionDialogue",
-          owner ? audience(owner) : principalId,
+          owner ? this.audience(owner) : principalId,
+          { requiredCapability: "sessionDialogue" },
         );
       },
       (owner, cause, kind) => {
@@ -618,9 +615,8 @@ export class WsHost {
             ...(owner.session_id ? { sessionId: owner.session_id } : {}),
             message,
           },
-          undefined,
-          "sessionDialogue",
-          audience(owner),
+          this.audience(owner),
+          { requiredCapability: "sessionDialogue" },
         );
         // The write watchdog already withheld unknown observations for this owner.
         if (cause === "storage_indeterminate") {
@@ -645,9 +641,8 @@ export class WsHost {
                 ...(owner.session_id ? { sessionId: owner.session_id } : {}),
                 message: unknown,
               },
-              undefined,
-              "sessionDialogue",
-              audience(owner),
+              this.audience(owner),
+              { requiredCapability: "sessionDialogue" },
             );
             finish?.(unknown);
           },
@@ -823,14 +818,12 @@ export class WsHost {
       grants,
     };
     this.observeHistoryProgress(msg);
-    this.clients.broadcast(
-      msg,
-      () => {
+    this.clients.broadcast(msg, (principalId) => sameAccount(db, owner, principalId), {
+      onSendError: () => {
         this.framesDropped.add(1, { reason: "broadcast_send_failed", direction: "outbound" });
       },
-      NETWORK_GRANTS_CAPABILITY,
-      (principalId) => sameAccount(db, owner, principalId),
-    );
+      requiredCapability: NETWORK_GRANTS_CAPABILITY,
+    });
   }
 
   /** Broadcast active network grants for one session to capable clients of that session's account (#3595). */
@@ -1139,9 +1132,8 @@ export class WsHost {
         historyOwnerIds: [...retirement.identities.dialogueOwners],
         generation: retirement.generation,
       },
-      undefined,
-      CHAT_DELETION_CAPABILITY,
       principalId,
+      { requiredCapability: CHAT_DELETION_CAPABILITY },
     );
   }
 
@@ -1200,21 +1192,99 @@ export class WsHost {
   }
 
   /**
-   * Fan a frame out to every attached client (size-bounded per frame).
+   * Who may see one owner's material (#3963, #4594): the owner's own
+   * principal, or a login the catalog's `dialogueAudience` puts in its
+   * account. Retained history and a turn's live frames and cards share this
+   * one rule; a turn's owner is the principal that started it. A catalog with
+   * no rule, or one that throws, leaves the owner's own principal. A null
+   * owner, a turn whose principal nobody knows, admits nobody.
+   * @internal Host wiring.
+   */
+  audience(
+    owner: Pick<DialogueOwner, "principal_id" | "principal_account"> | null,
+  ): (principalId: string) => boolean {
+    if (!owner) return () => false;
+    return (principalId) => {
+      if (principalId === owner.principal_id) return true;
+      try {
+        const admitted = this.catalog.dialogueAudience?.(owner, principalId) === true;
+        this.#audienceUnreadable = false;
+        return admitted;
+      } catch (error) {
+        // Logged once per run of failures, never per frame: the class only, no text.
+        if (!this.#audienceUnreadable)
+          this.log.emit({
+            severityText: "WARN",
+            body: "account audience unreadable; a turn's frames and cards reach only its own login",
+            attributes: { "error.class": error instanceof Error ? error.name : "unknown" },
+          });
+        this.#audienceUnreadable = true;
+        return false;
+      }
+    };
+  }
+
+  /**
+   * The audience of a turn started by `principalId` (#4594); null admits nobody.
+   * @internal Host wiring.
+   */
+  turnAudience(turnPrincipalId: string | null | undefined): (principalId: string) => boolean {
+    return this.audience(turnPrincipalId ? { principal_id: turnPrincipalId } : null);
+  }
+
+  /**
+   * The principal that started turn `turnId` (#4594): the running slot's, or
+   * the one its journal recorded; null when neither knows.
+   * @internal Host wiring.
+   */
+  turnPrincipal(turnId: string, sessionId: string): string | null {
+    for (const turn of this.coordinator.running)
+      if (turn.turnId === turnId) return turn.principalId;
+    try {
+      return this.journal?.turnPrincipal(sessionId, turnId) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Send a frame that carries a turn's or a session's material to that turn's
+   * audience (#4594): the connections of `principalId`, the principal that
+   * started the turn, and of the other logins of its account. Null reaches
+   * nobody. This is the only way a turn's frames fan out; host-wide state
+   * that names no turn or session goes through `clients.broadcast` with
+   * `EVERY_CONNECTION`. Size-bounded per frame.
    * @internal Host wiring (#1053).
    */
-  sendToClients(msg: ServerMessage): void {
+  sendToTurnAudience(principalId: string | null, msg: ServerMessage): void {
     this.observeHistoryProgress(msg);
     if (!this.closing) this.dialogue.backend(msg);
-    this.clients.broadcast(msg, () => {
+    this.clients.broadcast(msg, this.turnAudience(principalId), {
       // Outbound counterpart of reportDroppedFrame: the peer never saw this
       // frame. Counted only — a dead socket would otherwise WARN per frame
       // until its onClose prunes it.
-      this.framesDropped.add(1, {
-        reason: "broadcast_send_failed",
-        direction: "outbound",
-      });
+      onSendError: () => {
+        this.framesDropped.add(1, {
+          reason: "broadcast_send_failed",
+          direction: "outbound",
+        });
+      },
     });
+  }
+
+  /**
+   * A turn's journal summary, to the turn's audience (#1652, #4594).
+   * @internal Host wiring.
+   */
+  publishTurnJournal(
+    turnId: string,
+    sessionId: string,
+    journal: Extract<ServerMessage, { type: "turn_journal" }>["journal"],
+  ): void {
+    this.clients.broadcast(
+      { type: "turn_journal", sessionId, turnId, journal },
+      this.turnAudience(this.turnPrincipal(turnId, sessionId)),
+    );
   }
 
   /**
@@ -1248,18 +1318,18 @@ export class WsHost {
   }
 
   /**
-   * Fan a negotiated frame out to the clients that declared `capability`.
+   * Send a negotiated frame of a turn's or a session's material to the
+   * connections of its turn's audience that declared `capability` (#4594).
    * @internal Host wiring (#1053).
    */
-  sendToCapable(capability: string, msg: ServerMessage): void {
+  sendToCapable(capability: string, principalId: string | null, msg: ServerMessage): void {
     this.observeHistoryProgress(msg);
-    this.clients.broadcast(
-      msg,
-      () => {
+    this.clients.broadcast(msg, this.turnAudience(principalId), {
+      onSendError: () => {
         this.framesDropped.add(1, { reason: "broadcast_send_failed", direction: "outbound" });
       },
-      capability,
-    );
+      requiredCapability: capability,
+    });
   }
 
   /**

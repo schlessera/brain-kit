@@ -16,7 +16,7 @@ import type { BridgeContext, BridgeSlice } from "./context.js";
 export function createAsks(
   ctx: BridgeContext,
 ): BridgeSlice<"askUser" | "askUserList" | "askUserRank" | "askUserFormLimits" | "askUserForm"> {
-  const { host, turn, turnId } = ctx;
+  const { host, turn, turnId, principalId } = ctx;
   const { coordinator } = host;
   return {
     askUser: (requestId, questions) => {
@@ -29,10 +29,12 @@ export function createAsks(
           reject(new Error("Duplicate ask-user request id"));
           return;
         }
-        host.sendToClients(
+        host.sendToTurnAudience(
+          principalId,
           withTurnScope({ type: "ask_user_request", requestId, questions }, turn, turnId),
         );
-        host.sendToClients(
+        host.sendToTurnAudience(
+          principalId,
           withTurnScope(
             { type: "status", status: "tool_executing", detail: "Waiting for your input" },
             turn,
@@ -60,10 +62,12 @@ export function createAsks(
           reject(new Error("Duplicate ask-user request id"));
           return;
         }
-        host.sendToClients(
+        host.sendToTurnAudience(
+          principalId,
           withTurnScope({ type: "ask_user_list_request", requestId, ...request }, turn, turnId),
         );
-        host.sendToClients(
+        host.sendToTurnAudience(
+          principalId,
           withTurnScope(
             { type: "status", status: "tool_executing", detail: "Waiting for your input" },
             turn,
@@ -81,10 +85,12 @@ export function createAsks(
         const drained = coordinator.refuseDrainedAsk({ turn, turnId, requestId });
         if (drained !== undefined) return reject(new Error(drained));
         coordinator.openAsk("ask_user_rank", { turn, turnId, requestId, request, resolve, reject });
-        host.sendToClients(
+        host.sendToTurnAudience(
+          principalId,
           withTurnScope({ type: "ask_user_rank_request", requestId, ...request }, turn, turnId),
         );
-        host.sendToClients(
+        host.sendToTurnAudience(
+          principalId,
           withTurnScope(
             { type: "status", status: "tool_executing", detail: "Waiting for your input" },
             turn,
@@ -110,10 +116,12 @@ export function createAsks(
           resolve,
           reject,
         });
-        host.sendToClients(
+        host.sendToTurnAudience(
+          principalId,
           withTurnScope({ type: "ask_user_form_request", requestId, ...validated }, turn, turnId),
         );
-        host.sendToClients(
+        host.sendToTurnAudience(
+          principalId,
           withTurnScope(
             { type: "status", status: "tool_executing", detail: "Waiting for your input" },
             turn,

@@ -214,7 +214,8 @@ export function publishTurnStatus(
 ): void {
   const { host, turn } = run;
   if (outcome.cancelledBeforeStart)
-    host.sendToClients(
+    host.sendToTurnAudience(
+      turn.principalId,
       withTurnScope(
         {
           type: "status",
@@ -228,7 +229,8 @@ export function publishTurnStatus(
   else if (turn.sessionId) {
     // The marker describes completed host cleanup, not a database commit.
     // Eligibility was captured in memory; idle never reads lifecycle storage.
-    host.sendToClients(
+    host.sendToTurnAudience(
+      turn.principalId,
       withTurnScope(
         {
           type: "status",
