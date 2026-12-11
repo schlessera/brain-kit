@@ -1499,6 +1499,15 @@ describe("google availability probe", () => {
       { state: "unavailable", reason: "revoked", previous: "home_mode" },
     ]);
     expect(recordWarnings, "AVAILABILITY_RECORD_WARNS_NOTHING").toEqual([]);
+    // The reporter is the record's own (#5612 item 83): a stop with a change still being written WARNs through it.
+    record.observe({ state: "unavailable", reason: "home_mode" });
+    record.close();
+    expect(recordWarnings, "AVAILABILITY_RECORD_REPORTER_LIVE_CONTROL").toEqual([
+      expect.stringContaining(
+        "1 Google availability change was not kept as a governance event when the record stopped (home_mode); " +
+          "the first was being written and may still be kept",
+      ),
+    ]);
   });
 
   test("google: a reconnect to another account clears the revocation, and the probe and the transport follow the new grant at once; a disconnect fails the next call", async () => {

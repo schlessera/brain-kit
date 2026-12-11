@@ -14,7 +14,8 @@ export const handleClientHello: ClientMessageHandler<"client_hello"> = (
   host.clients.setCapabilities(ws, msg.capabilities);
   // The re-announcement as the socket opened came before this hello, so it
   // could not know the client asked for host outcomes: the withheld marks of
-  // Google read cards (#5604 item 56) are replayed now to a client that does.
+  // Google read cards (#5604 item 56) are replayed now to a client that does, from the host's memory only: the
+  // chat a reconnecting tab shows resumes it, which reads that chat's audit too (#5604 item 67).
   if (connection.capabilities.toolResolution === true) resendWithheldResolutions(host, ws);
   // A client that reloaded or reconnected rebuilds every session's
   // pending follow-ups from these (#1002). An empty queue sends nothing:

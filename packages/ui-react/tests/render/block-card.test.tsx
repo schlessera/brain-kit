@@ -203,6 +203,65 @@ describe("BlockCard", () => {
     }
   });
 
+  test("a receipt's repo paths open like prose paths; a static render keeps the text", async () => {
+    // The slug map comes from this file's server: the block loads it itself,
+    // with no prose in the answer to do it.
+    answer = async (url) =>
+      url.includes("/files/wikilinks")
+        ? Response.json({ generatedAt: 0, count: 1, slugs: { ithaca: "places/ithaca.md" } })
+        : Response.json(emptyGeometry());
+    const block: Block = {
+      kind: "receipt",
+      rows: [
+        { k: "Chart", v: "knowledge/scylla.md" },
+        { k: "Copy for sharing", v: "See people/circe.md and [[ithaca]]", tone: "teal" },
+        { k: "Download", v: "https://ithaca.example/get?file=plans/raft.svg then notes/raft.md" },
+        { k: "Literal", v: "an empty [[ ]] stays" },
+        { k: "Oars", v: "50" },
+      ],
+    };
+    const live = render(<BlockCard block={block} />);
+    const anchors = () =>
+      [...live.container.querySelectorAll<HTMLAnchorElement>("a.brain-file-link")].map((a) => [
+        a.getAttribute("href"),
+        a.textContent,
+      ]);
+    await waitFor(() =>
+      expect(anchors()).toEqual([
+        ["#/files/knowledge/scylla.md", "knowledge/scylla.md"],
+        ["#/files/people/circe.md", "people/circe.md"],
+        ["#/files/places/ithaca.md", "ithaca"],
+        ["#/files/notes/raft.md", "notes/raft.md"],
+      ]),
+    );
+    const shown = live.container.textContent;
+    expect(shown).toContain("See people/circe.md and ithaca");
+    // An address is text, whatever path its query holds.
+    expect(shown).toContain("https://ithaca.example/get?file=plans/raft.svg then notes/raft.md");
+    expect(shown).toContain("an empty [[ ]] stays");
+    expect(shown).toContain("50");
+    const root = roots.at(-1)!;
+    // The real viewer opens the path, as a click on it in prose does: a file
+    // and a resolved wikilink alike.
+    for (const [index, path] of [
+      [0, "knowledge/scylla.md"],
+      [2, "places/ithaca.md"],
+    ] as const) {
+      await act(async () => {
+        live.container.querySelectorAll<HTMLAnchorElement>("a.brain-file-link")[index]!.click();
+      });
+      expect(root.stores.ui.getState().filePanelOpen).toBe(true);
+      expect(root.stores.file.getState().currentPath).toBe(path);
+    }
+    cleanup();
+
+    const shared = render(<BlockCard block={block} isStatic />);
+    expect(shared.container.querySelector("a")).toBeNull();
+    expect(shared.container.textContent).toContain("knowledge/scylla.md");
+    expect(shared.container.textContent).toContain("[[ithaca]]");
+    expect(requested.filter((url) => url.includes("/files/wikilinks"))).toHaveLength(1);
+  });
+
   test("an icon key the kit does not know is dropped, a known one passes", () => {
     expect(kitIcon("wallet")).toBe("wallet");
     expect(kitIcon("not-a-kit-icon")).toBeUndefined();

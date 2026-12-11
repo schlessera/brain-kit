@@ -9,6 +9,8 @@ import {
   FileLink,
   linkifyPaths,
   renderBarePathsInText,
+  scanBarePaths,
+  WikiLink,
 } from "../src/components/chat/brain-markdown-links.js";
 import { BrainUiProvider } from "../src/root-context.js";
 import { createBrainUiRoot } from "../src/root.js";
@@ -34,6 +36,46 @@ function links(text: string) {
 describe("the actual bare-path scanner", () => {
   test("a scratch file keeps its leading dot", () => {
     expect(links(`Preview: ${scratch}`)).toEqual([{ kind: "file", path: scratch, text: scratch }]);
+  });
+
+  test("a path inside an address stays text; one beside it is still a link", () => {
+    expect(
+      links("Get https://ithaca.example/get?file=plans/raft.svg&dir=notes/ then notes/raft.md"),
+    ).toEqual([{ kind: "file", path: "notes/raft.md", text: "notes/raft.md" }]);
+  });
+
+  test("an address ends at a quote or a bracket, and never takes a wikilink", () => {
+    expect(links('{"url":"https://ithaca.example","path":"notes/raft.md"}')).toEqual([
+      { kind: "file", path: "notes/raft.md", text: "notes/raft.md" },
+    ]);
+    expect(links("(https://ithaca.example)notes/raft.md")).toEqual([
+      { kind: "file", path: "notes/raft.md", text: "notes/raft.md" },
+    ]);
+    const [wiki] = renderBarePathsInText("[[ithaca|https://ithaca.example]]");
+    expect(React.isValidElement(wiki) && wiki.type === WikiLink).toBe(true);
+  });
+
+  test("many addresses beside many paths scan in linear time", () => {
+    const text = Array.from(
+      { length: 10_000 },
+      (_, i) => `https://ithaca.example/${i} notes/raft-${i}.md`,
+    ).join("\n");
+    const started = performance.now();
+    expect(scanBarePaths(text)).toHaveLength(10_000);
+    // Checking every path against every address took about 500 ms here.
+    expect(performance.now() - started).toBeLessThan(150);
+  });
+
+  test("a long token without an address scans in linear time", () => {
+    const hex = "a".repeat(200_000);
+    const started = performance.now();
+    expect(renderBarePathsInText(hex)).toEqual([hex]);
+    // Quadratic retries took seconds at this length; linear takes milliseconds.
+    expect(performance.now() - started).toBeLessThan(500);
+  });
+
+  test("an empty wikilink keeps its text", () => {
+    expect(renderBarePathsInText("an empty [[ ]] stays").join("")).toBe("an empty [[ ]] stays");
   });
 
   test("a scratch directory keeps its leading dot", () => {

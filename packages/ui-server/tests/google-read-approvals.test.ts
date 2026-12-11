@@ -137,7 +137,9 @@ function harness(
     events: GoogleReadAnswered[] = [],
     deliveries: GoogleReadAnswered[] = [],
     audits: GoogleCallAudit[] = [],
-    reports: string[] = [];
+    reports: string[] = [],
+    // What each read card was told of an answer that never left (#5604 item 9), unless a test tells it itself.
+    told: Array<{ toolUseId: string; withheld: { reason: string } }> = [];
   // A write the database refuses (#5268 review F1). Its message quotes mail, so a report must never repeat it.
   const refused = () =>
     Promise.reject(
@@ -237,6 +239,9 @@ function harness(
         cards.push(structuredClone(request));
         return decide(request);
       },
+      cardAnswerWithheld: (toolUseId, withheld) => {
+        told.push({ toolUseId, withheld });
+      },
       ...overrides,
     };
   };
@@ -275,6 +280,7 @@ function harness(
     deliveries,
     audits,
     reports,
+    told,
     fake,
     tools,
     turn,
@@ -650,7 +656,11 @@ for (const [what, stop] of STOPPED_WHILE_WAITING) {
         choice: null,
         reason: "stale_authority",
         withheld: true,
+        toolUseId: h.cards[0]!.toolUseId,
       },
+    ]);
+    expect(h.told, "TURN_READ_STOPPED_TOLD").toEqual([
+      { toolUseId: h.cards[0]!.toolUseId, withheld: { reason: "stale_authority" } },
     ]);
   });
 
@@ -875,7 +885,11 @@ test("google card answer whose connection was replaced while its request waited 
       choice: null,
       reason: "stale_authority",
       withheld: true,
+      toolUseId: h.cards[0]!.toolUseId,
     },
+  ]);
+  expect(h.told, "RECONNECTED_CARD_ANSWER_TOLD").toEqual([
+    { toolUseId: h.cards[0]!.toolUseId, withheld: { reason: "stale_authority" } },
   ]);
   // Control: the same read, asked again with no reconnect, sends its answer under the generation it was chosen under.
   h.resetPrompts();
@@ -948,7 +962,14 @@ for (const [what, fail, reason] of NEVER_LEFT)
     });
     expect(h.answers(), "CARD_NEVER_LEFT_SENDS_NO_ANSWER").toEqual([]);
     expect(h.audits[0]?.approvals, "CARD_NEVER_LEFT_AUDIT").toEqual([
-      { tool: "get_thread", answeredBy: "card", choice: null, reason, withheld: true },
+      {
+        tool: "get_thread",
+        answeredBy: "card",
+        choice: null,
+        reason,
+        withheld: true,
+        toolUseId: h.cards[0]!.toolUseId,
+      },
     ]);
   });
 
@@ -1053,7 +1074,14 @@ test("a card that cannot be told its answer never left changes neither the read 
   ).toMatchObject({ ok: false });
   expect(seen.told, "the card was asked to be told").toHaveLength(1);
   expect(h.audits[0]?.approvals, "CARD_TELL_FAILS_AUDIT").toEqual([
-    { tool: "get_thread", answeredBy: "card", choice: null, reason: "cancelled", withheld: true },
+    {
+      tool: "get_thread",
+      answeredBy: "card",
+      choice: null,
+      reason: "cancelled",
+      withheld: true,
+      toolUseId: seen.card(),
+    },
   ]);
 });
 
@@ -1079,6 +1107,7 @@ test("an accepted card answer whose credential cannot be read after the card is 
       choice: null,
       reason: "approval_storage_unavailable",
       withheld: true,
+      toolUseId: seen.card(),
     },
   ]);
   expect(seen.told, "W55_UNREADABLE_TOLD").toEqual([
@@ -1106,6 +1135,8 @@ test("an accepted card answer whose call the disconnect fence takes before its r
   });
   expect(h.answers(), "W55_FENCED_NOT_SENT").toEqual([]);
   expect(seen.told, "W55_FENCED_TOLD_NOTHING").toEqual([]);
+  // A read the fence took keeps no audit line (#5124), so its withheld entry names no card a resume could mark.
+  expect(h.audits, "W55_FENCED_NO_LINE").toEqual([]);
 });
 
 /** One thread read's dialog, as Google asks it and the approval sees it. */
@@ -1181,6 +1212,7 @@ for (const continuation of [true, false])
         choice: null,
         reason: "recipient_restricted",
         withheld: true,
+        toolUseId: w.seen.card(),
       },
     ]);
     expect(w.seen.told, "W55_WRITE_STOP_TOLD").toEqual([
@@ -1198,7 +1230,14 @@ test("a withheld answer's reason is the host's token, at most 64 characters, or 
     const w = writeApproval(h, [{ ...WRITE_STOP, reason }]);
     expect(await w.approve(), `W58_REASON_NOTHING_SENT ${reason.length}`).toBeNull();
     expect(w.audit, `W58_REASON_BOUND_AUDIT ${reason.length}`).toEqual([
-      { tool: "get_thread", answeredBy: "card", choice: null, reason: recorded, withheld: true },
+      {
+        tool: "get_thread",
+        answeredBy: "card",
+        choice: null,
+        reason: recorded,
+        withheld: true,
+        toolUseId: w.seen.card(),
+      },
     ]);
     expect(w.seen.told, `W58_REASON_BOUND_TOLD ${reason.length}`).toEqual([
       { toolUseId: w.seen.card(), withheld: { reason: recorded } },
@@ -1219,6 +1258,7 @@ test("an accepted session answer a write's own check refuses once its grant is w
       choice: null,
       reason: "recipient_restricted",
       withheld: true,
+      toolUseId: w.seen.card(),
     },
   ]);
   expect(w.seen.told, "W55_LATE_STOP_TOLD").toEqual([
@@ -1228,25 +1268,40 @@ test("an accepted session answer a write's own check refuses once its grant is w
   expect(grantIds(h), "W55_LATE_STOP_GRANT_KEPT").toEqual([expect.any(String)]);
 });
 
-test("a denial and an answer the card did not offer are never withheld when the host refuses them after the card (#5604 item 55)", async () => {
-  for (const decision of [
-    { behavior: "deny", message: "Keep the loom closed", userDenied: true },
-    { behavior: "allow", updatedInput: { choice: "UNRAVEL_AT_NIGHT" } },
-  ] as const) {
-    const h = harness();
-    h.decide(async () => decision as PermissionDecision);
-    const w = writeApproval(h, [WRITE_STOP]);
-    const answered = await w.approve();
-    expect(w.seen.told, `W55_NOT_ALLOWING_UNTOLD ${decision.behavior}`).toEqual([]);
-    expect(
-      w.audit.some((entry) => entry.withheld),
-      `W55_NOT_ALLOWING_NOT_WITHHELD ${decision.behavior}`,
-    ).toBe(false);
-    // A denial is sent unchecked; the unoffered choice is declined as invalid, as #5389 row 3 audits it.
-    expect(answered, `W55_NOT_ALLOWING_ANSWER ${decision.behavior}`).toBe(
-      decision.behavior === "deny" ? "DENY_ONCE" : null,
-    );
-  }
+test("a denial and an answer the card did not offer, a session choice included, are never withheld when the host refuses them after the card (#5604 items 55 and 68)", async () => {
+  for (const [label, decision] of [
+    ["denial", { behavior: "deny", message: "Keep the loom closed", userDenied: true }],
+    ["unoffered choice", { behavior: "allow", updatedInput: { choice: "UNRAVEL_AT_NIGHT" } }],
+    // The card offers a session choice with Allow once only: one with another offered choice is not offered.
+    [
+      "unoffered session choice",
+      { behavior: "allow", updatedInput: { choice: "ALLOW_TOOL_ALWAYS" }, forSession: true },
+    ],
+  ] as const)
+    for (const stopped of [true, false]) {
+      const h = harness();
+      h.decide(async () => decision as PermissionDecision);
+      const w = writeApproval(h, stopped ? [WRITE_STOP] : []);
+      const answered = await w.approve();
+      const name = `${label}${stopped ? ", write stopped" : ""}`;
+      expect(w.seen.told, `W55_NOT_ALLOWING_UNTOLD ${name}`).toEqual([]);
+      // A denial is sent unchecked; an answer the card did not offer is declined, by the write's check first when it
+      // refuses, and otherwise as invalid (#5389 rows 3 and 4), never recorded as the card's answer.
+      expect(w.audit, `W55_NOT_ALLOWING_AUDIT ${name}`).toEqual([
+        label === "denial"
+          ? { tool: "get_thread", answeredBy: "card", choice: "DENY_ONCE", reason: null }
+          : {
+              tool: "get_thread",
+              answeredBy: "none",
+              choice: null,
+              reason: stopped ? "recipient_restricted" : "invalid_answer",
+            },
+      ]);
+      expect(answered, `W55_NOT_ALLOWING_ANSWER ${name}`).toBe(
+        label === "denial" ? "DENY_ONCE" : null,
+      );
+      expect(grantIds(h), `W55_NOT_ALLOWING_NO_GRANT ${name}`).toEqual([]);
+    }
 });
 
 for (const lapse of [
@@ -1473,11 +1528,25 @@ function expectReadDeclined(
   withheld = false,
 ) {
   const name = (assertion: string) => (row ? `${assertion} [${row}]` : assertion);
+  // A withheld one names its card, the read's own, which is told too (#5604 items 9, 67 and 68).
+  const card = h.cards.at(-1)?.toolUseId;
   expect(h.audits.at(-1)?.approvals, name("GOOGLE_READ_DECLINE_REASON")).toEqual([
     withheld
-      ? { tool: "get_thread", answeredBy: "card", choice: null, reason, withheld: true }
+      ? {
+          tool: "get_thread",
+          answeredBy: "card",
+          choice: null,
+          reason,
+          withheld: true,
+          toolUseId: card,
+        }
       : { tool: "get_thread", answeredBy: "none", choice: null, reason },
   ]);
+  if (withheld)
+    expect(
+      h.told.filter((told) => told.toolUseId === card),
+      name("GOOGLE_READ_DECLINE_CARD_TOLD"),
+    ).toEqual([{ toolUseId: card!, withheld: { reason } }]);
   expect(h.answers().slice(before.answers), name("GOOGLE_READ_DECLINE_NO_ANSWER")).toEqual([]);
   // Counted across every chat: a row left under another session is still a recorded answer.
   expect(
@@ -2018,7 +2087,11 @@ test("a session grant that goes stale as it commits and cannot be ended answers 
       choice: null,
       reason: "approval_storage_unavailable",
       withheld: true,
+      toolUseId: h.cards[0]!.toolUseId,
     },
+  ]);
+  expect(h.told, "GOOGLE_STALE_GRANT_TOLD [row 6]").toEqual([
+    { toolUseId: h.cards[0]!.toolUseId, withheld: { reason: "approval_storage_unavailable" } },
   ]);
   // The failed end leaves the row; only this process's memory withdraws it.
   expect(grantIds(h), "GOOGLE_STALE_GRANT_ROW_LEFT [row 6]").toEqual(written);
@@ -2862,6 +2935,13 @@ test("a session grant whose check fails after its write, and whose end fails, is
         choice: null,
         reason: "approval_storage_unavailable",
         withheld: true,
+        toolUseId: h.cards.at(-1)!.toolUseId,
+      },
+    ]);
+    expect(h.told, "GOOGLE_5433_CARD_TOLD").toEqual([
+      {
+        toolUseId: h.cards.at(-1)!.toolUseId,
+        withheld: { reason: "approval_storage_unavailable" },
       },
     ]);
     expect(result, "GOOGLE_5433_READ_DECLINED").toMatchObject({
@@ -2948,7 +3028,11 @@ test("a withdrawn grant answers no later read: the store's reserve skips it (#54
       choice: null,
       reason: "grant_storage_failed",
       withheld: true,
+      toolUseId: h.cards.at(-1)!.toolUseId,
     },
+  ]);
+  expect(h.told, "GOOGLE_5433_CARD_TOLD").toEqual([
+    { toolUseId: h.cards.at(-1)!.toolUseId, withheld: { reason: "grant_storage_failed" } },
   ]);
   expect(result, "GOOGLE_5433_READ_DECLINED").toMatchObject({
     ok: false,
@@ -3200,7 +3284,14 @@ for (const forSession of [false, true])
       const reason = change === "credential identity" ? "credential_changed" : "stale_authority";
       // The card had already answered Allow: the audit keeps that answer, as one that never left (#5604 item 55).
       expect(h.audits[0]?.approvals, "GOOGLE_POST_CARD_WITHHELD_AUDIT").toEqual([
-        { tool: "get_thread", answeredBy: "card", choice: null, reason, withheld: true },
+        {
+          tool: "get_thread",
+          answeredBy: "card",
+          choice: null,
+          reason,
+          withheld: true,
+          toolUseId: seen.card(),
+        },
       ]);
       // And the card is told, under its own id, so its line no longer reads as allowed.
       expect(seen.told, "GOOGLE_POST_CARD_WITHHELD_TOLD").toEqual([
