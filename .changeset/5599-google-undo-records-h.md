@@ -1,6 +1,7 @@
 ---
 "@schlessera/brain-common": patch
 "@schlessera/brain": patch
+"@schlessera/brain-ui-server": patch
 ---
 
 **Every plain read of the Google ledger opens it read-only (#5599).**
