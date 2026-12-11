@@ -132,6 +132,8 @@ export function historyHost(brainPath: string, backend: AgentBackend, options: {
     withdrawConfirmations() { db.query("DELETE FROM google_training_confirmations").run(); },
     /** No owner's client stays connected to be shown a card: the fixture's socket now belongs to another principal. */
     unattended() { host.clients.remove(client as never); host.clients.add(client as never, "p-argos"); },
+    /** The owner's client is connected again (#5612 item 32), to be shown the next card. */
+    attended() { host.clients.remove(client as never); host.clients.add(client as never, principal.id); },
     receipts() { return db.query("SELECT receipt FROM turn_budget_usage ORDER BY rowid").all(); },
     /** The Google side of the turns (#5268): what each card named, what the host reported and what the fake MCP server received. */
     gmail: () => ({ cards: [...cards], warnings: [...warnings], warningTools: [...warningTools], order: [...order], confirmations: gmail?.confirmations() ?? [],

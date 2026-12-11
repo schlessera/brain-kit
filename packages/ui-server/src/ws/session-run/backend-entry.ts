@@ -1,6 +1,6 @@
 import { linkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { sameAuthority } from "@schlessera/brain-ui-sdk/internal";
+import { googleHistoryRefusal, sameAuthority } from "@schlessera/brain-ui-sdk/internal";
 import { type AdmissionSafetySnapshot } from "@schlessera/brain-ui-sdk/server";
 import {
   PROVIDER_RELAY_KEYS_NAME,
@@ -529,11 +529,16 @@ function historyTurn(run: TurnRun, bridge: BackendBridge): GoogleToolsTurn {
   };
 }
 
-/** Why a turn did not start: its chat holds Google results that no recipient this host can name may receive (#5547). */
+/**
+ * Why a turn did not start: its chat holds Google results that no recipient this host can name may receive (#5547).
+ * The client is told in the reviewed sentence every such refusal shares (#5612 item 31), never the reason's code; a
+ * reason that has none gets a sentence that claims no cause it cannot know. The admission's own report logs the code.
+ */
 export class GoogleHistoryRefused extends Error {
   constructor(reason: string) {
     super(
-      `This chat holds Google results, and this turn's model provider cannot be named or is not confirmed to receive them, so nothing was sent to it (${reason}).`,
+      googleHistoryRefusal(reason) ??
+        "This chat may hold Google results, and the host could not confirm this turn's model provider may receive them, so nothing was sent; try again, or continue in a new chat.",
     );
     this.name = "GoogleHistoryRefused";
   }
