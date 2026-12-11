@@ -1951,7 +1951,9 @@ settlement already committed keeps it, a confirmation staying `confirmed`
 with its undo, although the answer says its record could not be kept. A
 modify that stopped and whose narrowing
 fails is kept `unknown` with exactly what it changed and its own
-`unknown_message_ids`, never the prepared record's (#5604). Any other
+`unknown_message_ids`, never the prepared record's (#5604), and its message
+says the state of its undo record is unknown, never that it could not be kept
+(#5604 item 74). Any other
 write keeps its own refusal, `outcome_unknown` and its
 reason included, with its `partial` or unverified `draft_id`; its message
 adds that its record could not be kept and says Gmail made part of the change

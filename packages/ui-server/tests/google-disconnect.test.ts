@@ -148,21 +148,26 @@ const record = (overrides: Partial<GoogleTokenRecord> = {}): GoogleTokenRecord =
   ...overrides,
 });
 
-const cleanups: (() => void | Promise<void>)[] = [];
+const cleanups: (() => unknown)[] = [];
 /**
- * Runs every cleanup, newest first, even when one throws, then rethrows the first failure (#5604 item 70): a fixture
- * whose cleanup fails never leaves an earlier one's home, held call or server behind.
+ * Runs every step in order, awaiting each, even when one throws or rejects, then rethrows the first failure (#5604
+ * items 70 and 74).
  */
-async function runCleanups(steps: (() => void | Promise<void>)[]) {
+async function everyStep(steps: readonly (() => unknown)[]) {
   let first: { error: unknown } | undefined;
-  for (const cleanup of steps.splice(0).reverse())
+  for (const step of steps)
     try {
-      await cleanup();
+      await step();
     } catch (error) {
       first ??= { error };
     }
   if (first) throw first.error;
 }
+/**
+ * Runs every cleanup, newest first, even when one throws, then rethrows the first failure (#5604 item 70): a fixture
+ * whose cleanup fails never leaves an earlier one's home, held call or server behind.
+ */
+const runCleanups = (steps: (() => unknown)[]) => everyStep(steps.splice(0).reverse());
 afterEach(() => runCleanups(cleanups));
 
 test("test cleanup runs every step past a failed one, newest first, and rethrows the first failure (#5604 item 70)", async () => {
@@ -189,6 +194,40 @@ test("test cleanup runs every step past a failed one, newest first, and rethrows
     ["held call", "server", "home"],
     removal,
   ]);
+});
+
+test("the fixture's own cleanup closes the writer and the database when the catalog cannot settle, awaits its MCP server's stop, and rethrows the first failure (#5604 item 74)", async () => {
+  const f = await fixture();
+  // The fixture's own registrations, run here rather than after the test.
+  const steps = cleanups.splice(0);
+  const unsettled = new Error("The catalog's writes could not settle.");
+  const unstopped = new Error("The loopback MCP server did not stop.");
+  f.catalog.settled = () => Promise.reject(unsettled);
+  // The server stops, and the failure is reported only once its stop has settled: asynchronously. The promise is
+  // observed here too, so a cleanup that drops it leaves no unhandled rejection: only what the cleanup rethrows tells.
+  const stop = f.mcp.stop;
+  f.mcp.stop = () => {
+    const stopped = stop().then(async () => {
+      await Bun.sleep(1);
+      throw unstopped;
+    });
+    stopped.catch(() => {});
+    return stopped;
+  };
+  const writerClose = spyOn(f.writer, "close"),
+    dbClose = spyOn(f.db, "close");
+  const outcome = await runCleanups(steps).then(
+    () => null,
+    (error: unknown) => error,
+  );
+  const closed = [writerClose.mock.calls.length, dbClose.mock.calls.length];
+  writerClose.mockRestore();
+  dbClose.mockRestore();
+  // The MCP server's step runs first, newest first, and its stop's failure is the first one.
+  expect(
+    [outcome, ...closed],
+    "FIXTURE_CLEANUP_CLOSES_PAST_A_FAILED_SETTLE_AND_REPORTS_THE_STOP",
+  ).toEqual([unstopped, 1, 1]);
 });
 
 const capabilities = {
@@ -323,11 +362,10 @@ async function fixture(options: FixtureOptions = {}) {
     pricing: { resolve: () => null },
     store: activity,
   });
-  cleanups.push(async () => {
-    await catalog.settled!();
-    await writer.close();
-    db.close();
-  });
+  // Each close runs when one before it fails (#5604 item 74): the writer and the database are never left open.
+  cleanups.push(() =>
+    everyStep([() => catalog.settled!(), () => writer.close(), () => db.close()]),
+  );
   const owner = createPrincipal(db, {
     authMethod: "password",
     label: "Odysseus phone",
@@ -367,9 +405,8 @@ async function fixture(options: FixtureOptions = {}) {
   const grants = createGoogleReadGrants(db, writer);
   const governance = createGovernanceWrites(db, writer);
   const mcp = createIthacaMcp(options.mail);
-  cleanups.push(() => {
-    void mcp.stop();
-  });
+  // Awaited, so a server that fails to stop is reported (#5604 item 74).
+  cleanups.push(() => mcp.stop());
   const reports: string[] = [],
     withdrawn: string[] = [],
     cards: PermissionRequest[] = [],
@@ -3456,9 +3493,7 @@ describe("definite revocation", () => {
       ],
     });
     const mcp = createIthacaMcp({ list_labels: { status: 401 } });
-    cleanups.push(() => {
-      void mcp.stop();
-    });
+    cleanups.push(() => mcp.stop());
     const client = createGoogleMcpClient({
       server: "gmail",
       account: "odysseus@example.com",

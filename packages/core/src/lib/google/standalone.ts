@@ -318,7 +318,8 @@ const UNRECORDED_NOOP =
   "No message needed this change, so nothing was sent, but its record could not be kept in the ledger.";
 /**
  * A settlement that reported a failure whose read-back failed too (#5604 item 60): its commit may have landed, so the
- * record's state is unknown, never claimed lost.
+ * record's state is unknown, never claimed lost. A partial write's fallback that kept its record unknown says the same
+ * (#5604 item 74).
  */
 const UNREAD_CHANGE =
   "Gmail made this change, but the state of its undo record is unknown: the ledger may hold it. Do not repeat it.";
@@ -334,7 +335,8 @@ const UNREAD_NOOP =
  * record is missing. Otherwise the write keeps its own answer, its
  * uncertainty included, and adds that the record is missing; a change is
  * claimed only where one was confirmed. When the record could not be read
- * back (`unread`), its state is unknown rather than missing (#5604 item 60).
+ * back, or a fallback kept it unknown (`unread`), its state is unknown rather
+ * than missing (#5604 items 60 and 74).
  */
 function unsettled(error: GoogleError, changed: number, unread = false): GoogleError {
   const part = unread ? UNREAD_PART : UNRECORDED_PART;
@@ -893,16 +895,23 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
             if (!kept) {
               // Not confirmed, so unknown, but with exactly what the modify earned and its own unknown set: the record
               // of every change Google confirmed survives, and no message never sent reads unknown (#5604 B item 3).
+              // Kept so, its state is unknown, which the answer says, never that it could not be kept (#5604 item 74).
+              let keptUnknown = false;
               if (result.partial.inverse)
                 try {
                   ledger.settleStandalone(id, "unknown", undefined, result.partial.inverse);
+                  keptUnknown = true;
                 } catch {
                   /* Left prepared: the next run settles it, never executable. */
                 }
               return {
                 ...refused(
                   operation,
-                  unsettled(error, partial.changed_message_ids.length, kept === null),
+                  unsettled(
+                    error,
+                    partial.changed_message_ids.length,
+                    kept === null || keptUnknown,
+                  ),
                 ),
                 partial,
               } as GoogleEnvelope;
