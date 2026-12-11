@@ -467,7 +467,11 @@ function boundRoot(source: string): string {
  *
  * - A server-owned directory denies it search with no search bit for the
  *   server's shared group or for others, as `workerMaskCover`
- *   (`worker-launcher.ts`) judges an ancestor.
+ *   (`worker-launcher.ts`) judges an ancestor: for a directory in that group
+ *   with an access ACL, whose mode's group bits show the ACL's mask, the
+ *   ACL's own entry for the owning group under that mask
+ *   (`groupClassSearches`, #5612 item 88). Where the ACL names the verified
+ *   worker uid, that entry decides instead (`identitySearches`).
  * - Another user's directory denies it only against the verified worker uid
  *   (`workerUid`, from `verifiedWorkerIdentity`): that uid is not its owner,
  *   its group is not the shared group (the only one the identity keeps) with
@@ -522,8 +526,9 @@ function searchBarrier(
 /**
  * Whether a directory, as `info` read it, denies the separate worker
  * identity search, as `searchBarrier` judges each directory on its path: by
- * its owner, group and mode bits, and by its access ACL (`acl`, read only
- * where the mode bits leave the answer to it).
+ * its owner, group and mode bits, and by its access ACL (`acl`, read once,
+ * where the mode bits leave the answer to it or a verified uid may be named
+ * in it).
  */
 function deniesIdentity(
   info: DirectoryRead,
@@ -532,13 +537,106 @@ function deniesIdentity(
 ): boolean {
   const serverUid = process.getuid?.(),
     sharedGid = process.getgid?.();
-  if (info.uid === serverUid) {
-    const searchable = info.gid === sharedGid ? info.mode & 0o010 : info.mode & 0o001;
-    return !searchable && aclDenies(acl, info, sharedGid, workerUid);
-  }
+  const read = readOnce(acl);
+  if (info.uid === serverUid)
+    return (
+      !identitySearches(info, workerUid, sharedGid, read) &&
+      aclDenies(read, info, sharedGid, workerUid)
+    );
   if (workerUid === undefined || info.uid === workerUid) return false;
-  const groupSearches = info.gid === sharedGid && info.mode & 0o010;
-  return !groupSearches && !(info.mode & 0o001) && aclDenies(acl, info, sharedGid, workerUid);
+  const groupSearches = info.gid === sharedGid && groupClassSearches(info, sharedGid, read);
+  return !groupSearches && !(info.mode & 0o001) && aclDenies(read, info, sharedGid, workerUid);
+}
+
+/** `read`, called at most once: every question asked of one directory's ACL is asked of the same read. */
+function readOnce(read: () => AclEntry[] | null | undefined): () => AclEntry[] | null | undefined {
+  let held: { acl: AclEntry[] | null | undefined } | undefined;
+  return () => (held ??= { acl: read() }).acl;
+}
+
+/**
+ * Whether the server's shared group, the only group the separate worker
+ * identity keeps, may search a directory through the class its mode bits
+ * show for that group, as `info` read it: the owning group's where the
+ * directory is in that group, else others' (#5612 item 88). An access ACL
+ * with a named entry makes the mode's group bits that ACL's mask, so where
+ * the directory has one, its owning group searches only as the ACL's own
+ * entry for it (`group::`) grants under that mask; whether a named entry
+ * grants the identity search is `aclDenies`'s answer, not this one. `acl`
+ * reads the directory's access ACL, from the node `info` was read from, only
+ * where the mode's group bits leave the answer to it. An ACL that cannot be
+ * read, or that holds an entry of a kind the kernel does not define or no
+ * entry for the owning group, leaves the mode bits' answer, as before: such a
+ * directory never reads as closed where it may be open.
+ */
+function groupClassSearches(
+  info: { readonly mode: number; readonly gid: number },
+  sharedGid: number | undefined,
+  acl: () => AclEntry[] | null | undefined,
+): boolean {
+  if (info.gid !== sharedGid) return Boolean(info.mode & 0o001);
+  if (!(info.mode & 0o010)) return false;
+  const entries = acl();
+  if (!entries || entries.some((entry) => !ACL_TAGS.includes(entry.tag))) return true;
+  const owning = entries.find((entry) => entry.tag === ACL_GROUP_OBJ);
+  if (!owning) return true;
+  const mask = entries.find((entry) => entry.tag === ACL_MASK)?.perm ?? 0o7;
+  return Boolean(owning.perm & mask & 0o1);
+}
+
+/**
+ * Whether the separate worker identity may search a directory, as `info`
+ * read it, where a probe verified its uid (`workerUid`): where the
+ * directory's access ACL names that uid, that entry decides under the ACL's
+ * mask, as the kernel judges a process that does not own the directory,
+ * whatever the owning group's entry or others grant (#5612 N1 review F1);
+ * otherwise the server's shared group's reading (`groupClassSearches`): the
+ * owning group's class where the directory is in that group, the only one
+ * the identity keeps, else others'. Without a verified uid, any named
+ * user's entry may or may not be the identity's, so the shared group's
+ * reading stands alone, as it does for an ACL that cannot be read or holds
+ * an entry of a kind the kernel does not define. `acl` reads the directory's
+ * access ACL, from the node `info` was read from.
+ */
+function identitySearches(
+  info: { readonly mode: number; readonly gid: number },
+  workerUid: number | undefined,
+  sharedGid: number | undefined,
+  acl: () => AclEntry[] | null | undefined,
+): boolean {
+  const entries = workerUid === undefined ? undefined : acl();
+  if (entries && entries.every((entry) => ACL_TAGS.includes(entry.tag))) {
+    const own = entries.find((entry) => entry.tag === ACL_USER && entry.id === workerUid);
+    const mask = entries.find((entry) => entry.tag === ACL_MASK)?.perm ?? 0o7;
+    if (own) return Boolean(own.perm & mask & 0o1);
+  }
+  return groupClassSearches(info, sharedGid, acl);
+}
+
+/**
+ * Whether the separate worker identity may search the directory at `path`,
+ * as `info`, its `lstat(2)`, read it: with a verified uid (`workerUid`), by
+ * that uid's own entry in the directory's access ACL where it has one; else,
+ * and without a verified uid, by the class its mode bits show for the
+ * server's shared group, its access ACL read where those bits are the ACL's
+ * mask (`identitySearches`, `groupClassSearches`, #5612 item 88). The ACL is
+ * read once. `workerMaskCover` (`worker-launcher.ts`) judges an ancestor by
+ * it.
+ *
+ * @internal First-party implementation; no compatibility guarantee.
+ */
+export function workerIdentitySearches(
+  path: string,
+  info: { readonly mode: number; readonly gid: number },
+  sharedGid: number | undefined,
+  workerUid?: number,
+): boolean {
+  return identitySearches(
+    info,
+    workerUid,
+    sharedGid,
+    readOnce(() => accessAcl(path)),
+  );
 }
 
 /**
@@ -567,7 +665,9 @@ export function rootBindBarrier(
  * (`rootBindBarrier`) finds no directory that denies the separate worker
  * identity search, what passes for one on the path all the same (#5612 item
  * 49): a server-owned directory whose mode bits close it to that identity, as
- * `workerMaskCover` (`worker-launcher.ts`) judges an ancestor, while its access
+ * `workerMaskCover` (`worker-launcher.ts`) judges an ancestor with no
+ * verified uid (for one in the server's shared group with an access ACL,
+ * that ACL's owning-group entry, #5612 item 88), while its access
  * ACL could grant that identity search or cannot be read (`aclDenies`), so the
  * search counts it as no barrier and the bind lays the home's own mask through
  * it. `credited` where each such directory lies on a filesystem whose kernel
@@ -597,9 +697,10 @@ export function rootBindAclPassage(
     try {
       const info = lstatSync(directory);
       if (!info.isDirectory() || info.isSymbolicLink() || info.uid !== serverUid) continue;
-      const searchable = info.gid === sharedGid ? info.mode & 0o010 : info.mode & 0o001;
-      // Open by its mode bits, or closed by its ACL too: the search's own answer stands for it.
-      if (searchable || aclDenies(() => accessAcl(directory), info, sharedGid, undefined)) continue;
+      const acl = readOnce(() => accessAcl(directory));
+      // Open by its mode bits (or its owning group's ACL entry, #5612 item 88), or closed by its ACL too: the search's own answer stands for it.
+      if (groupClassSearches(info, sharedGid, acl) || aclDenies(acl, info, sharedGid, undefined))
+        continue;
       if (!kernelEnforcesPermissions(directory, reads)) return "unverified";
       passage = "credited";
     } catch {
@@ -1045,6 +1146,8 @@ const ACL_USER_OBJ = 0x01,
   ACL_GROUP = 0x08,
   ACL_MASK = 0x10,
   ACL_OTHER = 0x20;
+/** Every kind of entry the kernel defines for an access ACL. */
+const ACL_TAGS = [ACL_USER_OBJ, ACL_USER, ACL_GROUP_OBJ, ACL_GROUP, ACL_MASK, ACL_OTHER];
 
 /**
  * Whether an access ACL denies the worker identity search, as the kernel
@@ -1061,8 +1164,7 @@ function aclDeniesSearch(
   sharedGid: number | undefined,
   workerUid: number | undefined,
 ): boolean {
-  const known = [ACL_USER_OBJ, ACL_USER, ACL_GROUP_OBJ, ACL_GROUP, ACL_MASK, ACL_OTHER];
-  if (acl.some((entry) => !known.includes(entry.tag))) return false;
+  if (acl.some((entry) => !ACL_TAGS.includes(entry.tag))) return false;
   const mask = acl.find((entry) => entry.tag === ACL_MASK)?.perm ?? 0o7;
   const grants = (entry: AclEntry) => Boolean(entry.perm & mask & 0o1);
   const users = acl.filter((entry) => entry.tag === ACL_USER);

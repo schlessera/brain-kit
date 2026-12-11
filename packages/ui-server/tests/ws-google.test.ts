@@ -1527,6 +1527,106 @@ for (const loss of ["eviction", "restart"] as const)
     ]);
   }, 60_000);
 
+// ── #5604 item 75: a read card's withheld mark is filed under the chat its call started in, the one its card was
+// shown in, even when the turn's chat changes while the card waits ──
+
+test("google read card whose turn's chat changes while it waits files its withheld mark under the card's own chat, so after a restart resuming that chat replays it and resuming the other does not (#5604 item 75)", async () => {
+  const mail = ithacaMail()[`get_thread ${HALL}`]!;
+  const OTHER = "sess-ithaca-gmail-other";
+  let turnBridge: BackendBridge | undefined;
+  let lines: Array<{ session_id: string | null; payload: string }> = [];
+  const replayed: Record<string, Array<Extract<ServerMessage, { type: "tool_resolution" }>>> = {};
+  let restarted = false,
+    moved = false;
+  const outcome = await hostedTurn(
+    "pi",
+    async (call, bridge) => {
+      turnBridge = bridge;
+      await call("brain_google_gmail_read", { target: "thread", id: HALL, view: "structured" });
+    },
+    {
+      scenario: { [`get_thread ${HALL}`]: [{ result: prompt() }, mail] },
+      answer: (frame) => {
+        // The host took the owner's answer; before its request leaves, the backend names another chat for the turn.
+        // (A chat change while the card is still open withdraws the card, so the answer is taken first.)
+        if (
+          frame.type === "tool_resolution" &&
+          frame.outcome === "granted" &&
+          !frame.withheld &&
+          !moved
+        ) {
+          moved = true;
+          turnBridge!.emit({ type: "session_info", sessionId: OTHER, isNew: true });
+          return undefined;
+        }
+        if (frame.type !== "tool_approval_request") return undefined;
+        return {
+          type: "tool_approval",
+          toolUseId: frame.toolUseId,
+          turnId: frame.turnId,
+          updatedInput: { choice: "ALLOW_ONCE" },
+          channel: "card",
+        };
+      },
+      hello: true,
+      restarted: async (app, connect) => {
+        restarted = app.wsHost.coordinator.resolvedApprovals.size === 0;
+        lines = app.db
+          .query(
+            "SELECT session_id, payload FROM governance_events WHERE kind='google_call' ORDER BY id",
+          )
+          .all() as typeof lines;
+        const tab = await connect();
+        for (const sessionId of [SESSION, OTHER]) {
+          const before = tab.sent.length;
+          await tab.send({ type: "session_resume", sessionId });
+          replayed[sessionId] = withheldMarks(tab.sent.slice(before));
+        }
+      },
+    },
+  );
+  const card = cardOf(outcome.sent);
+  const turnId = (
+    outcome.sent
+      .map((text) => JSON.parse(text) as ServerMessage)
+      .find((frame) => frame.type === "tool_approval_request") as { turnId: string }
+  ).turnId;
+  // The chat changed while the card waited, so the owner's answer never left; the card was told at once.
+  expect(withheldMarks(outcome.sent), "GOOGLE_WS_75_LIVE_MARK").toEqual([
+    expect.objectContaining({ toolUseId: card, withheld: { reason: "stale_authority" } }),
+  ]);
+  expect(
+    outcome.sent
+      .map((text) => JSON.parse(text) as ServerMessage)
+      .some((frame) => frame.type === "session_info" && frame.sessionId === OTHER),
+    "the turn's chat changed while the card waited",
+  ).toBe(true);
+  // The call's line, which names the card, is filed under the chat the call started in, and none under the other.
+  expect(
+    lines.map((line) => [
+      line.session_id,
+      (JSON.parse(line.payload) as GoogleCallLine).approvals?.map((entry) => entry.toolUseId),
+    ]),
+    "GOOGLE_WS_75_LINE_IN_CARDS_CHAT",
+  ).toEqual([[SESSION, [card]]]);
+  expect(restarted, "GOOGLE_WS_75_MEMORY_LOST").toBe(true);
+  // After the restart, resuming the card's own chat replays its mark from that line; resuming the other replays none.
+  expect(replayed[SESSION], "GOOGLE_WS_75_CARDS_CHAT_REPLAYS_MARK").toEqual([
+    {
+      type: "tool_resolution",
+      toolUseId: card,
+      outcome: "granted",
+      sessionId: SESSION,
+      turnId,
+      withheld: { reason: "stale_authority" },
+    },
+  ]);
+  expect(replayed[OTHER], "GOOGLE_WS_75_OTHER_CHAT_REPLAYS_NONE").toEqual([]);
+}, 60_000);
+
+/** A `google_call` line's approvals, as the audit stores them. */
+type GoogleCallLine = { approvals?: Array<{ toolUseId?: string }> };
+
 // ── #5450: grants the host voided stay void when the delete fails, until a delete succeeds or the host restarts ──
 
 for (const loss of ["reads unavailable", "reads as another account"] as const)

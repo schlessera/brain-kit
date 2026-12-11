@@ -590,7 +590,11 @@ ancestor linked, changed or owned by another user, passes the check, as no
 worker reaches the home, while the launches that hold it refuse on their
 own; or, additively since #5612 item 49, `home_unverified_acl`: that search
 finds no directory that denies the identity, because an access ACL may let
-it search one its mode bits close (`aclDenies`), or that ACL cannot be read,
+it search one its mode bits close (`aclDenies`), or that ACL cannot be read
+(a directory's search comes from its access ACL where it has one, not from
+its mode bits alone: for one in the server's own group, the ACL's own entry
+for the owning group under its mask closes it, since #5612 item 88, not the
+mode's group bits, which then show the mask),
 and the mask widened to that directory is not safe to lay, so the root bind
 lays the home's own mask through it; the check passes on that mask where
 the kernel enforces that ACL on every such directory, and refuses with this
@@ -599,9 +603,11 @@ reason where one lies on a filesystem the server cannot verify enforces it
 `packages/host-runtime/src/server/worker-private-homes.ts`); or, additively
 since #5612 item 59, `home_barrier_lapsed`: a worker view still running was
 built while a directory on the home's path kept the separate worker identity
-out, so it lays no mask over the home, and that directory no longer does (the
-launcher's own search from that view's bind root, against the uid that launch
-judged it by, stops at the directory that view relied on and no longer finds a
+out, so it lays no mask over the home and needs none while that directory
+does, and that directory no longer does (the launcher's own search from that
+view's bind root, against the uid that launch judged it by, that uid's own
+access-ACL entry deciding first where the ACL names it, stops at the
+directory that view relied on and no longer finds a
 credited barrier there or above it, or, since #5612 item 66, one of the
 directories from that root down to it is no longer the node its launch
 recorded at that place, each compared by its device and inode:
@@ -788,7 +794,9 @@ optional `callId`, `effect`, `target`, `decision`, `admission` and
 `decisionEventId` metadata. Additively (#5604 item 67), a `google_call`
 `approvals` entry for a card answer that never left names the card it marked
 (`toolUseId`), which `session_resume` replays the mark from
-([wire](wire.md#tool-resolution-receipts-additive-957)). The separate audit remains best-effort and is
+([wire](wire.md#tool-resolution-receipts-additive-957)). Every line of a call, its corrections included, is
+filed under the chat the call started in, the one its card was shown in, even when the turn's chat changes while
+the card waits (#5604 item 75). The separate audit remains best-effort and is
 never safety evidence; neither are Google action receipts. Only the decision
 and inverse commit is required before dispatch. No mail body, snapshot or
 serialized message belongs in these governance payloads.
@@ -2040,7 +2048,9 @@ runs included: the origin policy's 403 to another site's request and the
 authentication guard's refusal (401, or 403 on a `tailscale` host), and the
 503 a host gives while it shuts down. Each Google route sets the header on its
 own answers too. The sections below name their
-routes' own refusals.
+routes' own refusals. A file or `index.html` fallback that an embedder's
+static serving answers under one of these paths is no route's answer: it keeps
+its own static `Cache-Control` (#5604 item 74).
 
 <a id="private-routes-5604"></a>
 
@@ -2063,7 +2073,10 @@ another site's request, the authentication guard's refusal (401, or 403 on a
 - Every route under `/api/trust-settings`, its receipts included
   ([HTTP inventory](../http-api.md#human-trust-settings-publication)).
 
-Each of these routes sets the header on its own answers too.
+Each of these routes sets the header on its own answers too. A file or
+`index.html` fallback that an embedder's static serving answers under one of
+these paths keeps its own static `Cache-Control`, as under the Google paths
+(#5604 item 74).
 
 ## Google read grants (additive, #4207)
 

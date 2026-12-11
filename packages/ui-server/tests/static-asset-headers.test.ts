@@ -110,3 +110,45 @@ describe("staticImmutablePrefix validation", () => {
     }
   });
 });
+
+describe("the private-routes policy and static answers (#5604 item 74)", () => {
+  test("a static file or index fallback served under a path the app keeps private keeps its own header, and the app's refusals there stay private", async () => {
+    // An embedder's build with files under API namespaces the app keeps private, its hashed directory among them.
+    const root = mkdtempSync(join(tmpdir(), "brain-ui-static-private-"));
+    for (const dir of ["api/google/assets", "api/storage/assets"]) {
+      mkdirSync(join(root, dir), { recursive: true });
+      writeFileSync(join(root, dir, "loom.js"), BUNDLE);
+    }
+    writeFileSync(join(root, "index.html"), "<!doctype html><title>Ithaca</title>");
+    const app = await createTestApp({
+      appOptions: { staticRoot: root, staticImmutablePrefix: "/api/google/assets/" },
+    });
+    try {
+      expect(
+        await policy(app, "/api/google/assets/loom.js"),
+        "STATIC_PRIVATE_PATH_IMMUTABLE_KEPT",
+      ).toEqual([200, IMMUTABLE]);
+      expect(
+        await policy(app, "/api/storage/assets/loom.js"),
+        "STATIC_PRIVATE_PATH_NO_CACHE_KEPT",
+      ).toEqual([200, "no-cache"]);
+      expect(
+        await policy(app, "/api/sessions/ithaca/google/assets/missing.js"),
+        "FALLBACK_PRIVATE_PATH_NO_CACHE_KEPT",
+      ).toEqual([200, "no-cache"]);
+      // The origin policy's refusal of another site's request on the same path is the app's own answer: still private.
+      const refused = await app.fetch("/api/google/assets/loom.js", {
+        method: "POST",
+        headers: { Origin: "https://suitors.example" },
+      });
+      await refused.arrayBuffer();
+      expect(
+        [refused.status, refused.headers.get("cache-control")],
+        "PRIVATE_PATH_REFUSAL_STILL_PRIVATE",
+      ).toEqual([403, "private, no-store"]);
+    } finally {
+      await app.teardown();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});

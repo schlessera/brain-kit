@@ -702,6 +702,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     const auth: AuthRuntime = { ...config.auth, host: config.host };
 
     const app = new Hono<AppEnv>();
+    // The requests static serving answered (#5604 item 74): their own cache header stands.
+    const staticAnswers = new WeakSet<Request>();
     const authLog = observability.logger("auth");
     const authMode = resolveAuthMode(auth, authLog);
     // Validate inside the factory, not the bin entry: every consumer of the app
@@ -2353,7 +2355,9 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     // is set. Registered ahead of both, and set once the answer exists, so no
     // earlier answer goes without it. Each route still sets its own, for where
     // it is mounted alone. A route whose documentation makes the promise joins
-    // this list.
+    // this list. An answer static serving gave under one of these paths is no
+    // route's: it keeps its own header (#5604 item 74), `immutable` under the
+    // embedder's `staticImmutablePrefix`, `no-cache` otherwise.
     const privateNoStore = [
       // Google: every route under these two (#5604 item 59).
       "/api/google/*",
@@ -2370,7 +2374,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     for (const privatePath of privateNoStore)
       app.use(privatePath, async (c, next) => {
         await next();
-        c.header("Cache-Control", "private, no-store");
+        if (!staticAnswers.has(c.req.raw)) c.header("Cache-Control", "private, no-store");
       });
 
     // The origin boundary precedes every API route, including the public login
@@ -3331,6 +3335,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
           root: staticRoot,
           precompressed: true,
           onFound: (_path, c) => {
+            staticAnswers.add(c.req.raw);
             c.header(
               "Cache-Control",
               immutablePrefix !== undefined && c.req.path.startsWith(immutablePrefix)
@@ -3354,6 +3359,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       app.get("*", async (c) => {
         const file = Bun.file(indexPath);
         if (!(await file.exists())) return c.notFound();
+        staticAnswers.add(c.req.raw);
         return new Response(file, {
           headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-cache" },
         });

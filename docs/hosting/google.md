@@ -139,8 +139,17 @@ What keeps the credential on the host:
   subprocess audience (`HOST_ONLY_SECRET_ENV`,
   `packages/ui-sdk/src/server/subprocess-env.ts`). No operator setting can pass
   one to an agent, a cron job or the brain CLI the server runs.
-- **Worker views.** Every worker's filesystem view masks the home
-  (`checkGoogleHome`, `packages/ui-server/src/google/home.ts`). A worker that
+- **Worker views.** A worker's filesystem view masks the home, or is built
+  behind a directory on the home's path that the separate worker identity
+  cannot search, on a filesystem whose kernel enforces that: such a view has
+  no mask over the home and needs none while that directory keeps the
+  identity out. Who may search a directory comes from its access ACL where it
+  has one (its owning group's entry, or the identity's own), not from its
+  mode bits alone. The home's check refuses while a view built behind a
+  directory that no longer keeps the identity out still runs
+  (`home_barrier_lapsed`; `checkGoogleHome`,
+  `packages/ui-server/src/google/home.ts`;
+  [maintenance workers](agent-workers.md#maintenance-workers-the-server-never-runs-the-brains-code-1648)). A worker that
   reaches Google's hosts directly holds no token, so it reaches them
   unauthenticated, and only if a Network card allows the connection.
 

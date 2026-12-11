@@ -846,7 +846,7 @@ test("google standalone write Google confirmed whose confirmation in the ledger 
           code: "unavailable",
           reason: "recording_unavailable",
           message:
-            "Gmail made this change, but its undo record could not be kept in the ledger. Do not repeat it.",
+            "Gmail made this change, but the state of its undo record is unknown: the ledger may hold it. Do not repeat it.",
         },
         ...(name === "modify" ? {} : { draft_id: id }),
       },
@@ -904,7 +904,7 @@ test("google standalone modify whose last message's record and then its confirma
           code: "unavailable",
           reason: "recording_unavailable",
           message:
-            "Gmail made this change, but its undo record could not be kept in the ledger. Do not repeat it.",
+            "Gmail made this change, but the state of its undo record is unknown: the ledger may hold it. Do not repeat it.",
         },
       },
     },
@@ -1418,59 +1418,78 @@ test("google status --json reports whether the stored connection holds the Gmail
   });
 });
 
-test("google standalone modify whose second message's record and then its narrowing fail keeps exactly what it earned: HALL and LOOM undone, SWINE neither changed nor unknown (#5604 B item 3)", async () => {
-  // HALL and LOOM change; LOOM's own record fails, so SWINE is never sent; the narrowing to what changed fails too.
-  const s: Awaited<ReturnType<typeof standalone>> = await standalone(ALLOW, (called) => {
-    if (called !== "update_message_labels") return;
-    const db = new Database(s.ledger);
-    try {
-      db.exec(`CREATE TRIGGER IF NOT EXISTS change_record_failure BEFORE UPDATE ON standalone_inverses
+/**
+ * Whether the partial's fallback can keep its record (#5604 B item 3, item 74): `kept`, unknown with what the modify
+ * earned, so the answer says the record's state is unknown; `refused`, the ledger refuses that too, so the record is
+ * left prepared, never executable, and the answer says it could not be kept.
+ */
+for (const fallback of ["kept", "refused"] as const)
+  test(`google standalone modify whose second message's record and then its narrowing fail ${fallback === "kept" ? "keeps exactly what it earned: HALL and LOOM undone, SWINE neither changed nor unknown, and says its record's state is unknown" : "and whose fallback is refused too says its record could not be kept"} (#5604 B item 3, item 74)`, async () => {
+    // HALL and LOOM change; LOOM's own record fails, so SWINE is never sent; the narrowing to what changed fails too.
+    const s: Awaited<ReturnType<typeof standalone>> = await standalone(ALLOW, (called) => {
+      if (called !== "update_message_labels") return;
+      const db = new Database(s.ledger);
+      try {
+        db.exec(`CREATE TRIGGER IF NOT EXISTS change_record_failure BEFORE UPDATE ON standalone_inverses
         WHEN NEW.state='prepared' AND json_array_length(NEW.inverse_json,'$.changed_message_ids')=2 BEGIN SELECT RAISE(ABORT,'record failed'); END`);
-      db.exec(
-        `CREATE TRIGGER IF NOT EXISTS narrow_failure BEFORE UPDATE ON standalone_inverses WHEN NEW.state='confirmed' BEGIN SELECT RAISE(ABORT,'narrowing failed'); END`,
-      );
-    } finally {
-      db.close();
-    }
-  });
-  const result = await s.run("modify", HALL, LOOM, SWINE, "--remove", "INBOX");
-  expect(
-    [result, s.writes().map((request) => request.params.arguments?.messageId)],
-    "CLI_PARTIAL_FALLBACK_ANSWER",
-  ).toEqual([
-    {
-      code: 1,
-      json: {
-        ok: false,
-        operation: "gmail.modify",
-        error: {
-          code: "unavailable",
-          reason: "recording_unavailable",
-          message:
-            "Gmail made part of this change, but its undo record could not be kept in the ledger. The partial result lists what changed.",
+        db.exec(
+          `CREATE TRIGGER IF NOT EXISTS narrow_failure BEFORE UPDATE ON standalone_inverses WHEN NEW.state='confirmed' BEGIN SELECT RAISE(ABORT,'narrowing failed'); END`,
+        );
+        if (fallback === "refused")
+          db.exec(
+            `CREATE TRIGGER IF NOT EXISTS fallback_failure BEFORE UPDATE ON standalone_inverses WHEN NEW.state='unknown' BEGIN SELECT RAISE(ABORT,'fallback failed'); END`,
+          );
+      } finally {
+        db.close();
+      }
+    });
+    const result = await s.run("modify", HALL, LOOM, SWINE, "--remove", "INBOX");
+    expect(
+      [result, s.writes().map((request) => request.params.arguments?.messageId)],
+      `CLI_PARTIAL_FALLBACK_ANSWER ${fallback}`,
+    ).toEqual([
+      {
+        code: 1,
+        json: {
+          ok: false,
+          operation: "gmail.modify",
+          error: {
+            code: "unavailable",
+            reason: "recording_unavailable",
+            message:
+              // Kept unknown, or left prepared when the fallback is refused too: the row is still there either way.
+              "Gmail made part of this change, but the state of its undo record is unknown: the ledger may hold it. The partial result lists what changed.",
+          },
+          partial: {
+            changed_message_ids: [HALL, LOOM],
+            unchanged_message_ids: [SWINE],
+            unknown_message_ids: [],
+          },
         },
-        partial: {
-          changed_message_ids: [HALL, LOOM],
-          unchanged_message_ids: [SWINE],
+      },
+      [HALL, LOOM],
+    ]);
+    if (fallback === "refused") {
+      // Left prepared: never executable, and the next run settles it.
+      expect(
+        s.inverses().map((row) => row.state),
+        "CLI_PARTIAL_FALLBACK_REFUSED_LEFT_PREPARED",
+      ).toEqual(["prepared"]);
+      return;
+    }
+    // Unknown, since nothing confirmed it, with the partial's own inverse: both changes' undo, and no message unknown.
+    expect(s.inverses(), "CLI_PARTIAL_FALLBACK_KEEPS_EARNED").toEqual([
+      {
+        operation: "gmail.modify",
+        state: "unknown",
+        inverse: {
+          kind: "gmail.modify",
+          changes: [undoArchive(HALL), undoArchive(LOOM)],
           unknown_message_ids: [],
         },
       },
-    },
-    [HALL, LOOM],
-  ]);
-  // Unknown, since nothing confirmed it, with the partial's own inverse: both changes' undo, and no message unknown.
-  expect(s.inverses(), "CLI_PARTIAL_FALLBACK_KEEPS_EARNED").toEqual([
-    {
-      operation: "gmail.modify",
-      state: "unknown",
-      inverse: {
-        kind: "gmail.modify",
-        changes: [undoArchive(HALL), undoArchive(LOOM)],
-        unknown_message_ids: [],
-      },
-    },
-  ]);
-});
+    ]);
+  });
 
 /**
  * Makes the first ledger transaction begun after `arm` fail once, committing nothing (#5604 B item 3); every other
@@ -1864,14 +1883,15 @@ test("google standalone write whose confirmation's commit reports a failure afte
             "Gmail made this change, but the state of its undo record is unknown: the ledger may hold it. Do not repeat it.",
           ),
         );
-      // The read-back found a record, but not the one this write settled: no success is claimed from it (#5604 item 61).
+      // The read-back found a record, but not the one this write settled: no success is claimed from it (#5604 item 61),
+      // and the record it found is there, so its state is unknown, never claimed lost (#5604 item 74).
       else
         expect(
           [result, commit.failed()],
           `CLI_AMBIGUOUS_COMMIT_READ_BACK_OTHER ${name} ${readBack}`,
         ).toEqual(
           refusal(
-            "Gmail made this change, but its undo record could not be kept in the ledger. Do not repeat it.",
+            "Gmail made this change, but the state of its undo record is unknown: the ledger may hold it. Do not repeat it.",
           ),
         );
       // The record as the commit made it, untouched by the fallback, its undo, a draft's id and fingerprint included;
@@ -1991,8 +2011,9 @@ test("google standalone stopped write whose settlement's commit reports a failur
                 : {
                     code: "unavailable",
                     reason: "recording_unavailable",
+                    // The fallback kept the record unknown (#5604 item 74): its state is unknown, never claimed lost.
                     message:
-                      "Gmail made part of this change, but its undo record could not be kept in the ledger. The partial result lists what changed.",
+                      "Gmail made part of this change, but the state of its undo record is unknown: the ledger may hold it. The partial result lists what changed.",
                   },
           partial: {
             changed_message_ids: [HALL],
