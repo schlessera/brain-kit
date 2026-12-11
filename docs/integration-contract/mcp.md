@@ -1876,7 +1876,7 @@ or one Google confirmed whose undo record could not be kept (#5577), adds
 `class_denied`, `operation_denied`, `recipient_restricted`,
 `recipient_unproven`, …); a reason the host's credential gives for its
 configuration, home and token (`home_unset`, `home_unverified_barrier` (#5612),
-`home_unverified_acl` (#5612 item 49), `token_key_unset`, `token_missing`, `token_key_mismatch`, `account_mismatch`,
+`home_unverified_acl` (#5612 item 49), `home_barrier_lapsed` (#5612 item 59), `token_key_unset`, `token_missing`, `token_key_mismatch`, `account_mismatch`,
 `revoked` and other credential reasons),
 with code `unavailable`; `write_scope_missing` with code `unavailable`, which
 the four write tools answer on a connection whose stored grant lacks
