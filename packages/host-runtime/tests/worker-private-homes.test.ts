@@ -2168,18 +2168,13 @@ describe("a separate worker identity and a home it cannot reach (#5565)", () => 
   });
 
   /**
-   * #5612 G1 fix round, O7: the same link, put at the bay's place between the
-   * walk's steps. The walk has read the bay; before it opens the harbour,
-   * the bay moves away, the harbour moves out of it into another directory,
-   * and a link at the bay's place leads there. By host path the harbour is
-   * still the node the launch read; inside the bay the walk opened, it is
-   * gone. The walk is caught between its steps at its read of the bay
-   * (`fstatSync`, the module seam the native output fixture uses).
+   * `lapsed()`, with `swap` run once between the walk's steps, at its read of
+   * the bay (`fstatSync`, the module seam the native output fixture uses),
+   * and the spied `fs.fstatSync` put back as it was, its whole property
+   * descriptor (#5612 item 85).
    */
-  test("a link put at the place of a directory between the bind's root and the barrier while the chain is walked lapses the view: each directory is opened inside the one read before it (#5612 G1 fix round, O7)", () => {
-    const { f, bay, harbour, lapsed } = identityFixture({ bay: true });
-    const moored = join(f.root, "bay-moored"),
-      elsewhere = join(f.root, "elsewhere");
+  function walkSwappingAtTheBay(bay: string, lapsed: () => boolean, swap: () => void) {
+    const descriptor = Object.getOwnPropertyDescriptor(fs, "fstatSync");
     const fstat = fs.fstatSync;
     let swapped = 0;
     const between = spyOn(fs, "fstatSync").mockImplementation(((
@@ -2192,12 +2187,7 @@ describe("a separate worker identity and a home it cannot reach (#5565)", () => 
       } catch {
         /* not a descriptor this case follows */
       }
-      if (held === bay && !swapped++) {
-        renameSync(bay, moored);
-        mkdirSync(elsewhere, { mode: 0o755 });
-        renameSync(join(moored, "harbour"), join(elsewhere, "harbour"));
-        symlinkSync(elsewhere, bay);
-      }
+      if (held === bay && !swapped++) swap();
       return info;
     }) as typeof fs.fstatSync);
     let result: boolean;
@@ -2206,6 +2196,31 @@ describe("a separate worker identity and a home it cannot reach (#5565)", () => 
     } finally {
       between.mockRestore();
     }
+    expect(
+      Object.getOwnPropertyDescriptor(fs, "fstatSync"),
+      "FSTAT_SPY_RESTORES_ITS_WHOLE_DESCRIPTOR",
+    ).toStrictEqual(descriptor);
+    return { result, swapped };
+  }
+
+  /**
+   * #5612 G1 fix round, O7: the same link, put at the bay's place between the
+   * walk's steps. The walk has read the bay; before it opens the harbour,
+   * the bay moves away, the harbour moves out of it into another directory,
+   * and a link at the bay's place leads there. By host path the harbour is
+   * still the node the launch read; inside the bay the walk opened, it is
+   * gone.
+   */
+  test("a link put at the place of a directory between the bind's root and the barrier while the chain is walked lapses the view: each directory is opened inside the one read before it (#5612 G1 fix round, O7)", () => {
+    const { f, bay, harbour, lapsed } = identityFixture({ bay: true });
+    const moored = join(f.root, "bay-moored"),
+      elsewhere = join(f.root, "elsewhere");
+    const { result, swapped } = walkSwappingAtTheBay(bay, lapsed, () => {
+      renameSync(bay, moored);
+      mkdirSync(elsewhere, { mode: 0o755 });
+      renameSync(join(moored, "harbour"), join(elsewhere, "harbour"));
+      symlinkSync(elsewhere, bay);
+    });
     expect(swapped, "BAY_REPLACED_BETWEEN_THE_WALKS_STEPS_CONTROL").toBe(1);
     expect(
       lstatSync(join(bay, "harbour")).ino,
@@ -2218,6 +2233,39 @@ describe("a separate worker identity and a home it cannot reach (#5565)", () => 
     renameSync(moored, bay);
     expect(lstatSync(harbour).isDirectory(), "HARBOUR_BACK_IN_PLACE_CONTROL").toBe(true);
     expect(lapsed(), "CHAIN_BACK_IN_PLACE_HOLDS_CONTROL").toBe(false);
+  });
+
+  /**
+   * #5612 item 85 (part J1's review Q4, T10): a link put between the walk's
+   * steps at the harbour's own place, inside the very bay the walk opened.
+   * The harbour moves into another directory, and the link there leads to
+   * it: followed, the link reaches the node the launch read, its device and
+   * inode unchanged, so only the walk's refusal to follow a link at a
+   * directory's own name (`O_NOFOLLOW`) lapses the view.
+   */
+  test("a link put at the barrier's own place inside the directory the walk opened, while the chain is walked, lapses the view, though it leads to the node the launch read (#5612 item 85)", () => {
+    const { f, bay, harbour, node, lapsed } = identityFixture({ bay: true });
+    const elsewhere = join(f.root, "elsewhere"),
+      moored = join(elsewhere, "harbour");
+    const { result, swapped } = walkSwappingAtTheBay(bay, lapsed, () => {
+      mkdirSync(elsewhere, { mode: 0o755 });
+      renameSync(harbour, moored);
+      symlinkSync(moored, harbour);
+    });
+    expect(swapped, "HARBOUR_REPLACED_BY_A_LINK_BETWEEN_THE_WALKS_STEPS_CONTROL").toBe(1);
+    const followed = statSync(harbour);
+    expect(
+      { link: lstatSync(harbour).isSymbolicLink(), dev: followed.dev, ino: followed.ino },
+      "LINK_LEADS_TO_THE_RECORDED_HARBOUR_CONTROL",
+    ).toEqual({ link: true, dev: node.dev, ino: node.ino });
+    expect(
+      result,
+      "LINK_AT_THE_BARRIERS_PLACE_INSIDE_THE_WALKED_DIRECTORY_LAPSES_THE_LIVE_VIEW",
+    ).toBe(true);
+    // Everything back where the view found it: the chain holds again.
+    rmSync(harbour);
+    renameSync(moored, harbour);
+    expect(lapsed(), "HARBOUR_BACK_IN_PLACE_HOLDS_CONTROL").toBe(false);
   });
 
   /**

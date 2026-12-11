@@ -9,7 +9,7 @@
  * homes fold into a host mask before Git binds their parent back. Prints one JSON line.
  */
 import { dlopen, ptr, read } from "bun:ffi";
-import { chmodSync, chownSync, mkdirSync, readdirSync, readFileSync, renameSync, statfsSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, chownSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, statfsSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { GOOGLE_TOKEN_FILE } from "@schlessera/brain-common/internal/google-token";
 import { gitResult } from "../../../core/tests/git-fixture.js";
@@ -395,6 +395,8 @@ function aclCase() {
  * that process ends. Before it ends, another directory takes that one's place,
  * closed as it was and holding what it held (#5612 item 82): what the view
  * walks there is not the node its launch read, so the check refuses again.
+ * Read, while closed again, as a node of the same inode on another device,
+ * the directory is told from that node by its device alone (#5612 item 85).
  */
 async function lapseCase() {
   const root = "/opt/laertes", serverHome = "/opt/laertes-server-home", sharedGid = 4242;
@@ -425,6 +427,11 @@ async function lapseCase() {
     // Closed again by its mode bits, which set the ACL's mask: the earlier view's barrier holds again.
     chmodSync(root, 0o700);
     const closedAgain = check();
+    // #5612 item 85: read through the check's own seam, the directory as it is, then as the same inode on another device.
+    const { dev } = lstatSync(root);
+    const readAs = (device: number): WorkerFilesystemReads => ({ lstat: (path) => (path === root ? { ...lstatSync(path), dev: device } : lstatSync(path)) });
+    const sameDevice = shared(() => checkGoogleHome(home, googleHomeAreas(layout), { mask: masks.home, ...readAs(dev) }));
+    const anotherDevice = shared(() => checkGoogleHome(home, googleHomeAreas(layout), { mask: masks.home, ...readAs(dev + 1) }));
     chmodSync(root, 0o710);
     const reopened = check();
     // The same place, owner and mode as when closed again, and the same contents: only the node differs.
@@ -439,7 +446,7 @@ async function lapseCase() {
     await worker.exited;
     const ended = check();
     return { home, laid, unreachable: booted.result.unreachable, masks: booted.result.masks, booted: booted.result.check,
-      before, live, opened, rebuilt, closedAgain, reopened, replaced, ended };
+      before, live, opened, rebuilt, closedAgain, sameDevice, anotherDevice, reopened, replaced, ended };
   } finally { dispose(); masks.close(); }
 }
 const lapse = process.argv[2] === "lapse" ? await lapseCase() : undefined;

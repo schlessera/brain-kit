@@ -1,12 +1,12 @@
 import type { BrainUiRoot } from "../../root.js";
-import { fetchAsFile, shareFile } from "../../lib/share.js";
+import { fetchAsFile, type PrepareControl } from "../../lib/share.js";
 import {
   SHARE_OPTIMIZED,
   formatBytes,
   optimizeImage,
   optimizedFilename,
 } from "../../lib/image-optimize.js";
-import type { ShareOption } from "../share/share-menu.js";
+import type { PreparedShareOption } from "../share/share-menu.js";
 
 /**
  * Share options for one image, used by both the file viewer's header menu and
@@ -19,40 +19,41 @@ import type { ShareOption } from "../share/share-menu.js";
  * - **Optimized** re-encodes down toward a messaging-friendly size, and only
  *   when that actually changes something — an image already inside the target
  *   falls back to the original rather than being recompressed for show.
+ *
+ * Both fetch the original, and Optimized re-encodes it, so both prepare their
+ * file before the menu shares it (#5861).
  */
 export function buildImageShareOptions(
   root: BrainUiRoot,
   url: string,
   filename: string,
   opts: { mime?: string; bytes?: number } = {},
-): ShareOption[] {
-  const shareOriginal = async (): Promise<boolean> => {
-    const file = await fetchAsFile(root, url, filename, opts.mime);
-    return shareFile(file, { title: filename });
-  };
+): PreparedShareOption[] {
+  const fetchOriginal = (control: PrepareControl) =>
+    fetchAsFile(root, url, filename, opts.mime, { ...control, size: opts.bytes });
 
   return [
     {
       id: "image-original",
       label: "Share original",
       hint: opts.bytes ? `Full quality · ${formatBytes(opts.bytes)}` : "Full quality",
-      run: shareOriginal,
+      prepare: async (control) => ({ file: await fetchOriginal(control), title: filename }),
     },
     {
       id: "image-optimized",
       label: "Share optimized",
       hint: `JPEG, up to ${SHARE_OPTIMIZED.maxEdge}px · under ${formatBytes(SHARE_OPTIMIZED.maxBytes)}`,
-      run: async () => {
-        const original = await fetchAsFile(root, url, filename, opts.mime);
+      prepare: async (control) => {
+        const original = await fetchOriginal(control);
         const result = await optimizeImage(original, SHARE_OPTIMIZED);
         // null means "nothing to gain" (already small enough) or "could not be
         // decoded". Either way the original is the right thing to send, and
         // silently sending nothing would be worse than sending more bytes.
-        if (!result) return shareFile(original, { title: filename });
+        if (!result) return { file: original, title: filename };
         const file = new File([result.blob], optimizedFilename(filename), {
           type: "image/jpeg",
         });
-        return shareFile(file, { title: filename });
+        return { file, title: filename };
       },
     },
   ];
