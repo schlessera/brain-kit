@@ -558,6 +558,20 @@ function scrollers(root: HTMLElement): HTMLElement[] {
   });
 }
 
+/**
+ * The start's lazy pane has begun loading its real chunks. Cold Vite
+ * transforms must finish before the unchanged content/commit poll gets its
+ * 1000ms budget: Files' viewer and tree (#2677), Settings' Models tab (#5869).
+ */
+async function lazyPanes(s: Scene, start: Start) {
+  if (start.startsWith("files")) {
+    await import("../../src/components/files/file-viewer.js");
+    if (start === "files-tree" || isWide(s))
+      await import("../../src/components/files/file-tree.js");
+  }
+  if (start === "settings") await import("../../src/components/settings/models-tab.js");
+}
+
 /** What the press must leave as it found it. */
 function untouched(s: Scene) {
   const u = ui$(s);
@@ -653,11 +667,15 @@ for (const theme of ["dark", "light"] as const)
       for (const how of ways) {
         test(`D52 N3 at ${width} (${theme}): ${start} pressed again by ${how}`, async (ctx) => {
           const mode = pointer();
-          const coldFiles = theme === "dark" && width === 320 && start === "files";
-          if (coldFiles) {
-            await commands.destinationFilesImportGate(ctx.task.id, "hold");
+          // Each lazy pane's first cell loads its chunk cold: hold it there.
+          const cold =
+            theme === "dark" && width === 320 && (start === "files" || start === "settings")
+              ? start
+              : null;
+          if (cold) {
+            await commands.destinationImportGate(ctx.task.id, cold, "hold");
             ctx.onTestFinished(async () => {
-              await commands.destinationFilesImportGate(ctx.task.id, "stop");
+              await commands.destinationImportGate(ctx.task.id, cold, "stop");
             });
           }
           // The Settings pane's sections are short at 1440, so its viewport is too.
@@ -669,21 +687,16 @@ for (const theme of ["dark", "light"] as const)
             theme,
           );
           const spec = SPECS[start];
-          if (coldFiles) {
+          if (cold) {
+            const pane = cold === "files" ? "Files" : "Settings";
             expect(
-              await commands.destinationFilesImportGate(ctx.task.id, "arrived"),
-              "the real lazy Files import reached the gate",
+              await commands.destinationImportGate(ctx.task.id, cold, "arrived"),
+              `the real lazy ${pane} import reached the gate`,
             ).toBe(1);
-            expect(spec.ready(s), "Files content is absent while its chunk is held").toBe(false);
-            await commands.destinationFilesImportGate(ctx.task.id, "release");
+            expect(spec.ready(s), `${pane} content is absent while its chunk is held`).toBe(false);
+            await commands.destinationImportGate(ctx.task.id, cold, "release");
           }
-          if (start.startsWith("files")) {
-            // The real lazy loads have started. Cold Vite transforms must finish
-            // before the unchanged content/commit poll gets its 1000ms budget.
-            await import("../../src/components/files/file-viewer.js");
-            if (start === "files-tree" || isWide(s))
-              await import("../../src/components/files/file-tree.js");
-          }
+          await lazyPanes(s, start);
           await expect
             .poll(() => spec.ready(s), { message: `${start} has its content` })
             .toBe(true);
@@ -869,6 +882,7 @@ if (inject("railPointer") === "fine") {
       test(`D52 N3 at ${width}: ${start} pressed by chord under a modal keeps focus in it`, async (ctx) => {
         pointer();
         const s = await mount(ctx, start, width, HEIGHT, "dark");
+        await lazyPanes(s, start);
         await expect
           .poll(() => SPECS[start].ready(s), { message: `${start} has its content` })
           .toBe(true);

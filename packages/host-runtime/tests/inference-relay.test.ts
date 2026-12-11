@@ -440,12 +440,49 @@ describe("what the relay tells its turn about each request", () => {
     );
   });
 
+  // #5612 item 87: 128 random bits each, so many identities share no run of leading digits past the fixed prefix and
+  // stand in no arithmetic relation; a counter, however its bits are dressed, shares its high digits and steps by a
+  // small amount.
+  test("many refusal identities share no leading digits and no arithmetic step", async () => {
+    const events: InferenceRelayEvent[] = [];
+    const r = relay((event) => events.push(event));
+    for (let n = 0; n < 64; n++) await send(r.socketPath, "GET", "/v1/messages");
+    const digits = events.map((event) => event.refusal!.slice("brain-refusal-".length));
+    expect(new Set(digits).size, "RELAY_IDENTITIES_ALL_DISTINCT").toBe(64);
+    let longestShared = 0;
+    for (const [at, a] of digits.entries())
+      for (const b of digits.slice(at + 1)) {
+        let shared = 0;
+        while (shared < 32 && a[shared] === b[shared]) shared++;
+        longestShared = Math.max(longestShared, shared);
+      }
+    // Two of 64 random identities share 8 leading digits with a chance below one in two million.
+    expect(longestShared, "RELAY_IDENTITIES_SHARE_NO_LEADING_DIGITS").toBeLessThan(8);
+    const values = digits.map((hex) => BigInt(`0x${hex}`));
+    const steps = values.slice(1).map((value, at) => value - values[at]!);
+    const smallest = steps.reduce((least, step) => {
+      const size = step < 0n ? -step : step;
+      return size < least ? size : least;
+    }, 1n << 128n);
+    // Two random identities in a row differ by less than 2^96 with a chance below one in a billion.
+    expect(smallest >= 1n << 96n, "RELAY_IDENTITIES_NO_ARITHMETIC_STEP").toBe(true);
+    expect(new Set(steps).size, "RELAY_IDENTITIES_NO_CONSTANT_STEP").toBe(steps.length);
+  });
+
   /** An upstream whose answer streams one chunk after its headers, then holds until `then` says how it ends. */
   function breakingUpstream(status = 200) {
-    let end!: (how: "error") => void;
-    const ending = new Promise<"error">((resolve) => {
-      end = resolve;
+    // Each `end` breaks the answers open now; an answer opened after it holds until the next.
+    let settle!: (how: "error") => void;
+    let ending = new Promise<"error">((resolve) => {
+      settle = resolve;
     });
+    const end = (how: "error") => {
+      const now = settle;
+      ending = new Promise<"error">((resolve) => {
+        settle = resolve;
+      });
+      now(how);
+    };
     let cancelled!: () => void;
     const cancel = new Promise<void>((resolve) => {
       cancelled = resolve;
@@ -538,6 +575,80 @@ describe("what the relay tells its turn about each request", () => {
           path: "/v1/messages",
           outcome: "failed",
           status: 500,
+          reason: "Inference response interrupted",
+        },
+      ]);
+    } finally {
+      upstreamBreaks.stop();
+    }
+  });
+
+  // #5612 item 87: whatever status the answer's headers carried, not only 200 and 500.
+  test.each([201, 429])(
+    "an answer with status %i whose stream fails after its headers is reported failed with it",
+    async (status) => {
+      const upstreamBreaks = breakingUpstream(status);
+      try {
+        const stream = await openStream(upstreamBreaks.relay.socketPath);
+        upstreamBreaks.end("error");
+        expect(await stream.ended, "the client saw the stream break off").toBe("aborted");
+        expect(upstreamBreaks.events, `RELAY_REPORTS_STREAM_FAILURE_WITH_STATUS ${status}`).toEqual(
+          [
+            { method: "POST", path: "/v1/messages", outcome: "forwarded", status },
+            {
+              method: "POST",
+              path: "/v1/messages",
+              outcome: "failed",
+              status,
+              reason: "Inference response interrupted",
+            },
+          ],
+        );
+      } finally {
+        upstreamBreaks.stop();
+      }
+    },
+  );
+
+  // #5612 item 86: the runtime gives a failure no identity of its attempt, so the relay says which forwarded requests'
+  // answers streamed beside another's: the one forwarded while another streamed, and the one it streamed beside, from
+  // then on. A request forwarded once both have ended streamed alone.
+  test("requests whose answers stream at once are each marked overlapped; one that streams alone is not", async () => {
+    const upstreamBreaks = breakingUpstream();
+    try {
+      const first = await openStream(upstreamBreaks.relay.socketPath);
+      const second = await openStream(upstreamBreaks.relay.socketPath);
+      upstreamBreaks.end("error");
+      expect([await first.ended, await second.ended]).toEqual(["aborted", "aborted"]);
+      expect(upstreamBreaks.events, "RELAY_MARKS_OVERLAPPING_REQUESTS").toEqual([
+        { method: "POST", path: "/v1/messages", outcome: "forwarded", status: 200 },
+        {
+          method: "POST",
+          path: "/v1/messages",
+          outcome: "forwarded",
+          status: 200,
+          overlapped: true,
+        },
+        ...Array.from({ length: 2 }, (): InferenceRelayEvent => ({
+          method: "POST",
+          path: "/v1/messages",
+          outcome: "failed",
+          status: 200,
+          reason: "Inference response interrupted",
+          overlapped: true,
+        })),
+      ]);
+      upstreamBreaks.events.length = 0;
+      const alone = await openStream(upstreamBreaks.relay.socketPath);
+      upstreamBreaks.end("error");
+      expect(await alone.ended).toBe("aborted");
+      expect(upstreamBreaks.events, "RELAY_LEAVES_A_LONE_REQUEST_UNMARKED").toEqual([
+        { method: "POST", path: "/v1/messages", outcome: "forwarded", status: 200 },
+        {
+          method: "POST",
+          path: "/v1/messages",
+          outcome: "failed",
+          status: 200,
           reason: "Inference response interrupted",
         },
       ]);
@@ -643,6 +754,84 @@ describe("what the relay tells its turn about each request", () => {
           status: 200,
           reason: "Inference egress limit exceeded",
           denialReason: "max_bytes_per_turn",
+          refusal: expect.stringMatching(/^brain-refusal-[0-9a-f]{32}$/),
+        },
+      ]);
+    } finally {
+      void server.stop(true);
+    }
+  });
+
+  // #5612 item 87: a stop for a lost recording is named with its cause too, not only one for the byte budget (the
+  // matrix in `relay-failure-causes.test.ts` names each typed charge cause).
+  test("a stream the relay ends because what it records was lost is named with that cause", async () => {
+    let next!: () => void;
+    const held = new Promise<void>((resolve) => (next = resolve));
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req) {
+        await req.text();
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            async start(controller) {
+              controller.enqueue(new TextEncoder().encode("event: message_start\n\n"));
+              await held;
+              controller.enqueue(new TextEncoder().encode("event: content_block_start\n\n"));
+            },
+          }),
+          { headers: { "content-type": "text/event-stream" } },
+        );
+      },
+    });
+    let lost = false;
+    const operation = () => {
+      const controller = new AbortController();
+      let outcome: string | undefined;
+      return {
+        admit: async () => true,
+        prepare: () => ({ ok: true }),
+        charge: () => ({ ok: true }),
+        failure: () => undefined,
+        pendingRecording: () => (lost ? [Promise.reject(new Error("audit store gone"))] : []),
+        dispatch(send: () => void) {
+          send();
+          return { ok: true };
+        },
+        signal: controller.signal,
+        outcome: () => outcome,
+        reason: () => (outcome === "denied" ? "egress_unavailable" : undefined),
+        refusal: () => undefined,
+        finish(value: string) {
+          outcome ??= value;
+        },
+        mark() {},
+        observeUsage() {},
+      };
+    };
+    const events: InferenceRelayEvent[] = [];
+    const started = startInferenceRelay({
+      upstream: `http://127.0.0.1:${server.port}`,
+      routes: ANTHROPIC_INFERENCE_ROUTES,
+      credentials: { "x-api-key": KEY },
+      egress: { inference: () => operation() as never },
+      observe: (event) => events.push(event),
+    });
+    relays.push(started);
+    try {
+      const stream = await openStream(started.socketPath);
+      lost = true;
+      next();
+      expect(await stream.ended, "the client saw the stream break off").toBe("aborted");
+      expect(events, "RELAY_NAMES_ITS_RECORDING_STOP").toEqual([
+        { method: "POST", path: "/v1/messages", outcome: "forwarded", status: 200 },
+        {
+          method: "POST",
+          path: "/v1/messages",
+          outcome: "failed",
+          status: 200,
+          reason: "Inference network admission refused",
+          denialReason: "egress_unavailable",
           refusal: expect.stringMatching(/^brain-refusal-[0-9a-f]{32}$/),
         },
       ]);
@@ -1124,6 +1313,154 @@ describe("InferenceRefusalEvidence and the relay's own stops", () => {
     evidence.observe(stopped(identity(2), "egress_unavailable"));
     expect(evidence.claimStop(), "EVIDENCE_STOP_OF_THE_RETRY").toEqual({
       reason: "egress_unavailable",
+      status: undefined,
+    });
+  });
+
+  // #5612 item 87: an upstream failure's ambiguity, once a lost connection spends it, leaves the next stop to bind.
+  test("a stop after an upstream failure's ambiguity was spent binds the next lost connection", () => {
+    const evidence = new InferenceRefusalEvidence();
+    evidence.observe(forwarded(200));
+    evidence.observe(brokeUpstream);
+    expect(evidence.claimStop(), "EVIDENCE_UPSTREAM_FAILURE_SPENDS_ITS_AMBIGUITY").toBeUndefined();
+    evidence.observe(forwarded(200));
+    evidence.observe(stopped(identity(1), "safety_changed"));
+    expect(evidence.claimStop(), "EVIDENCE_STOP_BINDS_ONCE_THE_AMBIGUITY_IS_SPENT").toEqual({
+      reason: "safety_changed",
+      status: undefined,
+    });
+    expect(evidence.claimStop(), "EVIDENCE_STOP_NOT_SPENT_TWICE").toBeUndefined();
+  });
+});
+
+// #5612 item 86: the runtime gives no failure an identity of its attempt (`relay-refusal-identity.test.ts`), so while two
+// forwarded requests' answers stream at once, either one's failure may be reported for the other. A failure of a request
+// that overlapped another binds nothing, and keeps the next failure that names nothing ambiguous until a failure that
+// names nothing spends it, one each: an unrelated failure does not clear the ambiguity another's still-pending report
+// relies on.
+describe("InferenceRefusalEvidence across overlapping requests", () => {
+  const identity = (n: number) => `brain-refusal-${n.toString(16).padStart(32, "0")}`;
+  const forwarded = (status: number, overlapped = false): InferenceRelayEvent => ({
+    method: "POST",
+    path: "/v1/messages",
+    outcome: "forwarded",
+    status,
+    ...(overlapped ? { overlapped: true } : {}),
+  });
+  const stopped = (
+    refusal: string,
+    overlapped = false,
+    denialReason = "max_bytes_per_turn",
+  ): InferenceRelayEvent => ({
+    method: "POST",
+    path: "/v1/messages",
+    outcome: "failed",
+    status: 200,
+    reason: "Inference egress limit exceeded",
+    denialReason,
+    refusal,
+    ...(overlapped ? { overlapped: true } : {}),
+  });
+  const brokeUpstream = (overlapped = false): InferenceRelayEvent => ({
+    method: "POST",
+    path: "/v1/messages",
+    outcome: "failed",
+    status: 200,
+    reason: "Inference response interrupted",
+    ...(overlapped ? { overlapped: true } : {}),
+  });
+  const refusedUnnamed: InferenceRelayEvent = {
+    method: "POST",
+    path: "/v1/messages",
+    outcome: "refused",
+    status: 403,
+    reason: "Inference request refused",
+    denialReason: "training_unconfirmed",
+  };
+  const words = "Failed to authenticate. API Error: 403 Inference request refused";
+
+  test("a stop of a request that streamed beside another binds no lost connection", () => {
+    const evidence = new InferenceRefusalEvidence();
+    // A streams; B is forwarded beside it; A is stopped, then B.
+    evidence.observe(forwarded(200));
+    evidence.observe(forwarded(200, true));
+    evidence.observe(stopped(identity(1), true));
+    evidence.observe(stopped(identity(2), true, "safety_changed"));
+    expect(evidence.claimStop(), "EVIDENCE_OVERLAPPED_STOP_BINDS_NOTHING").toBeUndefined();
+    expect(evidence.claimStop(), "EVIDENCE_OTHER_OVERLAPPED_STOP_BINDS_NOTHING").toBeUndefined();
+    // Both reports spent what the overlap left: a stop of a request that streamed alone binds again.
+    evidence.observe(forwarded(200));
+    evidence.observe(stopped(identity(3)));
+    expect(evidence.claimStop(), "EVIDENCE_STOP_BINDS_AFTER_THE_OVERLAP_IS_SPENT").toEqual({
+      reason: "max_bytes_per_turn",
+      status: undefined,
+    });
+  });
+
+  test("an unrelated failure does not clear the ambiguity an overlapped upstream failure's later report relies on", () => {
+    const evidence = new InferenceRefusalEvidence();
+    // A and B stream at once, and both break upstream; B's failure is reported first.
+    evidence.observe(forwarded(200));
+    evidence.observe(forwarded(200, true));
+    evidence.observe(brokeUpstream(true));
+    evidence.observe(brokeUpstream(true));
+    expect(
+      evidence.claimStop(),
+      "EVIDENCE_OVERLAPPED_UPSTREAM_FAILURE_BINDS_NOTHING",
+    ).toBeUndefined();
+    // C streams alone and the relay stops it before A's report arrives: A's lost connection is not C's stop.
+    evidence.observe(forwarded(200));
+    evidence.observe(stopped(identity(1)));
+    expect(evidence.claimStop(), "EVIDENCE_PENDING_FAILURE_KEEPS_ITS_AMBIGUITY").toBeUndefined();
+    // Each report spent one: the next stop of a request that streamed alone binds.
+    evidence.observe(forwarded(200));
+    evidence.observe(stopped(identity(2), false, "safety_changed"));
+    expect(evidence.claimStop(), "EVIDENCE_OVERLAP_AMBIGUITY_RECOVERS").toEqual({
+      reason: "safety_changed",
+      status: undefined,
+    });
+  });
+
+  test("provider error answers that streamed beside another keep failures in the relay's words ambiguous, one each", () => {
+    const evidence = new InferenceRefusalEvidence();
+    evidence.observe(forwarded(200));
+    evidence.observe(forwarded(529, true));
+    evidence.observe(forwarded(529, true));
+    evidence.observe(refusedUnnamed);
+    expect(evidence.claim(words), "EVIDENCE_OVERLAPPED_PROVIDER_ERROR_AMBIGUOUS").toBeUndefined();
+    evidence.observe(refusedUnnamed);
+    expect(evidence.claim(words), "EVIDENCE_EACH_OVERLAPPED_PROVIDER_ERROR_COUNTS").toBeUndefined();
+    evidence.observe(refusedUnnamed);
+    expect(evidence.claim(words), "EVIDENCE_OVERLAPPED_PROVIDER_ERRORS_SPENT").toEqual({
+      reason: "training_unconfirmed",
+      status: 403,
+    });
+  });
+
+  test("a refusal named by its identity binds whatever streamed beside it, and spends no overlap", () => {
+    const evidence = new InferenceRefusalEvidence();
+    evidence.observe(forwarded(200));
+    evidence.observe(forwarded(200, true));
+    evidence.observe(stopped(identity(1), true));
+    evidence.observe({ ...refusedUnnamed, refusal: identity(2) });
+    expect(evidence.claim(`${words} (${identity(2)})`), "EVIDENCE_NAMED_PAST_AN_OVERLAP").toEqual({
+      reason: "training_unconfirmed",
+      status: 403,
+    });
+    evidence.observe(forwarded(200));
+    evidence.observe(stopped(identity(3)));
+    expect(evidence.claimStop(), "EVIDENCE_NAMED_CLAIM_LEAVES_THE_OVERLAP").toBeUndefined();
+  });
+
+  // Requests that never streamed at once are bound as before (`EVIDENCE_STOP_OF_THE_RETRY`).
+  test("a runtime's retries, one after another, leave the last attempt's stop to bind", () => {
+    const evidence = new InferenceRefusalEvidence();
+    evidence.observe(forwarded(200));
+    evidence.observe(stopped(identity(1)));
+    evidence.observe(forwarded(200));
+    evidence.observe(stopped(identity(2), false, "safety_changed"));
+    expect(evidence.claimStop(), "EVIDENCE_SEQUENTIAL_RETRY_BINDS_THE_LAST_STOP").toEqual({
+      reason: "safety_changed",
       status: undefined,
     });
   });

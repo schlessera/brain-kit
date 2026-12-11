@@ -97,7 +97,9 @@ function fixture(mode: "ask" | "allow" = "ask", limit?: number) {
       : googleModifyPrepared(call, () => dispatched++);
   };
   const cards: PermissionRequest[] = [],
-    provenance: string[] = [];
+    provenance: string[] = [],
+    // What the host logs, in order.
+    reports: string[] = [];
   let markFails = false;
   let answer: (card: PermissionRequest) => Promise<PermissionDecision> = async () => ({
     behavior: "allow",
@@ -146,6 +148,9 @@ function fixture(mode: "ask" | "allow" = "ask", limit?: number) {
   );
   const host = createGoogleToolsHost({
     training: TRAINING_CONFIRMED,
+    report: (message) => {
+      reports.push(message);
+    },
     credential: {
       status: async () => {
         throw new Error("No credential reads in write-engine tests");
@@ -200,6 +205,7 @@ function fixture(mode: "ask" | "allow" = "ask", limit?: number) {
     controller,
     cards,
     provenance,
+    reports,
     markFails: (next: boolean) => {
       markFails = next;
     },
@@ -692,6 +698,11 @@ test("google failed card lock release retries automatically and leaves unrelated
     error: { reason: "declined" },
   });
   expect(f.db.query("SELECT COUNT(*) n FROM google_send_locks").get()).toEqual({ n: 1 });
+  // The failed release is told to the host log (#5604 item 71).
+  expect(
+    f.reports.filter((message) => message.startsWith("Google card lock release")),
+    "GOOGLE_UNRELEASED_DECLINE_REPORTED",
+  ).toEqual(["Google card lock release failed: Error: injected release failure"]);
   f.answer(async () => ({ behavior: "allow" }));
   expect(await f.call()).toMatchObject({ ok: true });
   const until = Date.now() + watchdogMs(5_000);

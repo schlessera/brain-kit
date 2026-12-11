@@ -188,7 +188,7 @@ export interface InferenceRefusalClaim {
 }
 
 /**
- * The evidence one turn's relay gives the failures its runtime reports (#5612 items 50, 55, 63, 64 and 77), the one
+ * The evidence one turn's relay gives the failures its runtime reports (#5612 items 50, 55, 63, 64, 77 and 86), the
  * rule the Claude and pi backends share: a failure in the relay's words is the host's refusal only with a refusal this
  * binds to it, and each refusal is spent by the failure it explains. Host-only; nothing here reaches the provider.
  *
@@ -210,6 +210,11 @@ export interface InferenceRefusalClaim {
  *   (`claimStop`), by the same order: the stops since the newest forwarded request and the previous failure without an
  *   identity, ambiguous while a provider failure since then could be the one reported. A stream that failed upstream
  *   stays a provider failure.
+ * - A request whose answer streamed beside another forwarded request's (`overlapped`, #5612 item 86) gives order nothing
+ *   to go on: the installed runtime gives a failure no identity of its attempt, so either request's failure may be
+ *   reported for the other. Its failure, a stop or a provider failure, binds nothing, and each one keeps every failure
+ *   without an identity ambiguous until such a failure spends it, one per failure: an unrelated failure therefore
+ *   cannot clear the ambiguity another request's report, still to come, relies on.
  */
 export class InferenceRefusalEvidence {
   /** Refusals by identity that no failure has spent, oldest first. */
@@ -221,16 +226,26 @@ export class InferenceRefusalEvidence {
   #recent = new Map<string | symbol, InferenceRefusalClaim & { stop: boolean }>();
   /** A provider failure since that previous failure: a failure without an identity may be its own. */
   #providerFailed = false;
+  /**
+   * Failures of requests that streamed beside another (#5612 item 86) whose reports no failure without an identity has
+   * yet spent: while any is left, every such failure is ambiguous, and each spends one.
+   */
+  #overlapped = 0;
 
   observe(event: InferenceRelayEvent): void {
     if (event.outcome === "forwarded") {
       this.#recent = new Map();
-      if (event.status >= 400) this.#providerFailed = true;
+      if (event.status >= 400) {
+        if (event.overlapped) this.#overlapped++;
+        else this.#providerFailed = true;
+      }
       return;
     }
     if (event.outcome === "failed") {
+      // A failure beside another request's stream may be reported for either: it binds nothing (#5612 item 86).
+      if (event.overlapped) this.#overlapped++;
       // The relay's own stop names itself; a stream that failed upstream is the provider's.
-      if (event.refusal)
+      else if (event.refusal)
         this.#recent.set(event.refusal, {
           reason: event.denialReason,
           status: undefined,
@@ -297,9 +312,10 @@ export class InferenceRefusalEvidence {
   /** The order rule for a failure without an identity: refusals in the relay's words, or the relay's stops. */
   #claimRecent(stop: boolean): InferenceRefusalClaim | undefined {
     const recent = [...this.#recent].filter(([, entry]) => entry.stop === stop);
-    const bound = recent.length > 0 && !this.#providerFailed;
+    const bound = recent.length > 0 && !this.#providerFailed && this.#overlapped === 0;
     this.#recent = new Map();
     this.#providerFailed = false;
+    if (this.#overlapped > 0) this.#overlapped--;
     if (!bound) return undefined;
     for (const [key] of recent) if (typeof key === "string") this.#unspent.delete(key);
     const one = <T>(values: T[]): T | undefined =>
@@ -437,6 +453,13 @@ export interface InferenceRelayEvent {
    * refused and nothing was sent; the record may still land, or never.
    */
   recording?: "unsettled";
+  /**
+   * Additively since #5612 (item 86), on `forwarded` and `failed`: this request's answer streamed while another
+   * forwarded request's did. On `forwarded`, another was streaming when its headers arrived; on `failed`, another
+   * streamed at some point beside it. A runtime gives its failure no identity of the attempt, so either request's failure
+   * may be reported for the other (`InferenceRefusalEvidence`). Host-only.
+   */
+  overlapped?: true;
 }
 
 export interface InferenceRelay {
@@ -470,6 +493,11 @@ export function startInferenceRelay(options: InferenceRelayOptions): InferenceRe
   };
   if (typeof options.credentials !== "function") validateCredentials(options.credentials);
   const capacity = relayCapacity(MAX_INFERENCE_CONCURRENT_REQUESTS, MAX_INFERENCE_BUFFERED_BYTES);
+  /**
+   * The forwarded requests whose answers are still streaming (#5612 item 86), each marked once another's streams beside
+   * it, so its events say so (`InferenceRelayEvent.overlapped`).
+   */
+  const streaming = new Set<{ overlapped: boolean }>();
   // Private to this server user; the worker sees only the bind-mounted socket.
   const separateIdentity = Boolean(workerIdentityHelper());
   const dir = createPrivateSocketDirectory(join(tmpdir(), "brain-inference-"), separateIdentity);
@@ -812,12 +840,18 @@ export function startInferenceRelay(options: InferenceRelayOptions): InferenceRe
         "Inference upstream redirected; redirects are not followed",
       );
     }
+    // From its headers until its answer ends, this request streams beside any other forwarded one (#5612 item 86).
+    const attempt = { overlapped: streaming.size > 0 };
+    for (const other of streaming) other.overlapped = true;
+    streaming.add(attempt);
+    const ended = () => streaming.delete(attempt);
     observeDiagnostic(() =>
       options.observe?.({
         method: request.method,
         path,
         outcome: "forwarded",
         status: response.status,
+        ...(attempt.overlapped ? { overlapped: true as const } : {}),
       }),
     );
     // An upstream that echoes a credential (a gateway's diagnostics) must not hand it to the worker.
@@ -830,6 +864,7 @@ export function startInferenceRelay(options: InferenceRelayOptions): InferenceRe
       )
         out.set(name, value);
     if (!response.body) {
+      ended();
       const failure = incoming.fence();
       if (failure) return chargeDenied(failure);
       operation?.finish("completed");
@@ -850,6 +885,7 @@ export function startInferenceRelay(options: InferenceRelayOptions): InferenceRe
     const release = () => {
       if (!released) {
         released = true;
+        ended();
         upstreamReader.release();
         slot.leave();
       }
@@ -880,6 +916,7 @@ export function startInferenceRelay(options: InferenceRelayOptions): InferenceRe
                   refusal: refusalIdentity(),
                 }
               : {}),
+            ...(attempt.overlapped ? { overlapped: true as const } : {}),
           }),
         );
       controller.error(new Error(message));
@@ -929,8 +966,9 @@ export function startInferenceRelay(options: InferenceRelayOptions): InferenceRe
         release();
       },
     });
-    // A client gone before its stream is read or cancelled still frees its place.
+    // A client gone before its stream is read or cancelled still frees its place, and streams beside nothing more.
     signal.addEventListener("abort", slot.leave, { once: true });
+    signal.addEventListener("abort", ended, { once: true });
     streams();
     return new Response(output, { status: response.status, headers: out });
   }

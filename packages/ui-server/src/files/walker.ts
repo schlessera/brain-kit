@@ -521,26 +521,44 @@ export async function readFileContent(rel: string, root: string): Promise<FileCo
   }
 }
 
-/** Resolve raw metadata and keep an open descriptor for agent-writable files. */
+/**
+ * Resolve raw metadata on one open descriptor, which the caller owns. An
+ * agent-writable file is anchored (`anchored`); any other file is opened by its
+ * resolved path. `size` and `mtimeNs` are what the response's headers and its
+ * change check are built from.
+ */
 export async function resolveForRaw(
   rel: string,
   root: string,
-): Promise<{ abs: string; mime: string; size: number; kind: FileContentKind; fd?: number }> {
+): Promise<{
+  abs: string;
+  mime: string;
+  size: number;
+  mtimeNs: bigint;
+  kind: FileContentKind;
+  fd: number;
+  anchored: boolean;
+}> {
   const path = await resolveFilePath(rel, root);
   const abs = path.canonical;
-  const fd = openAreaFile(rel, path);
+  const anchoredFd = openAreaFile(rel, path);
+  const fd = anchoredFd ?? openRegularFile(abs, rel);
   try {
-    const info =
-      fd === undefined
-        ? await stat(abs).catch(() => {
-            throw new NotFoundError(rel);
-          })
-        : fileInfo(fd, rel);
+    const info = fstatSync(fd, { bigint: true });
     if (!info.isFile()) throw new NotFoundError(rel);
-    const kind = classifyKind(fd === undefined ? path.lexical : abs);
-    return { abs, mime: mimeFor(rel, kind), size: info.size, kind, fd };
+    const anchored = anchoredFd !== undefined;
+    const kind = classifyKind(anchored ? abs : path.lexical);
+    return {
+      abs,
+      mime: mimeFor(rel, kind),
+      size: Number(info.size),
+      mtimeNs: info.mtimeNs,
+      kind,
+      fd,
+      anchored,
+    };
   } catch (error) {
-    if (fd !== undefined) closeSync(fd);
+    closeSync(fd);
     throw error;
   }
 }

@@ -124,9 +124,9 @@ for (const path of [LARGE_PATH, SCRATCH_PATH]) {
     const response = await request({ headers });
     expect(response.status).toBe(200);
     const length = response.headers.get("content-length");
-    // Bun 1.4.2 sends descriptor-backed streams chunked.
-    if (path === SCRATCH_PATH && process.platform === "linux" && length === null)
-      expect(response.headers.get("transfer-encoding")).toBe("chunked");
+    // Over the 10 MiB bound both stream from a descriptor, which Bun 1.4.2
+    // sends chunked.
+    if (length === null) expect(response.headers.get("transfer-encoding")).toBe("chunked");
     else expect(length).toBe(String(LARGE_SIZE));
     expect(response.headers.get("content-range")).toBeNull();
     const expected = createHash("sha256");

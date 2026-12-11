@@ -365,6 +365,40 @@ for (const chat of CHATS)
     ).toEqual([{ state: "error", reason }]);
   });
 
+// #5612 item 87: a settlement other than a failure is kept once too. A live conversation's request that meets a full
+// session queue is refused, and its queue lease then settles it again as removed; the receipt keeps the refusal.
+test("a live conversation's request refused by a full session queue is settled once, as refused", async () => {
+  let hold!: () => void;
+  const held = new Promise<void>((resolve) => (hold = resolve));
+  let started = 0;
+  const { host, live } = chatHost("none", {
+    conversation: true,
+    startTurn: async () => {
+      if (++started === 1) await held;
+    },
+  });
+  const first = runWork(host);
+  await until(() => started === 1);
+  for (let n = 0; n < 50; n++)
+    await handleChatMessage(host, { send: () => {} } as unknown as WSContext, {
+      authorization: testAuthorization("odysseus"),
+      text: `Count ship ${n + 1}.`,
+      sessionId: SESSION,
+      attachments: [],
+    });
+  const { allReceipts } = await liveRequest(host, live, false);
+  // Let a second settlement, were it kept, reach the client.
+  await Bun.sleep(10);
+  expect(
+    allReceipts()
+      .filter((receipt) => receipt.state !== "queued" && receipt.state !== "running")
+      .map((receipt) => ({ state: receipt.state, reason: receipt.reason })),
+    "LIVE_QUEUE_FULL_SETTLED_ONCE_AS_REFUSED",
+  ).toEqual([{ state: "refused", reason: "This session's queue is full." }]);
+  hold();
+  await first;
+});
+
 // #5612 item 51: a live conversation's request whose chat message fails before any turn settles its work with the
 // failure. In a chat that holds Google data its receipt keeps only the failure's class. It never started a turn, so the
 // voice provider is returned nothing.
@@ -967,8 +1001,8 @@ const UNREADABLE_CAUSE = {
   errorClass: "SQLiteError:SQLITE_ERROR",
   message: "no such table: google_chat_markers",
 };
-/** The helper's WARN for such a read: the chat and the failure's class from the host's fixed list, no text. */
-const MARK_WARNING = { "session.id": SESSION, "error.class": "unknown" };
+/** The helper's WARN for such a read: the chat and the failure's class from the host's fixed list, no text (#5612 item 89). */
+const MARK_WARNING = { "session.id": SESSION, "error.class": "SQLiteError" };
 
 /** The causes the helper paths' `google_mark_unreadable` events kept, oldest first. */
 function hostLogCauses(db: ReturnType<typeof createUiDb>) {

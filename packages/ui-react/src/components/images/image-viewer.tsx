@@ -40,6 +40,8 @@ export function ImageViewer({
       label={`Image viewer: ${filename}`}
       actions={
         <ShareMenu
+          // Keyed by the image: a prepared share is dropped when another one shows.
+          key={src}
           options={buildImageShareOptions(root, src, filename, { mime, bytes })}
           title="Share image"
         />
