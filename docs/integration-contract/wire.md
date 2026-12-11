@@ -1425,15 +1425,20 @@ SessionHistoryMessage.failure?: TurnFailure   // on the assistant message the fa
   connection is `host_refused`, with the stop's cause, when the relay stopped
   a stream after the newest request it forwarded and since the previous
   failure that names no refusal, with no provider failure since; a stream that
-  failed upstream keeps the provider's handling. It carries no `authAction` and
+  failed upstream, when the relay saw it fail since that previous failure,
+  keeps the provider's handling. A stop is bound by that order, not by its
+  request, so with two requests at once one request's stop can be read for the
+  other's lost connection (#5612 item 86). It carries no `authAction` and
   does not update subscription authentication status. Its message names a
   known, unambiguous host denial cause; conflicting observed causes and replay
   with only relay text claim no finer cause. Replay reads the relay's words
   as a live turn does: any of its refusal messages, with or without the
   identity, or its refusal body, shown in the reviewed words and never with
-  the identity; where the host recorded the live turn's failure, a failure
-  the live turn kept as the provider's replays as it did, never as the
-  host's refusal (#5612). A request refused because its
+  the identity; where the host recorded the live turn's failure and can read
+  that record, a failure the live turn kept as the provider's replays as it
+  did, never as the host's refusal (#5612); a record that cannot be read
+  replays as the text alone does, and a stop or a reworded refusal the live
+  turn bound replays as the runtime's own words (#5612 item 86). A request refused because its
   chat holds Google results (#5547) says why in one reviewed sentence per
   refusal reason, the one the lent web model's refusal uses (#5612).
   `session_roster_incompatible` means the retained native tool roster cannot
