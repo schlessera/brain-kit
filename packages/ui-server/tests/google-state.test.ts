@@ -1081,6 +1081,217 @@ test("google inverse read-back never reads a confirmed record that names a key t
   ).toEqual(probes.map(([inverseId]) => [inverseId, "unknown"]));
 });
 
+/* ── Rewriters of a stored record (#5599 items 50, 51 and 52) ── */
+
+const OWN = { id: "r123", fingerprint: "a".repeat(64) };
+const labelChange = (id: string) =>
+  JSON.stringify({ message_id: id, add_label_ids: ["INBOX"], remove_label_ids: [] });
+// JSON.parse keeps a key's last value and SQLite's JSON functions its first: each reading plans another message.
+const MODIFY_TWICE = `{"kind":"gmail.modify","changes":[${labelChange("hall")}],"changes":[${labelChange("loom")}]}`;
+// A draft record whose first result, SQLite's reading, is this write's own, and whose last, JSON.parse's, another's.
+const DRAFT_TWICE = `{"action":"delete_created","result":${JSON.stringify(OWN)},"result":${JSON.stringify({ ...OWN, fingerprint: "b".repeat(64) })}}`;
+/** An inverse `inverseId` of `operation`, prepared, then confirmed with `confirmed` when given, its record then stored as `json`. */
+async function inverseWith(
+  f: ReturnType<typeof fixture>,
+  inverseId: string,
+  operation: "gmail.modify" | "gmail.draft.save",
+  json: string | null,
+  confirmed?: typeof OWN,
+) {
+  await f.state.commitGoogleDecision(
+    {
+      ...f.event,
+      payload: { ...f.event.payload, callId: inverseId, inverseId, operation },
+    } as GoogleDecisionEvent,
+    {
+      ...f.inverse,
+      callId: inverseId,
+      inverseId,
+      operation,
+      ...(operation === "gmail.modify"
+        ? { inverse: { kind: "gmail.modify", changes: [] }, snapshot: null }
+        : {}),
+    },
+  );
+  if (confirmed) await f.state.confirmInverse("ithaca", inverseId, confirmed);
+  if (json !== null) storeRecord(f.db, inverseId, json);
+}
+const storedInverses = (db: ReturnType<typeof fixture>["db"]) =>
+  db
+    .query("SELECT inverse_id,state,inverse_json FROM google_inverses ORDER BY inverse_id")
+    .all() as { inverse_id: string; state: string; inverse_json: string }[];
+const settles = (work: Promise<unknown>) =>
+  work.then(
+    () => "done",
+    () => "refused",
+  );
+
+test("google unknown markings keep a record that names a key twice as stored, a supplied replacement included: only its state changes (#5599 item 50)", async () => {
+  const f = fixture();
+  const partial = {
+    kind: "gmail.modify",
+    changes: [JSON.parse(labelChange("hall"))],
+    unknown_message_ids: ["loom"],
+  };
+  await inverseWith(f, "partial", "gmail.modify", MODIFY_TWICE);
+  await inverseWith(
+    f,
+    "unverified",
+    "gmail.draft.save",
+    '{"action":"delete_created","action":"restore"}',
+  );
+  await inverseWith(f, "unverified-own", "gmail.draft.save", DRAFT_TWICE, OWN);
+  // A record read one way takes the supplied replacement.
+  await inverseWith(f, "readable", "gmail.modify", null);
+  const before = new Map(storedInverses(f.db).map((row) => [row.inverse_id, row.inverse_json]));
+  // The write's own replacement would drop both readings; a draft's id written in would rewrite it; SQLite's reading
+  // of the result as this write's own would keep a record that reads two ways confirmed.
+  await f.state.markInverseUnknown("ithaca", "partial", [], partial);
+  await f.state.markInverseUnverified("ithaca", "unverified", "r123");
+  await f.state.markInverseUnverified("ithaca", "unverified-own", "r123", OWN);
+  await f.state.markInverseUnknown("ithaca", "readable", [], partial);
+  expect(storedInverses(f.db), "UNKNOWN_MARKING_TWICE_KEPT_AS_STORED").toEqual([
+    { inverse_id: "partial", state: "unknown", inverse_json: before.get("partial")! },
+    { inverse_id: "readable", state: "unknown", inverse_json: JSON.stringify(partial) },
+    { inverse_id: "unverified", state: "unknown", inverse_json: before.get("unverified")! },
+    { inverse_id: "unverified-own", state: "unknown", inverse_json: before.get("unverified-own")! },
+  ]);
+});
+
+test("google settlements refuse a record that names a key twice, a narrowing's supplied replacement included: it stays prepared as stored, and host start sets it aside (#5599 item 50)", async () => {
+  const f = fixture();
+  const narrowed = { kind: "gmail.modify", changes: [JSON.parse(labelChange("hall"))] };
+  await inverseWith(f, "narrowed", "gmail.modify", MODIFY_TWICE);
+  await inverseWith(f, "confirmed-modify", "gmail.modify", MODIFY_TWICE);
+  await inverseWith(
+    f,
+    "confirmed-draft",
+    "gmail.draft.save",
+    '{"action":"delete_created","action":"restore"}',
+  );
+  await inverseWith(f, "narrowed-readable", "gmail.modify", null);
+  const before = storedInverses(f.db);
+  // Narrowing would replace both readings with the write's own and confirm it; a confirmation would confirm a
+  // record that reads two ways, or write a draft's result into it.
+  expect(
+    [
+      await settles(f.state.narrowInverse("ithaca", "narrowed", narrowed)),
+      await settles(f.state.confirmInverse("ithaca", "confirmed-modify")),
+      await settles(f.state.confirmInverse("ithaca", "confirmed-draft", OWN)),
+      await settles(f.state.narrowInverse("ithaca", "narrowed-readable", narrowed)),
+    ],
+    "SETTLEMENT_TWICE_REFUSED",
+  ).toEqual(["refused", "refused", "refused", "done"]);
+  const twice = ["confirmed-draft", "confirmed-modify", "narrowed"];
+  expect(
+    storedInverses(f.db).filter((row) => twice.includes(row.inverse_id)),
+    "SETTLEMENT_TWICE_LEFT_AS_STORED",
+  ).toEqual(before.filter((row) => twice.includes(row.inverse_id)));
+  const settled = await f.state.settleInterruptedInversesAtHostStart();
+  expect(
+    [[...settled.unreadable].sort(), storedInverses(f.db)],
+    "SETTLEMENT_TWICE_SET_ASIDE_AT_HOST_START",
+  ).toEqual([
+    twice,
+    [
+      ...before
+        .filter((row) => twice.includes(row.inverse_id))
+        .map((row) => ({ ...row, state: "unknown" })),
+      {
+        inverse_id: "narrowed-readable",
+        state: "confirmed",
+        inverse_json: JSON.stringify(narrowed),
+      },
+    ].sort((a, b) => (a.inverse_id < b.inverse_id ? -1 : 1)),
+  ]);
+});
+
+test("google unknown markings of a record the table's checks refuse change only its state, with the checks on (#5599 item 51)", async () => {
+  const f = fixture();
+  const corrupt = '{"kind":"gmail.modify","changes":[',
+    corruptDraft = '{"action":';
+  await inverseWith(f, "modify", "gmail.modify", corrupt);
+  await inverseWith(f, "modify-partial", "gmail.modify", corrupt);
+  await inverseWith(f, "draft", "gmail.draft.save", corruptDraft);
+  await inverseWith(f, "unverified", "gmail.draft.save", corruptDraft);
+  await inverseWith(f, "unverified-confirmed", "gmail.draft.save", corruptDraft, OWN);
+  // The checks are on: an edit that names the record is refused.
+  expect(
+    (() => {
+      try {
+        f.db
+          .query("UPDATE google_inverses SET inverse_json=inverse_json WHERE inverse_id='modify'")
+          .run();
+        return "written";
+      } catch (cause) {
+        return String(cause);
+      }
+    })(),
+    "CHECKS_ON_PROBE",
+  ).toContain("CHECK constraint failed");
+  const before = new Map(storedInverses(f.db).map((row) => [row.inverse_id, row.inverse_json]));
+  const outcomes = [
+    await settles(f.state.markInverseUnknown("ithaca", "modify", ["hall"])),
+    await settles(
+      f.state.markInverseUnknown("ithaca", "modify-partial", [], {
+        kind: "gmail.modify",
+        changes: [],
+        unknown_message_ids: ["hall"],
+      }),
+    ),
+    await settles(f.state.markInverseUnknown("ithaca", "draft")),
+    await settles(f.state.markInverseUnverified("ithaca", "unverified", "r123")),
+    await settles(f.state.markInverseUnverified("ithaca", "unverified-confirmed", "r123", OWN)),
+  ];
+  expect([outcomes, storedInverses(f.db)], "UNKNOWN_MARKING_MALFORMED_STATE_ONLY").toEqual([
+    ["done", "done", "done", "done", "done"],
+    [...before].map(([inverseId, json]) => ({
+      inverse_id: inverseId,
+      state: "unknown",
+      inverse_json: json,
+    })),
+  ]);
+});
+
+test("an undo settlement whose record reads two ways or none fails as the record's own failure, across the write worker; another call's claim does not (#5599 item 52)", async () => {
+  const f = fixture();
+  for (const inverseId of ["twice", "corrupt", "claimed"]) {
+    await inverseWith(f, inverseId, "gmail.modify", null);
+    await f.state.confirmInverse("ithaca", inverseId);
+    expect(await f.state.claimInverseUndo("ithaca", inverseId, `undo-${inverseId}`)).toBe(true);
+  }
+  const claim = (inverseId: string) =>
+    JSON.parse(storedInverses(f.db).find((row) => row.inverse_id === inverseId)!.inverse_json)
+      .undo as Record<string, unknown>;
+  storeRecord(
+    f.db,
+    "twice",
+    `{"kind":"gmail.modify","changes":[],"undo":${JSON.stringify(claim("twice"))},"undo":{}}`,
+  );
+  storeRecord(f.db, "corrupt", '{"kind":"gmail.modify","undo":');
+  const failure = (inverseId: string, callId: string) =>
+    f.state
+      .settleInverseUndo("ithaca", inverseId, callId, {
+        outcome: "unknown",
+        restored: [],
+        unchanged: [],
+        unknown: [],
+        partial: false,
+      })
+      .then(
+        () => "settled",
+        (cause: { code?: unknown }) => cause.code ?? "no code",
+      );
+  expect(
+    [
+      await failure("twice", "undo-twice"),
+      await failure("corrupt", "undo-corrupt"),
+      await failure("claimed", "another-undo"),
+    ],
+    "UNDO_SETTLEMENT_RECORD_FAILURE_CODED",
+  ).toEqual(["record_unreadable", "record_unreadable", "no code"]);
+});
+
 test("host start's count line names interrupted writes and interrupted undos apart, each only when there is one (#5599 item 48)", async () => {
   for (const [settled, settledUndos, line] of [
     [3, 1, "settled 2 interrupted Gmail writes and 1 interrupted Gmail undo as unknown."],

@@ -12,7 +12,12 @@
  * draft (`answerUndoRead`). Anything else Google asks during the undo is
  * declined. It passes, in order:
  *
- * 1. Owner authority: the same owner check as every Google owner route.
+ * 1. Owner authority, before anything is read: the principal is the brain's
+ *    Google owner (`principal`), and is again as each request leaves (the
+ *    live checks below). The undo routes (`createGoogleUndoRoutes`,
+ *    `../routes/google-undo.ts`) check, at entry and again after the body is
+ *    read, that the request is authenticated, its principal that owner, and
+ *    the chat that principal's own and not retired.
  * 2. The inverse: in this chat and brain, `confirmed`, unexpired and unused.
  *    An `unknown` one, expired or not, refuses and lists what may have
  *    changed; a used, running or expired one refuses; a draft create's
@@ -64,7 +69,7 @@ import {
   type McpWriteConfirmation,
   type McpWriteHooks,
 } from "@schlessera/brain-common/internal/google-mcp";
-import { namesAKeyTwice } from "@schlessera/brain-common/internal/google-ledger";
+import { storedRecord } from "@schlessera/brain-common/internal/google-ledger";
 import {
   decideGoogleCall,
   decideGoogleCallBeforePreReads,
@@ -76,10 +81,11 @@ import {
 } from "@schlessera/brain-common/internal/google-operations";
 import type { GoogleCallAudit } from "./host.js";
 import type { GoogleReadApprovalAudit } from "./read-approvals.js";
-import type {
-  createGoogleStateWrites,
-  GoogleSetAsideReason,
-  GoogleUndoSettlement,
+import {
+  failedOnRecord,
+  type createGoogleStateWrites,
+  type GoogleSetAsideReason,
+  type GoogleUndoSettlement,
 } from "./state-writes.js";
 import { withholdConfirmation } from "./write-engine.js";
 
@@ -242,19 +248,12 @@ const parse = (text: string): unknown => {
   }
 };
 /**
- * An inverse's record as the undo acts on it: null when it is not JSON, or
- * names a key twice (#5599 item 40). `JSON.parse` keeps the last of such keys
- * and SQLite the first (`markUndoDispatching`, `releaseInverseUndo`,
- * `./state-writes.ts`), so the undo refuses it before offering or running it,
- * as host start does (`namesAKeyTwice`).
+ * Its undo record, when it has a readable one. The undo acts on a record's one reading (`storedRecord`), none when it
+ * is not JSON, not an object, or names a key twice (#5599 items 40 and 53): `JSON.parse` keeps the last of such keys
+ * and SQLite the first (`markUndoDispatching`, `releaseInverseUndo`, `./state-writes.ts`), so the undo refuses it
+ * before offering or running it, as host start does.
  */
-const recordOf = (text: string): unknown => {
-  const record = parse(text);
-  return record !== null && namesAKeyTwice(text) ? null : record;
-};
-/** Its undo record, when it has a readable one. */
-const undoOf = (row: InverseRow) =>
-  undoRecord.safeParse((recordOf(row.inverse_json) as { undo?: unknown } | null)?.undo).data;
+const undoOf = (row: InverseRow) => undoRecord.safeParse(storedRecord(row.inverse_json)?.undo).data;
 /**
  * Whether an undo of an unknown change may have run (#5599 item 41): host
  * start kept an interrupted undo as stored, whatever kept it (its record
@@ -271,7 +270,7 @@ const sorted = (values: readonly string[]) => [...new Set(values)].sort();
 
 /** What a confirmed inverse would run, or why it cannot. */
 function targetOf(row: InverseRow): { target: GmailUndoTarget } | { reason: GoogleUndoReason } {
-  const inverse = recordOf(row.inverse_json);
+  const inverse = storedRecord(row.inverse_json);
   if (row.operation === "gmail.modify") {
     const parsed = modifyInverse.safeParse(inverse);
     if (!parsed.success) return { reason: "record_unreadable" };
@@ -858,7 +857,11 @@ export function createGoogleUndo(options: GoogleUndoOptions) {
       /* A failing log changes nothing. */
     }
   };
-  /** Idempotent state cleanup only, never a Google request: retried with capped backoff until it lands or the host closes. */
+  /**
+   * Idempotent state cleanup only, never a Google request: retried with capped backoff until it lands or the host
+   * closes. A failure that is the stored record itself (`failedOnRecord`: it reads two ways or none) is logged once
+   * and never retried, since no retry can read it (#5599 item 52): host start sets the row aside.
+   */
   const cleanup = async (
     label: string,
     work: () => Promise<unknown>,
@@ -867,6 +870,12 @@ export function createGoogleUndo(options: GoogleUndoOptions) {
     try {
       await work();
     } catch (cause) {
+      if (failedOnRecord(cause)) {
+        report(
+          `${label} failed: its record is unreadable, so it is not retried; host start sets it aside.`,
+        );
+        return;
+      }
       report(`${label} failed: ${String(cause)}`);
       if (closed) return;
       const timer = setTimeout(() => {

@@ -1841,6 +1841,29 @@ works even when Google is disconnected. Success exits 0; storage
 failure exits 1 with the existing `{ ok: false, operation, error: { code,
 reason, message } }` envelope (`unavailable / ledger_unavailable` for storage).
 
+### Google standalone write listing (additive, #5604)
+
+`brain google writes --json` lists the standalone writes `BRAIN_GOOGLE_LEDGER`
+keeps for the current brain, oldest first:
+`{ ok: true, operation: "writes", data: { writes: [...] } }`. Each row has
+`id`, `operation` (`gmail.modify` or `gmail.draft.save`), `account_identity`,
+`state` (`prepared`, `confirmed` or `unknown`), `created_at` and `expires_at`
+(epoch milliseconds), `set_aside` and `readable`. `set_aside` is
+`{ reason: "write_record_unreadable", at }` for a write whose record the next
+write's settlement could not read, so it settled it `unknown` with its record
+kept as stored ([below](#gmail-write-command-availability-4213-4214)), and
+`null` otherwise. `readable` is `false` when the row's record does not read
+one way (it is not a JSON object, or names a key twice) or it stores an
+operation, state, set-aside cause or time the ledger never writes, or an id or
+account that is not text; each such value is then `null`. An id or account is
+checked as text only. An unreadable row
+is listed, never skipped. The command reads only the ledger, without opening
+the credential home and without changing a row: a missing ledger lists no
+writes and is not created. `BRAIN_GOOGLE_LEDGER` unset refuses
+`unavailable/ledger_unset`, and a ledger that cannot be opened or read
+`unavailable/ledger_unavailable`, exit 1. It takes no argument.
+`brain google status` does not open the ledger.
+
 
 ### Gmail write command availability (#4213, #4214)
 
@@ -1889,7 +1912,10 @@ answer never reached the ledger (#5577). A write whose record is unreadable
 is settled `unknown` with its record kept exactly as stored, and stops no
 other write's settlement and not the write that settles it (#5592). The write
 prints one line to stderr with the number it settled, and one naming the id of
-each unreadable one. An inverse expires seven days after its
+each unreadable one. No settlement replaces or edits a record that does not
+read one way (it is not a JSON object, or names a key twice), the inverse a
+stopped modify earned included: that write stays `prepared`, as stored, and
+the next write's settlement sets it aside (#5599). An inverse expires seven days after its
 write, and the next write removes expired ones, except an `unknown` one: it
 is kept as the record of what may have changed, until `disconnect` purges the
 account's standalone inverses (#5128, `stores` above). Past its expiry no inverse executes, whatever
