@@ -61,6 +61,8 @@ const PLATFORM_FAILURE_CLASSES: ReadonlySet<string> = new Set([
   "SyntaxError",
   "AbortError",
   "TimeoutError",
+  // Bun's database error, named so across the write worker since #5612 item 89 (its constructor is named `Error`).
+  "SQLiteError",
 ]);
 
 /**

@@ -3,6 +3,8 @@ import { IconButton } from "@schlessera/brain-ui-kit";
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import { Share2, Loader2, Check, AlertCircle } from "../icons.js";
 import { cn } from "../../lib/utils.js";
+import { formatBytes } from "../../lib/format-bytes.js";
+import { sharePreparedFile, type PrepareControl, type PrepareProgress } from "../../lib/share.js";
 
 export interface ShareOption {
   id: string;
@@ -13,8 +15,37 @@ export interface ShareOption {
   run: () => Promise<boolean>;
 }
 
+/** A prepared file and the title its share sheet carries. */
+interface PreparedShare {
+  file: File;
+  title?: string;
+}
+
+/**
+ * An option whose file takes time to build: a fetch, a server render or a
+ * re-encode (#5861). The menu prepares the file first, showing progress on
+ * the option, and shares it while the click's activation is still live. Once
+ * that has lapsed the option reads "Ready — tap to share", and the next click
+ * shares the kept file at once. The file is kept for the menu's lifetime, so
+ * key the menu by the file it shares.
+ */
+export interface PreparedShareOption {
+  id: string;
+  label: string;
+  hint?: string;
+  prepare: (control: Required<PrepareControl>) => Promise<PreparedShare>;
+}
+
+export type ShareMenuOption = ShareOption | PreparedShareOption;
+
+const READY_HINT = "Ready — tap to share";
+
+function preparingHint({ loaded, total }: PrepareProgress): string {
+  return total ? `Preparing ${formatBytes(loaded)} / ${formatBytes(total)}` : "Preparing…";
+}
+
 interface ShareMenuProps {
-  options: ShareOption[];
+  options: ShareMenuOption[];
   /** Aria label / tooltip for the trigger button. */
   title?: string;
   /** When provided, override the default icon button with a custom trigger. */
@@ -74,6 +105,12 @@ export function ShareMenu({ options, title = "Share", className, renderTrigger }
   // The menu hangs from the trigger's right edge; a trigger near the left of a
   // narrow or clipped lane opens it from its left edge instead, so no option is cut off.
   const [align, setAlign] = useState<"end" | "start">("end");
+  // Prepared files by option id, and the preparation's abort, for this menu's lifetime.
+  const prepared = useRef(new Map<string, PreparedShare>());
+  const preparation = useRef(new AbortController());
+  const [preparing, setPreparing] = useState<string | null>(null);
+  const [progress, setProgress] = useState("");
+  const [waiting, setWaiting] = useState<string | null>(null);
 
   const [prevRoot, setPrevRoot] = useState(root);
   if (prevRoot !== root) {
@@ -82,6 +119,8 @@ export function ShareMenu({ options, title = "Share", className, renderTrigger }
     setStatus("idle");
     setError(null);
     setAlign("end");
+    setPreparing(null);
+    setWaiting(null);
   }
   if (!open && align !== "end") {
     setAlign("end");
@@ -96,9 +135,14 @@ export function ShareMenu({ options, title = "Share", className, renderTrigger }
 
   useEffect(() => {
     lifetime.current++;
+    const kept = prepared.current;
+    const controller = new AbortController();
+    preparation.current = controller;
     const invalidate = () => {
       lifetime.current++;
       clearTimeout(timer.current);
+      controller.abort();
+      kept.clear();
     };
     return invalidate;
   }, [root]);
@@ -130,21 +174,63 @@ export function ShareMenu({ options, title = "Share", className, renderTrigger }
   // If there's only one option, the trigger should fire it directly.
   const single = options.length === 1 ? options[0] : null;
 
-  const runOption = async (opt: ShareOption) => {
+  const runOption = async (opt: ShareMenuOption) => {
+    if (status === "busy") return;
     const token = ++lifetime.current;
     clearTimeout(timer.current);
-    setOpen(false);
     setStatus("busy");
     setError(null);
     try {
-      const shared = await opt.run();
+      let shared: boolean;
+      if ("prepare" in opt) {
+        // Nothing awaits before a kept file is shared, so a click on a ready
+        // option reaches navigator.share inside its own activation.
+        let share = prepared.current.get(opt.id);
+        const afterPreparation = !share;
+        if (!share) {
+          setWaiting(null);
+          setOpen(true);
+          setPreparing(opt.id);
+          setProgress(preparingHint({ loaded: 0 }));
+          share = await opt.prepare({
+            signal: preparation.current.signal,
+            onProgress: (next) => {
+              if (token === lifetime.current) setProgress(preparingHint(next));
+            },
+          });
+          if (token !== lifetime.current) return;
+          prepared.current.set(opt.id, share);
+          setPreparing(null);
+        }
+        const outcome = await sharePreparedFile(share.file, {
+          title: share.title,
+          afterPreparation,
+        });
+        if (token !== lifetime.current) return;
+        if (outcome === "activation") {
+          setWaiting(opt.id);
+          setOpen(true);
+          setStatus("idle");
+          return;
+        }
+        shared = outcome === "shared";
+      } else {
+        setOpen(false);
+        shared = await opt.run();
+      }
       if (token !== lifetime.current) return;
+      setWaiting(null);
+      setOpen(false);
       setStatus(shared ? "done" : "idle");
       timer.current = setTimeout(() => {
         if (token === lifetime.current) setStatus("idle");
       }, 1200);
     } catch (err) {
       if (token !== lifetime.current) return;
+      // A failure is shown on the trigger; a ready option would offer the same refusal again.
+      setPreparing(null);
+      setWaiting(null);
+      setOpen(false);
       console.error("[share-menu]", err);
       setError(err instanceof Error ? err.message : "Share failed");
       setStatus("error");
@@ -199,7 +285,7 @@ export function ShareMenu({ options, title = "Share", className, renderTrigger }
           onClick={handleTrigger}
         />
       )}
-      {open && !single && (
+      {open && (!single || preparing !== null || waiting !== null) && (
         <div
           ref={measureMenu}
           role="menu"
@@ -210,19 +296,24 @@ export function ShareMenu({ options, title = "Share", className, renderTrigger }
             "z-popover mt-1 min-w-[12rem] overflow-hidden rounded-lg border border-border bg-background py-1 shadow-lg",
           )}
         >
-          {options.map((opt) => (
-            <button
-              // raw-button: row — two-line menu item with label and optional hint
-              key={opt.id}
-              role="menuitem"
-              onClick={() => void runOption(opt)}
-              style={{ "--hv-bg": "var(--bk-color-raised)" } as CSSProperties}
-              className="bk-row block w-full px-3 py-2 text-left text-xs text-foreground transition-colors"
-            >
-              <div className="font-medium">{opt.label}</div>
-              {opt.hint && <div className="text-[10px] text-muted-foreground">{opt.hint}</div>}
-            </button>
-          ))}
+          {options.map((opt) => {
+            const hint =
+              opt.id === preparing ? progress : opt.id === waiting ? READY_HINT : opt.hint;
+            return (
+              <button
+                // raw-button: row — two-line menu item with label and optional hint
+                key={opt.id}
+                role="menuitem"
+                aria-busy={opt.id === preparing || undefined}
+                onClick={() => void runOption(opt)}
+                style={{ "--hv-bg": "var(--bk-color-raised)" } as CSSProperties}
+                className="bk-row block w-full px-3 py-2 text-left text-xs text-foreground transition-colors"
+              >
+                <div className="font-medium">{opt.label}</div>
+                {hint && <div className="text-[10px] text-muted-foreground">{hint}</div>}
+              </button>
+            );
+          })}
         </div>
       )}
     </div>

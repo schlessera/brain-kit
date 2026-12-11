@@ -819,12 +819,41 @@ const SEND: GoogleToolCall = { tool: "brain_google_gmail_send", input: { draft_i
 
 for (const backend of ["claude", "pi"] as const)
   test(`google ${backend} WebSocket send: one card with exactly the send_message fields, then one send, never a draftId`, async () => {
+    // This host's allowance under the policy as its earlier turn saw it, before this turn's policy differs (#5604
+    // item 73): the turn's own collection voids it as it begins, before any Google call reconciles allowances.
+    let served!: App, atTurnStart: unknown;
     const f = await hosted(backend, {
       concrete: true,
       googlePolicy: SEND_TO,
       mcp: sendMail(),
-      script: async (bridge) => bridge.google!(SEND),
+      prepare: (app) => {
+        served = app;
+        const earlier = "f".repeat(64);
+        seedServingDb(app.db, (seeding) => {
+          const { host_epoch: epoch } = seeding
+            .query("SELECT host_epoch FROM google_host_leases")
+            .get() as { host_epoch: string };
+          seeding.run(
+            "INSERT INTO sessions(id,created_at,last_active_at) VALUES('aeaea-voyage',1,1)",
+          );
+          seeding
+            .query(
+              "INSERT INTO safety_collections(id,turn_id,session_id,backend_id,started_at,start_revision,policy_hash,host_epoch) VALUES ('ithaca-earlier','ithaca-earlier',NULL,'claude',1,'1',?,?)",
+            )
+            .run(earlier, epoch);
+          seeding
+            .query(
+              "INSERT INTO google_session_allowances VALUES('aeaea-voyage','odysseus','brain','odysseus@example.com','gmail.modify','archive',?,?,'card',?,?,100)",
+            )
+            .run(epoch, earlier, Date.now(), Date.now() + 3_600_000);
+        });
+      },
+      script: async (bridge) => {
+        atTurnStart = served.db.query("SELECT entity FROM google_session_allowances").all();
+        return bridge.google!(SEND);
+      },
     });
+    expect(atTurnStart, "WS_TURN_COLLECTION_VOIDS_THIS_HOSTS_EARLIER_POLICY_ALLOWANCE").toEqual([]);
     expect(f.result, "WS_SEND_ONE_SEND").toEqual({
       ok: true,
       tool: "brain_google_gmail_send",
