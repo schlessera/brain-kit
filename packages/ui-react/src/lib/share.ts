@@ -45,9 +45,7 @@ function isNotAllowed(err: unknown): boolean {
  * when the platform can't share files (desktop Chrome / Firefox).
  *
  * Returns true if the share dialog (or fallback) was triggered, false if
- * the user dismissed it. A `NotAllowedError` is thrown, never downloaded:
- * the browser can share this file but refused the call, usually because
- * the click's activation lapsed, and Download is its own control (#5861).
+ * the user dismissed it.
  */
 export async function shareFile(
   file: File,
@@ -60,7 +58,6 @@ export async function shareFile(
     } catch (err) {
       // AbortError = user cancelled; anything else falls through to download
       if (err instanceof DOMException && err.name === "AbortError") return false;
-      if (isNotAllowed(err)) throw err;
       console.warn("[share] navigator.share failed, falling back to download:", err);
     }
   }
@@ -87,24 +84,32 @@ const SHARE_REFUSED = "The browser refused to share this file";
  * or, where the browser has no such API, when the attempt right after the
  * preparation (`afterPreparation`) is refused with `NotAllowedError`. Any
  * other `NotAllowedError` (a live activation, or the tap on a kept file) is
- * the browser refusing the file: it throws `SHARE_REFUSED` and never
- * downloads. A platform that cannot share files still gets the download
- * fallback.
+ * the browser refusing the file: it throws `SHARE_REFUSED`. Unlike
+ * `shareFile`, a `NotAllowedError` here never downloads; Download is its own
+ * control. A platform that cannot share files, and any other failure, still
+ * get `shareFile`'s download fallback.
  */
 export async function sharePreparedFile(
   file: File,
   opts: { title?: string; afterPreparation?: boolean } = {},
 ): Promise<"shared" | "cancelled" | "activation"> {
-  const activation = userActivation();
-  if (activation && !activation.isActive && isShareSupported() && canShareFiles([file]))
-    return "activation";
-  try {
-    return (await shareFile(file, { title: opts.title })) ? "shared" : "cancelled";
-  } catch (err) {
-    if (!isNotAllowed(err)) throw err;
-    if (!activation && opts.afterPreparation) return "activation";
-    throw new Error(SHARE_REFUSED, { cause: err });
+  if (isShareSupported() && canShareFiles([file])) {
+    const activation = userActivation();
+    if (activation && !activation.isActive) return "activation";
+    try {
+      await navigator.share({ files: [file], title: opts.title });
+      return "shared";
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") return "cancelled";
+      if (isNotAllowed(err)) {
+        if (!activation && opts.afterPreparation) return "activation";
+        throw new Error(SHARE_REFUSED, { cause: err });
+      }
+      console.warn("[share] navigator.share failed, falling back to download:", err);
+    }
   }
+  triggerDownload(file);
+  return "shared";
 }
 
 /**

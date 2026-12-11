@@ -478,10 +478,14 @@ describe.skipIf(!executablePath)("sharing a file that takes time to prepare", ()
             ready: [...document.querySelectorAll('[role="menuitem"]')].filter((item) =>
               item.textContent?.includes(ready),
             ).length,
+            // A menu left open behind the error would keep capturing Escape while invisible.
+            expanded: document
+              .querySelector('button[aria-label="Share"]')!
+              .getAttribute("aria-expanded"),
           }),
           READY,
         ),
-      ).toEqual({ error: "The browser refused to share this file", ready: 0 });
+      ).toEqual({ error: "The browser refused to share this file", ready: 0, expanded: "false" });
       expect(since(viewer, tap, ["refused", "share", "download"])).toEqual([{ kind: "refused" }]);
       expect(viewer.raw).toEqual([LARGE]);
     } finally {

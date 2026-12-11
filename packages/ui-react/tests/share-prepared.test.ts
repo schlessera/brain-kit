@@ -172,17 +172,23 @@ describe("sharing a prepared file", () => {
     expect(settled).toEqual({ error: "The browser refused to share this file" });
     expect(browser).toEqual({ shared: ["aegean-chart.pdf"], downloaded: [] });
   });
+});
 
-  test("a refused share is never turned into a download", async () => {
+describe("sharing in one step", () => {
+  // The chat surfaces share in one step, through shareFile: a refused share
+  // still falls back to a download there, as it did before #5861.
+  test("a share the browser refuses falls back to a download", async () => {
     const browser = stubBrowser({
       canShare: true,
       activation: true,
       answer: refuse("NotAllowedError"),
     });
-    const refusal = await shareFile(chart()).catch((error: unknown) => error);
-    expect(refusal).toBeInstanceOf(DOMException);
-    expect((refusal as DOMException).name).toBe("NotAllowedError");
-    expect(browser).toEqual({ shared: ["aegean-chart.pdf"], downloaded: [] });
+    const settled = await shareFile(chart()).then(
+      (shared) => ({ shared }),
+      (error: DOMException) => ({ error: error.name }),
+    );
+    expect(settled).toEqual({ shared: true });
+    expect(browser).toEqual({ shared: ["aegean-chart.pdf"], downloaded: ["aegean-chart.pdf"] });
   });
 });
 

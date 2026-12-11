@@ -230,6 +230,7 @@ export function ShareMenu({ options, title = "Share", className, renderTrigger }
       // A failure is shown on the trigger; a ready option would offer the same refusal again.
       setPreparing(null);
       setWaiting(null);
+      setOpen(false);
       console.error("[share-menu]", err);
       setError(err instanceof Error ? err.message : "Share failed");
       setStatus("error");
