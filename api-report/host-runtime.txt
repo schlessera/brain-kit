@@ -146,6 +146,7 @@ export "./internal" (./src/internal.ts)
   hasManagedNativeStorage
   hasNativeBrainBoundary
   heldCustomProviderKeys
+  hostCleanupRecorder
   hostMaintenanceTempLimits
   hostOutputStagingLimits
   isManagedWorkerStartupView

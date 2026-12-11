@@ -599,10 +599,13 @@ since #5612 item 59, `home_barrier_lapsed`: a worker view still running was
 built while a directory on the home's path kept the separate worker identity
 out, so it lays no mask over the home, and that directory no longer does (the
 launcher's own search from that view's bind root, against the uid that launch
-judged it by, no longer finds a credited barrier: `liveViewBarrierLapsed`,
-same file); the check refuses where it would otherwise pass, until every such
-view has ended or its directory keeps the identity out again, and no running
-worker is stopped for it),
+judged it by, stops at the directory that view relied on and no longer finds a
+credited barrier there or above it, or, since #5612 item 66, one of the
+directories from that root down to it is no longer the node its launch
+recorded at that place, each compared by its device and inode:
+`liveViewBarrierLapsed`, same file); the check refuses where it would
+otherwise pass, until every such view has ended or its directory keeps the
+identity out again, and no running worker is stopped for it),
 `revocation` the `{ cause, at, kept }` of a definite revocation, or `null`, and
 `disconnect` the owner's disconnect kept in the Google home, `{ phase, cause,
 at }`, or `null`, as `brain google status` reports them
