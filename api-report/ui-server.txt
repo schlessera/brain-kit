@@ -3040,6 +3040,7 @@ signatures (every public export and the types it is made of)
   createGoogleReadGrants (packages/ui-server/src/google/read-grants.ts)
     export function createGoogleReadGrants(db: Database, writer?: SqliteWriter, report?: (message: string) => void, options?: {
         withheldRetryMs?: number;
+        hostEpoch?: string;
     }): {
         answers(sessionId: string): GoogleReadAnswered[];
         clearOldEpochs: (epoch: string, now?: number) => Promise<void>;
