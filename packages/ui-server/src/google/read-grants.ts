@@ -100,11 +100,16 @@ export function setup(db: Database) {
         "INSERT INTO google_read_item_gaps (session_id,since,cause,detail) VALUES(?,?,?,?) ON CONFLICT(session_id) DO NOTHING",
       )
       .run(sessionId, since, cause, detail);
+  /**
+   * This host's own grants that lost their authority go. Another host's go only once its lease lapsed at `now`, or
+   * it never had one (#5604 item 30): a running host checks its own, and none of them can serve this host's reads.
+   */
   function reconcile(c: GoogleReadGrantContext): void {
     db.query(`DELETE FROM google_read_grants WHERE brain_id=? AND
-      (host_epoch<>? OR policy_hash<>? OR account_identity<>? OR expires_at<=?
+      ((host_epoch=? AND (policy_hash<>? OR account_identity<>? OR expires_at<=?
       OR (principal_id=? AND ?=0) OR principal_id NOT IN
-        (SELECT id FROM principals WHERE kind IN ('owner','ambient') AND revoked_at IS NULL AND expires_at>?))`).run(
+        (SELECT id FROM principals WHERE kind IN ('owner','ambient') AND revoked_at IS NULL AND expires_at>?)))
+      OR (host_epoch<>? AND ${leaseLapsed("host_epoch")}))`).run(
       c.brainId,
       c.hostEpoch,
       c.policyHash,
@@ -113,13 +118,18 @@ export function setup(db: Database) {
       c.principalId,
       +c.authorized,
       c.now,
+      c.hostEpoch,
+      c.now,
     );
   }
   return {
     /**
-     * Runs as the host starts. Nothing in flight survives a restart, so a pending answer left now is a declined
-     * read's row whose delete failed (#5388): it is removed with the old grants. Another host's grants go only
-     * once its lease lapsed at `now`, or it never had one (#5604).
+     * Runs as the host starts, once it holds its lease (`initializeGoogleWrites`,
+     * `packages/ui-server/src/google/startup.ts`). Another host's grants go only once its lease lapsed at `now`, or
+     * it never had one (#5604). So does a read answer still waiting to be chosen (#5604 item 29): nothing in flight
+     * survives its host, so one a stopped host left is a declined read's row whose delete failed (#5388), never
+     * shown. A running host's stay, and so do this host's own, whose lease is live; one recorded before migration
+     * 116 names no host and goes.
      */
     clearOldEpochs(epoch: string, now: number = Date.now()): void {
       id.parse(epoch);
@@ -127,7 +137,9 @@ export function setup(db: Database) {
       db.query(
         `DELETE FROM google_read_grants WHERE host_epoch<>? AND ${leaseLapsed("host_epoch")}`,
       ).run(epoch, now);
-      db.query("DELETE FROM google_read_answers WHERE selected=0").run();
+      db.query(
+        `DELETE FROM google_read_answers WHERE selected=0 AND ${leaseLapsed("host_epoch")}`,
+      ).run(now);
     },
     /** Deletes every grant of the brain but `keep`: a void sent again keeps the grants written after it (#5450). */
     invalidate(brainId: string, keep: string[] = []): void {
@@ -209,13 +221,24 @@ export function setup(db: Database) {
         answerId,
       );
     },
-    /** Recorded pending: nothing shows it to the owner until `selectAnswer` marks it selected (#5388). */
-    recordAnswer(raw: GoogleReadAnswered): void {
+    /**
+     * Recorded pending: nothing shows it to the owner until `selectAnswer` marks it selected (#5388). It names the
+     * host whose read it is (#5604 item 29), so another host's start leaves it while that host's lease is live.
+     */
+    recordAnswer(raw: GoogleReadAnswered, hostEpoch: string | null = null): void {
       const answer = GOOGLE_READ_ANSWERED_SCHEMA.parse(raw);
+      id.nullable().parse(hostEpoch);
       assertLive(db, [["session", answer.sessionId]]);
       db.query(
-        "INSERT INTO google_read_answers (id,session_id,turn_id,at,answer_json,selected) VALUES(?,?,?,?,?,0)",
-      ).run(answer.id, answer.sessionId, answer.turnId, answer.at, JSON.stringify(answer));
+        "INSERT INTO google_read_answers (id,session_id,turn_id,at,answer_json,selected,host_epoch) VALUES(?,?,?,?,?,0,?)",
+      ).run(
+        answer.id,
+        answer.sessionId,
+        answer.turnId,
+        answer.at,
+        JSON.stringify(answer),
+        hostEpoch,
+      );
     },
     /** Marks a pending answer selected. Unless exactly that pending row changed, throws with `NOT_PENDING`. */
     selectAnswer(sessionId: string, answerId: string): void {
@@ -316,13 +339,19 @@ interface WithheldMark {
   failures: number;
 }
 
+/**
+ * `hostEpoch` is the host whose reads this store records (#5604 item 29): each answer it records names it, as
+ * `createGoogleStateWrites` names it on a write. Without one an answer names no host, as one recorded before
+ * migration 116.
+ */
 export function createGoogleReadGrants(
   db: Database,
   writer?: SqliteWriter,
   report?: (message: string) => void,
-  options: { withheldRetryMs?: number } = {},
+  options: { withheldRetryMs?: number; hostEpoch?: string } = {},
 ) {
   const call = procedureCaller(db, { url, setup }, undefined, writer);
+  const host = options.hostEpoch ?? null;
   /**
    * Answers this host has selected, or is selecting, but has not served (#5388). An id stays here from just
    * before its select until `serveAnswer`, or until a delete of its row succeeds. A select refused as not
@@ -495,7 +524,7 @@ export function createGoogleReadGrants(
       await call("discardAnswer", sessionId, answerId);
       withheld.delete(answerId);
     },
-    recordAnswer: (answer: GoogleReadAnswered) => call("recordAnswer", answer),
+    recordAnswer: (answer: GoogleReadAnswered) => call("recordAnswer", answer, host),
     /** Withheld from the owner until `serveAnswer`: its commit can succeed even when its reply is lost. */
     selectAnswer: async (sessionId: string, answerId: string) => {
       const held = withheld.has(answerId);

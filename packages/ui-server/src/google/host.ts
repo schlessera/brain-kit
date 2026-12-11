@@ -112,12 +112,12 @@
  * purge began, any release or settlement of its claim (#5604 item 20). A read
  * answer of a call the fence took that never left is still marked withheld on
  * its row, which a chat the owner keeps replays, but sends no frame (`noticed`,
- * #5604 item 15). Every `google_call` line on its way is counted (`audited`),
- * so the purge waits for those it cannot recall and the disconnect sweeps the
- * audit store once more (#5604 item 23); and every line names its generation,
- * this host's audit writer and the fence epoch its call was admitted in, so the
- * audit store refuses one of a call admitted before the purge, wherever it
- * still is (#5604 review F1).
+ * #5604 item 15). Every line names its generation, this host's audit writer
+ * and the fence epoch its call was admitted in, so the audit store refuses one
+ * of a call admitted before the purge, wherever it still is (#5604 review F1):
+ * the purge neither waits for a line on its way nor sweeps again (#5604 item
+ * 43). The model request admission's lines name this writer too, with the
+ * epoch of the last purge (`auditGeneration`, #5604 item 42).
  * The fence lifts by itself only once a connect completed after it: the first
  * call that finds the home available with a connection marker that only a
  * completed connect writes, other than the one the fence closed. A grant put
@@ -549,19 +549,29 @@ export interface GoogleToolsHost {
    * have reached Google still run (#5756): none of them records an audit line
    * from here on, since the purge empties that store. That count is an upper
    * bound (#5604 item 24): such a write may later prove that its request never
-   * left. And `lines`: the `google_call` lines this host was writing as the
-   * purge began, which no fence can recall (#5604 item 23), settled or not once
-   * the drain bound passed (how many were not), or null when there were none:
-   * the disconnect empties the audit store once more after them. And `fence`
-   * (#5604 review F1): this host's audit writer and the epoch the purge began
-   * in, which the audit store's purge raises, so it refuses every line of a
-   * call admitted before then, one still on its way past the bound included.
+   * left. And `fence` (#5604 review F1): this host's audit writer and the
+   * epoch the purge began in, which the audit store's purge raises, so it
+   * refuses every line of a call admitted before then, and every line
+   * {@link auditGeneration} named before then, whenever it lands: the purge
+   * neither waits for a line on its way nor sweeps the store again (#5604
+   * item 43).
    */
   purge(): {
     unrecordedWrites: number;
-    lines: Promise<number> | null;
     fence: GovernanceWriterGeneration;
   };
+  /**
+   * The generation a `google_call` line this host's calls do not write names
+   * (#5604 item 42): the model request admission's line (`tool`
+   * `google_retained_history`). This host's audit writer and the epoch of its
+   * last purge, read as the line is handed to the store: the next purge raises
+   * the writer's fence past it, so the store refuses a line named before a
+   * purge that lands after it, and keeps one named after it. That admission is
+   * not held by this host's fence, so the epoch is the last purge's, not the
+   * fence's: a line named while a disconnect's fence stands, before its purge,
+   * is refused too.
+   */
+  auditGeneration(): GovernanceWriterGeneration;
 }
 
 /** A search cursor stands this long. */
@@ -925,8 +935,6 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
   );
   // The admission fence (#5124): the calls running now, and the fence a disconnect raised.
   const flights = new Set<GoogleFlight>();
-  // The `google_call` lines on their way to the audit store (#5604 item 23): a purge waits for them and sweeps again.
-  const lines = new Set<Promise<void>>();
   let fence: GoogleFence | null = null;
   let fenceEpoch = 0;
   // The fence epoch the last purge began in (#5604 item 20): a flight admitted before it was fenced and then purged.
@@ -1694,10 +1702,9 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
   }
 
   /**
-   * Records an audit line of `flight`'s call; never changes the answer. It is counted as on its way from its first
-   * step to its end, so a purge that begins meanwhile waits for it and sweeps the store again (#5604 item 23), and it
-   * names its generation, so the store refuses it once a purge fenced the epoch its call was admitted in (#5604
-   * review F1).
+   * Records an audit line of `flight`'s call; never changes the answer. It names its generation, so the store refuses
+   * it once a purge fenced the epoch its call was admitted in (#5604 review F1), however long it took to land: the
+   * purge neither waits for it nor sweeps again (#5604 item 43).
    */
   async function audited(
     flight: GoogleFlight,
@@ -1705,19 +1712,11 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
     event: () => GoogleCallAudit,
   ): Promise<void> {
     const generation: GovernanceWriterGeneration = { writer: auditWriter, epoch: flight.epoch };
-    const line = (async () => {
-      // Everything, the line's own fields included, is read inside the guard.
-      try {
-        if (options.audit) await options.audit(scope(), event(), generation);
-      } catch (error) {
-        report(() => `Gmail call audit not recorded: ${shown(error)}`);
-      }
-    })();
-    lines.add(line);
+    // Everything, the line's own fields included, is read inside the guard.
     try {
-      await line;
-    } finally {
-      lines.delete(line);
+      if (options.audit) await options.audit(scope(), event(), generation);
+    } catch (error) {
+      report(() => `Gmail call audit not recorded: ${shown(error)}`);
     }
   }
 
@@ -2095,18 +2094,13 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
           flight.accounted = "count";
           unrecordedWrites++;
         }
-      // A line already on its way cannot be recalled (#5604 item 23): the disconnect waits for each, within the drain
-      // bound, and then empties the audit store once more. No line starts from here: every one checks the fence first.
-      const writing = [...lines];
-      return {
-        unrecordedWrites,
-        lines: writing.length
-          ? settledWithin(writing, options.fenceDrainMs ?? GOOGLE_FENCE_DRAIN_MS)
-          : null,
-        // The audit store refuses every line of a call admitted before this purge's epoch (#5604 review F1).
-        fence: { writer: auditWriter, epoch: purgedEpoch },
-      };
+      // A line already on its way cannot be recalled (#5604 item 23), and needs no wait (#5604 item 43): the audit
+      // store refuses every line of a call admitted before this purge's epoch, whenever it lands (#5604 review F1).
+      return { unrecordedWrites, fence: { writer: auditWriter, epoch: purgedEpoch } };
     },
+
+    // The last purge's epoch, not the fence's (#5604 item 42): the history admission runs whatever the fence.
+    auditGeneration: () => ({ writer: auditWriter, epoch: purgedEpoch }),
 
     ...(undo
       ? {
@@ -2277,24 +2271,6 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
       };
     }
   }
-}
-
-/** Waits for every one of `pending` to settle, or for `bound` to pass; answers how many had not settled. */
-async function settledWithin(pending: Promise<void>[], bound: number): Promise<number> {
-  let open = pending.length,
-    timer: ReturnType<typeof setTimeout> | undefined;
-  const all = Promise.all(pending.map((line) => line.finally(() => open--)));
-  try {
-    await Promise.race([
-      all,
-      new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, bound);
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
-  return open;
 }
 
 /** The audit line's `tool` for the owner's display route, which is no model tool. */

@@ -1363,11 +1363,12 @@ export function createGoogleWriteEngine(
           const draftId =
             result.operation === "gmail.draft.save" ? result.result.draft_id : undefined;
           const changed = result.operation === "gmail.modify" ? result.result.message_ids : [];
+          // A draft's record confirmed with another result leaves `confirmed` too (#5604 item 35); only its own stays.
           await cleanup(
             "Google inverse unknown marking",
             unlessFenced(() =>
               draftId
-                ? options.state.markInverseUnverified(sessionId, id, draftId)
+                ? options.state.markInverseUnverified(sessionId, id, draftId, outcome.inverseResult)
                 : options.state.markInverseUnknown(sessionId, id, changed),
             ),
           );

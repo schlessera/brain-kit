@@ -3,6 +3,8 @@
  * (`undoing`, `undone`) without changing 111, which an existing database has
  * already applied. A database as it stood before 114, with inverses in every
  * state 111 allowed, upgrades with every row, index, key and check kept.
+ * Migrations 115 and 116 (#5604) follow on the same upgrade: the host lease,
+ * and the host a read answer still waiting to be chosen names.
  *
  * Keyless and offline.
  */
@@ -359,4 +361,62 @@ test("a database that ran 114 upgrades through 115 with nothing lost, and takes 
     ),
     "MIGRATION_115_SET_ASIDE_STORED",
   ).toBe(false);
+});
+
+/** 116 (#5604 item 29): a read answer still waiting to be chosen names the host that asked for it. */
+const ANSWER_HOST_MIGRATION = "116_google_read_answer_hosts.sql";
+
+test("a database that ran 115 upgrades through 116 with every read answer kept, each naming no host, and the table takes one (#5604 item 29)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "odysseus-answer-host-migration-"));
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "ui.db");
+  // The database as it stood after main's 115: google_read_answers as 107 made it, no receipt for 116.
+  const before = createUiDb(path);
+  before.exec("ALTER TABLE google_read_answers DROP COLUMN host_epoch");
+  before.query("DELETE FROM _migrations WHERE filename=?").run(ANSWER_HOST_MIGRATION);
+  const insert = before.query(
+    "INSERT INTO google_read_answers (id,session_id,turn_id,at,answer_json,selected) VALUES (?,?,?,?,?,?)",
+  );
+  insert.run("answer-pending", "ithaca", "turn-ithaca", AT, '{"loom":"pending"}', 0);
+  insert.run("answer-chosen", "ogygia", "turn-ogygia", AT + 1, '{"loom":"chosen"}', 1);
+  const answers = (db: Database) =>
+    db
+      .query(
+        "SELECT id, session_id, turn_id, at, answer_json, selected FROM google_read_answers ORDER BY id",
+      )
+      .all();
+  const answerIndexes = (db: Database) =>
+    db
+      .query(
+        "SELECT name, sql FROM sqlite_master WHERE type='index' AND tbl_name='google_read_answers' ORDER BY name",
+      )
+      .all();
+  const old = { rows: answers(before), indexes: answerIndexes(before) };
+  before.close();
+
+  const after = createUiDb(path);
+  cleanup.push(() => after.close());
+  expect(
+    after
+      .query("SELECT COUNT(*) AS n FROM _migrations WHERE filename=?")
+      .get(ANSWER_HOST_MIGRATION),
+    "MIGRATION_116_APPLIED",
+  ).toEqual({ n: 1 });
+  expect(answers(after), "MIGRATION_116_ANSWERS_KEPT").toEqual(old.rows);
+  expect(answerIndexes(after), "MIGRATION_116_INDEXES_KEPT").toEqual(old.indexes);
+  expect(
+    after.query("SELECT id, host_epoch FROM google_read_answers ORDER BY id").all(),
+    "MIGRATION_116_EXISTING_ANSWERS_NAME_NO_HOST",
+  ).toEqual([
+    { id: "answer-chosen", host_epoch: null },
+    { id: "answer-pending", host_epoch: null },
+  ]);
+  expect(
+    after
+      .query(
+        "SELECT name, type, \"notnull\" FROM pragma_table_info('google_read_answers') WHERE name='host_epoch'",
+      )
+      .all(),
+    "MIGRATION_116_HOST_COLUMN",
+  ).toEqual([{ name: "host_epoch", type: "TEXT", notnull: 0 }]);
 });
