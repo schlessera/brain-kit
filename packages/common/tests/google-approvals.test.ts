@@ -1417,6 +1417,17 @@ test("Google ledger sets aside an interrupted write whose record is JSON but not
     ]),
     ["readable", "unknown", null, true],
   ]);
+  // Set aside as stored: each record's bytes are the ones it was written with.
+  const stored: Record<string, string> = {};
+  rawLedger(path, (db) => {
+    for (const id of unreadable)
+      stored[id] = (
+        db.query("SELECT inverse_json FROM standalone_inverses WHERE id=?").get(id) as {
+          inverse_json: string;
+        }
+      ).inverse_json;
+  });
+  expect(stored, "NON_OBJECT_RECORD_KEPT_AS_STORED").toEqual({ ...probes, "modify-array": "[]" });
   // The host's start reads each so too (`settleInterruptedInversesAtHostStart`).
   expect(
     Object.values(probes).map((json) => settledGmailInverse("gmail.draft.save", json)),

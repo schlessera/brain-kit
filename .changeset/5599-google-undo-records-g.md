@@ -1,5 +1,6 @@
 ---
 "@schlessera/brain-common": patch
+"@schlessera/brain": patch
 "@schlessera/brain-ui-server": patch
 ---
 
