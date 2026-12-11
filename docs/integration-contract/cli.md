@@ -211,6 +211,11 @@ read omits only that hit, as described in the
 [host's hidden-label rules](mcp.md#host-gmail-tools-additive-0460-4207).
 Account unavailability, rate limiting and local input or catalog refusal
 still fail the page; with no hidden labels, search behaviour is unchanged.
+Every request a read sends, each hit's thread read included, loads its token
+only while the token file holds the connection the command was admitted under
+(its grant, account and connect time). A reconnect since refuses the whole read
+`unavailable/connection_changed` before that request is sent, the OAuth
+token endpoint included, and never as an omitted hit (#5340).
 When a successful search omits unreadable hits while labels are hidden, one
 owner-facing line on stderr reports their count and host-owned codes/reasons,
 without target ids or mail text. This diagnostic is absent when nothing was
@@ -1899,7 +1904,10 @@ lock reads the connection again before any request, settlement or record
 (#5128): a disconnect kept since it started refuses `unavailable/disconnected`,
 and a connection other than the one it started on (another grant, account or
 connect time, as a reconnect leaves) refuses `unavailable/connection_changed`;
-either sends nothing and leaves the ledger as it was. They return
+either sends nothing and leaves the ledger as it was. Every request the write
+sends after that check, its pre-reads included, loads its token only while the
+token file still holds that connection: a reconnect since refuses the request
+`unavailable/connection_changed` before it is sent (#5340). They return
 `{ ok: true, operation: "gmail.modify", data: { message_ids, add_label_ids,
 remove_label_ids } }` (`message_ids`: the messages that changed) and
 `{ ok: true, operation: "gmail.draft.save", data: { draft_id, fingerprint } }`.

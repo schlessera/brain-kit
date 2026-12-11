@@ -264,7 +264,11 @@ export interface GoogleCredential {
    * supplies its policy account, checked against this load's exact record.
    * `issued` is told the identity of the connection the token belongs to, as
    * `status()` reports it, synchronously immediately before it is returned
-   * (#5563).
+   * (#5563). `admitted`, when supplied, is asked that identity on each load
+   * of the token file, synchronously and before a cached token is used, a
+   * refresh starts or the token is returned. It says whether that identity is
+   * the connection the caller was admitted under. A false answer, or a throw,
+   * refuses `connection_changed` with nothing sent (#5340).
    */
   accessToken(
     signal: AbortSignal,
@@ -274,6 +278,11 @@ export interface GoogleCredential {
         account: NonNullable<GoogleAvailabilityStatus["account"]>;
       },
     ) => void,
+    admitted?: (
+      identity: Pick<GoogleAvailabilityStatus, "connectedAt"> & {
+        account: NonNullable<GoogleAvailabilityStatus["account"]>;
+      },
+    ) => boolean,
   ): Promise<string>;
   /**
    * `McpConnection.onInvalidToken`: Google rejected a token. Forces a
@@ -282,8 +291,18 @@ export interface GoogleCredential {
    * with a fresh token. Throws otherwise, so the call fails and nothing is
    * retried. A false answer hands out no token: the transport's retry asks
    * `accessToken` again, which reads the token file before it returns one.
+   * `admitted` as for `accessToken`: a token file that no longer holds the
+   * caller's connection refuses `connection_changed` before the refresh (#5340).
    */
-  onInvalidToken(signal: AbortSignal, expectedAccount?: string): Promise<boolean>;
+  onInvalidToken(
+    signal: AbortSignal,
+    expectedAccount?: string,
+    admitted?: (
+      identity: Pick<GoogleAvailabilityStatus, "connectedAt"> & {
+        account: NonNullable<GoogleAvailabilityStatus["account"]>;
+      },
+    ) => boolean,
+  ): Promise<boolean>;
   /** The probe: configuration, home, token file and revocation. Reaches no network. Never rejects. */
   status(expectedAccount?: string): Promise<GoogleAvailabilityStatus>;
   /**
@@ -357,6 +376,12 @@ const PROBE_FAILED =
 const WRITE_SCOPE_MISSING =
   "This Google account was connected without Gmail write access; nothing was changed. " +
   "Run brain google connect --write from the host's shell to grant it.";
+
+/** A token record's connection identity, as `status()` reports it: what `issued` is told and `admitted` is asked. */
+const identityOf = (record: GoogleTokenRecord) => ({
+  account: { email: record.account.email, subject: record.account.subject ?? null },
+  connectedAt: record.connectedAt,
+});
 
 type Gate =
   | { ok: true; home: string; key: string }
@@ -752,18 +777,19 @@ export function createGoogleCredential(options: GoogleCredentialOptions): Google
       return { ok: true, value: status.account.email.toLowerCase() };
     },
     // The session loads first on every call: the home, the key and the token file, as `inspect` reads them.
-    accessToken: (signal, expectedAccount, issued) =>
+    accessToken: (signal, expectedAccount, issued, admitted) =>
       session.accessToken(
         signal,
         expectedAccount,
-        issued &&
-          ((record) =>
-            issued({
-              account: { email: record.account.email, subject: record.account.subject ?? null },
-              connectedAt: record.connectedAt,
-            })),
+        issued && ((record) => issued(identityOf(record))),
+        admitted && ((record) => admitted(identityOf(record))),
       ),
-    onInvalidToken: (signal, expectedAccount) => session.onInvalidToken(signal, expectedAccount),
+    onInvalidToken: (signal, expectedAccount, admitted) =>
+      session.onInvalidToken(
+        signal,
+        expectedAccount,
+        admitted && ((record) => admitted(identityOf(record))),
+      ),
     async status(expectedAccount) {
       let status: GoogleAvailabilityStatus;
       try {

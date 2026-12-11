@@ -1895,7 +1895,9 @@ backend runtime that validates the registered schema first answers in its own
 format), `cursor` (a cursor this
 conversation's search for this query did not return, or one that expired),
 `connection_changed` with code `unavailable` (an earlier account identity or
-connection generation, or an unreadable generation; search again without the cursor),
+connection generation, or an unreadable generation; search again without the cursor;
+since #5340 also a connection that changed after the call was admitted, with nothing
+sent for the refused request: call again),
 `disconnected` with code `unavailable` (since #5124: the owner disconnected
 Google on the host, so the call sent nothing and kept nothing, or a call
 running when the disconnect began had its result withheld; since #5571 the
@@ -2251,9 +2253,11 @@ under the same generation, a cursor from before refuses `unavailable` /
 `connection_changed`, and a search without it runs. A call that passes that
 check and fails later, when its token loads, keeps them. A marker that
 turns unreadable after the credential read it and before the host reads the
-generation is unknown for that call: the host reloads both the MCP catalog and
-label list, reuses no cached state, returns `next_cursor: null` and reports one
-owner-visible warning naming `brain google connect` as the repair, not repeated
+generation is unknown for that call. Since #5340 such a call is bound to no
+generation, so its first token load refuses `unavailable` /
+`connection_changed` and nothing is sent; before #5340 it ran uncached and
+returned `next_cursor: null`. The host reports one owner-visible warning naming
+`brain google connect` as the repair, not repeated
 in that state and reset by recovery. The host never writes the marker; only
 the owner's [disconnect](http.md#google-disconnect) removes it with the token file.
 The shared name and readers are `GOOGLE_GENERATION_FILE`,
@@ -2279,11 +2283,25 @@ Completing connect restores caching and pagination automatically.
 
 A page's cursor uses the keys captured at the start of its call. A delayed
 response offers no cursor if a later call has already observed a reconnect.
-This cache invalidation does not bind credentials for an in-flight request: a
-same-email reconnect with a different subject between cursor validation and
-access-token acquisition can still send the admitted request with the replacement
-token. Closing that window requires request-level credential binding; the next
-call rechecks the connection.
+
+**Tokens** (since #5340). A call's access tokens are bound to the connection
+it was admitted under, as its cursors and caches are. This covers every
+request the call sends: catalog discovery, a search's page and each of its
+hit reads (up to 26 requests for one search), a read, and a write's pre-reads
+and the write itself. Each token loads only while the token file holds the stored
+identity (email and subject) the call was admitted under and the home's marker
+holds the generation it was admitted under. Both are read again at that load,
+before a cached token is used or a refresh starts. Otherwise that request
+refuses `unavailable` / `connection_changed` and is not sent. Nothing reaches
+Google for it, the OAuth token endpoint included. A new generation for the
+same identity refuses the same way, as does a call admitted while the
+generation could not be read. A search whose hit reads cross a reconnect fails
+whole with that refusal, and none of its hits is recorded as omitted: its hits
+came from the other connection, and omissions stay for failures of one hit. A
+token Google rejects after a reconnect is not refreshed for the new
+connection; the call refuses the same way. The next call is admitted under the
+connection the home holds then. A request that left before the reconnect is
+not recalled.
 
 Replacing the token file by hand outside `brain google connect` is unsupported:
 restart the server or wait for both cache lifetimes to pass.
