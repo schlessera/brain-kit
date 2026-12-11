@@ -105,6 +105,7 @@ type GoogleCliOperation =
   | "disconnect"
   | "approvals"
   | "revoke"
+  | "writes"
   | GoogleReadCommand
   | GoogleWriteCommand;
 export type GoogleEnvelope =

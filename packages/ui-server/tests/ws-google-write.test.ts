@@ -876,6 +876,40 @@ test("google WebSocket send: the same draft sent twice in one turn goes once, an
   expect(edited.fake.callsOf("send_message"), "WS_SEND_EDITED_NO_SEND").toEqual([]);
 }, 120_000);
 
+test("google WebSocket draft save through the app refuses while another running host's send card holds the draft (#5604 items 31 and 49)", async () => {
+  const f = await hosted("pi", {
+    concrete: true,
+    // Another host on the same database, its lease live, has the draft's send card open.
+    seed: async (db) => {
+      const now = Date.now();
+      db.query("INSERT INTO sessions(id,created_at,last_active_at) VALUES ('sess-troy',1,1)").run();
+      db.query(
+        "INSERT INTO google_host_leases (host_epoch,started_at,heartbeat_at,expires_at) VALUES ('troy-epoch',?,?,?)",
+      ).run(now, now, now + 10 * 60_000);
+      db.query(`INSERT INTO google_send_locks (session_id,card_id,turn_id,principal_id,brain_id,account,draft_id,host_epoch,
+        created_at,expires_at) VALUES ('sess-troy','card-troy','turn-troy','odysseus',?,'odysseus@example.com',?,'troy-epoch',?,?)`).run(
+        googleBrainId(resolve(db.filename, "../../brain")),
+        DRAFT,
+        now,
+        now + 60 * 60_000,
+      );
+    },
+    script: async (bridge) =>
+      bridge.google!({
+        tool: "brain_google_gmail_draft",
+        input: { action: "update", draft_id: DRAFT, body: "The bow is strung at dawn." },
+      }),
+  });
+  expect(f.result, "WS_DRAFT_SAVE_REFUSED_BY_LIVE_HOSTS_SEND_LOCK").toMatchObject({
+    ok: false,
+    error: { code: "draft_locked", reason: "draft_locked" },
+  });
+  expect(
+    [f.cards.length, f.fake.callsOf("get_draft").length, f.fake.callsOf("update_draft").length],
+    "WS_DRAFT_SAVE_NO_CARD_NO_REQUEST",
+  ).toEqual([0, 0, 0]);
+}, 60_000);
+
 for (const backend of ["claude", "pi"] as const)
   test(`google ${backend} WebSocket trash: one card, one trash_message call per message, no inverse`, async () => {
     const f = await hosted(backend, {
