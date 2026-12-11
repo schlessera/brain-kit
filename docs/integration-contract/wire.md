@@ -4331,9 +4331,16 @@ Durable normal transitions clear allowances at the underlying safety tables,
 including recorder-latch recovery and reservation release, even with no Google
 call between normal and restricted states. A grant requires durable restriction;
 in-process-only restriction receives once-only approval if it cannot be kept.
-A null policy hash invalidates only its collection's session. A known differing
-full policy hash invalidates all allowances. An entirely unobserved policy
-A→B→A file edit, with no intervening turn or Google call, cannot be detected.
+A null policy hash invalidates only its collection's session. A collection
+names the host that began its turn (#5604): its known full policy hash is
+compared only with the last one that host's collections recorded, and a
+difference invalidates every allowance, on any host, whose hash differs. A
+host's first collection after it starts, or two hosts that hash one policy
+differently, invalidate nothing. A collection that names no host (an older
+release's) compares with every allowance's hash, as before. Each invalidation
+by a policy hash is logged on the host with its cause, the brain and the
+count; no event or frame carries it. An entirely unobserved policy A→B→A file
+edit, with no intervening turn or Google call, cannot be detected.
 
 ### Gmail preparation (#4213)
 
@@ -4383,9 +4390,12 @@ not parse, a subject that is not one plain line, no sender),
 be refused, and `send_message` carries none. Every recipient is validated
 against `gmail.send_to` and `max_recipients`; display names grant no
 authority. A card-owned draft lock refuses a concurrent save or send of the
-draft (`draft_locked`). After allow, the host reacquires the account write
-lock and rechecks live authority, safety, the prepared input and competing
-send locks. Changes require a fresh card.
+draft, and the owner's undo of a draft update (`draft_locked`). After allow,
+the host reacquires the account write lock and rechecks live authority,
+safety and the prepared input, and that the card's own send lock row still
+holds the draft, which it keeps until the send settles or is refused (#5604):
+a lock another card took since is not this card's. Changes require a fresh
+card.
 
 The account-scoped digest ledger refuses a recorded digest as
 `already_sent/digest_recorded` and an uncertain one as

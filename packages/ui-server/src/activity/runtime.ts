@@ -102,6 +102,12 @@ export function createActivityRuntime(
     writer?: SqliteWriter;
     settingsWrites?: SettingsWrites;
     pricingConfig?: ActivityPricingConfig;
+    /**
+     * This host instance's epoch (`googleEpoch` in `packages/ui-server/src/app.ts`): each turn's safety collection
+     * names it, so the allowance policy trigger compares a policy hash only with the last one this host recorded
+     * (#5604 item 65, migration 119).
+     */
+    hostEpoch?: string;
   },
 ): ActivityRuntime {
   const { log } = deps;
@@ -114,7 +120,7 @@ export function createActivityRuntime(
       })
     : createActivityStore(db, { ...(deps.pricing ? { pricing: deps.pricing } : {}), log });
   const stream = createActivityStream(store, log);
-  const governanceWrites = createGovernanceWrites(db, deps.writer);
+  const governanceWrites = createGovernanceWrites(db, deps.writer, deps.hostEpoch);
   const runtime = createRuntimeStatus(undefined, log, (at) =>
     settingsWrites.keepSubscriptionProof(at),
   );

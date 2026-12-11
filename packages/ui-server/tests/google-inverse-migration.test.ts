@@ -447,9 +447,10 @@ test("a database that ran 116 upgrades through 117 with every read grant kept, e
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
   const path = join(dir, "ui.db");
   // The database as it stood after main's 116: google_read_grants as 107 made it, no policy record, no receipt for 117.
+  // The table comes from 107's own text, never from the run above, which has already applied 118 (#5604 item 62).
   const before = createUiDb(path);
   before.exec(`DROP TABLE google_read_policy_views; DROP TABLE google_read_policy_changes;
-    ALTER TABLE google_read_grants DROP COLUMN policy_generation;`);
+    DROP TABLE google_read_grants; ${grantsTableOf107()}`);
   before.query("DELETE FROM _migrations WHERE filename=?").run(POLICY_CHANGE_MIGRATION);
   const insert =
     before.query(`INSERT INTO google_read_grants (id,session_id,principal_id,brain_id,account_identity,
@@ -539,4 +540,234 @@ test("a database that ran 116 upgrades through 117 with every read grant kept, e
     ),
     "MIGRATION_117_GENERATION_POSITIVE",
   ).toBe(true);
+});
+
+/** google_read_grants and its index exactly as 107 creates them, each statement ending in its semicolon. */
+function grantsTableOf107(): string {
+  const sql = readFileSync(
+    join(import.meta.dir, "../migrations/107_google_read_grants.sql"),
+    "utf8",
+  );
+  const table =
+    /CREATE TABLE google_read_grants \([\s\S]*?\n\);\nCREATE INDEX google_read_grants_brain ON google_read_grants\(brain_id\);/.exec(
+      sql,
+    );
+  if (!table) throw new Error("107 no longer creates google_read_grants as this test expects");
+  return table[0];
+}
+
+/** The column 117 adds to google_read_grants, exactly as 117 adds it. */
+function grantColumnOf117(): string {
+  const sql = readFileSync(
+    join(import.meta.dir, `../migrations/${POLICY_CHANGE_MIGRATION}`),
+    "utf8",
+  );
+  const column = /ALTER TABLE google_read_grants ADD COLUMN policy_generation [^;]*;/.exec(sql);
+  if (!column) throw new Error("117 no longer adds policy_generation as this test expects");
+  return column[0];
+}
+
+/** 118 (#5604 item 62): a read grant is unique per host, so the same grant on another running host keeps its own row. */
+const GRANT_HOST_MIGRATION = "118_google_read_grant_hosts.sql";
+
+test("a database that ran 117 upgrades through 118 with every host's read grants kept, and a grant is unique per host (#5604 item 62)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "odysseus-grant-host-migration-"));
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "ui.db");
+  // The database as it stood after 117: google_read_grants as 107 made it with 117's column, no receipt for 118.
+  const before = createUiDb(path);
+  before.exec(`DROP TABLE google_read_grants; ${grantsTableOf107()} ${grantColumnOf117()}`);
+  before.query("DELETE FROM _migrations WHERE filename=?").run(GRANT_HOST_MIGRATION);
+  const insert =
+    before.query(`INSERT INTO google_read_grants (id,session_id,principal_id,brain_id,account_identity,
+    operation,host_epoch,policy_hash,granted_at,expires_at,answered_count,policy_generation) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`);
+  // Two running hosts' grants in one chat, and a third host's in another: 107's key allows one per operation.
+  insert.run(
+    "grant-loom",
+    "ithaca",
+    "odysseus",
+    "brain",
+    "resolved-ithaca",
+    "gmail.search",
+    "ithaca",
+    "policy-ithaca",
+    AT,
+    AT + DAY,
+    3,
+    2,
+  );
+  insert.run(
+    "grant-bow",
+    "ithaca",
+    "odysseus",
+    "brain",
+    "resolved-ithaca",
+    "gmail.thread.get",
+    "aeaea",
+    "policy-aeaea",
+    AT + 1,
+    AT + DAY,
+    0,
+    2,
+  );
+  insert.run(
+    "grant-raft",
+    "ogygia",
+    "odysseus",
+    "brain",
+    "resolved-ithaca",
+    "gmail.search",
+    "troy",
+    "policy-troy",
+    AT + 2,
+    AT + DAY,
+    99,
+    0,
+  );
+  const grants = (db: Database) => db.query("SELECT * FROM google_read_grants ORDER BY id").all();
+  const columns = (db: Database) =>
+    db
+      .query(
+        "SELECT name, type, \"notnull\", dflt_value, pk FROM pragma_table_info('google_read_grants') ORDER BY cid",
+      )
+      .all();
+  const grantIndexes = (db: Database) =>
+    db
+      .query(
+        "SELECT name, sql FROM sqlite_master WHERE type='index' AND tbl_name='google_read_grants' AND sql IS NOT NULL ORDER BY name",
+      )
+      .all();
+  const old = { rows: grants(before), columns: columns(before), indexes: grantIndexes(before) };
+  expect(old.rows, "MIGRATION_118_BASELINE_ROWS").toHaveLength(3);
+  // 117's key: the same grant on another host is refused before 118.
+  expect(
+    refused(
+      before,
+      `INSERT INTO google_read_grants (id,session_id,principal_id,brain_id,account_identity,operation,host_epoch,
+        policy_hash,granted_at,expires_at) VALUES ('grant-sail','ithaca','odysseus','brain','resolved-ithaca','gmail.search','aeaea','policy-aeaea',1,2)`,
+    ),
+    "MIGRATION_118_BASELINE_ONE_ROW_PER_SCOPE",
+  ).toBe(true);
+  before.close();
+
+  const after = createUiDb(path);
+  cleanup.push(() => after.close());
+  expect(
+    after.query("SELECT COUNT(*) AS n FROM _migrations WHERE filename=?").get(GRANT_HOST_MIGRATION),
+    "MIGRATION_118_APPLIED",
+  ).toEqual({ n: 1 });
+  expect(grants(after), "MIGRATION_118_GRANTS_KEPT").toEqual(old.rows);
+  expect(columns(after), "MIGRATION_118_COLUMNS_KEPT").toEqual(old.columns);
+  expect(grantIndexes(after), "MIGRATION_118_INDEXES_KEPT").toEqual(old.indexes);
+  const grant = (id: string, host: string) =>
+    `INSERT INTO google_read_grants (id,session_id,principal_id,brain_id,account_identity,operation,host_epoch,
+      policy_hash,granted_at,expires_at) VALUES ('${id}','ithaca','odysseus','brain','resolved-ithaca','gmail.search','${host}','policy-${host}',1,2)`;
+  expect(
+    refused(after, grant("grant-sail", "aeaea")),
+    "MIGRATION_118_SAME_GRANT_ON_ANOTHER_HOST",
+  ).toBe(false);
+  expect(refused(after, grant("grant-oar", "ithaca")), "MIGRATION_118_ONE_GRANT_PER_HOST").toBe(
+    true,
+  );
+  expect(
+    refused(
+      after,
+      `INSERT INTO google_read_grants (id,session_id,principal_id,brain_id,account_identity,operation,host_epoch,
+        policy_hash,granted_at,expires_at,answered_count) VALUES ('grant-mast','ithaca','odysseus','brain','resolved-ithaca','gmail.message.get','aeaea','p',1,2,101)`,
+    ),
+    "MIGRATION_118_ANSWER_LIMIT_KEPT",
+  ).toBe(true);
+});
+
+/** 119 (#5604 item 65): each safety collection names its host, and the allowance trigger compares a host's own hashes. */
+const ALLOWANCE_HOST_MIGRATION = "119_google_allowance_policy_hosts.sql";
+
+/** 112's allowance policy trigger exactly as 112 creates it, ending in its semicolon. */
+function policyTriggerOf112(): string {
+  const text = readFileSync(
+    join(import.meta.dir, "../migrations/112_google_allowance_invalidation.sql"),
+    "utf8",
+  );
+  return /CREATE TRIGGER google_allowances_policy_change[\s\S]*?END;/.exec(text)![0];
+}
+
+test("a database that ran 118 upgrades through 119 with every safety collection kept, each naming no host, and the allowance trigger compares a host's own hashes (#5604 item 65)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "odysseus-allowance-host-migration-"));
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "ui.db");
+  // The database as it stood after 118: safety_collections with no host, 112's trigger, no receipt for 119.
+  const before = createUiDb(path);
+  before.exec(`DROP TRIGGER google_allowances_policy_change; DROP INDEX IF EXISTS safety_collections_host;
+    ${policyTriggerOf112()}`);
+  if (
+    before
+      .query("SELECT 1 FROM pragma_table_info('safety_collections') WHERE name='host_epoch'")
+      .get()
+  )
+    before.exec("ALTER TABLE safety_collections DROP COLUMN host_epoch");
+  before.query("DELETE FROM _migrations WHERE filename=?").run(ALLOWANCE_HOST_MIGRATION);
+  before.exec(`INSERT INTO sessions(id,created_at,last_active_at) VALUES ('ithaca',1,1);
+    INSERT INTO safety_collections(id,turn_id,session_id,backend_id,started_at,start_revision,policy_hash)
+      VALUES ('loom','turn-loom',NULL,'claude',1,'1','${"a".repeat(64)}'),('bow','turn-bow',NULL,'claude',2,'2',NULL);
+    INSERT INTO google_session_allowances VALUES('ithaca','odysseus','brain','odysseus@example.com','gmail.modify',
+      'archive','ithaca-epoch','${"a".repeat(64)}','card',1,86400001,100);`);
+  const collections = (db: Database) =>
+    db
+      .query("SELECT id, turn_id, policy_hash, started_at FROM safety_collections ORDER BY id")
+      .all();
+  const columns = (db: Database) =>
+    db
+      .query(
+        "SELECT name, type, \"notnull\", dflt_value, pk FROM pragma_table_info('safety_collections') ORDER BY cid",
+      )
+      .all();
+  const allowances = (db: Database) =>
+    db.query("SELECT entity, host_epoch, policy_hash FROM google_session_allowances").all();
+  const old = {
+    rows: collections(before),
+    columns: columns(before),
+    allowances: allowances(before),
+  };
+  expect(old.rows, "MIGRATION_119_BASELINE_ROWS").toHaveLength(2);
+  before.close();
+
+  const after = createUiDb(path);
+  cleanup.push(() => after.close());
+  expect(
+    after
+      .query("SELECT COUNT(*) AS n FROM _migrations WHERE filename=?")
+      .get(ALLOWANCE_HOST_MIGRATION),
+    "MIGRATION_119_APPLIED",
+  ).toEqual({ n: 1 });
+  expect(collections(after), "MIGRATION_119_COLLECTIONS_KEPT").toEqual(old.rows);
+  expect(columns(after), "MIGRATION_119_HOST_COLUMN_ADDED").toEqual([
+    ...old.columns,
+    { name: "host_epoch", type: "TEXT", notnull: 0, dflt_value: null, pk: 0 },
+  ]);
+  expect(
+    after.query("SELECT id, host_epoch FROM safety_collections ORDER BY id").all(),
+    "MIGRATION_119_EXISTING_COLLECTIONS_NAME_NO_HOST",
+  ).toEqual([
+    { id: "bow", host_epoch: null },
+    { id: "loom", host_epoch: null },
+  ]);
+  expect(allowances(after), "MIGRATION_119_ALLOWANCES_KEPT").toEqual(old.allowances);
+  expect(
+    after
+      .query(
+        "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='safety_collections' AND name='safety_collections_host'",
+      )
+      .all(),
+    "MIGRATION_119_HOST_INDEX",
+  ).toEqual([{ name: "safety_collections_host" }]);
+  // The recreated trigger: a host's first collection under another hash voids nothing; an older binary's still does.
+  after
+    .query(
+      "INSERT INTO safety_collections(id,turn_id,session_id,backend_id,started_at,start_revision,host_epoch) VALUES ('raft','turn-raft',NULL,'claude',3,'3','aeaea-epoch')",
+    )
+    .run();
+  after.query("UPDATE safety_collections SET policy_hash=? WHERE id='raft'").run("b".repeat(64));
+  expect(allowances(after), "MIGRATION_119_HOST_FIRST_LOOK_VOIDS_NOTHING").toEqual(old.allowances);
+  after.query("UPDATE safety_collections SET policy_hash=? WHERE id='bow'").run("b".repeat(64));
+  expect(allowances(after), "MIGRATION_119_NO_HOST_KEEPS_112").toEqual([]);
 });

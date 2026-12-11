@@ -686,9 +686,10 @@ test("google failed card lock release retries automatically and leaves unrelated
     return release(...args);
   };
   f.answer(async () => ({ behavior: "deny", message: "Declined" }));
-  expect(await f.call(GOOGLE_SEND)).toMatchObject({
+  // The card's lock goes as the call ends (#5604 item 64): the decline stands, and its release is retried.
+  expect(await f.call(GOOGLE_SEND), "GOOGLE_UNRELEASED_DECLINE_STANDS").toMatchObject({
     ok: false,
-    error: { reason: "state_unavailable" },
+    error: { reason: "declined" },
   });
   expect(f.db.query("SELECT COUNT(*) n FROM google_send_locks").get()).toEqual({ n: 1 });
   f.answer(async () => ({ behavior: "allow" }));
