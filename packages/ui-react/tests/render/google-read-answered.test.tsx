@@ -15,7 +15,13 @@ import {
 } from "./google-read-answered-dom.js";
 registerGoogleReadAnsweredDom();
 
-import { installSmokeHarness, PageSocket, flushPromises, render } from "./smoke-harness.js";
+import {
+  installSmokeHarness,
+  PageSocket,
+  deferred,
+  flushPromises,
+  render,
+} from "./smoke-harness.js";
 import { afterEach, describe, expect, test, vi } from "bun:test";
 import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
 import { Hono } from "hono";
@@ -43,7 +49,9 @@ import {
 } from "../../../ui-server/tests/fixtures/google-host-fixture.js";
 import { drawnText } from "../../../ui-kit/tests/_drawn-text.js";
 import { ChatPage } from "../../src/components/chat/chat-page.js";
+import { ConnectionGate } from "../../src/components/connectivity/connection-gate.js";
 import { GoogleReadGrantsPanel } from "../../src/components/chat/google-read-answered.js";
+import { AppShell } from "../../src/components/layout/app-shell.js";
 import { PageBoundary } from "../../src/components/layout/page-boundary.js";
 import { ApiRequestError, createBrainApi, type BrainApi } from "../../src/lib/api-client.js";
 import { BrainUiProvider } from "../../src/root-context.js";
@@ -2892,6 +2900,84 @@ describe("the grant list's other answers from the host (#5384)", () => {
         page.done();
       }
     });
+
+    // Rows whose fields each pass, but that contradict each other or the host. The ordinary host never sends
+    // one, so each means a broken or foreign host, and its list is refused whole, as a malformed entry's is.
+    // A well-formed search grant rides in each answer, as above.
+    describe("a 2xx list whose rows contradict each other or the host is refused whole (#5400)", () => {
+      /** An id of `length` characters, past the threads grant's own name. */
+      const idOf = (length: number) => "grant-threads-".padEnd(length, "w");
+      const CONTRADICTORY: { shape: string; grants: () => unknown[] }[] = [
+        { shape: "two rows with one id", grants: () => [searches(), threads(), threads()] },
+        {
+          shape: "an empty id, which the End route refuses",
+          grants: () => [searches(), { ...threads(), id: "" }],
+        },
+        {
+          shape: "an id of 201 characters, which the End route refuses",
+          grants: () => [searches(), { ...threads(), id: idOf(201) }],
+        },
+        {
+          shape: "a limit of 0",
+          grants: () => [searches(), { ...threads(), answeredCount: 0, limit: 0 }],
+        },
+        {
+          shape: "more requests answered than its limit",
+          grants: () => [searches(), { ...threads(), answeredCount: 101, limit: 100 }],
+        },
+        {
+          shape: "a grant time later than its lapse",
+          grants: () => {
+            const row = threads();
+            return [searches(), { ...row, grantedAt: row.expiresAt + 1 }];
+          },
+        },
+      ];
+      for (const { shape, grants } of CONTRADICTORY) {
+        test(`a list with ${shape}, after a live list, leaves the chat drawn and the grant unconfirmed; the next valid list draws the grants live`, () =>
+          malformedThenValid(shape, { malformed: () => ({ grants: grants() }) }, overHttp));
+      }
+
+      test("a list at every boundary the rules allow still lists the grant live: as many answered as its limit, granted as it lapses, and an id of 200 characters", async () => {
+        const id = idOf(200);
+        expect(id, "the id is 200 characters").toHaveLength(200);
+        const lapse = Date.now() + 3_600_000;
+        const { root } = pageRoot(() =>
+          Response.json({
+            grants: [
+              {
+                id,
+                operation: "gmail.thread.get",
+                grantedAt: lapse,
+                expiresAt: lapse,
+                answeredCount: 100,
+                limit: 100,
+              },
+            ],
+          }),
+        );
+        const page = openChat(root, { boundary: true });
+        try {
+          page.say("t1", "Reading the loom thread.");
+          page.answered(record("a1", "t1", AT + 1, "The loom, again", { kind: "grant", id }));
+          await waitFor(() => expect(page.lines(), "the answered line is drawn").toHaveLength(1));
+          await settle();
+          expect(standing(page, root), "BOUNDARY_VALUES_STILL_LIST_THE_GRANT_LIVE").toEqual({
+            list: true,
+            unconfirmed: false,
+            rows: [{ id, state: "live", end: ["enabled"] }],
+            lines: [LINE_LIVE],
+            store: { verified: true, grants: [id], ending: [], ended: [] },
+          });
+          expect(drawn(page), "BOUNDARY_VALUES_LEAVE_THE_CHAT_DRAWN").toEqual({
+            fallback: null,
+            lines: 1,
+          });
+        } finally {
+          page.done();
+        }
+      });
+    });
   });
 
   describe("the grant list's other End answers, and its read's cache mode (#5395)", () => {
@@ -4613,6 +4699,323 @@ describe("the grant list's other answers from the host (#5384)", () => {
             }
           }
         }
+      }
+    });
+  });
+
+  // What the owner sees in the shell they use, the connection gate and its auth lock included, when an End fails
+  // because sign-in is lost. The root's request wrapper (`createRoot`, `root.ts`) expires sign-in on a 401; while
+  // the lock saves the owner's work (`saving`), the shell still draws the chat, and the wrapper refuses every
+  // request with "Sign in again", or one whose answer arrives after the lock moved on with "Account context
+  // changed". Once the work is saved (`locked`), the gate draws the sign-in screen in place of the shell.
+  describe("an End that fails because sign-in is lost, in the shell the owner uses (#5399)", () => {
+    const ACCOUNT = "ithaca-owner-0001";
+    /** A row with no End on its way, and the line it answered, with no End on either: the list is unconfirmed. */
+    const UNCONFIRMED = {
+      list: true,
+      unconfirmed: true,
+      rows: [{ id: "grant-threads", state: "unverified", end: [] }],
+      lines: [LINE_UNKNOWN],
+      store: { verified: false, grants: ["grant-threads"], ending: [], ended: [] },
+    };
+
+    /**
+     * A signed-in root: the connection probe names the owner's account, the sign-in screen offers a password, the
+     * grant routes answer as `grants` says, and every other route answers an empty page.
+     */
+    function shellRoot(grants: (init?: RequestInit) => Promise<Response> | Response) {
+      const requests: { method: string; path: string; body?: unknown }[] = [];
+      const root = createBrainUiRoot({
+        storage: null,
+        request: async (url, init) => {
+          const at = new URL(String(url), "http://localhost");
+          if (at.pathname.endsWith("/vpn-check")) return Response.json({ accountKey: ACCOUNT });
+          if (at.pathname.endsWith("/auth/methods"))
+            return Response.json({ password: true, passkey: false });
+          if (!at.pathname.includes("/google/read-grants"))
+            return Response.json({
+              entries: [],
+              providers: [],
+              backends: {},
+              slugs: {},
+              models: [],
+              sessions: [],
+            });
+          requests.push({
+            method: init?.method ?? "GET",
+            path: at.pathname,
+            ...(typeof init?.body === "string" ? { body: JSON.parse(init.body) } : {}),
+          });
+          return grants(init ?? undefined);
+        },
+      });
+      return {
+        root,
+        ends: () => requests.filter((r) => r.method === "POST").map((r) => r.body),
+        gets: () => requests.filter((r) => r.method === "GET").length,
+      };
+    }
+
+    /**
+     * The shell the owner uses, as the package's README composes it: the connection gate around the app shell
+     * around the chat page. The chat page opens the socket once the gate's probe has connected.
+     */
+    async function openShell(root: ReturnType<typeof createBrainUiRoot>) {
+      globalThis.WebSocket = PageSocket as unknown as typeof WebSocket;
+      const chat = root.stores.chat.getState();
+      chat.setMessages(SESSION, []);
+      chat.setActiveSession(SESSION);
+      const opened = PageSocket.instances.length;
+      const view = render(
+        <BrainUiProvider root={root}>
+          <ConnectionGate>
+            <AppShell>
+              <ChatPage />
+            </AppShell>
+          </ConnectionGate>
+        </BrainUiProvider>,
+      );
+      try {
+        await waitFor(() =>
+          expect(PageSocket.instances.length, "the chat page opened its socket").toBe(opened + 1),
+        );
+        const socket = PageSocket.instances.at(-1)!;
+        act(() => socket.open());
+        const page = {
+          socket,
+          view,
+          say: (turnId: string, text: string) =>
+            act(() => {
+              socket.deliver({ type: "text_delta", text, sessionId: SESSION, turnId });
+              root.connection.flushChatDeltas();
+            }),
+          end: () => {},
+          answered: (answer: GoogleReadAnswered) =>
+            act(() =>
+              socket.deliver({
+                type: "google_read_answered",
+                sessionId: answer.sessionId,
+                turnId: answer.turnId,
+                answer,
+              }),
+            ),
+          lines: () => [
+            ...view.container.querySelectorAll<HTMLElement>("[data-google-read-answered]"),
+          ],
+          done: () => {
+            view.unmount();
+            root.dispose();
+          },
+        } satisfies ReturnType<typeof openChat>;
+        return page;
+      } catch (error) {
+        view.unmount();
+        root.dispose();
+        throw error;
+      }
+    }
+
+    /**
+     * What the gate draws: the sign-in screen's title if it is drawn, whether the chat's grant list is, how many
+     * answered lines are, and every End drawn anywhere.
+     */
+    const shellShows = (page: Awaited<ReturnType<typeof openShell>>) => ({
+      title: page.view.container.querySelector("h1")?.textContent ?? null,
+      list: page.view.container.querySelector("[data-google-read-grants-panel]") !== null,
+      lines: page.lines().length,
+      ends: endsOn(page.view.container),
+    });
+    const SIGNED_OUT = { title: "Your sign-in has expired", list: false, lines: 0, ends: [] };
+    /**
+     * Every grant the store still holds for any chat, listed, ending or ended, and every chat whose list it holds as
+     * confirmed. The lock dropped the account's payloads; a failed End's own handling may still write an empty,
+     * unconfirmed view after that, which holds nothing.
+     */
+    const grantsHeld = (root: ReturnType<typeof createBrainUiRoot>) => {
+      const views = Object.entries(root.stores.chat.getState().googleReadGrants);
+      return {
+        grants: views.flatMap(([, view]) => [
+          ...(view.grants ?? []).map((g) => g.id),
+          ...view.ending,
+          ...view.ended.map((r) => r.id),
+        ]),
+        confirmed: views.filter(([, view]) => view.verified).map(([chat]) => chat),
+      };
+    };
+    const NONE_HELD = { grants: [], confirmed: [] };
+
+    /** A stop the auth lock waits for before it locks: the owner's work still being saved. */
+    function heldSave(root: ReturnType<typeof createBrainUiRoot>) {
+      const save = deferred<void>();
+      root.authLock.registerStop(() => save.promise);
+      return save;
+    }
+
+    test("an End answered 401: while the work is saved the End is still on its way, and then the gate draws the sign-in screen and no grant list", async () => {
+      const { root, ends, gets } = shellRoot((init) =>
+        init?.method === "POST"
+          ? Response.json({ error: "Authentication required." }, { status: 401 })
+          : Response.json({ grants: [threads()] }),
+      );
+      const save = heldSave(root);
+      const page = await openShell(root);
+      try {
+        await answeredLive(page);
+        expect(standing(page, root), "SHELL_401: the grant is listed live, its End ready").toEqual(
+          THREADS_LIVE,
+        );
+        const before = gets();
+        fireEvent.click(within(row(page, "grant-threads")!).getByRole("button", { name: END }));
+        await settle();
+        expect(ends(), "SHELL_401_END_SENT_ONCE").toEqual([{ id: "grant-threads" }]);
+        expect(root.authLock.state.getState().phase, "SHELL_401_EXPIRES_SIGN_IN").toBe("saving");
+        expect(standing(page, root), "SHELL_401_WHILE_SAVING_THE_END_IS_STILL_ON_ITS_WAY").toEqual({
+          list: true,
+          unconfirmed: false,
+          rows: [{ id: "grant-threads", state: "ending", end: ["disabled"] }],
+          lines: [{ by: "grant", end: ["disabled"], ended: false }],
+          store: {
+            verified: true,
+            grants: ["grant-threads"],
+            ending: ["grant-threads"],
+            ended: [],
+          },
+        });
+
+        save.resolve();
+        await settle();
+        expect(root.authLock.state.getState().phase, "SHELL_401_LOCKS").toBe("locked");
+        expect(shellShows(page), "SHELL_401_SHOWS_THE_SIGN_IN_SCREEN_AND_NO_GRANT_LIST").toEqual(
+          SIGNED_OUT,
+        );
+        expect(grantsHeld(root), "SHELL_401_STORE_HOLDS_NO_GRANT").toEqual(NONE_HELD);
+        expect(gets(), "SHELL_401_READS_NOTHING_MORE").toBe(before);
+        expect(ends(), "SHELL_401_SENDS_NOTHING_MORE").toEqual([{ id: "grant-threads" }]);
+      } finally {
+        // A save still held is let go, so the lock's transition does not wait past the test.
+        save.resolve();
+        page.done();
+      }
+    });
+
+    test("an End answered 401 with nothing holding the save: the gate draws the sign-in screen and no grant list at once", async () => {
+      const { root, ends } = shellRoot((init) =>
+        init?.method === "POST"
+          ? Response.json({ error: "Authentication required." }, { status: 401 })
+          : Response.json({ grants: [threads()] }),
+      );
+      const page = await openShell(root);
+      try {
+        await answeredLive(page);
+        expect(
+          standing(page, root),
+          "SHELL_401_UNSAVED: the grant is listed live, its End ready",
+        ).toEqual(THREADS_LIVE);
+        fireEvent.click(within(page.lines()[0]!).getByRole("button", { name: END }));
+        await settle();
+        expect(ends(), "SHELL_401_UNSAVED_END_SENT_ONCE").toEqual([{ id: "grant-threads" }]);
+        expect(
+          shellShows(page),
+          "SHELL_401_UNSAVED_SHOWS_THE_SIGN_IN_SCREEN_AND_NO_GRANT_LIST",
+        ).toEqual(SIGNED_OUT);
+        expect(grantsHeld(root), "SHELL_401_UNSAVED_STORE_HOLDS_NO_GRANT").toEqual(NONE_HELD);
+      } finally {
+        page.done();
+      }
+    });
+
+    test('an End pressed while the work is saved is refused with "Sign in again": the list is unconfirmed with no End, and then the gate draws the sign-in screen', async () => {
+      const { root, ends, gets } = shellRoot(() => Response.json({ grants: [threads()] }));
+      const save = heldSave(root);
+      const page = await openShell(root);
+      try {
+        await answeredLive(page);
+        expect(
+          standing(page, root),
+          "SHELL_SIGN_IN_AGAIN: the grant is listed live, its End ready",
+        ).toEqual(THREADS_LIVE);
+        const before = gets();
+        // Another request's 401 (the probe's, or a socket closed 1008) expires sign-in while the chat is drawn.
+        act(() => {
+          void root.authLock.expire();
+        });
+        expect(
+          root.authLock.state.getState().phase,
+          "SHELL_SIGN_IN_AGAIN: sign-in expired, work saving",
+        ).toBe("saving");
+        fireEvent.click(within(row(page, "grant-threads")!).getByRole("button", { name: END }));
+        await settle();
+        // Only the wrapper's "Sign in again" refuses an End before it reaches the transport.
+        expect(ends(), "SHELL_SIGN_IN_AGAIN_SENDS_NO_END").toEqual([]);
+        expect(gets(), "SHELL_SIGN_IN_AGAIN_SENDS_NO_READ").toBe(before);
+        expect(
+          standing(page, root),
+          "SHELL_SIGN_IN_AGAIN_WHILE_SAVING_LEAVES_THE_LIST_UNCONFIRMED",
+        ).toEqual(UNCONFIRMED);
+        expect(shellShows(page).ends, "SHELL_SIGN_IN_AGAIN_WHILE_SAVING_DRAWS_NO_END").toEqual([]);
+
+        save.resolve();
+        await settle();
+        expect(
+          shellShows(page),
+          "SHELL_SIGN_IN_AGAIN_THEN_SHOWS_THE_SIGN_IN_SCREEN_AND_NO_GRANT_LIST",
+        ).toEqual(SIGNED_OUT);
+        expect(grantsHeld(root), "SHELL_SIGN_IN_AGAIN_THEN_STORE_HOLDS_NO_GRANT").toEqual(
+          NONE_HELD,
+        );
+      } finally {
+        // A save still held is let go, so the lock's transition does not wait past the test.
+        save.resolve();
+        page.done();
+      }
+    });
+
+    test('an End answered after sign-in expired is refused with "Account context changed": the list is unconfirmed with no End, and then the gate draws the sign-in screen', async () => {
+      const heldEnd = deferred<Response>();
+      const { root, ends, gets } = shellRoot((init) =>
+        init?.method === "POST" ? heldEnd.promise : Response.json({ grants: [threads()] }),
+      );
+      const save = heldSave(root);
+      const page = await openShell(root);
+      try {
+        await answeredLive(page);
+        expect(
+          standing(page, root),
+          "SHELL_ACCOUNT_CHANGED: the grant is listed live, its End ready",
+        ).toEqual(THREADS_LIVE);
+        const before = gets();
+        fireEvent.click(within(row(page, "grant-threads")!).getByRole("button", { name: END }));
+        await settle();
+        expect(ends(), "SHELL_ACCOUNT_CHANGED_END_SENT_ONCE").toEqual([{ id: "grant-threads" }]);
+        // While the End is on its way, another request's 401 expires sign-in; then the host's answer arrives.
+        act(() => {
+          void root.authLock.expire();
+        });
+        heldEnd.resolve(Response.json({ ended: true }));
+        await settle();
+        // The host ended the grant, yet the grant is not drawn ended: the wrapper refused its answer.
+        expect(gets(), "SHELL_ACCOUNT_CHANGED_SENDS_NO_READ").toBe(before);
+        expect(
+          standing(page, root),
+          "SHELL_ACCOUNT_CHANGED_WHILE_SAVING_LEAVES_THE_LIST_UNCONFIRMED",
+        ).toEqual(UNCONFIRMED);
+        expect(shellShows(page).ends, "SHELL_ACCOUNT_CHANGED_WHILE_SAVING_DRAWS_NO_END").toEqual(
+          [],
+        );
+
+        save.resolve();
+        await settle();
+        expect(
+          shellShows(page),
+          "SHELL_ACCOUNT_CHANGED_THEN_SHOWS_THE_SIGN_IN_SCREEN_AND_NO_GRANT_LIST",
+        ).toEqual(SIGNED_OUT);
+        expect(grantsHeld(root), "SHELL_ACCOUNT_CHANGED_THEN_STORE_HOLDS_NO_GRANT").toEqual(
+          NONE_HELD,
+        );
+      } finally {
+        // A save still held is let go, so the lock's transition does not wait past the test.
+        save.resolve();
+        page.done();
       }
     });
   });
