@@ -594,11 +594,23 @@ lays the home's own mask through it; the check passes on that mask where
 the kernel enforces that ACL on every such directory, and refuses with this
 reason where one lies on a filesystem the server cannot verify enforces it
 (`rootBindAclPassage`,
-`packages/host-runtime/src/server/worker-private-homes.ts`)),
+`packages/host-runtime/src/server/worker-private-homes.ts`); or, additively
+since #5612 item 59, `home_barrier_lapsed`: a worker view still running was
+built while a directory on the home's path kept the separate worker identity
+out, so it lays no mask over the home, and that directory no longer does (the
+launcher's own search from that view's bind root, against the uid that launch
+judged it by, no longer finds a credited barrier: `liveViewBarrierLapsed`,
+same file); the check refuses where it would otherwise pass, until every such
+view has ended or its directory keeps the identity out again, and no running
+worker is stopped for it),
 `revocation` the `{ cause, at, kept }` of a definite revocation, or `null`, and
 `disconnect` the owner's disconnect kept in the Google home, `{ phase, cause,
 at }`, or `null`, as `brain google status` reports them
-([CLI](cli.md#google-commands-additive-0460-4208)). After Google refuses the
+([CLI](cli.md#google-commands-additive-0460-4208)). Additively since #5612 item 60, each
+change of `state` and `reason` into, between or out of a `home_*` reason
+other than `home_unset` is also kept as the governance event `google_availability`, once per change and
+across a restart ([governance events](../http-api.md#governance-event-kinds)),
+so the cause outlives its fix; the host-log WARN stays. After Google refuses the
 connected grant's refresh as revoked, no Google call runs with that grant, its
 data stays until the owner confirms the purge through the
 [disconnect action](#google-disconnect), and reconnecting clears the

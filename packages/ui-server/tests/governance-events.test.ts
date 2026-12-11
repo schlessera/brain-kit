@@ -27,6 +27,7 @@ import {
   type GovernanceEventKind,
   type GovernanceEventPayload,
 } from "../src/governance/events.js";
+import { createGoogleAvailabilityRecord } from "../src/google/availability-record.js";
 import { httpSpecification } from "./helpers/http-spec";
 import { handleTurnTemp } from "@schlessera/brain-ui-sdk/server";
 
@@ -104,6 +105,7 @@ const SAMPLE_PAYLOADS: { [K in GovernanceEventKind]: GovernanceEventPayload<K> }
     errorClass: "SQLiteError:SQLITE_ERROR",
     message: "no such table: google_chat_markers",
   },
+  google_availability: { state: "unavailable", reason: "home_moved", previous: null },
   egress_connection: {
     host: "ithaca.invalid",
     port: 443,
@@ -718,4 +720,117 @@ test("google governance requires irreversible metadata and coherent reversible a
       admission: "session_allowance",
     }).success,
   ).toBe(true);
+});
+
+describe("google availability record (#5612 item 60)", () => {
+  type Change = Parameters<ReturnType<typeof createGoogleAvailabilityRecord>["observe"]>[0];
+  const available: Change = { state: "available", reason: null };
+  const unavailable = (reason: string): Change => ({ state: "unavailable", reason });
+  /** A host's record over `d`, committing as the host's writer does once it commits. */
+  function host(
+    d: Database,
+    warnings: string[],
+    record = (input: GovernanceEventInput) => Promise.resolve(recordGovernanceEvent(d, input)),
+  ) {
+    return createGoogleAvailabilityRecord({ db: d, record, report: (body) => warnings.push(body) });
+  }
+  const changes = (d: Database) =>
+    queryGovernanceEvents(d, { kinds: ["google_availability"], limit: 100 }).map((e) => ({
+      actor: e.actor,
+      sessionId: e.sessionId,
+      turnId: e.turnId,
+      payload: e.payload,
+    }));
+  const server = (payload: Record<string, unknown>) => ({
+    actor: "server" as const,
+    sessionId: null,
+    turnId: null,
+    payload,
+  });
+
+  test("one event per change into, between or out of a home check refusal, judged across a restart against the last one recorded", () => {
+    const d = db(),
+      warnings: string[] = [];
+    let record = host(d, warnings);
+    // None is a home check refusal: no home configured is not one either. Nothing to keep.
+    record.observe(unavailable("home_unset"));
+    record.observe(available);
+    record.observe(unavailable("token_missing"));
+    record.observe(unavailable("home_moved"));
+    record.observe(unavailable("home_moved"));
+    record.observe(unavailable("home_barrier_lapsed"));
+    // A restart that finds the home as it was records nothing; one that finds it fixed records the end.
+    record = host(d, warnings);
+    record.observe(unavailable("home_barrier_lapsed"));
+    record = host(d, warnings);
+    record.observe(available);
+    record.observe(unavailable("token_missing"));
+    record = host(d, warnings);
+    record.observe(available);
+    expect(changes(d), "GOOGLE_AVAILABILITY_ONE_EVENT_PER_HOME_CHANGE").toEqual([
+      server({ state: "unavailable", reason: "home_moved", previous: null }),
+      server({ state: "unavailable", reason: "home_barrier_lapsed", previous: "home_moved" }),
+      server({ state: "available", reason: null, previous: "home_barrier_lapsed" }),
+    ]);
+    expect(warnings, "GOOGLE_AVAILABILITY_NO_WARNING_CONTROL").toEqual([]);
+  });
+
+  test("a change the writer refuses leaves a WARN, and the end of that refusal is still kept against what was observed", async () => {
+    const d = db(),
+      warnings: string[] = [];
+    let refuse = true;
+    const record = host(d, warnings, (input) =>
+      refuse
+        ? Promise.reject(new GovernanceEventError("the writer is closed"))
+        : Promise.resolve(recordGovernanceEvent(d, input)),
+    );
+    record.observe(unavailable("home_mode"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(warnings, "GOOGLE_AVAILABILITY_REFUSED_WRITE_WARNS").toEqual([
+      "Google availability (home_mode) could not be kept as a governance event (GovernanceEventError); the host log above still records it.",
+    ]);
+    refuse = false;
+    record.observe(unavailable("token_missing"));
+    expect(changes(d), "GOOGLE_AVAILABILITY_END_KEPT_AFTER_A_REFUSED_START").toEqual([
+      server({ state: "unavailable", reason: "token_missing", previous: "home_mode" }),
+    ]);
+  });
+
+  test("a last change that cannot be read is a WARN, and a refusal that begins is still kept", () => {
+    const d = db(),
+      broken = db(),
+      warnings: string[] = [];
+    broken.close();
+    const record = createGoogleAvailabilityRecord({
+      db: broken,
+      record: (input) => Promise.resolve(recordGovernanceEvent(d, input)),
+      report: (body) => warnings.push(body),
+    });
+    record.observe(unavailable("home_owner"));
+    expect(warnings, "GOOGLE_AVAILABILITY_UNREADABLE_LAST_WARNS").toEqual([
+      expect.stringContaining("could not be read"),
+    ]);
+    expect(changes(d), "GOOGLE_AVAILABILITY_BEGINNING_KEPT_WITHOUT_THE_LAST").toEqual([
+      server({ state: "unavailable", reason: "home_owner", previous: null }),
+    ]);
+  });
+
+  test("the payload names a home reason it enters or leaves, and an available state has no reason", () => {
+    const spec = GOVERNANCE_EVENT_SCHEMAS.google_availability.payload;
+    for (const [payload, valid] of [
+      [{ state: "unavailable", reason: "home_moved", previous: null }, true],
+      [{ state: "unavailable", reason: "token_missing", previous: "home_mode" }, true],
+      [{ state: "available", reason: null, previous: "home_mode" }, true],
+      [{ state: "available", reason: null, previous: null }, false],
+      [{ state: "unavailable", reason: "token_missing", previous: null }, false],
+      [{ state: "available", reason: "home_moved", previous: "home_mode" }, false],
+      [{ state: "unavailable", reason: null, previous: "home_mode" }, false],
+      [{ state: "unavailable", reason: "home_moved", previous: "token_missing" }, false],
+      [{ state: "unavailable", reason: "Home Moved", previous: null }, false],
+    ] as const)
+      expect(
+        { payload, valid: spec.safeParse(payload).success },
+        "GOOGLE_AVAILABILITY_PAYLOAD_RULES",
+      ).toEqual({ payload, valid });
+  });
 });
