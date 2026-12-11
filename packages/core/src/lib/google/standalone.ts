@@ -316,20 +316,33 @@ const UNRECORDED_PART =
 const UNRECORDED_STOP = "Its record could not be kept in the ledger, so it has no undo.";
 const UNRECORDED_NOOP =
   "No message needed this change, so nothing was sent, but its record could not be kept in the ledger.";
+/**
+ * A settlement that reported a failure whose read-back failed too (#5604 item 60): its commit may have landed, so the
+ * record's state is unknown, never claimed lost.
+ */
+const UNREAD_CHANGE =
+  "Gmail made this change, but the state of its undo record is unknown: the ledger may hold it. Do not repeat it.";
+const UNREAD_STOP = "The state of its record is unknown: the ledger may hold it.";
+const UNREAD_PART =
+  "Gmail made part of this change, but the state of its undo record is unknown: the ledger may hold it. The partial result lists what changed.";
+const UNREAD_NOOP =
+  "No message needed this change, so nothing was sent, but the state of its record is unknown: the ledger may hold it.";
 
 /**
  * A stopped write whose settlement failed (#5577). A confirmed change whose
  * next call then failed definitely is answered as the change whose undo
  * record is missing. Otherwise the write keeps its own answer, its
  * uncertainty included, and adds that the record is missing; a change is
- * claimed only where one was confirmed.
+ * claimed only where one was confirmed. When the record could not be read
+ * back (`unread`), its state is unknown rather than missing (#5604 item 60).
  */
-function unsettled(error: GoogleError, changed: number): GoogleError {
+function unsettled(error: GoogleError, changed: number, unread = false): GoogleError {
+  const part = unread ? UNREAD_PART : UNRECORDED_PART;
   if (changed > 0 && error.code !== "outcome_unknown")
-    return failure("unavailable", "recording_unavailable", UNRECORDED_PART);
+    return failure("unavailable", "recording_unavailable", part);
   return {
     ...error,
-    message: `${error.message} ${changed > 0 ? UNRECORDED_PART : UNRECORDED_STOP}`,
+    message: `${error.message} ${changed > 0 ? part : unread ? UNREAD_STOP : UNRECORDED_STOP}`,
   };
 }
 
@@ -845,16 +858,16 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
          * Whether a settlement that failed did commit (#5604 B item 2). A failure to close the ledger no longer fails a
          * settlement that committed (#5604 item 34); this still reads back one whose own failure may have followed
          * its commit. The record is read back as the host reads its own (`inverseState`); a read that fails finds
-         * nothing.
+         * nothing, and is `null`: whether the commit landed is then unknown (#5604 item 60).
          */
         const committed = (
           state: "confirmed" | "unknown",
           own?: { id: string; fingerprint: string },
-        ) => {
+        ): boolean | null => {
           try {
             return ledger!.standaloneState(row, own) === state;
           } catch {
-            return false;
+            return null;
           }
         };
         /** A dispatched call's ambiguous failure may have changed Gmail: unknown, as the host answers it. */
@@ -876,7 +889,8 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
           try {
             ledger.settleStandalone(id, narrowed, undefined, result.partial.inverse);
           } catch {
-            if (!committed(narrowed)) {
+            const kept = committed(narrowed);
+            if (!kept) {
               // Not confirmed, so unknown, but with exactly what the modify earned and its own unknown set: the record
               // of every change Google confirmed survives, and no message never sent reads unknown (#5604 B item 3).
               if (result.partial.inverse)
@@ -886,7 +900,10 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
                   /* Left prepared: the next run settles it, never executable. */
                 }
               return {
-                ...refused(operation, unsettled(error, partial.changed_message_ids.length)),
+                ...refused(
+                  operation,
+                  unsettled(error, partial.changed_message_ids.length, kept === null),
+                ),
                 partial,
               } as GoogleEnvelope;
             }
@@ -910,7 +927,10 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
           } catch (cause) {
             if (!dispatched) throw cause;
             // Kept unknown after all, the ledger failing only to close: the answer is the write's own (#5604 B item 2).
-            return answer(committed("unknown") ? error : unsettled(error, 0));
+            const kept = committed("unknown");
+            if (kept === null)
+              return answer({ ...error, message: `${error.message} ${UNREAD_STOP}` });
+            return answer(kept ? error : unsettled(error, 0));
           }
           return answer(error);
         }
@@ -919,11 +939,17 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
         } catch {
           // The confirmation committed and the ledger failed only to close (#5604 B item 2): a record read back
           // confirmed with this write's own result is the success it is. The record is lost only when the read-back
-          // cannot find it; any other state takes the fallback below.
-          if (committed("confirmed", result.inverseResult))
-            return { ok: true, operation, data: result.result };
+          // cannot find it; any other state takes the fallback below, and a read-back that fails too leaves the
+          // record's state unknown, which the answer says (#5604 item 60).
+          const kept = committed("confirmed", result.inverseResult);
+          if (kept) return { ok: true, operation, data: result.result };
           // A modify whose messages already held the change sent nothing: there is no change to claim.
-          if (!dispatched) return refusal(operation, "recording_unavailable", UNRECORDED_NOOP);
+          if (!dispatched)
+            return refusal(
+              operation,
+              "recording_unavailable",
+              kept === null ? UNREAD_NOOP : UNRECORDED_NOOP,
+            );
           // Google confirmed the change: its record stays unknown where it still can, never executable, with what Google
           // confirmed, and the answer keeps the draft's id (#5577). A modify keeps every message Google confirmed changed,
           // the last one's included when its own record failed too (#5592).
@@ -941,9 +967,13 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
               earned,
             );
           } catch {
-            /* No row is left to keep it: the answer still says the undo record is missing. */
+            /* No row is left to keep it: the answer still says what became of the undo record. */
           }
-          const unrecorded = failure("unavailable", "recording_unavailable", UNRECORDED_CHANGE);
+          const unrecorded = failure(
+            "unavailable",
+            "recording_unavailable",
+            kept === null ? UNREAD_CHANGE : UNRECORDED_CHANGE,
+          );
           return draftId
             ? { ok: false, operation, error: unrecorded, draft_id: draftId }
             : refused(operation, unrecorded);
