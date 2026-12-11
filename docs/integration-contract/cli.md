@@ -1854,10 +1854,24 @@ confirmed, or a modify that confirmed messages before a call Google refused,
 refuses `unavailable/recording_unavailable`, saying Gmail made the change (or
 part of it) and its undo record is missing, with `partial` for a modify that
 stopped and `draft_id` for a draft Google confirmed. When only the
-confirmation of a whole change fails and its row is still in the ledger, the
-row is kept `unknown`, never executable, with every message Google confirmed
-the modify changed, the last one included when its own record failed too
-(#5592), or the draft's id as `result: { id, verified: false }`. Any other
+confirmation of a whole change fails and its row is still `prepared` in the
+ledger, the row is kept `unknown`, never executable, with every message Google
+confirmed the modify changed, the last one included when its own record
+failed too (#5592), or the draft's id as `result: { id, verified: false }`. A
+settlement that commits and then fails only as the ledger closes is read back
+as the host reads its own (#5604): a confirmation read back confirmed with
+the write's own result (a draft's id and fingerprint, none for a modify)
+answers the write's success, and a stopped write's settlement read back as it
+was set answers the write's own refusal. Every other confirmation answers
+`recording_unavailable` as above, and a stopped write adds that its record
+could not be kept, but only a read-back that finds no row proves the record
+missing. A read-back that fails leaves the outcome unverified: the fallback
+changes only a row still `prepared`, so a row whose confirmation or
+settlement already committed keeps it, a confirmation staying `confirmed`
+with its undo, although the answer says its record could not be kept. A
+modify that stopped and whose narrowing
+fails is kept `unknown` with exactly what it changed and its own
+`unknown_message_ids`, never the prepared record's (#5604). Any other
 write keeps its own refusal, `outcome_unknown` and its
 reason included, with its `partial` or unverified `draft_id`; its message
 adds that its record could not be kept and says Gmail made part of the change

@@ -1542,9 +1542,13 @@ character shown as its marker.
 - `GoogleReadApprovalCard` (`GoogleReadApprovalCardProps`,
   `packages/ui-kit/src/google/GoogleReadApprovalCard.tsx`): a required
   `request` (`GoogleReadRequest`), and optional `item` (`GoogleReadItem`),
-  `tainted`, `answer` (`GoogleReadAnswer`), `closed` (`GoogleReadClosure`) and
-  `onAnswer(answer)`. Without `onAnswer` its choices are drawn but cannot be
-  tapped. `GoogleReadRequest` is the payload's `operation`
+  `tainted`, `answer` (`GoogleReadAnswer`), `closed` (`GoogleReadClosure`),
+  `withheld` and `onAnswer(answer)`. Without `onAnswer` its choices are drawn
+  but cannot be tapped. `withheld: { reason }` (additive since #5604) marks
+  an allowing `answer` chosen on the card that never reached Google: the card
+  draws it as withheld, in the answered line's words, with `reason`, the
+  host's own token, as its cause. It is ignored without an allowing `answer`,
+  and a closure never takes it. `GoogleReadRequest` is the payload's `operation`
   (`GoogleReadOperation`, the five read operations), `tool`, `arguments`,
   `choices`, `labels`, `message`, `question`, their `…Truncated` flags and
   `sessionGrant`. `GoogleReadItem` is `{ known: true, subject,
@@ -7752,7 +7756,8 @@ modify inverses. There is no registered production write factory yet.
 `GoogleLedger` additively provides `prepareStandalone`,
 `recordStandaloneChange`, `settleStandalone` and `settleInterruptedStandalone`
 for body-free standalone inverses (a modify records each changed message
-before its next call, #5520). The session store also
+before its next call, #5520), and `standaloneState`, the read-back of one
+after its settlement failed (#5604). The session store also
 records snapshots for approved irreversible draft updates in the same
 transaction as their outward-action decision; these do not become reversible
 journal receipts. Draft provenance is scoped to session, principal, brain and

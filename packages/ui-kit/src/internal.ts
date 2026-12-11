@@ -25,4 +25,9 @@ export {
 } from "./conversation/TranscriptQualifiers.js";
 export { guardApprovalActivation } from "./internal/approval-activation.js";
 export { googleReadCardName, googleReadSettledName } from "./google/GoogleReadApprovalCard.js";
+export {
+  googleTrainingCardName,
+  googleTrainingSettledName,
+} from "./google/GoogleTrainingWarningCard.js";
+export { googleNoteCardName, googleNoteSettledName } from "./google/GoogleNoteBodyCard.js";
 export { networkAllowKeyChoice } from "./decisions/NetworkApprovalCard.js";

@@ -722,3 +722,46 @@ test("Google ledger refuses to settle a standalone write as confirmed or unknown
   ]);
   expect(existsSync(path), "STANDALONE_SETTLE_CREATES_NOTHING").toBe(false);
 });
+
+test("Google ledger reads a standalone record back as confirmed only with the write's own result, and finds nothing without the record or the ledger (#5604 B item 2)", () => {
+  const path = resolve(scratch(), "ledger.sqlite"),
+    ledger = openGoogleLedger(path);
+  cleanups.push(() => ledger.close());
+  expect(ledger.standaloneState("draft"), "STANDALONE_READ_BACK_NO_LEDGER").toBeNull();
+  const own = { id: "r-1234567890123456789", fingerprint: "a".repeat(64) };
+  for (const [id, operation] of [
+    ["draft", "gmail.draft.save"],
+    ["modify", "gmail.modify"],
+  ] as const)
+    ledger.prepareStandalone({
+      id,
+      brain_id: "ithaca",
+      account_identity: "odysseus@example.com",
+      operation,
+      inverse:
+        operation === "gmail.modify"
+          ? { kind: "gmail.modify", changes: [] }
+          : { kind: "gmail.draft.delete", created_by_brain_kit: true },
+      precondition: {},
+      created_at: Date.now(),
+      expires_at: Date.now() + 60_000,
+    });
+  expect(ledger.standaloneState("draft", own), "STANDALONE_READ_BACK_PREPARED").toBe("prepared");
+  ledger.settleStandalone("draft", "confirmed", own);
+  ledger.settleStandalone("modify", "confirmed");
+  expect(
+    [ledger.standaloneState("draft", own), ledger.standaloneState("modify")],
+    "STANDALONE_READ_BACK_OWN_RESULT",
+  ).toEqual(["confirmed", "confirmed"]);
+  // Another fingerprint or id, or a result where the record keeps none, is no match: never confirmed.
+  expect(
+    [
+      ledger.standaloneState("draft", { ...own, fingerprint: "b".repeat(64) }),
+      ledger.standaloneState("draft", { ...own, id: "r-9876543210987654321" }),
+      ledger.standaloneState("draft"),
+      ledger.standaloneState("modify", own),
+    ],
+    "STANDALONE_READ_BACK_MISMATCH_UNKNOWN",
+  ).toEqual(["unknown", "unknown", "unknown", "unknown"]);
+  expect(ledger.standaloneState("gone", own), "STANDALONE_READ_BACK_MISSING").toBeNull();
+});

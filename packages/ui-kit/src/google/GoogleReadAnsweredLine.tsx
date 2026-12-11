@@ -10,6 +10,7 @@ import {
   GoogleMessage,
   note,
   OPERATION,
+  WITHHELD_NOTE,
   type GoogleReadOperation,
   type GoogleReadRequest,
 } from "./GoogleReadApprovalCard.js";
@@ -45,6 +46,16 @@ import { CAPS, Field, META } from "./shared.js";
  *   once, then the request that carried it was stopped before it reached
  *   Google. The line says "withheld" where it would say what answered, in red,
  *   and its details say Google never received it, with the host's cause.
+ * - **The outcome always shows** (#5604 item 12): on a narrow line, "Google
+ *   asked to …" is cut first, and Google's own first line takes only the room
+ *   left, so what answered, or "withheld", is never what the ellipsis hides.
+ *   Where the line is too narrow for the ask to say anything (a phone, beside
+ *   End grant), the ask is clipped from view and the outcome stands alone
+ *   (`bk-google-answered`, components.css); the ask stays in the toggle's
+ *   accessible name and in the details. An outcome wider than the whole line
+ *   (a grant's run partly withheld, beside End grant at 320px) wraps onto a
+ *   second line instead of being cut, breaking before its count ("1
+ *   withheld"), never inside it.
  */
 
 /** One request the host answered without a card. Every string in `request` but `operation`, `tool` and `choices` is untrusted. */
@@ -143,7 +154,7 @@ const ICON = { grant: "repeat", search: "search", write: "edit" } as const;
 
 /** What the details say when answers never left (#5576): one, all of several, or some of them. */
 function withheldNote(held: number, count: number): string {
-  if (count === 1) return "Google never received this answer: it was stopped before it left.";
+  if (count === 1) return WITHHELD_NOTE;
   if (held === count)
     return "Google never received these answers: each was stopped before it left.";
   return held === 1
@@ -152,6 +163,26 @@ function withheldNote(held: number, count: number): string {
 }
 
 const row: CSSProperties = { display: "flex", alignItems: "center", gap: 8, minWidth: 0 };
+/**
+ * The closed line's three parts, side by side: the ask, cut first; the
+ * outcome, never cut, which wraps only when it alone is wider than the line;
+ * Google's first line, which takes only what is left. `pre` keeps the space
+ * each part ends or starts with, which a flex item would otherwise drop.
+ */
+const ask: CSSProperties = {
+  flex: "0 1 auto",
+  minWidth: 0,
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  whiteSpace: "pre",
+};
+const rest: CSSProperties = {
+  flex: "1 1 0",
+  minWidth: 0,
+  overflow: "hidden",
+  textOverflow: "ellipsis",
+  whiteSpace: "nowrap",
+};
 const dd: CSSProperties = {
   margin: 0,
   minWidth: 0,
@@ -304,12 +335,20 @@ export function GoogleReadAnsweredLine(p: GoogleReadAnsweredLineProps) {
   const endable = grant === "live" || grant === "ending";
   const held = p.entries.filter((entry) => entry.withheld).length;
   const allHeld = held === count;
+  // A run partly withheld keeps its count with its word, so where the outcome wraps it breaks before "1 withheld", never inside it.
   const outcome =
-    held === 0
-      ? ANSWERED_BY[p.answeredBy.kind]
-      : allHeld
-        ? "withheld"
-        : `${ANSWERED_BY[p.answeredBy.kind]}, ${held} withheld`;
+    held === 0 ? (
+      ANSWERED_BY[p.answeredBy.kind]
+    ) : allHeld ? (
+      "withheld"
+    ) : (
+      <>
+        {`${ANSWERED_BY[p.answeredBy.kind]}, `}
+        <span style={{ whiteSpace: "nowrap" }} data-google-answered-held="">
+          {`${held} withheld`}
+        </span>
+      </>
+    );
   // Brain chose Allow once for each request, and answered Google only where that answer left: a line none of whose answers left says "chose".
   const verb = held > 0 && allHeld ? "chose" : "answered";
   return (
@@ -348,27 +387,38 @@ export function GoogleReadAnsweredLine(p: GoogleReadAnsweredLineProps) {
             color={held > 0 ? accent.red.ink : accent.teal.ink}
           />
           <span
+            className="bk-google-answered-summary"
             style={{
               flex: 1,
               minWidth: 0,
+              display: "flex",
               overflow: "hidden",
-              textOverflow: "ellipsis",
-              whiteSpace: "nowrap",
+              containerType: "inline-size",
+              containerName: "bk-google-answered",
             }}
             data-google-answered-summary=""
           >
-            {`Google asked to ${askWords(operation, count)}: `}
+            <span className="bk-google-answered-ask" style={ask} data-google-answered-ask="">
+              {`Google asked to ${askWords(operation, count)}: `}
+            </span>
             <span
-              style={{ fontWeight: 600, color: held > 0 ? accent.red.ink : undefined }}
+              className="bk-google-answered-outcome"
+              style={{
+                flex: "none",
+                maxWidth: "100%",
+                whiteSpace: "normal",
+                fontWeight: 600,
+                color: held > 0 ? accent.red.ink : undefined,
+              }}
               data-google-answered-outcome=""
             >
               {outcome}
             </span>
             {summary ? (
-              <>
-                {" · "}
+              <span style={rest}>
+                <span style={{ whiteSpace: "pre" }}>{" · "}</span>
                 <Field text={summary} />
-              </>
+              </span>
             ) : null}
           </span>
           <span
