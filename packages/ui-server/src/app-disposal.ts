@@ -52,6 +52,8 @@ const APP_DISPOSAL_ORDER = [
   "native-leases",
   "ephemeral-state",
   "execution-gate",
+  // The Google availability record's retries write through the activity's governance writer.
+  "google-availability",
   "activity",
   "attachment-sweep",
   "host-execution",
