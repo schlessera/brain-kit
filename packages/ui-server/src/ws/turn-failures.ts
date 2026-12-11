@@ -59,14 +59,57 @@ export function updatePrefix(hash: Bun.CryptoHasher, message: SessionHistoryMess
  * (#5612 F1 fix round, O2): replay reads only that text (`inferenceRefusalText`), so it shows the host's refusal in its
  * reviewed words, and only the recorded live failure keeps it the provider's. A failure a live turn classified as the
  * provider's never replays as the host's where its record is kept; a turn with no record replays the text alone.
+ *
+ * So is a failure the live turn bound to its relay as the host's refusal (#5612 item 86) while its transcript keeps
+ * the runtime's other words for it: a stop the runtime reports as a lost connection, a refusal it rewords and names
+ * only by its request identifier, or a refusal whose cause the text does not keep. Replay reads those as an unknown
+ * failure or as the host's refusal with no cause; the record, host-only and keyed to that answer's position and
+ * transcript, shows the live classification again. Provider history is untouched. A host refusal never relabels a
+ * failure the transcript keeps in another class.
  */
 function replayedAs(live: TurnFailure, replayed: TurnFailure | undefined): boolean {
   if (!replayed) return false;
   if (replayed.message === live.message) return true;
+  if (live.errorClass === FIRST_PARTY_FAILURE_CLASSES.host_refused)
+    return (
+      replayed.errorClass === FIRST_PARTY_FAILURE_CLASSES.host_refused ||
+      replayed.errorClass === FIRST_PARTY_FAILURE_CLASSES.unknown
+    );
   return (
     replayed.errorClass === FIRST_PARTY_FAILURE_CLASSES.host_refused &&
-    live.errorClass !== FIRST_PARTY_FAILURE_CLASSES.host_refused &&
     inferenceRefusalText(live.message)
+  );
+}
+
+/** What replay says for a failure whose record exists but cannot be read (#5612 item 86). */
+const UNREAD_FAILURE_MESSAGE = "The model call failed.";
+
+/**
+ * A replayed answer whose failure record cannot be read (#5612 item 86): it never claims the host refused from the text
+ * alone, since the record may hold the live turn's provider classification, so a host refusal read from the text
+ * replays as an unknown failure with the status the text named. Any other failure replays as the text says; a later
+ * read that succeeds shows the record again.
+ */
+function unreadRecord(message: SessionHistoryMessage): SessionHistoryMessage {
+  const { failure } = message;
+  if (failure?.errorClass !== FIRST_PARTY_FAILURE_CLASSES.host_refused) return message;
+  return {
+    ...message,
+    failure: {
+      errorClass: FIRST_PARTY_FAILURE_CLASSES.unknown,
+      ...(failure.status !== undefined ? { status: failure.status } : {}),
+      message: UNREAD_FAILURE_MESSAGE,
+    },
+  };
+}
+
+/**
+ * Replay when the session's failure records cannot be read at all (#5612 item 86): any answer may have one, so none
+ * claims the host refused from its text alone (`unreadRecord`).
+ */
+export function unreadTurnFailures(messages: SessionHistoryMessage[]): SessionHistoryMessage[] {
+  return messages.map((message) =>
+    message.role === "assistant" ? unreadRecord(message) : message,
   );
 }
 
@@ -105,11 +148,17 @@ export function saveTurnFailure(
   );
 }
 
+/**
+ * Joins each recorded live failure onto the replayed answer at its position and transcript prefix. A record there that
+ * is malformed replays its answer as one whose record cannot be read (`unreadRecord`) and calls `unreadable`, which
+ * never receives the record's content.
+ */
 export function attachTurnFailures(
   db: Database,
   sessionId: string,
   backendId: string,
   messages: SessionHistoryMessage[],
+  unreadable?: () => void,
 ): SessionHistoryMessage[] {
   const rows = db
     .query(
@@ -129,14 +178,18 @@ export function attachTurnFailures(
     if (message.role !== "assistant") return message;
     const row = stored.get(`${ordinal++}:${hash.copy().digest("hex")}`);
     if (!row || !message.failure) return message;
+    let recorded: TurnFailure | undefined;
     try {
       const parsed = turnFailureSchema.safeParse(JSON.parse(row.failure_json));
-      return parsed.success && replayedAs(parsed.data, message.failure)
-        ? { ...message, failure: parsed.data }
-        : message;
+      if (parsed.success) recorded = parsed.data;
     } catch {
-      return message;
+      // Malformed JSON: read below as a record that cannot be read.
     }
+    if (!recorded) {
+      unreadable?.();
+      return unreadRecord(message);
+    }
+    return replayedAs(recorded, message.failure) ? { ...message, failure: recorded } : message;
   });
 }
 

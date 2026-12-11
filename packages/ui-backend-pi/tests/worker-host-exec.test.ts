@@ -255,8 +255,9 @@ for (const [name, configure, message] of refusals)
   }
 
 // #5612 item 76: a restricted turn's relay keeps the same refusal evidence as a relayed turn's, so its refusals bind the
-// turn's failures by identity and the requests it sends retire the identities they carry.
-test("Pi restricted admission gives its envelope relay the turn's refusal evidence", async () => {
+// turn's failures by identity and the requests it sends retire the identities they carry. #5612 item 87: each admission
+// gets evidence of its own, so one turn's refusal never binds another's failure.
+test("Pi restricted admission gives its envelope relay the turn's refusal evidence, its own each admission", async () => {
   const fixture = layout();
   const restoreEnv = saveEnv(["ANTHROPIC_API_KEY", "PI_CODING_AGENT_DIR"]);
   process.env.PI_CODING_AGENT_DIR = join(fixture.root, "pi-agent");
@@ -264,55 +265,72 @@ test("Pi restricted admission gives its envelope relay the turn's refusal eviden
   const probe = spyOn(worker.workerHostBoundary, "probe").mockReturnValue({ ok: true });
   const envelope = spyOn(autonomous, "piAutonomousEnvelope");
   // The turn's context as the session hands it to its launch: what its failures are read against.
-  let launched: { turnContext: { relayRefusal?: (text: string) => unknown } } | undefined;
+  const launched: { turnContext: { relayRefusal?: (text: string) => unknown } }[] = [];
   const launch = spyOn(workerLaunch, "launchPiWorker").mockImplementation(async (options) => {
-    launched = options as unknown as typeof launched;
+    launched.push(options as unknown as (typeof launched)[number]);
     throw new Error("worker launched");
   });
+  type Evidence = {
+    observe(event: worker.InferenceRelayEvent): void;
+    forwarding(sent: worker.InferenceRelayForwarding): void;
+    refusal(text: string): unknown;
+  };
+  const refusedAs = (name: string): worker.InferenceRelayEvent => ({
+    method: "GET",
+    path: "/v1/messages",
+    outcome: "refused",
+    status: 405,
+    reason: "Only inference requests are relayed",
+    refusal: name,
+  });
+  const failureNaming = (name: string) => `405 Only inference requests are relayed (${name})`;
   try {
-    await expect(
-      openPiWorkerSession(
-        { brainPath: fixture.brain, model: "anthropic/claude-sonnet-4-6" },
-        join(fixture.root, "sessions"),
-        {
-          workerSandbox: {
-            brain: fixture.brain,
-            profile: "restricted",
-            restricted: true,
-            areas: [],
-            scratchAliasesRemoved: [],
+    for (const admission of [0, 1]) {
+      await expect(
+        openPiWorkerSession(
+          { brainPath: fixture.brain, model: "anthropic/claude-sonnet-4-6" },
+          join(fixture.root, "sessions"),
+          {
+            workerSandbox: {
+              brain: fixture.brain,
+              profile: "restricted",
+              restricted: true,
+              areas: [],
+              scratchAliasesRemoved: [],
+            },
+            workerStartupView: createFixtureWorkerStartupView(fixture.brain),
+            ...restrictedTurn,
+            caps,
           },
-          workerStartupView: createFixtureWorkerStartupView(fixture.brain),
-          ...restrictedTurn,
-          caps,
-        },
-      ),
-    ).rejects.toThrow("worker launched");
-    expect(envelope, "RESTRICTED_ENVELOPE_STARTED").toHaveBeenCalledTimes(1);
-    const evidence = envelope.mock.calls[0]![3] as
-      | {
-          observe(event: worker.InferenceRelayEvent): void;
-          forwarding(sent: worker.InferenceRelayForwarding): void;
-          refusal(text: string): unknown;
-        }
-      | undefined;
+        ),
+      ).rejects.toThrow("worker launched");
+      expect(envelope, `RESTRICTED_ENVELOPE_STARTED ${admission}`).toHaveBeenCalledTimes(
+        admission + 1,
+      );
+    }
+    const [first, second] = envelope.mock.calls.map((call) => call[3] as Evidence | undefined);
     expect(
-      typeof evidence?.observe === "function" && typeof evidence.forwarding === "function",
+      typeof first?.observe === "function" && typeof first.forwarding === "function",
       "RESTRICTED_RELAY_GETS_THE_TURNS_EVIDENCE",
     ).toBe(true);
+    expect(second, "RESTRICTED_ADMISSIONS_GET_EVIDENCE_OF_THEIR_OWN").not.toBe(first);
     const name = `brain-refusal-${"7e".repeat(16)}`;
-    evidence!.observe({
-      method: "GET",
-      path: "/v1/messages",
-      outcome: "refused",
-      status: 405,
-      reason: "Only inference requests are relayed",
-      refusal: name,
-    });
-    // The turn reads its failures against that same evidence.
+    first!.observe(refusedAs(name));
+    // The second admission's turn reads its failures against its own evidence, which never saw the first's refusal.
     expect(
-      launched?.turnContext.relayRefusal?.(`405 Only inference requests are relayed (${name})`),
+      launched[1]?.turnContext.relayRefusal?.(failureNaming(name)),
+      "RESTRICTED_TURN_NEVER_BINDS_ANOTHER_ADMISSIONS_REFUSAL",
+    ).toBeUndefined();
+    // The first turn reads its failures against the evidence its own relay feeds.
+    expect(
+      launched[0]?.turnContext.relayRefusal?.(failureNaming(name)),
       "RESTRICTED_TURN_BINDS_ITS_RELAYS_REFUSAL",
+    ).toEqual({ reason: undefined, status: 405 });
+    const later = `brain-refusal-${"8f".repeat(16)}`;
+    second!.observe(refusedAs(later));
+    expect(
+      launched[1]?.turnContext.relayRefusal?.(failureNaming(later)),
+      "RESTRICTED_SECOND_TURN_BINDS_ITS_OWN_REFUSAL",
     ).toEqual({ reason: undefined, status: 405 });
   } finally {
     probe.mockRestore();
