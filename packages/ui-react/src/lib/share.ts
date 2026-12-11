@@ -18,6 +18,13 @@ function canShareFiles(files: File[]): boolean {
   }
 }
 
+/** Check native file sharing without fetching the payload. */
+export function supportsFileShare(filename: string, mime?: string): boolean {
+  return (
+    isShareSupported() && canShareFiles([new File([new Uint8Array(1)], filename, { type: mime })])
+  );
+}
+
 function triggerDownload(file: File): void {
   const url = URL.createObjectURL(file);
   const a = document.createElement("a");

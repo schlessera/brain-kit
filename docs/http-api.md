@@ -91,7 +91,7 @@ client code has a gap. Source owners are listed after the table.
 | DELETE | `/api/drafts/:draftId` | S | Delete a draft, leaving a tombstone | Paired composer and independent clients (#979, D52); preserve revisions, receipts, tombstones, limits and the no-execution boundary. |
 | POST | `/api/drafts/:draftId/attachments` | S | Store one draft image | Paired composer and independent clients (#979, D52); preserve revisions, receipts, tombstones, limits and the no-execution boundary. |
 | POST | `/api/drafts/:draftId/bind` | S | Bind a draft to the session its accepted first message started | Paired composer and independent clients (#979, D52); preserve revisions, receipts, tombstones, limits and the no-execution boundary. |
-| GET | `/api/markup/:requestId/source` | S | Read the source an open `markup_request` bound | Markup editor (#3975); only the request's own principal and turn, while it is open and the source keeps its bound hash; the general file route's 10 MiB read bound is unchanged. |
+| GET | `/api/markup/:requestId/source` | S | Read the source an open `markup_request` bound | Markup editor (#3975); only the request's own principal and turn, while it is open and the source keeps its bound hash. The file viewer previews images up to 25 MiB. |
 | POST | `/api/markup/:requestId` | S | Upload one drawn markup layer for an open `markup_request` | Markup editor (#3975); only the request's own principal and turn, inclusive 52,428,800-byte layer cap, streaming body bound; preserve the general frame and mask limits. |
 | POST | `/api/drafts/:draftId/files` | S | Store one composer file as a durable, read-only original | Composer file attachments (#3153); preserve streaming admission, idempotency receipts, draft and pool bounds and the no-execution boundary. |
 | GET | `/api/attachments/:fileId` | S | Read back one referenced composer original after checking its digest | Composer file attachments (#3153); preserve reference-only authorization, digest checking and the download headers. |
@@ -865,28 +865,43 @@ runtime-stats and cost-tracking contract continues to govern those payloads.
 
 ## Content and confirmed shares
 
-**GET /api/files/content — protected.** Required nonempty repo-relative `path`;
+<a id="file-content"></a>
+
+**GET and HEAD /api/files/content — protected.** Required nonempty repo-relative `path`;
 `raw=1` requests bytes, every other raw value requests JSON. No body. Paths
 cannot be absolute, contain `..`, NUL or Windows path syntax, or escape the
 canonical brain root via symlinks. Directory browse exclusions are not a second
-access-control layer on this read endpoint. Files larger than 10,485,760 bytes
-are refused.
+access-control layer on this read endpoint.
 
 Default response is `FileContentResponse`:
 `{ path, kind: "markdown" | "html" | "text" | "binary", size, mtime, mime,
-content?: string }`; binary metadata omits content. Raw mode returns bytes
-with MIME by type/extension, Content-Length, inline disposition, nosniff,
-Accept-Ranges: bytes, restrictive CSP and
-`Cache-Control: private, max-age=0, must-revalidate`.
+content?: string }`. Binary files return metadata at any size. When the
+extension does not determine the kind, classification reads at most the first
+4 KiB. Text content is limited to 25 MiB (26,214,400 bytes).
 
-A valid single Range on raw GET returns 206 with Content-Range and exact
-Content-Length; unsatisfiable range returns 416 with `bytes */size`. Malformed
-or multiple ranges are ignored (200), as are Range with If-Range and HEAD.
-Suffix/open-ended ranges are supported. A changing file is remeasured once;
-a partial still-changing response can report an unknown total `*`.
+Raw GET (`raw=1`) serves bytes at any size, with MIME by type/extension,
+inline disposition, nosniff, `Accept-Ranges: bytes`, restrictive CSP and
+`Cache-Control: private, max-age=0, must-revalidate`. Raw HEAD reports the
+whole file's length and sends no body. Adding `download=1` to a raw request
+sets `Content-Disposition: attachment` with the requested basename encoded
+as RFC 6266 `filename*`. The viewer previews images and PDFs up to 25 MiB and
+streams audio and video at any size.
+
+A valid single Range on raw GET returns 206 with Content-Range. An
+unsatisfiable range returns 416 with `bytes */size`. The route serves the
+whole file on malformed or multiple ranges or when If-Range is present.
+Suffix and open-ended ranges are supported. The server buffers at most
+10 MiB (10,485,760 bytes) when verifying a range or taking a snapshot of an
+agent-writable file. A short read during range verification triggers one
+remeasurement. If the file keeps changing, the route can report the bytes
+read with an unknown total `*`. Agent-writable files up to 10 MiB keep an exact
+`Content-Length`. Larger reads streamed from their descriptors use chunked
+framing on Bun 1.4.2.
 Missing path is 400 `missing_path`, unsafe path 400 `invalid_path`, missing file
-404 `not_found`, excess size 413 `{ error:"file_too_large", size }`, other
-failures 500 `internal_error`. Error names are JSON `error` strings.
+404 `not_found`, excess JSON text preview size 413
+`{ error:"file_too_large", size, mtime }`, and other failures 500
+`internal_error`. The 413 includes the file's modification time in
+milliseconds since the epoch. Error names are JSON `error` strings.
 
 **POST /share-target — public, body ignored, outside /api.** Always 303 to
 `/?share_error=no_worker`; no payload is read or saved. This is the network
@@ -1327,7 +1342,7 @@ revision, an outgoing snapshot or a sent message. Answers carry
 nosniff`, and `Content-Disposition: attachment` for every kind except an image
 preview. `404 ATTACHMENT_NOT_FOUND` for an unknown, unreferenced or missing
 file; `409 ATTACHMENT_CHANGED` when the bytes no longer match, with none of
-them served. The raw file route keeps its 10,485,760-byte cap.
+them served.
 
 <a id="attachment-reads-additive-0450-3589"></a>
 
@@ -1421,8 +1436,8 @@ application is the tool's error, and the editor closes.
 ### `GET /api/markup/:requestId/source`
 
 The source image an open request bound, so the editor draws on exactly the
-image the layer is checked against. The general `/api/files/content` read
-stops at 10 MiB, and a markup source may be up to 134,217,728 bytes. The query
+image the layer is checked against. The general file viewer's image preview
+stops at 25 MiB, and a markup source may be up to 134,217,728 bytes. The query
 and ownership rules are the upload's: `turnId` is required and must match.
 
 - **200:** the bytes, with `Content-Type` `image/png`, `image/jpeg` or
@@ -1547,10 +1562,11 @@ knowledge-base content or narrow existing generic `/api/share` intake.
 
 `GET /api/files/html?path=…` is protected and serves an `.html`/`.htm` file
 (extension matched case-insensitively, on the requested path and on the file
-it resolves to) under the same path, auth and 10,485,760-byte rules as
-`GET /api/files/content?raw=1`. Missing `path` is 400 `missing_path`; another
-extension, or a symlink to a non-HTML file, is 400 `not_html`; path errors,
-missing and oversized files answer as on the raw route. It is internal UI
+it resolves to) under the same path and auth rules as the raw file route.
+The preview accepts files up to 25 MiB (26,214,400 bytes). Missing `path` is
+400 `missing_path`. Another extension or a symlink to a non-HTML file is 400
+`not_html`. An oversized HTML preview is 413 `{ error:"file_too_large", size }`.
+Path and missing-file errors follow the raw route. This is an internal UI
 transport, but its headers are a security property and are pinned by tests:
 
 - `Content-Type: text/html; charset=utf-8`, `X-Content-Type-Options: nosniff`,
