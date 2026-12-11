@@ -2048,6 +2048,33 @@ const readAllowOnce = (card: HTMLElement) =>
 /** What a card a refused press can leave focus on is called (#5579): an approval of its tool, or a read card's own question. */
 const TOOL_CARD = "Approval: brain_google_gmail_modify";
 const READ_CARD = "Google asks: Read this email thread?";
+/** Brain's own cards, the training warning (#5127) and the note card (#5126), as the host raises them, and what each is called. */
+const TRAINING = {
+  request: "training",
+  recipient: {
+    kind: "model",
+    backend: "claude",
+    origin: "https://api.anthropic.com",
+    billing: "subscription",
+    vendor: "anthropic",
+  },
+  account: "odysseus@example.com",
+};
+const NOTE = {
+  request: "note_body",
+  check: "copy",
+  path: "notes/voyage-to-pylos.md",
+  words: 112,
+  preview: [
+    {
+      field: "content",
+      text: "Telemachus, the ship is provisioned and the crew will be at the harbour at first light.",
+    },
+  ],
+  omitted: 0,
+};
+const TRAINING_CARD = "Brain asks: Send your Gmail results to Anthropic?";
+const NOTE_CARD = "Brain asks: Write a whole mail into your brain?";
 
 test.each([
   [
@@ -2159,6 +2186,43 @@ test.each([
     readAllowOnce,
     TOOL_CARD,
   ],
+  // #5604 item 13: Brain's own cards are named focus targets too, in the Actions pane and in the transcript.
+  [
+    "actions",
+    "a read",
+    "Brain's training warning",
+    readFor("ithaca-loom-thread"),
+    TRAINING,
+    readAllowOnce,
+    TRAINING_CARD,
+  ],
+  [
+    "actions",
+    "a read",
+    "Brain's note card",
+    readFor("ithaca-loom-thread"),
+    NOTE,
+    readAllowOnce,
+    NOTE_CARD,
+  ],
+  [
+    "timeline",
+    "a read",
+    "Brain's training warning",
+    readFor("ithaca-loom-thread"),
+    TRAINING,
+    readAllowOnce,
+    TRAINING_CARD,
+  ],
+  [
+    "timeline",
+    "a read",
+    "Brain's note card",
+    readFor("ithaca-loom-thread"),
+    NOTE,
+    readAllowOnce,
+    NOTE_CARD,
+  ],
 ] as const)(
   "in the %s, a refused press on %s redrawn as %s leaves focus on the card, named as the card, never on the page (#5560, #5579)",
   async (surface, _from, _to, drawn, replacement, control, name) => {
@@ -2250,6 +2314,80 @@ test("a read card the host closed is a group named by how it closed and what was
     "Google read approval: ended without an answer, read thread",
   );
 });
+
+/** The chat's group around one of Brain's own cards, whatever state the card is in. */
+const brainRow = (s: ReturnType<typeof socketScene>, kind: "training" | "note") =>
+  s.view.container.querySelector<HTMLElement>(`[data-google-${kind}-row]`)!;
+
+test.each([
+  [
+    "training",
+    "Proceed: Anthropic does not train on my data",
+    TRAINING,
+    TRAINING_CARD,
+    "Brain's training warning: confirmed, Gmail to Anthropic",
+  ],
+  [
+    "training",
+    "Don't send, nothing reaches Google",
+    TRAINING,
+    TRAINING_CARD,
+    "Brain's training warning: not sent, Gmail to Anthropic",
+  ],
+  [
+    "note",
+    "Write it once: this whole mail goes into the note",
+    NOTE,
+    NOTE_CARD,
+    "Brain's note card: written, whole mail",
+  ],
+  [
+    "note",
+    "Don't write, nothing enters your brain",
+    NOTE,
+    NOTE_CARD,
+    "Brain's note card: not written, whole mail",
+  ],
+] as const)(
+  "in the timeline, Brain's %s card is a group named as the card while it asks, and answered %p, by its outcome (#5579, #5588, #5604 item 13)",
+  async (kind, press, input, pending, name) => {
+    const s = socketScene(input, "timeline");
+    await settle();
+    expect(announced(s, brainRow(s, kind)), "BRAIN_ROW_PENDING_NAME").toBe(pending);
+    fireEvent.click(within(s.card()!).getByRole("button", { name: press }));
+    await settle();
+    expect(brainRow(s, kind).querySelector("[data-answered]"), "BRAIN_ROW_ANSWERED").not.toBeNull();
+    expect(announced(s, brainRow(s, kind)), "BRAIN_ROW_ANSWERED_NAME").toBe(name);
+  },
+);
+
+test.each([
+  ["training", TRAINING, "Brain's training warning: ended without an answer, Gmail to Anthropic"],
+  ["note", NOTE, "Brain's note card: ended without an answer, whole mail"],
+] as const)(
+  "Brain's %s card the host closed is a group named by how it closed, in the words its line draws (#5588, #5604 item 13)",
+  async (kind, input, name) => {
+    const s = socketScene(input, "timeline");
+    await settle();
+    act(() =>
+      s.socket.deliver({
+        type: "tool_resolution",
+        sessionId: "ithaca",
+        turnId: "turn-ithaca",
+        toolUseId: "google-card",
+        outcome: "expired",
+        channel: "card",
+        reason: "turn_ended",
+      }),
+    );
+    await settle();
+    expect(
+      brainRow(s, kind).querySelector(`[data-google-${kind}-line]`)!.textContent,
+      "BRAIN_ROW_CLOSED_LINE",
+    ).toMatch(/^Ended without an answer · /);
+    expect(announced(s, brainRow(s, kind)), "BRAIN_ROW_CLOSED_NAME").toBe(name);
+  },
+);
 
 /** A row's own header button, which opens its details. */
 const openRow = (s: ReturnType<typeof socketScene>, id: string) =>
