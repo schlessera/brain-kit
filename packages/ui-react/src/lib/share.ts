@@ -36,12 +36,18 @@ function triggerDownload(file: File): void {
   setTimeout(() => URL.revokeObjectURL(url), 5_000);
 }
 
+function isNotAllowed(err: unknown): boolean {
+  return err instanceof DOMException && err.name === "NotAllowedError";
+}
+
 /**
  * Share a File via the OS share sheet. Falls back to a browser download
  * when the platform can't share files (desktop Chrome / Firefox).
  *
  * Returns true if the share dialog (or fallback) was triggered, false if
- * the user dismissed it.
+ * the user dismissed it. A `NotAllowedError` is thrown, never downloaded:
+ * the browser can share this file but refused the call, usually because
+ * the click's activation lapsed, and Download is its own control (#5861).
  */
 export async function shareFile(
   file: File,
@@ -54,11 +60,39 @@ export async function shareFile(
     } catch (err) {
       // AbortError = user cancelled; anything else falls through to download
       if (err instanceof DOMException && err.name === "AbortError") return false;
+      if (isNotAllowed(err)) throw err;
       console.warn("[share] navigator.share failed, falling back to download:", err);
     }
   }
   triggerDownload(file);
   return true;
+}
+
+/** True unless the browser reports that the last click's activation has lapsed. */
+function activationIsLive(): boolean {
+  const activation = (navigator as { userActivation?: UserActivation }).userActivation;
+  return activation ? activation.isActive : true;
+}
+
+/**
+ * Share a File that took time to prepare (#5861). Browsers allow
+ * `navigator.share` only within a short activation after a click, so a slow
+ * preparation can outlast it. Returns "activation" when it has: the caller
+ * keeps the file and asks for a fresh click, which shares at once. Where the
+ * browser has no `navigator.userActivation`, a `NotAllowedError` says the
+ * same. A platform that cannot share files still gets the download fallback.
+ */
+export async function sharePreparedFile(
+  file: File,
+  opts: { title?: string } = {},
+): Promise<"shared" | "cancelled" | "activation"> {
+  if (isShareSupported() && canShareFiles([file]) && !activationIsLive()) return "activation";
+  try {
+    return (await shareFile(file, opts)) ? "shared" : "cancelled";
+  } catch (err) {
+    if (isNotAllowed(err)) return "activation";
+    throw err;
+  }
 }
 
 /**
@@ -110,19 +144,65 @@ export async function copyRichText(html: string, plain: string): Promise<boolean
   }
 }
 
+/** How far a preparation has got; `total` only where the size is known. */
+export interface PrepareProgress {
+  loaded: number;
+  total?: number;
+}
+
+/** What a preparation receives: a signal for when its viewer goes away, and a progress sink. */
+export interface PrepareControl {
+  signal?: AbortSignal;
+  onProgress?: (progress: PrepareProgress) => void;
+}
+
+/**
+ * The body as a Blob, reporting each chunk as it arrives. A clone is counted
+ * while the root's own `blob()` reads the body, so its account-change guard
+ * still applies to the bytes.
+ */
+async function blobWithProgress(
+  res: Response,
+  onProgress: (progress: PrepareProgress) => void,
+  size?: number,
+): Promise<Blob> {
+  const length = Number(res.headers.get("content-length"));
+  const total = size ?? (length > 0 ? length : undefined);
+  const counted = res.clone().body;
+  const count = async () => {
+    if (!counted) return;
+    const reader = counted.getReader();
+    let loaded = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return;
+      loaded += value.byteLength;
+      onProgress({ loaded, total });
+    }
+  };
+  const [blob] = await Promise.all([res.blob(), count()]);
+  return blob;
+}
+
 /**
  * Fetch a URL into a File. Used to wrap the existing
- * /api/files/content?raw=1 endpoint for share-the-bytes flows.
+ * /api/files/content?raw=1 endpoint for share-the-bytes flows. With
+ * `onProgress`, the start and each chunk of the body are reported against
+ * `size` (or the response's Content-Length).
  */
 export async function fetchAsFile(
   root: BrainUiRoot,
   url: string,
   filename: string,
   mime?: string,
+  opts: PrepareControl & { size?: number } = {},
 ): Promise<File> {
-  const res = await root.request(url);
+  opts.onProgress?.({ loaded: 0, total: opts.size });
+  const res = await root.request(url, { signal: opts.signal });
   if (!res.ok) throw new Error(`fetch failed: ${res.status} ${res.statusText}`);
-  const blob = await res.blob();
+  const blob = opts.onProgress
+    ? await blobWithProgress(res, opts.onProgress, opts.size)
+    : await res.blob();
   return new File([blob], filename, { type: mime ?? blob.type ?? "application/octet-stream" });
 }
 
@@ -133,11 +213,13 @@ export async function renderToFile(
   root: BrainUiRoot,
   req: RenderRequest,
   filename: string,
+  opts: { signal?: AbortSignal } = {},
 ): Promise<File> {
   const res = await root.request(`${root.apiBase()}/render`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(req),
+    signal: opts.signal,
   });
   if (!res.ok) {
     let detail = res.statusText;
