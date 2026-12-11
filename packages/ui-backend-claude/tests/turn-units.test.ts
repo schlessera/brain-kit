@@ -348,7 +348,13 @@ describe("turn reporting", () => {
 });
 
 describe("TurnInferenceRelay", () => {
-  test("the concrete host denial explains only unambiguous causes without changing the relay body", async () => {
+  /** A failure in the relay's words that names no refusal: bound by order (#5612 items 55 and 63). */
+  const UNNAMED = "Failed to authenticate. API Error: 403 Inference request refused";
+
+  // #5612 item 63: each refusal's answer names that refusal and no cause, and the runtime repeats the name in the
+  // failure it reports (`relay-refusal-identity.test.ts`), so a failure reported after later refusals still says why
+  // its own request was refused.
+  test("the concrete host denial names each refusal in its answer, never its cause, and binds each failure to its own", async () => {
     let epoch = "initial",
       explicitRefusal = false;
     const egress = await startEgressProxy({
@@ -385,7 +391,7 @@ describe("TurnInferenceRelay", () => {
     try {
       relay.start();
       const send = () =>
-        new Promise<{ status: number; body: string }>((resolve, reject) => {
+        new Promise<{ status: number; message: string }>((resolve, reject) => {
           const req = request(
             {
               socketPath: join(egress.dir, "inference.sock"),
@@ -397,68 +403,74 @@ describe("TurnInferenceRelay", () => {
               res.on("data", (chunk) => {
                 body += chunk;
               });
-              res.on("end", () => resolve({ status: res.statusCode!, body }));
+              res.on("end", () => {
+                const parsed = JSON.parse(body);
+                expect(parsed.type).toBe("error");
+                expect(Object.keys(parsed.error).sort()).toEqual(["message", "type"]);
+                expect(parsed.error.type).toBe("brain_inference_refused");
+                resolve({ status: res.statusCode!, message: parsed.error.message });
+              });
               res.on("error", reject);
             },
           );
           req.on("error", reject);
           req.end("{}");
         });
-      const response = await send();
-      expect(response.status).toBe(403);
-      expect(JSON.parse(response.body)).toEqual({
-        type: "error",
-        error: { type: "brain_inference_refused", message: "Inference network admission refused" },
-      });
-      const adapter = new StreamAdapter(undefined, {
-        subscriptionAuth: true,
-        claimRelayRefusal: () => relay.claimRefusal(),
-      });
-      adapter.adapt({
-        type: "assistant",
-        error: "authentication_failed",
-        message: {
-          content: [
-            {
-              type: "text",
-              text: `Failed to authenticate. API Error: ${response.status} Inference network admission refused`,
-            },
-          ],
-        },
-      } as SDKMessage);
-      expect(adapter.pendingFailure()).toEqual({
+      /** The runtime's failure for one refusal, as the installed runtime words it. */
+      const failureFor = (refusal: { status: number; message: string }) => {
+        const adapter = new StreamAdapter(undefined, {
+          subscriptionAuth: true,
+          claimRelayRefusal: (text) => relay.claimRefusal(text),
+        });
+        adapter.adapt({
+          type: "assistant",
+          error: "authentication_failed",
+          message: {
+            content: [
+              {
+                type: "text",
+                text: `Failed to authenticate. API Error: ${refusal.status} ${refusal.message}`,
+              },
+            ],
+          },
+        } as SDKMessage);
+        return adapter.pendingFailure();
+      };
+      const NAMED = /^Inference network admission refused \(brain-refusal-[0-9a-f]{32}\)$/;
+      const first = await send();
+      expect(first.status).toBe(403);
+      expect(first.message, "RELAY_REFUSAL_ANSWER_NAMES_ITS_REFUSAL").toMatch(NAMED);
+      expect(failureFor(first)).toEqual({
         errorClass: "host_refused",
         status: 403,
         message: "The host refused this model request (safety changed during admission).",
       });
       // That failure spent its refusal (#5612 item 55): the relay holds no evidence for another.
-      expect(relay.claimRefusal(), "RELAY_REFUSAL_SPENT_BY_ITS_FAILURE").toBeUndefined();
-      // Another refusal may arrive before the runtime reports the earlier one.
-      // Identical wire texts cannot associate that earlier error with the latest cause.
+      expect(
+        relay.claimRefusal(`Failed to authenticate. API Error: 403 ${first.message}`),
+        "RELAY_REFUSAL_SPENT_BY_ITS_FAILURE",
+      ).toBeUndefined();
+      // Two more refusals, for two causes, arrive before the runtime reports the earlier one: each failure still
+      // names its own refusal, and so its own cause.
       epoch = "initial";
-      expect(await send()).toEqual(response);
+      const second = await send();
       explicitRefusal = true;
-      expect(await send()).toEqual(response);
-      const delayed = new StreamAdapter(undefined, {
-        subscriptionAuth: true,
-        claimRelayRefusal: () => relay.claimRefusal(),
-      });
-      delayed.adapt({
-        type: "assistant",
-        error: "authentication_failed",
-        message: {
-          content: [
-            {
-              type: "text",
-              text: `Failed to authenticate. API Error: ${response.status} Inference network admission refused`,
-            },
-          ],
-        },
-      } as SDKMessage);
-      expect(delayed.pendingFailure()).toEqual({
+      const third = await send();
+      expect([second.message, third.message], "RELAY_REFUSAL_ANSWERS_NAME_NO_CAUSE").toEqual([
+        expect.stringMatching(NAMED),
+        expect.stringMatching(NAMED),
+      ]);
+      expect(second.message, "RELAY_REFUSAL_IDENTITIES_DISTINCT").not.toBe(third.message);
+      const thirdFailure = failureFor(third);
+      expect(failureFor(second), "DELAYED_FAILURE_NAMES_ITS_OWN_CAUSE").toEqual({
         errorClass: "host_refused",
         status: 403,
-        message: "The host refused this model request.",
+        message: "The host refused this model request (safety changed during admission).",
+      });
+      expect(thirdFailure, "LATER_FAILURE_NAMES_ITS_OWN_CAUSE").toEqual({
+        errorClass: "host_refused",
+        status: 403,
+        message: "The host refused this model request (the host did not admit this connection).",
       });
     } finally {
       relay.stop();
@@ -509,7 +521,7 @@ describe("TurnInferenceRelay", () => {
       "Inference network admission refused",
     );
     // Distinct causes name none on the turn's failure, which is still the host's refusal (#5612 item 50).
-    expect(relay.claimRefusal(), "RELAY_REFUSAL_OBSERVED_NAMES_NO_CAUSE").toEqual({
+    expect(relay.claimRefusal(UNNAMED), "RELAY_REFUSAL_OBSERVED_NAMES_NO_CAUSE").toEqual({
       reason: undefined,
     });
   });
@@ -535,37 +547,42 @@ describe("TurnInferenceRelay", () => {
       });
     const forwarded = (status: number) =>
       relay.observe({ method: "POST", path: "/v1/messages", outcome: "forwarded", status });
-    expect(relay.claimRefusal(), "EVIDENCE_NONE_BEFORE_ANY").toBeUndefined();
+    expect(relay.claimRefusal(UNNAMED), "EVIDENCE_NONE_BEFORE_ANY").toBeUndefined();
     // A request answered, then one refused: the refusal explains the next failure, once.
     forwarded(200);
     refused("training_unconfirmed");
-    expect(relay.claimRefusal(), "EVIDENCE_BOUND_TO_ITS_FAILURE").toEqual({
+    expect(relay.claimRefusal(UNNAMED), "EVIDENCE_BOUND_TO_ITS_FAILURE").toEqual({
       reason: "training_unconfirmed",
     });
-    expect(relay.claimRefusal(), "EVIDENCE_SPENT_BY_ITS_FAILURE").toBeUndefined();
+    expect(relay.claimRefusal(UNNAMED), "EVIDENCE_SPENT_BY_ITS_FAILURE").toBeUndefined();
     // Refused, then a request forwarded: the forwarded request is the newer one.
     refused("training_unconfirmed");
     forwarded(401);
-    expect(relay.claimRefusal(), "EVIDENCE_CLEARED_BY_A_LATER_FORWARD").toBeUndefined();
+    expect(relay.claimRefusal(UNNAMED), "EVIDENCE_CLEARED_BY_A_LATER_FORWARD").toBeUndefined();
     refused("training_unconfirmed");
     forwarded(200);
-    expect(relay.claimRefusal(), "EVIDENCE_CLEARED_BY_A_LATER_ANSWER").toBeUndefined();
+    expect(relay.claimRefusal(UNNAMED), "EVIDENCE_CLEARED_BY_A_LATER_ANSWER").toBeUndefined();
     // A provider's error answer, then a refusal: either can be the failure reported next.
     forwarded(529);
     refused("relay_busy");
-    expect(relay.claimRefusal(), "EVIDENCE_AMBIGUOUS_BESIDE_A_PROVIDER_FAILURE").toBeUndefined();
+    expect(
+      relay.claimRefusal(UNNAMED),
+      "EVIDENCE_AMBIGUOUS_BESIDE_A_PROVIDER_FAILURE",
+    ).toBeUndefined();
     // That failure spent the ambiguity too: a refusal after it explains the next one.
     refused("training_declined");
-    expect(relay.claimRefusal(), "EVIDENCE_AFTER_AN_AMBIGUOUS_FAILURE").toEqual({
+    expect(relay.claimRefusal(UNNAMED), "EVIDENCE_AFTER_AN_AMBIGUOUS_FAILURE").toEqual({
       reason: "training_declined",
     });
     // Retries the relay refused each time are one failure's evidence; distinct causes name none.
     refused("relay_busy");
     refused("relay_busy");
-    expect(relay.claimRefusal(), "EVIDENCE_RETRIES_ONE_CAUSE").toEqual({ reason: "relay_busy" });
+    expect(relay.claimRefusal(UNNAMED), "EVIDENCE_RETRIES_ONE_CAUSE").toEqual({
+      reason: "relay_busy",
+    });
     refused("relay_busy");
     refused("training_unconfirmed");
-    expect(relay.claimRefusal(), "EVIDENCE_DISTINCT_CAUSES_NAME_NONE").toEqual({
+    expect(relay.claimRefusal(UNNAMED), "EVIDENCE_DISTINCT_CAUSES_NAME_NONE").toEqual({
       reason: undefined,
     });
   });
@@ -802,6 +819,54 @@ describe("TurnInferenceRelay", () => {
         relay.unlink();
         upstream.stop();
       }
+    }
+  });
+
+  // #5612 F1 review F1: an ordinary turn's relay hands its evidence each request it sends, so a refusal's identity a
+  // tool's output carries to the provider is retired before the provider can repeat it; a refusal it does not carry
+  // still explains its own failure.
+  test("an ordinary turn's relay retires a refusal identity a sent request carries, and keeps the others", async () => {
+    const upstream = credentialUpstream();
+    const { relay, egress } = profileRelay({ apiKey: "ithaca-gateway-key" }, upstream.origin);
+    const exchange = (method: string, body?: string) =>
+      new Promise<{ status: number; body: string }>((resolve, reject) => {
+        const outgoing = request(
+          { socketPath: join(egress.dir, "inference.sock"), method, path: "/v1/messages" },
+          (incoming) => {
+            let text = "";
+            incoming.on("data", (chunk) => (text += chunk));
+            incoming.on("end", () => resolve({ status: incoming.statusCode ?? 0, body: text }));
+            incoming.on("error", reject);
+          },
+        );
+        outgoing.on("error", reject);
+        outgoing.end(body);
+      });
+    const nameOf = (answer: { body: string }) =>
+      /brain-refusal-[0-9a-f]{32}/.exec(JSON.parse(answer.body).error.message)![0];
+    const repeated = (name: string) =>
+      `Failed to authenticate. API Error: 401 Only inference requests are relayed (${name})`;
+    try {
+      relay.start();
+      expect(relay.qualify(qualified(relay.baseUrl), true, undefined)).toBeUndefined();
+      const carried = nameOf(await exchange("GET"));
+      const kept = nameOf(await exchange("GET"));
+      const sent = await exchange(
+        "POST",
+        JSON.stringify({ messages: [{ role: "user", content: `The tool printed: ${carried}` }] }),
+      );
+      expect(sent.status, "the request that carries it was forwarded").toBe(200);
+      expect(upstream.seen, "the provider received it").toHaveLength(1);
+      expect(relay.claimRefusal(repeated(carried)), "TURN_RELAY_RETIRES_CARRIED_IDENTITY").toBe(
+        undefined,
+      );
+      expect(relay.claimRefusal(repeated(kept)), "TURN_RELAY_KEEPS_UNCARRIED_IDENTITY").toEqual({
+        reason: undefined,
+      });
+    } finally {
+      relay.stop();
+      relay.unlink();
+      upstream.stop();
     }
   });
 

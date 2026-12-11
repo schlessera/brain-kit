@@ -318,10 +318,13 @@ for (const chat of CHATS)
     expect(settled, `ROUTING_FAILURE_START_SETTLED ${chat}`).toEqual([
       { outcome: "error", reason },
     ]);
-    expect(queued[0], `ROUTING_FAILURE_QUEUED_SETTLED_WITH_FAILURE ${chat}`).toEqual({
-      outcome: "error",
-      reason,
-    });
+    // #5612 item 65: the whole array, so a settlement repeated or reordered fails here. The failure settles the work
+    // first; its queue lease then settles it once more on leaving the queue, a repeat `HostWork` treats as a no-op
+    // (`leaseFor`, `packages/ui-server/src/ws/run-session.ts`).
+    expect(queued, `ROUTING_FAILURE_QUEUED_SETTLED_WITH_FAILURE ${chat}`).toEqual([
+      { outcome: "error", reason },
+      { outcome: "cancelled", reason: "Removed from the session queue before it ran" },
+    ]);
   });
 
 // #5612 item 51: a live conversation's request whose chat message fails before any turn settles its work with the
@@ -591,6 +594,51 @@ for (const chat of CHATS)
       ]),
     );
     expect(loggedMarker(observability), `REPLAY_READ_LOG_KEEPS_NO_BACKEND_TEXT ${chat}`).toBe(
+      chat === "none",
+    );
+  });
+
+// #5612 item 65: the test above fails the first history read, so the turn records no failure and the failure record's
+// read is never reached. Here the first read succeeds and the turn fails: the read for its failure record fails, and in
+// a chat that holds Google data it is logged with its class and no text, as the boundary read after it is.
+for (const chat of CHATS)
+  test(`a turn whose failure-record history read fails, in a ${chat} chat, logs no text there`, async () => {
+    let reads = 0;
+    const { host, observability } = chatHost(chat, {
+      async startTurn(request) {
+        request.bridge.emit({
+          type: "result",
+          sessionId: SESSION,
+          numTurns: 1,
+          durationMs: 1,
+          isError: true,
+          outcome: "error",
+          failure: { errorClass: "server_error", message: "The model call failed." },
+        });
+      },
+      async getHistory() {
+        if (++reads === 1) return [];
+        throw new Error(MESSAGE);
+      },
+    });
+    await runWork(host);
+    expect(reads, `FAILURE_RECORD_READ_REACHED ${chat}`).toBe(3);
+    const logged: unknown[] = observability.logs
+      .find({ body: "turn failure could not be recorded for replay" })
+      .map((record) => ({
+        session: record.attributes["session.id"],
+        error: record.attributes.error,
+        errorClass: record.attributes["error.class"],
+      }));
+    // The failure record's read, then the boundary's: each logged once.
+    expect(logged, `FAILURE_RECORD_READ_LOG ${chat}`).toEqual(
+      Array.from({ length: 2 }, () =>
+        chat === "none"
+          ? { session: SESSION, error: MESSAGE, errorClass: undefined }
+          : { session: SESSION, error: undefined, errorClass: "Error" },
+      ),
+    );
+    expect(loggedMarker(observability), `FAILURE_RECORD_READ_KEEPS_NO_BACKEND_TEXT ${chat}`).toBe(
       chat === "none",
     );
   });

@@ -111,7 +111,7 @@ function refuse(c: Context<AppEnv>, error: Pick<GoogleError, "code" | "reason" |
  */
 export function createGoogleDetailRoutes(deps: GoogleDetailRouteDeps): Hono<AppEnv> {
   return new Hono<AppEnv>().get("/sessions/:id/google/gmail/messages/:message/body", async (c) => {
-    c.header("Cache-Control", "no-store");
+    c.header("Cache-Control", "private, no-store");
     const sessionId = c.req.param("id"),
       messageId = c.req.param("message");
     const principal = c.get("principal");

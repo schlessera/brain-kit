@@ -21,7 +21,11 @@
  * adds, and refuses only what a launch would actually bind.
  */
 import {
+  closeSync,
+  constants,
+  fstatSync,
   lstatSync,
+  openSync,
   readFileSync,
   readlinkSync,
   realpathSync,
@@ -475,41 +479,66 @@ function boundRoot(source: string): string {
  * Such a directory is a `barrier` only on a filesystem whose kernel enforces
  * both (`kernelEnforcesPermissions`, #5589); on any other it is `unverified`:
  * the identity may or may not pass it. Nothing (`undefined`) when no
- * directory denies it.
+ * directory denies it. `found`, given, is told which directory the search
+ * answers `barrier` at (#5612 item 66), and the device and inode `lstat(2)`
+ * read of each directory from the root down to it, that one included, the
+ * reads the search judged them by (#5612 G1 review F1): none when one of
+ * them could not be read as a directory, since nothing then pins the path.
  */
 function searchBarrier(
   root: string,
   below: string,
   workerUid: number | undefined,
   reads: WorkerFilesystemReads,
+  found?: (directory: string, chain: readonly NodeIdentity[]) => void,
 ): "barrier" | "unverified" | undefined {
-  const serverUid = process.getuid?.(),
-    sharedGid = process.getgid?.();
   const parts = below.split("/").filter(Boolean);
   let unverified = false;
+  const chain: NodeIdentity[] = [];
+  let pinned = true;
   for (let depth = 0; depth < parts.length; depth++) {
     try {
       const path = join(root, ...parts.slice(0, depth)),
         info = lstatSync(path);
-      if (!info.isDirectory() || info.isSymbolicLink()) continue;
-      let denies: boolean;
-      if (info.uid === serverUid) {
-        const searchable = info.gid === sharedGid ? info.mode & 0o010 : info.mode & 0o001;
-        denies = !searchable && aclDenies(path, info, sharedGid, workerUid);
-      } else {
-        if (workerUid === undefined || info.uid === workerUid) continue;
-        const groupSearches = info.gid === sharedGid && info.mode & 0o010;
-        denies =
-          !groupSearches && !(info.mode & 0o001) && aclDenies(path, info, sharedGid, workerUid);
+      if (!info.isDirectory() || info.isSymbolicLink()) {
+        pinned = false;
+        continue;
       }
-      if (!denies) continue;
-      if (kernelEnforcesPermissions(path, reads)) return "barrier";
+      chain.push({ dev: info.dev, ino: info.ino });
+      if (!deniesIdentity(info, workerUid, () => accessAcl(path))) continue;
+      if (kernelEnforcesPermissions(path, reads)) {
+        found?.(path, pinned ? chain : []);
+        return "barrier";
+      }
       unverified = true;
     } catch {
       /* Unknown: proves no barrier. */
+      pinned = false;
     }
   }
   return unverified ? "unverified" : undefined;
+}
+
+/**
+ * Whether a directory, as `info` read it, denies the separate worker
+ * identity search, as `searchBarrier` judges each directory on its path: by
+ * its owner, group and mode bits, and by its access ACL (`acl`, read only
+ * where the mode bits leave the answer to it).
+ */
+function deniesIdentity(
+  info: DirectoryRead,
+  workerUid: number | undefined,
+  acl: () => AclEntry[] | null | undefined,
+): boolean {
+  const serverUid = process.getuid?.(),
+    sharedGid = process.getgid?.();
+  if (info.uid === serverUid) {
+    const searchable = info.gid === sharedGid ? info.mode & 0o010 : info.mode & 0o001;
+    return !searchable && aclDenies(acl, info, sharedGid, workerUid);
+  }
+  if (workerUid === undefined || info.uid === workerUid) return false;
+  const groupSearches = info.gid === sharedGid && info.mode & 0o010;
+  return !groupSearches && !(info.mode & 0o001) && aclDenies(acl, info, sharedGid, workerUid);
 }
 
 /**
@@ -570,7 +599,7 @@ export function rootBindAclPassage(
       if (!info.isDirectory() || info.isSymbolicLink() || info.uid !== serverUid) continue;
       const searchable = info.gid === sharedGid ? info.mode & 0o010 : info.mode & 0o001;
       // Open by its mode bits, or closed by its ACL too: the search's own answer stands for it.
-      if (searchable || aclDenies(directory, info, sharedGid, undefined)) continue;
+      if (searchable || aclDenies(() => accessAcl(directory), info, sharedGid, undefined)) continue;
       if (!kernelEnforcesPermissions(directory, reads)) return "unverified";
       passage = "credited";
     } catch {
@@ -586,7 +615,12 @@ export function rootBindAclPassage(
  * between its bind's root and the home denied the separate worker identity
  * search (`searchBarrier`, #5612 item 59): the home's registered path, the
  * bind's root as bubblewrap opened it, the home's path below that root, and
- * the verified uid the launch judged that directory against, if any.
+ * the verified uid the launch judged that directory against, if any. Also
+ * that directory, the first the search found to deny the identity, by its
+ * host path (#5612 item 66), and the `chain`: the device and inode `lstat(2)`
+ * read of each directory from the bind's root down to it, that one last
+ * (#5612 G1 review F1). The running view keeps the nodes it opened, whatever
+ * later stands at those paths on the host. An empty chain pins nothing.
  *
  * @internal First-party implementation; no compatibility guarantee.
  */
@@ -594,7 +628,15 @@ export interface HomeBarrierReliance {
   readonly home: string;
   readonly root: string;
   readonly below: string;
+  readonly barrier: string;
+  readonly chain: readonly NodeIdentity[];
   readonly workerUid?: number;
+}
+
+/** A node by its device and inode, as `lstat(2)` reads them. */
+interface NodeIdentity {
+  readonly dev: number;
+  readonly ino: number;
 }
 
 /** The live views' reliances. One set per process, whichever copy of this package a caller loaded. */
@@ -636,17 +678,128 @@ export function holdLiveViewBarriers(reliances: readonly HomeBarrierReliance[]):
  * `packages/ui-server/src/google/home.ts`). `reads` reads a directory's
  * filesystem, the host's own unless a test declares another.
  *
+ * A running view keeps the nodes its bind opened (#5612 item 66), so the
+ * view's own directories are judged, and only down to the one it relied on:
+ * each directory from the bind's root down to it must be the node the launch
+ * read there, its device and inode unchanged, and what each denies is judged
+ * from that same read (#5612 G1 review F1). The walk opens each one inside
+ * the one above it, never following a link (`readChainDirectories`). A
+ * directory put in place of one of them or mounted over it, one reached
+ * through a link, or none at all, cannot be shown to be what the view sees,
+ * and neither can a directory below the recorded one that the launch never
+ * judged: each answers lapsed, until the view ends or the directories it
+ * relied on keep the identity out again at those places.
+ *
  * @internal First-party implementation; no compatibility guarantee.
  */
 export function liveViewBarrierLapsed(home: string, reads: WorkerFilesystemReads = {}): boolean {
   for (const view of liveViews)
     for (const reliance of view)
-      if (
-        reliance.home === home &&
-        searchBarrier(reliance.root, reliance.below, reliance.workerUid, reads) !== "barrier"
-      )
-        return true;
+      if (reliance.home === home && !relianceHolds(reliance, reads)) return true;
   return false;
+}
+
+/**
+ * Whether the directories a live view relied on still keep the separate
+ * worker identity out (#5612 item 66, G1 review F1): each one from the
+ * view's bind root down to the recorded directory, and no further, is the
+ * node the launch read there, and one of them, judged from that same read,
+ * denies the identity search on a filesystem whose kernel enforces it.
+ */
+function relianceHolds(reliance: HomeBarrierReliance, reads: WorkerFilesystemReads): boolean {
+  const { chain } = reliance;
+  const names = reliance.below.split("/").filter(Boolean);
+  // The chain ends at a directory above the home; one that pins nothing shows nothing.
+  if (!chain.length || chain.length > names.length) return false;
+  const walked = readChainDirectories(reliance.root, names.slice(0, chain.length - 1), reads);
+  // A directory that no longer resolves, or cannot be read: nothing shows it is the view's.
+  if (!walked) return false;
+  let barrier = false;
+  for (const [depth, { path, info, acl }] of walked.entries()) {
+    const recorded = chain[depth]!;
+    if (
+      (info.mode & constants.S_IFMT) !== constants.S_IFDIR ||
+      Number(info.dev) !== recorded.dev ||
+      Number(info.ino) !== recorded.ino
+    )
+      return false;
+    barrier ||=
+      deniesIdentity(info, reliance.workerUid, () => acl) && kernelEnforcesPermissions(path, reads);
+  }
+  return barrier;
+}
+
+/** What one read of a directory shows of it: its identity, type, owner and mode bits. */
+type DirectoryRead = {
+  readonly dev: number | bigint;
+  readonly ino: number | bigint;
+  readonly mode: number;
+  readonly uid: number;
+  readonly gid: number;
+};
+
+/** `O_PATH` (Linux): a descriptor that names a node without opening it, so its own permission bits never apply. */
+const O_PATH = 0o10000000;
+
+/**
+ * Each directory from `root` down through `names`, by its host path, with
+ * what one read of it showed (#5612 G1 review F1): its identity, type, owner
+ * and mode bits, and its access ACL where those bits leave the answer to it
+ * (`aclDenies`; `undefined`, unread, elsewhere). Each is opened as an `O_PATH`
+ * descriptor inside the one read before it, through that descriptor's own
+ * `/proc/self/fd` entry, never following a link at its own name, crossing
+ * into whatever is mounted there; `fstat(2)` and the ACL read both go
+ * through that descriptor. So every read is of the node the walk reached,
+ * whatever a host actor puts at a path between two reads, and the root
+ * itself is the node at the bind's root path when the walk opens it.
+ * Nothing (`undefined`) when one cannot be opened or read. A declared
+ * `lstat` reads each one by its host path instead, its ACL by that path too.
+ */
+function readChainDirectories(
+  root: string,
+  names: readonly string[],
+  reads: WorkerFilesystemReads,
+): { path: string; info: DirectoryRead; acl: AclEntry[] | null | undefined }[] | undefined {
+  const paths = [root];
+  for (const name of names) paths.push(join(paths.at(-1)!, name));
+  const groupBit = (info: DirectoryRead) => Boolean(info.mode & 0o010);
+  const { lstat } = reads;
+  if (lstat) {
+    try {
+      return paths.map((path) => {
+        const info = lstat(path);
+        return { path, info, acl: groupBit(info) ? accessAcl(path) : undefined };
+      });
+    } catch {
+      return undefined;
+    }
+  }
+  if (process.platform !== "linux") return undefined;
+  const opened: number[] = [];
+  try {
+    return paths.map((path, depth) => {
+      const fd = openSync(
+        depth ? `/proc/self/fd/${opened.at(-1)}/${names[depth - 1]}` : path,
+        O_PATH | constants.O_NOFOLLOW | constants.O_DIRECTORY,
+      );
+      opened.push(fd);
+      const info = fstatSync(fd);
+      return {
+        path,
+        info,
+        acl: groupBit(info) ? accessAcl(`/proc/self/fd/${fd}`, { follow: true }) : undefined,
+      };
+    });
+  } catch {
+    return undefined;
+  } finally {
+    for (const fd of opened)
+      try {
+        closeSync(fd);
+      } catch {
+        /* Already closed. */
+      }
+  }
 }
 
 /**
@@ -663,6 +816,14 @@ export interface WorkerFilesystemReads {
   readonly statfs?: (path: string) => { readonly type: number | bigint };
   readonly stat?: (path: string) => { readonly dev: number | bigint };
   readonly mountinfo?: () => string;
+  /**
+   * As `lstat(2)`: what now stands at the place of each directory from a
+   * live view's bind root down to the one it relied on, judged against the
+   * nodes its launch recorded, and judged by this read alone for what it
+   * denies (#5612 item 66, G1 review F1). Without it the host's own walk
+   * reads each one through a descriptor (`readChainDirectories`).
+   */
+  readonly lstat?: (path: string) => DirectoryRead;
 }
 
 /**
@@ -856,16 +1017,17 @@ function zfsAclTypeCredited(options: readonly string[]): boolean {
  * entry grants search: that bit is the ACL's mask. With it, the bit may be a
  * mask standing for a named user's or group's grant, so the ACL itself
  * decides; a directory without one keeps its mode bits' answer, and one
- * whose ACL cannot be read proves nothing.
+ * whose ACL cannot be read proves nothing. `read` reads that directory's
+ * ACL, from the node `info` was read from.
  */
 function aclDenies(
-  path: string,
-  info: Stats,
+  read: () => AclEntry[] | null | undefined,
+  info: { readonly mode: number; readonly gid: number },
   sharedGid: number | undefined,
   workerUid: number | undefined,
 ): boolean {
   if (!(info.mode & 0o010)) return true;
-  const acl = accessAcl(path);
+  const acl = read();
   return (
     acl === null || (acl !== undefined && aclDeniesSearch(acl, info.gid, sharedGid, workerUid))
   );
@@ -922,15 +1084,17 @@ function aclDeniesSearch(
 const NO_ACL = new Set([61, 95]);
 /** Room for every entry a filesystem keeps in one attribute block. */
 const ACL_BYTES = 4096;
-let readAcl: ((path: string) => AclEntry[] | null | undefined) | undefined;
+let readAcl: ((path: string, follow: boolean) => AclEntry[] | null | undefined) | undefined;
 
 /**
  * The access ACL `path` itself carries (a link is not followed), entry by
  * entry: `null` when it carries none beyond its mode bits, `undefined` when
- * it cannot be read, so nothing is known. Node consumers import the package
- * without evaluating `bun:ffi`; there nothing is known of any ACL.
+ * it cannot be read, so nothing is known. With `follow`, the ACL of the node
+ * `path` leads to: for a descriptor's own `/proc/self/fd` entry, the node
+ * that descriptor holds (#5612 G1 review F1). Node consumers import the
+ * package without evaluating `bun:ffi`; there nothing is known of any ACL.
  */
-function accessAcl(path: string): AclEntry[] | null | undefined {
+function accessAcl(path: string, { follow = false } = {}): AclEntry[] | null | undefined {
   if (!readAcl) {
     readAcl = () => undefined;
     if (process.platform === "linux" && process.versions.bun) {
@@ -940,13 +1104,19 @@ function accessAcl(path: string): AclEntry[] | null | undefined {
         ) as typeof import("bun:ffi");
         const api = dlopen("libc.so.6", {
           lgetxattr: { args: ["ptr", "ptr", "ptr", "u64"], returns: "i64" },
+          getxattr: { args: ["ptr", "ptr", "ptr", "u64"], returns: "i64" },
           __errno_location: { args: [], returns: "ptr" },
         });
         const name = Buffer.from("system.posix_acl_access\0");
-        readAcl = (file) => {
+        readAcl = (file, through) => {
           const value = Buffer.alloc(ACL_BYTES);
           const size = Number(
-            api.symbols.lgetxattr(ptr(Buffer.from(`${file}\0`)), ptr(name), ptr(value), ACL_BYTES),
+            (through ? api.symbols.getxattr : api.symbols.lgetxattr)(
+              ptr(Buffer.from(`${file}\0`)),
+              ptr(name),
+              ptr(value),
+              ACL_BYTES,
+            ),
           );
           if (size < 0)
             return NO_ACL.has(read.i32(api.symbols.__errno_location()!, 0)) ? null : undefined;
@@ -963,7 +1133,7 @@ function accessAcl(path: string): AclEntry[] | null | undefined {
       }
     }
   }
-  return readAcl(path);
+  return readAcl(path, follow);
 }
 
 /**
@@ -1023,7 +1193,8 @@ function accessAcl(path: string): AclEntry[] | null | undefined {
  * `roles` names a bind by the source the caller knows it as, for a refusal
  * no setting explains. `barriers`, given, receives each home the plan leaves
  * unmasked behind such a directory, with what that directory was judged by
- * (#5612 item 59): the launcher holds them while the view is live
+ * and the nodes from the bind's root down to it (#5612 items 59, 66, G1
+ * review F1): the launcher holds them while the view is live
  * (`holdLiveViewBarriers`), since a view keeps the mounts it was built with.
  */
 export function privateHomeMasks(
@@ -1106,13 +1277,17 @@ export function privateHomeMasks(
         )
           continue;
         if (options.separateIdentity) {
-          const behind = searchBarrier(root, below, options.workerUid, options);
-          if (behind === "barrier") {
-            // No mask: the view relies on that directory for as long as it lives (#5612 item 59).
+          const found: { at?: { barrier: string; chain: readonly NodeIdentity[] } } = {};
+          const behind = searchBarrier(root, below, options.workerUid, options, (path, chain) => {
+            found.at = { barrier: path, chain: [...chain] };
+          });
+          if (behind === "barrier" && found.at) {
+            // No mask: the view relies on that directory, and on the nodes found from the bind's root down to it, for as long as it lives (#5612 items 59, 66, G1 review F1).
             options.barriers?.push({
               home: home.path,
               root,
               below,
+              ...found.at,
               ...(options.workerUid === undefined ? {} : { workerUid: options.workerUid }),
             });
             continue;

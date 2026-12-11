@@ -599,10 +599,13 @@ since #5612 item 59, `home_barrier_lapsed`: a worker view still running was
 built while a directory on the home's path kept the separate worker identity
 out, so it lays no mask over the home, and that directory no longer does (the
 launcher's own search from that view's bind root, against the uid that launch
-judged it by, no longer finds a credited barrier: `liveViewBarrierLapsed`,
-same file); the check refuses where it would otherwise pass, until every such
-view has ended or its directory keeps the identity out again, and no running
-worker is stopped for it),
+judged it by, stops at the directory that view relied on and no longer finds a
+credited barrier there or above it, or, since #5612 item 66, one of the
+directories from that root down to it is no longer the node its launch
+recorded at that place, each compared by its device and inode:
+`liveViewBarrierLapsed`, same file); the check refuses where it would
+otherwise pass, until every such view has ended or its directory keeps the
+identity out again, and no running worker is stopped for it),
 `revocation` the `{ cause, at, kept }` of a definite revocation, or `null`, and
 `disconnect` the owner's disconnect kept in the Google home, `{ phase, cause,
 at }`, or `null`, as `brain google status` reports them
@@ -1975,9 +1978,14 @@ arguments are additive and optional; callers that omit them retain the global
 view. Independent inputs, cards, human decisions and
 authority or trust changes still invalidate the pending approval. These host
 exclusions never remove occurrences from safety history or effective taint.
-Inference refusal wire messages retain their existing fixed text (including
-`Inference network admission refused`); the specific cause stays in the host's
-`denialReason`, preserving runtime classification and stored-history readers.
+Inference refusal wire messages keep their fixed text (including
+`Inference network admission refused`) as a prefix; the specific cause stays in
+the host's `denialReason`. Since #5612 (item 63) each message is that fixed
+text followed by ` (brain-refusal-<32 lowercase hex digits>)`, the refusal's
+opaque identity, which names no cause: a reader that matched the whole
+message must match its prefix. Brain-kit's own runtime classification and
+stored-history readers read every refusal message with or without the
+identity.
 
 Egress audit records add optional `failureReason` with the stored terminal
 category: `budget`, `safety_changed`, `policy_denied`, `unavailable` or
@@ -2007,6 +2015,17 @@ line and framing; Fetch relays meter all unfiltered header pairs exposed by
 Fetch with a runtime framing allowance. The bound is not an exact TLS/wire-byte
 measurement and does not reconstruct formatting that Fetch does not expose.
 
+<a id="google-routes-are-private-5604"></a>
+
+## Google routes are private (additive, #5604)
+
+Every answer under `/api/google/` and `/api/sessions/:id/google/` carries
+`Cache-Control: private, no-store`, a refusal the app gives before any route
+runs included: the origin policy's 403 to another site's request and the
+authentication guard's refusal (401, or 403 on a `tailscale` host), and the
+503 a host gives while it shuts down. Each Google route sets the header on its
+own answers too. The sections below name their
+routes' own refusals.
 
 ## Google read grants (additive, #4207)
 
@@ -2014,7 +2033,9 @@ Both routes are internal UI transport for the chat's read-grant list (#5215):
 the [HTTP inventory](../http-api.md) classes them `I`, so their raw paths and
 payloads carry no compatibility guarantee, while the authority rules below are
 security properties. Both require the current Google owner and ownership of the session.
-They return `Cache-Control: private, no-store`; missing authentication is 401,
+Every answer is `Cache-Control: private, no-store`, the app's refusals before
+the route included ([Google routes are private](#google-routes-are-private-5604));
+missing authentication is 401,
 non-owner is 403, unavailable or unowned session is 404, and a storage failure
 is a scoped 503. They never create authority.
 
@@ -2062,8 +2083,10 @@ Both routes are internal UI transport for the turn journal's Undo: the
 [HTTP inventory](../http-api.md#gmail-undo-internal-4217) classes them `I`, so
 their raw paths and payloads carry no compatibility guarantee, while the
 authority rules below are security properties. Both require the current Google
-owner and ownership of a live chat; they return `Cache-Control: private,
-no-store`; missing authentication is 401, a non-owner 403, an unavailable or
+owner and ownership of a live chat; every answer is `Cache-Control: private,
+no-store`, the app's refusals before the route included
+([Google routes are private](#google-routes-are-private-5604)); missing
+authentication is 401, a non-owner 403, an unavailable or
 unowned chat 404, and a host without Gmail write state or a storage failure a
 scoped 503.
 
@@ -2170,9 +2193,11 @@ Since 0.46.0 (#5124), the owner disconnects the host's Google account through
 one server action in two steps (`createGoogleDisconnect`,
 `packages/ui-server/src/google/disconnect.ts`). Both routes require the
 current Google owner (a proxy host has none:
-[no Google owner under proxy auth](#no-google-owner-under-proxy-auth)) and
-return `Cache-Control: private, no-store`; missing
-authentication is 401, any other principal is 403, and a failure the host
+[no Google owner under proxy auth](#no-google-owner-under-proxy-auth)). Every
+answer either route gives is `Cache-Control: private, no-store`, the POST's
+415 for a body that is not JSON and the app's refusals before the route runs
+([Google routes are private](#google-routes-are-private-5604)) included.
+Missing authentication is 401, any other principal is 403, and a failure the host
 cannot place is a scoped 503 that asks for a new preview.
 
 | Method and path | Request | Response |
@@ -2374,8 +2399,10 @@ warn and confirm per combination; [wire](wire.md#google-training-warning-additiv
 The routes are internal UI transport for the Settings panel (#4218): the
 [HTTP inventory](../http-api.md) classes them `I`, so their raw paths and
 payloads carry no compatibility guarantee, while the authority rules below are
-security properties. Each requires the brain's current Google owner. They
-return `Cache-Control: private, no-store`; missing authentication is 401, any
+security properties. Each requires the brain's current Google owner. Every
+answer is `Cache-Control: private, no-store`, the app's refusals before the
+route included ([Google routes are private](#google-routes-are-private-5604));
+missing authentication is 401, any
 other principal is 403, and a storage failure is a scoped 503. HTTP creates a
 confirmation in one case only (#4218): Settings gives a voice provider's,
 because voice never shows the warning card. A model provider's confirmation
@@ -2450,7 +2477,9 @@ security properties. Each requires the brain's current Google owner: at
 entry, again after the body is read and immediately before any network work
 or write starts, and again before it answers. Every answer carries
 `Cache-Control: private, no-store`, a refusal given before the owner check
-(such as 415 for a body that is not JSON) included; missing authentication
+(such as 415 for a body that is not JSON) or before the route runs
+([Google routes are private](#google-routes-are-private-5604)) included;
+missing authentication
 is 401, any other principal is 403, and a failure is a scoped 503
 `{ error, code: "unavailable" }`. The answer types are
 `GoogleSettingsRead`, `GoogleEndpointCheckRead` and

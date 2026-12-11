@@ -344,7 +344,7 @@ for (const path of paths)
                     : "Inference upstream unreachable";
           expect(JSON.parse(result!.body).error).toMatchObject({
             type: "brain_inference_refused",
-            message: detail,
+            message: `${detail} (${inference.at(-1)?.refusal})`,
           });
           expect(JSON.parse(result!.body).error.reason).toBeUndefined();
           expect(inference.at(-1)).toMatchObject({ outcome: "refused", status, reason: detail });
@@ -368,11 +368,13 @@ for (const path of paths)
             receipts.at(-1),
             "FINISH_ABORT_CANNOT_RECLASSIFY_THE_PROVIDER_RECEIPT",
           ).toMatchObject({ outcome, status: streaming || path === "Files response" ? 200 : 0 });
-        else
-          expect(inference.at(-1)).toMatchObject({
-            outcome: streaming ? "forwarded" : "refused",
-            status: streaming ? 200 : status,
-          });
+        else if (streaming)
+          // A stream that fails after its headers is reported after it was forwarded (#5612 item 63).
+          expect(inference.slice(-2), "STREAM_FAILURE_REPORTED_AFTER_FORWARDED").toMatchObject([
+            { outcome: "forwarded", status: 200 },
+            { outcome: "failed", status: 200 },
+          ]);
+        else expect(inference.at(-1)).toMatchObject({ outcome: "refused", status });
         expect(audits.at(-1)?.dispatched, "FETCH_START_IS_THE_DISPATCH_FACT").toBe(
           !path.startsWith("credentials") ||
             (path === "credentials return" && cause === "upstream"),

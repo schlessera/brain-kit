@@ -542,6 +542,8 @@ export async function preparePiHostInference(options: {
   received?: Parameters<typeof startInferenceRelay>[0]["received"];
   /** Every request the relay forwards or refuses (#5612 item 25), with the host's cause of a refusal. */
   observe?: Parameters<typeof startInferenceRelay>[0]["observe"];
+  /** Every request the relay sends, before it leaves (#5612 F1 review F1): it retires the refusal identities it carries. */
+  forwarding?: Parameters<typeof startInferenceRelay>[0]["forwarding"];
 }): Promise<PiHostInference> {
   const { provider, agentDir } = options;
   const brain = realpathSync(options.brainPath);
@@ -651,6 +653,7 @@ export async function preparePiHostInference(options: {
       egress: options.egress,
       received: options.received,
       ...(options.observe ? { observe: options.observe } : {}),
+      ...(options.forwarding ? { forwarding: options.forwarding } : {}),
       publicHeader: publicHeaders(configured),
       ...(options.recipientOrigin !== undefined
         ? { recipientOrigin: options.recipientOrigin }

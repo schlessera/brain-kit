@@ -1019,11 +1019,12 @@ for (const kind of ["inference", "provider"] as const) {
         expect(result.status, "FAILED_BINDING_NEVER_DISPATCHES").toBe(
           mode === "cancelled" ? 499 : mode === "authority-revoked" ? 403 : 503,
         );
+        // The relay's fixed text, followed by the refusal's identity since #5612 item 63.
         if (kind === "inference")
-          expect(JSON.parse(result.body).error.message).toBe(
+          expect(JSON.parse(result.body).error.message).toMatch(
             mode === "cancelled"
-              ? "Inference request cancelled"
-              : "Inference network admission refused",
+              ? /^Inference request cancelled \(brain-refusal-[0-9a-f]{32}\)$/
+              : /^Inference network admission refused \(brain-refusal-[0-9a-f]{32}\)$/,
           );
         else
           expect(result.body).toContain(
@@ -1063,7 +1064,9 @@ for (const kind of ["inference", "provider"] as const) {
       const result = await f.send();
       expect(result.status).toBe(403);
       if (kind === "inference")
-        expect(JSON.parse(result.body).error.message).toBe("Inference network admission refused");
+        expect(JSON.parse(result.body).error.message).toMatch(
+          /^Inference network admission refused \(brain-refusal-[0-9a-f]{32}\)$/,
+        );
       else expect(result.body).toContain("safety");
       expect(f.requests(), "INDEPENDENT_PENDING_INPUT_NEVER_REACHES_PROVIDER").toBe(0);
       expect(f.reads.some((value) => !value.recordingAvailable)).toBe(true);

@@ -2751,6 +2751,40 @@ export function* launchAgentWorkerSteps(input: WorkerLaunch): WorkerSteps<Launch
   let identityClosing: Promise<void> | undefined;
   const identityReleasable = () =>
     identityBroker !== undefined && identityFinished && identityReferences === 0;
+  /**
+   * Whether the worker's end is confirmed, and whether its exit, refused
+   * before it was, left the launch's inputs for the close that confirms it to
+   * release (#5612 item 71): any confirming close, or only the retryable close
+   * an unheld exit's refusal brings. Either awaits their release itself and
+   * stays refused while it refuses (#5612 G1 review F2). The release runs
+   * once at a time; a refused one is tried again by the next request.
+   */
+  let endConfirmed = false,
+    inputsAwaitEnd: "any_close" | "its_close" | undefined;
+  let inputsReleasing: Promise<void> | undefined;
+  const releaseInputsAtEnd = (): Promise<void> =>
+    (inputsReleasing ??= releaseLaunchInputs().catch((failure: unknown) => {
+      inputsReleasing = undefined;
+      throw failure;
+    }));
+  /**
+   * The worker's end is confirmed: its view is gone, so what it relied on is
+   * released (#5612 E2 F2). The inputs a refused exit kept for it go with the
+   * close that confirmed it (`inputsAfterEnd`, #5612 item 71).
+   */
+  const confirmEnd = () => {
+    endConfirmed = true;
+    releaseBarriers?.();
+  };
+  /**
+   * For a handle's close, once the worker's end is confirmed: the release of
+   * the inputs its refused exit kept (#5612 item 71). An awaited close
+   * refuses while it refuses (#5612 G1 review F2), so the handle is not
+   * released for good and a later close of it, as a turn's cleanup
+   * reconciler retries one, repeats the release.
+   */
+  const inputsAfterEnd = (): Promise<void> =>
+    endConfirmed && inputsAwaitEnd === "any_close" ? releaseInputsAtEnd() : Promise.resolve();
   function* closeIdentitySteps(): WorkerSteps<void> {
     try {
       yield* identityBroker!.closeSteps();
@@ -2762,7 +2796,7 @@ export function* launchAgentWorkerSteps(input: WorkerLaunch): WorkerSteps<Launch
     for (const reader of identityReaders) reader.confirmCleanup();
     // The supervisor terminated the worker and confirmed its cleanup: its view
     // is gone, whichever close confirmed it, a retry included (#5612 E2 F2).
-    releaseBarriers?.();
+    confirmEnd();
   }
   const releaseIdentity = () => {
     if (!identityReleasable()) return;
@@ -2926,10 +2960,15 @@ export function* launchAgentWorkerSteps(input: WorkerLaunch): WorkerSteps<Launch
         sync: () => {
           drop();
           releaseIdentity();
+          // A synchronous close cannot wait for the inputs' release: it sets it off.
+          void inputsAfterEnd().catch(() => {
+            /* Only an awaited close can refuse with it and be retried. */
+          });
         },
-        async: () => {
+        async: async () => {
           drop();
-          return releaseIdentityAsync();
+          await releaseIdentityAsync();
+          await inputsAfterEnd();
         },
       });
       identityHandles.push(handle);
@@ -3008,8 +3047,7 @@ export function* launchAgentWorkerSteps(input: WorkerLaunch): WorkerSteps<Launch
       }
       return { hits, fatal };
     };
-    const spawned = child,
-      heldBarriers = releaseBarriers;
+    const spawned = child;
     // A separate-UID worker's exit settles once its broker is closed, when no
     // handle holds it, and never waits for a held handle: a backend releases
     // its handles only after the exit. A failed supervision is terminated
@@ -3033,12 +3071,7 @@ export function* launchAgentWorkerSteps(input: WorkerLaunch): WorkerSteps<Launch
         ).catch(async (error: unknown) => {
           // The worker exited and only its broker's close was refused.
           if (exitReleaseRefused) throw error;
-          return settleFailedSupervision(
-            identityBroker!,
-            releaseIdentityAsync,
-            error,
-            heldBarriers,
-          );
+          return settleFailedSupervision(identityBroker!, releaseIdentityAsync, error, confirmEnd);
         })
       : spawned.exited;
     // Released only once the worker's end is confirmed (#5612 E2 F1): its exit,
@@ -3046,7 +3079,7 @@ export function* launchAgentWorkerSteps(input: WorkerLaunch): WorkerSteps<Launch
     // (above), or a broker close that confirmed its cleanup, a retry included
     // (`closeIdentitySteps`). Any other refusal keeps it, ordinary or not: a
     // worker whose end is unknown may still see through that directory.
-    void workerExit.then(heldBarriers, () => {});
+    void workerExit.then(confirmEnd, () => {});
     if (input.preparedOutput) bindPreparedWorkerOutputExit(input.preparedOutput, workerExit);
     void workerExit.then(
       () => completeMaintenanceSetup?.(),
@@ -3066,11 +3099,34 @@ export function* launchAgentWorkerSteps(input: WorkerLaunch): WorkerSteps<Launch
         }
         return code;
       },
-      async (error) => {
+      async (error: unknown) => {
         clearInterval(memoryWatch);
         // A failed supervisor/control path is never eligible for publication; the
         // worker's exit has already terminated it and closed its broker.
         cgroup?.remove();
+        if (identityBroker && !endConfirmed) {
+          // The worker's end is unknown: it may still run in the view its inputs
+          // make, so they are released only by the close that confirms its end
+          // (`confirmEnd`), as its hold and prepared native outputs are (#5612 item 71).
+          inputsAwaitEnd = identityReferences > 0 ? "any_close" : "its_close";
+          if (identityReferences > 0) throw error;
+          // No handle holds the broker, so no handle's close will retry it: the
+          // refusal brings its own retryable close, the broker's close as a
+          // handle's would run it, for the launch's owner to hand to the
+          // process's cleanup reconciler (#5612 item 70). It confirms only once
+          // the worker's end is confirmed and its inputs are released.
+          const close = async () => {
+            await releaseIdentityAsync();
+            await releaseInputsAtEnd();
+          };
+          throw Object.assign(
+            new WorkerIdentityCleanupError(
+              error instanceof Error ? error.message : String(error),
+              close,
+            ),
+            { cause: error },
+          );
+        }
         try {
           await releaseLaunchInputs();
         } catch (failure) {

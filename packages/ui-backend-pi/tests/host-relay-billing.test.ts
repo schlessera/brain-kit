@@ -172,6 +172,41 @@ async function prepareWithDir(): Promise<{ relay: PiHostInference; dir: string }
   return { relay, dir: (route as { dir: string }).dir };
 }
 
+// #5612 F1 review F1: the turn's refusal evidence sees each request the relay sends, before it is sent, so it can
+// retire a refusal identity the request carries to the provider. It never sees the credential.
+test("the prepared relay hands the turn's evidence each request it sends, without the credential", async () => {
+  agentFiles({ auth: { type: "api_key", key: KEY } });
+  const route = egress();
+  const handed: { head: string; body: string; sent: number }[] = [];
+  const relay = await preparePiHostInference({
+    provider: "anthropic",
+    modelId: MODEL,
+    agentDir,
+    brainPath: brain,
+    egress: route,
+    environment: {},
+    forwarding: (request) =>
+      handed.push({
+        head: request.head,
+        body: new TextDecoder().decode(request.body),
+        sent: seen.length,
+      }),
+  });
+  prepared.push(relay);
+  expect(await send(relay, (route as { dir: string }).dir)).toBe(200);
+  expect(handed, "PI_RELAY_HANDS_ITS_EVIDENCE_EACH_SENT_REQUEST").toEqual([
+    {
+      head: expect.stringMatching(/^POST \S*\/v1\/messages\n/),
+      body: JSON.stringify({ model: MODEL, messages: [{ role: "user", content: "Ithaca?" }] }),
+      sent: 0,
+    },
+  ]);
+  expect(handed[0]!.head, "PI_RELAY_HANDS_NO_CREDENTIAL").not.toContain(KEY);
+  expect(seen, "the request was sent with the credential").toEqual([
+    { authorization: null, apiKey: KEY },
+  ]);
+});
+
 test("a login supplied only as a header (ANTHROPIC_AUTH_TOKEN) is reported and sent as a subscription (#5573)", async () => {
   agentFiles({});
   process.env.ANTHROPIC_AUTH_TOKEN = LOGIN;
@@ -369,6 +404,10 @@ function unsettledRefusalEgress(): Parameters<typeof preparePiHostInference>[0][
   });
 }
 
+/** A failure in the relay's words that names no refusal, as a turn's failure would ask the turn's collector. */
+const RELAY_WORDS =
+  '403 {"type":"error","error":{"type":"brain_inference_refused","message":"Inference request refused"}}';
+
 // #5612 review F6: the turn's model lent to pi's web search runs on its own relay. A refusal it answers before its
 // audit line settled is logged at WARN like the turn relay's own, once per cause for the turn, by its code alone.
 test("the web model's relay logs a refusal answered with its audit line unsettled, once per cause for the turn (#5612)", async () => {
@@ -401,7 +440,10 @@ test("the web model's relay logs a refusal answered with its audit line unsettle
     expect(await sendVia(socket, lent.grant.basePath)).toBe(403);
     expect(logs.length, "PI_WEB_MODEL_UNSETTLED_ONCE_PER_TURN").toBe(1);
     // The web search's refusal is not the turn's own: it names no cause of the turn's failure.
-    expect(refusals.refusal(), "PI_WEB_MODEL_REFUSAL_NAMES_NO_TURN_CAUSE").toBeUndefined();
+    expect(
+      refusals.refusal(RELAY_WORDS),
+      "PI_WEB_MODEL_REFUSAL_NAMES_NO_TURN_CAUSE",
+    ).toBeUndefined();
   } finally {
     lent.stop();
   }
@@ -438,5 +480,5 @@ test("the turn's lent web model logs its relay's unsettled refusals through the 
         "A model request was refused (training_unconfirmed) before its audit line was recorded; the audit line may be missing.",
     },
   ]);
-  expect(refusals.refusal(), "PI_TURN_WEB_MODEL_NAMES_NO_TURN_CAUSE").toBeUndefined();
+  expect(refusals.refusal(RELAY_WORDS), "PI_TURN_WEB_MODEL_NAMES_NO_TURN_CAUSE").toBeUndefined();
 });
