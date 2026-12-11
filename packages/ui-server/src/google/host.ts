@@ -108,7 +108,16 @@
  * records one content-free audit line, unless the purge already began, when
  * the disconnect counts it instead (`purge`, #5756). The owner's undo is fenced
  * the same way: a fenced host refuses it `disconnected`, a running one is
- * aborted and waited for, and one the fence took writes no line.
+ * aborted and waited for, and one the fence took writes no line, nor, once the
+ * purge began, any release or settlement of its claim (#5604 item 20). A read
+ * answer of a call the fence took that never left is still marked withheld on
+ * its row, which a chat the owner keeps replays, but sends no frame (`noticed`,
+ * #5604 item 15). Every `google_call` line on its way is counted (`audited`),
+ * so the purge waits for those it cannot recall and the disconnect sweeps the
+ * audit store once more (#5604 item 23); and every line names its generation,
+ * this host's audit writer and the fence epoch its call was admitted in, so the
+ * audit store refuses one of a call admitted before the purge, wherever it
+ * still is (#5604 review F1).
  * The fence lifts by itself only once a connect completed after it: the first
  * call that finds the home available with a connection marker that only a
  * completed connect writes, other than the one the fence closed. A grant put
@@ -206,6 +215,7 @@ import {
   type GoogleTrainingModelRecipient,
 } from "@schlessera/brain-ui-sdk/tool-contracts";
 import type { RecipientRoutingRefusal } from "../web-tools/routing.js";
+import type { GovernanceWriterGeneration } from "../governance/writer-fence.js";
 import type { GoogleCredential } from "./credential.js";
 
 // Who a principal is to the Google tools lives apart, so the write worker's chat deletion can ask it too (#5553).
@@ -343,12 +353,21 @@ interface GoogleToolsHostOptions {
    * and calls the disconnect fence refused or took (#5124) (plan §6 step 13):
    * the governance event `google_call`, which the safety projection never
    * reads, and a second, `withheld`, line for a call whose returned result was
-   * withheld after its line was written (#5573). A Gmail write the fence took
+   * withheld after its line was written (#5573), and a `corrects: "approvals"`
+   * line for one whose read answer was withheld after it (#5604 item 11). Each
+   * line is handed its own copy of the call's approvals. A Gmail write the fence took
    * once a request of it may have reached Google records one further line,
    * `outcome_unknown/cancelled`, unless a purge counted it (#5756). Awaited, but
    * never load-bearing: a failure to record it is reported and changes no answer.
+   * `generation`: this host's audit writer and the fence epoch the line's call
+   * was admitted in (#5604 review F1). The store refuses the line once a purge
+   * raised the fence `purge` answers past that epoch.
    */
-  audit?: (scope: GoogleAuditScope, event: GoogleCallAudit) => Promise<void> | void;
+  audit?: (
+    scope: GoogleAuditScope,
+    event: GoogleCallAudit,
+    generation: GovernanceWriterGeneration,
+  ) => Promise<void> | void;
   report?: (message: string) => void;
   now?: () => number;
   /** How long a search cursor stands. Default {@link GOOGLE_CURSOR_TTL_MS}. */
@@ -422,6 +441,12 @@ export interface GoogleCallAudit {
    * (#5573).
    */
   outcome: "returned" | "refused" | "withheld";
+  /**
+   * `approvals` (#5604 item 11): this line corrects the same call's earlier line, whose view, outcome, code and
+   * reason it repeats, with its `approvals` as they ended: an answer chosen for one of the call's reads was withheld
+   * after that line was written.
+   */
+  corrects?: "approvals";
   code: GoogleError["code"] | null;
   reason: string | null;
   effect?: "read" | "reversible" | "irreversible";
@@ -514,9 +539,21 @@ export interface GoogleToolsHost {
    * read the connection marker it closed takes the purged home's as its own.
    * Answers how many Gmail writes the fence took after a request of theirs may
    * have reached Google still run (#5756): none of them records an audit line
-   * from here on, since the purge empties that store.
+   * from here on, since the purge empties that store. That count is an upper
+   * bound (#5604 item 24): such a write may later prove that its request never
+   * left. And `lines`: the `google_call` lines this host was writing as the
+   * purge began, which no fence can recall (#5604 item 23), settled or not once
+   * the drain bound passed (how many were not), or null when there were none:
+   * the disconnect empties the audit store once more after them. And `fence`
+   * (#5604 review F1): this host's audit writer and the epoch the purge began
+   * in, which the audit store's purge raises, so it refuses every line of a
+   * call admitted before then, one still on its way past the bound included.
    */
-  purge(): { unrecordedWrites: number };
+  purge(): {
+    unrecordedWrites: number;
+    lines: Promise<number> | null;
+    fence: GovernanceWriterGeneration;
+  };
 }
 
 /** A search cursor stands this long. */
@@ -616,6 +653,24 @@ function carriesIds(answer: GoogleToolResult): boolean {
   return (
     !answer.ok &&
     Object.keys(answer).some((key) => key !== "ok" && key !== "tool" && key !== "error")
+  );
+}
+
+/** The call's approval entries as they stand now: a line keeps them as they were when it was written (#5604 item 11). */
+const approvalsNow = (audit: readonly GoogleReadApprovalAudit[]): GoogleReadApprovalAudit[] =>
+  audit.map((entry) => ({ ...entry }));
+
+/**
+ * A refusal that says what may have happened at Google (#5604 item 25): a write whose outcome is unknown, such as a
+ * send's `outcome_unknown` that says the mail may have gone, or a write whose answer was withheld because its chat
+ * could not be recorded, which says it may have been made (`WRITE_UNRECORDED`, #5604 review F4). It carries no ids,
+ * and the model still needs its warning.
+ */
+function carriesOutcome(answer: GoogleToolResult): boolean {
+  return (
+    !answer.ok &&
+    (answer.error.code === "outcome_unknown" ||
+      (answer.error.code === "recording_unavailable" && answer.error.message === WRITE_UNRECORDED))
   );
 }
 
@@ -765,6 +820,16 @@ type GoogleCallContext = {
   undo?: GoogleUndoReads;
   /** The undo's read in flight (#4217): the approval answer decided for it, recorded once it is sent. */
   undoRead?: GoogleUndoRead;
+  /**
+   * The call's or display read's flight (#5604 item 15): once the fence took it, an answer chosen for one of its
+   * reads that never left is still marked withheld on its row, but sends no frame (`noticed`).
+   */
+  flight?: GoogleFlight;
+  /**
+   * Told when an answer chosen for one of the call's reads is withheld (#5604 item 11): one withheld after the
+   * call's line was written records that line's correction.
+   */
+  approvalWithheld?: () => void;
 };
 
 export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleToolsHost {
@@ -852,8 +917,14 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
   );
   // The admission fence (#5124): the calls running now, and the fence a disconnect raised.
   const flights = new Set<GoogleFlight>();
+  // The `google_call` lines on their way to the audit store (#5604 item 23): a purge waits for them and sweeps again.
+  const lines = new Set<Promise<void>>();
   let fence: GoogleFence | null = null;
   let fenceEpoch = 0;
+  // The fence epoch the last purge began in (#5604 item 20): a flight admitted before it was fenced and then purged.
+  let purgedEpoch = 0;
+  // This host as the writer of its `google_call` lines (#5604 review F1): each line names it with its call's epoch.
+  const auditWriter = randomUUID();
 
   /** A call or display read starts: it is counted before its first await, so a fence raised after this sees it. Reads nothing the caller gave. */
   function enter(): GoogleFlight {
@@ -1029,6 +1100,37 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
   }
 
   /**
+   * A read's continuation as its call sees it. An answer chosen for the read that is withheld is told whether the
+   * fence took the call, the read's own flight as its scope named it when the read began, whatever async context the
+   * withholding runs in (#5604 item 15): its item is still marked withheld on its row, which a chat the owner keeps
+   * replays, but no frame is sent. Then the call is told (#5604 item 11), once the approval has recorded the
+   * withholding in the call's audit.
+   */
+  function noticed(
+    inner: GoogleReadContinuation,
+    scope: GoogleCallContext | undefined,
+  ): GoogleReadContinuation {
+    if (!scope) return inner;
+    const flight = scope.flight;
+    return {
+      served: (answer) =>
+        inner.served({
+          check: () => answer.check(),
+          sent: () => answer.sent(),
+          withhold: (cause) => {
+            try {
+              answer.withhold(cause, !!flight && !live(flight));
+            } finally {
+              scope.approvalWithheld?.();
+            }
+          },
+        }),
+      request: (refusal) => inner.request(refusal),
+      ended: (cause) => inner.ended(cause),
+    };
+  }
+
+  /**
    * The account's client, handing every successful answer's mail to the call
    * it belongs to (#5268). Observing sends nothing, and there is one wrapper
    * per client, so the label cache that is keyed by it still holds. It is
@@ -1066,7 +1168,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         // checked again at each of its requests, after discovery, the account's semaphore and the token (#5563). Every
         // read's requests report reaching that point, so an answer chosen for it passes its turn's final admission there
         // (#5612 item 15) and is recorded as it leaves, or withheld (#5576): refused there, or failed before it.
-        const continuation = googleReadContinuation();
+        const continuation = noticed(googleReadContinuation(), scope);
         let ended: GoogleError = READ_ENDED;
         let answer: McpResult<McpValue<O>>;
         try {
@@ -1583,16 +1685,31 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
     }
   }
 
-  /** Records an audit line; never changes the answer. */
+  /**
+   * Records an audit line of `flight`'s call; never changes the answer. It is counted as on its way from its first
+   * step to its end, so a purge that begins meanwhile waits for it and sweeps the store again (#5604 item 23), and it
+   * names its generation, so the store refuses it once a purge fenced the epoch its call was admitted in (#5604
+   * review F1).
+   */
   async function audited(
+    flight: GoogleFlight,
     scope: () => GoogleAuditScope,
     event: () => GoogleCallAudit,
   ): Promise<void> {
-    // Everything, the line's own fields included, is read inside the guard.
+    const generation: GovernanceWriterGeneration = { writer: auditWriter, epoch: flight.epoch };
+    const line = (async () => {
+      // Everything, the line's own fields included, is read inside the guard.
+      try {
+        if (options.audit) await options.audit(scope(), event(), generation);
+      } catch (error) {
+        report(() => `Gmail call audit not recorded: ${shown(error)}`);
+      }
+    })();
+    lines.add(line);
     try {
-      if (options.audit) await options.audit(scope(), event());
-    } catch (error) {
-      report(() => `Gmail call audit not recorded: ${shown(error)}`);
+      await line;
+    } finally {
+      lines.delete(line);
     }
   }
 
@@ -1619,7 +1736,12 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
       try {
         const turn = fenced(given, flight);
         const approvalAudit: GoogleReadApprovalAudit[] = [];
-        const callScope: GoogleCallContext = { turn, audit: approvalAudit, seen: mailSeen() };
+        const callScope: GoogleCallContext = {
+          turn,
+          audit: approvalAudit,
+          seen: mailSeen(),
+          flight,
+        };
         // Every line of this call carries this id, so a correction is told apart from another call (#5573).
         const callId = randomUUID();
         let tool: string = GMAIL_TOOL_NAMES.search;
@@ -1680,7 +1802,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
             // Claimed before the line is awaited: a purge from here on finds it on its way, and does not count it.
             flight.accounted = "line";
             const { code, reason } = withheld.error;
-            await audited(scope, () => ({
+            await audited(flight, scope, () => ({
               callId,
               tool,
               operation: operation(),
@@ -1689,7 +1811,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
               code,
               reason,
               ...writeAudit,
-              ...(approvalAudit.length ? { approvals: approvalAudit } : {}),
+              ...(approvalAudit.length ? { approvals: approvalsNow(approvalAudit) } : {}),
             }));
           }
           return withheld;
@@ -1705,13 +1827,15 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
           return result;
         // After each await on the way to the model, the admission is checked again (#5573): a recipient that
         // changed withholds the answer. A result becomes the training refusal. A refusal that carries Gmail ids keeps
-        // its own error and drops them, whatever its reason (#5756 review F1); one that carries none becomes the
-        // training refusal, unless it already refuses for that reason.
+        // its own error and drops them, whatever its reason (#5756 review F1); one that says what may have happened
+        // at Google keeps its own error too (#5604 item 25), since it holds nothing to withhold; any other becomes
+        // the training refusal, unless it already refuses for that reason.
         const released = (answer: GoogleToolResult): GoogleToolResult => {
           const late = callScope.training?.recheck("release");
           if (!late) return answer;
           if (answer.ok) return refusal(answer.tool, late);
           if (carriesIds(answer)) return refusal(answer.tool, answer.error);
+          if (carriesOutcome(answer)) return answer;
           return answer.error.reason !== late.reason ? refusal(answer.tool, late) : answer;
         };
         // The note rule's record of what the result returned (#5126 review F5): committed only for a result still
@@ -1759,21 +1883,54 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
           }
         }
         const answer = released(result);
-        if (answer !== result) await takeBack("a changed training recipient");
+        if (answer !== result) {
+          await takeBack("a changed training recipient");
+          // Fenced while the record was taken back (#5604 review F2): the purge may have begun, so no line starts.
+          if (!live(flight)) return await disconnected();
+        }
+        // The line as it was written (#5604 item 11): an answer chosen for one of the call's reads that is withheld
+        // after it, such as a pre-read its write factory did not await, records the line's correction, the same call's
+        // id with its approvals as they ended. Not once the fence took the call: the purge may have emptied the store.
+        let lined: Pick<
+          GoogleCallAudit,
+          "callId" | "tool" | "operation" | "view" | "outcome" | "code" | "reason"
+        > | null = null;
+        callScope.approvalWithheld = () => {
+          const line = lined;
+          if (!line || !live(flight)) return;
+          void audited(flight, scope, () => ({
+            ...line,
+            corrects: "approvals",
+            approvals: approvalsNow(approvalAudit),
+          }));
+        };
         // A write's own fields follow, its engine's call id included (#4211).
-        await audited(scope, () => ({
-          callId,
-          tool,
-          operation: operation(),
-          view: answer.ok && "view" in answer.result ? answer.result.view : null,
-          outcome: answer.ok ? "returned" : "refused",
-          code: answer.ok ? null : answer.error.code,
-          reason: answer.ok ? null : answer.error.reason,
-          ...writeAudit,
-          ...(approvalAudit.length ? { approvals: approvalAudit } : {}),
-          ...(callScope.omitted ? { omitted: callScope.omitted } : {}),
-          ...(!answer.ok && callScope.cause ? { cause: callScope.cause } : {}),
-        }));
+        await audited(flight, scope, () => {
+          const event: GoogleCallAudit = {
+            callId,
+            tool,
+            operation: operation(),
+            view: answer.ok && "view" in answer.result ? answer.result.view : null,
+            outcome: answer.ok ? "returned" : "refused",
+            code: answer.ok ? null : answer.error.code,
+            reason: answer.ok ? null : answer.error.reason,
+            ...writeAudit,
+            ...(approvalAudit.length ? { approvals: approvalsNow(approvalAudit) } : {}),
+            ...(callScope.omitted ? { omitted: callScope.omitted } : {}),
+            ...(!answer.ok && callScope.cause ? { cause: callScope.cause } : {}),
+          };
+          const { view, outcome, code, reason } = event;
+          lined = {
+            callId: event.callId,
+            tool: event.tool,
+            operation: event.operation,
+            view,
+            outcome,
+            code,
+            reason,
+          };
+          return event;
+        });
         // Fenced while the line was written (#5573 review F5): the fence wins over every other answer, a training
         // refusal included, and no correction follows, since the purge may already have emptied the store.
         if (!live(flight)) {
@@ -1788,9 +1945,11 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         const final = released(answer);
         if (final !== answer) {
           await takeBack("a changed training recipient");
+          // Fenced while the record was taken back (#5604 review F2): the purge may have begun, so no correction starts.
+          if (!live(flight)) return await disconnected();
           if (!final.ok && answer.ok) {
             const { code, reason } = final.error;
-            await audited(scope, () => ({
+            await audited(flight, scope, () => ({
               callId,
               tool,
               operation: operation(),
@@ -1835,12 +1994,13 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
               }
             : undefined;
         const result = await approvalScope.run(
-          { audit: approvalAudit, ...(turn ? { turn } : {}) },
+          { audit: approvalAudit, flight, ...(turn ? { turn } : {}) },
           () => body(principalId, policy, messageId, approvalAudit, flight.controller.signal),
         );
         // Fenced while it ran: the body is withheld, and no audit line is kept.
         if (!live(flight)) return { ok: false, error: DISCONNECTED };
         await audited(
+          flight,
           () => ({ turnId: null, sessionId, actor: "user" }),
           () => ({
             callId: randomUUID(),
@@ -1913,19 +2073,31 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
       cursors.clear();
       cursorBindings.clear();
       reportedGeneration = undefined;
+      purgedEpoch = fenceEpoch;
       // A fence that could not read the marker it closed takes the purged home's: any later completed connect's differs from it.
       if (fence?.ready && fence.closed === null && fence.home)
         fence.closed = readGoogleGeneration(fence.home);
       // From here the stores are emptied: a write the fence took that may have reached Google and still runs records
       // no line when it ends, which would outlive the purge, and the disconnect's answer counts it instead (#5756),
       // unless its line is already on its way (#5756 review F2).
+      // A count, not a proof: such a write may still find that its request never left (#5604 item 24).
       let unrecordedWrites = 0;
       for (const flight of flights)
         if (flight.reached && flight.epoch < fenceEpoch && !flight.accounted) {
           flight.accounted = "count";
           unrecordedWrites++;
         }
-      return { unrecordedWrites };
+      // A line already on its way cannot be recalled (#5604 item 23): the disconnect waits for each, within the drain
+      // bound, and then empties the audit store once more. No line starts from here: every one checks the fence first.
+      const writing = [...lines];
+      return {
+        unrecordedWrites,
+        lines: writing.length
+          ? settledWithin(writing, options.fenceDrainMs ?? GOOGLE_FENCE_DRAIN_MS)
+          : null,
+        // The audit store refuses every line of a call admitted before this purge's epoch (#5604 review F1).
+        fence: { writer: auditWriter, epoch: purgedEpoch },
+      };
     },
 
     ...(undo
@@ -1951,6 +2123,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
                 let result: GoogleUndoResult;
                 try {
                   // The fence's signal ends every read, write and wait of the undo.
+                  // Once the purge began after the fence took it, the undo writes nothing more to its claim (#5604 item 20).
                   result = await approvalScope.run({ audit: approvalAudit, undo: reads }, () =>
                     undo.undo(
                       principalId,
@@ -1959,6 +2132,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
                       audit,
                       reads,
                       flight.controller.signal,
+                      () => flight.epoch < purgedEpoch,
                     ),
                   );
                 } catch (error) {
@@ -1978,6 +2152,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
                 // may already have emptied the store.
                 if (!live(flight)) return answer;
                 await audited(
+                  flight,
                   () => ({ turnId: null, sessionId, actor: "user" }),
                   () => ({
                     tool: GOOGLE_UNDO_ROUTE,
@@ -2094,6 +2269,24 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
       };
     }
   }
+}
+
+/** Waits for every one of `pending` to settle, or for `bound` to pass; answers how many had not settled. */
+async function settledWithin(pending: Promise<void>[], bound: number): Promise<number> {
+  let open = pending.length,
+    timer: ReturnType<typeof setTimeout> | undefined;
+  const all = Promise.all(pending.map((line) => line.finally(() => open--)));
+  try {
+    await Promise.race([
+      all,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, bound);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+  return open;
 }
 
 /** The audit line's `tool` for the owner's display route, which is no model tool. */

@@ -75,6 +75,7 @@ import {
 } from "./events.js";
 import { recordTurnRoadblocks, type RoadblockAttribution, type TurnTrace } from "./roadblocks.js";
 import { sessionTaint, type SessionTaint } from "./session-taint.js";
+import { writerFenced, type GovernanceWriterGeneration } from "./writer-fence.js";
 
 export const url = import.meta.url;
 
@@ -127,7 +128,13 @@ export function setup(db: Database) {
       pending: boolean,
       failed: boolean = false,
     ) => commitSafetyReview(db, id, body, actor, pending, failed),
-    record: (row: GovernanceEventRow) => {
+    // A row whose writer's generation a purge fenced is refused here, in the procedure that would insert it (#5604
+    // review F1): it is dropped, never written behind the purge.
+    record: (
+      row: GovernanceEventRow,
+      generation?: GovernanceWriterGeneration,
+    ): { id: number; recorded: boolean } => {
+      if (generation && writerFenced(db, generation)) return { id: 0, recorded: false };
       try {
         return insertGovernanceEvent(db, row);
       } catch (error) {
@@ -301,11 +308,13 @@ export interface GovernanceWrites {
    * did; the returned promise settles once the row commits, or with the
    * database failure. `discharge`: on a tool result's last record, the
    * obligation of the call it completes, discharged in the same transaction;
-   * `discharged` confirms that it was (#3812).
+   * `discharged` confirms that it was (#3812). `generation`: the writer and
+   * the fence epoch the row's work was admitted in (#5604 review F1), for a
+   * row other than a taint's: a row a purge fenced settles unrecorded.
    */
   record(
     input: GovernanceEventInput,
-    options?: { discharge?: string },
+    options?: { discharge?: string; generation?: GovernanceWriterGeneration },
   ): Promise<{ id: number; recorded: boolean; discharged?: boolean }>;
   /** Stores every distinct occurrence; only the exact host key deduplicates. Historical internal method name. */
   /** `beforeDelivery`: a tool's input, recorded before the tool runs, which
@@ -601,10 +610,15 @@ export function createGovernanceWrites(db: Database, writer?: SqliteWriter): Gov
   };
   const record = (
     input: GovernanceEventInput,
-    options: { beforeDelivery?: boolean; discharge?: string } = {},
+    options: {
+      beforeDelivery?: boolean;
+      discharge?: string;
+      generation?: GovernanceWriterGeneration;
+    } = {},
   ): Promise<{ id: number; recorded: boolean; discharged?: boolean }> => {
     const row = governanceEventRow(input);
-    if (input.kind !== "taint" && input.kind !== "taint_exposure") return call("record", row);
+    if (input.kind !== "taint" && input.kind !== "taint_exposure")
+      return options.generation ? call("record", row, options.generation) : call("record", row);
     const restricted = covered(row.turnId);
     // A stopped producer stays stopped: its chat, or the brain, holds the failure.
     if (

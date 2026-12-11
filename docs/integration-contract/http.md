@@ -2168,8 +2168,12 @@ Otherwise confirm, in order:
    content-free `google_call` line, unless the purge (step 4) already began,
    when the answer's `unrecordedWrites` counts it instead. An owner's
    [undo](#gmail-undo-additive-4217) is cancelled and waited for in the same
-   way. Confirm waits for those calls to end (at most 30
-   seconds). In the same step it keeps the disconnect in the Google home
+   way, so its release or settlement of the inverse it claimed lands before
+   the purge; one still running once the purge began (#5604) writes neither,
+   now or on a retry, and leaves its claim to the purge (host start settles a
+   claim the purge did not remove: offered again if the undo never reached its
+   request, `unknown` if it may have). Confirm waits for those calls to end
+   (at most 30 seconds). In the same step it keeps the disconnect in the Google home
    (`disconnect.json`, content-free, #5571): from then on, a restart included,
    every call refuses `disconnected` and no Google request is sent, until a
    connect completes and removes it: last, once the new token and connection
@@ -2191,8 +2195,8 @@ Otherwise confirm, in order:
    ended. It forgets what the host holds in memory from the account
    (transports, label lists, the tool catalog, search cursors, access tokens,
    refresh tokens Google issued in place of the stored one and the token
-   reader's decrypted record; a refresh still running is aborted and stores
-   nothing). A gap marker held in memory because it could not be saved stays:
+   reader's decrypted record; every refresh still running is aborted and
+   stores nothing, one a reconnect displaced included, #5604). A gap marker held in memory because it could not be saved stays:
    it belongs to a marked chat, which step 5 deletes, refusing its later
    writes, or the owner keeps, whose record it still describes;
 4. empties each store in `purges`. Read grants and the `google_call` audit
@@ -2218,7 +2222,15 @@ Otherwise confirm, in order:
    home's grant. Like every store, each
    runs after the disconnect is kept in the home, so one that did not finish
    leaves Google closed, a restart included, and the next confirm runs it
-   again;
+   again. A `google_call` line already being written when this step began
+   cannot be recalled (#5604): once every store was emptied, confirm waits for
+   those lines (at most 30 seconds) and then empties `google_call_events` once
+   more, whose `outcome` becomes `failed` if that does not finish. A line still
+   on its way past that bound is named in the host log, and the audit store
+   refuses it when it lands: every line names the fence epoch its call was
+   admitted in, and emptying `google_call_events` fences every earlier epoch
+   in the same step (#5604), so no line of a call admitted before the
+   disconnect is written after it;
 5. deletes every marked chat the owner reviewed and did not keep through the
    [chat-deletion lifecycle](../http-api.md#explicit-chat-deletion-additive-3230), as the
    calling Google owner, each recorded as the disconnect's own before it starts
@@ -2270,7 +2282,9 @@ store, outcome: "purged" | "failed" }]`. `unrecordedWrites` (additively,
 #5756) counts the Gmail writes step 1 cancelled after a request of theirs may
 have reached Google that still ran when the purge began: whether Gmail made
 each is unknown, and none keeps a `google_call` line, which would outlive the
-purge; the host log names the count too. `chats` is `{ deleted, kept, failed
+purge; the host log names the count too. It is an upper bound (#5604): a write
+counted here may later prove that its request never left, and still answers
+`disconnected`. `chats` is `{ deleted, kept, failed
 }`: `kept` entries are `{ sessionId, holdsGoogleData: true }`, because a kept
 chat still holds its Google data, and `failed` entries are `{ sessionId,
 reason }`, where `reason` is a lifecycle refusal (`unauthorized`,
