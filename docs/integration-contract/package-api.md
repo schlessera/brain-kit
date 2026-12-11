@@ -1739,6 +1739,15 @@ refusals share: that sentence for a Google refusal reason, a named host
 denial cause, or none. Both first-party backends import it, so the toolkit
 rule ([the backend-authoring toolkit](../decisions/backend-authoring-toolkit.md))
 makes it public rather than first-party sharing.
+`@schlessera/brain-ui-sdk/server` also exports
+`setNativeMessageIdentity(message, identity): void`
+(`packages/ui-sdk/src/server/native-message-identity.ts`, #5612),
+`@experimental` backend toolkit until 1.0: a history reader records on a
+replayed answer the id its runtime gave the transcript entry that ended it,
+as a registered-symbol property that never serializes, so the host keys a
+failure record to that entry. Both first-party backends call it, so it is
+public for the same reason; the host's reader, `nativeMessageIdentity`, stays
+on `@schlessera/brain-ui-sdk/internal`.
 
 `SessionCatalog` (`@schlessera/brain-ui-server/internal`, #5612) records a
 handoff from what the destination inherited when it started:

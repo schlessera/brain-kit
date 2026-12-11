@@ -4,7 +4,8 @@ import type { SessionHistoryMessage } from "../protocol.js";
  * Where a replayed answer keeps its native transcript identity (#5612 item 91). A registered symbol, so a backend and
  * the host agree on it across copies of this package, and a symbol-keyed property, so it travels with the message
  * through the host's copies of it (`{ ...message }`) and never into JSON: no frame, route or provider request carries
- * it.
+ * it. Both backends set it, so the setter is public toolkit on `/server` (docs/decisions/backend-authoring-toolkit.md);
+ * only the host reads it, so the reader stays on `/internal`.
  */
 const NATIVE_MESSAGE_IDENTITY = Symbol.for("@schlessera/brain-ui-sdk/native-message-identity");
 

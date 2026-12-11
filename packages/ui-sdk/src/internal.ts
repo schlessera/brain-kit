@@ -26,10 +26,7 @@ export {
   WORKER_PROVIDER_CREDENTIAL_ENV,
 } from "./server/subprocess-env.js";
 export { loadedSdkIdentity } from "./server/loaded-sdk.js";
-export {
-  nativeMessageIdentity,
-  setNativeMessageIdentity,
-} from "./server/native-message-identity.js";
+export { nativeMessageIdentity } from "./server/native-message-identity.js";
 export {
   applyClassification,
   observeClassification,

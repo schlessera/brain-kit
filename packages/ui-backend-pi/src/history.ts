@@ -36,7 +36,7 @@ import type {
   SessionHistoryMessage,
 } from "@schlessera/brain-ui-sdk/server";
 import { textOfParts } from "@schlessera/brain-ui-sdk/server";
-import { setNativeMessageIdentity } from "@schlessera/brain-ui-sdk/internal";
+import { setNativeMessageIdentity } from "@schlessera/brain-ui-sdk/server";
 
 import { replayedFailureFromPiError } from "./turn-failure.js";
 import { isPiSessionId, piSessionHeader } from "./session-storage.js";

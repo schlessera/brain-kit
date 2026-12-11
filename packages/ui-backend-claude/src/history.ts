@@ -16,7 +16,7 @@ import type {
   TurnFailure,
 } from "@schlessera/brain-ui-sdk";
 import { subscriptionAuthAction } from "@schlessera/brain-ui-sdk";
-import { setNativeMessageIdentity } from "@schlessera/brain-ui-sdk/internal";
+import { setNativeMessageIdentity } from "@schlessera/brain-ui-sdk/server";
 import type { SessionRetirement } from "@schlessera/brain-host-runtime/internal";
 import {
   listArchivedSessions,

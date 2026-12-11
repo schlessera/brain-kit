@@ -51,6 +51,7 @@ const sharedToolkitExports = [
   "rtkRewriteCommand",
   "DEFAULT_CONFIRM_BASH_PATTERNS",
   "hostRefusalMessage",
+  "setNativeMessageIdentity",
 ] as const;
 test("ordinary entry points expose the toolkit and exclude single-consumer helpers", () => {
   for (const name of permissionExports) expect(typeof sdk[name], name).toBe("function");
