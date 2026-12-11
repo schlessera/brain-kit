@@ -4090,7 +4090,14 @@ describe("google masks under a separate worker identity", () => {
         before: Agent;
         rebuilt: Agent;
       } & Record<
-        "live" | "opened" | "closedAgain" | "reopened" | "replaced" | "ended",
+        | "live"
+        | "opened"
+        | "closedAgain"
+        | "sameDevice"
+        | "anotherDevice"
+        | "reopened"
+        | "replaced"
+        | "ended",
         GoogleHomeCheck
       >;
     };
@@ -4143,6 +4150,17 @@ describe("google masks under a separate worker identity", () => {
     expect(seen.closedAgain, "RESTORED_BARRIER_CLEARS_THE_REFUSAL").toEqual({
       ok: true,
       path: home,
+    });
+    // Read through the check's own seam as it is, the closed directory still passes; read as the same inode on
+    // another device, only the device tells it from the node the view's launch read, and the check refuses (#5612 item 85).
+    expect(seen.sameDevice, "SAME_DEVICE_AND_INODE_THROUGH_THE_SEAM_PASSES_CONTROL").toEqual({
+      ok: true,
+      path: home,
+    });
+    expect(seen.anotherDevice, "SAME_INODE_ON_ANOTHER_DEVICE_REFUSES_THE_CHECK").toEqual({
+      ok: false,
+      reason: "home_barrier_lapsed",
+      detail: expect.stringContaining("running worker"),
     });
     expect(seen.reopened, "REOPENED_BARRIER_REFUSES_AGAIN").toMatchObject({
       ok: false,

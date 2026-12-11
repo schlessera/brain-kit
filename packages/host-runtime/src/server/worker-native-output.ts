@@ -51,6 +51,11 @@ import {
 import { reportMaintenanceMaskFailure } from "./maintenance-mask-failure.js";
 import type { WorkerLaunch } from "./worker-launcher.js";
 import { workerCleanupUnconfirmed, workerIdentityHelper } from "./worker-identity.js";
+import {
+  cleanupFailureCause,
+  hostCleanupRecorder,
+  processCleanupReconciler,
+} from "./cleanup-reconciler.js";
 
 export interface WorkerOutputStorage {
   readonly root: string;
@@ -323,7 +328,7 @@ export function bindNativeMaintenanceExit(
 }
 const executionDrain = new WeakMap<
   PreparedWorkerOutput,
-  { exited?: Promise<void>; ended?: () => Promise<void> }
+  { exited?: Promise<void>; ended?: () => Promise<void>; retainDeletion?: () => void }
 >();
 /**
  * Launcher-only ownership transfer: even a post-spawn failure must drain the
@@ -334,7 +339,9 @@ const executionDrain = new WeakMap<
  * settled, then either it resolved or `end`, the launch's own
  * end-confirmation signal, says the end is confirmed. A retry of the broker's
  * close that confirms it advances that signal, so the stage, its checkpoint
- * reference and its capacity go once the end is known, and not before.
+ * reference and its capacity go once the end is known, and not before. A
+ * deletion the unknown end refused then has an owner that retries it until it
+ * succeeds or the host shuts down (#5612 item 84).
  */
 export function bindPreparedWorkerOutputExit(
   output: PreparedWorkerOutput,
@@ -365,11 +372,11 @@ export function bindPreparedWorkerOutputExit(
       );
     state.ended = ended;
     // An owner asks for deletion once, and a maintenance stage's owner never
-    // again after a refusal: a deletion the unknown end refused runs again by
-    // itself once that end is confirmed. A refusal of that run keeps the
-    // stage, as the owner's own refusal did.
+    // again after a refusal: a deletion the unknown end refused is handed,
+    // once that end is confirmed, to an owner that runs it at once and
+    // retries it while it fails (#5612 item 84).
     void end.whenConfirmed.then(() => {
-      if (refused && state.ended === ended) void output.cleanup().catch(() => {});
+      if (refused && state.ended === ended) state.retainDeletion?.();
     });
   }
 }
@@ -605,6 +612,59 @@ export async function prepareNativeWorkerOutput(
       cleanupFailed = true;
       throw error;
     }));
+  };
+  /**
+   * The owner of a deletion its worker's unknown end refused, from the moment
+   * that end is confirmed (#5612 item 84): an entry in the process's cleanup
+   * reconciler, attempted at once and then retried on its capped backoff
+   * until the deletion succeeds, and stopped by the reconciler's shutdown,
+   * after which it attempts nothing. Each attempt is `cleanup` itself, so the
+   * stage is deleted, and its capacity and checkpoint reference released,
+   * once whatever the attempts. Each distinct cause of a failed attempt is
+   * recorded once through the host's cleanup recorder, by its class and code
+   * only, since its message can name the brain's paths, and a recovery after
+   * a recorded failure once.
+   */
+  let deletionOwned = false;
+  const retainDeletion = () => {
+    if (deletionOwned) return;
+    deletionOwned = true;
+    const record = hostCleanupRecorder({
+      site: "native_stage",
+      stage: id,
+      keeps: ["native_stage", "output_staging", "checkpoint_reference"],
+      outputStagingBytes: reservation?.outputStagingBytes ?? 0,
+    });
+    const causes = new Set<string>();
+    let recovered = false;
+    processCleanupReconciler().retain(
+      {
+        // It charges neither allowance: what it keeps is the stage's own.
+        bytes: 0,
+        turnTempBytes: 0,
+        async close() {
+          try {
+            await cleanup();
+          } catch (error) {
+            const cause = cleanupFailureCause(error),
+              named = `${cause.errorClass}${cause.errorCode ? ` ${cause.errorCode}` : ""}`;
+            if (!causes.has(named)) {
+              causes.add(named);
+              record({ state: "retrying", bytes: 0, turnTempBytes: 0, ...cause });
+            }
+            // The reconciler logs a long refusal with its error: never the original's message.
+            throw new Error(`Native stage ${id} is not deleted yet (${named}).`);
+          }
+          if (causes.size && !recovered) {
+            recovered = true;
+            record({ state: "resolved", bytes: 0, turnTempBytes: 0 });
+          }
+        },
+        release() {},
+      },
+      undefined,
+      { now: true },
+    );
   };
   try {
     const limits = hostOutputStagingLimits();
@@ -1603,7 +1663,7 @@ export async function prepareNativeWorkerOutput(
       },
     };
     nativeMaintenanceOwners.set(storage, maintenanceOwner);
-    executionDrain.set(prepared, {});
+    executionDrain.set(prepared, { retainDeletion });
     return prepared;
   } catch (error) {
     const refusal =

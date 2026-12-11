@@ -844,9 +844,17 @@ confirmed (#5612 item 71). A prepared native output, and a native
 maintenance stage across its commands, is deleted only once that end is
 confirmed, not when the exit settles: a retry of the broker's close that
 confirms it lets the stage, its checkpoint reference and its output-staging
-capacity go. A deletion the owner asked for while the end was unknown runs
-again by itself once, when the end is confirmed; if that run fails, the stage
-stays until the server restarts. An exit refused with its cleanup unconfirmed stays that
+capacity go. A deletion the owner asked for while the end was unknown is
+handed, once the end is confirmed, to the process's cleanup reconciler as an
+entry of its own: it runs at once, and while it fails it is retried on the
+same capped backoff until it succeeds, the stage, its checkpoint reference
+and its output-staging capacity kept meanwhile and released once. Each
+distinct cause of a failed deletion, named by the error's class and code and
+never by its message, is one `worker_cleanup` line on the host's log with
+`site: "native_stage"`, the stage's id and what it keeps, and a deletion that
+succeeds after one is one `resolved` line. Shutdown stops the retries, and no
+deletion runs after it: the stage then stays until the server restarts
+(#5612 item 84). An exit refused with its cleanup unconfirmed stays that
 execution's result even then: the stage is never published and runs no
 further command (`bindPreparedWorkerOutputExit`,
 `packages/host-runtime/src/server/worker-native-output.ts`, #5612 item 81).
