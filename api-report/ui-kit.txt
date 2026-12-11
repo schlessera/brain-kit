@@ -3780,6 +3780,7 @@ signatures (every public export and the types it is made of)
         footTone?: Tone;
         keyWidth?: number;
         radius?: number;
+        renderValue?: (row: ReceiptRow) => ReactNode;
     }
   ReceiptRow (packages/ui-kit/src/evidence/Receipt.tsx)
     export interface ReceiptRow {
