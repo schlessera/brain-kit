@@ -1120,7 +1120,9 @@ function seedGoogle(db: Database, sessionId: string, marker: string) {
     now + 60_000,
   );
   for (const state of ["prepared", "confirmed", "unknown"])
-    db.query("INSERT INTO google_inverses VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run(
+    db.query(`INSERT INTO google_inverses (session_id,inverse_id,call_id,turn_id,principal_id,brain_id,account_identity,
+      operation,decision_event_id,state,inverse_json,precondition_json,snapshot,created_at,expires_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
       sessionId,
       state,
       state,
