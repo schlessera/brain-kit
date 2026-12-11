@@ -87,4 +87,34 @@ describe("launch sites (#4301 A6)", () => {
       ).toBe("");
     }
   });
+  /**
+   * #5612 item 59: an agent launch, the one bootstrap caller whose worker
+   * runs as the separate identity and as the caller's command, holds what its
+   * view relies on to keep that identity from a home it lays no mask over,
+   * from before the sandbox exists until its worker's end is confirmed. A
+   * launched worker's hold is proven by behaviour, through the real launcher
+   * at its identity seam (`live-view-barrier-hold.test.ts`), which observes it
+   * only once the launch waits after its spawn. Pinned here: the hold is taken
+   * before the spawn, and a failed launch's release, which no behavioural case
+   * drives.
+   */
+  test("an agent launch holds its view's barriers from before its sandbox exists until its worker is gone", () => {
+    const text = body(
+      "packages/host-runtime/src/server/worker-launcher.ts",
+      "launchAgentWorkerSteps",
+    );
+    const held = text.indexOf("releaseBarriers = holdLiveViewBarriers(boot.barriers);"),
+      spawned = text.indexOf("child = Bun.spawn(boot.command");
+    expect(held, "AGENT_LAUNCH_HOLDS_ITS_BARRIERS").toBeGreaterThan(0);
+    expect(held, "AGENT_LAUNCH_HOLDS_BEFORE_ITS_SANDBOX_EXISTS").toBeLessThan(spawned);
+    // A launch that fails releases them once its sandbox is gone, or once a retried cleanup confirms it.
+    expect(
+      text.includes("if (child) void child.exited.finally(() => released?.());"),
+      "FAILED_AGENT_LAUNCH_RELEASES_ON_ITS_SANDBOX_EXIT",
+    ).toBe(true);
+    expect(
+      text.includes("await child?.exited;\n          releaseBarriers?.();"),
+      "UNCONFIRMED_FAILED_LAUNCH_RELEASES_ONLY_AFTER_ITS_CLEANUP",
+    ).toBe(true);
+  });
 });

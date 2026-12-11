@@ -1,0 +1,449 @@
+/**
+ * #5612 item 59 (part E2's review F1, F2, F7): an agent launch holds what its
+ * view relies on to keep the separate worker identity from a home it lays no
+ * mask over, from the moment its sandbox exists until its worker's end is
+ * confirmed, and no longer. The real launcher runs with the identity broker at
+ * its seam: the broker and its close are real, against a stand-in control
+ * socket, and the supervisor's setup, status and (where a case says so)
+ * termination are answered in place of a root-owned helper.
+ *
+ * A live view's hold is observed as the Google home's check observes it
+ * (`liveViewBarrierLapsed`), judged with no filesystem credited: then no
+ * directory is a barrier, so the answer is true exactly while some live view
+ * holds a reliance on the home.
+ */
+import { createFixtureWorkerStartupView } from "./helpers/worker-startup-view-fixture.js";
+import { identityControl } from "./helpers/identity-control-fixture.js";
+import { expect, spyOn, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import {
+  launchAgentWorkerAsync,
+  type IdentityWorkerStatus,
+  type LaunchedWorker,
+} from "../src/server/worker-launcher";
+import * as identity from "../src/server/worker-identity";
+import {
+  liveViewBarrierLapsed,
+  registerWorkerPrivateHomes,
+} from "../src/server/worker-private-homes";
+import { runWorkerStepsAsync, workerStepSleep, type WorkerSteps } from "../src/server/worker-steps";
+
+const ROOT = resolve(import.meta.dir, "../../..");
+const IDENTITY_HELPER = "/usr/lib/odysseus/identity-helper";
+/** `NFS_SUPER_MAGIC`: a filesystem the launcher never credits, for every directory. */
+const NOTHING_CREDITED = { statfs: () => ({ type: 0x6969 }) };
+type Broker = ReturnType<typeof identity.prepareWorkerIdentity>;
+const RUNNING: IdentityWorkerStatus = { exited: false, code: null };
+const FAILED: IdentityWorkerStatus = {
+  exited: true,
+  code: 0,
+  failure: "the worker could not be confined at Ithaca",
+};
+
+/**
+ * A brain and a configured home beside it, under the fixture's own directory,
+ * which `mkdtemp` leaves owner-only: the separate identity cannot search it,
+ * so a launch's root bind lays no mask over the home and relies on it.
+ */
+function fixture() {
+  mkdirSync(join(ROOT, "tmp"), { recursive: true });
+  const root = mkdtempSync(join(ROOT, "tmp/live-view-hold-"));
+  const brain = join(root, "brain"),
+    home = join(root, "penelope-google-home");
+  mkdirSync(join(brain, "notes"), { recursive: true });
+  mkdirSync(home, { mode: 0o700 });
+  const dispose = registerWorkerPrivateHomes(brain, {
+    homes: [{ path: home, name: "the Google home BRAIN_UI_GOOGLE_HOME names" }],
+  });
+  return {
+    root,
+    brain,
+    /** Whether a live view holds what it relied on to keep the identity from this home. */
+    held: () => liveViewBarrierLapsed(home, NOTHING_CREDITED),
+    cleanup: () => {
+      dispose();
+      rmSync(root, { recursive: true, force: true });
+    },
+  };
+}
+
+/**
+ * The launcher's identity seam. The worker holds each requested root's
+ * directory on descriptor 7 (state) or 8 (turn temp), as a supervisor holds
+ * its tmpfs roots; the supervisor reports `status()`; `replies` answer the
+ * stand-in control socket's requests (the broker's real termination and
+ * close); `terminate`, given, replaces the broker's termination. What the
+ * registry shows just before the launch spawns (once the broker is prepared,
+ * after planning) and just after (while the launch waits for setup) is kept.
+ */
+function seam(
+  f: ReturnType<typeof fixture>,
+  status: () => IdentityWorkerStatus,
+  options: { replies?: Record<string, object>; terminate?: () => never } = {},
+) {
+  const prepare = identity.prepareWorkerIdentity;
+  const roots = { state: join(f.root, "state-root"), temp: join(f.root, "temp-root") };
+  for (const root of Object.values(roots)) mkdirSync(root);
+  const seen: { beforeSpawn?: boolean; afterSpawn?: boolean } = {};
+  let broker: Broker | undefined, control: ReturnType<typeof identityControl> | undefined;
+  const helper = spyOn(identity, "workerIdentityHelper").mockReturnValue(IDENTITY_HELPER);
+  const spy = spyOn(identity, "prepareWorkerIdentity").mockImplementation(
+    (...args: Parameters<typeof prepare>) => {
+      seen.beforeSpawn = f.held();
+      const real = (broker = prepare(...args));
+      control = identityControl(real, options.replies ? { replies: options.replies } : {});
+      const requested = new Set(args[2].map((root) => root.name));
+      return {
+        ...real,
+        command: [
+          "/bin/sh",
+          "-c",
+          'exec 7<"$1" 8<"$2"; exec sleep 30',
+          "sh",
+          roots.state,
+          roots.temp,
+        ],
+        *readySteps(supervisor: number) {
+          seen.afterSpawn = f.held();
+          // Until its bootstrap has executed the shell, those descriptors are the bootstrap's own.
+          const holds = (fd: number, root: string) => {
+            try {
+              return readlinkSync(`/proc/${supervisor}/fd/${fd}`) === root;
+            } catch {
+              return false;
+            }
+          };
+          while (!control!.ready() || !holds(7, roots.state) || !holds(8, roots.temp))
+            yield* workerStepSleep(1);
+          return {
+            ok: true as const,
+            workerUid: process.getuid!() + 1,
+            worker: { pid: supervisor, start: "1" },
+            roots: {
+              ...(requested.has("state") ? { state: { fd: 7, dev: 0, ino: 0 } } : {}),
+              ...(requested.has("temp") ? { temp: { fd: 8, dev: 0, ino: 0 } } : {}),
+            },
+          };
+        },
+        *requestSteps<T extends object>(operation: string): WorkerSteps<T> {
+          yield* workerStepSleep(1);
+          return (operation === "status" ? status() : { ok: true }) as T;
+        },
+        ...(options.terminate
+          ? {
+              *terminateSteps(): WorkerSteps<void> {
+                yield* workerStepSleep(1);
+                options.terminate!();
+              },
+            }
+          : {}),
+      };
+    },
+  );
+  return {
+    seen,
+    /** Answer later requests with `replies`, from a new stand-in on the same socket. */
+    answer: async (replies?: Record<string, object>) => {
+      await control!.stop();
+      // The stale socket would answer `listening()` before the new stand-in has bound it.
+      rmSync(control!.socket, { force: true });
+      control = identityControl(broker!, replies ? { replies } : {});
+      await control.listening();
+    },
+    restore: async () => {
+      spy.mockRestore();
+      helper.mockRestore();
+      await control?.stop();
+      broker?.discard();
+    },
+  };
+}
+
+/** Launch through the seam, with both handles unless `handles` is false. `end()` makes the supervisor answer `answer`. */
+async function launch(
+  options: {
+    handles?: boolean;
+    answer?: IdentityWorkerStatus;
+    replies?: Record<string, object>;
+    terminate?: () => never;
+    /** The launch's view refuses its release with an ordinary error. */
+    viewRefuses?: boolean;
+  } = {},
+) {
+  const f = fixture(),
+    view = createFixtureWorkerStartupView(f.brain);
+  let ended = false;
+  const s = seam(f, () => (ended ? (options.answer ?? { exited: true, code: 0 }) : RUNNING), {
+    ...(options.replies ? { replies: options.replies } : {}),
+    ...(options.terminate ? { terminate: options.terminate } : {}),
+  });
+  const before = f.held();
+  let worker: LaunchedWorker;
+  try {
+    worker = await launchAgentWorkerAsync({
+      brainPath: f.brain,
+      startupView: options.viewRefuses
+        ? {
+            ...view,
+            cleanup() {
+              view.cleanup();
+              throw new Error("Ithaca's startup view could not be released");
+            },
+          }
+        : view,
+      command: ["/bin/true"],
+      env: {},
+      ...(options.handles === false ? {} : { stateBytes: 1024 * 1024, turnTempBytes: 1024 * 1024 }),
+    });
+  } catch (error) {
+    await s.restore();
+    view.cleanup();
+    f.cleanup();
+    throw error;
+  }
+  const launched = worker;
+  launched.stdin.end();
+  launched.stdout.resume();
+  launched.stderr.resume();
+  return {
+    worker: launched,
+    seam: s,
+    before,
+    held: f.held,
+    end: () => {
+      ended = true;
+    },
+    /** How the worker's exit settled: its code, or its refusal. */
+    settled: () =>
+      launched.exited.then(
+        (code) => ({ code }),
+        (error: unknown) => ({ error }),
+      ),
+    cleanup: async () => {
+      try {
+        process.kill(launched.pid, "SIGKILL");
+      } catch {
+        /* already gone */
+      }
+      await s.restore();
+      view.cleanup();
+      f.cleanup();
+    },
+  };
+}
+
+test("an agent launch holds its view's barrier from its sandbox's start while the worker runs, and a confirmed exit releases it", async () => {
+  const run = await launch({ handles: false });
+  try {
+    expect(run.before, "NO_VIEW_HELD_BEFORE_THE_LAUNCH").toBe(false);
+    expect(run.seam.seen.beforeSpawn, "NOT_HELD_BEFORE_THE_SANDBOX_EXISTS").toBe(false);
+    // Planned by `workerBootstrap` with the home left unmasked, held before the spawn.
+    expect(run.seam.seen.afterSpawn, "HELD_ONCE_THE_SANDBOX_EXISTS").toBe(true);
+    expect(run.held(), "HELD_WHILE_THE_WORKER_RUNS").toBe(true);
+    run.end();
+    expect(await run.settled(), "CONFIRMED_EXIT_CONTROL").toEqual({ code: 0 });
+    expect(run.held(), "CONFIRMED_EXIT_RELEASES_THE_HOLD").toBe(false);
+  } finally {
+    await run.cleanup();
+  }
+});
+
+test("a termination that cannot confirm the worker's end keeps the hold, an unconfirmed retry keeps it too, and the retry that confirms the close releases it", async () => {
+  // The supervision fails; the broker's real termination is refused by the
+  // supervisor, and its fallback cannot run without the supervisor's identity.
+  const run = await launch({ answer: FAILED, replies: { signal: { ok: false } } });
+  try {
+    expect(run.held(), "HELD_WHILE_THE_WORKER_RUNS").toBe(true);
+    run.end();
+    const settled = await run.settled();
+    expect(
+      identity.workerCleanupUnconfirmed((settled as { error?: unknown }).error),
+      "FAILED_TERMINATION_REFUSES_UNCONFIRMED",
+    ).toBe(true);
+    expect(run.held(), "UNCONFIRMED_TERMINATION_KEEPS_THE_HOLD").toBe(true);
+    // The backend's retry: its last handle's close closes the broker. The supervisor refuses it once.
+    await run.seam.answer({ close: { ok: false } });
+    await run.worker.state!.closeAsync();
+    const retry = await run.worker.turnTemp!.closeAsync().then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(identity.workerCleanupUnconfirmed(retry), "UNCONFIRMED_RETRY_CONTROL").toBe(true);
+    expect(run.held(), "UNCONFIRMED_RETRY_KEEPS_THE_HOLD").toBe(true);
+    await run.seam.answer();
+    await run.worker.turnTemp!.closeAsync();
+    expect(run.held(), "CONFIRMED_RETRY_RELEASES_THE_HOLD").toBe(false);
+  } finally {
+    await run.cleanup();
+  }
+});
+
+test("an ordinary error from the worker's termination keeps the hold: only a confirmed end releases it", async () => {
+  const run = await launch({
+    answer: FAILED,
+    terminate: () => {
+      throw new Error("Ithaca's termination receipt could not be read");
+    },
+  });
+  try {
+    run.end();
+    const settled = (await run.settled()) as { error?: Error };
+    expect(
+      {
+        message: settled.error?.message,
+        unconfirmed: identity.workerCleanupUnconfirmed(settled.error),
+      },
+      "ORDINARY_TERMINATION_ERROR_CONTROL",
+    ).toEqual({ message: "Ithaca's termination receipt could not be read", unconfirmed: false });
+    expect(run.held(), "ORDINARY_TERMINATION_ERROR_KEEPS_THE_HOLD").toBe(true);
+    await run.worker.state!.closeAsync();
+    await run.worker.turnTemp!.closeAsync();
+    expect(run.held(), "CONFIRMED_CLOSE_AFTER_AN_ORDINARY_ERROR_RELEASES_THE_HOLD").toBe(false);
+  } finally {
+    await run.cleanup();
+  }
+});
+
+test("a failed supervision whose termination and release confirm releases the hold with its refusal, its handles still held", async () => {
+  const run = await launch({ answer: FAILED });
+  try {
+    run.end();
+    const settled = (await run.settled()) as { error?: { requirement?: string } };
+    expect(
+      {
+        requirement: settled.error?.requirement,
+        unconfirmed: identity.workerCleanupUnconfirmed(settled.error),
+      },
+      "CONFIRMED_FAILED_SUPERVISION_CONTROL",
+    ).toEqual({
+      requirement: `worker_identity_supervision_failed: ${FAILED.failure}`,
+      unconfirmed: false,
+    });
+    expect(run.held(), "CONFIRMED_FAILED_SUPERVISION_RELEASES_THE_HOLD").toBe(false);
+  } finally {
+    await run.worker.state!.closeAsync();
+    await run.worker.turnTemp!.closeAsync();
+    await run.cleanup();
+  }
+});
+
+/**
+ * With no handle to retry it, a refused close at a worker's exit is retried
+ * by nothing: its hold stays for the life of this process, as the containment
+ * record of #5612 part E2 bounds it, and keeps this home's check refused
+ * until the directory keeps the identity out again.
+ */
+test("an exit whose close cannot confirm keeps the hold, and its refusal stays unconfirmed whatever its inputs' release does", async () => {
+  const run = await launch({
+    handles: false,
+    replies: { close: { ok: false } },
+    viewRefuses: true,
+  });
+  try {
+    run.end();
+    const settled = (await run.settled()) as { error?: Error };
+    expect(
+      identity.workerCleanupUnconfirmed(settled.error),
+      "UNCONFIRMED_EXIT_STAYS_UNCONFIRMED_PAST_ITS_INPUTS_RELEASE",
+    ).toBe(true);
+    expect(run.held(), "UNCONFIRMED_EXIT_CLOSE_KEEPS_THE_HOLD").toBe(true);
+  } finally {
+    await run.cleanup();
+  }
+});
+
+/** A real broker whose ready file names `supervisor`, a process of this test's own, as its same-UID supervisor. */
+function readyBroker(supervisor: number): Broker {
+  const broker = identity.prepareWorkerIdentity(IDENTITY_HELPER, ["/bin/true"], []);
+  try {
+    const { ready } = JSON.parse(broker.command.at(-1)!) as { ready: string };
+    writeFileSync(
+      ready,
+      JSON.stringify({
+        ok: true,
+        workerUid: process.getuid!() + 1,
+        worker: { pid: 2, start: "1" },
+        roots: {},
+      }),
+    );
+    broker.ready(supervisor, Date.now() + 5_000);
+    return broker;
+  } catch (error) {
+    broker.discard();
+    throw error;
+  }
+}
+
+/**
+ * The broker's own termination and close, failing before any confirmation,
+ * whatever stops them: no control socket answers, so each falls back, and
+ * the fallback's receipt cannot be read or parsed, or the supervisor's
+ * identity was never read. Each refusal is the cleanup-unconfirmed one every
+ * caller asks `workerCleanupUnconfirmed` about (#5612 E2 F1).
+ */
+test("a broker's termination or close that fails before it can confirm refuses as cleanup unconfirmed, an ordinary failure included", async () => {
+  const outcomes: Record<string, unknown> = {};
+  for (const receipt of ["malformed", "unreadable"] as const)
+    for (const operation of ["terminate", "close"] as const) {
+      const supervisor = Bun.spawn(["/bin/sh", "-c", "exec sleep 30"], {
+        stdin: "ignore",
+        stdout: "ignore",
+        stderr: "ignore",
+      });
+      let broker: Broker | undefined;
+      try {
+        broker = readyBroker(supervisor.pid);
+        const { ready } = JSON.parse(broker.command.at(-1)!) as { ready: string };
+        // A receipt the fallback reads: not JSON, or a path it cannot read as a file.
+        if (receipt === "malformed") writeFileSync(`${ready}.cleanup`, "{ Ithaca");
+        else mkdirSync(`${ready}.cleanup`);
+        const held = broker;
+        const refusal = await runWorkerStepsAsync(
+          operation === "terminate" ? held.terminateSteps() : held.closeSteps(),
+        ).then(
+          () => undefined,
+          (error: unknown) => error,
+        );
+        outcomes[`${receipt} ${operation}`] = {
+          unconfirmed: identity.workerCleanupUnconfirmed(refusal),
+          cause: (refusal as { cause?: Error } | undefined)?.cause?.name,
+          retained: existsSync(dirname(ready)),
+        };
+      } finally {
+        supervisor.kill("SIGKILL");
+        await supervisor.exited;
+        broker?.discard();
+      }
+    }
+  // No supervisor identity was read: no fallback can run at all.
+  for (const operation of ["terminate", "close"] as const) {
+    const broker = identity.prepareWorkerIdentity(IDENTITY_HELPER, ["/bin/true"], []);
+    try {
+      const refusal = await runWorkerStepsAsync(
+        operation === "terminate" ? broker.terminateSteps() : broker.closeSteps(),
+      ).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      outcomes[`no supervisor ${operation}`] = {
+        unconfirmed: identity.workerCleanupUnconfirmed(refusal),
+        cause: (refusal as { cause?: Error } | undefined)?.cause?.name,
+        retained: existsSync(
+          dirname((JSON.parse(broker.command.at(-1)!) as { ready: string }).ready),
+        ),
+      };
+    } finally {
+      broker.discard();
+    }
+  }
+  const refused = (cause: string) => ({ unconfirmed: true, cause, retained: true });
+  expect(outcomes, "FAILED_TERMINATION_AND_CLOSE_REFUSE_UNCONFIRMED").toEqual({
+    "malformed terminate": refused("SyntaxError"),
+    "malformed close": refused("SyntaxError"),
+    "unreadable terminate": refused("Error"),
+    "unreadable close": refused("Error"),
+    "no supervisor terminate": refused("Error"),
+    "no supervisor close": refused("Error"),
+  });
+});

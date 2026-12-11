@@ -40,6 +40,7 @@ function replyResolution(
       ...(record.expiryCause ? { expiryCause: record.expiryCause } : {}),
       ...(record.networkScope ? { networkScope: record.networkScope } : {}),
       ...(record.grantedByGrant ? { grantedByGrant: true } : {}),
+      ...(record.withheld ? { withheld: { reason: record.withheld.reason } } : {}),
     });
     return;
   }

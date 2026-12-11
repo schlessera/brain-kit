@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { PROOF_JOBS } from "../ci-proof";
 import {
   BUILD_CONSUMERS,
+  EARLY_BUILD,
   HANDLED_WORKFLOW_JOBS,
   MAX_RUN_JOBS,
   verifyIntegrationProof,
@@ -258,6 +259,8 @@ type ConfirmationOptions = {
   build?: BuildOverride;
   /** The job names a selected `runtime_host` ran; by default one per native proof (#5808). */
   runtimeHost?: readonly string[];
+  /** The early build (#5808): a confirmation lists it skipped unless overridden. */
+  early?: BuildOverride;
 };
 async function confirmationOutcome(
   published: unknown,
@@ -306,10 +309,17 @@ async function confirmationOutcome(
     : options.build?.duplicate
       ? [entry("build", buildConclusion), entry("build", buildConclusion)]
       : [entry("build", buildConclusion)];
+  const earlyConclusion = options.early?.conclusion ?? "skipped";
+  const earlyEntries = options.early?.omit
+    ? []
+    : options.early?.duplicate
+      ? [entry(EARLY_BUILD.name, earlyConclusion), entry(EARLY_BUILD.name, earlyConclusion)]
+      : [entry(EARLY_BUILD.name, earlyConclusion)];
   const jobs = [
     entry("changeset"),
     entry("proof"),
     ...buildEntries,
+    ...earlyEntries,
     ...categories.flatMap((name) =>
       name === "unit"
         ? isSelected(name)
@@ -647,6 +657,52 @@ test("a failed build job is refused as an incomplete or failed inventory (#5371)
   ).toBe("build");
 });
 
+test("a confirmation lists the early build skipped, and one that ran, is missing or is listed twice is refused (#5808)", async () => {
+  const eight = [1, 2, 3, 4, 5, 6, 7, 8],
+    accepted = `ACCEPTED_INVENTORY ${"d".repeat(40)}`;
+  const differs = "Actual selected job inventory differs from the validated selection";
+  for (const selected of [
+    ["verify", "unit", "pack"],
+    ["verify", "unit"],
+  ]) {
+    const label = selected.includes("pack") ? "WITH_CONSUMER" : "NO_CONSUMER";
+    expect(
+      await confirmationOutcome(eight, eight, undefined, undefined, { selected }),
+      `${label}:EARLY_SKIPPED`,
+    ).toBe(accepted);
+    // A pull request never starts the early build: one that ran is a second build of the run.
+    expect(
+      await confirmationOutcome(eight, eight, undefined, undefined, {
+        selected,
+        early: { conclusion: "success" },
+      }),
+      `${label}:EARLY_RAN`,
+    ).toBe(differs);
+    expect(
+      await confirmationOutcome(eight, eight, undefined, undefined, {
+        selected,
+        early: { omit: true },
+      }),
+      `${label}:EARLY_MISSING`,
+    ).toBe(differs);
+    expect(
+      await confirmationOutcome(eight, eight, undefined, undefined, {
+        selected,
+        early: { duplicate: true },
+      }),
+      `${label}:EARLY_DUPLICATE`,
+    ).toBe(differs);
+  }
+  const failed = await confirmationOutcome(eight, eight, undefined, undefined, {
+    early: { conclusion: "failure" },
+  });
+  expect(failed, "EARLY_FAILED_INVENTORY").toContain("Incomplete or failed selected job inventory");
+  expect(
+    JSON.parse(failed.split("inventory: ")[1]!).offending[0].job.name,
+    "EARLY_FAILED_NAMED",
+  ).toBe(EARLY_BUILD.name);
+});
+
 test("the widest confirmation including build fits inside MAX_RUN_JOBS (#5371)", async () => {
   const accepted = `ACCEPTED_INVENTORY ${"d".repeat(40)}`;
   const maxUnit = Array.from({ length: MAX_UNIT_PARTITIONS }, (_, index) => index + 1);
@@ -689,11 +745,18 @@ test("the widest confirmation including build fits inside MAX_RUN_JOBS (#5371)",
 
 test("every job in .github/workflows/ci.yml is accounted for by verifyIntegrationProof (#5371)", () => {
   const workflow = Bun.YAML.parse(readFileSync(join(ROOT, ".github/workflows/ci.yml"), "utf8")) as {
-    jobs: Record<string, { if?: string }>;
+    jobs: Record<string, { if?: string; name?: string }>;
   };
   const ciJobs = Object.keys(workflow.jobs).sort();
   const accounted = [...new Set([...HANDLED_WORKFLOW_JOBS, ...PROOF_JOBS])].sort();
   expect(ciJobs, "CI_YML_JOBS_MATCH_VERIFIER").toEqual(accounted);
+  // The inventory names the early build by its check name and expects it skipped on every confirmation (#5808).
+  expect(workflow.jobs[EARLY_BUILD.job]?.name, "EARLY_BUILD_NAME_MATCHES_CI_YML").toBe(
+    EARLY_BUILD.name,
+  );
+  expect(workflow.jobs[EARLY_BUILD.job]?.if, "EARLY_BUILD_NEVER_RUNS_ON_A_PULL_REQUEST").toBe(
+    "${{ github.event_name != 'pull_request' }}",
+  );
   const buildIf = workflow.jobs.build?.if ?? "";
   const consumersInCi = [...buildIf.matchAll(/needs\.changeset\.outputs\.([a-z_]+)\s*==\s*'true'/g)]
     .map((match) => match[1])

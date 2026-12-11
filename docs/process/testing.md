@@ -914,8 +914,11 @@ in the [CI and merge reference](../../.agents/skills/work-issue/references/ci-an
   Changed-mode queues prepare one tree by default; `--private-tree` selects
   ordinary private builds for comparison. The default budgets four CPUs and
   two GiB per worker while reserving 30% RAM (eight on the measured host),
-  with `--import-graph-workers=N` as the override. It builds one clean
-  snapshot, then mounts an overlay view for each worker with a private upper/work directory
+  with `--import-graph-workers=N` as the override. It builds one snapshot,
+  first copying this checkout's build outputs into it; a package is reused
+  only while its recorded build fingerprint matches the snapshot's own inputs,
+  and compiles otherwise (#5808). Hosted unit partitions start that checkout
+  build beside their setup. It then mounts an overlay view for each worker with a private upper/work directory
   and Git index. The lower tree is read-only. Each view still owns its write
   lease, nonce, output generation and maintenance ledger; explicit nested
   builds revoke its copied authority. A local Unix socket lets the live
@@ -974,7 +977,9 @@ in the [CI and merge reference](../../.agents/skills/work-issue/references/ci-an
 - Keep drafts cheap and batch intermediate pushes. After cheap gates, run
   independent proof categories concurrently; the categories that run built
   packages share the run's one workspace build
-  ([shared-ci-build.md](../decisions/shared-ci-build.md)). Preserve per-browser file bounds;
+  ([shared-ci-build.md](../decisions/shared-ci-build.md)), which a pull
+  request starts after its plan and every other event with the run
+  ([early-ci-build.md](../decisions/early-ci-build.md)). Preserve per-browser file bounds;
   measure queue/elapsed time and cancellation/repeated work before adding
   shards. Different PRs never share cancellation groups. Metadata edits do not
   launch heavy proof, and every main SHA retains independent evidence.
@@ -1045,10 +1050,11 @@ download (`workspace-build`) and the receipts and diagnostics upload
 `scripts/checks/check-ci-workflows.ts`). An action is a composite of `bash` steps that
 interpolate nothing and reviewed action pins (`actionProblems`,
 `scripts/checks/check-ci-workflows.ts`). Its changes are proof-system changes.
-`heavy-feedback.yml` holds ci.yml's own `build` and category jobs, except that
-each checks out the requested head and plans it against the admitted PR base;
-a change to one of those jobs edits both files, and `bun run lint` refuses any
-other difference (`feedbackJob`, `scripts/checks/check-ci-workflows.ts`).
+`heavy-feedback.yml` holds ci.yml's own `build` and category jobs as a pull
+request runs them, except that each checks out the requested head and plans it
+against the admitted PR base; it has no copy of ci.yml's early build. A change
+to one of those jobs edits both files, and `bun run lint` refuses any other
+difference (`feedbackJob`, `scripts/checks/check-ci-workflows.ts`).
 
 Preserve cheap gates, complete affected hosted proof, focused local receipts,
 action/runtime versions, pinned offline browser image and diagnostic

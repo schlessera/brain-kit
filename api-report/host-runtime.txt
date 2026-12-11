@@ -160,6 +160,7 @@ export "./internal" (./src/internal.ts)
   launchMaintenanceWorkerAsync
   limitFailureMessage
   liveDescendantMounts
+  liveViewBarrierLapsed
   maintenanceGitEntry
   maintenanceLaunch
   mergeLimitReports

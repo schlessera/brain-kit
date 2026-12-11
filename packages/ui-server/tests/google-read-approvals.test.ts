@@ -840,6 +840,111 @@ for (const [what, fail, reason] of NEVER_LEFT)
     ]);
   });
 
+/** What a turn's read cards were told of answers that never left (#5604 item 9), by card id. */
+function cardWithheld(h: ReturnType<typeof harness>, fails = false) {
+  const told: Array<{ toolUseId: string; withheld: { reason: string } }> = [];
+  const turn: Partial<GoogleToolsTurn> = {
+    cardAnswerWithheld: (toolUseId, withheld) => {
+      told.push({ toolUseId, withheld });
+      if (fails) throw new Error("The herald lost the way to the hall");
+    },
+  };
+  return { told, turn, card: () => h.cards[0]!.toolUseId };
+}
+
+for (const [what, fail, reason] of NEVER_LEFT)
+  test(`google card answer whose request fails before it leaves because ${what} tells its card, by its id (#5604 item 9)`, async () => {
+    const h = harness();
+    const seen = cardWithheld(h);
+    const cancel = new AbortController();
+    h.state.onToken = () => {
+      if (h.cards.length === 1) {
+        h.state.onToken = undefined;
+        fail(h, cancel);
+      }
+    };
+    expect(
+      await h.read({ ...seen.turn, signal: cancel.signal }),
+      "CARD_TOLD_REFUSED",
+    ).toMatchObject({ ok: false });
+    expect(seen.told, "CARD_TOLD_WITHHELD").toEqual([
+      { toolUseId: seen.card(), withheld: { reason } },
+    ]);
+    expect(h.answers(), "CARD_TOLD_SENDS_NO_ANSWER").toEqual([]);
+  });
+
+test("google card answer whose final admission refuses it tells its card the host's reason (#5604 item 9)", async () => {
+  const h = harness();
+  const seen = cardWithheld(h);
+  h.state.onToken = () => {
+    if (h.cards.length === 1) {
+      h.state.onToken = undefined;
+      h.state.hash = "ithaca-policy-next";
+    }
+  };
+  expect(await h.read(seen.turn), "CARD_STALE_REFUSED").toMatchObject({
+    ok: false,
+    error: { code: "approval_denied", reason: "stale_authority" },
+  });
+  expect(seen.told, "CARD_STALE_TOLD").toEqual([
+    { toolUseId: seen.card(), withheld: { reason: "stale_authority" } },
+  ]);
+});
+
+test("google card answers that left, and a denial, tell their card nothing (#5604 item 9)", async () => {
+  const h = harness();
+  const seen = cardWithheld(h);
+  expect(await h.read(seen.turn), "CARD_LEFT_READ").toMatchObject({ ok: true });
+  expect(h.answers(), "CARD_LEFT_SENT").toHaveLength(1);
+  h.decide(async () => ({ behavior: "deny", message: "No", userDenied: true }));
+  h.resetPrompts();
+  await h.read(seen.turn);
+  expect(h.cards, "a second card was raised and denied").toHaveLength(2);
+  expect(seen.told, "CARD_LEFT_OR_DENIED_TOLD_NOTHING").toEqual([]);
+});
+
+test("google card answer whose call the disconnect fence takes before its request leaves tells its card nothing (#5604 items 9 and 15)", async () => {
+  const h = harness();
+  const seen = cardWithheld(h);
+  let fenced: Promise<void> | undefined;
+  h.state.onToken = () => {
+    if (h.cards.length === 1) {
+      h.state.onToken = undefined;
+      fenced = h.tools.fence();
+    }
+  };
+  const result = await h.read(seen.turn);
+  await fenced;
+  expect(fenced, "the fence went up while the answer's request waited").toBeDefined();
+  expect(result, "CARD_FENCED_DISCONNECTED").toMatchObject({
+    ok: false,
+    error: { code: "unavailable", reason: "disconnected" },
+  });
+  expect(h.cards, "the card was raised and answered").toHaveLength(1);
+  expect(h.answers(), "CARD_FENCED_SENDS_NO_ANSWER").toEqual([]);
+  expect(seen.told, "CARD_FENCED_TOLD_NOTHING").toEqual([]);
+});
+
+test("a card that cannot be told its answer never left changes neither the read nor its audit (#5604 item 9)", async () => {
+  const h = harness();
+  const seen = cardWithheld(h, true);
+  const cancel = new AbortController();
+  h.state.onToken = () => {
+    if (h.cards.length === 1) {
+      h.state.onToken = undefined;
+      cancel.abort();
+    }
+  };
+  expect(
+    await h.read({ ...seen.turn, signal: cancel.signal }),
+    "CARD_TELL_FAILS_REFUSED",
+  ).toMatchObject({ ok: false });
+  expect(seen.told, "the card was asked to be told").toHaveLength(1);
+  expect(h.audits[0]?.approvals, "CARD_TELL_FAILS_AUDIT").toEqual([
+    { tool: "get_thread", answeredBy: "card", choice: null, reason: "cancelled", withheld: true },
+  ]);
+});
+
 for (const lapse of [
   "24 hours",
   "host process",

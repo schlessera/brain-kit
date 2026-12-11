@@ -3070,6 +3070,14 @@ export interface ServerToolResolution extends SessionScoped {
   networkScope?: NetworkApprovalScope;
   /** True when settled by a sibling or standing network grant (additive, #3595). */
   grantedByGrant?: boolean;
+  /**
+   * A Google read card's allowing answer never left (additive, #5604 item 9):
+   * on `granted`, the request that carried it was stopped before it reached
+   * Google. The host sends the request's resolution again with it once that
+   * is known. `reason` is the host's reason token, never Google's text. A
+   * mark is only ever added.
+   */
+  withheld?: { reason: string };
 }
 
 /**

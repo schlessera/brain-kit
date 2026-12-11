@@ -31,9 +31,12 @@ import { dirname, join, relative, resolve } from "node:path";
 import { isWithin } from "@schlessera/brain-common/internal/safe-path";
 import { workerCommand, type WorkerLaunch } from "../src/server/worker-launcher.js";
 import {
+  holdLiveViewBarriers,
+  liveViewBarrierLapsed,
   privateHomeMasks,
   registerWorkerPrivateHomes,
   rootBindBarrier,
+  type HomeBarrierReliance,
   workerPrivateHomeRefusal,
   WorkerPrivateHomeError,
 } from "../src/server/worker-private-homes.js";
@@ -1524,6 +1527,124 @@ describe("a separate worker identity and a home it cannot reach (#5565)", () => 
       "refused: unverified_barrier",
     );
   });
+
+  /**
+   * #5612 item 59: a plan that leaves a home unmasked behind a directory the
+   * identity cannot search records what it relied on, and a live view's
+   * record is judged again, by the launcher's own search from that view's
+   * root, until the view is released: the barrier no longer holding, for
+   * whatever reason, says that view may reach the home. The bind's root is
+   * open to everyone, so only the harbour below it can keep the identity out;
+   * `sharedGid`, given, is the server's shared group for the plan and each
+   * judgment, so the harbour's own group is not the identity's.
+   */
+  function relianceFixture(sharedGid?: number) {
+    const f = layout();
+    chmodSync(f.root, 0o755);
+    const harbour = join(f.root, "harbour"),
+      home = join(harbour, "google-home"),
+      place = "/ithaca/harbour/google-home";
+    mkdirSync(home, { recursive: true, mode: 0o700 });
+    chmodSync(harbour, 0o700);
+    cleanups.push(
+      registerWorkerPrivateHomes(f.brain, { homes: [{ path: home, name: CONFIGURED }] }),
+    );
+    const shared = <T>(body: () => T): T => {
+      if (sharedGid === undefined) return body();
+      const { getgid } = process;
+      process.getgid = () => sharedGid;
+      try {
+        return body();
+      } finally {
+        process.getgid = getgid;
+      }
+    };
+    // Only the directories named lie on a credited filesystem.
+    const credited = (...paths: string[]) => ({
+      statfs: (path: string) => ({
+        type: paths.includes(path) ? POSIX_FILESYSTEMS.ext4 : OTHER_FILESYSTEMS.fuse,
+      }),
+      mountinfo: () => "",
+    });
+    const plan = (options: { workerUid?: number } = {}) =>
+      shared(() => {
+        const barriers: HomeBarrierReliance[] = [];
+        const masks = privateHomeMasks(f.brain, ["--ro-bind", f.root, "/ithaca"], {
+          separateIdentity: true,
+          barriers,
+          ...options,
+          ...credited(f.root, harbour),
+        });
+        return { masks, barriers };
+      });
+    const lapsed = (reads = credited(f.root, harbour)) =>
+      shared(() => liveViewBarrierLapsed(home, reads));
+    return { f, harbour, home, place, plan, lapsed, credited };
+  }
+
+  test("a bind left unmasked behind a credited directory records that reliance, and a live view's record says when that directory no longer keeps the identity out, until the view ends (#5612 item 59)", () => {
+    const { f, harbour, home, place, plan, lapsed, credited } = relianceFixture();
+    const planned = plan();
+    expect(planned.masks, "BARRIER_BIND_LAYS_NO_MASK_CONTROL").toEqual([]);
+    expect(planned.barriers, "BARRIER_BIND_RECORDS_ITS_RELIANCE").toEqual([
+      { home, root: f.root, below: "harbour/google-home" },
+    ]);
+    expect(lapsed(), "NO_LIVE_VIEW_NOTHING_LAPSED_CONTROL").toBe(false);
+    const release = holdLiveViewBarriers(planned.barriers);
+    cleanups.push(release);
+    expect(lapsed(), "LIVE_VIEW_BARRIER_HOLDS").toBe(false);
+    // The shared group may now search the harbour: the view built behind it has no mask there.
+    chmodSync(harbour, 0o710);
+    expect(lapsed(), "LIVE_VIEW_BARRIER_OPENED_LAPSES").toBe(true);
+    expect(
+      liveViewBarrierLapsed(join(harbour, "other-home"), credited(f.root, harbour)),
+      "ONLY_ITS_OWN_HOME_LAPSES",
+    ).toBe(false);
+    // Closed again, it holds again by itself.
+    chmodSync(harbour, 0o700);
+    expect(lapsed(), "LIVE_VIEW_BARRIER_CLOSED_AGAIN_HOLDS").toBe(false);
+    // A directory the launcher no longer credits is no barrier the view can rely on either.
+    expect(lapsed(credited(f.root)), "LIVE_VIEW_BARRIER_UNCREDITED_LAPSES").toBe(true);
+    // A plan made now, while the harbour is open, lays the home's own mask and relies on nothing.
+    chmodSync(harbour, 0o710);
+    const rebuilt = plan();
+    expect(rebuilt, "OPEN_DIRECTORY_BIND_MASKS_THE_HOME_AND_RELIES_ON_NOTHING").toEqual({
+      masks: ["--tmpfs", place, "--remount-ro", place],
+      barriers: [],
+    });
+    holdLiveViewBarriers(rebuilt.barriers)();
+    expect(lapsed(), "EARLIER_VIEW_STILL_LAPSED").toBe(true);
+    // The view ends: nothing relies on the harbour any more. Its release is idempotent.
+    release();
+    release();
+    expect(lapsed(), "ENDED_VIEW_RELIES_ON_NOTHING").toBe(false);
+  });
+
+  (NO_ACL ? test.skip : test)(
+    "a live view's record is judged against the uid its launch verified: an ACL that grants only another user keeps the barrier, and a named group's grant lapses it (#5612 item 59)",
+    () => {
+      const { harbour, home, plan, lapsed } = relianceFixture(4243);
+      // A verified uid no ACL here names: an ACL may name only the mapped uid.
+      const workerUid = MAPPED_UID + 1;
+      const planned = plan({ workerUid });
+      expect(planned.barriers, "VERIFIED_UID_RELIANCE_KEEPS_ITS_UID").toEqual([
+        { home, root: expect.any(String), below: "harbour/google-home", workerUid },
+      ]);
+      const release = holdLiveViewBarriers(planned.barriers);
+      cleanups.push(release);
+      // Another user's grant: with no verified uid it may be the identity's own, so a plan without one masks the home.
+      expect(setAcl(harbour, { users: [[MAPPED_UID, 0o1]], mask: 0o1 }), "ACL_LAID").toBe(0);
+      expect(plan().barriers, "UNVERIFIED_PLAN_FINDS_NO_BARRIER_CONTROL").toEqual([]);
+      expect(lapsed(), "VERIFIED_VIEW_BARRIER_HOLDS_FOR_ITS_UID").toBe(false);
+      // A named group's grant counts whatever group it names: that view's barrier no longer holds.
+      expect(
+        setAcl(harbour, { users: [[MAPPED_UID, 0o1]], groups: [[MAPPED_GID, 0o1]], mask: 0o1 }),
+        "GROUP_ACL_LAID",
+      ).toBe(0);
+      expect(lapsed(), "VERIFIED_VIEW_BARRIER_GROUP_GRANT_LAPSES").toBe(true);
+      release();
+    },
+  );
 
   /**
    * `st_dev` for a device the mount table writes as `major:minor`, encoded as
