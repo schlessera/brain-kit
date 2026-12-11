@@ -803,6 +803,18 @@ credited, as the root bind that holds it refuses: `home_moved` where the
 widened mask could have been laid, until the server restarts, and
 `home_unverified_barrier` where it could not.
 
+A worker view keeps the mounts it was built with. One started while a
+directory on the home's path kept the identity out lays no mask over the
+home, so once that directory no longer does (an access ACL lets the identity
+search it, its mode bits open, or its filesystem is no longer credited), the
+check refuses `home_barrier_lapsed` while that worker runs, even where a
+launch planned now lays the home's own mask and the check would pass on it.
+The launcher holds what each live view relied on until its worker's exit is
+confirmed (`holdLiveViewBarriers`, `liveViewBarrierLapsed`,
+`packages/host-runtime/src/server/worker-private-homes.ts`, #5612 item 59).
+The refusal clears by itself once those workers end or the directory keeps
+the identity out again; no running worker is stopped for it.
+
 To clear an `unverified_barrier` refusal, an owner can:
 
 - keep the home on a credited filesystem, or mount the FUSE filesystem with

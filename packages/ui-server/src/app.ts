@@ -76,6 +76,7 @@ import { createJournalRoutes } from "./routes/journal.js";
 import { createTurnReverts } from "./brain/turn-revert.js";
 import { createTurnRevertRoutes } from "./routes/turn-revert.js";
 import { createGoogleCredential } from "./google/credential.js";
+import { createGoogleAvailabilityRecord } from "./google/availability-record.js";
 import { createGoogleStateWrites, isDraftSendLocked } from "./google/state-writes.js";
 import { initializeGoogleWrites } from "./google/startup.js";
 import { createGoogleHostLease } from "./google/host-lease.js";
@@ -1681,6 +1682,13 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     // file are checked at first use, and one that fails a check makes Google
     // unavailable with its reason, never this boot. Its masks are in
     // nativeMaskPaths and the maintenance-only serverMaskPaths above.
+    // A change into or out of a home check refusal is kept as a governance
+    // event too, past the fix and past a restart (#5612 item 60).
+    const googleAvailability = createGoogleAvailabilityRecord({
+      db,
+      record: (event) => activity.governanceWrites.record(event),
+      report: (body) => brainLog.emit({ severityText: "WARN", body }),
+    });
     const google = createGoogleCredential({
       env: googleEnv,
       layout: googleLayout,
@@ -1692,6 +1700,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
           body: message,
           attributes: { "google.state": state, ...(reason ? { "google.reason": reason } : {}) },
         }),
+      onAvailability: (change) => googleAvailability.observe(change),
     });
     // Host Gmail tools (#4207): the owner only, under the turn's frozen policy.
     // The owner is the owner account as the account partition knows it: an

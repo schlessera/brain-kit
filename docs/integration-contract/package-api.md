@@ -1418,7 +1418,8 @@ without it the output is unchanged. Shapes are documented in
 ([governance events](../http-api.md)), and since #5537 and #5553 the
 `google_mark_unreadable` kind, whose `read` gains `model_request`, `live_history`,
 `live_confirmation` and `extraction_judge` additively since #5612, and `host_log`
-additively since #5612 item 52. No existing export changes.
+additively since #5612 item 52, and since #5612 item 60 the `google_availability`
+kind. No existing export changes.
 
 ## Google read approvals
 

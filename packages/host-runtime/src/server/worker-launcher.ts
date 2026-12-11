@@ -112,7 +112,12 @@ import {
   workerFilesystemFilterRefusal,
 } from "./worker-filesystem-filter.js";
 import { workerEnvironmentArgs } from "./worker-environment.js";
-import { privateHomeMasks, WORKER_BIND_ROLES } from "./worker-private-homes.js";
+import {
+  holdLiveViewBarriers,
+  privateHomeMasks,
+  WORKER_BIND_ROLES,
+  type HomeBarrierReliance,
+} from "./worker-private-homes.js";
 import {
   PROVIDER_RELAY_KEYS_NAME,
   PROVIDER_RELAY_SOCKET_NAME,
@@ -907,6 +912,12 @@ export function workerCommand(
   environment?: string[],
   /** Mount the namespace seal: only a launch that is qualified gets it (#4973 r4 F51). */
   seal = false,
+  /**
+   * Given, receives each private home the view leaves unmasked behind a
+   * directory the separate worker identity could not search (#5612 item 59):
+   * the launch holds them while its view lives (`holdLiveViewBarriers`).
+   */
+  barriers?: HomeBarrierReliance[],
 ): string[] {
   if (
     input.startupView &&
@@ -1395,6 +1406,7 @@ export function workerCommand(
       separateIdentity,
       ...(workerUid === undefined ? {} : { workerUid }),
       ...(transport ? { transport: true, roles: transportBindRoles(transport) } : {}),
+      ...(barriers ? { barriers } : {}),
     }),
   );
   // The last mount option: once it is read-only in the sandbox's table,
@@ -1983,14 +1995,21 @@ export function workerBootstrap(
    * fixed probes keep main's argv (#4973 r4 F51).
    */
   seal = direct,
-): { command: string[]; env: Record<string, string>; payload: WorkerLaunchPayload } {
+): {
+  command: string[];
+  env: Record<string, string>;
+  payload: WorkerLaunchPayload;
+  /** The homes the view leaves unmasked behind a directory the separate worker identity could not search (#5612 item 59). */
+  barriers: HomeBarrierReliance[];
+} {
   // Resolve using this package's source/build output, never the brain's module resolver.
   const entry = Bun.resolveSync("./worker-entry", import.meta.dir);
   const { limits: _limits, populateState: _populate, ...launch } = input;
   // A direct gate restores the launch's variables itself after release (#5016 F34).
   const environment =
     direct && status !== undefined && !gated(input) ? ([] as string[]) : undefined;
-  let argv = workerCommand(input, environment, seal);
+  const barriers: HomeBarrierReliance[] = [];
+  let argv = workerCommand(input, environment, seal, barriers);
   if (status !== undefined) {
     if (
       ![status.source, status.gateSource].every((source) =>
@@ -2047,6 +2066,7 @@ export function workerBootstrap(
     command: [process.execPath, entry],
     env: { BRAIN_WORKER_LAUNCH: JSON.stringify(payload) },
     payload,
+    barriers,
   };
 }
 
@@ -2705,6 +2725,8 @@ export function* launchAgentWorkerSteps(input: WorkerLaunch): WorkerSteps<Launch
   }
   let pipes: ReturnType<typeof createWorkerPipes> | undefined;
   let child: ReturnType<typeof Bun.spawn> | undefined;
+  /** Releases what this view relies on to keep the worker identity from a home it does not mask (#5612 item 59). */
+  let releaseBarriers: (() => void) | undefined;
   let stateFd: number | undefined, tempFd: number | undefined;
   let status: ReturnType<typeof createWorkerStatusPipe> | undefined;
   let identityBroker: ReturnType<typeof prepareWorkerIdentity> | undefined;
@@ -2819,6 +2841,8 @@ export function* launchAgentWorkerSteps(input: WorkerLaunch): WorkerSteps<Launch
           ? brain
           : undefined,
       );
+    // Held from before the view exists until its worker is gone: a view keeps the mounts it was built with (#5612 item 59).
+    releaseBarriers = holdLiveViewBarriers(boot.barriers);
     child = Bun.spawn(boot.command, {
       env: boot.env,
       stdin: pipes.child[0],
@@ -3003,6 +3027,11 @@ export function* launchAgentWorkerSteps(input: WorkerLaunch): WorkerSteps<Launch
           return settleFailedSupervision(identityBroker!, releaseIdentityAsync, error);
         })
       : spawned.exited;
+    // A worker whose end is not confirmed may still see through that directory: its hold stays.
+    const heldBarriers = releaseBarriers;
+    void workerExit.then(heldBarriers, (error: unknown) => {
+      if (!workerCleanupUnconfirmed(error)) heldBarriers();
+    });
     if (input.preparedOutput) bindPreparedWorkerOutputExit(input.preparedOutput, workerExit);
     void workerExit.then(
       () => completeMaintenanceSetup?.(),
@@ -3094,6 +3123,7 @@ export function* launchAgentWorkerSteps(input: WorkerLaunch): WorkerSteps<Launch
           if (child) await runWorkerStepsAsync(closeIdentitySteps());
           else identityBroker?.discard();
           await child?.exited;
+          releaseBarriers?.();
           cgroup?.remove();
           // Not `releaseLaunchInputs`: this stops at the first rejection, so a
           // retried close repeats the whole sequence.
@@ -3115,6 +3145,9 @@ export function* launchAgentWorkerSteps(input: WorkerLaunch): WorkerSteps<Launch
     }
     completeMaintenanceSetup?.();
     cgroup?.remove();
+    const released = releaseBarriers;
+    if (child) void child.exited.finally(() => released?.());
+    else released?.();
     if (child)
       void child.exited.finally(releaseLaunchInputs).catch(() => {
         /* Native broker retains unresolved release intent for recovery. */

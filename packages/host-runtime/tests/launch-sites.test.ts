@@ -87,4 +87,37 @@ describe("launch sites (#4301 A6)", () => {
       ).toBe("");
     }
   });
+  /**
+   * #5612 item 59: an agent launch, the one bootstrap caller whose worker
+   * runs as the separate identity and as the caller's command, holds what its
+   * view relies on to keep that identity from a home it lays no mask over,
+   * from before the sandbox exists until its worker's exit settles, and keeps
+   * it where that exit is not confirmed. The view's runtime is pinned here:
+   * no fixture can run a separate-identity worker without the native helper.
+   */
+  test("an agent launch holds its view's barriers from before its sandbox exists until its worker is gone", () => {
+    const text = body(
+      "packages/host-runtime/src/server/worker-launcher.ts",
+      "launchAgentWorkerSteps",
+    );
+    const held = text.indexOf("releaseBarriers = holdLiveViewBarriers(boot.barriers);"),
+      spawned = text.indexOf("child = Bun.spawn(boot.command");
+    expect(held, "AGENT_LAUNCH_HOLDS_ITS_BARRIERS").toBeGreaterThan(0);
+    expect(held, "AGENT_LAUNCH_HOLDS_BEFORE_ITS_SANDBOX_EXISTS").toBeLessThan(spawned);
+    expect(
+      text.includes(
+        "void workerExit.then(heldBarriers, (error: unknown) => {\n      if (!workerCleanupUnconfirmed(error)) heldBarriers();",
+      ),
+      "AGENT_LAUNCH_RELEASES_ON_A_CONFIRMED_EXIT_ONLY",
+    ).toBe(true);
+    // A launch that fails releases them once its sandbox is gone, or once a retried cleanup confirms it.
+    expect(
+      text.includes("if (child) void child.exited.finally(() => released?.());"),
+      "FAILED_AGENT_LAUNCH_RELEASES_ON_ITS_SANDBOX_EXIT",
+    ).toBe(true);
+    expect(
+      text.includes("await child?.exited;\n          releaseBarriers?.();"),
+      "UNCONFIRMED_FAILED_LAUNCH_RELEASES_ONLY_AFTER_ITS_CLEANUP",
+    ).toBe(true);
+  });
 });
