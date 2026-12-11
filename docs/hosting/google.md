@@ -440,8 +440,8 @@ Google state alone, except where the limits at the end of this section say:
 - A row whose record a host start cannot read is settled unknown with its
   record kept as stored. The row keeps why and when, and the chat's undo
   listing returns them (`setAside`,
-  [the HTTP contract](../integration-contract/http.md#gmail-undo-additive-4217));
-  the journal does not show them yet.
+  [the HTTP contract](../integration-contract/http.md#gmail-undo-additive-4217)),
+  and the chat's list of changes that may have happened says both.
 
 **Upgrading to the release with the lease** is a one-time exception: rows
 written before it name no host, so the first host start after the upgrade
