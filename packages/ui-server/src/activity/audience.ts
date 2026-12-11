@@ -101,14 +101,16 @@ export function runPrincipalOf(
 }
 
 /**
- * The principals a list may name for one reader, as data a SQL filter reads:
- * a list query takes rows only of these principals, rows of no principal only
- * when `host`, and every row when `every` (a store that places no run, read by
- * a reader who sees host material). A principal recorded with more than one
- * kind is visible only when every one is.
+ * What a list may name for one reader, as data a SQL filter reads: a list
+ * query takes a row only when its principal, with the kind the row's own
+ * record gives it, is one of `principals`; a row of no principal only when
+ * `host`; and every row when `every` (a store that places no run, read by a
+ * reader who sees host material). Each row is decided by its own evidence,
+ * so a row whose kind nobody kept hides only itself, never its principal's
+ * other rows.
  */
 export interface VisiblePrincipals {
-  ids: string[];
+  principals: Array<{ principalId: string; kind: PrincipalKind | null }>;
   host: boolean;
   every?: boolean;
 }
@@ -120,26 +122,44 @@ export function visiblePrincipals(
   rows: "rollups" | "lifecycles",
 ): VisiblePrincipals {
   const host = viewer.sees(UNPLACED_RUN);
-  if (!store.recordedPrincipals) return { ids: [], host, every: host };
-  const visible = new Map<string, boolean>();
-  for (const run of store.recordedPrincipals(rows)) {
-    if (run.principalId === null) continue;
-    visible.set(run.principalId, (visible.get(run.principalId) ?? true) && viewer.sees(run));
-  }
-  return { ids: [...visible].filter(([, seen]) => seen).map(([id]) => id), host };
+  if (!store.recordedPrincipals) return { principals: [], host, every: host };
+  return {
+    principals: store
+      .recordedPrincipals(rows)
+      .filter(
+        (run): run is RunPrincipal & { principalId: string } =>
+          run.principalId !== null && viewer.sees(run),
+      ),
+    host,
+  };
 }
 
 /**
- * The SQL condition that keeps a row whose principal column is `column` only
- * when `visible` admits it, and the parameters it binds, in order.
+ * Whose a list's row is, as SQL over that row: its principal, and the kind
+ * its own record gives that principal, read exactly as `recordedPrincipals`
+ * reads it.
+ */
+export interface RowPrincipal {
+  id: string;
+  kind: string;
+}
+
+/**
+ * The SQL condition that keeps a row whose principal is `row` only when
+ * `visible` admits that principal with that row's own kind, and the
+ * parameters it binds, in order.
  */
 export function visibleRows(
-  column: string,
+  row: RowPrincipal,
   visible: VisiblePrincipals,
 ): { sql: string; params: [number, string, number] } {
   return {
-    sql: `(? = 1 OR ${column} IN (SELECT value FROM json_each(?)) OR (${column} IS NULL AND ? = 1))`,
-    params: [visible.every ? 1 : 0, JSON.stringify(visible.ids), visible.host ? 1 : 0],
+    sql: `(? = 1 OR EXISTS (SELECT 1 FROM json_each(?) v WHERE json_extract(v.value, '$[0]') = ${row.id} AND json_extract(v.value, '$[1]') IS ${row.kind}) OR (${row.id} IS NULL AND ? = 1))`,
+    params: [
+      visible.every ? 1 : 0,
+      JSON.stringify(visible.principals.map((run) => [run.principalId, run.kind])),
+      visible.host ? 1 : 0,
+    ],
   };
 }
 

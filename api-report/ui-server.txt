@@ -2792,7 +2792,10 @@ signatures (every public export and the types it is made of)
     }
   VisiblePrincipals (packages/ui-server/src/activity/audience.ts)
     export interface VisiblePrincipals {
-        ids: string[];
+        principals: Array<{
+            principalId: string;
+            kind: PrincipalKind | null;
+        }>;
         host: boolean;
         every?: boolean;
     }

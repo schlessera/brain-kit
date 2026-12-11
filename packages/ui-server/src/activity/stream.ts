@@ -220,13 +220,19 @@ export function createActivityStream(store: AwaitableActivityStore, log?: Logger
   const runSessions = new Map<string, string>();
   /** Runs whose root span was seen ending, oldest first (#5263). */
   const endedRuns = new Set<string>();
-  /** runId → whose run it is (#5933), oldest first; a run's principal never changes. */
+  /**
+   * runId → whose run it is (#5933), oldest first. Only an attributed run is
+   * kept: its principal never changes. A run no record names yet is read
+   * again at its next change and snapshot, so a run read before its turn's
+   * acceptance or root never stays host material once one names its principal.
+   */
   const runPrincipals = new Map<string, RunPrincipal>();
 
   function principalOf(runId: string): RunPrincipal {
     const known = runPrincipals.get(runId);
     if (known) return known;
     const read = runPrincipalOf(store, runId);
+    if (read.principalId === null) return read;
     runPrincipals.set(runId, read);
     for (const oldest of runPrincipals.keys()) {
       if (runPrincipals.size <= MEMOIZED_RUN_PRINCIPALS) break;
@@ -379,8 +385,10 @@ export function createActivityStream(store: AwaitableActivityStore, log?: Logger
     const shown = (runId: string) =>
       (compute || !isComputeRun(runId)) && viewer.sees(principalOf(runId));
 
-    if (sub.view === "run" && sub.runId && shown(sub.runId)) {
-      const snap = store.snapshotRun(sub.runId);
+    if (sub.view === "run" && sub.runId) {
+      // Chosen by view first: a run this reader does not see is answered as
+      // an unknown id, never with another view's rows or floors.
+      const snap = shown(sub.runId) ? store.snapshotRun(sub.runId) : null;
       if (snap) {
         spans = snap.spans;
         events = snap.events;

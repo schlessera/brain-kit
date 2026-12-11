@@ -6659,7 +6659,10 @@ one, a subscription receives only the runs its `principalId` started.
 (`{ principalId, kind }`), and `recordedPrincipals("rollups" | "lifecycles")`,
 the principals those rows name; `lifecycles` takes an optional third
 `visible: VisiblePrincipals` and `snapshotLifecycles` an optional `visible`
-in its scope, the principals whose lifecycles a list keeps. A store without
+in its scope, the principals whose lifecycles a list keeps, each with the kind
+a row records for it (`{ principals: [{ principalId, kind }], host, every? }`).
+Each row is kept by its own principal and kind, so a row whose kind no record
+kept hides only itself, never its principal's other rows. A store without
 `runPrincipal` places no run, so every run it holds is host material, which
 reaches the host's owner only: the principal `WsHost`'s `googleOwner` option
 admits ([the host's owner](http.md#activity-reads-reach-the-runs-account-5933)).

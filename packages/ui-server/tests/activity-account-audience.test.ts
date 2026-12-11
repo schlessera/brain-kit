@@ -1014,3 +1014,212 @@ test("a WebSocket host built without the host's owner rule has no owner: its hos
   const run = await (await f.device(f.home)).subscribe({ view: "run", runId: host.scheduled });
   expect(run, "NO_OWNER_RULE_HOST_RUN_IS_UNKNOWN").toEqual(unknownRun(host.scheduled));
 });
+
+test("a run read before anything attributes it is read again once attributed: its account receives its rows and the owner does not", async () => {
+  const f = fixture();
+  const homeIndex = await f.device(f.home);
+  await homeIndex.subscribe({ view: "index" });
+  const penelopeIndex = await f.device(f.penelope);
+  await penelopeIndex.subscribe({ view: "index" });
+
+  // A receipt lands before its turn is accepted or its root is written:
+  // nothing yet names whose run it is, so it is host material.
+  const writer = createActivityStore(f.db, { writer: "loom-test" });
+  writer.startSpan({
+    spanId: "shroud:index",
+    runId: "shroud",
+    parentSpanId: "shroud:turn",
+    name: "Index update",
+    kind: "tool",
+    origin: "session",
+    sessionId: "penelope-loom",
+  });
+  f.stream.pump();
+  expect(
+    homeIndex.deltas().map((d) => d.runId),
+    "UNATTRIBUTED_RUN_IS_HOST_MATERIAL",
+  ).toEqual(["shroud"]);
+  const ownerBefore = homeIndex.deltas().length;
+
+  // Then the host accepts the turn for Penelope and its root names her.
+  createTurnLifecycle(
+    writer,
+    "shroud",
+    "penelope-loom",
+    Date.now(),
+    () => {},
+    undefined,
+    f.penelope.id,
+  );
+  writer.startSpan({
+    spanId: "shroud:turn",
+    runId: "shroud",
+    name: "invoke_agent",
+    kind: "turn",
+    origin: "session",
+    sessionId: "penelope-loom",
+    principalId: f.penelope.id,
+  });
+  writer.endSpan("shroud:index", { outcome: "success" });
+  f.stream.pump();
+
+  expect(
+    penelopeIndex
+      .deltas()
+      .filter((d) => d.runId === "shroud")
+      .map((d) => d.span?.spanId),
+    "ATTRIBUTED_RUN_REACHES_ITS_ACCOUNT",
+  ).toEqual(["shroud:turn", "shroud:index"]);
+  expect(homeIndex.deltas().slice(ownerBefore), "OWNER_RECEIVES_NO_ATTRIBUTED_RUN_ROW").toEqual([]);
+
+  // A snapshot taken now reads the attribution too.
+  const own = await (await f.device(f.penelope)).subscribe({ view: "run", runId: "shroud" });
+  expect(
+    own.spans.map((s: Frame) => s.spanId).sort(),
+    "ATTRIBUTED_RUN_SNAPSHOT_REACHES_ITS_ACCOUNT",
+  ).toEqual(["shroud:index", "shroud:turn"]);
+  const owner = await (await f.device(f.home)).subscribe({ view: "run", runId: "shroud" });
+  expect(owner, "OWNER_ATTRIBUTED_RUN_SNAPSHOT_IS_UNKNOWN").toEqual(unknownRun("shroud"));
+});
+
+test("a host-material run summary carries no lifecycle of another account's turn, live or in history", async () => {
+  const f = fixture();
+  const writer = createActivityStore(f.db, { writer: "loom-test" });
+  // Penelope's turn, whose only span before a restart is an unattributed
+  // maintenance receipt. The restart's orphan sweep closes it into a rollup
+  // that names no principal: host material, while its lifecycle stays hers.
+  createTurnLifecycle(
+    writer,
+    "shroud",
+    "penelope-loom",
+    Date.now(),
+    () => {},
+    undefined,
+    f.penelope.id,
+  );
+  writer.startSpan({
+    spanId: "shroud:index",
+    runId: "shroud",
+    parentSpanId: "shroud:turn",
+    name: "Index update",
+    kind: "tool",
+    origin: "session",
+    sessionId: "penelope-loom",
+  });
+  createActivityStore(f.db, { writer: "after-restart" }).sweepOwnOrphans();
+  await until(() => f.store.runRollup?.("shroud") != null);
+  // And a turn of hers still running, whose open root names nobody.
+  createTurnLifecycle(
+    writer,
+    "weave",
+    "penelope-loom",
+    Date.now(),
+    () => {},
+    undefined,
+    f.penelope.id,
+  );
+  writer.startSpan({
+    spanId: "weave:turn",
+    runId: "weave",
+    name: "invoke_agent",
+    kind: "turn",
+    origin: "session",
+    sessionId: "penelope-loom",
+  });
+
+  const owner = await (await f.rest(f.home).request("/activity/runs")).json();
+  const live = owner.live.find((r: Frame) => r.runId === "weave");
+  expect(live, "OWNER_LISTS_HOST_MATERIAL_LIVE_RUN").toBeDefined();
+  expect(live.lifecycle, "OWNER_LIVE_SUMMARY_CARRIES_NO_OTHER_ACCOUNT_LIFECYCLE").toBeUndefined();
+  const history = owner.history.find((r: Frame) => r.runId === "shroud");
+  expect(history, "OWNER_LISTS_HOST_MATERIAL_ROLLUP").toBeDefined();
+  expect(
+    history.lifecycle,
+    "OWNER_HISTORY_SUMMARY_CARRIES_NO_OTHER_ACCOUNT_LIFECYCLE",
+  ).toBeUndefined();
+  expect(owner.lifecycles, "OWNER_LISTS_NO_OTHER_ACCOUNT_LIFECYCLE").toEqual([]);
+  expect(JSON.stringify(owner), "OWNER_LIST_NAMES_NO_OTHER_ACCOUNT_LIFECYCLE").not.toContain(
+    "lifecycle:",
+  );
+
+  // Penelope's own list still carries both of her lifecycles.
+  const own = await (await f.rest(f.penelope).request("/activity/runs")).json();
+  expect(own.lifecycles.map((l: Frame) => l.turnId).sort(), "ACCOUNT_LISTS_OWN_LIFECYCLES").toEqual(
+    ["shroud", "weave"],
+  );
+});
+
+test("a run subscription to another account's run is answered exactly as one naming an unknown run, while the subscriber's own run is open", async () => {
+  const f = fixture();
+  const writer = createActivityStore(f.db, { writer: "loom-test" });
+  writer.startSpan({
+    spanId: "loom:turn",
+    runId: "loom",
+    name: "invoke_agent",
+    kind: "turn",
+    origin: "session",
+    sessionId: "penelope-loom",
+    principalId: f.penelope.id,
+  });
+  // The owner's own turn is open: an index view would list its root.
+  const { runId } = await startOwnersTurn(f);
+
+  const denied = await f.device(f.home);
+  await denied.subscribe({ view: "run", runId: "loom" });
+  const unknown = await f.device(f.home);
+  await unknown.subscribe({ view: "run", runId: "never-recorded" });
+  expect(JSON.stringify(denied.activity()), "DENIED_RUN_FRAMES_ARE_UNKNOWN_RUN_FRAMES").toBe(
+    JSON.stringify(unknown.activity()).replaceAll("never-recorded", "loom"),
+  );
+  expect(denied.activity(), "DENIED_RUN_IS_AN_EMPTY_RUN_SNAPSHOT").toEqual([unknownRun("loom")]);
+
+  f.release();
+  await until(() => f.store.runRollup?.(runId) != null);
+});
+
+test("an unresolved lifecycle of a pruned owner login hides only itself: the account still lists the login's attributable lifecycles", async () => {
+  const f = fixture();
+  const { runId } = await startOwnersTurn(f);
+  f.release();
+  await until(() => f.store.runRollup?.(runId) != null);
+  // A second turn of the same login, refused before any span or rollup was
+  // written: only its lifecycle names the login.
+  const writer = createActivityStore(f.db, { writer: "admission-test" });
+  createTurnLifecycle(
+    writer,
+    "refused",
+    SESSION,
+    Date.now(),
+    () => {},
+    undefined,
+    f.ship.id,
+  ).finish("interrupted", "cancelled before admission");
+  // The ship's login is pruned. The completed turn's rollup still says it
+  // was an owner login (migration 012); the refused turn says nothing.
+  f.db.query("DELETE FROM principals WHERE id = ?").run(f.ship.id);
+  f.stream.dropFor(f.ship.id);
+  f.stream.pump();
+  expect(f.stream.subscriptionCount(), "NOBODY_SUBSCRIBED").toBe(0);
+
+  const owner = await (await f.rest(f.home).request("/activity/runs")).json();
+  expect(
+    owner.lifecycles.map((l: Frame) => l.turnId),
+    "PRUNED_LOGIN_KEEPS_ATTRIBUTABLE_LIFECYCLE",
+  ).toEqual([runId]);
+  // Chosen before the limit: the newer unresolved lifecycle never takes the page.
+  const page = await (await f.rest(f.home).request("/activity/runs?limit=1")).json();
+  expect(
+    page.lifecycles.map((l: Frame) => l.turnId),
+    "PRUNED_LOGIN_PAGE_HOLDS_ATTRIBUTABLE_LIFECYCLE",
+  ).toEqual([runId]);
+  const index = await (await f.device(f.home)).subscribe({ view: "index" });
+  expect(
+    index.lifecycles.map((l: Frame) => l.turnId),
+    "PRUNED_LOGIN_INDEX_KEEPS_ATTRIBUTABLE_LIFECYCLE",
+  ).toEqual([runId]);
+  const session = await (await f.device(f.home)).subscribe({ view: "session", sessionId: SESSION });
+  expect(
+    session.lifecycles.map((l: Frame) => l.turnId),
+    "PRUNED_LOGIN_SESSION_KEEPS_ATTRIBUTABLE_LIFECYCLE",
+  ).toEqual([runId]);
+});

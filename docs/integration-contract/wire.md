@@ -1113,7 +1113,11 @@ run's own principal and every other login of its account. The run's
 principal is its root span's `principalId`, else its rollup's, else the
 principal its turn was accepted for; a lifecycle belongs to the principal
 its turn was accepted for. Once a login's own row is pruned, the kind its
-run's rollup kept still places it in its account. A run with no principal,
+run's rollup kept still places it in its account; a lifecycle whose kind no
+record kept reaches its own principal only, and hides none of that
+principal's other runs. A run no record places yet is placed again at each
+delta and snapshot, so once a record names its principal its later rows reach
+that principal's account. A run with no principal,
 or one a system principal started (a scheduled job, host maintenance, a
 native stage's receipts), is host material: it reaches the host's owner
 only, by the rule the Google tools use

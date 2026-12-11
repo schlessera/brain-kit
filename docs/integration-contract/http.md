@@ -1330,7 +1330,11 @@ login and a system principal never are.
 
 - `GET /api/activity/runs` lists, in `live`, `history` and `lifecycles`, only
   the runs and lifecycles the caller may read, chosen before `limit`, so
-  another account's runs never crowd the caller's out of a page.
+  another account's runs never crowd the caller's out of a page. Each row is
+  placed by its own records: a lifecycle whose kind no record kept reaches
+  its own principal only, and hides none of that principal's other rows. A
+  listed run's `lifecycle` is omitted when that lifecycle is another
+  account's, as on the run read.
 - `GET /api/activity/runs/:runId` answers a run the caller may not read
   exactly as a run that never existed: `404 { error: "Unknown run" }`. A
   readable run's `lifecycle` is omitted when that lifecycle is another

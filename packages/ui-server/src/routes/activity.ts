@@ -23,6 +23,7 @@ import {
 } from "@schlessera/brain-ui-sdk/protocol";
 
 import {
+  ROLLUP_ROW_PRINCIPAL,
   rowToRunRollup,
   type AwaitableActivityStore,
   type RunRollupDbRow,
@@ -224,6 +225,13 @@ export function createActivityRoutes(deps: {
         const status = c.req.query("status");
         const compute = declaresCompute(c.req.query(ACTIVITY_COMPUTE_CAPABILITY));
         const viewer = viewerOf(db, c.get("principal"), hostOwner);
+        // A summary's lifecycle is its turn's, shown only to whom that turn's
+        // own principal allows, as the run read decides it (#5933): a run this
+        // reader sees may carry another account's lifecycle.
+        const lifecycleOf = (runId: string) =>
+          viewer.sees(runPrincipalOf(store, `lifecycle:${runId}`))
+            ? (store.lifecycle(runId) ?? undefined)
+            : undefined;
 
         // Live first (open roots), then history from rollups. Rollups exist
         // for every finished run (terminal writes upsert them), so one table
@@ -237,7 +245,7 @@ export function createActivityRoutes(deps: {
           .filter((s) => !job || s.jobName === job)
           .filter((s) => !session || s.sessionId === session)
           .map((s) => ({
-            lifecycle: store.lifecycle(s.runId) ?? undefined,
+            lifecycle: lifecycleOf(s.runId),
             runId: s.runId,
             origin: s.origin,
             name: s.name,
@@ -258,7 +266,7 @@ export function createActivityRoutes(deps: {
             detailPruned: false,
           }));
 
-        const rows = visibleRows("principal_id", visiblePrincipals(viewer, store, "rollups"));
+        const rows = visibleRows(ROLLUP_ROW_PRINCIPAL, visiblePrincipals(viewer, store, "rollups"));
         const filters: string[] = ["started_at < ?", rows.sql];
         const params: unknown[] = [before, ...rows.params];
         if (origin) {
@@ -295,7 +303,7 @@ export function createActivityRoutes(deps: {
           // a summary adds only its identity and liveness fields on top.
           .map((r) => ({
             ...toWireRollup(r),
-            lifecycle: store.lifecycle(r.runId) ?? undefined,
+            lifecycle: lifecycleOf(r.runId),
             origin: r.origin,
             runId: r.runId,
             running: false,
@@ -423,7 +431,10 @@ export function createActivityRoutes(deps: {
         const dayOf = makeDayFormatter(timeZone);
         // Every aggregate counts only the runs this reader sees (#5933).
         const viewer = viewerOf(db, c.get("principal"), hostOwner);
-        const visible = visibleRows("principal_id", visiblePrincipals(viewer, store, "rollups"));
+        const visible = visibleRows(
+          ROLLUP_ROW_PRINCIPAL,
+          visiblePrincipals(viewer, store, "rollups"),
+        );
 
         // Job/session aggregates group SQL-side; the per-day fold stays in
         // JS because only Intl knows the configured timezone's day boundary.

@@ -53,7 +53,12 @@ import {
 import { resolveStandalonePricingConfig } from "../config/env.js";
 import { createModelPricing, type PricingRates } from "../pricing/model-pricing.js";
 import type { PrincipalKind } from "../db/principals.js";
-import { visibleRows, type RunPrincipal, type VisiblePrincipals } from "./audience.js";
+import {
+  visibleRows,
+  type RowPrincipal,
+  type RunPrincipal,
+  type VisiblePrincipals,
+} from "./audience.js";
 import { ACTIVITY_SQL } from "./sql.js";
 import {
   GOOGLE_SPAN_PRUNE_BATCH,
@@ -377,6 +382,27 @@ export interface PruneOptions {
 
 /** A single event payload is capped so no delta can approach the WS frame cap. */
 export const MAX_EVENT_PAYLOAD_BYTES = 16_384;
+
+/**
+ * Whose a rollup row is (#5933): its principal, and that principal's kind as
+ * the row's own record gives it, the live principal's else the one the rollup
+ * kept. Over an unaliased `activity_run_rollups`.
+ */
+export const ROLLUP_ROW_PRINCIPAL: RowPrincipal = {
+  id: "activity_run_rollups.principal_id",
+  kind: "COALESCE((SELECT kind FROM principals WHERE id = activity_run_rollups.principal_id), activity_run_rollups.principal_kind)",
+};
+
+/**
+ * Whose a lifecycle row is (#5933): the principal its turn was accepted for,
+ * and that principal's kind as the turn's own records give it, the live
+ * principal's else the one the turn's rollup kept for that principal. Over a
+ * lifecycle `l` joined to its acceptance `k`.
+ */
+export const LIFECYCLE_ROW_PRINCIPAL: RowPrincipal = {
+  id: "k.principal_id",
+  kind: "COALESCE((SELECT kind FROM principals WHERE id = k.principal_id), (SELECT principal_kind FROM activity_run_rollups WHERE run_id = l.turn_id AND principal_id = k.principal_id))",
+};
 
 export interface ActivityStore {
   writeLifecycle(record: ActivityTurnLifecycle, principalId?: string): void;
@@ -891,7 +917,7 @@ export function createActivityStore(
       // A lifecycle is its turn's acceptance principal's (#5933), chosen
       // before the limit so another account's turns never crowd it out.
       if (visible) {
-        const rows = visibleRows("k.principal_id", visible);
+        const rows = visibleRows(LIFECYCLE_ROW_PRINCIPAL, visible);
         where.push(rows.sql);
         params.push(...rows.params);
       }
@@ -986,14 +1012,13 @@ export function createActivityStore(
         (
           db
             .query(
+              // The expressions the list filters read, so each row is judged
+              // by the kind its own record gives its principal.
               rows === "rollups"
-                ? `SELECT DISTINCT r.principal_id, COALESCE(p.kind, r.principal_kind) AS kind
-                   FROM activity_run_rollups r LEFT JOIN principals p ON p.id = r.principal_id
-                   WHERE r.principal_id IS NOT NULL`
-                : `SELECT DISTINCT k.principal_id, COALESCE(p.kind, r.principal_kind) AS kind
-                   FROM activity_turn_lifecycles l JOIN activity_turn_clients k ON k.turn_id = l.turn_id
-                   LEFT JOIN principals p ON p.id = k.principal_id
-                   LEFT JOIN activity_run_rollups r ON r.run_id = l.turn_id AND r.principal_id = k.principal_id`,
+                ? `SELECT DISTINCT ${ROLLUP_ROW_PRINCIPAL.id} AS principal_id, ${ROLLUP_ROW_PRINCIPAL.kind} AS kind
+                   FROM activity_run_rollups WHERE ${ROLLUP_ROW_PRINCIPAL.id} IS NOT NULL`
+                : `SELECT DISTINCT ${LIFECYCLE_ROW_PRINCIPAL.id} AS principal_id, ${LIFECYCLE_ROW_PRINCIPAL.kind} AS kind
+                   FROM activity_turn_lifecycles l JOIN activity_turn_clients k ON k.turn_id = l.turn_id`,
             )
             .all() as Array<{ principal_id: string; kind: string | null }>
         ).map((row) => ({
