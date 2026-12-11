@@ -197,3 +197,50 @@ test("shutdown during a retry neither releases nor waits for the close in flight
   expect(waiting.released(), "SHUTDOWN_RELEASES_NOTHING").toBe(0);
   expect(reconciler.close().held, "SHUTDOWN_IS_IDEMPOTENT").toBe(2);
 });
+
+/**
+ * #5612 item 84: a native stage's deletion, refused while its worker's end was
+ * unknown, is handed over once that end is confirmed. Its owner's refusal was
+ * no attempt of it, so its first attempt runs at once; a refusal of that one
+ * is retried on the usual schedule. A reconciler that has shut down runs no
+ * attempt at all: nothing is deleted after disposal.
+ */
+test("a cleanup retained to run now is attempted at once, retried from the base delay when refused, and never attempted after shutdown (#5612 item 84)", async () => {
+  const clock = manualClock(),
+    logs: string[] = [];
+  const reconciler = createCleanupReconciler({
+    attempts: 5,
+    baseDelayMs: 10,
+    maxDelayMs: 25,
+    schedule: clock.schedule,
+    log: (message) => {
+      logs.push(message);
+    },
+  });
+  const fixture = refusingCleanup(1);
+  reconciler.retain(fixture.cleanup, undefined, { now: true });
+  expect(
+    { calls: fixture.calls(), held: reconciler.held },
+    "NOW_ATTEMPTS_AT_ONCE_AND_KEEPS_IT_HELD",
+  ).toEqual({ calls: 1, held: 1 });
+  await clock.tick();
+  expect(clock.delays(), "REFUSED_FIRST_ATTEMPT_RETRIED_FROM_THE_BASE_DELAY").toEqual([10]);
+  await clock.tick();
+  expect(
+    { calls: fixture.calls(), released: fixture.released(), held: reconciler.held },
+    "RETRY_AFTER_A_REFUSED_FIRST_ATTEMPT_CONFIRMS_AND_RELEASES_ONCE",
+  ).toEqual({ calls: 2, released: 1, held: 0 });
+  reconciler.close();
+  // Handed over after shutdown: held, logged, and never attempted.
+  const late = refusingCleanup(0);
+  reconciler.retain(late.cleanup, undefined, { now: true });
+  await clock.tick();
+  expect(
+    { calls: late.calls(), released: late.released(), held: reconciler.held },
+    "SHUT_DOWN_RECONCILER_ATTEMPTS_NOTHING_NOW",
+  ).toEqual({ calls: 0, released: 0, held: 1 });
+  expect(
+    logs.some((line) => line.includes("unconfirmed during shutdown")),
+    "LATE_HANDOVER_LOGGED_AS_HELD_AT_SHUTDOWN",
+  ).toBe(true);
+});

@@ -265,7 +265,10 @@ for (const at of ["launch", "exit"] as const) {
  * brain's directory keeps the separate identity out of the home beside it,
  * so the launch lays no mask over the home and holds what it relies on. Its
  * supervisor refuses the setup (`launch`) or reports the worker's exit
- * (`exit`), and refuses the broker's close until `confirm()`.
+ * (`exit`), and refuses the broker's close until `confirm()`. What the hold
+ * showed just before the launch spawned and just after, while it waited for
+ * the setup, is kept (`seen`, #5612 item 85): the hold is taken before the
+ * sandbox exists, not only by the time the refusal is observed.
  */
 function realLauncher(f: ReturnType<typeof fixture>, at: "launch" | "exit") {
   const root = dirname(f.brain),
@@ -281,17 +284,16 @@ function realLauncher(f: ReturnType<typeof fixture>, at: "launch" | "exit") {
       homes: [{ path: home, name: "the Google home BRAIN_UI_GOOGLE_HOME names" }],
     }),
   );
+  /** Whether the launch's live view still holds what it relied on to keep the identity from the home. */
+  const held = () => liveViewBarrierLapsed(home, NOTHING_CREDITED);
   const seam = identitySeam(root, () => ({ exited: true, code: 0 }), {
     replies: { close: { ok: false } },
     closeOutput: true,
+    observe: held,
     ...(at === "launch" ? { refuseSetup: true } : {}),
   });
   cleanups.push(() => seam.restore());
-  return {
-    /** Whether the launch's live view still holds what it relied on to keep the identity from the home. */
-    held: () => liveViewBarrierLapsed(home, NOTHING_CREDITED),
-    confirm: () => seam.answer(),
-  };
+  return { held, seen: seam.seen, confirm: () => seam.answer() };
 }
 
 /** What a site keeps through a refused retry of the real launcher's close, and what the confirming retry releases. */
@@ -313,6 +315,8 @@ async function observeRealRetries(
 }
 
 const REAL_KEPT = { handed: 1, held: true, references: 1 };
+/** Not held before the spawn, held once the sandbox exists, before any refusal. */
+const HELD_FROM_THE_SPAWN = { beforeSpawn: false, afterSpawn: true };
 const REAL_RELEASED = { handed: 0, held: false, references: 0 };
 
 for (const at of ["launch", "exit"] as const) {
@@ -332,6 +336,9 @@ for (const at of ["launch", "exit"] as const) {
       (error: unknown) => ({ unconfirmed: internal.workerCleanupUnconfirmed(error) }),
     );
     expect(outcome, "REAL_PRIVATE_INDEX_REFUSAL_CONTROL").toEqual({ unconfirmed: true });
+    expect({ ...launcher.seen }, "REAL_PRIVATE_INDEX_HELD_ONCE_ITS_SANDBOX_EXISTS").toEqual(
+      HELD_FROM_THE_SPAWN,
+    );
     const seen = await observeRealRetries(f, launcher);
     expect(seen.refused, "REAL_PRIVATE_INDEX_UNCONFIRMED_END_KEEPS_VIEW_AND_HOLD").toEqual(
       REAL_KEPT,
@@ -359,6 +366,9 @@ for (const at of ["launch", "exit"] as const) {
       (error: unknown) => ({ unconfirmed: internal.workerCleanupUnconfirmed(error) }),
     );
     expect(outcome, "REAL_TURN_TREE_REFUSAL_CONTROL").toEqual({ unconfirmed: true });
+    expect({ ...launcher.seen }, "REAL_TURN_TREE_HELD_ONCE_ITS_SANDBOX_EXISTS").toEqual(
+      HELD_FROM_THE_SPAWN,
+    );
     const seen = await observeRealRetries(f, launcher);
     expect(seen.refused, "REAL_TURN_TREE_UNCONFIRMED_END_KEEPS_VIEW_AND_HOLD").toEqual(REAL_KEPT);
     expect(seen.retriedOnce, "REAL_TURN_TREE_REFUSED_RETRY_KEEPS_VIEW_AND_HOLD").toEqual(REAL_KEPT);

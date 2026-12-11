@@ -18,6 +18,8 @@ export interface CleanupNotice {
   bytes: number;
   turnTempBytes: number;
   errorClass?: string;
+  /** The failure's code, only where it is one of a fixed set (`cleanupFailureCause`). */
+  errorCode?: string;
   message?: string;
 }
 
@@ -48,8 +50,13 @@ export interface CleanupReconcilerOptions {
 }
 
 export interface CleanupReconciler {
-  /** Takes ownership of a refused cleanup and its reservation. */
-  retain(cleanup: RetainedCleanup, error?: unknown): void;
+  /**
+   * Takes ownership of a refused cleanup and its reservation. With `now`, its
+   * first attempt runs at once instead of after the first delay: the refusal
+   * it is handed with was not an attempt of it (a native stage's deletion the
+   * unknown end refused, #5612 item 84). After shutdown nothing is attempted.
+   */
+  retain(cleanup: RetainedCleanup, error?: unknown, options?: { now?: boolean }): void;
   /** Cleanups still charged, awaiting confirmation. */
   readonly held: number;
   /**
@@ -139,7 +146,7 @@ export function createCleanupReconciler(options: CleanupReconcilerOptions = {}):
     get held() {
       return held.size;
     },
-    retain(cleanup, error) {
+    retain(cleanup, error, options) {
       if (held.has(cleanup) || completed.has(cleanup)) return;
       try {
         cleanup.report?.({
@@ -159,7 +166,9 @@ export function createCleanupReconciler(options: CleanupReconcilerOptions = {}):
         );
         return;
       }
-      plan(cleanup, 0);
+      // The attempt before the first retry: a refusal of it plans that retry.
+      if (options?.now) attempt(cleanup, -1);
+      else plan(cleanup, 0);
     },
     close() {
       let bytes = 0,
@@ -189,18 +198,27 @@ export function createCleanupReconciler(options: CleanupReconcilerOptions = {}):
  * there (`label`), what it keeps until a close confirms it (`keeps`: the
  * worker identity's broker, its live view's hold, the launch's startup view
  * reference, the maintenance admission reservation), and that reservation's
- * maintenance temp allowance.
+ * maintenance temp allowance. A native stage whose deletion the unknown end
+ * refused (`native_stage`, #5612 item 84) is named by its id instead, and
+ * keeps the stage, its output-staging capacity and its checkpoint reference.
  */
 export interface HostCleanupScope {
-  readonly site: "maintenance_helper" | "masked_brain_cli" | "turn_data_tree";
+  readonly site: "maintenance_helper" | "masked_brain_cli" | "turn_data_tree" | "native_stage";
   readonly label?: string;
+  /** For `native_stage`: the stage's id, a random UUID the host chose (#5612 item 84). */
+  readonly stage?: string;
   readonly keeps: readonly (
     | "broker"
     | "live_view_hold"
     | "startup_view"
     | "maintenance_reservation"
+    | "native_stage"
+    | "output_staging"
+    | "checkpoint_reference"
   )[];
   readonly maintenanceTempBytes?: number;
+  /** For `native_stage`: the output-staging capacity its reservation keeps. */
+  readonly outputStagingBytes?: number;
 }
 
 /**
@@ -217,6 +235,69 @@ export function hostCleanupRecorder(scope: HostCleanupScope): (notice: CleanupNo
     } catch {
       /* Diagnostics cannot strand cleanup. */
     }
+  };
+}
+
+const FAILURE_CLASSES = new Set([
+  "Error",
+  "TypeError",
+  "RangeError",
+  "SyntaxError",
+  "AggregateError",
+  "AbortError",
+  "TimeoutError",
+  "NativeBrainManagerError",
+  "WorkerStateError",
+  "WorkerIdentityCleanupError",
+]);
+const FAILURE_CODES = new Set([
+  // `NativeManagerErrorCode` (`native-brain-manager-error.ts`).
+  "unsupported",
+  "capacity",
+  "unavailable",
+  "unknown",
+  "released",
+  "invalid",
+  // errno, as a failed system call or socket names it.
+  "EACCES",
+  "EAGAIN",
+  "EBADF",
+  "EBUSY",
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "EINTR",
+  "EINVAL",
+  "EIO",
+  "ELOOP",
+  "ENOENT",
+  "ENOSPC",
+  "ENOTDIR",
+  "EPERM",
+  "EPIPE",
+  "ESTALE",
+  "ETIMEDOUT",
+]);
+/**
+ * What a cleanup failure is, for a host record that must not carry its
+ * message, which can name the brain's paths (#5612 item 84): its class and
+ * its code, each only where it is one of a fixed set, else `unknown` and
+ * nothing. Reading either never throws.
+ */
+export function cleanupFailureCause(error: unknown): { errorClass: string; errorCode?: string } {
+  const property = (key: "name" | "code") => {
+    try {
+      return error !== null && (typeof error === "object" || typeof error === "function")
+        ? Reflect.get(error, key)
+        : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  const name = property("name"),
+    code = property("code");
+  return {
+    errorClass: typeof name === "string" && FAILURE_CLASSES.has(name) ? name : "unknown",
+    ...(typeof code === "string" && FAILURE_CODES.has(code) ? { errorCode: code } : {}),
   };
 }
 

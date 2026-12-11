@@ -17,10 +17,7 @@ const serverScript = `
   const server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
-    async fetch(request) {
-      const response = await app.fetch(request);
-      return files.finishRawFileResponse?.(request, response) ?? response;
-    },
+    fetch: (request) => app.fetch(request),
   });
   console.log(server.port);
 `;
