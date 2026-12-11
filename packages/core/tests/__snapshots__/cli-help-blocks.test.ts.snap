@@ -323,6 +323,7 @@ Exit 0: valid result/fallback; 1: usage/input; 2: service/storage/renderer failu
 
   approvals                                        List remembered approvals
   revoke <approval-id>                             Revoke a remembered approval
+  writes                                           List this brain's standalone Gmail writes
   status [--catalog]                               Report policy, home, identity and scopes
   connect [address] [--write] [--remote [--auth-url URL]] [--credentials FILE]
                                                    Connect a Desktop OAuth client
@@ -340,7 +341,10 @@ google.standalone.reversible: allow, with BRAIN_GOOGLE_LEDGER set, in a
 standalone home: a host home refuses them, as it refuses disconnect. A draft
 update needs a hosted card, and draft reply a hosted conversation. Send and
 trash always need the owner's card in a hosted conversation, so they refuse
-here before any credential, ledger or request.
+here before any credential, ledger or request. Writes lists the undo record
+BRAIN_GOOGLE_LEDGER keeps for each such write: its state, and why and when one
+whose record could not be read was set aside. It reads only the ledger, and
+lists nothing when there is none.
 
 Status is local. --catalog also lists the live tools of each Google MCP
 server the policy turns on and compares them with the tools brain google

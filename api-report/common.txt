@@ -54,12 +54,14 @@ export "./internal/google-ledger" (./src/google/ledger.ts)
   type GoogleApprovalScope
   type GoogleLedger
   type GoogleStandaloneInverse
+  type GoogleStandaloneWrite
   googleBrainId
   googleLedgerPath
   namesAKeyTwice
   openGoogleLedger
   recordGmailModifyChange
   settledGmailInverse
+  storedRecord
   unknownGmailModifyInverse
 
 export "./internal/google-mcp" (./src/google/mcp/index.ts)

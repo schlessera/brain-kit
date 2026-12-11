@@ -2927,7 +2927,12 @@ inverse recorded before the fence stays as it was, for the purge.
   it recorded, never a draft id Google's lost answer may have held. A write
   whose record is unreadable is settled `unknown` with its record kept
   exactly as stored, and the host log names its id once; it stops no other
-  write's settlement and never keeps writes from becoming ready (#5592). A
+  write's settlement and never keeps writes from becoming ready (#5592). No
+  settlement or unknown marking replaces or edits a record that does not read
+  one way (it is not a JSON object, or names a key twice), the inverse a
+  stopped modify earned included: its confirmation or narrowing fails, and an
+  unknown marking changes only its state, its record kept exactly as stored
+  (#5599). A
   write Google confirmed whose inverse the host could not confirm reads the
   inverse back: one already confirmed with this write's own result (the
   confirmation committed, its reply was lost) answers the write's success

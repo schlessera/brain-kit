@@ -159,8 +159,13 @@ function fixture(
   // How often the credential was asked for the write identity.
   let resolved = 0;
   const audits: GoogleCallAudit[] = [];
+  // What the host logs, in order.
+  const reports: string[] = [];
   const host = createGoogleToolsHost({
     fetch: fake.fetch,
+    report: (message) => {
+      reports.push(message);
+    },
     principal: () => owner,
     untrusted: async () => {},
     audit: (_scope, event) => {
@@ -208,6 +213,7 @@ function fixture(
     host,
     state,
     audits,
+    reports,
     cards,
     writes,
     undo,
@@ -2227,4 +2233,69 @@ test("an undo's claim, dispatch, release and settlement act on no record that na
     "Google writes: host start settled 3 interrupted Gmail undos as unknown.",
     ...claimed.map(unreadableUndoLine).sort(),
   ]);
+});
+
+test("an undo whose settlement fails on its own record logs it once and is not retried, and host start sets it aside; another failure is retried until it lands (#5599 item 52)", async () => {
+  // Which inverse's settlement finds its record read two ways, and how many settlements of each the state saw.
+  let unreadableOn: string | null = null,
+    transientOn: string | null = null;
+  const calls = new Map<string, number>();
+  let db: Database | undefined;
+  const f = fixture("allow", undefined, undefined, (state) => ({
+    ...state,
+    settleInverseUndo: async (...args: Parameters<State["settleInverseUndo"]>) => {
+      const [, inverseId] = args;
+      const seen = (calls.get(inverseId) ?? 0) + 1;
+      calls.set(inverseId, seen);
+      // The record is made to read two ways once the undo has run, as only a bypassed check stores it.
+      if (inverseId === unreadableOn && seen === 1) {
+        const stored = storedRows(db!).get(inverseId)!.inverse_json;
+        storeRecord(
+          db!,
+          inverseId,
+          stored.replace(
+            '"add_label_ids":["INBOX"]',
+            '"add_label_ids":["INBOX"],"add_label_ids":[]',
+          ),
+        );
+      }
+      // Any other failure: the settlement and its first unknown marking fail, and the retry lands.
+      if (inverseId === transientOn && seen <= 2) throw new Error("database is locked");
+      return state.settleInverseUndo(...args);
+    },
+  }));
+  db = f.db;
+  const unreadable = await archive(f, [HALL]);
+  const transient = await archive(f, [LOOM]);
+  unreadableOn = unreadable;
+  transientOn = transient;
+  expect(
+    [(await f.run(unreadable)).ok, (await f.run(transient)).ok],
+    "UNDO_SETTLEMENT_FAILED_SETUP",
+  ).toEqual([false, false]);
+  // The other failure's retry lands after its first backoff; the record's failure, met first, would retry before it.
+  const landed = await until(() => storedRows(f.db).get(transient)?.state === "unknown").then(
+    () => true,
+    () => false,
+  );
+  await new Promise((settle) => setTimeout(settle, 50));
+  expect(
+    [landed, storedRows(f.db).get(transient)?.state, calls.get(transient)],
+    "UNDO_OTHER_FAILURE_RETRIED",
+  ).toEqual([true, "unknown", 3]);
+  expect(calls.get(unreadable), "UNDO_RECORD_FAILURE_NOT_RETRIED").toBe(2);
+  expect(
+    f.reports.filter((line) => line.startsWith("Google undo unknown marking failed")),
+    "UNDO_RECORD_FAILURE_LOGGED_ONCE",
+  ).toEqual([
+    "Google undo unknown marking failed: its record is unreadable, so it is not retried; host start sets it aside.",
+    "Google undo unknown marking failed: Error: database is locked",
+  ]);
+  // Host start sets the unreadable one aside as an undo that may have run, its record as stored.
+  const before = storedRows(f.db);
+  const { log } = await hostStart(f.db);
+  expect(
+    [asStored(storedRows(f.db), [unreadable]), log.slice(1)],
+    "UNDO_RECORD_FAILURE_SET_ASIDE",
+  ).toEqual([unknownAsStored(before, [unreadable]), [unreadableUndoLine(unreadable)]]);
 });
