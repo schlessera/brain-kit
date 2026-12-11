@@ -63,7 +63,8 @@ export function createWebAccess(
   if (!broker || backendId !== "pi") return {};
   /**
    * A model request the turn's gate refused, as the web call's refusal: why, in the reviewed words a refused model
-   * request of the turn's own uses (#5612 item 21), never the refusal's code.
+   * request of the turn's own uses (#5612 item 21), never the refusal's code; the code goes only to the request's
+   * egress record and relay event, as the turn's own relay names it (#5612 item 58).
    */
   const gateRefusal = (reason: string): WebCallRefusal => ({
     code: "policy_denied",
@@ -71,6 +72,7 @@ export function createWebAccess(
       googleHistoryRefusal(reason) ??
       "This chat holds Google results the turn's model provider may not receive, so nothing was sent."
     }`,
+    reason,
   });
   const NO_GATE: WebCallRefusal = {
     code: "unavailable",

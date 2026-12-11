@@ -39,6 +39,7 @@ import type { AwaitableDraftStore } from "../drafts/store.js";
 import { stripLegacyBudgetNotes } from "./legacy-budget-notes.js";
 import { spliceLocalExchanges, stripLocalContext } from "./local-exchanges.js";
 import { FailureReplay } from "./turn-failures.js";
+import { chatHoldsGoogleData } from "./bridge-capabilities/turn-error.js";
 import type { AgentBackend, LiveConversationProvider } from "@schlessera/brain-ui-sdk/server";
 import { createKeyedLock, type KeyedLock } from "@schlessera/brain-ui-sdk/server";
 import { createLiveProviderRegistry, type LiveProviderRegistry } from "../voice/live-providers.js";
@@ -661,7 +662,13 @@ export class WsHost {
         })
       : null;
     if (options.scratchPrune) this.scratchPrune = options.scratchPrune;
-    this.failureReplay = new FailureReplay(this.catalog, this.log);
+    // A failed history read's text is withheld in a chat that holds Google data (#5612 item 61).
+    this.failureReplay = new FailureReplay(
+      this.catalog,
+      this.log,
+      undefined,
+      (sessionId, attribution) => chatHoldsGoogleData(this, sessionId, attribution),
+    );
     const meter = this.observability.meter("ws");
     this.framesDropped = meter.createCounter("ws.frames.dropped", {
       description: "Inbound frames refused before reaching a handler",

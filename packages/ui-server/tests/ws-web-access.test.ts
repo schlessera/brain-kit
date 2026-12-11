@@ -135,14 +135,17 @@ test("a refused lent web model request says why in the words a refused model req
       "The host refused this model request. ",
       "",
     );
+    // The code itself is the host's (#5612 item 58): its egress record and relay event name it, never the message.
     expect(refusals, `WEB_MODEL_REFUSAL_SAYS_WHY ${reason}`).toEqual([
       {
         code: "policy_denied",
         message: `The host refused the web search's model request. ${sentence}`,
+        reason,
       },
       {
         code: "policy_denied",
         message: `The host refused the web search's model request. ${sentence}`,
+        reason,
       },
     ]);
     expect(sentence.includes(reason), `WEB_MODEL_REFUSAL_NAMES_NO_CODE ${reason}`).toBe(false);

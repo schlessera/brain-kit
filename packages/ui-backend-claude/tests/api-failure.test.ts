@@ -408,7 +408,7 @@ describe("host inference refusals", () => {
     ]) {
       const adapter = new StreamAdapter(undefined, {
         subscriptionAuth: true,
-        relayRefusal: () => ({ reason }),
+        claimRelayRefusal: () => ({ reason }),
       });
       adapter.adapt({
         ...(unsupportedModelError as object),
@@ -448,7 +448,7 @@ describe("host inference refusals", () => {
     for (const [reason, sentence] of Object.entries(why)) {
       const adapter = new StreamAdapter(undefined, {
         subscriptionAuth: true,
-        relayRefusal: () => ({ reason }),
+        claimRelayRefusal: () => ({ reason }),
       });
       adapter.adapt({
         ...(unsupportedModelError as object),
@@ -483,7 +483,7 @@ describe("host inference refusals", () => {
     for (const text of texts)
       for (const [label, options] of [
         ["no relay", {}],
-        ["a relay that refused nothing", { relayRefusal: () => undefined }],
+        ["a relay that refused nothing", { claimRelayRefusal: () => undefined }],
       ] as const) {
         const activity: unknown[] = [];
         const adapter = new StreamAdapter((event) => activity.push(event), {
@@ -511,9 +511,13 @@ describe("host inference refusals", () => {
 
   // The relay's observation alone is no refusal either: the runtime's error must be the relay's own text.
   test("a relay refusal does not make another runtime error the host's", () => {
+    let claims = 0;
     const adapter = new StreamAdapter(undefined, {
       subscriptionAuth: true,
-      relayRefusal: () => ({ reason: "safety_changed" }),
+      claimRelayRefusal: () => {
+        claims++;
+        return { reason: "safety_changed" };
+      },
     });
     adapter.adapt({
       ...(unsupportedModelError as object),
@@ -523,6 +527,99 @@ describe("host inference refusals", () => {
     expect(adapter.pendingFailure()?.errorClass, "RELAY_EVIDENCE_NEEDS_RELAY_TEXT").toBe(
       "authentication_failed",
     );
+    // #5612 item 55: the relay's refusal is spent only on a failure in its words.
+    expect(claims, "RELAY_EVIDENCE_NOT_SPENT_ON_PROVIDER_TEXT").toBe(0);
+  });
+
+  // #5612 item 55: a refusal explains one failure. The API-error message and the result that ends the turn on it are
+  // that one failure: the relay is asked once, and both name the host's refusal.
+  test("one failure asks the relay once, and its result keeps the answer its message got", () => {
+    let claims = 0;
+    const adapter = new StreamAdapter(undefined, {
+      subscriptionAuth: true,
+      claimRelayRefusal: () =>
+        claims++ === 0 ? { reason: "training_record_unavailable" } : undefined,
+    });
+    const text =
+      'API Error: 403 {"type":"error","error":{"type":"brain_inference_refused","message":"Inference request refused"}}';
+    adapter.adapt({
+      ...(unsupportedModelError as object),
+      error: "authentication_failed",
+      message: { content: [{ type: "text", text }] },
+    } as SDKMessage);
+    const result = terminal(
+      adapter.adapt({
+        ...answered.at(-1)!,
+        is_error: true,
+        result: text,
+        api_error_status: 403,
+      } as SDKMessage),
+    );
+    expect(claims, "ONE_FAILURE_CLAIMS_ONCE").toBe(1);
+    expect(result.failure?.errorClass, "ONE_FAILURE_RESULT_KEEPS_HOST_REFUSAL").toBe(
+      "host_refused",
+    );
+    expect(result.failure, "ONE_FAILURE_RESULT_MATCHES_MESSAGE").toEqual(adapter.pendingFailure()!);
+  });
+
+  // #5612 item 55: a failure the relay cannot attribute keeps the provider's classification, and a refusal observed
+  // after it is no evidence for it: neither its message nor its result asks the relay again.
+  test("a failure the relay cannot attribute asks once, and its result stays the provider's", () => {
+    let claims = 0;
+    const activity: unknown[] = [];
+    const adapter = new StreamAdapter((event) => activity.push(event), {
+      subscriptionAuth: true,
+      claimRelayRefusal: () => (claims++ === 0 ? undefined : { reason: "training_unconfirmed" }),
+    });
+    const text =
+      'Failed to authenticate. API Error: 401 {"type":"error","error":{"type":"brain_inference_refused","message":"Inference request refused"}}';
+    adapter.adapt({
+      ...(unsupportedModelError as object),
+      error: "authentication_failed",
+      message: { content: [{ type: "text", text }] },
+    } as SDKMessage);
+    const result = terminal(
+      adapter.adapt({
+        ...answered.at(-1)!,
+        is_error: true,
+        result: text,
+        api_error_status: 401,
+      } as SDKMessage),
+    );
+    expect(claims, "UNATTRIBUTED_FAILURE_CLAIMS_ONCE").toBe(1);
+    expect(result.failure?.errorClass, "UNATTRIBUTED_RESULT_KEEPS_PROVIDER_CLASS").toBe(
+      "authentication_failed",
+    );
+    expect(
+      activity.filter((event) => (event as { kind: string }).kind === "auth_failure"),
+      "UNATTRIBUTED_FAILURE_REPORTS_AUTH_ONCE",
+    ).toEqual([{ kind: "auth_failure", errorClass: "authentication_failed", message: text }]);
+  });
+
+  // #5612 item 55: a result with no API-error message before it is the one failure the relay is asked about.
+  test("a result in the relay's words with no message before it asks the relay once", () => {
+    let claims = 0;
+    const adapter = new StreamAdapter(undefined, {
+      subscriptionAuth: true,
+      claimRelayRefusal: () => {
+        claims++;
+        return { reason: undefined };
+      },
+    });
+    const result = terminal(
+      adapter.adapt({
+        ...answered.at(-1)!,
+        is_error: true,
+        result: "API Error: 403 Inference request refused",
+        api_error_status: 403,
+      } as SDKMessage),
+    );
+    expect(claims, "RESULT_ONLY_CLAIMS_ONCE").toBe(1);
+    expect(result.failure, "RESULT_ONLY_HOST_REFUSAL").toEqual({
+      errorClass: "host_refused",
+      status: 403,
+      message: "The host refused this model request.",
+    });
   });
 
   test.each([403, 499])(
@@ -532,7 +629,7 @@ describe("host inference refusals", () => {
       const adapter = new StreamAdapter((event) => activity.push(event), {
         subscriptionAuth: true,
         // The turn's relay refused a request (#5612 item 50), with no cause it could name.
-        relayRefusal: () => ({ reason: undefined }),
+        claimRelayRefusal: () => ({ reason: undefined }),
       });
       adapter.adapt({
         ...(unsupportedModelError as object),

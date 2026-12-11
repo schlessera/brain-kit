@@ -32,7 +32,9 @@
  * and again at its dispatch, where the turn's model provider may not receive
  * them. A refusal at admission waits for its audit line no longer than its own
  * request, and one answered first is reported to the lent model's relay, as the
- * turn's own relayed inference does (#5612 item 53).
+ * turn's own relayed inference does (#5612 item 53). A refusal names the gate's
+ * reason on its egress record and relay event, as that inference's does (#5612
+ * item 58).
  */
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { webSearchBrief } from "@schlessera/brain-ui-sdk/internal";
@@ -179,11 +181,24 @@ export async function admitConnection(
 }
 
 /**
+ * A lent model request the turn's inference gate refused (#5612 item 58): `gateReason` is the gate's reason code, which
+ * the request's egress record and relay event name, as the turn's own relay's do.
+ */
+class LentInferenceRefused extends EgressAdmissionRefused {
+  constructor(
+    message: string,
+    readonly gateReason: string,
+  ) {
+    super(message);
+  }
+}
+
+/**
  * A request of the turn's model lent to this session (#3688), each time the route admits it (#5547 review F3): the
  * in-flight call's turn decides whether the Google results its conversation holds may reach that model, as the
- * turn's own relayed inference is decided. A refusal settles the call and sends nothing. Its wait for its audit line
- * ends with `signal` (the request's operation), and one answered before that line settled calls `unsettled` (#5612
- * item 53).
+ * turn's own relayed inference is decided. A refusal settles the call and sends nothing; one the turn's gate gave
+ * names the gate's reason (`LentInferenceRefused`, #5612 item 58). Its wait for its audit line ends with `signal`
+ * (the request's operation), and one answered before that line settled calls `unsettled` (#5612 item 53).
  * @internal Exported for its unit test.
  */
 export async function admitInference(
@@ -205,13 +220,16 @@ export async function admitInference(
   }
   if (refusal) {
     for (const each of broker.inFlight(owner)) each.refuse(refusal);
-    throw new EgressAdmissionRefused(refusal.message);
+    throw refusal.reason
+      ? new LentInferenceRefused(refusal.message, refusal.reason)
+      : new EgressAdmissionRefused(refusal.message);
   }
 }
 
 /**
  * The same check, synchronously, at the lent model request's dispatch (#5547 review F4): the refusal, or null. A
- * refusal hands `recorded` its audit line (#5612 item 22).
+ * refusal hands `recorded` its audit line (#5612 item 22), and one the turn's gate gave names its reason (#5612 item
+ * 58).
  */
 function inferenceHolds(
   broker: WebBroker,
@@ -356,7 +374,10 @@ export function createHostWebTools(options: HostWebToolsOptions): WebBroker {
                 });
               } catch (error) {
                 operation.mark("admitMs");
-                if (error instanceof EgressAdmissionRefused)
+                // The gate's own reason where it refused, as the turn's own relay records it (#5612 item 58).
+                if (error instanceof LentInferenceRefused)
+                  operation.finish("denied", error.gateReason);
+                else if (error instanceof EgressAdmissionRefused)
                   operation.finish("denied", error.reason);
                 else operation.finish("failed", "proxy_error");
                 return false;
@@ -365,12 +386,11 @@ export function createHostWebTools(options: HostWebToolsOptions): WebBroker {
             },
             dispatch: (send: () => void) => {
               let line: Promise<void> | undefined;
-              if (
-                inferenceHolds(broker, owner, (recorded) => {
-                  line = recorded;
-                })
-              ) {
-                operation.finish("denied", "google_retained_history");
+              const refused = inferenceHolds(broker, owner, (recorded) => {
+                line = recorded;
+              });
+              if (refused) {
+                operation.finish("denied", refused.reason ?? "google_retained_history");
                 if (line) {
                   const own = operation.pendingRecording,
                     audited = line;
