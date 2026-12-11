@@ -273,6 +273,8 @@ export function GoogleReadApproval({
   }
 
   const settled = toolCall.googleAnswer ?? closed;
+  // An allowing answer chosen here that never left, as the host's resolution marked it (#5604 item 9).
+  const withheld = toolCall.googleWithheld;
   // Focus can come back here after a refused press (`useRefusedPressFocus`), so it is a group named
   // as the read card is (#5579): while it asks, by its question; once the card settles, by its outcome
   // and what was read (#5588), so the transcript never reads an answered card as still asking.
@@ -287,7 +289,7 @@ export function GoogleReadApproval({
       role="group"
       aria-label={
         settled
-          ? googleReadSettledName(request.data, settled)
+          ? googleReadSettledName(request.data, settled, withheld)
           : googleReadCardName(request.data.operation)
       }
     >
@@ -297,6 +299,7 @@ export function GoogleReadApproval({
         tainted={tainted}
         answer={toolCall.googleAnswer}
         closed={closed}
+        withheld={withheld}
         onAnswer={pending && onApproval ? (answer) => send(true, answer) : undefined}
       />
     </div>

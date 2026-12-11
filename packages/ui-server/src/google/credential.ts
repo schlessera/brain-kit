@@ -240,6 +240,15 @@ export interface GoogleCredentialOptions {
   tokenReader?: GoogleTokenReader;
   /** Told once each time the availability or a refresh outcome changes. Never told a secret. */
   report?: (message: string, report: GoogleCredentialReport) => void;
+  /**
+   * Told once each time the availability itself changes, as `status()`
+   * answers it, after `report` logs it; never a refresh's or a disconnect's
+   * outcome (#5612 item 60). Never told a secret.
+   */
+  onAvailability?: (change: {
+    state: GoogleAvailabilityStatus["state"];
+    reason: GoogleUnavailableReason | null;
+  }) => void;
 }
 
 export interface GoogleCredential {
@@ -624,6 +633,11 @@ export function createGoogleCredential(options: GoogleCredentialOptions): Google
           reason: status.reason,
         },
       );
+      try {
+        options.onAvailability?.({ state: status.state, reason: status.reason });
+      } catch {
+        /* A failing record never changes the answer. */
+      }
     }
   }
 

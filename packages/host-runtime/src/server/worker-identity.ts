@@ -52,6 +52,20 @@ export function workerCleanupUnconfirmed(
     error.cleanupUnconfirmed === true
   );
 }
+/**
+ * A failure on a broker's termination or cleanup path, whose outcome is
+ * unknown, as the cleanup-unconfirmed refusal it is (#5612 E2 F1): every
+ * caller that asks `workerCleanupUnconfirmed` then keeps what it holds, never
+ * taking an ordinary error for a confirmed end.
+ */
+function unconfirmedCleanup(error: unknown): unknown {
+  return workerCleanupUnconfirmed(error)
+    ? error
+    : Object.assign(
+        new WorkerIdentityCleanupError(`worker_identity_cleanup_unconfirmed: ${String(error)}`),
+        { cause: error },
+      );
+}
 /** Internal malformed/legacy handoff: retain accounting, but no retry can run. */
 export function reportStrandedWorkerCleanup(
   backend: "claude" | "pi",
@@ -165,46 +179,53 @@ export function prepareWorkerIdentity(
       );
   };
   const fallbackSteps = function* (operations: ("signal" | "cleanup")[]): WorkerSteps<void> {
-    if (!supervisorIdentity) throw new Error("worker_identity_supervisor_identity_lost");
-    const supervisor = supervisorIdentity;
+    // Whatever stops the fallback before its helper confirms, the worker's
+    // end and its cleanup stay unknown: an unreadable or malformed receipt, a
+    // lost supervisor identity, a helper that cannot start (#5612 E2 F1).
     try {
-      const receipt = JSON.parse(readFileSync(`${readyPath}.cleanup`, "utf8")) as {
-        ok?: boolean;
-        complete?: boolean;
-        launch?: string;
-        supervisor?: { pid: number; start: string };
-      };
-      if (
-        receipt.ok === true &&
-        receipt.complete === true &&
-        receipt.launch === launch &&
-        receipt.supervisor?.pid === supervisor.pid &&
-        receipt.supervisor.start === supervisor.start
-      )
-        return;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    }
-    yield* supervisionLostSteps();
-    const cleanup = yield* workerStepRun(
-      [
-        python,
-        "-I",
-        "-S",
-        "-c",
-        WORKER_IDENTITY_FALLBACK,
-        JSON.stringify({
-          helper,
-          base: { version: 1, launch, server, supervisor },
-          operations,
-        }),
-      ],
-      { env: {}, stdin: "ignore", timeout: 12_000 },
-    );
-    if (cleanup.exitCode !== 0)
-      throw new WorkerIdentityCleanupError(
-        `worker_identity_cleanup_unconfirmed: ${cleanup.stderr.slice(0, 300)}`,
+      if (!supervisorIdentity) throw new Error("worker_identity_supervisor_identity_lost");
+      const supervisor = supervisorIdentity;
+      try {
+        const receipt = JSON.parse(readFileSync(`${readyPath}.cleanup`, "utf8")) as {
+          ok?: boolean;
+          complete?: boolean;
+          launch?: string;
+          supervisor?: { pid: number; start: string };
+        };
+        if (
+          receipt.ok === true &&
+          receipt.complete === true &&
+          receipt.launch === launch &&
+          receipt.supervisor?.pid === supervisor.pid &&
+          receipt.supervisor.start === supervisor.start
+        )
+          return;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      }
+      yield* supervisionLostSteps();
+      const cleanup = yield* workerStepRun(
+        [
+          python,
+          "-I",
+          "-S",
+          "-c",
+          WORKER_IDENTITY_FALLBACK,
+          JSON.stringify({
+            helper,
+            base: { version: 1, launch, server, supervisor },
+            operations,
+          }),
+        ],
+        { env: {}, stdin: "ignore", timeout: 12_000 },
       );
+      if (cleanup.exitCode !== 0)
+        throw new WorkerIdentityCleanupError(
+          `worker_identity_cleanup_unconfirmed: ${cleanup.stderr.slice(0, 300)}`,
+        );
+    } catch (error) {
+      throw unconfirmedCleanup(error);
+    }
   };
   const requestSteps = function* <T extends object>(
     operation: string,
@@ -386,7 +407,8 @@ export function prepareWorkerIdentity(
     try {
       yield* requestSteps("close");
     } catch (error) {
-      if (!supervisorIdentity) throw error;
+      // No fallback can run without the supervisor's identity: the close's outcome is unknown.
+      if (!supervisorIdentity) throw unconfirmedCleanup(error);
       yield* fallbackSteps(["signal", "cleanup"]);
     }
     // Failed cleanup retains authority and accounting. A later close may

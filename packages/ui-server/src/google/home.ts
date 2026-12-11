@@ -22,6 +22,7 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { isWithin } from "@schlessera/brain-common/internal/safe-path";
 import {
+  liveViewBarrierLapsed,
   rootBindAclPassage,
   rootBindBarrier,
   workerMaskCover,
@@ -50,6 +51,7 @@ export const GOOGLE_HOME_REASONS = [
   "home_created_after_boot",
   "home_unverified_barrier",
   "home_unverified_acl",
+  "home_barrier_lapsed",
 ] as const;
 export type GoogleHomeReason = (typeof GOOGLE_HOME_REASONS)[number];
 
@@ -248,7 +250,10 @@ export interface GoogleHomeCheckOptions extends WorkerFilesystemReads {
    * directory only its mode bits close, whose access ACL may let the worker
    * identity search it, on a filesystem the launcher does not credit, is
    * `home_unverified_acl` (#5612 item 49): the home's own mask the root bind
-   * lays through it is not known to hold.
+   * lays through it is not known to hold. One a worker view still running
+   * keeps no mask over, built while a directory kept the worker identity out,
+   * where that directory no longer does, is `home_barrier_lapsed` until those
+   * views end (#5612 item 59).
    */
   mask?: GoogleHomeMask;
 }
@@ -271,8 +276,12 @@ const RESTART = "so no worker view covers it. Restart the server.";
  * that search finds no directory that denies the identity, though an access
  * ACL opens one its mode bits close, the root bind lays the home's own mask:
  * the check passes on it where the kernel enforces that ACL, and refuses
- * where it may not (#5612 item 49). The answer names the setting and the
- * problem, never the path. It never throws.
+ * where it may not (#5612 item 49). Either way it credits a mask, or a
+ * directory, only where every live worker view that can reach the home was
+ * built with it: a view built behind a directory that no longer keeps the
+ * identity out has no mask there, so the check refuses until that view ends
+ * or the directory closes again (#5612 item 59). The answer names the setting
+ * and the problem, never the path. It never throws.
  */
 export function checkGoogleHome(
   home: string | undefined,
@@ -361,6 +370,15 @@ export function checkGoogleHome(
           "a worker launch that would see the home may refuse (`unverified_barrier`). " +
           "Keep that directory on a filesystem whose kernel enforces its permissions, and the next check looks again; " +
           "or move the home out of that directory and restart the server.",
+      );
+    }
+    // A live view built behind a directory that no longer keeps the identity out has no mask there (#5612 item 59).
+    if (stands === "lapsed") {
+      return refuse(
+        "home_barrier_lapsed",
+        "is behind a directory that kept the worker identity out when a running worker started, so that worker's view lays no mask over the home, " +
+          "and that directory no longer keeps the identity out: Google stays unavailable until every such worker has ended. " +
+          "Workers started now lay the home's own mask. Close that directory to the worker identity again, or let those workers end, and the next check looks again.",
       );
     }
     // Only a directory held open since boot can be told from one put in its place.
@@ -477,27 +495,38 @@ function reachable(
  * The barrier is the launcher's own search for a bind of `/`
  * (`rootBindBarrier`), so a credited directory below an uncredited one counts
  * as it does for the launcher.
+ *
+ * `behind` and `masked` hold only for the views the launcher builds now: a
+ * live view keeps the mounts it was built with, so one built while a directory
+ * kept the identity out has no mask over the home. Where such a view's own
+ * search, from its bind's root and against the uid it was judged against, no
+ * longer finds that barrier (`liveViewBarrierLapsed`), the answer is `lapsed`
+ * instead, until every such view has ended or its barrier holds again (#5612
+ * item 59). The other answers already refuse, or leave the home to a mask
+ * boot laid in every view.
  */
 function separation(
   path: string,
   areas: readonly GoogleHomeArea[],
   reads: WorkerFilesystemReads = {},
-): "reachable" | "behind" | "unverified" | "masked" | "acl_unverified" {
+): "reachable" | "behind" | "unverified" | "masked" | "acl_unverified" | "lapsed" {
+  const kept = (answer: "behind" | "masked") =>
+    liveViewBarrierLapsed(path, reads) ? ("lapsed" as const) : answer;
   let cover: string;
   try {
     cover = workerMaskCover(path);
   } catch {
-    return "behind";
+    return kept("behind");
   }
   if (cover === path) return "reachable";
   const barrier = rootBindBarrier(path, reads);
-  if (barrier === "barrier") return "behind";
+  if (barrier === "barrier") return kept("behind");
   if (maskable(cover, areas)) return "reachable";
   if (barrier === "unverified") return "unverified";
   const passage = rootBindAclPassage(path, reads);
   // No directory found that closes the path: what keeps the identity out is unknown.
   if (passage === undefined) return "unverified";
-  return passage === "credited" ? "masked" : "acl_unverified";
+  return passage === "credited" ? kept("masked") : "acl_unverified";
 }
 
 /** Linux's close-on-exec open flag: `node:fs` does not export it, and Bun's `openSync` does not add it. */

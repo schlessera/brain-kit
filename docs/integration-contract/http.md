@@ -594,11 +594,23 @@ lays the home's own mask through it; the check passes on that mask where
 the kernel enforces that ACL on every such directory, and refuses with this
 reason where one lies on a filesystem the server cannot verify enforces it
 (`rootBindAclPassage`,
-`packages/host-runtime/src/server/worker-private-homes.ts`)),
+`packages/host-runtime/src/server/worker-private-homes.ts`); or, additively
+since #5612 item 59, `home_barrier_lapsed`: a worker view still running was
+built while a directory on the home's path kept the separate worker identity
+out, so it lays no mask over the home, and that directory no longer does (the
+launcher's own search from that view's bind root, against the uid that launch
+judged it by, no longer finds a credited barrier: `liveViewBarrierLapsed`,
+same file); the check refuses where it would otherwise pass, until every such
+view has ended or its directory keeps the identity out again, and no running
+worker is stopped for it),
 `revocation` the `{ cause, at, kept }` of a definite revocation, or `null`, and
 `disconnect` the owner's disconnect kept in the Google home, `{ phase, cause,
 at }`, or `null`, as `brain google status` reports them
-([CLI](cli.md#google-commands-additive-0460-4208)). After Google refuses the
+([CLI](cli.md#google-commands-additive-0460-4208)). Additively since #5612 item 60, each
+change of `state` and `reason` into, between or out of a `home_*` reason
+other than `home_unset` is also kept as the governance event `google_availability`, once per change and
+across a restart ([governance events](../http-api.md#governance-event-kinds)),
+so the cause outlives its fix; the host-log WARN stays. After Google refuses the
 connected grant's refresh as revoked, no Google call runs with that grant, its
 data stays until the owner confirms the purge through the
 [disconnect action](#google-disconnect), and reconnecting clears the
@@ -2456,7 +2468,7 @@ is 401, any other principal is 403, and a failure is a scoped 503
   otherwise `null`. An `ended` record means its steps in the Google home
   ended, not that the purge of the host's stores and chats did. `endpoints` lists the
   Workspace MCP endpoint of each service the policy in force turns on
-  (`{ service, url, state, reason, missingTools, checkedAt }`) as the last
+  (`{ service, url, state, reason, missingTools, incompatibleTools, checkedAt }`) as the last
   check found it, `unchecked` until one ran. `checking` is whether a check is running.
   `policy` is the policy file's `google` block as Settings edits it (`{ path,
   hash, valid, enabled, account, services, modes, operations, sendTo,
@@ -2465,8 +2477,10 @@ is 401, any other principal is 403, and a failure is a scoped 503
   voice check looks it up, and the live voice providers this host offers that
   a confirmation can name.
 - **The endpoint check** lists each turned-on endpoint's tool catalog once
-  (`tools/list` through a fresh Workspace MCP client), never a mail read and
-  never a tool call; an endpoint the policy names twice is checked once and
+  (`tools/list`, compared with the allow-list as `brain google status
+  --catalog` compares it, `checkGoogleMcpCatalog`,
+  `packages/common/src/google/mcp/client.ts`, keeping nothing), never a mail
+  read and never a tool call; an endpoint the policy names twice is checked once and
   answered in one row. A policy that turns no endpoint on answers
   `{ endpoints: [] }` without reading the credential. One check runs at a
   time per host: a request while one runs joins it and gets its answer. It
@@ -2500,8 +2514,14 @@ is 401, any other principal is 403, and a failure is a scoped 503
   shape the host's catalog reader drops (`catalogMissing`,
   `packages/common/src/google/mcp/tools.ts`), so no call can use it; `[]`
   when the catalog offers them all, and `null` for any other state, whose
-  catalog was not listed. The names are the allow-list's own, never Google's
-  text. The status read keeps the last check's list.
+  catalog was not listed. `incompatibleTools` (additively, #5604) is, for
+  `answered`, those of `missingTools` the catalog does list, in a shape the
+  host does not accept (their input schema no longer takes what the host
+  sends, or the tool is listed twice), in allow-list order; the rest of
+  `missingTools` are absent from `tools/list`. It is `[]` when there are none,
+  and `null` for any other state. Live tools the allow-list does not name are
+  never reported. The names are the allow-list's own, never Google's
+  text. The status read keeps the last check's lists.
 - **Policy edits** never write policy. `edit` is the complete new value of
   one key (`GOOGLE_POLICY_EDIT_SCHEMA`, `@schlessera/brain-ui-sdk/tool-contracts`):
   `{ modes }` (all three class modes), `{ operations }` (the whole override

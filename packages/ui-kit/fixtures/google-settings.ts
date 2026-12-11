@@ -140,6 +140,8 @@ export const notAnswering = (): GoogleEndpointView[] => [{ service: "gmail", url
 export const unchecked = (): GoogleEndpointView[] => [{ service: "gmail", url: GMAIL_ENDPOINT, state: "unchecked", checkedAt: null }];
 /** Gmail answered, but its catalog no longer offers two tools Brain uses (#5599 item 33). */
 export const answeringWithoutTools = (): GoogleEndpointView[] => [{ ...answering()[0]!, missingTools: ["get_draft", "send_message"] }];
+/** Gmail answered: it no longer offers one tool Brain uses, and changed another so Brain's calls no longer fit (#5604 item 39). */
+export const answeringWithChangedTools = (): GoogleEndpointView[] => [{ ...answering()[0]!, missingTools: ["get_draft"], incompatibleTools: ["send_message"] }];
 /** The endpoint, or the host's credential, refused the check's request. */
 export const refusedEndpoint = (): GoogleEndpointView[] => [{ service: "gmail", url: GMAIL_ENDPOINT, state: "refused", checkedAt: CHECKED_1802 }];
 
