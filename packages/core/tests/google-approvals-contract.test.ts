@@ -1,6 +1,6 @@
 /** Real CLI envelopes; no gog, account probe, keyring or network. */
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { resolve } from "node:path";
 import { googleBrainId, openGoogleLedger } from "@schlessera/brain-common/internal/google-ledger";
 import { makeTempBrain, cleanup, runCli } from "./cli-harness.js";
@@ -74,4 +74,21 @@ test("google approvals and revoke retain the CLI JSON envelopes and exit codes",
     operation: "approvals",
     error: { code: "unavailable", reason: "ledger_unavailable" },
   });
+});
+
+test("google approvals lists nothing from a missing ledger and does not create it (#5599 item 58)", async () => {
+  const brain = makeTempBrain();
+  cleanups.push(() => cleanup(brain));
+  mkdirSync(resolve("tmp"), { recursive: true });
+  const home = mkdtempSync(resolve("tmp/google-cli-"));
+  cleanups.push(() => rmSync(home, { recursive: true, force: true }));
+  const path = resolve(home, "approvals.db");
+  const list = await runCli(brain, ["google", "approvals", "--json"], {
+    HOME: process.env.HOME!,
+    BRAIN_GOOGLE_LEDGER: path,
+  });
+  expect(
+    [list.code, JSON.parse(list.stdout || "null"), existsSync(path)],
+    "GOOGLE_CLI_APPROVALS_MISSING_LEDGER",
+  ).toEqual([0, { ok: true, operation: "approvals", data: { approvals: [] } }, false]);
 });
