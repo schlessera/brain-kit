@@ -575,6 +575,101 @@ test("Google ledger settles an interrupted write with an unreadable record unkno
   expect(causes(), "STANDALONE_SET_ASIDE_CAUSE_KEPT").toEqual(stored);
 });
 
+test("Google ledger settles an interrupted write whose record names a key twice unknown as stored, sets it aside, and settles the others (#5599 item 39)", () => {
+  const path = resolve(scratch(), "ledger.sqlite"),
+    ledger = openGoogleLedger(path);
+  cleanups.push(() => ledger.close());
+  const undo = (id: string) => ({ message_id: id, add_label_ids: ["INBOX"], remove_label_ids: [] });
+  ledger.prepareStandalone({
+    id: "readable",
+    brain_id: "ithaca",
+    account_identity: "odysseus@example.com",
+    operation: "gmail.modify",
+    inverse: { kind: "gmail.modify", changes: ["hall", "loom"].map(undo) },
+    precondition: {},
+    created_at: Date.now(),
+    expires_at: Date.now() + 60_000,
+  });
+  ledger.recordStandaloneChange("readable", "hall");
+  // JSON.parse keeps a key's last value and SQLite's JSON functions its first, so each reads two ways.
+  const change = (id: string) => JSON.stringify(undo(id));
+  const twice: [string, string, string][] = [
+    // Its recorded calls read two ways: settling JSON.parse's reading would rewrite the record and lose the other.
+    [
+      "twice-recorded",
+      "gmail.modify",
+      `{"kind":"gmail.modify","changes":[${change("hall")},${change("loom")}],"changed_message_ids":[],"changed_message_ids":["hall"]}`,
+    ],
+    // A key named twice deeper down, in one planned change.
+    [
+      "twice-nested",
+      "gmail.modify",
+      `{"kind":"gmail.modify","changes":[{"message_id":"hall","message_id":"loom","add_label_ids":["INBOX"],"remove_label_ids":[]}]}`,
+    ],
+    // A draft save's record, which settles as stored anyway: still set aside, as host start does.
+    [
+      "twice-draft",
+      "gmail.draft.save",
+      '{"kind":"gmail.draft.delete","kind":"gmail.draft.restore"}',
+    ],
+  ];
+  const db = new Database(path);
+  try {
+    for (const [id, operation, json] of twice)
+      db.query(
+        "INSERT INTO standalone_inverses (id,brain_id,account_identity,operation,state,inverse_json,precondition_json,created_at,expires_at) VALUES(?,'ithaca','odysseus@example.com',?,'prepared',?,'{}',?,?)",
+      ).run(id, operation, json, Date.now(), Date.now() + 60_000);
+  } finally {
+    db.close();
+  }
+  const T = 3_000_000;
+  const settled = (() => {
+    try {
+      return ledger.settleInterruptedStandalone(T);
+    } catch (cause) {
+      return String(cause);
+    }
+  })();
+  expect(
+    typeof settled === "string" ? settled : [settled.settled, [...settled.unreadable].sort()],
+    "STANDALONE_TWICE_NAMED",
+  ).toEqual([4, ["twice-draft", "twice-nested", "twice-recorded"]]);
+  const read = new Database(path, { readonly: true });
+  try {
+    expect(
+      read
+        .query(
+          "SELECT id,state,inverse_json,set_aside_reason,set_aside_at FROM standalone_inverses ORDER BY id",
+        )
+        .all(),
+      "STANDALONE_TWICE_KEPT_AS_STORED",
+    ).toEqual([
+      {
+        id: "readable",
+        state: "unknown",
+        inverse_json: JSON.stringify({
+          kind: "gmail.modify",
+          changes: [undo("hall")],
+          unknown_message_ids: ["loom"],
+        }),
+        set_aside_reason: null,
+        set_aside_at: null,
+      },
+      ...[...twice]
+        .sort(([a], [b]) => (a < b ? -1 : 1))
+        .map(([id, , json]) => ({
+          id,
+          state: "unknown",
+          inverse_json: json,
+          set_aside_reason: "write_record_unreadable",
+          set_aside_at: T,
+        })),
+    ]);
+  } finally {
+    read.close();
+  }
+});
+
 test("a standalone store made before the set-aside cause takes its columns, and keeps an unreadable row's cause (#5604)", () => {
   const path = resolve(scratch(), "ledger.sqlite"),
     ledger = openGoogleLedger(path);
