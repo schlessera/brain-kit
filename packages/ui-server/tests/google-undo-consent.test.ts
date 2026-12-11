@@ -382,16 +382,17 @@ test("each request of an undo's read passes its live checks as it leaves, and an
     };
   };
   // The answer's request: the undo stopped while it waited for its token. Withheld, with why, and the undo ends with it.
+  // One rule for an answer that never left (#5576, #5599 item 7): the Undo click chose it, so it keeps `undo`.
   const a = decided();
   a.fail(stale);
   expect(admitUndoRead(a.reads, a.inFlight), "UNDO_READ_ANSWER_WITHHELD").toEqual(stale);
   expect(a.audit, "UNDO_READ_WITHHELD_AUDITED").toEqual([
-    { tool: "get_message", answeredBy: "none", choice: null, reason: "not_owner" },
+    { tool: "get_message", answeredBy: "undo", choice: null, reason: "not_owner", withheld: true },
   ]);
   expect(a.reads.stopped, "UNDO_READ_STOP_KEPT").toEqual(stale);
   // A read with no answer waiting is stopped the same way, and the first stop is the one kept.
   expect(admitUndoRead(a.reads, googleUndoRead()), "UNDO_READ_REQUEST_STOPPED").toEqual(stale);
-  // The answer's request failed before it left: it keeps the failure's reason.
+  // The answer's request failed before it left: withheld the same way, with the failure's reason.
   const b = decided();
   unsentUndoRead(b.inFlight, {
     code: "unavailable",
@@ -399,7 +400,7 @@ test("each request of an undo's read passes its live checks as it leaves, and an
     message: "The Google credential is unavailable.",
   });
   expect(b.audit, "UNDO_READ_UNSENT_RECORDED").toEqual([
-    { tool: "get_message", answeredBy: "none", choice: null, reason: "credential" },
+    { tool: "get_message", answeredBy: "undo", choice: null, reason: "credential", withheld: true },
   ]);
   // Once sent, a later failure of the read changes nothing it recorded.
   const c = decided();

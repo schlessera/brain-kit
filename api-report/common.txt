@@ -56,6 +56,7 @@ export "./internal/google-ledger" (./src/google/ledger.ts)
   type GoogleStandaloneInverse
   googleBrainId
   googleLedgerPath
+  namesAKeyTwice
   openGoogleLedger
   recordGmailModifyChange
   settledGmailInverse

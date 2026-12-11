@@ -2384,14 +2384,19 @@ and `view` null, outcome `refused`, the refusal's code and reason, and `cause`
 `grant`, `search`, `write`, `undo` or `none`; `undo`, additively since #4217, is
 a precondition read of the owner's undo's own target, or, since #5599, a draft
 update's undo's read-back of its own draft, approved by the Undo click
-and recorded only once that answer was sent; one decided and never sent keeps
-`none` with the reason that stopped it), `choice` (the value sent or null) and a
-host-owned `reason` (or null). Additively since #5576, an entry whose chosen
-allowing answer never left (its request refused at its last check, or failed
-before it) carries `withheld: true`, keeps the `answeredBy` that chose it, and
-has `choice` null and `reason` saying why; such a card-less answer's
-`google_read_answered` item is marked withheld too
-([wire](wire.md#google-read-approvals-additive-4207)). The mark is held in the
+and recorded only once that answer was sent), `choice` (the value sent or null) and a
+host-owned `reason` (or null). A declined approval, for which nothing was
+chosen, keeps `none` with why. One rule covers an allowing answer that was
+chosen and never left (its request refused at its last check, or failed
+before it), whoever chose it: additively since #5576 for a turn's answers, and
+since #5599 for an owner's undo's, its entry carries `withheld: true`, keeps
+the `answeredBy` that chose it (`undo` for the Undo click), and has `choice`
+null and `reason` saying why. A line recorded before #5599 keeps such an
+answer of an undo as `none` with that reason; the event's schema reads both
+shapes, and no client reads an undo's approvals. A turn's card-less withheld
+answer's `google_read_answered` item
+([wire](wire.md#google-read-approvals-additive-4207)) is marked withheld too;
+an undo's answers have none. The mark is held in the
 host's memory, which replays carry, and written to the item's row; a row
 write that fails is reported once and written again (#5604), at each later
 replay of the chat that draws the item and on a timer that backs off from one

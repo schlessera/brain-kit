@@ -2091,8 +2091,10 @@ which targets were restored), without its snapshot. One whose request may have
 run but whose answer was lost is recorded `unknown`, never done, and listed
 with what may have changed. Each request records a `google_call` audit event
 (`tool` `gmail_undo`), whose `confirmations` and `approvals` entries record each
-answer the Undo click sent (`answeredBy` `undo`); one decided but never sent
-records `none`, a null `choice` and why it did not leave.
+answer the Undo click sent (`answeredBy` `undo`). A confirmation decided but
+never sent records `none`, a null `choice` and why it did not leave; an
+approval so is withheld, since #5599, under
+[the rule for an answer that never left](mcp.md#host-gmail-tools-additive-0460-4207).
 
 <a id="google-disconnect"></a>
 
