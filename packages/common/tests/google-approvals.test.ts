@@ -1827,3 +1827,62 @@ test("Google ledger opens read-write after its plain reads left an empty log and
     "WRITES_AFTER_PLAIN_READS_READ_BACK",
   ).toEqual(["confirmed", ["archive", "label:STARRED"], "sent", { integrity_check: "ok" }]);
 });
+
+test("Google ledger opens read-write after its plain reads kept a log a stopped writer left: the reopen reads the log's rows and the next write keeps them, whichever way the reopen opens it (#5599 item 59)", () => {
+  // Each way a write opens an existing ledger, on a copy of its own: a revocation opens it to write, a send's
+  // reservation to create. Each reopen's answer depends on a row the stopped writer committed to the log only.
+  const reopens = {
+    revoke: {
+      reopen: (ledger: GoogleLedger) => ledger.revoke("ithaca", "starred"),
+      answer: true,
+      approvals: ["archive"],
+    },
+    reserve: {
+      reopen: (ledger: GoogleLedger) => ledger.reserveSentDigest(SCOPE.account_identity, DIGEST, 3),
+      answer: false,
+      approvals: ["archive", "label:STARRED"],
+    },
+  };
+  const names = Object.keys(reopens) as (keyof typeof reopens)[];
+  const copies = stoppedWriterCopies(names.length);
+  names.forEach((name, copy) => {
+    const path = copies[copy]!,
+      ledger = openGoogleLedger(path);
+    cleanups.push(() => ledger.close());
+    const before = fileDigests(path);
+    ledger.standaloneWrites("ithaca");
+    ledger.list("ithaca");
+    ledger.approvals(SCOPE);
+    ledger.sentDigest(SCOPE.account_identity, DIGEST);
+    ledger.standaloneState("loom");
+    // The plain reads left the log as the writer did: committed frames, not yet in the ledger.
+    expect(
+      [before[1] !== null && statSync(`${path}-wal`).size > 0, fileDigests(path)],
+      `PROBE_PLAIN_READS_KEPT_STOPPED_WRITERS_LOG ${name}`,
+    ).toEqual([true, before]);
+    // The revocation finds the approval the log holds; the reservation finds the digest the log recorded as sent.
+    const { reopen, answer, approvals } = reopens[name];
+    expect(reopen(ledger), `REOPEN_READS_STOPPED_WRITERS_LOG ${name}`).toBe(answer);
+    ledger.settleStandalone("archive", "confirmed");
+    const read = [
+      ledger.sentDigest(SCOPE.account_identity, DIGEST),
+      ledger.standaloneState("loom"),
+      ledger.standaloneState("archive"),
+      ledger
+        .approvals(SCOPE)
+        .map((approval) => approval.entity)
+        .sort(),
+    ];
+    let integrity: unknown;
+    rawLedger(path, (db) => {
+      integrity = db.query("PRAGMA integrity_check").get();
+    });
+    expect([...read, integrity], `NEXT_WRITE_KEEPS_STOPPED_WRITERS_LOG ${name}`).toEqual([
+      "sent",
+      "confirmed",
+      "confirmed",
+      approvals,
+      { integrity_check: "ok" },
+    ]);
+  });
+});
