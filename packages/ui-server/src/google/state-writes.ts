@@ -339,21 +339,35 @@ export function setup(db: Database) {
     /**
      * The state an inverse has now, read back after its confirmation failed
      * (#5592): a confirmation can commit before its reply is lost. Null when
-     * there is no such row.
+     * there is no such row. A confirmed record is this write's only when it
+     * keeps this write's own result, a draft's id and fingerprint, or none for
+     * a modify (#5604): any other is no match, and reads `unknown`, never
+     * `confirmed`.
      */
     inverseState: (
       sessionId: string,
       inverseId: string,
-    ): "prepared" | "confirmed" | "unknown" | null => {
+      rawResult?: GoogleInverseResult,
+    ): "prepared" | "confirmed" | "unknown" | "undoing" | "undone" | null => {
       id.parse(sessionId);
       id.parse(inverseId);
-      return (
-        (
-          db
-            .query("SELECT state FROM google_inverses WHERE session_id=? AND inverse_id=?")
-            .get(sessionId, inverseId) as { state: "prepared" | "confirmed" | "unknown" } | null
-        )?.state ?? null
-      );
+      const result = rawResult === undefined ? null : inverseResultSchema.parse(rawResult);
+      const row = db
+        .query(
+          "SELECT state,json_extract(inverse_json,'$.result') AS result FROM google_inverses WHERE session_id=? AND inverse_id=?",
+        )
+        .get(sessionId, inverseId) as {
+        state: "prepared" | "confirmed" | "unknown" | "undoing" | "undone";
+        result: string | null;
+      } | null;
+      if (!row) return null;
+      if (row.state !== "confirmed") return row.state;
+      const stored = row.result === null ? null : storedRecord(row.result);
+      const own =
+        result === null
+          ? row.result === null
+          : stored !== null && stored.id === result.id && stored.fingerprint === result.fingerprint;
+      return own ? "confirmed" : "unknown";
     },
     /**
      * A modify that stopped at a failed call (#4213): its inverse becomes the
@@ -567,23 +581,28 @@ export function setup(db: Database) {
     // Downgrade only: it cannot resurrect a retired chat's rows, so its retry never loops on one.
     // A prepared modify keeps only the inverse of the calls it recorded (#5520), and of every message
     // `confirmed` names: Google confirmed it changed, though its own record may be missing (#5592).
+    // A modify that stopped at a failed call and could not be narrowed keeps exactly `partial`, the
+    // inverse of what it changed with its own unknown set, which already holds what Google confirmed (#5604).
     markInverseUnknown: (
       sessionId: string,
       inverseId: string,
       confirmed: readonly string[] = [],
+      partial?: Record<string, unknown>,
     ): void =>
       db
         .transaction(() => {
           id.parse(sessionId);
           id.parse(inverseId);
           const known = z.array(id).max(25).parse(confirmed);
+          const exact =
+            partial === undefined ? undefined : z.record(z.string(), z.unknown()).parse(partial);
           const prepared = db
             .query(
               "SELECT inverse_json FROM google_inverses WHERE session_id=? AND inverse_id=? AND state='prepared' AND operation='gmail.modify'",
             )
             .get(sessionId, inverseId) as { inverse_json: string } | null;
           const unknown = prepared
-            ? unknownGmailModifyInverse(JSON.parse(prepared.inverse_json), known)
+            ? (exact ?? unknownGmailModifyInverse(JSON.parse(prepared.inverse_json), known))
             : null;
           db.query(
             "UPDATE google_inverses SET state='unknown', inverse_json=coalesce(?,inverse_json) WHERE session_id=? AND inverse_id=?",
@@ -752,8 +771,8 @@ export function createGoogleStateWrites(db: Database, writer?: SqliteWriter, hos
       call("commitGoogleDecision", event, inverse, host),
     confirmInverse: (sessionId: string, inverseId: string, result?: GoogleInverseResult) =>
       call("confirmInverse", sessionId, inverseId, result),
-    inverseState: (sessionId: string, inverseId: string) =>
-      call("inverseState", sessionId, inverseId),
+    inverseState: (sessionId: string, inverseId: string, result?: GoogleInverseResult) =>
+      call("inverseState", sessionId, inverseId, result),
     narrowInverse: (sessionId: string, inverseId: string, inverse: Record<string, unknown>) =>
       call("narrowInverse", sessionId, inverseId, inverse),
     recordInverseChange: (sessionId: string, inverseId: string, messageId: string) =>
@@ -762,8 +781,12 @@ export function createGoogleStateWrites(db: Database, writer?: SqliteWriter, hos
       call("settleInterruptedInversesAtHostStart", now),
     withdrawInverse: (sessionId: string, inverseId: string) =>
       call("withdrawInverse", sessionId, inverseId),
-    markInverseUnknown: (sessionId: string, inverseId: string, confirmed?: readonly string[]) =>
-      call("markInverseUnknown", sessionId, inverseId, confirmed),
+    markInverseUnknown: (
+      sessionId: string,
+      inverseId: string,
+      confirmed?: readonly string[],
+      partial?: Record<string, unknown>,
+    ) => call("markInverseUnknown", sessionId, inverseId, confirmed, partial),
     markInverseUnverified: (sessionId: string, inverseId: string, draftId: string) =>
       call("markInverseUnverified", sessionId, inverseId, draftId),
     pruneExpiredInverses: (now: number) => call("pruneExpiredInverses", now),
