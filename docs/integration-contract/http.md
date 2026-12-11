@@ -777,6 +777,43 @@ chat's account, and another account's chat as an unknown one; they are
 unchanged. A chat with no ownership record keeps the admission the session
 reads give it. No shape changes.
 
+<a id="governance-reads-and-a-turns-apify-spend-answer-only-the-callers-account-additive-5946"></a>
+
+### Governance reads and a turn's Apify spend answer only the caller's account (additive, #5946)
+
+`GET /api/governance/events`, `GET /api/governance/roadblocks` and the turn
+scope of `GET /api/apify` answer only what the caller's account may read. No
+shape changes; a caller no longer receives another account's records.
+
+- **Governance events.** An event of a chat reaches the chat's account, by the
+  rule the session routes follow (`mayActOnSession`,
+  `packages/ui-server/src/ws/session-recovery.ts`). An event no chat holds
+  (`sessionId: null`) is host material and reaches the host's owner only, by
+  the host's owner rule ([Activity reads](#activity-reads-reach-the-runs-account-5933)).
+  Both are decided per event before `limit`: a page holds `limit` events
+  whenever that many the caller may read follow `after`, `nextAfter` is a
+  cursor over what the caller may read, and a short page is still the end.
+  `?session=` naming another account's chat answers exactly as an id the host
+  does not know (200 `{ events: [], nextAfter: null }`, `Cache-Control:
+  no-store`), and none of its events are read.
+- **Roadblocks.** An episode is counted only when the caller may read its
+  turn's run, as the caller's own `query_activity` `roadblocks` scope counts
+  it ([MCP](mcp.md#chat-ui-in-process-tools-mcp__brain-ui__)): a run reaches
+  its account, and an episode no turn names, or whose turn no record places,
+  is host material. Totals, rankings and example turn ids come from those
+  episodes only.
+- **A turn's Apify spend.** `?session=&turn=` naming another account's chat
+  answers exactly as an unknown session: a turn scope with nothing spent and
+  no unresolved run. The human-owner gate, the provider state, the policy and
+  the account-wide and brain scopes are unchanged.
+
+A chat ownership that cannot be read hides that chat's events and answers its
+`?session=` as unknown, with the WARN `mayActOnSession` logs; a run placement
+that cannot be read hides that episode; a host-owner check that fails hides
+host material from that request; a reader that cannot be built reads an empty
+report. A chat with no ownership record keeps the admission the session reads
+give it: every signed-in caller reads its events and its turns' spend.
+
 <a id="root-server-warning-additive-1638"></a>
 
 ### Root server warning (additive, #1638)
@@ -842,6 +879,10 @@ order. Each event is `{ id, sessionId, turnId, at, kind, schemaVersion, actor,
 model, profile, payload }`. The [HTTP specification](../http-api.md#governance-events-additive-1651)
 holds the parameters, the errors, the attribution values and every kind's
 payload fields.
+
+Each read answers only the caller's account's events and, for the host's
+owner, host material (additive, #5946;
+[account scope](#governance-reads-and-a-turns-apify-spend-answer-only-the-callers-account-additive-5946)).
 
 Additively (#4211), version 1 `outward_action` accepts `google_write`, requiring
 strict irreversible Google metadata. New version 1 `google_reversible_action`

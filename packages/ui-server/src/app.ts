@@ -171,6 +171,7 @@ import { createDraftRoutes } from "./routes/drafts.js";
 import { createMarkupRoutes } from "./routes/markup.js";
 import { createSessionRecoveryRoutes } from "./routes/session-recovery.js";
 import { mayActOnSession } from "./ws/session-recovery.js";
+import { hostActivityViewer } from "./ws/activity-viewer.js";
 import { supportsSessionRecovery } from "./ws/recovery.js";
 import { createDraftWrites } from "./drafts/writes.js";
 import { createAttachmentRoutes } from "./attachments/routes.js";
@@ -3284,11 +3285,23 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
           brain_id: apifyHost.brain_id,
         },
         reconcile: () => apifyHost.reconcile(),
+        // A turn's spend reaches its chat's account (#5946).
+        owns: ownsSession,
       }),
     );
     app.route("/api", createToolPermissionRoutes({ db, settingsWrites, log: dbLog }));
     app.route("/api", createModuleRoutes(brain));
-    app.route("/api", createGovernanceRoutes({ db }));
+    // An account reads its chats' events and its turns' roadblocks; host material, the host's owner (#5946).
+    app.route(
+      "/api",
+      createGovernanceRoutes({
+        db,
+        owns: ownsSession,
+        hostOwner: googleOwner,
+        viewer: (principal) => hostActivityViewer(host, principal),
+        store: activity.store,
+      }),
+    );
     app.route(
       "/api",
       createSkillRoutes({

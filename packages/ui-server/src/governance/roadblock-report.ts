@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { z } from "zod";
+import { runPrincipalOf, type ActivityViewer, type RunPrincipal } from "../activity/audience.js";
 import { GOVERNANCE_EVENT_SCHEMAS } from "./events.js";
 
 export const ROADBLOCK_REPORT_QUERY = z.object({
@@ -33,10 +34,34 @@ interface RoadblockGroup {
   exampleTurnIds: string[];
 }
 
+/** An episode no turn names: host material (#5942). */
+const NO_TURN: RunPrincipal = { principalId: null, kind: null };
+
+/**
+ * Which roadblock episodes `viewer` may count (#5942, #5946): an episode is its
+ * turn's run's, placed as the Activity record places that run, and one no turn
+ * names is host material. `query_activity`'s roadblocks scope and
+ * `GET /api/governance/roadblocks` both pass it to `queryRoadblockReport`. A
+ * placement or a reader that cannot be read hides that episode only.
+ */
+export function roadblockEpisodesVisibleTo(
+  viewer: ActivityViewer,
+  store: { runPrincipal?(runId: string): RunPrincipal },
+): (turnId: string | null) => boolean {
+  return (turnId) => {
+    try {
+      return viewer.sees(turnId === null ? NO_TURN : runPrincipalOf(store, turnId));
+    } catch {
+      return false;
+    }
+  };
+}
+
 /**
  * The same retained, host-local report serves HTTP and the agent activity
  * bridge. With `visible`, only the episodes of turns it admits are folded,
- * before any ranking or total: the bridge passes its reader's (#5942).
+ * before any ranking or total: both pass their reader's
+ * (`roadblockEpisodesVisibleTo`, #5942, #5946).
  */
 export function queryRoadblockReport(
   db: Database,

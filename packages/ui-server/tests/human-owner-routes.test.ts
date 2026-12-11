@@ -90,7 +90,8 @@ const SITES: Site[] = [
   // `authorized` is permissive so the route's own kind check is the only refusal.
   {
     name: "routes/apify.ts",
-    router: () => createApifyRoutes({ authority: stub(), authorized: () => true }),
+    router: () =>
+      createApifyRoutes({ authority: stub(), authorized: () => true, owns: () => true }),
     path: "/apify",
     forbidden: { error: "Apify settings require human-owner access." },
     unauthenticated: AUTH_REQUIRED,

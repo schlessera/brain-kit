@@ -1,0 +1,5 @@
+---
+"@schlessera/brain-ui-server": minor
+---
+
+`GET /api/governance/events`, `GET /api/governance/roadblocks` and the turn scope of `GET /api/apify` now answer only the caller's account. A governance event of a chat reaches the principals that may act on that chat, by the rule every session route follows, and an event of no chat reaches the host's owner only; both are chosen before the page's `limit`, so a full page holds that many events the caller may read and `nextAfter` pages over those alone. Another account's chat in `?session=` answers exactly as an unknown id. The roadblock report counts only the episodes the caller's own `query_activity` counts: those of turns its account started, and episodes no turn names only for the host's owner. `GET /api/apify?session=&turn=` naming another account's chat answers as an unknown session, with nothing spent. A proxy user or a delegated agent login no longer reads another account's recorded tool inputs, roadblocks or Apify spend. A chat with no ownership record is still read by every signed-in caller. No response changes shape.

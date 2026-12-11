@@ -344,6 +344,7 @@ describe("settings routes", () => {
       createApifyRoutes({
         authority: authority(),
         authorized: (id) => id === owner.id,
+        owns: () => true,
         brainPath: brain,
         edits,
         now: () => NOW,

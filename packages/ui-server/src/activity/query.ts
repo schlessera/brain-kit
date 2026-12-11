@@ -21,7 +21,10 @@ import type { Database } from "bun:sqlite";
 import type { ActivityQuery, ActivityQueryResult } from "@schlessera/brain-ui-sdk/server";
 
 import { isUsablePrincipal, resolvePrincipal, type Principal } from "../db/principals.js";
-import { queryRoadblockReport } from "../governance/roadblock-report.js";
+import {
+  queryRoadblockReport,
+  roadblockEpisodesVisibleTo,
+} from "../governance/roadblock-report.js";
 import {
   runPrincipalOf,
   visiblePrincipals,
@@ -94,9 +97,7 @@ export function runActivityQuery(
   switch (query.scope) {
     case "roadblocks":
       // Each episode is its turn's run's; one no turn names is host material.
-      return queryRoadblockReport(db, query, Date.now(), (turnId) =>
-        turnId === null ? viewer.sees(HOST_MATERIAL) : sees(turnId),
-      );
+      return queryRoadblockReport(db, query, Date.now(), roadblockEpisodesVisibleTo(viewer, store));
     case "running": {
       return {
         running: running(),

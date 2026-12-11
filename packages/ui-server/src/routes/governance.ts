@@ -1,8 +1,14 @@
 import { Hono } from "hono";
 import type { Database } from "bun:sqlite";
 
-import { queryRoadblockReport, ROADBLOCK_REPORT_QUERY } from "../governance/roadblock-report.js";
+import type { ActivityViewer, HostOwner, RunPrincipal } from "../activity/audience.js";
+import {
+  queryRoadblockReport,
+  roadblockEpisodesVisibleTo,
+  ROADBLOCK_REPORT_QUERY,
+} from "../governance/roadblock-report.js";
 import type { AppEnv } from "../app-env.js";
+import type { Principal } from "../db/principals.js";
 import {
   isGovernanceEventKind,
   queryGovernanceEvents,
@@ -13,13 +19,51 @@ const GOVERNANCE_EVENTS_DEFAULT_LIMIT = 100;
 const GOVERNANCE_EVENTS_MAX_LIMIT = 500;
 const ID_MAX = 200;
 
+export interface GovernanceRoutesDeps {
+  db: Database;
+  /**
+   * Whether `principalId`'s account may read chat `sessionId` (#5946): `mayActOnSession`, the rule every message and
+   * HTTP route acting on a session asks (#5931, #5939). A chat with no ownership record is admitted, and one whose
+   * ownership cannot be read is refused, as there.
+   */
+  owns(sessionId: string, principalId: string): boolean;
+  /**
+   * Whether a principal is the host's owner, who alone reads host material (#5933): the host's owner rule, the one
+   * the Google tools use (`googlePrincipalKind(…) === "owner"`). `createApp` passes its `googleOwner`.
+   */
+  hostOwner: HostOwner;
+  /**
+   * The reader `principal` is of the Activity record: `hostActivityViewer`
+   * (`packages/ui-server/src/ws/activity-viewer.ts`), the one its `query_activity` reads through.
+   */
+  viewer(principal: Principal): ActivityViewer;
+  /** The Activity record, which places a turn's run with the principal that started it. */
+  store: { runPrincipal?(runId: string): RunPrincipal };
+}
+
+/** Whether `read` admits, with a read that throws admitting nothing (#5946). */
+function admits(read: () => boolean): boolean {
+  try {
+    return read();
+  } catch {
+    return false;
+  }
+}
+
 /**
- * The governance-event read API (#1651). Auth-guarded like every /api route,
- * and open to every authenticated principal, as session history is. Read-only
- * and quiet: it renders nothing. Recorded tool inputs are credential-redacted
- * by the writer.
+ * The governance-event read API (#1651). Auth-guarded like every /api route.
+ * Read-only and quiet: it renders nothing. Recorded tool inputs are
+ * credential-redacted by the writer.
+ *
+ * Each read answers only what its caller may read (#5946). An event of a chat
+ * reaches the chat's account (`deps.owns`), and one no chat holds is host
+ * material, for the host's owner only (`deps.hostOwner`); both are decided per
+ * event, before the page's limit. `?session=` naming a chat the caller may not
+ * read is answered exactly as an id the host does not know. A roadblock
+ * episode is counted only when the caller may read its turn's run, as the
+ * caller's `query_activity` counts it (`roadblockEpisodesVisibleTo`).
  */
-export function createGovernanceRoutes(deps: { db: Database }): Hono<AppEnv> {
+export function createGovernanceRoutes(deps: GovernanceRoutesDeps): Hono<AppEnv> {
   const { db } = deps;
   return new Hono<AppEnv>()
     .get("/governance/roadblocks", (c) => {
@@ -45,9 +89,18 @@ export function createGovernanceRoutes(deps: { db: Database }): Hono<AppEnv> {
           },
           400,
         );
+      // A reader that cannot be built reads nothing, and the report is empty.
+      const principal = c.get("principal");
+      let visible: (turnId: string | null) => boolean = () => false;
+      if (principal)
+        try {
+          visible = roadblockEpisodesVisibleTo(deps.viewer(principal), deps.store);
+        } catch {
+          // Nothing is visible.
+        }
       try {
         c.header("Cache-Control", "no-store");
-        return c.json(queryRoadblockReport(db, query.data));
+        return c.json(queryRoadblockReport(db, query.data, Date.now(), visible));
       } catch {
         return c.json({ error: "Failed to read roadblock report" }, 500);
       }
@@ -94,14 +147,34 @@ export function createGovernanceRoutes(deps: { db: Database }): Hono<AppEnv> {
       if (after === null)
         return c.json({ error: "after must be a non-negative integer event id" }, 400);
 
+      // Each chat's ownership and the host's owner are read once per request. No principal reads nothing.
+      const principal = c.get("principal");
+      const chats = new Map<string, boolean>();
+      let hostMaterial: boolean | undefined;
+      const visible = (session: string | null): boolean => {
+        if (!principal) return false;
+        if (session === null) return (hostMaterial ??= admits(() => deps.hostOwner(principal)));
+        let owned = chats.get(session);
+        if (owned === undefined) {
+          owned = admits(() => deps.owns(session, principal.id));
+          chats.set(session, owned);
+        }
+        return owned;
+      };
+
       try {
-        const events = queryGovernanceEvents(db, {
-          ...(sessionId !== undefined ? { sessionId } : {}),
-          ...(turnId !== undefined ? { turnId } : {}),
-          kinds,
-          after,
-          limit,
-        });
+        // Another account's chat reads as one the host does not know, and nothing of it is read.
+        const events =
+          sessionId !== undefined && !visible(sessionId)
+            ? []
+            : queryGovernanceEvents(db, {
+                ...(sessionId !== undefined ? { sessionId } : {}),
+                ...(turnId !== undefined ? { turnId } : {}),
+                kinds,
+                after,
+                limit,
+                visible,
+              });
         // A full page may have more behind it; a short page is the end.
         const nextAfter = events.length === limit ? events.at(-1)!.id : null;
         c.header("Cache-Control", "no-store");

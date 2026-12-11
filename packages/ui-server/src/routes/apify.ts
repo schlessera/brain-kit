@@ -35,6 +35,12 @@ interface ApifyRoutesDeps {
   revokeActor?: (principalId: string, actor_id: string) => Promise<void>;
   /** The live human-owner check every owner route applies to the resolved principal. */
   authorized(principalId: string): boolean;
+  /**
+   * Whether `principalId`'s account may read chat `sessionId` (#5946): `mayActOnSession`, the rule every message and
+   * HTTP route acting on a session asks (#5931, #5939). A turn's spend in another account's chat reads as an unknown
+   * session's.
+   */
+  owns(sessionId: string, principalId: string): boolean;
   /** The brain whose governance policy holds the `apify` block (#3163). */
   brainPath?: string;
   /** This brain's ledger, for Today and unresolved runs (#3163). */
@@ -49,6 +55,8 @@ interface ApifyRoutesDeps {
 
 const SESSION = /^[A-Za-z0-9:_.-]{1,200}$/u;
 const HASH = /^[0-9a-f]{64}$/u;
+/** A turn the ledger holds no run of: empty identities match no run, as every stored run names a session and a turn. */
+const NO_RUN = { session_id: "", turn_id: "" } as const;
 
 export function createApifyRoutes(deps: ApifyRoutesDeps): Hono<AppEnv> {
   const routes = new Hono<AppEnv>();
@@ -80,15 +88,18 @@ export function createApifyRoutes(deps: ApifyRoutesDeps): Hono<AppEnv> {
       (session !== undefined && (!SESSION.test(session) || !SESSION.test(turn!)))
     )
       return c.json({ error: "Name both session and turn, or neither." }, 400);
+    // Another account's chat reads as an unknown session: no spend, and nothing of its runs (#5946).
+    const scope =
+      session === undefined
+        ? undefined
+        : deps.owns(session, c.get("principal")!.id)
+          ? { session_id: session, turn_id: turn! }
+          : NO_RUN;
     if (refresh && deps.reconcile) await deps.reconcile();
     const policy = readApifyPolicy(deps.brainPath, status, (deps.now ?? Date.now)());
     const account = status.pending_account?.id ?? status.account?.id ?? null;
     const spend = deps.spend
-      ? readApifySpend(
-          deps.spend,
-          account,
-          session !== undefined ? { session_id: session, turn_id: turn! } : undefined,
-        )
+      ? readApifySpend(deps.spend, account, scope)
       : {
           ledger: "absent" as const,
           observed_at: new Date().toISOString(),

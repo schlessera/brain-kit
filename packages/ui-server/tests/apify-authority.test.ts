@@ -435,7 +435,11 @@ describe("settings routes", () => {
     });
     return routes.route(
       "/api",
-      createApifyRoutes({ authority: authority(), authorized: (id) => live && id === owner.id }),
+      createApifyRoutes({
+        authority: authority(),
+        authorized: (id) => live && id === owner.id,
+        owns: () => true,
+      }),
     );
   }
   const post = (body: unknown) => ({
