@@ -189,7 +189,12 @@ import { createSpeechProviderRegistry } from "./voice/speech-providers.js";
 import { createVoiceRoutes } from "./routes/voice.js";
 import { createVoicePersonaRoutes } from "./routes/voice-personas.js";
 import { createLivePersonaService } from "./voice/personas.js";
-import { createFilesRoutes, HTML_PREVIEW_CSP, HTML_PREVIEW_PATH } from "./routes/files.js";
+import {
+  createFilesRoutes,
+  finishRawFileResponse,
+  HTML_PREVIEW_CSP,
+  HTML_PREVIEW_PATH,
+} from "./routes/files.js";
 import { createInboxIntake } from "./inbox/intake.js";
 import { createQueueRoutes } from "./routes/queue.js";
 import { createScheduleRoutes } from "./routes/schedules.js";
@@ -1865,16 +1870,20 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         // A fresh occurrence the store did not keep (a restricted turn's lost record) is no record: the content is withheld.
         if (!recorded) throw new Error("The google_result taint was not recorded.");
       },
-      audit: async (scope, event) => {
-        await activity.governanceWrites.record({
-          kind: "google_call",
-          payload: event,
-          sessionId: scope.sessionId,
-          turnId: scope.turnId,
-          actor: scope.actor,
-          model: null,
-          profile: null,
-        });
+      // The line names its generation: the store refuses it once a disconnect's purge fenced it (#5604 review F1).
+      audit: async (scope, event, generation) => {
+        await activity.governanceWrites.record(
+          {
+            kind: "google_call",
+            payload: event,
+            sessionId: scope.sessionId,
+            turnId: scope.turnId,
+            actor: scope.actor,
+            model: null,
+            profile: null,
+          },
+          { generation },
+        );
       },
       // A disconnect withdraws the Google cards its cancelled calls still wait on (#5124).
       withdrawCard: (toolUseId, reason) =>
@@ -1886,7 +1895,11 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         ),
       report: (message) => brainLog.emit({ severityText: "WARN", body: message }),
     });
-    disposal.own("google-tools", () => googleTools.close?.());
+    disposal.own("google-tools", () => {
+      googleTools.close?.();
+      // The read grants stop writing withheld marks again (#5604 item 10) before the writer closes.
+      googleReadGrants.close();
+    });
     // The one check before any model receives a chat's history (#5547): the Google results it already holds reach a
     // turn's recipient only under a confirmation for each account its marker names; a refusal is audited like a call's.
     const googleHistory = createGoogleHistoryAdmission({
@@ -3387,7 +3400,9 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         cancelBody(new HTTPException(503, { message: "Server shutting down" })),
       );
       try {
-        return Promise.resolve(app.fetch(request, env, executionCtx)).finally(complete);
+        return Promise.resolve(app.fetch(request, env, executionCtx))
+          .then((response) => finishRawFileResponse(request, response))
+          .finally(complete);
       } catch (error) {
         complete();
         throw error;
