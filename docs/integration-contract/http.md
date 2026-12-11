@@ -783,7 +783,10 @@ Additively (#4211), version 1 `outward_action` accepts `google_write`, requiring
 strict irreversible Google metadata. New version 1 `google_reversible_action`
 records reversible decisions and their inverse reference. `google_call` gains
 optional `callId`, `effect`, `target`, `decision`, `admission` and
-`decisionEventId` metadata. The separate audit remains best-effort and is
+`decisionEventId` metadata. Additively (#5604 item 67), a `google_call`
+`approvals` entry for a card answer that never left names the card it marked
+(`toolUseId`), which `session_resume` replays the mark from
+([wire](wire.md#tool-resolution-receipts-additive-957)). The separate audit remains best-effort and is
 never safety evidence; neither are Google action receipts. Only the decision
 and inverse commit is required before dispatch. No mail body, snapshot or
 serialized message belongs in these governance payloads.

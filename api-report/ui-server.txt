@@ -808,6 +808,7 @@ signatures (every public export and the types it is made of)
                     choice: z.ZodNullable<z.ZodString>;
                     reason: z.ZodNullable<z.ZodString>;
                     tool: z.ZodString;
+                    toolUseId: z.ZodOptional<z.ZodString>;
                     withheld: z.ZodOptional<z.ZodLiteral<true>>;
                 }, z.core.$strict>>>;
                 callId: z.ZodOptional<z.ZodString>;

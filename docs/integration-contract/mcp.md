@@ -2397,8 +2397,11 @@ and `view` null, outcome `refused`, the refusal's code and reason, and `cause`
 `grant`, `search`, `write`, `undo` or `none`; `undo`, additively since #4217, is
 a precondition read of the owner's undo's own target, or, since #5599, a draft
 update's undo's read-back of its own draft, approved by the Undo click
-and recorded as sent only once that answer was sent), `choice` (the value sent or null) and a
-host-owned `reason` (or null). A declined approval, for which nothing was
+and recorded as sent only once that answer was sent), `choice` (the value sent or null), a
+host-owned `reason` (or null) and, additively since #5604 item 67, for a
+`card` answer withheld once its card was told, `toolUseId`: the card's own
+host id, never a Google id, which `session_resume` replays the card's withheld
+mark from ([wire](wire.md#tool-resolution-receipts-additive-957)). A declined approval, for which nothing was
 chosen, keeps `none` with why. One rule covers an allowing answer that was
 chosen and never left (its request refused at its last check, or failed
 before it), whoever chose it, for an approval and for a write's confirmation
