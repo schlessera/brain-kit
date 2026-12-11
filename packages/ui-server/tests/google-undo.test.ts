@@ -2456,3 +2456,61 @@ test("closing the host cancels an undo settlement retry the engine had pending: 
     clock.restore();
   }
 });
+
+test("closing the host while an undo settlement retry is running schedules no retry after it: the attempt fails after the close and nothing runs again, on a controlled clock (#5599 item 59)", async () => {
+  let failingOn: string | null = null;
+  // When each settlement of the failing inverse ran, on the logical clock.
+  const attempts: number[] = [];
+  let clock: ReturnType<typeof retryClock> | undefined;
+  // Holds the retry's attempt in flight until the test lets it fail.
+  const inFlight = Promise.withResolvers<void>();
+  const f = fixture("allow", undefined, undefined, (state) => ({
+    ...state,
+    settleInverseUndo: async (...args: Parameters<State["settleInverseUndo"]>) => {
+      if (args[1] !== failingOn) return state.settleInverseUndo(...args);
+      attempts.push(clock!.now);
+      if (attempts.length === 3) await inFlight.promise;
+      clock!.arm();
+      throw new Error("database is locked");
+    },
+  }));
+  const inverseId = await archive(f, [LOOM]);
+  failingOn = inverseId;
+  clock = retryClock();
+  const failures = () =>
+    f.reports.filter((line) => line.startsWith("Google undo unknown marking failed")).length;
+  try {
+    expect((await f.run(inverseId)).ok, "UNDO_CLOSE_IN_FLIGHT_SETUP").toBe(false);
+    // The settlement and its first unknown marking failed; the marking's retry runs at its due time and waits there.
+    const pending = clock.next();
+    expect([attempts, pending?.delay], "PROBE_UNDO_RETRY_PENDING_BEFORE_IN_FLIGHT").toEqual([
+      [0, 0],
+      1_000,
+    ]);
+    clock.fire(pending!);
+    await until(() => attempts.length === 3, "the retry's attempt", 2_000);
+    expect(
+      [attempts, clock.next() === undefined, failures()],
+      "PROBE_UNDO_RETRY_IN_FLIGHT_AT_CLOSE",
+    ).toEqual([[0, 0, 1_000], true, 1]);
+    f.host.close?.();
+    inFlight.resolve();
+    // The attempt fails after the close: its failure is logged where a retry would be scheduled.
+    await until(() => failures() === 2, "the in-flight attempt's failure", 2_000);
+    // What a retry scheduled after the close would do: run at its due time.
+    const left = clock.next();
+    if (left) {
+      clock.fire(left);
+      await until(() => attempts.length > 3, "the retry scheduled after the close", 2_000).catch(
+        () => {},
+      );
+    }
+    expect([left === undefined, attempts], "UNDO_CLOSE_SCHEDULES_NO_RETRY_AFTER_ATTEMPT").toEqual([
+      true,
+      [0, 0, 1_000],
+    ]);
+  } finally {
+    inFlight.resolve();
+    clock.restore();
+  }
+});
