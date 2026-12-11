@@ -291,7 +291,14 @@ is `available` once the server can use the account.
 - **Notes.** A note takes facts, a summary in your words, short quotes and a
   source line naming the mail, which may end with Gmail's web link to the
   message when the read carried one; a link that holds an address is never
-  carried or written. A write that would copy 40 or more words in a row from a
+  carried or written. A source line whose display name, subject or link holds
+  an address is refused, and its link must be Gmail's own web link
+  (`isGmailWebLink`, `packages/common/src/google/projection.ts`), or the write
+  is refused. A module's tools are the ones the brain's own module listing
+  names; when that listing cannot be read, the host logs one WARN until a read
+  succeeds and checks only the names earlier listings gave and the name shape
+  Claude gives a module tool. That failure stays in the host log: it does not
+  reach `/api/status`. A write that would copy 40 or more words in a row from a
   mail in the chat asks first, on a card that says the full text will be
   committed and pushed and that disconnect cannot remove it
   (`createGoogleNoteGuard`, `packages/ui-server/src/google/note-guard.ts`).

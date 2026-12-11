@@ -1876,7 +1876,7 @@ or one Google confirmed whose undo record could not be kept (#5577), adds
 `class_denied`, `operation_denied`, `recipient_restricted`,
 `recipient_unproven`, …); a reason the host's credential gives for its
 configuration, home and token (`home_unset`, `home_unverified_barrier` (#5612),
-`token_key_unset`, `token_missing`, `token_key_mismatch`, `account_mismatch`,
+`home_unverified_acl` (#5612 item 49), `token_key_unset`, `token_missing`, `token_key_mismatch`, `account_mismatch`,
 `revoked` and other credential reasons),
 with code `unavailable`; `write_scope_missing` with code `unavailable`, which
 the four write tools answer on a connection whose stored grant lacks
@@ -2085,7 +2085,12 @@ reaches Google:
    be read counts as one), the host log keeps no failure text: its records of
    a failed turn, whatever ended it, of a follow-up the backend refused and of
    a resume whose chat could not be loaded keep their code and outcome and no
-   message. A live
+   message. Additively since #5612 item 52, where such a record is written
+   outside a turn's recorder (a resume, or a follow-up the backend refused
+   once its turn ended) and the chat's mark cannot be read, that read keeps
+   its cause as `google_mark_unreadable`, `read` `host_log` (with the
+   follow-up's turn, actor `interactive`; a resume's has no turn), once per
+   chat and read as above. A live
    conversation's work receipt (the result returned to its voice provider
    included) keeps, for a rejected backend start, only the failure's class
    from the host's fixed list, or no class, and for a turn that ended on only

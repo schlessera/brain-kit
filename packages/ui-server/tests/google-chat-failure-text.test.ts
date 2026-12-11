@@ -26,6 +26,8 @@ import { createUiDb } from "../src/db/client.js";
 import { createActivityStore } from "../src/activity/store.js";
 import { createActivityStream } from "../src/activity/stream.js";
 import { createStaticBackendRegistry } from "../src/agent/backend.js";
+import { createGoogleHistoryAdmission } from "../src/google/training.js";
+import { queryGovernanceEvents, recordGovernanceEvent } from "../src/governance/events.js";
 import { createRecordingObservability } from "../src/observability/index.js";
 import type { WSContext } from "../src/ws/clients.js";
 import { createWsHandlers } from "../src/ws/connection.js";
@@ -71,6 +73,11 @@ interface HostOptions {
   listProfiles?: AgentBackend["listProfiles"];
   /** The host's session cap, which a chat message reads before it routes (#5612 item 51). */
   maxConcurrentSessions?: () => number;
+  /**
+   * The host's Google history check, as `createApp` wires it (#5612 item 52): a failed read of a chat's mark it is
+   * told of is kept in this ui.db as the `google_mark_unreadable` governance event. Its gate is never consulted here.
+   */
+  googleHistory?: true;
 }
 
 /** A host whose backend fails as `options` say, on a chat `SESSION` marked as `chat` says. */
@@ -115,6 +122,18 @@ function chatHost(chat: Chat, options: HostOptions = {}) {
     ...(options.turnTimeoutMs !== undefined ? { turnTimeoutMs: options.turnTimeoutMs } : {}),
     ...(options.maxConcurrentSessions
       ? { maxConcurrentSessions: options.maxConcurrentSessions }
+      : {}),
+    ...(options.googleHistory
+      ? {
+          googleHistory: createGoogleHistoryAdmission({
+            gate: {
+              retained: async () => null,
+              holds: () => null,
+            },
+            accounts: () => [],
+            record: (event) => recordGovernanceEvent(db, event),
+          }),
+        }
       : {}),
   });
   cleanups.push(async () => {
@@ -530,3 +549,115 @@ for (const chat of CHATS)
     release?.();
     await first;
   });
+
+// #5612 item 52: on those helper paths, the resume and a follow-up refused once its turn's recorder is gone, a mark that
+// cannot be read keeps its cause where the owner reads it, as the host's other reads of a mark keep theirs: the
+// `google_mark_unreadable` governance event, `read` `host_log`, once per chat and read. Never the backend's text.
+test("an unreadable mark on a resume and on a follow-up past its turn's recorder is kept as google_mark_unreadable, read host_log", async () => {
+  let releaseTurn: (() => void) | undefined, refuseFollowUp: (() => void) | undefined;
+  // Only the resume's history read fails: the turn's own boundary reads stay out of this test.
+  let historyFails = false;
+  const { host, observability, db } = chatHost("unreadable", {
+    googleHistory: true,
+    capabilities: { followUp: true },
+    async startTurn() {
+      await new Promise<void>((resolve) => (releaseTurn = resolve));
+    },
+    async followUp() {
+      await new Promise<void>((resolve) => (refuseFollowUp = resolve));
+      throw new Error(MESSAGE);
+    },
+    async getHistory() {
+      if (historyFails) throw new Error(MESSAGE);
+      return [];
+    },
+  });
+  cleanups.push(() => {
+    releaseTurn?.();
+    refuseFollowUp?.();
+  });
+  // The turn's own recorder keeps its read (`activity_turn`); these are the helper paths' reads.
+  const kept = () => hostLogMarks(db);
+  // A follow-up handed to the running turn, refused by the backend only once that turn ended and its recorder went.
+  const authorization = testAuthorization("odysseus");
+  const first = runSession(host, {
+    authorization,
+    text: "Read Penelope's letter again.",
+    sessionId: SESSION,
+    attachments: [],
+  });
+  await until(() => host.coordinator.bySession.get(SESSION)?.backendStarted === true);
+  const turnId = host.coordinator.bySession.get(SESSION)!.turnId;
+  await handleChatMessage(host, { send: () => {} } as unknown as WSContext, {
+    authorization,
+    text: "And the suitors' replies?",
+    sessionId: SESSION,
+    attachments: [],
+  });
+  await until(() => refuseFollowUp !== undefined);
+  const running = host.coordinator.bySession.get(SESSION)!;
+  releaseTurn!();
+  await first;
+  expect(running.recorder, "HOST_LOG_FOLLOW_UP_PAST_ITS_RECORDER").toBeUndefined();
+  refuseFollowUp!();
+  // The harness records the event as the read fails, before the failure is logged.
+  await until(() => turnFailed(observability).some((record) => record.code === "FOLLOWUP_FAILED"));
+  expect(kept(), "HOST_LOG_FOLLOW_UP_MARK_KEPT").toEqual([
+    { read: "host_log", sessionId: SESSION, turnId, actor: "interactive" },
+  ]);
+  // A resume whose history read fails, in the same chat: the same read, already kept for this chat, is not kept twice.
+  historyFails = true;
+  const handlers = createWsHandlers(host, testPrincipal());
+  const ws = { send: () => {} } as unknown as WSContext;
+  await handlers.onOpen(undefined as never, ws);
+  handlers.onMessage(
+    { data: JSON.stringify({ type: "session_resume", sessionId: SESSION }) } as MessageEvent,
+    ws,
+  );
+  await until(() =>
+    turnFailed(observability).some((record) => record.code === "SESSION_LOAD_ERROR"),
+  );
+  expect(kept(), "HOST_LOG_MARK_KEPT_ONCE_PER_CHAT_AND_READ").toEqual([
+    { read: "host_log", sessionId: SESSION, turnId, actor: "interactive" },
+  ]);
+  expect(loggedMarker(observability), "HOST_LOG_KEEPS_NO_BACKEND_TEXT").toBe(false);
+  expect(
+    JSON.stringify(
+      queryGovernanceEvents(db, { kinds: ["google_mark_unreadable"], limit: 10 }),
+    ).includes(MARKER),
+    "HOST_LOG_MARK_EVENT_KEEPS_NO_BACKEND_TEXT",
+  ).toBe(false);
+});
+
+// #5612 item 52: a resume is a read of its own, with no turn: in a chat no other read kept, the resume keeps its cause.
+test("an unreadable mark on a resume alone is kept as google_mark_unreadable, read host_log, with no turn", async () => {
+  const { host, observability, db } = chatHost("unreadable", {
+    googleHistory: true,
+    async getHistory() {
+      throw new Error(MESSAGE);
+    },
+  });
+  const handlers = createWsHandlers(host, testPrincipal());
+  const ws = { send: () => {} } as unknown as WSContext;
+  await handlers.onOpen(undefined as never, ws);
+  handlers.onMessage(
+    { data: JSON.stringify({ type: "session_resume", sessionId: SESSION }) } as MessageEvent,
+    ws,
+  );
+  await until(() => turnFailed(observability).length === 1);
+  expect(hostLogMarks(db), "HOST_LOG_RESUME_MARK_KEPT").toEqual([
+    { read: "host_log", sessionId: SESSION, turnId: null, actor: "interactive" },
+  ]);
+});
+
+/** The `google_mark_unreadable` events the helper paths kept (`read` `host_log`), oldest first. */
+function hostLogMarks(db: ReturnType<typeof createUiDb>) {
+  return queryGovernanceEvents(db, { kinds: ["google_mark_unreadable"], limit: 100 })
+    .map((event) => ({
+      read: (event.payload as { read: string }).read,
+      sessionId: event.sessionId,
+      turnId: event.turnId,
+      actor: event.actor,
+    }))
+    .filter((event) => event.read === "host_log");
+}

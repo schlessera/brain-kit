@@ -1768,6 +1768,7 @@ export class ConversationHost {
         chatHoldsGoogleData(
           this.host,
           work.receipt.sessionId ?? conversation.sessionId ?? undefined,
+          { turnId: null, actor: "voice" },
         );
       this.settle(
         conversation,

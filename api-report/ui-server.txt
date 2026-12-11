@@ -873,6 +873,7 @@ signatures (every public export and the types it is made of)
                     activity_turn: "activity_turn";
                     chat_deletion: "chat_deletion";
                     extraction_judge: "extraction_judge";
+                    host_log: "host_log";
                     live_confirmation: "live_confirmation";
                     live_history: "live_history";
                     model_request: "model_request";
