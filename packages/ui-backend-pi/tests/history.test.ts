@@ -20,6 +20,7 @@ import {
   sessionPromptContext,
   sessionPromptContextLocation,
 } from "@schlessera/brain-ui-sdk/server";
+import { nativeMessageIdentity } from "@schlessera/brain-ui-sdk/internal";
 import { normalizeMessages, getPiHistory, listPiSessions } from "../src/history";
 
 describe("normalizeMessages (pure)", () => {
@@ -144,6 +145,43 @@ describe("SessionManager-backed history", () => {
 
   test("getPiHistory returns [] for an unknown session", async () => {
     expect(await getPiHistory(cwd, "no-such-id", sessionDir)).toEqual([]);
+  });
+
+  // #5612 item 91: the host keys its record of a live failure to the entry that ended the answer, so a failed answer
+  // carries its entry's id, host-only, and a new branch's answer in the same words carries its own.
+  test("a failed answer carries its entry's id, and a rebranch's answer in the same words its own", async () => {
+    const sm = SessionManager.create(cwd, sessionDir);
+    const prompt = sm.appendMessage({
+      role: "user",
+      content: "Odysseus asks the way past the strait.",
+      timestamp: 1,
+    } as never);
+    const failed = () =>
+      sm.appendMessage({
+        role: "assistant",
+        content: [],
+        api: "anthropic-messages",
+        provider: "anthropic",
+        model: "m",
+        usage: emptyUsage(),
+        stopReason: "error",
+        errorMessage: "The socket connection was closed unexpectedly.",
+        timestamp: 2,
+      } as never);
+    const first = failed();
+    const history = await getPiHistory(cwd, sm.getSessionId(), sessionDir);
+    expect(nativeMessageIdentity(history.at(-1)!), "PI_FAILED_ANSWER_CARRIES_ITS_ENTRY").toBe(
+      first,
+    );
+    sm.branch(prompt);
+    const second = failed();
+    const rebranched = await getPiHistory(cwd, sm.getSessionId(), sessionDir);
+    expect(rebranched.at(-1)?.failure, "PI_REBRANCH_KEEPS_THE_WORDS").toEqual(
+      history.at(-1)?.failure,
+    );
+    expect(nativeMessageIdentity(rebranched.at(-1)!), "PI_REBRANCH_CARRIES_ITS_OWN_ENTRY").toBe(
+      second,
+    );
   });
 });
 

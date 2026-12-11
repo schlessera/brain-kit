@@ -1335,8 +1335,8 @@ describe("InferenceRefusalEvidence and the relay's own stops", () => {
 
 // #5612 item 86: the runtime gives no failure an identity of its attempt (`relay-refusal-identity.test.ts`), so while two
 // forwarded requests' answers stream at once, either one's failure may be reported for the other. A failure of a request
-// that overlapped another binds nothing, and keeps the next failure that names nothing ambiguous until a failure that
-// names nothing spends it, one each: an unrelated failure does not clear the ambiguity another's still-pending report
+// that overlapped another binds nothing, and since #5612 item 91 keeps every later failure that names nothing on the
+// provider's class until the turn ends: no report, related or not, spends the ambiguity another's still-pending report
 // relies on.
 describe("InferenceRefusalEvidence across overlapping requests", () => {
   const identity = (n: number) => `brain-refusal-${n.toString(16).padStart(32, "0")}`;
@@ -1388,53 +1388,46 @@ describe("InferenceRefusalEvidence across overlapping requests", () => {
     evidence.observe(stopped(identity(2), true, "safety_changed"));
     expect(evidence.claimStop(), "EVIDENCE_OVERLAPPED_STOP_BINDS_NOTHING").toBeUndefined();
     expect(evidence.claimStop(), "EVIDENCE_OTHER_OVERLAPPED_STOP_BINDS_NOTHING").toBeUndefined();
-    // Both reports spent what the overlap left: a stop of a request that streamed alone binds again.
+    // Both reports came in, but a third may yet: a stop of a request that streamed alone binds nothing this turn.
     evidence.observe(forwarded(200));
     evidence.observe(stopped(identity(3)));
-    expect(evidence.claimStop(), "EVIDENCE_STOP_BINDS_AFTER_THE_OVERLAP_IS_SPENT").toEqual({
-      reason: "max_bytes_per_turn",
-      status: undefined,
-    });
+    expect(evidence.claimStop(), "EVIDENCE_OVERLAP_AMBIGUITY_LASTS_THE_TURN").toBeUndefined();
   });
 
-  test("an unrelated failure does not clear the ambiguity an overlapped upstream failure's later report relies on", () => {
+  // #5612 item 91: with several failures still to be reported, the reports of unrelated failures never spend the
+  // ambiguity a delayed one relies on, so a genuine upstream loss reported late never meets a later lone stop.
+  test("an overlapped upstream failure reported late keeps the provider's class past unrelated reports and a later lone stop", () => {
     const evidence = new InferenceRefusalEvidence();
-    // A and B stream at once, and both break upstream; B's failure is reported first.
+    // A and B stream at once, and both break upstream; B's failure is reported.
     evidence.observe(forwarded(200));
     evidence.observe(forwarded(200, true));
     evidence.observe(brokeUpstream(true));
     evidence.observe(brokeUpstream(true));
-    expect(
-      evidence.claimStop(),
-      "EVIDENCE_OVERLAPPED_UPSTREAM_FAILURE_BINDS_NOTHING",
-    ).toBeUndefined();
-    // C streams alone and the relay stops it before A's report arrives: A's lost connection is not C's stop.
+    expect(evidence.claimStop(), "EVIDENCE_OVERLAPPED_FAILURE_REPORTED_FIRST").toBeUndefined();
+    // C streams alone, the relay stops it, and C's failure is reported.
     evidence.observe(forwarded(200));
     evidence.observe(stopped(identity(1)));
-    expect(evidence.claimStop(), "EVIDENCE_PENDING_FAILURE_KEEPS_ITS_AMBIGUITY").toBeUndefined();
-    // Each report spent one: the next stop of a request that streamed alone binds.
+    expect(evidence.claimStop(), "EVIDENCE_LONE_STOP_BESIDE_A_PENDING_REPORT").toBeUndefined();
+    // D streams alone and the relay stops it; then A's failure, a genuine upstream loss, is reported late.
     evidence.observe(forwarded(200));
     evidence.observe(stopped(identity(2), false, "safety_changed"));
-    expect(evidence.claimStop(), "EVIDENCE_OVERLAP_AMBIGUITY_RECOVERS").toEqual({
-      reason: "safety_changed",
-      status: undefined,
-    });
+    expect(
+      evidence.claimStop(),
+      "EVIDENCE_DELAYED_UPSTREAM_FAILURE_KEEPS_THE_PROVIDERS_CLASS",
+    ).toBeUndefined();
   });
 
-  test("provider error answers that streamed beside another keep failures in the relay's words ambiguous, one each", () => {
+  test("provider error answers that streamed beside another keep failures in the relay's words ambiguous for the turn", () => {
     const evidence = new InferenceRefusalEvidence();
     evidence.observe(forwarded(200));
-    evidence.observe(forwarded(529, true));
     evidence.observe(forwarded(529, true));
     evidence.observe(refusedUnnamed);
     expect(evidence.claim(words), "EVIDENCE_OVERLAPPED_PROVIDER_ERROR_AMBIGUOUS").toBeUndefined();
     evidence.observe(refusedUnnamed);
-    expect(evidence.claim(words), "EVIDENCE_EACH_OVERLAPPED_PROVIDER_ERROR_COUNTS").toBeUndefined();
-    evidence.observe(refusedUnnamed);
-    expect(evidence.claim(words), "EVIDENCE_OVERLAPPED_PROVIDER_ERRORS_SPENT").toEqual({
-      reason: "training_unconfirmed",
-      status: 403,
-    });
+    expect(
+      evidence.claim(words),
+      "EVIDENCE_OVERLAPPED_PROVIDER_ERROR_STAYS_AMBIGUOUS",
+    ).toBeUndefined();
   });
 
   test("a refusal named by its identity binds whatever streamed beside it, and spends no overlap", () => {

@@ -1708,6 +1708,7 @@ export "./internal" (./src/internal.ts)
   linkTarget
   linkedTurnTempPaths
   loadedSdkIdentity
+  nativeMessageIdentity
   noFollowAt
   noFollowParent
   observeClassification
@@ -1732,6 +1733,7 @@ export "./internal" (./src/internal.ts)
   safetySnapshotRefusal
   sameAuthority
   sameSafetyAdmission
+  setNativeMessageIdentity
   turnFailureSchema
   turnTempPath
   turnTempSpace

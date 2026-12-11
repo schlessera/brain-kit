@@ -188,7 +188,7 @@ export interface InferenceRefusalClaim {
 }
 
 /**
- * The evidence one turn's relay gives the failures its runtime reports (#5612 items 50, 55, 63, 64, 77 and 86), the
+ * The evidence one turn's relay gives the failures its runtime reports (#5612 items 50, 55, 63, 64, 77, 86 and 91), the
  * rule the Claude and pi backends share: a failure in the relay's words is the host's refusal only with a refusal this
  * binds to it, and each refusal is spent by the failure it explains. Host-only; nothing here reaches the provider.
  *
@@ -212,9 +212,11 @@ export interface InferenceRefusalClaim {
  *   stays a provider failure.
  * - A request whose answer streamed beside another forwarded request's (`overlapped`, #5612 item 86) gives order nothing
  *   to go on: the installed runtime gives a failure no identity of its attempt, so either request's failure may be
- *   reported for the other. Its failure, a stop or a provider failure, binds nothing, and each one keeps every failure
- *   without an identity ambiguous until such a failure spends it, one per failure: an unrelated failure therefore
- *   cannot clear the ambiguity another request's report, still to come, relies on.
+ *   reported for the other, and late. Its failure, a stop or a provider failure, binds nothing, and from then until the
+ *   turn ends every failure without an identity keeps the provider's class (#5612 item 91). The turn's end is the only
+ *   boundary the relay can trust: it never learns that every failure was reported, since a runtime retries an attempt
+ *   without reporting it and words a provider error so that it is never claimed, so counting reports cannot tell an
+ *   unrelated one from the delayed one it would spend.
  */
 export class InferenceRefusalEvidence {
   /** Refusals by identity that no failure has spent, oldest first. */
@@ -227,23 +229,24 @@ export class InferenceRefusalEvidence {
   /** A provider failure since that previous failure: a failure without an identity may be its own. */
   #providerFailed = false;
   /**
-   * Failures of requests that streamed beside another (#5612 item 86) whose reports no failure without an identity has
-   * yet spent: while any is left, every such failure is ambiguous, and each spends one.
+   * A failure of a request that streamed beside another (#5612 items 86 and 91): from then until the turn ends, every
+   * failure without an identity is ambiguous, whatever reports come between.
    */
-  #overlapped = 0;
+  #overlapped = false;
 
   observe(event: InferenceRelayEvent): void {
     if (event.outcome === "forwarded") {
       this.#recent = new Map();
       if (event.status >= 400) {
-        if (event.overlapped) this.#overlapped++;
+        if (event.overlapped) this.#overlapped = true;
         else this.#providerFailed = true;
       }
       return;
     }
     if (event.outcome === "failed") {
-      // A failure beside another request's stream may be reported for either: it binds nothing (#5612 item 86).
-      if (event.overlapped) this.#overlapped++;
+      // A failure beside another request's stream may be reported for either, and late: it binds nothing, and nothing
+      // without an identity binds after it in this turn (#5612 items 86 and 91).
+      if (event.overlapped) this.#overlapped = true;
       // The relay's own stop names itself; a stream that failed upstream is the provider's.
       else if (event.refusal)
         this.#recent.set(event.refusal, {
@@ -312,10 +315,9 @@ export class InferenceRefusalEvidence {
   /** The order rule for a failure without an identity: refusals in the relay's words, or the relay's stops. */
   #claimRecent(stop: boolean): InferenceRefusalClaim | undefined {
     const recent = [...this.#recent].filter(([, entry]) => entry.stop === stop);
-    const bound = recent.length > 0 && !this.#providerFailed && this.#overlapped === 0;
+    const bound = recent.length > 0 && !this.#providerFailed && !this.#overlapped;
     this.#recent = new Map();
     this.#providerFailed = false;
-    if (this.#overlapped > 0) this.#overlapped--;
     if (!bound) return undefined;
     for (const [key] of recent) if (typeof key === "string") this.#unspent.delete(key);
     const one = <T>(values: T[]): T | undefined =>

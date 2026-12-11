@@ -16,6 +16,7 @@ import type {
   TurnFailure,
 } from "@schlessera/brain-ui-sdk";
 import { subscriptionAuthAction } from "@schlessera/brain-ui-sdk";
+import { setNativeMessageIdentity } from "@schlessera/brain-ui-sdk/internal";
 import type { SessionRetirement } from "@schlessera/brain-host-runtime/internal";
 import {
   listArchivedSessions,
@@ -220,12 +221,16 @@ export async function buildSessionHistory(
       // message it ended, after any partial answer, as the live frame did.
       const failure = apiErrorFailure((entry as { message?: unknown }).message, content);
       if (failure) {
-        const last = messages[messages.length - 1];
+        let last = messages[messages.length - 1];
         if (last?.role === "assistant") {
           last.failure = failure;
         } else {
-          messages.push({ role: "assistant", content: "", toolCalls: [], parts: [], failure });
+          last = { role: "assistant", content: "", toolCalls: [], parts: [], failure };
+          messages.push(last);
         }
+        // The entry that wrote the failure names the answer, host-only, so the host's record of the live failure
+        // attaches to it and to no later entry in the same words (#5612 item 91).
+        setNativeMessageIdentity(last, entry.uuid);
         continue;
       }
       // The runtime's own note that a turn stopped: a status for that turn,

@@ -36,6 +36,7 @@ import type {
   SessionHistoryMessage,
 } from "@schlessera/brain-ui-sdk/server";
 import { textOfParts } from "@schlessera/brain-ui-sdk/server";
+import { setNativeMessageIdentity } from "@schlessera/brain-ui-sdk/internal";
 
 import { replayedFailureFromPiError } from "./turn-failure.js";
 import { isPiSessionId, piSessionHeader } from "./session-storage.js";
@@ -154,6 +155,7 @@ async function readPiHistory(
   const display = sessionReplay(sessionDir ?? dirname(info!.path), cwd, sessionId);
   const displayText = display.texts();
   const messages: AgentMessage[] = [];
+  const identities: string[] = [];
   const anchors = new Map<string, number>();
   let visible = -1;
   for (const entry of branch) {
@@ -173,11 +175,12 @@ async function readPiHistory(
           if (part.type === "text") part.text = displayText(entry.id, index, part.text);
         });
       messages.push(message);
+      identities.push(entry.id);
       if (message.role === "user" || message.role === "assistant") visible++;
       anchors.set(entry.id, visible);
     }
   }
-  const history = normalizeMessages(messages);
+  const history = normalizeMessages(messages, identities);
   const extra: Array<{ after: number; receipt: ReturnType<typeof display.receipts>[number] }> = [];
   for (const receipt of display.receipts()) {
     const call = receipt.anchor
@@ -236,20 +239,30 @@ export function retriedAttempts(branch: ReadonlyArray<SessionEntry>): Set<string
   return omitted;
 }
 
-/** Exported for unit tests: pure AgentMessage[] → SessionHistoryMessage[]. */
-export function normalizeMessages(messages: AgentMessage[]): SessionHistoryMessage[] {
+/**
+ * Exported for unit tests: pure AgentMessage[] → SessionHistoryMessage[]. `identities` holds each message's transcript
+ * entry id, where it has one: a failed answer keeps its entry's, host-only, so the host's record of the live failure
+ * attaches to that entry and to no later one in the same words (#5612 item 91).
+ */
+export function normalizeMessages(
+  messages: AgentMessage[],
+  identities: ReadonlyArray<string | undefined> = [],
+): SessionHistoryMessage[] {
   const out: SessionHistoryMessage[] = [];
   // toolCallId → the toolCalls entry to backfill when its result arrives.
   const toolLoc = new Map<string, SessionHistoryMessage["toolCalls"][number]>();
 
-  for (const msg of messages) {
+  for (const [index, msg] of messages.entries()) {
     switch (msg.role) {
       case "user": {
         out.push(normalizeUser(msg as UserMessage));
         break;
       }
       case "assistant": {
-        out.push(normalizeAssistant(msg as AssistantMessage, toolLoc));
+        const answer = normalizeAssistant(msg as AssistantMessage, toolLoc);
+        const identity = identities[index];
+        if (answer.failure && identity) setNativeMessageIdentity(answer, identity);
+        out.push(answer);
         break;
       }
       case "toolResult": {

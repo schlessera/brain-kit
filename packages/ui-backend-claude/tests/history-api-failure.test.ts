@@ -21,6 +21,7 @@ import {
   ORG_POLICY_LIMIT_PREFIXES,
 } from "@anthropic-ai/claude-agent-sdk";
 import { USAGE_LIMIT_PREFIXES } from "../src/usage-limit";
+import { nativeMessageIdentity } from "@schlessera/brain-ui-sdk/internal";
 import { buildSessionHistory } from "../src/history";
 import {
   INVALID_TOKEN_TEXT,
@@ -162,8 +163,13 @@ describe("an API error replays as the turn's failure", () => {
     });
   });
   test("the unsupported-model turn: an empty answer that failed, with the status its text states", async () => {
-    const history = await read([userTurn("Test"), syntheticEntry(UNSUPPORTED_MODEL_TEXT)]);
-    expect(history).toEqual([
+    const entries = [userTurn("Test"), syntheticEntry(UNSUPPORTED_MODEL_TEXT)];
+    const history = await read(entries);
+    // The failed answer names the entry that wrote its failure, host-only (#5612 item 91): it never serializes.
+    expect(nativeMessageIdentity(history[1]!), "FAILED_ANSWER_NAMES_ITS_ENTRY").toBe(
+      entries[1]!.uuid,
+    );
+    expect(JSON.parse(JSON.stringify(history))).toEqual([
       { role: "user", content: "Test", toolCalls: [] },
       {
         role: "assistant",
