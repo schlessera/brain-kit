@@ -1853,8 +1853,10 @@ keeps for the current brain, oldest first:
 write's settlement could not read, so it settled it `unknown` with its record
 kept as stored ([below](#gmail-write-command-availability-4213-4214)), and
 `null` otherwise. `readable` is `false` when the row's record does not read
-one way (it is not a JSON object, or names a key twice) or a value it stores
-is none the ledger writes; each such value is then `null`. An unreadable row
+one way (it is not a JSON object, or names a key twice) or it stores an
+operation, state, set-aside cause or time the ledger never writes, or an id or
+account that is not text; each such value is then `null`. An id or account is
+checked as text only. An unreadable row
 is listed, never skipped. The command reads only the ledger, without opening
 the credential home and without changing a row: a missing ledger lists no
 writes and is not created. `BRAIN_GOOGLE_LEDGER` unset refuses

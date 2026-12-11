@@ -191,8 +191,9 @@ const SET_ASIDE_REASONS = ["write_record_unreadable"] as const;
 /**
  * One standalone write as `brain google writes` lists it (#5604 item 51): the write, its state, and why and when the
  * next write's settlement set it aside (`settleInterruptedStandalone`), its record unreadable and kept as stored.
- * `readable` is false when its record does not read one way (`storedRecord`) or a value it stores is none this ledger
- * writes; each such value is null. Ids, the account and times only: nothing of the record itself.
+ * `readable` is false when its record does not read one way (`storedRecord`), or it stores an operation, state, cause
+ * or time this ledger never writes, or an id or account that is not text; each such value is null. Ids, the account
+ * and times only: nothing of the record itself.
  */
 export interface GoogleStandaloneWrite {
   id: string | null;
