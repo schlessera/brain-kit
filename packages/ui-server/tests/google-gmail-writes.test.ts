@@ -3215,8 +3215,15 @@ test("host routing that turns away while Google's read approval is open sends no
     ],
     "CONTINUATION_ONE_READ_ONE_CARD",
   ).toEqual([1, 1, 0]);
+  // The owner's card had answered Allow once: the write's refusal withholds that answer (#5604 item 55).
   expect(f.audits[0]!.approvals, "CONTINUATION_DECLINED").toEqual([
-    { tool: "get_message", answeredBy: "none", choice: null, reason: "recipient_restricted" },
+    {
+      tool: "get_message",
+      answeredBy: "card",
+      choice: null,
+      reason: "recipient_restricted",
+      withheld: true,
+    },
   ]);
 });
 
@@ -3713,8 +3720,15 @@ test("host routing that turns away while the owner's session grant for a pre-rea
     f.fake.requests.filter((request) => request.params.inputResponses),
     "GRANT_STORAGE_ROUTING_NO_ANSWER",
   ).toEqual([]);
+  // The owner's card had answered Allow for this session: the write's refusal withholds that answer (#5604 item 55).
   expect(f.audits[0]!.approvals, "GRANT_STORAGE_ROUTING_DECLINED").toEqual([
-    { tool: "get_message", answeredBy: "none", choice: null, reason: "recipient_restricted" },
+    {
+      tool: "get_message",
+      answeredBy: "card",
+      choice: null,
+      reason: "recipient_restricted",
+      withheld: true,
+    },
   ]);
   expect(
     [f.readCards().length, f.writeCards().length, f.writes().length],

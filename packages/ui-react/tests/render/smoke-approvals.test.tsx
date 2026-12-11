@@ -2556,6 +2556,68 @@ describe("a Google read card answers with exactly the chosen value (#5208)", () 
     }
   });
 
+  test("the Actions pane's receipt says an allowing answer was withheld once the host marks it, in the card's red (#5604 item 57)", async () => {
+    globalThis.WebSocket = PageSocket as unknown as typeof WebSocket;
+    const root = createBrainUiRoot({ storage: null });
+    const release = root.connection.connect();
+    let page: ReturnType<typeof render> | undefined;
+    try {
+      const socket = PageSocket.instances.at(-1)!;
+      act(() => {
+        socket.open();
+        socket.deliver({ type: "text_delta", text: "Reading the loom thread." });
+        root.connection.flushChatDeltas();
+        socket.deliver({
+          type: "tool_approval_request",
+          toolUseId: ID,
+          toolName: "brain_google_gmail_read",
+          input: READ,
+          kind: "google",
+          description: "Allow Google to complete this mail read?",
+        });
+      });
+      page = render(
+        <BrainUiProvider root={root}>
+          <ActivityPage />
+        </BrainUiProvider>,
+      );
+      await act(flushPromises);
+      fireEvent.click(page.getByRole("button", { name: "Allow once" }));
+      await act(flushPromises);
+      const toast = () => page!.container.querySelector<HTMLElement>('[aria-live="polite"]');
+      expect(toast()?.textContent, "ACTIONS_RECEIPT_ALLOWED").toContain("Allowed once");
+      // The host took the answer, then the request carrying it was stopped before it reached Google.
+      act(() => socket.deliver({ type: "tool_resolution", toolUseId: ID, outcome: "granted" }));
+      await act(flushPromises);
+      expect(toast()?.textContent, "ACTIONS_RECEIPT_STILL_ALLOWED").toContain("Allowed once");
+      act(() =>
+        socket.deliver({
+          type: "tool_resolution",
+          toolUseId: ID,
+          outcome: "granted",
+          withheld: { reason: "stale_authority" },
+        }),
+      );
+      await act(flushPromises);
+      expect(toast()?.textContent, "ACTIONS_RECEIPT_WITHHELD").toBe(
+        "Withheldbrain_google_gmail_readgoogle_read",
+      );
+      // The read card's own red, not the teal of an answer that went: the verb takes the red ink.
+      expect(
+        toast()?.querySelector<HTMLElement>("span")?.style.color,
+        "ACTIONS_RECEIPT_WITHHELD_RED",
+      ).toBe("var(--bk-red-ink)");
+      // A mark is only ever added: a later resolution without it leaves the receipt as it is.
+      act(() => socket.deliver({ type: "tool_resolution", toolUseId: ID, outcome: "granted" }));
+      await act(flushPromises);
+      expect(toast()?.textContent, "ACTIONS_RECEIPT_WITHHELD_STAYS").toContain("Withheld");
+    } finally {
+      page?.unmount();
+      release();
+      root.dispose();
+    }
+  });
+
   /**
    * `READ` with three more choices (#5375): the two Always values Google
    * documents that no other fixture offers, which take Brain's labels whatever

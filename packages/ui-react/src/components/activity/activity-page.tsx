@@ -30,7 +30,13 @@ import { Button, IconButton, ListRow, TextButton, Disclosure } from "@schlessera
 import type { ActivityIntent, ActivityRollups, ActivityRunSummary } from "../../lib/api-client.js";
 import { useActivityStore } from "../../stores/activity-store.js";
 import { useChatStore, pendingApprovals, type ToolCall } from "../../stores/chat-store.js";
-import { EmptyState, FilterRow, InlineToast, Label } from "@schlessera/brain-ui-kit";
+import {
+  EmptyState,
+  FilterRow,
+  InlineToast,
+  Label,
+  type ToastTone,
+} from "@schlessera/brain-ui-kit";
 import { cn } from "../../lib/utils.js";
 import { ApprovalCard, approvalOutcome } from "./approval-card.js";
 import {
@@ -142,12 +148,17 @@ export function ActivityPage() {
    * silent and the row leaving the list is the receipt. Grow un-acknowledge
    * and the toast returns with its Undo.
    */
-  const [receipt, setReceipt] = useState<{ text: string; target: string; effect: string } | null>(
-    null,
-  );
+  // `tone`: the receipt's ink when it is not teal, a withheld Google answer's red (#5604 item 57).
+  const [receipt, setReceipt] = useState<{
+    text: string;
+    target: string;
+    effect: string;
+    tone?: ToastTone;
+  } | null>(null);
   const [drained, setDrained] = useState(false);
   const pendingNetworkReceipts = useRef(new Map<string, { target: string }>());
-  // A Google answer's toast is withdrawn if the host says the card had already closed (#5208).
+  // A Google answer's toast is withdrawn if the host says the card had already closed (#5208), and says
+  // "Withheld", as the read card's line does, once the host marks the allowing answer as never sent (#5604 item 57).
   const googleReceipt = useRef<{ toolUseId: string; target: string } | null>(null);
   const googleWithdrawn = useChatStore((s) => {
     const id = googleReceipt.current?.toolUseId;
@@ -155,7 +166,12 @@ export function ActivityPage() {
     for (const chat of [...Object.values(s.buffers), ...(s.draft ? [s.draft] : [])]) {
       for (const message of chat.messages) {
         const tool = message.toolCalls.find((t) => t.id === id);
-        if (tool) return tool.googleAnswer ? undefined : tool.googleClosed;
+        if (tool)
+          return tool.googleAnswer
+            ? tool.googleWithheld && tool.googleAnswer.choice !== "DENY_ONCE"
+              ? ("withheld" as const)
+              : undefined
+            : tool.googleClosed;
       }
     }
     return undefined;
@@ -166,13 +182,16 @@ export function ActivityPage() {
     googleReceipt.current = null;
     setReceipt({
       text:
-        googleWithdrawn === "expired"
-          ? "Ended without an answer"
-          : googleWithdrawn === "answered"
-            ? "Answered on another device"
-            : "No longer waiting",
+        googleWithdrawn === "withheld"
+          ? "Withheld"
+          : googleWithdrawn === "expired"
+            ? "Ended without an answer"
+            : googleWithdrawn === "answered"
+              ? "Answered on another device"
+              : "No longer waiting",
       target: pending.target,
       effect: "google_read",
+      ...(googleWithdrawn === "withheld" ? { tone: "red" as const } : {}),
     });
   }, [googleWithdrawn]);
   const networkReceipts = useChatStore(
@@ -1005,7 +1024,7 @@ export function ActivityPage() {
                           text={receipt.text}
                           target={receipt.target}
                           effect={receipt.effect}
-                          tone="teal"
+                          tone={receipt.tone ?? "teal"}
                           undoLabel=""
                         />
                       )}
@@ -1021,7 +1040,7 @@ export function ActivityPage() {
                           text={receipt.text}
                           target={receipt.target}
                           effect={receipt.effect}
-                          tone="teal"
+                          tone={receipt.tone ?? "teal"}
                           undoLabel=""
                         />
                       )}

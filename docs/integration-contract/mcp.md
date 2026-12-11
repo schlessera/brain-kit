@@ -2406,7 +2406,13 @@ alike: additively since #5576 for a turn's approval answers, since #5599 for
 an owner's undo's and for a confirmation's Allow once
 (`confirmations`, below), its entry carries `withheld: true`, keeps the
 `answeredBy` that chose it (`card` for the call's own card, `undo` for the
-Undo click), and has `choice` null and `reason` saying why. A line recorded
+Undo click), and has `choice` null and `reason` saying why. Additively since
+#5604 item 55, that includes a card answer the host accepted and then refused
+before its request was built (the turn, its policy, chat or credential moved
+while the card waited, a write's own check refused the read, its session
+grant could not be written, or the host could not check it): `card` with
+`withheld: true` and the refusal's reason, where a line recorded before kept
+`none` with that reason. A line recorded
 before #5599 keeps such an answer of an undo or of a confirmation as `none`
 with that reason; the event's schema
 reads both shapes, and no client reads an undo's approvals or any

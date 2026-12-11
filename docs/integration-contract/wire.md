@@ -1838,7 +1838,16 @@ a Google read card's allowing answer never left, because the request carrying
 it was stopped before it reached Google ([Google read approvals](#google-read-approvals-additive-4207)).
 The host sends the request's resolution again with the mark once that is
 known, and a later reply's resolution carries it. A mark is only ever added;
-a client that ignores `withheld` keeps the card as granted.
+a client that ignores `withheld` keeps the card as granted. Since #5604 item
+56 the mark is replayed, as the same `tool_resolution`, to a connection that
+declared `toolResolution`: `session_resume` sends the chat's marked outcomes
+again after its history, and a connection's `client_hello` that declares it
+sends every chat's, so a tab whose socket was down when the mark went out
+still marks the card it kept. A tab that reloads draws no settled read card,
+so the replayed frame has nothing to mark there. A replayed mark changes no
+chat's run state. Only a marked `granted` outcome is replayed, from the
+settled outcomes the host retains: one evicted from them, or lost with a host
+restart, is not.
 
 <a id="pending-approval-re-announcement-additive-5599"></a>
 
@@ -4594,10 +4603,16 @@ host sends the card's `tool_resolution` again, still `granted`, with
 `withheld: { reason }`, the same reason token the audit records, and the card's
 answered line says the answer never left instead of naming it. Once the
 disconnect fence took the read's call, nothing more is sent to the chat and the
-card keeps its answer. A denial is sent unchecked and is never marked. An
-answer whose read is refused after it is chosen but before its request is built
-(stale authority, a credential change, a failed session-grant write) is neither
-marked in the audit nor told to the card yet (#5604 item 55).
+card keeps its answer. A denial is sent unchecked and is never marked. Since
+#5604 item 55 the same holds for an allowing answer the host refuses after the
+card gave it and before its request is built: the answer is held from the
+moment the host accepts it, so the turn's authority, policy or chat moving
+while the card waited (`stale_authority`), a changed credential
+(`credential_changed`), a write's own check refusing the read (that check's
+reason), a session grant that could not be written (`grant_storage_failed`) or
+a check the host could not run (`approval_storage_unavailable`) marks it in the
+audit and tells the card. An answer the card did not offer is declined as
+invalid and is not marked.
 
 `google_read_answered` is a server frame with `sessionId`, `turnId` and
 `answer: GoogleReadAnswered`. The answer has `id`, `sessionId`, `turnId`, `at`

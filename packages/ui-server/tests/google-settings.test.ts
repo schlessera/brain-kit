@@ -566,6 +566,35 @@ describe("the endpoint check", () => {
     ]);
   });
 
+  test("the tools a catalog lacks keep allow-list order, which is not alphabetical (#5604 item 58)", async () => {
+    // Google no longer lists get_draft, and now requires an argument Brain never sends on search_threads and
+    // get_message. The allow-list names search_threads first, so a sorted list would read differently.
+    const tools = (structuredClone(fixture.tools) as Listed[])
+      .filter((tool) => tool.name !== "get_draft")
+      .map((tool) =>
+        tool.name === "search_threads" || tool.name === "get_message"
+          ? { ...tool, inputSchema: { ...tool.inputSchema, required: ["ithacaSeal"] } }
+          : tool,
+      );
+    expect(
+      tools.map((tool) => tool.name).filter((name) => /^(search_threads|get_message)$/.test(name)),
+      "both changed tools are listed",
+    ).toHaveLength(2);
+    const fake = fakeMcp({ tools });
+    cleanups.push(() => fake.stop());
+    const endpoint = ((await (await settings({ fake }).check()).json()) as GoogleEndpointCheckRead)
+      .endpoints[0]!;
+    expect(endpoint.missingTools, "GOOGLE_CHECK_MISSING_IN_ALLOW_LIST_ORDER").toEqual([
+      "search_threads",
+      "get_message",
+      "get_draft",
+    ]);
+    expect(endpoint.incompatibleTools, "GOOGLE_CHECK_CHANGED_IN_ALLOW_LIST_ORDER").toEqual([
+      "search_threads",
+      "get_message",
+    ]);
+  });
+
   test("a live tool the allow-list does not name is not reported, and every allow-listed tool listed as Brain sends it is neither missing nor changed (#5604 item 39)", async () => {
     const tools = [
       ...(structuredClone(fixture.tools) as Listed[]),
