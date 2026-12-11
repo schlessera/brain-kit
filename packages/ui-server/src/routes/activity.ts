@@ -1,4 +1,13 @@
 import { requireOwner } from "../middleware/require-owner.js";
+import { sameAccount } from "../middleware/account-partition.js";
+import type { Principal } from "../db/principals.js";
+import {
+  activityViewer,
+  runPrincipalOf,
+  visiblePrincipals,
+  visibleRows,
+  type ActivityViewer,
+} from "../activity/audience.js";
 import { turnTimingSummary } from "../activity/turn-timing-summary.js";
 import { cacheDiagnostics } from "../activity/cache-diagnostics.js";
 import { Hono } from "hono";
@@ -34,7 +43,14 @@ import {
 /**
  * The activity record's read API. Auth-guarded like every /api route (the
  * record leaks strictly more than /api/status, which is itself deliberately
- * behind the guard).
+ * behind the guard), and each run reaches only its account (#5933): a run's
+ * rows are listed, read and counted for a principal in the account of the
+ * run's principal, by `sameAccount`, the rule a turn's live frames follow;
+ * host material (a run with no principal or a system principal's) for the
+ * owner only, as `requireOwner` admits. A run of another account is answered
+ * as one that never existed. Host-wide aggregates the rows cannot be filtered
+ * out of (the stored digest, runtime stats, the notification inbox) answer the
+ * owner only.
  *
  * Resolution rules (origin R26): a run id that ever existed resolves — to
  * the full span tree while detail is retained, to its rollup ("detail
@@ -48,6 +64,15 @@ import {
  * client's span schema never meets an origin it does not know.
  */
 const declaresCompute = (value: string | undefined) => value === "1" || value === "true";
+
+/** The request's reader (#5933). A request with no principal sees no run. */
+function viewerOf(db: Database, principal: Principal | undefined): ActivityViewer {
+  if (!principal) return { principalId: "", sees: () => false };
+  return activityViewer(principal, (run) => sameAccount(db, run, principal.id));
+}
+
+/** `requireOwner`'s rule, for a route whose owner-only part is one field. */
+const isOwner = (principal: Principal | undefined) => principal?.kind === "owner";
 
 export function createActivityRoutes(deps: {
   db: Database;
@@ -63,17 +88,19 @@ export function createActivityRoutes(deps: {
   return new Hono<AppEnv>()
     .get("/activity/digest", async (c) => {
       try {
-        // An authenticated fetch IS the app opening — the marker the next
-        // digest window's framing leans on.
-        await writes.setSetting("activity.lastVisitAt", Date.now());
+        const principal = c.get("principal");
+        // The stored digest counts every run on the host: it is the owner's
+        // (#5933). An owner's authenticated fetch IS the app opening — the
+        // marker the next digest window's framing leans on.
+        const owner = isOwner(principal);
+        if (owner) await writes.setSetting("activity.lastVisitAt", Date.now());
         // A client return is also a generation opportunity for this context's
         // Actions/FYI summary: one current catch-up, never a replay of slots.
         // `?client=` names this browser's own context; an invalid one is ignored.
-        const principal = c.get("principal");
         const clientId = noticeClientId(c.req.query("client"));
         return c.json({
-          digest: latestActivityDigest(db),
-          dismissedAt: digestDismissedAt(db),
+          digest: owner ? latestActivityDigest(db) : null,
+          dismissedAt: owner ? digestDismissedAt(db) : 0,
           ...(actionNotices && principal && clientId !== null
             ? { actions: await actionNotices.digest({ principalId: principal.id, clientId }) }
             : {}),
@@ -85,10 +112,11 @@ export function createActivityRoutes(deps: {
 
     .post("/activity/digest/dismiss", async (c) => {
       try {
-        await writes.dismissActivityDigest(Date.now());
+        const principal = c.get("principal");
+        // Only the owner holds the stored digest, so only the owner dismisses it (#5933).
+        if (isOwner(principal)) await writes.dismissActivityDigest(Date.now());
         // The Actions contribution is per client context: dismissing here
         // never hides another browser's unseen summary.
-        const principal = c.get("principal");
         const clientId = noticeClientId(c.req.query("client"));
         const through = c.req.query("through");
         if (actionNotices && principal && clientId !== null) {
@@ -103,7 +131,7 @@ export function createActivityRoutes(deps: {
       }
     })
 
-    .post("/activity/digest/generate", async (c) => {
+    .post("/activity/digest/generate", requireOwner(), async (c) => {
       // Manual trigger (the cron job calls generateActivityDigest directly
       // through the script; this exists for dev and for a pull-to-refresh).
       try {
@@ -113,7 +141,9 @@ export function createActivityRoutes(deps: {
       }
     })
 
-    .get("/activity/inbox", (c) => {
+    .get("/activity/inbox", requireOwner(), (c) => {
+      // The inbox is the host's notification ledger: one acknowledgement per
+      // intent, shared with push delivery. It is the owner's (#5933).
       try {
         return c.json({ intents: notifier?.inbox() ?? [] });
       } catch (err) {
@@ -121,7 +151,7 @@ export function createActivityRoutes(deps: {
       }
     })
 
-    .post("/activity/inbox/ack-all", async (c) => {
+    .post("/activity/inbox/ack-all", requireOwner(), async (c) => {
       try {
         return c.json({ acknowledged: (await notifier?.acknowledgeAll()) ?? 0 });
       } catch (err) {
@@ -129,7 +159,7 @@ export function createActivityRoutes(deps: {
       }
     })
 
-    .post("/activity/inbox/:id/ack", async (c) => {
+    .post("/activity/inbox/:id/ack", requireOwner(), async (c) => {
       const id = Number(c.req.param("id"));
       if (!Number.isInteger(id) || id < 1) return c.json({ error: "Bad intent id" }, 400);
       try {
@@ -174,12 +204,15 @@ export function createActivityRoutes(deps: {
         const session = c.req.query("session");
         const status = c.req.query("status");
         const compute = declaresCompute(c.req.query(ACTIVITY_COMPUTE_CAPABILITY));
+        const viewer = viewerOf(db, c.get("principal"));
 
         // Live first (open roots), then history from rollups. Rollups exist
         // for every finished run (terminal writes upsert them), so one table
-        // serves the history list regardless of pruning state.
+        // serves the history list regardless of pruning state. Each takes only
+        // the runs this reader sees, before its limit (#5933).
         const live: ActivityRunSummary[] = store
           .openRootSpans()
+          .filter((s) => viewer.sees(runPrincipalOf(store, s.runId)))
           .filter((s) => !origin || s.origin === origin)
           .filter((s) => compute || s.origin !== "compute")
           .filter((s) => !job || s.jobName === job)
@@ -206,8 +239,9 @@ export function createActivityRoutes(deps: {
             detailPruned: false,
           }));
 
-        const filters: string[] = ["started_at < ?"];
-        const params: unknown[] = [before];
+        const rows = visibleRows("principal_id", visiblePrincipals(viewer, store, "rollups"));
+        const filters: string[] = ["started_at < ?", rows.sql];
+        const params: unknown[] = [before, ...rows.params];
         if (origin) {
           filters.push("origin = ?");
           params.push(origin);
@@ -249,7 +283,11 @@ export function createActivityRoutes(deps: {
             detailPruned: r.detailPruned,
           }));
 
-        return c.json({ live, history, lifecycles: store.lifecycles(session, limit) });
+        // Lifecycles are checked again, as a store that ignores `visible` returns them.
+        const lifecycles = store
+          .lifecycles(session, limit, visiblePrincipals(viewer, store, "lifecycles"))
+          .filter((record) => viewer.sees(runPrincipalOf(store, record.lifecycleId)));
+        return c.json({ live, history, lifecycles });
       } catch (err) {
         return c.json(
           { error: err instanceof Error ? err.message : "Failed to list activity" },
@@ -266,27 +304,41 @@ export function createActivityRoutes(deps: {
       )
         return c.json({ error: "Unknown run" }, 404);
       try {
-        const snapshot = store.snapshotRun(runId);
-        const row = db
-          .query("SELECT * FROM activity_run_rollups WHERE run_id = ?")
-          .get(runId) as RunRollupDbRow | null;
-        const lifecycleSnapshot = store.lifecycleSnapshot?.(runId);
-        const scoped = lifecycleSnapshot
-          ? undefined
-          : store.snapshotLifecycles?.({ turnId: runId });
+        // A run this reader does not see never existed for it (#5933). Its
+        // rows are its root's principal's, its lifecycle its turn's.
+        const viewer = viewerOf(db, c.get("principal"));
+        const runShown = viewer.sees(runPrincipalOf(store, runId));
+        const lifecycleShown = viewer.sees(runPrincipalOf(store, `lifecycle:${runId}`));
+        if (!runShown && !lifecycleShown) return c.json({ error: "Unknown run" }, 404);
+        const snapshot = runShown ? store.snapshotRun(runId) : null;
+        const row = runShown
+          ? (db
+              .query("SELECT * FROM activity_run_rollups WHERE run_id = ?")
+              .get(runId) as RunRollupDbRow | null)
+          : null;
+        const lifecycleSnapshot = lifecycleShown ? store.lifecycleSnapshot?.(runId) : undefined;
+        const scoped =
+          lifecycleSnapshot || !lifecycleShown
+            ? undefined
+            : store.snapshotLifecycles?.({ turnId: runId });
         // A legacy store may use another SQLite connection. Read its floor
         // first, so a concurrent write can advance the row but never its floor.
         const legacySeq =
-          lifecycleSnapshot || scoped ? undefined : store.runHighWaterSeq(`lifecycle:${runId}`);
-        const lifecycle = lifecycleSnapshot
-          ? lifecycleSnapshot.lifecycle
-          : scoped
-            ? scoped.lifecycles[0]
-            : (store.lifecycle(runId) ?? undefined);
-        const lifecycleSeq =
-          lifecycleSnapshot?.highWaterSeq ??
-          (lifecycle ? scoped?.highWaterSeq[lifecycle.lifecycleId] : undefined) ??
-          legacySeq;
+          lifecycleSnapshot || scoped || !lifecycleShown
+            ? undefined
+            : store.runHighWaterSeq(`lifecycle:${runId}`);
+        const lifecycle = !lifecycleShown
+          ? undefined
+          : lifecycleSnapshot
+            ? lifecycleSnapshot.lifecycle
+            : scoped
+              ? scoped.lifecycles[0]
+              : (store.lifecycle(runId) ?? undefined);
+        const lifecycleSeq = !lifecycleShown
+          ? undefined
+          : (lifecycleSnapshot?.highWaterSeq ??
+            (lifecycle ? scoped?.highWaterSeq[lifecycle.lifecycleId] : undefined) ??
+            legacySeq);
         if (snapshot) {
           // Tool payload events (up to 16 KB each) dominate a run's byte
           // size, and the history list opens details eagerly — so the REST
@@ -350,6 +402,9 @@ export function createActivityRoutes(deps: {
         // but nobody reviews spend in it. Configurable server-side.
         const timeZone = getSetting<string>(db, "activity.timezone", "UTC");
         const dayOf = makeDayFormatter(timeZone);
+        // Every aggregate counts only the runs this reader sees (#5933).
+        const viewer = viewerOf(db, c.get("principal"));
+        const visible = visibleRows("principal_id", visiblePrincipals(viewer, store, "rollups"));
 
         // Job/session aggregates group SQL-side; the per-day fold stays in
         // JS because only Intl knows the configured timezone's day boundary.
@@ -357,9 +412,9 @@ export function createActivityRoutes(deps: {
           .query(
             `SELECT started_at, outcome, duration_ms, cost_usd, effective_cost_usd,
                     input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens
-             FROM activity_run_rollups WHERE started_at >= ?`,
+             FROM activity_run_rollups WHERE started_at >= ? AND ${visible.sql}`,
           )
-          .all(since) as RollupDayRow[];
+          .all(since, ...visible.params) as RollupDayRow[];
         const byDay = new Map<string, ActivityAggregate>();
         for (const r of rows) {
           add(byDay, dayOf(r.started_at), r);
@@ -370,11 +425,11 @@ export function createActivityRoutes(deps: {
           days: [...byDay.entries()]
             .map(([key, a]) => ({ day: key, ...roundAggregateCosts(a) }))
             .sort((a, b) => (a.day < b.day ? 1 : -1)),
-          jobs: groupedAggregates(db, since, "job_name").map(({ key, ...a }) => ({
+          jobs: groupedAggregates(db, since, "job_name", visible).map(({ key, ...a }) => ({
             jobName: key,
             ...roundAggregateCosts(a),
           })),
-          sessions: groupedAggregates(db, since, "session_id").map(({ key, ...a }) => ({
+          sessions: groupedAggregates(db, since, "session_id", visible).map(({ key, ...a }) => ({
             sessionId: key,
             ...roundAggregateCosts(a),
           })),
@@ -385,10 +440,13 @@ export function createActivityRoutes(deps: {
       }
     })
 
-    .get("/activity/stats", (c) => {
+    .get("/activity/stats", requireOwner(), (c) => {
       // The runtime half of the stats page: lifetime session figures and a
       // windowed rollup summary, each labelled with what it covers. The
-      // corpus half is /brain/stats; the PWA merges the two.
+      // corpus half is /brain/stats; the PWA merges the two. Its lifetime
+      // figures read the whole session catalog and its size the whole
+      // database, neither of which names a run's principal: it is the
+      // owner's (#5933).
       try {
         // Whole days, clamped — junk and zero fall to the default, as on
         // /activity/rollups, and the floor keeps a negative from inverting
@@ -417,6 +475,7 @@ function groupedAggregates(
   db: Database,
   since: number,
   column: "job_name" | "session_id",
+  visible: ReturnType<typeof visibleRows>,
 ): Array<ActivityAggregate & { key: string }> {
   return db
     .query(
@@ -432,10 +491,10 @@ function groupedAggregates(
               SUM(COALESCE(cache_creation_tokens, 0)) AS cacheCreationTokens,
               SUM(COALESCE(duration_ms, 0)) AS durationMs
        FROM activity_run_rollups
-       WHERE started_at >= ? AND ${column} IS NOT NULL
+       WHERE started_at >= ? AND ${column} IS NOT NULL AND ${visible.sql}
        GROUP BY ${column}`,
     )
-    .all(since) as Array<ActivityAggregate & { key: string }>;
+    .all(since, ...visible.params) as Array<ActivityAggregate & { key: string }>;
 }
 
 /** The `activity_run_rollups` columns the per-day fold reads. */

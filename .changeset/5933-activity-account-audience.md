@@ -1,0 +1,5 @@
+---
+"@schlessera/brain-ui-server": minor
+---
+
+A run's Activity record now reaches only the run's account: its snapshot rows and deltas on the Activity stream, and its entries in `GET /api/activity/runs`, `GET /api/activity/runs/:runId` and `GET /api/activity/rollups`, go to the principal that started it and the other logins of its account, by the rule a turn's live frames already follow. Another account on the same host, such as a proxy user or an agent login, no longer receives another account's spans, events, tool inputs and outputs, lifecycles or costs; a run or session of another account is answered as one nobody recorded, and the run list picks the caller's runs before its limit. A run with no principal or a system principal's, such as a scheduled job or host maintenance, reaches an owner login only, as `requireOwner` admits. `GET /api/activity/stats`, the notification inbox routes and manual digest generation answer an owner login only, and `GET /api/activity/digest` returns the stored digest only to an owner login. Two logins of the owner still share every run. No response or frame changes shape.

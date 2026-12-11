@@ -1303,6 +1303,42 @@ answers `503` with `{ error, code: "index_stale" }` instead of a stale result;
 the error names the committed paths and the index failure, and a retry tries
 the update again. Shapes are otherwise unchanged; the status and code are additive.
 
+### Activity reads reach the run's account (#5933)
+
+The `/api/activity/*` routes sit behind the auth guard, and each run reaches
+only its account, by the rule the Activity stream follows
+([Activity stream](wire.md#activity-stream-rev-3-additive)): a principal in
+the account of the run's principal, and for host material (a run with no
+principal, or a system principal's) an owner login only, the principal
+`requireOwner` admits. No response changes shape.
+
+- `GET /api/activity/runs` lists, in `live`, `history` and `lifecycles`, only
+  the runs and lifecycles the caller may read, chosen before `limit`, so
+  another account's runs never crowd the caller's out of a page.
+- `GET /api/activity/runs/:runId` answers a run the caller may not read
+  exactly as a run that never existed: `404 { error: "Unknown run" }`. A
+  readable run's `lifecycle` is omitted when that lifecycle is another
+  account's.
+- `GET /api/activity/rollups` counts only the runs the caller may read, in
+  every day, job and session group.
+- `GET /api/activity/stats`, `GET /api/activity/inbox`,
+  `POST /api/activity/inbox/ack-all`, `POST /api/activity/inbox/:id/ack` and
+  `POST /api/activity/digest/generate` answer an owner login only; any other
+  principal gets `403 { error: "Owner access required" }`. The stats read the
+  whole session catalog and database, and the inbox is one acknowledgement
+  per notification shared by every reader, so neither can be cut to one
+  account.
+- `GET /api/activity/digest` returns the stored digest, its `dismissedAt`, and
+  records the app visit only for an owner login; any other principal gets
+  `digest: null` and `dismissedAt: 0`, and its own `actions`.
+  `POST /api/activity/digest/dismiss` dismisses the stored digest only for an
+  owner login, and the caller's own `actions` for anyone.
+- `GET /api/activity/turn-timings/summary` already answered an owner login only.
+
+Under the `none`, `tailscale` and `proxy` auth modes every principal is
+ambient, so no request is an owner login: host material and the owner-only
+routes above reach nobody there.
+
 <a id="runtime-stats-get-apiactivitystats-additive-in-0370"></a>
 
 ### Runtime stats (`GET /api/activity/stats`, additive in 0.37.0)
@@ -1311,7 +1347,8 @@ The runtime half of a stats surface. `GET /api/brain/stats` passes
 `brain stats --json` through and stays the corpus channel; this route reports
 what the **server's own** database holds — sessions, runs, tokens, cost — and
 never reads brain.db. A consumer calls both and merges. It sits behind the
-auth guard with the other `/api/activity/*` routes. `?days=N` picks the
+auth guard and answers an owner login only
+([#5933](#activity-reads-reach-the-runs-account-5933)). `?days=N` picks the
 window (default 30, clamped to 1–90). The shape is `ActivityRuntimeStats` in
 `@schlessera/brain-ui-sdk/protocol`; timestamps are ms epoch:
 

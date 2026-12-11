@@ -1,0 +1,785 @@
+/**
+ * A run's Activity record belongs to the run's account (#5933), by the rule a
+ * turn's live frames already follow (#4594): the run's own principal, and every
+ * login the host's account rule puts in its account. Odysseus signs in on the
+ * ship and again at Ithaca, one owner account on two devices. Penelope reaches
+ * the host as a proxy user and Mentor as a delegated agent: each is its own
+ * account. A run nobody started (a scheduled job, host maintenance) is host
+ * material and reaches the owner only, as `requireOwner` admits.
+ *
+ * The stream is driven through real `WsHost` connections (`createWsHandlers`)
+ * and the REST reads through the routes with the request's principal set as
+ * the auth guard sets it, so what a socket or a request received is what
+ * production sends it.
+ */
+import { afterEach, expect, test } from "bun:test";
+import { Hono } from "hono";
+import type { StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
+
+import { until } from "../../../tests/helpers/until";
+import { generateActivityDigest } from "../src/activity/digest";
+import { createActivityNotifier } from "../src/activity/notify";
+import { activityViewer } from "../src/activity/audience";
+import { createActivityStore, type ActivityStore } from "../src/activity/store";
+import { createActivityStream } from "../src/activity/stream";
+import { createTurnLifecycle } from "../src/activity/turn-lifecycle";
+import { createStaticBackendRegistry } from "../src/agent/backend";
+import type { AppEnv } from "../src/app-env";
+import { startCronSpan } from "../src/cron/activity";
+import { createUiDb } from "../src/db/client";
+import { getSetting } from "../src/db/settings";
+import { createPrincipal, resolveAmbientPrincipal, type Principal } from "../src/db/principals";
+import { sameAccount } from "../src/middleware/account-partition";
+import { createActivityRoutes } from "../src/routes/activity";
+import type { WSContext } from "../src/ws/clients";
+import { createWsHandlers } from "../src/ws/connection";
+import { WsHost } from "../src/ws/host";
+import { createSessionCatalog } from "../src/ws/session-catalog";
+import { makeFakeBackend, resultFrame } from "./helpers/fake-backend";
+
+const SESSION = "ithaca-voyage";
+
+type Frame = Record<string, any>;
+
+const cleanups: (() => unknown)[] = [];
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+});
+
+function fixture() {
+  const db = createUiDb(":memory:");
+  const ship = createPrincipal(db, {
+    authMethod: "password",
+    label: "Odysseus on the ship",
+    ttlSeconds: 3600,
+  });
+  const home = createPrincipal(db, {
+    authMethod: "password",
+    label: "Odysseus at Ithaca",
+    ttlSeconds: 3600,
+  });
+  const mentor = createPrincipal(db, {
+    authMethod: "delegated",
+    label: "Mentor",
+    createdBy: ship.id,
+    ttlSeconds: 3600,
+  });
+  const penelope = resolveAmbientPrincipal(db, "proxy", "penelope", "Penelope");
+  const store = createActivityStore(db, { writer: "server-test" });
+  const stream = createActivityStream(store);
+  /** Each started turn stops here, open, until the test lets it finish. */
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const backend = makeFakeBackend({
+    id: "fake",
+    async startTurn({ bridge }: StartTurnRequest) {
+      bridge.emit({ type: "session_info", sessionId: SESSION, isNew: true });
+      bridge.emit({ type: "tool_use_start", toolUseId: "t1", toolName: "Read" });
+      await released;
+      bridge.emit({ type: "tool_result", toolUseId: "t1", output: "the suitors", isError: false });
+      bridge.emit(
+        resultFrame(SESSION, { costUsd: 0.05, usage: { inputTokens: 100, outputTokens: 20 } }),
+      );
+    },
+  });
+  const host = new WsHost({
+    registry: createStaticBackendRegistry([backend], backend.id),
+    catalog: createSessionCatalog(() => db),
+    activity: { store, stream },
+  });
+  cleanups.push(() => db.close());
+  cleanups.push(() => stream.close());
+  cleanups.push(() => host.close());
+
+  const device = async (principal: Principal) => {
+    const frames: Frame[] = [];
+    const ws = {
+      send: (data: string) => frames.push(JSON.parse(data) as Frame),
+      close: () => {},
+      readyState: 1,
+    } as unknown as WSContext;
+    const handlers = createWsHandlers(host, principal);
+    await handlers.onOpen(undefined as never, ws);
+    const send = (frame: Record<string, unknown>) =>
+      handlers.onMessage({ data: JSON.stringify(frame) } as MessageEvent, ws);
+    const activity = () =>
+      frames.filter((f) => f.type === "activity_snapshot" || f.type === "activity_delta");
+    const snapshots = () => frames.filter((f) => f.type === "activity_snapshot");
+    const deltas = () => frames.filter((f) => f.type === "activity_delta");
+    const subscribe = async (sub: Record<string, unknown>) => {
+      const before = snapshots().length;
+      await send({ type: "activity_subscribe", ...sub });
+      await until(() => snapshots().length > before, "the subscription's snapshot");
+      return snapshots().at(-1)!;
+    };
+    return { frames, send, activity, snapshots, deltas, subscribe };
+  };
+
+  /** The REST routes as the auth guard serves them: the request's principal is set first. */
+  const rest = (principal: Principal, over: ActivityStore = store) =>
+    new Hono<AppEnv>()
+      .use("*", async (c, next) => {
+        c.set("principal", principal);
+        await next();
+      })
+      .route(
+        "/",
+        createActivityRoutes({
+          db,
+          store: over,
+          notifier: createActivityNotifier({ db, store, isWatched: () => false }),
+        }),
+      );
+
+  return { db, store, stream, host, ship, home, mentor, penelope, release, device, rest };
+}
+
+/** What a run subscription naming a run nobody ever recorded is answered. */
+const unknownRun = (runId: string) => ({
+  type: "activity_snapshot",
+  view: "run",
+  runId,
+  lifecycles: [],
+  highWaterSeq: {},
+  spans: [],
+  events: [],
+});
+const unknownSession = (sessionId: string) => ({
+  type: "activity_snapshot",
+  view: "session",
+  sessionId,
+  lifecycles: [],
+  highWaterSeq: {},
+  spans: [],
+  events: [],
+});
+const emptyIndex = {
+  type: "activity_snapshot",
+  view: "index",
+  lifecycles: [],
+  highWaterSeq: {},
+  spans: [],
+  events: [],
+};
+
+/** Start Odysseus's turn from the ship and wait until its root and tool spans are open. */
+async function startOwnersTurn(f: ReturnType<typeof fixture>) {
+  const ship = await f.device(f.ship);
+  await ship.subscribe({ view: "index" });
+  await ship.send({ type: "chat_message", text: "Count the suitors" });
+  await until(
+    () => ship.deltas().some((d) => d.span?.kind === "tool" && d.span?.outcome === undefined),
+    () => JSON.stringify(ship.frames),
+  );
+  const runId = ship.deltas().find((d) => d.span?.kind === "turn")!.runId as string;
+  return { ship, runId };
+}
+
+/**
+ * Penelope watches Odysseus's turn on one socket per view: subscribed before
+ * the turn (everything arrives as deltas) and again while it runs (the open
+ * run is in every snapshot's scope), then the turn finishes.
+ */
+async function outsiderWatchesOwnersTurn(view: "index" | "session" | "run") {
+  const f = fixture();
+  const scope = (runId: string) =>
+    view === "index" ? {} : view === "session" ? { sessionId: SESSION } : { runId };
+  const early = await f.device(f.penelope);
+  if (view !== "run") await early.subscribe({ view, ...scope("") });
+
+  const { ship, runId } = await startOwnersTurn(f);
+  const late = await f.device(f.penelope);
+  const snapshot = await late.subscribe({ view, ...scope(runId) });
+  // The turn's lifecycle is a run of its own on the wire.
+  const lifecycle =
+    view === "run" ? await late.subscribe({ view, runId: `lifecycle:${runId}` }) : undefined;
+  // What the same view names when nobody recorded it.
+  const unknown =
+    view === "index"
+      ? undefined
+      : await (
+          await f.device(f.penelope)
+        ).subscribe(
+          view === "session"
+            ? { view, sessionId: "never-a-session" }
+            : { view, runId: "never-recorded" },
+        );
+
+  f.release();
+  await until(
+    () => ship.deltas().some((d) => d.span?.kind === "turn" && d.span?.outcome === "success"),
+    () => JSON.stringify(ship.frames),
+  );
+  await until(() => f.store.openRootSpans().length === 0);
+  f.stream.pump();
+  // The turn's own login saw the deltas the outsider must not.
+  expect(
+    ship.deltas().some((d) => d.runId === runId),
+    "OWNER_RECEIVED_THE_TURN",
+  ).toBe(true);
+  return { early, late, snapshot, lifecycle, unknown, runId };
+}
+
+/** Every Activity frame an outsider's socket received, snapshots and deltas alike, and every other frame. */
+function expectNothingOfTheRun(sockets: Array<{ frames: Frame[] }>, runId: string) {
+  for (const socket of sockets) {
+    for (const frame of socket.frames.filter(
+      (x) => x.type === "activity_snapshot" || x.type === "activity_delta",
+    )) {
+      expect(frame.type, "OUTSIDER_RECEIVES_NO_DELTA").toBe("activity_snapshot");
+      expect(frame.spans, "OUTSIDER_SNAPSHOT_HAS_NO_SPAN").toEqual([]);
+      expect(frame.events, "OUTSIDER_SNAPSHOT_HAS_NO_EVENT").toEqual([]);
+      expect(frame.lifecycles, "OUTSIDER_SNAPSHOT_HAS_NO_LIFECYCLE").toEqual([]);
+      expect(frame.highWaterSeq, "OUTSIDER_SNAPSHOT_HAS_NO_FLOOR").toEqual({});
+    }
+    // Nothing else the outsider was sent names the turn either (#4594 holds the live frames).
+    for (const frame of socket.frames.filter((x) => x.type !== "activity_snapshot"))
+      expect(JSON.stringify(frame), "OUTSIDER_NEVER_SEES_THE_RUN").not.toContain(runId);
+  }
+}
+
+test("another account's index subscription receives no row or delta of the owner's turn", async () => {
+  const { early, late, snapshot, runId } = await outsiderWatchesOwnersTurn("index");
+  expect(snapshot, "OUTSIDER_INDEX_SNAPSHOT_EMPTY").toEqual(emptyIndex);
+  expectNothingOfTheRun([early, late], runId);
+});
+
+test("another account's session subscription receives no row or delta of the owner's turn", async () => {
+  const { early, late, snapshot, unknown, runId } = await outsiderWatchesOwnersTurn("session");
+  // The owner's session is answered as a session nobody recorded.
+  expect(unknown, "UNKNOWN_SESSION_SNAPSHOT_SHAPE").toEqual(unknownSession("never-a-session"));
+  expect(snapshot, "OUTSIDER_SESSION_SNAPSHOT_IS_UNKNOWN").toEqual(unknownSession(SESSION));
+  expectNothingOfTheRun([early, late], runId);
+});
+
+test("another account's run subscription receives no row or delta of the owner's turn", async () => {
+  const { late, snapshot, lifecycle, unknown, runId } = await outsiderWatchesOwnersTurn("run");
+  // The owner's run and its lifecycle are answered as a run nobody recorded.
+  expect(unknown, "UNKNOWN_RUN_SNAPSHOT_SHAPE").toEqual(unknownRun("never-recorded"));
+  expect(snapshot, "OUTSIDER_RUN_SNAPSHOT_IS_UNKNOWN").toEqual(unknownRun(runId));
+  expect(lifecycle, "OUTSIDER_LIFECYCLE_SNAPSHOT_IS_UNKNOWN").toEqual(
+    unknownRun(`lifecycle:${runId}`),
+  );
+  expectNothingOfTheRun([late], runId);
+});
+
+test("another login of the owner's account receives every row and delta of the owner's turn", async () => {
+  const f = fixture();
+  const homeEarly = await f.device(f.home);
+  await homeEarly.subscribe({ view: "index" });
+  const homeSessionEarly = await f.device(f.home);
+  await homeSessionEarly.subscribe({ view: "session", sessionId: SESSION });
+
+  const shipSession = await f.device(f.ship);
+  await shipSession.subscribe({ view: "session", sessionId: SESSION });
+
+  const { ship, runId } = await startOwnersTurn(f);
+
+  const homeLate = await f.device(f.home);
+  const lateIndex = await homeLate.subscribe({ view: "index" });
+  const lateSession = await homeLate.subscribe({ view: "session", sessionId: SESSION });
+  const lateRun = await homeLate.subscribe({ view: "run", runId });
+  const shipRun = await (await f.device(f.ship)).subscribe({ view: "run", runId });
+
+  f.release();
+  await until(
+    () => ship.deltas().some((d) => d.span?.kind === "turn" && d.span?.outcome === "success"),
+    () => JSON.stringify(ship.frames),
+  );
+  await until(() => f.store.openRootSpans().length === 0);
+  f.stream.pump();
+
+  // The index stream: the same deltas, in the same order, as the turn's own login.
+  const indexDeltas = homeEarly.deltas();
+  expect(
+    indexDeltas.map((d) => d.runId),
+    "SAME_ACCOUNT_INDEX_DELTAS",
+  ).toEqual(ship.deltas().map((d) => d.runId));
+  expect(indexDeltas, "SAME_ACCOUNT_INDEX_DELTA_ROWS").toEqual(ship.deltas());
+  expect(
+    indexDeltas.some((d) => d.runId === `lifecycle:${runId}`),
+    "SAME_ACCOUNT_LIFECYCLE_DELTAS",
+  ).toBe(true);
+  expect(
+    indexDeltas.some((d) => d.span?.kind === "tool"),
+    "SAME_ACCOUNT_TOOL_DELTAS",
+  ).toBe(true);
+  expect(
+    indexDeltas.some((d) => d.event),
+    "SAME_ACCOUNT_EVENT_DELTAS",
+  ).toBe(true);
+
+  // The session stream: everything the turn's own login received for it.
+  const sessionDeltas = homeSessionEarly.deltas();
+  expect(sessionDeltas.length, "SAME_ACCOUNT_SESSION_DELTAS_ARRIVE").toBeGreaterThan(0);
+  expect(sessionDeltas, "SAME_ACCOUNT_SESSION_DELTA_ROWS").toEqual(shipSession.deltas());
+  expect(
+    sessionDeltas.some((d) => d.runId === runId && d.span?.kind === "tool"),
+    "SAME_ACCOUNT_SESSION_TOOL_DELTA",
+  ).toBe(true);
+
+  // Snapshots while the turn ran: the open root, the run's spans and events.
+  expect(
+    lateIndex.spans.map((s: Frame) => s.runId),
+    "SAME_ACCOUNT_INDEX_SNAPSHOT_ROOT",
+  ).toEqual([runId]);
+  expect(
+    lateIndex.lifecycles.map((l: Frame) => l.turnId),
+    "SAME_ACCOUNT_INDEX_SNAPSHOT_LIFECYCLE",
+  ).toEqual([runId]);
+  expect(
+    lateSession.spans.map((s: Frame) => s.kind).sort(),
+    "SAME_ACCOUNT_SESSION_SNAPSHOT_ROWS",
+  ).toEqual(["tool", "turn"]);
+  expect(lateRun.spans, "SAME_ACCOUNT_RUN_SNAPSHOT_ROWS").toEqual(shipRun.spans);
+  expect(lateRun.events, "SAME_ACCOUNT_RUN_SNAPSHOT_EVENTS").toEqual(shipRun.events);
+  expect(lateRun.spans.length, "SAME_ACCOUNT_RUN_SNAPSHOT_SPANS").toBe(2);
+  // The run's deltas after the snapshot reach the second login too.
+  expect(
+    homeLate.deltas().some((d) => d.runId === runId && d.span?.outcome === "success"),
+    "SAME_ACCOUNT_RUN_DELTA_AFTER_SNAPSHOT",
+  ).toBe(true);
+});
+
+test("the REST run list returns none of the owner's runs to another account", async () => {
+  const f = fixture();
+  const { runId } = await startOwnersTurn(f);
+  const asPenelope = f.rest(f.penelope);
+  const asHome = f.rest(f.home);
+
+  // While the turn runs: a live root and its lifecycle.
+  const liveOutsider = await (await asPenelope.request("/activity/runs")).json();
+  expect(liveOutsider, "OUTSIDER_LIVE_LIST_EMPTY").toEqual({
+    live: [],
+    history: [],
+    lifecycles: [],
+  });
+  const liveOwner = await (await asHome.request("/activity/runs")).json();
+  expect(
+    liveOwner.live.map((r: Frame) => r.runId),
+    "SAME_ACCOUNT_LIVE_LIST",
+  ).toEqual([runId]);
+
+  f.release();
+  await until(() => f.store.openRootSpans().length === 0);
+  await until(() => f.store.runRollup?.(runId) != null);
+
+  // Finished: its rollup is history.
+  for (const path of [
+    "/activity/runs",
+    `/activity/runs?session=${SESSION}`,
+    "/activity/runs?origin=session",
+    "/activity/runs?status=success",
+  ]) {
+    const list = await (await asPenelope.request(path)).json();
+    expect(list, "OUTSIDER_HISTORY_LIST_EMPTY").toEqual({ live: [], history: [], lifecycles: [] });
+  }
+
+  // A request the auth guard set no principal on reads nothing.
+  const anonymous = createActivityRoutes({ db: f.db, store: f.store });
+  const nobody = await (await anonymous.request("/activity/runs")).json();
+  expect(nobody, "NO_PRINCIPAL_LISTS_NOTHING").toEqual({ live: [], history: [], lifecycles: [] });
+
+  // The owner's other login lists all of it.
+  const owner = await (await asHome.request("/activity/runs")).json();
+  expect(
+    owner.history.map((r: Frame) => r.runId),
+    "SAME_ACCOUNT_HISTORY_LIST",
+  ).toEqual([runId]);
+  expect(
+    owner.lifecycles.map((l: Frame) => l.turnId),
+    "SAME_ACCOUNT_LIFECYCLE_LIST",
+  ).toEqual([runId]);
+});
+
+test("the REST run read returns none of the owner's runs to another account", async () => {
+  const f = fixture();
+  const { runId } = await startOwnersTurn(f);
+  const asPenelope = f.rest(f.penelope);
+  const asHome = f.rest(f.home);
+  const unknownRead = async () => {
+    const unknown = await asPenelope.request("/activity/runs/never-recorded");
+    expect(unknown.status, "UNKNOWN_RUN_READ_404").toBe(404);
+    return await unknown.json();
+  };
+
+  // A read of the owner's live run, then of its finished run, with and
+  // without payloads: exactly what a read of an unknown run answers.
+  const live = await asPenelope.request(`/activity/runs/${runId}`);
+  expect(live.status, "OUTSIDER_LIVE_RUN_READ_404").toBe(404);
+  expect(await live.json(), "OUTSIDER_LIVE_RUN_READ_IS_UNKNOWN").toEqual(await unknownRead());
+
+  f.release();
+  await until(() => f.store.openRootSpans().length === 0);
+  await until(() => f.store.runRollup?.(runId) != null);
+
+  for (const path of [`/activity/runs/${runId}`, `/activity/runs/${runId}?include=payloads`]) {
+    const read = await asPenelope.request(path);
+    expect(read.status, "OUTSIDER_RUN_READ_404").toBe(404);
+    expect(await read.json(), "OUTSIDER_RUN_READ_IS_UNKNOWN").toEqual(await unknownRead());
+  }
+
+  // The owner's other login reads all of it.
+  const detail = await asHome.request(`/activity/runs/${runId}?include=payloads`);
+  expect(detail.status, "SAME_ACCOUNT_RUN_READ").toBe(200);
+  const body = await detail.json();
+  expect(body.spans.length, "SAME_ACCOUNT_RUN_READ_SPANS").toBe(2);
+  expect(body.lifecycle.turnId, "SAME_ACCOUNT_RUN_READ_LIFECYCLE").toBe(runId);
+});
+
+test("host material reaches the owner only, and an agent sees neither it nor the owner's turn", async () => {
+  const f = fixture();
+  const homeIndex = await f.device(f.home);
+  await homeIndex.subscribe({ view: "index" });
+  const penelopeIndex = await f.device(f.penelope);
+  await penelopeIndex.subscribe({ view: "index" });
+  const mentorIndex = await f.device(f.mentor);
+  await mentorIndex.subscribe({ view: "index" });
+
+  // A scheduled job (the scheduled-jobs system principal) and a run nobody started.
+  const cron = createActivityStore(f.db, { writer: "cron-test" });
+  const scheduled = startCronSpan(f.db, cron, "loom");
+  cron.startSpan({
+    spanId: "native-stage:argo:root",
+    runId: "native-stage:argo",
+    name: "Native stage deletion",
+    kind: "tool",
+    origin: "session",
+  });
+  f.stream.pump();
+
+  const hostRuns = [scheduled.runId, "native-stage:argo"];
+  expect(
+    homeIndex.deltas().map((d) => d.runId),
+    "OWNER_RECEIVES_HOST_MATERIAL_DELTAS",
+  ).toEqual(hostRuns);
+  for (const socket of [penelopeIndex, mentorIndex])
+    expect(socket.deltas(), "NON_OWNER_RECEIVES_NO_HOST_MATERIAL_DELTA").toEqual([]);
+
+  const ownerSnapshot = await (await f.device(f.home)).subscribe({ view: "index" });
+  expect(
+    ownerSnapshot.spans.map((s: Frame) => s.runId).sort(),
+    "OWNER_HOST_MATERIAL_SNAPSHOT",
+  ).toEqual([...hostRuns].sort());
+  for (const principal of [f.penelope, f.mentor]) {
+    const snapshot = await (await f.device(principal)).subscribe({ view: "index" });
+    expect(snapshot, "NON_OWNER_HOST_MATERIAL_SNAPSHOT_EMPTY").toEqual(emptyIndex);
+    const run = await (
+      await f.device(principal)
+    ).subscribe({
+      view: "run",
+      runId: scheduled.runId,
+    });
+    expect(run, "NON_OWNER_HOST_RUN_IS_UNKNOWN").toEqual(unknownRun(scheduled.runId));
+  }
+
+  // The agent's view of the owner's turn: nothing, as for any other account.
+  const { runId } = await startOwnersTurn(f);
+  const agentRun = await (await f.device(f.mentor)).subscribe({ view: "run", runId });
+  expect(agentRun, "AGENT_OWNER_RUN_IS_UNKNOWN").toEqual(unknownRun(runId));
+  f.release();
+  await until(() => f.store.openRootSpans().every((r) => r.runId !== runId));
+  f.stream.pump();
+  expect(mentorIndex.deltas(), "AGENT_RECEIVES_NO_OWNER_DELTA").toEqual([]);
+
+  // REST: the same split, with both host runs finished into history.
+  cron.endSpan(scheduled.rootSpanId, { outcome: "error", reason: "the loom unravelled" });
+  cron.rollupRun(scheduled.runId);
+  cron.endSpan("native-stage:argo:root", { outcome: "success" });
+  cron.rollupRun("native-stage:argo");
+  const ownerList = await (await f.rest(f.home).request("/activity/runs")).json();
+  expect(
+    [...ownerList.live, ...ownerList.history].map((r: Frame) => r.runId).sort(),
+    "OWNER_HOST_MATERIAL_LIST",
+  ).toEqual([...hostRuns, runId].sort());
+  for (const principal of [f.penelope, f.mentor]) {
+    const list = await (await f.rest(principal).request("/activity/runs")).json();
+    expect(list, "NON_OWNER_HOST_MATERIAL_LIST_EMPTY").toEqual({
+      live: [],
+      history: [],
+      lifecycles: [],
+    });
+    const read = await f.rest(principal).request(`/activity/runs/${scheduled.runId}`);
+    expect(read.status, "NON_OWNER_HOST_RUN_READ_404").toBe(404);
+  }
+  const ownerRead = await f.rest(f.home).request(`/activity/runs/${scheduled.runId}`);
+  expect(ownerRead.status, "OWNER_HOST_RUN_READ").toBe(200);
+});
+
+test("aggregates count only the caller's account, and host-wide ones answer the owner only", async () => {
+  const f = fixture();
+  const { runId } = await startOwnersTurn(f);
+  f.release();
+  await until(() => f.store.runRollup?.(runId) != null);
+  const cron = createActivityStore(f.db, { writer: "cron-test" });
+  const scheduled = startCronSpan(f.db, cron, "loom");
+  cron.endSpan(scheduled.rootSpanId, { outcome: "error", reason: "the loom unravelled" });
+  cron.rollupRun(scheduled.runId);
+  generateActivityDigest(f.db, Date.now() + 1);
+  const notifier = createActivityNotifier({ db: f.db, store: f.store, isWatched: () => false });
+  await notifier.tick();
+  expect(notifier.inbox().length, "INBOX_HOLDS_THE_FAILURE").toBeGreaterThan(0);
+
+  // Rollups: the owner's account counts its turn and the host's job; nobody else counts either.
+  const owner = await (await f.rest(f.home).request("/activity/rollups")).json();
+  expect(
+    owner.days.reduce((n: number, d: Frame) => n + d.runs, 0),
+    "OWNER_ROLLUPS_COUNT_OWN_AND_HOST",
+  ).toBe(2);
+  expect(
+    owner.sessions.map((s: Frame) => s.sessionId),
+    "OWNER_ROLLUP_SESSIONS",
+  ).toEqual([SESSION]);
+  expect(
+    owner.jobs.map((j: Frame) => j.jobName),
+    "OWNER_ROLLUP_JOBS",
+  ).toEqual(["loom"]);
+  for (const principal of [f.penelope, f.mentor]) {
+    const rollups = await (await f.rest(principal).request("/activity/rollups")).json();
+    expect(rollups.days, "OUTSIDER_ROLLUP_DAYS_EMPTY").toEqual([]);
+    expect(rollups.jobs, "OUTSIDER_ROLLUP_JOBS_EMPTY").toEqual([]);
+    expect(rollups.sessions, "OUTSIDER_ROLLUP_SESSIONS_EMPTY").toEqual([]);
+  }
+
+  // Host-wide aggregates: the owner reads them, nobody else.
+  const lastVisit = () => getSetting<number | null>(f.db, "activity.lastVisitAt", null);
+  for (const principal of [f.penelope, f.mentor]) {
+    const app = f.rest(principal);
+    const stats = await app.request("/activity/stats");
+    expect(stats.status, "OUTSIDER_STATS_FORBIDDEN").toBe(403);
+    const inbox = await app.request("/activity/inbox");
+    expect(inbox.status, "OUTSIDER_INBOX_FORBIDDEN").toBe(403);
+    const ackAll = await app.request("/activity/inbox/ack-all", { method: "POST" });
+    expect(ackAll.status, "OUTSIDER_INBOX_ACK_ALL_FORBIDDEN").toBe(403);
+    const ackOne = await app.request(`/activity/inbox/${notifier.inbox()[0]!.id}/ack`, {
+      method: "POST",
+    });
+    expect(ackOne.status, "OUTSIDER_INBOX_ACK_FORBIDDEN").toBe(403);
+    const digest = await (await app.request("/activity/digest")).json();
+    expect(digest.digest, "OUTSIDER_DIGEST_WITHHELD").toBeNull();
+    const generated = await app.request("/activity/digest/generate", { method: "POST" });
+    expect(generated.status, "OUTSIDER_DIGEST_GENERATE_FORBIDDEN").toBe(403);
+    const dismissed = await app.request("/activity/digest/dismiss", { method: "POST" });
+    expect(dismissed.status, "OUTSIDER_DIGEST_DISMISS_ANSWERS").toBe(200);
+  }
+  expect(notifier.inbox().length, "OUTSIDER_ACKS_CHANGED_NOTHING").toBeGreaterThan(0);
+  expect(lastVisit(), "OUTSIDER_VISIT_LEAVES_OWNER_DIGEST_WINDOW").toBeNull();
+  const ownerDigest = await (await f.rest(f.home).request("/activity/digest")).json();
+  expect(ownerDigest.digest.runs, "OWNER_DIGEST").toBe(2);
+  expect(lastVisit(), "OWNER_VISIT_MARKS_DIGEST_WINDOW").not.toBeNull();
+  expect(ownerDigest.dismissedAt, "OUTSIDER_DISMISS_LEFT_OWNER_DIGEST").toBe(0);
+  const ownerStats = await f.rest(f.home).request("/activity/stats");
+  expect(ownerStats.status, "OWNER_STATS").toBe(200);
+  const ownerInbox = await f.rest(f.home).request("/activity/inbox");
+  expect(ownerInbox.status, "OWNER_INBOX").toBe(200);
+});
+
+test("a later login of the owner's account still reads a run whose login was pruned", async () => {
+  const f = fixture();
+  const { runId } = await startOwnersTurn(f);
+  f.release();
+  await until(() => f.store.runRollup?.(runId) != null);
+  // The ship's login expired long ago and its row is gone: only the rollup
+  // still says it was an owner login (migration 012). With nobody
+  // subscribed, the stream forgets what it read of the run while it was live.
+  f.db.query("DELETE FROM principals WHERE id = ?").run(f.ship.id);
+  f.stream.dropFor(f.ship.id);
+  f.stream.pump();
+  expect(f.stream.subscriptionCount(), "NOBODY_SUBSCRIBED").toBe(0);
+
+  const owner = await (await f.rest(f.home).request("/activity/runs")).json();
+  expect(
+    owner.history.map((r: Frame) => r.runId),
+    "PRUNED_LOGIN_RUN_LISTED_TO_ACCOUNT",
+  ).toEqual([runId]);
+  expect(
+    owner.lifecycles.map((l: Frame) => l.turnId),
+    "PRUNED_LOGIN_LIFECYCLE_LISTED_TO_ACCOUNT",
+  ).toEqual([runId]);
+  const read = await f.rest(f.home).request(`/activity/runs/${runId}`);
+  expect(read.status, "PRUNED_LOGIN_RUN_READ_BY_ACCOUNT").toBe(200);
+  expect((await read.json()).lifecycle.turnId, "PRUNED_LOGIN_LIFECYCLE_READ_BY_ACCOUNT").toBe(
+    runId,
+  );
+  const rollups = await (await f.rest(f.home).request("/activity/rollups")).json();
+  expect(
+    rollups.sessions.map((s: Frame) => s.sessionId),
+    "PRUNED_LOGIN_RUN_COUNTED_FOR_ACCOUNT",
+  ).toEqual([SESSION]);
+  const run = await (await f.device(f.home)).subscribe({ view: "run", runId });
+  expect(run.spans.length, "PRUNED_LOGIN_RUN_STREAMED_TO_ACCOUNT").toBe(2);
+
+  // Penelope still reads nothing of it.
+  const outsider = await (await f.rest(f.penelope).request("/activity/runs")).json();
+  expect(outsider, "PRUNED_LOGIN_RUN_NOT_LISTED_TO_OUTSIDER").toEqual({
+    live: [],
+    history: [],
+    lifecycles: [],
+  });
+  const outsiderRun = await (await f.device(f.penelope)).subscribe({ view: "run", runId });
+  expect(outsiderRun, "PRUNED_LOGIN_RUN_NOT_STREAMED_TO_OUTSIDER").toEqual(unknownRun(runId));
+});
+
+test("an account's own runs reach that account and not the owner's logins, and its newer runs never crowd the owner's out of a page", async () => {
+  const f = fixture();
+  const { runId } = await startOwnersTurn(f);
+  f.release();
+  await until(() => f.store.runRollup?.(runId) != null);
+  const homeIndex = await f.device(f.home);
+  await homeIndex.subscribe({ view: "index" });
+  const penelopeIndex = await f.device(f.penelope);
+  await penelopeIndex.subscribe({ view: "index" });
+
+  // Penelope's own work, newer than Odysseus's turn: a finished run, and a
+  // turn the host accepted whose first record is a receipt before any root.
+  const writer = createActivityStore(f.db, { writer: "loom-test" });
+  writer.startSpan({
+    spanId: "loom:turn",
+    runId: "loom",
+    name: "invoke_agent",
+    kind: "turn",
+    origin: "session",
+    sessionId: "penelope-loom",
+    principalId: f.penelope.id,
+  });
+  writer.endSpan("loom:turn", { outcome: "success" });
+  writer.rollupRun("loom");
+  createTurnLifecycle(
+    writer,
+    "shroud",
+    "penelope-loom",
+    Date.now(),
+    () => {},
+    undefined,
+    f.penelope.id,
+  );
+  writer.startSpan({
+    spanId: "shroud:index",
+    runId: "shroud",
+    parentSpanId: "shroud:turn",
+    name: "Index update",
+    kind: "tool",
+    origin: "session",
+    sessionId: "penelope-loom",
+  });
+  f.stream.pump();
+
+  expect(
+    penelopeIndex.deltas().map((d) => d.runId),
+    "ACCOUNT_RECEIVES_OWN_RUN_DELTAS",
+  ).toEqual(["loom", "loom", "lifecycle:shroud", "shroud"]);
+  expect(homeIndex.deltas(), "OWNER_RECEIVES_NO_OTHER_ACCOUNT_DELTA").toEqual([]);
+
+  const own = await (await f.rest(f.penelope).request("/activity/runs")).json();
+  expect(
+    own.history.map((r: Frame) => r.runId),
+    "ACCOUNT_LISTS_OWN_RUN",
+  ).toEqual(["loom"]);
+  expect(
+    own.lifecycles.map((l: Frame) => l.turnId),
+    "ACCOUNT_LISTS_OWN_LIFECYCLE",
+  ).toEqual(["shroud"]);
+  const early = await f.rest(f.penelope).request("/activity/runs/shroud");
+  expect(early.status, "ACCOUNT_READS_OWN_RUN_BEFORE_ITS_ROOT").toBe(200);
+  const body = await early.json();
+  expect(
+    body.spans.map((span: Frame) => span.spanId),
+    "ACCOUNT_READS_OWN_RECEIPT_BEFORE_ITS_ROOT",
+  ).toEqual(["shroud:index"]);
+  expect(body.lifecycle.turnId, "ACCOUNT_READS_OWN_LIFECYCLE").toBe("shroud");
+  const run = await (await f.device(f.penelope)).subscribe({ view: "run", runId: "loom" });
+  expect(run.spans.length, "ACCOUNT_STREAMS_OWN_RUN").toBe(1);
+
+  for (const id of ["loom", "shroud"]) {
+    const read = await f.rest(f.home).request(`/activity/runs/${id}`);
+    expect(read.status, "OWNER_READS_NO_OTHER_ACCOUNT_RUN").toBe(404);
+    const streamed = await (await f.device(f.home)).subscribe({ view: "run", runId: id });
+    expect(streamed, "OWNER_STREAMS_NO_OTHER_ACCOUNT_RUN").toEqual(unknownRun(id));
+  }
+
+  // One row a page: the owner's page holds the owner's own newest run.
+  const page = await (await f.rest(f.home).request("/activity/runs?limit=1")).json();
+  expect(
+    page.history.map((r: Frame) => r.runId),
+    "PAGE_HOLDS_CALLERS_RUN",
+  ).toEqual([runId]);
+  expect(
+    page.lifecycles.map((l: Frame) => l.turnId),
+    "PAGE_HOLDS_CALLERS_LIFECYCLE",
+  ).toEqual([runId]);
+});
+
+test("a store that places no run holds every run as host material, and a subscription that brings no reader receives only its own runs", async () => {
+  const f = fixture();
+  const { runId } = await startOwnersTurn(f);
+  f.release();
+  await until(() => f.store.runRollup?.(runId) != null);
+
+  // A store written before #5933: no audience reads, and `visible` ignored.
+  const legacy = Object.create(f.store) as ActivityStore;
+  Object.assign(legacy, {
+    runPrincipal: undefined,
+    recordedPrincipals: undefined,
+    lifecycles: (sessionId?: string, limit?: number) => f.store.lifecycles(sessionId, limit),
+    snapshotLifecycles: (scope: { turnId?: string; sessionId?: string; limit?: number }) =>
+      f.store.snapshotLifecycles!({
+        turnId: scope.turnId,
+        sessionId: scope.sessionId,
+        limit: scope.limit,
+      }),
+  });
+  const owner = await (await f.rest(f.home, legacy).request("/activity/runs")).json();
+  expect(
+    owner.history.map((r: Frame) => r.runId),
+    "UNPLACED_STORE_OWNER_LISTS_EVERY_RUN",
+  ).toEqual([runId]);
+  expect(
+    owner.lifecycles.map((l: Frame) => l.turnId),
+    "UNPLACED_STORE_OWNER_LISTS_EVERY_LIFECYCLE",
+  ).toEqual([runId]);
+  const ownerRollups = await (await f.rest(f.home, legacy).request("/activity/rollups")).json();
+  expect(ownerRollups.sessions.length, "UNPLACED_STORE_OWNER_COUNTS_EVERY_RUN").toBe(1);
+  const outsider = await (await f.rest(f.penelope, legacy).request("/activity/runs")).json();
+  expect(outsider, "UNPLACED_STORE_OUTSIDER_LISTS_NOTHING").toEqual({
+    live: [],
+    history: [],
+    lifecycles: [],
+  });
+  const read = await f.rest(f.penelope, legacy).request(`/activity/runs/${runId}`);
+  expect(read.status, "UNPLACED_STORE_OUTSIDER_READ_404").toBe(404);
+  const rollups = await (await f.rest(f.penelope, legacy).request("/activity/rollups")).json();
+  expect(rollups.days, "UNPLACED_STORE_OUTSIDER_COUNTS_NOTHING").toEqual([]);
+
+  const socket = () => {
+    const frames: Frame[] = [];
+    return {
+      frames,
+      ws: { send: (data: string) => frames.push(JSON.parse(data)) } as unknown as WSContext,
+    };
+  };
+  const stream = createActivityStream(legacy);
+  cleanups.push(() => stream.close());
+  const viewer = (principal: Principal) =>
+    activityViewer(principal, (run) => sameAccount(f.db, run, principal.id));
+  const outsiderIndex = socket();
+  const index = { type: "activity_subscribe", view: "index" } as const;
+  stream.handleSubscribe(outsiderIndex.ws, index, f.penelope.id, false, viewer(f.penelope));
+  expect(outsiderIndex.frames, "UNPLACED_STORE_OUTSIDER_INDEX_EMPTY").toEqual([emptyIndex]);
+  const ownerIndex = socket();
+  stream.handleSubscribe(ownerIndex.ws, index, f.home.id, false, viewer(f.home));
+  expect(
+    ownerIndex.frames[0].lifecycles.map((l: Frame) => l.turnId),
+    "UNPLACED_STORE_OWNER_INDEX_LIFECYCLE",
+  ).toEqual([runId]);
+
+  // No reader: the subscription's own principal's runs, and nothing else.
+  const own = socket();
+  const other = socket();
+  const view = { type: "activity_subscribe", view: "run", runId } as const;
+  f.stream.handleSubscribe(own.ws, view, f.ship.id);
+  f.stream.handleSubscribe(other.ws, view, f.home.id);
+  expect(own.frames[0].spans.length, "NO_READER_RECEIVES_OWN_RUN").toBe(2);
+  expect(other.frames, "NO_READER_RECEIVES_ONLY_ITS_OWN").toEqual([unknownRun(runId)]);
+});

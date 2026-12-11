@@ -7,6 +7,7 @@ import { createUiDb } from "../src/db/client.js";
 import { createActivityStore } from "../src/activity/store.js";
 import { createActivityStream } from "../src/activity/stream.js";
 import { createTurnLifecycle } from "../src/activity/turn-lifecycle.js";
+import { everyRun } from "./helpers/activity-viewer.js";
 
 for (const legacy of [false, true])
   for (const view of ["index", "session", "run"] as const) {
@@ -90,6 +91,8 @@ for (const legacy of [false, true])
                 : {}),
           },
           "odysseus",
+          false,
+          everyRun("odysseus"),
         );
         stream.pump();
         expect(raced).toBe(true);
@@ -156,7 +159,13 @@ test("index span data cannot acquire a sequence that already includes a later pa
   try {
     const frames: ServerMessage[] = [];
     const ws = { send: (text: string) => frames.push(JSON.parse(text)) };
-    stream.handleSubscribe(ws, { type: "activity_subscribe", view: "index" }, "odysseus");
+    stream.handleSubscribe(
+      ws,
+      { type: "activity_subscribe", view: "index" },
+      "odysseus",
+      false,
+      everyRun("odysseus"),
+    );
     stream.pump();
     const snapshot = frames.find((frame) => frame.type === "activity_snapshot")!;
     const delta = frames.find((frame) => frame.type === "activity_delta")!;
@@ -300,6 +309,8 @@ for (const view of ["index", "session"] as const) {
           ...(view === "session" ? { sessionId: "ithaca" } : {}),
         },
         "odysseus",
+        false,
+        everyRun("odysseus"),
       );
       expect(raced).toBe(true);
       const snapshot = frames.find((frame) => frame.type === "activity_snapshot");

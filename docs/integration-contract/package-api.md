@@ -6648,6 +6648,24 @@ terminal span returns false without modifying the row. The recorder persists
 this identity in both the queryable session column and the existing attributes.
 This additive API ships in a minor release.
 
+### Activity reads reach the run's account (#5933)
+
+`ActivityStream.handleSubscribe` takes an optional fifth `viewer:
+ActivityViewer` (`{ principalId, sees(run: RunPrincipal) }`): which runs the
+subscription may receive, by the account rule the
+[Activity stream](wire.md#activity-stream-rev-3-additive) follows. Without
+one, a subscription receives only the runs its `principalId` started.
+`ActivityStore` adds optional `runPrincipal(runId)`, whose run it is
+(`{ principalId, kind }`), and `recordedPrincipals("rollups" | "lifecycles")`,
+the principals those rows name; `lifecycles` takes an optional third
+`visible: VisiblePrincipals` and `snapshotLifecycles` an optional `visible`
+in its scope, the principals whose lifecycles a list keeps. A store without
+`runPrincipal` places no run, so every run it holds is host material, which
+reaches an owner login only; the stream and the REST routes check each
+lifecycle again, so a store that ignores `visible` leaks none. Existing
+callers and implementations keep compiling. This additive API ships in a
+minor release.
+
 ## Backend host exec configuration (additive, #1429)
 
 `BackendModuleContext`, `ClaudeBackendOptions`, `CreatePiBackendOptions` and

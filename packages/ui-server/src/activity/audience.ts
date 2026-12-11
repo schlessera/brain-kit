@@ -1,0 +1,141 @@
+/**
+ * Who may read a run's Activity record (#5933): its spans, events, lifecycle,
+ * rollup and the deltas that carry them.
+ *
+ * A run belongs to the account of the principal that started it, by the rule
+ * a turn's live frames follow (#4594) and retained history follows (#3963):
+ * the run's own principal, and every login the host's account rule puts in
+ * its account. The rule itself is not restated here; the WebSocket path asks
+ * `WsHost.audience` and the REST path asks `sameAccount`, the rule the
+ * catalog's `dialogueAudience` is.
+ *
+ * A run with no principal, or one a system principal started (a scheduled
+ * job, host maintenance, a native stage's receipts), belongs to no account:
+ * it is host material, and reaches the host's owner only, as `requireOwner`
+ * admits (`packages/ui-server/src/middleware/require-owner.ts`).
+ */
+import type { Principal, PrincipalKind } from "../db/principals.js";
+import { durableAccount, type AccountRecord } from "../middleware/account-partition.js";
+
+/** Whose run it is: the principal that started it, and that principal's kind. */
+export interface RunPrincipal {
+  /** Null when no record of the run names one. */
+  principalId: string | null;
+  /**
+   * The principal's kind: its row's, or once the row is pruned the one the
+   * run's rollup kept (migration 012). Null when neither is known.
+   */
+  kind: PrincipalKind | null;
+}
+
+/** One connection's or one request's reader of the Activity record. */
+export interface ActivityViewer {
+  readonly principalId: string;
+  /** Whether a run of `run` may reach this reader. */
+  sees(run: RunPrincipal): boolean;
+}
+
+/** A run no account holds: it has no principal, or a system principal started it. */
+function isHostMaterial(run: RunPrincipal): boolean {
+  return run.principalId === null || run.kind === "system";
+}
+
+/** A run's principal with the durable account it is in, as `sameAccount` reads a record. */
+type RunAccount = AccountRecord & { principalId: string; account: string | null };
+
+/**
+ * The account a run's principal is in, as a record keeps it (#3962): the
+ * durable account its kind puts it in, so a later login of the same account
+ * still reads the run after the principal's own row is pruned. A kind nobody
+ * knows proves no account; the principal then matches only itself.
+ */
+function runAccount(run: RunPrincipal & { principalId: string }): RunAccount {
+  return {
+    principalId: run.principalId,
+    account: run.kind ? durableAccount({ id: run.principalId, kind: run.kind } as Principal) : null,
+  };
+}
+
+/**
+ * The reader `principal` is. `account` answers whether `principal` is in the
+ * account of a run's principal, by the host's one account rule.
+ */
+export function activityViewer(
+  principal: Pick<Principal, "id" | "kind">,
+  account: (run: RunAccount) => boolean,
+): ActivityViewer {
+  // `requireOwner`'s rule: an owner login, and nothing else.
+  const owner = principal.kind === "owner";
+  return {
+    principalId: principal.id,
+    sees(run) {
+      if (isHostMaterial(run)) return owner;
+      return account(runAccount(run as RunPrincipal & { principalId: string }));
+    },
+  };
+}
+
+/** A run no record names a principal for: host material (#5933). */
+const UNPLACED_RUN: RunPrincipal = { principalId: null, kind: null };
+
+/**
+ * Whose run `runId` is, as `store` records it. A store without the read (one
+ * written before #5933) places no run, so every run it holds is host material.
+ */
+export function runPrincipalOf(
+  store: { runPrincipal?(runId: string): RunPrincipal },
+  runId: string,
+): RunPrincipal {
+  return store.runPrincipal?.(runId) ?? UNPLACED_RUN;
+}
+
+/**
+ * The principals a list may name for one reader, as data a SQL filter reads:
+ * a list query takes rows only of these principals, rows of no principal only
+ * when `host`, and every row when `every` (a store that places no run, read by
+ * a reader who sees host material). A principal recorded with more than one
+ * kind is visible only when every one is.
+ */
+export interface VisiblePrincipals {
+  ids: string[];
+  host: boolean;
+  every?: boolean;
+}
+
+/** What `viewer` may list of the rows `store` records. */
+export function visiblePrincipals(
+  viewer: ActivityViewer,
+  store: { recordedPrincipals?(rows: "rollups" | "lifecycles"): RunPrincipal[] },
+  rows: "rollups" | "lifecycles",
+): VisiblePrincipals {
+  const host = viewer.sees(UNPLACED_RUN);
+  if (!store.recordedPrincipals) return { ids: [], host, every: host };
+  const visible = new Map<string, boolean>();
+  for (const run of store.recordedPrincipals(rows)) {
+    if (run.principalId === null) continue;
+    visible.set(run.principalId, (visible.get(run.principalId) ?? true) && viewer.sees(run));
+  }
+  return { ids: [...visible].filter(([, seen]) => seen).map(([id]) => id), host };
+}
+
+/**
+ * The SQL condition that keeps a row whose principal column is `column` only
+ * when `visible` admits it, and the parameters it binds, in order.
+ */
+export function visibleRows(
+  column: string,
+  visible: VisiblePrincipals,
+): { sql: string; params: [number, string, number] } {
+  return {
+    sql: `(? = 1 OR ${column} IN (SELECT value FROM json_each(?)) OR (${column} IS NULL AND ? = 1))`,
+    params: [visible.every ? 1 : 0, JSON.stringify(visible.ids), visible.host ? 1 : 0],
+  };
+}
+
+/**
+ * The reader of a subscription that brought no reader of its own: the runs
+ * `principalId` itself started, and nothing else (#5933).
+ */
+export function ownRunsOnly(principalId: string): ActivityViewer {
+  return { principalId, sees: (run) => run.principalId === principalId };
+}

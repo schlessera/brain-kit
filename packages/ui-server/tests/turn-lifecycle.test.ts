@@ -7,6 +7,7 @@ import { turnTimingSummary } from "../src/activity/turn-timing-summary.js";
 import { createTurnLifecycle } from "../src/activity/turn-lifecycle.js";
 import { createTurnRecorder } from "../src/activity/recorder.js";
 import { createActivityRoutes } from "../src/routes/activity.js";
+import { asOwner } from "./helpers/activity-viewer.js";
 
 test("enclosing milestones retain admission and preserve backend duration and one usage rollup", async () => {
   const db = createUiDb(":memory:");
@@ -68,7 +69,7 @@ test("enclosing milestones retain admission and preserve backend duration and on
     });
     expect(store.runRollup!("turn-ithaca")!.durationMs).toBe(500);
     expect(db.query("SELECT COUNT(*) AS n FROM activity_run_rollups").get()).toEqual({ n: 1 });
-    const response = await createActivityRoutes({ db, store }).request(
+    const response = await asOwner(db, createActivityRoutes({ db, store })).request(
       "/activity/runs/turn-ithaca",
     );
     expect((await response.json()).lifecycle).toEqual(record);
@@ -114,7 +115,7 @@ for (const outcome of ["denied", "cancelled", "error"] as const)
       });
       expect(store.snapshotRun("turn-loom")).toBeNull();
       expect(store.runRollup!("turn-loom")).toBeNull();
-      const response = await createActivityRoutes({ db, store }).request(
+      const response = await asOwner(db, createActivityRoutes({ db, store })).request(
         "/activity/runs/turn-loom",
       );
       expect(response.status).toBe(200);
@@ -468,7 +469,7 @@ test("REST lifecycle detail cannot pair an older row with a newer floor", async 
     },
   };
   try {
-    const response = await createActivityRoutes({ db, store: view }).request(
+    const response = await asOwner(db, createActivityRoutes({ db, store: view })).request(
       "/activity/runs/ithaca-rest-race",
     );
     const detail = await response.json();

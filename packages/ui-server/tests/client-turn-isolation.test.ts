@@ -12,6 +12,7 @@ import { createSessionCatalog } from "../src/ws/session-catalog.js";
 import { makeFakeBackend } from "./helpers/fake-backend.js";
 import { testPrincipal } from "./helpers/principal.js";
 import type { WSContext } from "../src/ws/clients.js";
+import { everyRun } from "./helpers/activity-viewer.js";
 
 const timing = { sendToFirstHostFrameMs: 5 };
 function completed(store: ReturnType<typeof createActivityStore>, turnId: string, at = 1000) {
@@ -49,7 +50,13 @@ test("one malformed client receipt leaves host records, other receipts and Activ
     const frames: Array<{ type: string; lifecycle?: { turnId: string; clientTiming?: unknown } }> =
       [];
     const ws: WSContext = { send: (text) => frames.push(JSON.parse(text)) };
-    stream.handleSubscribe(ws, { type: "activity_subscribe", view: "index" }, "odysseus");
+    stream.handleSubscribe(
+      ws,
+      { type: "activity_subscribe", view: "index" },
+      "odysseus",
+      false,
+      everyRun("odysseus"),
+    );
     stream.pump();
     expect(
       frames

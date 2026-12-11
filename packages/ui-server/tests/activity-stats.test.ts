@@ -11,6 +11,7 @@ import { computeRuntimeStats } from "../src/activity/stats";
 import { createActivityStore, type ActivityStore, type RollupPricing } from "../src/activity/store";
 import { createUiDb } from "../src/db/client";
 import { createActivityRoutes } from "../src/routes/activity";
+import { asOwner } from "./helpers/activity-viewer.js";
 
 const DAY = 24 * 60 * 60 * 1000;
 const NOW = 1_800_000_000_000; // fixed clock — computeRuntimeStats takes `now`
@@ -532,7 +533,7 @@ describe("runtime stats route", () => {
       usage: { costUsd: 0.5 },
     });
     session(db, "s-1", Date.now() - 2 * DAY, Date.now() - DAY, 0.5, 1);
-    const app = createActivityRoutes({ db, store });
+    const app = asOwner(db, createActivityRoutes({ db, store }));
 
     const res = await app.request("/activity/stats");
     expect(res.status).toBe(200);

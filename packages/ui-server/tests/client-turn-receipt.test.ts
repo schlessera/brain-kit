@@ -6,6 +6,7 @@ import { handleClientMessage } from "../src/ws/dispatch.js";
 import type { WsHost } from "../src/ws/host.js";
 import type { WSContext } from "../src/ws/clients.js";
 import { testAuthorization, testPrincipal } from "./helpers/principal.js";
+import { everyRun } from "./helpers/activity-viewer.js";
 
 const pairs = {
   sendToFirstHostFrameMs: 4,
@@ -207,6 +208,8 @@ test("the previous SDK schema parses receipt-enriched lifecycle snapshots and de
       ws,
       { type: "activity_subscribe", view: "session", sessionId: "ithaca" },
       "odysseus",
+      false,
+      everyRun("odysseus"),
     );
     expect(frames).toHaveLength(1);
     expect(store.writeClientReceipt!("turn-ithaca", "odysseus", pairs)).toBe(true);
@@ -215,6 +218,8 @@ test("the previous SDK schema parses receipt-enriched lifecycle snapshots and de
       ws,
       { type: "activity_subscribe", view: "session", sessionId: "ithaca" },
       "odysseus",
+      false,
+      everyRun("odysseus"),
     );
     const delta = frames.find((frame) => frame.type === "activity_delta");
     const snapshot = frames.at(-1)!;

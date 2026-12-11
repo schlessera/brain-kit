@@ -129,15 +129,18 @@ signatures (every public export and the types it is made of)
             lifecycle: ActivityTurnLifecycle;
             highWaterSeq: number;
         } | null;
-        lifecycles(sessionId?: string, limit?: number): ActivityTurnLifecycle[];
+        lifecycles(sessionId?: string, limit?: number, visible?: VisiblePrincipals): ActivityTurnLifecycle[];
         snapshotLifecycles?(scope: {
             turnId?: string;
             sessionId?: string;
             limit?: number;
+            visible?: VisiblePrincipals;
         }): {
             lifecycles: ActivityTurnLifecycle[];
             highWaterSeq: Record<string, number>;
         };
+        runPrincipal?(runId: string): RunPrincipal;
+        recordedPrincipals?(rows: "rollups" | "lifecycles"): RunPrincipal[];
         readonly writer: string;
         startSpan(input: StartSpanInput): SpanRow;
         endSpan(spanId: string, input: EndSpanInput): boolean;
@@ -174,7 +177,7 @@ signatures (every public export and the types it is made of)
     }
   ActivityStream (packages/ui-server/src/activity/stream.ts)
     export interface ActivityStream {
-        handleSubscribe(ws: WSContext, msg: ClientActivitySubscribe, principalId: string, compute?: boolean): void;
+        handleSubscribe(ws: WSContext, msg: ClientActivitySubscribe, principalId: string, compute?: boolean, viewer?: ActivityViewer): void;
         handleUnsubscribe(ws: WSContext, msg: ClientActivityUnsubscribe): void;
         dropConnection(ws: WSContext): void;
         dropFor(principalId: string): void;
@@ -185,6 +188,11 @@ signatures (every public export and the types it is made of)
         }): boolean;
         subscriptionCount(): number;
         close(): void;
+    }
+  ActivityViewer (packages/ui-server/src/activity/audience.ts)
+    export interface ActivityViewer {
+        readonly principalId: string;
+        sees(run: RunPrincipal): boolean;
     }
   ActivityWriteMethod (packages/ui-server/src/activity/store.ts)
     export type ActivityWriteMethod = "writeClientReceipt" | "writeLifecycle" | "startSpan" | "endSpan" | "patchSpan" | "appendEvent" | "heartbeat" | "cascadeClose" | "sweepOwnOrphans" | "sweepStale" | "rollupRun" | "prune";
@@ -2435,6 +2443,11 @@ signatures (every public export and the types it is made of)
         requests: string[];
         nativeTasks: string[];
     }
+  RunPrincipal (packages/ui-server/src/activity/audience.ts)
+    export interface RunPrincipal {
+        principalId: string | null;
+        kind: PrincipalKind | null;
+    }
   RunRollupRow (packages/ui-server/src/activity/store.ts)
     export interface RunRollupRow {
         runId: string;
@@ -2775,6 +2788,12 @@ signatures (every public export and the types it is made of)
         changed?: (turnId: string, sessionId: string, summary: TurnJournalSummary) => void;
         idleObservationMs?: number;
         log?: Logger;
+    }
+  VisiblePrincipals (packages/ui-server/src/activity/audience.ts)
+    export interface VisiblePrincipals {
+        ids: string[];
+        host: boolean;
+        every?: boolean;
     }
   VoiceConfig (packages/ui-server/src/config/env.ts)
     export interface VoiceConfig {

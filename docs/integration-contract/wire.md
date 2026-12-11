@@ -1076,6 +1076,24 @@ concurrent writes can advance the row without acknowledging unseen data.
 REST also returns that conservative `lifecycleSeq` when a legacy store lacks
 both atomic lifecycle readers, reading the sequence before the row.
 
+**Who receives a run's Activity (#5933).** A run's snapshot rows and deltas
+(its spans, events, lifecycle and high-water entries) reach a subscription
+only when the subscriber is in the account of the run's principal, by the
+rule a turn's live frames follow ([#4594](#server--client-frames)): the
+run's own principal and every other login of its account. The run's
+principal is its root span's `principalId`, else its rollup's, else the
+principal its turn was accepted for; a lifecycle belongs to the principal
+its turn was accepted for. Once a login's own row is pruned, the kind its
+run's rollup kept still places it in its account. A run with no principal,
+or one a system principal started (a scheduled job, host maintenance, a
+native stage's receipts), is host material: it reaches an owner login only,
+the principal `requireOwner` admits, so under the `none`, `tailscale` and
+`proxy` auth modes, whose principals are ambient, no connection receives
+it. A `session` or `run` subscription naming another account's session or
+run is answered exactly as one naming an id nobody recorded: an empty
+snapshot, then no delta. An `index` snapshot holds only the roots and
+lifecycles its subscriber may receive. No frame changes shape.
+
 If a lifecycle survives intact in no snapshot chunk, that lifecycle's floor
 is lowered to its paired sequence minus one (not below zero), and its own
 `activity_delta` follows the snapshot on the subscribing socket only. Snapshot
