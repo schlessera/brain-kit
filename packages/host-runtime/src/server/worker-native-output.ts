@@ -341,7 +341,7 @@ const executionDrain = new WeakMap<
  * close that confirms it advances that signal, so the stage, its checkpoint
  * reference and its capacity go once the end is known, and not before. A
  * deletion the unknown end refused then has an owner that retries it until it
- * succeeds or the host shuts down (#5612 item 84).
+ * succeeds, the host shuts down or its app is disposed (#5612 items 84, 90).
  */
 export function bindPreparedWorkerOutputExit(
   output: PreparedWorkerOutput,
@@ -588,7 +588,16 @@ export async function prepareNativeWorkerOutput(
     gitPoisoned = false,
     gitParentInode: string | undefined;
   let cleanupFailed = false;
-  const cleanup = () => {
+  /**
+   * One deletion attempt, shared by every caller while it runs. `stopped` is
+   * the retained owner's (#5612 item 90): once it aborts, an attempt that has
+   * not reached the manager never does, and one whose deletion was already
+   * asked of the manager lets it finish but releases neither the capacity
+   * nor the checkpoint reference after it. The lease owner's own close, or
+   * the next start's owner recovery, then settles the stage by its durable
+   * lease, never this process's retry.
+   */
+  const deleteStage = (stopped?: AbortSignal) => {
     // Keep cleanupPromise set between attempts: publication and new retains
     // stay refused once deletion begins, including while its receipt is lost.
     if (cleanupFailed) {
@@ -597,6 +606,7 @@ export async function prepareNativeWorkerOutput(
     }
     return (cleanupPromise ??= (async () => {
       if (prepared) await executionDrain.get(prepared)?.ended?.();
+      stopped?.throwIfAborted();
       identityTicket?.close();
       identityTicket = undefined;
       if (fd !== undefined) {
@@ -606,6 +616,7 @@ export async function prepareNativeWorkerOutput(
       // The stage and checkpoint remain owned if the manager cannot confirm
       // deletion. Releasing capacity on that failure would hide retained bytes.
       if (stageRequested) await native.manager.releaseStage(id);
+      stopped?.throwIfAborted();
       reservation?.release();
       await view.cleanup();
     })().catch((error: unknown) => {
@@ -613,17 +624,22 @@ export async function prepareNativeWorkerOutput(
       throw error;
     }));
   };
+  const cleanup = () => deleteStage();
   /**
    * The owner of a deletion its worker's unknown end refused, from the moment
    * that end is confirmed (#5612 item 84): an entry in the process's cleanup
    * reconciler, attempted at once and then retried on its capped backoff
-   * until the deletion succeeds, and stopped by the reconciler's shutdown,
-   * after which it attempts nothing. Each attempt is `cleanup` itself, so the
-   * stage is deleted, and its capacity and checkpoint reference released,
-   * once whatever the attempts. Each distinct cause of a failed attempt is
-   * recorded once through the host's cleanup recorder, by its class and code
-   * only, since its message can name the brain's paths, and a recovery after
-   * a recorded failure once.
+   * until the deletion succeeds. It is retained for the stage's native
+   * manager, the app's lease owner, so that owner's disposal stops it as the
+   * reconciler's shutdown does, and another app's entries go on (#5612 item
+   * 90). Once stopped it attempts nothing, and an attempt in flight records
+   * nothing and changes no accounting after it (`deleteStage`). Each attempt
+   * is `deleteStage` itself, so the stage is deleted, and its capacity and
+   * checkpoint reference released, once whatever the attempts. Each distinct
+   * cause of a failed attempt is recorded once through the host's cleanup
+   * recorder, by its class and code only, since its message can name the
+   * brain's paths, and again after a write of it that failed; a recovery
+   * after a recorded failure is recorded once.
    */
   let deletionOwned = false;
   const retainDeletion = () => {
@@ -642,28 +658,29 @@ export async function prepareNativeWorkerOutput(
         // It charges neither allowance: what it keeps is the stage's own.
         bytes: 0,
         turnTempBytes: 0,
-        async close() {
+        async close(stopped) {
           try {
-            await cleanup();
+            await deleteStage(stopped);
           } catch (error) {
             const cause = cleanupFailureCause(error),
               named = `${cause.errorClass}${cause.errorCode ? ` ${cause.errorCode}` : ""}`;
-            if (!causes.has(named)) {
+            // Once stopped, nothing is recorded: the reconciler drops the result unread.
+            if (
+              !stopped?.aborted &&
+              !causes.has(named) &&
+              record({ state: "retrying", bytes: 0, turnTempBytes: 0, ...cause })
+            )
               causes.add(named);
-              record({ state: "retrying", bytes: 0, turnTempBytes: 0, ...cause });
-            }
             // The reconciler logs a long refusal with its error: never the original's message.
             throw new Error(`Native stage ${id} is not deleted yet (${named}).`);
           }
-          if (causes.size && !recovered) {
-            recovered = true;
-            record({ state: "resolved", bytes: 0, turnTempBytes: 0 });
-          }
+          if (!stopped?.aborted && causes.size && !recovered)
+            recovered = record({ state: "resolved", bytes: 0, turnTempBytes: 0 });
         },
         release() {},
       },
       undefined,
-      { now: true },
+      { now: true, owner: native.manager },
     );
   };
   try {

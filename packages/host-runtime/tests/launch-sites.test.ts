@@ -64,9 +64,14 @@ function topLevel(node: ts.Node): string {
  * one through an import alias, a namespace or a computed member, and a
  * reference that hands the function on. An import or export clause only
  * names a binding, and a type only describes one; comments and strings are
- * not code.
+ * not code. With `within`, only that part of the file's code is searched,
+ * still by the names the whole file imports (#5612 item 90).
  */
-function references(file: ts.SourceFile, names: ReadonlySet<string>): ts.Node[] {
+function references(
+  file: ts.SourceFile,
+  names: ReadonlySet<string>,
+  within: ts.Node = file,
+): ts.Node[] {
   const watched = new Set(names);
   const imports = (node: ts.Node): void => {
     if (ts.isImportSpecifier(node) && names.has((node.propertyName ?? node.name).text))
@@ -86,7 +91,7 @@ function references(file: ts.SourceFile, names: ReadonlySet<string>): ts.Node[] 
       found.push(node);
     ts.forEachChild(node, visit);
   };
-  visit(file);
+  visit(within);
   return found;
 }
 type SourceText = { path: string; text: string };
@@ -213,10 +218,33 @@ function constantNullish(node: ts.Expression): boolean | undefined {
   return undefined;
 }
 /**
+ * Whether a statement always leaves its block (#5612 item 90): a jump, a
+ * block holding one, or an `if` each of whose branches the code can take
+ * does.
+ */
+function terminates(statement: ts.Statement): boolean {
+  if (
+    ts.isReturnStatement(statement) ||
+    ts.isThrowStatement(statement) ||
+    ts.isBreakStatement(statement) ||
+    ts.isContinueStatement(statement)
+  )
+    return true;
+  if (ts.isBlock(statement)) return statement.statements.some(terminates);
+  if (ts.isIfStatement(statement)) {
+    const truth = constantTruth(statement.expression),
+      then = terminates(statement.thenStatement),
+      otherwise = statement.elseStatement !== undefined && terminates(statement.elseStatement);
+    return truth === true ? then : truth === false ? otherwise : then && otherwise;
+  }
+  return false;
+}
+/**
  * Whether the code never runs `at` where `parent` holds it (#5612 item 85):
  * the right of a `&&`, `||` or `??` whose left decides it alone, a branch of
  * `?:` or `if`, or the body of a `while` or `for`, that a constant condition
- * skips, or a statement after one that leaves its block.
+ * skips, or a statement after one that leaves its block, however deep in
+ * that one the leaving statement is (#5612 item 90).
  */
 function deadLink(at: ts.Node, parent: ts.Node): boolean {
   if (ts.isBinaryExpression(parent) && parent.right === at)
@@ -247,66 +275,126 @@ function deadLink(at: ts.Node, parent: ts.Node): boolean {
   ) {
     const statements: readonly ts.Statement[] = parent.statements,
       index = statements.indexOf(at as ts.Statement);
-    return statements
-      .slice(0, Math.max(index, 0))
-      .some(
-        (statement) =>
-          ts.isReturnStatement(statement) ||
-          ts.isThrowStatement(statement) ||
-          ts.isBreakStatement(statement) ||
-          ts.isContinueStatement(statement),
-      );
+    return statements.slice(0, Math.max(index, 0)).some(terminates);
   }
   return false;
+}
+/** Whether a function expression is called where it is written: `(() => …)()`, `(function () { … })()`. */
+function invokedInPlace(node: ts.Node): boolean {
+  if (!ts.isArrowFunction(node) && !ts.isFunctionExpression(node)) return false;
+  let callee: ts.Node = node;
+  while (ts.isParenthesizedExpression(callee.parent)) callee = callee.parent;
+  return ts.isCallExpression(callee.parent) && callee.parent.expression === callee;
 }
 /**
  * Where, in `owner`, the code hands an unconfirmed end's close on with a
  * call of `callee`: `launch`, inside the catch clause of a try that launches
- * an agent worker; `exit`, inside a rejection handler of its worker's
- * `exited` (`.catch(handler)` or `.then(_, handler)`). Only a call the code
- * runs counts (#5612 item 85): none that a constant skips (`false && …`,
- * `if (false)`, `0 ? … : …`, `while (false)`), none after a statement that
- * leaves its block, and none inside a function defined between it and its
- * catch clause or handler, which nothing shows is called.
+ * an agent worker, by any of `names` the file imports it as; `exit`, inside
+ * a rejection handler of its worker's `exited` (`.catch(handler)` or
+ * `.then(_, handler)`). Only a call the code runs counts (#5612 items 85,
+ * 90): none that a constant skips (`false && …`, `if (false)`, `0 ? … :
+ * …`, `while (false)`), none after a statement that leaves its block, however
+ * nested, and none inside a function that nothing shows is called, whether
+ * between the call and its catch clause or handler or around that clause or
+ * the handler's registration. A function called where it is written runs
+ * there, as the owner's own body does.
  */
-function handoffs(path: string, text: string, owner: string, callee: string, site?: string) {
+function handoffs(
+  path: string,
+  text: string,
+  owner: string,
+  callee: string,
+  site?: string,
+  names: ReadonlySet<string> = AGENT_LAUNCHES,
+) {
   const file = parse(path, text),
     seen = new Set<"launch" | "exit">();
   const visit = (node: ts.Node): void => {
     if (isHandoff(node, callee, site) && topLevel(node) === owner) {
       const chain: ts.Node[] = [];
       for (let at: ts.Node = node; !ts.isSourceFile(at); at = at.parent) chain.push(at);
-      // Inside a function of its own below the anchor: defined there, not run there.
-      let defined = false;
+      const body = chain.findLast((at) => ts.isFunctionLike(at));
+      // A function runs where it is written only when called there, or as the owner's own body.
+      const runs = (at: ts.Node) => !ts.isFunctionLike(at) || at === body || invokedInPlace(at);
       if (!chain.some((at) => deadLink(at, at.parent)))
-        for (const at of chain) {
+        chain.forEach((at, index) => {
           const parent = at.parent;
-          if (
-            !defined &&
+          const anchor =
             ts.isCatchClause(at) &&
             ts.isTryStatement(parent) &&
-            references(parse(path, parent.tryBlock.getText(file)), AGENT_LAUNCHES).length
-          )
-            seen.add("launch");
-          if (
-            !defined &&
-            (ts.isArrowFunction(at) || ts.isFunctionExpression(at)) &&
-            ts.isCallExpression(parent) &&
-            ts.isPropertyAccessExpression(parent.expression) &&
-            ts.isPropertyAccessExpression(parent.expression.expression) &&
-            parent.expression.expression.name.text === "exited" &&
-            ((parent.expression.name.text === "catch" && parent.arguments[0] === at) ||
-              (parent.expression.name.text === "then" && parent.arguments[1] === at))
-          )
-            seen.add("exit");
-          if (ts.isFunctionLike(at)) defined = true;
-        }
+            references(file, names, parent.tryBlock).length
+              ? "launch"
+              : (ts.isArrowFunction(at) || ts.isFunctionExpression(at)) &&
+                  ts.isCallExpression(parent) &&
+                  ts.isPropertyAccessExpression(parent.expression) &&
+                  ts.isPropertyAccessExpression(parent.expression.expression) &&
+                  parent.expression.expression.name.text === "exited" &&
+                  ((parent.expression.name.text === "catch" && parent.arguments[0] === at) ||
+                    (parent.expression.name.text === "then" && parent.arguments[1] === at))
+                ? "exit"
+                : undefined;
+          // The exit's handler is the anchor itself, which the rejection runs.
+          if (anchor && chain.every((on, position) => position === index || runs(on)))
+            seen.add(anchor);
+        });
     }
     ts.forEachChild(node, visit);
   };
   visit(file);
   return [...seen].sort();
 }
+/** #5612 item 90: a fixture owner's file, its launch imported as `imports` says. */
+const VOYAGE = "packages/ui-server/src/brain/ithaca.ts";
+const DIRECT_LAUNCH =
+  'import { launchAgentWorkerAsync } from "@schlessera/brain-host-runtime/internal";';
+/**
+ * Where one fixture owner whose body is `lines` hands on, `HANDOFF` standing
+ * for the call and `LAUNCH` for the launch's name, by the launch `names`.
+ */
+const voyage = (
+  lines: readonly string[],
+  imports = DIRECT_LAUNCH,
+  launch = "launchAgentWorkerAsync",
+  names?: ReadonlySet<string>,
+) =>
+  handoffs(
+    VOYAGE,
+    [
+      imports,
+      'import { retainUnheldWorkerCleanup } from "../worker-cleanup.js";',
+      "export async function sailHome(input: never, aborted: boolean) {",
+      "  let worker;",
+      ...lines,
+      "}",
+    ]
+      .join("\n")
+      .replaceAll("HANDOFF", 'retainUnheldWorkerCleanup(error, "masked_brain_cli")')
+      .replaceAll("LAUNCH", launch),
+    "sailHome",
+    "retainUnheldWorkerCleanup",
+    "masked_brain_cli",
+    names,
+  );
+/** A try that launches, whose catch clause holds `handoff`. */
+const launchCatch = (handoff: string) => [
+  "  try {",
+  "    worker = await LAUNCH(input);",
+  "  } catch (error) {",
+  `    ${handoff}`,
+  "    throw error;",
+  "  }",
+];
+/** The worker's exit handler, holding `handoff`. */
+const exitHandler = (handoff: string) => [
+  "  void worker.exited.catch((error: unknown) => {",
+  `    ${handoff}`,
+  "  });",
+];
+const bothAnchors = (handoff: string) => [...launchCatch(handoff), ...exitHandler(handoff)];
+const handingOn = (cases: Record<string, readonly string[]>) =>
+  Object.fromEntries(Object.entries(cases).map(([name, lines]) => [name, voyage(lines)]));
+const everyOne = (cases: Record<string, unknown>, anchors: ReturnType<typeof voyage>) =>
+  Object.fromEntries(Object.keys(cases).map((name) => [name, anchors]));
 /** The callers that hold no handle, and the call each hands an unconfirmed launch's and exit's close on with. */
 const UNHELD_HANDOFFS = [
   [
@@ -429,9 +517,10 @@ describe("launch sites (#4301 A6)", () => {
       CLASSIFIED_AGENT_LAUNCH_CALLERS,
     );
     // Each hands both refusals on in code, and names its site to the host's recorder (#5612 G1 review F4).
+    const names = launchNames(files);
     for (const [path, owner, callee, site] of UNHELD_HANDOFFS)
       expect(
-        handoffs(path, read(path), owner, callee, site),
+        handoffs(path, read(path), owner, callee, site, names),
         `${path}_HANDS_ITS_LAUNCH_AND_EXIT_REFUSALS_ON`,
       ).toEqual(["exit", "launch"]);
   });
@@ -616,5 +705,104 @@ describe("launch sites (#4301 A6)", () => {
       handoffs(path, text.replaceAll(call, `(false && ${call})`), owner, callee, site),
       "REAL_HANDOFFS_BEHIND_FALSE_HAND_NOTHING_ON",
     ).toEqual([]);
+  });
+  /**
+   * #5612 item 90 (part L1's review F3): the pin reads which handoffs run.
+   * One inside a function called where it is written runs, as one after an
+   * `if` only one of whose branches leaves does; one after a statement that
+   * leaves its block, however deep in it, does not; nor does one inside an
+   * uncalled function around its catch clause or the exit handler's
+   * registration. A launch imported under an alias anchors its catch clause.
+   */
+  test("the agent launch pin accepts a handoff inside a function called where it is written", () => {
+    const cases = {
+      oneBranchLeaves: bothAnchors("if (aborted) { return; } HANDOFF;"),
+      labelledBlockLeft: bothAnchors("ithaca: { break ithaca; } HANDOFF;"),
+      arrowCalledInPlace: bothAnchors("(() => HANDOFF)();"),
+      functionCalledInPlace: bothAnchors("(function () { HANDOFF; })();"),
+      asyncCalledInPlace: bothAnchors("void (async () => { HANDOFF; })();"),
+      registeredInPlace: [
+        ...launchCatch("HANDOFF;"),
+        "  (() => worker.exited.catch((error: unknown) => {",
+        "    HANDOFF;",
+        "  }))();",
+      ],
+    };
+    expect(handingOn(cases), "HANDOFFS_IN_A_FUNCTION_CALLED_IN_PLACE_HAND_ON").toEqual(
+      everyOne(cases, ["exit", "launch"]),
+    );
+  });
+  test("the agent launch pin rejects a handoff after a statement that leaves its block however nested", () => {
+    const cases = {
+      afterNestedThrow: bothAnchors("{ throw error; } HANDOFF;"),
+      afterDeeperReturn: bothAnchors("{ { return; } } HANDOFF;"),
+      afterBothBranchesLeave: bothAnchors(
+        "if (aborted) { return; } else { throw error; } HANDOFF;",
+      ),
+      afterTakenBranchLeaves: bothAnchors("if (!0) { return; } HANDOFF;"),
+    };
+    expect(handingOn(cases), "HANDOFFS_AFTER_A_NESTED_EXIT_HAND_NOTHING_ON").toEqual(
+      everyOne(cases, []),
+    );
+  });
+  test("the agent launch pin rejects a handoff inside an uncalled function around its catch clause or exit registration", () => {
+    expect(
+      {
+        exitRegisteredInUncalled: voyage([
+          ...launchCatch("HANDOFF;"),
+          "  const later = () => worker.exited.catch((error: unknown) => {",
+          "    HANDOFF;",
+          "  });",
+        ]),
+        launchCaughtInUncalled: voyage([
+          "  const later = async () => {",
+          ...launchCatch("HANDOFF;").map((line) => `  ${line}`),
+          "  };",
+          ...exitHandler("HANDOFF;"),
+        ]),
+        bothInUncalled: voyage(["  function later() {", ...bothAnchors("HANDOFF;"), "  }"]),
+      },
+      "HANDOFFS_INSIDE_AN_UNCALLED_FUNCTION_AROUND_THEIR_ANCHOR_HAND_NOTHING_ON",
+    ).toEqual({
+      exitRegisteredInUncalled: ["launch"],
+      launchCaughtInUncalled: ["exit"],
+      bothInUncalled: [],
+    });
+  });
+  test("the agent launch pin anchors a handoff after a launch imported under an alias", () => {
+    const files = sources.map((path) => ({ path, text: read(path) }));
+    const barrel = {
+      path: "packages/ui-server/src/brain/ithaca-harbour.ts",
+      text: 'export { launchAgentWorkerAsync as sailAway } from "@schlessera/brain-host-runtime/internal";\n',
+    };
+    expect(
+      {
+        importAlias: voyage(
+          bothAnchors("HANDOFF;"),
+          'import { launchAgentWorkerAsync as sail } from "@schlessera/brain-host-runtime/internal";',
+          "sail",
+        ),
+        barrelAlias: voyage(
+          bothAnchors("HANDOFF;"),
+          'import { sailAway } from "./ithaca-harbour.js";',
+          "sailAway",
+          launchNames([...files, barrel]),
+        ),
+        namespaced: voyage(
+          bothAnchors("HANDOFF;"),
+          'import * as runtime from "@schlessera/brain-host-runtime/internal";',
+          "runtime.launchAgentWorkerAsync",
+        ),
+      },
+      "HANDOFFS_AFTER_AN_ALIASED_LAUNCH_HAND_ON",
+    ).toEqual({
+      importAlias: ["exit", "launch"],
+      barrelAlias: ["exit", "launch"],
+      namespaced: ["exit", "launch"],
+    });
+    expect(
+      voyage(bothAnchors("HANDOFF;"), DIRECT_LAUNCH, "setSail"),
+      "A_TRY_THAT_LAUNCHES_NOTHING_ANCHORS_NO_LAUNCH_CONTROL",
+    ).toEqual(["exit"]);
   });
 });

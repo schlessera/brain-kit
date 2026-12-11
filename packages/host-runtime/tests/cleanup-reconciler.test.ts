@@ -2,7 +2,9 @@
  * A refused end-of-turn worker cleanup has an owner (#2871): the
  * reconciler retains the retryable close and the reservation, retries with
  * capped backoff without giving up, and releases exactly once, only after a close
- * is confirmed. Shutdown neither releases nor waits.
+ * is confirmed. Shutdown neither releases nor waits. An entry retained for an
+ * owner stops with that owner's disposal, and no other entry does (#5612 item
+ * 90).
  */
 import { expect, test } from "bun:test";
 import {
@@ -161,12 +163,14 @@ test("shutdown during a retry neither releases nor waits for the close in flight
   });
   const gate = Promise.withResolvers<void>();
   let released = 0,
-    calls = 0;
+    calls = 0,
+    stopped: AbortSignal | undefined;
   const inFlight: RetainedCleanup = {
     bytes: 2 * MiB,
     turnTempBytes: MiB,
-    close: () => {
+    close: (signal) => {
       calls++;
+      stopped = signal;
       return gate.promise;
     },
     release: () => {
@@ -177,9 +181,12 @@ test("shutdown during a retry neither releases nor waits for the close in flight
   reconciler.retain(inFlight);
   await clock.tick();
   expect(calls, "CLOSE_IN_FLIGHT").toBe(1);
+  expect(stopped?.aborted, "CLOSE_IN_FLIGHT_NOT_STOPPED_BEFORE_SHUTDOWN_CONTROL").toBe(false);
   reconciler.retain(waiting.cleanup);
   // Synchronous: it cannot wait for the held close.
   const summary = reconciler.close();
+  // #5612 item 90: the close in flight is told, so it records and releases nothing after it.
+  expect(stopped?.aborted, "SHUTDOWN_STOPS_THE_CLOSE_IN_FLIGHT").toBe(true);
   expect(summary, "SHUTDOWN_REPORTS_EVERYTHING_HELD").toEqual({
     held: 2,
     bytes: 6 * MiB,
@@ -243,4 +250,109 @@ test("a cleanup retained to run now is attempted at once, retried from the base 
     logs.some((line) => line.includes("unconfirmed during shutdown")),
     "LATE_HANDOVER_LOGGED_AS_HELD_AT_SHUTDOWN",
   ).toBe(true);
+});
+
+/**
+ * #5612 item 90 (part L1's review F1): an entry retained for an owner, an
+ * app's native manager, stops with that owner's disposal, as all stop at
+ * shutdown: a pending retry never runs, a close in flight is told and its
+ * confirmation releases nothing, and a later handover for that owner is never
+ * attempted. Another owner's entry, and one with no owner, go on.
+ */
+test("an owner's disposal stops only its own entries: no retry, a close in flight told, no release after it, no later attempt (#5612 item 90)", async () => {
+  const clock = manualClock(),
+    logs: string[] = [];
+  const reconciler = createCleanupReconciler({
+    attempts: 5,
+    baseDelayMs: 10,
+    schedule: clock.schedule,
+    log: (message) => {
+      logs.push(message);
+    },
+  });
+  const ithaca = {},
+    sparta = {};
+  // Ithaca's: one awaiting its retry, one whose close is in flight.
+  const pending = refusingCleanup(0);
+  const gate = Promise.withResolvers<void>();
+  let inFlightReleased = 0,
+    stopped: AbortSignal | undefined;
+  const inFlight: RetainedCleanup = {
+    bytes: 2 * MiB,
+    turnTempBytes: 0,
+    close: (signal) => {
+      stopped = signal;
+      return gate.promise;
+    },
+    release: () => {
+      inFlightReleased++;
+    },
+  };
+  reconciler.retain(pending.cleanup, refusal(), { owner: ithaca });
+  reconciler.retain(inFlight, refusal(), { now: true, owner: ithaca });
+  // Sparta's refuses once; another has no owner at all.
+  const other = refusingCleanup(1),
+    unowned = refusingCleanup(0);
+  reconciler.retain(other.cleanup, refusal(), { owner: sparta });
+  reconciler.retain(unowned.cleanup, refusal());
+  expect(
+    { held: reconciler.held, stopped: stopped?.aborted },
+    "EVERY_OWNERS_ENTRIES_HELD_CONTROL",
+  ).toEqual({ held: 4, stopped: false });
+  expect(reconciler.stop(ithaca), "DISPOSAL_STOPS_AND_REPORTS_ONLY_ITS_OWN_ENTRIES").toEqual({
+    held: 2,
+    bytes: 6 * MiB,
+    turnTempBytes: MiB,
+  });
+  expect(
+    { held: reconciler.held, stopped: stopped?.aborted },
+    "DISPOSAL_FORGETS_ITS_ENTRIES_AND_TELLS_THE_CLOSE_IN_FLIGHT",
+  ).toEqual({ held: 2, stopped: true });
+  expect(
+    logs.filter((line) => line.includes("owner's disposal")),
+    "DISPOSAL_LOGS_WHAT_ITS_ENTRIES_STILL_CHARGE",
+  ).toEqual([
+    "Worker cleanup reconciliation stopped with its owner's disposal, 2 unconfirmed cleanups still holding 6 MiB of runtime state and 1 MiB of turn temp.",
+  ]);
+  gate.resolve();
+  await clock.tick();
+  await clock.tick();
+  expect(
+    {
+      pendingCalls: pending.calls(),
+      pendingReleased: pending.released(),
+      inFlightReleased,
+      otherCalls: other.calls(),
+      otherReleased: other.released(),
+      unownedReleased: unowned.released(),
+      held: reconciler.held,
+    },
+    "DISPOSED_OWNERS_ENTRIES_STOP_AND_THE_OTHERS_GO_ON",
+  ).toEqual({
+    pendingCalls: 0,
+    pendingReleased: 0,
+    inFlightReleased: 0,
+    otherCalls: 2,
+    otherReleased: 1,
+    unownedReleased: 1,
+    held: 0,
+  });
+  // Handed over after its owner's disposal: never held, never attempted.
+  const late = refusingCleanup(0);
+  reconciler.retain(late.cleanup, refusal(), { now: true, owner: ithaca });
+  await clock.tick();
+  expect(
+    { calls: late.calls(), held: reconciler.held },
+    "HANDOVER_AFTER_DISPOSAL_IS_NEVER_ATTEMPTED",
+  ).toEqual({ calls: 0, held: 0 });
+  expect(
+    logs.some((line) => line.includes("unconfirmed after its owner was disposed")),
+    "HANDOVER_AFTER_DISPOSAL_LOGGED",
+  ).toBe(true);
+  expect(reconciler.stop(ithaca), "DISPOSAL_IS_IDEMPOTENT").toEqual({
+    held: 0,
+    bytes: 0,
+    turnTempBytes: 0,
+  });
+  reconciler.close();
 });
