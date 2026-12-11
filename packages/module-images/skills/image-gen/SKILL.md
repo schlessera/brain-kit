@@ -166,6 +166,10 @@ command refuses an SVG with scripts, event handlers or outside references and
 writes nothing; if that happens, say so, and offer to ask again or to make a
 png. The cost of an SVG is always unknown, and a layered one takes about a
 minute, so say both before running it.
+The module re-encodes the SVG's raster layers to a fraction of their size
+without changing their resolution; the output's note says by how much. Some
+layers may be WebP, which every browser shows but some desktop editors do not;
+if the user means to edit the SVG in one, say so.
 
 `--draft` takes the cheapest model that fits. `--dry-run` prints the decision
 and the price without spending anything — use it when the user is likely to

@@ -10,15 +10,16 @@ import * as fs from "node:fs";
 import { request } from "node:http";
 import {
   ANTHROPIC_INFERENCE_ROUTES,
-  INFERENCE_REFUSAL_RECORD_WAIT_MS,
   INFERENCE_REQUEST_UPLOAD_MS,
   MAX_INFERENCE_BUFFERED_BYTES,
   MAX_INFERENCE_CONCURRENT_REQUESTS,
+  recordingSettled,
   startInferenceRelay,
   type InferenceRelay,
   type InferenceRelayEvent,
 } from "../src/server/inference-relay";
 import { startProviderRelay } from "../src/server/provider-relay";
+import { refusalRecordClock } from "../../../tests/helpers/refusal-record-clock";
 import { until } from "../../../tests/helpers/until";
 
 const KEY = "sk-odysseus-server-held-0123456789";
@@ -545,15 +546,9 @@ async function within(condition: () => boolean): Promise<boolean> {
 
 test("a dispatch refusal whose record never settles is answered at the wait's bound, says so, and frees its place (#5612 review F1)", async () => {
   const upstream = upstreamServer(() => Response.json({ usage: { input_tokens: 1 } }));
-  // Each wait's own bound, met when the test says so.
-  const bounds: AbortController[] = [],
-    timeout = AbortSignal.timeout.bind(AbortSignal);
-  const spy = spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
-    if (ms !== INFERENCE_REFUSAL_RECORD_WAIT_MS) return timeout(ms);
-    bounds.push(new AbortController());
-    return bounds.at(-1)!.signal;
-  });
-  cleanups.push(() => spy.mockRestore());
+  // Each wait's own bound, on controlled time: the product promises 30 seconds.
+  const clock = refusalRecordClock(30_000);
+  cleanups.push(() => clock.restore());
   // Every place's refusal hands over a record that never settles; the request after them, one already made.
   const full = MAX_INFERENCE_CONCURRENT_REQUESTS;
   const refusing = refusingAtDispatch((n) =>
@@ -574,8 +569,14 @@ test("a dispatch refusal whose record never settles is answered at the wait's bo
     answered.some((done) => done()),
     "STALLED_REFUSAL_WAITS_UNTIL_ITS_BOUND",
   ).toBe(false);
-  expect(bounds, "STALLED_REFUSAL_WAIT_IS_BOUNDED").toHaveLength(full);
-  for (const bound of bounds) bound.abort();
+  expect(clock.live, "STALLED_REFUSAL_WAIT_IS_BOUNDED").toBe(full);
+  clock.advance(29_999);
+  await Bun.sleep(20);
+  expect(
+    answered.some((done) => done()),
+    "STALLED_REFUSAL_STILL_WAITS_JUST_BEFORE_ITS_BOUND",
+  ).toBe(false);
+  clock.advance(1);
   expect(
     await within(() => answered.every((done) => done())),
     "STALLED_REFUSAL_ANSWERED_AT_ITS_BOUND",
@@ -649,6 +650,53 @@ test("a relay that stops ends a dispatch refusal's wait for its record (#5612 re
     await within(() => events.some((event) => event.recording === "unsettled")),
     "STOPPED_RELAY_ENDS_REFUSAL_WAIT",
   ).toBe(true);
+});
+
+test("a dispatch refusal's wait for its record leaves no timer behind once answered (#5612 C1 review F1's class)", async () => {
+  const upstream = upstreamServer(() => Response.json({ usage: { input_tokens: 1 } }));
+  const clock = refusalRecordClock(30_000);
+  cleanups.push(() => clock.restore());
+  const refusing = refusingAtDispatch(() => Promise.resolve());
+  const events: InferenceRelayEvent[] = [];
+  const relay = relayTo(upstream.url.origin, {
+    egress: { inference: refusing.inference },
+    observe: (event) => events.push(event),
+  });
+  const answers = await Promise.all(Array.from({ length: 3 }, () => send(relay.socketPath)));
+  expect(
+    answers.map((answer) => answer.status),
+    "RECORDED_DISPATCH_REFUSALS_ANSWERED",
+  ).toEqual([403, 403, 403]);
+  expect(clock.armed, "RECORDED_DISPATCH_REFUSAL_WAITS_WERE_BOUNDED").toBe(3);
+  expect(clock.live, "RECORDED_DISPATCH_REFUSAL_LEAVES_NO_TIMER").toBe(0);
+  expect(
+    events.filter((event) => event.recording === "unsettled"),
+    "RECORDED_DISPATCH_REFUSAL_NOT_UNSETTLED",
+  ).toEqual([]);
+});
+
+test("a record already settled counts even when its request has ended (#5612 C1 review F3's class)", async () => {
+  const records = (...pending: Promise<void>[]) => ({
+    *pendingRecording() {
+      yield* pending;
+    },
+  });
+  const failed = Promise.reject(new Error("audit store closed"));
+  failed.catch(() => {});
+  const ended = AbortSignal.abort();
+  expect(
+    await recordingSettled(records(Promise.resolve()), ended),
+    "SETTLED_RECORD_COUNTS_AFTER_ITS_REQUEST_ENDED",
+  ).toBe(true);
+  expect(
+    await recordingSettled(records(Promise.resolve(), failed), ended),
+    "FAILED_RECORD_COUNTS_AS_SETTLED_AFTER_ITS_REQUEST_ENDED",
+  ).toBe(true);
+  expect(
+    await recordingSettled(records(Promise.resolve(), new Promise<void>(() => {})), ended),
+    "PENDING_RECORD_UNSETTLED_AFTER_ITS_REQUEST_ENDED",
+  ).toBe(false);
+  expect(await recordingSettled(undefined, ended), "NO_RECORD_SETTLED").toBe(true);
 });
 
 test("a dispatch that fails after its send leaves no unhandled rejection", async () => {

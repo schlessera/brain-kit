@@ -22,7 +22,7 @@ import type {
 import { GOOGLE_CLASS_MODES } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { parseGovernancePolicy } from "@schlessera/brain-common/internal/governance-policy";
 import { GOOGLE_MCP_ENDPOINTS } from "@schlessera/brain-common/internal/google-mcp";
-import { fakeMcp, type Step } from "../../common/tests/support/google-mcp.js";
+import { fakeMcp, fixture, type Listed, type Step } from "../../common/tests/support/google-mcp.js";
 import type { AppEnv } from "../src/app-env.js";
 import { createUiDb } from "../src/db/client.js";
 import { createPolicyProposals } from "../src/brain/policy-proposal.js";
@@ -36,6 +36,7 @@ import {
   type GooglePolicyEdits,
 } from "../src/google/settings.js";
 import { createGoogleToolsHost } from "../src/google/host.js";
+import { GOOGLE_DISCONNECT_MANUAL_STEP } from "../src/google/disconnect.js";
 import { createGoogleTrainingConfirmations } from "../src/google/training-confirmations.js";
 import { googleVoiceConfirmed } from "../src/google/training.js";
 import { TRAINING_CONFIRMED } from "./fixtures/google-host-fixture.js";
@@ -299,6 +300,32 @@ describe("the status read", () => {
     expect(JSON.stringify(await answer.json())).not.toContain(ODYSSEUS);
   });
 
+  test("a kept disconnect reaches the account, naming the manual step only for a grant it could not revoke (#5599 part C, review F1)", async () => {
+    const at = "2026-07-11T09:00:00.000Z";
+    for (const [phase, cause, manualStep] of [
+      ["ended", "revocation_failed", GOOGLE_DISCONNECT_MANUAL_STEP],
+      ["started", "revocation_failed", GOOGLE_DISCONNECT_MANUAL_STEP],
+      ["ended", "token_not_removed", null],
+      ["ended", null, null],
+      [null, "record_unreadable", null],
+    ] as const) {
+      const s = settings({
+        credential: credential({
+          state: "unavailable",
+          reason: "disconnected",
+          disconnect: { phase, cause, at },
+        }),
+      });
+      expect(
+        (await s.read()).account.disconnect,
+        `GOOGLE_STATUS_DISCONNECT_MANUAL_STEP ${phase} ${cause}`,
+      ).toEqual({ phase, cause, at, manualStep });
+    }
+    expect(GOOGLE_DISCONNECT_MANUAL_STEP, "GOOGLE_DISCONNECT_MANUAL_STEP_NAMES_THE_PAGE").toContain(
+      "https://myaccount.google.com/connections",
+    );
+  });
+
   test("draws the account, its scopes against the policy, the endpoints, the policy and the voice binding, and never reaches Google", async () => {
     const s = settings();
     const read = await s.read();
@@ -333,6 +360,7 @@ describe("the status read", () => {
         url: GOOGLE_MCP_ENDPOINTS.gmail,
         state: "unchecked",
         reason: null,
+        missingTools: null,
         checkedAt: null,
       },
     ]);
@@ -437,6 +465,7 @@ describe("the endpoint check", () => {
           url: GOOGLE_MCP_ENDPOINTS.gmail,
           state: "answered",
           reason: null,
+          missingTools: [],
           checkedAt: new Date(NOW).toISOString(),
         },
       ],
@@ -457,6 +486,8 @@ describe("the endpoint check", () => {
     ).toMatchObject({
       state: "refused",
       reason: "http_403",
+      // A catalog it never listed says nothing about its tools (#5599 item 33).
+      missingTools: null,
     });
     const down = settings({ fake: mcp([{ status: 503 }, { status: 503 }]) });
     expect(
@@ -476,6 +507,48 @@ describe("the endpoint check", () => {
       state: "not_answered",
       reason: "catalog_shape",
     });
+  });
+
+  test("an answered catalog that dropped an allow-listed tool names it, in allow-list order (#5599 item 33)", async () => {
+    // Google no longer lists get_draft, and send_message now requires an argument Brain never sends, so the
+    // catalog reader drops it: both are gone from what Brain can call, though the endpoint answered.
+    const tools = (structuredClone(fixture.tools) as Listed[])
+      .filter((tool) => tool.name !== "get_draft")
+      .map((tool) =>
+        tool.name === "send_message"
+          ? { ...tool, inputSchema: { ...tool.inputSchema, required: ["ithacaSeal"] } }
+          : tool,
+      );
+    const fake = fakeMcp({ tools });
+    cleanups.push(() => fake.stop());
+    const s = settings({ fake });
+    const answer = (await (await s.check()).json()) as GoogleEndpointCheckRead;
+    expect(answer.endpoints[0], "GOOGLE_CHECK_NAMES_MISSING_TOOLS").toMatchObject({
+      state: "answered",
+      reason: null,
+      missingTools: ["get_draft", "send_message"],
+    });
+    expect(
+      (await s.read()).endpoints[0]!.missingTools,
+      "GOOGLE_STATUS_KEEPS_MISSING_TOOLS",
+    ).toEqual(["get_draft", "send_message"]);
+    expect(
+      s.fake.requests.map((request) => request.method),
+      "still only the catalog",
+    ).toEqual(["tools/list"]);
+    // A catalog listing a tool twice gives Brain neither copy: it is missing too.
+    const twice = fakeMcp({
+      tools: [
+        ...(structuredClone(fixture.tools) as Listed[]),
+        structuredClone(fixture.tools[1]) as Listed,
+      ],
+    });
+    cleanups.push(() => twice.stop());
+    const again = settings({ fake: twice });
+    expect(
+      ((await (await again.check()).json()) as GoogleEndpointCheckRead).endpoints[0]!.missingTools,
+      "GOOGLE_CHECK_DUPLICATE_TOOL_MISSING",
+    ).toEqual([fixture.tools[1]!.name]);
   });
 
   test("while the credential is unavailable, nothing is sent and the check refuses with the reason", async () => {

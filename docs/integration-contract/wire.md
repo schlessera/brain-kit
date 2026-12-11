@@ -1395,7 +1395,10 @@ SessionHistoryMessage.failure?: TurnFailure   // on the assistant message the fa
   `model_not_found`, `server_error`, …), plus `subscription_required` for a
   turn the backend refused before sending it. `host_refused` (additive in
   0.45.0, #3787) means the host inference relay refused the model request,
-  including cancelled admission (HTTP 499). It carries no `authAction` and
+  including cancelled admission (HTTP 499); pi turns report it too since
+  #5612, in the same words, when the turn's relay observed the refusal (a
+  provider's text that carries the relay's refusal body without one keeps the
+  provider's handling). It carries no `authAction` and
   does not update subscription authentication status. Its message names a
   known, unambiguous host denial cause; conflicting observed causes and replay
   with only relay text claim no finer cause. A request refused because its

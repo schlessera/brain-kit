@@ -1,6 +1,7 @@
 /** Google's read dialog is UI data only. It never becomes a model tool request. */
 import { createHash, randomUUID } from "node:crypto";
 import type { McpApproval } from "@schlessera/brain-common/internal/google-mcp";
+import { readGoogleGeneration } from "@schlessera/brain-common/internal/google-token";
 import {
   googleAccountsMatch,
   type GoogleError,
@@ -143,7 +144,7 @@ export function googleReadContinuation(): GoogleReadContinuation {
 
 /**
  * A read's chosen answer whose turn, policy, chat or grant moved while its request waited, its token included
- * (#5612 item 15): withheld at the answer's final admission, never sent.
+ * (#5612 item 15), or whose connection did (#5612 item 45): withheld at the answer's final admission, never sent.
  */
 const ANSWER_STALE: GoogleError = {
   code: "approval_denied",
@@ -287,6 +288,20 @@ export function admitGoogleWriteRequest(
     if (refusal) write.stopped ??= refusal;
   }
   return write.stopped;
+}
+
+/**
+ * The connection a status's home holds now: the generation its marker names (`readGoogleGeneration`), which a
+ * completed connect publishes last, so every reconnect moves it (#5612 item 45). Null when it cannot be read or the
+ * status names no home: an answer chosen then is bound to nothing and never leaves.
+ */
+function connectionGeneration(status: Pick<GoogleAvailabilityStatus, "home">): string | null {
+  try {
+    const home = status.home?.path;
+    return home ? readGoogleGeneration(home) : null;
+  } catch {
+    return null;
+  }
 }
 
 /** A credential grant's identity: a reconnection, even to the same email, is another one. Null when none is available. */
@@ -561,6 +576,8 @@ export function createGoogleReadApprovals(options: {
         !googleAccountsMatch(turn.policy()?.account, before.account?.email)
       )
         return decline("credential_unavailable");
+      // The connection the answer is chosen under, read with nothing awaited after the status (#5612 item 45).
+      const generation = connectionGeneration(before);
       // A reconnection, even to the same email, is another credential.
       const credential = googleCredentialKey(before)!;
       if (write) write.credential ??= credential;
@@ -615,7 +632,11 @@ export function createGoogleReadApprovals(options: {
         };
         if (!continuation) return sent();
         continuation.served({
-          check: () => (stable() ? null : ANSWER_STALE),
+          // After the token wait: a reconnect meanwhile gave the request a token from another connection (#5612 item 45).
+          check: () =>
+            stable() && generation !== null && connectionGeneration(before) === generation
+              ? null
+              : ANSWER_STALE,
           sent,
           withhold: (cause, fenced) => {
             entry.answeredBy = kind;

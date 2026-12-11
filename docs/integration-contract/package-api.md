@@ -880,23 +880,32 @@ payload contract changes here.
   `headingLevel` (2, 3 or 4; default 2), `children`, drawn after the
   account and endpoints, and `disconnect`, the open disconnect flow, drawn
   in place of `children`. `GoogleAccountView` is `{ state, reason, detail,
-  email, connectedAt, scopes, write, policyWrites, revocation }`: the host's
-  availability, the connected address, each `GoogleScopeView` (`{ scope,
-  granted, needed }`), whether the grant holds Gmail's write scope, whether
-  the policy lets Brain change mail, and `GoogleRevocationView` (`{ cause:
-  "refresh_refused" | "record_unreadable", at, kept }`) or `null`. A
-  revocation draws the restricted state, even when `email` is `null`. The
-  restricted state offers only the purge: its one control is "Purge and
+  email, connectedAt, scopes, write, policyWrites, revocation, disconnect? }`:
+  the host's availability, the connected address, each `GoogleScopeView`
+  (`{ scope, granted, needed }`), whether the grant holds Gmail's write
+  scope, whether the policy lets Brain change mail, `GoogleRevocationView`
+  (`{ cause: "refresh_refused" | "record_unreadable", at, kept }`) or `null`,
+  and, additively (#5599), the owner's disconnect kept on the host,
+  `GoogleDisconnectRecordView` (`{ phase: "started" | "ended" | null, cause,
+  at, manualStep? }`) or `null`. An `ended` record says the disconnect closed
+  Google on the host, never that it finished; `manualStep` is the host's
+  words for ending a grant it could not revoke. A revocation draws the
+  restricted state, even when `email` is `null`. The restricted state's
+  account offers only the purge: its one control there is "Purge and
   disconnect…" (`onOpenDisconnect`), Check again is not drawn whatever
   `onCheckEndpoints` is, and `children` are not drawn; `disconnect` is, as
-  the place the purge is confirmed. The restricted and unavailable states are
+  the place the purge is confirmed and, while no flow is open, where the host
+  draws only what takes consent back and sends Google nothing (the
+  remembered approvals' Revoke and, since #5599, the training confirmations'
+  Withdraw). The restricted and unavailable states are
   drawn first: only `reason: "token_missing"` with no revocation means no
   account is connected. The write line names the grant's write permission,
   never whether a change is allowed. `GoogleEndpointView` is `{ service,
   url, state: "answering" | "not_answering" | "refused" | "unchecked",
-  checkedAt? }`; `refused` (additive, #4218 wiring) is an endpoint, or the
-  host's credential, that refused the check's request, drawn apart from one
-  that did not answer.
+  checkedAt?, missingTools? }`; `refused` (additive, #4218 wiring) is an
+  endpoint, or the host's credential, that refused the check's request, drawn
+  apart from one that did not answer. `missingTools` (additive, #5599) names
+  the allow-listed tools an answering endpoint no longer offers.
 - `GooglePolicyControls` (`GooglePolicyControlsProps`,
   `packages/ui-kit/src/google/GooglePolicyControls.tsx`): `policy`
   (`GooglePolicyView`: `{ modes, operations, sendTo, hiddenLabels }`, where
@@ -946,7 +955,9 @@ payload contract changes here.
   `preview` (`GoogleDisconnectPreview`: `{ account, revoked, chats, purges,
   unreachable }`, each chat a `GoogleMarkedChatView`, `{ sessionId, title,
   markedAt }`), `answer` (`GoogleDisconnectAnswer`: `{ status, revocation,
-  token, home, stores, chats }`, as #5124's confirm answers), `error`,
+  token, home, stores, chats }`, as #5124's confirm answers, and additively
+  (#5599) `unrecordedWrites?`, the cancelled Gmail writes drawn under "What
+  didn't finish"), `error`,
   `onConfirm(choice): Promise<void>`, `onCancel()`, `onRetry()` and
   `onClose()`. Every chat is deleted unless the owner keeps it; Continue
   opens a confirmation step, and only that step calls `onConfirm` with
@@ -1405,8 +1416,8 @@ without it the output is unchanged. Shapes are documented in
 `@schlessera/brain-ui-server`'s exported `GOVERNANCE_EVENT_SCHEMAS` gains the
 `google_call` kind and the `taint` source `google_result`
 ([governance events](../http-api.md)), and since #5537 and #5553 the
-`google_mark_unreadable` kind, whose `read` gains `model_request`, `live_history` and
-`live_confirmation` additively since #5612. No existing export changes.
+`google_mark_unreadable` kind, whose `read` gains `model_request`, `live_history`,
+`live_confirmation` and `extraction_judge` additively since #5612. No existing export changes.
 
 ## Google read approvals
 
@@ -1616,7 +1627,10 @@ no compatibility guarantee; these exports type them.
 `GoogleSettingsPolicyRead`, `GooglePolicyModeRead`,
 `GooglePolicyProposalRead` (`{ turn_id, request_id, review }`), and the
 disconnect's `GoogleDisconnectPreviewRead` and `GoogleDisconnectResultRead`
-(#5124), all types only.
+(#5124), all types only. Additively (#5599), `GoogleEndpointRead` gains
+`missingTools` (`string[] | null`), `GoogleSettingsAccountRead.disconnect`
+gains `manualStep` (`string | null`), and `GoogleDisconnectResultRead` types
+the answer's `unrecordedWrites` (#5756).
 
 `@schlessera/brain-ui-sdk/tool-contracts` exports, from
 `packages/ui-sdk/src/tool-contracts/google.ts`:
@@ -1699,6 +1713,14 @@ sharing under the internal entry's classification: the reviewed sentence
 that says why a model request was refused because its chat holds Google
 results, for each of `GOOGLE_TRAINING_REFUSAL_REASONS` and
 `"inference_admission_unavailable"`, or undefined for any other reason.
+`@schlessera/brain-ui-sdk/server` exports `hostRefusalMessage(reason):
+string` (`packages/ui-sdk/src/server/host-refusal.ts`, #5612),
+`@experimental` backend toolkit until 1.0: the message of a `host_refused`
+failure for the one host cause the relay observed, which both backends'
+refusals share: that sentence for a Google refusal reason, a named host
+denial cause, or none. Both first-party backends import it, so the toolkit
+rule ([the backend-authoring toolkit](../decisions/backend-authoring-toolkit.md))
+makes it public rather than first-party sharing.
 
 `SessionCatalog` (`@schlessera/brain-ui-server/internal`, #5612) records a
 handoff from what the destination inherited when it started:
@@ -6642,6 +6664,17 @@ every metadata request still waiting for admission as soon as it begins.
 Admitted metadata is a shared run: it drains within `close()`'s 10 s grace
 period and is then cancelled with the other shared runs (#2473). The response
 shapes and status codes are unchanged.
+
+## Module metadata run cancellation (additive, #5612)
+
+`BrainClient.modules({ signal, runSignal })` also accepts `runSignal`. When it
+aborts it cancels the metadata wherever it is: waiting for admission, as
+`signal` does, or admitted, when the run's process (in a worker or on the
+host) is stopped and its hold on the writer gate released. `signal` keeps its
+meaning, so a call without `runSignal` behaves as before. The Google note
+rule's read of the brain's module tools passes one, so a read that has not
+answered in 5 seconds leaves no listing running behind it. The optional input
+is an additive public TypeScript change and ships in a minor.
 
 ## Pi provider sign-in export (additive, #2485)
 

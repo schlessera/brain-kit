@@ -43,6 +43,7 @@ import { createPrincipal } from "../src/db/principals.js";
 import { createGoogleAllowances } from "../src/google/allowances.js";
 import { createGoogleStateWrites, isDraftSendLocked } from "../src/google/state-writes.js";
 import { initializeGoogleWrites } from "../src/google/startup.js";
+import { createGoogleHostLease } from "../src/google/host-lease.js";
 import {
   createGoogleToolsHost,
   type GoogleCallAudit,
@@ -174,7 +175,8 @@ function fixture(mode: "ask" | "allow" = "ask", options: FixtureOptions = {}) {
   };
   const base = googlePolicy(mode);
   const limited: GooglePolicy = { ...base, limits: { ...base.limits, ...options.limits } };
-  const procedures = createGoogleStateWrites(db),
+  // The host's state carries its epoch, as the app's does (#5604).
+  const procedures = createGoogleStateWrites(db, undefined, "ithaca-epoch"),
     state = options.state ? options.state(procedures) : procedures;
   const policy: GooglePolicy = options.policy ? options.policy(limited) : limited;
   const cards: PermissionRequest[] = [];
@@ -859,6 +861,44 @@ test("host start's settlement never touches a write of this process: a write whi
     "HOST_SETTLED_WRITE_CONFIRMS",
   ).toEqual([["confirmed", { kind: "gmail.modify", changes: [undoArchive(HALL)] }]]);
 }, 30_000);
+
+test("a second host's start while this host's write runs leaves the write's row prepared, and the write confirms (#5604)", async () => {
+  let beside: (() => Promise<string>) | undefined;
+  const during: string[] = [];
+  const f = fixture("allow", {
+    state: (base) => ({
+      ...base,
+      // Google has answered; before the write confirms, another host on the same database starts.
+      confirmInverse: async (...args: Parameters<typeof base.confirmInverse>) => {
+        if (beside) during.push(await beside());
+        beside = undefined;
+        return base.confirmInverse(...args);
+      },
+    }),
+  });
+  // This host started: its lease is live.
+  await createGoogleHostLease(f.db, "ithaca-epoch").acquire(Date.now());
+  beside = async () => {
+    const startup = await initializeGoogleWrites(
+      createGoogleStateWrites(f.db, undefined, "aeaea-epoch"),
+      () => {},
+      undefined,
+      { lease: createGoogleHostLease(f.db, "aeaea-epoch") },
+    );
+    cleanup.unshift(() => void startup.close());
+    return inverses(f.db)[0]!.state;
+  };
+  const result = await f.call({
+    tool: "brain_google_gmail_modify",
+    input: { message_ids: [HALL], remove_label_ids: ["INBOX"] },
+  });
+  expect(during, "SECOND_START_LEAVES_LIVE_WRITE_PREPARED").toEqual(["prepared"]);
+  expect(result, "LIVE_WRITE_ANSWERS").toMatchObject({ ok: true });
+  expect(
+    inverses(f.db).map((row) => [row.state, row.inverse]),
+    "LIVE_WRITE_CONFIRMS_AFTER_SECOND_START",
+  ).toEqual([["confirmed", { kind: "gmail.modify", changes: [undoArchive(HALL)] }]]);
+});
 
 test("host modify whose record of a changed message fails stops before its next call and keeps the inverse it earned (#5520)", async () => {
   const f = fixture("allow");

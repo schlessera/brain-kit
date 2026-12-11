@@ -20,6 +20,7 @@ import {
   preparePiHostInference,
   type PiHostInference,
 } from "../src/host-inference.js";
+import { piRelayRefusals, piTurnWebModel } from "../src/worker-launch.js";
 
 /** Fictional Anthropic login and keys: none of them is a real credential. */
 const LOGIN = "sk-ant-oat01-odysseus-host-login";
@@ -104,7 +105,9 @@ const storedLogin = {
 };
 
 /** A turn proxy's operation that admits everything: these tests are about the credential, not the budget. */
-function egress(): Parameters<typeof preparePiHostInference>[0]["egress"] {
+function egress(
+  overrides: Record<string, unknown> = {},
+): Parameters<typeof preparePiHostInference>[0]["egress"] {
   const dir = mkdtempSync(join(root, "egress-"));
   const operation = {
     signal: new AbortController().signal,
@@ -121,21 +124,27 @@ function egress(): Parameters<typeof preparePiHostInference>[0]["egress"] {
     observeUsage: () => {},
     pendingRecording: () => [],
     reason: () => undefined,
+    ...overrides,
   };
   return { dir, inference: () => operation } as never;
 }
 
 /** What the worker's pi would do: one request through the relay socket. Resolves the relay's status. */
 function send(relay: PiHostInference, dir: string): Promise<number> {
+  return sendVia(join(dir, "inference.sock"), relay.worker.basePath);
+}
+
+/** One request through the relay listening on `socketPath`, under `basePath`. Resolves the relay's status. */
+function sendVia(socketPath: string, basePath: string): Promise<number> {
   const body = Buffer.from(
     JSON.stringify({ model: MODEL, messages: [{ role: "user", content: "Ithaca?" }] }),
   );
   return new Promise((resolve, reject) => {
     const outgoing = httpRequest(
       {
-        socketPath: join(dir, "inference.sock"),
+        socketPath,
         method: "POST",
-        path: `${relay.worker.basePath}/v1/messages`,
+        path: `${basePath}/v1/messages`,
         headers: { "content-type": "application/json", "content-length": String(body.byteLength) },
       },
       (incoming) => {
@@ -337,4 +346,97 @@ test("the web model's relay is bound to the class of what it sends, not of the c
     "not the subscription credential",
   );
   expect(await open("api"), "the web model opens for the class it sends").toBe("opened");
+});
+
+/**
+ * A turn proxy's operation whose dispatch check refuses as the turn's Google check does (`training_unconfirmed`), and
+ * whose audit line for that refusal cannot be listed: the relay answers it refused with its recording unsettled.
+ */
+function unsettledRefusalEgress(): Parameters<typeof preparePiHostInference>[0]["egress"] {
+  // Set by each refused dispatch, and taken by the wait that follows it: the next request's own waits list nothing.
+  let refused = false;
+  return egress({
+    dispatch: () => {
+      refused = true;
+      return { ok: false, reason: "policy_denied" };
+    },
+    pendingRecording: () => {
+      if (!refused) return [];
+      refused = false;
+      throw new Error("The audit line cannot be listed.");
+    },
+    reason: () => "training_unconfirmed",
+  });
+}
+
+// #5612 review F6: the turn's model lent to pi's web search runs on its own relay. A refusal it answers before its
+// audit line settled is logged at WARN like the turn relay's own, once per cause for the turn, by its code alone.
+test("the web model's relay logs a refusal answered with its audit line unsettled, once per cause for the turn (#5612)", async () => {
+  agentFiles({ auth: storedLogin });
+  const logs: { level: string; message: string; attrs: unknown }[] = [];
+  const refusals = piRelayRefusals((level, message, attrs) => logs.push({ level, message, attrs }));
+  const route = unsettledRefusalEgress();
+  const socket = join((route as unknown as { dir: string }).dir, "inference.sock");
+  const lent = await piWebModelAccess({
+    provider: "anthropic",
+    modelId: MODEL,
+    agentDir,
+    brainPath: brain,
+    primary: { origin: upstream.url.origin, billing: "subscription" },
+    environment: {},
+    observe: refusals.unsettled,
+  }).open(route as never, undefined);
+  try {
+    expect(await sendVia(socket, lent.grant.basePath), "PI_WEB_MODEL_UNSETTLED_REFUSED").toBe(403);
+    expect(seen, "PI_WEB_MODEL_UNSETTLED_SENDS_NOTHING").toEqual([]);
+    expect(logs, "PI_WEB_MODEL_UNSETTLED_WARNS").toEqual([
+      {
+        level: "warn",
+        message:
+          "A model request was refused (training_unconfirmed) before its audit line was recorded; the audit line may be missing.",
+        attrs: { reason: "training_unconfirmed" },
+      },
+    ]);
+    // A second refusal for the same cause in the same turn is not logged again.
+    expect(await sendVia(socket, lent.grant.basePath)).toBe(403);
+    expect(logs.length, "PI_WEB_MODEL_UNSETTLED_ONCE_PER_TURN").toBe(1);
+    // The web search's refusal is not the turn's own: it names no cause of the turn's failure.
+    expect(refusals.refusal(), "PI_WEB_MODEL_REFUSAL_NAMES_NO_TURN_CAUSE").toBeUndefined();
+  } finally {
+    lent.stop();
+  }
+});
+
+// #5612 review F6, as a worker's admission builds it: the turn's lent web model reports to the turn's own collector.
+test("the turn's lent web model logs its relay's unsettled refusals through the turn's collector (#5612)", async () => {
+  agentFiles({ auth: storedLogin });
+  const { relay } = await prepareWithDir();
+  const logs: { level: string; message: string }[] = [];
+  const refusals = piRelayRefusals((level, message) => logs.push({ level, message }));
+  const turnModel = (hostInference: PiHostInference | undefined) =>
+    piTurnWebModel({
+      hostInference,
+      relayedModel: { provider: "anthropic", id: MODEL },
+      agentDir,
+      brainPath: brain,
+      relayRefusals: refusals,
+      environment: () => ({}),
+    });
+  expect(turnModel(undefined), "PI_TURN_WEB_MODEL_NEEDS_THE_TURN_RELAY").toBeUndefined();
+  const route = unsettledRefusalEgress();
+  const socket = join((route as unknown as { dir: string }).dir, "inference.sock");
+  const lent = await turnModel(relay)!.open(route as never, undefined);
+  try {
+    expect(await sendVia(socket, lent.grant.basePath), "PI_TURN_WEB_MODEL_REFUSED").toBe(403);
+  } finally {
+    lent.stop();
+  }
+  expect(logs, "PI_TURN_WEB_MODEL_UNSETTLED_WARNS").toEqual([
+    {
+      level: "warn",
+      message:
+        "A model request was refused (training_unconfirmed) before its audit line was recorded; the audit line may be missing.",
+    },
+  ]);
+  expect(refusals.refusal(), "PI_TURN_WEB_MODEL_NAMES_NO_TURN_CAUSE").toBeUndefined();
 });

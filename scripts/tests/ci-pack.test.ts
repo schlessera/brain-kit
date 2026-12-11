@@ -2,7 +2,7 @@
 // Packing, installing and probing for real is the job itself: CI runs it, and
 // `bun run check:pack` runs it locally.
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -20,6 +20,7 @@ import {
   type PackRow,
 } from "../ci-pack";
 import { assertTarballPublishPins, checkTarballPins } from "../checks/check-publish-pins";
+import { watchdogMs } from "../test-deadlines";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -257,6 +258,77 @@ describe("packed probe children start without provider credentials (#4771)", () 
       expect(seen.filter((key) => key in CREDENTIALS || key === "BRAIN_RERANK_MODE")).toEqual([]);
     });
   }
+});
+
+describe("check-ui-server-query-package.ts settles its concurrent probes (#5829)", () => {
+  // Fixture scheduling, not a timeout claim: after the failing probe exits, the
+  // other one holds this long, so a script that stops waiting at the first
+  // failure has long exited before it finishes.
+  const HOLD_AFTER_FAILURE_MS = 300;
+
+  test("a probe that fails first is reported only after its sibling has finished", async () => {
+    const consumer = mkdtempSync(join(tmpdir(), "ci-pack-settle-"));
+    const marks = mkdtempSync(join(tmpdir(), "ci-pack-settle-marks-"));
+    roots.push(consumer, marks);
+    const storagePid = join(marks, "storage.pid"),
+      finished = join(marks, "policy-finished");
+    mkdirSync(join(consumer, "node_modules/@schlessera/brain"), { recursive: true });
+    const server = join(consumer, "node_modules/@schlessera/brain-ui-server");
+    mkdirSync(join(server, "src/db"), { recursive: true });
+    writeFileSync(
+      join(server, "package.json"),
+      JSON.stringify({
+        name: "@schlessera/brain-ui-server",
+        type: "module",
+        exports: { ".": "./index.js" },
+      }),
+    );
+    // The `absent` Storage probe's first import: it records its pid and fails at once.
+    writeFileSync(
+      join(server, "src/db/client.ts"),
+      `import { renameSync, writeFileSync } from "node:fs";\n` +
+        `writeFileSync(${JSON.stringify(`${storagePid}.tmp`)}, String(process.pid));\n` +
+        `renameSync(${JSON.stringify(`${storagePid}.tmp`)}, ${JSON.stringify(storagePid)});\n` +
+        `throw new Error("STORAGE_PROBE_FAILS_FIRST");\n`,
+    );
+    // The policy probe's package import: it finishes only after the Storage probe
+    // has exited and the hold has passed. The bound ends it if that never happens.
+    writeFileSync(
+      join(server, "index.js"),
+      `import { existsSync, readFileSync, writeFileSync } from "node:fs";\n` +
+        `const hold = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);\n` +
+        `const gone = (pid) => { try { process.kill(pid, 0); return false; } catch (error) { return error.code === "ESRCH"; } };\n` +
+        `const bound = Date.now() + ${watchdogMs(10_000)};\n` +
+        `let seen = "bound";\n` +
+        `while (Date.now() < bound) {\n` +
+        `  const pid = existsSync(${JSON.stringify(storagePid)}) ? Number(readFileSync(${JSON.stringify(storagePid)}, "utf8")) : 0;\n` +
+        `  if (pid > 0 && gone(pid)) { seen = "after the Storage probe exited"; break; }\n` +
+        `  hold(5);\n` +
+        `}\n` +
+        `hold(${HOLD_AFTER_FAILURE_MS});\n` +
+        `writeFileSync(${JSON.stringify(finished)}, seen);\n` +
+        `process.exit(1);\n`,
+    );
+    const probe = Bun.spawn(
+      [
+        process.execPath,
+        join(import.meta.dir, "../checks/check-ui-server-query-package.ts"),
+        "--root",
+        consumer,
+      ],
+      { stdout: "pipe", stderr: "pipe", stdin: "ignore" },
+    );
+    const [, stderr, code] = await Promise.all([
+      new Response(probe.stdout).text(),
+      new Response(probe.stderr).text(),
+      probe.exited,
+    ]);
+    expect(code, stderr).not.toBe(0);
+    expect(existsSync(finished), "PROBE_SCRIPT_WAITS_FOR_EVERY_PROBE").toBe(true);
+    expect(readFileSync(finished, "utf8"), "STORAGE_PROBE_FAILED_FIRST").toBe(
+      "after the Storage probe exited",
+    );
+  });
 });
 
 describe("tarball publish-pin verification", () => {

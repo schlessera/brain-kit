@@ -386,6 +386,48 @@ report it as `revoked` with its cause. Connecting again clears it;
   Google result in them and the host's Google stores. A backup made before a
   disconnect keeps them until it leaves your backup retention.
 
+## One host per database
+
+Run one host on one UI database. During a deploy an old and a new host may
+overlap on the same database. The new host's start then leaves the old host's
+Google state alone, except where the limits at the end of this section say:
+
+- Each host makes a random id when it starts and keeps a lease on it in the UI
+  database, renewed every 30 seconds and lasting five minutes past its last
+  renewal (`GOOGLE_HOST_LEASE_TTL_MS`,
+  `packages/ui-server/src/google/host-lease.ts`). A clean shutdown ends it at
+  once.
+- A host start settles the Gmail writes and undos a stopped host left as
+  unknown, and deletes that host's send locks, session allowances and read
+  grants. It takes only the rows of a host whose lease has run out, or that
+  has none. A host still running keeps its writes in flight, its undos, its
+  send cards and what you allowed for the session.
+- A host that stops without a clean shutdown (a crash, a killed container)
+  holds its lease for up to five minutes more. The first host start after that
+  settles what it left; until then its interrupted writes are listed as still
+  running (`write_in_progress`) and offer no undo. A running host does not
+  settle them by itself.
+- A row whose record a host start cannot read is settled unknown with its
+  record kept as stored. The row keeps why and when, and the chat's undo
+  listing returns them (`setAside`,
+  [the HTTP contract](../integration-contract/http.md#gmail-undo-additive-4217));
+  the journal does not show them yet.
+
+**Upgrading to the release with the lease** is a one-time exception: rows
+written before it name no host, so the first host start after the upgrade
+settles and drops them as before, those of the old host still running during
+the deploy included. A write that old host has in flight then ends unknown, and
+its send cards, session allowances and read grants are asked for again.
+
+Two hosts serving one database side by side, beyond a deploy's overlap, stay
+unsupported. These limits apply during the overlap too:
+
+- A running host still drops another host's session allowances and read grants
+  when it checks its own.
+- A send lock holds a draft only against cards of the host that took it.
+- A host start deletes every read answer still waiting to be chosen, whichever
+  host it belongs to, so the other host asks for that read again.
+
 ## Where Google data is kept
 
 The host keeps Google data in the stores below, all on its own disk; encrypt
