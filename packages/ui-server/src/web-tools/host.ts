@@ -30,7 +30,9 @@
  * (#5547 review F3): the search text the model chose may quote Google results
  * its conversation holds, so the request is refused, before it is admitted
  * and again at its dispatch, where the turn's model provider may not receive
- * them.
+ * them. A refusal at admission waits for its audit line no longer than its own
+ * request, and one answered first is reported to the lent model's relay, as the
+ * turn's own relayed inference does (#5612 item 53).
  */
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { webSearchBrief } from "@schlessera/brain-ui-sdk/internal";
@@ -179,18 +181,22 @@ export async function admitConnection(
 /**
  * A request of the turn's model lent to this session (#3688), each time the route admits it (#5547 review F3): the
  * in-flight call's turn decides whether the Google results its conversation holds may reach that model, as the
- * turn's own relayed inference is decided. A refusal settles the call and sends nothing.
+ * turn's own relayed inference is decided. A refusal settles the call and sends nothing. Its wait for its audit line
+ * ends with `signal` (the request's operation), and one answered before that line settled calls `unsettled` (#5612
+ * item 53).
  * @internal Exported for its unit test.
  */
 export async function admitInference(
   broker: WebBroker,
   owner: { principalId: string; sessionId: string },
+  signal?: AbortSignal,
+  unsettled?: () => void,
 ): Promise<void> {
   const call = lentModelCall(broker, owner);
   if (!call.authority?.inference) return;
   let refusal: WebCallRefusal | null;
   try {
-    refusal = await call.authority.inference();
+    refusal = await call.authority.inference(signal, unsettled);
   } catch {
     refusal = {
       code: "unavailable",
@@ -310,14 +316,13 @@ export function createHostWebTools(options: HostWebToolsOptions): WebBroker {
           ...(options.lookup ? { lookup: options.lookup } : {}),
           ...(options.egressPorts ? { ports: options.egressPorts } : {}),
         },
-        admitted: async (destination) => {
-          // A lent model's request first passes its turn's own inference check (#5547 review F3).
-          if (destination.inference) await admitInference(broker, owner);
-          return admitConnection(broker, owner, destination.host, providerHosts, {
+        // A lent model's request passed its turn's own inference check before its admission began (its route's
+        // `inference` operation, below).
+        admitted: (destination) =>
+          admitConnection(broker, owner, destination.host, providerHosts, {
             id: destination.connectionId,
             counted,
-          });
-        },
+          }),
         observe: (record) => {
           if (record.connectionId) counted.delete(record.connectionId);
           try {
@@ -330,13 +335,34 @@ export function createHostWebTools(options: HostWebToolsOptions): WebBroker {
       routes.set(ownerKey(owner), {
         dir: egress.dir,
         remainingBytes: egress.remainingBytes,
-        // Each lent model request is checked again at its dispatch, with nothing awaited after it (#5547 review F4).
-        // A refusal's audit line joins what the operation still records, which the relay waits for before it answers
-        // the refusal (#5612 item 22).
+        // Each lent model request passes its turn's own inference check first, ahead of every other admission
+        // step, as the turn's own relayed inference does (#5547 review F3): its refusal's wait for its audit line ends
+        // with the request's operation, and one answered first is reported to the relay through `recording()` (#5612
+        // item 53). It is checked again at its dispatch, with nothing awaited after it (#5547 review F4); a refusal's
+        // audit line joins what the operation still records, which the relay waits for before it answers the refusal
+        // (#5612 item 22).
         inference: (method, target, signal) => {
           const operation = egress.inference(method, target, signal);
+          let recording: "unsettled" | undefined;
           const lent = {
             ...operation,
+            /** `unsettled` once this request's refusal at admission was answered before its audit line settled. */
+            recording: () => recording,
+            admit: async () => {
+              if (operation.signal.aborted) return false;
+              try {
+                await admitInference(broker, owner, operation.signal, () => {
+                  recording = "unsettled";
+                });
+              } catch (error) {
+                operation.mark("admitMs");
+                if (error instanceof EgressAdmissionRefused)
+                  operation.finish("denied", error.reason);
+                else operation.finish("failed", "proxy_error");
+                return false;
+              }
+              return operation.admit();
+            },
             dispatch: (send: () => void) => {
               let line: Promise<void> | undefined;
               if (
