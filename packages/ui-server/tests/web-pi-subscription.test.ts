@@ -22,7 +22,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { WebModelAccess } from "@schlessera/brain-ui-sdk/tool-contracts";
 import type { InferenceRelayEvent } from "@schlessera/brain-host-runtime/internal";
-import { hostRefusalMessage } from "@schlessera/brain-ui-sdk/server";
 import { piWebModelAccess } from "../../ui-backend-pi/src/host-inference.js";
 import * as piInternal from "../../ui-backend-pi/src/internal.js";
 import { piRelayRefusals } from "../../ui-backend-pi/src/worker-launch.js";
@@ -731,7 +730,9 @@ for (const step of ["admission", "dispatch"] as const)
         tool: "web_search",
         error: {
           code: "policy_denied",
-          message: `The host refused the web search's model request. ${hostRefusalMessage("training_unconfirmed").replace("The host refused this model request. ", "")}`,
+          // #5612 item 79: the reviewed sentence as written, not as the code under test builds it.
+          message:
+            "The host refused the web search's model request. This chat holds Google results the owner has not confirmed this model provider may receive, so nothing was sent; confirm on Brain's warning in a typed conversation, or continue in a new chat. If a typed conversation shows no warning, the results may come from an account no confirmation can cover, so continue in a new chat.",
         },
       });
       expect(requests, "LENT_REFUSAL_SENDS_NOTHING").toEqual([]);

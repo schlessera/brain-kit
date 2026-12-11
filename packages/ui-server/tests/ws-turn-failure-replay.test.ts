@@ -63,6 +63,8 @@ function harness(id: "claude" | "pi") {
   let reads = 0;
   const bridges: BackendBridge[] = [];
   let lateFailure: TurnFailure | undefined;
+  /** The text the transcript keeps for the next failure, when it is not the live failure's own. */
+  let transcriptText: string | undefined;
   const backend = makeFakeBackend({
     id,
     async startTurn(req) {
@@ -79,7 +81,7 @@ function harness(id: "claude" | "pi") {
           type: "assistant",
           message: {
             model: failure ? "<synthetic>" : "fixture",
-            content: [{ type: "text", text: failure?.message ?? " Success." }],
+            content: [{ type: "text", text: transcriptText ?? failure?.message ?? " Success." }],
           },
         });
       } else if (persist) {
@@ -90,7 +92,7 @@ function harness(id: "claude" | "pi") {
           role: "assistant",
           content: [{ type: "text", text: failure ? "" : "Success." }],
           stopReason: failure ? "error" : "stop",
-          errorMessage: failure?.message,
+          errorMessage: transcriptText ?? failure?.message,
         });
       }
       req.bridge.emit({ type: "text_delta", text: "Partial answer." });
@@ -140,6 +142,9 @@ function harness(id: "claude" | "pi") {
     },
     emitLateFailure(next: TurnFailure) {
       lateFailure = next;
+    },
+    keepTranscriptText(text: string) {
+      transcriptText = text;
     },
     holdEnd() {
       let release!: () => void;
@@ -301,6 +306,56 @@ for (const id of ["claude", "pi"] as const)
       const replay = await h.replay();
       expect(replay[1]?.failure).toEqual(old[1]?.failure);
       expect(replay.at(-1)?.failure?.errorClass).toBe("model_not_found");
+    });
+
+    // #5612 F1 fix round, O2: replay reads a failure's text alone, so a failure the live turn kept as the provider's
+    // while its text is a relay refusal's (an identity already spent or carried upstream, or a provider that words its
+    // error as the relay does) would replay as the host's refusal. Its recorded live failure is kept for replay; a
+    // turn with no record still replays the text alone.
+    test("a provider failure in a relay refusal's words replays as the live turn classified it, and as the host's only without a record", async () => {
+      const h = harness(id);
+      const name = `brain-refusal-${"3c".repeat(16)}`;
+      const text =
+        id === "claude"
+          ? `Failed to authenticate. API Error: 401 Inference request refused (${name})`
+          : `401 Inference request refused (${name})`;
+      const live: TurnFailure = { errorClass: "authentication_failed", status: 401, message: text };
+      await h.send(live);
+      expect(
+        getDb().query("SELECT COUNT(*) AS n FROM turn_failures").get(),
+        "PROVIDER_CLASS_IN_RELAY_WORDS_RECORDED",
+      ).toEqual({ n: 1 });
+      expect(
+        (await h.replay()).at(-1)?.failure,
+        "PROVIDER_CLASS_IN_RELAY_WORDS_REPLAYS_AS_LIVE",
+      ).toEqual(live);
+      getDb().exec("DELETE FROM turn_failures");
+      expect(
+        (await h.replay()).at(-1)?.failure,
+        "UNRECORDED_RELAY_WORDS_REPLAY_AS_THE_HOSTS_REFUSAL",
+      ).toEqual({
+        errorClass: "host_refused",
+        status: 401,
+        message: "The host refused this model request.",
+      });
+    });
+
+    // The record keeps the live failure only for the answer its text replays: a live failure in other words never
+    // relabels a relay refusal's text the transcript kept for another failure.
+    test("a live failure in other words never relabels a relay refusal the transcript kept", async () => {
+      const h = harness(id);
+      const name = `brain-refusal-${"6e".repeat(16)}`;
+      h.keepTranscriptText(
+        id === "claude"
+          ? `Failed to authenticate. API Error: 403 Inference request refused (${name})`
+          : `403 Inference request refused (${name})`,
+      );
+      await h.send({ errorClass: "server_error", message: "The host ended this turn." });
+      expect((await h.replay()).at(-1)?.failure, "RECORD_NEVER_RELABELS_ANOTHER_FAILURE").toEqual({
+        errorClass: "host_refused",
+        status: 403,
+        message: "The host refused this model request.",
+      });
     });
 
     test("recorded metadata is durable across a new host and database connection", async () => {
