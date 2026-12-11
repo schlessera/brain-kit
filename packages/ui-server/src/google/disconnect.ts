@@ -79,6 +79,7 @@ import type {
 import type { GoogleLedger } from "@schlessera/brain-common/internal/google-ledger";
 import type { GoogleToolsHost } from "./host.js";
 import type { AuthMode } from "../middleware/auth.js";
+import type { GovernanceWriterGeneration } from "../governance/writer-fence.js";
 
 /**
  * What disconnect cannot reach, in every preview and answer: copies a model or voice provider holds, backups, exports,
@@ -104,12 +105,15 @@ type GoogleDisconnectUnreachable = (typeof GOOGLE_DISCONNECT_UNREACHABLE)[number
  * What one purge step is given: the chats the owner keeps, and the disconnected account's address as the training
  * gate normalizes it (`account`) and as the write path keys its stores (`identity`: the token's address lower-cased,
  * as `GoogleCredential.resolveAccount` answers it), each null when it is unknown (an account-scoped step then
- * empties its whole store).
+ * empties its whole store). `fence`: the host's audit writer and the epoch its purge began in (#5604 review F1), or
+ * null when the host's memory could not be cleared; the audit store's step raises it, so a `google_call` line of a
+ * call admitted before the disconnect is refused once that store was emptied.
  */
 interface GooglePurgeContext {
   keep: readonly string[];
   account: string | null;
   identity: string | null;
+  fence?: GovernanceWriterGeneration | null;
 }
 /** One store's purge: `purged` only when its read-back finds nothing it selects. */
 interface GooglePurgeStep {
@@ -121,8 +125,8 @@ interface GooglePurgeStep {
 function googleHostPurgeSteps(store: Pick<GoogleDisconnectStore, "purge">): GooglePurgeStep[] {
   return GOOGLE_HOST_STORES.map((name) => ({
     store: name,
-    run: async ({ keep, account }) =>
-      (await store.purge(name, [...keep], account)) === 0 ? "purged" : "failed",
+    run: async ({ keep, account, fence }) =>
+      (await store.purge(name, [...keep], account, fence ?? null)) === 0 ? "purged" : "failed",
   }));
 }
 
@@ -307,9 +311,14 @@ export function createGoogleDisconnect(deps: GoogleDisconnectDeps) {
         // The earlier disconnects' unfinished deletions, read before this one starts its own.
         const unfinished = deps.store.unfinished();
         const home = await deps.credential.disconnect();
-        let unrecordedWrites = 0;
+        let unrecordedWrites = 0,
+          lines: Promise<number> | null = null,
+          fence: GovernanceWriterGeneration | null = null;
         try {
-          unrecordedWrites = deps.tools.purge()?.unrecordedWrites ?? 0;
+          const purged = deps.tools.purge();
+          unrecordedWrites = purged?.unrecordedWrites ?? 0;
+          lines = purged?.lines ?? null;
+          fence = purged?.fence ?? null;
         } catch (error) {
           tell(`Google disconnect could not clear the host's memory: ${String(error)}`);
         }
@@ -326,11 +335,32 @@ export function createGoogleDisconnect(deps: GoogleDisconnectDeps) {
         for (const step of steps) {
           let outcome: "purged" | "failed";
           try {
-            outcome = await step.run({ keep: [...keep], account, identity });
+            outcome = await step.run({ keep: [...keep], account, identity, fence });
           } catch {
             outcome = "failed";
           }
           stores.push({ store: step.store, outcome });
+        }
+        // A `google_call` line already on its way when the purge began can land after its store was emptied (#5604
+        // item 23): the purge waits for those lines, within the drain bound, and then empties that store once more.
+        // One still on its way past the bound is refused by the store once it lands (#5604 review F1).
+        if (lines) {
+          const unsettled = await lines;
+          const audit = steps.find((step) => step.store === "google_call_events");
+          const swept = stores.find((store) => store.store === "google_call_events");
+          if (audit && swept) {
+            let outcome: "purged" | "failed";
+            try {
+              outcome = await audit.run({ keep: [...keep], account, identity, fence });
+            } catch {
+              outcome = "failed";
+            }
+            if (outcome === "failed") swept.outcome = "failed";
+          }
+          if (unsettled > 0)
+            tell(
+              `Google disconnect swept its audit lines again while ${unsettled} still on its way passed the drain bound; the audit store refuses any of them that lands after the purge.`,
+            );
         }
         // Read again: a call the fence cancelled may have marked a chat the owner never reviewed. Its result was withheld,
         // so it is not deleted unreviewed; it is reported, and the next preview lists it.

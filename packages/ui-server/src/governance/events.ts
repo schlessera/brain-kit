@@ -509,7 +509,10 @@ export const GOVERNANCE_EVENT_SCHEMAS = {
    * `retained_google_data` on a line whose `tool` is
    * `google_retained_history`, a turn's inference (or a handoff's summary run)
    * refused because its chat already holds Google results that the turn's
-   * recipient is not confirmed for; no Google call was made.
+   * recipient is not confirmed for; no Google call was made. Additive (#5604
+   * item 11): `corrects: "approvals"` on a line that corrects the same call's
+   * earlier line, repeating its view, outcome, code and reason, with its
+   * `approvals` as they ended, after one of its read answers was withheld.
    */
   google_call: kind(
     1,
@@ -526,6 +529,8 @@ export const GOVERNANCE_EVENT_SCHEMAS = {
         .nullable(),
       view: z.enum(["structured", "content"]).nullable(),
       outcome: z.enum(["returned", "refused", "withheld"]),
+      // Additive (#5604 item 11): this line corrects the same call's earlier line's approvals.
+      corrects: z.literal("approvals").optional(),
       code: z
         .string()
         .regex(/^[a-z_]{1,64}$/)

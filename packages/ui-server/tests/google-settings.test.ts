@@ -551,6 +551,34 @@ describe("the endpoint check", () => {
     ).toEqual([fixture.tools[1]!.name]);
   });
 
+  test("a failing check after one that named missing tools clears them to null: a catalog it never listed says nothing about its tools (#5599 item 46)", async () => {
+    // The same checker: the first list answers without get_draft, the second is refused.
+    const fake = fakeMcp({
+      tools: (structuredClone(fixture.tools) as Listed[]).filter(
+        (tool) => tool.name !== "get_draft",
+      ),
+      list: [{}, { status: 403 }],
+    });
+    cleanups.push(() => fake.stop());
+    const s = settings({ fake });
+    expect(
+      ((await (await s.check()).json()) as GoogleEndpointCheckRead).endpoints[0],
+      "the first check names the missing tool",
+    ).toMatchObject({ state: "answered", missingTools: ["get_draft"] });
+    expect(
+      ((await (await s.check()).json()) as GoogleEndpointCheckRead).endpoints[0],
+      "GOOGLE_CHECK_FAILED_AFTER_ANSWER_CLEARS_MISSING_TOOLS",
+    ).toMatchObject({ state: "refused", reason: "http_403", missingTools: null });
+    expect(
+      (await s.read()).endpoints[0],
+      "GOOGLE_STATUS_FAILED_AFTER_ANSWER_CLEARS_MISSING_TOOLS",
+    ).toMatchObject({ state: "refused", missingTools: null });
+    expect(
+      s.fake.requests.map((request) => request.method),
+      "two catalog requests, one per check",
+    ).toEqual(["tools/list", "tools/list"]);
+  });
+
   test("while the credential is unavailable, nothing is sent and the check refuses with the reason", async () => {
     for (const status of [RESTRICTED, { state: "unavailable", reason: "disconnected" } as const]) {
       const s = settings({ credential: credential(status) });

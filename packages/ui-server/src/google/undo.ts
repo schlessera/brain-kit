@@ -876,7 +876,9 @@ export function createGoogleUndo(options: GoogleUndoOptions) {
    * its reads with it (`admitUndoRead`); the undo opens it for approvals only
    * while it reads its precondition. `signal`: the host's disconnect fence
    * (#5756), which ends every read, write and wait of the undo; one it stops
-   * before its write can have left refuses `disconnected`.
+   * before its write can have left refuses `disconnected`. `purged`: whether
+   * the disconnect's purge began after the fence that took this undo (#5604
+   * item 20); from then on the undo writes nothing more to its claim.
    */
   async function undo(
     principalId: string,
@@ -885,6 +887,7 @@ export function createGoogleUndo(options: GoogleUndoOptions) {
     audit: Partial<GoogleCallAudit>,
     reads: GoogleUndoReads = googleUndoReads(),
     signal?: AbortSignal,
+    purged?: () => boolean,
   ): Promise<GoogleUndoResult> {
     const callId = randomUUID();
     Object.assign(audit, { callId, effect: "reversible", target: null });
@@ -954,10 +957,19 @@ export function createGoogleUndo(options: GoogleUndoOptions) {
     if (signal?.aborted) controller.abort();
     let release: (() => void) | undefined,
       settled = false;
+    // The disconnect waits for an undo its fence took, so its release or settlement lands before the purge. Once the
+    // purge began after that fence (#5604 item 20: past the drain bound, or on a later retry), the claim is the purge's
+    // to remove, and none is written: it would land after the purge. Were the purge to fail, host start settles the
+    // claim by itself (`settleInterruptedInversesAtHostStart`): offered again if it never reached its request,
+    // unknown if it may have.
+    const gone = () => purged?.() === true;
     const free = () =>
-      cleanup("Google undo release", () => state.releaseInverseUndo(sessionId, inverseId, callId));
-    const settle = (outcome: GoogleUndoSettlement) =>
-      state.settleInverseUndo(sessionId, inverseId, callId, outcome);
+      cleanup("Google undo release", async () => {
+        if (!gone()) await state.releaseInverseUndo(sessionId, inverseId, callId);
+      });
+    const settle = async (outcome: GoogleUndoSettlement) => {
+      if (!gone()) await state.settleInverseUndo(sessionId, inverseId, callId, outcome);
+    };
     const unknownAfter = (restored: string[], unchanged: string[], unknown: string[]) =>
       cleanup("Google undo unknown marking", () =>
         settle({ outcome: "unknown", restored, unchanged, unknown, partial: false }),

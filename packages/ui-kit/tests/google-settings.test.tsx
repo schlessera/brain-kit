@@ -1228,6 +1228,51 @@ describe("GoogleTrainingConfirmations", () => {
     ]);
   });
 
+  test("the voice explainer and the voice question break the account only after its separators (#5599 item 43)", async () => {
+    await render(
+      <GoogleTrainingConfirmations
+        {...trainingProps({
+          confirmations: [],
+          voice: { account: fx.ODYSSEUS_LONG, providers: fx.VOICE_PROVIDERS },
+          onGiveVoice: hostRequest<[VoiceChoice]>(),
+        })}
+      />,
+    );
+    await click(named(`Confirm GPT-Live for ${fx.ODYSSEUS_LONG}…`));
+    /** An element's text in the parts its `<wbr>`s separate: where a line may break. */
+    const parts = (el: Element | undefined) => {
+      if (!el) return null;
+      const out = [""];
+      for (const node of el.childNodes)
+        if (node.nodeName === "WBR") out.push("");
+        else out[out.length - 1] += node.textContent ?? "";
+      return out;
+    };
+    const PARTS = [
+      "odysseus.",
+      "laertiades.",
+      "king.",
+      "of.",
+      "ithaca@",
+      "palace.",
+      "household.",
+      "ithaca.",
+      "example",
+    ];
+    expect(
+      parts($$("[data-google-voice-give] > p [data-google-voice-account]")[0]),
+      "VOICE_EXPLAINER_ACCOUNT_BREAKS_AT_SEPARATORS",
+    ).toEqual(PARTS);
+    expect(
+      parts($$("[data-google-voice-give] dl [data-google-voice-account]")[0]),
+      "VOICE_QUESTION_ACCOUNT_BREAKS_AT_SEPARATORS",
+    ).toEqual(PARTS);
+    expect(
+      $$("[data-google-voice-account]").map((el) => el.textContent),
+      "each account still reads as itself",
+    ).toEqual([fx.ODYSSEUS_LONG, fx.ODYSSEUS_LONG]);
+  });
+
   test("empty, loading and failed", async () => {
     await render(<GoogleTrainingConfirmations {...trainingProps({ confirmations: [] })} />);
     expect(document.body.textContent).toContain(
@@ -1645,6 +1690,27 @@ describe("GoogleDisconnectFlow", () => {
       "The record of each Google call",
       "“Voyage receipts from Phaeacia” · busy",
     ]);
+    // Every local step done but Google didn't take the revocation (#5599 item 46): the writes are still named.
+    await render(
+      <GoogleDisconnectFlow
+        {...flowProps({
+          state: "done",
+          answer: { ...fx.revocationFailed(), unrecordedWrites: 2 },
+        })}
+      />,
+    );
+    expect(heading().textContent).toBe("Disconnected here, but Google may still allow access");
+    expect(
+      $$("[data-google-disconnect-retry] li").map((li) => li.textContent),
+      "DISCONNECT_UNRECORDED_WRITES_BESIDE_REVOCATION_FAILED",
+    ).toEqual([
+      "2 Gmail writes the disconnect cancelled may have reached Google. Whether Gmail made each is unknown, and none keeps an audit line.",
+    ]);
+    expect(
+      $("[data-google-disconnect-manual]").textContent,
+      "the manual step stays beside them",
+    ).toContain("https://myaccount.google.com/connections");
+    expect(document.body.textContent, "nothing to preview again").not.toContain("Preview again");
     await render(
       <GoogleDisconnectFlow
         {...flowProps({ state: "done", answer: { ...fx.complete(), unrecordedWrites: 0 } })}
@@ -2302,6 +2368,36 @@ describe("GoogleSettingsSection", () => {
       <GoogleSettingsSection state="ready" account={fx.notConnected()} endpoints={[]} />,
     );
     expect($("[data-google-account-card='none']").textContent).toContain("brain google connect");
+  });
+
+  test("the chip says Disconnected after the owner's disconnect, whatever its kept record's phase; every other unavailable reason stays Unavailable (#5599 item 44)", async () => {
+    const chip = () => $("[data-google-settings] h2").nextElementSibling?.textContent ?? null;
+    // The chip describes this host; the account card under it says whether the disconnect finished.
+    for (const [account, phase] of [
+      [fx.disconnectUnfinished(), "started"],
+      [fx.disconnectEnded(), "ended"],
+      [fx.disconnectEndedUnrevoked(), "ended_unrevoked"],
+      [fx.disconnectUnreadable(), "unreadable"],
+    ] as const) {
+      await render(
+        <GoogleSettingsSection state="ready" account={account} endpoints={fx.unchecked()} />,
+      );
+      expect(chip(), `SECTION_CHIP_DISCONNECTED_${phase}`).toBe("Disconnected");
+      expect(
+        document.body.textContent,
+        `SECTION_CHIP_DISCONNECTED_NO_UNAVAILABLE_${phase}`,
+      ).not.toContain("Unavailable");
+    }
+    for (const reason of ["token_key_mismatch", "connect_incomplete", "probe_failed"]) {
+      await render(
+        <GoogleSettingsSection
+          state="ready"
+          account={{ ...fx.unavailable(), reason }}
+          endpoints={fx.unchecked()}
+        />,
+      );
+      expect(chip(), `SECTION_CHIP_UNAVAILABLE_${reason}`).toBe("Unavailable");
+    }
   });
 
   test("the section composes the remembered approvals list unchanged: its Revoke reaches the container", async () => {

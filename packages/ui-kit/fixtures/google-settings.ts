@@ -18,6 +18,8 @@ import type {
 import type { GoogleHostTime } from "../src/google/shared.js";
 
 export const ODYSSEUS = "odysseus@example.com";
+/** A long Odysseus address: wider than a 320px line, and every part fits one (#5599 item 43). */
+export const ODYSSEUS_LONG = "odysseus.laertiades.king.of.ithaca@palace.household.ithaca.example";
 
 const at = (short: string, full: string): GoogleHostTime => ({ short, full });
 export const SUN_12 = at("Sun 12 Jul", "Sunday 12 July 2026 at 08:40");

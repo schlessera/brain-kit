@@ -775,6 +775,55 @@ describe("the token session's durable restriction", () => {
     expect(await pending, "GOOGLE_ABORTED_REFRESH_HANDS_OUT_NOTHING").toBe("token_changed");
   });
 
+  test("google session: forget aborts every refresh still running, a flight a reconnect displaced included (#5604 item 16)", async () => {
+    /** Each credential-bearing request still running at Google, named in the order it started. */
+    const running = new Set<string>();
+    const signals: AbortSignal[] = [];
+    const google: GoogleTokenFetch = async (url, init) => {
+      if (url !== GOOGLE_TOKEN_ENDPOINT) throw new Error("unexpected endpoint");
+      const flight = `flight-${signals.length + 1}`;
+      signals.push(init.signal!);
+      running.add(flight);
+      try {
+        // Answers only when aborted; a watchdog, not a product timing, ends it otherwise.
+        await Promise.race([
+          new Promise((resolve) => init.signal!.addEventListener("abort", resolve, { once: true })),
+          Bun.sleep(2_000),
+        ]);
+      } finally {
+        running.delete(flight);
+      }
+      throw new Error("aborted");
+    };
+    let current = record();
+    const session = createGoogleTokenSession({
+      load: async () => ({ ok: true, record: current }),
+      fetch: google,
+      timeoutMs: 60_000,
+    });
+    // Refresh A starts for the first connection.
+    const first = failure(session.accessToken(signal()));
+    await until(() => signals.length === 1, "refresh A in flight");
+    // A reconnect keeps the grant but is another connection: the next access starts refresh B, which displaces A.
+    current = record({ connectedAt: "2026-07-12T09:20:00.000Z" });
+    const second = failure(session.accessToken(signal()));
+    await until(() => signals.length === 2, "refresh B in flight");
+    expect([...running].sort(), "GOOGLE_TWO_FLIGHTS_RUNNING_CONTROL").toEqual([
+      "flight-1",
+      "flight-2",
+    ]);
+    session.forget();
+    expect(
+      signals.map((value) => value.aborted),
+      "GOOGLE_FORGET_ABORTS_THE_DISPLACED_FLIGHT",
+    ).toEqual([true, true]);
+    await until(() => running.size === 0, "every aborted request ended");
+    expect([...running], "GOOGLE_NO_CREDENTIAL_REQUEST_OUTLIVES_FORGET").toEqual([]);
+    expect(await Promise.all([first, second]), "GOOGLE_DISPLACED_FLIGHTS_HAND_OUT_NOTHING").toEqual(
+      ["token_changed", "token_changed"],
+    );
+  });
+
   test("google session: forget drops the cached access token", async () => {
     const google = endpoint(granted, granted);
     const session = createGoogleTokenSession({

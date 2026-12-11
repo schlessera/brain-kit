@@ -210,6 +210,45 @@ export const VoiceQuestion = meta.story({
 export const VoiceQuestionNarrow = VoiceQuestion.extend({ ...narrow });
 
 /**
+ * A long Odysseus address (#5599 item 43): the voice explainer and the open
+ * question's Google account break only after a separator, never inside a
+ * part, and each still reads as the address.
+ */
+export const VoiceLongAccount = meta.story({
+  ...desktop,
+  args: {
+    confirmations: [],
+    voice: { account: fx.ODYSSEUS_LONG, providers: fx.VOICE_PROVIDERS },
+    onGiveVoice: unanswered(),
+  },
+  play: async (context) => {
+    const root = drawn(context.canvasElement);
+    const canvas = within(root);
+    await userEvent.click(
+      canvas.getByRole("button", { name: `Confirm GPT-Live for ${fx.ODYSSEUS_LONG}…` }),
+    );
+    // GPT-Live's Confirm and Cancel, and Gemini Live's Confirm….
+    await holdsTogether(context, { controls: 3 });
+    const accounts = [...root.querySelectorAll<HTMLElement>("[data-google-voice-account]")];
+    await expect(
+      accounts.map((el) => el.textContent),
+      "the explainer and the question each name the account as itself",
+    ).toEqual([fx.ODYSSEUS_LONG, fx.ODYSSEUS_LONG]);
+    await expect(
+      accounts.flatMap((el) => textBeforeBreaks(el)).filter((before) => !/[.@:/]$/u.test(before)),
+      "every account breaks only after a separator",
+    ).toEqual([]);
+    if (context.parameters.googleWidth === 320)
+      await expect(
+        accounts.map((el) => textBeforeBreaks(el).length > 0),
+        "at 320px both accounts do wrap, so the check above measured a break",
+      ).toEqual([true, true]);
+    blurActive();
+  },
+});
+export const VoiceLongAccountNarrow = VoiceLongAccount.extend({ ...narrow });
+
+/**
  * A confirmation for an account the policy no longer names (#5599 item 20):
  * listed until it is withdrawn or that account is disconnected, marked with
  * its account, and still withdrawable.

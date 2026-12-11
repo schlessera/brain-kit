@@ -1,6 +1,7 @@
 import { GoogleUnknownChanges } from "@schlessera/brain-ui-kit";
 import { useMemo } from "react";
 import { completedAllowanceWrites } from "../../lib/google-standing.js";
+import { useGoogleOwner } from "../../lib/google-owner.js";
 import { useGoogleUndo } from "../../lib/google-undo.js";
 import { useChatStore } from "../../stores/chat-store.js";
 
@@ -13,19 +14,27 @@ import { useChatStore } from "../../stores/chat-store.js";
  * kept. It reads the chat's listing of recorded inverses through the record
  * its journals share (`useGoogleUndo`): when the chat opens, after every
  * undo, and afresh when a Gmail write in the chat has its result, since its
- * outcome may be the unknown one (#5599). Every opened chat is read: a Gmail
- * write a subagent ran under policy leaves no row and no card in the chat, so
- * nothing the client holds can tell a chat without one apart. Drawn only when
- * there is a change: a chat with none, a host that offers no undo here, or one
- * whose listing was never read shows nothing. A read that fails later keeps
- * the list it last read.
+ * outcome may be the unknown one (#5599). Every chat the Google owner opens
+ * is read: a Gmail write a subagent ran under policy leaves no row and no card
+ * in the chat, so nothing the client holds can tell a chat without one apart.
+ * Only the owner's are: a viewer this client does not know to be the Google
+ * owner (`useGoogleOwner`), not yet or not at all, reads nothing (#5599 item
+ * 24). That answer is read again on every new socket, keeping the list drawn
+ * meanwhile: a viewer who became the owner then reads the listing, and one
+ * who no longer is reads and draws nothing more. A read of it that fails is
+ * tried again on a backoff while a chat is open, so the list comes once the
+ * host answers. Drawn only when there is a change: a chat with none, a host
+ * that offers no undo here, or one whose listing was never read shows
+ * nothing. A read that fails later keeps the list it last read.
  */
 export function GoogleUnknownChangesPanel() {
   const sessionId = useChatStore((s) => s.activeSessionId);
   const writes = useChatStore((s) =>
     s.activeSessionId ? completedAllowanceWrites(s.buffers[s.activeSessionId]?.messages) : 0,
   );
-  const view = useGoogleUndo(sessionId, sessionId !== null, writes);
+  // Asked again at once on a new chat while it is not known; the hook reads it again on a new socket itself.
+  const owner = useGoogleOwner(sessionId !== null, sessionId);
+  const view = useGoogleUndo(sessionId, sessionId !== null && owner === true, writes);
   const changes = useMemo(
     () =>
       (view.listing?.unknown.changes ?? []).map((change) => ({
