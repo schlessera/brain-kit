@@ -36,7 +36,8 @@ beforeAll(async () => {
       writeFileSync(join(brain, "voyage", "beacon.html"), PAGE);
       writeFileSync(join(brain, "voyage", "LOG.HTM"), PAGE);
       writeFileSync(join(brain, "voyage", "log.md"), "# Log\n");
-      writeFileSync(join(brain, "voyage", "big.html"), Buffer.alloc(10 * 1024 * 1024 + 1, 0x20));
+      writeFileSync(join(brain, "voyage", "big.html"), PAGE.padEnd(26 * 1024 * 1024));
+      writeFileSync(join(brain, "voyage", "beacon-map.html"), PAGE.padEnd(20 * 1024 * 1024));
       symlinkSync(join(brain, "voyage", "log.md"), join(brain, "voyage", "disguised.html"));
       symlinkSync(join(outside, "suitors.html"), join(brain, "voyage", "escape.html"));
     },
@@ -129,7 +130,7 @@ describe("GET /api/files/html", () => {
     }
   });
 
-  test("missing, absent and oversized files answer like ?raw=1", async () => {
+  test("missing paths and files are refused, and only the HTML preview has a size limit", async () => {
     const missing = await preview("voyage/nowhere.html");
     expect(missing.status).toBe(404);
     expect(await missing.json()).toEqual({ error: "not_found" });
@@ -140,8 +141,20 @@ describe("GET /api/files/html", () => {
 
     const big = await preview("voyage/big.html");
     expect(big.status).toBe(413);
-    expect((await big.json()).error).toBe("file_too_large");
+    expect(await big.json()).toEqual({ error: "file_too_large", size: 26 * 1024 * 1024 });
     expect(big.headers.get("x-frame-options")).toBe("DENY");
+    const raw = await authed("/api/files/content?path=voyage/big.html&raw=1", { method: "HEAD" });
+    expect(raw.status).toBe(200);
+    expect(raw.headers.get("content-length")).toBe(String(26 * 1024 * 1024));
+  });
+
+  test("a 20 MiB HTML file opens in the sandboxed preview", async () => {
+    const response = await preview("voyage/beacon-map.html");
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-security-policy")).toBe(EXPECTED_CSP);
+    const html = await response.text();
+    expect(html.length).toBe(20 * 1024 * 1024);
+    expect(html.startsWith(PAGE)).toBe(true);
   });
 
   test("the raw route keeps its own CSP and DENY for the same file", async () => {

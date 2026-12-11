@@ -32,7 +32,7 @@ export function BinaryMeta({
       </span>
       <span className="text-muted-foreground/40">·</span>
       <a
-        href={rawUrl}
+        href={`${rawUrl}&download=1`}
         download={filename}
         target="_blank"
         rel="noopener noreferrer"

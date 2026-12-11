@@ -21,6 +21,7 @@ import { BrainUiProvider } from "../../src/root-context.js";
 import { TurnJournal } from "../../src/components/chat/turn-journal.js";
 import { GoogleUnknownChangesPanel } from "../../src/components/chat/google-unknown-changes.js";
 import { undoGoogleInverse } from "../../src/lib/google-undo.js";
+import type { LocalWork } from "../../src/lib/local-work.js";
 
 // The journal's own words, written out here rather than read from its source (#5599).
 const UNDO_ANSWER_LOST =
@@ -114,12 +115,24 @@ interface UndoRoutes {
   undo(inverseId: string, init?: RequestInit): Response | Promise<Response>;
 }
 
-/** A root whose host answers every turn's journal with `extra`, and the undo routes with `undo`. */
-function journalRoot(extra: Partial<TurnJournalDetails>, undo?: UndoRoutes) {
+/** The host's Google status read (#5599 item 24): by default it answers, so the viewer is the Google owner. */
+type StatusRoute = (init?: RequestInit) => Response | Promise<Response>;
+const OWNER: StatusRoute = () => Response.json({ account: {}, policy: {}, endpoints: [] });
+
+/**
+ * A root whose host answers every turn's journal with `extra`, the undo
+ * routes with `undo`, and the Google status read with `status`.
+ */
+function journalRoot(
+  extra: Partial<TurnJournalDetails>,
+  undo?: UndoRoutes,
+  status: StatusRoute = OWNER,
+) {
   const root = createBrainUiRoot({
     storage: null,
     request: async (input, init) => {
       const path = new URL(String(input), "http://localhost/").pathname;
+      if (path === "/api/google/status") return status(init);
       if (undo && path === `/api/sessions/${sessionId}/google/inverses`) return undo.list(init);
       if (undo && path === `/api/sessions/${sessionId}/google/inverses/undo`)
         return undo.undo((JSON.parse(String(init?.body)) as { inverseId: string }).inverseId, init);
@@ -720,6 +733,367 @@ test("the chat's list draws nothing when there is no change, or the host offers 
     expect(panel.container.innerHTML, "CHAT_UNKNOWN_LIST_EMPTY").toBe("");
     cleanup();
   }
+});
+
+test("the chat's list reads nothing until this client knows the viewer is the Google owner, then reads (#5599 item 24)", async () => {
+  let statusReads = 0,
+    reads = 0;
+  const owner = Promise.withResolvers<Response>();
+  const root = journalRoot(
+    {},
+    {
+      list: () => {
+        reads++;
+        return Response.json(listing([], [unknownWrite]));
+      },
+      undo: () => {
+        throw new Error("no undo was asked for");
+      },
+    },
+    () => {
+      statusReads++;
+      return owner.promise;
+    },
+  );
+  const panel = render(
+    <BrainUiProvider root={root}>
+      <GoogleUnknownChangesPanel />
+    </BrainUiProvider>,
+  );
+  await waitFor(() => expect(statusReads, "OWNER_STATUS_READ").toBe(1));
+  await new Promise((settle) => setTimeout(settle, 20));
+  expect(reads, "OWNER_UNKNOWN_READS_NO_LISTING").toBe(0);
+  // The host says this viewer is the Google owner: the chat's list is read, and drawn.
+  await act(async () => owner.resolve(OWNER()));
+  await waitFor(() => expect(reads, "OWNER_KNOWN_READS_LISTING").toBe(1));
+  await waitFor(() =>
+    expect(
+      panel.queryAllByRole("heading", { name: "Gmail changes that may have happened" }),
+      "OWNER_LISTING_SHOWN",
+    ).toHaveLength(1),
+  );
+  expect(statusReads, "OWNER_STATUS_READ_ONCE").toBe(1);
+});
+
+test("a viewer the host says is not the Google owner reads no chat's list (#5599 item 24)", async () => {
+  for (const code of [403, 404]) {
+    let statusReads = 0,
+      reads = 0;
+    const root = journalRoot(
+      {},
+      {
+        list: () => {
+          reads++;
+          return Response.json(listing([], [unknownWrite]));
+        },
+        undo: () => {
+          throw new Error("no undo was asked for");
+        },
+      },
+      () => {
+        statusReads++;
+        return Response.json({ error: "Google settings require owner access." }, { status: code });
+      },
+    );
+    const panel = render(
+      <BrainUiProvider root={root}>
+        <GoogleUnknownChangesPanel />
+      </BrainUiProvider>,
+    );
+    await waitFor(() => expect(statusReads, `NOT_OWNER_${code}_STATUS_READ`).toBe(1));
+    await new Promise((settle) => setTimeout(settle, 20));
+    expect(reads, `NOT_OWNER_${code}_READS_NO_LISTING`).toBe(0);
+    // Another chat opens: what the host said still holds, so nothing is read for it either.
+    act(() => root.stores.chat.getState().setActiveSession("scheria"));
+    await new Promise((settle) => setTimeout(settle, 20));
+    expect([statusReads, reads], `NOT_OWNER_${code}_STAYS_KNOWN`).toEqual([1, 0]);
+    expect(panel.container.innerHTML, `NOT_OWNER_${code}_DRAWS_NOTHING`).toBe("");
+    cleanup();
+  }
+});
+
+/** The chat's list of Gmail changes that may have happened, drawn on `root`. */
+function unknownChanges(root: BrainUiRoot) {
+  const panel = render(
+    <BrainUiProvider root={root}>
+      <GoogleUnknownChangesPanel />
+    </BrainUiProvider>,
+  );
+  const heading = () =>
+    panel.queryAllByRole("heading", { name: "Gmail changes that may have happened" });
+  return { panel, heading };
+}
+
+/** The undo routes of a chat holding one change that may have happened, counting its listing reads. */
+function countedListing() {
+  const counted = {
+    reads: 0,
+    routes: {
+      list: () => {
+        counted.reads++;
+        return Response.json(listing([], [unknownWrite]));
+      },
+      undo: () => {
+        throw new Error("no undo was asked for");
+      },
+    } satisfies UndoRoutes,
+  };
+  return counted;
+}
+
+/**
+ * The timers the owner read leaves pending on the test's clock: its 10 s
+ * deadline and its backoff's waits, told apart from any other by their
+ * delays. Call `restore` in `finally`: it puts back the clock's own
+ * `setTimeout` and `clearTimeout`, descriptors and all.
+ */
+function ownerTimers() {
+  const delays = new Set([2_000, 5_000, 10_000, 15_000, 60_000]);
+  const pending = new Set<unknown>();
+  const setDescriptor = Object.getOwnPropertyDescriptor(globalThis, "setTimeout")!;
+  const clearDescriptor = Object.getOwnPropertyDescriptor(globalThis, "clearTimeout")!;
+  const set = globalThis.setTimeout;
+  const clear = globalThis.clearTimeout;
+  globalThis.setTimeout = ((
+    handler: (...args: unknown[]) => void,
+    delay?: number,
+    ...args: unknown[]
+  ) => {
+    const id = set(() => {
+      pending.delete(id);
+      handler(...args);
+    }, delay);
+    if (delays.has(delay ?? 0)) pending.add(id);
+    return id;
+  }) as typeof setTimeout;
+  globalThis.clearTimeout = ((id?: Parameters<typeof clearTimeout>[0]) => {
+    pending.delete(id);
+    clear(id);
+  }) as typeof clearTimeout;
+  return {
+    pending: () => pending.size,
+    restore() {
+      Object.defineProperty(globalThis, "setTimeout", setDescriptor);
+      Object.defineProperty(globalThis, "clearTimeout", clearDescriptor);
+    },
+  };
+}
+
+const UNREACHABLE = () => {
+  throw new TypeError("The host could not be reached.");
+};
+const NOT_OWNER_ANSWER = () =>
+  Response.json({ error: "Google settings require owner access." }, { status: 403 });
+
+test("an owner read that fails is read again on a bounded backoff, and the chat's list shows once the host answers, with no navigation, reconnect or remount (#5599 item 24)", async () => {
+  const clock = ownClock();
+  const listed = countedListing();
+  let statusReads = 0;
+  // The host can't be reached for the first three reads, then answers.
+  const root = journalRoot({}, listed.routes, () => (++statusReads <= 3 ? UNREACHABLE() : OWNER()));
+  const { heading } = unknownChanges(root);
+  await settle();
+  expect([statusReads, listed.reads], "OWNER_READ_FAILED_READS_NO_LISTING").toEqual([1, 0]);
+  // 2 s, 5 s, then 15 s after each failed read, and never sooner.
+  for (const [wait, label] of [
+    [2_000, "OWNER_RETRY_FIRST_STEP"],
+    [5_000, "OWNER_RETRY_SECOND_STEP"],
+    [15_000, "OWNER_RETRY_THIRD_STEP"],
+  ] as const) {
+    const before = statusReads;
+    await clock.pass(wait - 1);
+    expect(statusReads, `${label}_NOT_SOONER`).toBe(before);
+    await clock.pass(1);
+    expect(statusReads, label).toBe(before + 1);
+  }
+  expect(listed.reads, "OWNER_RECOVERED_READS_LISTING").toBe(1);
+  expect(heading(), "OWNER_RECOVERED_LIST_SHOWN").toHaveLength(1);
+  // Known now: the status is not read again.
+  await clock.pass(10 * 60_000);
+  expect(statusReads, "OWNER_KNOWN_STOPS_RETRYING").toBe(4);
+});
+
+test("an owner read's backoff stops once nothing wants the answer: no chat open, or the list closed, leaves no read and no timer (#5599 item 24)", async () => {
+  const clock = ownClock();
+  const timers = ownerTimers();
+  try {
+    const signals: (AbortSignal | null)[] = [];
+    // The first read can't reach the host; every later one never answers.
+    const root = journalRoot({}, undefined, (init) => {
+      signals.push(init?.signal ?? null);
+      return signals.length === 1 ? UNREACHABLE() : new Promise<Response>(() => {});
+    });
+    const { panel } = unknownChanges(root);
+    await settle();
+    expect([signals.length, timers.pending()], "BACKOFF_FIRST_READ_WAITS").toEqual([1, 1]);
+    // No chat open: nothing wants the answer, so the backoff's wait ends and nothing reads it.
+    act(() => root.stores.chat.getState().setActiveSession(null));
+    await settle();
+    expect(timers.pending(), "BACKOFF_NO_TIMER_WITHOUT_CHAT").toBe(0);
+    await clock.pass(10 * 60_000);
+    expect(signals.length, "BACKOFF_STOPS_WITHOUT_CHAT").toBe(1);
+    // A chat opens again: it reads at once, its deadline pending.
+    act(() => root.stores.chat.getState().setActiveSession(sessionId));
+    await settle();
+    expect([signals.length, timers.pending()], "BACKOFF_CHAT_READS_AGAIN").toEqual([2, 1]);
+    // The list closes with that read in flight: it is cancelled, and no timer outlives the list.
+    panel.unmount();
+    await settle();
+    expect(signals[1]?.aborted, "BACKOFF_UNMOUNT_CANCELS_READ").toBe(true);
+    expect(timers.pending(), "BACKOFF_NO_TIMER_UNMOUNTED").toBe(0);
+    await clock.pass(10 * 60_000);
+    expect(signals.length, "BACKOFF_STOPS_UNMOUNTED").toBe(2);
+  } finally {
+    timers.restore();
+  }
+});
+
+test("a new chat reads an owner answer not yet known at once, even while the backoff waits (#5599 item 24)", async () => {
+  ownClock();
+  let statusReads = 0;
+  const root = journalRoot({}, undefined, () => {
+    statusReads++;
+    return UNREACHABLE();
+  });
+  unknownChanges(root);
+  await settle();
+  expect(statusReads, "NEW_CHAT_FIRST_READ_FAILED").toBe(1);
+  act(() => root.stores.chat.getState().setActiveSession("scheria"));
+  await settle();
+  expect(statusReads, "NEW_CHAT_READS_UNKNOWN_AT_ONCE").toBe(2);
+});
+
+test("a sign-out ends the owner read's backoff, and a new sign-in starts it over (#5599 item 24)", async () => {
+  const clock = ownClock();
+  const timers = ownerTimers();
+  try {
+    let statusReads = 0;
+    const root = journalRoot({}, undefined, () => {
+      statusReads++;
+      return UNREACHABLE();
+    });
+    root.localWork = {
+      snapshotNow: async () => {},
+      lock() {},
+      resume: async () => true,
+      dispose() {},
+    } as unknown as LocalWork;
+    root.stores.connection.getState().setVpnStatus("connected", "odysseus-key");
+    unknownChanges(root);
+    await settle();
+    // Four failed reads: the next would wait a minute.
+    await clock.pass(2_000);
+    await clock.pass(5_000);
+    await clock.pass(15_000);
+    expect([statusReads, timers.pending()], "SIGN_IN_BACKOFF_GROWN").toEqual([4, 1]);
+    // Signed out, with the chat still open: the backoff's wait ends.
+    await act(async () => {
+      await root.authLock.expire();
+    });
+    expect(timers.pending(), "SIGN_OUT_NO_TIMER").toBe(0);
+    // Signed in again: the chat opens again, reads at once, and its failed read is retried after 2 s.
+    act(() => root.authLock.dropContext());
+    expect(await root.authLock.signedIn("odysseus-key"), "SIGN_IN_AGAIN").toBe(true);
+    act(() => root.stores.chat.getState().setActiveSession(sessionId));
+    await settle();
+    expect(statusReads, "SIGN_IN_READS_AT_ONCE").toBe(5);
+    await clock.pass(2_000);
+    expect(statusReads, "SIGN_IN_BACKOFF_STARTS_OVER").toBe(6);
+  } finally {
+    timers.restore();
+  }
+});
+
+test("an owner read is over at its deadline whatever the transport does: it is read again on the backoff, and a late answer from it is dropped (#5599 item 24)", async () => {
+  const clock = ownClock();
+  const listed = countedListing();
+  // Each read never settles by itself and ignores its abort: only the test answers it.
+  const answers: Array<(answer: Response) => void> = [];
+  const signals: (AbortSignal | null)[] = [];
+  const root = journalRoot({}, listed.routes, (init) => {
+    signals.push(init?.signal ?? null);
+    return new Promise<Response>((resolve) => answers.push(resolve));
+  });
+  const { heading } = unknownChanges(root);
+  await settle();
+  expect(answers.length, "DEADLINE_FIRST_READ").toBe(1);
+  await clock.pass(10_000);
+  expect(signals[0]?.aborted, "DEADLINE_CANCELS_READ").toBe(true);
+  // The read is over though its request never settled: the backoff reads again.
+  await clock.pass(2_000);
+  expect(answers.length, "DEADLINE_SETTLES_READ").toBe(2);
+  // The first read answers late: what it says is dropped.
+  await act(async () => answers[0]!(await OWNER()));
+  await settle();
+  expect(listed.reads, "DEADLINE_LATE_ANSWER_DROPPED").toBe(0);
+  // The read after it answers: the list is read, and drawn.
+  await act(async () => answers[1]!(await OWNER()));
+  await settle();
+  expect(listed.reads, "DEADLINE_NEXT_READ_ANSWERS").toBe(1);
+  expect(heading(), "DEADLINE_LIST_SHOWN").toHaveLength(1);
+});
+
+test("a new socket reads a known owner answer again: a viewer who became the Google owner reads the chat's list (#5599 item 24)", async () => {
+  const listed = countedListing();
+  let statusReads = 0;
+  const root = journalRoot({}, listed.routes, () =>
+    ++statusReads === 1 ? NOT_OWNER_ANSWER() : OWNER(),
+  );
+  const { heading } = unknownChanges(root);
+  await waitFor(() => expect(statusReads, "NEW_OWNER_FIRST_READ").toBe(1));
+  await new Promise((settle) => setTimeout(settle, 20));
+  expect(listed.reads, "NEW_OWNER_NOT_YET_READS_NO_LISTING").toBe(0);
+  act(() => root.stores.connection.getState().noteSocketOpen());
+  await waitFor(() => expect(statusReads, "NEW_SOCKET_READS_OWNER_AGAIN").toBe(2));
+  await waitFor(() => expect(listed.reads, "NEW_OWNER_READS_LISTING").toBe(1));
+  await waitFor(() => expect(heading(), "NEW_OWNER_LIST_SHOWN").toHaveLength(1));
+});
+
+test("a socket that opens while the owner is read reads it again once that read answers (#5599 item 24)", async () => {
+  const listed = countedListing();
+  const first = Promise.withResolvers<Response>();
+  let statusReads = 0;
+  const root = journalRoot({}, listed.routes, () =>
+    ++statusReads === 1 ? first.promise : NOT_OWNER_ANSWER(),
+  );
+  const { panel } = unknownChanges(root);
+  await waitFor(() => expect(statusReads, "MID_READ_SOCKET_FIRST_READ").toBe(1));
+  act(() => root.stores.connection.getState().noteSocketOpen());
+  await new Promise((settle) => setTimeout(settle, 20));
+  expect(statusReads, "MID_READ_SOCKET_JOINS_READ_IN_FLIGHT").toBe(1);
+  // The read made before that socket answers yes; the one after it, no.
+  await act(async () => first.resolve(await OWNER()));
+  await waitFor(() => expect(statusReads, "MID_READ_SOCKET_READS_AGAIN").toBe(2));
+  await new Promise((settle) => setTimeout(settle, 20));
+  expect(panel.container.innerHTML, "MID_READ_SOCKET_LATEST_ANSWER_DRAWN").toBe("");
+});
+
+test("a new socket reads a known owner answer again, keeping the list drawn while it reads: a former owner reads the chat's list no more (#5599 item 24)", async () => {
+  const listed = countedListing();
+  let statusReads = 0;
+  const second = Promise.withResolvers<Response>();
+  const root = journalRoot({}, listed.routes, () =>
+    ++statusReads === 1 ? OWNER() : second.promise,
+  );
+  const { panel, heading } = unknownChanges(root);
+  await waitFor(() => expect(heading(), "FORMER_OWNER_LIST_SHOWN").toHaveLength(1));
+  // Another chat opens: the known answer holds, so the status is not read again.
+  act(() => root.stores.chat.getState().setActiveSession("scheria"));
+  act(() => root.stores.chat.getState().setActiveSession(sessionId));
+  await waitFor(() => expect(heading(), "FORMER_OWNER_LIST_BACK").toHaveLength(1));
+  expect(statusReads, "KNOWN_OWNER_CHAT_SWITCH_NO_REREAD").toBe(1);
+  const reads = listed.reads;
+  act(() => root.stores.connection.getState().noteSocketOpen());
+  await waitFor(() => expect(statusReads, "FORMER_OWNER_STATUS_READ_AGAIN").toBe(2));
+  // The known answer holds while the new one is read: the list stays drawn.
+  await new Promise((settle) => setTimeout(settle, 20));
+  expect(heading(), "KNOWN_OWNER_KEEPS_LIST_WHILE_REREADING").toHaveLength(1);
+  await act(async () => second.resolve(NOT_OWNER_ANSWER()));
+  await waitFor(() => expect(panel.container.innerHTML, "FORMER_OWNER_DRAWS_NOTHING").toBe(""));
+  // A Gmail write's result in the chat reads nothing for a former owner.
+  withResults(root, 1);
+  await new Promise((settle) => setTimeout(settle, 20));
+  expect(listed.reads, "FORMER_OWNER_READS_NO_LISTING").toBe(reads);
 });
 
 test("the chat's list reads again once a Gmail write has its result: after the read in flight settles, never joining it or cutting it short (#5599)", async () => {

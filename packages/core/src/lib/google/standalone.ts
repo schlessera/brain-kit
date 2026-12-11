@@ -70,6 +70,7 @@ import {
   type GoogleTokenFetch,
   type GoogleTokenReader,
   type GoogleTokenRecord,
+  type GoogleTokenSessionOptions,
 } from "@schlessera/brain-common/internal/google-token";
 import { resolveEnv } from "../../config/env.js";
 import { checkGovernancePolicy, type GovernancePolicyCheck } from "../governance-policy.js";
@@ -243,9 +244,24 @@ export interface GoogleDisconnectData {
   stores: { store: "google_standalone_inverses"; outcome: "purged" | "failed" }[];
   unreachable: string[];
 }
+/**
+ * @internal What `brain google status --catalog` reuses (#5604): status's answer, and tokens for the connection that
+ * answer judged available and no other (its grant, account and connection time). Each token comes from a token
+ * session over the inspection status runs, which reads the token file first and then the kept revocation, the
+ * disconnect and the connection marker, so a restriction raised while the token is read stops it before any refresh.
+ */
+export interface GoogleInspection {
+  status: GoogleEnvelope;
+  /** The MCP transport this command was built with: a test's loopback server; production calls Google's endpoints. */
+  fetch?: McpFetch;
+  accessToken(signal?: AbortSignal): Promise<string>;
+  onInvalidToken(signal?: AbortSignal): Promise<boolean>;
+}
 export interface StandaloneGoogle {
   write(operation: GoogleWriteCommand, input: unknown): Promise<GoogleEnvelope>;
   status(): Promise<GoogleEnvelope>;
+  /** @internal Status's answer, and token access bound to the connection it judged (#5604). */
+  inspection(): Promise<GoogleInspection>;
   connect(input: GoogleConnectInput): Promise<GoogleEnvelope>;
   /** Revokes the grant, then empties the standalone home, after the owner confirms or with `yes`. Refuses a host home. */
   disconnect(input: { yes: boolean }): Promise<GoogleEnvelope>;
@@ -527,31 +543,40 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
     };
     return { data, record };
   }
-  const session = createGoogleTokenSession({
-    load: async () => {
-      const { data, record } = await inspect();
-      return data.state === "available" && record
-        ? { ok: true, record }
-        : { ok: false, reason: data.reason ?? "token_missing" };
-    },
-    ...(options.tokenFetch ? { fetch: options.tokenFetch } : {}),
-    // Google refused the grant: kept beside the token, so the next command makes no Google call either.
-    persistRevocation: (record) => {
-      const check = homeCheck();
-      if (!check.ok) throw new Error(check.reason);
-      writeGoogleRevocation(check.path, record, new Date());
-    },
-    report: (event) => {
-      if (event.kind === "revoked")
-        try {
-          stderr(
-            "Google refused to refresh the connected account's access: it was revoked. Run brain google disconnect, or connect again.",
-          );
-        } catch {
-          /* Diagnostic only. */
-        }
-    },
-  });
+  /**
+   * The token `inspect` judges available, read again on every load: the token file first, then every record that
+   * restricts it. With `connection`, only that connection's (#5604): a reconnect since is `connection_changed`.
+   */
+  const available = async (connection?: string) => {
+    const { data, record } = await inspect();
+    if (data.state !== "available" || !record)
+      return { ok: false as const, reason: data.reason ?? "token_missing" };
+    if (connection !== undefined && connectionOf(record) !== connection)
+      return { ok: false as const, reason: "connection_changed" };
+    return { ok: true as const, record };
+  };
+  const tokenSession = (load: GoogleTokenSessionOptions["load"]) =>
+    createGoogleTokenSession({
+      load,
+      ...(options.tokenFetch ? { fetch: options.tokenFetch } : {}),
+      // Google refused the grant: kept beside the token, so the next command makes no Google call either.
+      persistRevocation: (record) => {
+        const check = homeCheck();
+        if (!check.ok) throw new Error(check.reason);
+        writeGoogleRevocation(check.path, record, new Date());
+      },
+      report: (event) => {
+        if (event.kind === "revoked")
+          try {
+            stderr(
+              "Google refused to refresh the connected account's access: it was revoked. Run brain google disconnect, or connect again.",
+            );
+          } catch {
+            /* Diagnostic only. */
+          }
+      },
+    });
+  const session = tokenSession(() => available());
   return {
     /**
      * The reversible writes (#4213): `gmail.modify` and a draft create, card-less
@@ -797,6 +822,21 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
         });
         settled = true;
         if (!result.ok && result.notDispatched) dispatched = false;
+        const row = id;
+        /**
+         * Whether a settlement that failed did commit (#5604 B item 2): the ledger can fail to close after it.
+         * The record is read back as the host reads its own (`inverseState`); a read that fails finds nothing.
+         */
+        const committed = (
+          state: "confirmed" | "unknown",
+          own?: { id: string; fingerprint: string },
+        ) => {
+          try {
+            return ledger!.standaloneState(row, own) === state;
+          } catch {
+            return false;
+          }
+        };
         /** A dispatched call's ambiguous failure may have changed Gmail: unknown, as the host answers it. */
         const outcome = (error: GoogleError) =>
           dispatched && (error.code === "upstream_error" || error.code === "outcome_unknown")
@@ -812,18 +852,24 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
           const error = outcome(result.error),
             partial = result.partial.result;
           // A failed call that may have run leaves its message unknown: the inverse is not resolved, so it is kept unknown (#5577).
+          const narrowed = partial.unknown_message_ids.length > 0 ? "unknown" : "confirmed";
           try {
-            ledger.settleStandalone(
-              id,
-              partial.unknown_message_ids.length > 0 ? "unknown" : "confirmed",
-              undefined,
-              result.partial.inverse,
-            );
+            ledger.settleStandalone(id, narrowed, undefined, result.partial.inverse);
           } catch {
-            return {
-              ...refused(operation, unsettled(error, partial.changed_message_ids.length)),
-              partial,
-            } as GoogleEnvelope;
+            if (!committed(narrowed)) {
+              // Not confirmed, so unknown, but with exactly what the modify earned and its own unknown set: the record
+              // of every change Google confirmed survives, and no message never sent reads unknown (#5604 B item 3).
+              if (result.partial.inverse)
+                try {
+                  ledger.settleStandalone(id, "unknown", undefined, result.partial.inverse);
+                } catch {
+                  /* Left prepared: the next run settles it, never executable. */
+                }
+              return {
+                ...refused(operation, unsettled(error, partial.changed_message_ids.length)),
+                partial,
+              } as GoogleEnvelope;
+            }
           }
           return { ...refused(operation, error), partial } as GoogleEnvelope;
         }
@@ -843,13 +889,19 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
             );
           } catch (cause) {
             if (!dispatched) throw cause;
-            return answer(unsettled(error, 0));
+            // Kept unknown after all, the ledger failing only to close: the answer is the write's own (#5604 B item 2).
+            return answer(committed("unknown") ? error : unsettled(error, 0));
           }
           return answer(error);
         }
         try {
           ledger.settleStandalone(id, "confirmed", result.inverseResult);
         } catch {
+          // The confirmation committed and the ledger failed only to close (#5604 B item 2): a record read back
+          // confirmed with this write's own result is the success it is. The record is lost only when the read-back
+          // cannot find it; any other state takes the fallback below.
+          if (committed("confirmed", result.inverseResult))
+            return { ok: true, operation, data: result.result };
           // A modify whose messages already held the change sent nothing: there is no change to claim.
           if (!dispatched) return refusal(operation, "recording_unavailable", UNRECORDED_NOOP);
           // Google confirmed the change: its record stays unknown where it still can, never executable, with what Google
@@ -909,6 +961,24 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
     },
     async status() {
       return { ok: true, operation: "status", data: (await inspect()).data };
+    },
+    /**
+     * Status's answer, and a token session for the connection that answer judged available (#5604): every token is
+     * loaded through `inspect` again, and a reconnect since is `connection_changed`. An unavailable answer hands out
+     * no token.
+     */
+    async inspection() {
+      const { data, record } = await inspect();
+      const judged = data.state === "available" && record ? connectionOf(record) : null;
+      const tokens = tokenSession(async () =>
+        judged === null ? { ok: false, reason: data.reason ?? "token_missing" } : available(judged),
+      );
+      return {
+        status: { ok: true, operation: "status", data },
+        ...(options.fetch ? { fetch: options.fetch } : {}),
+        accessToken: (signal) => tokens.accessToken(signal),
+        onInvalidToken: (signal) => tokens.onInvalidToken(signal),
+      };
     },
     async connect(input) {
       try {

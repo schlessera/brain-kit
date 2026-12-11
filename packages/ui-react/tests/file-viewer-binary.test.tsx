@@ -70,7 +70,7 @@ describe("the binary viewer", () => {
     const html = render(binary("out/report.pdf", "application/pdf"));
 
     expect(html).toContain('aria-label="PDF preview: report.pdf"');
-    expect(html).toContain(`href="${rawUrl("out/report.pdf")}"`);
+    expect(html).toContain(`href="${rawUrl("out/report.pdf")}&amp;download=1"`);
     expect(html).toContain('download="report.pdf"');
     expect(html).not.toContain("Preview not available");
   });
@@ -108,7 +108,7 @@ describe("the binary viewer", () => {
 
     expect(html).toContain("Preview not available");
     expect(html).toContain("application/zip · 2 KB");
-    expect(html).toContain(`href="${rawUrl("archive.zip")}"`);
+    expect(html).toContain(`href="${rawUrl("archive.zip")}&amp;download=1"`);
     expect(html).not.toContain("<audio");
     expect(html).not.toContain("<video");
     expect(html).not.toContain("PDF preview");

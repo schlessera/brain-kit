@@ -5,7 +5,7 @@ Its [shared scope and versioning policy](../integration-contract.md) apply to ev
 
 ## Google commands (additive, 0.46.0, #4208)
 
-`brain google status`, `connect [address] [--credentials FILE]
+`brain google status [--catalog]`, `connect [address] [--credentials FILE]
 [--remote [--auth-url URL]] [--write]`, `disconnect [--yes]` and
 `gmail search|read|labels` return
 `{ ok: true, operation, data }` or
@@ -71,8 +71,46 @@ disconnect, policy }`:
 
 An identity different from `policy.account` reports `account_mismatch` and
 refuses reads before any request. `statement` explains the standalone shell
-boundary, or the unchecked host rules. Status never contacts Google or
-evaluates repository configuration.
+boundary, or the unchecked host rules. Status never evaluates repository
+configuration, and without `--catalog` it never contacts Google.
+
+<a id="google-status-catalog-additive-5604"></a>
+
+`status --catalog` (additive, #5604) also compares the live tool list of each
+Google MCP server the policy turns on with the tools brain-kit calls, and adds
+`catalog` to the data, keyed by server (`gmail`, and `calendar` when the
+policy turns it on); `{}` when the policy turns none on. Without the flag the
+data has no `catalog` key. Each server's entry is `{ state, reason, missing,
+incompatible, unlisted }`:
+
+- `state: "listed"`, `reason: null`: the list was read. `missing` names the
+  allowed tools it does not list, `incompatible` the allowed tools it lists
+  whose input schema no longer accepts what brain-kit sends (or that it lists
+  twice), and `unlisted` the tools it lists that brain-kit does not call
+  (every tool, on a server with none allowed yet). An operation that needs a
+  `missing` or `incompatible` tool answers `transport_incompatible` /
+  `catalog_mismatch`. Each list is sorted and holds tool names only, never
+  Google's descriptions or schemas.
+- `state: "failed"`: the list could not be read. `reason` is the transport's
+  reason code (`http_403`, `catalog_shape`, `revoked`, …) and the lists are
+  `null`.
+- `state: "not_checked"`: status reports the credential unavailable, so
+  nothing was sent. `reason` is status's own and the lists are `null`.
+
+The check lists the tools the way a call's discovery does
+(`checkGoogleMcpCatalog`, `packages/common/src/google/mcp/client.ts`): the same
+requests, pages and schema check, and no tool call, so it reads no mail and
+asks for no approval. Each access token it hands out comes from the
+inspection status itself runs, run again, locally, before each one
+(`inspection`, `createStandaloneGoogle`,
+`packages/core/src/lib/google/standalone.ts`): the token file first, then the
+kept revocation, the disconnect and the connection marker, so a restriction
+raised while the token is read stops it before any refresh. The token is
+only for the connection status judged available, its grant, account and
+connection time; another one since fails the server `connection_changed`.
+A catalog that fails never changes status's other fields or the
+exit code. A refresh Google refuses as revoked is kept beside the token file,
+as a read's would be, so later commands report `revoked`.
 
 `connect` runs Google's Desktop OAuth flow with PKCE (`S256`) and stores the
 token sealed with the selected key in the selected home (`connectGoogleOAuth`,
@@ -1854,10 +1892,24 @@ confirmed, or a modify that confirmed messages before a call Google refused,
 refuses `unavailable/recording_unavailable`, saying Gmail made the change (or
 part of it) and its undo record is missing, with `partial` for a modify that
 stopped and `draft_id` for a draft Google confirmed. When only the
-confirmation of a whole change fails and its row is still in the ledger, the
-row is kept `unknown`, never executable, with every message Google confirmed
-the modify changed, the last one included when its own record failed too
-(#5592), or the draft's id as `result: { id, verified: false }`. Any other
+confirmation of a whole change fails and its row is still `prepared` in the
+ledger, the row is kept `unknown`, never executable, with every message Google
+confirmed the modify changed, the last one included when its own record
+failed too (#5592), or the draft's id as `result: { id, verified: false }`. A
+settlement that commits and then fails only as the ledger closes is read back
+as the host reads its own (#5604): a confirmation read back confirmed with
+the write's own result (a draft's id and fingerprint, none for a modify)
+answers the write's success, and a stopped write's settlement read back as it
+was set answers the write's own refusal. Every other confirmation answers
+`recording_unavailable` as above, and a stopped write adds that its record
+could not be kept, but only a read-back that finds no row proves the record
+missing. A read-back that fails leaves the outcome unverified: the fallback
+changes only a row still `prepared`, so a row whose confirmation or
+settlement already committed keeps it, a confirmation staying `confirmed`
+with its undo, although the answer says its record could not be kept. A
+modify that stopped and whose narrowing
+fails is kept `unknown` with exactly what it changed and its own
+`unknown_message_ids`, never the prepared record's (#5604). Any other
 write keeps its own refusal, `outcome_unknown` and its
 reason included, with its `partial` or unverified `draft_id`; its message
 adds that its record could not be kept and says Gmail made part of the change

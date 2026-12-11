@@ -125,7 +125,17 @@ const PREVIEW = {
   ],
   unfinished: [],
   purges: ["google_home", "google_read_grants"],
-  unreachable: ["provider_copies", "backups", "exports", "note_history"],
+  unreachable: [
+    "provider_copies",
+    "backups",
+    "exports",
+    "note_history",
+    "activity_records",
+    "gmail_write_receipts",
+    "turn_journals",
+    "offline_devices",
+    "google_always_choices",
+  ],
 };
 const PROPOSAL = {
   turn_id: "settings-google-1",

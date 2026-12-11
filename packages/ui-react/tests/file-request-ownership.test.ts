@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { useFileStore } from "../src/stores/file-store";
+import { createBrainUiRoot } from "../src/root.js";
 const realFetch = globalThis.fetch;
 afterEach(() => {
   globalThis.fetch = realFetch;
@@ -20,6 +21,29 @@ function setup() {
 const content = (text: string) => Response.json({ path: "a.md", kind: "markdown", content: text });
 
 describe("file request ownership", () => {
+  test("an oversized text file keeps the modification time reported by the host", async () => {
+    const size = 26 * 1024 * 1024;
+    const mtime = Date.parse("2026-07-12T00:00:00Z");
+    const root = createBrainUiRoot({
+      storage: null,
+      request: async (url, init) => {
+        if (url.includes("/files/resolve")) return Response.json({ ancestors: [] });
+        if (url.includes("/files/tree")) return Response.json({ entries: [] });
+        if (init?.method === "HEAD")
+          return new Response(null, {
+            headers: { "Content-Type": "text/plain", "Content-Length": String(size) },
+          });
+        return Response.json({ error: "file_too_large", size, mtime }, { status: 413 });
+      },
+    });
+    try {
+      await root.stores.file.getState().openFile("penelopes-weaving.txt");
+      expect(root.stores.file.getState().currentContent?.mtime).toBe(mtime);
+    } finally {
+      root.dispose();
+    }
+  });
+
   test("A-B-A navigation ignores stale success and aborts superseded requests", async () => {
     const requests = setup();
     const first = useFileStore.getState().openFile("a.md");
