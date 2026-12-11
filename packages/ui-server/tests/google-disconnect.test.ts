@@ -1528,15 +1528,17 @@ describe("disconnect", () => {
     expect((await app.request("/api/google/disconnect")).status, "GOOGLE_PREVIEW_OWNER_ONLY").toBe(
       403,
     );
+    const notOwner = await post({ reviewed: ["voyage"], keep: [] });
     expect(
-      (await post({ reviewed: ["voyage"], keep: [] })).status,
+      [notOwner.status, notOwner.headers.get("cache-control")],
       "GOOGLE_CONFIRM_OWNER_ONLY",
-    ).toBe(403);
+    ).toEqual([403, "private, no-store"]);
     principal = null;
+    const signedOut = await app.request("/api/google/disconnect");
     expect(
-      (await app.request("/api/google/disconnect")).status,
+      [signedOut.status, signedOut.headers.get("cache-control")],
       "GOOGLE_PREVIEW_NEEDS_A_PRINCIPAL",
-    ).toBe(401);
+    ).toEqual([401, "private, no-store"]);
     principal = { id: f.owner };
     owner = true;
     const preview = await app.request("/api/google/disconnect");
@@ -1547,10 +1549,12 @@ describe("disconnect", () => {
     expect(await preview.json(), "GOOGLE_PREVIEW_LISTS_THE_CHAT").toMatchObject({
       chats: [{ sessionId: "voyage" }],
     });
+    // A body that is not JSON is refused before the owner check, and that answer is private too (#5604 item 52).
+    const unsupported = await post({ reviewed: ["voyage"], keep: [] }, "text/plain");
     expect(
-      (await post({ reviewed: ["voyage"], keep: [] }, "text/plain")).status,
-      "GOOGLE_CONFIRM_JSON_ONLY",
-    ).toBe(415);
+      [unsupported.status, unsupported.headers.get("cache-control")],
+      "GOOGLE_CONFIRM_JSON_ONLY_PRIVATE",
+    ).toEqual([415, "private, no-store"]);
     const invalid = await post({ reviewed: "voyage" });
     expect([invalid.status, (await invalid.json()).reason], "GOOGLE_CONFIRM_INVALID").toEqual([
       400,
@@ -2632,9 +2636,56 @@ describe("a line on its way when the purge begins (#5604 item 23, item 43)", () 
     expect(h.lines(), "LINE_PAST_BOUND_LINE_REFUSED").toBe(0);
   });
 
-  test("google disconnect: a line on its way holds the disconnect no longer than the fence's own drain bound, with no second wait for the line (#5604 item 43)", async () => {
-    // The call is held in its audit line until the end, so the fence waits its whole drain bound for it.
-    const bound = 1_500;
+  /**
+   * The drain bound's clock, which the test holds (#5604 item 44): every timer armed for exactly `bound` ms is counted
+   * and passes only on `pass`, and one armed after `pass` passes at once, so a second wait is counted, not waited out.
+   * Every other timer runs as it would. `restore` puts the global back as it was, its descriptor included.
+   */
+  function drainClock(bound: number) {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, "setTimeout")!,
+      original = globalThis.setTimeout;
+    const held = new Map<ReturnType<typeof setTimeout>, () => void>();
+    let armed = 0,
+      passing = false;
+    const controlled = (handler: unknown, delay?: number, ...args: unknown[]) => {
+      if (delay !== bound || typeof handler !== "function")
+        return original(handler as () => void, delay, ...args);
+      armed++;
+      const fire = () => (handler as (...params: unknown[]) => void)(...args);
+      if (passing) return original(fire, 0);
+      // Armed for the bound itself, which no run reaches: only `pass` or `restore` ends it.
+      const timer = original(fire, bound);
+      held.set(timer, fire);
+      return timer;
+    };
+    Object.defineProperty(globalThis, "setTimeout", {
+      configurable: true,
+      enumerable: descriptor.enumerable ?? true,
+      writable: true,
+      value: controlled,
+    });
+    return {
+      armed: () => armed,
+      pass() {
+        passing = true;
+        for (const [timer, fire] of [...held]) {
+          held.delete(timer);
+          clearTimeout(timer);
+          fire();
+        }
+      },
+      restore() {
+        Object.defineProperty(globalThis, "setTimeout", descriptor);
+        for (const timer of held.keys()) clearTimeout(timer);
+        held.clear();
+      },
+    };
+  }
+
+  test("google disconnect: a line on its way holds the disconnect for the fence's own drain bound only, with no second wait for the line (#5604 item 43, item 44)", async () => {
+    // The call is held in its audit line until the end, so the fence waits its whole drain bound for it. The bound is
+    // one no run reaches by itself: it passes when this test passes it, however fast or slow the machine is.
+    const bound = 600_000;
     const h = await heldLine(bound);
     h.state.holding = true;
     const answer = h.f.call("ithaca", "brain_google_gmail_search", {
@@ -2646,21 +2697,31 @@ describe("a line on its way when the purge begins (#5604 item 23, item 43)", () 
       await answer.catch(() => {});
     });
     await until(() => h.state.entered, "the held audit line");
-    // A product timing: the disconnect waits one drain bound for the calls it cancelled, and none more for their
-    // lines, which the store refuses whenever they land. Measured on the clock the bound runs on.
-    const started = performance.now();
-    const outcome = await h.f.disconnect.confirm(h.f.owner, {
-      reviewed: ["ithaca"],
-      keep: ["ithaca"],
-    });
-    const elapsed = performance.now() - started;
+    const clock = drainClock(bound);
+    cleanups.push(() => clock.restore());
+    let settled = false;
+    const confirming = h.f.disconnect
+      .confirm(h.f.owner, { reviewed: ["ithaca"], keep: ["ithaca"] })
+      .finally(() => {
+        settled = true;
+      });
+    await until(() => clock.armed() === 1, "the fence's drain bound");
+    // The cancelled call is still running in its line: the disconnect waits for it until the bound passes.
+    await Bun.sleep(50);
+    expect(settled, "ONE_BOUND_CONFIRM_HELD_UNTIL_THE_BOUND").toBe(false);
+    clock.pass();
+    // A watchdog, not a product timing: once the bound passed, the disconnect goes on with no other wait to pass.
+    const outcome = await Promise.race([
+      confirming,
+      Bun.sleep(watchdogMs(20_000)).then(() => "still waiting" as const),
+    ]);
     expect(outcome, "ONE_BOUND_CONFIRM_COMPLETE").toMatchObject({
       ok: true,
       result: { status: "complete" },
     });
-    expect(elapsed < 2 * bound, `DISCONNECT_WAITS_ONE_DRAIN_BOUND ${Math.round(elapsed)} ms`).toBe(
-      true,
-    );
+    // The product timing, on the clock the bound runs on: one drain bound for the calls it cancelled, and none more
+    // for their lines, which the store refuses whenever they land.
+    expect(clock.armed(), "DISCONNECT_WAITS_ONE_DRAIN_BOUND").toBe(1);
     expect([h.state.written, h.sweeps], "ONE_BOUND_LINE_STILL_HELD_SWEPT_ONCE").toEqual([0, [0]]);
   });
 
