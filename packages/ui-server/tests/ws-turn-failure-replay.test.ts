@@ -23,6 +23,7 @@ import {
 } from "./helpers/test-host";
 import type { WSContext } from "../src/ws/clients";
 import type { BackendBridge } from "@schlessera/brain-ui-sdk/server";
+import { FailureReplay } from "../src/ws/turn-failures";
 import { until } from "../../../tests/helpers/until";
 
 const TEST_DB = `/tmp/brain-ui-failure-replay-${process.pid}.db`;
@@ -143,7 +144,7 @@ function harness(id: "claude" | "pi") {
     emitLateFailure(next: TurnFailure) {
       lateFailure = next;
     },
-    keepTranscriptText(text: string) {
+    keepTranscriptText(text: string | undefined) {
       transcriptText = text;
     },
     holdEnd() {
@@ -356,6 +357,181 @@ for (const id of ["claude", "pi"] as const)
         status: 403,
         message: "The host refused this model request.",
       });
+    });
+
+    // #5612 item 86: a failure the live turn bound to its relay as the host's refusal keeps the runtime's other words in
+    // the transcript: a stop it reports as a lost connection, a refusal it rewords and names only by its request
+    // identifier, or a refusal whose cause the text does not keep. The host's record of the live classification,
+    // keyed to that answer, replays it as the live turn showed it, without touching provider history; with no record,
+    // replay reads the text alone.
+    const UNCONFIRMED =
+      "The host refused this model request. This chat holds Google results the owner has not confirmed this model provider may receive, so nothing was sent; confirm on Brain's warning in a typed conversation, or continue in a new chat. If a typed conversation shows no warning, the results may come from an account no confirmation can cover, so continue in a new chat.";
+    const STOPPED =
+      "The host refused this model request (the turn's network byte limit was reached).";
+    const hostBound: { case: string; text: string; live: TurnFailure; unrecorded: TurnFailure }[] =
+      [
+        {
+          case: "a refusal whose cause its text does not keep",
+          text:
+            id === "claude"
+              ? `Failed to authenticate. API Error: 403 Inference network admission refused (brain-refusal-${"4d".repeat(16)})`
+              : `403 Inference network admission refused (brain-refusal-${"4d".repeat(16)})`,
+          live: { errorClass: "host_refused", status: 403, message: UNCONFIRMED },
+          unrecorded: {
+            errorClass: "host_refused",
+            status: 403,
+            message: "The host refused this model request.",
+          },
+        },
+        ...(id === "claude"
+          ? [
+              {
+                case: "the relay's stop, reported as a lost connection",
+                text: "API Error: Connection to the API was lost (ECONNRESET). This is usually temporary \u2014 try again.",
+                live: { errorClass: "host_refused", message: STOPPED },
+                unrecorded: {
+                  errorClass: "unknown",
+                  message:
+                    "API Error: Connection to the API was lost (ECONNRESET). This is usually temporary \u2014 try again.",
+                },
+              },
+              {
+                case: "a refusal the runtime reworded and named by its request identifier",
+                text: "Your apiKeyHelper script is failing \u00b7 This usually means you need to re-authenticate with your provider \u00b7 Run /status to see the script's error output",
+                live: { errorClass: "host_refused", status: 403, message: UNCONFIRMED },
+                unrecorded: {
+                  errorClass: "unknown",
+                  message:
+                    "Your apiKeyHelper script is failing \u00b7 This usually means you need to re-authenticate with your provider \u00b7 Run /status to see the script's error output",
+                },
+              },
+            ]
+          : [
+              {
+                case: "the relay's stop, reported as a closed socket",
+                text: "The socket connection was closed unexpectedly. For more information, pass `verbose: true` in the second argument to fetch()",
+                live: { errorClass: "host_refused", message: STOPPED },
+                unrecorded: {
+                  errorClass: "unknown",
+                  message:
+                    "The socket connection was closed unexpectedly. For more information, pass `verbose: true` in the second argument to fetch()",
+                },
+              },
+            ]),
+      ];
+    for (const bound of hostBound)
+      test(`a failure the live turn bound to its relay replays as it showed it: ${bound.case}`, async () => {
+        const h = harness(id);
+        h.keepTranscriptText(bound.text);
+        await h.send(bound.live);
+        expect(
+          getDb().query("SELECT COUNT(*) AS n FROM turn_failures").get(),
+          `HOST_BOUND_FAILURE_RECORDED ${bound.case}`,
+        ).toEqual({ n: 1 });
+        expect(
+          (await h.replay()).at(-1)?.failure,
+          `HOST_BOUND_FAILURE_REPLAYS_AS_LIVE ${bound.case}`,
+        ).toEqual(bound.live);
+        getDb().exec("DELETE FROM turn_failures");
+        expect(
+          (await h.replay()).at(-1)?.failure,
+          `UNRECORDED_HOST_BOUND_FAILURE_REPLAYS_ITS_TEXT ${bound.case}`,
+        ).toEqual(bound.unrecorded);
+      });
+
+    test("a live host refusal never relabels a failure the transcript keeps in another class", async () => {
+      const h = harness(id);
+      const text =
+        id === "claude"
+          ? "Failed to authenticate. API Error: 401 The bearer token was not accepted."
+          : "401 The bearer token was not accepted.";
+      h.keepTranscriptText(text);
+      await h.send({ errorClass: "host_refused", message: STOPPED });
+      expect(
+        (await h.replay()).at(-1)?.failure,
+        "HOST_REFUSAL_NEVER_RELABELS_ANOTHER_CLASS",
+      ).toEqual({ errorClass: "authentication_failed", status: 401, message: text });
+    });
+
+    // #5612 item 86: a record that exists but cannot be read, or the session's records as a whole, may hold the live
+    // turn's provider classification, so replay never claims the host refused from the text alone; a later read that
+    // succeeds shows the record again.
+    test("a failure record that cannot be read replays no host refusal, and the record once it reads", async () => {
+      const h = harness(id);
+      const name = `brain-refusal-${"5b".repeat(16)}`;
+      const text =
+        id === "claude"
+          ? `Failed to authenticate. API Error: 401 Inference request refused (${name})`
+          : `401 Inference request refused (${name})`;
+      const live: TurnFailure = { errorClass: "authentication_failed", status: 401, message: text };
+      await h.send(live);
+      const unread: TurnFailure = {
+        errorClass: "unknown",
+        status: 401,
+        message: "The model call failed.",
+      };
+      const { failure_json: recorded } = getDb()
+        .query("SELECT failure_json FROM turn_failures")
+        .get() as { failure_json: string };
+      getDb().query("UPDATE turn_failures SET failure_json = ?").run("{not json");
+      expect(
+        (await h.replay()).at(-1)?.failure,
+        "MALFORMED_RECORD_REPLAYS_NO_HOST_REFUSAL",
+      ).toEqual(unread);
+      getDb().query("UPDATE turn_failures SET failure_json = ?").run('{"errorClass":42}');
+      expect((await h.replay()).at(-1)?.failure, "INVALID_RECORD_REPLAYS_NO_HOST_REFUSAL").toEqual(
+        unread,
+      );
+      getDb().query("UPDATE turn_failures SET failure_json = ?").run(recorded);
+      expect((await h.replay()).at(-1)?.failure, "REPAIRED_RECORD_REPLAYS_AS_LIVE").toEqual(live);
+      getDb().exec("ALTER TABLE turn_failures RENAME TO turn_failures_unreadable");
+      expect(
+        (await h.replay()).at(-1)?.failure,
+        "UNREADABLE_RECORDS_REPLAY_NO_HOST_REFUSAL",
+      ).toEqual(unread);
+      getDb().exec("ALTER TABLE turn_failures_unreadable RENAME TO turn_failures");
+      expect((await h.replay()).at(-1)?.failure, "READABLE_AGAIN_REPLAYS_AS_LIVE").toEqual(live);
+      // A failure the text does not read as the host's replays as the text says, record or none.
+      const other = "API Error: 400 The provider rejected this request.";
+      await h.send({ errorClass: "invalid_request", status: 400, message: other });
+      const before = (await h.replay()).at(-1)?.failure;
+      getDb().exec("DELETE FROM turn_failures");
+      const fromText = (await h.replay()).at(-1)?.failure;
+      expect(before, "RECORDED_OTHER_FAILURE_REPLAYS_AS_LIVE").toEqual({
+        errorClass: "invalid_request",
+        status: 400,
+        message: other,
+      });
+      await h.send({ errorClass: "invalid_request", status: 400, message: other });
+      getDb().query("UPDATE turn_failures SET failure_json = ?").run("{not json");
+      expect(
+        (await h.replay()).at(-1)?.failure,
+        "MALFORMED_RECORD_KEEPS_ANOTHER_FAILURES_TEXT",
+      ).toEqual(fromText);
+    });
+
+    // #5612 item 87: a record is joined only to the answer at its position in the transcript it was made for; an edit
+    // up to that answer detaches it.
+    test("a transcript edited where a failure was recorded replays that failure from its text alone", async () => {
+      const h = harness(id);
+      const name = `brain-refusal-${"2a".repeat(16)}`;
+      const text =
+        id === "claude"
+          ? `Failed to authenticate. API Error: 401 Inference request refused (${name})`
+          : `401 Inference request refused (${name})`;
+      await h.send({ errorClass: "authentication_failed", status: 401, message: text });
+      expect((await h.replay()).at(-1)?.failure?.errorClass, "RECORD_JOINED_BEFORE_THE_EDIT").toBe(
+        "authentication_failed",
+      );
+      if (id === "claude") h.raw[1].message.content[0].text = "An edited partial answer.";
+      else h.raw[1].content[0].text = "An edited partial answer.";
+      expect((await h.replay()).at(-1)?.failure, "RECORD_DETACHED_BY_AN_EDITED_TRANSCRIPT").toEqual(
+        {
+          errorClass: "host_refused",
+          status: 401,
+          message: "The host refused this model request.",
+        },
+      );
     });
 
     test("recorded metadata is durable across a new host and database connection", async () => {
@@ -617,3 +793,54 @@ for (const id of ["claude", "pi"] as const)
       }
     });
   });
+
+// #5612 item 87: a failure record's write that is not stored, whether its result says so at once or later, or that
+// fails, leaves the turn's replay unconfirmed; only a stored write confirms it.
+describe("a failure record's write", () => {
+  const failure: TurnFailure = { errorClass: "server_error", message: "The model call failed." };
+  const outcomes = {
+    stored: () => true,
+    "not stored": () => false,
+    "not stored, later": () => Promise.resolve(false),
+    "failed, later": () => Promise.reject(new Error("The catalog could not write.")),
+  } as const;
+  for (const [outcome, write] of Object.entries(outcomes))
+    test(`${outcome}: the turn's replay is confirmed only when the record is stored`, async () => {
+      let reads = 0;
+      const written: TurnFailure[] = [];
+      const replay = new FailureReplay(
+        {
+          recordTurnFailure(
+            _sessionId: string,
+            _backendId: string,
+            record: { failure: TurnFailure },
+          ) {
+            written.push(record.failure);
+            return write();
+          },
+        } as unknown as ConstructorParameters<typeof FailureReplay>[0],
+        { emit() {} } as unknown as ConstructorParameters<typeof FailureReplay>[1],
+      );
+      const backend = {
+        id: "claude",
+        async getHistory() {
+          return ++reads === 1
+            ? []
+            : ([
+                { role: "user", content: "Odysseus counts the ships.", toolCalls: [] },
+                { role: "assistant", content: "", toolCalls: [], failure },
+              ] as SessionHistoryMessage[]);
+        },
+      } as unknown as Parameters<FailureReplay["begin"]>[0];
+      const turn = await replay.begin(backend, "s1", "t1", new AbortController().signal);
+      turn.observe("s1", failure);
+      let confirmed = 0;
+      const now = await turn.finish("s1", () => confirmed++);
+      await replay.wait("s1");
+      await Bun.sleep(0);
+      expect(written, `FAILURE_RECORD_WRITTEN ${outcome}`).toEqual([failure]);
+      expect({ now, confirmed }, `FAILURE_RECORD_CONFIRMED_ONLY_WHEN_STORED ${outcome}`).toEqual(
+        outcome === "stored" ? { now: true, confirmed: 1 } : { now: false, confirmed: 0 },
+      );
+    });
+});

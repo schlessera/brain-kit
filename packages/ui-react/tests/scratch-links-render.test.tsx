@@ -166,6 +166,22 @@ describe("actual chat markdown and plain-text linkification", () => {
     });
   }
 
+  test("a wikilink named like an object's own property is an unresolved name, not a crash", () => {
+    const markup = renderToStaticMarkup(
+      <BrainUiProvider root={root}>
+        <BrainMarkdown
+          content="See [[constructor]], [[toString]] and [[hasOwnProperty]]."
+          fileLinks
+        />
+      </BrainUiProvider>,
+    );
+    const doc = new parser().parseFromString(markup, "text/html");
+    expect(doc.querySelector("a")).toBeNull();
+    expect(
+      [...doc.querySelectorAll(".brain-wiki-link--unresolved")].map((node) => node.textContent),
+    ).toEqual(["constructor", "toString", "hasOwnProperty"]);
+  });
+
   test("the plain-text helper uses the same preserved scratch target", () => {
     const markup = renderToStaticMarkup(
       <BrainUiProvider root={root}>{linkifyPaths(scratch)}</BrainUiProvider>,

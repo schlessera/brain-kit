@@ -207,7 +207,10 @@ function resolveWikilinkTarget(raw: string, slugMap: Record<string, string>): st
     if (noAnchor.endsWith("/")) return null;
     return /\.[a-z0-9]{1,8}$/i.test(noAnchor) ? noAnchor : `${noAnchor}.md`;
   }
-  return slugMap[noAnchor.toLowerCase()] ?? null;
+  // Only the map's own entries name a note: `[[constructor]]` is not one.
+  const slug = noAnchor.toLowerCase();
+  const path = Object.hasOwn(slugMap, slug) ? slugMap[slug] : undefined;
+  return typeof path === "string" ? path : null;
 }
 
 /** Click target for `[[slug]]` / `[[slug|Label]]`. */
@@ -220,7 +223,10 @@ export function WikiLink({ target, label }: { target: string; label?: string }) 
 
   const resolved = resolveWikilinkTarget(target, slugMap);
   const display = label ?? target;
+  // A wikilink into scratch can outlive its file as a bare path can (#1657).
+  const expired = useScratchExpired(resolved ?? undefined);
 
+  if (expired && resolved) return <ExpiredFileLink path={resolved}>{display}</ExpiredFileLink>;
   if (!resolved) {
     return (
       <span
