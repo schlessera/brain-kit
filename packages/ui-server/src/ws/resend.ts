@@ -1,6 +1,11 @@
+import {
+  googleWithheldCardMarks,
+  type GoogleWithheldCardMarks,
+} from "../activity/google-call-marks.js";
 import { approvalRequestFrame, withTurnScope } from "./frames.js";
 import type { WSContext } from "./clients.js";
 import type { WsHost } from "./host.js";
+import { failureClass } from "./session-run/outcome.js";
 
 /**
  * Re-send every pending approval and ask-user card to a client that just
@@ -27,15 +32,27 @@ export function resendPendingInteractive(host: WsHost, ws: WSContext): void {
  * client still draws takes it, and for every session once a connection's
  * `client_hello` declares host outcomes (the re-announcement as a socket opens
  * comes before it). Only a marked outcome is replayed, and only to a
- * connection that asked for host outcomes; an outcome evicted from the record
- * is not, as a late reply to it learns `unknown`. A display frame only: nothing
- * of it enters a chat's history.
+ * connection that asked for host outcomes. A display frame only: nothing of it
+ * enters a chat's history.
+ *
+ * With `sessionId` (a `session_resume`), the chat's `google_call` audit lines
+ * are read too (#5604 item 67): each withheld card answer whose entry names its
+ * card is replayed once more, so a mark the host's memory lost to a restart or
+ * an eviction still reaches a card a tab kept open. The memory's outcome goes
+ * first and a card is replayed once, whichever holds it; one the audit alone
+ * holds carries what its line holds (the card, the turn, the reason). Only the
+ * resumed chat's lines are read, never every chat's. A line that cannot be
+ * read is skipped, and lines that cannot be read at all leave the memory's
+ * replay as it was: either is reported once per resume at WARN, and the resume
+ * goes on.
  */
 export function resendWithheldResolutions(host: WsHost, ws: WSContext, sessionId?: string): void {
   if (!host.clients.declares(ws, "toolResolution")) return;
+  const replayed = new Set<string>();
   for (const [toolUseId, record] of host.coordinator.resolvedApprovals) {
     if (record.outcome !== "granted" || !record.withheld) continue;
     if (sessionId !== undefined && record.sessionId !== sessionId) continue;
+    replayed.add(toolUseId);
     host.sendMessage(ws, {
       type: "tool_resolution",
       toolUseId,
@@ -49,6 +66,37 @@ export function resendWithheldResolutions(host: WsHost, ws: WSContext, sessionId
       withheld: { reason: record.withheld.reason },
     });
   }
+  const db = host.activity?.governanceDb;
+  if (sessionId === undefined || !db) return;
+  let audited: GoogleWithheldCardMarks;
+  try {
+    audited = googleWithheldCardMarks(db, sessionId);
+  } catch (error) {
+    unreadMarks(host, sessionId, failureClass(error) ?? "unknown");
+    return;
+  }
+  for (const mark of audited.marks) {
+    if (replayed.has(mark.toolUseId)) continue;
+    replayed.add(mark.toolUseId);
+    host.sendMessage(ws, {
+      type: "tool_resolution",
+      toolUseId: mark.toolUseId,
+      outcome: "granted",
+      sessionId,
+      ...(mark.turnId ? { turnId: mark.turnId } : {}),
+      withheld: { reason: mark.reason },
+    });
+  }
+  if (audited.unreadable > 0) unreadMarks(host, sessionId, "unreadable_line");
+}
+
+/** A chat's withheld card marks that could not all be read back from its audit (#5604 item 67): one WARN, no text. */
+function unreadMarks(host: WsHost, sessionId: string, errorClass: string): void {
+  host.log.emit({
+    severityText: "WARN",
+    body: "Google read card marks not all read from the chat's audit; replayed what the host holds",
+    attributes: { "session.id": sessionId, "error.class": errorClass },
+  });
 }
 
 /**

@@ -113,6 +113,59 @@ test("test cleanup restores a spy registered before a fixture whose cleanup fail
     "CLEANUP_REPORTS_THE_FAILED_CLEANUP",
   ).toEqual([failure]);
 });
+/**
+ * Closes a fixture's app, then its native broker, then the native fixture, each even when an earlier one throws, and
+ * rethrows the first failure (#5604 item 70): an app that fails to close never leaves the broker's socket behind.
+ */
+async function closeHost(host: {
+  app: { close(): Promise<void> };
+  broker: { close(): void };
+  native: { close(): Promise<void> };
+}) {
+  let first: { error: unknown } | undefined;
+  for (const close of [
+    () => host.app.close(),
+    () => host.broker.close(),
+    () => host.native.close(),
+  ])
+    try {
+      await close();
+    } catch (error) {
+      first ??= { error };
+    }
+  if (first) throw first.error;
+}
+
+test("a fixture's compound cleanup closes the broker and the native fixture after its app fails to close, and rethrows that failure (#5604 item 70)", async () => {
+  const closed: string[] = [];
+  const failure = new Error("The app at Ithaca did not close.");
+  const outcome = await closeHost({
+    app: {
+      close: async () => {
+        closed.push("app");
+        throw failure;
+      },
+    },
+    broker: {
+      close: () => {
+        closed.push("broker");
+        throw new Error("The broker's socket did not close.");
+      },
+    },
+    native: {
+      close: async () => {
+        closed.push("native");
+      },
+    },
+  }).then(
+    () => null,
+    (error: unknown) => error,
+  );
+  expect([closed, outcome], "COMPOUND_CLEANUP_RUNS_EVERY_STEP_RETHROWS_THE_FIRST").toEqual([
+    ["app", "broker", "native"],
+    failure,
+  ]);
+});
 type App = Awaited<ReturnType<typeof createApp>>;
 interface Options {
   concrete?: boolean;
@@ -285,11 +338,7 @@ async function hosted(backendId: "pi" | "claude", options: Options = {}) {
           },
         },
   });
-  cleanups.push(async () => {
-    await app.close();
-    broker.close();
-    await native.close();
-  });
+  cleanups.push(() => closeHost({ app, broker, native }));
   options.prepare?.(app);
   const owner = seedServingDb(app.db, (seeding) =>
     createPrincipal(seeding, {
@@ -841,6 +890,15 @@ for (const backend of ["claude", "pi"] as const)
       f.app.db.query("SELECT COUNT(*) n FROM google_send_locks").get(),
       "WS_SEND_LOCK_RELEASED",
     ).toEqual({ n: 0 });
+    // The turn's safety collection names this host, as its lease does (#5604 item 65).
+    const leases = f.app.db.query("SELECT host_epoch FROM google_host_leases").all();
+    expect(leases, "WS_HOST_HOLDS_ITS_LEASE").toEqual([{ host_epoch: expect.any(String) }]);
+    expect(
+      f.app.db
+        .query("SELECT DISTINCT host_epoch FROM safety_collections WHERE session_id=?")
+        .all(SESSION),
+      "WS_TURN_COLLECTION_NAMES_THIS_HOST",
+    ).toEqual(leases);
   }, 60_000);
 
 test("google WebSocket send: the same draft sent twice in one turn goes once, and its edited approval sends nothing", async () => {

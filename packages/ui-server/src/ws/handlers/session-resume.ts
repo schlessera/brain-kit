@@ -81,7 +81,8 @@ export const handleSessionResume: ClientMessageHandler<"session_resume"> = async
         // after all chunks, then the whole waiting follow-up queue.
         resendPendingApprovals(host, ws, msg.sessionId);
         resendPendingAsks(host, ws, msg.sessionId);
-        // A read card's withheld mark this tab may have missed, or never saw before a reload (#5604 item 56).
+        // A read card's withheld mark this tab may have missed, or never saw before a reload (#5604 item 56), from the
+        // host's memory and this chat's audit lines, which keep it past a restart or an eviction (#5604 item 67).
         resendWithheldResolutions(host, ws, msg.sessionId);
         if (connection.capabilities?.[FOLLOW_UP_QUEUE_CAPABILITY] === true) {
           host.sendMessage(ws, host.followUpQueueFrame(msg.sessionId));
