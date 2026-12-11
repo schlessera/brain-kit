@@ -50,6 +50,12 @@ export interface TurnContext {
    * inference runs on the host relay has one.
    */
   webModel?: import("@schlessera/brain-ui-sdk/tool-contracts").WebModelAccess;
+  /**
+   * What the turn's host inference relay refused (#5612 item 25), which its
+   * failure says why from. Only a turn whose inference runs on the host relay
+   * has one.
+   */
+  relayRefusal?: () => import("./turn-failure.js").RelayRefusal | undefined;
 }
 
 export function createTurnContext(): TurnContext {

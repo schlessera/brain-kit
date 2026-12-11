@@ -181,9 +181,11 @@ export async function teardownTurn(run: TurnRun, outcome: TurnOutcome): Promise<
       prepareClientTurnReceipt(host, run.turnId, current.principalId, lifecycle.settled);
     clearTimeout(timeoutHandle);
     teardownRecorder(turn);
+    const workReason = outcome.workReason ?? outcome.reason;
     work?.settle(outcome.work, {
       sessionId: turn.sessionId,
-      ...(outcome.reason ? { reason: outcome.reason } : {}),
+      ...(workReason ? { reason: workReason } : {}),
+      ...(work && recorder?.holdsGoogleData() ? { googleChat: true } : {}),
     });
     teardownWork(turn);
     releaseActive(slot);

@@ -204,6 +204,7 @@ export async function openPiWorkerSession(
   const { agentDir, agentFiles, envelope, hostInference, reservation, admissionObservation } =
     admission;
   if (admission.webModel) turnContext.webModel = admission.webModel;
+  if (admission.relayRefusals) turnContext.relayRefusal = admission.relayRefusals.refusal;
   const { workerSandbox, workerLock, workerSignal, toolExecution } = admission.hostEnv;
   const { child, sandbox, sandboxNote, turnTemp } = await launchPiWorker({
     backend,

@@ -20,6 +20,7 @@ import { queuedBytes, queuedFollowUpBytes } from "./turns.js";
 import type { WsHost } from "./host.js";
 import { MAX_SESSION_QUEUE, QUEUE_MAX_BYTES, QUEUE_WARN_BYTES } from "./limits.js";
 import { emitTurnError } from "./bridge.js";
+import { chatHoldsGoogleData } from "./bridge-capabilities/turn-error.js";
 import { resolveTurnTarget } from "./routing.js";
 import {
   beginSlotStart,
@@ -594,7 +595,12 @@ export async function handleChatMessage(
             }
           }
           const message = failure instanceof Error ? failure.message : String(failure);
-          host.reportTurnFailed("FOLLOWUP_FAILED", runningTurn, message);
+          // The backend's refusal can repeat what the model read: in a chat that holds Google data, as the turn's
+          // recorder knows it, the log keeps the code alone (#5612 item 28, review F4). The client is still told.
+          const googleChat = runningTurn.recorder
+            ? runningTurn.recorder.holdsGoogleData()
+            : chatHoldsGoogleData(host, sessionId);
+          host.reportTurnFailed("FOLLOWUP_FAILED", runningTurn, googleChat ? undefined : message);
           host.sendToClients(
             withTurnScope({ type: "error", code: "FOLLOWUP_FAILED", message }, runningTurn),
           );

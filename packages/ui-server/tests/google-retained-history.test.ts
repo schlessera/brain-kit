@@ -1086,6 +1086,15 @@ test("a turn no relay carries is refused before it starts when its chat holds Go
     errors.some((message) => message.includes("holds Google results")),
     "RETAINED_UNRELAYED_SAYS_WHY",
   ).toBe(true);
+  // #5612 item 31: the client is told why in the reviewed sentence every such refusal shares (the host could not name
+  // this turn's provider), never the refusal's raw reason code.
+  expect(errors, "RETAINED_UNRELAYED_SHARED_SENTENCE").toEqual([
+    "This chat holds Google results, and the host could not tell which model provider this request would reach, so nothing was sent; try again, or continue in a new chat.",
+  ]);
+  expect(
+    errors.filter((message) => /training_|inference_admission/.test(message)),
+    "RETAINED_UNRELAYED_NO_REASON_CODE",
+  ).toEqual([]);
   // A chat that holds none starts as before.
   await runSession(host, { authorization, text: "Plan the crossing.", attachments: [] });
   expect(started, "RETAINED_UNMARKED_TURN_STARTS").toEqual([undefined]);
