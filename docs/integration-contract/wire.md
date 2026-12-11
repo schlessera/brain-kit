@@ -3830,8 +3830,8 @@ sent nothing, #5521;
 is sent), `cancelled` (`policy_denied`; the turn ended before a request left,
 the transport's own cancellation of a write request still waiting for its
 catalog, write slot or token included, #5521; nothing was sent, a single-call
-write withdraws its inverse, and a modify or trash lists that message
-unchanged; a cancellation once a request may have left stays
+write withdraws its inverse, and a modify or trash lists the message whose
+request was cancelled unchanged; a cancellation once a request may have left stays
 `outcome_unknown/cancelled`, as does a write a disconnect cancels once a
 request of it may have left, #5756), `card_schema` (`draft_not_displayable`; a prepared change the card
 schema cannot represent, #4213), `transport_unavailable` (`unavailable`; a
@@ -3840,7 +3840,9 @@ host without a Google transport for writes, #4213), `card_too_large`
 and is never shown, so an approval frame is never shrunk in transit), and
 `recording_unavailable` or `state_unavailable` (`unavailable`). A timeout or
 ambiguous failure after dispatch is `outcome_unknown`: the write may have
-happened; the host never retries it. Each write request the host admits
+happened; the host never retries it. A draft create or update Google refuses
+outright, a 403 (`forbidden/http_403`) or a 401 (`unavailable`), cannot have
+happened: it keeps that refusal and withdraws its inverse (#5604). Each write request the host admits
 leaves once, and when Google asks to confirm it, one answer follows; the
 transport never sends a write request again, whatever follows it, a 401 or
 403 included (#4657). A send's own refusal reasons are
@@ -3860,7 +3862,10 @@ Card-less writes additionally re-evaluate admission and routing as recipient
 `google` under the account write lock. The decision and any inverse commit
 before dispatch; unrecorded decisions authorize nothing. A refusal after that
 commit but before dispatch adds a refused receipt for the same `callId` and
-withdraws the prepared inverse, which nothing can need. Audit receipts retain
+withdraws the prepared inverse, which nothing can need. Once the disconnect
+fence takes a call, whatever ended its turn first, nothing more of it is
+recorded: no receipt, refusal included, and no inverse mark or confirmation
+(#5604). A withdrawal only deletes, so it still runs. Audit receipts retain
 metadata only. Card-owned send locks end with the card and are cleared at host
 startup. A failed startup cleanup restricts only Google writes and retries
 with bounded backoff; reads and chats remain available.
@@ -4325,9 +4330,10 @@ synchronously at its final admission, immediately before the request; a
 failure before it (a token refresh that fails, the turn ending) reserves
 nothing and sends nothing.
 
-**Attempts (#4657).** One approved card makes exactly one `send_message`
-request. When Google asks to confirm it, the host sends at most one answer to
-that request, and nothing after a confirmation asked again. Nothing sends it
+**Attempts (#4657).** One approved card makes at most one initial
+`send_message` request and, when Google asks to confirm it, at most one answer
+to that request, and nothing after a confirmation asked again (#5604). A token
+or admission failure before the request leaves makes none. Nothing sends it
 again: not the engine, which admits one dispatch per send and refuses a
 second as `policy_denied/already_dispatched`, and not the transport, which
 never repeats a write request, whatever follows it (a timeout, a lost

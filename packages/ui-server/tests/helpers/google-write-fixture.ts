@@ -1,3 +1,4 @@
+import { spyOn } from "bun:test";
 import { resolveGovernancePolicy } from "@schlessera/brain-common/internal/governance-policy";
 import type { GoogleMailApproval, GoogleToolCall } from "@schlessera/brain-ui-sdk/tool-contracts";
 import type { AdmissionSafetySnapshot } from "@schlessera/brain-ui-sdk/server";
@@ -127,6 +128,34 @@ export function googleSendPrepared(
         ok: true,
         result: { draft_id: draftId, message_id: "19a0c3d2e4f50601", thread_id: null },
       };
+    },
+  };
+}
+
+/**
+ * The write engine's cleanup retries (`retryCleanup`, `packages/ui-server/src/google/write-engine.ts`): registered
+ * on their production timer, then run by the test when it chooses instead of by the clock, each awaited to its end.
+ * `dispose` receives the restore of the timer it replaces.
+ */
+export function engineRetries(dispose: (restore: () => void) => void) {
+  const native = globalThis.setTimeout;
+  const registered: Array<() => unknown> = [];
+  const timers = spyOn(globalThis, "setTimeout").mockImplementation(((
+    callback: (...args: unknown[]) => unknown,
+    ms?: number,
+    ...args: unknown[]
+  ) => {
+    if (ms === 1_000 && new Error().stack?.includes("/src/google/write-engine.ts")) {
+      registered.push(() => callback(...args));
+      return native(() => {}, ms);
+    }
+    return native(callback, ms, ...args);
+  }) as typeof setTimeout);
+  dispose(() => timers.mockRestore());
+  return {
+    pending: () => registered.length,
+    run: async () => {
+      for (const retry of registered.splice(0)) await retry();
     },
   };
 }

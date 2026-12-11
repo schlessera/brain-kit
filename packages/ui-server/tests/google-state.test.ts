@@ -658,3 +658,51 @@ test("host start keeps why and when it set an unreadable row aside beside the ro
   ).toEqual({ settled: 0, unreadable: [] });
   expect(causes(), "SET_ASIDE_CAUSE_KEPT").toEqual(stored);
 });
+
+test("google inverse read-back reads a confirmed record as confirmed only with this write's own result, otherwise unknown (#5604 B item 5)", async () => {
+  const { state, event, inverse } = fixture();
+  const own = { id: "r123", fingerprint: "a".repeat(64) };
+  expect(await state.inverseState("ithaca", "inverse", own), "STATE_READ_BACK_MISSING").toBeNull();
+  await state.commitGoogleDecision(event, inverse);
+  expect(await state.inverseState("ithaca", "inverse", own), "STATE_READ_BACK_PREPARED").toBe(
+    "prepared",
+  );
+  await state.confirmInverse("ithaca", "inverse", own);
+  expect(await state.inverseState("ithaca", "inverse", own), "STATE_READ_BACK_OWN_RESULT").toBe(
+    "confirmed",
+  );
+  // A fingerprint or an id that is not this write's is no match: never read as confirmed.
+  for (const [name, other] of [
+    ["fingerprint", { ...own, fingerprint: "b".repeat(64) }],
+    ["id", { ...own, id: "r456" }],
+    ["no result", undefined],
+  ] as const)
+    expect(
+      await state.inverseState("ithaca", "inverse", other),
+      `STATE_READ_BACK_MISMATCH_UNKNOWN ${name}`,
+    ).toBe("unknown");
+  await state.markInverseUnknown("ithaca", "inverse");
+  expect(await state.inverseState("ithaca", "inverse", own), "STATE_READ_BACK_UNKNOWN").toBe(
+    "unknown",
+  );
+});
+
+test("google inverse read-back of a confirmed modify matches only a write that carries no draft result (#5604 B item 5)", async () => {
+  const { state, event, inverse } = fixture();
+  const modify = {
+    ...inverse,
+    operation: "gmail.modify" as const,
+    inverse: { kind: "gmail.modify", changes: [] },
+    snapshot: null,
+  };
+  await state.commitGoogleDecision(
+    { ...event, payload: { ...event.payload, operation: "gmail.modify" } },
+    modify,
+  );
+  await state.confirmInverse("ithaca", "inverse");
+  expect(await state.inverseState("ithaca", "inverse"), "STATE_READ_BACK_MODIFY").toBe("confirmed");
+  expect(
+    await state.inverseState("ithaca", "inverse", { id: "r123", fingerprint: "a".repeat(64) }),
+    "STATE_READ_BACK_MODIFY_WITH_RESULT_UNKNOWN",
+  ).toBe("unknown");
+});
