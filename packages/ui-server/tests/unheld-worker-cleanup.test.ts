@@ -9,12 +9,14 @@
  *
  * The launcher is replaced at its seam by one whose refusal brings a close
  * shaped like the launcher's: refused once, then confirmed, and only then
- * releasing the live view's hold and the launch's startup view. The
+ * releasing the live view's hold and the launch's startup view. The same
+ * sites then run the real launcher at its identity seam, so the launcher's
+ * own hold and release order is what they observe (#5612 item 82). The
  * reconciler's retries run by hand.
  */
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
 import * as internal from "@schlessera/brain-host-runtime/internal";
 import type { WorkerLaunch, WorkerStartupView } from "@schlessera/brain-host-runtime/internal";
@@ -22,7 +24,10 @@ import { WorkerIdentityCleanupError } from "../../host-runtime/src/server/worker
 import {
   holdLiveViewBarriers,
   liveViewBarrierLapsed,
+  registerWorkerPrivateHomes,
 } from "../../host-runtime/src/server/worker-private-homes";
+import { identitySeam } from "../../host-runtime/tests/helpers/identity-seam";
+import { until } from "../../../tests/helpers/until";
 import { buildPrivateIndex } from "../src/brain/private-index";
 import { createTurnDataTree } from "../src/brain/turn-data-tree";
 
@@ -93,7 +98,8 @@ function fixture() {
     held: () => liveViewBarrierLapsed(HOME, NOTHING_CREDITED),
     retry: async () => {
       for (const run of retries.splice(0)) run();
-      await Bun.sleep(0);
+      // A retry has settled once the reconciler schedules the next one or lets its entry go.
+      await until(() => retries.length > 0 || reconciler.held === 0, "the reconciler's retry");
     },
   };
 }
@@ -249,6 +255,115 @@ for (const at of ["launch", "exit"] as const) {
     expect(seen.confirmed, "TURN_TREE_CONFIRMED_RETRY_RELEASES_VIEW_AND_HOLD").toEqual(RELEASED);
     expect(f.notices(), "TURN_TREE_CLEANUP_NOTICES_REACH_THE_HOST_RECORDER").toEqual(
       recorded("turn_data_tree", "capture planning on the turn's tree"),
+    );
+  });
+}
+
+/**
+ * The real launcher at its identity seam (#5612 item 82, part G1's review
+ * Q6, T10), for a launch that relies on a configured home's barrier: the
+ * brain's directory keeps the separate identity out of the home beside it,
+ * so the launch lays no mask over the home and holds what it relies on. Its
+ * supervisor refuses the setup (`launch`) or reports the worker's exit
+ * (`exit`), and refuses the broker's close until `confirm()`.
+ */
+function realLauncher(f: ReturnType<typeof fixture>, at: "launch" | "exit") {
+  const root = dirname(f.brain),
+    harbour = join(f.brain, ".ithaca-harbour"),
+    home = join(harbour, "penelope-google-home");
+  mkdirSync(harbour, { mode: 0o700 });
+  mkdirSync(home, { mode: 0o700 });
+  // The private index build's own directories: its index outside the brain, the brain's index inside.
+  mkdirSync(join(root, "index"));
+  mkdirSync(join(f.brain, ".brain-index"));
+  cleanups.push(
+    registerWorkerPrivateHomes(f.brain, {
+      homes: [{ path: home, name: "the Google home BRAIN_UI_GOOGLE_HOME names" }],
+    }),
+  );
+  const seam = identitySeam(root, () => ({ exited: true, code: 0 }), {
+    replies: { close: { ok: false } },
+    closeOutput: true,
+    ...(at === "launch" ? { refuseSetup: true } : {}),
+  });
+  cleanups.push(() => seam.restore());
+  return {
+    /** Whether the launch's live view still holds what it relied on to keep the identity from the home. */
+    held: () => liveViewBarrierLapsed(home, NOTHING_CREDITED),
+    confirm: () => seam.answer(),
+  };
+}
+
+/** What a site keeps through a refused retry of the real launcher's close, and what the confirming retry releases. */
+async function observeRealRetries(
+  f: ReturnType<typeof fixture>,
+  launcher: ReturnType<typeof realLauncher>,
+) {
+  const seen = () => ({
+    handed: f.reconciler.held,
+    held: launcher.held(),
+    references: f.references(),
+  });
+  const refused = seen();
+  await f.retry();
+  const retriedOnce = seen();
+  await launcher.confirm();
+  await f.retry();
+  return { refused, retriedOnce, confirmed: seen() };
+}
+
+const REAL_KEPT = { handed: 1, held: true, references: 1 };
+const REAL_RELEASED = { handed: 0, held: false, references: 0 };
+
+for (const at of ["launch", "exit"] as const) {
+  test(`a private index build through the real launcher keeps its view and its live view's hold through an unconfirmed ${at} until the retry that confirms the close (#5612 item 82)`, async () => {
+    const f = fixture();
+    const launcher = realLauncher(f, at);
+    const outcome = await buildPrivateIndex({
+      brainPath: f.brain,
+      startupView: f.view,
+      folders: [],
+      index: join(f.brain, "..", "index"),
+      maskPaths: [],
+      signal: new AbortController().signal,
+      command: ["/bin/true"],
+    }).then(
+      (answer) => ({ unconfirmed: !answer.ok && answer.detail.includes("cleanup_unconfirmed") }),
+      (error: unknown) => ({ unconfirmed: internal.workerCleanupUnconfirmed(error) }),
+    );
+    expect(outcome, "REAL_PRIVATE_INDEX_REFUSAL_CONTROL").toEqual({ unconfirmed: true });
+    const seen = await observeRealRetries(f, launcher);
+    expect(seen.refused, "REAL_PRIVATE_INDEX_UNCONFIRMED_END_KEEPS_VIEW_AND_HOLD").toEqual(
+      REAL_KEPT,
+    );
+    expect(seen.retriedOnce, "REAL_PRIVATE_INDEX_REFUSED_RETRY_KEEPS_VIEW_AND_HOLD").toEqual(
+      REAL_KEPT,
+    );
+    expect(seen.confirmed, "REAL_PRIVATE_INDEX_CONFIRMED_RETRY_RELEASES_VIEW_AND_HOLD").toEqual(
+      REAL_RELEASED,
+    );
+  });
+
+  test(`a turn data tree's run through the real launcher keeps its view and its live view's hold through an unconfirmed ${at} until the retry that confirms the close (#5612 item 82)`, async () => {
+    const f = fixture();
+    const tree = await createTurnDataTree({
+      brainPath: f.brain,
+      view: f.view,
+      maskPaths: [],
+      mount: true,
+    });
+    cleanups.push(() => tree.close());
+    const launcher = realLauncher(f, at);
+    const outcome = await tree.planAdd({ title: "Ithaca" }, new AbortController().signal).then(
+      () => ({ unconfirmed: false }),
+      (error: unknown) => ({ unconfirmed: internal.workerCleanupUnconfirmed(error) }),
+    );
+    expect(outcome, "REAL_TURN_TREE_REFUSAL_CONTROL").toEqual({ unconfirmed: true });
+    const seen = await observeRealRetries(f, launcher);
+    expect(seen.refused, "REAL_TURN_TREE_UNCONFIRMED_END_KEEPS_VIEW_AND_HOLD").toEqual(REAL_KEPT);
+    expect(seen.retriedOnce, "REAL_TURN_TREE_REFUSED_RETRY_KEEPS_VIEW_AND_HOLD").toEqual(REAL_KEPT);
+    expect(seen.confirmed, "REAL_TURN_TREE_CONFIRMED_RETRY_RELEASES_VIEW_AND_HOLD").toEqual(
+      REAL_RELEASED,
     );
   });
 }

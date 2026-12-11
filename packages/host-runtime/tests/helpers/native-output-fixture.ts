@@ -9,6 +9,13 @@ export async function nativeOutputFixture(
   root: string,
   brain: string,
   extraChanges: NativeStageChange[] = [],
+  /**
+   * `attested`: the manager also attests the stage, as it does for a host
+   * with a separate worker identity, and answers the worker-identity stage
+   * reads with an empty stage. The output's native maintenance owner is then
+   * protected, as a separate-identity host's is.
+   */
+  options: { attested?: boolean } = {},
 ) {
   const actualStat = fs.statfsSync,
     stat = spyOn(fs, "statfsSync").mockImplementation(((...args: any[]) => {
@@ -91,21 +98,47 @@ export async function nativeOutputFixture(
       fs.rmSync(join(root, ".brain-native/stages", id), { recursive: true, force: true });
       return { id, state: "deleted" as const };
     },
+    ...(options.attested
+      ? {
+          async attestStage() {
+            const fd = fs.openSync("/dev/null", "r");
+            return { fd, close: () => fs.closeSync(fd) };
+          },
+          async statStage() {
+            return null;
+          },
+          async listStage() {
+            return [];
+          },
+        }
+      : {}),
   };
 
-  const view = await prepareNativeWorkerStartupView(brain, manager);
-  const output = await prepareNativeWorkerOutput(brain, {
-    startupView: view,
-    areas: [".git", ".brain-index", "registry.md", ".brain/scratch"],
-  });
+  let view: Awaited<ReturnType<typeof prepareNativeWorkerStartupView>>,
+    output: Awaited<ReturnType<typeof prepareNativeWorkerOutput>>;
+  try {
+    view = await prepareNativeWorkerStartupView(brain, manager);
+    output = await prepareNativeWorkerOutput(brain, {
+      startupView: view,
+      areas: [".git", ".brain-index", "registry.md", ".brain/scratch"],
+    });
+  } catch (error) {
+    // A refused preparation must not leave the spy for the next fixture to wrap.
+    stat.mockRestore();
+    throw error;
+  }
   return {
     output,
     view,
     manager,
     async close() {
-      await output.cleanup();
-      await view.cleanup();
-      stat.mockRestore();
+      try {
+        await output.cleanup();
+        await view.cleanup();
+      } finally {
+        // A refused cleanup must not leave the spy for the next fixture to wrap.
+        stat.mockRestore();
+      }
     },
   };
 }

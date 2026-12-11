@@ -9,7 +9,7 @@
  * homes fold into a host mask before Git binds their parent back. Prints one JSON line.
  */
 import { dlopen, ptr, read } from "bun:ffi";
-import { chmodSync, mkdirSync, readFileSync, statfsSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, chownSync, mkdirSync, readdirSync, readFileSync, renameSync, statfsSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { GOOGLE_TOKEN_FILE } from "@schlessera/brain-common/internal/google-token";
 import { gitResult } from "../../../core/tests/git-fixture.js";
@@ -335,7 +335,9 @@ function aclCase() {
  * planned now lays the home's own mask, and the home's check, which would
  * pass on that mask, refuses `home_barrier_lapsed` while the earlier view
  * lives, passes again while the directory is closed again, and passes once
- * that process ends.
+ * that process ends. Before it ends, another directory takes that one's place,
+ * closed as it was and holding what it held (#5612 item 82): what the view
+ * walks there is not the node its launch read, so the check refuses again.
  */
 async function lapseCase() {
   const root = "/opt/laertes", serverHome = "/opt/laertes-server-home", sharedGid = 4242;
@@ -368,11 +370,19 @@ async function lapseCase() {
     const closedAgain = check();
     chmodSync(root, 0o710);
     const reopened = check();
+    // The same place, owner and mode as when closed again, and the same contents: only the node differs.
+    const original = `${root}-original`, { uid, gid } = statSync(root);
+    renameSync(root, original);
+    mkdirSync(root, { mode: 0o700 });
+    chownSync(root, uid, gid);
+    chmodSync(root, 0o700);
+    for (const name of readdirSync(original)) renameSync(join(original, name), join(root, name));
+    const replaced = check();
     worker.kill("SIGKILL");
     await worker.exited;
     const ended = check();
     return { home, laid, unreachable: booted.result.unreachable, masks: booted.result.masks, booted: booted.result.check,
-      before, live, opened, rebuilt, closedAgain, reopened, ended };
+      before, live, opened, rebuilt, closedAgain, reopened, replaced, ended };
   } finally { dispose(); masks.close(); }
 }
 const lapse = process.argv[2] === "lapse" ? await lapseCase() : undefined;
