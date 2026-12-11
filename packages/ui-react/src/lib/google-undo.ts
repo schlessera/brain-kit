@@ -45,6 +45,17 @@ const UNKNOWN_CHANGE = z.object({
   messageIds: ids,
   draftIds: ids,
   unnamedDraft: z.boolean(),
+  /**
+   * Why and when host start set the change aside (#5604). One this screen cannot read, a reason a newer host added
+   * or a time no date can hold included, is left out: the change is still listed, and the listing still read.
+   */
+  setAside: z
+    .object({
+      reason: z.enum(["write_record_unreadable", "undo_record_unreadable"]),
+      at: z.number().int().nonnegative().max(8_640_000_000_000_000),
+    })
+    .optional()
+    .catch(undefined),
 });
 /** What this screen takes from the host's listing; anything else in it is ignored. */
 const LISTING = z.object({

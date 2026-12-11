@@ -81,6 +81,7 @@ import type {
   GoogleSetAsideReason,
   GoogleUndoSettlement,
 } from "./state-writes.js";
+import { withholdConfirmation } from "./write-engine.js";
 
 /** Why an inverse offers no Undo now. */
 const GOOGLE_UNDO_REASONS = [
@@ -513,7 +514,8 @@ const NO_PENDING_CONFIRMATION = refusal(
  * while the live checks pass, again immediately before the answer leaves.
  * Anything else is declined, and the write does not run. Every request is
  * kept with the audit as metadata: `answeredBy: "undo"` once Allow once was
- * sent, otherwise `none` with why.
+ * sent, `none` with why when it was declined, and an Allow once decided and
+ * never sent withheld (`withholdConfirmation`, #5599 item 49).
  */
 export function googleUndoConfirmations(options: {
   /** The undo's own request in flight, by its dispatch, or null when none is. */
@@ -578,7 +580,7 @@ export function googleUndoConfirmations(options: {
       if (!item) return NO_PENDING_CONFIRMATION;
       const failure = live();
       if (failure) {
-        item.reason = failure.reason ?? failure.code;
+        withholdConfirmation(item, "undo", failure);
         return failure;
       }
       item.answeredBy = "undo";
@@ -588,11 +590,11 @@ export function googleUndoConfirmations(options: {
     unanswered: (request) => {
       entry(request).reason = request.reason;
     },
-    // An allowed answer that failed before it left keeps the failure's reason; nothing was sent.
+    // An allowed answer that failed before it left is withheld with the failure's reason; nothing was sent.
     unsent: (failure) => {
       const item = pending;
       pending = null;
-      if (item) item.reason = failure.reason ?? failure.code;
+      if (item) withholdConfirmation(item, "undo", failure);
     },
   };
 }

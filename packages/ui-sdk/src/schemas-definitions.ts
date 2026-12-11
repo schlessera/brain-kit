@@ -3177,6 +3177,11 @@ export const serverToolResolutionSchema = z.looseObject({
   expiryCause: toolResolutionExpiryCauseSchema.optional().catch(undefined),
   networkScope: networkApprovalScopeSchema.optional().catch(undefined),
   grantedByGrant: z.boolean().optional().catch(undefined),
+  // A mark that does not parse is dropped, never the resolution (#5604 item 9).
+  withheld: z
+    .strictObject({ reason: z.string().regex(/^[a-z0-9_]{1,64}$/) })
+    .optional()
+    .catch(undefined),
   ...sessionScoped,
 }) satisfies z.ZodType<ServerToolResolution>;
 

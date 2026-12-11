@@ -784,7 +784,16 @@ for a bind of `/`: it passes where the search finds a credited directory, as
 the root bind then needs no mask, and refuses where the root bind refuses for
 want of a credited directory (`home_unverified_barrier`, #5612), so Google
 stays unavailable until a directory on the path is credited again or the home
-moves. A bind whose root lies below the home's credited directory is judged
+moves. Where the search finds no directory that denies the identity, because
+an access ACL may let it search one its mode bits close, or that ACL cannot
+be read, and the mask widened to that directory is not safe to lay, boot lays
+none, and the root bind lays the home's own mask through that directory. The
+check passes on that mask where the kernel enforces that ACL on every such
+directory, and refuses `home_unverified_acl` where one lies on an unverified
+filesystem, as a launch whose verified uid the ACL does not name refuses
+there (`rootBindAclPassage`,
+`packages/host-runtime/src/server/worker-private-homes.ts`, #5612 item 49).
+A bind whose root lies below the home's credited directory is judged
 from its own root, so it can still refuse where the check passes. So can a
 launch over a path whose mask cover the launcher refuses outright (an
 ancestor linked, changed or owned by another user): the check passes it, as

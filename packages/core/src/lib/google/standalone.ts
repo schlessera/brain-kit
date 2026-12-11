@@ -204,13 +204,20 @@ export interface GoogleConnectInput {
   authUrl?: string;
   credentials?: string;
 }
-/** What `brain google disconnect` cannot reach. */
+/**
+ * What `brain google disconnect` cannot reach, in a stable order, each named as the host's disconnect names it where
+ * it has one (`GOOGLE_DISCONNECT_UNREACHABLE`, `packages/ui-server/src/google/disconnect.ts`): copies a local agent's
+ * model provider holds of what it read, backups, exports, notes' git history, what `brain google` printed or the
+ * owner saved, and, additively since #5604, an Always choice saved on the Google account, which applies to a local
+ * agent's writes as to the host's.
+ */
 const GOOGLE_STANDALONE_UNREACHABLE = [
   "provider_copies",
   "backups",
   "exports",
   "note_history",
   "command_output",
+  "google_always_choices",
 ] as const;
 /** `brain google disconnect`'s data (#5124). */
 export interface GoogleDisconnectData {
@@ -343,12 +350,14 @@ const connectionOf = (record: GoogleTokenRecord) =>
  * the write mutex, so a write that holds it finishes before its row goes. The mutex comes first: the ledger's first
  * write may hold it before it has created the ledger, so only one still missing under the mutex holds none. A
  * write that takes the mutex after the disconnect was kept refuses before it opens the ledger. `failed` when the
- * ledger or its mutex is refused or busy, or a row it selects remains.
+ * ledger or its mutex is refused or busy, or a row it selects remains. A purge that committed before the ledger
+ * failed to close keeps its own outcome, and `report` is told of the close (#5604 item 34).
  */
 async function purgeStandaloneInverses(
   name: string,
   root: string,
   account: string | null,
+  report: (message: string) => void,
 ): Promise<"purged" | "failed"> {
   try {
     const path = googleLedgerPath(name, root);
@@ -356,7 +365,7 @@ async function purgeStandaloneInverses(
     if (!lock) return "failed";
     try {
       if (!existsSync(path)) return "purged";
-      const ledger = openGoogleLedger(path);
+      const ledger = openGoogleLedger(path, report);
       try {
         return ledger.purge("standalone_inverses", account) === 0 ? "purged" : "failed";
       } finally {
@@ -577,6 +586,13 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
       },
     });
   const session = tokenSession(() => available());
+  /**
+   * Every token session an inspection opened in this process (#5604): a disconnect forgets them with the service's own
+   * session, so none keeps a token or a refresh in flight after it. No `brain google` command holds both today (status
+   * `--catalog` and disconnect are separate processes); a caller that keeps one service for both, as a test does, does.
+   * Held weakly, so an inspection its caller dropped is collected with its tokens instead of staying here.
+   */
+  const inspections = new Set<WeakRef<ReturnType<typeof tokenSession>>>();
   return {
     /**
      * The reversible writes (#4213): `gmail.modify` and a draft create, card-less
@@ -707,7 +723,8 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
             "connection_changed",
             "The Google connection changed while this write waited for the write lock. Nothing was sent; run it again.",
           );
-        ledger = openGoogleLedger(path);
+        // A failure to close the ledger after an operation is told on stderr; the operation's own outcome stands (#5604 item 34).
+        ledger = openGoogleLedger(path, stderr);
         // Under the lock no other standalone write runs, and this one has no row yet: every prepared row died before it settled (#5520, #5577).
         const interrupted = ledger.settleInterruptedStandalone();
         if (interrupted.settled > 0) {
@@ -824,8 +841,10 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
         if (!result.ok && result.notDispatched) dispatched = false;
         const row = id;
         /**
-         * Whether a settlement that failed did commit (#5604 B item 2): the ledger can fail to close after it.
-         * The record is read back as the host reads its own (`inverseState`); a read that fails finds nothing.
+         * Whether a settlement that failed did commit (#5604 B item 2). A failure to close the ledger no longer fails a
+         * settlement that committed (#5604 item 34); this still reads back one whose own failure may have followed
+         * its commit. The record is read back as the host reads its own (`inverseState`); a read that fails finds
+         * nothing.
          */
         const committed = (
           state: "confirmed" | "unknown",
@@ -965,7 +984,7 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
     /**
      * Status's answer, and a token session for the connection that answer judged available (#5604): every token is
      * loaded through `inspect` again, and a reconnect since is `connection_changed`. An unavailable answer hands out
-     * no token.
+     * no token. A disconnect through this service forgets the session, as it forgets its own.
      */
     async inspection() {
       const { data, record } = await inspect();
@@ -973,6 +992,8 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
       const tokens = tokenSession(async () =>
         judged === null ? { ok: false, reason: data.reason ?? "token_missing" } : available(judged),
       );
+      for (const held of inspections) if (held.deref() === undefined) inspections.delete(held);
+      inspections.add(new WeakRef(tokens));
       return {
         status: { ok: true, operation: "status", data },
         ...(options.fetch ? { fetch: options.fetch } : {}),
@@ -1183,12 +1204,15 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
                 ledgerName,
                 options.root,
                 record ? record.account.email.toLowerCase() : null,
+                stderr,
               ),
             },
           ]
         : [];
-      // Nothing the account gave stays in this process: the session's tokens and the reader's decrypted record.
+      // Nothing the account gave stays in this process: the session's tokens, every inspection's (#5604), and the
+      // reader's decrypted record.
       session.forget();
+      for (const held of inspections) held.deref()?.forget();
       reader.forget();
       // A disconnect that could not be kept in the home is not done: a later command would not know of it.
       const local =

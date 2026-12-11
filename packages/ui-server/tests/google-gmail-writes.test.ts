@@ -10,7 +10,7 @@
  *
  * Keyless and offline.
  */
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -1167,6 +1167,61 @@ test("host draft update escalates unless brain-kit created the draft and it is u
   });
 });
 
+test("host draft update escalates when the draft's own record names a key twice: that record is no proof of provenance (#5599 item 47)", async () => {
+  const scope = {
+    sessionId: "ithaca",
+    principalId: "odysseus",
+    brainId: "brain",
+    account: ACCOUNT,
+  };
+  // JSON.parse keeps a key's last value and SQLite's JSON functions its first, so each record reads two ways.
+  for (const [name, twice] of [
+    [
+      "created by brain-kit",
+      (json: string) =>
+        json.replace(
+          '"created_by_brain_kit":true',
+          '"created_by_brain_kit":false,"created_by_brain_kit":true',
+        ),
+    ],
+    [
+      "fingerprint",
+      (json: string) =>
+        json.replace(
+          /"fingerprint":("[^"]+")/,
+          `"fingerprint":"${"b".repeat(64)}","fingerprint":$1`,
+        ),
+    ],
+  ] as const) {
+    const f = fixture("allow");
+    const created = await f.call({
+      tool: "brain_google_gmail_draft",
+      input: {
+        action: "create",
+        to: ["penelope@example.com"],
+        subject: "Ithaca",
+        body: "The ship is ready.",
+      },
+    });
+    const id = (created as { result: { draft_id: string } }).result.draft_id;
+    const stored = inverses(f.db)[0]!.inverse_json;
+    expect(twice(stored), `PROBE_DRAFT_RECORD_NAMES_A_KEY_TWICE ${name}`).not.toBe(stored);
+    f.db.query("UPDATE google_inverses SET inverse_json=?").run(twice(stored));
+    expect(gmailDraftProvenance(f.db, scope, id), `DRAFT_TWICE_NO_PROVENANCE ${name}`).toEqual({
+      createdByBrainKit: false,
+      fingerprint: null,
+    });
+    // The update asks on a card, as for a draft brain-kit never created.
+    expect(
+      await f.call({
+        tool: "brain_google_gmail_draft",
+        input: { action: "update", draft_id: id, body: "The ship sails at dawn." },
+      }),
+      `DRAFT_TWICE_UPDATE_ESCALATES ${name}`,
+    ).toMatchObject({ ok: true, admission: "card", effect: "irreversible" });
+  }
+});
+
 test("host draft write Google refuses outright (401, 403) withdraws its prepared inverse; an ambiguous failure keeps it unknown (#5604 B item 7)", async () => {
   for (const [name, status, error, kept] of [
     ["a 403", 403, { code: "forbidden", reason: "http_403" }, []],
@@ -1708,6 +1763,12 @@ test("host write whose confirmation committed another fingerprint before its rep
     },
     draft_id: id,
   });
+  // The record another fingerprint confirmed leaves confirmed as a prepared one would (#5604 item 35): unknown, so
+  // never offered for undo, with the draft's id kept unverified.
+  expect(
+    inverses(f.db).map((row) => [row.state, row.inverse.result]),
+    "HOST_LOST_REPLY_FINGERPRINT_MISMATCH_RECORD",
+  ).toEqual([["unknown", { id, verified: false }]]);
 });
 
 // ------------------------------------------------------------------ Google's confirmation: the audit names what was sent
@@ -1744,9 +1805,10 @@ test("host confirmation audit records Allow once only when it was sent: a turn t
       {
         tool: "update_message_labels",
         choices: ["ALLOW_ONCE", "ALLOW_TOOL_ALWAYS", "DENY_ONCE"],
-        answeredBy: "none",
+        answeredBy: "card",
         choice: null,
         reason: "cancelled",
+        withheld: true,
       },
     ],
   ]);
@@ -1877,17 +1939,43 @@ test("engine confirmation hook never answers Allow once for an edited, declined 
     choice: "ALLOW_ONCE",
     reason: null,
   });
-  // A failing last check withholds the answer and keeps why.
+  // A failing check at the decision chooses nothing: declined, with why.
   late = { code: "policy_denied", reason: "safety_changed", message: "Safety changed." };
   expect(hooks.confirm(request)).toEqual(late);
+  // An allowed answer a failing last check withholds, or that fails before it leaves, is withheld under the rule an
+  // approval's follows (#5576, #5599 item 49): the card that chose it, no choice, and why.
   late = null;
   expect(hooks.confirm(request)).toBeNull();
   late = { code: "policy_denied", reason: "cancelled", message: "Cancelled." };
   expect(hooks.answer(), "ENGINE_ANSWER_WITHHELD").toEqual(late);
+  late = null;
+  expect(hooks.confirm(request)).toBeNull();
+  hooks.unsent({ code: "unavailable", reason: "token_unavailable", message: "No token." });
   expect(audit.confirmations!.slice(1), "ENGINE_WITHHELD_AUDIT").toEqual([
     { ...metadata, answeredBy: "none", choice: null, reason: "safety_changed" },
-    { ...metadata, answeredBy: "none", choice: null, reason: "cancelled" },
+    { ...metadata, answeredBy: "card", choice: null, reason: "cancelled", withheld: true },
+    { ...metadata, answeredBy: "card", choice: null, reason: "token_unavailable", withheld: true },
   ]);
+  // The event's schema takes a withheld confirmation, and still reads one recorded before as `none`.
+  const spec = GOVERNANCE_EVENT_SCHEMAS.google_call.payload;
+  const line = {
+    tool: "brain_google_gmail_modify",
+    operation: "gmail.modify",
+    view: null,
+    outcome: "returned",
+    code: null,
+    reason: null,
+  } as const;
+  expect(
+    [
+      spec.safeParse({ ...line, confirmations: audit.confirmations }).success,
+      spec.safeParse({
+        ...line,
+        confirmations: [{ ...metadata, answeredBy: "none", choice: null, reason: "cancelled" }],
+      }).success,
+    ],
+    "SCHEMA_CONFIRMATION_WITHHELD_READS",
+  ).toEqual([true, true]);
 });
 
 // ------------------------------------------------------------------ the undo snapshot must be one update_draft takes
@@ -1983,9 +2071,10 @@ test("host confirmation whose allowed answer never leaves did not run: the turn'
         {
           tool: "create_draft",
           choices: ["ALLOW_ONCE", "ALLOW_TOOL_ALWAYS", "DENY_ONCE"],
-          answeredBy: "none",
+          answeredBy: "card",
           choice: null,
           reason: error.reason,
+          withheld: true,
         },
       ],
     ]);
@@ -2052,9 +2141,10 @@ test("host modify whose allowed answer never leaves keeps what changed, reports 
       {
         tool: "update_message_labels",
         choices: ["ALLOW_ONCE", "ALLOW_TOOL_ALWAYS", "DENY_ONCE"],
-        answeredBy: "none",
+        answeredBy: "card",
         choice: null,
         reason: "cancelled",
+        withheld: true,
       },
     ],
   ]);
@@ -2191,6 +2281,54 @@ const SEND_FIELDS = {
 const sendCall = (draftId: string): GoogleToolCall => ({
   tool: "brain_google_gmail_send",
   input: { draft_id: draftId },
+});
+
+test("host send whose digest confirmation committed before the ledger failed to close answers its success, and the failure is reported (#5604 item 34)", async () => {
+  const f = fixture("allow");
+  const draftId = f.mailbox.seedDraft(SEND_FIELDS);
+  // Closing the host's ledger fails once its digest is recorded as sent: after the confirmation committed.
+  const close = Database.prototype.close;
+  let failed = 0;
+  const spy = spyOn(Database.prototype, "close").mockImplementation(function (
+    this: Database,
+    ...args: Parameters<Database["close"]>
+  ) {
+    let sent = false;
+    if (this.filename === f.ledgerPath)
+      try {
+        sent = !!this.query("SELECT 1 FROM sent_digests WHERE state='sent'").get();
+      } catch {
+        /* Not the digest store. */
+      }
+    close.apply(this, args);
+    if (!sent) return;
+    failed++;
+    throw new Error("The ledger could not be closed.");
+  });
+  cleanup.push(() => spy.mockRestore());
+  // The fixture's ledger reports with its default, a warning.
+  const warnings: string[] = [];
+  const warn = spyOn(console, "warn").mockImplementation((message: unknown) => {
+    warnings.push(String(message));
+  });
+  cleanup.push(() => warn.mockRestore());
+  const result = await f.call(sendCall(draftId));
+  spy.mockRestore();
+  warn.mockRestore();
+  expect(result, "HOST_SEND_CLOSE_FAILED_SUCCESS").toMatchObject({
+    ok: true,
+    tool: "brain_google_gmail_send",
+    operation: "gmail.draft.send",
+    result: { draft_id: draftId, thread_id: HALL },
+  });
+  const digest = (f.cards[0]!.input as SendCardInput).payload.message.digest;
+  expect(
+    [failed, f.ledger.sentDigest(ACCOUNT, digest), f.mailbox.sent.length],
+    "HOST_SEND_CLOSE_FAILED_RECORDED_SENT",
+  ).toEqual([1, "sent", 1]);
+  expect(warnings, "HOST_SEND_CLOSE_FAILED_REPORTED").toEqual([
+    "The Google ledger could not be closed after its operation (Error); the operation's own outcome stands.",
+  ]);
 });
 
 test("host send: one card with exactly the send_message fields, one send, the digest recorded, and the draft left in place never sent again unchanged", async () => {

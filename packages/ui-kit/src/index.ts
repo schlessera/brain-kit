@@ -591,6 +591,7 @@ export {
   googleUnknownCount,
   type GoogleUnknownChange,
   type GoogleUnknownChangesProps,
+  type GoogleUnknownSetAsideReason,
 } from "./google/GoogleUnknownChanges.js";
 export {
   GoogleUndoControl,

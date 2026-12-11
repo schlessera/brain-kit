@@ -1876,7 +1876,7 @@ or one Google confirmed whose undo record could not be kept (#5577), adds
 `class_denied`, `operation_denied`, `recipient_restricted`,
 `recipient_unproven`, …); a reason the host's credential gives for its
 configuration, home and token (`home_unset`, `home_unverified_barrier` (#5612),
-`token_key_unset`, `token_missing`, `token_key_mismatch`, `account_mismatch`,
+`home_unverified_acl` (#5612 item 49), `token_key_unset`, `token_missing`, `token_key_mismatch`, `account_mismatch`,
 `revoked` and other credential reasons),
 with code `unavailable`; `write_scope_missing` with code `unavailable`, which
 the four write tools answer on a connection whose stored grant lacks
@@ -2041,10 +2041,13 @@ reaches Google:
    reason's code and that its audit line may be missing (#5612).
    The turn's model lent to pi's web search (#3688) passes the same check,
    bound to that turn and chat, for each request it sends (review F3). Its
-   refusal at admission waits for its line at most the same 30 seconds and
-   no longer than the turn, but its own request's cancellation does not end
-   that wait, and its relay's refusal event does not report it as answered
-   before its record settled: the host's log alone says so.
+   refusal at admission waits for its line the same way, at most 30 seconds
+   and no longer than its own request or the turn, and its relay reports one
+   answered before its record settled, as the turn's own relay does (#5612).
+   Its refusal by the check, at admission or at dispatch, names the check's
+   reason code on its egress record and its relay's refusal event, and so in
+   pi's WARN above, as the turn's own relay does; the web search is told the
+   reviewed sentence below, never the code (#5612 item 58).
    A turn no relay carries cannot name its recipient, so in a chat that holds
    Google results it is refused before it starts, its error frame saying why
    in the reviewed sentence below and naming no reason code (#5612). A
@@ -2086,12 +2089,22 @@ reaches Google:
    be read counts as one), the host log keeps no failure text: its records of
    a failed turn, whatever ended it, of a follow-up the backend refused and of
    a resume whose chat could not be loaded keep their code and outcome and no
-   message. A live
+   message, and its record of a turn's history read for its failure replay
+   that failed keeps the failure's class from the host's fixed list and no
+   message (#5612 item 61). Additively since #5612 item 52, where such a record is written
+   outside a turn's recorder (a resume, a follow-up the backend refused
+   once its turn ended, or that replay read) and the chat's mark cannot be read, that read keeps
+   its cause as `google_mark_unreadable`, `read` `host_log` (with the
+   follow-up's turn, actor `interactive`, or the replayed turn and its actor; a resume's has no turn), once per
+   chat and read as above. A live
    conversation's work receipt (the result returned to its voice provider
    included) keeps, for a rejected backend start, only the failure's class
    from the host's fixed list, or no class, and for a turn that ended on only
    an error frame only that the runtime reported an error; never the
-   backend's text (#5612). A
+   backend's text (#5612). These rules cover what the host keeps and what it
+   returns to a provider, not the owner's own signed-in clients, which already
+   show the chat's content: a failure's error frame, a routing failure's
+   included, and a queued request's drop reason keep its text (#5612 item 56). A
    handoff's destination carries its source's marks and Google note record
    (#5126) with its link, in one write (#5612), as they were read when the
    handoff started: a retried write records that, even once the source is
@@ -2384,16 +2397,20 @@ and `view` null, outcome `refused`, the refusal's code and reason, and `cause`
 `grant`, `search`, `write`, `undo` or `none`; `undo`, additively since #4217, is
 a precondition read of the owner's undo's own target, or, since #5599, a draft
 update's undo's read-back of its own draft, approved by the Undo click
-and recorded only once that answer was sent), `choice` (the value sent or null) and a
+and recorded as sent only once that answer was sent), `choice` (the value sent or null) and a
 host-owned `reason` (or null). A declined approval, for which nothing was
 chosen, keeps `none` with why. One rule covers an allowing answer that was
 chosen and never left (its request refused at its last check, or failed
-before it), whoever chose it: additively since #5576 for a turn's answers, and
-since #5599 for an owner's undo's, its entry carries `withheld: true`, keeps
-the `answeredBy` that chose it (`undo` for the Undo click), and has `choice`
-null and `reason` saying why. A line recorded before #5599 keeps such an
-answer of an undo as `none` with that reason; the event's schema reads both
-shapes, and no client reads an undo's approvals. A turn's card-less withheld
+before it), whoever chose it, for an approval and for a write's confirmation
+alike: additively since #5576 for a turn's approval answers, since #5599 for
+an owner's undo's and for a confirmation's Allow once
+(`confirmations`, below), its entry carries `withheld: true`, keeps the
+`answeredBy` that chose it (`card` for the call's own card, `undo` for the
+Undo click), and has `choice` null and `reason` saying why. A line recorded
+before #5599 keeps such an answer of an undo or of a confirmation as `none`
+with that reason; the event's schema
+reads both shapes, and no client reads an undo's approvals or any
+confirmation. A turn's card-less withheld
 answer's `google_read_answered` item
 ([wire](wire.md#google-read-approvals-additive-4207)) is marked withheld too;
 an undo's answers have none. The mark is held in the
@@ -2417,14 +2434,17 @@ answer that no longer holds, or whose connection cannot be read, is not sent
 and is withheld with `reason` `stale_authority`. A denial is sent
 unchecked and is never marked. Optional `confirmations` entries (#4213), at most
 26, record Google's confirmations of the call's writes, metadata only: `tool`,
-the `choices` Google offered, `answeredBy` (`card` only once Allow once was sent
-for the call's own card, `undo`, additively since #4217, only once it was sent
-for the owner's undo's own request, otherwise `none`), `choice` (`ALLOW_ONCE` or
+the `choices` Google offered, `answeredBy` (`card` once Allow once was sent
+for the call's own card, `undo`, additively since #4217, once it was sent
+for the owner's undo's own request, either also for one chosen and withheld as
+below, otherwise `none`), `choice` (`ALLOW_ONCE` or
 null) and a host-owned
-`reason` (or null): why it was declined or withheld, the failure that kept an
+`reason` (or null): why it was declined, the failure that kept an
 allowed answer from being sent (`cancelled`, or the credential's reason), or
 the transport's own `confirmation_unreadable` (no choices kept) or
-`confirmation_repeated`. A successful search that omits unreadable hits
+`confirmation_repeated`. An Allow once chosen and never sent follows the rule
+above for an answer that never left: `card` or `undo` with `withheld: true`
+since #5599, `none` with that reason in a line recorded before. A successful search that omits unreadable hits
 while labels are hidden also records optional `omitted: { count, causes }`:
 one `{ code, reason }` per omitted hit, at most 25, with `count` equal to the
 number of causes. Codes and nullable reasons use the event's existing
@@ -2919,11 +2939,13 @@ inverse recorded before the fence stays as it was, for the purge.
   draft's `draft_id`. A record still prepared is kept `unknown` with every
   message Google confirmed the modify changed, the last one included when
   its own record failed too (#5592), or the draft's id as
-  `result: { id, verified: false }`. When the read-back itself fails after a
+  `result: { id, verified: false }`, and so is a draft's record confirmed
+  with another result, so its undo is never offered under a fingerprint this
+  write did not leave (#5604). When the read-back itself fails after a
   confirmation that did commit, a modify's record is marked `unknown` and
   keeps the undo it was confirmed with, and a draft's stays confirmed with
-  its fingerprint, since that mark changes only a draft record that is not
-  confirmed (#5604). An inverse
+  its fingerprint, since that mark keeps a draft record confirmed with this
+  write's own result (#5604). An inverse
   expires seven days after its write, and host start and, since #5128, every
   hour of a running host prune expired ones, each with its snapshot,
   except an `unknown` one (a modify whose outcome is unknown or that stopped
@@ -3018,7 +3040,8 @@ inverse recorded before the fence stays as it was, for the purge.
   from Google, such as `forbidden/http_403`, keeps its own code, and a modify
   lists that message unchanged. Google's dialog text never reaches the
   model; the call's `google_call` audit keeps each request and its answer as
-  metadata (`confirmations`), recording Allow once only once it was sent.
+  metadata (`confirmations`), recording Allow once as sent only once it was
+  sent, and one chosen and never sent as withheld.
 - **A turn that ends before a request leaves** (#5521). When the turn ends
   while a write request waits to leave (for the catalog, the account's write
   slot or its token, a confirmation's answer included), the transport's own
@@ -3108,9 +3131,11 @@ exists; inputs and results follow Google's public reference.
   token refresh that fails, the turn ending) reserves nothing. Once Google
   answers that it sent, the digest is recorded as sent
   (`outcome_unknown/digest_confirmation_failed` when it cannot be, which still
-  never sends it again). When the transport proves Google ran nothing (the
-  request never left, or Google asked to confirm and the host declined or its
-  answer never left), the reservation is released with the cause
+  never sends it again; a record that committed before the ledger failed to
+  close stands, and the failure goes to the host log, #5604). When the
+  transport proves Google ran nothing (the request never left, or Google
+  asked to confirm and the host declined or its answer never left), the
+  reservation is released with the cause
   `mcp/not_dispatched`, the only cause that releases one, and the call
   answers that failure (a cancellation as `policy_denied/cancelled`); if the
   release cannot be recorded, the call answers
