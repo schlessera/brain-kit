@@ -14123,6 +14123,10 @@ signatures (every public export and the types it is made of)
         draftIds: string[];
         unnamedDraft: boolean;
         count: number;
+        setAside?: {
+            reason: "write_record_unreadable" | "undo_record_unreadable";
+            at: number;
+        };
     }
   GoogleView (packages/common/src/google/catalog.ts)
     export type GoogleView = (typeof GOOGLE_VIEWS)[number];

@@ -78,6 +78,7 @@ import { createTurnRevertRoutes } from "./routes/turn-revert.js";
 import { createGoogleCredential } from "./google/credential.js";
 import { createGoogleStateWrites, isDraftSendLocked } from "./google/state-writes.js";
 import { initializeGoogleWrites } from "./google/startup.js";
+import { createGoogleHostLease } from "./google/host-lease.js";
 import { createGoogleToolsHost, googlePrincipalKind } from "./google/host.js";
 import { createGmailWriteFactories } from "./google/gmail-writes.js";
 import { governancePolicyReaderFor } from "./brain/governance-policy.js";
@@ -1694,13 +1695,16 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     // account and never the owner of the host's Google credential. The
     // session's G6 taint commits before any content view reaches a turn, and a
     // record that is not made withholds it; a structured view records nothing.
+    // The epoch is this host instance's id: its lease (#5604) and every row its start must not let another
+    // host's start settle or drop carry it.
     const googleEpoch = crypto.randomUUID();
-    const googleState = createGoogleStateWrites(db, writer);
+    const googleState = createGoogleStateWrites(db, writer, googleEpoch);
     const googleAllowances = createGoogleAllowances(db, writer);
     const googleStartup = await initializeGoogleWrites(
       googleState,
       (message) => brainLog.emit({ severityText: "WARN", body: message }),
       () => googleAllowances.clearOldEpochs(googleEpoch),
+      { lease: createGoogleHostLease(db, googleEpoch, writer) },
     );
     disposal.own("google-startup", () => googleStartup.close());
     const openCurrentGoogleLedger = () => {
