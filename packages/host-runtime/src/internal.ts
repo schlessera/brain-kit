@@ -78,11 +78,13 @@ export {
   INFERENCE_PLACEHOLDER,
   WORKER_INFERENCE_SOCKET,
   InferenceRefusalEvidence,
-  inferenceRefusalIdentities,
+  INFERENCE_REFUSAL_MESSAGES,
+  inferenceRefusalText,
 } from "./server/inference-relay.js";
 export type {
   InferenceRelay,
   InferenceRelayEvent,
+  InferenceRelayForwarding,
   InferenceRefusalClaim,
 } from "./server/inference-relay.js";
 export {

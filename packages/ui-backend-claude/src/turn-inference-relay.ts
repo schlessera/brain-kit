@@ -10,6 +10,7 @@ import {
   startInferenceRelay,
   type InferenceRelay,
   type InferenceRelayEvent,
+  type InferenceRelayForwarding,
 } from "@schlessera/brain-host-runtime/internal";
 
 import { apiKeyRelayCredential, type ApiKeyRelayCredential } from "./api-key-relay.js";
@@ -187,6 +188,7 @@ export class TurnInferenceRelay {
       },
       ...(this.#recipient ? { recipientOrigin: this.#recipient.origin } : {}),
       observe: (event) => this.observe(event),
+      forwarding: (sent) => this.forwarding(sent),
       credentials: async (signal, target) => {
         if (!this.#authorized) throw new Error("Native inference has not passed its prompt gate");
         this.routeInputs?.assertUnchanged();
@@ -238,6 +240,15 @@ export class TurnInferenceRelay {
     } catch {
       /* Observability must not fail the observed turn. */
     }
+  }
+
+  /**
+   * Each request the relay sends upstream, before it leaves (#5612 F1 review F1): a refusal identity it carries to the
+   * provider can no longer bind a failure, since a provider error could repeat it. A restricted autonomous turn's relay
+   * hands its requests here too.
+   */
+  forwarding(sent: InferenceRelayForwarding): void {
+    this.#evidence.forwarding(sent);
   }
 
   /**

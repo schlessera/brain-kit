@@ -3,7 +3,16 @@
 // `buildSessionHistory`, fed what the SDK's transcript reader returns: the
 // entry's `message` only, its `isApiErrorMessage` and `error` fields dropped.
 import { describe, expect, test } from "bun:test";
-import type { getSessionMessages, SessionMessage } from "@anthropic-ai/claude-agent-sdk";
+import type {
+  getSessionMessages,
+  SDKMessage,
+  SessionMessage,
+} from "@anthropic-ai/claude-agent-sdk";
+import {
+  INFERENCE_REFUSAL_MESSAGES,
+  InferenceRefusalEvidence,
+} from "@schlessera/brain-host-runtime/internal";
+import { StreamAdapter } from "../src/stream-adapter";
 
 import {
   USAGE_LIMIT_ERROR_PREFIXES,
@@ -31,6 +40,37 @@ const read = (entries: SessionMessage[]) =>
     (async () => entries) as unknown as typeof getSessionMessages,
     import.meta.dir,
   );
+
+const REFUSAL_NAME = `brain-refusal-${"0a".repeat(16)}`;
+/**
+ * A live turn's failure for the runtime's API error `text`, its relay having refused with that identity (and
+ * `denialReason`, when given): the classification the turn's terminal frame carries.
+ */
+function liveFailure(text: string, denialReason?: string) {
+  const evidence = new InferenceRefusalEvidence();
+  evidence.observe({
+    method: "POST",
+    path: "/v1/messages",
+    outcome: "refused",
+    status: 403,
+    reason: "Inference request refused",
+    ...(denialReason ? { denialReason } : {}),
+    refusal: REFUSAL_NAME,
+  });
+  const adapter = new StreamAdapter(undefined, {
+    subscriptionAuth: true,
+    claimRelayRefusal: (claimed) => {
+      const refusal = evidence.claim(claimed);
+      return refusal ? { reason: refusal.reason } : undefined;
+    },
+  });
+  adapter.adapt({
+    type: "assistant",
+    error: "authentication_failed",
+    message: { content: [{ type: "text", text }] },
+  } as SDKMessage);
+  return adapter.pendingFailure();
+}
 
 describe("an API error replays as the turn's failure", () => {
   test("bare retained relay refusal text names the host without inventing a status or cause", async () => {
@@ -70,6 +110,52 @@ describe("an API error replays as the turn's failure", () => {
       ),
     ]);
     expect(answer!.failure, "REPLAY_NAMED_REFUSAL_HOST_REFUSED").toEqual({
+      errorClass: "host_refused",
+      status: 403,
+      message: "The host refused this model request.",
+    });
+  });
+  // #5612 F1 review F3: a live turn binds a refusal in any of the relay's messages by the identity its failure repeats,
+  // so a replay reads each of them too: the host's refusal in the reviewed words, never the identity. A refusal with no
+  // cause replays exactly as it failed live, the equality the host's durable failure record needs before it keeps the
+  // live failure (`FailureReplay`, `packages/ui-server/src/ws/turn-failures.ts`); one with a cause replays naming none.
+  test.each(
+    INFERENCE_REFUSAL_MESSAGES.flatMap((message) => [
+      [message, `Failed to authenticate. API Error: 403 ${message} (${REFUSAL_NAME})`, 403],
+      [message, `API Error: 503 ${message} (${REFUSAL_NAME})`, 503],
+    ]),
+  )("a live refusal in the relay's words %s replays as it failed: %s", async (_, text, status) => {
+    const failed = liveFailure(text);
+    expect(failed, `LIVE_BINDS_THE_REFUSAL ${text}`).toEqual({
+      errorClass: "host_refused",
+      status,
+      message: "The host refused this model request.",
+    });
+    const [, answer] = await read([userTurn("Continue"), syntheticEntry(text)]);
+    expect(answer!.failure, `REPLAY_READS_WHAT_LIVE_BINDS ${text}`).toEqual(failed!);
+    expect(JSON.stringify(answer), `REPLAY_SHOWS_NO_IDENTITY ${text}`).not.toContain(
+      "brain-refusal-",
+    );
+  });
+  // The words, not the identity alone: a provider's error that repeats an identity without the relay's message is the
+  // provider's, live and on replay, and its relay is not asked.
+  test("an identity without the relay's words is the provider's, live and on replay", async () => {
+    const text = `Failed to authenticate. API Error: 401 invalid x-api-key (${REFUSAL_NAME})`;
+    expect(liveFailure(text)?.errorClass, "LIVE_IDENTITY_WITHOUT_RELAY_WORDS").toBe(
+      "authentication_failed",
+    );
+    const [, answer] = await read([userTurn("Continue"), syntheticEntry(text)]);
+    expect(answer!.failure?.errorClass, "REPLAY_IDENTITY_WITHOUT_RELAY_WORDS").toBe(
+      "authentication_failed",
+    );
+  });
+  test("a live refusal with a cause replays as the host's refusal naming none, and no identity", async () => {
+    const text = `Failed to authenticate. API Error: 403 Inference network admission refused (${REFUSAL_NAME})`;
+    expect(liveFailure(text, "training_unconfirmed")?.message, "LIVE_NAMES_ITS_CAUSE").toMatch(
+      /^The host refused this model request\. This chat holds Google results/,
+    );
+    const [, answer] = await read([userTurn("Continue"), syntheticEntry(text)]);
+    expect(answer!.failure, "REPLAY_WITH_A_CAUSE_NAMES_NONE").toEqual({
       errorClass: "host_refused",
       status: 403,
       message: "The host refused this model request.",

@@ -1614,10 +1614,11 @@ for (const second of [false, true])
       }
       const got = await response;
       expect(got.status, "EVERY_BINDING_ADMISSION_USES_THE_STORED_UNAVAILABLE_REASON").toBe(503);
+      // The relay's fixed text, followed by the refusal's identity since #5612 item 63.
       expect(
         JSON.parse(got.body).error.message,
         "BINDING_FAILURE_KEEPS_COMPATIBLE_HOST_REFUSAL_TEXT",
-      ).toBe("Inference network admission refused");
+      ).toMatch(/^Inference network admission refused \(brain-refusal-[0-9a-f]{32}\)$/);
       expect(f.hits()).toBe(0);
     } finally {
       release();

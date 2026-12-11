@@ -320,6 +320,13 @@ interface ClaudeSdkTurnOptions {
   relayObserve?: (
     event: import("@schlessera/brain-host-runtime/internal").InferenceRelayEvent,
   ) => void;
+  /**
+   * Each request that relay sends upstream, before it leaves (#5612 F1 review F1): a refusal identity it carries to the
+   * provider no longer binds the turn's failure.
+   */
+  relayForwarding?: (
+    sent: import("@schlessera/brain-host-runtime/internal").InferenceRelayForwarding,
+  ) => void;
 }
 
 export function createClaudeSdkTurn(options: ClaudeSdkTurnOptions): ClaudeSdkTurn {
@@ -343,6 +350,7 @@ export function createClaudeSdkTurn(options: ClaudeSdkTurnOptions): ClaudeSdkTur
             if (!path.endsWith("/count_tokens")) options.req.startupTiming?.received();
           },
           options.relayObserve,
+          options.relayForwarding,
         )
       : undefined;
   try {

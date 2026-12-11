@@ -71,8 +71,101 @@ export const INFERENCE_REFUSAL_RECORD_WAIT_MS = 30_000;
 const REFUSAL_IDENTITY = /\bbrain-refusal-[0-9a-f]{32}\b/g;
 
 /** The refusal identities a runtime's failure text repeats, each once (#5612 item 63). */
-export function inferenceRefusalIdentities(text: string): string[] {
+function inferenceRefusalIdentities(text: string): string[] {
   return [...new Set(text.match(REFUSAL_IDENTITY) ?? [])];
+}
+
+/**
+ * Every message a relay refusal answers with, ahead of its identity (#5612 F1 review F3): the words a runtime repeats
+ * in the failure it reports. `refuse` takes no other, so a new refusal message is added here or does not compile.
+ */
+export const INFERENCE_REFUSAL_MESSAGES = Object.freeze([
+  "Inference relay busy",
+  "Only inference requests are relayed",
+  "This path is not an authorized inference route",
+  "Inference egress limit exceeded",
+  "Inference request refused",
+  "Inference request cancelled",
+  "Inference network admission refused",
+  "Inference request body did not arrive in time",
+  "Inference request interrupted",
+  "Inference credentials unavailable",
+  "Inference upstream unreachable",
+  "Inference upstream redirected; redirects are not followed",
+] as const);
+type InferenceRefusalMessage = (typeof INFERENCE_REFUSAL_MESSAGES)[number];
+
+const REFUSAL_WORDS = INFERENCE_REFUSAL_MESSAGES.map((message) =>
+  message.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
+).join("|");
+/** A refusal's message and its identity, in whatever words a runtime wraps them. */
+const NAMED_REFUSAL = new RegExp(`(?:${REFUSAL_WORDS}) \\(brain-refusal-[0-9a-f]{32}\\)`);
+/** A refusal's message alone, as the Claude runtime worded one before the relay named its refusals. */
+const UNNAMED_REFUSAL = new RegExp(
+  `^(?:(?:Failed to authenticate\\. )?API Error: [1-5]\\d\\d )?(?:${REFUSAL_WORDS})\\.?$`,
+);
+/** The relay's refusal body, which pi's providers keep in the failure they report. */
+const REFUSAL_BODY = /"type"\s*:\s*"brain_inference_refused"/;
+
+/**
+ * Whether a runtime's failure `text` is a relay refusal in the runtime's words (#5612 items 25, 50 and 63, F1 review
+ * F3): the relay's refusal body; one of its messages followed by a refusal's identity, however the runtime wraps them;
+ * or one of its messages alone, as the Claude runtime's API error words it (`API Error: 403 …`). The one reading the
+ * Claude and pi backends give a failure, live and on replay, so a replay recognises every refusal a live turn binds.
+ * The words alone are a provider's too: a live turn still needs its relay to bind the refusal
+ * (`InferenceRefusalEvidence`), and a replay, which keeps nothing the relay observed, names no cause.
+ */
+export function inferenceRefusalText(text: string): boolean {
+  return REFUSAL_BODY.test(text) || NAMED_REFUSAL.test(text) || UNNAMED_REFUSAL.test(text.trim());
+}
+
+/**
+ * What one request carries upstream (#5612 F1 review F1), as the relay sends it: its request line and the worker's own
+ * headers, never a server-held credential, and its body.
+ */
+export interface InferenceRelayForwarding {
+  head: string;
+  body: Uint8Array;
+}
+
+/**
+ * Whether a request the relay sends carries the 32 hex digits `hex` to the provider (#5612 F1 review F1): in its head
+ * as sent or percent-decoded, or in a string its body's JSON holds, a key included, once decoded, so an escape
+ * (`\u0061`) cannot hide a digit, each in any case; or in its body's raw bytes, where a JSON number's digits stay. A
+ * body that is not JSON (compressed, say) may decode at the provider into anything, so it carries every identity.
+ * Built once per request.
+ */
+function carriedTo(sent: InferenceRelayForwarding): (hex: string) => boolean {
+  const head = sent.head.toLowerCase();
+  const decodedHead = sent.head
+    .replace(/%([0-9a-f]{2})/gi, (_, code: string) => String.fromCharCode(parseInt(code, 16)))
+    .toLowerCase();
+  const { body } = sent;
+  const raw = Buffer.from(body.buffer, body.byteOffset, body.byteLength).toString("latin1");
+  let decoded = "";
+  if (body.byteLength > 0) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(new TextDecoder().decode(body));
+    } catch {
+      return () => true;
+    }
+    const strings: string[] = [];
+    const pending: unknown[] = [parsed];
+    while (pending.length > 0) {
+      const value = pending.pop();
+      if (typeof value === "string") strings.push(value);
+      else if (Array.isArray(value)) for (const item of value) pending.push(item);
+      else if (value !== null && typeof value === "object")
+        for (const [key, item] of Object.entries(value)) {
+          strings.push(key);
+          pending.push(item);
+        }
+    }
+    decoded = strings.join("\n").toLowerCase();
+  }
+  return (hex) =>
+    head.includes(hex) || decodedHead.includes(hex) || raw.includes(hex) || decoded.includes(hex);
 }
 
 /** The most refusals one turn's evidence holds unspent; the oldest is forgotten first, and then explains nothing. */
@@ -95,8 +188,11 @@ export interface InferenceRefusalClaim {
  * - A failure with no identity is bound by order (part E1's rule): the refusals answered since the newest forwarded
  *   request and since the previous such failure, which it spends. A provider failure since that previous failure makes
  *   the claim ambiguous, so the provider's classification stands: an error status, or a forwarded answer whose stream
- *   failed after its headers (`failed`). The turn's next forwarded request retires that ambiguity, a retry of the failed
- *   one included, since the runtime has then moved past it; a refusal does not, since it may be a concurrent request's.
+ *   failed after its headers (`failed`). Only such a failure spends that ambiguity, as in part E1 (#5612 F1 review
+ *   F2): a later forwarded answer, a 2xx included, and a refusal may each be another request's, so neither retires it.
+ * - An identity a request the relay sends carries to the provider is retired before it is sent (#5612 F1 review F1,
+ *   `forwarding`): the worker reaches the relay, so a tool's output can carry a refusal's identity into the provider's
+ *   input, and a provider error could repeat it. A failure that repeats it afterwards keeps the provider's class.
  */
 export class InferenceRefusalEvidence {
   /** Refusals by identity that no failure has spent, oldest first. */
@@ -112,7 +208,7 @@ export class InferenceRefusalEvidence {
   observe(event: InferenceRelayEvent): void {
     if (event.outcome === "forwarded") {
       this.#recent = new Map();
-      this.#providerFailed = event.status >= 400;
+      if (event.status >= 400) this.#providerFailed = true;
       return;
     }
     if (event.outcome === "failed") {
@@ -129,6 +225,23 @@ export class InferenceRefusalEvidence {
       this.#unspent.delete(oldest);
       this.#recent.delete(oldest);
     }
+  }
+
+  /**
+   * Retires every unspent refusal whose identity `sent`, a request the relay is sending, carries to the provider
+   * (#5612 F1 review F1), so no later failure can claim it by name. Whatever cannot be read retires them all: their
+   * failures then keep the provider's class, the conservative direction. Never throws.
+   */
+  forwarding(sent: InferenceRelayForwarding): void {
+    if (this.#unspent.size === 0) return;
+    let carries: (hex: string) => boolean;
+    try {
+      carries = carriedTo(sent);
+    } catch {
+      carries = () => true;
+    }
+    for (const identity of [...this.#unspent.keys()])
+      if (carries(identity.slice(-32))) this.#unspent.delete(identity);
   }
 
   /** The refusal the runtime's failure `text` explains, spending it; undefined when it binds none. Ask once per failure. */
@@ -158,7 +271,7 @@ export class InferenceRefusalEvidence {
 }
 
 /** These fixed messages also classify stored provider errors as host refusals. */
-function inferenceRefusalMessage(failure: EgressChargeFailure): string {
+function inferenceRefusalMessage(failure: EgressChargeFailure): InferenceRefusalMessage {
   return failure.reason === "budget"
     ? "Inference egress limit exceeded"
     : failure.reason === "cancelled"
@@ -226,6 +339,13 @@ export interface InferenceRelayOptions {
   } & Partial<Pick<Awaited<ReturnType<typeof startEgressProxy>>, "remainingBytes">>;
   /** Called for every request, forwarded or refused. Values are never logged. */
   observe?(event: InferenceRelayEvent): void;
+  /**
+   * Called with each request the moment the relay sends it upstream, before anything leaves (#5612 F1 review F1): its
+   * request line, the worker's own headers and its body, never a server-held credential. A turn's refusal evidence
+   * retires there every identity the request carries (`InferenceRefusalEvidence.forwarding`). A request refused before
+   * its dispatch was sent nothing and is not handed over. Its failure is ignored.
+   */
+  forwarding?(sent: InferenceRelayForwarding): void;
   /** Host receipt of an authorized route, before egress admission or reading its body. Observability only. */
   received?(path: string): void;
   /**
@@ -314,7 +434,7 @@ export function startInferenceRelay(options: InferenceRelayOptions): InferenceRe
     method: string,
     path: string,
     status: number,
-    reason: string,
+    reason: InferenceRefusalMessage,
     denialReason?: string,
     recording?: InferenceRelayEvent["recording"],
   ): Response => {
@@ -526,6 +646,13 @@ export function startInferenceRelay(options: InferenceRelayOptions): InferenceRe
     const headers = new Headers();
     for (const [name, value] of request.headers)
       if (!RELAY_REQUEST_STRIPPED.has(name.toLowerCase())) headers.set(name, value);
+    // What the provider will read of this request besides its body, before a server-held credential joins it.
+    const sentHead = options.forwarding
+      ? [
+          `${request.method} ${path}${url.search}`,
+          ...[...headers].map(([n, v]) => `${n}: ${v}`),
+        ].join("\n")
+      : "";
     let credentials: Readonly<Record<string, string>>;
     if (signal.aborted) {
       const cause = captureEgressFailure(signal, operation);
@@ -579,6 +706,8 @@ export function startInferenceRelay(options: InferenceRelayOptions): InferenceRe
       // A dispatch that fails after the send leaves this request unawaited;
       // its rejection is the attempt's failure, reported below, not a crash.
       const send = () => {
+        // Before anything leaves: a refusal's identity this request carries is retired (#5612 F1 review F1).
+        observeDiagnostic(() => options.forwarding?.({ head: sentHead, body }));
         mark("dispatchMs");
         pending = fetch(target, { method: "POST", headers, body, redirect: "manual", signal });
         pending.catch(() => {});

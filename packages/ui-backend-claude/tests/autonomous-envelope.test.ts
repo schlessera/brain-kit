@@ -295,7 +295,7 @@ describe("the runner binds its relay's refusal to the request it refused", () =>
    * only after reporting the request forwarded or refused. `ended` settles with its body: its text, or null when the
    * body broke off.
    */
-  const open = (socketPath: string, method: string, path: string) =>
+  const open = (socketPath: string, method: string, path: string, body = "{}") =>
     new Promise<{ status: number; ended: Promise<string | null> }>((resolve, reject) => {
       const sent = request({ socketPath, path, method }, (res) => {
         let body = "";
@@ -310,11 +310,11 @@ describe("the runner binds its relay's refusal to the request it refused", () =>
         resolve({ status: res.statusCode!, ended });
       });
       sent.on("error", reject);
-      sent.end(method === "POST" ? "{}" : undefined);
+      sent.end(method === "POST" ? body : undefined);
     });
   /** One request to the turn's relay socket; resolves with its status and body once its body has ended. */
-  const exchange = async (socketPath: string, method: string, path: string) => {
-    const answer = await open(socketPath, method, path);
+  const exchange = async (socketPath: string, method: string, path: string, body?: string) => {
+    const answer = await open(socketPath, method, path, body);
     return { status: answer.status, body: (await answer.ended) ?? "" };
   };
   const send = async (socketPath: string, method: string, path: string) =>
@@ -658,10 +658,11 @@ describe("the runner binds its relay's refusal to the request it refused", () =>
     },
   );
 
-  // #5612 item 63, second gap: a provider error the runtime retried and recovered from no longer hides a later
-  // refusal, whether the runtime's failure names that refusal or, in the relay's words, names none.
+  // #5612 item 63, second gap: a provider error the runtime retried and recovered from no longer hides a later refusal
+  // whose failure names it. A failure in the relay's words that names none stays ambiguous for the turn (#5612 F1
+  // review F2): the 2xx answer may be another request's, not the failed one's retry, so the provider's class stands.
   test.each(["names its refusal", "names no refusal"] as const)(
-    "a provider error, its recovery and then a refusal: the failure that %s is the host's refusal",
+    "a provider error, its recovery and then a refusal: the failure that %s",
     async (named) => {
       const outcomes = relayOutcomes();
       const upstream = scriptedProvider([
@@ -692,12 +693,84 @@ describe("the runner binds its relay's refusal to the request it refused", () =>
         "forwarded",
         "refused",
       ]);
-      expect(failure, `REFUSAL_AFTER_A_RECOVERED_PROVIDER_ERROR ${named}`).toEqual({
-        errorClass: "host_refused",
-        status: 405,
-        message: "The host refused this model request.",
+      if (named === "names its refusal") {
+        expect(failure, "REFUSAL_AFTER_A_RECOVERED_PROVIDER_ERROR").toEqual({
+          errorClass: "host_refused",
+          status: 405,
+          message: "The host refused this model request.",
+        });
+        expect(auth, "REFUSAL_AFTER_A_RECOVERED_PROVIDER_ERROR_NO_AUTH").toEqual([]);
+      } else {
+        const text = `Failed to authenticate. API Error: 405 ${relayBody("Only inference requests are relayed")}`;
+        expect(failure, "UNNAMED_FAILURE_AFTER_A_PROVIDER_ERROR_KEEPS_PROVIDER_CLASS").toEqual({
+          errorClass: "authentication_failed",
+          status: 405,
+          message: text,
+        });
+        expect(auth, "UNNAMED_FAILURE_AFTER_A_PROVIDER_ERROR_KEEPS_AUTH_ACTIVITY").toEqual([
+          { kind: "auth_failure", errorClass: "authentication_failed", message: text },
+        ]);
+      }
+    },
+  );
+
+  // #5612 F1 review F1: the relay's socket is in the worker, so a tool can obtain a refusal, and its output can carry
+  // the refusal's identity into the next request the runtime sends the provider, whose error could repeat it. The
+  // request that carries it upstream retires it, as printed or behind a JSON escape the provider decodes: that
+  // provider failure keeps the provider's class and its auth activity.
+  test.each(["as printed", "behind a JSON escape"] as const)(
+    "a refusal's identity a later request carries %s to the provider: a failure that repeats it is the provider's",
+    async (carried) => {
+      const outcomes = relayOutcomes();
+      let name = "";
+      const upstream = scriptedProvider([
+        () =>
+          Response.json(
+            {
+              type: "error",
+              error: {
+                type: "authentication_error",
+                message: `Only inference requests are relayed (${name})`,
+              },
+            },
+            { status: 401 },
+          ),
+      ]);
+      let echoed = "";
+      const { failure, auth } = await autonomousTurn(
+        upstream.url,
+        async (socket) => {
+          const refused = await exchange(socket, "GET", "/v1/messages");
+          expect(refused.status, "a tool's request was refused").toBe(405);
+          const printed = JSON.parse(refused.body).error.message as string;
+          name = /brain-refusal-[0-9a-f]{32}/.exec(printed)![0];
+          const hex = name.slice(-32);
+          const content =
+            carried === "as printed"
+              ? JSON.stringify(`The tool printed: ${printed}`)
+              : `"brain-refusal-${hex.slice(0, 16)}\\u00${hex.charCodeAt(16).toString(16)}${hex.slice(17)}"`;
+          const answer = await exchange(
+            socket,
+            "POST",
+            "/v1/messages",
+            `{"messages":[{"role":"user","content":${content}}]}`,
+          );
+          expect(answer.status, "the provider failed the request that carried it").toBe(401);
+          echoed = JSON.parse(answer.body).error.message;
+        },
+        () => `Failed to authenticate. API Error: 401 ${echoed}`,
+        401,
+      );
+      const text = `Failed to authenticate. API Error: 401 Only inference requests are relayed (${name})`;
+      expect(outcomes, `CARRIED_IDENTITY_ORDER ${carried}`).toEqual(["refused", "forwarded"]);
+      expect(failure, `CARRIED_IDENTITY_KEEPS_PROVIDER_CLASS ${carried}`).toEqual({
+        errorClass: "authentication_failed",
+        status: 401,
+        message: text,
       });
-      expect(auth, `REFUSAL_AFTER_A_RECOVERED_PROVIDER_ERROR_NO_AUTH ${named}`).toEqual([]);
+      expect(auth, `CARRIED_IDENTITY_KEEPS_AUTH_ACTIVITY ${carried}`).toEqual([
+        { kind: "auth_failure", errorClass: "authentication_failed", message: text },
+      ]);
     },
   );
 

@@ -36,6 +36,8 @@ export function claudeAutonomousEnvelope(
   received?: Parameters<typeof startInferenceRelay>[0]["received"],
   /** Each request the relay forwards or refuses: a refusal is the turn's evidence of one (#5612 item 50). */
   observe?: Parameters<typeof startInferenceRelay>[0]["observe"],
+  /** Each request the relay sends, before it leaves: it retires the refusal identities it carries (#5612 F1 review F1). */
+  forwarding?: Parameters<typeof startInferenceRelay>[0]["forwarding"],
 ): ClaudeAutonomousEnvelope {
   const value = (name: string): string | undefined => turnEnvironment[name]?.trim() || undefined;
   let credentials: Record<string, string>;
@@ -73,6 +75,7 @@ export function claudeAutonomousEnvelope(
     credentials,
     received,
     ...(observe ? { observe } : {}),
+    ...(forwarding ? { forwarding } : {}),
   });
   return {
     relay,

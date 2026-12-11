@@ -61,6 +61,7 @@ import {
   type WorkerStateHandle,
   type WorkerNoteFacts,
   type InferenceRelayEvent,
+  type InferenceRelayForwarding,
   InferenceRefusalEvidence,
 } from "@schlessera/brain-host-runtime/internal";
 
@@ -111,6 +112,11 @@ interface PiRelayRefusals {
    * undefined when unknown; undefined when the relay binds none to it.
    */
   refusal(text: string): RelayRefusal | undefined;
+  /**
+   * Each request the worker's relay sends upstream, before it leaves (#5612 F1 review F1): a refusal identity it
+   * carries to the provider no longer binds a failure.
+   */
+  forwarding(sent: InferenceRelayForwarding): void;
 }
 
 /**
@@ -150,6 +156,7 @@ export function piRelayRefusals(log: BackendLogFn | undefined): PiRelayRefusals 
     },
     unsettled,
     refusal: (text) => evidence.claim(text),
+    forwarding: (sent) => evidence.forwarding(sent),
   };
 }
 
@@ -358,7 +365,9 @@ export async function admitPiWorker(request: PiWorkerAdmissionRequest): Promise<
         received: (path) => {
           if (!path.endsWith("/count_tokens")) startupTiming?.received();
         },
-        ...(relayRefusals ? { observe: relayRefusals.observe } : {}),
+        ...(relayRefusals
+          ? { observe: relayRefusals.observe, forwarding: relayRefusals.forwarding }
+          : {}),
         ...(env.workerSignal ? { signal: env.workerSignal } : {}),
       });
       Object.assign(init, { relayed: hostInference.worker });

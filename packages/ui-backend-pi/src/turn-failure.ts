@@ -1,4 +1,4 @@
-import { inferenceRefusalIdentities } from "@schlessera/brain-host-runtime/internal";
+import { inferenceRefusalText } from "@schlessera/brain-host-runtime/internal";
 import { FIRST_PARTY_FAILURE_CLASSES } from "@schlessera/brain-ui-sdk/protocol";
 import type { AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import { describeRetry, hostRefusalMessage } from "@schlessera/brain-ui-sdk/server";
@@ -69,9 +69,6 @@ export function createTurnFailureTracker(refusal?: RelayRefusalClaim): TurnFailu
   };
 }
 
-/** The relay's refusal body (`startInferenceRelay`, `packages/host-runtime/src/server/inference-relay.ts`). */
-const RELAY_REFUSAL = /"type"\s*:\s*"brain_inference_refused"/;
-
 /**
  * A live pi turn's provider error as a wire failure. pi keeps only the
  * provider's text, so the status is the one the text opens with — how pi-ai's
@@ -80,22 +77,23 @@ const RELAY_REFUSAL = /"type"\s*:\s*"brain_inference_refused"/;
  *
  * The host inference relay's own refusal is `host_refused` (#5612 item 25):
  * pi's providers keep the relay's `brain_inference_refused` body in the text
- * ("OpenAI API error (403): {…}"), and its message ends with the refusal's
- * identity (#5612 item 63). That body is text a provider can return too, so a
- * live turn's failure is the host's refusal only when `claim`, the turn's own
- * relay, binds a refusal to this failure (review F3; #5612 item 64), by the
- * rule Claude's relay uses too (`InferenceRefusalEvidence`,
+ * ("OpenAI API error (403): {…}") or its message alone, and that message ends
+ * with the refusal's identity (#5612 item 63). That text is a provider's too,
+ * so a live turn's failure is the host's refusal only when `claim`, the turn's
+ * own relay, binds a refusal to this failure (review F3; #5612 item 64), by
+ * the rule Claude's relay uses too (`InferenceRefusalEvidence`,
  * `packages/host-runtime/src/server/inference-relay.ts`): it is asked once,
- * only for the relay's words or a refusal's identity, and spends what it
- * hands over. It then says why and with which status, in the words Claude's
- * refusal uses. The text alone keeps the provider's handling.
+ * only for the relay's words as both backends read them, live and on replay
+ * (`inferenceRefusalText`), and spends what it hands over. It then says why
+ * and with which status, in the words Claude's refusal uses. The text alone
+ * keeps the provider's handling.
  */
 export function failureFromPiError(
   errorMessage: string | undefined,
   claim?: RelayRefusalClaim,
 ): TurnFailure {
   const message = errorMessage?.trim() || "The model call failed.";
-  if (claim && (RELAY_REFUSAL.test(message) || inferenceRefusalIdentities(message).length > 0)) {
+  if (claim && inferenceRefusalText(message)) {
     const refusal = claim(message);
     if (refusal) return hostRefused(message, refusal);
   }
@@ -105,14 +103,16 @@ export function failureFromPiError(
 
 /**
  * A replayed pi failure (`history.ts`). pi's session keeps only the text, never
- * what the relay observed, so a replay alone reads the relay's body from the
- * text and claims no finer cause (`docs/integration-contract/wire.md`). This
- * text-only reading is confined to replay: a live turn needs its relay's
- * observation (`failureFromPiError`).
+ * what the relay observed, so a replay alone reads the relay's words from the
+ * text, as a live turn reads them (`inferenceRefusalText`), so it recognises
+ * every refusal a live turn binds (#5612 F1 review F3), in the reviewed words
+ * and never with its identity, and claims no finer cause
+ * (`docs/integration-contract/wire.md`). This text-only reading is confined
+ * to replay: a live turn needs its relay's observation (`failureFromPiError`).
  */
 export function replayedFailureFromPiError(errorMessage: string | undefined): TurnFailure {
   const message = errorMessage?.trim() || "The model call failed.";
-  return RELAY_REFUSAL.test(message)
+  return inferenceRefusalText(message)
     ? hostRefused(message, { reason: undefined, status: undefined })
     : failureFromPiError(message);
 }

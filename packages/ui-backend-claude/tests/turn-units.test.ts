@@ -822,6 +822,54 @@ describe("TurnInferenceRelay", () => {
     }
   });
 
+  // #5612 F1 review F1: an ordinary turn's relay hands its evidence each request it sends, so a refusal's identity a
+  // tool's output carries to the provider is retired before the provider can repeat it; a refusal it does not carry
+  // still explains its own failure.
+  test("an ordinary turn's relay retires a refusal identity a sent request carries, and keeps the others", async () => {
+    const upstream = credentialUpstream();
+    const { relay, egress } = profileRelay({ apiKey: "ithaca-gateway-key" }, upstream.origin);
+    const exchange = (method: string, body?: string) =>
+      new Promise<{ status: number; body: string }>((resolve, reject) => {
+        const outgoing = request(
+          { socketPath: join(egress.dir, "inference.sock"), method, path: "/v1/messages" },
+          (incoming) => {
+            let text = "";
+            incoming.on("data", (chunk) => (text += chunk));
+            incoming.on("end", () => resolve({ status: incoming.statusCode ?? 0, body: text }));
+            incoming.on("error", reject);
+          },
+        );
+        outgoing.on("error", reject);
+        outgoing.end(body);
+      });
+    const nameOf = (answer: { body: string }) =>
+      /brain-refusal-[0-9a-f]{32}/.exec(JSON.parse(answer.body).error.message)![0];
+    const repeated = (name: string) =>
+      `Failed to authenticate. API Error: 401 Only inference requests are relayed (${name})`;
+    try {
+      relay.start();
+      expect(relay.qualify(qualified(relay.baseUrl), true, undefined)).toBeUndefined();
+      const carried = nameOf(await exchange("GET"));
+      const kept = nameOf(await exchange("GET"));
+      const sent = await exchange(
+        "POST",
+        JSON.stringify({ messages: [{ role: "user", content: `The tool printed: ${carried}` }] }),
+      );
+      expect(sent.status, "the request that carries it was forwarded").toBe(200);
+      expect(upstream.seen, "the provider received it").toHaveLength(1);
+      expect(relay.claimRefusal(repeated(carried)), "TURN_RELAY_RETIRES_CARRIED_IDENTITY").toBe(
+        undefined,
+      );
+      expect(relay.claimRefusal(repeated(kept)), "TURN_RELAY_KEEPS_UNCARRIED_IDENTITY").toEqual({
+        reason: undefined,
+      });
+    } finally {
+      relay.stop();
+      relay.unlink();
+      upstream.stop();
+    }
+  });
+
   // #5573 review F3: no class is no training recipient, not a refused turn. Ordinary inference runs as configured.
   test("a profile that would send a login token and an API key together has no class: the turn runs and reports none (#5573)", async () => {
     const upstream = credentialUpstream();

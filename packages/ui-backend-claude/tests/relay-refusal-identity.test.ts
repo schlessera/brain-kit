@@ -1,6 +1,7 @@
 /**
  * #5612 item 63: a relay refusal's answer names that refusal, and the installed native runtime repeats the name in the
- * failure it reports, so a live turn binds its failure to the refusal of its own request. Offline: the runtime runs
+ * failure it reports, so a live turn binds its failure to the refusal of its own request. A provider error forwarded
+ * earlier in the turn leaves order no way to bind it (#5612 F1 review): only the name does. Offline: the runtime runs
  * with only loopback, against a real relay and a loopback provider.
  */
 import { expect, test } from "bun:test";
@@ -67,18 +68,23 @@ async function probe() {
         result?: { subtype?: string; is_error?: boolean };
         apiErrors: unknown[];
       };
-      sent: string[];
+      sent: { refused: string[]; resumed: string[] };
     };
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
 }
 
-test("the installed runtime repeats a relay refusal's identity, which binds the turn's failure and never reaches the provider", async () => {
+test("the installed runtime repeats a relay refusal's identity, which alone binds the turn's failure after a provider error, and never reaches the provider", async () => {
   const observed = await probe();
   const refusals = observed.events.filter((event) => event.outcome === "refused");
-  expect(refusals, "RELAY_REFUSED_THE_FIRST_REQUEST").toHaveLength(1);
+  expect(refusals, "RELAY_REFUSED_THE_RETRY").toHaveLength(1);
   const [refusal] = refusals;
+  // The provider's error was forwarded before the refusal, in the same turn: order cannot bind the failure.
+  expect(
+    observed.events.slice(0, observed.events.indexOf(refusal!)),
+    "PROVIDER_ERROR_FORWARDED_BEFORE_THE_REFUSAL",
+  ).toEqual([{ method: "POST", path: "/v1/messages", outcome: "forwarded", status: 529 }]);
   expect(refusal, "RELAY_REFUSAL_EVENT").toEqual({
     method: "POST",
     path: "/v1/messages",
@@ -94,7 +100,9 @@ test("the installed runtime repeats a relay refusal's identity, which binds the 
       text: `Failed to authenticate. API Error: 403 Inference network admission refused (${refusal!.refusal})`,
     },
   ]);
+  // The runtime retried the request the provider failed once: that retry is the refused request.
   expect(observed.refused.failure, "LIVE_FAILURE_BOUND_BY_IDENTITY").toEqual({
+    attempts: 1,
     errorClass: "host_refused",
     status: 403,
     message:
@@ -107,14 +115,14 @@ test("the installed runtime repeats a relay refusal's identity, which binds the 
     is_error: false,
   });
   expect(observed.resumed.apiErrors, "RESUMED_TURN_NO_API_ERROR").toEqual([]);
-  const streamed = observed.sent.filter((body) => body.includes('"stream":true'));
+  const streamed = observed.sent.resumed.filter((body) => body.includes('"stream":true'));
   expect(streamed.length, "PROVIDER_RECEIVED_THE_RESUMED_TURN").toBeGreaterThan(0);
   for (const body of streamed)
     expect(
       body.split("Odysseus counts the ships at Ithaca.").length - 1,
       "RESUMED_REQUEST_CARRIES_BOTH_PROMPTS",
     ).toBe(2);
-  for (const body of observed.sent) {
+  for (const body of [...observed.sent.refused, ...observed.sent.resumed]) {
     expect(body.includes(refusal!.refusal!), "PROVIDER_HISTORY_HOLDS_NO_REFUSAL_IDENTITY").toBe(
       false,
     );

@@ -172,6 +172,41 @@ async function prepareWithDir(): Promise<{ relay: PiHostInference; dir: string }
   return { relay, dir: (route as { dir: string }).dir };
 }
 
+// #5612 F1 review F1: the turn's refusal evidence sees each request the relay sends, before it is sent, so it can
+// retire a refusal identity the request carries to the provider. It never sees the credential.
+test("the prepared relay hands the turn's evidence each request it sends, without the credential", async () => {
+  agentFiles({ auth: { type: "api_key", key: KEY } });
+  const route = egress();
+  const handed: { head: string; body: string; sent: number }[] = [];
+  const relay = await preparePiHostInference({
+    provider: "anthropic",
+    modelId: MODEL,
+    agentDir,
+    brainPath: brain,
+    egress: route,
+    environment: {},
+    forwarding: (request) =>
+      handed.push({
+        head: request.head,
+        body: new TextDecoder().decode(request.body),
+        sent: seen.length,
+      }),
+  });
+  prepared.push(relay);
+  expect(await send(relay, (route as { dir: string }).dir)).toBe(200);
+  expect(handed, "PI_RELAY_HANDS_ITS_EVIDENCE_EACH_SENT_REQUEST").toEqual([
+    {
+      head: expect.stringMatching(/^POST \S*\/v1\/messages\n/),
+      body: JSON.stringify({ model: MODEL, messages: [{ role: "user", content: "Ithaca?" }] }),
+      sent: 0,
+    },
+  ]);
+  expect(handed[0]!.head, "PI_RELAY_HANDS_NO_CREDENTIAL").not.toContain(KEY);
+  expect(seen, "the request was sent with the credential").toEqual([
+    { authorization: null, apiKey: KEY },
+  ]);
+});
+
 test("a login supplied only as a header (ANTHROPIC_AUTH_TOKEN) is reported and sent as a subscription (#5573)", async () => {
   agentFiles({});
   process.env.ANTHROPIC_AUTH_TOKEN = LOGIN;
