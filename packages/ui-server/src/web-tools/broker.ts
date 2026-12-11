@@ -54,6 +54,11 @@ export interface WebCallScope {
 export interface WebCallRefusal {
   code: "policy_denied" | "budget_exceeded" | "unavailable";
   message: string;
+  /**
+   * Why the turn's inference gate refused a request of its lent model (#5612 item 58): the gate's reason code, which
+   * the request's egress record and its relay's refusal event name, as the turn's own relay's do. Host-only.
+   */
+  reason?: string;
 }
 
 /**

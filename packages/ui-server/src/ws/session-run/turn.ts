@@ -72,6 +72,7 @@ export async function runSlotTurn(
     slot.resumeId,
     turn.turnId,
     abortController.signal,
+    work?.posture === "voice" ? "voice" : "interactive",
   );
   // Revocation can land while routing or billing is in flight. This is the
   // final await boundary before startTurn, so an invalid principal never
