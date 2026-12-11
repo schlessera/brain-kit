@@ -1615,6 +1615,11 @@ describe("GoogleDisconnectFlow", () => {
       "Backups of this host",
       "Exports you made",
       "Notes in your brain's git history",
+      "Other tools' calls listed in Activity",
+      "Gmail write receipts in the governance log",
+      "Turn journals",
+      "Chats on devices that were offline",
+      "Always choices saved on your Google account",
     ]);
   });
 

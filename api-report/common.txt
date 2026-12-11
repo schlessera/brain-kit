@@ -78,6 +78,7 @@ export "./internal/google-mcp" (./src/google/mcp/index.ts)
   type GmailUndoUnavailable
   type GmailWriteConfirmationState
   type GmailWriteHooks
+  type GoogleMcpCatalogCheck
   type GoogleMcpClient
   type GoogleMcpOptions
   type McpApproval
@@ -97,6 +98,7 @@ export "./internal/google-mcp" (./src/google/mcp/index.ts)
   type McpValue
   type McpWriteConfirmation
   type McpWriteHooks
+  checkGoogleMcpCatalog
   createGmailReads
   createGoogleMcpClient
   gmailBodyLength

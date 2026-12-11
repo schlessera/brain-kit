@@ -323,7 +323,7 @@ Exit 0: valid result/fallback; 1: usage/input; 2: service/storage/renderer failu
 
   approvals                                        List remembered approvals
   revoke <approval-id>                             Revoke a remembered approval
-  status                                           Report policy, home, identity and scopes
+  status [--catalog]                               Report policy, home, identity and scopes
   connect [address] [--write] [--remote [--auth-url URL]] [--credentials FILE]
                                                    Connect a Desktop OAuth client
   disconnect [--yes]                               Revoke the grant at Google and empty the home
@@ -341,6 +341,12 @@ standalone home: a host home refuses them, as it refuses disconnect. A draft
 update needs a hosted card, and draft reply a hosted conversation. Send and
 trash always need the owner's card in a hosted conversation, so they refuse
 here before any credential, ledger or request.
+
+Status is local. --catalog also lists the live tools of each Google MCP
+server the policy turns on and compares them with the tools brain google
+calls: ones missing from the list, listed with an input they no longer
+accept, and listed ones it does not call. Names only; it calls no tool, and
+sends nothing while status says the credential is unavailable.
 
 Connect prints an authorization URL on stderr; open it in your browser.
 --remote saves a ten-minute attempt; finish it with the same command plus
