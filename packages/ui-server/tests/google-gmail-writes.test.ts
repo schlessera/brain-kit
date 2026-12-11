@@ -1222,6 +1222,57 @@ test("host draft update escalates when the draft's own record names a key twice:
   }
 });
 
+test("host draft update escalates when the chat's newest draft record is JSON but not an object: provenance stops there and never trusts an older record (#5599 item 54)", async () => {
+  const scope = {
+    sessionId: "ithaca",
+    principalId: "odysseus",
+    brainId: "brain",
+    account: ACCOUNT,
+  };
+  const create = (f: ReturnType<typeof fixture>, subject: string) =>
+    f.call({
+      tool: "brain_google_gmail_draft",
+      input: {
+        action: "create",
+        to: ["penelope@example.com"],
+        subject,
+        body: "The ship is ready.",
+      },
+    });
+  for (const probe of ["5", "[]", '"penelope"', "true", "null"]) {
+    const f = fixture("allow");
+    const created = await create(f, "Ithaca");
+    const id = (created as { result: { draft_id: string } }).result.draft_id;
+    // The older record proves brain-kit created this draft.
+    expect(gmailDraftProvenance(f.db, scope, id), `PROBE_DRAFT_PROVENANCE ${probe}`).toMatchObject({
+      createdByBrainKit: true,
+    });
+    await create(f, "Aeaea");
+    // The newest record reads no way; only a bypassed check stores one that is not an object.
+    f.db.exec("PRAGMA ignore_check_constraints=ON");
+    try {
+      f.db
+        .query(
+          "UPDATE google_inverses SET inverse_json=? WHERE decision_event_id=(SELECT max(decision_event_id) FROM google_inverses)",
+        )
+        .run(probe);
+    } finally {
+      f.db.exec("PRAGMA ignore_check_constraints=OFF");
+    }
+    expect(
+      gmailDraftProvenance(f.db, scope, id),
+      `DRAFT_NON_OBJECT_NO_PROVENANCE ${probe}`,
+    ).toEqual({ createdByBrainKit: false, fingerprint: null });
+    expect(
+      await f.call({
+        tool: "brain_google_gmail_draft",
+        input: { action: "update", draft_id: id, body: "The ship sails at dawn." },
+      }),
+      `DRAFT_NON_OBJECT_UPDATE_ESCALATES ${probe}`,
+    ).toMatchObject({ ok: true, admission: "card", effect: "irreversible" });
+  }
+});
+
 test("host draft write Google refuses outright (401, 403) withdraws its prepared inverse; an ambiguous failure keeps it unknown (#5604 B item 7)", async () => {
   for (const [name, status, error, kept] of [
     ["a 403", 403, { code: "forbidden", reason: "http_403" }, []],

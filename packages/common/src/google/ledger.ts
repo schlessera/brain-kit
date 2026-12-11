@@ -165,21 +165,17 @@ export function storedRecord(text: string): Record<string, unknown> | null {
 /**
  * An orphaned row's settlement (#5520, #5577, #5592): the modify inverse it
  * settles to, or null for a row kept exactly as stored. `unreadable` when its
- * `inverse_json` does not parse, names a key twice (it reads two ways,
- * `namesAKeyTwice`, #5599), or a modify's fails the prepared shape: that row
- * is kept as stored too, and stops no other row's settlement.
+ * `inverse_json` has no one reading (`storedRecord`: it does not parse, is not
+ * an object, or names a key twice, #5599 items 39 and 54), a draft's included,
+ * or a modify's fails the prepared shape: that row is kept as stored too, and
+ * stops no other row's settlement.
  */
 export function settledGmailInverse(
   operation: string,
   json: string,
 ): { inverse: Record<string, unknown> | null; unreadable: boolean } {
-  let stored: unknown;
-  try {
-    stored = JSON.parse(json);
-  } catch {
-    return { inverse: null, unreadable: true };
-  }
-  if (namesAKeyTwice(json)) return { inverse: null, unreadable: true };
+  const stored = storedRecord(json);
+  if (stored === null) return { inverse: null, unreadable: true };
   if (operation !== "gmail.modify") return { inverse: null, unreadable: false };
   const inverse = unknownGmailModifyInverse(stored);
   return { inverse, unreadable: inverse === null };
@@ -192,8 +188,8 @@ const SET_ASIDE_REASONS = ["write_record_unreadable"] as const;
  * One standalone write as `brain google writes` lists it (#5604 item 51): the write, its state, and why and when the
  * next write's settlement set it aside (`settleInterruptedStandalone`), its record unreadable and kept as stored.
  * `readable` is false when its record does not read one way (`storedRecord`), or it stores an operation, state, cause
- * or time this ledger never writes, or an id or account that is not text; each such value is null. Ids, the account
- * and times only: nothing of the record itself.
+ * or time this ledger never writes, or an id or account no write stores (`key`: text of 1 to 2048 characters, #5599
+ * item 56); each such value is null. Ids, the account and times only: nothing of the record itself.
  */
 export interface GoogleStandaloneWrite {
   id: string | null;
@@ -209,6 +205,8 @@ export interface GoogleStandaloneWrite {
 /** A stored row as the listing reads it, never refusing one (#5604 item 51). */
 function listedWrite(row: Record<string, unknown>): GoogleStandaloneWrite {
   const text = (value: unknown) => (typeof value === "string" ? value : null);
+  // An id or account as `prepareStandalone` takes one (`key`): an empty one is no write's.
+  const keyed = (value: unknown) => (key.safeParse(value).success ? (value as string) : null);
   const time = (value: unknown) => (Number.isSafeInteger(value) ? (value as number) : null);
   const oneOf = <T extends string>(values: readonly T[], value: unknown): T | null =>
     (values as readonly unknown[]).includes(value) ? (value as T) : null;
@@ -217,9 +215,9 @@ function listedWrite(row: Record<string, unknown>): GoogleStandaloneWrite {
   // A store made before the cause has no such columns: nothing was set aside there.
   const unmarked = (row.set_aside_reason ?? null) === null && (row.set_aside_at ?? null) === null;
   const write = {
-    id: text(row.id),
+    id: keyed(row.id),
     operation: oneOf(STANDALONE_OPERATIONS, row.operation),
-    account_identity: text(row.account_identity),
+    account_identity: keyed(row.account_identity),
     state: oneOf(STANDALONE_STATES, row.state),
     created_at: time(row.created_at),
     expires_at: time(row.expires_at),
@@ -301,9 +299,11 @@ export interface GoogleLedger {
   /**
    * A brain's standalone writes (#5604 item 51), oldest first: each one this ledger keeps, an unreadable row listed
    * as unreadable, never skipped (`GoogleStandaloneWrite`). Empty when there is no ledger or no store; never creates
-   * the ledger, never changes a row.
+   * the ledger, never changes a row. Opened read-only (#5599 item 55): a store made before the set-aside cause is
+   * listed as it is, its columns never added, and a log a stopped writer left is read, never copied into the ledger.
    */
   standaloneWrites(brainId: string): GoogleStandaloneWrite[];
+  /** A brain's remembered approvals, a principal's only when one is named: opened read-only, as `standaloneWrites`. */
   list(brainId: string, principalId?: string): GoogleApproval[];
   approvals(scope: GoogleApprovalScope): GoogleApproval[];
   remember(
@@ -393,6 +393,11 @@ function withSetAsideColumns(db: Database): void {
 
 /** Reopen per operation: deletion/replacement must never retain an unlinked approval database.
  * Reads of a missing file are empty and do not create state. Only a grant creates it.
+ * Each operation opens the ledger one of three ways: `create` makes and migrates it (a grant, a send's reservation or
+ * a prepared write), `write` opens an existing one read-write, and `read`, for the listings (#5599 item 55), opens it
+ * read-only: no file, migration, set-aside column or write lock of its own, and nothing SQLite would recover by
+ * writing. SQLite reads a log a stopped writer left without copying it into the ledger, and may leave an empty one
+ * beside it.
  * `report` is told when the ledger fails to close after an operation (#5604 item 34): an operation whose work
  * finished, its transaction committed, answers its own result all the same, and one whose work failed throws its own
  * failure. A report that throws is dropped. Default: a warning on stderr. */
@@ -415,7 +420,8 @@ export function openGoogleLedger(
       }
     }
   };
-  function use<T>(create: boolean, absent: T, work: (db: Database) => T): T {
+  function use<T>(access: "create" | "write" | "read", absent: T, work: (db: Database) => T): T {
+    const create = access === "create";
     if (closed) throw new Error("Google ledger is closed");
     if (!create && !lstatSync(path, { throwIfNoEntry: false })) return absent;
     if (create) mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
@@ -441,7 +447,10 @@ export function openGoogleLedger(
     const file = lstatSync(path);
     if (!file.isFile() || file.nlink !== 1 || file.uid !== uid || (file.mode & 0o077) !== 0)
       throw new Error("Google ledger must be a private regular file");
-    const db = new Database(path, { strict: true, create: false });
+    const db = new Database(
+      path,
+      access === "read" ? { strict: true, readonly: true } : { strict: true, create: false },
+    );
     try {
       db.exec("PRAGMA busy_timeout=5000");
       const hasMeta = db
@@ -485,7 +494,7 @@ export function openGoogleLedger(
   return {
     sentDigest: (account, digest) => {
       digestKey(account, digest);
-      return use(false, null, (db) => {
+      return use("write", null, (db) => {
         // Schema-v1 ledgers predate sends. No table means no earlier send support.
         if (
           !db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sent_digests'").get()
@@ -504,7 +513,7 @@ export function openGoogleLedger(
       });
     },
     reserveSentDigest: (account, digest, at) =>
-      use(true, false, (db) => {
+      use("create", false, (db) => {
         digestKey(account, digest);
         z.number().int().nonnegative().parse(at);
         return (
@@ -516,7 +525,7 @@ export function openGoogleLedger(
         );
       }),
     confirmSentDigest: (account, digest) => {
-      const confirmed = use(false, false, (db) => {
+      const confirmed = use("write", false, (db) => {
         digestKey(account, digest);
         if (
           db
@@ -531,7 +540,7 @@ export function openGoogleLedger(
       if (!confirmed) throw new Error("Google send digest store is missing");
     },
     failSentDigest: (account, digest, cause) => {
-      const recorded = use(false, false, (db) => {
+      const recorded = use("write", false, (db) => {
         digestKey(account, digest);
         key.parse(cause);
         if (
@@ -547,7 +556,7 @@ export function openGoogleLedger(
       if (!recorded) throw new Error("Google send digest store is missing");
     },
     prepareStandalone: (inverse) =>
-      use(true, undefined, (db) =>
+      use("create", undefined, (db) =>
         db
           .transaction(() => {
             key.parse(inverse.id);
@@ -579,7 +588,7 @@ export function openGoogleLedger(
           .immediate(),
       ),
     settleStandalone: (id, state, result, inverse) => {
-      const settled = use(false, false, (db) =>
+      const settled = use("write", false, (db) =>
         db
           .transaction(() => {
             key.parse(id);
@@ -651,7 +660,7 @@ export function openGoogleLedger(
       if (!settled && state !== "withdrawn") throw new Error("Standalone inverse store is missing");
     },
     standaloneState: (id, result) =>
-      use(false, null, (db) => {
+      use("write", null, (db) => {
         key.parse(id);
         const expected =
           result === undefined
@@ -685,7 +694,7 @@ export function openGoogleLedger(
           : "unknown";
       }),
     recordStandaloneChange: (id, messageId) => {
-      const recorded = use(false, false, (db) =>
+      const recorded = use("write", false, (db) =>
         db
           .transaction(() => {
             key.parse(id);
@@ -709,7 +718,7 @@ export function openGoogleLedger(
       if (!recorded) throw new Error("Standalone inverse store is missing");
     },
     settleInterruptedStandalone: (now = Date.now()) =>
-      use(false, { settled: 0, unreadable: [] }, (db) =>
+      use("write", { settled: 0, unreadable: [] }, (db) =>
         db
           .transaction(() => {
             z.number().int().nonnegative().parse(now);
@@ -755,7 +764,7 @@ export function openGoogleLedger(
       ),
     standaloneWrites: (brainId) => {
       key.parse(brainId);
-      return use(false, [], (db) => {
+      return use("read", [], (db) => {
         // A ledger that never held a standalone write lists none.
         if (
           !db
@@ -774,7 +783,7 @@ export function openGoogleLedger(
     list: (brainId, principalId) => {
       key.parse(brainId);
       if (principalId !== undefined) key.parse(principalId);
-      return use(false, [], (db) =>
+      return use("read", [], (db) =>
         db
           .query<
             GoogleApproval,
@@ -786,7 +795,7 @@ export function openGoogleLedger(
     },
     approvals: (raw) => {
       const s = scopeSchema.parse(raw);
-      return use(false, [], (db) =>
+      return use("write", [], (db) =>
         db
           .query<GoogleApproval, [string, string, string]>(`SELECT * FROM remembered_approvals
         WHERE principal_id=? AND brain_id=? AND account_identity=?`)
@@ -794,7 +803,7 @@ export function openGoogleLedger(
       );
     },
     remember: (raw, operation, entities, at) =>
-      use(true, undefined, (db) =>
+      use("create", undefined, (db) =>
         db
           .transaction(() => {
             const s = scopeSchema.parse(raw);
@@ -820,7 +829,7 @@ export function openGoogleLedger(
       key.parse(id);
       if (principalId !== undefined) key.parse(principalId);
       return use(
-        false,
+        "write",
         false,
         (db) =>
           db
@@ -833,7 +842,7 @@ export function openGoogleLedger(
     purge: (store, account) => {
       z.enum(["remembered_approvals", "sent_digests", "standalone_inverses"]).parse(store);
       key.nullable().parse(account);
-      return use(false, 0, (db) =>
+      return use("write", 0, (db) =>
         db
           .transaction(() => {
             // A ledger that predates the store holds none of its rows.

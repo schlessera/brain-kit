@@ -4,7 +4,16 @@
  */
 import { afterEach, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+} from "node:fs";
+import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { googleBrainId, openGoogleLedger } from "@schlessera/brain-common/internal/google-ledger";
 import { cleanup, makeTempBrain, runCli } from "./cli-harness.js";
@@ -123,4 +132,81 @@ test("brain google writes refuses without BRAIN_GOOGLE_LEDGER or with a ledger i
   ]);
   const extra = await runCli(brain, ["google", "writes", "scylla", "--json"], env);
   expect([extra.code, extra.stdout], "CLI_WRITES_NO_ARGUMENTS").toEqual([1, ""]);
+});
+
+test("brain google writes and brain google approvals open the ledger read-only: a log a stopped writer left is read and kept, the ledger byte for byte (#5599 item 55)", async () => {
+  const { brain, path, env } = setup();
+  const elsewhere = mkdtempSync(resolve("tmp/google-writes-source-"));
+  cleanups.push(() => rmSync(elsewhere, { recursive: true, force: true }));
+  const source = resolve(elsewhere, "ledger.db"),
+    ledger = openGoogleLedger(source);
+  cleanups.push(() => ledger.close());
+  const brainId = googleBrainId(brain),
+    at = Date.now();
+  ledger.remember(
+    { brain_id: brainId, principal_id: "odysseus", account_identity: "odysseus@example.com" },
+    "gmail.modify",
+    ["archive"],
+    1,
+  );
+  ledger.prepareStandalone({
+    id: "archive",
+    brain_id: brainId,
+    account_identity: "odysseus@example.com",
+    operation: "gmail.modify",
+    inverse: { kind: "gmail.modify", changes: [] },
+    precondition: {},
+    created_at: at,
+    expires_at: at + 60_000,
+  });
+  // A writer that stopped before it closed: its last transaction committed to the log, not yet into the ledger.
+  const writer = new Database(source);
+  try {
+    writer.exec("PRAGMA wal_autocheckpoint=0");
+    writer
+      .query(
+        "INSERT INTO standalone_inverses (id,brain_id,account_identity,operation,state,inverse_json,precondition_json,created_at,expires_at) VALUES('loom',?,'odysseus@example.com','gmail.modify','confirmed','{\"kind\":\"gmail.modify\",\"changes\":[]}','{}',?,?)",
+      )
+      .run(brainId, at + 1, at + 60_000);
+    writer
+      .query(
+        "INSERT INTO remembered_approvals VALUES('starred','odysseus',?,'odysseus@example.com','gmail.modify','label:STARRED',2)",
+      )
+      .run(brainId);
+    copyFileSync(source, path);
+    copyFileSync(`${source}-wal`, `${path}-wal`);
+  } finally {
+    writer.close();
+  }
+  chmodSync(path, 0o600);
+  chmodSync(`${path}-wal`, 0o600);
+  const digests = () =>
+    [path, `${path}-wal`].map((file) =>
+      existsSync(file) ? createHash("sha256").update(readFileSync(file)).digest("hex") : null,
+    );
+  const before = digests();
+  const writes = await runCli(brain, ["google", "writes", "--json"], env);
+  const approvals = await runCli(brain, ["google", "approvals", "--json"], env);
+  const listed = (stdout: string, key: string) =>
+    (JSON.parse(stdout || "null") as { data?: Record<string, Record<string, unknown>[]> } | null)
+      ?.data?.[key] ?? [];
+  expect(
+    [
+      writes.code,
+      listed(writes.stdout, "writes").map((write) => [write.id, write.state]),
+      approvals.code,
+      listed(approvals.stdout, "approvals").map((approval) => approval.entity),
+    ],
+    "CLI_LISTINGS_READ_STOPPED_WRITERS_LOG",
+  ).toEqual([
+    0,
+    [
+      ["archive", "prepared"],
+      ["loom", "confirmed"],
+    ],
+    0,
+    ["archive", "label:STARRED"],
+  ]);
+  // A read-write close would copy the log into the ledger and delete it.
+  expect(digests(), "CLI_LISTINGS_KEEP_LEDGER_BYTE_FOR_BYTE").toEqual(before);
 });
