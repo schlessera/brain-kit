@@ -431,6 +431,177 @@ describe("a refusal the relay names", () => {
   });
 });
 
+// #5612 item 86: a stream the relay ends itself reaches pi only as a broken connection. Offline, the installed pi-ai
+// provider, reaching the real relay through the worker's loopback forwarder (`worker-entry.ts`), reports the runtime's
+// words for a socket closed mid-answer, the same for the relay's stop and for a stream that broke upstream. The
+// relay's own stop binds that failure as the host's; an upstream break keeps the provider's class.
+describe("a stream the relay ends itself", () => {
+  /** A real relay whose provider streams on, ended after its first chunk by the relay (`stop`) or by the provider. */
+  function streamingRelay(ends: "stop" | "upstream") {
+    const refusals = piRelayRefusals(undefined);
+    const provider = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(incoming) {
+        await incoming.text();
+        let pulled = 0;
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            async pull(controller) {
+              if (ends === "upstream" && pulled > 0) {
+                controller.error(new Error("The provider's stream broke off."));
+                return;
+              }
+              pulled++;
+              controller.enqueue(
+                new TextEncoder().encode('event: ping\ndata: {"type":"ping"}\n\n'),
+              );
+              await Bun.sleep(20);
+            },
+          }),
+          { headers: { "content-type": "text/event-stream" } },
+        );
+      },
+    });
+    const relay = startInferenceRelay({
+      upstream: `http://127.0.0.1:${provider.port}`,
+      routes: ANTHROPIC_INFERENCE_ROUTES,
+      credentials: { "x-api-key": "sk-odysseus-fixture" },
+      egress: {
+        inference: () => {
+          const controller = new AbortController();
+          let outcome: string | undefined,
+            firstChunk = false,
+            spent = false;
+          return {
+            admit: async () => true,
+            prepare: () => ({ ok: true }),
+            charge: (count: number) => {
+              if (ends !== "stop" || !firstChunk || count === 0) return { ok: true };
+              spent = true;
+              outcome ??= "denied";
+              return { ok: false, reason: "budget" };
+            },
+            failure: () => (spent ? { ok: false, reason: "budget" } : undefined),
+            dispatch(send: () => void) {
+              send();
+              return { ok: true };
+            },
+            signal: controller.signal,
+            outcome: () => outcome,
+            reason: () => (spent ? "max_bytes_per_turn" : undefined),
+            refusal: () => undefined,
+            finish(value: string) {
+              outcome ??= value;
+            },
+            mark(name: string) {
+              if (name === "firstChunkMs") firstChunk = true;
+            },
+            observeUsage() {},
+          } as never;
+        },
+      },
+      observe: refusals.observe,
+      forwarding: refusals.forwarding,
+    });
+    // The worker's loopback route to the relay's socket, as `worker-entry.ts` builds it.
+    const forward = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      idleTimeout: 0,
+      async fetch(incoming) {
+        const url = new URL(incoming.url);
+        return fetch(`http://localhost${url.pathname}${url.search}`, {
+          method: incoming.method,
+          headers: incoming.headers,
+          body: await incoming.arrayBuffer(),
+          unix: relay.socketPath,
+        } as RequestInit);
+      },
+    });
+    return {
+      refusals,
+      baseUrl: `http://127.0.0.1:${forward.port}`,
+      stop() {
+        void forward.stop(true);
+        relay.stop();
+        void provider.stop(true);
+      },
+    };
+  }
+
+  test.each(["stop", "upstream"] as const)(
+    "pi's installed Anthropic provider reports a broken connection, which the relay's stop alone binds (%s)",
+    async (ends) => {
+      const route = streamingRelay(ends);
+      try {
+        const result = await complete(
+          {
+            id: "claude-fixture",
+            name: "Fixture",
+            api: "anthropic-messages",
+            provider: "anthropic",
+            baseUrl: route.baseUrl,
+            reasoning: false,
+            input: ["text"],
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+            contextWindow: 200_000,
+            maxTokens: 1024,
+          } as never,
+          { messages: [{ role: "user", content: "Odysseus counts the ships.", timestamp: 1 }] },
+          { apiKey: "brain-inference-relay-placeholder" } as never,
+        );
+        expect(result.stopReason, `PI_PROVIDER_FAILED_ON_THE_BROKEN_STREAM ${ends}`).toBe("error");
+        const reported = result.errorMessage ?? "";
+        expect(reported, `PI_PROVIDER_REPORTS_A_CLOSED_SOCKET ${ends}`).toMatch(
+          /^The socket connection was closed unexpectedly\b/,
+        );
+        expect(reported, `PI_PROVIDER_NEVER_READS_THE_RELAYS_WORDS ${ends}`).not.toContain(
+          "Inference",
+        );
+        const failures = createTurnFailureTracker((text) => route.refusals.refusal(text));
+        failures.observe(assistantEnd("error", { errorMessage: reported }));
+        expect(failures.failure(), `PI_BROKEN_STREAM_CLASS ${ends}`).toEqual(
+          ends === "stop"
+            ? {
+                errorClass: "host_refused",
+                message:
+                  "The host refused this model request (the turn's network byte limit was reached).",
+              }
+            : { errorClass: "unknown", message: reported },
+        );
+        // A stop explains one failure: the same words again are the provider's.
+        failures.observe(assistantEnd("error", { errorMessage: reported }));
+        expect(failures.failure(), `PI_STOP_SPENT_BY_ITS_FAILURE ${ends}`).toEqual({
+          errorClass: "unknown",
+          message: reported,
+        });
+      } finally {
+        route.stop();
+      }
+    },
+  );
+
+  test("a broken connection is asked about once, and other provider text never asks for a stop", () => {
+    const asked: string[] = [];
+    const claim = (text: string) => {
+      asked.push(text);
+      return { reason: "max_bytes_per_turn", status: undefined };
+    };
+    const broken =
+      "The socket connection was closed unexpectedly. For more information, pass `verbose: true` in the second argument to fetch()";
+    expect(failureFromPiError(broken, claim), "PI_BROKEN_STREAM_BOUND_BY_ITS_CLAIM").toEqual({
+      errorClass: "host_refused",
+      message: "The host refused this model request (the turn's network byte limit was reached).",
+    });
+    expect(asked, "PI_BROKEN_STREAM_ASKED_ONCE").toEqual([broken]);
+    asked.length = 0;
+    failureFromPiError("Connection error.", claim);
+    failureFromPiError(`An earlier step failed: ${broken}`, claim);
+    expect(asked, "PI_OTHER_WORDS_NEVER_ASK_FOR_A_STOP").toEqual([]);
+  });
+});
+
 // #5612 items 25 and 47: what one worker's relay refused, as the turn's failure reads it, and the WARN for a refusal
 // whose audit line may be missing.
 describe("piRelayRefusals", () => {

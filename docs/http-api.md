@@ -904,8 +904,13 @@ Suffix and open-ended ranges are supported. The server buffers at most
 agent-writable file. A short read during range verification triggers one
 remeasurement. If the file keeps changing, the route can report the bytes
 read with an unknown total `*`. Agent-writable files up to 10 MiB keep an exact
-`Content-Length`. Larger reads streamed from their descriptors use chunked
-framing on Bun 1.4.2.
+`Content-Length`. A transfer of more than 10 MiB streams from the descriptor
+its headers were measured on, with chunked framing on Bun 1.4.2. A file
+replaced by rename during that transfer is sent whole, as the version that was
+opened. A file changed in place (its size or mtime moves) ends the transfer
+with an error before the advertised length, or before the status line when the
+first chunk already fails
+([ruling](decisions/raw-transfer-change-check.md)).
 Missing path is 400 `missing_path`, unsafe path 400 `invalid_path`, missing file
 404 `not_found`, excess JSON text preview size 413
 `{ error:"file_too_large", size, mtime }`, and other failures 500
