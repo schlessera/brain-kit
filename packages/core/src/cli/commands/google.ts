@@ -1,4 +1,4 @@
-import { googleApprovals } from "../../lib/google/approvals.js";
+import { googleApprovals, googleWrites } from "../../lib/google/approvals.js";
 import { GOOGLE_VIEWS, type GoogleView } from "@schlessera/brain-common/internal/google-operations";
 import {
   createStandaloneGoogle,
@@ -15,6 +15,7 @@ const USAGE = `brain google <command> [--json]
 
   approvals                                        List remembered approvals
   revoke <approval-id>                             Revoke a remembered approval
+  writes                                           List this brain's standalone Gmail writes
   status [--catalog]                               Report policy, home, identity and scopes
   connect [address] [--write] [--remote [--auth-url URL]] [--credentials FILE]
                                                    Connect a Desktop OAuth client
@@ -32,7 +33,11 @@ google.standalone.reversible: allow, with BRAIN_GOOGLE_LEDGER set, in a
 standalone home: a host home refuses them, as it refuses disconnect. A draft
 update needs a hosted card, and draft reply a hosted conversation. Send and
 trash always need the owner's card in a hosted conversation, so they refuse
-here before any credential, ledger or request.
+here before any credential, ledger or request. Writes lists the undo record
+BRAIN_GOOGLE_LEDGER keeps for each such write: its state, and why and when one
+whose record could not be read was set aside. It reads only the ledger, lists
+nothing when the ledger's file does not exist, and refuses when
+BRAIN_GOOGLE_LEDGER is unset.
 
 Status is local. --catalog also lists the live tools of each Google MCP
 server the policy turns on and compares them with the tools brain google
@@ -174,6 +179,11 @@ export const googleCommand: CoreCommand = {
         )
           throw new UsageError("Usage: brain google approvals | revoke <approval-id> [--json]");
         envelope = googleApprovals(cli.brain.root, word, rest[0]);
+        break;
+      case "writes":
+        only(flags, [], "writes");
+        if (rest.length) throw new UsageError("brain google writes takes no arguments.");
+        envelope = googleWrites(cli.brain.root);
         break;
       case "status": {
         only(flags, ["catalog"], "status");

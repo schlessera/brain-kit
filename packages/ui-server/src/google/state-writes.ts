@@ -7,9 +7,9 @@ import {
   GMAIL_DRAFT_ID_PATTERN,
 } from "@schlessera/brain-common/internal/google-operations";
 import {
-  namesAKeyTwice,
   recordGmailModifyChange,
   settledGmailInverse,
+  storedRecord,
   unknownGmailModifyInverse,
 } from "@schlessera/brain-common/internal/google-ledger";
 import { procedureCaller, type SqliteWriter } from "../db/write-worker.js";
@@ -97,17 +97,21 @@ const undoSchema = z
     interrupted: z.boolean().optional(),
   })
   .extend(settlementSchema.partial().shape);
-/** A stored record as the one object both JSON readers agree on; null when it is not JSON, not an object, or names a key twice. */
-function storedRecord(text: string): Record<string, unknown> | null {
-  let stored: unknown;
-  try {
-    stored = JSON.parse(text);
-  } catch {
-    return null;
-  }
-  if (stored === null || typeof stored !== "object" || Array.isArray(stored)) return null;
-  return namesAKeyTwice(text) ? null : (stored as Record<string, unknown>);
-}
+/**
+ * The code a procedure's failure carries when that failure is the stored record itself: it reads two ways or none
+ * (`storedRecord`). No retry can mend it, so a caller stops retrying (#5599 item 52); host start sets the row aside.
+ * Own fields survive the write worker, so the code reaches a caller through it.
+ */
+const GOOGLE_RECORD_UNREADABLE = "record_unreadable";
+const unreadableRecord = () =>
+  Object.assign(new Error("Google inverse record is unreadable"), {
+    code: GOOGLE_RECORD_UNREADABLE,
+  });
+/** Whether a procedure failed on its stored record itself (`GOOGLE_RECORD_UNREADABLE`), which no retry can mend. */
+export const failedOnRecord = (cause: unknown): boolean =>
+  typeof cause === "object" &&
+  cause !== null &&
+  (cause as { code?: unknown }).code === GOOGLE_RECORD_UNREADABLE;
 /**
  * The undo claim a stored record holds, read as the one object both JSON readers agree on (`storedRecord`); null when
  * the record is unreadable, reads two ways, or holds no claim that is one. Every reader of a claim reads it so (#5599).
@@ -298,18 +302,24 @@ export function setup(db: Database) {
           live(sessionId);
           id.parse(inverseId);
           const result = rawResult === undefined ? null : inverseResultSchema.parse(rawResult);
-          if (
-            !result &&
-            (
-              db
-                .query("SELECT operation FROM google_inverses WHERE session_id=? AND inverse_id=?")
-                .get(sessionId, inverseId) as { operation: string } | null
-            )?.operation !== "gmail.modify"
-          ) {
+          const row = db
+            .query(
+              "SELECT operation,state,inverse_json FROM google_inverses WHERE session_id=? AND inverse_id=?",
+            )
+            .get(sessionId, inverseId) as {
+            operation: string;
+            state: string;
+            inverse_json: string;
+          } | null;
+          if (!result && row?.operation !== "gmail.modify") {
             throw new Error(
               "Google create/update confirmation requires its returned identity and fingerprint",
             );
           }
+          // A prepared record reads one way before it is confirmed or edited (#5599 item 50): one that reads two ways,
+          // or none, is never confirmed and stays prepared as stored, for its caller's unknown marking or host start.
+          if (row?.state === "prepared" && storedRecord(row.inverse_json) === null)
+            throw unreadableRecord();
           // A confirmed modify keeps its whole inverse and drops its record of the calls (#5520).
           const changed = db
             .query(`UPDATE google_inverses SET state='confirmed',
@@ -368,7 +378,10 @@ export function setup(db: Database) {
      * opposite delta on exactly the messages that changed. It is confirmed
      * only when no message is unknown; a failed call that may have run leaves
      * its message in `unknown_message_ids`, and the inverse unknown, kept past
-     * its expiry (#5577). Only a prepared, live modify inverse narrows.
+     * its expiry (#5577). Only a prepared, live modify inverse narrows, and
+     * only one whose record reads one way (#5599 item 50): one that reads two
+     * ways, or none, is never replaced, and stays prepared as stored, for its
+     * caller's unknown marking or host start.
      */
     narrowInverse: (
       sessionId: string,
@@ -382,11 +395,12 @@ export function setup(db: Database) {
           const inverse = z.record(z.string(), z.unknown()).parse(rawInverse);
           const row = db
             .query(
-              "SELECT operation FROM google_inverses WHERE session_id=? AND inverse_id=? AND state='prepared'",
+              "SELECT operation,inverse_json FROM google_inverses WHERE session_id=? AND inverse_id=? AND state='prepared'",
             )
-            .get(sessionId, inverseId) as { operation: string } | null;
+            .get(sessionId, inverseId) as { operation: string; inverse_json: string } | null;
           if (row?.operation !== "gmail.modify")
             throw new Error("Only a prepared modify inverse narrows");
+          if (storedRecord(row.inverse_json) === null) throw unreadableRecord();
           // Anything but an absent or empty list of unknown messages is unresolved.
           const unknown = inverse.unknown_message_ids;
           const resolved =
@@ -425,7 +439,7 @@ export function setup(db: Database) {
             .get(sessionId, inverseId, Date.now()) as { inverse_json: string } | null;
           if (!row) throw new Error("Only a prepared, live modify inverse records a change");
           const record = storedRecord(row.inverse_json);
-          if (record === null) throw new Error("Google inverse record is unreadable");
+          if (record === null) throw unreadableRecord();
           db.query(
             "UPDATE google_inverses SET inverse_json=? WHERE session_id=? AND inverse_id=? AND state='prepared'",
           ).run(JSON.stringify(recordGmailModifyChange(record, messageId)), sessionId, inverseId);
@@ -593,8 +607,10 @@ export function setup(db: Database) {
     // `confirmed` names: Google confirmed it changed, though its own record may be missing (#5592).
     // A modify that stopped at a failed call and could not be narrowed keeps exactly `partial`, the
     // inverse of what it changed with its own unknown set, which already holds what Google confirmed (#5604).
-    // A prepared record that reads two ways (it names a key twice) or none is marked with its record as stored
-    // (#5599 item 47): nothing is derived from it. Only `partial`, which reads nothing of it, still replaces it.
+    // A prepared record that reads two ways (it names a key twice) or none is marked with its record as stored,
+    // `partial` included (#5599 items 47 and 50): nothing is derived from it, and nothing replaces it. A marking that
+    // keeps the record changes only the state and never names the record, so one the table's checks refuse is
+    // marked too (#5599 item 51), as host start's settlement marks it.
     markInverseUnknown: (
       sessionId: string,
       inverseId: string,
@@ -613,14 +629,17 @@ export function setup(db: Database) {
               "SELECT inverse_json FROM google_inverses WHERE session_id=? AND inverse_id=? AND state='prepared' AND operation='gmail.modify'",
             )
             .get(sessionId, inverseId) as { inverse_json: string } | null;
-          const record =
-            prepared && exact === undefined ? storedRecord(prepared.inverse_json) : null;
-          const unknown = prepared
-            ? (exact ?? (record === null ? null : unknownGmailModifyInverse(record, known)))
-            : null;
-          db.query(
-            "UPDATE google_inverses SET state='unknown', inverse_json=coalesce(?,inverse_json) WHERE session_id=? AND inverse_id=?",
-          ).run(unknown ? JSON.stringify(unknown) : null, sessionId, inverseId);
+          const record = prepared ? storedRecord(prepared.inverse_json) : null;
+          const unknown =
+            record === null ? null : (exact ?? unknownGmailModifyInverse(record, known));
+          if (unknown)
+            db.query(
+              "UPDATE google_inverses SET state='unknown', inverse_json=? WHERE session_id=? AND inverse_id=?",
+            ).run(JSON.stringify(unknown), sessionId, inverseId);
+          else
+            db.query(
+              "UPDATE google_inverses SET state='unknown' WHERE session_id=? AND inverse_id=?",
+            ).run(sessionId, inverseId);
         })
         .immediate(),
     /**
@@ -632,7 +651,10 @@ export function setup(db: Database) {
      * fingerprint): one whose confirmation committed another result before its
      * reply was lost leaves `confirmed` too, as a prepared one does, so its undo
      * is never offered under a fingerprint this write did not leave (#5604
-     * item 35). Without `own`, no confirmed record is this write's.
+     * item 35). Without `own`, no confirmed record is this write's. The whole
+     * record reads one way first (#5599 item 50): one that reads two ways, or
+     * none, is no write's own, and is marked with only its state changed, its
+     * record as stored (#5599 item 51).
      */
     markInverseUnverified: (
       sessionId: string,
@@ -648,19 +670,26 @@ export function setup(db: Database) {
           const own = rawOwn === undefined ? null : inverseResultSchema.parse(rawOwn);
           const row = db
             .query(
-              "SELECT state,json_extract(inverse_json,'$.result') AS result FROM google_inverses WHERE session_id=? AND inverse_id=? AND operation='gmail.draft.save'",
+              "SELECT state,inverse_json FROM google_inverses WHERE session_id=? AND inverse_id=? AND operation='gmail.draft.save'",
             )
-            .get(sessionId, inverseId) as { state: string; result: string | null } | null;
+            .get(sessionId, inverseId) as { state: string; inverse_json: string } | null;
           if (!row) return;
-          if (row.state === "confirmed") {
-            const stored = row.result === null ? null : storedRecord(row.result);
-            if (
-              own !== null &&
-              stored !== null &&
-              stored.id === own.id &&
-              stored.fingerprint === own.fingerprint
-            )
-              return;
+          const record = storedRecord(row.inverse_json);
+          const stored = (record?.result ?? null) as { id?: unknown; fingerprint?: unknown } | null;
+          if (
+            row.state === "confirmed" &&
+            own !== null &&
+            typeof stored === "object" &&
+            stored !== null &&
+            stored.id === own.id &&
+            stored.fingerprint === own.fingerprint
+          )
+            return;
+          if (record === null) {
+            db.query(
+              "UPDATE google_inverses SET state='unknown' WHERE session_id=? AND inverse_id=? AND operation='gmail.draft.save'",
+            ).run(sessionId, inverseId);
+            return;
           }
           db.query(`UPDATE google_inverses SET state='unknown', inverse_json=json_set(inverse_json,'$.result',json(?))
         WHERE session_id=? AND inverse_id=? AND operation='gmail.draft.save'`).run(
@@ -774,7 +803,9 @@ export function setup(db: Database) {
      * will restore it. A row its chat's deletion already removed leaves
      * nothing to settle. A claim read from a record that reads two ways (it
      * names a key twice) or none is no one's: the settlement throws, the row
-     * stays as stored, and host start sets it aside (#5599 item 47).
+     * stays as stored, and host start sets it aside (#5599 item 47). That
+     * failure carries `GOOGLE_RECORD_UNREADABLE`, so its caller stops
+     * retrying it (#5599 item 52).
      */
     settleInverseUndo: (
       sessionId: string,
@@ -794,9 +825,11 @@ export function setup(db: Database) {
             )
             .get(sessionId, inverseId) as { state: string; inverse_json: string } | null;
           if (!row) return;
+          if (row.state !== "undoing") throw new Error("Google undo is not claimed by this call");
+          // A claim its record cannot give is the record's own failure, which no retry mends (#5599 item 52).
           const claim = claimOf(row.inverse_json);
-          if (row.state !== "undoing" || claim?.call_id !== callId)
-            throw new Error("Google undo is not claimed by this call");
+          if (!claim) throw unreadableRecord();
+          if (claim.call_id !== callId) throw new Error("Google undo is not claimed by this call");
           const undo = undoSchema.parse({ ...claim, ...outcome, at: Date.now() });
           db.query(
             `UPDATE google_inverses SET state=?, snapshot=NULL, inverse_json=json_set(inverse_json,'$.undo',json(?)) WHERE session_id=? AND inverse_id=?`,
