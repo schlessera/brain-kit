@@ -846,7 +846,7 @@ test("google standalone write Google confirmed whose confirmation in the ledger 
           code: "unavailable",
           reason: "recording_unavailable",
           message:
-            "Gmail made this change, but its undo record could not be kept in the ledger. Do not repeat it.",
+            "Gmail made this change, but the state of its undo record is unknown: the ledger may hold it. Do not repeat it.",
         },
         ...(name === "modify" ? {} : { draft_id: id }),
       },
@@ -904,7 +904,7 @@ test("google standalone modify whose last message's record and then its confirma
           code: "unavailable",
           reason: "recording_unavailable",
           message:
-            "Gmail made this change, but its undo record could not be kept in the ledger. Do not repeat it.",
+            "Gmail made this change, but the state of its undo record is unknown: the ledger may hold it. Do not repeat it.",
         },
       },
     },
@@ -1884,14 +1884,15 @@ test("google standalone write whose confirmation's commit reports a failure afte
             "Gmail made this change, but the state of its undo record is unknown: the ledger may hold it. Do not repeat it.",
           ),
         );
-      // The read-back found a record, but not the one this write settled: no success is claimed from it (#5604 item 61).
+      // The read-back found a record, but not the one this write settled: no success is claimed from it (#5604 item 61),
+      // and the record it found is there, so its state is unknown, never claimed lost (#5604 item 74).
       else
         expect(
           [result, commit.failed()],
           `CLI_AMBIGUOUS_COMMIT_READ_BACK_OTHER ${name} ${readBack}`,
         ).toEqual(
           refusal(
-            "Gmail made this change, but its undo record could not be kept in the ledger. Do not repeat it.",
+            "Gmail made this change, but the state of its undo record is unknown: the ledger may hold it. Do not repeat it.",
           ),
         );
       // The record as the commit made it, untouched by the fallback, its undo, a draft's id and fingerprint included;

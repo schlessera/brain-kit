@@ -978,10 +978,18 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
           } catch {
             /* No row is left to keep it: the answer still says what became of the undo record. */
           }
+          // A row the read-back found in another state is still there, kept unknown or as its own commit left it: its
+          // state is unknown, never claimed lost; only a missing row is (#5604 item 74).
+          let present = false;
+          try {
+            present = ledger.standaloneState(id) !== null;
+          } catch {
+            present = true;
+          }
           const unrecorded = failure(
             "unavailable",
             "recording_unavailable",
-            kept === null ? UNREAD_CHANGE : UNRECORDED_CHANGE,
+            kept === null || present ? UNREAD_CHANGE : UNRECORDED_CHANGE,
           );
           return draftId
             ? { ok: false, operation, error: unrecorded, draft_id: draftId }
