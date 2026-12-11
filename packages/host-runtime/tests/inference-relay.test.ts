@@ -8,6 +8,7 @@ import { existsSync, statSync } from "node:fs";
 import { request } from "node:http";
 import {
   ANTHROPIC_INFERENCE_ROUTES,
+  InferenceRefusalEvidence,
   MAX_INFERENCE_REQUEST_BYTES,
   startInferenceRelay,
   type InferenceRelay,
@@ -382,6 +383,282 @@ describe("inference relay", () => {
         credentials: { "x-api-key": "a\r\nx-evil: 1" },
       }),
     ).toThrow("Invalid relay credential header");
+  });
+});
+
+// #5612 item 63: a refusal's answer names that refusal, so the failure a runtime reports in its words can be bound to
+// it; and an answer whose stream fails after its headers is reported, since its status did not show the failure.
+describe("what the relay tells its turn about each request", () => {
+  test("each refusal's answer ends its message with that refusal's identity, which its event carries, and no cause", async () => {
+    const events: InferenceRelayEvent[] = [];
+    const r = relay((event) => events.push(event));
+    const first = await send(r.socketPath, "GET", "/v1/messages");
+    const second = await send(r.socketPath, "GET", "/v1/messages");
+    expect([first.status, second.status]).toEqual([405, 405]);
+    const identities = events.map((event) => event.refusal);
+    expect(
+      identities.every((identity) => /^brain-refusal-[0-9a-f]{32}$/.test(identity ?? "")),
+      "RELAY_REFUSAL_IDENTITY_FORMAT",
+    ).toBe(true);
+    expect(new Set(identities).size, "RELAY_REFUSAL_IDENTITIES_DISTINCT").toBe(2);
+    expect(
+      [JSON.parse(first.body), JSON.parse(second.body)],
+      "RELAY_REFUSAL_MESSAGE_NAMES_ITS_IDENTITY",
+    ).toEqual(
+      identities.map((identity) => ({
+        type: "error",
+        error: {
+          type: "brain_inference_refused",
+          message: `Only inference requests are relayed (${identity})`,
+        },
+      })),
+    );
+    expect(
+      events.map((event) => ({ ...event, refusal: undefined })),
+      "RELAY_REFUSAL_EVENTS",
+    ).toEqual(
+      Array.from({ length: 2 }, () => ({
+        method: "GET",
+        path: "/v1/messages",
+        outcome: "refused",
+        status: 405,
+        reason: "Only inference requests are relayed",
+        refusal: undefined,
+      })),
+    );
+  });
+
+  /** An upstream whose answer streams one chunk after its headers, then holds until `then` says how it ends. */
+  function breakingUpstream() {
+    let end!: (how: "error") => void;
+    const ending = new Promise<"error">((resolve) => {
+      end = resolve;
+    });
+    let cancelled!: () => void;
+    const cancel = new Promise<void>((resolve) => {
+      cancelled = resolve;
+    });
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req) {
+        await req.text();
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            async start(controller) {
+              controller.enqueue(new TextEncoder().encode("event: message_start\n\n"));
+              await ending;
+              controller.error(new Error("The fixture's stream broke off."));
+            },
+            cancel() {
+              cancelled();
+            },
+          }),
+          { headers: { "content-type": "text/event-stream" } },
+        );
+      },
+    });
+    const events: InferenceRelayEvent[] = [];
+    const started = startInferenceRelay({
+      upstream: `http://127.0.0.1:${server.port}`,
+      routes: ANTHROPIC_INFERENCE_ROUTES,
+      credentials: { "x-api-key": KEY },
+      observe: (event) => events.push(event),
+    });
+    relays.push(started);
+    return { relay: started, events, end, cancel, stop: () => server.stop(true) };
+  }
+
+  /** A POST whose answer is read until its first chunk; `ended` settles with how the body finished. */
+  function openStream(socketPath: string) {
+    return new Promise<{ ended: Promise<"end" | "aborted">; destroy: () => void }>(
+      (resolve, reject) => {
+        const req = request(
+          { socketPath, method: "POST", path: "/v1/messages", headers: { "content-length": 2 } },
+          (res) => {
+            const ended = new Promise<"end" | "aborted">((done) => {
+              res.on("end", () => done("end"));
+              res.on("aborted", () => done("aborted"));
+              res.on("error", () => done("aborted"));
+            });
+            res.once("data", () => resolve({ ended, destroy: () => req.destroy() }));
+          },
+        );
+        req.on("error", () => {});
+        req.end("{}");
+        setTimeout(() => reject(new Error("no first chunk")), 10_000).unref();
+      },
+    );
+  }
+
+  test("an answer whose stream fails after its headers is reported failed, once, after it was forwarded", async () => {
+    const upstreamBreaks = breakingUpstream();
+    try {
+      const stream = await openStream(upstreamBreaks.relay.socketPath);
+      upstreamBreaks.end("error");
+      expect(await stream.ended, "the client saw the stream break off").toBe("aborted");
+      expect(upstreamBreaks.events, "RELAY_REPORTS_STREAM_FAILURE").toEqual([
+        { method: "POST", path: "/v1/messages", outcome: "forwarded", status: 200 },
+        {
+          method: "POST",
+          path: "/v1/messages",
+          outcome: "failed",
+          status: 200,
+          reason: "Inference response interrupted",
+        },
+      ]);
+    } finally {
+      upstreamBreaks.stop();
+    }
+  });
+
+  test("a client that cancels its own stream reports no failure", async () => {
+    const upstreamHolds = breakingUpstream();
+    try {
+      const stream = await openStream(upstreamHolds.relay.socketPath);
+      stream.destroy();
+      await upstreamHolds.cancel;
+      // The relay cancelled the upstream once its client went away; let anything it reports next arrive.
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(upstreamHolds.events, "RELAY_CLIENT_CANCEL_NOT_FAILED").toEqual([
+        { method: "POST", path: "/v1/messages", outcome: "forwarded", status: 200 },
+      ]);
+    } finally {
+      upstreamHolds.end("error");
+      upstreamHolds.stop();
+    }
+  });
+});
+
+// #5612 items 63 and 64: the rule both backends bind a runtime's failure to a refusal by.
+describe("InferenceRefusalEvidence", () => {
+  const identity = (n: number) => `brain-refusal-${n.toString(16).padStart(32, "0")}`;
+  const refused = (refusal?: string, denialReason?: string, status = 403): InferenceRelayEvent => ({
+    method: "POST",
+    path: "/v1/messages",
+    outcome: "refused",
+    status,
+    reason: "Inference request refused",
+    ...(denialReason ? { denialReason } : {}),
+    ...(refusal ? { refusal } : {}),
+  });
+  const forwarded = (status: number): InferenceRelayEvent => ({
+    method: "POST",
+    path: "/v1/messages",
+    outcome: "forwarded",
+    status,
+  });
+  const failed: InferenceRelayEvent = {
+    method: "POST",
+    path: "/v1/messages",
+    outcome: "failed",
+    status: 200,
+  };
+  /** The runtime's failure as the installed Claude runtime words a refusal, naming `refusal` when given. */
+  const text = (refusal?: string) =>
+    `Failed to authenticate. API Error: 403 Inference request refused${refusal ? ` (${refusal})` : ""}`;
+
+  test("a failure that names a refusal is that refusal's, whatever was forwarded beside it, once", () => {
+    const evidence = new InferenceRefusalEvidence();
+    evidence.observe(refused(identity(1), "training_unconfirmed"));
+    evidence.observe(forwarded(200));
+    evidence.observe(forwarded(401));
+    evidence.observe(failed);
+    expect(evidence.claim(text(identity(1))), "EVIDENCE_IDENTITY_BINDS_PAST_FORWARDED").toEqual({
+      reason: "training_unconfirmed",
+      status: 403,
+    });
+    expect(evidence.claim(text(identity(1))), "EVIDENCE_IDENTITY_SPENT").toBeUndefined();
+  });
+
+  test("a failure that names a refusal never answered, or two, binds nothing and spends nothing", () => {
+    const evidence = new InferenceRefusalEvidence();
+    evidence.observe(refused(identity(1), "training_unconfirmed"));
+    evidence.observe(refused(identity(2), "relay_busy", 503));
+    expect(evidence.claim(text(identity(3))), "EVIDENCE_UNKNOWN_IDENTITY_NOTHING").toBeUndefined();
+    expect(
+      evidence.claim(`${text(identity(1))} ${identity(2)}`),
+      "EVIDENCE_TWO_IDENTITIES_NOTHING",
+    ).toBeUndefined();
+    expect(evidence.claim(text(identity(2))), "EVIDENCE_NOTHING_SPENT_BY_AN_UNBOUND_NAME").toEqual({
+      reason: "relay_busy",
+      status: 503,
+    });
+  });
+
+  test("a refusal spent by name leaves the order rule, and one spent by order can no longer be named", () => {
+    const named = new InferenceRefusalEvidence();
+    named.observe(refused(identity(1), "training_unconfirmed"));
+    expect(named.claim(text(identity(1)))).toEqual({ reason: "training_unconfirmed", status: 403 });
+    expect(named.claim(text()), "EVIDENCE_IDENTITY_CLAIM_LEAVES_ORDER_WINDOW").toBeUndefined();
+    const ordered = new InferenceRefusalEvidence();
+    ordered.observe(refused(identity(1), "training_unconfirmed"));
+    expect(ordered.claim(text())).toEqual({ reason: "training_unconfirmed", status: 403 });
+    expect(
+      ordered.claim(text(identity(1))),
+      "EVIDENCE_ORDER_CLAIM_SPENDS_IDENTITY",
+    ).toBeUndefined();
+  });
+
+  test("a failure that names no refusal is bound by order, and a provider failure since makes it ambiguous", () => {
+    const evidence = new InferenceRefusalEvidence();
+    evidence.observe(refused(undefined, "training_unconfirmed"));
+    evidence.observe(forwarded(200));
+    expect(evidence.claim(text()), "EVIDENCE_ORDER_CLEARED_BY_A_LATER_FORWARD").toBeUndefined();
+    evidence.observe(forwarded(529));
+    evidence.observe(refused(undefined, "relay_busy", 503));
+    evidence.observe(refused(undefined, "relay_busy", 503));
+    expect(evidence.claim(text()), "EVIDENCE_PROVIDER_ERROR_AMBIGUOUS").toBeUndefined();
+    // That failure spent the ambiguity: a refusal after it explains the next one.
+    evidence.observe(refused(undefined, "training_declined"));
+    expect(evidence.claim(text()), "EVIDENCE_AFTER_AN_AMBIGUOUS_FAILURE").toEqual({
+      reason: "training_declined",
+      status: 403,
+    });
+    // Distinct causes and statuses name none.
+    evidence.observe(refused(undefined, "relay_busy", 503));
+    evidence.observe(refused(undefined, "training_unconfirmed"));
+    expect(evidence.claim(text()), "EVIDENCE_DISTINCT_CAUSES_NAME_NONE").toEqual({
+      reason: undefined,
+      status: undefined,
+    });
+  });
+
+  test("the next forwarded request retires a provider error's ambiguity; a refusal does not", () => {
+    const evidence = new InferenceRefusalEvidence();
+    evidence.observe(forwarded(529));
+    evidence.observe(refused(undefined, "relay_busy", 503));
+    evidence.observe(refused(undefined, "relay_busy", 503));
+    expect(evidence.claim(text()), "EVIDENCE_REFUSAL_DOES_NOT_RETIRE").toBeUndefined();
+    evidence.observe(forwarded(529));
+    evidence.observe(forwarded(200));
+    evidence.observe(refused(undefined, "training_unconfirmed"));
+    expect(evidence.claim(text()), "EVIDENCE_NEXT_FORWARD_RETIRES_AMBIGUITY").toEqual({
+      reason: "training_unconfirmed",
+      status: 403,
+    });
+  });
+
+  test("a forwarded stream that failed after its headers makes an unnamed failure ambiguous, not a named one", () => {
+    const evidence = new InferenceRefusalEvidence();
+    evidence.observe(forwarded(200));
+    evidence.observe(refused(identity(1), "training_unconfirmed"));
+    evidence.observe(failed);
+    expect(evidence.claim(text()), "EVIDENCE_STREAM_FAILURE_AMBIGUOUS").toBeUndefined();
+    expect(evidence.claim(text(identity(1))), "EVIDENCE_STREAM_FAILURE_KEEPS_IDENTITY").toEqual({
+      reason: "training_unconfirmed",
+      status: 403,
+    });
+  });
+
+  test("it holds a bounded number of unspent refusals, forgetting the oldest", () => {
+    const evidence = new InferenceRefusalEvidence();
+    for (let n = 1; n <= 257; n++) evidence.observe(refused(identity(n), "relay_busy", 503));
+    expect(evidence.claim(text(identity(1))), "EVIDENCE_OLDEST_FORGOTTEN").toBeUndefined();
+    expect(evidence.claim(text(identity(2))), "EVIDENCE_NEWER_KEPT").toEqual({
+      reason: "relay_busy",
+      status: 503,
+    });
   });
 });
 

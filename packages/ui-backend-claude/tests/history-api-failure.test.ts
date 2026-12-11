@@ -60,6 +60,21 @@ describe("an API error replays as the turn's failure", () => {
       expect(answer!.content).toBe("");
     },
   );
+  // #5612 item 63: since the relay names each refusal in its answer, the runtime's retained text ends with that name.
+  // A replay keeps nothing the relay observed, so it reads the words alone, as before, and names no cause.
+  test("retained relay refusal text that names its refusal replays as the host's refusal, naming no cause", async () => {
+    const [, answer] = await read([
+      userTurn("Continue"),
+      syntheticEntry(
+        `Failed to authenticate. API Error: 403 Inference network admission refused (brain-refusal-${"0a".repeat(16)})`,
+      ),
+    ]);
+    expect(answer!.failure, "REPLAY_NAMED_REFUSAL_HOST_REFUSED").toEqual({
+      errorClass: "host_refused",
+      status: 403,
+      message: "The host refused this model request.",
+    });
+  });
   test("the unsupported-model turn: an empty answer that failed, with the status its text states", async () => {
     const history = await read([userTurn("Test"), syntheticEntry(UNSUPPORTED_MODEL_TEXT)]);
     expect(history).toEqual([

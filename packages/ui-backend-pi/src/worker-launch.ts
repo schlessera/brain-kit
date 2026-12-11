@@ -61,6 +61,7 @@ import {
   type WorkerStateHandle,
   type WorkerNoteFacts,
   type InferenceRelayEvent,
+  InferenceRefusalEvidence,
 } from "@schlessera/brain-host-runtime/internal";
 
 import { piAutonomousEnvelope } from "./autonomous-envelope.js";
@@ -105,24 +106,28 @@ interface PiRelayRefusals {
    * F6): logged once per cause for the turn, shared with `observe`, and never a cause of the turn's own failure.
    */
   unsettled(event: InferenceRelayEvent): void;
-  /** The one cause and status the relay refused with, each undefined when they conflict; undefined before any. */
-  refusal(): RelayRefusal | undefined;
+  /**
+   * The refusal the failure pi reported as `text` explains, spending it (#5612 item 64): its cause and status, each
+   * undefined when unknown; undefined when the relay binds none to it.
+   */
+  refusal(text: string): RelayRefusal | undefined;
 }
 
 /**
  * Collects the refusals of one worker's host inference relay, which lives as
- * long as its turn (#5612 item 25): the turn's failure then says why in the
- * host's words (`failureFromPiError`), and distinct causes name none. A
- * refusal answered before what it recorded settled (`recording: "unsettled"`,
- * its Google audit line) is logged at WARN once per cause, by its code alone,
- * since that line may be missing (#5612 item 47).
+ * long as its turn (#5612 item 25): a failure then says why in the host's
+ * words (`failureFromPiError`) when the relay binds a refusal to it, by the
+ * rule Claude's relay uses too (`InferenceRefusalEvidence`,
+ * `packages/host-runtime/src/server/inference-relay.ts`, #5612 item 64): each
+ * refusal is spent by the failure it explains, and a failure after a
+ * forwarded provider error keeps the provider's class. A refusal answered
+ * before what it recorded settled (`recording: "unsettled"`, its Google audit
+ * line) is logged at WARN once per cause, by its code alone, since that line
+ * may be missing (#5612 item 47).
  */
 export function piRelayRefusals(log: BackendLogFn | undefined): PiRelayRefusals {
-  const reasons = new Set<string | undefined>(),
-    statuses = new Set<number>(),
+  const evidence = new InferenceRefusalEvidence(),
     warned = new Set<string>();
-  const one = <T>(values: Set<T>): T | undefined =>
-    values.size === 1 ? values.values().next().value : undefined;
   const unsettled = (event: InferenceRelayEvent): void => {
     if (event.outcome !== "refused") return;
     const code = event.denialReason ?? "unknown";
@@ -140,14 +145,11 @@ export function piRelayRefusals(log: BackendLogFn | undefined): PiRelayRefusals 
   };
   return {
     observe(event) {
-      if (event.outcome !== "refused") return;
-      reasons.add(event.denialReason);
-      statuses.add(event.status);
+      evidence.observe(event);
       unsettled(event);
     },
     unsettled,
-    refusal: () =>
-      reasons.size === 0 ? undefined : { reason: one(reasons), status: one(statuses) },
+    refusal: (text) => evidence.claim(text),
   };
 }
 

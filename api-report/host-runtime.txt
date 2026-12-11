@@ -40,6 +40,8 @@ export "./internal" (./src/internal.ts)
   FIRST_PARTY_PROVIDER_RECIPIENTS
   HOST_MASKS
   INFERENCE_PLACEHOLDER
+  type InferenceRefusalClaim
+  InferenceRefusalEvidence
   type InferenceRelay
   type InferenceRelayEvent
   type InferenceTimingMark
@@ -148,6 +150,7 @@ export "./internal" (./src/internal.ts)
   heldCustomProviderKeys
   hostMaintenanceTempLimits
   hostOutputStagingLimits
+  inferenceRefusalIdentities
   isManagedWorkerStartupView
   kernelEnforcesPermissions
   kernelRealpath

@@ -369,6 +369,10 @@ function unsettledRefusalEgress(): Parameters<typeof preparePiHostInference>[0][
   });
 }
 
+/** A failure in the relay's words that names no refusal, as a turn's failure would ask the turn's collector. */
+const RELAY_WORDS =
+  '403 {"type":"error","error":{"type":"brain_inference_refused","message":"Inference request refused"}}';
+
 // #5612 review F6: the turn's model lent to pi's web search runs on its own relay. A refusal it answers before its
 // audit line settled is logged at WARN like the turn relay's own, once per cause for the turn, by its code alone.
 test("the web model's relay logs a refusal answered with its audit line unsettled, once per cause for the turn (#5612)", async () => {
@@ -401,7 +405,10 @@ test("the web model's relay logs a refusal answered with its audit line unsettle
     expect(await sendVia(socket, lent.grant.basePath)).toBe(403);
     expect(logs.length, "PI_WEB_MODEL_UNSETTLED_ONCE_PER_TURN").toBe(1);
     // The web search's refusal is not the turn's own: it names no cause of the turn's failure.
-    expect(refusals.refusal(), "PI_WEB_MODEL_REFUSAL_NAMES_NO_TURN_CAUSE").toBeUndefined();
+    expect(
+      refusals.refusal(RELAY_WORDS),
+      "PI_WEB_MODEL_REFUSAL_NAMES_NO_TURN_CAUSE",
+    ).toBeUndefined();
   } finally {
     lent.stop();
   }
@@ -438,5 +445,5 @@ test("the turn's lent web model logs its relay's unsettled refusals through the 
         "A model request was refused (training_unconfirmed) before its audit line was recorded; the audit line may be missing.",
     },
   ]);
-  expect(refusals.refusal(), "PI_TURN_WEB_MODEL_NAMES_NO_TURN_CAUSE").toBeUndefined();
+  expect(refusals.refusal(RELAY_WORDS), "PI_TURN_WEB_MODEL_NAMES_NO_TURN_CAUSE").toBeUndefined();
 });

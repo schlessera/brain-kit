@@ -484,8 +484,8 @@ export class StreamAdapter {
   }
 
   /**
-   * The runtime's error as the host's refusal, only with a refusal the turn's own relay binds to it (#5612 items 50
-   * and 55): the relay's text alone is a provider's too. Asks the relay at most once per failure.
+   * The runtime's error as the host's refusal, only with a refusal the turn's own relay binds to it (#5612 items 50,
+   * 55 and 63): the relay's text alone is a provider's too. Asks the relay at most once per failure.
    */
   private hostRefused(text: string, status: number | undefined): TurnFailure | null {
     return liveHostRefusal(text, status, this.options.claimRelayRefusal);
@@ -516,12 +516,12 @@ export class StreamAdapter {
 
 export interface StreamAdapterOptions {
   /**
-   * Hands over the refusal the turn's own relay binds to the failure being reported, spending it, or undefined when it
-   * has none or cannot attribute one (#5612 items 50 and 55): a runtime error is the host's refusal only with it, and
-   * names its cause from it. Asked once per failure whose text is the relay's. Host-only; never added to provider
-   * history.
+   * Hands over the refusal the turn's own relay binds to the failure being reported, given its text, spending it, or
+   * undefined when it has none or cannot attribute one (#5612 items 50, 55 and 63): a runtime error is the host's
+   * refusal only with it, and names its cause from it. Asked once per failure whose text is the relay's or repeats a
+   * refusal's identity. Host-only; never added to provider history.
    */
-  claimRelayRefusal?: () => RelayRefusal | undefined;
+  claimRelayRefusal?: (text: string) => RelayRefusal | undefined;
   /** A fresh nonpersistent helper has no resumed history in its terminal totals. */
   freshRuntimeUsage?: boolean;
   /** Restricted autonomous accounting; no additional client frames. */

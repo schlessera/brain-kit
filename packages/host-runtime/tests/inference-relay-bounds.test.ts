@@ -138,7 +138,7 @@ test("more concurrent inference requests than the cap are refused as busy, and a
     expect(busy.status).toBe(503);
     expect(JSON.parse(busy.body).error).toEqual({
       type: "brain_inference_refused",
-      message: "Inference relay busy",
+      message: `Inference relay busy (${events.find((event) => event.outcome === "refused")?.refusal})`,
     });
     // Forwarded events of the streams already open may land after it under load.
     expect(events.filter((event) => event.outcome === "refused")).toMatchObject([
@@ -235,7 +235,9 @@ test("a request body that does not arrive before the upload deadline is refused 
   deadline.abort();
   const late = await answer;
   expect(late.status, "INFERENCE_UPLOAD_DEADLINE_REFUSES").toBe(408);
-  expect(JSON.parse(late.body).error.message).toBe("Inference request body did not arrive in time");
+  expect(JSON.parse(late.body).error.message).toBe(
+    `Inference request body did not arrive in time (${events.at(-1)?.refusal})`,
+  );
   expect(events.at(-1)).toMatchObject({
     outcome: "refused",
     status: 408,
@@ -595,6 +597,7 @@ test("a dispatch refusal whose record never settles is answered at the wait's bo
     reason: "Inference network admission refused",
     denialReason: "training_unconfirmed",
     recording: "unsettled",
+    refusal: expect.stringMatching(/^brain-refusal-[0-9a-f]{32}$/),
   });
   expect(JSON.stringify(events), "STALLED_REFUSAL_REPORT_HOLDS_NO_CONTENT").not.toContain(
     "Penelope",

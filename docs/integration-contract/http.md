@@ -1963,6 +1963,8 @@ exclusions never remove occurrences from safety history or effective taint.
 Inference refusal wire messages retain their existing fixed text (including
 `Inference network admission refused`); the specific cause stays in the host's
 `denialReason`, preserving runtime classification and stored-history readers.
+Since #5612 (item 63) each message ends with the refusal's opaque identity,
+`(brain-refusal-…)`, which names no cause; stored-history readers accept it.
 
 Egress audit records add optional `failureReason` with the stored terminal
 category: `budget`, `safety_changed`, `policy_denied`, `unavailable` or

@@ -175,7 +175,7 @@ export function createPiTurnRunner(
     const costBefore = snapshotCost(session);
     const usage = createUsageAccumulator();
     const completedUsage = createUsageAccumulator();
-    const failures = createTurnFailureTracker(() => turnContext.relayRefusal?.());
+    const failures = createTurnFailureTracker((text) => turnContext.relayRefusal?.(text));
     let failed = false;
     let thrown: TurnFailure | null = null;
 
@@ -283,7 +283,7 @@ export function createPiTurnRunner(
         thrown =
           err instanceof SessionTooLargeError || err instanceof WorkerResourceLimitError
             ? { errorClass: err.errorClass, message: err.message }
-            : failureFromPiError(errorMessage(err), turnContext.relayRefusal?.());
+            : failureFromPiError(errorMessage(err), (text) => turnContext.relayRefusal?.(text));
       }
     } finally {
       // An SDK abort can finish prompt() before a subprocess/tool body exits.

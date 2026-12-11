@@ -6,6 +6,7 @@ import type { StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
 import { BackendRequestError } from "@schlessera/brain-ui-sdk/server";
 import {
   ANTHROPIC_INFERENCE_ROUTES,
+  InferenceRefusalEvidence,
   startInferenceRelay,
   type InferenceRelay,
   type InferenceRelayEvent,
@@ -88,32 +89,18 @@ export class TurnInferenceRelay {
   readonly selectedUpstream: string;
   /** The worker's base URL: the relay's socket, at the selected route's path. */
   baseUrl = "http://localhost";
+  /** What this turn's relay refused and forwarded, as its runtime's failures are bound to it (#5612 item 63). */
+  readonly #evidence = new InferenceRefusalEvidence();
   /**
-   * The causes of the refusals observed since the newest request this relay forwarded and since a failure last
-   * claimed them (#5612 item 55): the requests a runtime error reported next can be. Distinct causes cannot be
-   * associated with one runtime error's identical relay text.
+   * The refusal a live turn's runtime error explains, handed over once (#5612 items 50, 55 and 63): the evidence a
+   * runtime error needs to be the host's refusal, since the relay's text is a provider's too. `text` is the error as
+   * the runtime reported it: one that repeats a refusal's identity is that refusal's, and one that repeats none is
+   * bound by order, the rule pi shares (`InferenceRefusalEvidence`, `packages/host-runtime/src/server/inference-relay.ts`).
+   * Each call spends what it explains, so a later failure needs another refusal.
    */
-  readonly #refusalReasons = new Set<string | undefined>();
-  /**
-   * A request forwarded since a failure last claimed this relay's evidence was answered with an error status by its
-   * provider (#5612 item 55): a runtime error reported next may be that one's, whatever was refused beside it.
-   */
-  #providerFailed = false;
-  /**
-   * The refusal a live turn's runtime error reported now explains, handed over once (#5612 items 50 and 55): the
-   * evidence a runtime error needs to be the host's refusal, since the relay's text is a provider's too. Only a
-   * refusal observed after the newest forwarded request is evidence, and none is while a provider's error answer
-   * forwarded since the last claim could be the failure instead: two requests at once, one refused and one failed by
-   * its provider, cannot be told apart by the runtime's text, so the provider's classification stands. Each call
-   * spends what it read, so a later failure needs a later refusal.
-   */
-  claimRefusal(): RelayRefusal | undefined {
-    const refused = this.#refusalReasons.size > 0 && !this.#providerFailed;
-    const reason =
-      this.#refusalReasons.size === 1 ? this.#refusalReasons.values().next().value : undefined;
-    this.#refusalReasons.clear();
-    this.#providerFailed = false;
-    return refused ? { reason } : undefined;
+  claimRefusal(text: string): RelayRefusal | undefined {
+    const refusal = this.#evidence.claim(text);
+    return refusal ? { reason: refusal.reason } : undefined;
   }
   /** Causes already logged as refused before their audit line settled (#5612 item 47): one WARN per cause. */
   readonly #unsettled = new Set<string>();
@@ -230,21 +217,15 @@ export class TurnInferenceRelay {
   }
 
   /**
-   * The relay's observer, for each request it forwards or refuses (#5612 items 17 and 47): a refusal is the evidence
-   * a live turn's failure needs to be the host's (item 50) and its cause names it, until a request forwarded after it
-   * or the failure it explains (item 55, `claimRefusal`); and one answered before what it recorded settled
+   * The relay's observer, for each request it forwards, refuses or whose forwarded stream fails (#5612 items 17, 47
+   * and 63): a refusal is the evidence a live turn's failure needs to be the host's (item 50) and its cause names it,
+   * until the failure it explains spends it (`claimRefusal`); and one answered before what it recorded settled
    * (`recording: "unsettled"`, its Google audit line) is logged at WARN once per cause, by its code alone, since that
    * line may be missing. A restricted autonomous turn's relay reports here too.
    */
   observe(event: InferenceRelayEvent): void {
-    if (event.outcome === "forwarded") {
-      // The newest request reached its provider: a runtime error reported next can be its own (#5612 item 55).
-      this.#refusalReasons.clear();
-      if (event.status >= 400) this.#providerFailed = true;
-      return;
-    }
+    this.#evidence.observe(event);
     if (event.outcome !== "refused") return;
-    this.#refusalReasons.add(event.denialReason);
     const code = event.denialReason ?? "unknown";
     if (event.recording !== "unsettled" || this.#unsettled.has(code)) return;
     this.#unsettled.add(code);
