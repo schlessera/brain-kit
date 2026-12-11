@@ -276,6 +276,7 @@ export type {
 export { nativeObservationIdentity } from "./server/native-observation-storage.js";
 export {
   createCleanupReconciler,
+  hostCleanupRecorder,
   processCleanupReconciler,
   CLEANUP_RETRY_ATTEMPTS,
   CLEANUP_RETRY_BASE_MS,

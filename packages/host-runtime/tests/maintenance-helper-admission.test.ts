@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
-for (const mode of ["success", "ordinary", "unconfirmed"])
+for (const mode of ["success", "ordinary", "unconfirmed", "setup-retried", "exit-retried"])
   for (const reference of ["explicit", "implicit"]) {
     test(`maintenance helper adapter preserves ${reference} ownership after ${mode}`, async () => {
       const child = Bun.spawn(

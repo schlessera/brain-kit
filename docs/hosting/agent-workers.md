@@ -811,13 +811,50 @@ check refuses `home_barrier_lapsed` while that worker runs, even where a
 launch planned now lays the home's own mask and the check would pass on it.
 The launcher holds what each live view relied on until its worker's end is
 confirmed: its exit, a confirmed termination, or a later cleanup that
-confirms it, as a turn's cleanup retries do (`holdLiveViewBarriers`,
-`liveViewBarrierLapsed`,
+confirms it (`holdLiveViewBarriers`, `liveViewBarrierLapsed`,
 `packages/host-runtime/src/server/worker-private-homes.ts`, #5612 item 59).
+
+The hold names the directory the view relied on by its path, and each
+directory from the view's bind root down to it by the device and inode the
+launch read there. The check walks those directories again, and only those
+(#5612 item 66): it opens each one inside the one above it, never following
+a link, requires each to be the node the launch read, and judges what each
+denies from that same read, its access ACL included (#5612 G1 review F1).
+The running view keeps the directories its bind opened, so a directory put
+in place of one of them or mounted over it on the host after the launch, one
+reached through a link, or none at all, cannot be shown to be what that view
+sees, and the check refuses `home_barrier_lapsed` for each. So it does for a
+closed directory below the recorded one, which the launch never judged.
+
+A turn's worker is held by its runtime-state and turn-temp handles, and a
+cleanup it cannot confirm is retried through their closes, as a turn's
+cleanup retries do. A worker no handle holds (the maintenance helper, a
+provider-restricted turn's private index build, a turn data tree's index
+update or capture planning) brings the broker's close in its refusal,
+whether its launch or its exit could not confirm its end, and its launch
+site hands that close to the process's cleanup reconciler, which retries it
+on the same schedule (`retainUnheldWorkerCleanup`,
+`packages/ui-server/src/brain/private-index.ts`, #5612 item 70). No turn's
+Activity records such an entry, so its notices go to the host's log as one
+`worker_cleanup` diagnostic line each, naming its launch site and what it
+keeps (`hostCleanupRecorder`,
+`packages/host-runtime/src/server/cleanup-reconciler.ts`). Every launch
+keeps its inputs, its startup view among them, until its worker's end is
+confirmed (#5612 item 71).
+
 The refusal clears by itself once those workers end or the directory keeps
-the identity out again; no running worker is stopped for it. A launch whose
-end is never confirmed keeps its hold until the directory keeps the identity
-out again or the server restarts.
+the identity out again at the same place; no running worker is stopped for
+it. Until a close confirms a worker's end, its cleanup keeps the broker, the
+hold, the launch's inputs and, for the maintenance helper, its admission
+reservation; one whose end never confirms keeps them until the server
+restarts, and meanwhile the check passes only while those directories keep
+the identity out. The close that confirms the end releases the hold at once,
+whatever follows. The rest of its cleanup is part of the same close: the
+inputs a refused exit kept, and for the maintenance helper the owner's view
+and admission reservation. While one of those releases refuses, that close
+stays refused and is retried, through the handle's close or the
+reconciler's entry, and keeps only what it has not yet released (#5612 G1
+review F2, F3).
 
 To clear an `unverified_barrier` refusal, an owner can:
 

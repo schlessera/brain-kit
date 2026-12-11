@@ -395,7 +395,10 @@ Ordinary HTTP replies carry `X-Frame-Options: DENY` and a CSP with
 `frame-ancestors 'none'`; route-specific CSP is retained. Genuine WebSocket
 upgrade attempts bypass those response-header writes. CORS is opt-in and
 credentials are allowed only for configured origins. Caching is specified on raw content, rendering and geometry below; no
-universal Cache-Control header is promised.
+universal Cache-Control header is promised. Every answer under `/api/google/`
+and `/api/sessions/:id/google/` is `Cache-Control: private, no-store`, the
+origin policy's and the authentication guard's refusals included
+([contract](integration-contract/http.md#google-routes-are-private-5604)).
 
 ## Liveness and operational status
 
@@ -1654,7 +1657,9 @@ tell whether one would answer, so Google gets no answer and the route refuses
 `not_found` while any label is hidden, #5542). When Google asks nothing, the read runs as before.
 
 `200` returns `GMAIL_MESSAGE_BODY_SCHEMA` `{ message_id, body_text,
-body_length, body_truncated }` with `Cache-Control: no-store`: the text body
+body_length, body_truncated }` with `Cache-Control: private, no-store`, which
+every answer of the route carries
+([Google routes are private](integration-contract/http.md#google-routes-are-private-5604)): the text body
 up to `GMAIL_DETAIL_LIMITS.bodyChars` (1,048,576 characters), marked
 untrusted, or `null` when the message has none. Failures are `{ error: { code,
 reason, message } }` (`GOOGLE_DETAIL_ERROR_RESPONSE_SCHEMA`) with the tools'
@@ -2714,7 +2719,9 @@ the [combined-review wire contract](integration-contract/wire.md#combined-single
 ### Google approval management (internal, #4212)
 
 All four routes require a currently authorized human owner (the same Google
-owner check as approval cards) and return `Cache-Control: private, no-store`.
+owner check as approval cards). Every answer is `Cache-Control: private,
+no-store`, the app's refusals before the route included
+([Google routes are private](integration-contract/http.md#google-routes-are-private-5604)).
 They never grant authority. Missing authentication returns 401; a non-owner
 returns 403; storage failures return 503. POST requires JSON and accepts only
 `{ id: string }`: malformed JSON or shape returns 400, non-JSON content type 415, and an oversized body 413.
@@ -2743,8 +2750,10 @@ Both routes are internal UI transport for the turn journal's Undo
 (`createGoogleUndoRoutes`, `packages/ui-server/src/routes/google-undo.ts`;
 the engine is `createGoogleUndo`, `packages/ui-server/src/google/undo.ts`).
 They require the current Google owner (the same owner check as the other
-Google owner routes) and ownership of a live chat, and return
-`Cache-Control: private, no-store`. Missing authentication is 401, a non-owner
+Google owner routes) and ownership of a live chat. Every answer is
+`Cache-Control: private, no-store`, the app's refusals before the route
+included ([Google routes are private](integration-contract/http.md#google-routes-are-private-5604)).
+Missing authentication is 401, a non-owner
 403, an unavailable, foreign or retired chat 404, a host without Gmail write
 state or a storage failure 503. POST requires JSON and accepts only
 `{ inverseId: string }`: malformed JSON or shape is 400, a non-JSON content
@@ -2785,7 +2794,9 @@ Settings › Google's own routes (`createGoogleSettingsRoutes`,
 `packages/ui-server/src/google/settings.ts`). They require the current Google
 owner, read again after the body and immediately before any network work or
 write, and again after their work. Every answer carries
-`Cache-Control: private, no-store`, a 415 included. Missing authentication is
+`Cache-Control: private, no-store`, a 415 and the app's refusals before the
+route ([Google routes are private](integration-contract/http.md#google-routes-are-private-5604))
+included. Missing authentication is
 401, a non-owner 403 and a failure 503. POST requires JSON: malformed JSON or shape is 400, a
 non-JSON content type 415 and an oversized body 413. Refusals answer
 `{ error, code }`. The full shapes are in
