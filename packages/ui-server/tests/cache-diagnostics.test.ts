@@ -74,6 +74,7 @@ import { promptPrefixFingerprint } from "@schlessera/brain-ui-sdk/server";
 import { cacheDiagnostics } from "../src/activity/cache-diagnostics";
 import { computeRuntimeStats } from "../src/activity/stats";
 import { createActivityRoutes } from "../src/routes/activity";
+import { asOwner, hostOwnerRule } from "./helpers/activity-viewer.js";
 
 const inputs = {
   tools: [{ name: "read_raft", description: "Inspect the raft", schema: { type: "object" } }],
@@ -154,7 +155,7 @@ test("resumed diagnostics compare adjacent retained turns and expose sums throug
       suspectedBreak: true,
       changed: ["model"],
     });
-    const app = createActivityRoutes({ db, store });
+    const app = asOwner(db, createActivityRoutes({ db, store, hostOwner: hostOwnerRule(db) }));
     const detail = await (await app.request("/activity/runs/changed")).json();
     expect(detail.cacheDiagnostics).toMatchObject({
       suspectedBreak: true,

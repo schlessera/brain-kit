@@ -1120,6 +1120,34 @@ concurrent writes can advance the row without acknowledging unseen data.
 REST also returns that conservative `lifecycleSeq` when a legacy store lacks
 both atomic lifecycle readers, reading the sequence before the row.
 
+**Who receives a run's Activity (#5933).** A run's snapshot rows and deltas
+(its spans, events, lifecycle and high-water entries) reach a subscription
+only when the subscriber is in the account of the run's principal, by the
+rule a turn's live frames follow ([#4594](#server--client-frames)): the
+run's own principal and every other login of its account. The run's
+principal is the first of these that names one: its root span's
+`principalId`, its rollup's, the principal its turn was accepted for. A root
+or rollup that names nobody decides nothing. A lifecycle belongs to the
+principal its turn was accepted for. Once a login's own row is pruned, the
+kind its
+run's rollup kept still places it in its account; a lifecycle whose kind no
+record kept reaches its own principal only, and hides none of that
+principal's other runs. A run no record places yet is placed again at each
+delta and snapshot, so once a record names its principal its later rows reach
+that principal's account. A run no record attributes to a principal,
+or one a system principal started (a scheduled job, host maintenance, a
+native stage's receipts), is host material: it reaches the host's owner
+only, by the rule the Google tools use
+([the host's owner](http.md#activity-reads-reach-the-runs-account-5933)):
+an owner login in every auth mode, and the operator under `none` and
+`tailscale`, never an upstream user under `proxy`, a delegated agent login
+or a system principal. A host built without that rule has no owner, and no
+connection receives its host material. A `session` or `run` subscription
+naming another account's session or run is answered exactly as one naming
+an id nobody recorded: an empty snapshot, then no delta. An `index` snapshot
+holds only the roots and lifecycles its subscriber may receive. No frame
+changes shape.
+
 If a lifecycle survives intact in no snapshot chunk, that lifecycle's floor
 is lowered to its paired sequence minus one (not below zero), and its own
 `activity_delta` follows the snapshot on the subscribing socket only. Snapshot

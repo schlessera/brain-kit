@@ -2018,6 +2018,7 @@ test("one governed worker turn reaches the owner timing summary with nested admi
   const { createActivityStore } = await import("../src/activity/store.js");
   const { createActivityStream } = await import("../src/activity/stream.js");
   const { createActivityRoutes } = await import("../src/routes/activity.js");
+  const { hostOwnerRule } = await import("./helpers/activity-viewer.js");
   const { testPrincipal } = await import("./helpers/principal.js");
   const f = fixture();
   f.write("profiles: { interactive: governed }");
@@ -2066,7 +2067,7 @@ test("one governed worker turn reaches the owner timing summary with nested admi
       c.set("principal", testPrincipal());
       await next();
     });
-    api.route("/api", createActivityRoutes({ db: f.db, store }));
+    api.route("/api", createActivityRoutes({ db: f.db, store, hostOwner: hostOwnerRule(f.db) }));
     const response = await api.request(
       "/api/activity/turn-timings/summary?limit=1&outcome=success",
     );

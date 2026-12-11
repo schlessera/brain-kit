@@ -1,4 +1,5 @@
 import { ACTIVITY_COMPUTE_CAPABILITY } from "@schlessera/brain-ui-sdk/protocol";
+import { hostActivityViewer } from "../activity-viewer.js";
 import type { ClientMessageHandler } from "./context.js";
 
 export const handleActivitySubscribe: ClientMessageHandler<"activity_subscribe"> = (
@@ -14,11 +15,14 @@ export const handleActivitySubscribe: ClientMessageHandler<"activity_subscribe">
   // a dead socket in the registry and keep the activity poller alive for the
   // life of the process.
   if (connection.closed) return;
+  const { principal } = connection;
   host.activity?.stream.handleSubscribe(
     ws,
     msg,
-    connection.authorization.principalId,
+    principal.id,
     connection.capabilities?.[ACTIVITY_COMPUTE_CAPABILITY] === true,
+    // A run's rows reach its account, and host material the host's owner (#5933).
+    hostActivityViewer(host, principal),
   );
 };
 

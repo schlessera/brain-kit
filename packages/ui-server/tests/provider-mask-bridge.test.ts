@@ -55,7 +55,12 @@ import { createNativeJournalFixture } from "./helpers/native-journal-fixture.js"
 import { createPiBridgeTools } from "../../ui-backend-pi/src/bridge-tools";
 import { createActivityStore } from "../src/activity/store";
 import { createActivityStream } from "../src/activity/stream";
-import { runActivityQuery } from "../src/activity/query";
+import {
+  callerActivityViewer,
+  runActivityQuery,
+  type ActivityQueryCaller,
+} from "../src/activity/query";
+import { hostOwnerRule } from "./helpers/activity-viewer";
 import { createInboxStore } from "../src/inbox/store";
 import { createInboxIntake } from "../src/inbox/intake";
 import { createInboxResolver } from "../src/inbox/resolve";
@@ -821,8 +826,12 @@ function retainedRecords(brain: string, db: ReturnType<typeof createUiDb>) {
     activity: {
       store,
       stream: createActivityStream(store),
-      query: (query: Parameters<typeof runActivityQuery>[2]) => runActivityQuery(db, store, query),
+      // The turn reads what its principal may read (#5942): the earlier run is
+      // host material, which the host's owner, Odysseus's owner login, reads.
+      query: (query: Parameters<typeof runActivityQuery>[2], caller: ActivityQueryCaller) =>
+        runActivityQuery(db, store, query, callerActivityViewer(db, caller)),
     },
+    googleOwner: hostOwnerRule(db),
     inboxTools: createInboxBridgeTools(
       db,
       intake,

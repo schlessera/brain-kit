@@ -3115,6 +3115,9 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         store: activity.store,
         notifier: activity.notifier,
         actionNotices: activity.actionNotices,
+        // Host material and the host-wide aggregates reach the host's owner by
+        // the rule the Google tools and the stream use (#5933).
+        hostOwner: googleOwner,
       }),
     );
     app.route(

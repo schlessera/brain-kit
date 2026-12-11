@@ -44,6 +44,7 @@ import {
   registerWorkerPrivateHomes,
   WorkerPrivateHomeError,
 } from "@schlessera/brain-host-runtime/internal";
+import { asOwner, hostOwnerRule } from "./helpers/activity-viewer.js";
 
 const { createFixtureHostBoundary } = installNativeHostFixtures();
 
@@ -1082,7 +1083,10 @@ test("Activity origin filtering separates live and settled autonomous runs", asy
       }
     }
     expect(f.store.openRootSpans()).toHaveLength(3);
-    const response = await createActivityRoutes(f).request("/activity/runs?origin=autonomous");
+    const response = await asOwner(
+      f.db,
+      createActivityRoutes({ ...f, hostOwner: hostOwnerRule(f.db) }),
+    ).request("/activity/runs?origin=autonomous");
     expect(response.status).toBe(200);
     const body = (await response.json()) as {
       live: Array<{ runId: string }>;

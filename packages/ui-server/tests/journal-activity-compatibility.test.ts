@@ -18,6 +18,7 @@ import {
   previousSnapshotSchema,
 } from "./helpers/activity-schema-0-44.js";
 import type { ActivityRunDetail } from "@schlessera/brain-ui-sdk/protocol";
+import { asOwner, everyRun, hostOwnerRule } from "./helpers/activity-viewer.js";
 
 test("previous activity schemas parse journal clocks and index/release receipts in HTTP and wire records", async () => {
   const db = createUiDb(":memory:"),
@@ -81,7 +82,10 @@ test("previous activity schemas parse journal clocks and index/release receipts 
       startedAt: at,
     });
     lifecycle.finish("success");
-    const response = await createActivityRoutes({ db, store }).request(`/activity/runs/${turnId}`);
+    const response = await asOwner(
+      db,
+      createActivityRoutes({ db, store, hostOwner: hostOwnerRule(db) }),
+    ).request(`/activity/runs/${turnId}`);
     expect(response.status).toBe(200);
     const detail = (await response.json()) as ActivityRunDetail;
     expect(
@@ -126,7 +130,8 @@ test("previous activity schemas parse journal clocks and index/release receipts 
       "PREVIOUS_PARSER_ACCEPTS_LIFECYCLE_DELTA",
     ).toBe(true);
     const modelText = await handleQueryActivity({ scope: "run", runId: turnId }, {
-      queryActivity: (query: ActivityQuery) => runActivityQuery(db, store, query),
+      queryActivity: (query: ActivityQuery) =>
+        runActivityQuery(db, store, query, everyRun("odysseus")),
     } as never);
     expect(modelText, "HOST_RECEIPT_SPANS_STAY_OUT_OF_PROVIDER_CONTEXT").not.toContain(
       "Index update",
@@ -232,6 +237,8 @@ test("a resumed session receives its early maintenance receipt before any root s
       ws as never,
       { type: "activity_subscribe", view: "session", sessionId: "ithaca" },
       "athena",
+      false,
+      everyRun("athena"),
     );
     frames.length = 0;
     await recordMaintenanceReceipt(store, "voyage", "startup_checkpoint_release", {

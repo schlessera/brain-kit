@@ -15,8 +15,10 @@
  * repair deltas without changing the shared cursor. Legacy chunks retain
  * their complete authoritative scope map.
  *
- * This is deliberately the only place broadcast is per-connection filtered;
- * every other frame keeps the host's broadcast-to-all semantics.
+ * Every row and delta reaches a subscription only when its reader sees the
+ * run (#5933): the run's account, or the owner for host material
+ * (`activity/audience.ts`). A run or session of another account is answered
+ * as one nobody recorded.
  */
 import {
   SPAN_TOOL_NAME_PREFIX,
@@ -33,6 +35,13 @@ import type { Logger } from "@opentelemetry/api-logs";
 import type { WSContext } from "../ws/clients.js";
 import { sendTo } from "../ws/clients.js";
 import { shrinkForReplication } from "../ws/shrink.js";
+import {
+  ownRunsOnly,
+  runPrincipalOf,
+  visiblePrincipals,
+  type ActivityViewer,
+  type RunPrincipal,
+} from "./audience.js";
 import type {
   ActivityChange,
   AwaitableActivityStore,
@@ -53,6 +62,11 @@ const POLL_INTERVAL_MS = 1500;
  * runs are forgotten; a live run is never forgotten while anyone listens.
  */
 export const ENDED_RUN_SESSIONS = 256;
+/**
+ * Runs whose principal stays memoized for the pump (#5933). A forgotten run
+ * is read again on its next change, so the bound costs a read, never a frame.
+ */
+export const MEMOIZED_RUN_PRINCIPALS = 1024;
 
 const TOOL_NAME_PREFIX = SPAN_TOOL_NAME_PREFIX;
 
@@ -156,12 +170,17 @@ export function toWireRollup(r: RunRollupRow): ActivityRunRollup {
 }
 
 export interface ActivityStream {
-  /** `compute`: the connection declared it parses compute-origin spans (#3108). */
+  /**
+   * `compute`: the connection declared it parses compute-origin spans (#3108).
+   * `viewer`: which runs the subscription may receive (#5933); without one,
+   * only the runs `principalId` itself started.
+   */
   handleSubscribe(
     ws: WSContext,
     msg: ClientActivitySubscribe,
     principalId: string,
     compute?: boolean,
+    viewer?: ActivityViewer,
   ): void;
   handleUnsubscribe(ws: WSContext, msg: ClientActivityUnsubscribe): void;
   /** Forget a closed socket. */
@@ -184,7 +203,13 @@ export interface ActivityStream {
 export function createActivityStream(store: AwaitableActivityStore, log?: Logger): ActivityStream {
   const subscriptions = new Map<
     unknown,
-    { ws: WSContext; principalId: string; subscriptions: Subscription[]; compute: boolean }
+    {
+      ws: WSContext;
+      principalId: string;
+      viewer: ActivityViewer;
+      subscriptions: Subscription[];
+      compute: boolean;
+    }
   >();
   let cursor = store.latestChangeCursor();
   let pumping = false;
@@ -195,6 +220,26 @@ export function createActivityStream(store: AwaitableActivityStore, log?: Logger
   const runSessions = new Map<string, string>();
   /** Runs whose root span was seen ending, oldest first (#5263). */
   const endedRuns = new Set<string>();
+  /**
+   * runId → whose run it is (#5933), oldest first. Only an attributed run is
+   * kept: its principal never changes. A run no record names yet is read
+   * again at its next change and snapshot, so a run read before its turn's
+   * acceptance or root never stays host material once one names its principal.
+   */
+  const runPrincipals = new Map<string, RunPrincipal>();
+
+  function principalOf(runId: string): RunPrincipal {
+    const known = runPrincipals.get(runId);
+    if (known) return known;
+    const read = runPrincipalOf(store, runId);
+    if (read.principalId === null) return read;
+    runPrincipals.set(runId, read);
+    for (const oldest of runPrincipals.keys()) {
+      if (runPrincipals.size <= MEMOIZED_RUN_PRINCIPALS) break;
+      runPrincipals.delete(oldest);
+    }
+    return read;
+  }
 
   function noteSpan(span: SpanRow): void {
     if (span.sessionId && !runSessions.has(span.runId)) {
@@ -277,6 +322,7 @@ export function createActivityStream(store: AwaitableActivityStore, log?: Logger
         // snapshot learns every open run of its session again.
         runSessions.clear();
         endedRuns.clear();
+        runPrincipals.clear();
         return;
       }
       for (;;) {
@@ -292,6 +338,8 @@ export function createActivityStream(store: AwaitableActivityStore, log?: Logger
           const span = change.kind === "span" ? change.span : undefined;
           if (span) noteSpan(span);
           const frame = deltaFrame(change);
+          // Read once per change, and only when some subscription matches it.
+          let run: RunPrincipal | undefined;
           for (const entry of subscriptions.values()) {
             if (change.kind !== "lifecycle" && !entry.compute && isComputeRun(change.runId))
               continue;
@@ -304,7 +352,8 @@ export function createActivityStream(store: AwaitableActivityStore, log?: Logger
                         s.runId === change.lifecycle.lifecycleId
                       : s.sessionId === change.lifecycle.sessionId)
                   : matches(s, change.runId, span),
-              )
+              ) &&
+              entry.viewer.sees((run ??= principalOf(change.runId)))
             ) {
               sendTo(entry.ws, frame);
             }
@@ -323,14 +372,23 @@ export function createActivityStream(store: AwaitableActivityStore, log?: Logger
     }
   }
 
-  function sendSnapshot(ws: WSContext, sub: Subscription, compute: boolean): void {
+  function sendSnapshot(
+    ws: WSContext,
+    sub: Subscription,
+    compute: boolean,
+    viewer: ActivityViewer,
+  ): void {
     let spans: SpanRow[] = [];
     let events: SpanEventRow[] = [];
     const highWater: Record<string, number> = Object.create(null);
-    const shown = (runId: string) => compute || !isComputeRun(runId);
+    // A run this reader does not see is a run nobody recorded (#5933).
+    const shown = (runId: string) =>
+      (compute || !isComputeRun(runId)) && viewer.sees(principalOf(runId));
 
-    if (sub.view === "run" && sub.runId && shown(sub.runId)) {
-      const snap = store.snapshotRun(sub.runId);
+    if (sub.view === "run" && sub.runId) {
+      // Chosen by view first: a run this reader does not see is answered as
+      // an unknown id, never with another view's rows or floors.
+      const snap = shown(sub.runId) ? store.snapshotRun(sub.runId) : null;
       if (snap) {
         spans = snap.spans;
         events = snap.events;
@@ -386,32 +444,45 @@ export function createActivityStream(store: AwaitableActivityStore, log?: Logger
     }
     for (const span of spans) noteSpan(span);
 
-    // Keep every lifecycle and floor in the scope in one database view.
-    const scoped = store.snapshotLifecycles?.(
-      sub.view === "run" && sub.runId
-        ? { turnId: sub.runId }
-        : sub.view === "session"
-          ? { sessionId: sub.sessionId }
-          : {},
-    );
+    // Keep every lifecycle and floor in the scope in one database view. A
+    // run view's lifecycle is its turn's; a list takes only the lifecycles of
+    // the principals this reader sees, before its limit (#5933), and every
+    // lifecycle read is checked again, as one a store did not filter.
+    const runLifecycle = sub.view === "run" && sub.runId !== undefined;
+    const lifecycleShown = (lifecycleId: string) => viewer.sees(principalOf(lifecycleId));
+    const visible = runLifecycle ? undefined : visiblePrincipals(viewer, store, "lifecycles");
+    const scoped =
+      runLifecycle && !lifecycleShown(`lifecycle:${sub.runId}`)
+        ? { lifecycles: [], highWaterSeq: {} as Record<string, number> }
+        : store.snapshotLifecycles?.(
+            runLifecycle
+              ? { turnId: sub.runId }
+              : sub.view === "session"
+                ? { sessionId: sub.sessionId, visible }
+                : { visible },
+          );
     const lifecycles = scoped
       ? []
-      : sub.view === "run" && sub.runId
-        ? [store.lifecycle(sub.runId)].filter((x): x is NonNullable<typeof x> => x !== null)
-        : store.lifecycles(sub.view === "session" ? sub.sessionId : undefined);
-    if (scoped) Object.assign(highWater, scoped.highWaterSeq);
-    const consistent =
-      scoped?.lifecycles ??
-      lifecycles.flatMap((record) => {
-        const snapshot = store.lifecycleSnapshot?.(record.turnId);
-        // Legacy reads share no atomic pair: sequence first, then row. A
-        // concurrent write can make the row newer, never make its floor newer.
-        const seq = snapshot?.highWaterSeq ?? store.runHighWaterSeq(record.lifecycleId);
-        const lifecycle = snapshot?.lifecycle ?? store.lifecycle(record.turnId);
-        if (!lifecycle) return [];
-        highWater[lifecycle.lifecycleId] = seq;
-        return [lifecycle];
-      });
+      : runLifecycle
+        ? [store.lifecycle(sub.runId!)].filter((x): x is NonNullable<typeof x> => x !== null)
+        : store.lifecycles(sub.view === "session" ? sub.sessionId : undefined, undefined, visible);
+    const consistent = scoped
+      ? scoped.lifecycles.filter((record) => lifecycleShown(record.lifecycleId))
+      : lifecycles
+          .filter((record) => lifecycleShown(record.lifecycleId))
+          .flatMap((record) => {
+            const snapshot = store.lifecycleSnapshot?.(record.turnId);
+            // Legacy reads share no atomic pair: sequence first, then row. A
+            // concurrent write can make the row newer, never make its floor newer.
+            const seq = snapshot?.highWaterSeq ?? store.runHighWaterSeq(record.lifecycleId);
+            const lifecycle = snapshot?.lifecycle ?? store.lifecycle(record.turnId);
+            if (!lifecycle) return [];
+            highWater[lifecycle.lifecycleId] = seq;
+            return [lifecycle];
+          });
+    if (scoped)
+      for (const record of consistent)
+        highWater[record.lifecycleId] = scoped.highWaterSeq[record.lifecycleId]!;
     const base: Omit<ServerActivitySnapshot, "spans" | "events"> = {
       lifecycles: consistent,
       type: "activity_snapshot",
@@ -468,7 +539,7 @@ export function createActivityStream(store: AwaitableActivityStore, log?: Logger
   }
 
   return {
-    handleSubscribe(ws, msg, principalId, compute = false) {
+    handleSubscribe(ws, msg, principalId, compute = false, viewer = ownRunsOnly(principalId)) {
       // A scoped view without its scope id can never match anything and
       // would only leak an all-runs snapshot shape — ignore it up front.
       if ((msg.view === "session" && !msg.sessionId) || (msg.view === "run" && !msg.runId)) {
@@ -483,10 +554,10 @@ export function createActivityStream(store: AwaitableActivityStore, log?: Logger
       const existing = subscriptions.get(identity);
       const list = existing?.subscriptions ?? [];
       if (!list.some((s) => subKey(s) === subKey(sub))) list.push(sub);
-      subscriptions.set(identity, { ws, principalId, subscriptions: list, compute });
+      subscriptions.set(identity, { ws, principalId, viewer, subscriptions: list, compute });
       ensurePolling();
       try {
-        sendSnapshot(ws, sub, compute);
+        sendSnapshot(ws, sub, compute, viewer);
       } catch (err) {
         log?.emit({
           severityText: "WARN",
@@ -565,6 +636,7 @@ export function createActivityStream(store: AwaitableActivityStore, log?: Logger
       subscriptions.clear();
       runSessions.clear();
       endedRuns.clear();
+      runPrincipals.clear();
     },
   };
 }

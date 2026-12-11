@@ -6,6 +6,7 @@ import { join } from "path";
 
 import { createTurnRecorder } from "../src/activity/recorder.js";
 import { runActivityQuery } from "../src/activity/query.js";
+import { everyRun } from "./helpers/activity-viewer.js";
 import { createUiDb } from "../src/db/client.js";
 import { ACTIVITY_SQL } from "../src/activity/sql.js";
 import { queryPlan, recordStatements } from "./helpers/statement-recorder.js";
@@ -216,7 +217,7 @@ describe("activity store: rollups and retention", () => {
       store.endSpan("run-1-root", { outcome: "success" });
       store.rollupRun("run-1");
       expect(store.runRollup!("run-1")!.failureReason).toBeNull();
-      const summary = runActivityQuery(db, store, { scope: "recent" });
+      const summary = runActivityQuery(db, store, { scope: "recent" }, everyRun("odysseus"));
       expect(summary).toMatchObject({ finished: [{ failureReason: null }] });
       // A pre-fix persisted rollup is repaired by the ordinary upsert, without migration.
       db.query("UPDATE activity_run_rollups SET failure_reason = ? WHERE run_id = ?").run(

@@ -199,6 +199,7 @@ test("timers route every new phase to the open field with stable timestamp order
 
 test("query_activity never serializes this stream's host clock evidence", async () => {
   const { runActivityQuery } = await import("../src/activity/query");
+  const { everyRun } = await import("./helpers/activity-viewer");
   const db = createUiDb(":memory:"),
     store = createActivityStore(db),
     now = Date.now();
@@ -251,18 +252,37 @@ test("query_activity never serializes this stream's host clock evidence", async 
       idleEmittedAt: now + 3,
     });
     const results = [
-      runActivityQuery(db, store, { scope: "recent" }),
-      runActivityQuery(db, store, { scope: "run", runId: "turn-clock-owner" }),
+      runActivityQuery(db, store, { scope: "recent" }, everyRun("odysseus")),
+      runActivityQuery(
+        db,
+        store,
+        { scope: "run", runId: "turn-clock-owner" },
+        everyRun("odysseus"),
+      ),
     ];
     db.query("DELETE FROM activity_spans WHERE run_id=?").run("turn-clock-owner");
-    results.push(runActivityQuery(db, store, { scope: "run", runId: "turn-clock-owner" }));
+    results.push(
+      runActivityQuery(
+        db,
+        store,
+        { scope: "run", runId: "turn-clock-owner" },
+        everyRun("odysseus"),
+      ),
+    );
     store.writeLifecycle({
       ...owner,
       turnId: "turn-clock-admission",
       lifecycleId: "lifecycle:turn-clock-admission",
       holds: owner.holds?.map((hold) => ({ ...hold, causeTurnId: "turn-clock-admission" })),
     });
-    results.push(runActivityQuery(db, store, { scope: "run", runId: "turn-clock-admission" }));
+    results.push(
+      runActivityQuery(
+        db,
+        store,
+        { scope: "run", runId: "turn-clock-admission" },
+        everyRun("odysseus"),
+      ),
+    );
     for (const result of results)
       for (const field of [
         "openSubPhases",

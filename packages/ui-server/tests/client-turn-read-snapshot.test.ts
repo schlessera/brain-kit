@@ -9,6 +9,7 @@ import { createTurnLifecycle } from "../src/activity/turn-lifecycle.js";
 import { createUiDb } from "../src/db/client.js";
 import { openSqliteWriter } from "../src/db/write-worker.js";
 import * as probe from "./fixtures/client-turn-writer-probe.js";
+import { everyRun } from "./helpers/activity-viewer.js";
 
 for (const reader of [
   "empty pump",
@@ -57,6 +58,8 @@ for (const reader of [
           },
           { type: "activity_subscribe", view: "index" },
           "odysseus",
+          false,
+          everyRun("odysseus"),
         );
         expect(stream.subscriptionCount()).toBe(1);
       }

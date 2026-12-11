@@ -53,6 +53,12 @@ import {
 import { resolveStandalonePricingConfig } from "../config/env.js";
 import { createModelPricing, type PricingRates } from "../pricing/model-pricing.js";
 import type { PrincipalKind } from "../db/principals.js";
+import {
+  visibleRows,
+  type RowPrincipal,
+  type RunPrincipal,
+  type VisiblePrincipals,
+} from "./audience.js";
 import { ACTIVITY_SQL } from "./sql.js";
 import {
   GOOGLE_SPAN_PRUNE_BATCH,
@@ -377,6 +383,36 @@ export interface PruneOptions {
 /** A single event payload is capped so no delta can approach the WS frame cap. */
 export const MAX_EVENT_PAYLOAD_BYTES = 16_384;
 
+/**
+ * A rollup row's principal (#5933): the rollup's own, else, when the rollup
+ * names nobody, the principal its turn was accepted for, as `runPrincipal`
+ * places the run.
+ */
+const ROLLUP_PRINCIPAL_ID =
+  "COALESCE(activity_run_rollups.principal_id, (SELECT principal_id FROM activity_turn_clients WHERE turn_id = activity_run_rollups.run_id))";
+
+/**
+ * Whose a rollup row is (#5933): its principal, and that principal's kind as
+ * the row's own records give it, the live principal's else the one the rollup
+ * kept. A rollup keeps a kind only with its own principal, so one that names
+ * nobody adds none. Over an unaliased `activity_run_rollups`.
+ */
+export const ROLLUP_ROW_PRINCIPAL: RowPrincipal = {
+  id: ROLLUP_PRINCIPAL_ID,
+  kind: `COALESCE((SELECT kind FROM principals WHERE id = ${ROLLUP_PRINCIPAL_ID}), activity_run_rollups.principal_kind)`,
+};
+
+/**
+ * Whose a lifecycle row is (#5933): the principal its turn was accepted for,
+ * and that principal's kind as the turn's own records give it, the live
+ * principal's else the one the turn's rollup kept for that principal. Over a
+ * lifecycle `l` joined to its acceptance `k`.
+ */
+export const LIFECYCLE_ROW_PRINCIPAL: RowPrincipal = {
+  id: "k.principal_id",
+  kind: "COALESCE((SELECT kind FROM principals WHERE id = k.principal_id), (SELECT principal_kind FROM activity_run_rollups WHERE run_id = l.turn_id AND principal_id = k.principal_id))",
+};
+
 export interface ActivityStore {
   writeLifecycle(record: ActivityTurnLifecycle, principalId?: string): void;
   writeClientReceipt?(
@@ -399,12 +435,38 @@ export interface ActivityStore {
   lifecycleSnapshot?(
     turnId: string,
   ): { lifecycle: ActivityTurnLifecycle; highWaterSeq: number } | null;
-  lifecycles(sessionId?: string, limit?: number): ActivityTurnLifecycle[];
+  /** Newest first; with `visible`, only the lifecycles of its principals (#5933). */
+  lifecycles(
+    sessionId?: string,
+    limit?: number,
+    visible?: VisiblePrincipals,
+  ): ActivityTurnLifecycle[];
   /** Joined lifecycle data and its sequence from one read transaction. */
-  snapshotLifecycles?(scope: { turnId?: string; sessionId?: string; limit?: number }): {
+  snapshotLifecycles?(scope: {
+    turnId?: string;
+    sessionId?: string;
+    limit?: number;
+    /** Only the lifecycles of these principals (#5933). */
+    visible?: VisiblePrincipals;
+  }): {
     lifecycles: ActivityTurnLifecycle[];
     highWaterSeq: Record<string, number>;
   };
+  /**
+   * Whose run `runId` is (#5933). The first of its records that names a
+   * principal decides: its root span's, else its rollup's (a copy of the
+   * root's), else the principal its turn was accepted for. A root or rollup
+   * that names nobody is not yet known, never decisive. A `lifecycle:` run is
+   * its turn's acceptance. A run no record attributes to a principal has none.
+   * A store without it places no run: every run is host material
+   * (`runPrincipalOf`).
+   */
+  runPrincipal?(runId: string): RunPrincipal;
+  /**
+   * Every principal the rollup or lifecycle rows name, with its kind: what
+   * an audience filter over those rows chooses from (#5933).
+   */
+  recordedPrincipals?(rows: "rollups" | "lifecycles"): RunPrincipal[];
 
   readonly writer: string;
   startSpan(input: StartSpanInput): SpanRow;
@@ -850,21 +912,44 @@ export function createActivityStore(
     };
     return readSnapshot(read);
   };
-  const lifecycles = (sessionId?: string, limit = 100): ActivityTurnLifecycle[] => {
+  const lifecycles = (
+    sessionId?: string,
+    limit = 100,
+    visible?: VisiblePrincipals,
+  ): ActivityTurnLifecycle[] => {
     const read = () => {
-      const rows =
-        sessionId === undefined
-          ? db
-              .query(`SELECT l.record, ${CLIENT_RECEIPT} FROM activity_turn_lifecycles l LEFT JOIN activity_turn_clients k ON k.turn_id = l.turn_id
-          ORDER BY l.accepted_at DESC LIMIT ?`)
-              .all(RECEIPT_CAP, limit)
-          : db
-              .query(`SELECT l.record, ${CLIENT_RECEIPT} FROM activity_turn_lifecycles l LEFT JOIN activity_turn_clients k ON k.turn_id = l.turn_id
-          WHERE l.session_id = ? ORDER BY l.accepted_at DESC LIMIT ?`)
-              .all(RECEIPT_CAP, sessionId, limit);
+      const where: string[] = [];
+      const params: Array<string | number> = [RECEIPT_CAP];
+      if (sessionId !== undefined) {
+        where.push("l.session_id = ?");
+        params.push(sessionId);
+      }
+      // A lifecycle is its turn's acceptance principal's (#5933), chosen
+      // before the limit so another account's turns never crowd it out.
+      if (visible) {
+        const rows = visibleRows(LIFECYCLE_ROW_PRINCIPAL, visible);
+        where.push(rows.sql);
+        params.push(...rows.params);
+      }
+      const rows = db
+        .query(`SELECT l.record, ${CLIENT_RECEIPT} FROM activity_turn_lifecycles l LEFT JOIN activity_turn_clients k ON k.turn_id = l.turn_id
+          ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY l.accepted_at DESC LIMIT ?`)
+        .all(...params, limit);
       return (rows as JoinedRow[]).map((row) => withClient(JSON.parse(row.record), row));
     };
     return readSnapshot(read);
+  };
+  const LIFECYCLE_RUN = "lifecycle:";
+  const principalKind = (
+    principalId: string,
+    kept: { principal_id: string | null; principal_kind: string | null } | null,
+  ): PrincipalKind | null => {
+    const live = db.query("SELECT kind FROM principals WHERE id = ?").get(principalId) as {
+      kind: string;
+    } | null;
+    // A pruned principal's kind survives only in the rollup it was copied into.
+    const kind = live?.kind ?? (kept?.principal_id === principalId ? kept.principal_kind : null);
+    return isPrincipalKind(kind) ? kind : null;
   };
   return {
     writer,
@@ -902,13 +987,64 @@ export function createActivityStore(
       });
     },
     lifecycles,
+    runPrincipal(runId) {
+      return readSnapshot(() => {
+        const turnId = runId.startsWith(LIFECYCLE_RUN) ? runId.slice(LIFECYCLE_RUN.length) : null;
+        const rollup = db
+          .query("SELECT principal_id, principal_kind FROM activity_run_rollups WHERE run_id = ?")
+          .get(turnId ?? runId) as {
+          principal_id: string | null;
+          principal_kind: string | null;
+        } | null;
+        const accepted = () =>
+          (
+            db
+              .query("SELECT principal_id FROM activity_turn_clients WHERE turn_id = ?")
+              .get(turnId ?? runId) as { principal_id: string } | null
+          )?.principal_id ?? null;
+        let principalId: string | null;
+        if (turnId !== null) principalId = accepted();
+        else {
+          const root = db
+            .query(
+              "SELECT principal_id FROM activity_spans WHERE run_id = ? AND parent_span_id IS NULL ORDER BY started_at LIMIT 1",
+            )
+            .get(runId) as { principal_id: string | null } | null;
+          // A root or rollup naming nobody leaves the run to its turn's acceptance.
+          principalId = root?.principal_id ?? rollup?.principal_id ?? accepted();
+        }
+        return principalId === null
+          ? { principalId: null, kind: null }
+          : { principalId, kind: principalKind(principalId, rollup) };
+      });
+    },
+    recordedPrincipals(rows) {
+      return readSnapshot(() =>
+        (
+          db
+            .query(
+              // The expressions the list filters read, so each row is judged
+              // by the kind its own record gives its principal.
+              rows === "rollups"
+                ? `SELECT DISTINCT ${ROLLUP_ROW_PRINCIPAL.id} AS principal_id, ${ROLLUP_ROW_PRINCIPAL.kind} AS kind
+                   FROM activity_run_rollups WHERE ${ROLLUP_ROW_PRINCIPAL.id} IS NOT NULL`
+                : `SELECT DISTINCT ${LIFECYCLE_ROW_PRINCIPAL.id} AS principal_id, ${LIFECYCLE_ROW_PRINCIPAL.kind} AS kind
+                   FROM activity_turn_lifecycles l JOIN activity_turn_clients k ON k.turn_id = l.turn_id`,
+            )
+            .all() as Array<{ principal_id: string; kind: string | null }>
+        ).map((row) => ({
+          principalId: row.principal_id,
+          kind: isPrincipalKind(row.kind) ? row.kind : null,
+        })),
+      );
+    },
     snapshotLifecycles(scope) {
       return readSnapshot(() => {
         const records = scope.turnId
           ? [lifecycle(scope.turnId)].filter(
               (record): record is ActivityTurnLifecycle => record !== null,
             )
-          : lifecycles(scope.sessionId, scope.limit);
+          : lifecycles(scope.sessionId, scope.limit, scope.visible);
         // Every returned run's high water in one grouped read; a run with no change row stays 0, as `nextSeq` reads it.
         const highWater = new Map(
           (

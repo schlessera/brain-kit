@@ -6648,6 +6648,30 @@ terminal span returns false without modifying the row. The recorder persists
 this identity in both the queryable session column and the existing attributes.
 This additive API ships in a minor release.
 
+### Activity reads reach the run's account (#5933)
+
+`ActivityStream.handleSubscribe` takes an optional fifth `viewer:
+ActivityViewer` (`{ principalId, sees(run: RunPrincipal) }`): which runs the
+subscription may receive, by the account rule the
+[Activity stream](wire.md#activity-stream-rev-3-additive) follows. Without
+one, a subscription receives only the runs its `principalId` started.
+`ActivityStore` adds optional `runPrincipal(runId)`, whose run it is
+(`{ principalId, kind }`), and `recordedPrincipals("rollups" | "lifecycles")`,
+the principals those rows name; `lifecycles` takes an optional third
+`visible: VisiblePrincipals` and `snapshotLifecycles` an optional `visible`
+in its scope, the principals whose lifecycles a list keeps, each with the kind
+a row records for it (`{ principals: [{ principalId, kind }], host, every? }`).
+Each row is kept by its own principal and kind, so a row whose kind no record
+kept hides only itself, never its principal's other rows. A store without
+`runPrincipal` places no run, so every run it holds is host material, which
+reaches the host's owner only: the principal `WsHost`'s `googleOwner` option
+admits ([the host's owner](http.md#activity-reads-reach-the-runs-account-5933)).
+A `WsHost` built without `googleOwner` has no owner, so no subscription
+receives its host material. The stream and the REST routes check each
+lifecycle again, so a store that ignores `visible` leaks none. Existing
+callers and implementations keep compiling. This additive API ships in a
+minor release.
+
 ## Backend host exec configuration (additive, #1429)
 
 `BackendModuleContext`, `ClaudeBackendOptions`, `CreatePiBackendOptions` and

@@ -9,6 +9,7 @@ import type {
 import { createActivityStore, type RollupPricing } from "../src/activity/store";
 import { createUiDb } from "../src/db/client";
 import { createActivityRoutes } from "../src/routes/activity";
+import { asOwner, hostOwnerRule } from "./helpers/activity-viewer.js";
 
 const costs = [
   { list: 0.123456, effective: 0.111156 },
@@ -84,7 +85,10 @@ function seededPrecision() {
       store.rollupRun(runId);
     }
   }
-  const app = new Hono().route("/api", createActivityRoutes({ db, store }));
+  const app = new Hono().route(
+    "/api",
+    asOwner(db, createActivityRoutes({ db, store, hostOwner: hostOwnerRule(db) })),
+  );
   return { db, store, app };
 }
 

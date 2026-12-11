@@ -23,6 +23,7 @@ import { createWsHandlers } from "../src/ws/connection";
 import { WsHost, type ToolPermissions } from "../src/ws/host";
 import { createSessionCatalog } from "../src/ws/session-catalog";
 import { readSessionRecovery } from "../src/ws/recovery";
+import { hostOwnerRule } from "./helpers/activity-viewer";
 import { makeFakeBackend } from "./helpers/fake-backend";
 import { seedOwnerLogins, testPrincipal } from "./helpers/principal";
 import { until } from "../../../tests/helpers/until";
@@ -82,6 +83,8 @@ function setup(
     catalog: createSessionCatalog(() => db),
     observability,
     activity: { store: hostOptions.writes?.(store) ?? store, stream },
+    // The host's owner, as `createApp` passes it: a cron run reaches it (#5933).
+    googleOwner: hostOwnerRule(db),
     ...(hostOptions.toolPermissions ? { toolPermissions: hostOptions.toolPermissions } : {}),
   });
   return { db, store, stream, host, handlers: createWsHandlers(host, testPrincipal()) };
@@ -923,6 +926,8 @@ describe("activity stream over the ws path", () => {
       s.stream.close();
       s.db.close();
     };
+    // Both owner logins, so the cron run below is theirs to receive (#5933).
+    seedOwnerLogins(s.db, "revoked", "survivor");
     const revokedHandlers = createWsHandlers(s.host, testPrincipal("revoked"));
     const survivorHandlers = createWsHandlers(s.host, testPrincipal("survivor"));
     const revoked = fakeSocket();

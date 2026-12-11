@@ -10,6 +10,7 @@ import { createTurnLifecycle } from "../src/activity/turn-lifecycle.js";
 import { createActivityRoutes } from "../src/routes/activity.js";
 import { createActivityStream } from "../src/activity/stream.js";
 import { MAX_WS_MESSAGE_BYTES } from "../src/ws/shrink.js";
+import { asOwner, everyRun, hostOwnerRule } from "./helpers/activity-viewer.js";
 
 const rootInput = (runId: string, at = 1000) => ({
   spanId: `root-${runId}`,
@@ -73,6 +74,8 @@ test("bounded backend additions keep 100 MCP-heavy lifecycles in the existing sn
       client.ws,
       { type: "activity_subscribe", view: "index" },
       "odysseus",
+      false,
+      everyRun("odysseus"),
     );
     expect(client.frames, "BACKEND_ADDITIONS_FIT_ONE_LEGACY_FRAME").toHaveLength(1);
     expect(
@@ -100,6 +103,8 @@ test("index snapshot cannot acknowledge another subscription's pending child or 
     client.ws,
     { type: "activity_subscribe", view: "session", sessionId: "ithaca" },
     "odysseus",
+    false,
+    everyRun("odysseus"),
   );
   store.startSpan({
     ...rootInput("ithaca-run"),
@@ -113,6 +118,8 @@ test("index snapshot cannot acknowledge another subscription's pending child or 
       client.ws,
       { type: "activity_subscribe", view: "index" },
       "odysseus",
+      false,
+      everyRun("odysseus"),
     );
     expect(
       client.frames.at(-1).highWaterSeq["ithaca-run"],
@@ -163,6 +170,8 @@ test("the existing client retains a later chunk's cached child because the first
       client.ws,
       { type: "activity_subscribe", view: "index" },
       "odysseus",
+      false,
+      everyRun("odysseus"),
     );
     expect(client.frames).toHaveLength(2);
     for (const frame of client.frames)
@@ -192,6 +201,8 @@ test("a 420000-byte span still arrives in full through the existing wire shape",
       client.ws,
       { type: "activity_subscribe", view: "index" },
       "odysseus",
+      false,
+      everyRun("odysseus"),
     );
     expect(client.frames[0].spans, "EXISTING_WIRE_DELIVERS_FITTING_RECORD").toHaveLength(1);
     expect(
@@ -235,9 +246,10 @@ test("REST uses the scoped atomic reader when the single lifecycle reader is una
     },
   };
   try {
-    const response = await createActivityRoutes({ db: routeDb, store: view }).request(
-      "/activity/runs/ithaca-rest-scoped",
-    );
+    const response = await asOwner(
+      routeDb,
+      createActivityRoutes({ db: routeDb, store: view, hostOwner: hostOwnerRule(routeDb) }),
+    ).request("/activity/runs/ithaca-rest-scoped");
     const detail = await response.json();
     expect(response.status, "REST_SCOPED_ATOMIC_FALLBACK_SUCCEEDS").toBe(200);
     expect(scopedReads).toBe(1);
@@ -281,9 +293,10 @@ test("legacy REST reads its sequence before the row through the store connection
     },
   };
   try {
-    const response = await createActivityRoutes({ db: routeDb, store: legacy }).request(
-      "/activity/runs/ithaca-rest-race",
-    );
+    const response = await asOwner(
+      routeDb,
+      createActivityRoutes({ db: routeDb, store: legacy, hostOwner: hostOwnerRule(routeDb) }),
+    ).request("/activity/runs/ithaca-rest-race");
     const detail = await response.json();
     expect(detail.lifecycle.endedAt).toBeNull();
     expect(detail.lifecycleSeq, "LEGACY_REST_FLOOR_PRECEDES_RACING_COMPLETION").toBe(1);
@@ -319,9 +332,10 @@ test("a prior store's terminal lifecycle replaces running at sequence 1 after on
     });
     expect(mirror.getState().lifecycles[running.turnId]!.outcome).toBeNull();
     life.finish("success");
-    const response = await createActivityRoutes({ db, store: prior }).request(
-      "/activity/runs/ithaca-rest-terminal",
-    );
+    const response = await asOwner(
+      db,
+      createActivityRoutes({ db, store: prior, hostOwner: hostOwnerRule(db) }),
+    ).request("/activity/runs/ithaca-rest-terminal");
     expect(response.status).toBe(200);
     const detail = await response.json();
     // Apply the same lifecycle projection and missing-sequence default as RunDetail.
@@ -376,7 +390,13 @@ test("a lifecycle watermark cannot overtake its record when a writer commits dur
     },
   };
   try {
-    stream.handleSubscribe(ws, { type: "activity_subscribe", view: "index" }, "odysseus");
+    stream.handleSubscribe(
+      ws,
+      { type: "activity_subscribe", view: "index" },
+      "odysseus",
+      false,
+      everyRun("odysseus"),
+    );
     stream.pump();
     expect(
       mirror.getState().lifecycles["ithaca-race"]!.hostEvents,
@@ -445,6 +465,8 @@ test("a clipped lifecycle snapshot replays complete records through the existing
       client.ws,
       { type: "activity_subscribe", view: "index" },
       "odysseus",
+      false,
+      everyRun("odysseus"),
     );
     expect(client.frames[0].lifecycles.length).toBeLessThan(100);
     expect(
@@ -478,7 +500,13 @@ test("index reconnect after a live child delta accepts root updates already pass
     other = connection(store, stream);
   try {
     for (const client of [first, other])
-      stream.handleSubscribe(client.ws, { type: "activity_subscribe", view: "index" }, "odysseus");
+      stream.handleSubscribe(
+        client.ws,
+        { type: "activity_subscribe", view: "index" },
+        "odysseus",
+        false,
+        everyRun("odysseus"),
+      );
     store.startSpan({
       ...rootInput("ithaca-reconnect"),
       spanId: "ithaca-live-child",
@@ -493,7 +521,13 @@ test("index reconnect after a live child delta accepts root updates already pass
     store.patchSpan("root-ithaca-reconnect", { attrs: { evidence: "updated Ithaca evidence" } });
     stream.pump();
     const otherCount = other.frames.length;
-    stream.handleSubscribe(first.ws, { type: "activity_subscribe", view: "index" }, "odysseus");
+    stream.handleSubscribe(
+      first.ws,
+      { type: "activity_subscribe", view: "index" },
+      "odysseus",
+      false,
+      everyRun("odysseus"),
+    );
     stream.pump();
     expect(
       first.mirror.getState().spans["ithaca-reconnect"]!["root-ithaca-reconnect"]!.attrs?.evidence,
@@ -526,7 +560,13 @@ test("legacy lifecycle reconnect after a live delta accepts the terminal state a
     other = connection(legacy, stream);
   try {
     for (const client of [first, other])
-      stream.handleSubscribe(client.ws, { type: "activity_subscribe", view: "index" }, "odysseus");
+      stream.handleSubscribe(
+        client.ws,
+        { type: "activity_subscribe", view: "index" },
+        "odysseus",
+        false,
+        everyRun("odysseus"),
+      );
     now = 1100;
     life.recordHostEvent("follow_up", "odysseus");
     stream.pump();
@@ -538,7 +578,13 @@ test("legacy lifecycle reconnect after a live delta accepts the terminal state a
     life.finish("success");
     stream.pump();
     const otherCount = other.frames.length;
-    stream.handleSubscribe(first.ws, { type: "activity_subscribe", view: "index" }, "odysseus");
+    stream.handleSubscribe(
+      first.ws,
+      { type: "activity_subscribe", view: "index" },
+      "odysseus",
+      false,
+      everyRun("odysseus"),
+    );
     stream.pump();
     expect(
       first.mirror.getState().lifecycles["ithaca-legacy-reconnect"]!.outcome,
@@ -584,13 +630,25 @@ test("legacy reconnect reads its sequence before a row that can race with termin
     other = connection(legacy, stream);
   try {
     for (const client of [first, other])
-      stream.handleSubscribe(client.ws, { type: "activity_subscribe", view: "index" }, "odysseus");
+      stream.handleSubscribe(
+        client.ws,
+        { type: "activity_subscribe", view: "index" },
+        "odysseus",
+        false,
+        everyRun("odysseus"),
+      );
     life.recordHostEvent("follow_up", "odysseus");
     stream.pump();
     expect(first.mirror.getState().deltaSeq["lifecycle:ithaca-legacy-race"]).toBe(2);
     stream.dropConnection(first.ws);
     completeOnRead = true;
-    stream.handleSubscribe(first.ws, { type: "activity_subscribe", view: "index" }, "odysseus");
+    stream.handleSubscribe(
+      first.ws,
+      { type: "activity_subscribe", view: "index" },
+      "odysseus",
+      false,
+      everyRun("odysseus"),
+    );
     stream.pump();
     expect(
       first.mirror.getState().lifecycles["ithaca-legacy-race"]!.outcome,
@@ -620,7 +678,13 @@ test("a clipped lifecycle reconnect repairs only that socket without rewinding u
     other = connection(store, stream);
   try {
     for (const client of [first, other])
-      stream.handleSubscribe(client.ws, { type: "activity_subscribe", view: "index" }, "odysseus");
+      stream.handleSubscribe(
+        client.ws,
+        { type: "activity_subscribe", view: "index" },
+        "odysseus",
+        false,
+        everyRun("odysseus"),
+      );
     for (let i = 0; i < 100; i++) {
       const life = createTurnLifecycle(
         store,
@@ -641,7 +705,13 @@ test("a clipped lifecycle reconnect repairs only that socket without rewinding u
     first.mirror.getState().bumpConnectionEpoch();
     const firstCount = first.frames.length,
       otherCount = other.frames.length;
-    stream.handleSubscribe(first.ws, { type: "activity_subscribe", view: "index" }, "odysseus");
+    stream.handleSubscribe(
+      first.ws,
+      { type: "activity_subscribe", view: "index" },
+      "odysseus",
+      false,
+      everyRun("odysseus"),
+    );
     stream.pump();
     expect(other.frames.length, "LIFECYCLE_REPAIR_IS_PRIVATE_TO_SUBSCRIBING_SOCKET").toBe(
       otherCount,
@@ -693,7 +763,13 @@ test("index reconnect includes pending changes committed during its root read", 
     other = connection(view, stream);
   try {
     for (const client of [first, other])
-      stream.handleSubscribe(client.ws, { type: "activity_subscribe", view: "index" }, "odysseus");
+      stream.handleSubscribe(
+        client.ws,
+        { type: "activity_subscribe", view: "index" },
+        "odysseus",
+        false,
+        everyRun("odysseus"),
+      );
     store.startSpan({
       ...rootInput("ithaca-read-race"),
       spanId: "ithaca-seen-child",
@@ -705,7 +781,13 @@ test("index reconnect includes pending changes committed during its root read", 
     stream.dropConnection(first.ws);
     writeDuringRead = true;
     const otherCount = other.frames.length;
-    stream.handleSubscribe(first.ws, { type: "activity_subscribe", view: "index" }, "odysseus");
+    stream.handleSubscribe(
+      first.ws,
+      { type: "activity_subscribe", view: "index" },
+      "odysseus",
+      false,
+      everyRun("odysseus"),
+    );
     stream.pump();
     expect(
       first.mirror.getState().spans["ithaca-read-race"]!["ithaca-racing-child"],
@@ -729,7 +811,13 @@ test("index reconnect accounts for the full pending tail across change batches",
     other = connection(store, stream);
   try {
     for (const client of [first, other])
-      stream.handleSubscribe(client.ws, { type: "activity_subscribe", view: "index" }, "odysseus");
+      stream.handleSubscribe(
+        client.ws,
+        { type: "activity_subscribe", view: "index" },
+        "odysseus",
+        false,
+        everyRun("odysseus"),
+      );
     store.startSpan({
       ...rootInput("ithaca-pending-batches"),
       spanId: "ithaca-seen-child",
@@ -748,7 +836,13 @@ test("index reconnect accounts for the full pending tail across change batches",
       kind: "tool",
     });
     const otherCount = other.frames.length;
-    stream.handleSubscribe(first.ws, { type: "activity_subscribe", view: "index" }, "odysseus");
+    stream.handleSubscribe(
+      first.ws,
+      { type: "activity_subscribe", view: "index" },
+      "odysseus",
+      false,
+      everyRun("odysseus"),
+    );
     stream.pump();
     expect(
       first.mirror.getState().spans["ithaca-pending-batches"]!["ithaca-late-child"],

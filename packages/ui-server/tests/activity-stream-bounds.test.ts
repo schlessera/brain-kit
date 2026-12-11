@@ -8,6 +8,7 @@ import { createActivityStore } from "../src/activity/store.js";
 import { createActivityStream, ENDED_RUN_SESSIONS } from "../src/activity/stream.js";
 import { createUiDb } from "../src/db/client.js";
 import type { WSContext } from "../src/ws/clients.js";
+import { everyRun } from "./helpers/activity-viewer.js";
 
 const RUNS = ENDED_RUN_SESSIONS * 4;
 const socket = () => {
@@ -64,6 +65,8 @@ test("ended runs are forgotten past the grace bound; a live run keeps matching i
       watcher.ws,
       { type: "activity_subscribe", view: "session", sessionId: "sess-ithaca" },
       "odysseus",
+      false,
+      everyRun("odysseus"),
     );
     f.run("voyage");
     f.stream.pump();
@@ -99,6 +102,8 @@ test("with nobody listening the memo empties, and a new session subscriber learn
       first.ws,
       { type: "activity_subscribe", view: "session", sessionId: "sess-ithaca" },
       "odysseus",
+      false,
+      everyRun("odysseus"),
     );
     for (let i = 0; i < 8; i++) f.run(`island-${i}`);
     f.stream.pump();
@@ -114,6 +119,8 @@ test("with nobody listening the memo empties, and a new session subscriber learn
       second.ws,
       { type: "activity_subscribe", view: "session", sessionId: "sess-ithaca" },
       "odysseus",
+      false,
+      everyRun("odysseus"),
     );
     f.store.appendEvent("voyage:tool", "progress", { step: "Charybdis" });
     f.stream.pump();

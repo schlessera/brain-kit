@@ -18,6 +18,7 @@ import { createPushSender } from "../src/activity/push-sender.js";
 import { createActivityStore } from "../src/activity/store.js";
 import { createPushRoutes } from "../src/routes/push.js";
 import { createActivityRoutes } from "../src/routes/activity.js";
+import { hostOwnerRule } from "./helpers/activity-viewer.js";
 import type { AppEnv } from "../src/app-env.js";
 import {
   ACTION_NOTICE_WINDOW_MS,
@@ -428,6 +429,7 @@ test("missing or invalid zones stay visibly pending until a lifecycle refresh, w
       db: w.db,
       store: createActivityStore(w.db, { writer: "test" }),
       actionNotices: w.notices,
+      hostOwner: hostOwnerRule(w.db),
     }),
   );
   const post = (path: string, body: unknown) =>
@@ -679,6 +681,7 @@ test("browsers sharing one principal keep their own zone, coverage and dismissal
       db: w.db,
       store: createActivityStore(w.db, { writer: "test" }),
       actionNotices: w.notices,
+      hostOwner: hostOwnerRule(w.db),
     }),
   );
   const post = (path: string, body?: unknown) =>

@@ -673,6 +673,20 @@ remain on the owner-facing Activity API and stream. A lifecycle-only run query
 returns its `runId` without the envelope. This also removes the pre-existing
 admission/journal lifecycle fields from recent, full and pruned run queries;
 already recorded provider messages are never rewritten.
+A turn's `query_activity` reads only what the principal that started the turn
+may read, by the rule the Activity stream and REST reads follow
+([the run's account](http.md#activity-reads-reach-the-runs-account-5933)): the
+runs of that principal's account, and host material (a run no record
+attributes to a principal, or a system principal's) and the host-wide
+aggregates only when that principal is the host's owner (#5942). `running`,
+`recent` and `rollups` leave out every
+other run, chosen before `limit`. `run` answers another account's run or
+lifecycle exactly as a run nobody recorded (`{ error: "unknown run <id>" }`).
+`rollups` names `lastDigestAt`, and `inbox` lists intents, only for the host's
+owner; anyone else gets no `lastDigestAt` and `intents: []`. `roadblocks` folds
+only the episodes of turns the caller may read, and an episode no turn names is
+host material. A turn whose principal is unknown, revoked or expired reads
+nothing, answered as an empty record. No result changes shape.
 The `roadblocks` scope reads retained governance episodes rather than prunable
 Activity details. Optional `hoursBack` is an integer from 1 to 2160 (default
 24), and `limit` is an integer from 1 to 100 (default 20), applied separately
