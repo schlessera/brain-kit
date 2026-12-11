@@ -126,6 +126,11 @@ export function setup(db: Database) {
       throw new Error("Google state requires a persisted session");
   };
   return {
+    /**
+     * Takes the draft's send lock for this card, or answers `draft_locked` when another card holds it. An expired
+     * lock is replaced, and so is another host's once that host's lease lapsed, or it never had one (#5604 item 31):
+     * a running host's lock holds the draft against every host's cards.
+     */
     acquireSendLock: (input: GoogleSendLock): "acquired" | "draft_locked" =>
       db
         .transaction(() => {
@@ -135,10 +140,11 @@ export function setup(db: Database) {
           const now = Date.now();
           if (lock.expiresAt <= now) throw new Error("Google send lock already expired");
           db.query(`DELETE FROM google_send_locks WHERE brain_id=? AND account=? AND draft_id=?
-        AND (host_epoch<>? OR expires_at<=?)`).run(
+        AND (expires_at<=? OR (host_epoch<>? AND ${leaseLapsed("host_epoch")}))`).run(
             lock.brainId,
             lock.account,
             lock.draftId,
+            now,
             lock.hostEpoch,
             now,
           );
@@ -811,7 +817,11 @@ export function createGoogleStateWrites(db: Database, writer?: SqliteWriter, hos
   };
 }
 
-/** Only a current, live card owns a draft; old epochs never confer authority. */
+/**
+ * Only a current, live card owns a draft: whether a send card holds the draft against a draft write of the host
+ * `hostEpoch`, by a live lock of this host's or of another host whose lease is live at `now` (#5604 item 31). A
+ * stopped host's lock confers nothing; the next host start deletes it.
+ */
 export function isDraftSendLocked(
   db: Database,
   brainId: string,
@@ -822,7 +832,8 @@ export function isDraftSendLocked(
 ): boolean {
   return !!db
     .query(
-      `SELECT 1 FROM google_send_locks WHERE brain_id=? AND account=? AND draft_id=? AND host_epoch=? AND expires_at>?`,
+      `SELECT 1 FROM google_send_locks WHERE brain_id=? AND account=? AND draft_id=? AND expires_at>?
+        AND (host_epoch=? OR NOT ${leaseLapsed("host_epoch")})`,
     )
-    .get(brainId, account, draftId, hostEpoch, now);
+    .get(brainId, account, draftId, now, hostEpoch, now);
 }
