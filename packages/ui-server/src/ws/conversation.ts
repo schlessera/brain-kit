@@ -2,7 +2,7 @@ import { withinStorageBudget } from "../db/settlement.js";
 import { isGoogleToolCall, projectLiveHistoryFor, readLiveHistorySource } from "./live-history.js";
 import { readConversationOrientation } from "../voice/conversation-orientation.js";
 import { ChatRetiredError } from "./chat-lifecycle.js";
-import { requireKnownSession } from "./session-recovery.js";
+import { requireOwnedSession } from "./session-recovery.js";
 /**
  * Host orchestration for live conversations (#957).
  *
@@ -578,9 +578,11 @@ export class ConversationHost {
         return;
       }
       const sessionId = found.sessionId ?? msg.sessionId;
+      // Another account's chat is refused as an unknown one before its dialogue owner or epoch binding is written,
+      // so no record of this caller joins it (#5939).
       if (
         sessionId &&
-        !(await requireKnownSession(this.host, ws, connection, sessionId, false, msg.requestId))
+        !(await requireOwnedSession(this.host, ws, connection, sessionId, false, msg.requestId))
       )
         return;
       // Storage admission yielded: an evicted conversation cannot be rebound.
@@ -622,7 +624,7 @@ export class ConversationHost {
     } else {
       if (
         msg.sessionId &&
-        !(await requireKnownSession(this.host, ws, connection, msg.sessionId, false, msg.requestId))
+        !(await requireOwnedSession(this.host, ws, connection, msg.sessionId, false, msg.requestId))
       )
         return;
       if (this.byConnection.has(connection)) {

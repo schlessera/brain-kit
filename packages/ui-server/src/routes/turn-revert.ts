@@ -1,4 +1,4 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { readJsonBody } from "../middleware/body-limit.js";
 import { requireHumanOwner } from "../middleware/require-owner.js";
 import type { AppEnv } from "../app-env.js";
@@ -7,9 +7,20 @@ import type {
   JournalObservationReference,
 } from "@schlessera/brain-ui-sdk/protocol";
 import { RevertUnavailable, type TurnReverts } from "../brain/turn-revert.js";
-/** Only a current authenticated human principal can start or reconcile a history effect. */
-export function createTurnRevertRoutes(reverts: TurnReverts): Hono<AppEnv> {
+/**
+ * Only a current authenticated human principal can start or reconcile a history effect. `owns` is the rule every
+ * message acting on a session asks (`mayActOnSession`, #5931): another account's chat is answered exactly as one with
+ * no retained history, and nothing of it is read or changed (#5939).
+ */
+export function createTurnRevertRoutes(
+  reverts: TurnReverts,
+  owns?: (sessionId: string, principalId: string) => boolean,
+): Hono<AppEnv> {
   const routes = new Hono<AppEnv>();
+  const known = (c: Context<AppEnv>) =>
+    !owns || owns(c.req.param("sessionId")!, c.get("principal")!.id);
+  const noHistory = (c: Context<AppEnv>) =>
+    c.json({ error: "No retained eligible history is available." }, 409);
   routes.use(
     "/sessions/:sessionId/turns/:turnId/revert*",
     requireHumanOwner("User history action unavailable."),
@@ -18,6 +29,7 @@ export function createTurnRevertRoutes(reverts: TurnReverts): Hono<AppEnv> {
     const action = c.req.query("action") ?? "revert";
     if (!["revert", "restore"].includes(action))
       return c.json({ error: "Invalid history action." }, 400);
+    if (!known(c)) return noHistory(c);
     try {
       return c.json(
         reverts.plan(
@@ -27,25 +39,25 @@ export function createTurnRevertRoutes(reverts: TurnReverts): Hono<AppEnv> {
         ),
       );
     } catch {
-      return c.json({ error: "No retained eligible history is available." }, 409);
+      return noHistory(c);
     }
   });
   routes.get("/sessions/:sessionId/turns/:turnId/revert", (c) =>
     c.json({
-      receipt: reverts.latest(
-        c.get("principal")!.id,
-        c.req.param("sessionId"),
-        c.req.param("turnId"),
-      ),
+      receipt: known(c)
+        ? reverts.latest(c.get("principal")!.id, c.req.param("sessionId"), c.req.param("turnId"))
+        : null,
     }),
   );
   routes.get("/sessions/:sessionId/turns/:turnId/revert/:operationId", (c) => {
-    const receipt = reverts.receipt(
-      c.req.param("operationId"),
-      c.get("principal")!.id,
-      c.req.param("sessionId"),
-      c.req.param("turnId"),
-    );
+    const receipt = known(c)
+      ? reverts.receipt(
+          c.req.param("operationId"),
+          c.get("principal")!.id,
+          c.req.param("sessionId"),
+          c.req.param("turnId"),
+        )
+      : null;
     return receipt
       ? c.json(receipt)
       : c.json({ error: "Original operation receipt unavailable; no effect was retried." }, 404);
@@ -98,6 +110,7 @@ export function createTurnRevertRoutes(reverts: TurnReverts): Hono<AppEnv> {
           c.req.param("sessionId"),
           c.req.param("turnId"),
           request,
+          known(c),
         ),
         202,
       );

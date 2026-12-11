@@ -65,8 +65,9 @@ export function createSessionProfiles(
   const exists = (id: string) =>
     options.catalog?.hasSession?.(id) ??
     db.query("SELECT 1 FROM sessions WHERE id = ?").get(id) !== null;
+  const unknownChat = () => new SessionProfileError(404, "This chat is not known to the host.");
   const session = (id: string) => {
-    if (!exists(id)) throw new SessionProfileError(404, "This chat is not known to the host.");
+    if (!exists(id)) throw unknownChat();
     let row = db
       .query(
         "SELECT preference, code_changes AS codeChanges, actual_profile AS actualProfile, origin FROM session_worker_profiles WHERE session_id = ?",
@@ -141,13 +142,19 @@ export function createSessionProfiles(
       ],
     };
   };
+  /**
+   * `known: false` is another account's chat (#5939): it reads exactly as a chat the host does not know, and none of
+   * its rows is read.
+   */
   const read = (
     principalId: string,
     kind: "session" | "draft",
     id: string,
+    known = true,
   ): SessionWorkerProfile => {
     authorize(principalId);
     if (kind === "session") {
+      if (!known) throw unknownChat();
       const row = session(id);
       return facts(
         row?.preference ?? "governed",
@@ -210,9 +217,20 @@ export function createSessionProfiles(
       return row.codeChanges === 1;
     },
     // A saved preference commits on the write worker too (#2850), after
-    // what it reads has settled; the answer is read once it has.
-    async save(principalId: string, kind: "session" | "draft", id: string, preference: Profile) {
+    // what it reads has settled; the answer is read once it has. `known: false`
+    // is another account's chat (#5939): refused as an unknown one, writing nothing.
+    async save(
+      principalId: string,
+      kind: "session" | "draft",
+      id: string,
+      preference: Profile,
+      known = true,
+    ) {
       await settled();
+      if (kind === "session" && !known) {
+        authorize(principalId);
+        throw unknownChat();
+      }
       const policyProfiles = {
         interactive: turns.facts("interactive").policyProfile,
         voice: turns.facts("voice").policyProfile,

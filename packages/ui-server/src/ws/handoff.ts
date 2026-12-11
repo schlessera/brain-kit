@@ -49,7 +49,7 @@ import type { WsHost } from "./host.js";
 import { handleChatMessage, resolveRunBilling } from "./run-session.js";
 import { requireWorkerHostRecorded } from "../agent/worker-host.js";
 import { handoffProvenance, refuseUnlinkedHandoff, writeHandoffLink } from "./handoff-links.js";
-import { mayActOnSession } from "./session-recovery.js";
+import { mayActOnSession, mayActOnTurn } from "./session-recovery.js";
 import type { HandoffLink } from "./turns.js";
 
 /** The Activity name of the summary run on the source session. */
@@ -58,6 +58,26 @@ const HANDOFF_PREPARATION_RUN_NAME = "handoff preparation";
 const HANDOFF_PREPARATION_TIMEOUT_MS = 120_000;
 /** Most transcript characters handed to the summarizer, newest kept. */
 const HANDOFF_TRANSCRIPT_BUDGET_CHARS = 40_000;
+/** What a handoff from a chat this server does not have for the caller is told (#5931). */
+const UNKNOWN_SOURCE = "The source chat isn't known to this server.";
+
+/**
+ * Whether a handoff key's handoff is the caller's (#5939): its destination's, once one is named, else the account of
+ * the principal that started it, the rule a running turn follows (`mayActOnTurn`). A key no handoff holds is
+ * unknown, and anyone may be told so.
+ */
+function handoffIsCallers(
+  host: WsHost,
+  destination: string | null,
+  pending: { principalId: string } | undefined,
+  principalId: string,
+): boolean {
+  if (destination) return mayActOnSession(host, destination, principalId);
+  return (
+    !pending ||
+    mayActOnTurn(host, { sessionId: null, principalId: pending.principalId }, principalId)
+  );
+}
 
 const SUMMARY_SYSTEM_PROMPT = [
   "You are writing a handoff: a summary of a conversation so that a different assistant can continue it in a new chat.",
@@ -151,7 +171,12 @@ export async function startHandoff(
       "The server couldn't check this handoff. Check again before retrying.",
     );
   }
+  const principalId = connection.authorization.principalId;
+  // Another account's key names no destination, and is no key this caller can start under: it is refused as from
+  // an unknown source, before anything is registered (#5939).
   if (existing) {
+    if (!handoffIsCallers(host, existing, undefined, principalId))
+      return refuse(host, ws, msg, UNKNOWN_SOURCE);
     host.sendMessage(ws, {
       type: "handoff_receipt",
       handoffId: handoff.handoffId,
@@ -162,6 +187,8 @@ export async function startHandoff(
   }
   if (coordinator.handoffs.has(handoff.handoffId)) {
     const pending = coordinator.handoffs.get(handoff.handoffId)!;
+    if (!handoffIsCallers(host, pending.sessionId ?? null, pending, principalId))
+      return refuse(host, ws, msg, UNKNOWN_SOURCE);
     host.sendMessage(ws, {
       type: "handoff_receipt",
       handoffId: handoff.handoffId,
@@ -170,7 +197,7 @@ export async function startHandoff(
     });
     return;
   }
-  const entry: { sessionId?: string } = {};
+  const entry: { sessionId?: string; principalId: string } = { principalId };
   coordinator.registerHandoff(handoff.handoffId, entry);
   let handedOver = false;
   let recorded = false;
@@ -185,11 +212,8 @@ export async function startHandoff(
   try {
     const sourceBackendId = catalog.getStoredBackendId(handoff.sourceSessionId);
     // A source outside the caller's account is refused as an unknown one: nothing is read or linked (#5931).
-    if (
-      !sourceBackendId ||
-      !mayActOnSession(host, handoff.sourceSessionId, connection.authorization.principalId)
-    )
-      return refuse(host, ws, msg, "The source chat isn't known to this server.");
+    if (!sourceBackendId || !mayActOnSession(host, handoff.sourceSessionId, principalId))
+      return refuse(host, ws, msg, UNKNOWN_SOURCE);
     // A source whose own link no write recorded holds Google data no mark says yet (#5612 part A2's review F2).
     const unlinked = await refuseUnlinkedHandoff(host, handoff.sourceSessionId);
     if (unlinked) return refuse(host, ws, msg, unlinked.message);
@@ -311,16 +335,28 @@ export async function startHandoff(
   }
 }
 
-/** Answer what became of a handoff key, without creating anything. */
-export function handoffStatus(host: WsHost, ws: WSContext, handoffId: string): void {
+/**
+ * Answer what became of a handoff key, without creating anything. Another account's key is answered as an unknown
+ * one (#5939).
+ */
+export function handoffStatus(
+  host: WsHost,
+  ws: WSContext,
+  handoffId: string,
+  principalId: string,
+): void {
   let sessionId: string | null = null;
   try {
     sessionId = host.catalog.findHandoff?.(handoffId) ?? null;
   } catch {
     /* unreadable: fall through to the in-memory answer */
   }
-  const pending = host.coordinator.handoffs.get(handoffId);
+  let pending = host.coordinator.handoffs.get(handoffId);
   sessionId ??= pending?.sessionId ?? null;
+  if (!handoffIsCallers(host, sessionId, pending, principalId)) {
+    sessionId = null;
+    pending = undefined;
+  }
   host.sendMessage(ws, {
     type: "handoff_receipt",
     handoffId,

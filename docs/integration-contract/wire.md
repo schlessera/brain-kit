@@ -405,6 +405,21 @@ were bound to their creator, #3337, or one only a backend holds) is still
 admitted for every signed-in sender. A chat whose ownership cannot be read
 refuses the message as an unknown chat, and the host logs a WARN with the
 error's class. No frame's shape changes.
+The same rule covers the frames that act on a session outside a turn
+(#5939): `local_exchange`, `conversation_start` naming a `sessionId` (a new
+voice conversation, or a resume that names one), and the handoff key that
+`handoff_status` or a repeated `chat_message.handoff` names. Another
+account's chat gains nothing and is answered as an unknown one:
+`local_exchange` gets the `local_exchange_result` an unknown session gets
+(`saved: true`) and nothing is recorded in the chat or carried by its next
+prompt; `conversation_start` gets `error` `SESSION_NOT_FOUND` before any
+dialogue owner or epoch binding is written for the chat; and a key whose
+destination is another account's chat (or, before one is named, whose
+handoff another account started) gets `handoff_receipt` `none` from
+`handoff_status` and `error` `HANDOFF_REJECTED` with the unknown-source
+message from a repeated `chat_message.handoff`, never the destination. The
+HTTP session reads follow the same rule
+([HTTP](http.md#session-reads-answer-only-the-chats-account-additive-5939)).
 
 A third-party client may rely on that: adding a frame type, or an optional
 field to an existing one, is not a breaking change. `BrainUiClient`

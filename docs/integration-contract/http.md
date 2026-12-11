@@ -722,6 +722,61 @@ own. A history whose stored ownership evidence is corrupt or contradictory is
 listed for nobody. The shape, paging and `retainedAfter` cursor are unchanged
 ([wire](wire.md#retained-voice-history-belongs-to-its-account-additive-0450-3963)).
 
+<a id="session-reads-answer-only-the-chats-account-additive-5939"></a>
+
+### Session reads answer only the chat's account (additive, #5939)
+
+`GET /api/sessions`, `GET /api/sessions/:id` and
+`GET /api/sessions/:id/recovery` admit a chat only for the caller's account,
+by the rule every WebSocket message that acts on a session follows
+(`mayActOnSession`, `packages/ui-server/src/ws/session-recovery.ts`; the
+[wire contract](wire.md#server--client-frames)): every ownership record of
+the chat is the caller's login or another login of its account. Another
+account's chat is answered exactly as one no backend holds, and nothing of it
+is read: the list omits it, and a listed chat whose handoff source it is
+names that source with `title: null` and no `backendId`; the history read
+answers 200 `{ id, messages: [], googleReadAnswers: [] }`, as for an unknown
+id, without reading the chat's backend history, local exchanges or Google
+answers; the recovery read answers its 404 `SESSION_NOT_FOUND`, after the
+principal check that answers a revoked caller 401 first. Two owner logins are
+one account; a proxy user, an agent login and a tailscale device are each
+their own. A chat with no ownership record is still read and listed for every
+signed-in caller, and one whose ownership cannot be read is answered as
+another account's, with a WARN in the host log. No shape changes.
+
+<a id="every-session-route-answers-only-the-chats-account-additive-5939"></a>
+
+### Every session route answers only the chat's account (additive, #5939)
+
+The other HTTP routes that name a session admit it by the same rule
+(`mayActOnSession`), after their own principal checks. Another account's chat
+gets exactly what an id the host does not know gets on that route (status,
+headers and body), and nothing of it is read, written or started:
+
+- `GET /api/sessions/:id/attachment-reads`: 200 `{ sessionId, reads: [] }`.
+- `GET` and `PUT /api/sessions/:id/profile`: 404
+  `{ error: "This chat is not known to the host." }`; nothing is saved.
+- `GET /api/sessions/:id/network-grants` and
+  `DELETE /api/sessions/:id/network-grants/:grantId`: 404
+  `{ error: "Session not found" }`. Another account was answered 403 before;
+  a chat whose recorded owners are not all the caller's account is now 404
+  too. Nothing is listed, revoked or recorded.
+- `GET /api/sessions/:sessionId/turns/:turnId/journal`, its `:sequence/preview`
+  and its `:sequence/:side`: as a turn the journal does not hold, 404 for a
+  human owner or ambient caller and 403 for a delegated one.
+- `GET .../journal/code/preview`: 409; `GET .../journal/code/revert/:id`: 404;
+  `POST .../journal/code/revert`: 409, with no effect started.
+- `GET .../revert/plan` and `POST .../revert`: their 409 for a turn with no
+  retained history (a replayed operation identity: its "belongs to another
+  request" 409); `GET .../revert`: `{ receipt: null }`;
+  `GET .../revert/:operationId`: 404. Nothing is reverted.
+
+The session safety read and reviews, the code-change preference, and the
+GitHub and Google routes under `/api/sessions/:id` already answered only the
+chat's account, and another account's chat as an unknown one; they are
+unchanged. A chat with no ownership record keeps the admission the session
+reads give it. No shape changes.
+
 <a id="root-server-warning-additive-1638"></a>
 
 ### Root server warning (additive, #1638)
@@ -771,7 +826,8 @@ revoked grants and grants from an older history generation.
 grant, records `network_grant_revoked`, notifies subscribed connections with
 `network_grants`, and answers `{ revoked: true, grantId }`; revocation affects
 later connections only. Both routes return `Cache-Control: no-store` and enforce
-session account ownership (`401`/`400`/`403`/`404`). See
+session account ownership (`401`/`400`/`404`; another account's session is the
+unknown session's `404`, #5939). See
 [the HTTP reference](../http-api.md#session-network-grants-3595).
 
 <a id="governance-events-additive-1651"></a>
