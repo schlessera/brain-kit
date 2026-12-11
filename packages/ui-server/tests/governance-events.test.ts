@@ -904,6 +904,31 @@ describe("google availability record (#5612 item 60)", () => {
     expect(changes(d), "GOOGLE_AVAILABILITY_CONFLICT_KEEPS_ONE_ROW").toEqual([server(begin)]);
   });
 
+  test("a retry whose key an expired availability row holds is judged against that row before the prune can delete it (#5612 items 72 and 73)", () => {
+    const d = db();
+    const old = NOW - UNBOUND_GOVERNANCE_RETENTION_MS - DAY;
+    const begin = { state: "unavailable", reason: "home_moved", previous: null } as const;
+    // Two expired availability rows, the key on the older one: only the newer is the kept baseline.
+    recordedBefore(d, begin, old, "ithaca-expired");
+    recordedBefore(d, { state: "available", reason: null, previous: "home_moved" }, old + 1);
+    const answer = (() => {
+      try {
+        recordedBefore(d, begin, NOW, "ithaca-expired");
+        return "recorded";
+      } catch (error) {
+        return error instanceof GovernanceEventError ? error.message : String(error);
+      }
+    })();
+    // Read before the prune: a conflict the record retries under a fresh key, never a missing row.
+    expect(answer, "GOOGLE_AVAILABILITY_EXPIRED_KEY_CONFLICT_JUDGED").toBe(
+      "Conflicting availability retry",
+    );
+    expect(
+      recordedBefore(d, begin, NOW, "ithaca-fresh").recorded,
+      "GOOGLE_AVAILABILITY_FRESH_KEY_AFTER_EXPIRED_CONFLICT",
+    ).toBe(true);
+  });
+
   test("a change whose key another change already holds is kept at the head and retried under a fresh key, never taken as recorded (#5612 item 72)", async () => {
     const d = db(),
       warnings: string[] = [];
@@ -1351,7 +1376,8 @@ describe("google availability record (#5612 item 60)", () => {
         server({ state: "unavailable", reason: "home_owner", previous: null }),
         server({ state: "available", reason: null, previous: "home_owner" }),
       ],
-      reads: 1,
+      // Read again at the begin's retry (#5612 item 74): still unreadable, so it is written as handed out.
+      reads: 2,
     });
     // The baseline is known once the begin commits, never when its write is handed out.
     expect(warnings, "GOOGLE_AVAILABILITY_COMMIT_ENDS_THE_UNKNOWN_BASELINE").toEqual([
@@ -1359,6 +1385,41 @@ describe("google availability record (#5612 item 60)", () => {
       expect.stringContaining(`Google availability (home_owner) ${REFUSED_WRITE_WARN}`),
       expect.stringContaining(KNOWN_BASELINE_WARN),
     ]);
+  });
+
+  test("a begin handed out while the last change could not be read is judged again once the read recovers, though its write is still refused (#5612 item 74)", async () => {
+    const d = db(),
+      warnings: string[] = [];
+    recordedBefore(d, { state: "unavailable", reason: "home_owner", previous: null });
+    const { reads, connection } = flakyReads(d);
+    let attempts = 0;
+    const record = createGoogleAvailabilityRecord({
+      db: connection,
+      record: (input) =>
+        ++attempts === 1 ? refused() : Promise.resolve(recordGovernanceEvent(d, input)),
+      report: (body) => warnings.push(body),
+      now: () => NOW,
+      retryMs: 5,
+    });
+    record.observe(unavailable("home_owner"));
+    await settle();
+    // The read recovers before the refused begin's retry: the baseline already records that begin.
+    reads.failing = false;
+    await eventually(() => reads.attempts >= 2, "the baseline read again at the retry");
+    await settle();
+    record.observe(available);
+    await eventually(() => changes(d).length >= 2, "the end recorded");
+    record.close();
+    expect(
+      { changes: changes(d), attempts },
+      "GOOGLE_AVAILABILITY_HANDED_OUT_BEGIN_JUDGED_ON_RECOVERY",
+    ).toEqual({
+      changes: [
+        server({ state: "unavailable", reason: "home_owner", previous: null }),
+        server({ state: "available", reason: null, previous: "home_owner" }),
+      ],
+      attempts: 2,
+    });
   });
 
   test("a queue past its limit keeps the refused head and the newest change, collapses those between into one change from the head to the newest, and WARNs once (#5612 item 80)", async () => {

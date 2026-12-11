@@ -923,6 +923,24 @@ export function insertGovernanceEvent(
           row.payload,
           row.dedupeKey,
         ) as { id: number } | null;
+      // The row that holds this key when the insert did nothing, read before the
+      // prune below can delete it as expired (#5612 item 72).
+      const existing = stored
+        ? null
+        : (db
+            .query(
+              "SELECT id,turn_id,session_id,at,payload,actor,model,profile FROM governance_events WHERE kind = ? AND dedupe_key = ?",
+            )
+            .get(row.kind, row.dedupeKey) as {
+            id: number;
+            at: number;
+            turn_id: string | null;
+            session_id: string | null;
+            payload: string;
+            actor: string;
+            model: string | null;
+            profile: string | null;
+          });
       // The newest `google_availability` event is the baseline the next start's
       // availability record compares with (#5612 item 67): kept past the
       // retention. Pruned after the insert, so the baseline an availability
@@ -937,20 +955,7 @@ export function insertGovernanceEvent(
           db.query("INSERT INTO safety_legacy_events VALUES(?,?)").run(stored.id, recordId!);
         return { id: stored.id, recorded: true };
       }
-      const existing = db
-        .query(
-          "SELECT id,turn_id,session_id,at,payload,actor,model,profile FROM governance_events WHERE kind = ? AND dedupe_key = ?",
-        )
-        .get(row.kind, row.dedupeKey) as {
-        id: number;
-        at: number;
-        turn_id: string | null;
-        session_id: string | null;
-        payload: string;
-        actor: string;
-        model: string | null;
-        profile: string | null;
-      };
+      if (!existing) throw new GovernanceEventError("Conflicting occurrence retry");
       if (
         (row.kind === "taint" || row.kind === "taint_exposure") &&
         (existing.turn_id !== row.turnId ||

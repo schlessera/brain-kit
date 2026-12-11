@@ -69,6 +69,11 @@ interface Pending {
    * only a change queued while nothing was queued and the baseline was unknown.
    */
   unjudged: boolean;
+  /**
+   * Whether a write of it was handed out: it may have committed under its key,
+   * so its event is never rewritten, only retried as written or found recorded.
+   */
+  handedOut: boolean;
   /** Its failed tries, refused writes or failed reads of the baseline it waits for: the backoff's exponent. */
   tries: number;
   /** Whether a refused write of it WARNed. */
@@ -229,15 +234,20 @@ export function createGoogleAvailabilityRecord(options: {
     stopTimer();
     const head = queue[0]!;
     if (head.unjudged) {
+      // Read at each try until it can be (#5612 item 74), a begin already handed out included.
       const last = baseline();
       if (last !== undefined) {
-        // Judged against the baseline read: a change it already records is none.
+        head.unjudged = false;
+        // Judged against the baseline read: a change it already records is none, a handed-out
+        // begin that committed though its answer was lost included.
         if (head.home === last) {
           queue.shift();
           drain();
           return;
         }
-        head.event = { ...head.event, payload: { ...head.event.payload, previous: last } };
+        // A begin handed out keeps its event, so a retry of a write that committed stays one row.
+        if (!head.handedOut)
+          head.event = { ...head.event, payload: { ...head.event.payload, previous: last } };
       } else if (head.home === null) {
         // The refusal it may end is unknown: it waits for a read, and every change behind it with it.
         head.tries++;
@@ -245,8 +255,8 @@ export function createGoogleAvailabilityRecord(options: {
         return;
       }
       // Otherwise a refusal begins, recorded without the one before it (`previous` null).
-      head.unjudged = false;
     }
+    head.handedOut = true;
     writing = true;
     let written: Promise<unknown>;
     try {
@@ -293,6 +303,7 @@ export function createGoogleAvailabilityRecord(options: {
         queue.push({
           home,
           unjudged: newest === undefined,
+          handedOut: false,
           tries: 0,
           warned: false,
           event: {
