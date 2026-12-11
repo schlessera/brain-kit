@@ -2042,7 +2042,7 @@ is a scoped 503. They never create authority.
 | Method and path | Request | Response |
 | --- | --- | --- |
 | `GET /api/sessions/:id/google/read-grants` | none | `{ grants: [{ id, operation, grantedAt, expiresAt, answeredCount, limit: 100 }] }` |
-| `POST /api/sessions/:id/google/read-grants/end` | strict JSON `{ id: string }` | `{ ended: boolean }`; malformed input is 400 |
+| `POST /api/sessions/:id/google/read-grants/end` | strict JSON `{ id: string }` | `{ ended: boolean }`; ends that one grant (the same read allowed on another running host is that host's own grant); malformed input is 400 |
 
 Times are epoch milliseconds. Only live grants are listed. A grant binds the
 session, principal, brain, account identity, operation and the host that

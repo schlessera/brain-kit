@@ -4363,7 +4363,7 @@ authority. A card-owned draft lock refuses a concurrent save or send of the
 draft, and the owner's undo of a draft update (`draft_locked`). After allow,
 the host reacquires the account write lock and rechecks live authority,
 safety and the prepared input, and that the card's own send lock row still
-holds the draft, which it keeps until the send leaves or is refused (#5604):
+holds the draft, which it keeps until the send settles or is refused (#5604):
 a lock another card took since is not this card's. Changes require a fresh
 card.
 

@@ -439,7 +439,8 @@ Google state alone:
   running keeps its writes in flight, its undos, its send cards, what you
   allowed for the session and the reads it is asking you about. A read you
   allowed for the session on two running hosts is two grants, one on each:
-  neither host's replaces the other's.
+  neither host's replaces the other's, and ending one in a chat's list ends
+  that host's grant only.
 - A policy change any host sees ends the read grants every host issued
   before it, a running host's included, and an answer such a grant already
   chose is not sent when the change is seen before its request to Google
@@ -447,7 +448,7 @@ Google state alone:
   with another host's, so an old and a new host that read one policy
   differently end nothing.
 - A policy change any host sees as a turn starts ends the write allowances
-  every host granted under another policy. Each turn's safety record names its
+  every host granted under another policy. Each chat turn's safety record names its
   host, and a host compares its turn's policy only with the one its own last
   turn recorded, so two hosts that read one policy differently end no
   allowance, and a host's first turn after it starts ends none: a change only
@@ -462,7 +463,8 @@ Google state alone:
   account) ends every host's read grants, a running host's included: the
   hosts share the credential.
 - A send card's lock holds its draft against every host's send cards, draft
-  saves and draft undos from the card until its send leaves or is refused,
+  saves and draft undos from the card until its send settles (Google answers,
+  the request times out, or it is refused),
   not only until the card is answered. It ends sooner only when it expires or
   the lease of the host that took it runs out, and a send whose own lock ended
   that way is refused before it leaves, even when another card has taken the
@@ -470,7 +472,9 @@ Google state alone:
   before its request to Google, and an undo of a draft update as its request
   leaves and as it answers Google's confirmation, so a lock another host's
   card took meanwhile refuses them too (`draft_locked`); the undo stays
-  offered. A lock that cannot be read refuses them (`state_unavailable`).
+  offered. A lock that cannot be read refuses them (`state_unavailable`). The
+  last check and the request are two steps, not one: a card another host
+  opens in the instant between them is not excluded.
 - A host that stops without a clean shutdown (a crash, a killed container)
   holds its lease for up to five minutes more. The first host start after that
   settles what it left; until then its interrupted writes are listed as still
@@ -500,14 +504,14 @@ so during that deploy a draft save the old host started before another host's
 send card took the draft can still go through.
 
 The release that keeps a read grant per host and holds a send card's lock until
-its send leaves has a one-time residual of its own: during its deploy, the old
+its send settles has a one-time residual of its own: during its deploy, the old
 host cannot store a read you allow for the session, so it declines that read
 (`grant_storage_failed`) and asks again; allowing it once still works. The old
 host also still releases its send cards' locks when they are answered, so a
 save on the new host between such an answer and the old host's send can still
 go through.
 
-The release that names each turn's host in its safety record has a one-time
+The release that names each chat turn's host in its safety record has a one-time
 residual too: during its deploy, the old host's turns name no host, so each
 still compares its policy with every allowance, and one that reads the policy
 differently from the new host ends the new host's allowances, which are asked
@@ -537,7 +541,7 @@ place mail can end up.
 | The note rule's record | Hashes of the Gmail ids each result or write answer returned and of each run of 40 words in its bodies; no text. At most 1,000 ids and 1,000 bodies per chat (`GOOGLE_NOTE_RECORD_LIMITS`, `packages/ui-server/src/google/note-prints.ts`). A handoff copies its source's record to the new chat | The chat's life | Deleted, except a kept chat's |
 | Session read grants and write allowances | What you allowed for the rest of a session | At most 24 hours and 100 uses, never past the host process | Deleted |
 | Undo records | How to undo each reversible write; a draft update's record holds the draft's previous text | Seven days, pruned every hour; a record whose outcome is unknown stays until disconnect, and one whose write or undo is still running until it settles | The account's deleted, a kept chat's included |
-| Send locks | The draft a send card is waiting on | From the card until its send leaves or is refused | The account's deleted |
+| Send locks | The draft a send card is waiting on | From the card until its send settles or is refused | The account's deleted |
 | Remembered approvals (Google ledger) | The operation and target you allowed for good | Until you revoke it | The account's deleted |
 | Sent digests (Google ledger) | A SHA-256 digest of each approved send, so it is never sent twice | No expiry | The account's deleted |
 | Training confirmations | Which model provider (on its warning card) or voice provider (in Settings) you confirmed, for which account, and when | Until you withdraw it | The account's deleted |
