@@ -80,11 +80,15 @@ export function hostToolHandlers(scenario: string, turnIndex: number, capture: H
  * bytes in both: the record is display data and never reaches the model.
  */
 export const GMAIL_SCENARIOS = ["gmail_named", "gmail_unnamed"];
-/** Each turn's Gmail call: a search, a read of a thread it returned, and a read of a message that read returned. */
+/**
+ * Each turn's Gmail call: a search, a read of a thread it returned, and a read of a message that read returned. The
+ * retained scenario's fourth turn, which resumes after its refused one (#5612 item 32), searches again.
+ */
 export const GMAIL_CALLS = [
   { tool: "brain_google_gmail_search", input: { query: "from:penelope", view: "structured" } },
   { tool: "brain_google_gmail_read", input: { target: "thread", id: HALL, view: "structured" } },
   { tool: "brain_google_gmail_read", input: { target: "message", id: HALL_REPLY, view: "structured" } },
+  { tool: "brain_google_gmail_search", input: { query: "from:telemachus", view: "structured" } },
 ];
 /** What the named run's cards say, in order: a search names nothing; each read is named from an earlier result. */
 export const GMAIL_NAMED_CARDS = [null,
@@ -95,7 +99,8 @@ export const GMAIL_NAMED_CARDS = [null,
  * #5612 item 18 (#5547): a hosted Gmail session whose chat holds the results its first turn returned. Turn 0 calls
  * Gmail as the shared Gmail scenarios do, under a confirmation the owner gives on its warning. The owner then withdraws
  * it, so turn 1 is warned before its first model request (`google_retained_history`) and proceeds; withdrawn again,
- * turn 2 runs with no owner's client connected and is refused before anything reaches the provider. Neither the
- * warning nor the refusal changes what the provider received earlier.
+ * turn 2 runs with no owner's client connected and is refused before anything reaches the provider. With the owner's
+ * client back, turn 3 is warned, proceeds and resumes the same chat (#5612 item 32), so a refusal that rewrote what
+ * the provider received earlier would show. Neither the warning nor the refusal changes it.
  */
 export const RETAINED_GMAIL_SCENARIO = "gmail_retained";

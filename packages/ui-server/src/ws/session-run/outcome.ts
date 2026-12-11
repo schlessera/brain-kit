@@ -1,4 +1,10 @@
 import type { ActivitySpanOutcome, HostStopCause } from "@schlessera/brain-ui-sdk/protocol";
+import {
+  BackendBusyError,
+  BackendRequestError,
+  FastOutputUnavailableError,
+} from "@schlessera/brain-ui-sdk/server";
+import { WorkerHostError } from "@schlessera/brain-host-runtime/internal";
 import { GOOGLE_CHAT_RUN_ERROR_REASON } from "../../activity/google-spans.js";
 import { BudgetExceeded, BudgetUnavailable } from "../../brain/turn-budgets.js";
 import { HOST_STOP_REASONS, HOST_STOP_UNSPECIFIED_REASON } from "../host-stop.js";
@@ -25,10 +31,58 @@ export interface TurnOutcome {
    * Google data (#5537's rule, #5612 item 8).
    */
   readonly lifecycleReason?: string;
+  /**
+   * What the turn's host work receipt keeps in place of `reason`: the failure's class where `reason` is the backend's
+   * own text in a chat that holds Google data (#5537's rule, #5612 item 28). A live conversation returns this
+   * receipt's reason to its voice provider. The host log's withholding does not read it: it depends on the chat
+   * alone (review F1).
+   */
+  readonly workReason?: string;
   /** No backend ran, so the slot publishes the cancelled status itself. */
   readonly cancelledBeforeStart: boolean;
   /** Admission refused the turn because its principal was revoked or expired. */
   readonly revoked?: boolean;
+}
+
+type ErrorType = abstract new (...args: never[]) => Error;
+/** The host's own error types a backend may reject with, most specific first, each named by the host. */
+const HOST_FAILURE_CLASSES: readonly (readonly [ErrorType, string])[] = [
+  [WorkerHostError, "WorkerHostError"],
+  [FastOutputUnavailableError, "FastOutputUnavailableError"],
+  [BackendRequestError, "BackendRequestError"],
+  [BackendBusyError, "BackendBusyError"],
+];
+/** The platform's error classes: names only a fixed list can supply. */
+const PLATFORM_FAILURE_CLASSES: ReadonlySet<string> = new Set([
+  "Error",
+  "TypeError",
+  "RangeError",
+  "ReferenceError",
+  "SyntaxError",
+  "AbortError",
+  "TimeoutError",
+]);
+
+/**
+ * A failure's class from the host's fixed list (#5612 review F2), or undefined: never the error's own `name`, which a
+ * backend can set to any text. A host type is named by the host; a platform class only when the name is one of
+ * {@link PLATFORM_FAILURE_CLASSES}, so the name is the list's, not the backend's.
+ */
+export function failureClass(error: unknown): string | undefined {
+  for (const [type, name] of HOST_FAILURE_CLASSES) if (error instanceof type) return name;
+  return error instanceof Error && PLATFORM_FAILURE_CLASSES.has(error.name)
+    ? error.name
+    : undefined;
+}
+
+/**
+ * What a chat that holds Google data keeps of a backend's failure outside Activity (#5612 item 28): its class from the
+ * host's fixed list (`failureClass`), or no class at all (review F2), and never its text. With no error (a backend
+ * error frame, review F5) it names no class.
+ */
+export function googleChatFailureReason(error?: unknown): string {
+  const known = error === undefined ? undefined : failureClass(error);
+  return `The runtime reported an error${known ? ` (${known})` : ""}. Its text is not kept in a chat that holds Google data.`;
 }
 
 /** What teardown records when classification itself never ran. */
@@ -208,13 +262,19 @@ export function classifyFailedTurn(facts: FailedTurnFacts): FailedTurn {
       ? terminal.message
       : String(terminal);
   // The backend's rejection can repeat what the model read: a chat that holds Google data keeps a fixed reason on
-  // its lifecycle (#5612 item 8). The host's own reasons are kept as they are.
+  // its lifecycle (#5612 item 8), and only its class on the work receipt (#5612 item 28). The host's own reasons are
+  // kept as they are. The host log withholds every failure's text in such a chat, whichever reason this keeps.
   const backendText = !host && facts.backendRejected === true && terminal === error;
   return {
     lifecycle: admissionBlock ? "denied" : recorder,
     work,
     reason,
-    ...(backendText && facts.googleChat ? { lifecycleReason: GOOGLE_CHAT_RUN_ERROR_REASON } : {}),
+    ...(backendText && facts.googleChat
+      ? {
+          lifecycleReason: GOOGLE_CHAT_RUN_ERROR_REASON,
+          workReason: googleChatFailureReason(terminal),
+        }
+      : {}),
     // A journal or egress failure is host-owned too: its reason, not the
     // runtime's buffered result, is the run's account.
     ...(host?.hostStopped

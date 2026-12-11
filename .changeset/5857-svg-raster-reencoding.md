@@ -1,0 +1,5 @@
+---
+"@schlessera/brain-module-images": minor
+---
+
+`brain image --format svg` writes far smaller SVGs (#5857). Every raster layer of a generated SVG, from either provider, is re-encoded once the static check passes: colour hidden under fully transparent pixels is dropped and the layer is written as lossless WebP, and a texture-like layer such as a photograph may become lossy WebP when no visible pixel moves past a visibility threshold. Text, line art, interface pictures and flat illustration stay lossless, no layer changes its pixel dimensions, and a layer stays as it came when nothing is smaller. A live 4K layered SVG went from 18.3 MB to 1.8 MB. A layer with EXIF or a JPEG or WebP colour profile is left as it is, and a PNG with gamma or a profile is re-encoded only as PNG. When a layer's C2PA content credential is dropped (any re-encode invalidates it), the SVG gains an unsigned `<metadata>` statement that it is AI-generated. WebP layers show in every current browser; SVG 2 asks other viewers for PNG and JPEG only. Bun older than 1.3.14 has no `Bun.Image`, so there the layers are written as they came and the note says so.
