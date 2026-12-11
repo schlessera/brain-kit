@@ -398,7 +398,11 @@ credentials are allowed only for configured origins. Caching is specified on raw
 universal Cache-Control header is promised. Every answer under `/api/google/`
 and `/api/sessions/:id/google/` is `Cache-Control: private, no-store`, the
 origin policy's and the authentication guard's refusals included
-([contract](integration-contract/http.md#google-routes-are-private-5604)).
+([contract](integration-contract/http.md#google-routes-are-private-5604)). So
+is every answer under `/api/storage` and `/api/trust-settings`, of the history
+restoration routes under `/api/sessions/:sessionId/turns/:turnId/revert` and of
+`/api/journal/configuration-coverage`
+([contract](integration-contract/http.md#private-routes-5604)).
 
 ## Liveness and operational status
 
@@ -833,7 +837,9 @@ the original receipt and never repeats the effect. Mismatched identity,
 unavailable source or no eligible paths are 409. Storage failure is 503; an
 unconfirmed response must be reconciled by the original receipt before any
 further effect is considered. GET latest returns `{ receipt: TurnRevertReceipt
-| null }`; GET identity returns that receipt or 404. All are private/no-store.
+| null }`; GET identity returns that receipt or 404. Every answer is
+`Cache-Control: private, no-store`, the app's refusals before the route
+included ([contract](integration-contract/http.md#private-routes-5604)).
 
 A 202 receipt records `waiting`, `applying`, `complete`, `partial`, `failed` or
 `unknown`, the original/source and synthetic journal turn IDs, and named per-path
@@ -2188,8 +2194,10 @@ host roots participate in discovery.
 These six operations require a current `owner` or `ambient` principal. Agent,
 delegated and restricted access is refused (403); unauthenticated/revoked access
 is refused (401 by normal authentication). Authorization is checked again at
-coordinator access and after asynchronous inspection. Responses are private,
-no-store. Mutations retain the existing origin and JSON body protections.
+coordinator access and after asynchronous inspection. Every response is
+`Cache-Control: private, no-store`, the app's refusals before the route
+included ([contract](integration-contract/http.md#private-routes-5604)).
+Mutations retain the existing origin and JSON body protections.
 
 `GET /api/storage` returns SDK `StorageStatus` version 1 without starting work:
 state, active scan ID, nullable latest/previous observations, last failure and
@@ -2270,8 +2278,10 @@ Storage pane is delivered separately with its approved removal journey.
 These four operations require the same current human-owner authority as Storage
 inventory. GETs and cancellation additionally bind receipts to their initiating
 principal. Authorization is checked at admission, after waiting for owner locks,
-before worker launch and before output publication. Responses are private,
-no-store; origin and JSON protections remain in force.
+before worker launch and before output publication. Every response is
+`Cache-Control: private, no-store`, the app's refusals before the route
+included ([contract](integration-contract/http.md#private-routes-5604));
+origin and JSON protections remain in force.
 
 `GET /api/storage/maintenance` returns `{operations, limits}`. Each row has a fixed
 `id`, label, owner, scope, effect, availability/reason, headroom disclosure and
@@ -2331,7 +2341,9 @@ hosts do not fall back to executing repository code on the host.
 ## Recoverable attachment removal (additive, #2012)
 
 The seven `/api/storage/removals` operations require current owner/ambient human
-access and return private, no-store responses. Missing authentication is 401;
+access, and every response is `Cache-Control: private, no-store`, the app's
+refusals before the route included
+([contract](integration-contract/http.md#private-routes-5604)). Missing authentication is 401;
 delegated callers are 403. Receipts belong to their initiating principal and an
 unknown or another principal's identity returns 404. Origin protections apply
 to writes; JSON is mandatory for POST. No agent tool gains deletion authority.
@@ -2431,7 +2443,10 @@ receipt. The Storage pane is delivered by its complete UI issue.
 
 `GET /api/storage/history` and `GET /api/storage/guidance` require the same
 current human-owner authority as inventory. They accept no body or options,
-use `Cache-Control: private, no-store`, and never collect filesystem inventory.
+answer every request with `Cache-Control: private, no-store`, the app's
+refusals before the route included
+([contract](integration-contract/http.md#private-routes-5604)), and never
+collect filesystem inventory.
 Unauthenticated callers receive 401; delegated principals receive 403; an
 unavailable operational read returns 503. Unknown evidence is a nullable or
 explicit unavailable field in a successful response, never a zero.
@@ -2474,8 +2489,10 @@ Restored episodes never regain notification authority. See
 
 `GET /api/storage/events?identity=&since=` returns SDK `StorageEventsResponse`,
 version 1: a bounded timeline of storage events for the chart's markers. It
-requires the same current human-owner authority as history, uses
-`Cache-Control: private, no-store` and never collects inventory. Unauthenticated
+requires the same current human-owner authority as history, answers every
+request with `Cache-Control: private, no-store`, the app's refusals before the
+route included ([contract](integration-contract/http.md#private-routes-5604)),
+and never collects inventory. Unauthenticated
 callers receive 401 and delegated principals 403. The only options are
 `identity`, a 32-character lowercase capacity identity, and `since`, a
 non-negative integer; anything else is 400.
@@ -2672,8 +2689,11 @@ The list GET exposes sanitized policy facts to authenticated callers, with
 `mutationAllowed` reporting live owner availability. Prepare, commit and
 per-request receipt reads require a live password/passkey owner; mutation also
 requires a present exact same-origin Origin and bounded JSON. Principal, voice and channel
-claims in a body supply no authority. Receipts are private, no-store, scoped to
-the served brain and requesting owner, and readback never repeats a write.
+claims in a body supply no authority. Every answer, receipts included, is
+`Cache-Control: private, no-store`, the app's refusals before the route
+included ([contract](integration-contract/http.md#private-routes-5604)).
+Receipts are scoped to the served brain and requesting owner, and readback
+never repeats a write.
 
 Publication reuses the protected policy writer without an agent turn. Prepared
 state, reviewed bytes/base, publication proof and partial/unknown completion
