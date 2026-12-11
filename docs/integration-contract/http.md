@@ -1308,9 +1308,10 @@ the update again. Shapes are otherwise unchanged; the status and code are additi
 The `/api/activity/*` routes sit behind the auth guard, and each run reaches
 only its account, by the rule the Activity stream follows
 ([Activity stream](wire.md#activity-stream-rev-3-additive)): a principal in
-the account of the run's principal, and for host material (a run with no
-principal, or a system principal's) the host's owner only. No response
-changes shape.
+the account of the run's principal, and for host material (a run no record
+attributes to a principal, or a system principal's) the host's owner only. A
+run's root span or rollup that names nobody leaves the run to the principal
+its turn was accepted for. No response changes shape.
 
 The host's owner is the principal the host's owner rule admits, the rule the
 Google tools use (`googlePrincipalKind`,

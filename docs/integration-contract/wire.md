@@ -1110,14 +1110,16 @@ both atomic lifecycle readers, reading the sequence before the row.
 only when the subscriber is in the account of the run's principal, by the
 rule a turn's live frames follow ([#4594](#server--client-frames)): the
 run's own principal and every other login of its account. The run's
-principal is its root span's `principalId`, else its rollup's, else the
-principal its turn was accepted for; a lifecycle belongs to the principal
-its turn was accepted for. Once a login's own row is pruned, the kind its
+principal is the first of these that names one: its root span's
+`principalId`, its rollup's, the principal its turn was accepted for. A root
+or rollup that names nobody decides nothing. A lifecycle belongs to the
+principal its turn was accepted for. Once a login's own row is pruned, the
+kind its
 run's rollup kept still places it in its account; a lifecycle whose kind no
 record kept reaches its own principal only, and hides none of that
 principal's other runs. A run no record places yet is placed again at each
 delta and snapshot, so once a record names its principal its later rows reach
-that principal's account. A run with no principal,
+that principal's account. A run no record attributes to a principal,
 or one a system principal started (a scheduled job, host maintenance, a
 native stage's receipts), is host material: it reaches the host's owner
 only, by the rule the Google tools use

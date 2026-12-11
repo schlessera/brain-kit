@@ -9,9 +9,10 @@
  * `WsHost.audience` and the REST path asks `sameAccount`, the rule the
  * catalog's `dialogueAudience` is.
  *
- * A run with no principal, or one a system principal started (a scheduled
- * job, host maintenance, a native stage's receipts), belongs to no account:
- * it is host material, and reaches the host's owner only. Who that is is the
+ * A run no record attributes to a principal (no root, rollup or accepted
+ * turn names one), or one a system principal started (a scheduled job, host
+ * maintenance, a native stage's receipts), belongs to no account: it is host
+ * material, and reaches the host's owner only. Who that is is the
  * host's own owner rule, the one the Google tools use (`googlePrincipalKind`,
  * `packages/ui-server/src/google/authority.ts`), which the caller injects:
  * an owner login in every auth mode, and the operator under `none` and

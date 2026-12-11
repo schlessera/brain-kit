@@ -48,11 +48,11 @@ import {
  * behind the guard), and each run reaches only its account (#5933): a run's
  * rows are listed, read and counted for a principal in the account of the
  * run's principal, by `sameAccount`, the rule a turn's live frames follow;
- * host material (a run with no principal or a system principal's) for the
- * host's owner only (`deps.hostOwner`). A run of another account is answered
- * as one that never existed. Host-wide aggregates the rows cannot be filtered
- * out of (the stored digest, runtime stats, the notification inbox) answer the
- * host's owner only.
+ * host material (a run no record attributes to a principal, or a system
+ * principal's) for the host's owner only (`deps.hostOwner`). A run of another
+ * account is answered as one that never existed. Host-wide aggregates the rows
+ * cannot be filtered out of (the stored digest, runtime stats, the
+ * notification inbox) answer the host's owner only.
  *
  * Resolution rules (origin R26): a run id that ever existed resolves — to
  * the full span tree while detail is retained, to its rollup ("detail

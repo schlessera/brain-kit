@@ -12,10 +12,10 @@
  * Every scope reads only what its reader may read (#5942), by the rule the
  * Activity stream and REST reads follow (#5933, `activityViewer`,
  * `packages/ui-server/src/activity/audience.ts`): a run reaches its account,
- * and host material (a run with no principal or a system principal's) and the
- * host-wide aggregates reach the host's owner only. Lists choose their rows
- * before their limit. Whatever a reader may not read is answered as if it were
- * never recorded.
+ * and host material (a run no record attributes to a principal, or a system
+ * principal's) and the host-wide aggregates reach the host's owner only. Lists
+ * choose their rows before their limit. Whatever a reader may not read is
+ * answered as if it were never recorded.
  */
 import type { Database } from "bun:sqlite";
 import type { ActivityQuery, ActivityQueryResult } from "@schlessera/brain-ui-sdk/server";
@@ -32,6 +32,7 @@ import {
 import { latestActivityDigest } from "./digest.js";
 import type { ActivityNotifier } from "./notify.js";
 import {
+  ROLLUP_ROW_PRINCIPAL,
   rowToRunRollup,
   summarizeRollups,
   type AwaitableActivityStore,
@@ -103,8 +104,12 @@ export function runActivityQuery(
     }
 
     case "recent": {
-      // Chosen before the limit, so another account's runs never crowd the reader's out.
-      const visible = visibleRows("principal_id", visiblePrincipals(viewer, store, "rollups"));
+      // Chosen before the limit, so another account's runs never crowd the
+      // reader's out; each row by its own records, as the REST history list.
+      const visible = visibleRows(
+        ROLLUP_ROW_PRINCIPAL,
+        visiblePrincipals(viewer, store, "rollups"),
+      );
       const rows = (
         db
           .query(
@@ -218,7 +223,10 @@ export function runActivityQuery(
     case "rollups": {
       // The sums count only the runs this reader may read; the stored digest
       // counts every run on the host, so its time is the host owner's (#5933).
-      const visible = visibleRows("principal_id", visiblePrincipals(viewer, store, "rollups"));
+      const visible = visibleRows(
+        ROLLUP_ROW_PRINCIPAL,
+        visiblePrincipals(viewer, store, "rollups"),
+      );
       const rows = (
         db
           .query(`SELECT * FROM activity_run_rollups WHERE started_at >= ? AND ${visible.sql}`)

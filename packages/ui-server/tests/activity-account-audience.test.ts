@@ -28,7 +28,7 @@ import { createActivityStream } from "../src/activity/stream";
 import { createTurnLifecycle } from "../src/activity/turn-lifecycle";
 import { createStaticBackendRegistry } from "../src/agent/backend";
 import type { AppEnv } from "../src/app-env";
-import { startCronSpan } from "../src/cron/activity";
+import { scheduledJobsPrincipal, startCronSpan } from "../src/cron/activity";
 import { createUiDb } from "../src/db/client";
 import { getSetting } from "../src/db/settings";
 import { createPrincipal, resolveAmbientPrincipal, type Principal } from "../src/db/principals";
@@ -1082,57 +1082,234 @@ test("a run read before anything attributes it is read again once attributed: it
   expect(owner, "OWNER_ATTRIBUTED_RUN_SNAPSHOT_IS_UNKNOWN").toEqual(unknownRun("shroud"));
 });
 
+/**
+ * Penelope's turns whose runs neither a root nor a rollup attributes (#5933),
+ * and the host's own runs, which no record attributes at all, written by `f`'s
+ * loom writer:
+ * - `shroud`: her turn whose only span before a restart is an unattributed
+ *   maintenance receipt. The restart's orphan sweep closes it into a rollup
+ *   that names nobody.
+ * - `weave`: her turn still running, whose open root names nobody.
+ * - `harbour` and `argo`: a native stage's open root and a native stage's
+ *   rollup, each naming nobody, with no accepted turn.
+ * The host accepted `shroud` and `weave` for her.
+ */
+function loom(f: ReturnType<typeof fixture>) {
+  const writer = createActivityStore(f.db, { writer: "loom-test" });
+  const accept = (turnId: string) =>
+    createTurnLifecycle(
+      writer,
+      turnId,
+      "penelope-loom",
+      Date.now(),
+      () => {},
+      undefined,
+      f.penelope.id,
+    );
+  return {
+    async shroud() {
+      accept("shroud");
+      writer.startSpan({
+        spanId: "shroud:index",
+        runId: "shroud",
+        parentSpanId: "shroud:turn",
+        name: "Index update",
+        kind: "tool",
+        origin: "session",
+        sessionId: "penelope-loom",
+        // Older than the host's runs, so a page of one is theirs unless chosen before its limit.
+        startedAt: Date.now() - 60_000,
+      });
+      createActivityStore(f.db, { writer: "after-restart" }).sweepOwnOrphans();
+      await until(() => f.store.runRollup?.("shroud") != null);
+    },
+    weave() {
+      accept("weave");
+      writer.startSpan({
+        spanId: "weave:turn",
+        runId: "weave",
+        name: "invoke_agent",
+        kind: "turn",
+        origin: "session",
+        sessionId: "penelope-loom",
+      });
+    },
+    host() {
+      writer.startSpan({
+        spanId: "harbour:root",
+        runId: "harbour",
+        name: "Native stage deletion",
+        kind: "tool",
+        origin: "session",
+      });
+      writer.startSpan({
+        spanId: "argo:root",
+        runId: "argo",
+        name: "Native stage deletion",
+        kind: "tool",
+        origin: "session",
+      });
+      writer.endSpan("argo:root", { outcome: "success" });
+      writer.rollupRun("argo");
+    },
+  };
+}
+
+test("a run whose root or rollup names nobody is its accepted turn's: over REST its account lists, reads and counts it, and the owner does not", async () => {
+  const f = fixture();
+  const runs = loom(f);
+  await runs.shroud();
+  runs.weave();
+  runs.host();
+
+  const ownerApp = f.rest(f.home);
+  const owner = await (await ownerApp.request("/activity/runs")).json();
+  const ownerLive = owner.live.map((r: Frame) => r.runId);
+  const ownerHistory = owner.history.map((r: Frame) => r.runId);
+  expect(ownerLive.includes("weave"), "OWNER_LISTS_NO_ACCEPTED_LIVE_RUN").toBe(false);
+  expect(ownerHistory.includes("shroud"), "OWNER_LISTS_NO_ACCEPTED_ROLLUP").toBe(false);
+  // A run no record attributes is still the host's.
+  expect(ownerLive, "OWNER_LISTS_UNATTRIBUTED_LIVE_RUN").toEqual(["harbour"]);
+  expect(ownerHistory, "OWNER_LISTS_UNATTRIBUTED_ROLLUP").toEqual(["argo"]);
+  for (const runId of ["shroud", "weave"])
+    expect(
+      (await ownerApp.request(`/activity/runs/${runId}`)).status,
+      "OWNER_READ_OF_ACCEPTED_RUN_IS_UNKNOWN",
+    ).toBe(404);
+  for (const runId of ["harbour", "argo"])
+    expect(
+      (await ownerApp.request(`/activity/runs/${runId}`)).status,
+      "OWNER_READS_UNATTRIBUTED_RUN",
+    ).toBe(200);
+  const ownerRollups = await (await ownerApp.request("/activity/rollups")).json();
+  expect(ownerRollups.sessions, "OWNER_COUNTS_NO_ACCEPTED_RUN").toEqual([]);
+  expect(
+    ownerRollups.days.reduce((n: number, d: Frame) => n + d.runs, 0),
+    "OWNER_COUNTS_UNATTRIBUTED_ROLLUP",
+  ).toBe(1);
+
+  const ownApp = f.rest(f.penelope);
+  const own = await (await ownApp.request("/activity/runs")).json();
+  expect(
+    own.live.map((r: Frame) => r.runId),
+    "ACCOUNT_LISTS_ACCEPTED_LIVE_RUN",
+  ).toEqual(["weave"]);
+  expect(
+    own.history.map((r: Frame) => r.runId),
+    "ACCOUNT_LISTS_ACCEPTED_ROLLUP",
+  ).toEqual(["shroud"]);
+  expect(
+    [...own.live, ...own.history].map((r: Frame) => r.lifecycle?.turnId),
+    "ACCOUNT_SUMMARIES_CARRY_THEIR_LIFECYCLES",
+  ).toEqual(["weave", "shroud"]);
+  expect(
+    own.lifecycles.map((l: Frame) => l.turnId).sort(),
+    "ACCOUNT_LISTS_ACCEPTED_LIFECYCLES",
+  ).toEqual(["shroud", "weave"]);
+  // Chosen before the limit: the newer host rollup never takes the page.
+  const page = await (await ownApp.request("/activity/runs?limit=1")).json();
+  expect(
+    page.history.map((r: Frame) => r.runId),
+    "ACCOUNT_PAGE_HOLDS_ACCEPTED_ROLLUP",
+  ).toEqual(["shroud"]);
+  for (const runId of ["shroud", "weave"])
+    expect(
+      (await ownApp.request(`/activity/runs/${runId}`)).status,
+      "ACCOUNT_READS_ACCEPTED_RUN",
+    ).toBe(200);
+  for (const runId of ["harbour", "argo"])
+    expect(
+      (await ownApp.request(`/activity/runs/${runId}`)).status,
+      "ACCOUNT_READ_OF_UNATTRIBUTED_RUN_IS_UNKNOWN",
+    ).toBe(404);
+  const ownRollups = await (await ownApp.request("/activity/rollups")).json();
+  expect(
+    ownRollups.sessions.map((s: Frame) => [s.sessionId, s.runs]),
+    "ACCOUNT_COUNTS_ACCEPTED_RUN",
+  ).toEqual([["penelope-loom", 1]]);
+});
+
+test("a run whose root or rollup names nobody is its accepted turn's: over the stream its account receives it, and the owner does not", async () => {
+  const f = fixture();
+  const runs = loom(f);
+  // Swept before anyone subscribes, so its first read is of the rollup.
+  await runs.shroud();
+  const ownerIndex = await f.device(f.home);
+  await ownerIndex.subscribe({ view: "index" });
+  const ownIndex = await f.device(f.penelope);
+  await ownIndex.subscribe({ view: "index" });
+
+  const ownRun = await (await f.device(f.penelope)).subscribe({ view: "run", runId: "shroud" });
+  expect(
+    ownRun.spans.map((s: Frame) => s.spanId),
+    "ACCOUNT_STREAMS_ACCEPTED_ROLLUP_RUN",
+  ).toEqual(["shroud:index"]);
+  const ownerRun = await (await f.device(f.home)).subscribe({ view: "run", runId: "shroud" });
+  expect(ownerRun, "OWNER_ACCEPTED_ROLLUP_RUN_IS_UNKNOWN").toEqual(unknownRun("shroud"));
+
+  runs.weave();
+  runs.host();
+  f.stream.pump();
+  const rows = (socket: { deltas(): Frame[] }, runId: string) =>
+    socket
+      .deltas()
+      .filter((d) => d.runId === runId)
+      .map((d) => d.span?.spanId);
+  expect(rows(ownIndex, "weave"), "ACCOUNT_RECEIVES_ACCEPTED_OPEN_ROOT").toEqual(["weave:turn"]);
+  expect(rows(ownerIndex, "weave"), "OWNER_RECEIVES_NO_ACCEPTED_OPEN_ROOT").toEqual([]);
+  expect(rows(ownerIndex, "harbour"), "OWNER_RECEIVES_UNATTRIBUTED_ROOT").toEqual(["harbour:root"]);
+  expect(rows(ownIndex, "harbour"), "ACCOUNT_RECEIVES_NO_UNATTRIBUTED_ROOT").toEqual([]);
+
+  const ownSnapshot = await (await f.device(f.penelope)).subscribe({ view: "index" });
+  expect(
+    ownSnapshot.spans.map((s: Frame) => s.runId),
+    "ACCOUNT_INDEX_HOLDS_ACCEPTED_OPEN_ROOT",
+  ).toEqual(["weave"]);
+  const ownerSnapshot = await (await f.device(f.home)).subscribe({ view: "index" });
+  expect(
+    ownerSnapshot.spans.map((s: Frame) => s.runId),
+    "OWNER_INDEX_HOLDS_ONLY_UNATTRIBUTED_ROOT",
+  ).toEqual(["harbour"]);
+});
+
 test("a host-material run summary carries no lifecycle of another account's turn, live or in history", async () => {
   const f = fixture();
   const writer = createActivityStore(f.db, { writer: "loom-test" });
-  // Penelope's turn, whose only span before a restart is an unattributed
-  // maintenance receipt. The restart's orphan sweep closes it into a rollup
-  // that names no principal: host material, while its lifecycle stays hers.
-  createTurnLifecycle(
-    writer,
-    "shroud",
-    "penelope-loom",
-    Date.now(),
-    () => {},
-    undefined,
-    f.penelope.id,
-  );
-  writer.startSpan({
-    spanId: "shroud:index",
-    runId: "shroud",
-    parentSpanId: "shroud:turn",
-    name: "Index update",
-    kind: "tool",
-    origin: "session",
-    sessionId: "penelope-loom",
-  });
-  createActivityStore(f.db, { writer: "after-restart" }).sweepOwnOrphans();
-  await until(() => f.store.runRollup?.("shroud") != null);
-  // And a turn of hers still running, whose open root names nobody.
-  createTurnLifecycle(
-    writer,
-    "weave",
-    "penelope-loom",
-    Date.now(),
-    () => {},
-    undefined,
-    f.penelope.id,
-  );
-  writer.startSpan({
-    spanId: "weave:turn",
-    runId: "weave",
-    name: "invoke_agent",
-    kind: "turn",
-    origin: "session",
-    sessionId: "penelope-loom",
-  });
+  // Two turns the host accepted for Penelope whose runs name the loom's
+  // scheduled-jobs principal: host material, while their lifecycles stay hers.
+  // No production path writes such a run (a turn's root names its accepted
+  // principal); the summary's own lifecycle check is what this exercises.
+  const system = scheduledJobsPrincipal(f.db);
+  for (const turnId of ["loom-night", "loom-shift"]) {
+    createTurnLifecycle(
+      writer,
+      turnId,
+      "penelope-loom",
+      Date.now(),
+      () => {},
+      undefined,
+      f.penelope.id,
+    );
+    writer.startSpan({
+      spanId: `${turnId}:root`,
+      runId: turnId,
+      name: "cron loom",
+      kind: "cron",
+      origin: "cron",
+      jobName: "loom",
+      sessionId: "penelope-loom",
+      principalId: system.id,
+    });
+  }
+  writer.endSpan("loom-night:root", { outcome: "error", reason: "the loom unravelled" });
+  writer.rollupRun("loom-night");
 
   const owner = await (await f.rest(f.home).request("/activity/runs")).json();
-  const live = owner.live.find((r: Frame) => r.runId === "weave");
-  expect(live, "OWNER_LISTS_HOST_MATERIAL_LIVE_RUN").toBeDefined();
+  const live = owner.live.find((r: Frame) => r.runId === "loom-shift");
+  expect(live, "OWNER_LISTS_SYSTEM_ROOTED_LIVE_RUN").toBeDefined();
   expect(live.lifecycle, "OWNER_LIVE_SUMMARY_CARRIES_NO_OTHER_ACCOUNT_LIFECYCLE").toBeUndefined();
-  const history = owner.history.find((r: Frame) => r.runId === "shroud");
-  expect(history, "OWNER_LISTS_HOST_MATERIAL_ROLLUP").toBeDefined();
+  const history = owner.history.find((r: Frame) => r.runId === "loom-night");
+  expect(history, "OWNER_LISTS_SYSTEM_ROOTED_ROLLUP").toBeDefined();
   expect(
     history.lifecycle,
     "OWNER_HISTORY_SUMMARY_CARRIES_NO_OTHER_ACCOUNT_LIFECYCLE",
@@ -1145,7 +1322,7 @@ test("a host-material run summary carries no lifecycle of another account's turn
   // Penelope's own list still carries both of her lifecycles.
   const own = await (await f.rest(f.penelope).request("/activity/runs")).json();
   expect(own.lifecycles.map((l: Frame) => l.turnId).sort(), "ACCOUNT_LISTS_OWN_LIFECYCLES").toEqual(
-    ["shroud", "weave"],
+    ["loom-night", "loom-shift"],
   );
 });
 

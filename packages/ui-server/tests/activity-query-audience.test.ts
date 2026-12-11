@@ -494,3 +494,136 @@ test("a caller whose principal the host does not know reads nothing, even throug
   expect(roadblocks, "UNKNOWN_PRINCIPAL_READS_NO_ROADBLOCK").toMatchObject({ episodes: 0 });
   expect(run, "UNKNOWN_PRINCIPAL_READS_NO_RUN").toEqual(unknownRun("ship-voyage"));
 });
+
+/**
+ * Penelope's turns whose runs neither a root nor a rollup attributes (#5933):
+ * `penelope-shroud`, whose only span names nobody and was closed into a
+ * rollup that names nobody, with a roadblock of its turn; and
+ * `penelope-weave`, still running, whose open root names nobody. The host
+ * accepted both for her, so both are hers.
+ */
+function acceptedUnattributed(f: ReturnType<typeof fixture>) {
+  const writer = createActivityStore(f.db, { writer: "loom-seed" });
+  for (const turnId of ["penelope-shroud", "penelope-weave"])
+    createTurnLifecycle(
+      writer,
+      turnId,
+      `${turnId}-session`,
+      Date.now(),
+      () => {},
+      undefined,
+      f.penelope.id,
+    );
+  writer.startSpan({
+    spanId: "penelope-shroud:index",
+    runId: "penelope-shroud",
+    parentSpanId: "penelope-shroud:turn",
+    name: "Index update",
+    kind: "tool",
+    origin: "session",
+    sessionId: "penelope-shroud-session",
+  });
+  writer.endSpan("penelope-shroud:index", { outcome: "error", reason: "the shroud left unwoven" });
+  writer.rollupRun("penelope-shroud");
+  writer.startSpan({
+    spanId: "penelope-weave:root",
+    runId: "penelope-weave",
+    name: "invoke_agent",
+    kind: "turn",
+    origin: "session",
+    sessionId: "penelope-weave-session",
+  });
+  recordGovernanceEvent(f.db, {
+    kind: "roadblock",
+    payload: roadblock("penelope:the shroud left unwoven"),
+    sessionId: null,
+    turnId: "penelope-shroud",
+    actor: "interactive",
+    model: null,
+    profile: null,
+  });
+  return { runs: ["penelope-shroud", "penelope-weave"] };
+}
+
+test("a proxy user's turn reads its accepted turn's run whose root or rollup names nobody, in recent, run and rollups, as REST lists it", async () => {
+  const f = fixture();
+  const seeded = acceptedUnattributed(f);
+  const list = await (await f.rest(f.penelope).request("/activity/runs")).json();
+  const answer = await f.ask(f.penelope, [
+    ...SCOPES,
+    ...seeded.runs.map((runId) => ({ scope: "run" as const, runId })),
+  ]);
+  const [, , rollups, , , shroud, weave] = answer.results;
+  const lists = listed(answer);
+  expect(lists.running.sort(), "PROXY_RUNNING_LISTS_ACCEPTED_OPEN_RUN").toEqual([
+    "penelope-watch",
+    "penelope-weave",
+  ]);
+  expect(lists.recentRunning.sort(), "PROXY_RECENT_RUNNING_LISTS_ACCEPTED_OPEN_RUN").toEqual([
+    "penelope-watch",
+    "penelope-weave",
+  ]);
+  expect(lists.finished.sort(), "PROXY_RECENT_LISTS_ACCEPTED_ROLLUP").toEqual([
+    "penelope-loom",
+    "penelope-shroud",
+  ]);
+  expect(shroud, "PROXY_READS_ACCEPTED_ROLLUP_RUN").toMatchObject({
+    runId: "penelope-shroud",
+    failureReason: "the shroud left unwoven",
+  });
+  expect(
+    weave!.spans?.map((s: Frame) => s.spanId),
+    "PROXY_READS_ACCEPTED_OPEN_RUN",
+  ).toEqual(["penelope-weave:root"]);
+  expect(rollups, "PROXY_ROLLUPS_COUNT_ACCEPTED_RUN").toMatchObject({ runs: 2, failures: 2 });
+  // The tool places each run as the REST list does.
+  expect([...lists.running, ...lists.finished].sort(), "PROXY_TOOL_RUNS_MATCH_REST").toEqual(
+    [...list.live, ...list.history].map((r: Frame) => r.runId as string).sort(),
+  );
+});
+
+test("an owner turn reads none of another account's accepted runs whose root or rollup names nobody, in recent, run and rollups", async () => {
+  const f = fixture();
+  const seeded = acceptedUnattributed(f);
+  const answer = await f.ask(f.home, [
+    ...SCOPES,
+    ...seeded.runs.map((runId) => ({ scope: "run" as const, runId })),
+  ]);
+  const [, , rollups, , , ...runReads] = answer.results;
+  const lists = listed(answer);
+  expect(
+    [...lists.running, ...lists.recentRunning, ...lists.finished].filter((runId) =>
+      seeded.runs.includes(runId),
+    ),
+    "OWNER_LISTS_NO_ACCEPTED_RUN",
+  ).toEqual([]);
+  expect(
+    [...lists.running, ...lists.finished].sort(),
+    "OWNER_STILL_READS_ITS_OWN_AND_HOST",
+  ).toEqual([...f.runs.owner, ...f.runs.host].sort());
+  for (const [index, read] of runReads.entries())
+    expect(read, "OWNER_READ_OF_ACCEPTED_RUN_IS_UNKNOWN").toEqual(unknownRun(seeded.runs[index]!));
+  expect(rollups, "OWNER_ROLLUPS_COUNT_NO_ACCEPTED_RUN").toMatchObject({ runs: 3, failures: 3 });
+  expect(answer.texts.join("\n"), "OWNER_TOOL_TEXT_NAMES_NO_ACCEPTED_RUN").not.toContain(
+    "the shroud left unwoven",
+  );
+});
+
+test("a roadblock of a turn whose run names nobody counts for the turn's account, not for the owner", async () => {
+  const f = fixture();
+  acceptedUnattributed(f);
+  const roadblocksOf = async (principal: Principal) => {
+    const answer = await f.ask(principal, [SCOPES[4]!]);
+    return answer.results[0]!;
+  };
+  const own = await roadblocksOf(f.penelope);
+  expect(
+    own.byCount.map((g: Frame) => g.signature).sort(),
+    "PROXY_ROADBLOCKS_COUNT_ACCEPTED_TURN",
+  ).toEqual(["penelope:the shroud left unwoven", "penelope:the shroud unravels"]);
+  const owner = await roadblocksOf(f.home);
+  expect(
+    owner.byCount.map((g: Frame) => g.signature).sort(),
+    "OWNER_ROADBLOCKS_SKIP_ACCEPTED_TURN",
+  ).toEqual([...f.signatures.owner, ...f.signatures.host].sort());
+});

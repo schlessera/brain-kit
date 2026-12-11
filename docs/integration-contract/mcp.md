@@ -676,9 +676,10 @@ already recorded provider messages are never rewritten.
 A turn's `query_activity` reads only what the principal that started the turn
 may read, by the rule the Activity stream and REST reads follow
 ([the run's account](http.md#activity-reads-reach-the-runs-account-5933)): the
-runs of that principal's account, and host material (a run with no principal,
-or a system principal's) and the host-wide aggregates only when that principal
-is the host's owner (#5942). `running`, `recent` and `rollups` leave out every
+runs of that principal's account, and host material (a run no record
+attributes to a principal, or a system principal's) and the host-wide
+aggregates only when that principal is the host's owner (#5942). `running`,
+`recent` and `rollups` leave out every
 other run, chosen before `limit`. `run` answers another account's run or
 lifecycle exactly as a run nobody recorded (`{ error: "unknown run <id>" }`).
 `rollups` names `lastDigestAt`, and `inbox` lists intents, only for the host's

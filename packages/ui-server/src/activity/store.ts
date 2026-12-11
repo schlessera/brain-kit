@@ -384,13 +384,22 @@ export interface PruneOptions {
 export const MAX_EVENT_PAYLOAD_BYTES = 16_384;
 
 /**
+ * A rollup row's principal (#5933): the rollup's own, else, when the rollup
+ * names nobody, the principal its turn was accepted for, as `runPrincipal`
+ * places the run.
+ */
+const ROLLUP_PRINCIPAL_ID =
+  "COALESCE(activity_run_rollups.principal_id, (SELECT principal_id FROM activity_turn_clients WHERE turn_id = activity_run_rollups.run_id))";
+
+/**
  * Whose a rollup row is (#5933): its principal, and that principal's kind as
- * the row's own record gives it, the live principal's else the one the rollup
- * kept. Over an unaliased `activity_run_rollups`.
+ * the row's own records give it, the live principal's else the one the rollup
+ * kept. A rollup keeps a kind only with its own principal, so one that names
+ * nobody adds none. Over an unaliased `activity_run_rollups`.
  */
 export const ROLLUP_ROW_PRINCIPAL: RowPrincipal = {
-  id: "activity_run_rollups.principal_id",
-  kind: "COALESCE((SELECT kind FROM principals WHERE id = activity_run_rollups.principal_id), activity_run_rollups.principal_kind)",
+  id: ROLLUP_PRINCIPAL_ID,
+  kind: `COALESCE((SELECT kind FROM principals WHERE id = ${ROLLUP_PRINCIPAL_ID}), activity_run_rollups.principal_kind)`,
 };
 
 /**
@@ -444,12 +453,13 @@ export interface ActivityStore {
     highWaterSeq: Record<string, number>;
   };
   /**
-   * Whose run `runId` is (#5933). The first record of it that exists decides:
-   * its root span's principal, else its rollup's (a copy of the root's), else
-   * the principal its turn was accepted for (a turn whose root is not yet
-   * written). A `lifecycle:` run is its turn's acceptance. A run no record
-   * names has no principal. A store without it places no run: every run is
-   * host material (`runPrincipalOf`).
+   * Whose run `runId` is (#5933). The first of its records that names a
+   * principal decides: its root span's, else its rollup's (a copy of the
+   * root's), else the principal its turn was accepted for. A root or rollup
+   * that names nobody is not yet known, never decisive. A `lifecycle:` run is
+   * its turn's acceptance. A run no record attributes to a principal has none.
+   * A store without it places no run: every run is host material
+   * (`runPrincipalOf`).
    */
   runPrincipal?(runId: string): RunPrincipal;
   /**
@@ -1000,7 +1010,8 @@ export function createActivityStore(
               "SELECT principal_id FROM activity_spans WHERE run_id = ? AND parent_span_id IS NULL ORDER BY started_at LIMIT 1",
             )
             .get(runId) as { principal_id: string | null } | null;
-          principalId = root ? root.principal_id : rollup ? rollup.principal_id : accepted();
+          // A root or rollup naming nobody leaves the run to its turn's acceptance.
+          principalId = root?.principal_id ?? rollup?.principal_id ?? accepted();
         }
         return principalId === null
           ? { principalId: null, kind: null }
