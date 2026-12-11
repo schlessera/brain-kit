@@ -2134,6 +2134,78 @@ describe("google and the host", () => {
     expect(outcome.maskPaths, "NO_MASK_INSIDE_THE_BRAIN").not.toContain(home);
   });
 
+  test("google: a host keeps each change into and out of a home check refusal as a governance event, once per change, and still logs the WARN (#5612 item 60)", async () => {
+    const f = layout();
+    // A home whose mode a worker could read through: the check refuses it, and a repaired mode clears without a restart.
+    chmodSync(f.home, 0o755);
+    const statuses: (string | null)[] = [];
+    let rows: {
+      actor: string;
+      sessionId: string | null;
+      turnId: string | null;
+      payload: unknown;
+    }[] = [];
+    const outcome = await hostedApp(
+      () => ({ BRAIN_UI_GOOGLE_HOME: f.home, BRAIN_UI_GOOGLE_TOKEN_KEY: KEY }),
+      async (app) => {
+        const read = () =>
+          (
+            app.db
+              .query(
+                "SELECT actor, session_id AS sessionId, turn_id AS turnId, payload FROM governance_events WHERE kind = 'google_availability' ORDER BY id",
+              )
+              .all() as {
+              actor: string;
+              sessionId: string | null;
+              turnId: string | null;
+              payload: string;
+            }[]
+          ).map((row) => ({ ...row, payload: JSON.parse(row.payload) as unknown }));
+        const status = async () => statuses.push((await app.wsHost.google!.status()).reason);
+        await status();
+        await status();
+        chmodSync(f.home, 0o700);
+        // No token file: still unavailable, now for a reason the home check does not give.
+        await status();
+        await status();
+        // The writes commit on the host's writer; wait for both, then for anything a third change would add.
+        const deadline = Date.now() + watchdogMs(10_000);
+        while (read().length < 2 && Date.now() < deadline) await Bun.sleep(20);
+        await Bun.sleep(100);
+        rows = read();
+      },
+    );
+    expect(served(outcome.frames), "CHAT_SERVED_WHILE_THE_HOME_IS_REFUSED").toBe(true);
+    expect(statuses, "HOME_REFUSED_THEN_REPAIRED_CONTROL").toEqual([
+      "home_mode",
+      "home_mode",
+      "token_missing",
+      "token_missing",
+    ]);
+    // One row when the home check refused, one when it stopped refusing: never one per status read.
+    expect(rows, "HOME_CHECK_TRANSITIONS_KEPT_AS_GOVERNANCE_EVENTS").toEqual([
+      {
+        actor: "server",
+        sessionId: null,
+        turnId: null,
+        payload: { state: "unavailable", reason: "home_mode", previous: null },
+      },
+      {
+        actor: "server",
+        sessionId: null,
+        turnId: null,
+        payload: { state: "unavailable", reason: "token_missing", previous: "home_mode" },
+      },
+    ]);
+    expect(
+      outcome.warnings.some((line) =>
+        line.includes("Google is unavailable on this host (home_mode)"),
+      ),
+      "HOME_CHECK_WARN_STAYS",
+    ).toBe(true);
+    expect(secretsIn(outcome.logs), "LOG_HOLDS_NO_SECRET").toEqual([]);
+  });
+
   test("google: a host with no key, or a short one, boots, serves a chat, and answers unavailable with the reason", async () => {
     for (const [key, reason] of [
       [undefined, "token_key_unset"],
@@ -3864,6 +3936,129 @@ describe("google masks under a separate worker identity", () => {
     expect(acl.planner.uncredited, "ACL_UNCREDITED_ROOT_BIND_LAYS_THE_HOMES_OWN_MASK").toEqual(
       acl.planner.credited,
     );
+  }, 90_000);
+
+  test("google: a live worker view built while a directory kept the worker identity out of the home holds the home's check refused once an access ACL opens that directory, until that worker ends (#5612 item 59)", () => {
+    mkdirSync(join(ROOT, "tmp"), { recursive: true });
+    const root = realpathSync(mkdtempSync(join(ROOT, "tmp/odysseus-google-lapse-")));
+    cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+    // The helper the launcher qualifies, so an agent launch runs as the separate identity. Nothing runs it.
+    const helper = join(root, "identity-helper");
+    writeFileSync(helper, "#!/bin/sh\nexit 1\n");
+    chmodSync(helper, 0o755);
+    const result = Bun.spawnSync(
+      [
+        Bun.which("bwrap")!,
+        "--unshare-user",
+        "--uid",
+        "0",
+        "--gid",
+        "0",
+        "--unshare-net",
+        "--die-with-parent",
+        "--ro-bind",
+        "/",
+        "/",
+        "--tmpfs",
+        "/opt",
+        "--tmpfs",
+        "/tmp",
+        "--proc",
+        "/proc",
+        "--dev",
+        "/dev",
+        "--setenv",
+        "HOME",
+        "/opt/odysseus-server-home",
+        "--setenv",
+        "TMPDIR",
+        "/tmp",
+        "--setenv",
+        "BUN_RUNTIME_TRANSPILER_CACHE_PATH",
+        "0",
+        "--setenv",
+        "BRAIN_UI_WORKER_IDENTITY_HELPER",
+        helper,
+        "--",
+        process.execPath,
+        "--no-install",
+        "--config=/dev/null",
+        "--no-env-file",
+        join(import.meta.dir, "fixtures/google-identity-masks.ts"),
+        "lapse",
+      ],
+      {
+        env: { PATH: "/usr/bin:/bin" },
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+        timeout: watchdogMs(60_000),
+      },
+    );
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    type Agent = {
+      masked?: boolean;
+      error?: string;
+      barriers: { home: string; root: string; below: string; workerUid?: number }[];
+    };
+    const { uid, lapse: seen } = JSON.parse(
+      result.stdout.toString().trim().split("\n").at(-1)!,
+    ) as {
+      uid: number;
+      lapse: {
+        home: string;
+        laid: number;
+        unreachable: boolean;
+        masks: string[];
+        booted: GoogleHomeCheck;
+        before: Agent;
+        rebuilt: Agent;
+      } & Record<"live" | "opened" | "closedAgain" | "reopened" | "ended", GoogleHomeCheck>;
+    };
+    expect(uid, "NAMESPACE_ROOT_IS_THE_SERVER").toBe(0);
+    const { home } = seen;
+    // The controls: boot left the home to the root bind behind the closed directory, and the check passed.
+    expect(
+      seen.unreachable && !seen.masks.includes(home),
+      "LAPSE_HOME_LEFT_TO_THE_ROOT_BIND_AT_BOOT_CONTROL",
+    ).toBe(true);
+    expect(seen.booted, "LAPSE_BOOT_CHECK_PASSES_CONTROL").toEqual({ ok: true, path: home });
+    // The view planned then lays no mask over the home: it relies on the directory, and records that it does.
+    expect(seen.before, "LIVE_VIEW_PLANNED_BEHIND_THE_BARRIER_RECORDS_ITS_RELIANCE").toEqual({
+      masked: false,
+      barriers: [{ home, root: "/", below: home.slice(1) }],
+    });
+    expect(seen.live, "LIVE_VIEW_WHOSE_BARRIER_HOLDS_PASSES_THE_CHECK").toEqual({
+      ok: true,
+      path: home,
+    });
+    expect(seen.laid, "LAPSE_ACL_LAID").toBe(0);
+    // A view planned now lays the home's own mask and relies on nothing: on that mask alone the check would pass.
+    expect(seen.rebuilt, "VIEW_PLANNED_AFTER_THE_ACL_LAYS_THE_HOMES_OWN_MASK").toEqual({
+      masked: true,
+      barriers: [],
+    });
+    // The earlier view still lives with no mask, and the directory no longer keeps the identity out.
+    expect(seen.opened, "LAPSED_BARRIER_REFUSES_THE_CHECK").toEqual({
+      ok: false,
+      reason: "home_barrier_lapsed",
+      detail: expect.stringContaining("running worker"),
+    });
+    expect(
+      !seen.opened.ok && seen.opened.detail,
+      "LAPSED_BARRIER_CHECK_NAMES_THE_SETTING_NEVER_A_PATH",
+    ).toMatch(/^BRAIN_UI_GOOGLE_HOME (?!.*\/opt\/)/);
+    // Closed again, the barrier holds and the check passes by itself; opened again, it refuses again.
+    expect(seen.closedAgain, "RESTORED_BARRIER_CLEARS_THE_REFUSAL").toEqual({
+      ok: true,
+      path: home,
+    });
+    expect(seen.reopened, "REOPENED_BARRIER_REFUSES_AGAIN").toMatchObject({
+      ok: false,
+      reason: "home_barrier_lapsed",
+    });
+    // Once that worker ends, no live view relies on the directory, and the check passes on the home's own mask.
+    expect(seen.ended, "ENDED_VIEW_CLEARS_THE_REFUSAL").toEqual({ ok: true, path: home });
   }, 90_000);
 });
 
