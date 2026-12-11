@@ -410,10 +410,9 @@ describe("TurnInferenceRelay", () => {
         type: "error",
         error: { type: "brain_inference_refused", message: "Inference network admission refused" },
       });
-      expect(relay.refusalReason).toBe("safety_changed");
       const adapter = new StreamAdapter(undefined, {
         subscriptionAuth: true,
-        hostRefusalReason: () => relay.refusalReason,
+        claimRelayRefusal: () => relay.claimRefusal(),
       });
       adapter.adapt({
         type: "assistant",
@@ -432,13 +431,17 @@ describe("TurnInferenceRelay", () => {
         status: 403,
         message: "The host refused this model request (safety changed during admission).",
       });
+      // That failure spent its refusal (#5612 item 55): the relay holds no evidence for another.
+      expect(relay.claimRefusal(), "RELAY_REFUSAL_SPENT_BY_ITS_FAILURE").toBeUndefined();
       // Another refusal may arrive before the runtime reports the earlier one.
       // Identical wire texts cannot associate that earlier error with the latest cause.
+      epoch = "initial";
+      expect(await send()).toEqual(response);
       explicitRefusal = true;
       expect(await send()).toEqual(response);
       const delayed = new StreamAdapter(undefined, {
         subscriptionAuth: true,
-        hostRefusalReason: () => relay.refusalReason,
+        claimRelayRefusal: () => relay.claimRefusal(),
       });
       delayed.adapt({
         type: "assistant",
@@ -505,8 +508,66 @@ describe("TurnInferenceRelay", () => {
     expect(JSON.stringify(logs), "UNSETTLED_REFUSAL_LOG_HOLDS_NO_RELAY_TEXT").not.toContain(
       "Inference network admission refused",
     );
-    // Distinct causes name none on the turn's failure.
-    expect(relay.refusalReason, "UNSETTLED_DISTINCT_CAUSES_NAME_NONE").toBeUndefined();
+    // Distinct causes name none on the turn's failure, which is still the host's refusal (#5612 item 50).
+    expect(relay.claimRefusal(), "RELAY_REFUSAL_OBSERVED_NAMES_NO_CAUSE").toEqual({
+      reason: undefined,
+    });
+  });
+
+  // #5612 item 55: a refusal is evidence for the failure of the request it refused, and is spent by that failure. A
+  // request forwarded after it is the newest, so the runtime error reported next can be its own; and a provider's
+  // error answer forwarded since the last failure cannot be told apart from a refusal beside it.
+  test("relay evidence binds to the request it refused, not to the turn", () => {
+    const relay = new TurnInferenceRelay({
+      req: {} as StartTurnRequest,
+      profile: DEFAULT_PROFILES[0]!,
+      turnEnvironment: undefined,
+      brainPath: tempDir(),
+    });
+    const refused = (denialReason?: string) =>
+      relay.observe({
+        method: "POST",
+        path: "/v1/messages",
+        outcome: "refused",
+        status: 403,
+        reason: "Inference request refused",
+        ...(denialReason ? { denialReason } : {}),
+      });
+    const forwarded = (status: number) =>
+      relay.observe({ method: "POST", path: "/v1/messages", outcome: "forwarded", status });
+    expect(relay.claimRefusal(), "EVIDENCE_NONE_BEFORE_ANY").toBeUndefined();
+    // A request answered, then one refused: the refusal explains the next failure, once.
+    forwarded(200);
+    refused("training_unconfirmed");
+    expect(relay.claimRefusal(), "EVIDENCE_BOUND_TO_ITS_FAILURE").toEqual({
+      reason: "training_unconfirmed",
+    });
+    expect(relay.claimRefusal(), "EVIDENCE_SPENT_BY_ITS_FAILURE").toBeUndefined();
+    // Refused, then a request forwarded: the forwarded request is the newer one.
+    refused("training_unconfirmed");
+    forwarded(401);
+    expect(relay.claimRefusal(), "EVIDENCE_CLEARED_BY_A_LATER_FORWARD").toBeUndefined();
+    refused("training_unconfirmed");
+    forwarded(200);
+    expect(relay.claimRefusal(), "EVIDENCE_CLEARED_BY_A_LATER_ANSWER").toBeUndefined();
+    // A provider's error answer, then a refusal: either can be the failure reported next.
+    forwarded(529);
+    refused("relay_busy");
+    expect(relay.claimRefusal(), "EVIDENCE_AMBIGUOUS_BESIDE_A_PROVIDER_FAILURE").toBeUndefined();
+    // That failure spent the ambiguity too: a refusal after it explains the next one.
+    refused("training_declined");
+    expect(relay.claimRefusal(), "EVIDENCE_AFTER_AN_AMBIGUOUS_FAILURE").toEqual({
+      reason: "training_declined",
+    });
+    // Retries the relay refused each time are one failure's evidence; distinct causes name none.
+    refused("relay_busy");
+    refused("relay_busy");
+    expect(relay.claimRefusal(), "EVIDENCE_RETRIES_ONE_CAUSE").toEqual({ reason: "relay_busy" });
+    refused("relay_busy");
+    refused("training_unconfirmed");
+    expect(relay.claimRefusal(), "EVIDENCE_DISTINCT_CAUSES_NAME_NONE").toEqual({
+      reason: undefined,
+    });
   });
 
   function relayFor(env: Record<string, string | undefined> = {}) {

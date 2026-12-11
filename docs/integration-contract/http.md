@@ -586,7 +586,15 @@ that holds the home refuses `unverified_barrier` for want of such a
 directory; a path whose mask cover the launcher refuses outright, an
 ancestor linked, changed or owned by another user, passes the check, as no
 worker reaches the home, while the launches that hold it refuse on their
-own),
+own; or, additively since #5612 item 49, `home_unverified_acl`: that search
+finds no directory that denies the identity, because an access ACL may let
+it search one its mode bits close (`aclDenies`), or that ACL cannot be read,
+and the mask widened to that directory is not safe to lay, so the root bind
+lays the home's own mask through it; the check passes on that mask where
+the kernel enforces that ACL on every such directory, and refuses with this
+reason where one lies on a filesystem the server cannot verify enforces it
+(`rootBindAclPassage`,
+`packages/host-runtime/src/server/worker-private-homes.ts`)),
 `revocation` the `{ cause, at, kept }` of a definite revocation, or `null`, and
 `disconnect` the owner's disconnect kept in the Google home, `{ phase, cause,
 at }`, or `null`, as `brain google status` reports them
@@ -2264,14 +2272,15 @@ Otherwise confirm, in order:
    runs after the disconnect is kept in the home, so one that did not finish
    leaves Google closed, a restart included, and the next confirm runs it
    again. A `google_call` line already being written when this step began
-   cannot be recalled (#5604): once every store was emptied, confirm waits for
-   those lines (at most 30 seconds) and then empties `google_call_events` once
-   more, whose `outcome` becomes `failed` if that does not finish. A line still
-   on its way past that bound is named in the host log, and the audit store
-   refuses it when it lands: every line names the fence epoch its call was
-   admitted in, and emptying `google_call_events` fences every earlier epoch
-   in the same step (#5604), so no line of a call admitted before the
-   disconnect is written after it;
+   cannot be recalled (#5604), and confirm neither waits for it nor empties
+   `google_call_events` again (#5604): the audit store refuses it whenever it
+   lands. Every line names the fence epoch its call was admitted in, and
+   emptying `google_call_events` fences every earlier epoch in the same step
+   (#5604), so no line of a call admitted before the disconnect is written
+   after it. A model request's refusal at admission (`tool`
+   `google_retained_history`), which no fence holds, names the epoch of the
+   last purge, so its line is refused too when it was written before this
+   step and lands after it, and kept when it was written after it (#5604);
 5. deletes every marked chat the owner reviewed and did not keep through the
    [chat-deletion lifecycle](../http-api.md#explicit-chat-deletion-additive-3230), as the
    calling Google owner, each recorded as the disconnect's own before it starts

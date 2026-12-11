@@ -26,12 +26,16 @@ import { createUiDb } from "../src/db/client.js";
 import { createActivityStore } from "../src/activity/store.js";
 import { createActivityStream } from "../src/activity/stream.js";
 import { createStaticBackendRegistry } from "../src/agent/backend.js";
+import { createGoogleHistoryAdmission } from "../src/google/training.js";
+import { queryGovernanceEvents, recordGovernanceEvent } from "../src/governance/events.js";
 import { createRecordingObservability } from "../src/observability/index.js";
 import type { WSContext } from "../src/ws/clients.js";
 import { createWsHandlers } from "../src/ws/connection.js";
 import { WsHost } from "../src/ws/host.js";
 import { handleChatMessage, runSession } from "../src/ws/run-session.js";
 import { createSessionCatalog } from "../src/ws/session-catalog.js";
+import type { SessionCatalog } from "../src/ws/session-catalog.js";
+import { FailureReplay } from "../src/ws/turn-failures.js";
 import { makeFakeBackend } from "./helpers/fake-backend.js";
 import { fakeLiveProvider, SILENCE } from "./helpers/live-conversation.js";
 import { testAuthorization, testPrincipal } from "./helpers/principal.js";
@@ -67,6 +71,17 @@ interface HostOptions {
   turnTimeoutMs?: number;
   /** Replaces the catalog's settlement, which a session resume awaits first. */
   catalogSettled?: () => Promise<void>;
+  /** The backend's profile list, which routing a resumed chat reads (#5612 item 51). */
+  listProfiles?: AgentBackend["listProfiles"];
+  /** The host's session cap, which a chat message reads before it routes (#5612 item 51). */
+  maxConcurrentSessions?: () => number;
+  /**
+   * The host's Google history check, as `createApp` wires it (#5612 item 52): a failed read of a chat's mark it is
+   * told of is kept in this ui.db as the `google_mark_unreadable` governance event. Its gate is never consulted here.
+   */
+  googleHistory?: true;
+  /** The backend's id; `pi` by default. A voice turn needs one that declares a voice posture (#5612 item 61). */
+  backendId?: "pi" | "claude";
 }
 
 /** A host whose backend fails as `options` say, on a chat `SESSION` marked as `chat` says. */
@@ -82,8 +97,9 @@ function chatHost(chat: Chat, options: HostOptions = {}) {
     (async () => {
       throw new Error(MESSAGE);
     });
+  const backendId = options.backendId ?? "pi";
   const backend = makeFakeBackend({
-    id: "pi",
+    id: backendId,
     async startTurn(request) {
       entered++;
       return await start(request);
@@ -92,8 +108,9 @@ function chatHost(chat: Chat, options: HostOptions = {}) {
     ...(options.capabilities ? { capabilities: options.capabilities } : {}),
     ...(options.getHistory ? { getHistory: options.getHistory } : {}),
   });
+  if (options.listProfiles) backend.listProfiles = options.listProfiles;
   const catalog = createSessionCatalog(() => db);
-  catalog.persistSessionStub(SESSION, "Ithaca", "pi", "pi");
+  catalog.persistSessionStub(SESSION, "Ithaca", backendId, backendId);
   if (options.catalogSettled) catalog.settled = options.catalogSettled;
   if (chat === "marked")
     db.query(
@@ -102,19 +119,44 @@ function chatHost(chat: Chat, options: HostOptions = {}) {
   if (chat === "unreadable")
     db.run("ALTER TABLE google_chat_markers RENAME TO google_chat_markers_moved");
   const host = new WsHost({
-    registry: createStaticBackendRegistry([backend], "pi"),
+    registry: createStaticBackendRegistry([backend], backendId),
     catalog,
     activity: { store, stream, governanceDb: db },
     observability,
     ...(options.conversation ? { conversationProvider: live.provider } : {}),
     ...(options.turnTimeoutMs !== undefined ? { turnTimeoutMs: options.turnTimeoutMs } : {}),
+    ...(options.maxConcurrentSessions
+      ? { maxConcurrentSessions: options.maxConcurrentSessions }
+      : {}),
+    ...(options.googleHistory
+      ? {
+          googleHistory: createGoogleHistoryAdmission({
+            gate: {
+              retained: async () => null,
+              holds: () => null,
+            },
+            accounts: () => [],
+            record: (event) => recordGovernanceEvent(db, event),
+          }),
+        }
+      : {}),
   });
   cleanups.push(async () => {
     await host.close();
     stream.close();
     db.close();
   });
-  return { host, observability, live, entered: () => entered };
+  return { host, observability, live, db, entered: () => entered };
+}
+
+/** Whether any row the host stored repeats the backend's text: Activity, receipts and governance alike. */
+function storedMarker(db: ReturnType<typeof createUiDb>): boolean {
+  const tables = db.query("SELECT name FROM sqlite_master WHERE type = 'table'").all() as {
+    name: string;
+  }[];
+  return tables.some(({ name }) =>
+    JSON.stringify(db.query(`SELECT * FROM "${name}"`).all()).includes(MARKER),
+  );
 }
 
 /** One request through `runSession`, as host work: what its receipt settled first. */
@@ -205,6 +247,108 @@ for (const chat of CHATS)
     );
   });
 
+// #5612 item 51: routing a resumed chat reads its backend's profiles, so a routing failure's text can be the backend's.
+// In a chat that holds Google data the host log keeps its code, the work receipt its class, and Activity the fixed
+// reason; nothing the host stores repeats it. The client that sent the request is still told.
+for (const chat of CHATS)
+  test(`a routing failure in a ${chat} chat keeps the backend's text out of the host log, the receipt and Activity`, async () => {
+    let armed = false;
+    const { host, observability, db, entered } = chatHost(chat, {
+      listProfiles: async () => {
+        if (armed) throw new Error(MESSAGE);
+        return [{ id: "pi", label: "PI" }];
+      },
+    });
+    armed = true;
+    const settled = await runWork(host);
+    expect(entered(), `ROUTING_FAILURE_NO_BACKEND_ENTERED ${chat}`).toBe(0);
+    expect(turnFailed(observability), `ROUTING_FAILURE_LOG_KEEPS_CODE ${chat}`).toEqual([
+      { code: "BACKEND_ERROR", error: chat === "none" ? MESSAGE : undefined },
+    ]);
+    expect(settled, `ROUTING_FAILURE_RECEIPT_KEEPS_CLASS ${chat}`).toEqual([
+      { outcome: "error", reason: chat === "none" ? MESSAGE : RECEIPT_REASON },
+    ]);
+    expect(loggedMarker(observability), `ROUTING_FAILURE_LOG_KEEPS_NO_BACKEND_TEXT ${chat}`).toBe(
+      chat === "none",
+    );
+    expect(storedMarker(db), `ROUTING_FAILURE_STORES_NO_BACKEND_TEXT ${chat}`).toBe(
+      chat === "none",
+    );
+  });
+
+// #5612 item 57: work queued behind a start whose routing fails settles with that failure as the start's own does: its
+// class in a chat that holds Google data, the failure's text elsewhere; never as merely removed from the queue.
+for (const chat of CHATS)
+  test(`a routing failure in a ${chat} chat settles the work queued behind it as it settles its own`, async () => {
+    let armed = false,
+      asked = false,
+      fail!: () => void;
+    const failing = new Promise<void>((resolve) => (fail = resolve));
+    const { host, entered } = chatHost(chat, {
+      listProfiles: async () => {
+        if (!armed) return [{ id: "pi", label: "PI" }];
+        asked = true;
+        await failing;
+        throw new Error(MESSAGE);
+      },
+    });
+    armed = true;
+    const first = runWork(host);
+    await until(() => asked);
+    const queued: { outcome: HostWorkOutcome; reason: string | undefined }[] = [];
+    await handleChatMessage(host, { send: () => {} } as unknown as WSContext, {
+      authorization: testAuthorization("odysseus"),
+      text: "And the suitors' replies?",
+      sessionId: SESSION,
+      attachments: [],
+      work: {
+        posture: "interactive",
+        started() {},
+        observe() {},
+        settle(outcome, detail) {
+          queued.push({ outcome, reason: detail?.reason });
+        },
+      },
+    });
+    expect(queued, `ROUTING_FAILURE_QUEUED_WAITS ${chat}`).toEqual([]);
+    fail();
+    const settled = await first;
+    const reason = chat === "none" ? MESSAGE : RECEIPT_REASON;
+    expect(entered(), `ROUTING_FAILURE_QUEUED_NO_BACKEND_ENTERED ${chat}`).toBe(0);
+    expect(settled, `ROUTING_FAILURE_START_SETTLED ${chat}`).toEqual([
+      { outcome: "error", reason },
+    ]);
+    expect(queued[0], `ROUTING_FAILURE_QUEUED_SETTLED_WITH_FAILURE ${chat}`).toEqual({
+      outcome: "error",
+      reason,
+    });
+  });
+
+// #5612 item 51: a live conversation's request whose chat message fails before any turn settles its work with the
+// failure. In a chat that holds Google data its receipt keeps only the failure's class. It never started a turn, so the
+// voice provider is returned nothing.
+for (const chat of CHATS)
+  test(`a live conversation's request whose chat message fails, in a ${chat} chat, keeps only its class there`, async () => {
+    const { host, live, entered } = chatHost(chat, {
+      conversation: true,
+      maxConcurrentSessions: () => {
+        throw new Error(MESSAGE);
+      },
+    });
+    const { receipts, returned } = await liveRequest(host, live, false);
+    const reason = chat === "none" ? MESSAGE : RECEIPT_REASON;
+    expect(entered(), `CHAT_MESSAGE_FAILURE_NO_BACKEND_ENTERED ${chat}`).toBe(0);
+    expect(receipts.at(-1), `CHAT_MESSAGE_FAILURE_RECEIPT ${chat}`).toMatchObject({
+      state: "error",
+      reason,
+    });
+    expect(returned, `CHAT_MESSAGE_FAILURE_RETURNS_NOTHING ${chat}`).toEqual([]);
+    expect(
+      JSON.stringify([receipts, returned]).includes(MARKER),
+      `CHAT_MESSAGE_FAILURE_KEEPS_NO_BACKEND_TEXT ${chat}`,
+    ).toBe(chat === "none");
+  });
+
 // Review F2: an error's `name` is the backend's to set. Only a class from the host's fixed list is named.
 test("a rejection's class is named only from the host's fixed list, never from the error's own name", async () => {
   const cases: { error: () => Error; reason: string; label: string }[] = [
@@ -241,8 +385,15 @@ test("a rejection's class is named only from the host's fixed list, never from t
   }
 });
 
-/** One spoken request through the live conversation's real socket handlers: its receipts and what the voice provider received. */
-async function liveRequest(host: WsHost, live: ReturnType<typeof fakeLiveProvider>) {
+/**
+ * One spoken request through the live conversation's real socket handlers: its receipts and what the voice provider
+ * received. A request that never started a turn returns nothing to the voice provider (`returns` false).
+ */
+async function liveRequest(
+  host: WsHost,
+  live: ReturnType<typeof fakeLiveProvider>,
+  returns = true,
+) {
   const handlers = createWsHandlers(host, testPrincipal());
   const sent: string[] = [];
   const ws = { send: (data: string) => sent.push(data) } as WSContext;
@@ -296,7 +447,7 @@ async function liveRequest(host: WsHost, live: ReturnType<typeof fakeLiveProvide
       (frame) => frame.state !== "queued" && frame.state !== "running",
     ),
   );
-  await until(() => live.sessions[0]!.returned.length === 1);
+  if (returns) await until(() => live.sessions[0]!.returned.length === 1);
   return {
     receipts: frames("conversation_work"),
     returned: live.sessions[0]!.returned.map(({ result }) => result),
@@ -411,6 +562,109 @@ for (const chat of CHATS)
       ).toBe(false);
     });
 
+// #5612 item 61: a turn's history reads for its replay record (before it starts, and for its boundary once it ends)
+// read the backend; one that fails is logged at WARN without its text in a chat that holds Google data, keeping the
+// failure's class from the host's fixed list. A mark that cannot be read counts as one.
+for (const chat of CHATS)
+  test(`a turn whose replay history read fails, in a ${chat} chat, logs no text there`, async () => {
+    const { host, observability } = chatHost(chat, {
+      async getHistory() {
+        throw new Error(MESSAGE);
+      },
+    });
+    await runWork(host);
+    const reads = observability.logs
+      .find({ body: "turn failure could not be recorded for replay" })
+      .map((record) => ({
+        session: record.attributes["session.id"],
+        error: record.attributes.error,
+        errorClass: record.attributes["error.class"],
+      }));
+    expect(reads.length, `REPLAY_READ_FAILED ${chat}`).toBeGreaterThan(0);
+    expect(new Set(reads.map((read) => JSON.stringify(read))), `REPLAY_READ_LOG ${chat}`).toEqual(
+      new Set([
+        JSON.stringify(
+          chat === "none"
+            ? { session: SESSION, error: MESSAGE }
+            : { session: SESSION, errorClass: "Error" },
+        ),
+      ]),
+    );
+    expect(loggedMarker(observability), `REPLAY_READ_LOG_KEEPS_NO_BACKEND_TEXT ${chat}`).toBe(
+      chat === "none",
+    );
+  });
+
+// #5612 item 61: that read is the helper's when the chat's mark cannot be read, so its cause is kept as the
+// `google_mark_unreadable` event, `read` `host_log`, attributed to the replayed turn and its actor.
+for (const posture of ["interactive", "voice"] as const)
+  test(`an unreadable mark on a ${posture} turn's replay history read is kept for that turn and actor`, async () => {
+    const { host, observability, db } = chatHost("unreadable", {
+      googleHistory: true,
+      // Pi declares no voice posture, so the voice turn runs on a Claude-shaped backend.
+      backendId: "claude",
+      async getHistory() {
+        throw new Error(MESSAGE);
+      },
+    });
+    const turns: string[] = [];
+    await runSession(host, {
+      authorization: testAuthorization("odysseus"),
+      text: "Read Penelope's letter again.",
+      sessionId: SESSION,
+      attachments: [],
+      work: {
+        posture,
+        started(turnId) {
+          turns.push(turnId);
+        },
+        observe() {},
+        settle() {},
+      },
+    });
+    expect(turns, "REPLAY_MARK_ONE_TURN").toHaveLength(1);
+    expect(hostLogMarks(db), `REPLAY_MARK_KEPT_FOR_TURN_AND_ACTOR ${posture}`).toEqual([
+      { read: "host_log", sessionId: SESSION, turnId: turns[0], actor: posture },
+    ]);
+    expect(loggedMarker(observability), `REPLAY_MARK_KEEPS_NO_BACKEND_TEXT ${posture}`).toBe(false);
+  });
+
+// #5612 item 61: a check of the chat that itself fails withholds the text, as a mark that cannot be read does.
+test("a replay history read whose chat check throws logs no text", async () => {
+  const observability = createRecordingObservability();
+  const replay = new FailureReplay(
+    { recordTurnBoundary: () => true } as unknown as SessionCatalog,
+    observability.logger("turn"),
+    50,
+    () => {
+      throw new Error("The chat check failed.");
+    },
+  );
+  const backend = {
+    id: "pi",
+    getHistory: async () => {
+      throw new Error(MESSAGE);
+    },
+  } as unknown as AgentBackend;
+  const recording = await replay.begin(
+    backend,
+    SESSION,
+    "turn-ithaca",
+    new AbortController().signal,
+  );
+  await recording.finish(SESSION);
+  const reads = observability.logs.find({ body: "turn failure could not be recorded for replay" });
+  expect(reads.length, "REPLAY_CHECK_THROWS_READ_FAILED").toBeGreaterThan(0);
+  expect(
+    reads.some((record) => "error" in record.attributes),
+    "REPLAY_CHECK_THROWS_WITHHOLDS",
+  ).toBe(false);
+  expect(
+    reads.map((record) => record.attributes["error.class"]),
+    "REPLAY_CHECK_THROWS_KEEPS_CLASS",
+  ).toEqual(reads.map(() => "Error"));
+});
+
 // Review F4: a follow-up the backend refuses while its turn runs is logged without the refusal's text in a chat that
 // holds Google data.
 for (const chat of CHATS)
@@ -451,3 +705,152 @@ for (const chat of CHATS)
     release?.();
     await first;
   });
+
+// #5612 item 52: on those helper paths, the resume and a follow-up refused once its turn's recorder is gone, a mark that
+// cannot be read keeps its cause where the owner reads it, as the host's other reads of a mark keep theirs: the
+// `google_mark_unreadable` governance event, `read` `host_log`, once per chat and read. Never the backend's text.
+test("an unreadable mark on a resume and on a follow-up past its turn's recorder is kept as google_mark_unreadable, read host_log", async () => {
+  let releaseTurn: (() => void) | undefined, refuseFollowUp: (() => void) | undefined;
+  // Only the resume's history read fails: the turn's own boundary reads stay out of this test.
+  let historyFails = false;
+  const { host, observability, db } = chatHost("unreadable", {
+    googleHistory: true,
+    capabilities: { followUp: true },
+    async startTurn() {
+      await new Promise<void>((resolve) => (releaseTurn = resolve));
+    },
+    async followUp() {
+      await new Promise<void>((resolve) => (refuseFollowUp = resolve));
+      throw new Error(MESSAGE);
+    },
+    async getHistory() {
+      if (historyFails) throw new Error(MESSAGE);
+      return [];
+    },
+  });
+  cleanups.push(() => {
+    releaseTurn?.();
+    refuseFollowUp?.();
+  });
+  // The turn's own recorder keeps its read (`activity_turn`); these are the helper paths' reads.
+  const kept = () => hostLogMarks(db);
+  // A follow-up handed to the running turn, refused by the backend only once that turn ended and its recorder went.
+  const authorization = testAuthorization("odysseus");
+  const first = runSession(host, {
+    authorization,
+    text: "Read Penelope's letter again.",
+    sessionId: SESSION,
+    attachments: [],
+  });
+  await until(() => host.coordinator.bySession.get(SESSION)?.backendStarted === true);
+  const turnId = host.coordinator.bySession.get(SESSION)!.turnId;
+  await handleChatMessage(host, { send: () => {} } as unknown as WSContext, {
+    authorization,
+    text: "And the suitors' replies?",
+    sessionId: SESSION,
+    attachments: [],
+  });
+  await until(() => refuseFollowUp !== undefined);
+  const running = host.coordinator.bySession.get(SESSION)!;
+  releaseTurn!();
+  await first;
+  expect(running.recorder, "HOST_LOG_FOLLOW_UP_PAST_ITS_RECORDER").toBeUndefined();
+  refuseFollowUp!();
+  // The harness records the event as the read fails, before the failure is logged.
+  await until(() => turnFailed(observability).some((record) => record.code === "FOLLOWUP_FAILED"));
+  expect(kept(), "HOST_LOG_FOLLOW_UP_MARK_KEPT").toEqual([
+    { read: "host_log", sessionId: SESSION, turnId, actor: "interactive" },
+  ]);
+  // A resume whose history read fails, in the same chat: the same read, already kept for this chat, is not kept twice.
+  historyFails = true;
+  const handlers = createWsHandlers(host, testPrincipal());
+  const ws = { send: () => {} } as unknown as WSContext;
+  await handlers.onOpen(undefined as never, ws);
+  handlers.onMessage(
+    { data: JSON.stringify({ type: "session_resume", sessionId: SESSION }) } as MessageEvent,
+    ws,
+  );
+  await until(() =>
+    turnFailed(observability).some((record) => record.code === "SESSION_LOAD_ERROR"),
+  );
+  expect(kept(), "HOST_LOG_MARK_KEPT_ONCE_PER_CHAT_AND_READ").toEqual([
+    { read: "host_log", sessionId: SESSION, turnId, actor: "interactive" },
+  ]);
+  // #5612 item 62: the event keeps the read's own cause, and each read that failed is the helper's WARN too.
+  expect(hostLogCauses(db), "HOST_LOG_MARK_KEEPS_THE_READS_CAUSE").toEqual([UNREADABLE_CAUSE]);
+  expect(markWarnings(observability), "HOST_LOG_MARK_WARNS_EACH_READ").toEqual([
+    MARK_WARNING,
+    MARK_WARNING,
+  ]);
+  expect(loggedMarker(observability), "HOST_LOG_KEEPS_NO_BACKEND_TEXT").toBe(false);
+  expect(
+    JSON.stringify(
+      queryGovernanceEvents(db, { kinds: ["google_mark_unreadable"], limit: 10 }),
+    ).includes(MARKER),
+    "HOST_LOG_MARK_EVENT_KEEPS_NO_BACKEND_TEXT",
+  ).toBe(false);
+});
+
+// #5612 item 52: a resume is a read of its own, with no turn: in a chat no other read kept, the resume keeps its cause.
+test("an unreadable mark on a resume alone is kept as google_mark_unreadable, read host_log, with no turn", async () => {
+  const { host, observability, db } = chatHost("unreadable", {
+    googleHistory: true,
+    async getHistory() {
+      throw new Error(MESSAGE);
+    },
+  });
+  const handlers = createWsHandlers(host, testPrincipal());
+  const ws = { send: () => {} } as unknown as WSContext;
+  await handlers.onOpen(undefined as never, ws);
+  handlers.onMessage(
+    { data: JSON.stringify({ type: "session_resume", sessionId: SESSION }) } as MessageEvent,
+    ws,
+  );
+  await until(() => turnFailed(observability).length === 1);
+  expect(hostLogMarks(db), "HOST_LOG_RESUME_MARK_KEPT").toEqual([
+    { read: "host_log", sessionId: SESSION, turnId: null, actor: "interactive" },
+  ]);
+  // #5612 item 62: the read's own cause, and the helper's WARN.
+  expect(hostLogCauses(db), "HOST_LOG_RESUME_MARK_KEEPS_THE_READS_CAUSE").toEqual([
+    UNREADABLE_CAUSE,
+  ]);
+  expect(markWarnings(observability), "HOST_LOG_RESUME_MARK_WARNS").toEqual([MARK_WARNING]);
+});
+
+/** What reading the mark of an `unreadable` chat fails with: its table was moved away. */
+const UNREADABLE_CAUSE = {
+  errorClass: "SQLiteError:SQLITE_ERROR",
+  message: "no such table: google_chat_markers",
+};
+/** The helper's WARN for such a read: the chat and the failure's class from the host's fixed list, no text. */
+const MARK_WARNING = { "session.id": SESSION, "error.class": "unknown" };
+
+/** The causes the helper paths' `google_mark_unreadable` events kept, oldest first. */
+function hostLogCauses(db: ReturnType<typeof createUiDb>) {
+  return queryGovernanceEvents(db, { kinds: ["google_mark_unreadable"], limit: 100 })
+    .map((event) => event.payload as { read: string; errorClass: string; message: string })
+    .filter((payload) => payload.read === "host_log")
+    .map(({ errorClass, message }) => ({ errorClass, message }));
+}
+
+/** The WARNs `chatHoldsGoogleData` logged for a mark it could not read. */
+function markWarnings(observability: ReturnType<typeof createRecordingObservability>) {
+  return observability.logs
+    .find({
+      body: "Google chat mark unreadable; the host log keeps no failure text for this chat",
+      severity: "WARN",
+    })
+    .map((record) => record.attributes);
+}
+
+/** The `google_mark_unreadable` events the helper paths kept (`read` `host_log`), oldest first. */
+function hostLogMarks(db: ReturnType<typeof createUiDb>) {
+  return queryGovernanceEvents(db, { kinds: ["google_mark_unreadable"], limit: 100 })
+    .map((event) => ({
+      read: (event.payload as { read: string }).read,
+      sessionId: event.sessionId,
+      turnId: event.turnId,
+      actor: event.actor,
+    }))
+    .filter((event) => event.read === "host_log");
+}

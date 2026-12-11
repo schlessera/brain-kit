@@ -269,7 +269,7 @@ describe("disconnect purges G2's stores (#5128)", () => {
    * A no-auth host as boot builds one, with a Google home whose token names Odysseus's account as Google spelled it,
    * the ledger beside its database, two chats and every G2 store holding rows of Odysseus's and of Penelope's account.
    */
-  async function host(options: { key?: boolean } = {}) {
+  async function host(options: { key?: boolean; before?: (db: Database) => void } = {}) {
     const root = scratch("odysseus-google-purge-");
     // The database in a directory of its own: a Google home inside the database's directory is refused.
     const brain = join(root, "brain"),
@@ -279,6 +279,15 @@ describe("disconnect purges G2's stores (#5128)", () => {
     mkdirSync(join(root, "data"), { mode: 0o700 });
     mkdirSync(home, { mode: 0o700 });
     chmodSync(home, 0o700);
+    // What the database holds before this host starts: a previous host's rows, or a fault.
+    if (options.before) {
+      const before = createUiDb(dbPath);
+      try {
+        options.before(before);
+      } finally {
+        before.close();
+      }
+    }
     await writeGoogleTokenFile(
       home,
       {
@@ -511,6 +520,145 @@ describe("disconnect purges G2's stores (#5128)", () => {
       "APP_CLOSE_ENDS_LEASE",
     ).toEqual([[serving[0]!.host_epoch, true]]);
   }, 60_000);
+
+  test("google host: the rows the serving host's own stores write name the host epoch it holds its lease on (#5604 item 32)", async () => {
+    const h = await host();
+    const state = h.app.wsHost.googleState!,
+      reads = h.app.wsHost.googleReadGrants!;
+    const at = Date.now();
+    await state.commitGoogleDecision(
+      {
+        kind: "google_reversible_action",
+        sessionId: "ithaca",
+        turnId: "turn-loom",
+        actor: "interactive",
+        model: null,
+        profile: "governed",
+        payload: {
+          callId: "call-loom",
+          tool: "gmail_modify",
+          operation: "gmail.modify",
+          effect: "reversible",
+          target: null,
+          tainted: false,
+          decision: "approved",
+          admission: null,
+          inverseId: "loom",
+        },
+      },
+      {
+        sessionId: "ithaca",
+        inverseId: "loom",
+        callId: "call-loom",
+        turnId: "turn-loom",
+        principalId: "odysseus",
+        brainId: "ithaca-brain",
+        accountIdentity: ODYSSEUS,
+        operation: "gmail.modify",
+        inverse: { kind: "gmail.modify", changes: [] },
+        precondition: { labels: ["INBOX"] },
+        snapshot: null,
+        createdAt: at,
+        expiresAt: at + HOUR,
+      },
+    );
+    // The harness's confirmed inverse, written before the lease: an undo this host claims makes it this host's.
+    expect(await state.claimInverseUndo("ithaca", "fleece", "undo-fleece"), "APP_CLAIMS_UNDO").toBe(
+      true,
+    );
+    await reads.recordAnswer({
+      id: "answer-loom",
+      sessionId: "ithaca",
+      turnId: "turn-loom",
+      at,
+      operation: "gmail.search",
+      tool: "search_threads",
+      choice: "ALLOW_ONCE",
+      answeredBy: { kind: "grant", id: "grant-loom" },
+      approval: {
+        request: "read",
+        operation: "gmail.search",
+        tool: "search_threads",
+        arguments: { query: "from:penelope" },
+        choices: ["ALLOW_ONCE"],
+        message: "Penelope waits at the loom",
+        sessionGrant: false,
+      },
+    });
+    const leased = (
+      h.app.db
+        .query("SELECT host_epoch FROM google_host_leases WHERE expires_at>?")
+        .all(Date.now()) as { host_epoch: string }[]
+    ).map((lease) => lease.host_epoch);
+    expect(leased, "APP_HOLDS_ONE_LIVE_LEASE").toHaveLength(1);
+    const epochOf = (sql: string) =>
+      (h.app.db.query(sql).get() as { host_epoch: string | null } | null)?.host_epoch;
+    expect(
+      epochOf("SELECT host_epoch FROM google_inverses WHERE inverse_id='loom'"),
+      "APP_WRITE_NAMES_LEASED_EPOCH",
+    ).toBe(leased[0]);
+    expect(
+      epochOf("SELECT host_epoch FROM google_inverses WHERE inverse_id='fleece'"),
+      "APP_UNDO_CLAIM_NAMES_LEASED_EPOCH",
+    ).toBe(leased[0]);
+    expect(
+      epochOf("SELECT host_epoch FROM google_read_answers WHERE id='answer-loom'"),
+      "APP_PENDING_ANSWER_NAMES_LEASED_EPOCH",
+    ).toBe(leased[0]);
+  }, 60_000);
+
+  test("google host: start removes a stopped host's read grants and pending read answers only once it holds its lease (#5604 item 29)", async () => {
+    let path = "";
+    const h = await host({
+      before: (db) => {
+        path = db.filename;
+        db.exec("INSERT INTO sessions(id,created_at,last_active_at) VALUES ('troy',1,1)");
+        // A host before the lease left a read grant and a read answer still waiting to be chosen.
+        db.query(`INSERT INTO google_read_grants (id,session_id,principal_id,brain_id,account_identity,operation,
+          host_epoch,policy_hash,granted_at,expires_at,answered_count)
+          VALUES ('grant-troy','troy','odysseus','ithaca-brain',?,'gmail.search','troy-epoch','ithaca-policy',?,?,0)`).run(
+          ODYSSEUS,
+          Date.now(),
+          Date.now() + HOUR,
+        );
+        db.query(
+          "INSERT INTO google_read_answers (id,session_id,turn_id,at,answer_json,selected) VALUES ('answer-troy','troy','turn-troy',?,'{}',0)",
+        ).run(Date.now());
+        // This host cannot take its lease until the fault is lifted.
+        db.exec(
+          "CREATE TRIGGER lease_down BEFORE INSERT ON google_host_leases BEGIN SELECT RAISE(ABORT,'injected lease failure'); END",
+        );
+      },
+    });
+    const left = () =>
+      h.app.db
+        .query(
+          "SELECT id FROM google_read_grants WHERE id='grant-troy' UNION ALL SELECT id FROM google_read_answers WHERE id='answer-troy'",
+        )
+        .all();
+    expect(left(), "APP_READ_CLEANUP_WAITS_FOR_LEASE").toEqual([
+      { id: "grant-troy" },
+      { id: "answer-troy" },
+    ]);
+    const fault = new Database(path);
+    try {
+      fault.exec("DROP TRIGGER lease_down");
+    } finally {
+      fault.close();
+    }
+    // Start-up's own retry takes the lease, then clears what the stopped host left.
+    await until(
+      () => left().length === 0,
+      () => `APP_READ_CLEANUP_ONCE_LEASED: ${JSON.stringify(left())}`,
+      30_000,
+    );
+    expect(
+      h.app.db
+        .query("SELECT COUNT(*) AS n FROM google_host_leases WHERE expires_at>?")
+        .get(Date.now()),
+      "APP_LEASE_TAKEN_ON_RETRY",
+    ).toEqual({ n: 1 });
+  }, 90_000);
 
   test("google disconnect: no G2 store keeps a row of the disconnected account, the kept chat's included, and another account's rows survive", async () => {
     const h = await host();
