@@ -35,7 +35,10 @@ interface GoogleAvailabilityChange {
 interface GoogleAvailabilityRecord {
   /** Told each availability change; records one event where the home check's refusal begins, changes or ends. Never throws. */
   observe(change: GoogleAvailabilityChange): void;
-  /** Stops the record: what is still queued is dropped, as a restart drops it, and nothing is written again. */
+  /**
+   * Stops the record: what is still queued is dropped, as a restart drops it,
+   * and nothing is tried again. A write already handed to the writer may still land.
+   */
   close(): void;
 }
 
