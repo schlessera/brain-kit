@@ -588,8 +588,9 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
    * Every token session an inspection opened in this process (#5604): a disconnect forgets them with the service's own
    * session, so none keeps a token or a refresh in flight after it. No `brain google` command holds both today (status
    * `--catalog` and disconnect are separate processes); a caller that keeps one service for both, as a test does, does.
+   * Held weakly, so an inspection its caller dropped is collected with its tokens instead of staying here.
    */
-  const inspections = new Set<ReturnType<typeof tokenSession>>();
+  const inspections = new Set<WeakRef<ReturnType<typeof tokenSession>>>();
   return {
     /**
      * The reversible writes (#4213): `gmail.modify` and a draft create, card-less
@@ -986,7 +987,8 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
       const tokens = tokenSession(async () =>
         judged === null ? { ok: false, reason: data.reason ?? "token_missing" } : available(judged),
       );
-      inspections.add(tokens);
+      for (const held of inspections) if (held.deref() === undefined) inspections.delete(held);
+      inspections.add(new WeakRef(tokens));
       return {
         status: { ok: true, operation: "status", data },
         ...(options.fetch ? { fetch: options.fetch } : {}),
@@ -1204,7 +1206,7 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
       // Nothing the account gave stays in this process: the session's tokens, every inspection's (#5604), and the
       // reader's decrypted record.
       session.forget();
-      for (const tokens of inspections) tokens.forget();
+      for (const held of inspections) held.deref()?.forget();
       reader.forget();
       // A disconnect that could not be kept in the home is not done: a later command would not know of it.
       const local =

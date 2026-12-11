@@ -977,8 +977,10 @@ explicit request and card approval, and it stays in git history.
 refuses every new Google call `unavailable` / `disconnected`: the model's reads
 and Gmail writes, a display read and the owner's undo alike. It cancels those
 running: a read's result is withheld, a write one of whose requests may have
-reached Google answers that it may have happened, and an undo is aborted and
-waited for before the purge runs (`fence(): Promise<void>`, `packages/ui-server/src/google/host.ts`).
+reached Google answers that it may have happened, and an undo is aborted. The
+purge waits for the calls it cancelled to end, for at most 30 seconds, and then
+goes on without one still running, whose result stays withheld
+(`fence(): Promise<void>`, `packages/ui-server/src/google/host.ts`).
 Only a connect completed after it lifts the fence.
 
 **Revocation.** When a refresh is refused because access was revoked, including
