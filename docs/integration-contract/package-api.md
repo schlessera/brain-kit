@@ -1717,6 +1717,14 @@ sharing under the internal entry's classification: the reviewed sentence
 that says why a model request was refused because its chat holds Google
 results, for each of `GOOGLE_TRAINING_REFUSAL_REASONS` and
 `"inference_admission_unavailable"`, or undefined for any other reason.
+`@schlessera/brain-ui-sdk/server` exports `hostRefusalMessage(reason):
+string` (`packages/ui-sdk/src/server/host-refusal.ts`, #5612),
+`@experimental` backend toolkit until 1.0: the message of a `host_refused`
+failure for the one host cause the relay observed, which both backends'
+refusals share: that sentence for a Google refusal reason, a named host
+denial cause, or none. Both first-party backends import it, so the toolkit
+rule ([the backend-authoring toolkit](../decisions/backend-authoring-toolkit.md))
+makes it public rather than first-party sharing.
 
 `SessionCatalog` (`@schlessera/brain-ui-server/internal`, #5612) records a
 handoff from what the destination inherited when it started:
