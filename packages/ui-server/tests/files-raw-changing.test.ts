@@ -168,6 +168,27 @@ describe("a raw file over the buffer bound that changes while it is sent", () =>
     expect(result.failed).toBe(true);
   });
 
+  test("a shrink that keeps the whole range readable still fails it, by size alone", async () => {
+    // Pin the mtime to whole seconds so it can be put back exactly: only the
+    // size tells this change apart, and the range itself is still all there.
+    const absolute = writeOriginal("ithaca-trimmed.bin");
+    const seconds = 1_780_000_000;
+    utimesSync(absolute, seconds, seconds);
+    const end = 11 * MiB - 1;
+    const result = await changedDuringTransfer(
+      "ithaca-trimmed.bin",
+      () => {
+        truncateSync(absolute, 11.5 * MiB);
+        utimesSync(absolute, seconds, seconds);
+      },
+      { Range: `bytes=0-${end}` },
+    );
+
+    expect(statSync(absolute).mtimeMs).toBe(seconds * 1000);
+    expect(result.failed).toBe(true);
+    expect(result.received).toBeLessThan(end + 1);
+  });
+
   test("a same-size rewrite in place during a transfer fails the body", async () => {
     const absolute = writeOriginal("ithaca-rewritten.bin");
     const result = await changedDuringTransfer("ithaca-rewritten.bin", () => {
