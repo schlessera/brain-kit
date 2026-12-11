@@ -433,7 +433,15 @@ function refusedWithWrite(error: Error, write: Promise<unknown>): Error {
 export function refusalSettlement(error: unknown): Promise<void> | undefined {
   return typeof error === "object" && error !== null ? refusalWrites.get(error) : undefined;
 }
-export function createGovernanceWrites(db: Database, writer?: SqliteWriter): GovernanceWrites {
+/**
+ * `hostEpoch`, when given, is the host every safety collection this writer begins names, unless its input names one
+ * (#5604 item 65): one shared writer, so every holder of it sees the same methods and state.
+ */
+export function createGovernanceWrites(
+  db: Database,
+  writer?: SqliteWriter,
+  hostEpoch?: string,
+): GovernanceWrites {
   const invoke = procedureCaller(db, { url, setup }, undefined, writer);
   const shared = safetyQueue(db),
     pendingTaints = shared.pending;
@@ -726,7 +734,11 @@ export function createGovernanceWrites(db: Database, writer?: SqliteWriter): Gov
     async safetyBegin(input) {
       const paused = brainFailed();
       try {
-        return await call("safetyBegin", { ...input, restricted: paused });
+        return await call("safetyBegin", {
+          ...input,
+          ...(hostEpoch !== undefined && input.hostEpoch == null ? { hostEpoch } : {}),
+          restricted: paused,
+        });
       } catch (error) {
         if ((error as { code?: string })?.code === "chat_retired") throw error;
         // Before any delivery: refuse this turn alone, retryable, latch nothing.

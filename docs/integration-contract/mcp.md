@@ -3165,12 +3165,19 @@ exists; inputs and results follow Google's public reference.
   draft stays in Drafts; the recorded digest refuses to send it again
   unchanged, from it or from any draft with the same fields. The result is
   `{ draft_id, message_id, thread_id }` and claims no cleanup.
-- **The send lock** is held while the send card is open. A draft save of that
+- **The send lock** is held from the send card until the send settles (Google
+  answers, the request times out, or it is refused), not only while the card is open (#5604). A send whose own lock
+  expired or was taken by another host's start before its request leaves
+  refuses `unavailable/card_lock_expired`, even when another card has taken
+  the draft since: the send reads its own lock, not any lock on the draft. A draft save of that
   draft refuses `draft_locked/draft_locked`, whether it starts while the card
   is open, its own card is answered after the lock was taken, or a send card
   on this host or another host on the same UI database takes the lock before
   the save's request leaves: the lock is read again immediately before each
-  request (#5604). A second send of it refuses the same way. After the card, the host reads the draft
+  request (#5604). A second send of it refuses the same way, and so does the
+  owner's undo of a draft update
+  ([the HTTP contract](http.md#gmail-undo-additive-4217)). `brain google`
+  cannot see the lock and is not held off by it. After the card, the host reads the draft
   again under the account's write lock; any change to what the card showed
   or to the facts its decision used (the input, the recipients, the labels)
   refuses `policy_denied/prepared_changed`, and a draft that became
