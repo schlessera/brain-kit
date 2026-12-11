@@ -67,6 +67,10 @@ interface HostOptions {
   turnTimeoutMs?: number;
   /** Replaces the catalog's settlement, which a session resume awaits first. */
   catalogSettled?: () => Promise<void>;
+  /** The backend's profile list, which routing a resumed chat reads (#5612 item 51). */
+  listProfiles?: AgentBackend["listProfiles"];
+  /** The host's session cap, which a chat message reads before it routes (#5612 item 51). */
+  maxConcurrentSessions?: () => number;
 }
 
 /** A host whose backend fails as `options` say, on a chat `SESSION` marked as `chat` says. */
@@ -92,6 +96,7 @@ function chatHost(chat: Chat, options: HostOptions = {}) {
     ...(options.capabilities ? { capabilities: options.capabilities } : {}),
     ...(options.getHistory ? { getHistory: options.getHistory } : {}),
   });
+  if (options.listProfiles) backend.listProfiles = options.listProfiles;
   const catalog = createSessionCatalog(() => db);
   catalog.persistSessionStub(SESSION, "Ithaca", "pi", "pi");
   if (options.catalogSettled) catalog.settled = options.catalogSettled;
@@ -108,13 +113,26 @@ function chatHost(chat: Chat, options: HostOptions = {}) {
     observability,
     ...(options.conversation ? { conversationProvider: live.provider } : {}),
     ...(options.turnTimeoutMs !== undefined ? { turnTimeoutMs: options.turnTimeoutMs } : {}),
+    ...(options.maxConcurrentSessions
+      ? { maxConcurrentSessions: options.maxConcurrentSessions }
+      : {}),
   });
   cleanups.push(async () => {
     await host.close();
     stream.close();
     db.close();
   });
-  return { host, observability, live, entered: () => entered };
+  return { host, observability, live, db, entered: () => entered };
+}
+
+/** Whether any row the host stored repeats the backend's text: Activity, receipts and governance alike. */
+function storedMarker(db: ReturnType<typeof createUiDb>): boolean {
+  const tables = db.query("SELECT name FROM sqlite_master WHERE type = 'table'").all() as {
+    name: string;
+  }[];
+  return tables.some(({ name }) =>
+    JSON.stringify(db.query(`SELECT * FROM "${name}"`).all()).includes(MARKER),
+  );
 }
 
 /** One request through `runSession`, as host work: what its receipt settled first. */
@@ -205,6 +223,60 @@ for (const chat of CHATS)
     );
   });
 
+// #5612 item 51: routing a resumed chat reads its backend's profiles, so a routing failure's text can be the backend's.
+// In a chat that holds Google data the host log keeps its code, the work receipt its class, and Activity the fixed
+// reason; nothing the host stores repeats it. The client that sent the request is still told.
+for (const chat of CHATS)
+  test(`a routing failure in a ${chat} chat keeps the backend's text out of the host log, the receipt and Activity`, async () => {
+    let armed = false;
+    const { host, observability, db, entered } = chatHost(chat, {
+      listProfiles: async () => {
+        if (armed) throw new Error(MESSAGE);
+        return [{ id: "pi", label: "PI" }];
+      },
+    });
+    armed = true;
+    const settled = await runWork(host);
+    expect(entered(), `ROUTING_FAILURE_NO_BACKEND_ENTERED ${chat}`).toBe(0);
+    expect(turnFailed(observability), `ROUTING_FAILURE_LOG_KEEPS_CODE ${chat}`).toEqual([
+      { code: "BACKEND_ERROR", error: chat === "none" ? MESSAGE : undefined },
+    ]);
+    expect(settled, `ROUTING_FAILURE_RECEIPT_KEEPS_CLASS ${chat}`).toEqual([
+      { outcome: "error", reason: chat === "none" ? MESSAGE : RECEIPT_REASON },
+    ]);
+    expect(loggedMarker(observability), `ROUTING_FAILURE_LOG_KEEPS_NO_BACKEND_TEXT ${chat}`).toBe(
+      chat === "none",
+    );
+    expect(storedMarker(db), `ROUTING_FAILURE_STORES_NO_BACKEND_TEXT ${chat}`).toBe(
+      chat === "none",
+    );
+  });
+
+// #5612 item 51: a live conversation's request whose chat message fails before any turn settles its work with the
+// failure. In a chat that holds Google data its receipt keeps only the failure's class. It never started a turn, so the
+// voice provider is returned nothing.
+for (const chat of CHATS)
+  test(`a live conversation's request whose chat message fails, in a ${chat} chat, keeps only its class there`, async () => {
+    const { host, live, entered } = chatHost(chat, {
+      conversation: true,
+      maxConcurrentSessions: () => {
+        throw new Error(MESSAGE);
+      },
+    });
+    const { receipts, returned } = await liveRequest(host, live, false);
+    const reason = chat === "none" ? MESSAGE : RECEIPT_REASON;
+    expect(entered(), `CHAT_MESSAGE_FAILURE_NO_BACKEND_ENTERED ${chat}`).toBe(0);
+    expect(receipts.at(-1), `CHAT_MESSAGE_FAILURE_RECEIPT ${chat}`).toMatchObject({
+      state: "error",
+      reason,
+    });
+    expect(returned, `CHAT_MESSAGE_FAILURE_RETURNS_NOTHING ${chat}`).toEqual([]);
+    expect(
+      JSON.stringify([receipts, returned]).includes(MARKER),
+      `CHAT_MESSAGE_FAILURE_KEEPS_NO_BACKEND_TEXT ${chat}`,
+    ).toBe(chat === "none");
+  });
+
 // Review F2: an error's `name` is the backend's to set. Only a class from the host's fixed list is named.
 test("a rejection's class is named only from the host's fixed list, never from the error's own name", async () => {
   const cases: { error: () => Error; reason: string; label: string }[] = [
@@ -241,8 +313,15 @@ test("a rejection's class is named only from the host's fixed list, never from t
   }
 });
 
-/** One spoken request through the live conversation's real socket handlers: its receipts and what the voice provider received. */
-async function liveRequest(host: WsHost, live: ReturnType<typeof fakeLiveProvider>) {
+/**
+ * One spoken request through the live conversation's real socket handlers: its receipts and what the voice provider
+ * received. A request that never started a turn returns nothing to the voice provider (`returns` false).
+ */
+async function liveRequest(
+  host: WsHost,
+  live: ReturnType<typeof fakeLiveProvider>,
+  returns = true,
+) {
   const handlers = createWsHandlers(host, testPrincipal());
   const sent: string[] = [];
   const ws = { send: (data: string) => sent.push(data) } as WSContext;
@@ -296,7 +375,7 @@ async function liveRequest(host: WsHost, live: ReturnType<typeof fakeLiveProvide
       (frame) => frame.state !== "queued" && frame.state !== "running",
     ),
   );
-  await until(() => live.sessions[0]!.returned.length === 1);
+  if (returns) await until(() => live.sessions[0]!.returned.length === 1);
   return {
     receipts: frames("conversation_work"),
     returned: live.sessions[0]!.returned.map(({ result }) => result),

@@ -797,7 +797,8 @@ function googleHistoryGate(
     refusal ? (refusal.reason ?? refusal.code) : null;
   return {
     // A refusal's wait for its audit line ends with the request its caller passes, and one answered first says so
-    // through `unsettled` (#5612 item 46). The lent web model's admission passes neither (part C1's review F2).
+    // through `unsettled` (#5612 item 46). The lent web model's admission passes both, for its own request (#5612
+    // item 53).
     admit: async (signal, unsettled) =>
       reason(await history.admit(turn, historySessions(run), { signal, unsettled })),
     holds: (recorded) => reason(history.holds(turn, historySessions(run), recorded)),

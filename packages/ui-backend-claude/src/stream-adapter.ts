@@ -9,7 +9,7 @@ import type {
 } from "@schlessera/brain-ui-sdk/server";
 import { subscriptionAuthAction } from "@schlessera/brain-ui-sdk/server";
 import { usageLimitText } from "./usage-limit.js";
-import { hostRefusal } from "./host-refusal.js";
+import { liveHostRefusal, type RelayRefusal } from "./host-refusal.js";
 import { AUTH_ERROR_CLASSES } from "./subscription.js";
 import { usageFromResult, CompletedResponseUsage } from "./usage.js";
 
@@ -181,7 +181,7 @@ export class StreamAdapter {
           );
         } else if (!parentToolUseId && msg.error) {
           const text = textOfParts(msg.message.content, "").trim();
-          if (!hostRefusal(text, statusFromText(text)) && AUTH_ERROR_CLASSES.has(msg.error)) {
+          if (!this.hostRefused(text, statusFromText(text)) && AUTH_ERROR_CLASSES.has(msg.error)) {
             this.report({
               kind: "auth_failure",
               errorClass: msg.error,
@@ -477,8 +477,16 @@ export class StreamAdapter {
     };
   }
 
+  /**
+   * The runtime's error as the host's refusal, only once the turn's own relay observed refusing a request (#5612 item
+   * 50): the relay's text alone is a provider's too.
+   */
+  private hostRefused(text: string, status: number | undefined): TurnFailure | null {
+    return liveHostRefusal(text, status, this.options.relayRefusal?.());
+  }
+
   private failure(errorClass: string, message: string, status: number | undefined): TurnFailure {
-    const refused = hostRefusal(message, status, this.options.hostRefusalReason?.());
+    const refused = this.hostRefused(message, status);
     if (refused) return refused;
     return {
       errorClass,
@@ -494,8 +502,11 @@ export class StreamAdapter {
 }
 
 export interface StreamAdapterOptions {
-  /** Host-only denial cause; never added to provider history. */
-  hostRefusalReason?: () => string | undefined;
+  /**
+   * What the turn's own relay observed refusing, undefined while it refused nothing (#5612 item 50): a runtime error
+   * is the host's refusal only with it, and names its cause from it. Host-only; never added to provider history.
+   */
+  relayRefusal?: () => RelayRefusal | undefined;
   /** A fresh nonpersistent helper has no resumed history in its terminal totals. */
   freshRuntimeUsage?: boolean;
   /** Restricted autonomous accounting; no additional client frames. */

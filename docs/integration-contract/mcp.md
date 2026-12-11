@@ -2041,10 +2041,9 @@ reaches Google:
    reason's code and that its audit line may be missing (#5612).
    The turn's model lent to pi's web search (#3688) passes the same check,
    bound to that turn and chat, for each request it sends (review F3). Its
-   refusal at admission waits for its line at most the same 30 seconds and
-   no longer than the turn, but its own request's cancellation does not end
-   that wait, and its relay's refusal event does not report it as answered
-   before its record settled: the host's log alone says so.
+   refusal at admission waits for its line the same way, at most 30 seconds
+   and no longer than its own request or the turn, and its relay reports one
+   answered before its record settled, as the turn's own relay does (#5612).
    A turn no relay carries cannot name its recipient, so in a chat that holds
    Google results it is refused before it starts, its error frame saying why
    in the reviewed sentence below and naming no reason code (#5612). A

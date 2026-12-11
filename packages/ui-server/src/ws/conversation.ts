@@ -53,6 +53,7 @@ import type { ConnectionState } from "./dispatch.js";
 import type { WsHost } from "./host.js";
 import type { HostWork, HostWorkOutcome, HostWorkSettlement } from "./turns.js";
 import { googleChatFailureReason } from "./session-run/outcome.js";
+import { chatHoldsGoogleData } from "./bridge-capabilities/turn-error.js";
 import { MAX_RETAINED_RESULT_CHARS } from "./conversation-storage.js";
 import { handleChatMessage } from "./run-session.js";
 import { handoffInherits, refuseUnlinkedHandoff } from "./handoff-links.js";
@@ -1760,9 +1761,22 @@ export class ConversationHost {
       requestId: work.receipt.requestId,
       work: this.hostWork(conversation, work),
     }).catch((err) => {
-      this.settle(conversation, work, "error", {
-        reason: err instanceof Error ? err.message : String(err),
-      });
+      // What failed before a turn settled this work can be the backend's text (#5612 item 51): in a chat that holds
+      // Google data the receipt, which the voice provider may be returned, keeps only the failure's class.
+      const googleChat =
+        conversation.googleHeld === true ||
+        chatHoldsGoogleData(
+          this.host,
+          work.receipt.sessionId ?? conversation.sessionId ?? undefined,
+        );
+      this.settle(
+        conversation,
+        work,
+        "error",
+        googleChat
+          ? { reason: googleChatFailureReason(err), googleChat: true }
+          : { reason: err instanceof Error ? err.message : String(err) },
+      );
     });
   }
 
