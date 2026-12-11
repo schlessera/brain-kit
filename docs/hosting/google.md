@@ -434,8 +434,9 @@ Google state alone:
   drop another host's allowances and grants on the same terms. A host still
   running keeps its writes in flight, its undos, its send cards, what you
   allowed for the session and the reads it is asking you about.
-- A send card's lock holds its draft against every host's cards and edits for
-  as long as the host that took it is running.
+- A send card's lock holds its draft against every host's send cards, and
+  against a save or delete that starts while it is held, until the card is
+  answered, the lock expires or the lease of the host that took it runs out.
 - A host that stops without a clean shutdown (a crash, a killed container)
   holds its lease for up to five minutes more. The first host start after that
   settles what it left; until then its interrupted writes are listed as still
@@ -448,14 +449,16 @@ Google state alone:
   the journal does not show them yet.
 
 **Upgrading to the release with the lease** is a one-time exception: rows
-written before it name no host, so the first host start after the upgrade
-settles and drops them as before, those of the old host still running during
+written before it name no host with a lease (a read still asking you names no
+host at all), so the first host start after the upgrade settles and drops them
+as before, those of the old host still running during
 the deploy included. A write that old host has in flight then ends unknown, and
 its send cards, session allowances, read grants and the reads it was asking
 you about are asked for again.
 
 Two hosts serving one database side by side, beyond a deploy's overlap, stay
-unsupported.
+unsupported. During the overlap, a draft save or delete that passed its check
+before another host opened that draft's send card can still go through.
 
 ## Where Google data is kept
 
