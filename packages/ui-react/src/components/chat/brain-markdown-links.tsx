@@ -287,6 +287,11 @@ const BARE_FILE_RE =
 const BARE_DIR_RE =
   /(?<![\w./-])((?:\.\/)?\.?[a-z][a-z0-9_-]*(?:\/[a-z0-9._-]+)+\/)(?=$|[\s,;:!?)\]])/gi;
 const WIKILINK_RE = /\[\[([^\[\]\n|]+?)(?:\|([^\[\]\n]+?))?\]\]/g;
+// An address (`scheme://…` up to whitespace, a quote or a bracket) is never a
+// repo path, whatever its query names: `https://host/get?file=plans/raft.svg`
+// stays text. A scheme starts only where none could continue, so a long token
+// is tried once, not at every letter.
+const URL_TOKEN_RE = /(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*:\/\/[^\s"'`<>()[\]{}]+/gi;
 
 interface PathMatch {
   start: number;
@@ -329,6 +334,8 @@ export function scanBarePaths(text: string): PathMatch[] {
   }
   WIKILINK_RE.lastIndex = 0;
   while ((m = WIKILINK_RE.exec(text)) !== null) {
+    // An empty target names nothing: its text stays as written.
+    if (!m[1].trim()) continue;
     out.push({
       start: m.index,
       end: WIKILINK_RE.lastIndex,
@@ -338,11 +345,23 @@ export function scanBarePaths(text: string): PathMatch[] {
     });
   }
   out.sort((a, b) => a.start - b.start);
+  // Addresses come sorted and disjoint, candidates sorted by start: one
+  // forward pass decides each candidate, so many of both stay linear.
+  const addresses = [...text.matchAll(URL_TOKEN_RE)].map((u) => [u.index, u.index + u[0].length]);
+  const outside: PathMatch[] = [];
+  let next = 0;
+  for (const cand of out) {
+    while (next < addresses.length && addresses[next]![1] <= cand.start) next++;
+    // A wikilink names its target inside its brackets; only a bare path can
+    // sit inside an address.
+    const inAddress = next < addresses.length && addresses[next]![0] < cand.end;
+    if (cand.kind === "wikilink" || !inAddress) outside.push(cand);
+  }
 
   // Drop overlapping matches — keep the first (earlier) when ranges collide
   const merged: PathMatch[] = [];
   let cursor = 0;
-  for (const cand of out) {
+  for (const cand of outside) {
     if (cand.start >= cursor) {
       merged.push(cand);
       cursor = cand.end;

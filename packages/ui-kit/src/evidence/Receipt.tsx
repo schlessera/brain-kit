@@ -1,4 +1,4 @@
-import type { CSSProperties } from "react";
+import type { CSSProperties, ReactNode } from "react";
 
 import { Cue } from "../internal/cue.js";
 import { VALUE_CUE } from "../internal/tone-cue.js";
@@ -15,7 +15,8 @@ import { valueInk } from "../internal/tone-ink.js";
  * the grant is stated.
  *
  * No interaction states: a receipt is evidence, not a control. The design gives
- * it none and none are invented.
+ * it none and none are invented. A host may draw a value itself
+ * (`renderValue`), so a path in it opens like the same path in prose.
  *
  * A judged row draws its tone's glyph leading the value, inline, so the
  * `break-all` behaviour is unchanged (`internal/tone-cue.ts`, #309). The
@@ -47,6 +48,9 @@ export interface ReceiptProps {
    * and a key longer than 90px wraps inside it. */
   keyWidth?: number;
   radius?: number;
+  /** Host-drawn value, such as the row's repo paths as links. The kit draws
+   * no link itself; it keeps the value's cell, glyph and wrapping. */
+  renderValue?: (row: ReceiptRow) => ReactNode;
 }
 
 /** The documented `keyWidth` range. The upper bound is also the most the
@@ -148,7 +152,7 @@ export function Receipt(p: ReceiptProps) {
                   }}
                 >
                   {cue ? <Cue icon={cue} size={11} inline /> : null}
-                  {row.v}
+                  {p.renderValue ? p.renderValue(row) : row.v}
                 </span>
               </div>
             );
