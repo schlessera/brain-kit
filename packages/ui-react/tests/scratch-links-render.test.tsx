@@ -9,6 +9,7 @@ import {
   FileLink,
   linkifyPaths,
   renderBarePathsInText,
+  WikiLink,
 } from "../src/components/chat/brain-markdown-links.js";
 import { BrainUiProvider } from "../src/root-context.js";
 import { createBrainUiRoot } from "../src/root.js";
@@ -40,6 +41,25 @@ describe("the actual bare-path scanner", () => {
     expect(
       links("Get https://ithaca.example/get?file=plans/raft.svg&dir=notes/ then notes/raft.md"),
     ).toEqual([{ kind: "file", path: "notes/raft.md", text: "notes/raft.md" }]);
+  });
+
+  test("an address ends at a quote or a bracket, and never takes a wikilink", () => {
+    expect(links('{"url":"https://ithaca.example","path":"notes/raft.md"}')).toEqual([
+      { kind: "file", path: "notes/raft.md", text: "notes/raft.md" },
+    ]);
+    expect(links("(https://ithaca.example)notes/raft.md")).toEqual([
+      { kind: "file", path: "notes/raft.md", text: "notes/raft.md" },
+    ]);
+    const [wiki] = renderBarePathsInText("[[ithaca|https://ithaca.example]]");
+    expect(React.isValidElement(wiki) && wiki.type === WikiLink).toBe(true);
+  });
+
+  test("a long token without an address scans in linear time", () => {
+    const hex = "a".repeat(200_000);
+    const started = performance.now();
+    expect(renderBarePathsInText(hex)).toEqual([hex]);
+    // Quadratic retries took seconds at this length; linear takes milliseconds.
+    expect(performance.now() - started).toBeLessThan(500);
   });
 
   test("an empty wikilink keeps its text", () => {

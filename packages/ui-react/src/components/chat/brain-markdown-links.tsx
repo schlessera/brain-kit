@@ -287,9 +287,11 @@ const BARE_FILE_RE =
 const BARE_DIR_RE =
   /(?<![\w./-])((?:\.\/)?\.?[a-z][a-z0-9_-]*(?:\/[a-z0-9._-]+)+\/)(?=$|[\s,;:!?)\]])/gi;
 const WIKILINK_RE = /\[\[([^\[\]\n|]+?)(?:\|([^\[\]\n]+?))?\]\]/g;
-// An address (`scheme://…` up to whitespace) is never a repo path, whatever
-// its query names: `https://host/get?file=plans/raft.svg` stays text.
-const URL_TOKEN_RE = /[a-z][a-z0-9+.-]*:\/\/\S+/gi;
+// An address (`scheme://…` up to whitespace, a quote or a bracket) is never a
+// repo path, whatever its query names: `https://host/get?file=plans/raft.svg`
+// stays text. A scheme starts only where none could continue, so a long token
+// is tried once, not at every letter.
+const URL_TOKEN_RE = /(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*:\/\/[^\s"'`<>()[\]{}]+/gi;
 
 interface PathMatch {
   start: number;
@@ -344,8 +346,12 @@ export function scanBarePaths(text: string): PathMatch[] {
   }
   out.sort((a, b) => a.start - b.start);
   const addresses = [...text.matchAll(URL_TOKEN_RE)].map((u) => [u.index, u.index + u[0].length]);
+  // A wikilink names its target inside its brackets; only a bare path can sit
+  // inside an address.
   const outside = out.filter(
-    (cand) => !addresses.some(([start, end]) => cand.start < end && cand.end > start),
+    (cand) =>
+      cand.kind === "wikilink" ||
+      !addresses.some(([start, end]) => cand.start < end && cand.end > start),
   );
 
   // Drop overlapping matches — keep the first (earlier) when ranges collide
