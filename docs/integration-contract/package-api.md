@@ -6803,6 +6803,12 @@ turn's principal as the owner, to decide which connections receive that
 turn's frames and may answer its cards
 ([wire](wire.md#server--client-frames)). An implementation reads only those
 two fields; one written for the narrower type keeps compiling.
+`SessionCatalog` gains optional `sessionOwnedBy(sessionId, principalId)`
+(additive, #5931): whether that login's account owns the chat by `chatOwnedBy`,
+or null when the chat has no ownership record. The host asks it before
+`session_resume`, `chat_message`, `cancel` and a handoff act on a session
+([wire](wire.md#server--client-frames)); a catalog without it keeps no
+ownership, so every chat it holds is admitted as before.
 
 Failed-write live text exposes optional `ServerConversationEvent.retention` and
 `ServerError.historyOwnerId`, plus the existing client projection's explicit
