@@ -1432,8 +1432,9 @@ SessionHistoryMessage.failure?: TurnFailure   // on the assistant message the fa
   while two forwarded answers stream at once, a stop or upstream failure of
   either binds nothing, and each such failure keeps a failure that names no
   refusal on the provider's handling until one such failure spends it, one
-  each, so an unrelated failure never spends what a failure still to be
-  reported relies on. A request forwarded and stopped wholly between another
+  each. An unrelated failure still spends one such unit, so with several
+  failures still to be reported a later one can meet a stop the ambiguity no
+  longer covers (#5612 item 91). A request forwarded and stopped wholly between another
   request's stop and that request's failure is read as the runtime's retry of
   it; either way the failure is a host stop. It carries no `authAction` and
   does not update subscription authentication status. Its message names a
@@ -1449,7 +1450,9 @@ SessionHistoryMessage.failure?: TurnFailure   // on the assistant message the fa
   closed socket for a stop, or the Claude runtime's `apiKeyHelper` wording for
   a refusal it rewords, which replay now reads as an `unknown` failure rather
   than as answer text). That record is host-only, keyed to the answer's
-  position and transcript, and changes nothing in provider history. A record
+  position and the transcript's normalized words, so an edit or rebranch that
+  keeps those words at that position keeps its record (#5612 item 91), and it
+  changes nothing in provider history. A record
   that exists but cannot be read, or records that cannot be read at all, never
   let replay claim the host refused from the text alone: such an answer shows
   an `unknown` failure with the status its text names until a read succeeds.
