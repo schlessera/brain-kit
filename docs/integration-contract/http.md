@@ -586,7 +586,15 @@ that holds the home refuses `unverified_barrier` for want of such a
 directory; a path whose mask cover the launcher refuses outright, an
 ancestor linked, changed or owned by another user, passes the check, as no
 worker reaches the home, while the launches that hold it refuse on their
-own),
+own; or, additively since #5612 item 49, `home_unverified_acl`: that search
+finds no directory that denies the identity, because an access ACL may let
+it search one its mode bits close (`aclDenies`), or that ACL cannot be read,
+and the mask widened to that directory is not safe to lay, so the root bind
+lays the home's own mask through it; the check passes on that mask where
+the kernel enforces that ACL on every such directory, and refuses with this
+reason where one lies on a filesystem the server cannot verify enforces it
+(`rootBindAclPassage`,
+`packages/host-runtime/src/server/worker-private-homes.ts`)),
 `revocation` the `{ cause, at, kept }` of a definite revocation, or `null`, and
 `disconnect` the owner's disconnect kept in the Google home, `{ phase, cause,
 at }`, or `null`, as `brain google status` reports them
@@ -609,6 +617,31 @@ holds nothing connect writes, closes Google as `connection_marker_unreadable`
 (since #5612), for that home only, until it reads again or a connect completes;
 every call reads it again. Other principals never receive the field; it
 carries no token, secret or mail.
+
+<a id="no-google-owner-under-proxy-auth"></a>
+
+**No Google owner under `AUTH_MODE=proxy` (#5604).** The current Google owner
+is an owner login, or the ambient principal of a `tailscale` or `none` host
+(`googlePrincipalKind`, `packages/ui-server/src/google/authority.ts`). A
+proxy host has neither: each upstream user is its own account
+([account partition](#account-partition-key-additive-1014)), whatever name the
+proxy gives it, so none holds the owner's Google role, and the host has no
+owner identity to bind a Google connection to. Under `AUTH_MODE=proxy`, no
+route and no WebSocket frame grants an upstream user Google authority or
+reaches Google. Every owner route answers 403 (Settings' Google read and
+actions, the training confirmations, remembered approvals, session
+allowances, read grants, undo and [disconnect](#google-disconnect)). A route
+may answer 400 or 404 before its authority check, and none answers success:
+`GET /api/sessions/:id/google/gmail/messages/:message/body` checks its ids and
+the chat first, so it answers 400 for a malformed id, 403 for another
+account's chat, 404 for a message no Gmail result in the chat returned, and
+403 for the rest. `GET /api/status` carries no `google` field, and a chat's
+history (`GET /api/sessions/:id`, and a resume over the WebSocket) replays no
+Google read answer. The Google tools refuse every turn `policy_denied` /
+`not_owner` before any request, and an answer to a Google card is ignored,
+even in the upstream user's own turn. This release gives proxy mode no Google
+owner; a host that connects Google runs in `password`, `tailscale` or `none`
+mode.
 
 <a id="account-bound-safety-history-additive-3952"></a>
 
@@ -2114,7 +2147,9 @@ an approval's and a confirmation's since #5599.
 Since 0.46.0 (#5124), the owner disconnects the host's Google account through
 one server action in two steps (`createGoogleDisconnect`,
 `packages/ui-server/src/google/disconnect.ts`). Both routes require the
-current Google owner and return `Cache-Control: private, no-store`; missing
+current Google owner (a proxy host has none:
+[no Google owner under proxy auth](#no-google-owner-under-proxy-auth)) and
+return `Cache-Control: private, no-store`; missing
 authentication is 401, any other principal is 403, and a failure the host
 cannot place is a scoped 503 that asks for a new preview.
 
@@ -2151,7 +2186,17 @@ snapshot, the undo state it keeps and its `unknown` list),
 `google_session_allowances`, `google_send_locks`, and in the host's Google
 ledger `google_remembered_approvals` and `google_sent_digests`.
 `unreachable` is
-`provider_copies`, `backups`, `exports` and `note_history`.
+`provider_copies`, `backups`, `exports`, `note_history` and, additively
+since #5604, as the [hosting guide](../hosting/google.md#what-disconnect-cannot-reach)
+discloses them: `activity_records` (Activity's records of other tools, whose
+input a model may have written from mail), `gmail_write_receipts` (the Gmail
+write receipts in the governance log, with the message and draft ids they
+name), `turn_journals`, `offline_devices` (a device that holds a deleted
+chat's text until it reconnects) and `google_always_choices` (an **Always**
+approval choice saved on the Google account). Each is a stable value, and the
+list may grow: a client shows a value it has no words for as itself. A kept
+chat is listed in the answer's
+`chats.kept`, and a grant that may still stand at Google in `revocation`.
 
 Confirm names the chats the preview listed (`reviewed`) and those of them the
 owner keeps (`keep`). A `keep` entry not in `reviewed` is 400 `reason:

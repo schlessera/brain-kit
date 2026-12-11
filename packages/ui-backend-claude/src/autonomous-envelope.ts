@@ -34,6 +34,8 @@ export function claudeAutonomousEnvelope(
   profile: InferenceProfile,
   turnEnvironment: Readonly<Record<string, string | undefined>>,
   received?: Parameters<typeof startInferenceRelay>[0]["received"],
+  /** Each request the relay forwards or refuses: a refusal is the turn's evidence of one (#5612 item 50). */
+  observe?: Parameters<typeof startInferenceRelay>[0]["observe"],
 ): ClaudeAutonomousEnvelope {
   const value = (name: string): string | undefined => turnEnvironment[name]?.trim() || undefined;
   let credentials: Record<string, string>;
@@ -70,6 +72,7 @@ export function claudeAutonomousEnvelope(
     routes: ANTHROPIC_INFERENCE_ROUTES,
     credentials,
     received,
+    ...(observe ? { observe } : {}),
   });
   return {
     relay,

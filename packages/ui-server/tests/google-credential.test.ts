@@ -3697,6 +3697,19 @@ describe("google masks under a separate worker identity", () => {
         lowerUncredited: GoogleHomeCheck;
         restated: GoogleHomeCheck;
         restatedOverBrain: GoogleHomeCheck;
+        acl: {
+          laid: number;
+          mode: number;
+          directoryGroupIsShared: boolean;
+          credited: Boot;
+          uncredited: Boot;
+          planner: Record<
+            "credited" | "creditedVerified" | "uncredited" | "uncreditedVerified",
+            string[] | string
+          >;
+          restated: GoogleHomeCheck;
+          vault: { check: GoogleHomeCheck; planner: string[] | string };
+        };
       };
     };
     expect(uid, "NAMESPACE_ROOT_IS_THE_SERVER").toBe(0);
@@ -3788,6 +3801,69 @@ describe("google masks under a separate worker identity", () => {
       ok: false,
       reason: "home_unverified_barrier",
     });
+    // #5612 item 49: the brain and the home under one server-owned directory whose mode bits close it to the worker
+    // identity while its access ACL grants a named user search. The fixture laid that ACL, in a group not the shared one.
+    const { acl } = seen;
+    expect(
+      { laid: acl.laid, mode: acl.mode, shared: acl.directoryGroupIsShared },
+      "ACL_FIXTURE_LAID",
+    ).toEqual({ laid: 0, mode: 0o710, shared: false });
+    // The launcher's search finds no directory that denies the identity, and the widened mask would hold the brain:
+    // boot lays none, and the root bind lays the home's own mask instead.
+    expect(
+      acl.credited.unreachable && !acl.credited.masks.includes(acl.credited.home),
+      "ACL_HOME_LEFT_TO_THE_ROOT_BIND_AT_BOOT",
+    ).toBe(true);
+    expect(acl.planner.credited, "ACL_ROOT_BIND_LAYS_THE_HOMES_OWN_MASK").toEqual([
+      "--tmpfs",
+      acl.credited.home,
+      "--remount-ro",
+      acl.credited.home,
+    ]);
+    expect(acl.credited.separatePlan, "ACL_PLAN_STANDS").toMatchObject({ ok: true });
+    // Where the kernel enforces that ACL, the check passes on that mask: the identity passes the directory only as
+    // the ACL grants, and a verified uid it does not name finds a barrier there.
+    expect(acl.credited.check, "ACL_CREDITED_HOME_PASSES_ITS_CHECK").toEqual({
+      ok: true,
+      path: acl.credited.home,
+    });
+    expect(
+      acl.planner.creditedVerified,
+      "ACL_CREDITED_VERIFIED_UID_ROOT_BIND_NEEDS_NO_MASK",
+    ).toEqual([]);
+    // Where it does not, the mask is not known to be laid and a verified uid's root bind refuses: so does the check,
+    // with its own reason, never `home_unverified_barrier`, which says a directory denies the identity.
+    expect(
+      acl.planner.uncreditedVerified,
+      "ACL_UNCREDITED_VERIFIED_UID_ROOT_BIND_REFUSED_BY_THE_LAUNCHER",
+    ).toBe("refused: unverified_barrier");
+    expect(acl.uncredited.check, "ACL_UNCREDITED_HOME_REFUSES_ITS_CHECK").toEqual({
+      ok: false,
+      reason: "home_unverified_acl",
+      detail: expect.stringContaining("access ACL"),
+    });
+    expect(acl.restated, "ACL_NO_LONGER_CREDITED_REFUSES_THE_CHECK").toMatchObject({
+      ok: false,
+      reason: "home_unverified_acl",
+    });
+    expect(
+      !acl.restated.ok && acl.restated.detail,
+      "ACL_CHECK_NAMES_THE_SETTING_NEVER_A_PATH",
+    ).toMatch(/^BRAIN_UI_GOOGLE_HOME (?!.*\/opt\/)/);
+    // A directory below the ACL's that denies the identity on a filesystem not credited: the root bind refuses for it,
+    // whatever the ACL above opens, and the check refuses as before, `home_unverified_barrier`.
+    expect(
+      acl.vault.planner,
+      "ACL_ABOVE_AN_UNCREDITED_BARRIER_ROOT_BIND_REFUSED_BY_THE_LAUNCHER",
+    ).toBe("refused: unverified_barrier");
+    expect(acl.vault.check, "ACL_ABOVE_AN_UNCREDITED_BARRIER_REFUSES_THE_CHECK").toMatchObject({
+      ok: false,
+      reason: "home_unverified_barrier",
+    });
+    // Without a verified uid the root bind still lays the home's own mask there: the check is the stricter of the two.
+    expect(acl.planner.uncredited, "ACL_UNCREDITED_ROOT_BIND_LAYS_THE_HOMES_OWN_MASK").toEqual(
+      acl.planner.credited,
+    );
   }, 90_000);
 });
 

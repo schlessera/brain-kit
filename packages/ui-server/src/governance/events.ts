@@ -608,8 +608,10 @@ export const GOVERNANCE_EVENT_SCHEMAS = {
    * confirmation for the accounts the mark names (`live_confirmation`), could
    * not be read; additively since #5612 item 27, the extraction judge sent
    * nothing because the turn's history marks could not be read
-   * (`extraction_judge`). It names the chat and the error, never anything
-   * Google returned.
+   * (`extraction_judge`); additively since #5612 item 52, a host log record
+   * outside a turn's recorder (a resume's, or a follow-up's the backend refused
+   * once its turn ended) kept no failure text (`host_log`). It names the chat
+   * and the error, never anything Google returned.
    */
   google_mark_unreadable: kind(
     1,
@@ -621,6 +623,7 @@ export const GOVERNANCE_EVENT_SCHEMAS = {
         "live_history",
         "live_confirmation",
         "extraction_judge",
+        "host_log",
       ]),
       sessionId: z.string().min(1).max(2048),
       errorClass: z.string().min(1).max(64),

@@ -384,6 +384,7 @@ describe("TurnInferenceRelay", () => {
     });
     try {
       relay.start();
+      expect(relay.refusal, "RELAY_REFUSAL_ABSENT_BEFORE_ANY").toBeUndefined();
       const send = () =>
         new Promise<{ status: number; body: string }>((resolve, reject) => {
           const req = request(
@@ -413,7 +414,7 @@ describe("TurnInferenceRelay", () => {
       expect(relay.refusalReason).toBe("safety_changed");
       const adapter = new StreamAdapter(undefined, {
         subscriptionAuth: true,
-        hostRefusalReason: () => relay.refusalReason,
+        relayRefusal: () => relay.refusal,
       });
       adapter.adapt({
         type: "assistant",
@@ -438,7 +439,7 @@ describe("TurnInferenceRelay", () => {
       expect(await send()).toEqual(response);
       const delayed = new StreamAdapter(undefined, {
         subscriptionAuth: true,
-        hostRefusalReason: () => relay.refusalReason,
+        relayRefusal: () => relay.refusal,
       });
       delayed.adapt({
         type: "assistant",
@@ -505,8 +506,9 @@ describe("TurnInferenceRelay", () => {
     expect(JSON.stringify(logs), "UNSETTLED_REFUSAL_LOG_HOLDS_NO_RELAY_TEXT").not.toContain(
       "Inference network admission refused",
     );
-    // Distinct causes name none on the turn's failure.
+    // Distinct causes name none on the turn's failure, which is still the host's refusal (#5612 item 50).
     expect(relay.refusalReason, "UNSETTLED_DISTINCT_CAUSES_NAME_NONE").toBeUndefined();
+    expect(relay.refusal, "RELAY_REFUSAL_OBSERVED_NAMES_NO_CAUSE").toEqual({ reason: undefined });
   });
 
   function relayFor(env: Record<string, string | undefined> = {}) {
