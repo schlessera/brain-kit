@@ -14,6 +14,7 @@ import {
 } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { procedureCaller, type SqliteWriter } from "../db/write-worker.js";
 import { assertLive } from "../ws/chat-lifecycle.js";
+import { leaseLapsed } from "./host-lease.js";
 
 export const GOOGLE_READ_GRANT_LIMITS = Object.freeze({
   lifetimeMs: 24 * 60 * 60_000,
@@ -117,11 +118,15 @@ export function setup(db: Database) {
   return {
     /**
      * Runs as the host starts. Nothing in flight survives a restart, so a pending answer left now is a declined
-     * read's row whose delete failed (#5388): it is removed with the old grants.
+     * read's row whose delete failed (#5388): it is removed with the old grants. Another host's grants go only
+     * once its lease lapsed at `now`, or it never had one (#5604).
      */
-    clearOldEpochs(epoch: string): void {
+    clearOldEpochs(epoch: string, now: number = Date.now()): void {
       id.parse(epoch);
-      db.query("DELETE FROM google_read_grants WHERE host_epoch<>?").run(epoch);
+      z.number().int().nonnegative().parse(now);
+      db.query(
+        `DELETE FROM google_read_grants WHERE host_epoch<>? AND ${leaseLapsed("host_epoch")}`,
+      ).run(epoch, now);
       db.query("DELETE FROM google_read_answers WHERE selected=0").run();
     },
     /** Deletes every grant of the brain but `keep`: a void sent again keeps the grants written after it (#5450). */
@@ -358,7 +363,7 @@ export function createGoogleReadGrants(
     }
   };
   return {
-    clearOldEpochs: (epoch: string) => call("clearOldEpochs", epoch),
+    clearOldEpochs: (epoch: string, now?: number) => call("clearOldEpochs", epoch, now),
     /** Hides the brain's grants before the delete is sent, so they stay hidden when it fails. */
     invalidate: async (brainId: string) => {
       const mark: VoidMark = { after: new Set<string>(), retryFailed: false };

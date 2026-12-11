@@ -9,7 +9,12 @@ import {
   GoogleUnreadableApprovalCard,
   googleApprovalKeys,
 } from "@schlessera/brain-ui-kit";
-import { googleReadCardName, guardApprovalActivation } from "@schlessera/brain-ui-kit/internal";
+import {
+  googleNoteCardName,
+  googleReadCardName,
+  googleTrainingCardName,
+  guardApprovalActivation,
+} from "@schlessera/brain-ui-kit/internal";
 import { useRef, type KeyboardEvent } from "react";
 import type { ClientMessage, NetworkApprovalScope } from "@schlessera/brain-ui-sdk/protocol";
 import {
@@ -305,12 +310,16 @@ export function ApprovalCard(p: ApprovalCardProps) {
   }
   if (p.tool.approvalKind === "google") {
     // Brain's training warning (#5127): the transcript's card, Proceed or Don't send; no single-key answers.
+    // Focus can come back here after a refused press, so it is a group named as the card it holds (#5579).
     const training = GOOGLE_TRAINING_WARNING_SCHEMA.safeParse(p.tool.input);
     if (training.success)
       return (
         <div
+          ref={root}
           data-approval-card=""
           tabIndex={-1}
+          role="group"
+          aria-label={googleTrainingCardName(training.data.recipient)}
           className="flex flex-col gap-1 rounded-[14px] outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
         >
           <GoogleTrainingWarningCard
@@ -330,12 +339,16 @@ export function ApprovalCard(p: ApprovalCardProps) {
         </div>
       );
     // Brain's note card (#5126): the transcript's card, the write it shows included; Write it once or Don't write; no single-key answers.
+    // A group named as the card it holds, as the training warning's (#5579).
     const note = GOOGLE_NOTE_BODY_SCHEMA.safeParse(p.tool.input);
     if (note.success)
       return (
         <div
+          ref={root}
           data-approval-card=""
           tabIndex={-1}
+          role="group"
+          aria-label={googleNoteCardName(note.data.check)}
           className="flex flex-col gap-1 rounded-[14px] outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
         >
           <GoogleNoteBodyCard

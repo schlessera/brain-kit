@@ -2508,17 +2508,20 @@ restart, is deleted with its chat, and disconnect purges it but a kept chat's.
 the chat's read-item record names Gmail items (`GOOGLE_READ_ITEM_LIMITS`).
 A full record evicts nothing: a later result's prints it has no room for are
 not kept, and the chat is marked full (`record_full`) in the same
-transaction. The mark belongs to the result whose prints found no room: when
-that result is withheld after its commit, its take-back removes the mark with
-its rows, unless another delivered result found no room either.
+transaction. Each result whose prints found no room holds its own mark
+(#5612): when that result is withheld after its commit, its take-back removes
+exactly its mark with its rows, so the chat stays full while any result that
+found no room is delivered, and is not full once every such result was
+withheld. At most 32 results hold a mark each
+(`GOOGLE_NOTE_FULL_HOLDERS`); a later one marks the chat full for good.
 
 **Unknown coverage.** A chat marked as holding Google data whose record is
 missing, a record with a damaged row (no, empty or ragged windows, a key of
 the wrong shape), a chat that held Google results before the record began
 (marked by migration 110), and a chat whose record was full when a result
 came (#5612) have unknown coverage, never "no mail". Every cause a chat has
-is recorded on it for its life, but for a full mark whose only overflowing
-result was withheld, and logged once per cause. There every write that adds
+is recorded on it for its life, but for a full mark whose overflowing results
+were all withheld, and logged once per cause. There every write that adds
 40 or more words raises the card (`check: "unverified"`, with `record:
 "full"` whenever the record is full, beside any other cause, else
 `"incomplete"`), what the record holds is still checked, and voice, a turn no
@@ -2534,22 +2537,39 @@ every field a brain write persists, in-worker or on the application route
 (`write`, `edit`'s new text, `staged` files, `add`'s title, type, tags and
 content, `update`'s summary, status, relevance, tags, deadline, next review
 and appended text, and any other field it carries); every string in the input
-of a tool a module contributes to the brain's MCP server
-(`mcp__brain__<module>_<tool>`, additive, #5612), each under its path in the
-input, its values as one write and each object key on its own text (a key
-neither joins the values beside it nor parts them; the card shows a key of
-40 words or more), whatever the tool declares about itself, since a module's annotations
-are hints and never what a guard decides by
-([module tools](../decisions/module-mcp-tools.md)); and either backend's
-shell command. A copy is looked for across one write's texts in order
+of a tool a module contributes to the brain's MCP server (additive, #5612),
+each under its path in the input, its values as one write and each object key
+on its own text (a key neither joins the values beside it nor parts them; the
+card shows a key of 40 words or more), whatever the tool declares about
+itself, since a module's annotations are hints and never what a guard decides
+by ([module tools](../decisions/module-mcp-tools.md)); and either backend's
+shell command. A module tool is one Claude names
+`mcp__brain__<module>_<tool>`, always, or one the brain's own registry lists
+(`brain module list --json`, its `tools`), under whatever prefix a runtime
+gives it: bare, or after an MCP client's `mcp__<server>__` (#5612). The
+registry only adds names: a runtime keeps serving the tools its MCP server
+started with, so a listing that no longer names a module removed since never
+makes its tool an ordinary one. The host reads that registry at most once a
+turn, only for a call in a chat the rule checks by a tool not yet recognised,
+and keeps every name a read listed; a read that has not answered in 5 seconds
+is ended, its CLI process stopped, and the call is judged on the names already
+recognised. A copy is looked for
+across one write's texts in order
 (paths, then frontmatter with the title and summary last, then the body), so
 a mail split over its fields still counts. Bodies and writes are normalised
-alike: JSON escapes, every HTML character reference (named, decimal and hex,
-closed or not, doubly encoded) and tags and percent-encoding are decoded,
-compatibility forms folded (NFKC), invisible characters dropped, list syntax
-(numbered, lettered and roman markers, nested or bracketed, task boxes)
-dropped, letters lower-cased, and everything but letters, marks and digits
-splits words.
+alike: JSON escapes and braced unicode escapes (`\u{40}`), every HTML
+character reference (named, decimal and hex, closed or not, an unclosed
+numeric one before a letter as an HTML reader ends it, doubly encoded) and
+tags and percent-encoding are decoded, compatibility forms folded (NFKC),
+invisible characters dropped, list syntax (numbered, lettered and roman
+markers, nested or bracketed, task boxes) dropped, letters lower-cased, and
+everything but letters, marks and digits splits words. A body is kept under
+the window version its words were normalised by (`brain-note-window-v2` since
+#5612, which added the braced escape and the unclosed numeric reference
+before a letter); a chat's body kept under the first version is still read,
+and a write is compared with it both as the first version read it and as the
+current one does, each word it copies counted once whichever reading matched
+it.
 
 1. **Never in a note.** Raw message headers (two or more distinct transport
    or MIME header lines), Gmail's metadata fields (`labelIds`, `historyId`,
@@ -2588,10 +2608,13 @@ The thread is required; the display name, the date, the subject and the
 message are optional, in this order, and Gmail's web link
 (`https://mail.google.com/…`) may follow: a read result's message carries it
 as `view_url` when it holds no address (#5612). The display name holds no
-address and no double quote; a web link that holds an address is left out.
-Both are judged by the check that decides `view_url` (`holdsAddress`), in
-every encoding it reads, so a link a result carries passes and one it would
-leave out for an address is refused.
+address and no double quote, the subject holds no address (#5612), and a web
+link that holds an address is left out. An address is judged by the check
+that decides `view_url` (`holdsAddress`), in every encoding it reads, and the
+web link is held to all of `view_url`'s check (`isGmailWebLink`: Gmail's
+origin, URL characters only, so no quote or angle bracket, and well-formed
+escapes, #5612), so a link a result carries passes and one it would leave out
+is refused.
 The rule does not compare a source line's ids with the chat's results.
 
 ## Host-owned web tools (additive, 0.45.0, #3685)

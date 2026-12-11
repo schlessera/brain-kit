@@ -486,6 +486,32 @@ describe("disconnect purges G2's stores (#5128)", () => {
     "google_sent_digests",
   ];
 
+  test("google host: the serving host holds a live lease on its start id, and its clean close ends it (#5604)", async () => {
+    const h = await host();
+    const path = h.app.db.filename;
+    const leases = () => {
+      const read = new Database(path, { readonly: true });
+      try {
+        return read.query("SELECT host_epoch,expires_at FROM google_host_leases").all() as {
+          host_epoch: string;
+          expires_at: number;
+        }[];
+      } finally {
+        read.close();
+      }
+    };
+    const serving = leases();
+    expect(
+      serving.map((lease) => lease.expires_at > Date.now()),
+      "APP_HOLDS_LIVE_LEASE",
+    ).toEqual([true]);
+    await h.app.close();
+    expect(
+      leases().map((lease) => [lease.host_epoch, lease.expires_at <= Date.now()]),
+      "APP_CLOSE_ENDS_LEASE",
+    ).toEqual([[serving[0]!.host_epoch, true]]);
+  }, 60_000);
+
   test("google disconnect: no G2 store keeps a row of the disconnected account, the kept chat's included, and another account's rows survive", async () => {
     const h = await host();
     expect(h.inverses(), "BEFORE_INVERSES").toEqual([ODYSSEUS, PENELOPE]);
