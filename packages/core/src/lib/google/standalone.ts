@@ -204,13 +204,20 @@ export interface GoogleConnectInput {
   authUrl?: string;
   credentials?: string;
 }
-/** What `brain google disconnect` cannot reach. */
+/**
+ * What `brain google disconnect` cannot reach, in a stable order, each named as the host's disconnect names it where
+ * it has one (`GOOGLE_DISCONNECT_UNREACHABLE`, `packages/ui-server/src/google/disconnect.ts`): copies a local agent's
+ * model provider holds of what it read, backups, exports, notes' git history, what `brain google` printed or the
+ * owner saved, and, additively since #5604, an Always choice saved on the Google account, which applies to a local
+ * agent's writes as to the host's.
+ */
 const GOOGLE_STANDALONE_UNREACHABLE = [
   "provider_copies",
   "backups",
   "exports",
   "note_history",
   "command_output",
+  "google_always_choices",
 ] as const;
 /** `brain google disconnect`'s data (#5124). */
 export interface GoogleDisconnectData {
@@ -577,6 +584,12 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
       },
     });
   const session = tokenSession(() => available());
+  /**
+   * Every token session an inspection opened in this process (#5604): a disconnect forgets them with the service's own
+   * session, so none keeps a token or a refresh in flight after it. No `brain google` command holds both today (status
+   * `--catalog` and disconnect are separate processes); a caller that keeps one service for both, as a test does, does.
+   */
+  const inspections = new Set<ReturnType<typeof tokenSession>>();
   return {
     /**
      * The reversible writes (#4213): `gmail.modify` and a draft create, card-less
@@ -965,7 +978,7 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
     /**
      * Status's answer, and a token session for the connection that answer judged available (#5604): every token is
      * loaded through `inspect` again, and a reconnect since is `connection_changed`. An unavailable answer hands out
-     * no token.
+     * no token. A disconnect through this service forgets the session, as it forgets its own.
      */
     async inspection() {
       const { data, record } = await inspect();
@@ -973,6 +986,7 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
       const tokens = tokenSession(async () =>
         judged === null ? { ok: false, reason: data.reason ?? "token_missing" } : available(judged),
       );
+      inspections.add(tokens);
       return {
         status: { ok: true, operation: "status", data },
         ...(options.fetch ? { fetch: options.fetch } : {}),
@@ -1187,8 +1201,10 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
             },
           ]
         : [];
-      // Nothing the account gave stays in this process: the session's tokens and the reader's decrypted record.
+      // Nothing the account gave stays in this process: the session's tokens, every inspection's (#5604), and the
+      // reader's decrypted record.
       session.forget();
+      for (const tokens of inspections) tokens.forget();
       reader.forget();
       // A disconnect that could not be kept in the home is not done: a later command would not know of it.
       const local =

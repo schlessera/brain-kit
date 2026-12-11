@@ -2,6 +2,13 @@ import type { CSSProperties } from "react";
 
 import { color } from "../tokens.js";
 import { googleOperationWords } from "./GoogleJournalCalls.js";
+import { When, type GmailDate } from "./shared.js";
+
+/**
+ * Why host start set a change aside (#5604): the record of the write, or of an
+ * undo of it, could not be read, so it was kept as stored.
+ */
+export type GoogleUnknownSetAsideReason = "write_record_unreadable" | "undo_record_unreadable";
 
 /**
  * A Gmail change whose outcome is unknown (#4217, #5577), as the host lists
@@ -21,6 +28,11 @@ export interface GoogleUnknownChange {
   draftIds: readonly string[];
   /** A new draft Gmail may hold without having named it to Brain. */
   unnamedDraft: boolean;
+  /**
+   * Present only when host start set the change aside, its record unreadable
+   * and kept as stored (#5604): why, and when, as the host formatted it.
+   */
+  setAside?: { reason: GoogleUnknownSetAsideReason; at: GmailDate };
 }
 
 export interface GoogleUnknownChangesProps {
@@ -36,6 +48,11 @@ export const googleUnknownCount = (change: GoogleUnknownChange) =>
 const counted = (n: number, one: string, many: string) =>
   `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
 const LINE: CSSProperties = { display: "block", color: color.inkMute };
+/** Whose record host start could not read. */
+const SET_ASIDE_RECORD: Record<GoogleUnknownSetAsideReason, string> = {
+  write_record_unreadable: "this change's record",
+  undo_record_unreadable: "the record of this change's undo",
+};
 const IDS: CSSProperties = {
   display: "flex",
   flexWrap: "wrap",
@@ -49,9 +66,10 @@ const IDS: CSSProperties = {
 /**
  * The journal's list of Gmail changes that may have happened (#4217): every
  * change whose outcome is unknown, with the messages and drafts it may have
- * touched and their count, so the owner can check them in Gmail. Nothing in
- * it offers Undo. Renders nothing when there are none. Inherits the
- * surrounding journal's type, as the reversible calls do.
+ * touched and their count, so the owner can check them in Gmail. A change
+ * host start set aside also says why and when (#5604). Nothing in it offers
+ * Undo. Renders nothing when there are none. Inherits the surrounding
+ * journal's type, as the reversible calls do.
  */
 export function GoogleUnknownChanges({ changes, headingLevel = 3 }: GoogleUnknownChangesProps) {
   if (changes.length === 0) return null;
@@ -113,6 +131,12 @@ export function GoogleUnknownChanges({ changes, headingLevel = 3 }: GoogleUnknow
               {change.expired ? (
                 <span style={LINE} data-google-unknown-expired="">
                   Kept past its seven days as the record of what may have changed.
+                </span>
+              ) : null}
+              {change.setAside ? (
+                <span style={LINE} data-google-unknown-set-aside={change.setAside.reason}>
+                  Brain could not read {SET_ASIDE_RECORD[change.setAside.reason]} when it restarted,
+                  and set it aside on <When date={change.setAside.at} />.
                 </span>
               ) : null}
             </li>

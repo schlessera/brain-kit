@@ -4,7 +4,9 @@
  * desktop column, paper and dark. Undo owns the Undo control beside a row and
  * the row it leaves undone; Refused owns the host's explanation under a row;
  * States owns every reason's muted line; Unknown owns the list of changes
- * that may have happened, its ids wrapping in mono. Receipt owns the Google
+ * that may have happened, its ids wrapping in mono; UnknownSetAside owns the
+ * line saying why and when host start set a change aside (#5604), wrapping
+ * at 320px. Receipt owns the Google
  * outward receipt's Undo beside the reversible list in one scope, and the
  * receipt it leaves undone; ReceiptRunning owns the receipt's Undoing… with
  * the reversible Undo held; ReceiptRefused owns the host's explanation under
@@ -58,6 +60,7 @@ const BASELINES = [
   [stories.RefusedNarrow, "google-journal-undo-refused-phone", 320],
   [stories.StatesNarrow, "google-journal-undo-states-phone", 320],
   [stories.UnknownNarrow, "google-journal-unknown-phone", 320],
+  [stories.UnknownSetAsideNarrow, "google-journal-unknown-set-aside-phone", 320],
   [stories.ReceiptNarrow, "google-journal-undo-receipt-phone", 320],
   [stories.Receipt, "google-journal-undo-receipt-desktop", 680],
   [stories.ReceiptRunningNarrow, "google-journal-undo-receipt-running-phone", 320],
@@ -104,6 +107,8 @@ describe("review captures", () => {
       "UndoNarrow",
       "Unknown",
       "UnknownNarrow",
+      "UnknownSetAside",
+      "UnknownSetAsideNarrow",
       "Unverified",
       "UnverifiedNarrow",
     ]);

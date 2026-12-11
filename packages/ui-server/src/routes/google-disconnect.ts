@@ -2,7 +2,12 @@
  * The owner's Google disconnect (#5124): `GET /api/google/disconnect` previews
  * it, `POST /api/google/disconnect` runs it with the chats the owner reviewed
  * and keeps (`createGoogleDisconnect`, `../google/disconnect.ts`). The Google
- * owner only, as for every Google route; `private, no-store`.
+ * owner only. In the route, before that check, each refuses only a caller
+ * who is not signed in (401), and the POST a body that is not JSON (415,
+ * `requireJson`); the POST's body is read after it. Not every Google route
+ * checks its owner first: the Gmail body route validates its ids before it
+ * checks the chat's owner (`createGoogleDetailRoutes`, `./google-details.ts`).
+ * Every answer from the owner check on is `private, no-store`.
  */
 import { Hono, type Context } from "hono";
 import type { AppEnv } from "../app-env.js";
