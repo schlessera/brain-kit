@@ -914,8 +914,11 @@ in the [CI and merge reference](../../.agents/skills/work-issue/references/ci-an
   Changed-mode queues prepare one tree by default; `--private-tree` selects
   ordinary private builds for comparison. The default budgets four CPUs and
   two GiB per worker while reserving 30% RAM (eight on the measured host),
-  with `--import-graph-workers=N` as the override. It builds one clean
-  snapshot, then mounts an overlay view for each worker with a private upper/work directory
+  with `--import-graph-workers=N` as the override. It builds one snapshot,
+  first copying this checkout's build outputs into it; a package is reused
+  only while its recorded build fingerprint matches the snapshot's own inputs,
+  and compiles otherwise (#5808). Hosted unit partitions start that checkout
+  build beside their setup. It then mounts an overlay view for each worker with a private upper/work directory
   and Git index. The lower tree is read-only. Each view still owns its write
   lease, nonce, output generation and maintenance ledger; explicit nested
   builds revoke its copied authority. A local Unix socket lets the live
@@ -974,7 +977,9 @@ in the [CI and merge reference](../../.agents/skills/work-issue/references/ci-an
 - Keep drafts cheap and batch intermediate pushes. After cheap gates, run
   independent proof categories concurrently; the categories that run built
   packages share the run's one workspace build
-  ([shared-ci-build.md](../decisions/shared-ci-build.md)). Preserve per-browser file bounds;
+  ([shared-ci-build.md](../decisions/shared-ci-build.md)), which a pull
+  request starts after its plan and every other event with the run
+  ([early-ci-build.md](../decisions/early-ci-build.md)). Preserve per-browser file bounds;
   measure queue/elapsed time and cancellation/repeated work before adding
   shards. Different PRs never share cancellation groups. Metadata edits do not
   launch heavy proof, and every main SHA retains independent evidence.
@@ -1045,10 +1050,11 @@ download (`workspace-build`) and the receipts and diagnostics upload
 `scripts/checks/check-ci-workflows.ts`). An action is a composite of `bash` steps that
 interpolate nothing and reviewed action pins (`actionProblems`,
 `scripts/checks/check-ci-workflows.ts`). Its changes are proof-system changes.
-`heavy-feedback.yml` holds ci.yml's own `build` and category jobs, except that
-each checks out the requested head and plans it against the admitted PR base;
-a change to one of those jobs edits both files, and `bun run lint` refuses any
-other difference (`feedbackJob`, `scripts/checks/check-ci-workflows.ts`).
+`heavy-feedback.yml` holds ci.yml's own `build` and category jobs as a pull
+request runs them, except that each checks out the requested head and plans it
+against the admitted PR base; it has no copy of ci.yml's early build. A change
+to one of those jobs edits both files, and `bun run lint` refuses any other
+difference (`feedbackJob`, `scripts/checks/check-ci-workflows.ts`).
 
 Preserve cheap gates, complete affected hosted proof, focused local receipts,
 action/runtime versions, pinned offline browser image and diagnostic
@@ -1091,7 +1097,11 @@ Environment setup via `scripts/ci-runtime-setup.sh` has its own 12-minute
 step limit in `unit`, `runtime`, `runtime_host` and `determinism`. Proof has a separate
 allowance: 30 minutes for unit, 15 for `runtime` and 45 for `runtime_host`.
 The job caps are 45, 30 and 60 minutes respectively, including three minutes
-for the remaining steps. A step limit is a watchdog: it is raised when green
+for the remaining steps. `runtime_host` is a matrix of one job per native
+proof (`RUNTIME_HOST_PROOFS`, `scripts/proof-shards.ts`): each job runs its own
+setup, traces and one proof under these limits, names that proof with
+`--shard=N/3`, and refuses any other part
+([ruling](../decisions/hosted-proof-topology.md)). A step limit is a watchdog: it is raised when green
 runs come near it ([#4242](../decisions/ci-utility.md#a-job-step-limit-is-a-watchdog-too)). The [timeout basis](../decisions/ci-utility.md#separate-environment-setup-and-proof-budgets)
 records the slow-mirror observations and margin. Each job always reports setup
 and proof outcomes separately in its summary: setup failure/cancellation is an
@@ -1100,8 +1110,9 @@ after successful setup belongs to the proof phase. Both leave the job and
 selected aggregate nonpassing. Browser/layout do not call this setup script
 and retain their existing pinned-container proof budgets.
 
-The unit tier runs in up to eight partitions on a ready confirmation and on
-draft heavy feedback, and in up to four on main pushes and exhaustive runs.
+The unit tier runs in up to eight partitions on a ready confirmation, on
+draft heavy feedback, on main pushes and on exhaustive runs
+([ruling](../decisions/hosted-proof-topology.md)).
 A selected inventory with fewer files than the cap gets one partition per
 file. `UNIT_PARTITIONS` in `scripts/proof-shards.ts` is the only place the
 counts are written: the planner publishes the partition numbers, the `unit`

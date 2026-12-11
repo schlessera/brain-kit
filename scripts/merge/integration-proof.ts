@@ -9,14 +9,20 @@ import {
   DETERMINISM_PARTITIONS,
   MAX_UNIT_PARTITIONS,
   PROOF_SHARDS,
+  runtimeHostParts,
   shardNumbers,
   unitPartitionLimit,
 } from "../proof-shards";
 import { coveredCategories } from "../checks/check-receipt";
 import type { Category } from "../red-main/red-main";
 
+/**
+ * `.github/workflows/ci.yml`'s build for every event but a pull request (#5808): its job id and its
+ * check name. A confirmation is a pull request, so it lists this job skipped.
+ */
+export const EARLY_BUILD = { job: "build_early", name: "build (early)" } as const;
 /** Non-proof jobs in `.github/workflows/ci.yml` that `verifyIntegrationProof` accounts for directly (#5371). */
-export const HANDLED_WORKFLOW_JOBS = ["changeset", "build", "proof"] as const;
+export const HANDLED_WORKFLOW_JOBS = ["changeset", "build", EARLY_BUILD.job, "proof"] as const;
 /** Proof categories whose selection runs `.github/workflows/ci.yml`'s shared `build` job (#5257, #5371). */
 export const BUILD_CONSUMERS = [
   "pack",
@@ -35,7 +41,7 @@ const PLANNED_MATRICES = {
   },
 } as const;
 /**
- * The most jobs one run can list: metadata, the shared build, the aggregate and
+ * The most jobs one run can list: metadata, both build jobs, the aggregate and
  * every proof job at its widest matrix. The inventory is bounded by this rather
  * than by a literal, so a new matrix or a wider one cannot make a complete run
  * look malformed (#4163, #5371).
@@ -47,11 +53,13 @@ export const MAX_RUN_JOBS =
       jobs +
       (name === "unit"
         ? MAX_UNIT_PARTITIONS
-        : name in PLANNED_MATRICES
-          ? PLANNED_MATRICES[name as keyof typeof PLANNED_MATRICES].max
-          : name in PROOF_SHARDS
-            ? PROOF_SHARDS[name as keyof typeof PROOF_SHARDS]
-            : 1),
+        : name === "runtime_host"
+          ? runtimeHostParts().length
+          : name in PLANNED_MATRICES
+            ? PLANNED_MATRICES[name as keyof typeof PLANNED_MATRICES].max
+            : name in PROOF_SHARDS
+              ? PROOF_SHARDS[name as keyof typeof PROOF_SHARDS]
+              : 1),
     0,
   );
 
@@ -150,10 +158,12 @@ function inventoryDiagnostic(inventory: any, run: any, head: string): string {
     typeof value === "string" && choices.includes(value) ? value : "unrecognized";
   const names = [
     ...HANDLED_WORKFLOW_JOBS,
+    EARLY_BUILD.name,
     ...PROOF_JOBS,
     ...["browser", "layout"].flatMap((name) =>
       shardNumbers(name as "browser" | "layout").map((shard) => `${name} (${shard})`),
     ),
+    ...runtimeHostParts().map((part) => `runtime_host (${part})`),
     ...Array.from({ length: MAX_UNIT_PARTITIONS }, (_, index) => `unit (${index + 1})`),
     ...Object.entries(PLANNED_MATRICES).flatMap(([name, matrix]) =>
       Array.from({ length: matrix.max }, (_, index) => `${name} (${index + 1})`),
@@ -313,12 +323,16 @@ export async function verifyIntegrationProof(
   const expected = [
     "changeset:success",
     `build:${buildSelected ? "success" : "skipped"}`,
+    `${EARLY_BUILD.name}:skipped`,
     "proof:success",
   ];
   for (const name of PROOF_JOBS) {
     const fresh = selected.selections[name] === "true";
     if (fresh && (name === "browser" || name === "layout"))
       expected.push(...shardNumbers(name).map((shard) => `${name} (${shard}):success`));
+    // One job per native proof (#5808): every part must have run, as its own job.
+    else if (fresh && name === "runtime_host")
+      expected.push(...runtimeHostParts().map((part) => `${name} (${part}):success`));
     else if (fresh && name === "unit") {
       const shards: unknown = JSON.parse(selected.unitShards ?? "null");
       // Only a ready confirmation reaches the merge path, so its cap bounds the planned set (#4108).

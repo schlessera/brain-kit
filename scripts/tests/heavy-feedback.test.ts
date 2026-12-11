@@ -288,6 +288,57 @@ test("the feedback aggregate requires its own cadence and every selected categor
   ).toEqual(["admission did not plan a feedback-heavy selection"]);
 });
 
+test("feedback runs ci.yml's proof topology: a runtime_host or layout job of the former shape is refused (#5808)", () => {
+  const ci = readFileSync(join(ROOT, ".github/workflows/ci.yml"), "utf8");
+  const text = readFileSync(join(ROOT, ".github/workflows/heavy-feedback.yml"), "utf8");
+  expect(heavyFeedbackWorkflowProblems(text, ci)).toEqual([]);
+  const workflow = Bun.YAML.parse(text) as any;
+  expect(workflow.jobs.runtime_host.strategy, "ONE_JOB_PER_NATIVE_PROOF").toEqual({
+    "fail-fast": false,
+    matrix: { shard: [1, 2, 3] },
+  });
+  expect(workflow.jobs.layout.strategy.matrix.shard, "FOUR_LAYOUT_SHARDS").toEqual([1, 2, 3, 4]);
+  const mirror = (name: string) =>
+    `heavy-feedback.yml: ${name}: must be ci.yml's ${name} job, checking out the requested head and planning it against the admitted PR base; edit both files`;
+  for (const [label, from, to, name] of [
+    [
+      "NO_RUNTIME_HOST_MATRIX",
+      "(#5808).\n    strategy:\n      fail-fast: false\n      matrix:\n        shard: [1, 2, 3]\n",
+      "(#5808).\n",
+      "runtime_host",
+    ],
+    [
+      "ALL_NATIVE_PROOFS_IN_ONE_JOB",
+      "run: bun scripts/ci-proof.ts runtime_host --shard=${{ matrix.shard }}/3\n",
+      "run: bun scripts/ci-proof.ts runtime_host\n",
+      "runtime_host",
+    ],
+    [
+      "SHARED_NATIVE_ARTIFACT",
+      "name: runtime-host-proof-${{ matrix.shard }}\n",
+      "name: runtime-host-proof\n",
+      "runtime_host",
+    ],
+    [
+      "THREE_LAYOUT_SHARDS",
+      "        shard: [1, 2, 3, 4]\n",
+      "        shard: [1, 2, 3]\n",
+      "layout",
+    ],
+    [
+      "THREE_LAYOUT_DIVISOR",
+      "layout --shard=${{ matrix.shard }}/4",
+      "layout --shard=${{ matrix.shard }}/3",
+      "layout",
+    ],
+  ] as const) {
+    expect(text.split(from), `ONE_SITE: ${label}`).toHaveLength(2);
+    expect(heavyFeedbackWorkflowProblems(text.replace(from, to), ci), label).toContain(
+      mirror(name),
+    );
+  }
+});
+
 test("the workflow is ci.yml's category jobs with per-PR cancellation and an aggregate never named proof", () => {
   const ci = readFileSync(join(ROOT, ".github/workflows/ci.yml"), "utf8");
   const text = readFileSync(join(ROOT, ".github/workflows/heavy-feedback.yml"), "utf8");
@@ -374,7 +425,7 @@ test("the workflow is ci.yml's category jobs with per-PR cancellation and an agg
     ],
     [
       "DRIFTED_LIMIT",
-      text.replace("timeout-minutes: 45", "timeout-minutes: 44"),
+      text.replace("timeout-minutes: 50", "timeout-minutes: 49"),
       "unit: must be ci.yml's unit job",
     ],
     [
@@ -406,10 +457,55 @@ test("the workflow is ci.yml's category jobs with per-PR cancellation and an agg
   expect(
     heavyFeedbackWorkflowProblems(
       text,
-      ci.replace("timeout-minutes: 45", "timeout-minutes: 44"),
+      ci.replace("timeout-minutes: 50", "timeout-minutes: 49"),
     ).join("\n"),
     "CI_EDIT_ALONE",
   ).toContain("unit: must be ci.yml's unit job");
+});
+
+test("feedback runs ci.yml's build as a pull request does: after its admitted plan, with no early build (#5808)", () => {
+  const ci = readFileSync(join(ROOT, ".github/workflows/ci.yml"), "utf8");
+  const text = readFileSync(join(ROOT, ".github/workflows/heavy-feedback.yml"), "utf8");
+  expect(heavyFeedbackWorkflowProblems(text, ci)).toEqual([]);
+  const workflow = Bun.YAML.parse(text) as any,
+    source = Bun.YAML.parse(ci) as any;
+  expect(source.jobs.build_early, "CI_STARTS_OTHER_EVENTS_EARLY").toBeDefined();
+  expect(workflow.jobs.build_early, "NO_BUILD_BEFORE_ADMISSION").toBeUndefined();
+  expect(workflow.jobs.build.needs, "BUILD_AFTER_THE_ADMITTED_PLAN").toBe("changeset");
+  for (const name of ["pack", "browser", "layout", "endurance", "browser_determinism"])
+    expect(workflow.jobs[name].needs, `FEEDBACK_BUILD_ONLY:${name}`).toEqual([
+      "changeset",
+      "build",
+    ]);
+  const early = ci.slice(ci.indexOf("  build_early:\n"), ci.indexOf("  pack:\n"));
+  for (const [label, mutated, problem] of [
+    // A copy would check out and build the requested head before admission could refuse it.
+    [
+      "EARLY_BUILD_COPIED",
+      text.replace("  pack:\n", `${early}  pack:\n`),
+      "build_early: feedback builds after its admitted plan, as a pull request does",
+    ],
+    [
+      "CONSUMER_NEEDS_AN_EARLY_BUILD",
+      text.replace(
+        "  pack:\n    needs: [changeset, build]\n",
+        "  pack:\n    needs: [changeset, build, build_early]\n",
+      ),
+      "pack: must be ci.yml's pack job",
+    ],
+    // ci.yml's build copied verbatim never runs on a dispatch, so feedback would build nothing.
+    [
+      "PULL_REQUEST_ONLY_BUILD",
+      text.replace(
+        "    if: ${{ !cancelled() && needs.changeset.result == 'success' && (",
+        "    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changeset.result == 'success' && (",
+      ),
+      "build: must be ci.yml's build job",
+    ],
+  ] as const) {
+    expect(mutated, `MUTATION_APPLIED:${label}`).not.toBe(text);
+    expect(heavyFeedbackWorkflowProblems(mutated, ci).join("\n"), label).toContain(problem);
+  }
 });
 
 test("the merge gate refuses a PR whose only heavy evidence is a draft heavy feedback run", async () => {

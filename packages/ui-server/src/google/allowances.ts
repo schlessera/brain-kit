@@ -9,6 +9,7 @@ import {
 } from "@schlessera/brain-common/internal/google-operations";
 import { procedureCaller, type SqliteWriter } from "../db/write-worker.js";
 import { assertLive } from "../ws/chat-lifecycle.js";
+import { leaseLapsed } from "./host-lease.js";
 
 const id = z.string().min(1).max(2048);
 const contextSchema = z.strictObject({
@@ -78,9 +79,13 @@ export function setup(db: Database) {
     );
   };
   return {
-    clearOldEpochs: (epoch: string): void => {
+    /** Host start: another host's allowances go only once its lease lapsed at `now`, or it never had one (#5604). */
+    clearOldEpochs: (epoch: string, now: number = Date.now()): void => {
       id.parse(epoch);
-      db.query("DELETE FROM google_session_allowances WHERE host_epoch<>?").run(epoch);
+      z.number().int().nonnegative().parse(now);
+      db.query(
+        `DELETE FROM google_session_allowances WHERE host_epoch<>? AND ${leaseLapsed("host_epoch")}`,
+      ).run(epoch, now);
     },
     reconcile: (c: GoogleAllowanceContext): void => db.transaction(() => reconcile(c)).immediate(),
     grant: (
@@ -183,7 +188,7 @@ export function createGoogleAllowances(db: Database, writer?: SqliteWriter) {
         withdrawnCards.delete(cardId);
       };
     },
-    clearOldEpochs: (epoch: string) => call("clearOldEpochs", epoch),
+    clearOldEpochs: (epoch: string, now?: number) => call("clearOldEpochs", epoch, now),
     reconcile: (c: GoogleAllowanceContext) => call("reconcile", c),
     grant: (
       c: GoogleAllowanceContext,

@@ -27,7 +27,8 @@ import {
   unknownChoiceLabelled,
   unknownChoiceLongLabel,
 } from "../../fixtures/google-read-approvals.js";
-import { GoogleReadApprovalCard } from "../../src/google/GoogleReadApprovalCard.js";
+import { GoogleReadApprovalCard, WITHHELD_NOTE } from "../../src/google/GoogleReadApprovalCard.js";
+import { accent } from "../../src/tokens.js";
 import { drawnText } from "../../tests/_drawn-text.js";
 import { stage } from "../_stage.js";
 import { card, containment, desktop, holdsTogether, narrow, widthOf } from "./_gmail.js";
@@ -484,6 +485,78 @@ export const AnsweredOpen = meta.story({
   },
 });
 export const AnsweredOpenNarrow = AnsweredOpen.extend({ ...narrow });
+
+/**
+ * The owner chose Allow once here, and the request that carried it was
+ * stopped before it reached Google (#5604 item 9): the line says "Withheld"
+ * in red where it would say the choice, as an answered item's line does.
+ */
+export const AnsweredWithheld = meta.story({
+  args: {
+    request: messageLong,
+    answer: { choice: "ALLOW_ONCE" },
+    withheld: { reason: "recipient_restricted" },
+  },
+  ...desktop,
+  play: async ({ canvasElement, parameters }) => {
+    await holdsTogether(canvasElement, widthOf(parameters), { controls: 1 });
+    const line = canvasElement.querySelector<HTMLElement>("[data-google-answered-line]")!;
+    await expect(line.textContent, "CARD_WITHHELD_LINE").toBe(
+      "Withheld · Read thread · Read the thread The loom, again · Penelope · 12 Jul",
+    );
+    const text = line.querySelector<HTMLElement>("[data-google-answered-text]")!;
+    const outcome = line.querySelector<HTMLElement>("[data-google-answer-outcome]")!;
+    // Drawn apart from an allowed line, not by its words alone: the outcome takes the red ink.
+    await expect(outcome.style.color, "CARD_WITHHELD_OUTCOME_INK").toBe(accent.red.ink);
+    await expect(getComputedStyle(outcome).color, "CARD_WITHHELD_OUTCOME_DRAWN_APART").not.toBe(
+      getComputedStyle(text).color,
+    );
+    // The outcome leads the line, so the ellipsis never reaches it.
+    const box = text.getBoundingClientRect(),
+      word = outcome.getBoundingClientRect();
+    await expect(
+      [word.left >= box.left - 0.5, word.right <= box.right + 0.5],
+      "CARD_WITHHELD_OUTCOME_SHOWN",
+    ).toEqual([true, true]);
+    await expect(text.getBoundingClientRect().height, "CARD_WITHHELD_ONE_LINE").toBeLessThan(
+      1.5 * parseFloat(getComputedStyle(text).lineHeight),
+    );
+  },
+});
+export const AnsweredWithheldNarrow = AnsweredWithheld.extend({ ...narrow });
+
+/** Opened: what the owner chose, that Google never received it, and the host's cause. */
+export const AnsweredWithheldOpen = meta.story({
+  args: {
+    request: threadRead,
+    answer: { choice: "ALLOW_ONCE", forSession: true },
+    withheld: { reason: "recipient_restricted" },
+  },
+  ...desktop,
+  play: async ({ canvas, canvasElement, parameters, userEvent }) => {
+    const line = canvas.getByRole("button", { name: /^Withheld · Read thread/ });
+    await userEvent.click(line);
+    await expect(line, "CARD_WITHHELD_OPENS").toHaveAttribute("aria-expanded", "true");
+    await expect(
+      canvasElement.querySelector("[data-google-answer]")!.textContent,
+      "CARD_WITHHELD_KEEPS_CHOICE",
+    ).toBe("You chose: Allow for this session");
+    await expect(
+      canvasElement.querySelector("[data-google-answer-withheld-note]")!.textContent,
+      "CARD_WITHHELD_NOTE",
+    ).toBe(WITHHELD_NOTE);
+    await expect(
+      canvasElement.querySelector("[data-google-answer-withheld]")!.textContent,
+      "CARD_WITHHELD_CAUSE",
+    ).toBe("recipient_restricted");
+    await expect(
+      canvasElement.querySelector("[data-google-choices]"),
+      "CARD_WITHHELD_NO_CHOICES",
+    ).toBeNull();
+    await holdsTogether(canvasElement, widthOf(parameters), { controls: 2 });
+  },
+});
+export const AnsweredWithheldOpenNarrow = AnsweredWithheldOpen.extend({ ...narrow });
 
 /** Settled without an answer from this screen: answered on another, or closed by the host. No choice is named. */
 export const ClosedElsewhere = meta.story({
