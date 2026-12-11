@@ -18,10 +18,14 @@
  * answered as if it were never recorded.
  */
 import type { Database } from "bun:sqlite";
+import type { Logger } from "@opentelemetry/api-logs";
 import type { ActivityQuery, ActivityQueryResult } from "@schlessera/brain-ui-sdk/server";
 
 import { isUsablePrincipal, resolvePrincipal, type Principal } from "../db/principals.js";
-import { queryRoadblockReport } from "../governance/roadblock-report.js";
+import {
+  queryRoadblockReport,
+  roadblockEpisodesVisibleTo,
+} from "../governance/roadblock-report.js";
 import {
   runPrincipalOf,
   visiblePrincipals,
@@ -73,12 +77,17 @@ export function callerActivityViewer(
 /** A run nobody started: whoever sees it is the host's owner (#5933). */
 const HOST_MATERIAL: RunPrincipal = { principalId: null, kind: null };
 
+/**
+ * `log`: the host log, where a roadblock episode whose run cannot be placed or admitted is recorded once per call
+ * (`roadblockEpisodesVisibleTo`, #5946).
+ */
 export function runActivityQuery(
   db: Database,
   store: AwaitableActivityStore,
   query: ActivityQuery,
   viewer: ActivityViewer,
   notifier?: ActivityNotifier,
+  log?: Logger,
 ): ActivityQueryResult {
   const limit = Math.min(Math.max(query.limit ?? 20, 1), 100);
   const hoursBack = Math.min(Math.max(query.hoursBack ?? 24, 1), 24 * 90);
@@ -94,8 +103,11 @@ export function runActivityQuery(
   switch (query.scope) {
     case "roadblocks":
       // Each episode is its turn's run's; one no turn names is host material.
-      return queryRoadblockReport(db, query, Date.now(), (turnId) =>
-        turnId === null ? viewer.sees(HOST_MATERIAL) : sees(turnId),
+      return queryRoadblockReport(
+        db,
+        query,
+        Date.now(),
+        roadblockEpisodesVisibleTo(viewer, store, log),
       );
     case "running": {
       return {

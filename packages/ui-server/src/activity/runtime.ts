@@ -370,7 +370,7 @@ export function createActivityRuntime(
       },
     },
     query: (query, caller) =>
-      runActivityQuery(db, store, query, callerActivityViewer(db, caller), notifier),
+      runActivityQuery(db, store, query, callerActivityViewer(db, caller), notifier, log),
     governance: (input) =>
       governanceWrites.record(input).then(
         () => {},

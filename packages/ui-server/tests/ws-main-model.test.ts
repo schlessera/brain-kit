@@ -11,7 +11,7 @@ import { makeFakeBackend } from "./helpers/fake-backend.js";
 import { createStaticBackendRegistry } from "../src/agent/backend.js";
 import { testServerConfig } from "./helpers/test-config.js";
 import { createWsHandlers } from "../src/ws/connection.js";
-import { createPrincipal } from "../src/db/principals.js";
+import { resolveAmbientPrincipal } from "../src/db/principals.js";
 import type { WSContext } from "../src/ws/clients.js";
 import { queryGovernanceEvents } from "../src/governance/events.js";
 import { until as waitFor } from "../../../tests/helpers/until";
@@ -120,8 +120,10 @@ for (const cancel of [false, true])
       registry: createStaticBackendRegistry([backend], backend.id),
     });
     try {
+      // The replay export below is read over HTTP as the no-auth principal, which sees only its own account's
+      // chats (#5946), so the chat is started as that principal too.
       const principal = seedServingDb(app.db, (seeding) =>
-        createPrincipal(seeding, { authMethod: "password", label: "Odysseus", ttlSeconds: 60 }),
+        resolveAmbientPrincipal(seeding, "none", "No authentication", "No authentication"),
       );
       const sent: string[] = [],
         ws = { send: (text: string) => sent.push(text), close() {}, readyState: 1 } as WSContext;

@@ -685,7 +685,10 @@ lifecycle exactly as a run nobody recorded (`{ error: "unknown run <id>" }`).
 `rollups` names `lastDigestAt`, and `inbox` lists intents, only for the host's
 owner; anyone else gets no `lastDigestAt` and `intents: []`. `roadblocks` folds
 only the episodes of turns the caller may read, and an episode no turn names is
-host material. A turn whose principal is unknown, revoked or expired reads
+host material. An episode whose run placement cannot be read is left out, and
+the host log records it once per call as a WARN naming the failed check and the
+failure's class, instead of failing the call (#5946).
+A turn whose principal is unknown, revoked or expired reads
 nothing, answered as an empty record. No result changes shape.
 The `roadblocks` scope reads retained governance episodes rather than prunable
 Activity details. Optional `hoursBack` is an integer from 1 to 2160 (default

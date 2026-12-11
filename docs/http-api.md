@@ -105,8 +105,8 @@ client code has a gap. Source owners are listed after the table.
 | DELETE | `/api/files/untrusted` | I | Clear a present or retained mark (owner only) | React Files toolbar and `Marked untrusted` list (#2673); paired UI transport. Its authority rules are specified below. |
 | GET | `/api/files/untrusted/list` | I | List the marks this principal may see | React `Marked untrusted` list (#2673); paired UI transport. Its disclosure rules are specified below. |
 | GET | `/api/geo/coastline` | S | Read attributed map geometry for a bounding box | Independent map clients; preserve show_block map HTTP promise and graceful geometry degradation. |
-| GET | `/api/governance/roadblocks` | I | Retained roadblock rankings for the paired activity bridge | #1672; authenticated and local-only. The additive `query_activity` scope is the supported agent contract. |
-| GET | `/api/governance/events` | S | Read the governance events kept with session history | Independent diagnostics and the roadblock report; additive #1651 ([contract](integration-contract/http.md#governance-events-additive-1651)). Versioned per kind; never renders to the user. |
+| GET | `/api/governance/roadblocks` | I | Retained roadblock rankings for the paired activity bridge | #1672; authenticated and local-only. The additive `query_activity` scope is the supported agent contract. Counts only the episodes of turns the caller's account may read, and host material for the host's owner (#5946, [contract](integration-contract/http.md#governance-reads-and-a-turns-apify-spend-answer-only-the-callers-account-additive-5946)). |
+| GET | `/api/governance/events` | S | Read the governance events kept with session history | Independent diagnostics and the roadblock report; additive #1651 ([contract](integration-contract/http.md#governance-events-additive-1651)). Versioned per kind; never renders to the user. Additively (#5946, [contract](integration-contract/http.md#governance-reads-and-a-turns-apify-spend-answer-only-the-callers-account-additive-5946)), each event reaches its chat's account and one of no chat the host's owner, chosen before `limit`; another account's `?session=` answers as an unknown id. |
 | GET | `/api/graph/clusters` | I | Read clustered presentation graph | React graph views; no independent HTTP guarantee. Existing CLI/MCP and direct-SQL promises remain separately binding. |
 | GET | `/api/graph/discovery` | I | Read root-based discovery subgraph | React graph views; no independent HTTP guarantee. Existing CLI/MCP and direct-SQL promises remain separately binding. |
 | GET | `/api/graph/maintenance` | I | Read graph maintenance findings | React graph views; no independent HTTP guarantee. Existing CLI/MCP and direct-SQL promises remain separately binding. |
@@ -246,7 +246,7 @@ client code has a gap. Source owners are listed after the table.
 | GET | `/api/vpn-check` | I | Probe authenticated reachability and name the account partition | React ConnectionGate probe; mode-independent {vpn:true} is UI transport, not a VPN assertion for integrations. Additive `accountKey` names the device-local account partition ([contract](integration-contract/http.md#account-partition-key-additive-1014)). |
 | GET | `/api/web-search` | I | Read backend web-search settings | Pi settings UI; backend-specific config editor rather than a query API. |
 | PUT | `/api/web-search` | I | Update provider routing/keys and invalidate cache | Pi settings UI; backend-specific config editor rather than a query API. |
-| GET | `/api/apify` | I | Read Apify provider state, policy and spend | Additively #3580: `actor_approvals: [{ actor_id, actor, approved_at }]` lists remembered Actor approvals, timestamp in Unix milliseconds.  Settings UI (#3159, #3163); live human owners only. Reports `disabled`, `authentication_required`, `configured` or `unavailable`; never a token. Contacts Apify only while the policy enables it. Additively since #3163 also `policy` (the effective `apify` block, each grant's `active`/`expired`/`other_account` status, the policy hash an edit names as its base) and `spend` (`ledger` `absent`/`read`/`unavailable`, today's account-wide and brain ledger scopes, and unsettled runs, never as $0). `?session=&turn=` adds that turn's scope; `?refresh=1` re-verifies the token and settles open runs first. |
+| GET | `/api/apify` | I | Read Apify provider state, policy and spend | Additively #3580: `actor_approvals: [{ actor_id, actor, approved_at }]` lists remembered Actor approvals, timestamp in Unix milliseconds.  Settings UI (#3159, #3163); live human owners only. Reports `disabled`, `authentication_required`, `configured` or `unavailable`; never a token. Contacts Apify only while the policy enables it. Additively since #3163 also `policy` (the effective `apify` block, each grant's `active`/`expired`/`other_account` status, the policy hash an edit names as its base) and `spend` (`ledger` `absent`/`read`/`unavailable`, today's account-wide and brain ledger scopes, and unsettled runs, never as $0). `?session=&turn=` adds that turn's scope; another account's chat reads as an unknown session's, with nothing spent (#5946, [contract](integration-contract/http.md#governance-reads-and-a-turns-apify-spend-answer-only-the-callers-account-additive-5946)). Without it, `spend.unresolved` lists only the runs of chats the caller may act on, chosen before its cap of 50; the day, brain and coverage figures still count every run (#5951). `?refresh=1` re-verifies the token and settles open runs first. |
 | POST | `/api/apify/actors/revoke` | I | Revoke one remembered Actor approval | Live human owners only. Strict `{ actor_id }`, immutable alphanumeric id. Returns `{ revoked: true }`; idempotent, scoped to brain, principal and bound account. |
 | POST | `/api/apify/account` | I | Confirm the token's changed Apify account | Settings UI (#3159); live human owners only. Starts a new authority generation; accepts no token. |
 | POST | `/api/apify/policy` | I | Propose one Apify setting through the policy-change review | Settings UI (#3163); live human owners only. `{ change, base_hash }` names exactly one of `enabled`, `discovery`, `actors` or `remove_grant` and the policy version it changes. Returns `{ turn_id, request_id, review }` with a pending `PolicyChangeReview` of the complete proposed `governance.md`; writes nothing. 409 when the policy changed since it was read; 422 when the file cannot be rewritten exactly. |
@@ -2014,7 +2014,9 @@ See [the wire shapes and error codes](integration-contract/package-api.md#human-
 ## Local roadblock report (internal, #1672)
 
 **GET /api/governance/roadblocks** is authenticated, read-only and `no-store`.
-Every authenticated principal has the same read access as session history.
+It counts only the episodes the caller's own `query_activity` counts (#5946): an
+episode is its turn's run's, and reaches that run's account; one no turn names,
+or whose turn no record places, is host material, for the host's owner only.
 Its optional `hoursBack`, `limit` and `remedy` parameters and JSON result match the
 [`query_activity` roadblocks scope](integration-contract/mcp.md#chat-ui-in-process-tools-mcp__brain-ui__).
 The endpoint rejects duplicate, empty, fractional or out-of-range parameters
@@ -2065,6 +2067,15 @@ are returned) and `limit` (1–500, default 100). The answer is 200
 `nextAfter` is the last event's `id` when the page is full, so more may follow,
 and `null` otherwise. A malformed parameter is 400 `{ error }`; a storage
 failure is 500 `{ error }`.
+
+Each caller reads only its account's events (additive, #5946): an event of a
+chat reaches the principals that may act on that chat (`mayActOnSession`, the
+rule every session route asks), and an event with `sessionId: null` is host
+material, for the host's owner only. Both are chosen before `limit`, so a full
+page holds `limit` events the caller may read and `nextAfter` pages over those
+alone. `session` naming another account's chat answers exactly as an unknown
+id: 200 `{ events: [], nextAfter: null }`
+([contract](integration-contract/http.md#governance-reads-and-a-turns-apify-spend-answer-only-the-callers-account-additive-5946)).
 
 Each event is `{ id, sessionId, turnId, at, kind, schemaVersion, actor, model,
 profile, payload }`:

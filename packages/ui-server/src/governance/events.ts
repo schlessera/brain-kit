@@ -1040,7 +1040,19 @@ export interface GovernanceEventQuery {
   /** Exclusive cursor: only events with a larger id. */
   after?: number;
   limit: number;
+  /**
+   * Whether the reader may read an event of chat `sessionId`, or of no chat when it is null (#5946). Without it every
+   * event is read. With it, events are chosen before the limit: a page holds `limit` events the reader may read
+   * whenever that many follow `after`, so a short page is still the end.
+   */
+  visible?: (sessionId: string | null) => boolean;
 }
+
+/**
+ * The fewest rows one read of a filtered page takes. A reader who may read few of the stored events reads on past the
+ * others in batches this size or the page's, whichever is larger, rather than one row at a time.
+ */
+const VISIBLE_SCAN_BATCH = 100;
 
 interface Row {
   id: number;
@@ -1055,13 +1067,18 @@ interface Row {
   payload: string;
 }
 
-/** Events in id order, filtered by every given field. */
+/**
+ * Events in id order, filtered by every given field and, with `visible`, by who reads them (#5946). A filtered page
+ * is read as a keyset scan: each batch of rows after the last one read is complete before `visible` is asked of it,
+ * and the scan stops once the page is full or the rows run out. Its cost is the rows it passes over: a reader who may
+ * read most events reads about one page, and one who may read few reads every row after `after`.
+ */
 export function queryGovernanceEvents(
   db: Database,
   query: GovernanceEventQuery,
 ): GovernanceEvent[] {
   const where: string[] = ["id > ?"];
-  const params: Array<string | number> = [query.after ?? 0];
+  const params: Array<string | number> = [];
   if (query.sessionId !== undefined) {
     where.push("session_id = ?");
     params.push(query.sessionId);
@@ -1074,11 +1091,29 @@ export function queryGovernanceEvents(
     where.push(`kind IN (${query.kinds.map(() => "?").join(", ")})`);
     params.push(...query.kinds);
   }
-  params.push(query.limit);
-  const rows = db
-    .query(`SELECT id, session_id, turn_id, at, kind, schema_version, actor, model, profile, payload
-    FROM governance_events WHERE ${where.join(" AND ")} ORDER BY id LIMIT ?`)
-    .all(...params) as Row[];
+  const read = (after: number, limit: number) =>
+    db
+      .query(`SELECT id, session_id, turn_id, at, kind, schema_version, actor, model, profile, payload
+      FROM governance_events WHERE ${where.join(" AND ")} ORDER BY id LIMIT ?`)
+      .all(after, ...params, limit) as Row[];
+  const { visible } = query;
+  let rows: Row[];
+  if (!visible) rows = read(query.after ?? 0, query.limit);
+  else {
+    rows = [];
+    const batch = Math.max(query.limit, VISIBLE_SCAN_BATCH);
+    let after = query.after ?? 0;
+    scan: for (;;) {
+      const batchRows = read(after, batch);
+      for (const row of batchRows) {
+        if (!visible(row.session_id)) continue;
+        rows.push(row);
+        if (rows.length === query.limit) break scan;
+      }
+      if (batchRows.length < batch) break;
+      after = batchRows.at(-1)!.id;
+    }
+  }
   return rows.map((row) => ({
     id: row.id,
     sessionId: row.session_id,
