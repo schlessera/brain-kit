@@ -5,9 +5,9 @@ import type { createGoogleStateWrites } from "./state-writes.js";
 /** How often a running host prunes expired inverses (plan §7, "pruned hourly"; #5128). */
 const GOOGLE_INVERSE_PRUNE_INTERVAL_MS = 60 * 60 * 1000;
 
-/** The host log's line for an interrupted write whose record was unreadable (#5592). */
-const unreadableSettlement = (id: string) =>
-  `Google writes: interrupted Gmail write ${id} has an unreadable record; it was settled unknown with its record kept as stored.`;
+/** The host log's line for an interrupted write (#5592), or undo (#5599 item 37), whose record was unreadable. */
+const unreadableSettlement = (id: string, undo: boolean) =>
+  `Google writes: interrupted Gmail ${undo ? "undo" : "write"} ${id} has an unreadable record; it was settled unknown with its record kept as stored.`;
 
 /** Failed startup cleanup restricts only Google writes. Mechanical recovery is
  * retried with capped backoff; the owner's host log retains each cause. It
@@ -19,8 +19,9 @@ const unreadableSettlement = (id: string) =>
  * the cleanup and the settlement take only the rows whose host's lease has
  * lapsed or is absent (`leaseLapsed`, `packages/ui-server/src/google/host-lease.ts`).
  * The host log gets one line with the count settled, when there is one, and
- * one line with the id of each write whose record was unreadable, settled as
- * stored (#5592); the row keeps why and when (#5604).
+ * one line with the id of each write, or undo, whose record was unreadable,
+ * settled as stored, naming which it was (#5592, #5599); the row keeps why and
+ * when (#5604).
  *
  * The lease is renewed every 30 seconds (`GOOGLE_HOST_LEASE_RENEW_MS`) and
  * expired by `close`. A failed renewal restricts nothing on this host: a lease
@@ -72,7 +73,9 @@ export async function initializeGoogleWrites(
       }
       await clearOldAllowances();
       await state.clearSendLocksAtHostStart(now());
-      const { settled, unreadable } = await state.settleInterruptedInversesAtHostStart(now());
+      const { settled, unreadable, unreadableUndos } =
+        await state.settleInterruptedInversesAtHostStart(now());
+      const undos = new Set(unreadableUndos);
       if (settled > 0) {
         try {
           report(
@@ -82,9 +85,9 @@ export async function initializeGoogleWrites(
           /* Logging cannot stop boot/recovery. */
         }
       }
-      for (const id of unreadable) {
+      for (const [place, id] of unreadable.entries()) {
         try {
-          report(unreadableSettlement(id));
+          report(unreadableSettlement(id, undos.has(place)));
         } catch {
           /* Logging cannot stop boot/recovery. */
         }

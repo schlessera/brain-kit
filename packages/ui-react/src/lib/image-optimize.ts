@@ -1,10 +1,8 @@
 /**
  * Client-side image optimization, used only for the "share optimized" action.
  *
- * Nothing in this file runs unless the reader asks for it. A generated image is
- * stored and displayed at full quality — the server's 10 MB cap is the only
- * hard limit — and this exists so that sending one through a messaging app is a
- * separate, deliberate choice rather than a silent downgrade of the original.
+ * Optimization runs when the reader asks for it. The viewer previews the
+ * original image up to 25 MiB. Sharing an optimized copy is a separate choice.
  *
  * JPEG, not WebP: the destination is an OS share sheet, and some messaging apps
  * treat a WebP as a sticker rather than a photo. Alpha is composited onto white

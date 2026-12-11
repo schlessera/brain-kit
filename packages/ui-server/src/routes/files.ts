@@ -1,8 +1,9 @@
 import type { Logger } from "@opentelemetry/api-logs";
-import { realpath, stat } from "node:fs/promises";
+import { closeSync, fstatSync } from "node:fs";
+import { stat } from "node:fs/promises";
+import { posix } from "node:path";
 import { Hono, type Context } from "hono";
 import type { Database } from "bun:sqlite";
-import { FILE_SIZE_CAP_BYTES } from "@schlessera/brain-ui-sdk/protocol";
 import type { AppEnv } from "../app-env.js";
 import { readJsonBody } from "../middleware/body-limit.js";
 import { isHumanOwner, type Principal } from "../db/principals.js";
@@ -18,9 +19,11 @@ import {
   safeResolve,
   listDirectory,
   readFileContent,
+  readDescriptor,
+  readDescriptorBytes,
   resolveAncestors,
   resolveForRaw,
-  classifyKind,
+  readHtmlPreview,
   buildWikilinkMap,
   NotFoundError,
   PathEscapeError,
@@ -56,7 +59,7 @@ const HTML_REQUEST = /\.html?$/i;
 function errorResponse(
   err: unknown,
   log?: Logger,
-): { body: { error: string; size?: number }; status: 400 | 404 | 413 | 500 } {
+): { body: { error: string; size?: number; mtime?: number }; status: 400 | 404 | 413 | 500 } {
   if (err instanceof PathEscapeError) {
     return { body: { error: "invalid_path" }, status: 400 };
   }
@@ -64,7 +67,7 @@ function errorResponse(
     return { body: { error: "not_found" }, status: 404 };
   }
   if (err instanceof TooLargeError) {
-    return { body: { error: "file_too_large", size: err.size }, status: 413 };
+    return { body: { error: "file_too_large", size: err.size, mtime: err.mtime }, status: 413 };
   }
   log?.emit({
     severityText: "ERROR",
@@ -101,65 +104,169 @@ function byteRange(
   return end < start ? null : { start, end };
 }
 
+const RAW_CHUNK_BYTES = 64 * 1024;
+const RAW_BUFFER_LIMIT_BYTES = 10 * 1024 * 1024;
+
+/** The stream owns the anchored descriptor until EOF, a read failure or cancellation. */
+function streamDescriptor(fd: number, start: number, length: number, log?: Logger) {
+  let position = start;
+  const end = start + length;
+  let pending: Promise<number> | undefined;
+  let cancelled = false;
+
+  return new ReadableStream<Uint8Array<ArrayBuffer>>(
+    {
+      async pull(controller) {
+        const bytes = new Uint8Array(Math.min(end - position, RAW_CHUNK_BYTES));
+        pending = readDescriptor(fd, bytes, 0, position);
+        try {
+          const count = await pending;
+          if (cancelled) return;
+          if (count === 0) throw new Error("file changed while streaming");
+          position += count;
+          controller.enqueue(bytes.subarray(0, count));
+          if (position === end) {
+            closeSync(fd);
+            controller.close();
+          }
+        } catch (error) {
+          if (cancelled) return;
+          closeSync(fd);
+          log?.emit({
+            severityText: "ERROR",
+            body: "raw file stream failed",
+            attributes: { error: error instanceof Error ? error.message : String(error) },
+          });
+          controller.error(error);
+        } finally {
+          pending = undefined;
+        }
+      },
+      async cancel() {
+        cancelled = true;
+        // The read owns the descriptor until its callback runs.
+        await pending?.catch(() => {});
+        closeSync(fd);
+      },
+    },
+    { highWaterMark: 0 },
+  );
+}
+
 /**
- * The answer to a `Range` request, or null to serve the whole file.
- *
- * The body is read into memory (at most FILE_SIZE_CAP_BYTES) rather than
- * handed over as a sliced Bun.file. A header set after `next()` makes Hono
- * rebuild the response around its `body`. On Bun 1.3.14 the body of a sliced
- * Bun.file then runs past the slice to the end of the file, and a stream body
- * loses its Content-Length. Bytes keep both.
- *
- * A read that comes back short means the file changed after it was measured.
- * It is measured again and the range answered once more at its new size. A
- * file still changing after that gets the bytes that were read, with its
- * total marked unknown (RFC 9110 §14.4).
+ * Hono's header middleware rebuilds the Response from its body. Restore the
+ * native slice after middleware so Bun doesn't lose its bounds or reapply an
+ * ignored Range. Reproduced on Bun 1.4.2 as well as the older slice issue.
  */
-async function rangeResponse(
+const nativeFileBodies = new WeakMap<Request, Blob>();
+
+export function finishRawFileResponse(request: Request, response: Response): Response {
+  const file = nativeFileBodies.get(request);
+  if (!file) return response;
+  nativeFileBodies.delete(request);
+  return response.ok ? new Response(file, response) : response;
+}
+
+type RawFile = Awaited<ReturnType<typeof resolveForRaw>>;
+
+function attachmentDisposition(path: string): string {
+  const filename = encodeURIComponent(posix.basename(path)).replace(
+    /['()*]/g,
+    (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+  return `attachment; filename*=UTF-8''${filename}`;
+}
+
+/**
+ * Snapshot an agent-writable file within the buffer limit. Read and verify
+ * ranges within that limit before sending headers, with one remeasurement
+ * after a short read. Larger agent-writable transfers stream from the fd.
+ */
+async function rawFileResponse(
+  request: Request,
   rel: string,
-  abs: string,
-  snapshot: Uint8Array<ArrayBuffer> | undefined,
-  header: string | undefined,
-  size: number,
+  file: RawFile,
   headers: Record<string, string>,
-): Promise<Response | null> {
-  let known = size;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const range = byteRange(header, known);
-    if (range === null) return null;
-    if (range === "unsatisfiable") {
-      return new Response(null, {
-        status: 416,
-        headers: { ...headers, "Content-Range": `bytes */${known}` },
-      });
+  log?: Logger,
+): Promise<Response> {
+  const { abs, fd } = file;
+  let size = file.size;
+  let handedOff = false;
+  try {
+    if (request.method === "HEAD") {
+      return new Response(null, { headers: { ...headers, "Content-Length": String(size) } });
     }
-    const bytes = snapshot
-      ? snapshot.slice(range.start, range.end + 1)
-      : await Bun.file(abs)
-          .slice(range.start, range.end + 1)
-          .bytes();
-    const whole = bytes.length === range.end - range.start + 1;
-    if (whole || (attempt === 1 && bytes.length > 0)) {
-      return new Response(bytes, {
-        status: 206,
+    const snapshot =
+      fd !== undefined && size <= RAW_BUFFER_LIMIT_BYTES
+        ? await readDescriptorBytes(fd, 0, size)
+        : undefined;
+    size = snapshot?.length ?? size;
+    const requested = request.headers.get("Range");
+    const rangeHeader = request.headers.has("If-Range") ? undefined : (requested ?? undefined);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const range = byteRange(rangeHeader, size);
+      if (range === "unsatisfiable") break;
+      const start = range?.start ?? 0;
+      const length = range ? range.end - start + 1 : size;
+      let body: BodyInit;
+      let total: number | "*" = size;
+      let sent = length;
+      if (snapshot) {
+        body = snapshot.subarray(start, start + length);
+      } else if (length === 0) {
+        body = new Uint8Array();
+      } else if (length <= RAW_BUFFER_LIMIT_BYTES && (range || requested !== null)) {
+        // A file that grows before transmission can look like a whole native
+        // file body to Bun, which then applies the original ignored Range.
+        const bytes =
+          fd === undefined
+            ? await Bun.file(abs)
+                .slice(start, start + length)
+                .bytes()
+            : await readDescriptorBytes(fd, start, length);
+        if (range && bytes.length < length) {
+          if (attempt === 0) {
+            size = fd === undefined ? (await stat(abs)).size : fstatSync(fd).size;
+            continue;
+          }
+          if (bytes.length === 0) break;
+          total = "*";
+        }
+        body = bytes;
+        sent = bytes.length;
+      } else if (fd !== undefined) {
+        body = streamDescriptor(fd, start, length, log);
+        handedOff = true;
+      } else {
+        const blob = Bun.file(abs);
+        if (requested === null) body = blob;
+        else {
+          // A slice ending one past the observed size opts out of Bun's
+          // automatic whole-file Range handling. Bun clamps the body to EOF.
+          const slice = range ? blob.slice(start, start + length) : blob.slice(0, size + 1);
+          nativeFileBodies.set(request, slice);
+          body = slice;
+        }
+      }
+      return new Response(body, {
+        status: range ? 206 : 200,
         headers: {
           ...headers,
-          "Content-Range": `bytes ${range.start}-${range.start + bytes.length - 1}/${whole ? known : "*"}`,
-          "Content-Length": String(bytes.length),
+          "Content-Length": String(sent),
+          ...(range ? { "Content-Range": `bytes ${start}-${start + sent - 1}/${total}` } : {}),
         },
       });
     }
-    try {
-      known = (await stat(abs)).size;
-    } catch {
-      throw new NotFoundError(rel);
-    }
-    if (known > FILE_SIZE_CAP_BYTES) throw new TooLargeError(known);
+    return new Response(null, {
+      status: 416,
+      headers: { ...headers, "Content-Range": `bytes */${size}` },
+    });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") throw new NotFoundError(rel);
+    throw error;
+  } finally {
+    if (fd !== undefined && !handedOff) closeSync(fd);
   }
-  return new Response(null, {
-    status: 416,
-    headers: { ...headers, "Content-Range": `bytes */${known}` },
-  });
 }
 
 /**
@@ -227,50 +334,23 @@ export function createFilesRoutes(deps: FilesRouteDeps): Hono<AppEnv> {
       const raw = c.req.query("raw") === "1";
       try {
         if (raw) {
-          const { abs, mime, size, bytes: snapshot } = await resolveForRaw(path, brainRoot);
-          const headers = {
-            "Content-Type": mime,
-            "Content-Disposition": "inline",
-            "Accept-Ranges": "bytes",
-            "X-Content-Type-Options": "nosniff",
-            "Content-Security-Policy":
-              "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; frame-ancestors 'none'",
-            "Cache-Control": "private, max-age=0, must-revalidate",
-          };
-          // Range applies to GET alone (RFC 9110 §14.2). An If-Range can never
-          // match here, because this route sends no validator, and a Range
-          // behind a failed If-Range is ignored (§13.1.5).
-          if (c.req.method === "GET" && c.req.header("If-Range") === undefined) {
-            const partial = await rangeResponse(
-              path,
-              abs,
-              snapshot,
-              c.req.header("Range"),
-              size,
-              headers,
-            );
-            if (partial) return partial;
-          }
-          // A file in an agent-writable area arrives as a snapshot, never reopened by path (#1626).
-          const file = snapshot ? new Blob([snapshot]) : Bun.file(abs);
-          // Bun.serve can apply the original Range again to a native file body,
-          // even after this route chose 200 for an unmatched If-Range or HEAD.
-          // Materialize only ignored-range GET responses; the size cap still
-          // bounds the read. HEAD reads no body, and ordinary full-file GET
-          // keeps its native body. A shortened file names the bytes actually read.
-          const body =
-            c.req.method === "HEAD"
-              ? null
-              : c.req.header("Range") === undefined
-                ? file
-                : await file.slice(0, size).bytes();
-          return new Response(body, {
-            status: 200,
-            headers: {
-              ...headers,
-              "Content-Length": String(body instanceof Uint8Array ? body.byteLength : size),
+          const file = await resolveForRaw(path, brainRoot);
+          return await rawFileResponse(
+            c.req.raw,
+            path,
+            file,
+            {
+              "Content-Type": file.mime,
+              "Content-Disposition":
+                c.req.query("download") === "1" ? attachmentDisposition(path) : "inline",
+              "Accept-Ranges": "bytes",
+              "X-Content-Type-Options": "nosniff",
+              "Content-Security-Policy":
+                "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; frame-ancestors 'none'",
+              "Cache-Control": "private, max-age=0, must-revalidate",
             },
-          });
+            log,
+          );
         }
         const result = await readFileContent(path, brainRoot);
         return c.json({ path, ...result });
@@ -280,24 +360,20 @@ export function createFilesRoutes(deps: FilesRouteDeps): Hono<AppEnv> {
       }
     })
 
-    // The interactive preview (#1084): the same path, auth and size rules as
-    // `?raw=1`, restricted to HTML, served under HTML_PREVIEW_CSP. The app's
+    // The interactive preview (#1084) serves bounded HTML under HTML_PREVIEW_CSP. The app's
     // frame middleware gives this response alone X-Frame-Options: SAMEORIGIN.
     .get("/files/html", async (c) => {
       const path = c.req.query("path");
       if (!path) return c.json({ error: "missing_path" }, 400);
       if (!HTML_REQUEST.test(path)) return c.json({ error: "not_html" }, 400);
       try {
-        const { abs, size, kind, bytes: snapshot } = await resolveForRaw(path, brainRoot);
-        // A symlink named .html may resolve to a file that is not. A snapshot
-        // (#1626) was classified by its resolved path already.
-        if ((snapshot ? kind : classifyKind(await realpath(abs))) !== "html")
-          return c.json({ error: "not_html" }, 400);
-        return new Response(snapshot ?? Bun.file(abs), {
+        const preview = await readHtmlPreview(path, brainRoot, c.req.method === "HEAD");
+        if (!preview) return c.json({ error: "not_html" }, 400);
+        return new Response(preview.bytes, {
           status: 200,
           headers: {
             "Content-Type": "text/html; charset=utf-8",
-            "Content-Length": String(size),
+            "Content-Length": String(preview.size),
             "X-Content-Type-Options": "nosniff",
             "Content-Security-Policy": HTML_PREVIEW_CSP,
             // A self-navigation the ruling accepts must not also carry the path.

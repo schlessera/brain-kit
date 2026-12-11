@@ -323,6 +323,7 @@ test("google modify inverse records each changed message in call order, settles 
   expect(await state.settleInterruptedInversesAtHostStart(), "MODIFY_SETTLED_COUNT").toEqual({
     settled: 3,
     unreadable: [],
+    unreadableUndos: [],
   });
   expect(rows(), "MODIFY_SETTLED_AT_HOST_START").toEqual([
     ["draft", "unknown", inverse.inverse],
@@ -345,6 +346,7 @@ test("google modify inverse records each changed message in call order, settles 
   expect(await state.settleInterruptedInversesAtHostStart(), "MODIFY_SETTLE_IDEMPOTENT").toEqual({
     settled: 0,
     unreadable: [],
+    unreadableUndos: [],
   });
   await expectRejection(
     state.recordInverseChange("ithaca", "interrupted", "swine"),
@@ -635,6 +637,11 @@ test("host start keeps why and when it set an unreadable row aside beside the ro
       .all();
   const settled = await state.settleInterruptedInversesAtHostStart(T);
   expect([...settled.unreadable].sort(), "SET_ASIDE_ROWS_NAMED").toEqual(["claimless", "corrupt"]);
+  // The host log names each as what it was: an interrupted undo, or a write (#5599 item 37).
+  expect(
+    settled.unreadableUndos.map((place) => settled.unreadable[place]),
+    "SET_ASIDE_UNDOS_NAMED",
+  ).toEqual(["claimless"]);
   const stored = [
     {
       inverse_id: "claimless",
@@ -655,7 +662,7 @@ test("host start keeps why and when it set an unreadable row aside beside the ro
   expect(
     await state.settleInterruptedInversesAtHostStart(T + DAY),
     "SET_ASIDE_LATER_START_SKIPS",
-  ).toEqual({ settled: 0, unreadable: [] });
+  ).toEqual({ settled: 0, unreadable: [], unreadableUndos: [] });
   expect(causes(), "SET_ASIDE_CAUSE_KEPT").toEqual(stored);
 });
 
