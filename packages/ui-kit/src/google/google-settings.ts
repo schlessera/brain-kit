@@ -400,6 +400,11 @@ const UNREACHABLE_WORDS: Record<string, string> = {
   backups: "Backups of this host",
   exports: "Exports you made",
   note_history: "Notes in your brain's git history",
+  activity_records: "Other tools' calls listed in Activity",
+  gmail_write_receipts: "Gmail write receipts in the governance log",
+  turn_journals: "Turn journals",
+  offline_devices: "Chats on devices that were offline",
+  google_always_choices: "Always choices saved on your Google account",
 };
 
 export const unreachableWords = (place: string): string => UNREACHABLE_WORDS[place] ?? place;

@@ -13,6 +13,7 @@ import type { Database } from "bun:sqlite";
 import { z } from "zod";
 import { GOOGLE_TRAINING_LIMITS } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { procedureCaller, type SqliteWriter } from "../db/write-worker.js";
+import { raiseWriterFence, type GovernanceWriterGeneration } from "../governance/writer-fence.js";
 import {
   assertLive,
   unfinishedChatRetirements,
@@ -132,15 +133,23 @@ export function setup(db: Database) {
     },
     /**
      * Empties one store but the kept chats' own rows, and an account-scoped one of the disconnected account's rows
-     * (every row when that account is unknown); answers how many rows it should have removed remain.
+     * (every row when that account is unknown); answers how many rows it should have removed remain. `fence`, for the
+     * audit store: the host's audit writer and the epoch its purge began in (#5604 review F1), raised before the
+     * deletion, so a `google_call` line of an earlier generation is refused from here on, wherever it still is.
      */
-    purge(store: GoogleHostStore, keep: string[], disconnected: string | null = null): number {
+    purge(
+      store: GoogleHostStore,
+      keep: string[],
+      disconnected: string | null = null,
+      fence: GovernanceWriterGeneration | null = null,
+    ): number {
       z.enum(GOOGLE_HOST_STORES).parse(store);
       ids.parse(keep);
       account.nullable().parse(disconnected);
       const { table, clause, args } = scoped(store, keep, disconnected);
       return db
         .transaction(() => {
+          if (fence && store === "google_call_events") raiseWriterFence(db, fence);
           db.query(`DELETE FROM ${table} WHERE ${clause}`).run(...args);
           return (
             db.query(`SELECT COUNT(*) AS n FROM ${table} WHERE ${clause}`).get(...args) as {
@@ -257,8 +266,12 @@ export function createGoogleDisconnectStore(db: Database, writer?: SqliteWriter)
       call("mark", sessionId, accountAddress, at),
     started: (operationId: string, sessionId: string) =>
       call("started", operationId, sessionId, Date.now()),
-    purge: (store: GoogleHostStore, keep: string[], disconnected: string | null = null) =>
-      call("purge", store, keep, disconnected),
+    purge: (
+      store: GoogleHostStore,
+      keep: string[],
+      disconnected: string | null = null,
+      fence: GovernanceWriterGeneration | null = null,
+    ) => call("purge", store, keep, disconnected, fence),
     purgeWrites: (store: GoogleWriteStore, identity: string | null) =>
       call("purgeWrites", store, identity),
     marked: () => googleMarkedChats(db),

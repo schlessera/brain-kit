@@ -353,7 +353,7 @@ write-capable agent without authentication.
 | ----------- | -------------------------------------------------------------------------------------------- | ------------------------------------- |
 | `password`  | **Default for public exposure.** Hashed password, signed HttpOnly session cookie, rate-limited login, guard on both `/api/*` and the WebSocket upgrade. The only mode where `docker compose up` on a bare VPS is safe with nothing else in front. | A public HTTPS VPS. |
 | `tailscale` | Trusts a Tailscale-provided identity. Pair with `TRUST_PROXY=1` only behind a trusted proxy. | A private tailnet / home server.      |
-| `proxy`     | Trusts an upstream auth header from a reverse proxy (Authelia, oauth2-proxy, Caddy basic-auth). | You already run an auth proxy.     |
+| `proxy`     | Trusts an upstream auth header from a reverse proxy (Authelia, oauth2-proxy, Caddy basic-auth). Each upstream user is its own account, so the host has no [Google owner](google.md): the Google tools, Settings' Google section and Google disconnect refuse everyone. | You already run an auth proxy and do not connect Google. |
 | `none`      | **Refused in production** unless the host is loopback.                                        | Local development only.               |
 
 ## Claude subscription login
@@ -504,6 +504,9 @@ by `brain index`. Preserve that database and the required secrets as part of
 your host's backup and restore procedure. See the server's
 [environment reference](../../packages/ui-server/README.md#environment)
 for `DB_PATH`; the future hosting template owns the operational procedure.
+Run one host per UI database; an old and a new host may overlap during a
+deploy, and [Google tools](google.md#one-host-per-database) says what a host
+start leaves alone then.
 A host connected to Google has two more pieces of state, the Google home and
 the Google ledger; [Google tools](google.md#backups) says what backing them up
 and restoring them does.

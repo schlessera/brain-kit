@@ -199,6 +199,7 @@ export "." (./src/index.ts)
   type DraftSnapshotWrite
   type DraftSummary
   ENV_VARS
+  FILE_PREVIEW_LIMIT_BYTES
   FILE_SIZE_CAP_BYTES
   FIRST_PARTY_FAILURE_CLASSES
   FOLLOW_UP_QUEUE_CAPABILITY
@@ -869,6 +870,7 @@ export "./client" (./src/client/index.ts)
   type DraftSnapshotWrite
   type DraftSummary
   FETCH_CONTENT_INPUT_SCHEMA
+  FILE_PREVIEW_LIMIT_BYTES
   FILE_SIZE_CAP_BYTES
   FIRST_PARTY_FAILURE_CLASSES
   FOLLOW_UP_QUEUE_CAPABILITY
@@ -2066,6 +2068,7 @@ export "./protocol" (./src/protocol.ts)
   type DraftSnapshotState
   type DraftSnapshotWrite
   type DraftSummary
+  FILE_PREVIEW_LIMIT_BYTES
   FILE_SIZE_CAP_BYTES
   FIRST_PARTY_FAILURE_CLASSES
   FOLLOW_UP_QUEUE_CAPABILITY
@@ -3021,6 +3024,7 @@ export "./server" (./src/server/index.ts)
   type ExecWrapperConfig
   type ExecutionBrief
   FETCH_CONTENT_INPUT_SCHEMA
+  FILE_PREVIEW_LIMIT_BYTES
   FILE_SIZE_CAP_BYTES
   FIRST_PARTY_FAILURE_CLASSES
   FOLLOW_UP_QUEUE_CAPABILITY
@@ -8965,8 +8969,10 @@ signatures (every public export and the types it is made of)
         url: z.ZodOptional<z.ZodString>;
         urls: z.ZodOptional<z.ZodArray<z.ZodString>>;
     }, z.core.$strict>;
+  FILE_PREVIEW_LIMIT_BYTES (packages/ui-sdk/src/protocol.ts)
+    const FILE_PREVIEW_LIMIT_BYTES: 26214400;
   FILE_SIZE_CAP_BYTES (packages/ui-sdk/src/protocol.ts)
-    const FILE_SIZE_CAP_BYTES: 10485760;
+    const FILE_SIZE_CAP_BYTES: 26214400;
   FIRST_PARTY_FAILURE_CLASSES (packages/ui-sdk/src/failure-classes.ts)
     const FIRST_PARTY_FAILURE_CLASSES: Readonly<{
         [Class in FirstPartyFailureClass]: Class;
@@ -14123,6 +14129,10 @@ signatures (every public export and the types it is made of)
         draftIds: string[];
         unnamedDraft: boolean;
         count: number;
+        setAside?: {
+            reason: "write_record_unreadable" | "undo_record_unreadable";
+            at: number;
+        };
     }
   GoogleView (packages/common/src/google/catalog.ts)
     export type GoogleView = (typeof GOOGLE_VIEWS)[number];

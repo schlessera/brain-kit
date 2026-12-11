@@ -17,6 +17,7 @@ import {
   changeReads,
   changeReadsPartlyWithheld,
   draftReadBack,
+  grantReadsPartlyWithheld,
   messageGrantEnded,
   searchGrantNearLimit,
   searchHits,
@@ -57,6 +58,16 @@ describe("the answered record's shape fits the kit's", () => {
       withheld: record.withheld,
     };
     expect(entry.request.operation).toBe("gmail.thread.get");
+    // The withheld mark (#5576) crosses the mapping too, and the line draws it (#5604 item 12).
+    expect(entry.withheld, "ANSWERED_RECORD_WITHHELD_MAPS").toEqual({ reason: "cancelled" });
+    const doc = draw(<GoogleReadAnsweredLine entries={[entry]} answeredBy={{ kind: "search" }} />);
+    expect(
+      [
+        doc.querySelector("[data-google-read-answered]")!.getAttribute("data-withheld"),
+        doc.querySelector("[data-google-answered-outcome]")!.textContent,
+      ],
+      "ANSWERED_RECORD_DRAWS_WITHHELD",
+    ).toEqual(["1", "withheld"]);
   });
 });
 
@@ -222,10 +233,10 @@ describe("the answered line", () => {
     expect(
       [
         answered.querySelector("[data-google-read-answered]")!.hasAttribute("data-withheld"),
-        answered.querySelector("[data-google-answered-outcome]")!.getAttribute("style") ?? "",
+        answered.querySelector<HTMLElement>("[data-google-answered-outcome]")!.style.color,
       ],
       "ANSWERED_LINE_NOT_WITHHELD",
-    ).toEqual([false, "font-weight:600"]);
+    ).toEqual([false, ""]);
   });
 
   test("a run with one of its answers withheld (#5576) still says what answered, and counts the one withheld", () => {
@@ -246,6 +257,38 @@ describe("the answered line", () => {
       />,
     );
     expect(summary(all), "ALL_WITHHELD_LINE").toBe("Google asked to read 2 emails: withheld");
+  });
+
+  test("a grant's run partly withheld (#5604) keeps its count with its word, and its grant can still be ended", () => {
+    const doc = draw(
+      <GoogleReadAnsweredLine
+        entries={grantReadsPartlyWithheld}
+        answeredBy={{ kind: "grant", grant: "live" }}
+        onEndGrant={() => {}}
+      />,
+    );
+    expect(summary(doc), "GRANT_PARTLY_WITHHELD_LINE").toBe(
+      "Google asked to read 2 threads: allowed for this session, 1 withheld",
+    );
+    // Where the line is too narrow, the outcome wraps (the stories measure it): before "1 withheld", never inside it.
+    const held = doc.querySelectorAll<HTMLElement>(
+      "[data-google-answered-outcome] [data-google-answered-held]",
+    );
+    expect(
+      [...held].map((unit) => [unit.textContent, unit.style.whiteSpace]),
+      "GRANT_PARTLY_WITHHELD_COUNT_ONE_UNIT",
+    ).toEqual([["1 withheld", "nowrap"]]);
+    expect(endControls(doc), "GRANT_PARTLY_WITHHELD_ENDABLE").toHaveLength(1);
+    const whole = draw(
+      <GoogleReadAnsweredLine
+        entries={[answeredWithheld]}
+        answeredBy={{ kind: "grant", grant: "live" }}
+      />,
+    );
+    expect(
+      whole.querySelectorAll("[data-google-answered-held]"),
+      "WITHHELD_ALONE_HAS_NO_COUNT",
+    ).toHaveLength(0);
   });
 
   test("no entries draws nothing", () => {

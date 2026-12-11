@@ -15,6 +15,18 @@ system principal and an upstream user of `proxy` mode are not the Google owner,
 and the tools refuse them (`googlePrincipalKind`,
 `packages/ui-server/src/google/authority.ts`).
 
+**Proxy mode has no Google owner.** Under `AUTH_MODE=proxy` each upstream user
+is its own account, whatever name your proxy gives it, so nobody holds the
+owner's Google role, and the host has no owner identity to bind a Google
+connection to. There no request and no WebSocket message lets an upstream
+user act as the Google owner or reach Google: the Google tools refuse every
+turn, Settings shows no Google section, and the Google routes, disconnect
+included, answer 403. A route can answer 400 or 404 first when a request's
+ids or chat are wrong; none succeeds
+([the contract](../integration-contract/http.md#no-google-owner-under-proxy-auth)).
+This release gives proxy mode no Google owner: to connect Google, run the host
+in `password`, `tailscale` or `none` mode.
+
 The rules behind this page are in [the decision record](../decisions/google-workspace.md).
 The exact behaviour is in the integration contract:
 [the tools](../integration-contract/mcp.md#host-gmail-tools-additive-0460-4207),
@@ -338,24 +350,35 @@ working.
 
 After Google announces a change:
 
-1. Restart the server (recreate its container), so the host reads the live
-   list at once.
-2. In **Settings › Accounts › Google**, press **Check again**. It lists each
-   endpoint's tools once through a fresh client, never reads mail or calls a
-   tool, and says whether each endpoint answered, did not answer or refused,
-   with the host's reason code (`createGoogleEndpointCheck`,
-   `packages/ui-server/src/google/settings.ts`). An answer means the endpoint
-   returned a well-formed tool list; it does not compare each of the ten tools
-   with what the host sends, which the next call does.
-3. Run a read that needs no Google approval from the host's shell, with the
-   settings from [Connect](#connect):
+1. From the host's shell, with the settings from [Connect](#connect), compare
+   Google's live tool list with the ten tools:
 
    ```sh
-   brain google gmail labels --json
+   brain google status --catalog --json
    ```
 
-4. Watch tool results for `transport_incompatible`, and upgrade to a brain-kit
-   release whose notes cover the change.
+   `data.catalog.gmail` lists, by name only, the tools Google no longer lists
+   (`missing`), the ones it lists with an input that no longer accepts what
+   the host sends (`incompatible`), and the ones it lists that brain-kit does
+   not call (`unlisted`). Each operation that needs a missing or incompatible
+   tool answers `transport_incompatible` (`catalog_mismatch`). The check lists
+   the tools once, the way a call's discovery does, never reads mail or calls
+   a tool, and sends nothing while the credential is unavailable; a list it
+   cannot read says why in `reason`
+   ([the answer](../integration-contract/cli.md#google-status-catalog-additive-5604)).
+2. If anything is missing or incompatible, upgrade to a brain-kit release whose
+   notes cover the change, and restart the server (recreate its container), so
+   the host reads the live list at once instead of within the day.
+3. In **Settings › Accounts › Google**, **Check again** lists each endpoint's
+   tools once through a fresh client and says whether each endpoint answered,
+   did not answer or refused, with the host's reason code
+   (`createGoogleEndpointCheck`, `packages/ui-server/src/google/settings.ts`).
+   For an endpoint that answered, it also names the tools brain-kit calls that
+   the list no longer offers ("Doesn't offer 2 tools Brain uses: …"). The
+   operations that need them answer `transport_incompatible` until you upgrade
+   as in step 2. It does not check a listed tool's input against what the
+   host sends; `brain google status --catalog` does.
+4. Watch tool results for `transport_incompatible`.
 
 ## Revocation and an expired grant
 
@@ -385,6 +408,48 @@ report it as `revoked` with its cause. Connecting again clears it;
 - **The UI database and the agents' session history** hold the chats, every
   Google result in them and the host's Google stores. A backup made before a
   disconnect keeps them until it leaves your backup retention.
+
+## One host per database
+
+Run one host on one UI database. During a deploy an old and a new host may
+overlap on the same database. The new host's start then leaves the old host's
+Google state alone, except where the limits at the end of this section say:
+
+- Each host makes a random id when it starts and keeps a lease on it in the UI
+  database, renewed every 30 seconds and lasting five minutes past its last
+  renewal (`GOOGLE_HOST_LEASE_TTL_MS`,
+  `packages/ui-server/src/google/host-lease.ts`). A clean shutdown ends it at
+  once.
+- A host start settles the Gmail writes and undos a stopped host left as
+  unknown, and deletes that host's send locks, session allowances and read
+  grants. It takes only the rows of a host whose lease has run out, or that
+  has none. A host still running keeps its writes in flight, its undos, its
+  send cards and what you allowed for the session.
+- A host that stops without a clean shutdown (a crash, a killed container)
+  holds its lease for up to five minutes more. The first host start after that
+  settles what it left; until then its interrupted writes are listed as still
+  running (`write_in_progress`) and offer no undo. A running host does not
+  settle them by itself.
+- A row whose record a host start cannot read is settled unknown with its
+  record kept as stored. The row keeps why and when, and the chat's undo
+  listing returns them (`setAside`,
+  [the HTTP contract](../integration-contract/http.md#gmail-undo-additive-4217));
+  the journal does not show them yet.
+
+**Upgrading to the release with the lease** is a one-time exception: rows
+written before it name no host, so the first host start after the upgrade
+settles and drops them as before, those of the old host still running during
+the deploy included. A write that old host has in flight then ends unknown, and
+its send cards, session allowances and read grants are asked for again.
+
+Two hosts serving one database side by side, beyond a deploy's overlap, stay
+unsupported. These limits apply during the overlap too:
+
+- A running host still drops another host's session allowances and read grants
+  when it checks its own.
+- A send lock holds a draft only against cards of the host that took it.
+- A host start deletes every read answer still waiting to be chosen, whichever
+  host it belongs to, so the other host asks for that read again.
 
 ## Where Google data is kept
 
@@ -586,6 +651,13 @@ In this order (`createGoogleDisconnect`,
   and the grant itself when revocation failed. Remove brain-kit's access from
   your Google account's connections page.
 - **Output you saved** from `brain google`.
+
+The server's preview and answer list these places in `unreachable`, each as
+a stable value: `provider_copies`, `backups`, `exports`, `note_history`,
+`activity_records`, `gmail_write_receipts`, `turn_journals`, `offline_devices`
+and `google_always_choices`. A kept chat is in the answer's `chats.kept`, and
+a grant left at Google in its `revocation`
+([the answer](../integration-contract/http.md#google-disconnect)).
 
 ## The Limited Use statement
 

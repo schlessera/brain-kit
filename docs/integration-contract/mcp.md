@@ -2351,12 +2351,25 @@ fetched to name it, and nothing of it enters a result
 and a refusal's code and reason. A returned result withheld after its line was
 written, because the turn's model recipient changed while it was being written
 (#5573), records that line's correction: a second line with the same `callId`,
-outcome `withheld`, `view` null, and the withholding's code and reason. Lines of
+outcome `withheld`, `view` null, and the withholding's code and reason.
+Additively since #5604, an answer chosen for one of the call's reads that is
+withheld after the call's line was written (a pre-read its write factory did
+not await, refused at its request once the call moved on, `admission_closed`)
+records that line's correction too: a further line with the same `callId`,
+`tool`, `operation`, `view`, `outcome`, `code` and `reason`, `corrects`
+`approvals`, and the call's `approvals` as they ended. Each line keeps its
+`approvals` as they stood when it was written. A reader that presents a
+call's final state folds its lines by `callId` and keeps each line as written:
+a `withheld` line replaces the call's outcome, `view`, code and reason, and a
+`corrects` `approvals` line replaces only its `approvals`, so one written after
+a `withheld` line never restores the outcome it repeats. The governance events
+route returns every line as written. Lines of
 different calls never share a `callId`, so one withheld call is never read as
 two calls; a Gmail write's line carries the `callId` its decision receipt names
 (#4211). A call the disconnect fence takes while one of its lines is being
 written answers `disconnected`, never Google's answer nor a training refusal,
-and writes no further line (#5573); a Gmail write one of whose requests may
+and writes no further line (#5573), a correction of its `approvals` included;
+a Gmail write one of whose requests may
 have reached Google answers `outcome_unknown/cancelled` instead, and records
 its one cancellation line after it unless the disconnect's purge counted it
 (#5756, below). Optional `cause` says why a refusal's reason
@@ -2371,14 +2384,29 @@ and `view` null, outcome `refused`, the refusal's code and reason, and `cause`
 `grant`, `search`, `write`, `undo` or `none`; `undo`, additively since #4217, is
 a precondition read of the owner's undo's own target, or, since #5599, a draft
 update's undo's read-back of its own draft, approved by the Undo click
-and recorded only once that answer was sent; one decided and never sent keeps
-`none` with the reason that stopped it), `choice` (the value sent or null) and a
-host-owned `reason` (or null). Additively since #5576, an entry whose chosen
-allowing answer never left (its request refused at its last check, or failed
-before it) carries `withheld: true`, keeps the `answeredBy` that chose it, and
-has `choice` null and `reason` saying why; such a card-less answer's
-`google_read_answered` item is marked withheld too
-([wire](wire.md#google-read-approvals-additive-4207)). Since #5612, a turn's
+and recorded only once that answer was sent), `choice` (the value sent or null) and a
+host-owned `reason` (or null). A declined approval, for which nothing was
+chosen, keeps `none` with why. One rule covers an allowing answer that was
+chosen and never left (its request refused at its last check, or failed
+before it), whoever chose it: additively since #5576 for a turn's answers, and
+since #5599 for an owner's undo's, its entry carries `withheld: true`, keeps
+the `answeredBy` that chose it (`undo` for the Undo click), and has `choice`
+null and `reason` saying why. A line recorded before #5599 keeps such an
+answer of an undo as `none` with that reason; the event's schema reads both
+shapes, and no client reads an undo's approvals. A turn's card-less withheld
+answer's `google_read_answered` item
+([wire](wire.md#google-read-approvals-additive-4207)) is marked withheld too;
+an undo's answers have none. The mark is held in the
+host's memory, which replays carry, and written to the item's row; a row
+write that fails is reported once and written again (#5604), at each later
+replay of the chat that draws the item and on a timer that backs off from one
+second to a minute, until it lands. A host restart before then loses the
+memory, and the item replays as answered: that residual stays. Once the
+disconnect fence took the read's call (#5604), its withheld answer is
+recorded so in the call's audit and its item is still marked withheld, but
+not sent again: a chat the owner keeps replays it withheld, and the mark
+finds no row of a chat the purge emptied or deleted, so it recreates none.
+Since #5612, a turn's
 allowing answer (`card`, `grant`, `search` or `write`) is recorded as it is
 sent: its request's last check, after the wait for its token, first checks
 again what the answer was decided under (the turn still current and its
@@ -2402,7 +2430,15 @@ one `{ code, reason }` per omitted hit, at most 25, with `count` equal to the
 number of causes. Codes and nullable reasons use the event's existing
 64-character bounds. This owner-only diagnostic stays outside the tool result
 and provider history; it is absent when no labels are hidden or no read failed.
-No Google message, question, label or target id enters this event. It holds no
+These read diagnostics (`approvals`, `confirmations`, `omitted`) are
+content-free: no Google message, question, label or target id enters them. A
+Gmail write's line also carries its write metadata as its decision receipt
+records it (`record`, `packages/ui-server/src/google/write-engine.ts`, #4211):
+`effect`, `decision`, `admission`, `decisionEventId` and `target`, which is
+the draft's id for a prepared draft update or send, null for a prepared draft
+create or reply, and the operation otherwise (#5604). An owner's undo's line
+has the undone write's `callId` as its `target` (#4217). No other Google id,
+and no message, question or label, enters this event. It holds no
 mail content, is never safety evidence, and a
 failure to record it changes no answer. A call the backend runtime or the
 toolkit handler refuses for its input never reaches the host and records
@@ -2508,17 +2544,20 @@ restart, is deleted with its chat, and disconnect purges it but a kept chat's.
 the chat's read-item record names Gmail items (`GOOGLE_READ_ITEM_LIMITS`).
 A full record evicts nothing: a later result's prints it has no room for are
 not kept, and the chat is marked full (`record_full`) in the same
-transaction. The mark belongs to the result whose prints found no room: when
-that result is withheld after its commit, its take-back removes the mark with
-its rows, unless another delivered result found no room either.
+transaction. Each result whose prints found no room holds its own mark
+(#5612): when that result is withheld after its commit, its take-back removes
+exactly its mark with its rows, so the chat stays full while any result that
+found no room is delivered, and is not full once every such result was
+withheld. At most 32 results hold a mark each
+(`GOOGLE_NOTE_FULL_HOLDERS`); a later one marks the chat full for good.
 
 **Unknown coverage.** A chat marked as holding Google data whose record is
 missing, a record with a damaged row (no, empty or ragged windows, a key of
 the wrong shape), a chat that held Google results before the record began
 (marked by migration 110), and a chat whose record was full when a result
 came (#5612) have unknown coverage, never "no mail". Every cause a chat has
-is recorded on it for its life, but for a full mark whose only overflowing
-result was withheld, and logged once per cause. There every write that adds
+is recorded on it for its life, but for a full mark whose overflowing results
+were all withheld, and logged once per cause. There every write that adds
 40 or more words raises the card (`check: "unverified"`, with `record:
 "full"` whenever the record is full, beside any other cause, else
 `"incomplete"`), what the record holds is still checked, and voice, a turn no
@@ -2534,22 +2573,39 @@ every field a brain write persists, in-worker or on the application route
 (`write`, `edit`'s new text, `staged` files, `add`'s title, type, tags and
 content, `update`'s summary, status, relevance, tags, deadline, next review
 and appended text, and any other field it carries); every string in the input
-of a tool a module contributes to the brain's MCP server
-(`mcp__brain__<module>_<tool>`, additive, #5612), each under its path in the
-input, its values as one write and each object key on its own text (a key
-neither joins the values beside it nor parts them; the card shows a key of
-40 words or more), whatever the tool declares about itself, since a module's annotations
-are hints and never what a guard decides by
-([module tools](../decisions/module-mcp-tools.md)); and either backend's
-shell command. A copy is looked for across one write's texts in order
+of a tool a module contributes to the brain's MCP server (additive, #5612),
+each under its path in the input, its values as one write and each object key
+on its own text (a key neither joins the values beside it nor parts them; the
+card shows a key of 40 words or more), whatever the tool declares about
+itself, since a module's annotations are hints and never what a guard decides
+by ([module tools](../decisions/module-mcp-tools.md)); and either backend's
+shell command. A module tool is one Claude names
+`mcp__brain__<module>_<tool>`, always, or one the brain's own registry lists
+(`brain module list --json`, its `tools`), under whatever prefix a runtime
+gives it: bare, or after an MCP client's `mcp__<server>__` (#5612). The
+registry only adds names: a runtime keeps serving the tools its MCP server
+started with, so a listing that no longer names a module removed since never
+makes its tool an ordinary one. The host reads that registry at most once a
+turn, only for a call in a chat the rule checks by a tool not yet recognised,
+and keeps every name a read listed; a read that has not answered in 5 seconds
+is ended, its CLI process stopped, and the call is judged on the names already
+recognised. A copy is looked for
+across one write's texts in order
 (paths, then frontmatter with the title and summary last, then the body), so
 a mail split over its fields still counts. Bodies and writes are normalised
-alike: JSON escapes, every HTML character reference (named, decimal and hex,
-closed or not, doubly encoded) and tags and percent-encoding are decoded,
-compatibility forms folded (NFKC), invisible characters dropped, list syntax
-(numbered, lettered and roman markers, nested or bracketed, task boxes)
-dropped, letters lower-cased, and everything but letters, marks and digits
-splits words.
+alike: JSON escapes and braced unicode escapes (`\u{40}`), every HTML
+character reference (named, decimal and hex, closed or not, an unclosed
+numeric one before a letter as an HTML reader ends it, doubly encoded) and
+tags and percent-encoding are decoded, compatibility forms folded (NFKC),
+invisible characters dropped, list syntax (numbered, lettered and roman
+markers, nested or bracketed, task boxes) dropped, letters lower-cased, and
+everything but letters, marks and digits splits words. A body is kept under
+the window version its words were normalised by (`brain-note-window-v2` since
+#5612, which added the braced escape and the unclosed numeric reference
+before a letter); a chat's body kept under the first version is still read,
+and a write is compared with it both as the first version read it and as the
+current one does, each word it copies counted once whichever reading matched
+it.
 
 1. **Never in a note.** Raw message headers (two or more distinct transport
    or MIME header lines), Gmail's metadata fields (`labelIds`, `historyId`,
@@ -2588,10 +2644,13 @@ The thread is required; the display name, the date, the subject and the
 message are optional, in this order, and Gmail's web link
 (`https://mail.google.com/…`) may follow: a read result's message carries it
 as `view_url` when it holds no address (#5612). The display name holds no
-address and no double quote; a web link that holds an address is left out.
-Both are judged by the check that decides `view_url` (`holdsAddress`), in
-every encoding it reads, so a link a result carries passes and one it would
-leave out for an address is refused.
+address and no double quote, the subject holds no address (#5612), and a web
+link that holds an address is left out. An address is judged by the check
+that decides `view_url` (`holdsAddress`), in every encoding it reads, and the
+web link is held to all of `view_url`'s check (`isGmailWebLink`: Gmail's
+origin, URL characters only, so no quote or angle bracket, and well-formed
+escapes, #5612), so a link a result carries passes and one it would leave out
+is refused.
 The rule does not compare a source line's ids with the chat's results.
 
 ## Host-owned web tools (additive, 0.45.0, #3685)
@@ -2768,7 +2827,13 @@ that changes after a pre-read stops the write before it leaves
 and after each await on the way to the model, before its line is written and
 after: a result it withholds becomes the training refusal, and a refusal that
 carries Gmail ids (a stopped modify's or trash's `partial`, an unverified
-draft's `draft_id`) keeps its own error and drops them. A write whose request may have
+draft's `draft_id`) keeps its own error and drops them. Since #5604 a refusal
+that says what may have happened at Google keeps its own error too:
+`outcome_unknown` (a send's says the mail may have gone), and
+`recording_unavailable` saying the write may have been made, because its chat
+could not be marked or recorded (below), the recipient changing meanwhile
+included; it carries nothing to withhold, and the model still needs its
+warning. A write whose request may have
 reached Google, or whose pre-read returned mail, covers its chat in the note
 rule's record and marks it with the policy's account before it answers,
 whatever its outcome, refusal included, so disconnect lists the chat; one that
@@ -2782,7 +2847,16 @@ withdrawn; one cancelled once a request of it may have reached Google answers
 whichever step the fence takes it at (its requests, its note record or one of
 its lines): one content-free `google_call` line, or, once the disconnect's
 purge began, the disconnect answer's `unrecordedWrites`, never both
-([disconnect](http.md#google-disconnect)).
+([disconnect](http.md#google-disconnect)). That count is an upper bound
+(#5604): a write it counts may later prove that its request never left. Once
+the fence takes a write, whatever ended its turn first, the engine adds or
+changes nothing more of it in the Google stores the disconnect empties
+(#5604): no decision receipt, a refusal included, and no inverse narrowing,
+mark or confirmation, a cleanup retry's included. Withdrawing the write's own
+prepared inverse, which nothing can need once no request left or Google
+refused the write outright, only deletes, so it still runs: a row whose
+admission commit lands after the purge is removed all the same. Any other
+inverse recorded before the fence stays as it was, for the purge.
 
 - **Allow-list.** The transport calls `update_message_labels`, `create_draft`
   and `update_draft` with strict inputs: plain addresses only, no `htmlBody`,
@@ -2812,7 +2886,10 @@ purge began, the disconnect answer's `unrecordedWrites`, never both
   then `outcome_unknown`; otherwise it is the failed call's own, and that
   message is unchanged), and the inverse keeps only the changed messages:
   confirmed, or `unknown` when that message is in `unknown_message_ids`
-  (#5577).
+  (#5577). When that narrowing cannot be stored, the inverse is kept
+  `unknown` with exactly those changed messages and that `unknown_message_ids`
+  (#5604): a message never sent is never listed unknown, and the undo of
+  every message Google confirmed stays on record.
   Each message a call changed is recorded before the next call goes (#5520).
   If the host dies during a modify, its next start, before writes are ready
   and before expired inverses are pruned, makes that inverse `unknown`,
@@ -2832,13 +2909,21 @@ purge began, the disconnect answer's `unrecordedWrites`, never both
   exactly as stored, and the host log names its id once; it stops no other
   write's settlement and never keeps writes from becoming ready (#5592). A
   write Google confirmed whose inverse the host could not confirm reads the
-  inverse back: one already confirmed (the confirmation committed, its reply
-  was lost) answers the write's success (#5592). Otherwise it answers
-  `unavailable/recording_unavailable` (Gmail made the change, its undo
-  record could not be kept), not `outcome_unknown`, with a draft's
-  `draft_id`; its inverse is kept `unknown` with every message Google
-  confirmed the modify changed, the last one included when its own record
-  failed too (#5592), or the draft's id as `result: { id, verified: false }`. An inverse
+  inverse back: one already confirmed with this write's own result (the
+  confirmation committed, its reply was lost) answers the write's success
+  (#5592). A draft's record matches only with this write's draft id and
+  fingerprint, and a modify's only with no draft result; a confirmed record
+  that keeps another reads as unknown, never as this write's (#5604).
+  Otherwise it answers `unavailable/recording_unavailable` (Gmail made the
+  change, its undo record could not be kept), not `outcome_unknown`, with a
+  draft's `draft_id`. A record still prepared is kept `unknown` with every
+  message Google confirmed the modify changed, the last one included when
+  its own record failed too (#5592), or the draft's id as
+  `result: { id, verified: false }`. When the read-back itself fails after a
+  confirmation that did commit, a modify's record is marked `unknown` and
+  keeps the undo it was confirmed with, and a draft's stays confirmed with
+  its fingerprint, since that mark changes only a draft record that is not
+  confirmed (#5604). An inverse
   expires seven days after its write, and host start and, since #5128, every
   hour of a running host prune expired ones, each with its snapshot,
   except an `unknown` one (a modify whose outcome is unknown or that stopped
@@ -2905,7 +2990,15 @@ purge began, the disconnect answer's `unrecordedWrites`, never both
   answers `outcome_unknown/write_unconfirmed` and adds `draft_id`, the draft
   Google answered with: its inverse is kept `unknown` with that id as an
   unverified target (`result: { id, verified: false }`), never executable, and
-  a later update of the draft escalates.
+  a later update of the draft escalates. A `create_draft` or `update_draft`
+  Google refuses outright cannot have run (#5604): a 403
+  (`forbidden/http_403`) or a 401 (`unavailable`, with the credential's
+  reason, as the transport classes them) answers that refusal and withdraws
+  the write's inverse, so a refused update leaves the draft's last confirmed
+  fingerprint standing and the same update, tried again, is classed as it
+  was before. Every other failure after the request left (a timeout, a lost
+  connection, a 5xx, a cancellation, anything else) keeps the inverse
+  `unknown`.
 - **Google's confirmation** (#4211 scope 6). When Google answers a write with
   an `approval_choice` form, the host answers `ALLOW_ONCE` only for a call
   whose own card the owner approved unedited, re-checked immediately before
@@ -2934,8 +3027,9 @@ purge began, the disconnect answer's `unrecordedWrites`, never both
   live check stops a request (`unsentCancellation`,
   `packages/ui-server/src/google/write-engine.ts`). Nothing reached Google: a
   single-call write withdraws its inverse, and a modify or trash whose
-  earlier call changed a message lists that message unchanged and says no
-  further changes were made. A cancellation once a request may have left
+  earlier call changed a message lists that message changed, and the message
+  whose request was cancelled, with every one after it, unchanged, and says
+  no further changes were made. A cancellation once a request may have left
   stays `outcome_unknown/cancelled`.
 - **One request per admitted write** (#4657). Each write request the engine
   admits leaves once (a modify or trash makes one per message); when Google

@@ -30,8 +30,10 @@ INSERT OR IGNORE INTO google_chat_markers (session_id, account, marked_at)
 -- began with the chat's first Google result, so it holds every result delivered since; `content` (key '') says
 -- the chat received a Google content result, so its writes are checked; `id` holds the hash of a Gmail thread,
 -- message or draft id a result returned; `body` holds, under the hash of one content result's message body, the
--- packed 8-byte hashes of every run of 40 consecutive normalised words in it; `gap` (keyed by its cause) says the
--- record lacks what came before it or was found missing or damaged, so the chat's coverage is unknown. `owner` is
+-- packed 8-byte hashes of every run of 40 consecutive normalised words in it, its key naming the window version
+-- that normalised them (a bare hash for the first, `v2:` and a hash since, #5612); `gap` (keyed by its cause) says
+-- the record lacks what came before it, was found missing or damaged, or is full, so the chat's coverage is
+-- unknown, and `record_full:<commit token>` is one overflowing commit's own full mark (#5612). `owner` is
 -- the one commit that added a row, NULL once another commit holds it too or for a row no commit owns: a result
 -- withheld after its commit takes back exactly its own rows. No text is kept. Chat deletion removes the rows with
 -- the chat, and disconnect purges them but a kept chat's.

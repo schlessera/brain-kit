@@ -1,4 +1,5 @@
 import { runtimePackageBuild } from "./fixtures/runtime-package-build";
+import { writeFilePreviewMedia } from "./fixtures/file-preview-media";
 import { runtimeHookPhases } from "./fixtures/runtime-hook-phases.ts";
 // #1084: an HTML file's script runs in the file viewer and in a new tab, but in
 // an opaque origin that cannot reach the app. Proven in real Chrome, against
@@ -48,7 +49,12 @@ const repo = resolve(import.meta.dir, "../../..");
 const SECRET = "html-preview-runtime-secret-0123456789";
 const OWN_CONTENT = "Penelope weaves by day";
 
-type Served = { origin: string; arrivals: string[]; stop: () => Promise<void> };
+type Served = {
+  origin: string;
+  arrivals: string[];
+  mediaRanges: Array<{ path: string; start: number }>;
+  stop: () => Promise<void>;
+};
 let fixture: string | undefined;
 let browser: Browser | undefined;
 let attacker: ReturnType<typeof Bun.serve> | undefined;
@@ -172,19 +178,31 @@ async function serve(mode: "password" | "none", brain: string, assets: string): 
       .join("=");
   }
   const arrivals: string[] = [];
+  const mediaRanges: Served["mediaRanges"] = [];
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     websocket: app.websocket,
     fetch: (request, srv) => {
-      const probe = new URL(request.url).searchParams.get("probe");
+      const params = new URL(request.url).searchParams;
+      const probe = params.get("probe");
       if (probe) arrivals.push(probe);
-      return app.fetch(request, srv as never);
+      const path = params.get("path");
+      const response = app.fetch(request, srv as never);
+      if (path && params.has("raw") && /ithaca\.(mp4|wav)$/.test(path)) {
+        return Promise.resolve(response).then((result) => {
+          const start = /^bytes (\d+)-/.exec(result.headers.get("content-range") ?? "");
+          if (result.status === 206 && start) mediaRanges.push({ path, start: Number(start[1]) });
+          return result;
+        });
+      }
+      return response;
     },
   });
   return {
     origin: `http://127.0.0.1:${server.port}`,
     arrivals,
+    mediaRanges,
     stop: async () => {
       server.stop(true);
       await app.close();
@@ -217,6 +235,7 @@ beforeAll(
         await mkdir(resolve(brain, "voyage"), { recursive: true });
         for (const [path, html] of Object.entries(PAGES))
           await writeFile(resolve(brain, path), html.replaceAll("ATTACKER", attackerOrigin));
+        await writeFilePreviewMedia(resolve(brain, "voyage"));
       });
       const assets = resolve(fixture, "assets");
       await mkdir(assets);
@@ -325,8 +344,67 @@ async function openViewer(
   );
   const page = await context.newPage();
   await page.goto(`${app.origin}/?${new URLSearchParams({ file, theme })}`);
-  await page.waitForFunction("window.__htmlPreviewFixture?.state().kind === 'html'");
+  await page.waitForFunction("window.__htmlPreviewFixture?.state().loading === false");
   return { page, context, app, outside, downloads };
+}
+
+if (executablePath) {
+  test.each(["svg", "png"])("a 20 MiB %s decodes in the file viewer", async (extension) => {
+    const path = `voyage/ithaca.${extension}`;
+    const { page, context } = await openViewer("none", path);
+    try {
+      expect(await page.getByText("Too large to preview here.", { exact: true }).count()).toBe(0);
+      const image = page.getByRole("button", { name: path, exact: true });
+      await image.waitFor();
+      expect(
+        await image.evaluate(async (element: HTMLImageElement) => {
+          await element.decode();
+          return element.naturalWidth;
+        }),
+      ).toBe(16);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test.each([
+    ["audio", "wav", 155],
+    ["video", "mp4", 7],
+  ] as const)(
+    "oversized %s plays and seeks through a range beyond 25 MiB",
+    async (tag, extension, seekTime) => {
+      const path = `voyage/ithaca.${extension}`;
+      const { page, context, app } = await openViewer("none", path);
+      try {
+        expect(await page.getByText("Too large to preview here.", { exact: true }).count()).toBe(0);
+        const media = page.locator(tag);
+        await media.waitFor();
+        await media.evaluate(async (element: HTMLMediaElement) => {
+          element.muted = true;
+          await element.play();
+        });
+        await page.waitForFunction(
+          (selector) => document.querySelector<HTMLMediaElement>(selector)!.currentTime > 0,
+          tag,
+        );
+        await media.evaluate((element: HTMLMediaElement, time) => {
+          element.currentTime = time;
+        }, seekTime);
+        await page.waitForFunction(
+          ({ tag, seekTime }) => {
+            const element = document.querySelector<HTMLMediaElement>(tag)!;
+            return !element.seeking && element.currentTime > seekTime;
+          },
+          { tag, seekTime },
+        );
+        expect(
+          app.mediaRanges.some((range) => range.path === path && range.start > 25 * 1024 * 1024),
+        ).toBe(true);
+      } finally {
+        await context.close();
+      }
+    },
+  );
 }
 
 async function previewFrame(page: Page): Promise<Frame> {

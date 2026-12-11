@@ -7,12 +7,14 @@ import {
   GMAIL_DRAFT_ID_PATTERN,
 } from "@schlessera/brain-common/internal/google-operations";
 import {
+  namesAKeyTwice,
   recordGmailModifyChange,
   settledGmailInverse,
   unknownGmailModifyInverse,
 } from "@schlessera/brain-common/internal/google-ledger";
 import { procedureCaller, type SqliteWriter } from "../db/write-worker.js";
 import { assertLive } from "../ws/chat-lifecycle.js";
+import { leaseLapsed } from "./host-lease.js";
 import {
   governanceEventRow,
   insertGovernanceEvent,
@@ -95,41 +97,6 @@ const undoSchema = z
     interrupted: z.boolean().optional(),
   })
   .extend(settlementSchema.partial().shape);
-/**
- * Whether a record names one key twice in an object, at any depth (#5599).
- * `JSON.parse` keeps the last of them and SQLite's JSON functions the first,
- * so such a record reads two ways and nothing may act on either reading.
- * `text` is a record `JSON.parse` already read.
- */
-function namesAKeyTwice(text: string): boolean {
-  // One entry per open container: an object's keys so far, or null for an array.
-  const open: (Set<string> | null)[] = [];
-  let atKey = false;
-  for (let at = 0; at < text.length; at++) {
-    const char = text[at];
-    if (char === '"') {
-      let end = at + 1;
-      while (end < text.length && text[end] !== '"') end += text[end] === "\\" ? 2 : 1;
-      if (atKey) {
-        const keys = open.at(-1)!;
-        const key = JSON.parse(text.slice(at, end + 1)) as string;
-        if (keys.has(key)) return true;
-        keys.add(key);
-        atKey = false;
-      }
-      at = end;
-    } else if (char === "{") {
-      open.push(new Set());
-      atKey = true;
-    } else if (char === "[") open.push(null);
-    else if (char === "}" || char === "]") {
-      open.pop();
-      atKey = false;
-    } else if (char === ",") atKey = open.at(-1) instanceof Set;
-  }
-  return false;
-}
-
 /** A stored record as the one object both JSON readers agree on; null when it is not JSON, not an object, or names a key twice. */
 function storedRecord(text: string): Record<string, unknown> | null {
   let stored: unknown;
@@ -141,6 +108,11 @@ function storedRecord(text: string): Record<string, unknown> | null {
   if (stored === null || typeof stored !== "object" || Array.isArray(stored)) return null;
   return namesAKeyTwice(text) ? null : (stored as Record<string, unknown>);
 }
+/**
+ * Why host start set a row aside (#5604): the record of a write, or of an undo, a stopped host left could not be
+ * read or settled, so the row became unknown with its record kept as stored. Kept beside the row with the time.
+ */
+export type GoogleSetAsideReason = "write_record_unreadable" | "undo_record_unreadable";
 export type GoogleDecisionEvent =
   | GovernanceEventInput<"outward_action">
   | GovernanceEventInput<"google_reversible_action">;
@@ -220,16 +192,24 @@ export function setup(db: Database) {
           );
         })
         .immediate(),
-    // Cleanup is intentionally allowed for retired sessions too, like chat cleanup.
-    clearSendLocksAtHostStart: (): void =>
+    // Cleanup is intentionally allowed for retired sessions too, like chat cleanup. Only a lock whose host's
+    // lease lapsed at `now`, or that names no leased host, is a stopped host's (#5604).
+    clearSendLocksAtHostStart: (now: number = Date.now()): void =>
       db
         .transaction(() => {
-          db.query("DELETE FROM google_send_locks").run();
+          clock.parse(now);
+          db.query(`DELETE FROM google_send_locks WHERE ${leaseLapsed("host_epoch")}`).run(now);
         })
         .immediate(),
-    commitGoogleDecision: (event: GoogleDecisionEvent, rawInverse: GoogleInversePrepared | null) =>
+    /** `hostEpoch` is the host whose write it is (#5604): host start settles its prepared row only once that host's lease lapsed. */
+    commitGoogleDecision: (
+      event: GoogleDecisionEvent,
+      rawInverse: GoogleInversePrepared | null,
+      hostEpoch: string | null = null,
+    ) =>
       db
         .transaction(() => {
+          id.nullable().parse(hostEpoch);
           if (
             event.kind !== "google_reversible_action" &&
             !(event.kind === "outward_action" && event.payload.action === "google_write")
@@ -269,7 +249,7 @@ export function setup(db: Database) {
           if (inverse)
             db.query(`INSERT INTO google_inverses
         (session_id,inverse_id,call_id,turn_id,principal_id,brain_id,account_identity,operation,decision_event_id,state,
-         inverse_json,precondition_json,snapshot,created_at,expires_at) VALUES (?,?,?,?,?,?,?,?,?,'prepared',?,?,?,?,?)`).run(
+         inverse_json,precondition_json,snapshot,created_at,expires_at,host_epoch) VALUES (?,?,?,?,?,?,?,?,?,'prepared',?,?,?,?,?,?)`).run(
               inverse.sessionId,
               inverse.inverseId,
               inverse.callId,
@@ -284,6 +264,7 @@ export function setup(db: Database) {
               inverse.snapshot,
               inverse.createdAt,
               inverse.expiresAt,
+              hostEpoch,
             );
           return { eventId: stored.id, inverseId: inverse?.inverseId ?? null };
         })
@@ -324,21 +305,35 @@ export function setup(db: Database) {
     /**
      * The state an inverse has now, read back after its confirmation failed
      * (#5592): a confirmation can commit before its reply is lost. Null when
-     * there is no such row.
+     * there is no such row. A confirmed record is this write's only when it
+     * keeps this write's own result, a draft's id and fingerprint, or none for
+     * a modify (#5604): any other is no match, and reads `unknown`, never
+     * `confirmed`.
      */
     inverseState: (
       sessionId: string,
       inverseId: string,
-    ): "prepared" | "confirmed" | "unknown" | null => {
+      rawResult?: GoogleInverseResult,
+    ): "prepared" | "confirmed" | "unknown" | "undoing" | "undone" | null => {
       id.parse(sessionId);
       id.parse(inverseId);
-      return (
-        (
-          db
-            .query("SELECT state FROM google_inverses WHERE session_id=? AND inverse_id=?")
-            .get(sessionId, inverseId) as { state: "prepared" | "confirmed" | "unknown" } | null
-        )?.state ?? null
-      );
+      const result = rawResult === undefined ? null : inverseResultSchema.parse(rawResult);
+      const row = db
+        .query(
+          "SELECT state,json_extract(inverse_json,'$.result') AS result FROM google_inverses WHERE session_id=? AND inverse_id=?",
+        )
+        .get(sessionId, inverseId) as {
+        state: "prepared" | "confirmed" | "unknown" | "undoing" | "undone";
+        result: string | null;
+      } | null;
+      if (!row) return null;
+      if (row.state !== "confirmed") return row.state;
+      const stored = row.result === null ? null : storedRecord(row.result);
+      const own =
+        result === null
+          ? row.result === null
+          : stored !== null && stored.id === result.id && stored.fingerprint === result.fingerprint;
+      return own ? "confirmed" : "unknown";
     },
     /**
      * A modify that stopped at a failed call (#4213): its inverse becomes the
@@ -410,8 +405,8 @@ export function setup(db: Database) {
         .immediate(),
     /**
      * Host start runs this before Google writes are ready, so no write of this
-     * process has a row yet: every prepared row belongs to a write a stopped
-     * process left (#5520), and becomes unknown. A modify's inverse is limited
+     * process has a row yet: every prepared row of a stopped host (below)
+     * belongs to a write it left (#5520), and becomes unknown. A modify's inverse is limited
      * to the recorded messages, every other planned message reported unknown,
      * one with no recorded call included, whose first call may have run. A
      * draft save keeps the identity, provenance and snapshot it recorded, and
@@ -423,19 +418,33 @@ export function setup(db: Database) {
      * snapshot kept as stored, and stops no other row: a record that is not
      * JSON or not an object, one that names a key twice (it reads two ways),
      * one SQLite's JSON functions or the table's checks refuse, and an
-     * undo's whose claim is not one. Returns how many settled, and the
-     * inverse ids of the unreadable ones.
+     * undo's whose claim is not one. Such a row keeps why and when beside it
+     * (`set_aside_reason`, `set_aside_at`, #5604), which a later start, which
+     * skips it, keeps too. Returns how many settled, the inverse ids of the
+     * unreadable ones, and the places in that list of those that were an
+     * interrupted undo's, so the host log names each as what it was, even
+     * where two chats' rows share an id (#5599 item 37).
+     *
+     * Another host sharing the database keeps its rows (#5604): only a row
+     * whose `host_epoch` holds no lease live at `now` is a stopped host's, one
+     * written before the lease (no host) included (`leaseLapsed`,
+     * `packages/ui-server/src/google/host-lease.ts`).
      */
-    settleInterruptedInversesAtHostStart: (): { settled: number; unreadable: string[] } =>
+    settleInterruptedInversesAtHostStart: (
+      now: number = Date.now(),
+    ): { settled: number; unreadable: string[]; unreadableUndos: number[] } =>
       db
         .transaction(() => {
-          const unreadable: string[] = [];
+          clock.parse(now);
+          const unreadable: string[] = [],
+            unreadableUndos: number[] = [];
           /**
            * Settles each row in a savepoint of its own (#5599). `settle` answers
            * whether the row's record was readable. A row whose record is not, or
            * whose own write fails (its savepoint then rolls back that row
-           * alone), has only its state set, so its record and snapshot stay as
-           * stored, and is named; it stops no other row (#5592).
+           * alone), has only its state and why it was set aside, and when, set
+           * (#5604), so its record and snapshot stay as stored, and is named; it
+           * stops no other row (#5592).
            */
           const settleEach = <Row extends { session_id: string; inverse_id: string }>(
             rows: readonly Row[],
@@ -450,17 +459,21 @@ export function setup(db: Database) {
                 /* Its own write failed: unreadable, as stored. */
               }
               if (readable) continue;
+              if (from === "undoing") unreadableUndos.push(unreadable.length);
               unreadable.push(row.inverse_id);
+              const reason: GoogleSetAsideReason =
+                from === "prepared" ? "write_record_unreadable" : "undo_record_unreadable";
               db.query(
-                "UPDATE google_inverses SET state='unknown' WHERE session_id=? AND inverse_id=? AND state=?",
-              ).run(row.session_id, row.inverse_id, from);
+                "UPDATE google_inverses SET state='unknown', set_aside_reason=?, set_aside_at=? WHERE session_id=? AND inverse_id=? AND state=?",
+              ).run(reason, now, row.session_id, row.inverse_id, from);
             }
           };
+          // Only a row whose host's lease lapsed at `now`, or that names no host, is a stopped host's (#5604).
           const rows = db
             .query(
-              `SELECT session_id,inverse_id,operation,inverse_json FROM google_inverses WHERE state='prepared'`,
+              `SELECT session_id,inverse_id,operation,inverse_json FROM google_inverses WHERE state='prepared' AND ${leaseLapsed("host_epoch")}`,
             )
-            .all() as {
+            .all(now) as {
             session_id: string;
             inverse_id: string;
             operation: string;
@@ -468,11 +481,12 @@ export function setup(db: Database) {
           }[];
           // A write a stopped process left never executes as prepared (#5592).
           settleEach(rows, "prepared", (row) => {
+            // A record that names a key twice is unreadable to it too (`namesAKeyTwice`, #5599).
             const { inverse, unreadable: unread } = settledGmailInverse(
               row.operation,
               row.inverse_json,
             );
-            if (unread || namesAKeyTwice(row.inverse_json)) return false;
+            if (unread) return false;
             if (inverse)
               db.query(
                 "UPDATE google_inverses SET state='unknown', inverse_json=? WHERE session_id=? AND inverse_id=? AND state='prepared'",
@@ -488,9 +502,9 @@ export function setup(db: Database) {
           // Its record is read raw and parsed here, as `settledGmailInverse` does (#5599).
           const undos = db
             .query(
-              `SELECT session_id,inverse_id,inverse_json FROM google_inverses WHERE state='undoing'`,
+              `SELECT session_id,inverse_id,inverse_json FROM google_inverses WHERE state='undoing' AND ${leaseLapsed("host_epoch")}`,
             )
-            .all() as { session_id: string; inverse_id: string; inverse_json: string }[];
+            .all(now) as { session_id: string; inverse_id: string; inverse_json: string }[];
           let confirmedAgain = 0;
           settleEach(undos, "undoing", (row) => {
             const claim = undoSchema.safeParse(storedRecord(row.inverse_json)?.undo);
@@ -512,14 +526,18 @@ export function setup(db: Database) {
               unchanged: [],
               unknown: [],
               partial: false,
-              at: Date.now(),
+              at: now,
             };
             db.query(
               "UPDATE google_inverses SET state='unknown', snapshot=NULL, inverse_json=json_set(inverse_json,'$.undo',json(?)) WHERE session_id=? AND inverse_id=? AND state='undoing'",
             ).run(JSON.stringify(undo), row.session_id, row.inverse_id);
             return true;
           });
-          return { settled: rows.length + undos.length - confirmedAgain, unreadable };
+          return {
+            settled: rows.length + undos.length - confirmedAgain,
+            unreadable,
+            unreadableUndos,
+          };
         })
         .immediate(),
     /** A recorded admission whose write never reached dispatch leaves nothing to undo. */
@@ -538,23 +556,28 @@ export function setup(db: Database) {
     // Downgrade only: it cannot resurrect a retired chat's rows, so its retry never loops on one.
     // A prepared modify keeps only the inverse of the calls it recorded (#5520), and of every message
     // `confirmed` names: Google confirmed it changed, though its own record may be missing (#5592).
+    // A modify that stopped at a failed call and could not be narrowed keeps exactly `partial`, the
+    // inverse of what it changed with its own unknown set, which already holds what Google confirmed (#5604).
     markInverseUnknown: (
       sessionId: string,
       inverseId: string,
       confirmed: readonly string[] = [],
+      partial?: Record<string, unknown>,
     ): void =>
       db
         .transaction(() => {
           id.parse(sessionId);
           id.parse(inverseId);
           const known = z.array(id).max(25).parse(confirmed);
+          const exact =
+            partial === undefined ? undefined : z.record(z.string(), z.unknown()).parse(partial);
           const prepared = db
             .query(
               "SELECT inverse_json FROM google_inverses WHERE session_id=? AND inverse_id=? AND state='prepared' AND operation='gmail.modify'",
             )
             .get(sessionId, inverseId) as { inverse_json: string } | null;
           const unknown = prepared
-            ? unknownGmailModifyInverse(JSON.parse(prepared.inverse_json), known)
+            ? (exact ?? unknownGmailModifyInverse(JSON.parse(prepared.inverse_json), known))
             : null;
           db.query(
             "UPDATE google_inverses SET state='unknown', inverse_json=coalesce(?,inverse_json) WHERE session_id=? AND inverse_id=?",
@@ -601,14 +624,22 @@ export function setup(db: Database) {
      * Undo (#4217): one undo call claims a confirmed, live inverse. Exactly one
      * of two concurrent claims wins; the other, and a claim of an inverse that
      * is used, unknown, running or expired, answers false. A claimed inverse is
-     * never offered or claimed again until the undo releases it.
+     * never offered or claimed again until the undo releases it. The claim
+     * records the claiming host (`hostEpoch`, #5604), so another host's start
+     * leaves a running undo alone.
      */
-    claimInverseUndo: (sessionId: string, inverseId: string, callId: string): boolean =>
+    claimInverseUndo: (
+      sessionId: string,
+      inverseId: string,
+      callId: string,
+      hostEpoch: string | null = null,
+    ): boolean =>
       db
         .transaction(() => {
           live(sessionId);
           id.parse(inverseId);
           id.parse(callId);
+          id.nullable().parse(hostEpoch);
           const undo = undoSchema.parse({
             call_id: callId,
             started_at: Date.now(),
@@ -616,9 +647,9 @@ export function setup(db: Database) {
           });
           return (
             db
-              .query(`UPDATE google_inverses SET state='undoing', inverse_json=json_set(inverse_json,'$.undo',json(?))
+              .query(`UPDATE google_inverses SET state='undoing', host_epoch=?, inverse_json=json_set(inverse_json,'$.undo',json(?))
         WHERE session_id=? AND inverse_id=? AND state='confirmed' AND expires_at>?`)
-              .run(JSON.stringify(undo), sessionId, inverseId, Date.now()).changes === 1
+              .run(hostEpoch, JSON.stringify(undo), sessionId, inverseId, Date.now()).changes === 1
           );
         })
         .immediate(),
@@ -697,33 +728,45 @@ export function setup(db: Database) {
   };
 }
 
-export function createGoogleStateWrites(db: Database, writer?: SqliteWriter) {
+/**
+ * `hostEpoch` is this host's (#5604): every prepared inverse it commits and
+ * every undo it claims carries it, so another host's start leaves the row
+ * while this host's lease is live. Without one a row names no host, and any
+ * host start settles it.
+ */
+export function createGoogleStateWrites(db: Database, writer?: SqliteWriter, hostEpoch?: string) {
   const call = procedureCaller(db, { url, setup }, undefined, writer);
+  const host = hostEpoch ?? null;
   return {
     acquireSendLock: (lock: GoogleSendLock) => call("acquireSendLock", lock),
     releaseSendLock: (sessionId: string, cardId: string, requireLive = false) =>
       call("releaseSendLock", sessionId, cardId, requireLive),
-    clearSendLocksAtHostStart: () => call("clearSendLocksAtHostStart"),
+    clearSendLocksAtHostStart: (now?: number) => call("clearSendLocksAtHostStart", now),
     commitGoogleDecision: (event: GoogleDecisionEvent, inverse: GoogleInversePrepared | null) =>
-      call("commitGoogleDecision", event, inverse),
+      call("commitGoogleDecision", event, inverse, host),
     confirmInverse: (sessionId: string, inverseId: string, result?: GoogleInverseResult) =>
       call("confirmInverse", sessionId, inverseId, result),
-    inverseState: (sessionId: string, inverseId: string) =>
-      call("inverseState", sessionId, inverseId),
+    inverseState: (sessionId: string, inverseId: string, result?: GoogleInverseResult) =>
+      call("inverseState", sessionId, inverseId, result),
     narrowInverse: (sessionId: string, inverseId: string, inverse: Record<string, unknown>) =>
       call("narrowInverse", sessionId, inverseId, inverse),
     recordInverseChange: (sessionId: string, inverseId: string, messageId: string) =>
       call("recordInverseChange", sessionId, inverseId, messageId),
-    settleInterruptedInversesAtHostStart: () => call("settleInterruptedInversesAtHostStart"),
+    settleInterruptedInversesAtHostStart: (now?: number) =>
+      call("settleInterruptedInversesAtHostStart", now),
     withdrawInverse: (sessionId: string, inverseId: string) =>
       call("withdrawInverse", sessionId, inverseId),
-    markInverseUnknown: (sessionId: string, inverseId: string, confirmed?: readonly string[]) =>
-      call("markInverseUnknown", sessionId, inverseId, confirmed),
+    markInverseUnknown: (
+      sessionId: string,
+      inverseId: string,
+      confirmed?: readonly string[],
+      partial?: Record<string, unknown>,
+    ) => call("markInverseUnknown", sessionId, inverseId, confirmed, partial),
     markInverseUnverified: (sessionId: string, inverseId: string, draftId: string) =>
       call("markInverseUnverified", sessionId, inverseId, draftId),
     pruneExpiredInverses: (now: number) => call("pruneExpiredInverses", now),
     claimInverseUndo: (sessionId: string, inverseId: string, callId: string) =>
-      call("claimInverseUndo", sessionId, inverseId, callId),
+      call("claimInverseUndo", sessionId, inverseId, callId, host),
     markUndoDispatching: (sessionId: string, inverseId: string, callId: string) =>
       call("markUndoDispatching", sessionId, inverseId, callId),
     releaseInverseUndo: (sessionId: string, inverseId: string, callId: string) =>

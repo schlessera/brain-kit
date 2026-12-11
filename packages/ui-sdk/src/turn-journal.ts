@@ -195,6 +195,11 @@ export interface GoogleUndoUnknownChange {
   unnamedDraft: boolean;
   /** Messages and drafts, the unnamed one included. */
   count: number;
+  /**
+   * Additively since #5604, present only when host start set the change's record aside, unreadable and kept as
+   * stored: why (`write_record_unreadable`, `undo_record_unreadable`) and when, in epoch milliseconds.
+   */
+  setAside?: { reason: "write_record_unreadable" | "undo_record_unreadable"; at: number };
 }
 
 /** `GET /api/sessions/:id/google/inverses`: one owned chat's recorded inverses for its journal (#4217). */

@@ -913,12 +913,14 @@ test("google standalone write after an interrupted write with an unreadable reco
       ["misshapen", misshapen],
     ])
       db.query(
-        "INSERT INTO standalone_inverses VALUES(?,'ithaca',?,'gmail.modify','prepared',?,'{}',?,?)",
+        "INSERT INTO standalone_inverses (id,brain_id,account_identity,operation,state,inverse_json,precondition_json,created_at,expires_at) VALUES(?,'ithaca',?,'gmail.modify','prepared',?,'{}',?,?)",
       ).run(id, "odysseus@example.com", json, Date.now(), Date.now() + 60_000);
   } finally {
     db.close();
   }
+  const before = Date.now();
   const next = await s.runWithStderr("modify", LOOM, "--remove", "INBOX");
+  const after = Date.now();
   expect([next.code, next.json.ok], "CLI_UNREADABLE_ORPHAN_WRITES").toEqual([0, true]);
   const read = new Database(s.ledger, { readonly: true });
   try {
@@ -941,6 +943,24 @@ test("google standalone write after an interrupted write with an unreadable reco
         }),
       },
       { id: "misshapen", state: "unknown", inverse_json: misshapen },
+    ]);
+    // Why and when each unreadable one was set aside stays beside it, not only on stderr (#5604).
+    const causes = read
+      .query(
+        "SELECT id,set_aside_reason,set_aside_at FROM standalone_inverses WHERE id IN ('corrupt','interrupted','misshapen') ORDER BY id",
+      )
+      .all() as { id: string; set_aside_reason: string | null; set_aside_at: number | null }[];
+    expect(
+      causes.map((row) => [
+        row.id,
+        row.set_aside_reason,
+        row.set_aside_at !== null && row.set_aside_at >= before && row.set_aside_at <= after,
+      ]),
+      "CLI_SET_ASIDE_CAUSE_STORED",
+    ).toEqual([
+      ["corrupt", "write_record_unreadable", true],
+      ["interrupted", null, false],
+      ["misshapen", "write_record_unreadable", true],
     ]);
   } finally {
     read.close();
@@ -1361,4 +1381,309 @@ test("google status --json reports whether the stored connection holds the Gmail
     write: null,
     warning: null,
   });
+});
+
+test("google standalone modify whose second message's record and then its narrowing fail keeps exactly what it earned: HALL and LOOM undone, SWINE neither changed nor unknown (#5604 B item 3)", async () => {
+  // HALL and LOOM change; LOOM's own record fails, so SWINE is never sent; the narrowing to what changed fails too.
+  const s: Awaited<ReturnType<typeof standalone>> = await standalone(ALLOW, (called) => {
+    if (called !== "update_message_labels") return;
+    const db = new Database(s.ledger);
+    try {
+      db.exec(`CREATE TRIGGER IF NOT EXISTS change_record_failure BEFORE UPDATE ON standalone_inverses
+        WHEN NEW.state='prepared' AND json_array_length(NEW.inverse_json,'$.changed_message_ids')=2 BEGIN SELECT RAISE(ABORT,'record failed'); END`);
+      db.exec(
+        `CREATE TRIGGER IF NOT EXISTS narrow_failure BEFORE UPDATE ON standalone_inverses WHEN NEW.state='confirmed' BEGIN SELECT RAISE(ABORT,'narrowing failed'); END`,
+      );
+    } finally {
+      db.close();
+    }
+  });
+  const result = await s.run("modify", HALL, LOOM, SWINE, "--remove", "INBOX");
+  expect(
+    [result, s.writes().map((request) => request.params.arguments?.messageId)],
+    "CLI_PARTIAL_FALLBACK_ANSWER",
+  ).toEqual([
+    {
+      code: 1,
+      json: {
+        ok: false,
+        operation: "gmail.modify",
+        error: {
+          code: "unavailable",
+          reason: "recording_unavailable",
+          message:
+            "Gmail made part of this change, but its undo record could not be kept in the ledger. The partial result lists what changed.",
+        },
+        partial: {
+          changed_message_ids: [HALL, LOOM],
+          unchanged_message_ids: [SWINE],
+          unknown_message_ids: [],
+        },
+      },
+    },
+    [HALL, LOOM],
+  ]);
+  // Unknown, since nothing confirmed it, with the partial's own inverse: both changes' undo, and no message unknown.
+  expect(s.inverses(), "CLI_PARTIAL_FALLBACK_KEEPS_EARNED").toEqual([
+    {
+      operation: "gmail.modify",
+      state: "unknown",
+      inverse: {
+        kind: "gmail.modify",
+        changes: [undoArchive(HALL), undoArchive(LOOM)],
+        unknown_message_ids: [],
+      },
+    },
+  ]);
+});
+
+/**
+ * Makes the first ledger transaction begun after `arm` fail once, committing nothing (#5604 B item 3); every other
+ * transaction runs as it would.
+ */
+function failLedgerTransactionOnce() {
+  let armed = false,
+    failed = 0;
+  const transaction = Database.prototype.transaction;
+  const spy = spyOn(Database.prototype, "transaction").mockImplementation(function (
+    this: Database,
+    ...args: Parameters<Database["transaction"]>
+  ) {
+    const run = transaction.apply(this, args);
+    if (!armed || !this.filename.endsWith(join("ledger", "google.sqlite"))) return run;
+    armed = false;
+    failed++;
+    const fail = () => {
+      throw new Error("The ledger transaction failed.");
+    };
+    return Object.assign(fail, { deferred: fail, immediate: fail, exclusive: fail });
+  } as Database["transaction"]);
+  disposals.push(() => spy.mockRestore());
+  return {
+    arm: () => {
+      armed = true;
+    },
+    failed: () => failed,
+  };
+}
+
+test("google standalone modify whose call failed ambiguously and whose narrowing then fails keeps exactly what it earned with its own unknown set: HALL undone, LOOM unknown, SWINE neither (#5604 B item 3)", async () => {
+  // HALL changes; LOOM's call fails as a tool error, so it may have run, and SWINE is never sent. The narrowing, the
+  // first ledger transaction after LOOM's call, fails once: only the fallback can keep the record.
+  const narrowing = failLedgerTransactionOnce();
+  let calls = 0;
+  const s = await standalone(ALLOW, (called) => {
+    if (called === "update_message_labels" && ++calls === 2) narrowing.arm();
+  });
+  s.mailbox.script(`update_message_labels ${LOOM}`, { result: { isError: true } });
+  const result = await s.run("modify", HALL, LOOM, SWINE, "--remove", "INBOX");
+  expect(
+    [
+      result.code,
+      result.json.error,
+      result.json.partial,
+      s.writes().map((request) => request.params.arguments?.messageId),
+      narrowing.failed(),
+    ],
+    "CLI_PARTIAL_UNKNOWN_FALLBACK_ANSWER",
+  ).toEqual([
+    1,
+    expect.objectContaining({ code: "outcome_unknown" }),
+    {
+      changed_message_ids: [HALL],
+      unchanged_message_ids: [SWINE],
+      unknown_message_ids: [LOOM],
+    },
+    [HALL, LOOM],
+    1,
+  ]);
+  // The partial's own inverse, its unknown set included: LOOM stays unknown, and SWINE, never sent, is not.
+  expect(s.inverses(), "CLI_PARTIAL_UNKNOWN_FALLBACK_KEEPS_UNKNOWN").toEqual([
+    {
+      operation: "gmail.modify",
+      state: "unknown",
+      inverse: { kind: "gmail.modify", changes: [undoArchive(HALL)], unknown_message_ids: [LOOM] },
+    },
+  ]);
+});
+
+test("google standalone write whose confirmation committed before the ledger failed to close answers its success; one it cannot read back is lost (#5604 B item 2)", async () => {
+  for (const name of ["modify", "draft create"] as const) {
+    for (const readBack of ["read", "unreadable"] as const) {
+      // Closing the ledger fails once its record is confirmed: once, or on every later close too, the read-back's.
+      const close = failLedgerClose("confirmed");
+      const s = await standalone(ALLOW, (called) => {
+        if (called === "update_message_labels" || called === "create_draft")
+          close.fail(readBack === "read" ? "once" : "always");
+      });
+      const result =
+        name === "modify"
+          ? await s.run("modify", HALL, "--remove", "INBOX")
+          : await s.run(
+              "draft",
+              "create",
+              "--to",
+              "penelope@example.com",
+              "--subject",
+              "Ithaca",
+              "--body",
+              "The ship is ready.",
+            );
+      close.fail("off");
+      const id = [...s.mailbox.drafts.keys()][0];
+      if (readBack === "read")
+        expect(result, `CLI_CLOSE_FAILED_CONFIRMED_SUCCESS ${name}`).toEqual({
+          code: 0,
+          json: {
+            ok: true,
+            operation: name === "modify" ? "gmail.modify" : "gmail.draft.save",
+            data:
+              name === "modify"
+                ? { message_ids: [HALL], add_label_ids: [], remove_label_ids: ["INBOX"] }
+                : { draft_id: id, fingerprint: expect.stringMatching(/^[a-f0-9]{64}$/) },
+          },
+        });
+      else
+        expect(result, `CLI_CLOSE_FAILED_UNREAD_LOST ${name}`).toEqual({
+          code: 1,
+          json: {
+            ok: false,
+            operation: name === "modify" ? "gmail.modify" : "gmail.draft.save",
+            error: {
+              code: "unavailable",
+              reason: "recording_unavailable",
+              message:
+                "Gmail made this change, but its undo record could not be kept in the ledger. Do not repeat it.",
+            },
+            ...(name === "modify" ? {} : { draft_id: id }),
+          },
+        });
+      // Either way the record is the confirmed one the commit made: its state and its undo, a draft's id and
+      // fingerprint included, untouched by the fallback.
+      expect(s.inverses(), `CLI_CLOSE_FAILED_RECORD_CONFIRMED ${name} ${readBack}`).toEqual([
+        name === "modify"
+          ? {
+              operation: "gmail.modify",
+              state: "confirmed",
+              inverse: { kind: "gmail.modify", changes: [undoArchive(HALL)] },
+            }
+          : {
+              operation: "gmail.draft.save",
+              state: "confirmed",
+              inverse: expect.objectContaining({
+                kind: "gmail.draft.delete",
+                result: {
+                  id,
+                  fingerprint:
+                    readBack === "read"
+                      ? (result.json.data as { fingerprint: string }).fingerprint
+                      : expect.stringMatching(/^[a-f0-9]{64}$/),
+                },
+              }),
+            },
+      ]);
+      close.restore();
+    }
+  }
+});
+
+/**
+ * Makes closing the ledger fail once a record in it has `state` (#5604 B item 2): after the settlement that set it
+ * committed. `once` fails that close only; `always` every later one too, a read-back's included.
+ */
+function failLedgerClose(state: "confirmed" | "unknown") {
+  let failing: "off" | "once" | "always" = "off";
+  const close = Database.prototype.close;
+  const spy = spyOn(Database.prototype, "close").mockImplementation(function (
+    this: Database,
+    ...args: Parameters<Database["close"]>
+  ) {
+    let settled = false;
+    if (failing !== "off" && this.filename.endsWith(join("ledger", "google.sqlite")))
+      try {
+        settled = !!this.query("SELECT 1 FROM standalone_inverses WHERE state=?").get(state);
+      } catch {
+        /* Not the ledger's store. */
+      }
+    close.apply(this, args);
+    if (!settled) return;
+    if (failing === "once") failing = "off";
+    throw new Error("The ledger could not be closed.");
+  });
+  disposals.push(() => spy.mockRestore());
+  return {
+    fail: (next: typeof failing) => {
+      failing = next;
+    },
+    restore: () => spy.mockRestore(),
+  };
+}
+
+test("google standalone stopped write whose settlement committed before the ledger failed to close answers its own refusal, never that its record is missing (#5604 B item 2)", async () => {
+  // A modify stopped at Google's refusal of its second call: its narrowing to the first commits.
+  const close = failLedgerClose("confirmed");
+  const s = await standalone(ALLOW, (called) => {
+    if (called === "update_message_labels") close.fail("once");
+  });
+  s.mailbox.script(`update_message_labels ${LOOM}`, { status: 403 });
+  const stopped = await s.run("modify", HALL, LOOM, "--remove", "INBOX");
+  close.fail("off");
+  expect(
+    [stopped, s.inverses().map((row) => row.state)],
+    "CLI_CLOSE_FAILED_PARTIAL_OWN_ANSWER",
+  ).toEqual([
+    {
+      code: 1,
+      json: {
+        ok: false,
+        operation: "gmail.modify",
+        error: { code: "forbidden", reason: "http_403", message: "Google refused access." },
+        partial: {
+          changed_message_ids: [HALL],
+          unchanged_message_ids: [LOOM],
+          unknown_message_ids: [],
+        },
+      },
+    },
+    ["confirmed"],
+  ]);
+  close.restore();
+  // A draft create whose read-back fails: its unknown record with the id Google answered with commits.
+  const unknown = failLedgerClose("unknown");
+  const d = await standalone(ALLOW, (called) => {
+    if (called === "create_draft") unknown.fail("once");
+  });
+  d.mailbox.script("get_draft", { result: { isError: true } });
+  const unverified = await d.run(
+    "draft",
+    "create",
+    "--to",
+    "penelope@example.com",
+    "--subject",
+    "Ithaca",
+    "--body",
+    "The ship is ready.",
+  );
+  unknown.fail("off");
+  // The record keeps the id Google answered with, unverified, as the answer does.
+  expect(
+    [unverified, d.inverses().map((row) => [row.state, row.inverse.result]), d.mailbox.drafts.size],
+    "CLI_CLOSE_FAILED_UNKNOWN_OWN_ANSWER",
+  ).toEqual([
+    {
+      code: 1,
+      json: {
+        ok: false,
+        operation: "gmail.draft.save",
+        error: {
+          code: "outcome_unknown",
+          reason: "write_unconfirmed",
+          message: "The write may have happened; check before trying again.",
+        },
+        draft_id: [...d.mailbox.drafts.keys()][0],
+      },
+    },
+    [["unknown", { id: [...d.mailbox.drafts.keys()][0], verified: false }]],
+    1,
+  ]);
 });

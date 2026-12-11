@@ -13,17 +13,20 @@ import { FileViewerMarkdown } from "./file-viewer-markdown.js";
 import { FileViewerHtml } from "./file-viewer-html.js";
 import { SvgSource } from "./svg-source.js";
 import { FileViewerRaw } from "./file-viewer-raw.js";
-import { FileViewerBinary } from "./file-viewer-binary.js";
+import { FileDownload, FileViewerBinary } from "./file-viewer-binary.js";
 import { ShareMenu, type ShareOption } from "../share/share-menu.js";
 import { useBrainUiRoot } from "../../root-context.js";
-import { fetchAsFile, shareFile, renderAndShare } from "../../lib/share.js";
+import { fetchAsFile, shareFile, renderAndShare, supportsFileShare } from "../../lib/share.js";
 import { splitFrontmatter } from "../../lib/frontmatter.js";
 import { stripMarkdown } from "../../lib/strip-markdown.js";
 import { isMermaidPath } from "../../lib/mermaid.js";
 import { preRenderBrowserFences } from "../../lib/content-renderer-share.js";
 import { buildDiagramShareOptions } from "../chat/mermaid-share.js";
 import { buildImageShareOptions } from "../images/image-share.js";
-import type { FileContentResponse } from "@schlessera/brain-ui-sdk/protocol";
+import {
+  FILE_PREVIEW_LIMIT_BYTES,
+  type FileContentResponse,
+} from "@schlessera/brain-ui-sdk/protocol";
 import {
   ViewerEmpty,
   ViewerFailure,
@@ -70,17 +73,23 @@ function FileViewerContent() {
   if (!currentPath) return <ViewerEmpty />;
 
   const fileName = currentPath.split("/").pop() ?? currentPath;
+  const tooLarge =
+    content !== null &&
+    content.size > FILE_PREVIEW_LIMIT_BYTES &&
+    !content.mime?.startsWith("audio/") &&
+    !content.mime?.startsWith("video/");
   const previewAvailable =
-    content?.kind === "markdown" ||
-    content?.kind === "html" ||
-    (content?.kind === "binary" && content.mime === "image/svg+xml") ||
-    (content?.kind === "text" &&
-      (rendererForPath(content.path) !== null ||
-        declarations.some((entry) =>
-          entry.extensions?.some((extension) =>
-            content.path.toLowerCase().endsWith(extension.toLowerCase()),
-          ),
-        )));
+    !tooLarge &&
+    (content?.kind === "markdown" ||
+      content?.kind === "html" ||
+      (content?.kind === "binary" && content.mime === "image/svg+xml") ||
+      (content?.kind === "text" &&
+        (rendererForPath(content.path) !== null ||
+          declarations.some((entry) =>
+            entry.extensions?.some((extension) =>
+              content.path.toLowerCase().endsWith(extension.toLowerCase()),
+            ),
+          ))));
 
   return (
     <div ref={viewer} className="flex h-full min-w-0 flex-col">
@@ -91,6 +100,7 @@ function FileViewerContent() {
         viewMode={viewMode}
         setViewMode={setViewMode}
         previewAvailable={previewAvailable}
+        tooLarge={tooLarge}
         content={content ?? null}
         // The mark applies to a file this view loaded: none on a failure, a forbidden or a missing file.
         markLoaded={!loading && !error && !expired && content?.path === currentPath}
@@ -124,9 +134,20 @@ function FileViewerContent() {
           />
         )}
         {expired && <ViewerExpired />}
-        {!loading && !error && !expired && content && (
-          <ViewerBody content={content} viewMode={viewMode} />
-        )}
+        {!loading &&
+          !error &&
+          !expired &&
+          content &&
+          (tooLarge ? (
+            <FileDownload
+              content={content}
+              rawUrl={rawFileUrl(root, content.path)}
+              filename={fileName}
+              tooLarge
+            />
+          ) : (
+            <ViewerBody content={content} viewMode={viewMode} />
+          ))}
       </div>
     </div>
   );
@@ -203,6 +224,7 @@ function Toolbar({
   viewMode,
   setViewMode,
   previewAvailable,
+  tooLarge,
   content,
   markLoaded,
   focusTitle,
@@ -214,6 +236,7 @@ function Toolbar({
   viewMode: "preview" | "raw";
   setViewMode: (m: "preview" | "raw") => void;
   previewAvailable: boolean;
+  tooLarge: boolean;
   content: FileContentResponse | null;
   markLoaded: boolean;
   focusTitle: () => void;
@@ -222,7 +245,7 @@ function Toolbar({
   const root = useBrainUiRoot();
   const [copied, setCopied] = useState(false);
   const untrusted = useUntrustedToolbar(fullPath, markLoaded, fileName, focusTitle);
-  const shareOptions = content ? buildFileShareOptions(root, content, fileName) : [];
+  const shareOptions = content ? buildFileShareOptions(root, content, fileName, tooLarge) : [];
   return (
     <ViewerToolbar
       fileName={fileName}
@@ -232,7 +255,9 @@ function Toolbar({
       previewAvailable={previewAvailable}
       copied={copied}
       share={shareOptions.length > 0 ? <ShareMenu options={shareOptions} title="Share" /> : null}
-      openInTab={content?.kind === "html" ? htmlPreviewUrl(root, content.path) : undefined}
+      openInTab={
+        !tooLarge && content?.kind === "html" ? htmlPreviewUrl(root, content.path) : undefined
+      }
       untrusted={untrusted.control}
       untrustedCue={untrusted.cue}
       onMode={setViewMode}
@@ -246,12 +271,31 @@ function Toolbar({
   );
 }
 
+function rawFileUrl(root: BrainUiRoot, path: string): string {
+  return `${root.apiBase()}/files/content?path=${encodeURIComponent(path)}&raw=1`;
+}
+
 function buildFileShareOptions(
   root: BrainUiRoot,
   content: FileContentResponse,
   fileName: string,
+  tooLarge: boolean,
 ): ShareOption[] {
-  const rawUrl = `${root.apiBase()}/files/content?path=${encodeURIComponent(content.path)}&raw=1`;
+  const rawUrl = rawFileUrl(root, content.path);
+
+  if (tooLarge) {
+    if (!supportsFileShare(fileName, content.mime)) return [];
+    return [
+      {
+        id: "file",
+        label: "Share file",
+        run: async () =>
+          shareFile(await fetchAsFile(root, rawUrl, fileName, content.mime), {
+            title: fileName,
+          }),
+      },
+    ];
+  }
 
   if (content.kind === "binary") {
     // An image gets both: the original bytes, and a lighter re-encode for

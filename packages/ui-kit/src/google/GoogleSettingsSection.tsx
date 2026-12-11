@@ -41,7 +41,9 @@ import { CAPS, Command, useRequestHold } from "./shared.js";
  *   `children` is drawn. A revoked grant's scopes and write permission are
  *   not claimed.
  * - **Unavailable** for any other reason shows the host's own detail, which
- *   names the setting to fix, and its reason code.
+ *   names the setting to fix, and its reason code. The chip says
+ *   "Disconnected" when that reason is the owner's disconnect
+ *   (`disconnected`), "Unavailable" for every other one.
  * - **Not connected** only when the host found no token. Restricted and
  *   unavailable are drawn first, so an address the host can't read (a
  *   revoked account whose token doesn't open) is never called not connected.
@@ -114,6 +116,8 @@ function statusOf(account: GoogleAccountView): Status {
   if (account.revocation) return { label: "Restricted", tone: "red" };
   if (account.state === "available") return { label: "Connected", tone: "teal" };
   if (account.reason === "token_missing") return { label: "Not connected", tone: "neutral" };
+  // The owner's disconnect closed Google on this host: said as such, not as a fault (#5599 item 44).
+  if (account.reason === "disconnected") return { label: "Disconnected", tone: "gold" };
   return { label: "Unavailable", tone: "gold" };
 }
 

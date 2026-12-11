@@ -14,6 +14,7 @@ import {
 } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { procedureCaller, type SqliteWriter } from "../db/write-worker.js";
 import { assertLive } from "../ws/chat-lifecycle.js";
+import { leaseLapsed } from "./host-lease.js";
 
 export const GOOGLE_READ_GRANT_LIMITS = Object.freeze({
   lifetimeMs: 24 * 60 * 60_000,
@@ -117,11 +118,15 @@ export function setup(db: Database) {
   return {
     /**
      * Runs as the host starts. Nothing in flight survives a restart, so a pending answer left now is a declined
-     * read's row whose delete failed (#5388): it is removed with the old grants.
+     * read's row whose delete failed (#5388): it is removed with the old grants. Another host's grants go only
+     * once its lease lapsed at `now`, or it never had one (#5604).
      */
-    clearOldEpochs(epoch: string): void {
+    clearOldEpochs(epoch: string, now: number = Date.now()): void {
       id.parse(epoch);
-      db.query("DELETE FROM google_read_grants WHERE host_epoch<>?").run(epoch);
+      z.number().int().nonnegative().parse(now);
+      db.query(
+        `DELETE FROM google_read_grants WHERE host_epoch<>? AND ${leaseLapsed("host_epoch")}`,
+      ).run(epoch, now);
       db.query("DELETE FROM google_read_answers WHERE selected=0").run();
     },
     /** Deletes every grant of the brain but `keep`: a void sent again keeps the grants written after it (#5450). */
@@ -297,10 +302,25 @@ function failureClass(error: unknown): string {
   return `${name}${typeof code === "string" ? `:${code}` : ""}`.slice(0, 64);
 }
 
+/** How soon a withheld mark whose row write failed is written again (#5604 item 10); each failure doubles it, up to the cap. */
+export const GOOGLE_READ_WITHHELD_RETRY_MS = 1_000;
+const WITHHELD_RETRY_CAP_MS = 60_000;
+
+/** A served answer's withheld mark (#5576) held in memory until its row write lands (#5604 item 10). */
+interface WithheldMark {
+  readonly sessionId: string;
+  readonly mark: GoogleReadWithheld;
+  /** The row write on its way, if any: a replay or the timer joins it rather than sending another. */
+  writing?: Promise<void>;
+  /** How many of its row writes failed; the first failure is reported, and so is the landing after one. */
+  failures: number;
+}
+
 export function createGoogleReadGrants(
   db: Database,
   writer?: SqliteWriter,
   report?: (message: string) => void,
+  options: { withheldRetryMs?: number } = {},
 ) {
   const call = procedureCaller(db, { url, setup }, undefined, writer);
   /**
@@ -337,10 +357,16 @@ export function createGoogleReadGrants(
   /**
    * Served answers whose request never left (#5576), by id: not the unserved answers `withheld` hides, but ones
    * the owner was shown. Each is marked here before its row's mark is sent, so a replay draws it withheld while
-   * that write is on its way, or after it failed; it leaves once the write succeeds. A failed mark is reported,
-   * and stays until the process ends: after a restart that row replays as answered (the residual).
+   * that write is on its way, or after it failed; it leaves once the write succeeds. A failed write is reported
+   * once and sent again (#5604 item 10) at each later replay of its chat that draws the item, and on a timer that
+   * backs off from `withheldRetryMs` to a minute, until it lands. A restart before then loses the memory, and the
+   * row replays as answered (the residual).
    */
-  const withheldMarks = new Map<string, GoogleReadWithheld>();
+  const withheldMarks = new Map<string, WithheldMark>();
+  const retryFrom = options.withheldRetryMs ?? GOOGLE_READ_WITHHELD_RETRY_MS;
+  let retryDelay = retryFrom,
+    retryTimer: ReturnType<typeof setTimeout> | undefined,
+    closed = false;
   const hidden = (brainId: string, grantId: string) => {
     const mark = voided.get(brainId);
     return !!mark && !mark.after.has(grantId);
@@ -357,8 +383,63 @@ export function createGoogleReadGrants(
       /* Dropped. */
     }
   };
+  /**
+   * Writes a held withheld mark to its row (#5576), or joins the write already on its way. Lands: the mark leaves
+   * memory, since the row now carries it, or the chat's deletion or a disconnect's purge already removed the row.
+   * Fails: the failure is reported once, and the timer writes it again.
+   */
+  const land = (answerId: string, held: WithheldMark): Promise<void> => {
+    if (held.writing) return held.writing;
+    const writing = Promise.resolve()
+      .then(() => call("withholdAnswer", held.sessionId, answerId, held.mark))
+      .then(
+        () => {
+          if (withheldMarks.get(answerId) === held) withheldMarks.delete(answerId);
+          if (![...withheldMarks.values()].some((other) => other.failures > 0))
+            retryDelay = retryFrom;
+          if (held.failures > 0)
+            tell(
+              `A Google read answer's withheld mark landed on its row after ${held.failures} failed write${held.failures === 1 ? "" : "s"}.`,
+            );
+        },
+        (error: unknown) => {
+          if (held.failures++ === 0)
+            tell(
+              `A Google read answer that never left could not be marked withheld on its row (${failureClass(error)}); it shows as withheld from memory, and the host writes the mark again until it lands. A restart before then replays it as answered.`,
+            );
+          retryLater();
+          throw error;
+        },
+      )
+      .finally(() => {
+        if (held.writing === writing) held.writing = undefined;
+      });
+    held.writing = writing;
+    return writing;
+  };
+  /** One timer for every mark still to land, backing off while the writes keep failing and starting over once all land. */
+  const retryLater = () => {
+    if (closed || retryTimer) return;
+    retryTimer = setTimeout(() => {
+      retryTimer = undefined;
+      retryDelay = Math.min(retryDelay * 2, WITHHELD_RETRY_CAP_MS);
+      for (const [answerId, held] of withheldMarks)
+        if (held.failures > 0)
+          land(answerId, held).catch(() => {
+            /* Reported once; the timer tries again. */
+          });
+    }, retryDelay);
+    // The retry never holds the process open.
+    (retryTimer as { unref?: () => void }).unref?.();
+  };
   return {
-    clearOldEpochs: (epoch: string) => call("clearOldEpochs", epoch),
+    /** Stops writing held marks again; those still in memory are lost with the process (#5604 item 10). */
+    close(): void {
+      closed = true;
+      clearTimeout(retryTimer);
+      retryTimer = undefined;
+    },
+    clearOldEpochs: (epoch: string, now?: number) => call("clearOldEpochs", epoch, now),
     /** Hides the brain's grants before the delete is sent, so they stay hidden when it fails. */
     invalidate: async (brainId: string) => {
       const mark: VoidMark = { after: new Set<string>(), retryFailed: false };
@@ -442,18 +523,17 @@ export function createGoogleReadGrants(
     serveAnswer(answerId: string): void {
       withheld.delete(answerId);
     },
-    /** A served answer's request never left (#5576): marked in memory at once, then on its row. */
+    /**
+     * A served answer's request never left (#5576): marked in memory at once, then on its row. A write that fails
+     * rejects, and the mark is written again until it lands (#5604 item 10). The first mark stands.
+     */
     withholdAnswer: async (sessionId: string, answerId: string, mark: GoogleReadWithheld) => {
-      if (!withheldMarks.has(answerId)) withheldMarks.set(answerId, mark);
-      try {
-        await call("withholdAnswer", sessionId, answerId, withheldMarks.get(answerId)!);
-      } catch (error) {
-        tell(
-          `A Google read answer that never left could not be marked withheld (${failureClass(error)}); it shows as withheld until the host restarts.`,
-        );
-        throw error;
+      let held = withheldMarks.get(answerId);
+      if (!held) {
+        held = { sessionId, mark, failures: 0 };
+        withheldMarks.set(answerId, held);
       }
-      withheldMarks.delete(answerId);
+      await land(answerId, held);
     },
     recordItems: (sessionId: string, items: GoogleReadItemRecord[], at: number, cut = 0) =>
       call("recordItems", sessionId, items, at, cut),
@@ -511,7 +591,8 @@ export function createGoogleReadGrants(
      * Only selected answers this host does not withhold are served; both are filtered
      * before the limit, so a pending or withheld row never takes a served one's place.
      * A served answer whose request never left carries its mark (#5576), from its row or,
-     * while that row's mark is on its way or failed, from memory.
+     * while that row's mark is on its way or failed, from memory; a failed one is written
+     * again as it replays (#5604 item 10).
      */
     answers(sessionId: string): GoogleReadAnswered[] {
       id.parse(sessionId);
@@ -534,10 +615,15 @@ export function createGoogleReadGrants(
           parsed = undefined;
         }
         if (parsed?.success && parsed.data.id === row.id && parsed.data.sessionId === sessionId) {
-          const mark = withheldMarks.get(row.id);
+          const held = withheldMarks.get(row.id);
           answers.push(
-            mark && !parsed.data.withheld ? { ...parsed.data, withheld: mark } : parsed.data,
+            held && !parsed.data.withheld ? { ...parsed.data, withheld: held.mark } : parsed.data,
           );
+          // A mark whose row write failed is written again as its item replays (#5604 item 10).
+          if (held && held.failures > 0)
+            land(row.id, held).catch(() => {
+              /* Reported once; the next replay or the timer tries again. */
+            });
         } else skipped++;
       }
       if (skipped)
