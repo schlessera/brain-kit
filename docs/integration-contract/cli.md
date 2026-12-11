@@ -280,8 +280,15 @@ and stores are out of the CLI's reach, and the server's
   the same stores.
 - `account`: the address the removed token named, or `null` when it did not
   open. `home` is the home's resolved path.
-- `unreachable`: `provider_copies`, `backups`, `exports`, `note_history` and
-  `command_output` (what `brain google` printed or the owner saved).
+- `unreachable`: `provider_copies` (copies a local agent's model provider
+  holds of what it read), `backups`, `exports`, `note_history`,
+  `command_output` (what `brain google` printed or the owner saved) and,
+  additively since #5604, `google_always_choices` (an **Always** approval
+  choice saved on the Google account, which applies to a local agent's
+  writes too). The values the server's [disconnect](http.md#google-disconnect)
+  also lists are named as it names them. Each is a stable value, in this
+  order, and the list may grow: a client shows a value it has no words for
+  as itself.
 
 The selected home is `BRAIN_UI_GOOGLE_HOME` when set, otherwise
 `BRAIN_GOOGLE_HOME`, otherwise `$XDG_DATA_HOME/brain/google` (absolute XDG
@@ -1896,9 +1903,12 @@ confirmation of a whole change fails and its row is still `prepared` in the
 ledger, the row is kept `unknown`, never executable, with every message Google
 confirmed the modify changed, the last one included when its own record
 failed too (#5592), or the draft's id as `result: { id, verified: false }`. A
-settlement that commits and then fails only as the ledger closes is read back
-as the host reads its own (#5604): a confirmation read back confirmed with
-the write's own result (a draft's id and fingerprint, none for a modify)
+ledger operation whose work committed keeps its own outcome when the ledger
+then fails to close: the failure is told on stderr and the write answers as
+the commit left it (#5604). A settlement whose own failure may still have
+committed is read back as the host reads its own (#5604): a confirmation
+read back confirmed with the write's own result (a draft's id and
+fingerprint, none for a modify)
 answers the write's success, and a stopped write's settlement read back as it
 was set answers the write's own refusal. Every other confirmation answers
 `recording_unavailable` as above, and a stopped write adds that its record

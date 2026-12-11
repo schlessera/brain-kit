@@ -54,6 +54,11 @@ export interface WebCallScope {
 export interface WebCallRefusal {
   code: "policy_denied" | "budget_exceeded" | "unavailable";
   message: string;
+  /**
+   * Why the turn's inference gate refused a request of its lent model (#5612 item 58): the gate's reason code, which
+   * the request's egress record and its relay's refusal event name, as the turn's own relay's do. Host-only.
+   */
+  reason?: string;
 }
 
 /**
@@ -69,9 +74,10 @@ export interface WebCallAuthority {
   /**
    * A request of the turn's lent model (#3688), before it is admitted (#5547 review F3): the Google results the
    * chat holds reach that model only under the turn's training confirmations, as its own inference does. May wait
-   * for the owner's card. Absent: the turn has no such check.
+   * for the owner's card. A refusal's wait for its audit line ends with `signal` (the request), and one answered
+   * before that line settled calls `unsettled` (#5612 item 53). Absent: the turn has no such check.
    */
-  inference?(): Promise<WebCallRefusal | null>;
+  inference?(signal?: AbortSignal, unsettled?: () => void): Promise<WebCallRefusal | null>;
   /**
    * The same check, synchronously, at the lent model request's dispatch (#5547 review F4). A refusal hands
    * `recorded` its audit line, which never rejects, for the relay to wait for before it answers (#5612 item 22).

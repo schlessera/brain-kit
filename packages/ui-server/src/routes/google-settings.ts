@@ -1,10 +1,16 @@
 /**
  * Settings › Google (#4218): the Google owner's read of the section, the
- * endpoint check and the policy edits (`../google/settings.ts`). Owner only,
- * as every Google route; every answer is `private, no-store`, a refusal
- * before the owner check included (review F9). The owner is checked at
- * entry, again after the body is read and immediately before any network
- * work or write starts, and again before the answer (review F3).
+ * endpoint check and the policy edits (`../google/settings.ts`). The Google
+ * owner only. In the route, before that check, each refuses only a caller
+ * who is not signed in (401), and each POST a body that is not JSON (415,
+ * `requireJson`); every body and path id is read and validated after it. Not
+ * every Google route checks its owner first: the Gmail body route validates
+ * its ids before it checks the chat's owner (`createGoogleDetailRoutes`,
+ * `./google-details.ts`).
+ * Every answer is `private, no-store`, a refusal before the owner check
+ * included (review F9). The owner is checked at entry, again after the body
+ * is read and immediately before any network work or write starts, and again
+ * before the answer (review F3).
  *
  * - `GET /google/status` reads what the section draws. It never contacts
  *   Google: the credential's own check reaches no network.

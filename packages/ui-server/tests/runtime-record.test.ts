@@ -284,7 +284,12 @@ describe("the run record", () => {
   });
 });
 
-test("a host refusal leaves subscription auth history and re-login warnings untouched", async () => {
+// #5612 item 50: the relay's refusal text is text a provider can return too, so a live Claude turn's failure is the
+// host's refusal only when the turn's own relay observed refusing a request (proven with a real relay in
+// `packages/ui-backend-claude/tests/turn-units.test.ts` and the Claude provider-history scenario). This turn runs on no
+// relay: its runtime error that only reads as a host refusal is the provider's auth failure, recorded as one, so
+// provider text cannot hide a re-login warning.
+test("a runtime error that only reads as a host refusal, with no relay refusal, is recorded as the auth failure it is", async () => {
   const logs: unknown[] = [];
   const runtime = createRuntimeStatus(() => new Date("2026-07-12T12:00:00Z"), {
     emit: (event) => {
@@ -345,11 +350,22 @@ test("a host refusal leaves subscription auth history and re-login warnings unto
       },
     });
     recorder.finish("success");
-    expect(runtime.snapshot().lastAuthFailure).toEqual(before);
-    expect(runtime.subscriptionAuthFailure()).toEqual(subscriptionBefore);
-    expect(logs).toEqual([]);
     const result = frames.find((frame) => frame.type === "result");
-    expect(result?.type === "result" && result.failure?.errorClass).toBe("host_refused");
+    expect(
+      result?.type === "result" && result.failure?.errorClass,
+      "RELAY_TEXT_ALONE_IS_THE_PROVIDERS_FAILURE",
+    ).toBe("authentication_failed");
+    expect(
+      runtime.snapshot().lastAuthFailure,
+      "RELAY_TEXT_ALONE_RECORDS_AUTH_FAILURE",
+    ).toMatchObject({
+      errorClass: "authentication_failed",
+      message: "Failed to authenticate. API Error: 403 Inference network admission refused",
+      runId: "relay-refusal",
+    });
+    expect(runtime.snapshot().lastAuthFailure).not.toEqual(before);
+    expect(runtime.subscriptionAuthFailure()).not.toEqual(subscriptionBefore);
+    expect(logs.length, "RELAY_TEXT_ALONE_WARNS_TO_LOG_IN_AGAIN").toBeGreaterThan(0);
     expect(store.getSpan("relay-refusal:turn")!.outcome).toBe("error");
   } finally {
     db.close();

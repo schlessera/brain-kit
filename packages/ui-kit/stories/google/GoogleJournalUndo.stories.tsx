@@ -407,6 +407,71 @@ export const Unknown = meta.story({
 });
 export const UnknownNarrow = Unknown.extend(narrow);
 
+const SET_ASIDE_AT = {
+  short: "Sun 12 Jul 11:30",
+  full: "Sunday 12 July 2026, 11:30",
+  iso: "2026-07-12T09:30:00.000Z",
+};
+const SET_ASIDE: GoogleUnknownChange[] = [
+  {
+    id: "inv-loom-aside",
+    operation: "gmail.modify",
+    cause: "write",
+    expired: false,
+    messageIds: [LOOM],
+    draftIds: [],
+    unnamedDraft: false,
+    setAside: { reason: "write_record_unreadable", at: SET_ASIDE_AT },
+  },
+  {
+    id: "inv-hall-aside",
+    operation: "gmail.modify",
+    cause: "undo",
+    expired: true,
+    messageIds: [],
+    draftIds: [],
+    unnamedDraft: false,
+    setAside: { reason: "undo_record_unreadable", at: SET_ASIDE_AT },
+  },
+];
+
+/**
+ * Changes host start set aside (#5604): a write whose record, and an undo
+ * whose record, could not be read after a restart, each kept as stored and
+ * saying why and when. The second names nothing it may have touched, as an
+ * unreadable record often does, and is past its seven days.
+ */
+export const UnknownSetAside = meta.story({
+  render: () => <GoogleUnknownChanges changes={SET_ASIDE} />,
+  play: async ({ canvasElement }) => {
+    const root = canvasElement.querySelector<HTMLElement>("[data-google-unknown-changes]")!;
+    const lines = [...root.querySelectorAll<HTMLElement>("[data-google-unknown-set-aside]")];
+    await expect(
+      lines.map((el) => [el.dataset.googleUnknownSetAside, el.textContent]),
+      "each set-aside change says why and when",
+    ).toEqual([
+      [
+        "write_record_unreadable",
+        "Brain could not read this change's record when it restarted, and set it aside on Sun 12 Jul 11:30.",
+      ],
+      [
+        "undo_record_unreadable",
+        "Brain could not read the record of this change's undo when it restarted, and set it aside on Sun 12 Jul 11:30.",
+      ],
+    ]);
+    for (const line of lines) {
+      await expect(line).toBeVisible();
+      await expect(line.querySelector("time")!.getAttribute("datetime")).toBe(SET_ASIDE_AT.iso);
+    }
+    await expect(
+      within(root).queryAllByRole("button"),
+      "a set-aside change has no undo",
+    ).toHaveLength(0);
+    await expect(root.scrollWidth, "no horizontal overflow").toBeLessThanOrEqual(root.clientWidth);
+  },
+});
+export const UnknownSetAsideNarrow = UnknownSetAside.extend(narrow);
+
 /* ── The outward receipt that keeps an undo (#4217 phase 2) ─────────────── */
 
 const SENT = "r-3b91d07e5c2a4f86",

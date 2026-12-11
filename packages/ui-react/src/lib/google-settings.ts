@@ -214,19 +214,43 @@ const ENDPOINT_STATE: Record<GoogleEndpointRead["state"], GoogleEndpointView["st
   unchecked: "unchecked",
 };
 
-/** Each endpoint and its last check; a check today reads as its time, with the tools an answered catalog lacks (#5599 item 33). */
+/**
+ * The tools an answered endpoint's catalog lacks (#5599 item 33), split as the
+ * kit names them: no longer offered, and changed so Brain's calls no longer fit
+ * (#5604 item 39). The host's `missingTools` names both; a tool its
+ * `incompatibleTools` names is drawn as changed only. An older host names no
+ * changed tool, so each it lacks reads as no longer offered.
+ */
+export function endpointTools(
+  endpoint: Pick<GoogleEndpointRead, "missingTools" | "incompatibleTools">,
+): {
+  missing: string[] | null;
+  changed: string[] | null;
+} {
+  const changed = Array.isArray(endpoint.incompatibleTools)
+    ? [...endpoint.incompatibleTools]
+    : null;
+  const missing = Array.isArray(endpoint.missingTools)
+    ? endpoint.missingTools.filter((tool) => !changed?.includes(tool))
+    : null;
+  return { missing, changed };
+}
+
+/** Each endpoint and its last check; a check today reads as its time, with the tools an answered catalog lacks (#5599 item 33) or changed (#5604 item 39). */
 export function endpointViews(
   endpoints: readonly GoogleEndpointRead[],
   now: number,
 ): GoogleEndpointView[] {
   return endpoints.map((endpoint) => {
     const at = endpoint.checkedAt === null ? NaN : Date.parse(endpoint.checkedAt);
+    const tools = endpointTools(endpoint);
     return {
       service: endpoint.service,
       url: endpoint.url,
       state: ENDPOINT_STATE[endpoint.state] ?? "unchecked",
       checkedAt: Number.isFinite(at) ? untilTime(at, now) : null,
-      missingTools: Array.isArray(endpoint.missingTools) ? [...endpoint.missingTools] : null,
+      missingTools: tools.missing,
+      incompatibleTools: tools.changed,
     };
   });
 }

@@ -1396,9 +1396,16 @@ SessionHistoryMessage.failure?: TurnFailure   // on the assistant message the fa
   turn the backend refused before sending it. `host_refused` (additive in
   0.45.0, #3787) means the host inference relay refused the model request,
   including cancelled admission (HTTP 499); pi turns report it too since
-  #5612, in the same words, when the turn's relay observed the refusal (a
-  provider's text that carries the relay's refusal body without one keeps the
-  provider's handling). It carries no `authAction` and
+  #5612, in the same words. A live Claude or pi turn reports it only when the
+  turn's own relay observed a refusal (#5612): a provider's text that carries
+  the relay's refusal body or one of its fixed messages without one keeps the
+  provider's handling, an authentication failure included. A Claude turn
+  binds a refusal to a failure by order, not by request (#5612 item 55): a
+  failure in the relay's words counts only a refusal observed after the newest
+  request the relay forwarded and since the previous such failure, and spends
+  it; while a provider's error answer forwarded since that previous failure
+  could be the one reported, as with two requests at once, the failure keeps
+  the provider's handling. It carries no `authAction` and
   does not update subscription authentication status. Its message names a
   known, unambiguous host denial cause; conflicting observed causes and replay
   with only relay text claim no finer cause. A request refused because its
@@ -1785,7 +1792,7 @@ server_hello.capabilities.toolResolution: true
 client_hello.capabilities.toolResolution?: boolean
 server → { type: "tool_resolution", toolUseId, sessionId?, turnId?,
            outcome: "granted" | "denied" | "expired" | "unknown",
-           channel?, reason? }
+           channel?, reason?, withheld?: { reason } }
 ```
 
 Sending `tool_denial` is not confirmation of a denial. A host that advertises
@@ -1812,6 +1819,13 @@ therefore told `granted`; the grant is never undone or reported as refused.
 A voice-attributed grant is still refused and produces no resolution: the
 request stays pending and its card is re-sent. The host retains the last 512
 settled outcomes. Approval and denial semantics are otherwise unchanged.
+
+Additively since #5604, a `granted` outcome may carry `withheld: { reason }`:
+a Google read card's allowing answer never left, because the request carrying
+it was stopped before it reached Google ([Google read approvals](#google-read-approvals-additive-4207)).
+The host sends the request's resolution again with the mark once that is
+known, and a later reply's resolution carries it. A mark is only ever added;
+a client that ignores `withheld` keeps the card as granted.
 
 <a id="pending-approval-re-announcement-additive-5599"></a>
 
@@ -4559,6 +4573,18 @@ without a screen send no answer. A denied host tool read returns
 draft read whose approval is denied answers `not_found`, as a missing target
 does ([mcp.md](mcp.md)). Voice cannot grant; it can consume an existing
 session grant.
+
+An allowing answer chosen on the card is recorded in the audit as its request
+leaves, and as withheld (`withheld: true`) when that request was stopped before
+it reached Google (#5576). Additively since #5604, the card is told too: the
+host sends the card's `tool_resolution` again, still `granted`, with
+`withheld: { reason }`, the same reason token the audit records, and the card's
+answered line says the answer never left instead of naming it. Once the
+disconnect fence took the read's call, nothing more is sent to the chat and the
+card keeps its answer. A denial is sent unchecked and is never marked. An
+answer whose read is refused after it is chosen but before its request is built
+(stale authority, a credential change, a failed session-grant write) is neither
+marked in the audit nor told to the card yet (#5604 item 55).
 
 `google_read_answered` is a server frame with `sessionId`, `turnId` and
 `answer: GoogleReadAnswered`. The answer has `id`, `sessionId`, `turnId`, `at`

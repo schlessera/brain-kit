@@ -1315,8 +1315,11 @@ test("a refusal at admission stops waiting for its audit line when its request i
 
 // ------------------------------------------------------- createApp's wiring of the history check (#5612 item 48)
 
-/** A served app on the fixture brain, with no turns: the host's history check and voice confirmation as createApp wires them. */
-async function bareApp() {
+/**
+ * A served app on the fixture brain, with no turns: the host's history check and voice confirmation as createApp wires
+ * them. `env` overrides the server's own (`AUTH_MODE` `none` lets the test act as the host's owner).
+ */
+async function bareApp(env: Record<string, string> = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "odysseus-wiring-"))),
     brain = resolve(root, "brain");
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
@@ -1334,6 +1337,7 @@ async function bareApp() {
         COOKIE_SECRET: "odysseus-wiring-cookie-secret-0123456789",
         BRAIN_UI_MODEL_DISCOVERY: "0",
         BRAIN_UI_PRICING_DISCOVERY: "0",
+        ...env,
       },
     ),
     registry: createStaticBackendRegistry([makeFakeBackend({ id: "claude" })], "claude"),
@@ -1397,6 +1401,94 @@ test("createApp keeps why a marker read behind the history check failed, as goog
       },
     ],
   ]);
+}, 60_000);
+
+test("createApp names the history check's audit line with the Google audit writer's generation: one named before a disconnect's purge that lands after it is refused, and one named after it is kept (#5604 item 42)", async () => {
+  const { app } = await bareApp({ AUTH_MODE: "none" });
+  const history = app.wsHost.googleHistory!,
+    tools = app.wsHost.googleTools!;
+  // The chat's marks cannot be read, so each of its model requests is refused and audited, as a locked catalog does.
+  Object.assign(app.wsHost.catalog, {
+    unlinkedHandoff: () => {
+      throw Object.assign(new Error("database is locked"), {
+        name: "SQLiteError",
+        code: "SQLITE_BUSY",
+      });
+    },
+  });
+  const turn = (turnId: string) =>
+    ({
+      turnId,
+      principalId: "odysseus",
+      sessionId: () => SESSION,
+      posture: "interactive",
+      policy: () => null,
+      routing: async () => "recipient_unproven" as const,
+      tainted: () => true,
+      trainingRecipient: () => RECIPIENTS.claude,
+      trainingGeneration: () => 1,
+    }) as GoogleToolsTurn;
+  // The lines of the turns named before the purge are held on their way to the store until the disconnect answered.
+  const writes = app.wsHost.activity!.governanceWrites!;
+  const record = writes.record;
+  const held = Promise.withResolvers<void>(),
+    holding = new Set(["turn-before", "turn-during"]),
+    landed: Promise<unknown>[] = [];
+  writes.record = ((
+    event: Parameters<typeof record>[0],
+    options?: Parameters<typeof record>[1],
+  ) => {
+    if (
+      event.kind !== "google_call" ||
+      (event.payload as { tool?: unknown }).tool !== "google_retained_history"
+    )
+      return record.call(writes, event, options);
+    const write = holding.has(event.turnId ?? "")
+      ? held.promise.then(() => record.call(writes, event, options))
+      : record.call(writes, event, options);
+    landed.push(write);
+    return write;
+  }) as typeof record;
+  cleanups.push(() => {
+    held.resolve();
+    writes.record = record;
+  });
+  // One line named before the disconnect, and one while its fence stands, before its purge.
+  expect(
+    history.holds(turn("turn-before"), [SESSION]),
+    "APP_ADMISSION_BEFORE_REFUSED",
+  ).toMatchObject({ reason: "training_record_unavailable" });
+  const purge = tools.purge.bind(tools);
+  tools.purge = () => {
+    history.holds(turn("turn-during"), [SESSION]);
+    return purge();
+  };
+  cleanups.push(() => {
+    tools.purge = purge;
+  });
+  const disconnected = await app.fetch(
+    new Request("http://localhost/api/google/disconnect", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ reviewed: [], keep: [] }),
+    }),
+  );
+  expect(disconnected.status, "APP_DISCONNECT_ANSWERED").toBe(200);
+  // A line named after the purge is the record of a request refused after the disconnect: it stays.
+  history.holds(turn("turn-after"), [SESSION]);
+  held.resolve();
+  await Promise.all(landed);
+  expect(landed.length, "APP_ADMISSION_LINES_HANDED_TO_THE_STORE").toBe(3);
+  expect(
+    (
+      app.db
+        .query(
+          "SELECT turn_id FROM governance_events WHERE kind = 'google_call' AND json_extract(payload,'$.tool') = 'google_retained_history' ORDER BY id",
+        )
+        .all() as { turn_id: string }[]
+    ).map((row) => row.turn_id),
+    "APP_ADMISSION_LINE_BEFORE_PURGE_REFUSED",
+  ).toEqual(["turn-after"]);
 }, 60_000);
 
 test("createApp tells a voice confirmation's caller why the policy naming its account could not be loaded (#5612 item 48)", async () => {

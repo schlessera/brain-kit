@@ -36,7 +36,9 @@ export { parseMountinfo } from "./server/namespace-qualification.js";
 export type { MountRow } from "./server/namespace-qualification.js";
 export {
   kernelEnforcesPermissions,
+  liveViewBarrierLapsed,
   registerWorkerPrivateHomes,
+  rootBindAclPassage,
   rootBindBarrier,
   workerPrivateHomeRefusal,
   WorkerPrivateHomeError,

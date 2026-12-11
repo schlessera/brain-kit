@@ -534,6 +534,122 @@ export function rootBindBarrier(
 }
 
 /**
+ * Where the launcher's search for a bind of `/` that holds `path`
+ * (`rootBindBarrier`) finds no directory that denies the separate worker
+ * identity search, what passes for one on the path all the same (#5612 item
+ * 49): a server-owned directory whose mode bits close it to that identity, as
+ * `workerMaskCover` (`worker-launcher.ts`) judges an ancestor, while its access
+ * ACL could grant that identity search or cannot be read (`aclDenies`), so the
+ * search counts it as no barrier and the bind lays the home's own mask through
+ * it. `credited` where each such directory lies on a filesystem whose kernel
+ * enforces its mode bits and ACL (`kernelEnforcesPermissions`): the identity
+ * passes it only as the ACL grants, so bubblewrap, running as that identity,
+ * lays the mask wherever the identity could reach the home, and a launch whose
+ * verified uid the ACL does not name finds a barrier there. `unverified` where
+ * one lies on any other filesystem, or cannot be read: something else decides
+ * who passes it, so the mask is not known to be laid, and a launch whose
+ * verified uid the ACL does not name refuses (`unverified_barrier`). Nothing
+ * where the mode bits close no such directory. Without a verified uid, as
+ * `rootBindBarrier` judges. A Google home's check judges the home by it
+ * (`separation`, `packages/ui-server/src/google/home.ts`).
+ *
+ * @internal First-party implementation; no compatibility guarantee.
+ */
+export function rootBindAclPassage(
+  path: string,
+  reads: WorkerFilesystemReads = {},
+): "credited" | "unverified" | undefined {
+  const serverUid = process.getuid?.(),
+    sharedGid = process.getgid?.();
+  const parts = path.split("/").filter(Boolean);
+  let passage: "credited" | undefined;
+  for (let depth = 0; depth < parts.length; depth++) {
+    const directory = join("/", ...parts.slice(0, depth));
+    try {
+      const info = lstatSync(directory);
+      if (!info.isDirectory() || info.isSymbolicLink() || info.uid !== serverUid) continue;
+      const searchable = info.gid === sharedGid ? info.mode & 0o010 : info.mode & 0o001;
+      // Open by its mode bits, or closed by its ACL too: the search's own answer stands for it.
+      if (searchable || aclDenies(directory, info, sharedGid, undefined)) continue;
+      if (!kernelEnforcesPermissions(directory, reads)) return "unverified";
+      passage = "credited";
+    } catch {
+      // Unknown: nothing is known of who passes it.
+      return "unverified";
+    }
+  }
+  return passage;
+}
+
+/**
+ * A home a launch left unmasked because, when it was planned, a directory
+ * between its bind's root and the home denied the separate worker identity
+ * search (`searchBarrier`, #5612 item 59): the home's registered path, the
+ * bind's root as bubblewrap opened it, the home's path below that root, and
+ * the verified uid the launch judged that directory against, if any.
+ *
+ * @internal First-party implementation; no compatibility guarantee.
+ */
+export interface HomeBarrierReliance {
+  readonly home: string;
+  readonly root: string;
+  readonly below: string;
+  readonly workerUid?: number;
+}
+
+/** The live views' reliances. One set per process, whichever copy of this package a caller loaded. */
+const LIVE_VIEWS = Symbol.for("@schlessera/brain-ui-sdk/worker-live-view-barriers");
+const liveViews: Set<readonly HomeBarrierReliance[]> = ((globalThis as Record<symbol, unknown>)[
+  LIVE_VIEWS
+] ??= new Set()) as Set<readonly HomeBarrierReliance[]>;
+
+/**
+ * Holds what one live worker view relied on to keep the separate worker
+ * identity from a home it lays no mask over (#5612 item 59), from the moment
+ * the view exists until its worker is gone: the launcher calls it with what
+ * planning the view recorded (`privateHomeMasks`' `barriers`) and calls the
+ * answer only once that worker's end is confirmed (`launchAgentWorkerSteps`,
+ * `worker-launcher.ts`): an end it cannot confirm keeps the hold until a
+ * later cleanup confirms it. The answer is idempotent. A view that relied on
+ * nothing holds nothing.
+ *
+ * @internal First-party implementation; no compatibility guarantee.
+ */
+export function holdLiveViewBarriers(reliances: readonly HomeBarrierReliance[]): () => void {
+  if (!reliances.length) return () => {};
+  const held = [...reliances];
+  liveViews.add(held);
+  return () => {
+    liveViews.delete(held);
+  };
+}
+
+/**
+ * Whether a live worker view keeps no mask over `home` while the directory
+ * it relied on to keep the separate worker identity out no longer does
+ * (#5612 item 59): the launcher's own search (`searchBarrier`) from that
+ * view's bind root down to the home, against the uid that view was judged
+ * against, no longer finds a `barrier`, so a later access ACL, mode change or
+ * filesystem that the launcher does not credit may let that view reach the
+ * home. False once every such view has ended, or once each one's barrier
+ * holds again. A Google home's check refuses while it is true (`separation`,
+ * `packages/ui-server/src/google/home.ts`). `reads` reads a directory's
+ * filesystem, the host's own unless a test declares another.
+ *
+ * @internal First-party implementation; no compatibility guarantee.
+ */
+export function liveViewBarrierLapsed(home: string, reads: WorkerFilesystemReads = {}): boolean {
+  for (const view of liveViews)
+    for (const reliance of view)
+      if (
+        reliance.home === home &&
+        searchBarrier(reliance.root, reliance.below, reliance.workerUid, reads) !== "barrier"
+      )
+        return true;
+  return false;
+}
+
+/**
  * How the filesystem a directory lies on is read (#5589): `statfs`, as
  * `statfs(2)`, whose `type` is its `f_type`; `stat`, as `stat(2)`, whose
  * `dev` is the device of the directory's own filesystem; `mountinfo`, the
@@ -905,7 +1021,10 @@ function accessAcl(path: string): AclEntry[] | null | undefined {
  *   mask cannot be laid, and where it does not the home needs it.
  *
  * `roles` names a bind by the source the caller knows it as, for a refusal
- * no setting explains.
+ * no setting explains. `barriers`, given, receives each home the plan leaves
+ * unmasked behind such a directory, with what that directory was judged by
+ * (#5612 item 59): the launcher holds them while the view is live
+ * (`holdLiveViewBarriers`), since a view keeps the mounts it was built with.
  */
 export function privateHomeMasks(
   brain: string,
@@ -915,6 +1034,7 @@ export function privateHomeMasks(
     workerUid?: number;
     transport?: boolean;
     roles?: ReadonlyMap<string, string>;
+    barriers?: HomeBarrierReliance[];
   } & WorkerFilesystemReads = {},
 ): string[] {
   const { homes, settings } = workerPrivateHomes(brain);
@@ -987,7 +1107,16 @@ export function privateHomeMasks(
           continue;
         if (options.separateIdentity) {
           const behind = searchBarrier(root, below, options.workerUid, options);
-          if (behind === "barrier") continue;
+          if (behind === "barrier") {
+            // No mask: the view relies on that directory for as long as it lives (#5612 item 59).
+            options.barriers?.push({
+              home: home.path,
+              root,
+              below,
+              ...(options.workerUid === undefined ? {} : { workerUid: options.workerUid }),
+            });
+            continue;
+          }
           // Neither the mask nor its absence is known to keep that identity out (#5589 review F2).
           if (behind === "unverified") refuse(bind, home.name, "unverified_barrier");
         }

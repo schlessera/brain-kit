@@ -286,6 +286,7 @@ export "." (./src/index.ts)
   type GoogleUnknownChange
   GoogleUnknownChanges
   type GoogleUnknownChangesProps
+  type GoogleUnknownSetAsideReason
   GoogleUnreadableApprovalCard
   type GoogleUnreadableApprovalCardProps
   type GraphEdge
@@ -2169,6 +2170,7 @@ signatures (every public export and the types it is made of)
         state: "answering" | "not_answering" | "refused" | "unchecked";
         checkedAt?: GoogleHostTime | null;
         missingTools?: readonly string[] | null;
+        incompatibleTools?: readonly string[] | null;
     }
   GoogleHostTime (packages/ui-kit/src/google/shared.tsx)
     export interface GoogleHostTime {
@@ -2598,6 +2600,10 @@ signatures (every public export and the types it is made of)
         messageIds: readonly string[];
         draftIds: readonly string[];
         unnamedDraft: boolean;
+        setAside?: {
+            reason: GoogleUnknownSetAsideReason;
+            at: GmailDate;
+        };
     }
   GoogleUnknownChanges (packages/ui-kit/src/google/GoogleUnknownChanges.tsx)
     export function GoogleUnknownChanges({ changes, headingLevel = 3 }: GoogleUnknownChangesProps): import("react").JSX.Element | null;
@@ -2606,6 +2612,8 @@ signatures (every public export and the types it is made of)
         changes: readonly GoogleUnknownChange[];
         headingLevel?: 2 | 3 | 4;
     }
+  GoogleUnknownSetAsideReason (packages/ui-kit/src/google/GoogleUnknownChanges.tsx)
+    export type GoogleUnknownSetAsideReason = "write_record_unreadable" | "undo_record_unreadable";
   GoogleUnreadableApprovalCard (packages/ui-kit/src/google/GoogleUnreadableApprovalCard.tsx)
     export function GoogleUnreadableApprovalCard(p: GoogleUnreadableApprovalCardProps): import("react").JSX.Element;
   GoogleUnreadableApprovalCardProps (packages/ui-kit/src/google/GoogleUnreadableApprovalCard.tsx)

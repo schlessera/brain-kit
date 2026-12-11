@@ -547,6 +547,66 @@ describe("tool permission frames", () => {
     ]);
   });
 
+  test("a Google read card's allowing answer that never left marks its granted outcome once, tells it again, and a late reply learns it (#5604 item 9)", async () => {
+    const told: Array<[string, Record<string, unknown>]> = [];
+    const coordinator = new TurnCoordinator({
+      onApprovalSettled: (id, record) => {
+        told.push([id, { ...record }]);
+      },
+    });
+    const h = harness({ coordinator }, { capabilities: { toolResolution: true } });
+    const reason = { reason: "recipient_restricted" };
+    const granted = approval(turn());
+    coordinator.openApproval("tu1", granted.entry);
+    await handleToolApproval(
+      h.ctx,
+      frame({ type: "tool_approval", toolUseId: "tu1", turnId: "t1", channel: "card" }),
+    );
+    expect(told, "WITHHELD_GRANTED_FIRST").toMatchObject([["tu1", { outcome: "granted" }]]);
+    expect(told[0]![1].withheld, "WITHHELD_NOT_ON_THE_GRANT").toBeUndefined();
+    expect(
+      coordinator.markApprovalWithheld("tu1", "t2", reason),
+      "WITHHELD_OTHER_TURN_UNMARKED",
+    ).toBe(false);
+    expect(coordinator.markApprovalWithheld("tu9", "t1", reason), "WITHHELD_UNKNOWN_UNMARKED").toBe(
+      false,
+    );
+    expect(coordinator.markApprovalWithheld("tu1", "t1", reason), "WITHHELD_MARKED").toBe(true);
+    expect(told[1], "WITHHELD_TOLD_AGAIN").toEqual([
+      "tu1",
+      { outcome: "granted", turnId: "t1", sessionId: "s1", channel: "card", withheld: reason },
+    ]);
+    expect(coordinator.markApprovalWithheld("tu1", "t1", reason), "WITHHELD_ONCE").toBe(false);
+    expect(told, "WITHHELD_TOLD_ONCE").toHaveLength(2);
+    // A late reply to the settled card learns the mark with its outcome.
+    await handleToolApproval(
+      h.ctx,
+      frame({ type: "tool_approval", toolUseId: "tu1", turnId: "t1", channel: "card" }),
+    );
+    expect(h.sent, "WITHHELD_LATE_REPLY").toEqual([
+      {
+        type: "tool_resolution",
+        toolUseId: "tu1",
+        outcome: "granted",
+        sessionId: "s1",
+        turnId: "t1",
+        channel: "card",
+        withheld: reason,
+      },
+    ]);
+    // Only a granted outcome is marked: a denial was sent unchecked.
+    const denied = approval(turn());
+    coordinator.openApproval("tu1", denied.entry);
+    await handleToolDenial(
+      h.ctx,
+      frame({ type: "tool_denial", toolUseId: "tu1", turnId: "t1", channel: "card" }),
+    );
+    expect(coordinator.resolvedApprovals.get("tu1")?.outcome, "a denial settled it").toBe("denied");
+    expect(coordinator.markApprovalWithheld("tu1", "t1", reason), "WITHHELD_ONLY_GRANTED").toBe(
+      false,
+    );
+  });
+
   test("tool_approval for nothing pending is answered unknown to a resolution-aware client", async () => {
     const h = harness({}, { capabilities: { toolResolution: true } });
     await handleToolApproval(
