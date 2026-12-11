@@ -1457,9 +1457,8 @@ for (const fallback of ["kept", "refused"] as const)
             code: "unavailable",
             reason: "recording_unavailable",
             message:
-              fallback === "kept"
-                ? "Gmail made part of this change, but the state of its undo record is unknown: the ledger may hold it. The partial result lists what changed."
-                : "Gmail made part of this change, but its undo record could not be kept in the ledger. The partial result lists what changed.",
+              // Kept unknown, or left prepared when the fallback is refused too: the row is still there either way.
+              "Gmail made part of this change, but the state of its undo record is unknown: the ledger may hold it. The partial result lists what changed.",
           },
           partial: {
             changed_message_ids: [HALL, LOOM],

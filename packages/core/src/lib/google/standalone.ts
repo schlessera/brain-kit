@@ -904,13 +904,20 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
                 } catch {
                   /* Left prepared: the next run settles it, never executable. */
                 }
+              // A row still there, prepared or unknown, is never claimed lost: only a missing row is (#5604 item 74).
+              let present = false;
+              try {
+                present = ledger.standaloneState(id) !== null;
+              } catch {
+                present = true;
+              }
               return {
                 ...refused(
                   operation,
                   unsettled(
                     error,
                     partial.changed_message_ids.length,
-                    kept === null || keptUnknown,
+                    kept === null || keptUnknown || present,
                   ),
                 ),
                 partial,
