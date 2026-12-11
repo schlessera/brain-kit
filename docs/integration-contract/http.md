@@ -2184,7 +2184,10 @@ as a draft save does (#5604): as its request leaves, and again as it answers
 Google's confirmation, a send card on any host holding the draft refuses it
 `draft_locked/draft_locked`, and a lock that cannot be read refuses it
 `unavailable/state_unavailable`; nothing is written, and the undo stays
-offered. A refusal's `reason`
+offered. Its last lock check before its request reserves the draft until that
+request settles, so no send card on any host sharing the UI database takes the
+draft meanwhile; a reservation that cannot be written refuses the undo
+`unavailable/state_unavailable` the same way. A refusal's `reason`
 names the guard or the precondition (`not_owner`, `no_such_undo`, an
 availability reason, the credential's own reason, `account_changed`, the
 policy's refusal cause, `draft_locked`, `precondition_failed`, `already_restored`,

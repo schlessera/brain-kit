@@ -449,15 +449,17 @@ Google state alone:
   differently end nothing.
 - A policy change any host sees as a turn starts ends the write allowances
   every host granted under another policy. Each chat turn's safety record names its
-  host, and a host compares its turn's policy only with the one its own last
-  turn recorded, so two hosts that read one policy differently end no
-  allowance, and a host's first turn after it starts ends none: a change only
-  such a turn sees, undone before any host's next turn, ends nothing. A turn
-  that names no host (an older release's, during its deploy) still compares
-  with every allowance, as before.
+  host, and a host compares its turn's policy only with the one it saw last
+  itself, so two hosts that read one policy differently end no allowance. The
+  host keeps the policy it saw last apart from the chats it saw it in, so
+  deleting those chats does not make its next turn look like its first. A
+  host's first turn after it starts ends none: a change only such a turn sees,
+  undone before any host's next turn, ends nothing. A turn that names no host
+  (an older release's, during its deploy) still compares with every
+  allowance, as before.
 - The host log names each void by a policy change: its cause, the brain and
-  how many read grants or allowances it ended. A read grant's is a warning
-  beside the one a credential change writes; an allowance's is a structured
+  how many read grants or allowances it ended, as a warning beside the one a
+  credential change writes. An allowance's also keeps its structured
   `Google session allowances voided` line.
 - A credential change (a disconnect, a revocation, a token for another
   account) ends every host's read grants, a running host's included: the
@@ -472,9 +474,16 @@ Google state alone:
   before its request to Google, and an undo of a draft update as its request
   leaves and as it answers Google's confirmation, so a lock another host's
   card took meanwhile refuses them too (`draft_locked`); the undo stays
-  offered. A lock that cannot be read refuses them (`state_unavailable`). The
-  last check and the request are two steps, not one: a card another host
-  opens in the instant between them is not excluded.
+  offered. A lock that cannot be read refuses them (`state_unavailable`). A
+  save's or undo's last check also reserves the draft, in the same step,
+  until its request settles: a send card any host opens on that draft
+  meanwhile is refused (`draft_locked`), so none opens between the check and
+  the request. A reservation that cannot be written refuses the save or undo
+  (`state_unavailable`), which can be tried again. A reservation its call
+  never ended holds nothing once ten minutes pass
+  (`GOOGLE_DRAFT_MUTATION_TTL_MS`,
+  `packages/ui-server/src/google/state-writes.ts`) or the lease of the host
+  that took it runs out.
 - A host that stops without a clean shutdown (a crash, a killed container)
   holds its lease for up to five minutes more. The first host start after that
   settles what it left; until then its interrupted writes are listed as still
@@ -520,6 +529,12 @@ send lock, and the old host's send treats any card's lock on its draft as its
 own, so another card that took the draft does not stop it; the draft's sent
 digest still lets only one send go.
 
+The release that reserves a draft for its save or undo has a one-time residual
+as well: during its deploy, the old host neither reserves a draft nor checks a
+reservation, so a send card the old host opens between a new host's last
+check and its request, or one any host opens while the old host's save or
+undo is on its way, is not held off.
+
 Two hosts serving one database side by side, beyond a deploy's overlap, stay
 unsupported.
 
@@ -542,6 +557,7 @@ place mail can end up.
 | Session read grants and write allowances | What you allowed for the rest of a session | At most 24 hours and 100 uses, never past the host process | Deleted |
 | Undo records | How to undo each reversible write; a draft update's record holds the draft's previous text | Seven days, pruned every hour; a record whose outcome is unknown stays until disconnect, and one whose write or undo is still running until it settles | The account's deleted, a kept chat's included |
 | Send locks | The draft a send card is waiting on | From the card until its send settles or is refused | The account's deleted |
+| Draft reservations | Which draft a save or undo is changing, by Gmail's draft id; no account and no content | From its last lock check until its request settles; ten minutes at most | Nothing to purge: each ends with its call |
 | Remembered approvals (Google ledger) | The operation and target you allowed for good | Until you revoke it | The account's deleted |
 | Sent digests (Google ledger) | A SHA-256 digest of each approved send, so it is never sent twice | No expiry | The account's deleted |
 | Training confirmations | Which model provider (on its warning card) or voice provider (in Settings) you confirmed, for which account, and when | Until you withdraw it | The account's deleted |

@@ -1719,7 +1719,9 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     // session's G6 taint commits before any content view reaches a turn, and a
     // record that is not made withholds it; a structured view records nothing.
     const googleState = createGoogleStateWrites(db, writer, googleEpoch);
-    const googleAllowances = createGoogleAllowances(db, writer);
+    const googleAllowances = createGoogleAllowances(db, writer, (body) =>
+      brainLog.emit({ severityText: "WARN", body }),
+    );
     const googleReadGrants = createGoogleReadGrants(
       db,
       writer,

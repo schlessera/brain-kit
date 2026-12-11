@@ -13,7 +13,7 @@
  *
  * Keyless and offline.
  */
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -2688,4 +2688,124 @@ test("closing the host while an undo settlement retry is running schedules no re
     inFlight.resolve();
     clock.restore();
   }
+});
+
+describe("a draft update's undo reserves its draft against every host's send cards until its request settles (#5604 item 72)", () => {
+  /**
+   * A send card another running host opens on `draftId`, through its own state, as its write path takes the lock. This
+   * fixture's own state names no host, so its reservation holds until it expires, as a running host's does.
+   */
+  const aeaeaCard = (draftId: string, cardId = "card-aeaea") => {
+    const now = Date.now();
+    return {
+      sessionId: "aeaea",
+      cardId,
+      turnId: "turn-aeaea",
+      principalId: "odysseus",
+      brainId: "brain",
+      account: ACCOUNT,
+      draftId,
+      hostEpoch: "aeaea-epoch",
+      createdAt: now,
+      expiresAt: now + 60 * 60_000,
+    };
+  };
+  const reservations = (f: Fixture) =>
+    f.db.query("SELECT COUNT(*) AS n FROM google_draft_mutations").get();
+
+  test("another running host's send card opened while the undo's request is on its way refuses, and takes the draft once the undo settled", async () => {
+    let onCall: (name: string) => void = () => {};
+    const f = fixture(
+      "allow",
+      (policy) => policy,
+      (name) => onCall(name),
+    );
+    const { draftId, inverseId } = await updatedDraft(f);
+    await otherHost(f);
+    const aeaea = createGoogleStateWrites(f.db, undefined, "aeaea-epoch");
+    // The other host's card opens as the undo's request reaches Google: after the undo's last lock check.
+    let attempt: Promise<"acquired" | "draft_locked"> | undefined;
+    onCall = (name) => {
+      if (name !== "update_draft" || attempt) return;
+      attempt = aeaea.acquireSendLock(aeaeaCard(draftId));
+    };
+    expect(await f.run(inverseId), "UNDO_WENT").toMatchObject({ ok: true, restored: [draftId] });
+    expect(attempt, "OTHER_HOST_CARD_OPENED_DURING_THE_UNDO").toBeDefined();
+    expect(await attempt, "UNDO_HOLDS_OFF_OTHER_HOST_CARD").toBe("draft_locked");
+    expect(reservations(f), "UNDO_RESERVATION_ENDED").toEqual({ n: 0 });
+    expect(await aeaea.acquireSendLock(aeaeaCard(draftId)), "OTHER_HOST_CARD_AFTER_UNDO").toBe(
+      "acquired",
+    );
+    expect(f.mailbox.drafts.get(draftId)!.plaintextBody, "UNDO_RESTORED_ITS_DRAFT").toBe(
+      "The ship is ready.",
+    );
+  });
+
+  test("an undo whose reservation cannot be written refuses state_unavailable, writes nothing, stays offered, and runs when asked again", async () => {
+    let failing = false;
+    const f = fixture(
+      "allow",
+      (policy) => policy,
+      undefined,
+      (state) => ({
+        ...state,
+        reserveDraftMutation: (...args: Parameters<typeof state.reserveDraftMutation>) =>
+          failing
+            ? Promise.reject(new Error("The draft reservation store is unavailable."))
+            : state.reserveDraftMutation(...args),
+      }),
+    );
+    const { draftId, inverseId } = await updatedDraft(f);
+    failing = true;
+    const writes = f.writes().length;
+    expect(await f.run(inverseId), "UNDO_RESERVATION_UNWRITABLE_REFUSED").toMatchObject({
+      ok: false,
+      inverseId,
+      error: { code: "unavailable", reason: "state_unavailable" },
+    });
+    expect(
+      [...undoUntouched(f, draftId, inverseId, writes), reservations(f)],
+      "UNDO_RESERVATION_UNWRITABLE_NOTHING_WRITTEN",
+    ).toEqual([...UNDO_UNTOUCHED, { n: 0 }]);
+    failing = false;
+    expect(await f.run(inverseId), "UNDO_AFTER_RESERVATION_RECOVERED").toMatchObject({
+      ok: true,
+      restored: [draftId],
+    });
+  });
+
+  test("an undo whose reservation found another running host's send card refuses draft_locked and stays offered, even once that card ended before its request", async () => {
+    let aeaea: ReturnType<typeof createGoogleStateWrites> | undefined;
+    // The other host's card holds the draft as the undo reserves it, and ends right after.
+    const f = fixture(
+      "allow",
+      (policy) => policy,
+      undefined,
+      (state) => ({
+        ...state,
+        reserveDraftMutation: async (...args: Parameters<typeof state.reserveDraftMutation>) => {
+          if (!aeaea) return state.reserveDraftMutation(...args);
+          await aeaea.acquireSendLock(aeaeaCard(args[3]));
+          try {
+            return await state.reserveDraftMutation(...args);
+          } finally {
+            await aeaea.releaseSendLock("aeaea", "card-aeaea");
+          }
+        },
+      }),
+    );
+    const { draftId, inverseId } = await updatedDraft(f);
+    await otherHost(f);
+    aeaea = createGoogleStateWrites(f.db, undefined, "aeaea-epoch");
+    const writes = f.writes().length;
+    expect(await f.run(inverseId), "UNDO_RESERVATION_REFUSED_BY_CARD").toMatchObject({
+      ok: false,
+      inverseId,
+      error: UNDO_DRAFT_LOCKED,
+    });
+    expect(
+      [...undoUntouched(f, draftId, inverseId, writes), reservations(f)],
+      "UNDO_RESERVATION_REFUSED_NOTHING_WRITTEN",
+    ).toEqual([...UNDO_UNTOUCHED, { n: 0 }]);
+  });
 });

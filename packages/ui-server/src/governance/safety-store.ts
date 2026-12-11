@@ -60,9 +60,10 @@ export interface SafetyCollectionInput {
   policyHash?: string | null;
   /**
    * The host epoch of the host that begins the turn (#5604 item 65, `googleEpoch` in
-   * `packages/ui-server/src/app.ts`): the allowance policy trigger (migration 119) compares this collection's policy
-   * hash only with the last one the same host recorded. Without one the collection names no host and the trigger
-   * compares across hosts, as before.
+   * `packages/ui-server/src/app.ts`): the allowance policy trigger (migration 120) compares this collection's policy
+   * hash only with the last one the same host recorded, its row in `google_policy_observations`, which outlives the
+   * chats it was seen in (#5604 item 72). Without one the collection names no host and the trigger compares across
+   * hosts, as before.
    */
   hostEpoch?: string | null;
   at: number;
@@ -767,8 +768,14 @@ function googleAllowanceCounts(db: Database): Map<string, number> | null {
     return null;
   }
 }
-/** Why the allowance policy trigger (migrations 112 and 119) voided Google session allowances. */
+/** Why the allowance policy trigger (migrations 112, 119 and 120) voided Google session allowances. */
 export type GoogleAllowanceVoidCause = "policy_changed" | "policy_unrecorded";
+/** Google session allowances one write voided in one brain, and why (#5604 items 66 and 72). */
+export interface GoogleAllowanceVoid {
+  cause: GoogleAllowanceVoidCause;
+  brainId: string;
+  voided: number;
+}
 /**
  * One structured stderr line in the host log, as `logSafetyRecording` writes its own, for Google session allowances
  * a policy voided (#5604 item 66): the cause, the brain and how many. Logging never changes what was voided.
@@ -794,9 +801,67 @@ export function logGoogleAllowanceVoid(
     /* Logging never changes what was voided. */
   }
 }
+/** The brain logger's report for allowance voids, by the database its writes go to (#5604 item 72). */
+const allowanceVoidReports = new WeakMap<Database, (message: string) => void>();
+/**
+ * Sends the Google session allowance voids of writes to `db` to the brain logger too (#5604 item 72), beside the
+ * read grants' (`createGoogleReadGrants`): the host's allowance store registers its `report`
+ * (`createGoogleAllowances`), and a turn's safety collection, begun through the governance writer
+ * (`createGovernanceWrites`), reports what its policy hash voided through it.
+ */
+export function reportGoogleAllowanceVoidsTo(
+  db: Database,
+  report: (message: string) => void,
+): void {
+  allowanceVoidReports.set(db, report);
+}
+/** The brain logger's report registered for `db` (`reportGoogleAllowanceVoidsTo`), if any. */
+export function googleAllowanceVoidReport(db: Database): ((message: string) => void) | undefined {
+  return allowanceVoidReports.get(db);
+}
+/** The brain logger's line for one void: the cause, the brain and how many. */
+function allowanceVoidMessage({ cause, brainId, voided }: GoogleAllowanceVoid): string {
+  const many = voided === 1 ? "allowance" : "allowances",
+    serve = voided === 1 ? "serves" : "serve";
+  const brain = boundedCauseText(brainId, 128);
+  return cause === "policy_changed"
+    ? `Google session allowances voided: a policy change was seen for brain ${brain}; ${voided} ${many} granted under another policy no longer ${serve}.`
+    : `Google session allowances voided: a turn recorded no policy for its chat in brain ${brain}; ${voided} ${many} of that chat no longer ${serve}.`;
+}
+/**
+ * Logs each void once its write committed: the structured stderr line (`logGoogleAllowanceVoid`), and the brain
+ * logger's line through `report`. A report that fails changes nothing.
+ */
+export function logGoogleAllowanceVoids(
+  voids: readonly GoogleAllowanceVoid[],
+  report: ((message: string) => void) | undefined,
+): void {
+  for (const item of voids) {
+    if (item.voided <= 0) continue;
+    logGoogleAllowanceVoid(item.cause, item.brainId, item.voided);
+    try {
+      report?.(allowanceVoidMessage(item));
+    } catch {
+      /* Logging never changes what was voided. */
+    }
+  }
+}
 
 /** Must commit before any first-turn bytes or tool execution. Callbacks cannot create a session. */
 export function beginSafetyCollection(db: Database, input: SafetyCollectionInput): string {
+  const { id, voids } = beginSafetyCollectionCounted(db, input);
+  logGoogleAllowanceVoids(voids, googleAllowanceVoidReport(db));
+  return id;
+}
+
+/**
+ * `beginSafetyCollection` without its logging: the collection's id, and the session allowances its policy hash
+ * voided (#5604 item 72), for a caller across the write worker to log on the host (`createGovernanceWrites`).
+ */
+export function beginSafetyCollectionCounted(
+  db: Database,
+  input: SafetyCollectionInput,
+): { id: string; voids: GoogleAllowanceVoid[] } {
   // The session allowances this collection's policy hash voids, by brain (#5604 item 66): logged once it commits.
   let voids: [string, number][] = [];
   const cause: GoogleAllowanceVoidCause =
@@ -1051,8 +1116,10 @@ export function beginSafetyCollection(db: Database, input: SafetyCollectionInput
       return input.bindingId;
     })
     .immediate();
-  for (const [brain, n] of voids) logGoogleAllowanceVoid(cause, brain, n);
-  return collectionId;
+  return {
+    id: collectionId,
+    voids: voids.map(([brainId, voided]) => ({ cause, brainId, voided })),
+  };
 }
 /** Catalog owner records prove creation; never infer a new chat from an arbitrary callback. */
 export function safetyCatalogCreated(

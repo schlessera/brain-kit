@@ -3933,7 +3933,8 @@ fence takes a call, whatever ended its turn first, nothing more of it is
 recorded: no receipt, refusal included, and no inverse mark or confirmation
 (#5604). A withdrawal only deletes, so it still runs. Audit receipts retain
 metadata only. Card-owned send locks end with the card and are cleared at host
-startup. A failed startup cleanup restricts only Google writes and retries
+startup, as are the draft reservations of a host whose lease lapsed and any
+that expired. A failed startup cleanup restricts only Google writes and retries
 with bounded backoff; reads and chats remain available.
 
 The #4213 MCP port targets `update_message_labels` once per message, and
@@ -4333,13 +4334,15 @@ call between normal and restricted states. A grant requires durable restriction;
 in-process-only restriction receives once-only approval if it cannot be kept.
 A null policy hash invalidates only its collection's session. A collection
 names the host that began its turn (#5604): its known full policy hash is
-compared only with the last one that host's collections recorded, and a
-difference invalidates every allowance, on any host, whose hash differs. A
-host's first collection after it starts, or two hosts that hash one policy
-differently, invalidate nothing. A collection that names no host (an older
-release's) compares with every allowance's hash, as before. Each invalidation
-by a policy hash is logged on the host with its cause, the brain and the
-count; no event or frame carries it. An entirely unobserved policy A→B→A file
+compared only with the last one that host recorded, and a difference
+invalidates every allowance, on any host, whose hash differs. That last hash
+is kept per host apart from the chat-owned collections, so deleting the chats
+it was recorded in does not erase it (#5604 item 72). A host's first
+collection after it starts, or two hosts that hash one policy differently,
+invalidate nothing. A collection that names no host (an older release's)
+compares with every allowance's hash, as before. Each invalidation by a
+policy hash is logged on the host with its cause, the brain and the count, as
+a structured line and as a brain-log warning; no event or frame carries it. An entirely unobserved policy A→B→A file
 edit, with no intervening turn or Google call, cannot be detected.
 
 ### Gmail preparation (#4213)
@@ -4390,7 +4393,10 @@ not parse, a subject that is not one plain line, no sender),
 be refused, and `send_message` carries none. Every recipient is validated
 against `gmail.send_to` and `max_recipients`; display names grant no
 authority. A card-owned draft lock refuses a concurrent save or send of the
-draft, and the owner's undo of a draft update (`draft_locked`). After allow,
+draft, and the owner's undo of a draft update (`draft_locked`). A save's or
+undo's last lock check reserves the draft in the same transaction until its
+request settles, and no card takes the draft's lock while the reservation is
+live, on any host sharing the UI database (`draft_locked`, #5604). After allow,
 the host reacquires the account write lock and rechecks live authority,
 safety and the prepared input, and that the card's own send lock row still
 holds the draft, which it keeps until the send settles or is refused (#5604):

@@ -3174,10 +3174,15 @@ exists; inputs and results follow Google's public reference.
   is open, its own card is answered after the lock was taken, or a send card
   on this host or another host on the same UI database takes the lock before
   the save's request leaves: the lock is read again immediately before each
-  request (#5604). A second send of it refuses the same way, and so does the
+  request (#5604). The save's last read reserves the draft in the same
+  transaction until its request settles, so a send card on any host sharing
+  the UI database that would take the lock meanwhile refuses
+  `draft_locked/draft_locked` instead; a reservation that cannot be written
+  refuses the save `unavailable/state_unavailable` before anything is sent
+  (#5604). A second send of it refuses the same way, and so does the
   owner's undo of a draft update
   ([the HTTP contract](http.md#gmail-undo-additive-4217)). `brain google`
-  cannot see the lock and is not held off by it. After the card, the host reads the draft
+  cannot see the lock or a reservation and is not held off by either. After the card, the host reads the draft
   again under the account's write lock; any change to what the card showed
   or to the facts its decision used (the input, the recipients, the labels)
   refuses `policy_denied/prepared_changed`, and a draft that became
