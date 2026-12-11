@@ -408,7 +408,7 @@ describe("host inference refusals", () => {
     ]) {
       const adapter = new StreamAdapter(undefined, {
         subscriptionAuth: true,
-        hostRefusalReason: () => reason,
+        relayRefusal: () => ({ reason }),
       });
       adapter.adapt({
         ...(unsupportedModelError as object),
@@ -448,7 +448,7 @@ describe("host inference refusals", () => {
     for (const [reason, sentence] of Object.entries(why)) {
       const adapter = new StreamAdapter(undefined, {
         subscriptionAuth: true,
-        hostRefusalReason: () => reason,
+        relayRefusal: () => ({ reason }),
       });
       adapter.adapt({
         ...(unsupportedModelError as object),
@@ -470,12 +470,69 @@ describe("host inference refusals", () => {
     }
   });
 
+  // #5612 item 50: the relay's refusal text is text a provider can return too. A live turn's failure is the host's
+  // refusal only when the turn's own relay observed refusing a request; the text alone keeps the provider's handling,
+  // its auth failure reported as one.
+  test("a runtime error that only reads as the relay's refusal, with no refusal its relay observed, is the provider's", () => {
+    const texts = [
+      'API Error: 403 {"type":"error","error":{"type":"brain_inference_refused","message":"Inference request refused"}}',
+      "Failed to authenticate. API Error: 403 Inference network admission refused",
+      "API Error: 499 Inference request cancelled",
+      "Inference egress limit exceeded",
+    ];
+    for (const text of texts)
+      for (const [label, options] of [
+        ["no relay", {}],
+        ["a relay that refused nothing", { relayRefusal: () => undefined }],
+      ] as const) {
+        const activity: unknown[] = [];
+        const adapter = new StreamAdapter((event) => activity.push(event), {
+          subscriptionAuth: true,
+          ...options,
+        });
+        adapter.adapt({
+          ...(unsupportedModelError as object),
+          error: "authentication_failed",
+          message: { content: [{ type: "text", text }] },
+        } as SDKMessage);
+        expect(
+          adapter.pendingFailure()?.errorClass,
+          `LIVE_RELAY_TEXT_WITHOUT_EVIDENCE_KEEPS_PROVIDER_CLASS ${label}: ${text}`,
+        ).toBe("authentication_failed");
+        expect(
+          adapter.pendingFailure()?.message,
+          `LIVE_RELAY_TEXT_WITHOUT_EVIDENCE_KEEPS_PROVIDER_TEXT ${label}: ${text}`,
+        ).toBe(text);
+        expect(activity, `LIVE_RELAY_TEXT_WITHOUT_EVIDENCE_REPORTS_AUTH ${label}: ${text}`).toEqual(
+          [{ kind: "auth_failure", errorClass: "authentication_failed", message: text }],
+        );
+      }
+  });
+
+  // The relay's observation alone is no refusal either: the runtime's error must be the relay's own text.
+  test("a relay refusal does not make another runtime error the host's", () => {
+    const adapter = new StreamAdapter(undefined, {
+      subscriptionAuth: true,
+      relayRefusal: () => ({ reason: "safety_changed" }),
+    });
+    adapter.adapt({
+      ...(unsupportedModelError as object),
+      error: "authentication_failed",
+      message: { content: [{ type: "text", text: INVALID_TOKEN_TEXT }] },
+    } as SDKMessage);
+    expect(adapter.pendingFailure()?.errorClass, "RELAY_EVIDENCE_NEEDS_RELAY_TEXT").toBe(
+      "authentication_failed",
+    );
+  });
+
   test.each([403, 499])(
     "relay %i overrides the runtime auth class without auth activity",
     (status) => {
       const activity: unknown[] = [];
       const adapter = new StreamAdapter((event) => activity.push(event), {
         subscriptionAuth: true,
+        // The turn's relay refused a request (#5612 item 50), with no cause it could name.
+        relayRefusal: () => ({ reason: undefined }),
       });
       adapter.adapt({
         ...(unsupportedModelError as object),

@@ -12,6 +12,7 @@ import {
 } from "@schlessera/brain-host-runtime/internal";
 
 import { apiKeyRelayCredential, type ApiKeyRelayCredential } from "./api-key-relay.js";
+import type { RelayRefusal } from "./host-refusal.js";
 import { resolveEnv } from "./config/env.js";
 import { authorizeDestination, resolveClaudeHostOAuth } from "./host-oauth.js";
 import type { retainNativeRouteInputs } from "./native-route-inputs.js";
@@ -91,6 +92,13 @@ export class TurnInferenceRelay {
   #refusalReasons = new Set<string | undefined>();
   get refusalReason(): string | undefined {
     return this.#refusalReasons.size === 1 ? this.#refusalReasons.values().next().value : undefined;
+  }
+  /**
+   * What this relay observed refusing, undefined while it refused nothing (#5612 item 50): the evidence a live
+   * turn's runtime error needs to be the host's refusal, since the relay's text is a provider's too.
+   */
+  get refusal(): RelayRefusal | undefined {
+    return this.#refusalReasons.size ? { reason: this.refusalReason } : undefined;
   }
   /** Causes already logged as refused before their audit line settled (#5612 item 47): one WARN per cause. */
   readonly #unsettled = new Set<string>();
@@ -207,9 +215,10 @@ export class TurnInferenceRelay {
   }
 
   /**
-   * The relay's observer, for each request it forwards or refuses (#5612 items 17 and 47): a refusal's cause names
-   * the turn's failure, and one answered before what it recorded settled (`recording: "unsettled"`, its Google audit
-   * line) is logged at WARN once per cause, by its code alone, since that line may be missing.
+   * The relay's observer, for each request it forwards or refuses (#5612 items 17 and 47): a refusal is the evidence
+   * a live turn's failure needs to be the host's (item 50) and its cause names it, and one answered before what it
+   * recorded settled (`recording: "unsettled"`, its Google audit line) is logged at WARN once per cause, by its code
+   * alone, since that line may be missing. A restricted autonomous turn's relay reports here too.
    */
   observe(event: InferenceRelayEvent): void {
     if (event.outcome !== "refused") return;

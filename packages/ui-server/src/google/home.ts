@@ -22,6 +22,7 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { isWithin } from "@schlessera/brain-common/internal/safe-path";
 import {
+  rootBindAclPassage,
   rootBindBarrier,
   workerMaskCover,
   workerSystemPaths,
@@ -48,6 +49,7 @@ export const GOOGLE_HOME_REASONS = [
   "home_moved",
   "home_created_after_boot",
   "home_unverified_barrier",
+  "home_unverified_acl",
 ] as const;
 export type GoogleHomeReason = (typeof GOOGLE_HOME_REASONS)[number];
 
@@ -208,8 +210,10 @@ export interface GoogleHomeMask {
   path: string | null;
   /**
    * Boot omitted this mask from the separate identity's list because that
-   * identity cannot search an ancestor. Each check confirms that still holds.
-   * Server-identity maintenance still needs an exact mask there.
+   * identity cannot search an ancestor, or because an access ACL may let it
+   * search one whose wider mask is not safe to lay, where the root bind lays
+   * the home's own mask instead (#5612 item 49). Each check confirms that
+   * still holds. Server-identity maintenance still needs an exact mask there.
    */
   unreachable?: true;
   /**
@@ -240,7 +244,11 @@ export interface GoogleHomeCheckOptions extends WorkerFilesystemReads {
    * not held open is `home_unresolvable`: nothing tells a replacement from it.
    * An unreachable one with no directory the launcher credits on its path,
    * where no mask is safe to lay, is `home_unverified_barrier` (#5612): the
-   * root bind that holds it refuses (`unverified_barrier`).
+   * root bind that holds it refuses (`unverified_barrier`). One behind a
+   * directory only its mode bits close, whose access ACL may let the worker
+   * identity search it, on a filesystem the launcher does not credit, is
+   * `home_unverified_acl` (#5612 item 49): the home's own mask the root bind
+   * lays through it is not known to hold.
    */
   mask?: GoogleHomeMask;
 }
@@ -259,8 +267,12 @@ const RESTART = "so no worker view covers it. Restart the server.";
  * and masked or unreachable for the separate worker identity, where
  * unreachable means behind a directory the launcher credits too, judged by
  * the launcher's own search for a bind of `/` ({@link separation}): the check
- * refuses wherever the root bind that holds the home refuses (#5612). The
- * answer names the setting and the problem, never the path. It never throws.
+ * refuses wherever the root bind that holds the home refuses (#5612). Where
+ * that search finds no directory that denies the identity, though an access
+ * ACL opens one its mode bits close, the root bind lays the home's own mask:
+ * the check passes on it where the kernel enforces that ACL, and refuses
+ * where it may not (#5612 item 49). The answer names the setting and the
+ * problem, never the path. It never throws.
  */
 export function checkGoogleHome(
   home: string | undefined,
@@ -336,6 +348,18 @@ export function checkGoogleHome(
           "and that directory also holds the brain or a place workers need, so no worker view can mask the home there: " +
           "every worker launch that would see the home refuses (`unverified_barrier`). " +
           "Keep the home on a filesystem whose kernel enforces its permissions, and the next check looks again; " +
+          "or move the home out of that directory and restart the server.",
+      );
+    }
+    // The root bind lays the home's own mask through a directory an access ACL may open, not known to hold (#5612 item 49).
+    if (stands === "acl_unverified") {
+      return refuse(
+        "home_unverified_acl",
+        "is behind a directory whose mode bits close it to the worker identity, but whose access ACL may let that identity search it, or cannot be read, " +
+          "on a filesystem the server cannot verify enforces either, and that directory also holds the brain or a place workers need, " +
+          "so no worker view can mask that directory, and the home's own mask, laid through it, is not known to hold: " +
+          "a worker launch that would see the home may refuse (`unverified_barrier`). " +
+          "Keep that directory on a filesystem whose kernel enforces its permissions, and the next check looks again; " +
           "or move the home out of that directory and restart the server.",
       );
     }
@@ -417,8 +441,11 @@ function maskable(path: string, areas: readonly GoogleHomeArea[]): boolean {
  * laid, and every launch whose bind holds the home with such a directory
  * between its root and the home, the root bind of a full view included,
  * refuses instead (`unverified_barrier`); the home's check refuses with it
- * ({@link separation}, #5612). `reads` reads a directory's filesystem, the
- * host's own unless a test declares another.
+ * ({@link separation}, #5612). Where no directory denies that identity search
+ * though an access ACL opens one the mode bits close, and the wider mask is
+ * not safe to lay, boot lays none either: the root bind lays the home's own
+ * mask through that directory (#5612 item 49). `reads` reads a directory's
+ * filesystem, the host's own unless a test declares another.
  */
 function reachable(
   path: string,
@@ -432,18 +459,30 @@ function reachable(
  * What keeps the separate worker identity from `path`, by the rule
  * {@link reachable} states: `reachable` where it needs a mask; `behind` a
  * directory the launcher credits, wherever it lies on the path, or a cover
- * the launcher would refuse; and `unverified` where no directory the launcher
- * credits keeps it out and the mask widened to the highest ancestor it cannot
- * search is not safe to lay (#5612): no mask is laid, and the root bind that
- * holds the home refuses (`unverified_barrier`). The barrier is the
- * launcher's own search for a bind of `/` (`rootBindBarrier`), so a credited
- * directory below an uncredited one counts as it does for the launcher.
+ * the launcher would refuse; and, where the mask widened to the highest
+ * ancestor it cannot search is not safe to lay, so boot lays none (#5612):
+ * - `unverified` where a directory denies it search but none the launcher
+ *   credits does: the root bind that holds the home refuses
+ *   (`unverified_barrier`);
+ * - where no directory denies it search, though the mode bits close one (an
+ *   access ACL could grant it search, or cannot be read), the root bind lays
+ *   the home's own mask through that directory (#5612 item 49): `masked`
+ *   where the kernel enforces that ACL on every such directory
+ *   (`rootBindAclPassage`), so the identity passes only where the ACL lets it
+ *   and bubblewrap, running as that identity, lays the mask there; and
+ *   `acl_unverified` where it may not, as something else decides who passes,
+ *   so the mask is not known to be laid and a launch whose verified uid the
+ *   ACL does not name refuses (`unverified_barrier`).
+ *
+ * The barrier is the launcher's own search for a bind of `/`
+ * (`rootBindBarrier`), so a credited directory below an uncredited one counts
+ * as it does for the launcher.
  */
 function separation(
   path: string,
   areas: readonly GoogleHomeArea[],
   reads: WorkerFilesystemReads = {},
-): "reachable" | "behind" | "unverified" {
+): "reachable" | "behind" | "unverified" | "masked" | "acl_unverified" {
   let cover: string;
   try {
     cover = workerMaskCover(path);
@@ -451,8 +490,14 @@ function separation(
     return "behind";
   }
   if (cover === path) return "reachable";
-  if (rootBindBarrier(path, reads) === "barrier") return "behind";
-  return maskable(cover, areas) ? "reachable" : "unverified";
+  const barrier = rootBindBarrier(path, reads);
+  if (barrier === "barrier") return "behind";
+  if (maskable(cover, areas)) return "reachable";
+  if (barrier === "unverified") return "unverified";
+  const passage = rootBindAclPassage(path, reads);
+  // No directory found that closes the path: what keeps the identity out is unknown.
+  if (passage === undefined) return "unverified";
+  return passage === "credited" ? "masked" : "acl_unverified";
 }
 
 /** Linux's close-on-exec open flag: `node:fs` does not export it, and Bun's `openSync` does not add it. */
