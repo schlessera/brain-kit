@@ -33,7 +33,7 @@ import { createStaticBackendRegistry } from "../src/agent/backend.js";
 import { makeFakeBackend } from "./helpers/fake-backend.js";
 import { watchWriteSites } from "./helpers/write-sites.js";
 import * as probe from "./fixtures/write-worker-probe.js";
-import { asOwner } from "./helpers/activity-viewer.js";
+import { asOwner, hostOwnerRule } from "./helpers/activity-viewer.js";
 
 const NOW = Date.parse("2026-07-12T12:00:00Z");
 const quietLog = { emit() {} } as unknown as Logger;
@@ -405,6 +405,7 @@ test("model, tool, digest and subscription settings commit on the worker and rou
         db: f.db,
         store: createActivityStore(f.db),
         settingsWrites,
+        hostOwner: hostOwnerRule(f.db),
       }),
     );
     expect(

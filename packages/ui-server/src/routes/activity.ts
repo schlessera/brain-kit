@@ -7,10 +7,11 @@ import {
   visiblePrincipals,
   visibleRows,
   type ActivityViewer,
+  type HostOwner,
 } from "../activity/audience.js";
 import { turnTimingSummary } from "../activity/turn-timing-summary.js";
 import { cacheDiagnostics } from "../activity/cache-diagnostics.js";
-import { Hono } from "hono";
+import { Hono, type MiddlewareHandler } from "hono";
 import type { Database } from "bun:sqlite";
 import {
   ACTIVITY_COMPUTE_CAPABILITY,
@@ -47,10 +48,10 @@ import {
  * rows are listed, read and counted for a principal in the account of the
  * run's principal, by `sameAccount`, the rule a turn's live frames follow;
  * host material (a run with no principal or a system principal's) for the
- * owner only, as `requireOwner` admits. A run of another account is answered
+ * host's owner only (`deps.hostOwner`). A run of another account is answered
  * as one that never existed. Host-wide aggregates the rows cannot be filtered
  * out of (the stored digest, runtime stats, the notification inbox) answer the
- * owner only.
+ * host's owner only.
  *
  * Resolution rules (origin R26): a run id that ever existed resolves — to
  * the full span tree while detail is retained, to its rollup ("detail
@@ -66,13 +67,14 @@ import {
 const declaresCompute = (value: string | undefined) => value === "1" || value === "true";
 
 /** The request's reader (#5933). A request with no principal sees no run. */
-function viewerOf(db: Database, principal: Principal | undefined): ActivityViewer {
+function viewerOf(
+  db: Database,
+  principal: Principal | undefined,
+  hostOwner: HostOwner,
+): ActivityViewer {
   if (!principal) return { principalId: "", sees: () => false };
-  return activityViewer(principal, (run) => sameAccount(db, run, principal.id));
+  return activityViewer(principal, (run) => sameAccount(db, run, principal.id), hostOwner);
 }
-
-/** `requireOwner`'s rule, for a route whose owner-only part is one field. */
-const isOwner = (principal: Principal | undefined) => principal?.kind === "owner";
 
 export function createActivityRoutes(deps: {
   db: Database;
@@ -81,17 +83,34 @@ export function createActivityRoutes(deps: {
   notifier?: ActivityNotifier;
   /** Durable Action notices; their digest contribution is per client context. */
   actionNotices?: AwaitableActionNotifier;
+  /**
+   * Whether a principal is the host's owner (#5933), who alone reads host
+   * material, the stored digest, runtime stats and the notification inbox.
+   * It is the rule the Google tools use (`googlePrincipalKind(…) === "owner"`,
+   * `packages/ui-server/src/google/authority.ts`): an owner login in every auth
+   * mode and the operator under `none` and `tailscale`, never a proxy user, a
+   * delegated agent or a system principal. `createApp` passes its `googleOwner`.
+   */
+  hostOwner: HostOwner;
 }): Hono<AppEnv> {
-  const { db, store, notifier, actionNotices } = deps;
+  const { db, store, notifier, actionNotices, hostOwner } = deps;
   const writes = deps.settingsWrites ?? createSettingsWrites(db);
+  /** Whether the request's principal is the host's owner; no principal is nobody. */
+  const isOwner = (principal: Principal | undefined) =>
+    principal !== undefined && hostOwner(principal);
+  /** `requireOwner`'s answer, over the host's owner rule rather than `principal.kind`. */
+  const ownerOnly: MiddlewareHandler<AppEnv> = async (c, next) => {
+    if (!isOwner(c.get("principal"))) return c.json({ error: "Owner access required" }, 403);
+    await next();
+  };
 
   return new Hono<AppEnv>()
     .get("/activity/digest", async (c) => {
       try {
         const principal = c.get("principal");
-        // The stored digest counts every run on the host: it is the owner's
-        // (#5933). An owner's authenticated fetch IS the app opening — the
-        // marker the next digest window's framing leans on.
+        // The stored digest counts every run on the host: it is the host
+        // owner's (#5933). The owner's authenticated fetch IS the app opening —
+        // the marker the next digest window's framing leans on.
         const owner = isOwner(principal);
         if (owner) await writes.setSetting("activity.lastVisitAt", Date.now());
         // A client return is also a generation opportunity for this context's
@@ -113,7 +132,7 @@ export function createActivityRoutes(deps: {
     .post("/activity/digest/dismiss", async (c) => {
       try {
         const principal = c.get("principal");
-        // Only the owner holds the stored digest, so only the owner dismisses it (#5933).
+        // Only the host's owner holds the stored digest, so only it dismisses it (#5933).
         if (isOwner(principal)) await writes.dismissActivityDigest(Date.now());
         // The Actions contribution is per client context: dismissing here
         // never hides another browser's unseen summary.
@@ -131,7 +150,7 @@ export function createActivityRoutes(deps: {
       }
     })
 
-    .post("/activity/digest/generate", requireOwner(), async (c) => {
+    .post("/activity/digest/generate", ownerOnly, async (c) => {
       // Manual trigger (the cron job calls generateActivityDigest directly
       // through the script; this exists for dev and for a pull-to-refresh).
       try {
@@ -141,9 +160,9 @@ export function createActivityRoutes(deps: {
       }
     })
 
-    .get("/activity/inbox", requireOwner(), (c) => {
+    .get("/activity/inbox", ownerOnly, (c) => {
       // The inbox is the host's notification ledger: one acknowledgement per
-      // intent, shared with push delivery. It is the owner's (#5933).
+      // intent, shared with push delivery. It is the host owner's (#5933).
       try {
         return c.json({ intents: notifier?.inbox() ?? [] });
       } catch (err) {
@@ -151,7 +170,7 @@ export function createActivityRoutes(deps: {
       }
     })
 
-    .post("/activity/inbox/ack-all", requireOwner(), async (c) => {
+    .post("/activity/inbox/ack-all", ownerOnly, async (c) => {
       try {
         return c.json({ acknowledged: (await notifier?.acknowledgeAll()) ?? 0 });
       } catch (err) {
@@ -159,7 +178,7 @@ export function createActivityRoutes(deps: {
       }
     })
 
-    .post("/activity/inbox/:id/ack", requireOwner(), async (c) => {
+    .post("/activity/inbox/:id/ack", ownerOnly, async (c) => {
       const id = Number(c.req.param("id"));
       if (!Number.isInteger(id) || id < 1) return c.json({ error: "Bad intent id" }, 400);
       try {
@@ -204,7 +223,7 @@ export function createActivityRoutes(deps: {
         const session = c.req.query("session");
         const status = c.req.query("status");
         const compute = declaresCompute(c.req.query(ACTIVITY_COMPUTE_CAPABILITY));
-        const viewer = viewerOf(db, c.get("principal"));
+        const viewer = viewerOf(db, c.get("principal"), hostOwner);
 
         // Live first (open roots), then history from rollups. Rollups exist
         // for every finished run (terminal writes upsert them), so one table
@@ -306,7 +325,7 @@ export function createActivityRoutes(deps: {
       try {
         // A run this reader does not see never existed for it (#5933). Its
         // rows are its root's principal's, its lifecycle its turn's.
-        const viewer = viewerOf(db, c.get("principal"));
+        const viewer = viewerOf(db, c.get("principal"), hostOwner);
         const runShown = viewer.sees(runPrincipalOf(store, runId));
         const lifecycleShown = viewer.sees(runPrincipalOf(store, `lifecycle:${runId}`));
         if (!runShown && !lifecycleShown) return c.json({ error: "Unknown run" }, 404);
@@ -403,7 +422,7 @@ export function createActivityRoutes(deps: {
         const timeZone = getSetting<string>(db, "activity.timezone", "UTC");
         const dayOf = makeDayFormatter(timeZone);
         // Every aggregate counts only the runs this reader sees (#5933).
-        const viewer = viewerOf(db, c.get("principal"));
+        const viewer = viewerOf(db, c.get("principal"), hostOwner);
         const visible = visibleRows("principal_id", visiblePrincipals(viewer, store, "rollups"));
 
         // Job/session aggregates group SQL-side; the per-day fold stays in
@@ -440,12 +459,12 @@ export function createActivityRoutes(deps: {
       }
     })
 
-    .get("/activity/stats", requireOwner(), (c) => {
+    .get("/activity/stats", ownerOnly, (c) => {
       // The runtime half of the stats page: lifetime session figures and a
       // windowed rollup summary, each labelled with what it covers. The
       // corpus half is /brain/stats; the PWA merges the two. Its lifetime
       // figures read the whole session catalog and its size the whole
-      // database, neither of which names a run's principal: it is the
+      // database, neither of which names a run's principal: it is the host
       // owner's (#5933).
       try {
         // Whole days, clamped — junk and zero fall to the default, as on

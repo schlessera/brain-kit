@@ -11,8 +11,11 @@
  *
  * A run with no principal, or one a system principal started (a scheduled
  * job, host maintenance, a native stage's receipts), belongs to no account:
- * it is host material, and reaches the host's owner only, as `requireOwner`
- * admits (`packages/ui-server/src/middleware/require-owner.ts`).
+ * it is host material, and reaches the host's owner only. Who that is is the
+ * host's own owner rule, the one the Google tools use (`googlePrincipalKind`,
+ * `packages/ui-server/src/google/authority.ts`), which the caller injects:
+ * an owner login in every auth mode, and the operator under `none` and
+ * `tailscale`; never a proxy user, a delegated agent or a system principal.
  */
 import type { Principal, PrincipalKind } from "../db/principals.js";
 import { durableAccount, type AccountRecord } from "../middleware/account-partition.js";
@@ -57,19 +60,27 @@ function runAccount(run: RunPrincipal & { principalId: string }): RunAccount {
 }
 
 /**
+ * Whether a principal is the host's owner, who alone reads host material and
+ * the host-wide aggregates (#5933). It is the host's owner rule, the one the
+ * Google tools use (`googlePrincipalKind(…) === "owner"`,
+ * `packages/ui-server/src/google/authority.ts`), never `principal.kind`.
+ */
+export type HostOwner = (principal: Principal) => boolean;
+
+/**
  * The reader `principal` is. `account` answers whether `principal` is in the
- * account of a run's principal, by the host's one account rule.
+ * account of a run's principal, by the host's one account rule; `hostOwner`
+ * whether it is the host's owner, asked each time it meets host material.
  */
 export function activityViewer(
-  principal: Pick<Principal, "id" | "kind">,
+  principal: Principal,
   account: (run: RunAccount) => boolean,
+  hostOwner: HostOwner,
 ): ActivityViewer {
-  // `requireOwner`'s rule: an owner login, and nothing else.
-  const owner = principal.kind === "owner";
   return {
     principalId: principal.id,
     sees(run) {
-      if (isHostMaterial(run)) return owner;
+      if (isHostMaterial(run)) return hostOwner(principal);
       return account(runAccount(run as RunPrincipal & { principalId: string }));
     },
   };

@@ -10,7 +10,7 @@ import { createTurnLifecycle } from "../src/activity/turn-lifecycle.js";
 import { createActivityRoutes } from "../src/routes/activity.js";
 import { createActivityStream } from "../src/activity/stream.js";
 import { MAX_WS_MESSAGE_BYTES } from "../src/ws/shrink.js";
-import { asOwner, everyRun } from "./helpers/activity-viewer.js";
+import { asOwner, everyRun, hostOwnerRule } from "./helpers/activity-viewer.js";
 
 const rootInput = (runId: string, at = 1000) => ({
   spanId: `root-${runId}`,
@@ -248,7 +248,7 @@ test("REST uses the scoped atomic reader when the single lifecycle reader is una
   try {
     const response = await asOwner(
       routeDb,
-      createActivityRoutes({ db: routeDb, store: view }),
+      createActivityRoutes({ db: routeDb, store: view, hostOwner: hostOwnerRule(routeDb) }),
     ).request("/activity/runs/ithaca-rest-scoped");
     const detail = await response.json();
     expect(response.status, "REST_SCOPED_ATOMIC_FALLBACK_SUCCEEDS").toBe(200);
@@ -295,7 +295,7 @@ test("legacy REST reads its sequence before the row through the store connection
   try {
     const response = await asOwner(
       routeDb,
-      createActivityRoutes({ db: routeDb, store: legacy }),
+      createActivityRoutes({ db: routeDb, store: legacy, hostOwner: hostOwnerRule(routeDb) }),
     ).request("/activity/runs/ithaca-rest-race");
     const detail = await response.json();
     expect(detail.lifecycle.endedAt).toBeNull();
@@ -332,9 +332,10 @@ test("a prior store's terminal lifecycle replaces running at sequence 1 after on
     });
     expect(mirror.getState().lifecycles[running.turnId]!.outcome).toBeNull();
     life.finish("success");
-    const response = await asOwner(db, createActivityRoutes({ db, store: prior })).request(
-      "/activity/runs/ithaca-rest-terminal",
-    );
+    const response = await asOwner(
+      db,
+      createActivityRoutes({ db, store: prior, hostOwner: hostOwnerRule(db) }),
+    ).request("/activity/runs/ithaca-rest-terminal");
     expect(response.status).toBe(200);
     const detail = await response.json();
     // Apply the same lifecycle projection and missing-sequence default as RunDetail.

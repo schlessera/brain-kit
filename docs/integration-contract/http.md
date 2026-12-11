@@ -1309,8 +1309,24 @@ The `/api/activity/*` routes sit behind the auth guard, and each run reaches
 only its account, by the rule the Activity stream follows
 ([Activity stream](wire.md#activity-stream-rev-3-additive)): a principal in
 the account of the run's principal, and for host material (a run with no
-principal, or a system principal's) an owner login only, the principal
-`requireOwner` admits. No response changes shape.
+principal, or a system principal's) the host's owner only. No response
+changes shape.
+
+The host's owner is the principal the host's owner rule admits, the rule the
+Google tools use (`googlePrincipalKind`,
+`packages/ui-server/src/google/authority.ts`;
+[no Google owner under proxy auth](#no-google-owner-under-proxy-auth)), and
+only while that principal is neither revoked nor expired:
+
+| Auth mode | The host's owner |
+| --- | --- |
+| `password` | An owner login. |
+| `none` | The operator: the one ambient principal every request is. |
+| `tailscale` | Each tailnet device, each its own ambient principal. |
+| `proxy` | No upstream user: each is its own account. |
+
+An owner login is the host's owner under every auth mode. A delegated agent
+login and a system principal never are.
 
 - `GET /api/activity/runs` lists, in `live`, `history` and `lifecycles`, only
   the runs and lifecycles the caller may read, chosen before `limit`, so
@@ -1323,21 +1339,18 @@ principal, or a system principal's) an owner login only, the principal
   every day, job and session group.
 - `GET /api/activity/stats`, `GET /api/activity/inbox`,
   `POST /api/activity/inbox/ack-all`, `POST /api/activity/inbox/:id/ack` and
-  `POST /api/activity/digest/generate` answer an owner login only; any other
-  principal gets `403 { error: "Owner access required" }`. The stats read the
-  whole session catalog and database, and the inbox is one acknowledgement
-  per notification shared by every reader, so neither can be cut to one
-  account.
+  `POST /api/activity/digest/generate` answer the host's owner only; any
+  other principal gets `403 { error: "Owner access required" }`. The stats
+  read the whole session catalog and database, and the inbox is one
+  acknowledgement per notification shared by every reader, so neither can be
+  cut to one account.
 - `GET /api/activity/digest` returns the stored digest, its `dismissedAt`, and
-  records the app visit only for an owner login; any other principal gets
+  records the app visit only for the host's owner; any other principal gets
   `digest: null` and `dismissedAt: 0`, and its own `actions`.
-  `POST /api/activity/digest/dismiss` dismisses the stored digest only for an
-  owner login, and the caller's own `actions` for anyone.
-- `GET /api/activity/turn-timings/summary` already answered an owner login only.
-
-Under the `none`, `tailscale` and `proxy` auth modes every principal is
-ambient, so no request is an owner login: host material and the owner-only
-routes above reach nobody there.
+  `POST /api/activity/digest/dismiss` dismisses the stored digest only for
+  the host's owner, and the caller's own `actions` for anyone.
+- `GET /api/activity/turn-timings/summary` keeps its own rule from before:
+  an owner login only (`requireOwner`).
 
 <a id="runtime-stats-get-apiactivitystats-additive-in-0370"></a>
 
@@ -1347,7 +1360,7 @@ The runtime half of a stats surface. `GET /api/brain/stats` passes
 `brain stats --json` through and stays the corpus channel; this route reports
 what the **server's own** database holds — sessions, runs, tokens, cost — and
 never reads brain.db. A consumer calls both and merges. It sits behind the
-auth guard and answers an owner login only
+auth guard and answers the host's owner only
 ([#5933](#activity-reads-reach-the-runs-account-5933)). `?days=N` picks the
 window (default 30, clamped to 1–90). The shape is `ActivityRuntimeStats` in
 `@schlessera/brain-ui-sdk/protocol`; timestamps are ms epoch:

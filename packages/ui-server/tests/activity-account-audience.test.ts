@@ -5,7 +5,10 @@
  * ship and again at Ithaca, one owner account on two devices. Penelope reaches
  * the host as a proxy user and Mentor as a delegated agent: each is its own
  * account. A run nobody started (a scheduled job, host maintenance) is host
- * material and reaches the owner only, as `requireOwner` admits.
+ * material and reaches the host's owner only, by the rule the Google tools
+ * use (`googlePrincipalKind`): an owner login in every auth mode and the
+ * operator under `none` and `tailscale`, never a proxy user or an agent. The
+ * fixture's auth mode is `proxy` unless a test names another.
  *
  * The stream is driven through real `WsHost` connections (`createWsHandlers`)
  * and the REST reads through the routes with the request's principal set as
@@ -30,11 +33,13 @@ import { createUiDb } from "../src/db/client";
 import { getSetting } from "../src/db/settings";
 import { createPrincipal, resolveAmbientPrincipal, type Principal } from "../src/db/principals";
 import { sameAccount } from "../src/middleware/account-partition";
+import type { AuthMode } from "../src/middleware/auth";
 import { createActivityRoutes } from "../src/routes/activity";
 import type { WSContext } from "../src/ws/clients";
 import { createWsHandlers } from "../src/ws/connection";
 import { WsHost } from "../src/ws/host";
 import { createSessionCatalog } from "../src/ws/session-catalog";
+import { hostOwnerRule } from "./helpers/activity-viewer";
 import { makeFakeBackend, resultFrame } from "./helpers/fake-backend";
 
 const SESSION = "ithaca-voyage";
@@ -46,8 +51,13 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
-function fixture() {
+/**
+ * One host under `authMode`, whose owner is the principal its owner rule
+ * admits; `ownerRule: false` builds its WebSocket host without that rule.
+ */
+function fixture(authMode: AuthMode = "proxy", { ownerRule = true } = {}) {
   const db = createUiDb(":memory:");
+  const hostOwner = hostOwnerRule(db, authMode);
   const ship = createPrincipal(db, {
     authMethod: "password",
     label: "Odysseus on the ship",
@@ -88,6 +98,8 @@ function fixture() {
     registry: createStaticBackendRegistry([backend], backend.id),
     catalog: createSessionCatalog(() => db),
     activity: { store, stream },
+    // The host's owner, as `createApp` passes it (#5933).
+    ...(ownerRule ? { googleOwner: hostOwner } : {}),
   });
   cleanups.push(() => db.close());
   cleanups.push(() => stream.close());
@@ -130,10 +142,24 @@ function fixture() {
           db,
           store: over,
           notifier: createActivityNotifier({ db, store, isWatched: () => false }),
+          hostOwner,
         }),
       );
 
-  return { db, store, stream, host, ship, home, mentor, penelope, release, device, rest };
+  return {
+    db,
+    store,
+    stream,
+    host,
+    hostOwner,
+    ship,
+    home,
+    mentor,
+    penelope,
+    release,
+    device,
+    rest,
+  };
 }
 
 /** What a run subscription naming a run nobody ever recorded is answered. */
@@ -378,9 +404,11 @@ test("the REST run list returns none of the owner's runs to another account", as
   }
 
   // A request the auth guard set no principal on reads nothing.
-  const anonymous = createActivityRoutes({ db: f.db, store: f.store });
+  const anonymous = createActivityRoutes({ db: f.db, store: f.store, hostOwner: f.hostOwner });
   const nobody = await (await anonymous.request("/activity/runs")).json();
   expect(nobody, "NO_PRINCIPAL_LISTS_NOTHING").toEqual({ live: [], history: [], lifecycles: [] });
+  const stats = await anonymous.request("/activity/stats");
+  expect(stats.status, "NO_PRINCIPAL_IS_NOT_THE_HOST_OWNER").toBe(403);
 
   // The owner's other login lists all of it.
   const owner = await (await asHome.request("/activity/runs")).json();
@@ -762,7 +790,7 @@ test("a store that places no run holds every run as host material, and a subscri
   const stream = createActivityStream(legacy);
   cleanups.push(() => stream.close());
   const viewer = (principal: Principal) =>
-    activityViewer(principal, (run) => sameAccount(f.db, run, principal.id));
+    activityViewer(principal, (run) => sameAccount(f.db, run, principal.id), f.hostOwner);
   const outsiderIndex = socket();
   const index = { type: "activity_subscribe", view: "index" } as const;
   stream.handleSubscribe(outsiderIndex.ws, index, f.penelope.id, false, viewer(f.penelope));
@@ -782,4 +810,207 @@ test("a store that places no run holds every run as host material, and a subscri
   f.stream.handleSubscribe(other.ws, view, f.home.id);
   expect(own.frames[0].spans.length, "NO_READER_RECEIVES_OWN_RUN").toBe(2);
   expect(other.frames, "NO_READER_RECEIVES_ONLY_ITS_OWN").toEqual([unknownRun(runId)]);
+});
+
+/**
+ * The host's own runs on `f`, while they run: a scheduled job's (its system
+ * principal's) and a native stage's receipt, which no principal started.
+ */
+function startHostMaterial(f: ReturnType<typeof fixture>) {
+  const cron = createActivityStore(f.db, { writer: "cron-test" });
+  const scheduled = startCronSpan(f.db, cron, "loom");
+  cron.startSpan({
+    spanId: "native-stage:argo:root",
+    runId: "native-stage:argo",
+    name: "Native stage deletion",
+    kind: "tool",
+    origin: "session",
+  });
+  const finish = () => {
+    cron.endSpan(scheduled.rootSpanId, { outcome: "error", reason: "the loom unravelled" });
+    cron.rollupRun(scheduled.runId);
+    cron.endSpan("native-stage:argo:root", { outcome: "success" });
+    cron.rollupRun("native-stage:argo");
+  };
+  return { scheduled: scheduled.runId, runs: [scheduled.runId, "native-stage:argo"], finish };
+}
+
+/**
+ * Over the stream, `owner` receives the host's runs as deltas and in its
+ * snapshots, and each of `others` receives nothing of them.
+ */
+async function hostMaterialStreams(
+  f: ReturnType<typeof fixture>,
+  owner: Principal,
+  others: Principal[],
+) {
+  const ownerIndex = await f.device(owner);
+  await ownerIndex.subscribe({ view: "index" });
+  const otherIndexes = [];
+  for (const principal of others) {
+    const socket = await f.device(principal);
+    await socket.subscribe({ view: "index" });
+    otherIndexes.push(socket);
+  }
+  const host = startHostMaterial(f);
+  f.stream.pump();
+
+  expect(
+    ownerIndex.deltas().map((d) => d.runId),
+    "HOST_OWNER_RECEIVES_HOST_MATERIAL_DELTAS",
+  ).toEqual(host.runs);
+  for (const socket of otherIndexes)
+    expect(socket.deltas(), "NOT_HOST_OWNER_RECEIVES_NO_HOST_MATERIAL_DELTA").toEqual([]);
+
+  const snapshot = await (await f.device(owner)).subscribe({ view: "index" });
+  expect(
+    snapshot.spans.map((s: Frame) => s.runId).sort(),
+    "HOST_OWNER_HOST_MATERIAL_SNAPSHOT",
+  ).toEqual([...host.runs].sort());
+  const run = await (await f.device(owner)).subscribe({ view: "run", runId: host.scheduled });
+  expect(run.spans.length, "HOST_OWNER_STREAMS_HOST_RUN").toBeGreaterThan(0);
+  for (const principal of others) {
+    const index = await (await f.device(principal)).subscribe({ view: "index" });
+    expect(index, "NOT_HOST_OWNER_HOST_MATERIAL_SNAPSHOT_EMPTY").toEqual(emptyIndex);
+    const other = await (
+      await f.device(principal)
+    ).subscribe({
+      view: "run",
+      runId: host.scheduled,
+    });
+    expect(other, "NOT_HOST_OWNER_HOST_RUN_IS_UNKNOWN").toEqual(unknownRun(host.scheduled));
+  }
+}
+
+/**
+ * Over REST, each of `others` reads nothing of the host's runs and none of the
+ * host-wide aggregates, and changes none of them; then `owner` reads them all
+ * and acts on the digest and the inbox.
+ */
+async function hostMaterialReads(
+  f: ReturnType<typeof fixture>,
+  owner: Principal,
+  others: Principal[],
+) {
+  const host = startHostMaterial(f);
+  host.finish();
+  generateActivityDigest(f.db, Date.now() + 1);
+  const notifier = createActivityNotifier({ db: f.db, store: f.store, isWatched: () => false });
+  await notifier.tick();
+  const intents = notifier.inbox().length;
+  expect(intents, "HOST_INBOX_HOLDS_THE_FAILURE").toBeGreaterThan(0);
+  const lastVisit = () => getSetting<number | null>(f.db, "activity.lastVisitAt", null);
+
+  for (const principal of others) {
+    const app = f.rest(principal);
+    const list = await (await app.request("/activity/runs")).json();
+    expect(list, "NOT_HOST_OWNER_LISTS_NO_HOST_MATERIAL").toEqual({
+      live: [],
+      history: [],
+      lifecycles: [],
+    });
+    const read = await app.request(`/activity/runs/${host.scheduled}`);
+    expect(read.status, "NOT_HOST_OWNER_HOST_RUN_READ_404").toBe(404);
+    const rollups = await (await app.request("/activity/rollups")).json();
+    expect(rollups.jobs, "NOT_HOST_OWNER_COUNTS_NO_HOST_MATERIAL").toEqual([]);
+    const stats = await app.request("/activity/stats");
+    expect(stats.status, "NOT_HOST_OWNER_STATS_FORBIDDEN").toBe(403);
+    expect(await stats.json(), "NOT_HOST_OWNER_STATS_ANSWER").toEqual({
+      error: "Owner access required",
+    });
+    const inbox = await app.request("/activity/inbox");
+    expect(inbox.status, "NOT_HOST_OWNER_INBOX_FORBIDDEN").toBe(403);
+    const ackOne = await app.request(`/activity/inbox/${notifier.inbox()[0]!.id}/ack`, {
+      method: "POST",
+    });
+    expect(ackOne.status, "NOT_HOST_OWNER_INBOX_ACK_FORBIDDEN").toBe(403);
+    const ackAll = await app.request("/activity/inbox/ack-all", { method: "POST" });
+    expect(ackAll.status, "NOT_HOST_OWNER_INBOX_ACK_ALL_FORBIDDEN").toBe(403);
+    const digest = await (await app.request("/activity/digest")).json();
+    expect(digest.digest, "NOT_HOST_OWNER_DIGEST_WITHHELD").toBeNull();
+    const generated = await app.request("/activity/digest/generate", { method: "POST" });
+    expect(generated.status, "NOT_HOST_OWNER_DIGEST_GENERATE_FORBIDDEN").toBe(403);
+    await app.request("/activity/digest/dismiss", { method: "POST" });
+  }
+  expect(notifier.inbox().length, "NOT_HOST_OWNER_LEFT_THE_INBOX").toBe(intents);
+  expect(lastVisit(), "NOT_HOST_OWNER_LEFT_THE_DIGEST_WINDOW").toBeNull();
+
+  const app = f.rest(owner);
+  const list = await (await app.request("/activity/runs")).json();
+  expect(list.history.map((r: Frame) => r.runId).sort(), "HOST_OWNER_LISTS_HOST_MATERIAL").toEqual(
+    [...host.runs].sort(),
+  );
+  const read = await app.request(`/activity/runs/${host.scheduled}`);
+  expect(read.status, "HOST_OWNER_READS_HOST_RUN").toBe(200);
+  const rollups = await (await app.request("/activity/rollups")).json();
+  expect(
+    rollups.jobs.map((j: Frame) => j.jobName),
+    "HOST_OWNER_COUNTS_HOST_MATERIAL",
+  ).toEqual(["loom"]);
+  const stats = await app.request("/activity/stats");
+  expect(stats.status, "HOST_OWNER_READS_STATS").toBe(200);
+  const inbox = await app.request("/activity/inbox");
+  expect(inbox.status, "HOST_OWNER_READS_INBOX").toBe(200);
+  expect((await inbox.json()).intents.length, "HOST_OWNER_INBOX_HOLDS_THE_FAILURE").toBe(intents);
+  const digest = await (await app.request("/activity/digest")).json();
+  expect(digest.digest?.runs, "HOST_OWNER_READS_DIGEST").toBe(2);
+  expect(digest.dismissedAt, "NOT_HOST_OWNER_LEFT_THE_DIGEST_UNDISMISSED").toBe(0);
+  expect(lastVisit(), "HOST_OWNER_VISIT_MARKS_DIGEST_WINDOW").not.toBeNull();
+  const generated = await app.request("/activity/digest/generate", { method: "POST" });
+  expect(generated.status, "HOST_OWNER_GENERATES_DIGEST").toBe(200);
+  await app.request("/activity/digest/dismiss", { method: "POST" });
+  const dismissed = await (await app.request("/activity/digest")).json();
+  expect(dismissed.dismissedAt, "HOST_OWNER_DISMISSES_DIGEST").toBeGreaterThan(0);
+  const ackOne = await app.request(`/activity/inbox/${notifier.inbox()[0]!.id}/ack`, {
+    method: "POST",
+  });
+  expect(ackOne.status, "HOST_OWNER_ACKS_INBOX").toBe(200);
+  const ackAll = await app.request("/activity/inbox/ack-all", { method: "POST" });
+  expect(ackAll.status, "HOST_OWNER_ACKS_ALL").toBe(200);
+}
+
+/** The operator under `mode`, as the auth guard resolves it. */
+function operatorOf(f: ReturnType<typeof fixture>, mode: "none" | "tailscale"): Principal {
+  return mode === "none"
+    ? resolveAmbientPrincipal(f.db, "none", "No authentication", "No authentication")
+    : resolveAmbientPrincipal(f.db, "tailscale", "100.101.102.103", "100.101.102.103");
+}
+
+for (const mode of ["none", "tailscale"] as const) {
+  test(`under the ${mode} auth mode the operator receives host material over the stream, and a delegated agent does not`, async () => {
+    const f = fixture(mode);
+    await hostMaterialStreams(f, operatorOf(f, mode), [f.mentor]);
+  });
+
+  test(`under the ${mode} auth mode the operator reads host material, stats, the inbox and the digest over REST, and a delegated agent reads none of them`, async () => {
+    const f = fixture(mode);
+    await hostMaterialReads(f, operatorOf(f, mode), [f.mentor]);
+  });
+}
+
+test("under the proxy auth mode a proxy user and a delegated agent receive no host material, stats, inbox or digest, and an owner login does", async () => {
+  const streamed = fixture("proxy");
+  await hostMaterialStreams(streamed, streamed.home, [streamed.penelope, streamed.mentor]);
+  const read = fixture("proxy");
+  await hostMaterialReads(read, read.home, [read.penelope, read.mentor]);
+});
+
+test("under the password auth mode an owner login receives host material, stats, the inbox and the digest, and a delegated agent does not", async () => {
+  const streamed = fixture("password");
+  await hostMaterialStreams(streamed, streamed.home, [streamed.mentor]);
+  const read = fixture("password");
+  await hostMaterialReads(read, read.home, [read.mentor]);
+});
+
+test("a WebSocket host built without the host's owner rule has no owner: its host material reaches no connection", async () => {
+  const f = fixture("password", { ownerRule: false });
+  const ownerIndex = await f.device(f.home);
+  await ownerIndex.subscribe({ view: "index" });
+  const host = startHostMaterial(f);
+  f.stream.pump();
+  expect(ownerIndex.deltas(), "NO_OWNER_RULE_SENDS_NO_HOST_MATERIAL_DELTA").toEqual([]);
+  const snapshot = await (await f.device(f.home)).subscribe({ view: "index" });
+  expect(snapshot, "NO_OWNER_RULE_HOST_MATERIAL_SNAPSHOT_EMPTY").toEqual(emptyIndex);
+  const run = await (await f.device(f.home)).subscribe({ view: "run", runId: host.scheduled });
+  expect(run, "NO_OWNER_RULE_HOST_RUN_IS_UNKNOWN").toEqual(unknownRun(host.scheduled));
 });

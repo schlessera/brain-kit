@@ -6661,7 +6661,10 @@ the principals those rows name; `lifecycles` takes an optional third
 `visible: VisiblePrincipals` and `snapshotLifecycles` an optional `visible`
 in its scope, the principals whose lifecycles a list keeps. A store without
 `runPrincipal` places no run, so every run it holds is host material, which
-reaches an owner login only; the stream and the REST routes check each
+reaches the host's owner only: the principal `WsHost`'s `googleOwner` option
+admits ([the host's owner](http.md#activity-reads-reach-the-runs-account-5933)).
+A `WsHost` built without `googleOwner` has no owner, so no subscription
+receives its host material. The stream and the REST routes check each
 lifecycle again, so a store that ignores `visible` leaks none. Existing
 callers and implementations keep compiling. This additive API ships in a
 minor release.

@@ -14,7 +14,7 @@ import { createSessionRoutes } from "../src/routes/sessions";
 import { createStaticBackendRegistry } from "../src/agent/backend";
 import { setSetting } from "../src/db/settings";
 import { makeFakeBackend } from "./helpers/fake-backend";
-import { asOwner } from "./helpers/activity-viewer.js";
+import { asOwner, hostOwnerRule } from "./helpers/activity-viewer.js";
 
 function seeded(): { db: ReturnType<typeof createUiDb>; store: ActivityStore } {
   const db = createUiDb(":memory:");
@@ -72,7 +72,7 @@ function request(app: ReturnType<typeof createActivityRoutes>, path: string) {
 describe("activity routes", () => {
   test("runs list splits live and history, newest first, with filters", async () => {
     const { db, store } = seeded();
-    const app = asOwner(db, createActivityRoutes({ db, store }));
+    const app = asOwner(db, createActivityRoutes({ db, store, hostOwner: hostOwnerRule(db) }));
 
     const all = await (await request(app, "/activity/runs")).json();
     expect(all.live.map((r: any) => r.runId)).toEqual(["turn-2"]);
@@ -97,7 +97,7 @@ describe("activity routes", () => {
 
   test("run detail returns the span tree while retained", async () => {
     const { db, store } = seeded();
-    const app = asOwner(db, createActivityRoutes({ db, store }));
+    const app = asOwner(db, createActivityRoutes({ db, store, hostOwner: hostOwnerRule(db) }));
     const res = await request(app, "/activity/runs/turn-1");
     const body = await res.json();
     expect(body.detailPruned).toBe(false);
@@ -121,7 +121,7 @@ describe("activity routes", () => {
     store.appendEvent("tool-x", "tool_input", { file_path: "notes/a.md" });
     store.appendEvent("tool-x", "tool_output", "file contents");
     store.appendEvent("tool-x", "transcript_assistant", "reading the file");
-    const app = asOwner(db, createActivityRoutes({ db, store }));
+    const app = asOwner(db, createActivityRoutes({ db, store, hostOwner: hostOwnerRule(db) }));
 
     // Default: the multi-KB payload events stay server-side; everything else
     // (transcripts included) still rides along.
@@ -148,7 +148,7 @@ describe("activity routes", () => {
       hardCeilingMs: 0,
       now: Date.now() + 1000,
     });
-    const app = asOwner(db, createActivityRoutes({ db, store }));
+    const app = asOwner(db, createActivityRoutes({ db, store, hostOwner: hostOwnerRule(db) }));
 
     const pruned = await request(app, "/activity/runs/turn-1");
     expect(pruned.status).toBe(200);
@@ -175,7 +175,7 @@ describe("activity routes", () => {
     db.query("UPDATE activity_run_rollups SET started_at = ?").run(
       utcDayStart + 23.5 * 60 * 60 * 1_000,
     );
-    const app = asOwner(db, createActivityRoutes({ db, store }));
+    const app = asOwner(db, createActivityRoutes({ db, store, hostOwner: hostOwnerRule(db) }));
     const body = await (await request(app, "/activity/rollups?days=7")).json();
     expect(body.timeZone).toBe("Europe/Berlin");
     expect(body.days).toHaveLength(1);
@@ -196,7 +196,7 @@ describe("activity routes", () => {
 
   test("a negative or zero limit is clamped, never a throw or an unbounded read", async () => {
     const { db, store } = seeded();
-    const app = asOwner(db, createActivityRoutes({ db, store }));
+    const app = asOwner(db, createActivityRoutes({ db, store, hostOwner: hostOwnerRule(db) }));
     for (let index = 0; index < 199; index++) {
       const runId = `extra-${index}`;
       store.startSpan({
@@ -229,7 +229,7 @@ describe("activity routes", () => {
 
   test("digest lifecycle over the routes: absent, generated, dismissed, idempotent", async () => {
     const { db, store } = seeded();
-    const app = asOwner(db, createActivityRoutes({ db, store }));
+    const app = asOwner(db, createActivityRoutes({ db, store, hostOwner: hostOwnerRule(db) }));
 
     // Before the first generation there is no digest.
     let body = await (await request(app, "/activity/digest")).json();
@@ -259,7 +259,7 @@ describe("activity routes", () => {
     setSetting(db, "activity.timezone", "Not/AZone");
     const utcDayStart = Math.floor(Date.now() / 86_400_000) * 86_400_000;
     db.query("UPDATE activity_run_rollups SET started_at = ?").run(utcDayStart + 30 * 60 * 1_000);
-    const app = asOwner(db, createActivityRoutes({ db, store }));
+    const app = asOwner(db, createActivityRoutes({ db, store, hostOwner: hostOwnerRule(db) }));
     const res = await request(app, "/activity/rollups");
     expect(res.status).toBe(200);
     const body = await res.json();
@@ -343,7 +343,7 @@ describe("activity aggregation: effective cost + unpriced counts (U5)", () => {
 
   test("rollups route sums only priced runs and counts the NULLs at every group (AE3)", async () => {
     const { db, store } = seededPriced();
-    const app = asOwner(db, createActivityRoutes({ db, store }));
+    const app = asOwner(db, createActivityRoutes({ db, store, hostOwner: hostOwnerRule(db) }));
     const body = await (await request(app, "/activity/rollups?days=7")).json();
 
     expect(body.days).toHaveLength(1);
@@ -365,7 +365,7 @@ describe("activity aggregation: effective cost + unpriced counts (U5)", () => {
 
   test("run summaries and the pruned detail rollup carry the effective triple", async () => {
     const { db, store } = seededPriced();
-    const app = asOwner(db, createActivityRoutes({ db, store }));
+    const app = asOwner(db, createActivityRoutes({ db, store, hostOwner: hostOwnerRule(db) }));
 
     const runs = await (await request(app, "/activity/runs")).json();
     const priced = runs.history.find((r: any) => r.runId === "api-1");
@@ -418,7 +418,7 @@ describe("activity aggregation: effective cost + unpriced counts (U5)", () => {
       store.rollupRun("cron-unknown");
       expect(store.getSpan("cron-child")!.usage.inputTokens).toBe(100_000);
 
-      const app = asOwner(db, createActivityRoutes({ db, store }));
+      const app = asOwner(db, createActivityRoutes({ db, store, hostOwner: hostOwnerRule(db) }));
       const detail = await (await request(app, "/activity/runs/cron-unknown")).json();
       expect("billingMode" in detail.rollup).toBe(false);
       expect(detail.rollup.effectiveCostUsd).toBeNull();
@@ -458,7 +458,7 @@ describe("activity aggregation: effective cost + unpriced counts (U5)", () => {
     db.query(
       "UPDATE activity_run_rollups SET effective_cost_usd = NULL, billing_mode = NULL, pricing_estimate = NULL",
     ).run();
-    const app = asOwner(db, createActivityRoutes({ db, store }));
+    const app = asOwner(db, createActivityRoutes({ db, store, hostOwner: hostOwnerRule(db) }));
     const body = await (await request(app, "/activity/rollups?days=7")).json();
     expect(body.days[0].effectiveCostUsd).toBe(0);
     expect(body.days[0].unpricedRuns).toBe(body.days[0].runs);
@@ -659,7 +659,10 @@ describe("activity rollups: the days window (#127)", () => {
       store.endSpan(`${name}:root`, { outcome: "success", endedAt: startedAt + 1000 });
       store.rollupRun(name);
     }
-    return { db, app: asOwner(db, createActivityRoutes({ db, store })) };
+    return {
+      db,
+      app: asOwner(db, createActivityRoutes({ db, store, hostOwner: hostOwnerRule(db) })),
+    };
   }
 
   async function window(app: ReturnType<typeof createActivityRoutes>, query: string) {
@@ -704,7 +707,7 @@ test("owner timing summary separates builds, open and absent steps, and caps the
       if (c.req.header("X-Fixture-Owner")) c.set("principal", testPrincipal());
       await next();
     });
-    app.route("/", createActivityRoutes({ db, store }));
+    app.route("/", createActivityRoutes({ db, store, hostOwner: hostOwnerRule(db) }));
     const url = "/activity/turn-timings/summary";
     const read = async (query = "") => {
       const response = await app.request(url + query, { headers: { "X-Fixture-Owner": "1" } });

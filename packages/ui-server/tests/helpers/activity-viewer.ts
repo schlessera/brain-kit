@@ -1,7 +1,10 @@
 import type { Database } from "bun:sqlite";
 import { Hono } from "hono";
-import type { ActivityViewer } from "../../src/activity/audience";
+import type { ActivityViewer, HostOwner } from "../../src/activity/audience";
 import type { AppEnv } from "../../src/app-env";
+import { resolvePrincipal } from "../../src/db/principals";
+import { googlePrincipalKind } from "../../src/google/authority";
+import type { AuthMode } from "../../src/middleware/auth";
 import { seedOwnerLogins, testPrincipal } from "./principal";
 
 /**
@@ -12,6 +15,17 @@ import { seedOwnerLogins, testPrincipal } from "./principal";
  */
 export function everyRun(principalId: string): ActivityViewer {
   return { principalId, sees: () => true };
+}
+
+/**
+ * The host's owner under `authMode`, as `createApp` wires it into the Activity
+ * routes and the stream (`googleOwner`, #5933): an owner login in every auth
+ * mode and the operator under `none` and `tailscale`, never a proxy user, a
+ * delegated agent or a system principal.
+ */
+export function hostOwnerRule(db: Database, authMode: AuthMode = "password"): HostOwner {
+  return (principal) =>
+    googlePrincipalKind(resolvePrincipal(db, principal.id), authMode, Date.now()) === "owner";
 }
 
 /** The owner login a route test reads as, stored as an owner row so the account rule knows it. */

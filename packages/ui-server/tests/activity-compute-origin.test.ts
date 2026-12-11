@@ -9,7 +9,7 @@ import { createActivityStream } from "../src/activity/stream.js";
 import { createUiDb } from "../src/db/client.js";
 import { parseServerMessage } from "@schlessera/brain-ui-sdk/schemas";
 import type { WSContext } from "../src/ws/clients.js";
-import { asOwner, everyRun } from "./helpers/activity-viewer.js";
+import { asOwner, everyRun, hostOwnerRule } from "./helpers/activity-viewer.js";
 import { seedOwnerLogins } from "./helpers/principal.js";
 
 test("compute runs reach capable activity subscribers only, in snapshots and deltas", () => {
@@ -104,7 +104,10 @@ test("REST activity reads return compute runs only to a request that declares th
     const store = createActivityStore(db);
     // The runs are Odysseus's, one owner login of the account the request reads as (#5933).
     seedOwnerLogins(db, "odysseus");
-    const app = new Hono().route("/api", asOwner(db, createActivityRoutes({ db, store })));
+    const app = new Hono().route(
+      "/api",
+      asOwner(db, createActivityRoutes({ db, store, hostOwner: hostOwnerRule(db) })),
+    );
     const at = Date.now() - 60_000;
     for (const [runId, origin, extra] of [
       ["compute:cj_ithaca", "compute", { jobName: "boat-small" }],

@@ -17,6 +17,7 @@ import { createOffloopActionNotifier } from "../src/inbox/notify-writes.js";
 import { createPushSender } from "../src/activity/push-sender.js";
 import { createPushRoutes } from "../src/routes/push.js";
 import { createActivityRoutes } from "../src/routes/activity.js";
+import { hostOwnerRule } from "./helpers/activity-viewer.js";
 import type { AppEnv } from "../src/app-env.js";
 import * as probe from "./fixtures/write-worker-probe.js";
 import { expectRejection } from "./helpers/expect-rejection.js";
@@ -343,7 +344,12 @@ test("Action routes return committed zones, digest contents and dismissals", asy
     app.route("/", createPushRoutes({ sender, notices: f.notices }));
     app.route(
       "/",
-      createActivityRoutes({ db: f.db, store: f.runtime.store, actionNotices: f.notices }),
+      createActivityRoutes({
+        db: f.db,
+        store: f.runtime.store,
+        actionNotices: f.notices,
+        hostOwner: hostOwnerRule(f.db),
+      }),
     );
     const post = (path: string, body: unknown = {}) =>
       app.request(path, {

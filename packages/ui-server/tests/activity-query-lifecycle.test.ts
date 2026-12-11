@@ -5,7 +5,7 @@ import { createActivityStore } from "../src/activity/store.js";
 import { createTurnLifecycle } from "../src/activity/turn-lifecycle.js";
 import { runActivityQuery } from "../src/activity/query.js";
 import { createActivityRoutes } from "../src/routes/activity.js";
-import { asOwner } from "./helpers/activity-viewer.js";
+import { asOwner, hostOwnerRule } from "./helpers/activity-viewer.js";
 
 test("query_activity never serializes current or pre-existing lifecycle diagnostics to the provider", async () => {
   const db = createUiDb(":memory:");
@@ -77,9 +77,10 @@ test("query_activity never serializes current or pre-existing lifecycle diagnost
     };
     assertProvider(await query("recent"));
     assertProvider(await query("run", "turn-ithaca"));
-    const ui = await asOwner(db, createActivityRoutes({ db, store })).request(
-      "/activity/runs/turn-ithaca",
-    );
+    const ui = await asOwner(
+      db,
+      createActivityRoutes({ db, store, hostOwner: hostOwnerRule(db) }),
+    ).request("/activity/runs/turn-ithaca");
     const uiRecord = await ui.json();
     expect(uiRecord.lifecycle).toMatchObject({
       acceptedAt: pinned,
