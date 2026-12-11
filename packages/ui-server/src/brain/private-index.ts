@@ -25,11 +25,32 @@ import {
   launchAgentWorkerAsync,
   prepareWorkerSandbox,
   privateStateRefusalOf,
+  processCleanupReconciler,
   retainWorkerStartupView,
+  workerCleanupUnconfirmed,
   workerIdentityHelper,
   type WorkerStartupView,
 } from "@schlessera/brain-host-runtime/internal";
 import { privateIndexArgv, workerBrainCliCommand } from "./client.js";
+
+/**
+ * For a worker no handle holds, such as the private index build's or a turn
+ * data tree's run: whether its launch or its exit refused with its end
+ * unconfirmed, after handing the close that refusal brings to the process's
+ * cleanup reconciler, which retries it until it confirms (#5612 item 70).
+ * Nothing else retries it: the launcher's close releases the broker, the
+ * live view's hold and the launch's inputs, the caller's view reference
+ * included, so a caller keeps that reference for it while this is true.
+ */
+export function retainUnheldWorkerCleanup(error: unknown): boolean {
+  if (!workerCleanupUnconfirmed(error)) return false;
+  if (error.close)
+    processCleanupReconciler().retain(
+      { bytes: 0, turnTempBytes: 0, close: error.close, release() {} },
+      error,
+    );
+  return true;
+}
 
 /** How long admission waits for the private index; a slower build leaves a partial index. */
 export const PRIVATE_INDEX_BUILD_MS = 120_000;
@@ -148,11 +169,13 @@ export async function runMaskedBrainCli(options: {
       command: command.command,
     });
   } catch (error) {
-    await view.cleanup();
+    // An end the launcher could not confirm keeps the view until its retried close releases it (#5612 items 70, 71).
+    if (!retainUnheldWorkerCleanup(error)) await view.cleanup();
     // A private-state refusal is the launch's verdict, not an index failure (#4301).
     if (privateStateRefusalOf(error)) throw error;
     return { ok: false, detail: error instanceof Error ? error.message : String(error) };
   }
+  void worker.exited.catch(retainUnheldWorkerCleanup);
   let timedOut = false;
   const stop = () => worker.kill("SIGKILL");
   const timer = setTimeout(() => {

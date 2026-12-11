@@ -13,6 +13,7 @@
  * holds a reliance on the home.
  */
 import { createFixtureWorkerStartupView } from "./helpers/worker-startup-view-fixture.js";
+import { until } from "../../../tests/helpers/until";
 import { identityControl } from "./helpers/identity-control-fixture.js";
 import { expect, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
@@ -173,7 +174,8 @@ async function launch(
 ) {
   const f = fixture(),
     view = createFixtureWorkerStartupView(f.brain);
-  let ended = false;
+  let ended = false,
+    viewReleases = 0;
   const s = seam(f, () => (ended ? (options.answer ?? { exited: true, code: 0 }) : RUNNING), {
     ...(options.replies ? { replies: options.replies } : {}),
     ...(options.terminate ? { terminate: options.terminate } : {}),
@@ -183,15 +185,16 @@ async function launch(
   try {
     worker = await launchAgentWorkerAsync({
       brainPath: f.brain,
-      startupView: options.viewRefuses
-        ? {
-            ...view,
-            cleanup() {
-              view.cleanup();
-              throw new Error("Ithaca's startup view could not be released");
-            },
-          }
-        : view,
+      // Counts each release the launch asks of its startup view (#5612 item 71).
+      startupView: {
+        ...view,
+        cleanup() {
+          viewReleases++;
+          const released = view.cleanup();
+          if (options.viewRefuses) throw new Error("Ithaca's startup view could not be released");
+          return released;
+        },
+      },
       command: ["/bin/true"],
       env: {},
       ...(options.handles === false ? {} : { stateBytes: 1024 * 1024, turnTempBytes: 1024 * 1024 }),
@@ -211,6 +214,8 @@ async function launch(
     seam: s,
     before,
     held: f.held,
+    /** How often the launch released its startup view. */
+    viewReleases: () => viewReleases,
     end: () => {
       ended = true;
     },
@@ -244,24 +249,29 @@ test("an agent launch holds its view's barrier from its sandbox's start while th
     run.end();
     expect(await run.settled(), "CONFIRMED_EXIT_CONTROL").toEqual({ code: 0 });
     expect(run.held(), "CONFIRMED_EXIT_RELEASES_THE_HOLD").toBe(false);
+    expect(run.viewReleases(), "CONFIRMED_EXIT_RELEASES_THE_LAUNCH_INPUTS_CONTROL").toBe(1);
   } finally {
     await run.cleanup();
   }
 });
 
-test("a termination that cannot confirm the worker's end keeps the hold, an unconfirmed retry keeps it too, and the retry that confirms the close releases it", async () => {
+test("a termination that cannot confirm the worker's end keeps the hold and the launch's inputs, an unconfirmed retry keeps them too, and the retry that confirms the close releases them", async () => {
   // The supervision fails; the broker's real termination is refused by the
   // supervisor, and its fallback cannot run without the supervisor's identity.
   const run = await launch({ answer: FAILED, replies: { signal: { ok: false } } });
   try {
     expect(run.held(), "HELD_WHILE_THE_WORKER_RUNS").toBe(true);
     run.end();
-    const settled = await run.settled();
+    const settled = (await run.settled()) as { error?: { close?: unknown } };
     expect(
-      identity.workerCleanupUnconfirmed((settled as { error?: unknown }).error),
+      identity.workerCleanupUnconfirmed(settled.error),
       "FAILED_TERMINATION_REFUSES_UNCONFIRMED",
     ).toBe(true);
     expect(run.held(), "UNCONFIRMED_TERMINATION_KEEPS_THE_HOLD").toBe(true);
+    // #5612 item 71: the startup view stays the launch's while the worker's end is unknown.
+    expect(run.viewReleases(), "UNCONFIRMED_TERMINATION_KEEPS_THE_LAUNCH_INPUTS").toBe(0);
+    // Its handles hold the broker, and their closes retry it: the refusal brings no close of its own.
+    expect(settled.error?.close, "HELD_EXIT_REFUSAL_BRINGS_NO_CLOSE_OF_ITS_OWN").toBeUndefined();
     // The backend's retry: its last handle's close closes the broker. The supervisor refuses it once.
     await run.seam.answer({ close: { ok: false } });
     await run.worker.state!.closeAsync();
@@ -271,9 +281,13 @@ test("a termination that cannot confirm the worker's end keeps the hold, an unco
     );
     expect(identity.workerCleanupUnconfirmed(retry), "UNCONFIRMED_RETRY_CONTROL").toBe(true);
     expect(run.held(), "UNCONFIRMED_RETRY_KEEPS_THE_HOLD").toBe(true);
+    expect(run.viewReleases(), "UNCONFIRMED_RETRY_KEEPS_THE_LAUNCH_INPUTS").toBe(0);
     await run.seam.answer();
     await run.worker.turnTemp!.closeAsync();
     expect(run.held(), "CONFIRMED_RETRY_RELEASES_THE_HOLD").toBe(false);
+    // A bounded wait for the release the confirming close set off; the assertion below names a miss.
+    await until(() => run.viewReleases() > 0, "the startup view's release").catch(() => {});
+    expect(run.viewReleases(), "CONFIRMED_RETRY_RELEASES_THE_LAUNCH_INPUTS").toBe(1);
   } finally {
     await run.cleanup();
   }
@@ -297,9 +311,16 @@ test("an ordinary error from the worker's termination keeps the hold: only a con
       "ORDINARY_TERMINATION_ERROR_CONTROL",
     ).toEqual({ message: "Ithaca's termination receipt could not be read", unconfirmed: false });
     expect(run.held(), "ORDINARY_TERMINATION_ERROR_KEEPS_THE_HOLD").toBe(true);
+    expect(run.viewReleases(), "ORDINARY_TERMINATION_ERROR_KEEPS_THE_LAUNCH_INPUTS").toBe(0);
     await run.worker.state!.closeAsync();
     await run.worker.turnTemp!.closeAsync();
     expect(run.held(), "CONFIRMED_CLOSE_AFTER_AN_ORDINARY_ERROR_RELEASES_THE_HOLD").toBe(false);
+    // A bounded wait for the release the confirming close set off; the assertion below names a miss.
+    await until(() => run.viewReleases() > 0, "the startup view's release").catch(() => {});
+    expect(
+      run.viewReleases(),
+      "CONFIRMED_CLOSE_AFTER_AN_ORDINARY_ERROR_RELEASES_THE_LAUNCH_INPUTS",
+    ).toBe(1);
   } finally {
     await run.cleanup();
   }
@@ -321,6 +342,10 @@ test("a failed supervision whose termination and release confirm releases the ho
       unconfirmed: false,
     });
     expect(run.held(), "CONFIRMED_FAILED_SUPERVISION_RELEASES_THE_HOLD").toBe(false);
+    expect(
+      run.viewReleases(),
+      "CONFIRMED_FAILED_SUPERVISION_RELEASES_THE_LAUNCH_INPUTS_CONTROL",
+    ).toBe(1);
   } finally {
     await run.worker.state!.closeAsync();
     await run.worker.turnTemp!.closeAsync();
@@ -329,12 +354,53 @@ test("a failed supervision whose termination and release confirm releases the ho
 });
 
 /**
- * With no handle to retry it, a refused close at a worker's exit is retried
- * by nothing: its hold stays for the life of this process, as the containment
- * record of #5612 part E2 bounds it, and keeps this home's check refused
- * until the directory keeps the identity out again.
+ * #5612 item 70: with no handle to retry it, a refused close at a worker's
+ * exit brings its own retryable close, the broker's close as the launcher
+ * runs it, which the launch's owner hands to the process's cleanup
+ * reconciler. Until a retry confirms that close the hold and the launch's
+ * inputs stay (#5612 item 71); the confirming retry releases both.
  */
-test("an exit whose close cannot confirm keeps the hold, and its refusal stays unconfirmed whatever its inputs' release does", async () => {
+test("an exit whose close cannot confirm, with no handle to retry it, refuses with its own close: the hold and the launch's inputs stay until a retry of it confirms", async () => {
+  const run = await launch({ handles: false, replies: { close: { ok: false } } });
+  try {
+    run.end();
+    const settled = (await run.settled()) as { error?: { close?: () => Promise<void> } };
+    expect(
+      identity.workerCleanupUnconfirmed(settled.error),
+      "UNHELD_UNCONFIRMED_EXIT_CONTROL",
+    ).toBe(true);
+    expect(typeof settled.error?.close, "UNHELD_EXIT_REFUSAL_BRINGS_ITS_RETRYABLE_CLOSE").toBe(
+      "function",
+    );
+    expect(run.held(), "UNCONFIRMED_EXIT_CLOSE_KEEPS_THE_HOLD").toBe(true);
+    expect(run.viewReleases(), "UNCONFIRMED_EXIT_CLOSE_KEEPS_THE_LAUNCH_INPUTS").toBe(0);
+    const close = settled.error!.close!;
+    // A retry the supervisor still refuses.
+    const refused = await close().then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(identity.workerCleanupUnconfirmed(refused), "UNHELD_UNCONFIRMED_RETRY_CONTROL").toBe(
+      true,
+    );
+    expect(run.held(), "UNHELD_UNCONFIRMED_RETRY_KEEPS_THE_HOLD").toBe(true);
+    expect(run.viewReleases(), "UNHELD_UNCONFIRMED_RETRY_KEEPS_THE_LAUNCH_INPUTS").toBe(0);
+    await run.seam.answer();
+    await close();
+    expect(run.held(), "UNHELD_CONFIRMED_RETRY_RELEASES_THE_HOLD").toBe(false);
+    expect(run.viewReleases(), "UNHELD_CONFIRMED_RETRY_RELEASES_THE_LAUNCH_INPUTS").toBe(1);
+  } finally {
+    await run.cleanup();
+  }
+});
+
+/**
+ * A retry that confirms the broker's close knows the worker's end, so the
+ * hold goes, but the close stays refused while the launch's inputs refuse
+ * their release: the reconciler keeps it, and with it its owner's
+ * reservation, and the next retry repeats the release.
+ */
+test("an unheld exit's retry whose inputs refuse their release stays refused, its hold released", async () => {
   const run = await launch({
     handles: false,
     replies: { close: { ok: false } },
@@ -342,12 +408,31 @@ test("an exit whose close cannot confirm keeps the hold, and its refusal stays u
   });
   try {
     run.end();
-    const settled = (await run.settled()) as { error?: Error };
+    const settled = (await run.settled()) as { error?: { close?: () => Promise<void> } };
     expect(
       identity.workerCleanupUnconfirmed(settled.error),
-      "UNCONFIRMED_EXIT_STAYS_UNCONFIRMED_PAST_ITS_INPUTS_RELEASE",
+      "UNCONFIRMED_EXIT_STAYS_UNCONFIRMED_WITH_REFUSING_INPUTS",
     ).toBe(true);
-    expect(run.held(), "UNCONFIRMED_EXIT_CLOSE_KEEPS_THE_HOLD").toBe(true);
+    expect(run.viewReleases(), "UNCONFIRMED_EXIT_ASKS_NO_RELEASE_OF_ITS_INPUTS").toBe(0);
+    await run.seam.answer();
+    const refused = await settled.error!.close!().then(
+      () => undefined,
+      (error: unknown) => error as Error,
+    );
+    expect(refused?.message, "REFUSED_INPUTS_RELEASE_KEEPS_THE_RETRY_REFUSED").toBe(
+      "Ithaca's startup view could not be released",
+    );
+    expect(run.held(), "CONFIRMED_BROKER_CLOSE_RELEASES_THE_HOLD_WHATEVER_THE_INPUTS_DO").toBe(
+      false,
+    );
+    const again = await settled.error!.close!().then(
+      () => undefined,
+      (error: unknown) => error as Error,
+    );
+    expect(
+      { message: again?.message, releases: run.viewReleases() },
+      "NEXT_RETRY_REPEATS_THE_INPUTS_RELEASE",
+    ).toEqual({ message: "Ithaca's startup view could not be released", releases: 2 });
   } finally {
     await run.cleanup();
   }

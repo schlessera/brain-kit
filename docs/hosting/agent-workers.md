@@ -811,13 +811,36 @@ check refuses `home_barrier_lapsed` while that worker runs, even where a
 launch planned now lays the home's own mask and the check would pass on it.
 The launcher holds what each live view relied on until its worker's end is
 confirmed: its exit, a confirmed termination, or a later cleanup that
-confirms it, as a turn's cleanup retries do (`holdLiveViewBarriers`,
-`liveViewBarrierLapsed`,
+confirms it (`holdLiveViewBarriers`, `liveViewBarrierLapsed`,
 `packages/host-runtime/src/server/worker-private-homes.ts`, #5612 item 59).
+
+The hold names the directory the view relied on by its path and by the
+device and inode found there at launch, and the check judges that directory
+itself, from the view's bind root down to it (#5612 item 66). The running
+view keeps the directories its bind opened, so a directory put in its place
+or mounted over it on the host after the launch, one that a replaced
+ancestor now leads to, or none at all, cannot be shown to be what that view
+sees, and the check refuses `home_barrier_lapsed` for each. So it does for a
+closed directory below the recorded one, which the launch never judged.
+
+A turn's worker is held by its runtime-state and turn-temp handles, and a
+cleanup it cannot confirm is retried through their closes, as a turn's
+cleanup retries do. A worker no handle holds (the maintenance helper, a
+provider-restricted turn's private index build, a turn data tree's index
+update or capture planning) brings the broker's close in its refusal,
+whether its launch or its exit could not confirm its end, and its launch
+site hands that close to the process's cleanup reconciler, which retries it
+on the same schedule (`retainUnheldWorkerCleanup`,
+`packages/ui-server/src/brain/private-index.ts`, #5612 item 70). The close
+that confirms releases the hold and, for the maintenance helper, its
+admission reservation. Every launch keeps its inputs, its startup view
+among them, until its worker's end is confirmed (#5612 item 71).
+
 The refusal clears by itself once those workers end or the directory keeps
-the identity out again; no running worker is stopped for it. A launch whose
-end is never confirmed keeps its hold until the directory keeps the identity
-out again or the server restarts.
+the identity out again at the same place; no running worker is stopped for
+it. A cleanup that never confirms keeps the broker, the maintenance
+admission reservation and the hold until the server restarts; meanwhile the
+check passes only while that directory keeps the identity out.
 
 To clear an `unverified_barrier` refusal, an owner can:
 

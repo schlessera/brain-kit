@@ -51,6 +51,7 @@ import {
   type WorkerStartupView,
 } from "./worker-startup-view.js";
 import { hostMaintenanceTempLimits } from "./maintenance-temp-limits.js";
+import { processCleanupReconciler } from "./cleanup-reconciler.js";
 import {
   reserveMaintenanceTemp,
   type MaintenanceTempDomain,
@@ -419,6 +420,30 @@ function* launchMaintenanceWorkerSteps(input: MaintenanceCommand): WorkerSteps<M
     ? resolveMaintenanceTempLimits(input.tempLimits)
     : hostMaintenanceTempLimits();
   const reservation = reserveMaintenanceTemp(limits, tempDomain(input), input.tempKind);
+  /**
+   * Hands a separate-identity helper's refusal whose cleanup is unconfirmed,
+   * at its launch or its exit, to the process's cleanup reconciler (#5612 item
+   * 70): no handle holds the helper's broker, so nothing else retries the
+   * close it brings. The admission reservation, and the maintenance owner's
+   * startup view, stay until that close confirms; then `complete` frees them.
+   * A refusal with no close keeps them until the server restarts.
+   */
+  const retainUnconfirmed = (error: unknown, complete: () => Promise<void>) => {
+    if (workerCleanupUnconfirmed(error) && error.close)
+      processCleanupReconciler().retain(
+        {
+          bytes: 0,
+          turnTempBytes: 0,
+          close: error.close,
+          release: () => {
+            void complete().catch(() => {
+              /* The startup view's owner keeps what it could not release. */
+            });
+          },
+        },
+        error,
+      );
+  };
   let startupView: WorkerStartupView | undefined;
   let pipes: ReturnType<typeof createWorkerPipes> | undefined;
   let child: ReturnType<typeof Bun.spawn> | undefined;
@@ -456,6 +481,7 @@ function* launchMaintenanceWorkerSteps(input: MaintenanceCommand): WorkerSteps<M
         },
         async (error) => {
           if (!workerCleanupUnconfirmed(error)) await complete();
+          else retainUnconfirmed(error, complete);
           throw error;
         },
       );
@@ -558,7 +584,15 @@ function* launchMaintenanceWorkerSteps(input: MaintenanceCommand): WorkerSteps<M
     }
     // The caller's abort reason is never classified: it leaves as given, after cleanup (#5016 F27).
     const aborted = error instanceof WorkerLaunchAborted ? error : undefined;
-    if (!aborted && workerCleanupUnconfirmed(error)) throw error;
+    if (!aborted && workerCleanupUnconfirmed(error)) {
+      // A helper launch the launcher could not clean up: its retryable close
+      // releases the execution view, then the owner's view and admission go.
+      retainUnconfirmed(error, async () => {
+        if (!input.startupView) await startupView?.cleanup();
+        reservation.release();
+      });
+      throw error;
+    }
     if (executionView) {
       // The helper launcher may already have begun dropping this idempotent
       // reference. Keep admission until both owned references are released.

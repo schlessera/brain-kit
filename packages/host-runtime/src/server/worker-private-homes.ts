@@ -475,13 +475,15 @@ function boundRoot(source: string): string {
  * Such a directory is a `barrier` only on a filesystem whose kernel enforces
  * both (`kernelEnforcesPermissions`, #5589); on any other it is `unverified`:
  * the identity may or may not pass it. Nothing (`undefined`) when no
- * directory denies it.
+ * directory denies it. `found`, given, is told which directory the search
+ * answers `barrier` at, with what `lstat(2)` read of it then (#5612 item 66).
  */
 function searchBarrier(
   root: string,
   below: string,
   workerUid: number | undefined,
   reads: WorkerFilesystemReads,
+  found?: (directory: string, info: Stats) => void,
 ): "barrier" | "unverified" | undefined {
   const serverUid = process.getuid?.(),
     sharedGid = process.getgid?.();
@@ -503,7 +505,10 @@ function searchBarrier(
           !groupSearches && !(info.mode & 0o001) && aclDenies(path, info, sharedGid, workerUid);
       }
       if (!denies) continue;
-      if (kernelEnforcesPermissions(path, reads)) return "barrier";
+      if (kernelEnforcesPermissions(path, reads)) {
+        found?.(path, info);
+        return "barrier";
+      }
       unverified = true;
     } catch {
       /* Unknown: proves no barrier. */
@@ -586,7 +591,11 @@ export function rootBindAclPassage(
  * between its bind's root and the home denied the separate worker identity
  * search (`searchBarrier`, #5612 item 59): the home's registered path, the
  * bind's root as bubblewrap opened it, the home's path below that root, and
- * the verified uid the launch judged that directory against, if any.
+ * the verified uid the launch judged that directory against, if any. Also
+ * that directory, the first the search found to deny the identity, by its
+ * host path and by the device and inode `lstat(2)` read there (#5612 item
+ * 66): the running view keeps the node it opened, whatever later stands at
+ * that path on the host.
  *
  * @internal First-party implementation; no compatibility guarantee.
  */
@@ -594,6 +603,9 @@ export interface HomeBarrierReliance {
   readonly home: string;
   readonly root: string;
   readonly below: string;
+  readonly barrier: string;
+  readonly dev: number;
+  readonly ino: number;
   readonly workerUid?: number;
 }
 
@@ -636,17 +648,47 @@ export function holdLiveViewBarriers(reliances: readonly HomeBarrierReliance[]):
  * `packages/ui-server/src/google/home.ts`). `reads` reads a directory's
  * filesystem, the host's own unless a test declares another.
  *
+ * The search is the host's, by path, and a running view keeps the nodes its
+ * bind opened (#5612 item 66). So the view's own directory is judged: the
+ * recorded path must still be the node the launch found there, its device
+ * and inode unchanged, before the search runs, and the search stops at that
+ * directory. A directory put in its place or mounted over it, one an ancestor
+ * replaced on the host now leads to, or none at all, cannot be shown to be
+ * what the view sees, and neither can a directory below it that the launch
+ * never judged: each answers lapsed, until the view ends or the directory it
+ * relied on keeps the identity out again at that place.
+ *
  * @internal First-party implementation; no compatibility guarantee.
  */
 export function liveViewBarrierLapsed(home: string, reads: WorkerFilesystemReads = {}): boolean {
   for (const view of liveViews)
     for (const reliance of view)
-      if (
-        reliance.home === home &&
-        searchBarrier(reliance.root, reliance.below, reliance.workerUid, reads) !== "barrier"
-      )
-        return true;
+      if (reliance.home === home && !relianceHolds(reliance, reads)) return true;
   return false;
+}
+
+/**
+ * Whether the directory a live view relied on still keeps the separate
+ * worker identity out (#5612 item 66): it is the node the launch recorded,
+ * and the launcher's search from the view's bind root down to it, and no
+ * further, finds a `barrier`.
+ */
+function relianceHolds(reliance: HomeBarrierReliance, reads: WorkerFilesystemReads): boolean {
+  try {
+    const node = (reads.lstat ?? lstatSync)(reliance.barrier);
+    if (Number(node.dev) !== reliance.dev || Number(node.ino) !== reliance.ino) return false;
+  } catch {
+    // No longer resolves, or cannot be read: nothing shows it is the view's directory.
+    return false;
+  }
+  const depth = relative(reliance.root, reliance.barrier).split("/").filter(Boolean).length;
+  // The recorded directory and each one above it, down from the bind's root, then the next name toward the home.
+  const through = reliance.below
+    .split("/")
+    .filter(Boolean)
+    .slice(0, depth + 1)
+    .join("/");
+  return searchBarrier(reliance.root, through, reliance.workerUid, reads) === "barrier";
 }
 
 /**
@@ -663,6 +705,15 @@ export interface WorkerFilesystemReads {
   readonly statfs?: (path: string) => { readonly type: number | bigint };
   readonly stat?: (path: string) => { readonly dev: number | bigint };
   readonly mountinfo?: () => string;
+  /**
+   * As `lstat(2)`: the device and inode now at the place of the directory a
+   * live view relied on, judged against those its launch recorded (#5612
+   * item 66).
+   */
+  readonly lstat?: (path: string) => {
+    readonly dev: number | bigint;
+    readonly ino: number | bigint;
+  };
 }
 
 /**
@@ -1023,8 +1074,9 @@ function accessAcl(path: string): AclEntry[] | null | undefined {
  * `roles` names a bind by the source the caller knows it as, for a refusal
  * no setting explains. `barriers`, given, receives each home the plan leaves
  * unmasked behind such a directory, with what that directory was judged by
- * (#5612 item 59): the launcher holds them while the view is live
- * (`holdLiveViewBarriers`), since a view keeps the mounts it was built with.
+ * and the node it was (#5612 items 59, 66): the launcher holds them while the
+ * view is live (`holdLiveViewBarriers`), since a view keeps the mounts it was
+ * built with.
  */
 export function privateHomeMasks(
   brain: string,
@@ -1106,13 +1158,17 @@ export function privateHomeMasks(
         )
           continue;
         if (options.separateIdentity) {
-          const behind = searchBarrier(root, below, options.workerUid, options);
-          if (behind === "barrier") {
-            // No mask: the view relies on that directory for as long as it lives (#5612 item 59).
+          const found: { at?: { barrier: string; dev: number; ino: number } } = {};
+          const behind = searchBarrier(root, below, options.workerUid, options, (path, info) => {
+            found.at = { barrier: path, dev: info.dev, ino: info.ino };
+          });
+          if (behind === "barrier" && found.at) {
+            // No mask: the view relies on that directory, the node found there, for as long as it lives (#5612 items 59, 66).
             options.barriers?.push({
               home: home.path,
               root,
               below,
+              ...found.at,
               ...(options.workerUid === undefined ? {} : { workerUid: options.workerUid }),
             });
             continue;
