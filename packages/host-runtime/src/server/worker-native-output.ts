@@ -549,7 +549,7 @@ const STAGE_KEEPS = ["native_stage", "output_staging", "checkpoint_reference"] a
 /**
  * One record of a native stage's retained deletion, for its app (#5612 item
  * 90): a failed attempt (`retrying`), or the attempt that deleted the stage
- * after a recorded failure (`resolved`). It names the stage, the checkpoint it
+ * after a failure it was handed (`resolved`). It names the stage, the checkpoint it
  * was prepared on, the failure's class and code, each only where the host
  * knows it (`cleanupFailureCause`), and what the stage keeps; never the
  * failure's message or a path.
@@ -686,7 +686,10 @@ export async function prepareNativeWorkerOutput(
    * stage's checkpoint, go to the sink its manager's app set
    * (`setNativeStageDeletionSink`), each independently of the log line: a
    * write the sink refuses is logged once on the host, never breaks the
-   * retries, and is written again at that cause's next failure.
+   * retries, and is written again at that cause's next failure. The deletion
+   * that succeeds after any failure the sink was handed is handed over once,
+   * even when that failure's write was refused, since part of it can have
+   * landed.
    */
   let deletionOwned = false;
   const retainDeletion = () => {
@@ -744,7 +747,9 @@ export async function prepareNativeWorkerOutput(
     // Causes whose host log line was written, and causes a sink took whose write has not failed.
     const causes = new Set<string>(),
       persisted = new Set<string>();
+    // A failure went to the sink, whatever its write did: part of it can have landed, so the recovery follows it.
     let recovered = false,
+      handed = false,
       persistedRecovery = false,
       attempts = 0;
     processCleanupReconciler().retain(
@@ -779,8 +784,10 @@ export async function prepareNativeWorkerOutput(
                   },
                   () => persisted.delete(named),
                 )
-              )
+              ) {
                 persisted.add(named);
+                handed = true;
+              }
             }
             // The reconciler logs a long refusal with its error: never the original's message.
             throw new Error(`Native stage ${id} is not deleted yet (${named}).`);
@@ -788,7 +795,7 @@ export async function prepareNativeWorkerOutput(
           if (stopped?.aborted) return;
           if (causes.size && !recovered)
             recovered = record({ state: "resolved", bytes: 0, turnTempBytes: 0 });
-          if (persisted.size && !persistedRecovery)
+          if (handed && !persistedRecovery)
             persistedRecovery = persist({
               state: "resolved",
               attempt,

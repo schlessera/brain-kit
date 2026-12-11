@@ -9,7 +9,7 @@
  * proves a real native stage's entry is keyed by its manager and fenced.
  *
  * Its durable-cause half (part P2): the app records that entry's failures and
- * recovery where its owner reads them (`recordNativeStageDeletion`,
+ * recovery where its owner reads them (`nativeStageDeletionRecorder`,
  * `packages/ui-server/src/brain/host-maintenance-receipts.ts`), through the
  * sink it sets for its native manager.
  */
@@ -42,7 +42,7 @@ import { createRecordingObservability } from "../src/observability/index.js";
 import { createNativeAppFixture } from "./helpers/native-app-fixture.js";
 import { createUiDb } from "../src/db/client.js";
 import { createActivityStore } from "../src/activity/store.js";
-import { recordNativeStageDeletion } from "../src/brain/host-maintenance-receipts.js";
+import { nativeStageDeletionRecorder } from "../src/brain/host-maintenance-receipts.js";
 import { makeFakeBackend } from "./helpers/fake-backend.js";
 
 function fixture(name: string) {
@@ -482,9 +482,11 @@ test("a native stage's failed retained deletion and its recovery reach authentic
  * #5612 item 90 (part P2): the app's record of a stage's failure is two
  * writes, its receipt and `journal.cleanup.lastFailure`. If either fails, the
  * record rejects, so the host logs the refusal and hands the cause over again
- * at its next failure; the write that did land stays.
+ * at its next failure; the write that did land stays, and that hand-over
+ * writes only what did not land (the P2 review's F1), so a settings write
+ * that keeps failing never adds a receipt per retry.
  */
-test("a native stage's failure record whose settings write fails rejects, keeping the receipt that landed (#5612 item 90)", async () => {
+test("a native stage's failure record whose settings write fails rejects, keeping the receipt that landed, and its cause handed over again writes only what did not land (#5612 item 90)", async () => {
   const db = createUiDb(":memory:"),
     store = createActivityStore(db);
   const notice = {
@@ -499,23 +501,64 @@ test("a native stage's failure record whose settings write fails rejects, keepin
     keeps: ["native_stage", "output_staging", "checkpoint_reference"] as const,
     outputStagingBytes: 1024,
   };
-  try {
-    const refusal = await recordNativeStageDeletion(
-      store,
-      { setSetting: () => Promise.reject(new Error("Ithaca's ledger is full")) },
-      notice,
+  const settings: Array<[string, unknown]> = [];
+  let settingsFull = true;
+  const record = nativeStageDeletionRecorder(store, {
+    setSetting: (key, value) => {
+      if (settingsFull) return Promise.reject(new Error("Ithaca's ledger is full"));
+      settings.push([key, value]);
+      return Promise.resolve();
+    },
+  });
+  const outcome = (attempt: number, state: "retrying" | "resolved" = "retrying") =>
+    record(
+      state === "resolved"
+        ? {
+            state,
+            stage: notice.stage,
+            checkpointId: notice.checkpointId,
+            attempt,
+            at: notice.at + attempt,
+            durationMs: notice.durationMs,
+            keeps: notice.keeps,
+            outputStagingBytes: notice.outputStagingBytes,
+          }
+        : { ...notice, attempt, at: notice.at + attempt },
     ).then(
       () => undefined,
       (error: unknown) => (error as Error).message,
     );
-    expect(refusal, "A_FAILED_SETTINGS_WRITE_REJECTS_THE_RECORD").toBe("Ithaca's ledger is full");
+  const receipts = () =>
+    store.snapshotRun(`native-stage:${notice.stage}`)?.events.map(({ eventType, payload }) => ({
+      eventType,
+      attempt: (payload as { attempt: number }).attempt,
+      outcome: (payload as { outcome: string }).outcome,
+    }));
+  try {
+    expect(await outcome(1), "A_FAILED_SETTINGS_WRITE_REJECTS_THE_RECORD").toBe(
+      "Ithaca's ledger is full",
+    );
+    expect(receipts(), "THE_RECEIPT_THAT_LANDED_STAYS").toEqual([
+      { eventType: "native_stage_deletion", attempt: 1, outcome: "retry" },
+    ]);
+    expect(await outcome(2), "A_SETTINGS_WRITE_THAT_KEEPS_FAILING_KEEPS_REJECTING").toBe(
+      "Ithaca's ledger is full",
+    );
+    settingsFull = false;
+    expect(await outcome(3), "A_RESENT_CAUSE_WHOSE_WRITES_ALL_LANDED_RESOLVES").toBeUndefined();
+    expect(receipts(), "A_RESENT_CAUSE_NEVER_REPEATS_THE_RECEIPT_THAT_LANDED").toEqual([
+      { eventType: "native_stage_deletion", attempt: 1, outcome: "retry" },
+    ]);
     expect(
-      store.snapshotRun(`native-stage:${notice.stage}`)?.events.map(({ eventType, payload }) => ({
-        eventType,
-        outcome: (payload as { outcome: string }).outcome,
-      })),
-      "THE_RECEIPT_THAT_LANDED_STAYS",
-    ).toEqual([{ eventType: "native_stage_deletion", outcome: "retry" }]);
+      settings.map(([key, value]) => [key, (value as { at: number }).at]),
+      "A_RESENT_CAUSE_WRITES_THE_FAILURE_THAT_DID_NOT_LAND",
+    ).toEqual([["journal.cleanup.lastFailure", notice.at + 3]]);
+    expect(await outcome(4, "resolved"), "THE_RECOVERY_RECORDS").toBeUndefined();
+    expect(receipts(), "THE_RECOVERY_IS_ITS_OWN_RECEIPT").toEqual([
+      { eventType: "native_stage_deletion", attempt: 1, outcome: "retry" },
+      { eventType: "native_stage_deletion", attempt: 4, outcome: "deleted" },
+    ]);
+    expect(settings.length, "A_RECOVERY_NEVER_WRITES_LAST_FAILURE").toBe(1);
   } finally {
     db.close();
   }

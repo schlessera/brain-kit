@@ -881,11 +881,13 @@ checkpoint's release: each is a `native_stage_deletion` maintenance receipt in
 the stage's own Activity run (`native-stage:` and the stage's id), and each
 failure also becomes the historical `journalCleanup.lastFailure` of
 authenticated status, which a later recovery leaves in place
-(`recordNativeStageDeletion`,
+(`nativeStageDeletionRecorder`,
 `packages/ui-server/src/brain/host-maintenance-receipts.ts`). Neither
 carries the failure's message or a path. A write of them that fails is one
 `worker_cleanup_unrecorded` line on the host's log, holds up neither the
-retries nor the deletion, and is made again at that cause's next failure.
+retries nor the deletion, and is made again at that cause's next failure,
+without repeating the other write if that one landed. The recovery's
+receipt follows any failure handed to the app, even one whose write failed.
 With no app to record them, as for an embedder that sets no sink
 (`setNativeStageDeletionSink`,
 `packages/host-runtime/src/server/worker-native-output.ts`), the log line is

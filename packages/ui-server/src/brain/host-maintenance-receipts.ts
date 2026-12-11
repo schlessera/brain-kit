@@ -116,32 +116,61 @@ function nativeStageDeletionFailure(notice: NativeStageDeletionNotice) {
   };
 }
 /**
- * Records a native stage's retained deletion where its owner reads it, as a
- * startup checkpoint release is (#5612 item 90): every notice is a
- * `native_stage_deletion` receipt in the stage's own Activity run, and a
- * failure also becomes `journal.cleanup.lastFailure`, which a recovery never
- * clears. Rejects if either write failed, so the host logs it and writes that
- * cause again at its next failure.
+ * The sink an app sets for its native manager's stages (#5612 item 90): it
+ * records each notice where the owner reads it, as a startup checkpoint
+ * release is. Every notice is a `native_stage_deletion` receipt in the
+ * stage's own Activity run, and a failure also becomes
+ * `journal.cleanup.lastFailure`, which a recovery never clears. If either
+ * write fails, the record rejects, so the host logs it and hands that cause
+ * over again at its next failure. That hand-over writes only what did not
+ * land, so a write that keeps failing never repeats the one that landed.
  */
-export async function recordNativeStageDeletion(
+export function nativeStageDeletionRecorder(
   store: AwaitableActivityStore,
   settings: Pick<SettingsWrites, "setSetting">,
-  notice: NativeStageDeletionNotice,
-): Promise<void> {
-  const writes = [
+): (notice: NativeStageDeletionNotice) => Promise<void> {
+  type Write = "receipt" | "lastFailure";
+  // Per stage, per cause: the writes that landed while another failed, until the stage's recovery.
+  const landed = new Map<string, Map<string, Set<Write>>>();
+  const receipt = (notice: NativeStageDeletionNotice) =>
     recordMaintenanceReceipt(
       store,
       nativeStageRun(notice.stage),
       "native_stage_deletion",
       nativeStageDeletionReceipt(notice),
-    ),
-  ];
-  if (notice.state === "retrying")
-    writes.push(
-      Promise.resolve().then(() =>
-        settings.setSetting("journal.cleanup.lastFailure", nativeStageDeletionFailure(notice)),
-      ),
     );
-  const refused = (await Promise.allSettled(writes)).find((write) => write.status === "rejected");
-  if (refused) throw refused.reason;
+  return async (notice) => {
+    if (notice.state === "resolved") {
+      landed.delete(notice.stage);
+      return receipt(notice);
+    }
+    const cause = stageCause(notice),
+      causes = landed.get(notice.stage) ?? new Map<string, Set<Write>>(),
+      done = causes.get(cause) ?? new Set<Write>();
+    const writes = (
+      [
+        ["receipt", () => receipt(notice)],
+        [
+          "lastFailure",
+          () =>
+            settings.setSetting("journal.cleanup.lastFailure", nativeStageDeletionFailure(notice)),
+        ],
+      ] as const
+    ).filter(([write]) => !done.has(write));
+    const results = await Promise.allSettled(
+      writes.map(([, write]) => Promise.resolve().then(write)),
+    );
+    results.forEach((result, i) => {
+      if (result.status === "fulfilled") done.add(writes[i]![0]);
+    });
+    const refused = results.find((result) => result.status === "rejected");
+    if (!refused) {
+      causes.delete(cause);
+      if (causes.size) landed.set(notice.stage, causes);
+      else landed.delete(notice.stage);
+      return;
+    }
+    landed.set(notice.stage, causes.set(cause, done));
+    throw refused.reason;
+  };
 }

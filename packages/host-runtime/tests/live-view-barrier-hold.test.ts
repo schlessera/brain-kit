@@ -2133,6 +2133,66 @@ test("a sink that refuses a native stage's record never holds up its retries: ea
   }
 });
 
+/**
+ * #5612 item 90 (the P2 review's F2): a failure whose write the sink refused
+ * was still handed over, and part of it can have landed (its receipt, say,
+ * without `lastFailure`), so the deletion that succeeds after it is handed
+ * over too, and that failure's durable record never stands without its
+ * recovery.
+ */
+test("the deletion that succeeds after a failure whose write the sink refused is still handed to the sink (#5612 item 90)", async () => {
+  const owner = manualReconciler(),
+    lines = hostLines();
+  let run: Awaited<ReturnType<typeof nativeMaintenanceCommand>> | undefined;
+  try {
+    run = await nativeMaintenanceCommand("exit");
+    expect(await ask(run.stage, "cleanup"), "UNKNOWN_END_REFUSES_DELETION_CONTROL").toEqual({
+      message: run.refusal.message,
+      unconfirmed: true,
+    });
+    const sink = stageSink(run.native.manager, (call) => (call === 1 ? "rejects" : undefined));
+    const counts = failingDeletions(run.native, (attempt) =>
+      attempt === 1 ? unavailable() : undefined,
+    );
+    await run.seam.answer();
+    expect(await settle(run.refusal.close!()), "CONFIRMING_RETRY_CONTROL").toBeUndefined();
+    await until(owner.settled, "the stage's first deletion").catch(() => {});
+    await until(
+      () => lines.stage().some(({ kind }) => kind === "worker_cleanup_unrecorded"),
+      "the refused write's host line",
+    ).catch(() => {});
+    expect(
+      lines.stage().filter(({ kind }) => kind === "worker_cleanup_unrecorded").length,
+      "THE_FAILURES_WRITE_WAS_REFUSED_CONTROL",
+    ).toBe(1);
+    await owner.retry();
+    expect(counts.deletions(), "RETRY_RAN_CONTROL").toBe(2);
+    expect(
+      {
+        ...run.retained(),
+        handed: sink.notices().map(({ state, attempt }) => ({ state, attempt })),
+      },
+      "RECOVERY_HANDED_OVER_AFTER_A_REFUSED_FAILURE_WRITE",
+    ).toEqual({
+      stages: 0,
+      checkpoints: 0,
+      reservations: 0,
+      staging: false,
+      handed: [
+        { state: "retrying", attempt: 1 },
+        { state: "resolved", attempt: 2 },
+      ],
+    });
+  } finally {
+    try {
+      lines.restore();
+      await run?.cleanup();
+    } finally {
+      owner.restore();
+    }
+  }
+});
+
 /** A real broker whose ready file names `supervisor`, a process of this test's own, as its same-UID supervisor. */
 function readyBroker(supervisor: number): Broker {
   const broker = identity.prepareWorkerIdentity(IDENTITY_HELPER, ["/bin/true"], []);
