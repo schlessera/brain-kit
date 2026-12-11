@@ -84,7 +84,7 @@ type NativeMaintenanceOwner = {
   generation: number;
   index(input: WorkerLaunch): Promise<NativeMaintenanceIndexPreparation>;
   finishIndex(preparation: NativeMaintenanceIndexPreparation, success: boolean): void;
-  bindExecution(exited: Promise<unknown>): void;
+  bindExecution(exited: Promise<unknown>, end: WorkerEndConfirmation): void;
   assertCurrent(input: WorkerLaunch): void;
   masks(input: WorkerLaunch, signal?: AbortSignal): Promise<string[]>;
   git(
@@ -304,15 +304,42 @@ export function consumeNativeMaintenanceMasks(input: WorkerLaunch): string[] | u
   owner.generation++;
   return [...plan.masks];
 }
-/** Concrete stage ownership only; a completed command invalidates every earlier plan. */
-export function bindNativeMaintenanceExit(input: WorkerLaunch, exited: Promise<unknown>): void {
-  maintenanceOwner(input)?.bindExecution(exited);
+/**
+ * A launch's own end-confirmation signal (#5612 item 81): whether its
+ * worker's end is confirmed now, and a promise that settles once it is,
+ * whichever close confirms it, a retry of the broker's close included.
+ */
+export interface WorkerEndConfirmation {
+  confirmed(): boolean;
+  readonly whenConfirmed: Promise<void>;
 }
-const executionDrain = new WeakMap<PreparedWorkerOutput, { exited?: Promise<void> }>();
-/** Launcher-only ownership transfer: even a post-spawn failure must drain the child before deletion. */
+/** Concrete stage ownership only; a completed command invalidates every earlier plan. */
+export function bindNativeMaintenanceExit(
+  input: WorkerLaunch,
+  exited: Promise<unknown>,
+  end: WorkerEndConfirmation,
+): void {
+  maintenanceOwner(input)?.bindExecution(exited, end);
+}
+const executionDrain = new WeakMap<
+  PreparedWorkerOutput,
+  { exited?: Promise<void>; ended?: () => Promise<void> }
+>();
+/**
+ * Launcher-only ownership transfer: even a post-spawn failure must drain the
+ * child before deletion. `exited` stays the execution's result for good: a
+ * refusal whose cleanup is unconfirmed keeps publication, and a stage's later
+ * commands, refused, even once a retry confirms the worker's end.
+ * Deletion waits for the worker's end instead (#5612 item 81): the exit
+ * settled, then either it resolved or `end`, the launch's own
+ * end-confirmation signal, says the end is confirmed. A retry of the broker's
+ * close that confirms it advances that signal, so the stage, its checkpoint
+ * reference and its capacity go once the end is known, and not before.
+ */
 export function bindPreparedWorkerOutputExit(
   output: PreparedWorkerOutput,
   exited: Promise<unknown>,
+  end: WorkerEndConfirmation,
 ): void {
   const state = executionDrain.get(output);
   if (state) {
@@ -325,6 +352,25 @@ export function bindPreparedWorkerOutputExit(
     // Preserve the failure for publication/cleanup without an unhandled
     // rejection while the backend drains its other owned streams first.
     void state.exited.catch(() => {});
+    // Asked again by each cleanup attempt: a refused attempt is retried.
+    let refused = false;
+    const ended = () =>
+      exited.then(
+        () => {},
+        (error: unknown) => {
+          if (end.confirmed()) return;
+          refused = true;
+          throw error;
+        },
+      );
+    state.ended = ended;
+    // An owner asks for deletion once, and a maintenance stage's owner never
+    // again after a refusal: a deletion the unknown end refused runs again by
+    // itself once that end is confirmed. A refusal of that run keeps the
+    // stage, as the owner's own refusal did.
+    void end.whenConfirmed.then(() => {
+      if (refused && state.ended === ended) void output.cleanup().catch(() => {});
+    });
   }
 }
 const FILE = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
@@ -543,7 +589,7 @@ export async function prepareNativeWorkerOutput(
       cleanupPromise = undefined;
     }
     return (cleanupPromise ??= (async () => {
-      if (prepared) await executionDrain.get(prepared)?.exited;
+      if (prepared) await executionDrain.get(prepared)?.ended?.();
       identityTicket?.close();
       identityTicket = undefined;
       if (fd !== undefined) {
@@ -1285,8 +1331,8 @@ export async function prepareNativeWorkerOutput(
           throw error;
         }
       },
-      bindExecution(exited) {
-        if (prepared) bindPreparedWorkerOutputExit(prepared, exited);
+      bindExecution(exited, end) {
+        if (prepared) bindPreparedWorkerOutputExit(prepared, exited, end);
       },
       assertCurrent(input) {
         if (gitPoisoned || (gitPreparation && nativeGitWriters.get(input) !== gitPreparation))

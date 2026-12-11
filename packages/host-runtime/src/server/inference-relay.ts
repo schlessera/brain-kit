@@ -70,9 +70,19 @@ export const INFERENCE_REFUSAL_RECORD_WAIT_MS = 30_000;
  */
 const REFUSAL_IDENTITY = /\bbrain-refusal-[0-9a-f]{32}\b/g;
 
-/** The refusal identities a runtime's failure text repeats, each once (#5612 item 63). */
-function inferenceRefusalIdentities(text: string): string[] {
-  return [...new Set(text.match(REFUSAL_IDENTITY) ?? [])];
+/** A new refusal identity: 128 random bits, so no one who has not been shown it can name it. */
+function refusalIdentity(): string {
+  return `brain-refusal-${randomBytes(16).toString("hex")}`;
+}
+
+/**
+ * The refusal identities a runtime reports for one failure, each once (#5612 items 63 and 78): those its failure text
+ * repeats, and `requestId` when it is one, the request identifier the runtime reports with an API error, which it reads
+ * from the answer's `request-id` header and keeps where it rewords the message (`refuse`).
+ */
+function inferenceRefusalIdentities(text: string, requestId?: string): string[] {
+  const named = requestId?.trim().match(/^brain-refusal-[0-9a-f]{32}$/)?.[0];
+  return [...new Set([...(text.match(REFUSAL_IDENTITY) ?? []), ...(named ? [named] : [])])];
 }
 
 /**
@@ -178,13 +188,14 @@ export interface InferenceRefusalClaim {
 }
 
 /**
- * The evidence one turn's relay gives the failures its runtime reports (#5612 items 50, 55, 63 and 64), the one rule
- * the Claude and pi backends share: a failure in the relay's words is the host's refusal only with a refusal this binds
- * to it, and each refusal is spent by the failure it explains. Host-only; nothing here reaches the provider.
+ * The evidence one turn's relay gives the failures its runtime reports (#5612 items 50, 55, 63, 64 and 77), the one
+ * rule the Claude and pi backends share: a failure in the relay's words is the host's refusal only with a refusal this
+ * binds to it, and each refusal is spent by the failure it explains. Host-only; nothing here reaches the provider.
  *
  * - A failure that repeats a refusal's identity is that refusal's and nothing else's, whatever was forwarded beside it:
- *   one this relay answered and no failure has spent. An identity it never answered, one already spent and a text
- *   naming two explain nothing.
+ *   one this relay answered and no failure has spent. An identity it never answered, one already spent and a failure
+ *   naming two explain nothing. The identity may be repeated in the failure's text or as the request identifier the
+ *   runtime reports with it (#5612 item 78).
  * - A failure with no identity is bound by order (part E1's rule): the refusals answered since the newest forwarded
  *   request and since the previous such failure, which it spends. A provider failure since that previous failure makes
  *   the claim ambiguous, so the provider's classification stands: an error status, or a forwarded answer whose stream
@@ -193,15 +204,21 @@ export interface InferenceRefusalClaim {
  * - An identity a request the relay sends carries to the provider is retired before it is sent (#5612 F1 review F1,
  *   `forwarding`): the worker reaches the relay, so a tool's output can carry a refusal's identity into the provider's
  *   input, and a provider error could repeat it. A failure that repeats it afterwards keeps the provider's class.
+ * - A forwarded answer whose stream the relay itself ended (#5612 item 77: its byte budget, its recording or its
+ *   admission, a `failed` event that names a refusal) is the host's stop, not a provider failure. Its runtime never
+ *   reads its words, only a broken connection, so it binds only a failure the runtime reports as a lost connection
+ *   (`claimStop`), by the same order: the stops since the newest forwarded request and the previous failure without an
+ *   identity, ambiguous while a provider failure since then could be the one reported. A stream that failed upstream
+ *   stays a provider failure.
  */
 export class InferenceRefusalEvidence {
   /** Refusals by identity that no failure has spent, oldest first. */
   readonly #unspent = new Map<string, InferenceRefusalClaim>();
   /**
-   * The unspent refusals answered since the newest forwarded request and the previous failure without an identity,
-   * by identity (a refusal without one by a key of its own).
+   * The unspent refusals answered, and the streams the relay stopped (`stop`), since the newest forwarded request and
+   * the previous failure without an identity, by identity (a refusal without one by a key of its own).
    */
-  #recent = new Map<string | symbol, InferenceRefusalClaim>();
+  #recent = new Map<string | symbol, InferenceRefusalClaim & { stop: boolean }>();
   /** A provider failure since that previous failure: a failure without an identity may be its own. */
   #providerFailed = false;
 
@@ -212,12 +229,19 @@ export class InferenceRefusalEvidence {
       return;
     }
     if (event.outcome === "failed") {
-      this.#providerFailed = true;
+      // The relay's own stop names itself; a stream that failed upstream is the provider's.
+      if (event.refusal)
+        this.#recent.set(event.refusal, {
+          reason: event.denialReason,
+          status: undefined,
+          stop: true,
+        });
+      else this.#providerFailed = true;
       return;
     }
     if (event.outcome !== "refused") return;
     const refusal = { reason: event.denialReason, status: event.status };
-    this.#recent.set(event.refusal ?? Symbol(), refusal);
+    this.#recent.set(event.refusal ?? Symbol(), { ...refusal, stop: false });
     if (!event.refusal) return;
     this.#unspent.set(event.refusal, refusal);
     if (this.#unspent.size > REFUSAL_EVIDENCE_HELD) {
@@ -244,9 +268,13 @@ export class InferenceRefusalEvidence {
       if (carries(identity.slice(-32))) this.#unspent.delete(identity);
   }
 
-  /** The refusal the runtime's failure `text` explains, spending it; undefined when it binds none. Ask once per failure. */
-  claim(text: string): InferenceRefusalClaim | undefined {
-    const identities = inferenceRefusalIdentities(text);
+  /**
+   * The refusal the runtime's failure `text` explains, spending it; undefined when it binds none. `requestId` is the
+   * request identifier the runtime reports with the failure, when it reports one (#5612 item 78). Ask once per
+   * failure.
+   */
+  claim(text: string, requestId?: string): InferenceRefusalClaim | undefined {
+    const identities = inferenceRefusalIdentities(text, requestId);
     if (identities.length > 0) {
       const identity = identities.length === 1 ? identities[0]! : undefined;
       const refusal = identity === undefined ? undefined : this.#unspent.get(identity);
@@ -255,17 +283,30 @@ export class InferenceRefusalEvidence {
       this.#recent.delete(identity!);
       return refusal;
     }
-    const recent = this.#recent;
-    const bound = recent.size > 0 && !this.#providerFailed;
+    return this.#claimRecent(false);
+  }
+
+  /**
+   * The relay's own stop of a forwarded stream that a failure the runtime reports as a lost connection explains
+   * (#5612 item 77), spending it; undefined when none is bound. Asked once per such failure, which names no identity.
+   */
+  claimStop(): InferenceRefusalClaim | undefined {
+    return this.#claimRecent(true);
+  }
+
+  /** The order rule for a failure without an identity: refusals in the relay's words, or the relay's stops. */
+  #claimRecent(stop: boolean): InferenceRefusalClaim | undefined {
+    const recent = [...this.#recent].filter(([, entry]) => entry.stop === stop);
+    const bound = recent.length > 0 && !this.#providerFailed;
     this.#recent = new Map();
     this.#providerFailed = false;
     if (!bound) return undefined;
-    for (const key of recent.keys()) if (typeof key === "string") this.#unspent.delete(key);
+    for (const [key] of recent) if (typeof key === "string") this.#unspent.delete(key);
     const one = <T>(values: T[]): T | undefined =>
       new Set(values).size === 1 ? values[0] : undefined;
     return {
-      reason: one([...recent.values()].map((refusal) => refusal.reason)),
-      status: one([...recent.values()].map((refusal) => refusal.status)),
+      reason: one(recent.map(([, entry]) => entry.reason)),
+      status: one(recent.map(([, entry]) => entry.status)),
     };
   }
 }
@@ -372,17 +413,20 @@ export interface InferenceRelayEvent {
   path: string;
   /**
    * Additively since #5612 (item 63), `failed`: a request already reported `forwarded` whose answer's stream failed
-   * after its headers, so its runtime saw a provider failure the status did not show. Reported at most once, after its
-   * `forwarded` event; a client that cancelled its own stream reports nothing more.
+   * after its headers, so its runtime saw a failure the status did not show. Reported at most once, after its
+   * `forwarded` event; a client that cancelled its own stream reports nothing more. One the relay ended itself names a
+   * refusal and its cause (`refusal`, `denialReason`, #5612 item 77); one that failed upstream names neither.
    */
   outcome: "forwarded" | "refused" | "failed";
   status: number;
   reason?: string;
-  /** Host-only admission cause; the HTTP body remains unchanged. */
+  /** Host-only admission cause, on a refusal and on a stream the relay ended itself; the HTTP body remains unchanged. */
   denialReason?: string;
   /**
-   * Additively since #5612 (item 63), on every refusal: the opaque identity its answer's message ends with
-   * (`InferenceRefusalEvidence`), so the failure a runtime reports in that message's words can be bound to it.
+   * Additively since #5612 (item 63), on every refusal: the opaque identity its answer's message ends with and its
+   * `request-id` header carries (#5612 item 78) (`InferenceRefusalEvidence`), so the failure a runtime reports for it
+   * can be bound to it. Since #5612 (item 77) also on a `failed` stream the relay ended itself, which its runtime never
+   * reads: a fresh identity of the same form that names that stop.
    */
   refusal?: string;
   /**
@@ -438,8 +482,10 @@ export function startInferenceRelay(options: InferenceRelayOptions): InferenceRe
     denialReason?: string,
     recording?: InferenceRelayEvent["recording"],
   ): Response => {
-    // Each answer names its own refusal (#5612 item 63); the cause stays host-only.
-    const refusal = `brain-refusal-${randomBytes(16).toString("hex")}`;
+    // Each answer names its own refusal (#5612 item 63), in its message and as its request identifier (`request-id`),
+    // which the installed Claude runtime reports with the failure even where it rewords the message (#5612 item 78: a
+    // managed `apiKeyHelper` that failed). The cause stays host-only.
+    const refusal = refusalIdentity();
     observeDiagnostic(() =>
       options.observe?.({
         method,
@@ -457,7 +503,7 @@ export function startInferenceRelay(options: InferenceRelayOptions): InferenceRe
         type: "error",
         error: { type: "brain_inference_refused", message: `${reason} (${refusal})` },
       },
-      { status },
+      { status, headers: { "request-id": refusal } },
     );
   };
   let server: ReturnType<typeof Bun.serve>;
@@ -808,13 +854,17 @@ export function startInferenceRelay(options: InferenceRelayOptions): InferenceRe
         slot.leave();
       }
     };
-    // An answer whose stream fails after its headers is a provider failure its status did not show (#5612 item 63): it
-    // is reported before its client sees it, unless that client went away itself.
+    // An answer whose stream fails after its headers is reported before its client sees it, unless that client went away
+    // itself (#5612 item 63). One that failed upstream is a provider failure its status did not show. One the relay
+    // ended itself (`failure`: its byte budget, its recording or its admission) is the host's stop, a refusal of the
+    // rest of the answer (#5612 item 77): it is named as a refused request is, with its cause, both host-only, since its
+    // client sees only a broken stream.
     const failStream = (
       controller: ReadableStreamDefaultController<Uint8Array>,
-      message: string,
+      failure?: EgressChargeFailure,
     ) => {
       release();
+      const message = failure ? inferenceRefusalMessage(failure) : "Inference response interrupted";
       if (!request.signal.aborted)
         observeDiagnostic(() =>
           options.observe?.({
@@ -823,6 +873,13 @@ export function startInferenceRelay(options: InferenceRelayOptions): InferenceRe
             outcome: "failed",
             status: response.status,
             reason: message,
+            ...(failure
+              ? {
+                  denialReason:
+                    operation?.reason?.() ?? egressChargeRefusal(failure, "Inference").reason,
+                  refusal: refusalIdentity(),
+                }
+              : {}),
           }),
         );
       controller.error(new Error(message));
@@ -839,27 +896,16 @@ export function startInferenceRelay(options: InferenceRelayOptions): InferenceRe
         } catch {
           if (recordingLost) {
             operation?.finish("denied", "egress_unavailable");
-            failStream(
-              controller,
-              inferenceRefusalMessage(operation?.failure() ?? { ok: false, reason: "unavailable" }),
-            );
+            failStream(controller, operation?.failure() ?? { ok: false, reason: "unavailable" });
             return;
           }
           const cause = captureEgressFailure(signal, operation);
           operation?.finish(cause.outcome, "upstream_response_failed");
-          failStream(
-            controller,
-            cause.failure
-              ? inferenceRefusalMessage(cause.failure)
-              : "Inference response interrupted",
-          );
+          failStream(controller, cause.failure);
           return;
         }
         if (!(await waitRecording())) {
-          failStream(
-            controller,
-            inferenceRefusalMessage(operation?.failure() ?? { ok: false, reason: "unavailable" }),
-          );
+          failStream(controller, operation?.failure() ?? { ok: false, reason: "unavailable" });
           return;
         }
         const failure = next.deliver(() => {
@@ -875,7 +921,7 @@ export function startInferenceRelay(options: InferenceRelayOptions): InferenceRe
             observeDiagnostic(() => observeUsage?.(next.value));
           }
         });
-        if (failure) failStream(controller, inferenceRefusalMessage(failure));
+        if (failure) failStream(controller, failure);
       },
       async cancel() {
         operation?.finish("cancelled", "client_disconnected");

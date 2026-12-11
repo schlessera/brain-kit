@@ -1,9 +1,14 @@
 import { isDeepStrictEqual } from "node:util";
 import type { Database } from "bun:sqlite";
 import type { Logger } from "@opentelemetry/api-logs";
-import type { SessionHistoryMessage, TurnFailure } from "@schlessera/brain-ui-sdk/protocol";
+import {
+  FIRST_PARTY_FAILURE_CLASSES,
+  type SessionHistoryMessage,
+  type TurnFailure,
+} from "@schlessera/brain-ui-sdk/protocol";
 import type { AgentBackend } from "@schlessera/brain-ui-sdk/server";
 import { turnFailureSchema } from "@schlessera/brain-ui-sdk/internal";
+import { inferenceRefusalText } from "@schlessera/brain-host-runtime/internal";
 import type { SessionCatalog } from "./session-catalog.js";
 import { failureClass } from "./session-run/outcome.js";
 
@@ -46,6 +51,23 @@ export function updatePrefix(hash: Bun.CryptoHasher, message: SessionHistoryMess
     ]),
   );
   hash.update("\n");
+}
+
+/**
+ * Whether a turn's live failure is the one its replayed answer shows, so the record keeps the live failure for replay.
+ * The same message is. So is a failure the live turn kept as the provider's while its text is a relay refusal's
+ * (#5612 F1 fix round, O2): replay reads only that text (`inferenceRefusalText`), so it shows the host's refusal in its
+ * reviewed words, and only the recorded live failure keeps it the provider's. A failure a live turn classified as the
+ * provider's never replays as the host's where its record is kept; a turn with no record replays the text alone.
+ */
+function replayedAs(live: TurnFailure, replayed: TurnFailure | undefined): boolean {
+  if (!replayed) return false;
+  if (replayed.message === live.message) return true;
+  return (
+    replayed.errorClass === FIRST_PARTY_FAILURE_CLASSES.host_refused &&
+    live.errorClass !== FIRST_PARTY_FAILURE_CLASSES.host_refused &&
+    inferenceRefusalText(live.message)
+  );
 }
 
 export function prefixDigest(messages: SessionHistoryMessage[], end: number): string {
@@ -109,7 +131,7 @@ export function attachTurnFailures(
     if (!row || !message.failure) return message;
     try {
       const parsed = turnFailureSchema.safeParse(JSON.parse(row.failure_json));
-      return parsed.success && parsed.data.message === message.failure.message
+      return parsed.success && replayedAs(parsed.data, message.failure)
         ? { ...message, failure: parsed.data }
         : message;
     } catch {
@@ -342,11 +364,7 @@ export class FailureReplay {
             const last = messages.at(-1);
             const count = assistantCount(messages);
             // A refused prompt/no persisted answer must never relabel an older failure.
-            if (
-              count <= before! ||
-              last?.role !== "assistant" ||
-              last.failure?.message !== live.message
-            )
+            if (count <= before! || last?.role !== "assistant" || !replayedAs(live, last.failure))
               return;
             if (this.catalog.recordTurnFailure)
               recordingCompletion(
