@@ -1,0 +1,5 @@
+---
+"@schlessera/brain-ui-react": patch
+---
+
+A chat's Google read grant list no longer shows rows that contradict each other or the host as live (#5400). Before, an answer whose rows each passed the field checks was drawn as given: two rows with one id drew two live rows, one End ending both; "101 of 100 requests answered" was offered an End; a limit of 0 drew as nothing left; a grant time later than its lapse drew as given; and a row whose id the End route refuses offered an End that could never succeed. Now every id in an answer must be unique and 1 to 200 characters long (the range the End route accepts), every limit at least 1, every answered count at most its limit, and every grant time no later than its lapse. An answer with a row that breaks one of these counts as a failed read, as a malformed row does: the grants last listed stay on screen as unconfirmed, with no End, until a read succeeds again. A row at a boundary (as many answered as its limit, granted as it lapses, a 200-character id) is still listed live.
