@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import {
   existsSync,
@@ -27,7 +27,10 @@ import {
   type GovernanceEventKind,
   type GovernanceEventPayload,
 } from "../src/governance/events.js";
-import { createGoogleAvailabilityRecord } from "../src/google/availability-record.js";
+import {
+  createGoogleAvailabilityRecord,
+  GOOGLE_AVAILABILITY_QUEUE_LIMIT,
+} from "../src/google/availability-record.js";
 import { GOOGLE_UNAVAILABLE_REASONS } from "../src/google/credential.js";
 import { GOOGLE_HOME_REASONS } from "../src/google/home.js";
 import { until } from "../../../tests/helpers/until";
@@ -729,21 +732,57 @@ describe("google availability record (#5612 item 60)", () => {
   type Change = Parameters<ReturnType<typeof createGoogleAvailabilityRecord>["observe"]>[0];
   const available: Change = { state: "available", reason: null };
   const unavailable = (reason: string): Change => ({ state: "unavailable", reason });
-  /** A host's record over `d`, committing as the host's writer does once it commits, its clock at `NOW`. */
+  /** A host's record over `d`, committing as the host's writer does once it commits, its clock at `NOW` unless a case moves it. */
   function host(
     d: Database,
     warnings: string[],
     record = (input: GovernanceEventInput) => Promise.resolve(recordGovernanceEvent(d, input)),
     retryMs = 60_000,
+    now = () => NOW,
   ) {
     return createGoogleAvailabilityRecord({
       db: d,
       record,
       report: (body) => warnings.push(body),
-      now: () => NOW,
+      now,
       retryMs,
     });
   }
+  /** A home check refusal this brain recorded before the record started: the baseline it compares with. */
+  const recordedBefore = (
+    d: Database,
+    payload: GovernanceEventPayload<"google_availability">,
+    at = NOW - DAY,
+    dedupeKey?: string,
+  ) =>
+    recordGovernanceEvent(d, {
+      kind: "google_availability",
+      actor: "server",
+      sessionId: null,
+      turnId: null,
+      model: null,
+      profile: null,
+      at,
+      payload,
+      ...(dedupeKey ? { dedupeKey } : {}),
+    });
+  /** A read connection whose reads fail while `failing` is set, as a database the record cannot read. */
+  const flakyReads = (d: Database) => {
+    const reads = { failing: true, attempts: 0 };
+    const connection = {
+      query: (sql: string) => {
+        reads.attempts++;
+        if (reads.failing)
+          throw Object.assign(new Error("the database is locked"), { name: "SQLiteError" });
+        return d.query(sql);
+      },
+    } as unknown as Database;
+    return { reads, connection };
+  };
+  const UNKNOWN_BASELINE_WARN =
+    "The last Google availability change this brain recorded could not be read (SQLiteError)";
+  const KNOWN_BASELINE_WARN =
+    "Google availability changes are compared with the last one this brain recorded again";
   /** Lets the record's settled writes run their continuations. */
   const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
   /** Waits, at most a watchdog's bound, for `condition`; the labelled assertion after it says what was missed. */
@@ -801,6 +840,115 @@ describe("google availability record (#5612 item 60)", () => {
     expect(warnings, "GOOGLE_AVAILABILITY_NO_WARNING_CONTROL").toEqual([]);
   });
 
+  test("a restart while a refused change is still queued compares with the last change that committed, never with the refused one (#5612 item 75)", async () => {
+    const d = db(),
+      warnings: string[] = [];
+    let refuse = false;
+    let record = host(d, warnings, (input) =>
+      refuse ? refused() : Promise.resolve(recordGovernanceEvent(d, input)),
+    );
+    record.observe(unavailable("home_mode"));
+    await settle();
+    // The home is repaired, and the writer refuses that end; the host stops with it queued.
+    refuse = true;
+    record.observe(available);
+    await settle();
+    record.close();
+    // The next start finds the home still repaired: the end the last start lost is recorded now.
+    refuse = false;
+    record = host(d, warnings);
+    record.observe(available);
+    await eventually(() => changes(d).length >= 2, "the refused end kept after the restart");
+    record.close();
+    expect(
+      changes(d),
+      "GOOGLE_AVAILABILITY_RESTART_AFTER_A_REFUSAL_JUDGED_AGAINST_THE_COMMITTED",
+    ).toEqual([
+      server({ state: "unavailable", reason: "home_mode", previous: null }),
+      server({ state: "available", reason: null, previous: "home_mode" }),
+    ]);
+  });
+
+  test("a google_availability key another change holds is refused as a conflict, and the same change under it is the lost acknowledgement its retry is (#5612 item 72)", () => {
+    const d = db();
+    const begin = { state: "unavailable", reason: "home_moved", previous: null } as const;
+    const first = recordedBefore(d, begin, NOW, "ithaca-availability");
+    expect(
+      recordedBefore(d, begin, NOW, "ithaca-availability"),
+      "GOOGLE_AVAILABILITY_LOST_ACKNOWLEDGEMENT_IS_THE_SAME_EVENT",
+    ).toEqual({ id: first.id, recorded: false });
+    for (const [what, write] of [
+      [
+        "another change",
+        () =>
+          recordedBefore(
+            d,
+            { state: "available", reason: null, previous: "home_moved" },
+            NOW,
+            "ithaca-availability",
+          ),
+      ],
+      ["another stamp", () => recordedBefore(d, begin, NOW + 1, "ithaca-availability")],
+    ] as const)
+      expect(
+        (() => {
+          try {
+            write();
+            return "recorded";
+          } catch (error) {
+            return error instanceof GovernanceEventError ? error.message : String(error);
+          }
+        })(),
+        `GOOGLE_AVAILABILITY_KEY_CONFLICT_REFUSED: ${what}`,
+      ).toBe("Conflicting availability retry");
+    expect(changes(d), "GOOGLE_AVAILABILITY_CONFLICT_KEEPS_ONE_ROW").toEqual([server(begin)]);
+  });
+
+  test("a change whose key another change already holds is kept at the head and retried under a fresh key, never taken as recorded (#5612 item 72)", async () => {
+    const d = db(),
+      warnings: string[] = [];
+    recordedBefore(d, { state: "unavailable", reason: "home_owner", previous: null });
+    // The writer files the record's first key under one an earlier change holds: a key two changes share.
+    let shared: string | undefined;
+    const keys: string[] = [];
+    const record = host(
+      d,
+      warnings,
+      (input) => {
+        keys.push(input.dedupeKey!);
+        shared ??= input.dedupeKey;
+        return Promise.resolve(
+          recordGovernanceEvent(
+            d,
+            input.dedupeKey === shared ? { ...input, dedupeKey: "ithaca-shared" } : input,
+          ),
+        );
+      },
+      5,
+    );
+    recordedBefore(
+      d,
+      { state: "unavailable", reason: "home_mode", previous: "home_owner" },
+      NOW - DAY + 1,
+      "ithaca-shared",
+    );
+    record.observe(available);
+    await eventually(() => changes(d).length >= 3, "the end kept under a fresh key");
+    record.close();
+    expect(changes(d), "GOOGLE_AVAILABILITY_CONFLICTING_KEY_CHANGE_KEPT").toEqual([
+      server({ state: "unavailable", reason: "home_owner", previous: null }),
+      server({ state: "unavailable", reason: "home_mode", previous: "home_owner" }),
+      server({ state: "available", reason: null, previous: "home_mode" }),
+    ]);
+    expect(
+      { attempts: keys.length, fresh: new Set(keys).size },
+      "GOOGLE_AVAILABILITY_CONFLICT_RETRIED_UNDER_A_FRESH_KEY",
+    ).toEqual({ attempts: 2, fresh: 2 });
+    expect(warnings, "GOOGLE_AVAILABILITY_CONFLICT_WARNS_ONCE").toEqual([
+      expect.stringContaining(`Google availability (available) ${REFUSED_WRITE_WARN}`),
+    ]);
+  });
+
   test("a change the writer refuses stays queued with one WARN, and is kept before the next change, in order (#5612 item 67)", async () => {
     const d = db(),
       warnings: string[] = [];
@@ -828,12 +976,18 @@ describe("google availability record (#5612 item 60)", () => {
   test("a refused change is retried on the record's own timer without a further change, stamped when it was seen (#5612 item 67)", async () => {
     const d = db(),
       warnings: string[] = [];
-    let refusals = 2;
+    let refusals = 2,
+      clock = NOW;
+    // The clock moves between attempts: each retry runs later than the change was seen.
     const record = host(
       d,
       warnings,
-      (input) => (refusals-- > 0 ? refused() : Promise.resolve(recordGovernanceEvent(d, input))),
+      (input) => {
+        clock += 1000;
+        return refusals-- > 0 ? refused() : Promise.resolve(recordGovernanceEvent(d, input));
+      },
       5,
+      () => clock,
     );
     record.observe(unavailable("home_owner"));
     await eventually(() => changes(d).length >= 1, "the retried change kept");
@@ -910,11 +1064,14 @@ describe("google availability record (#5612 item 60)", () => {
   test("a retried change whose first write committed is kept once (#5612 item 67)", async () => {
     const d = db(),
       warnings: string[] = [];
-    let attempts = 0;
+    let attempts = 0,
+      clock = NOW;
     const record = host(
       d,
       warnings,
       (input) => {
+        // Each attempt runs later than the last: a retry is the same event only with the same stamp.
+        clock += 1000;
         const stored = recordGovernanceEvent(d, input);
         // The first write commits, and its answer is lost.
         return ++attempts === 1
@@ -922,38 +1079,86 @@ describe("google availability record (#5612 item 60)", () => {
           : Promise.resolve(stored);
       },
       5,
+      () => clock,
     );
     record.observe(unavailable("home_moved"));
     await eventually(() => attempts >= 2, "the retry");
-    await settle();
-    expect({ attempts, changes: changes(d) }, "GOOGLE_AVAILABILITY_RETRY_NEVER_DUPLICATES").toEqual(
+    // Long past the next retry's wait: the retry that answered the same event ended the tries.
+    await Bun.sleep(50);
+    expect(
       {
-        attempts: 2,
-        changes: [server({ state: "unavailable", reason: "home_moved", previous: null })],
+        attempts,
+        changes: changes(d),
+        at: queryGovernanceEvents(d, { kinds: ["google_availability"], limit: 10 }).map(
+          (e) => e.at,
+        ),
       },
-    );
+      "GOOGLE_AVAILABILITY_RETRY_NEVER_DUPLICATES",
+    ).toEqual({
+      attempts: 2,
+      changes: [server({ state: "unavailable", reason: "home_moved", previous: null })],
+      at: [NOW],
+    });
     record.close();
   });
 
-  test("a closed record drops what is queued and never writes again", async () => {
+  test("a closed record drops what is queued with a WARN naming it, disarms its retry, and never writes again (#5612 item 80)", async () => {
     const d = db(),
       warnings: string[] = [];
-    let attempts = 0;
-    const record = host(
-      d,
-      warnings,
-      (input) => (++attempts === 1 ? refused() : Promise.resolve(recordGovernanceEvent(d, input))),
-      5,
-    );
-    record.observe(unavailable("home_mode"));
-    await settle();
-    record.close();
-    record.observe(available);
-    await Bun.sleep(50);
-    expect({ attempts, changes: changes(d) }, "GOOGLE_AVAILABILITY_CLOSED_RECORD_STOPS").toEqual({
-      attempts: 1,
-      changes: [],
-    });
+    // The record's retry timers, told apart by their wait: each one armed and neither fired nor cleared yet.
+    const RETRY_MS = 4_321;
+    const armed = new Set<unknown>();
+    const setTimer = globalThis.setTimeout,
+      clearTimer = globalThis.clearTimeout;
+    const set = spyOn(globalThis, "setTimeout").mockImplementation(((
+      run: () => void,
+      ms?: number,
+    ) => {
+      const handle: unknown = setTimer(() => {
+        armed.delete(handle);
+        run();
+      }, ms);
+      if (ms === RETRY_MS) armed.add(handle);
+      return handle;
+    }) as unknown as typeof setTimeout);
+    const clear = spyOn(globalThis, "clearTimeout").mockImplementation(((handle: unknown) => {
+      armed.delete(handle);
+      clearTimer(handle as Parameters<typeof clearTimeout>[0]);
+    }) as unknown as typeof clearTimeout);
+    try {
+      let attempts = 0;
+      const record = host(
+        d,
+        warnings,
+        () => {
+          attempts++;
+          return refused();
+        },
+        RETRY_MS,
+      );
+      record.observe(unavailable("home_mode"));
+      record.observe(available);
+      await settle();
+      expect(armed.size, "GOOGLE_AVAILABILITY_REFUSAL_ARMS_A_RETRY_CONTROL").toBe(1);
+      record.close();
+      expect(armed.size, "GOOGLE_AVAILABILITY_CLOSE_DISARMS_THE_RETRY").toBe(0);
+      record.observe(unavailable("home_owner"));
+      await Bun.sleep(50);
+      expect({ attempts, changes: changes(d) }, "GOOGLE_AVAILABILITY_CLOSED_RECORD_STOPS").toEqual({
+        attempts: 1,
+        changes: [],
+      });
+      // What the close dropped is named once, in the order it was seen; nothing after the close is.
+      expect(warnings, "GOOGLE_AVAILABILITY_CLOSE_WARNS_WHAT_IT_DROPS").toEqual([
+        expect.stringContaining(`Google availability (home_mode) ${REFUSED_WRITE_WARN}`),
+        expect.stringContaining(
+          "2 Google availability changes were not kept as governance events when the record stopped (home_mode, available)",
+        ),
+      ]);
+    } finally {
+      set.mockRestore();
+      clear.mockRestore();
+    }
   });
 
   test("the newest availability event outlives the unbound retention as the baseline a restart compares with; an older one does not (#5612 item 67)", async () => {
@@ -991,13 +1196,43 @@ describe("google availability record (#5612 item 60)", () => {
     record.close();
     record = host(d, warnings);
     record.observe(available);
-    await eventually(() => changes(d).length >= 2, "the refusal's end kept");
+    await eventually(
+      () => changes(d).some((change) => change.payload.state === "available"),
+      "the refusal's end kept",
+    );
+    // The end is the newest baseline now: the expired one it replaces goes with its insert (#5612 item 73).
     expect(changes(d), "GOOGLE_AVAILABILITY_RESTART_JUDGED_AGAINST_THE_KEPT_BASELINE").toEqual([
-      server({ state: "unavailable", reason: "home_mode", previous: "home_moved" }),
       server({ state: "available", reason: null, previous: "home_mode" }),
     ]);
     expect(warnings, "GOOGLE_AVAILABILITY_BASELINE_NO_WARNING_CONTROL").toEqual([]);
     record.close();
+  });
+
+  test("an availability event that replaces an expired baseline prunes it in its own insert, and the baseline kept is the newest by id, not by time (#5612 items 73 and 75)", () => {
+    const d = db();
+    const old = NOW - UNBOUND_GOVERNANCE_RETENTION_MS - DAY;
+    recordedBefore(d, { state: "unavailable", reason: "home_moved", previous: null }, old);
+    // The newest by id carries the older stamp: a clock that stepped back between two changes.
+    recordedBefore(
+      d,
+      { state: "unavailable", reason: "home_mode", previous: "home_moved" },
+      old - DAY,
+    );
+    recordGovernanceEvent(d, event("budget_block", { sessionId: null, turnId: "turn-refused" }));
+    expect(changes(d), "GOOGLE_AVAILABILITY_BASELINE_IS_THE_NEWEST_BY_ID").toEqual([
+      server({ state: "unavailable", reason: "home_mode", previous: "home_moved" }),
+    ]);
+    // The change that replaces it is the only one left once its own insert commits.
+    recordedBefore(d, { state: "available", reason: null, previous: "home_mode" }, NOW);
+    expect(changes(d), "GOOGLE_AVAILABILITY_REPLACED_BASELINE_PRUNED_WITH_THE_INSERT").toEqual([
+      server({ state: "available", reason: null, previous: "home_mode" }),
+    ]);
+    // A change inside the retention keeps the one before it.
+    recordedBefore(d, { state: "unavailable", reason: "home_owner", previous: null }, NOW + DAY);
+    expect(
+      changes(d).map((change) => change.payload.state),
+      "GOOGLE_AVAILABILITY_RECENT_PREDECESSOR_KEPT",
+    ).toEqual(["available", "unavailable"]);
   });
 
   test("a last change that cannot be read is a WARN, and a refusal that begins is still kept", () => {
@@ -1016,6 +1251,172 @@ describe("google availability record (#5612 item 60)", () => {
     ]);
     expect(changes(d), "GOOGLE_AVAILABILITY_BEGINNING_KEPT_WITHOUT_THE_LAST").toEqual([
       server({ state: "unavailable", reason: "home_owner", previous: null }),
+    ]);
+  });
+
+  test("a change that may end a refusal waits while the last change cannot be read, is judged against it once a later change reads it, and WARNs once each way (#5612 item 74)", async () => {
+    const d = db(),
+      warnings: string[] = [];
+    recordedBefore(d, { state: "unavailable", reason: "home_owner", previous: null });
+    const { reads, connection } = flakyReads(d);
+    const record = createGoogleAvailabilityRecord({
+      db: connection,
+      record: (input) => Promise.resolve(recordGovernanceEvent(d, input)),
+      report: (body) => warnings.push(body),
+      now: () => NOW,
+      retryMs: 60_000,
+    });
+    // The home is repaired while the record cannot read what it last kept: whether this ends a refusal is unknown.
+    record.observe(available);
+    // Another refusal begins behind it, and waits with it.
+    record.observe(unavailable("home_mode"));
+    await settle();
+    expect(
+      { changes: changes(d).length, reads: reads.attempts },
+      "GOOGLE_AVAILABILITY_UNJUDGED_END_WAITS_AND_EACH_CHANGE_READS_AGAIN",
+    ).toEqual({ changes: 1, reads: 2 });
+    reads.failing = false;
+    record.observe(unavailable("home_mode"));
+    await settle();
+    record.close();
+    expect(changes(d), "GOOGLE_AVAILABILITY_END_JUDGED_ONCE_THE_LAST_IS_READ").toEqual([
+      server({ state: "unavailable", reason: "home_owner", previous: null }),
+      server({ state: "available", reason: null, previous: "home_owner" }),
+      server({ state: "unavailable", reason: "home_mode", previous: null }),
+    ]);
+    expect(warnings, "GOOGLE_AVAILABILITY_UNKNOWN_BASELINE_WARNS_ONCE_EACH_WAY").toEqual([
+      expect.stringContaining(UNKNOWN_BASELINE_WARN),
+      expect.stringContaining(KNOWN_BASELINE_WARN),
+    ]);
+  });
+
+  test("a waiting change the last one read shows unchanged is dropped, the changes behind it keep their order, and the record's own timer reads again without a further change (#5612 item 74)", async () => {
+    const d = db(),
+      warnings: string[] = [];
+    // The last change kept ended the refusal: Google was available.
+    recordedBefore(d, { state: "available", reason: null, previous: "home_mode" });
+    const { reads, connection } = flakyReads(d);
+    const record = createGoogleAvailabilityRecord({
+      db: connection,
+      record: (input) => Promise.resolve(recordGovernanceEvent(d, input)),
+      report: (body) => warnings.push(body),
+      now: () => NOW,
+      retryMs: 5,
+    });
+    record.observe(unavailable("token_missing"));
+    record.observe(unavailable("home_moved"));
+    await settle();
+    expect(changes(d).length, "GOOGLE_AVAILABILITY_CHANGES_WAIT_BEHIND_AN_UNJUDGED_ONE").toBe(1);
+    // No further change: the record's retry reads the last change again on its own.
+    reads.failing = false;
+    await eventually(() => changes(d).length >= 2, "the waiting changes judged");
+    record.close();
+    expect(changes(d), "GOOGLE_AVAILABILITY_UNCHANGED_WAITING_CHANGE_DROPPED").toEqual([
+      server({ state: "available", reason: null, previous: "home_mode" }),
+      server({ state: "unavailable", reason: "home_moved", previous: null }),
+    ]);
+    expect(warnings, "GOOGLE_AVAILABILITY_TIMER_READ_WARNS_ONCE_EACH_WAY").toEqual([
+      expect.stringContaining(UNKNOWN_BASELINE_WARN),
+      expect.stringContaining(KNOWN_BASELINE_WARN),
+    ]);
+  });
+
+  test("a refusal that begins while the last change cannot be read is recorded at once, at the cost of repeating a begin kept before the start (#5612 item 74)", async () => {
+    const d = db(),
+      warnings: string[] = [];
+    recordedBefore(d, { state: "unavailable", reason: "home_owner", previous: null });
+    const { reads, connection } = flakyReads(d);
+    // The begin's first write is refused, as at a start whose writer is not ready: the baseline stays unknown until it commits.
+    let attempts = 0;
+    const record = createGoogleAvailabilityRecord({
+      db: connection,
+      record: (input) =>
+        ++attempts === 1 ? refused() : Promise.resolve(recordGovernanceEvent(d, input)),
+      report: (body) => warnings.push(body),
+      now: () => NOW,
+      retryMs: 5,
+    });
+    record.observe(unavailable("home_owner"));
+    await eventually(() => changes(d).length >= 2, "the begin kept on its retry");
+    // What the record commits is its baseline: the end that follows needs no read.
+    record.observe(available);
+    await settle();
+    record.close();
+    expect(
+      { changes: changes(d), reads: reads.attempts },
+      "GOOGLE_AVAILABILITY_BEGIN_KEPT_WITHOUT_THE_LAST",
+    ).toEqual({
+      changes: [
+        server({ state: "unavailable", reason: "home_owner", previous: null }),
+        server({ state: "unavailable", reason: "home_owner", previous: null }),
+        server({ state: "available", reason: null, previous: "home_owner" }),
+      ],
+      reads: 1,
+    });
+    // The baseline is known once the begin commits, never when its write is handed out.
+    expect(warnings, "GOOGLE_AVAILABILITY_COMMIT_ENDS_THE_UNKNOWN_BASELINE").toEqual([
+      expect.stringContaining(UNKNOWN_BASELINE_WARN),
+      expect.stringContaining(`Google availability (home_owner) ${REFUSED_WRITE_WARN}`),
+      expect.stringContaining(KNOWN_BASELINE_WARN),
+    ]);
+  });
+
+  test("a queue past its limit keeps the refused head and the newest change, collapses those between into one change from the head to the newest, and WARNs once (#5612 item 80)", async () => {
+    const d = db(),
+      warnings: string[] = [];
+    let refuse = true;
+    const record = host(d, warnings, (input) =>
+      refuse ? refused() : Promise.resolve(recordGovernanceEvent(d, input)),
+    );
+    // The head, then alternating changes until one more than the limit are queued: the first cut.
+    record.observe(unavailable("home_mode"));
+    await settle();
+    for (let i = 1; i <= GOOGLE_AVAILABILITY_QUEUE_LIMIT; i++)
+      record.observe(i % 2 === 1 ? unavailable("token_missing") : unavailable("home_owner"));
+    await settle();
+    // As many again behind the collapsed change: a second cut, which WARNs no more.
+    for (let i = 1; i < GOOGLE_AVAILABILITY_QUEUE_LIMIT; i++)
+      record.observe(
+        i % 2 === 1 ? unavailable("home_barrier_lapsed") : unavailable("token_missing"),
+      );
+    await settle();
+    refuse = false;
+    // A further observation retries the head; the rest follow in order.
+    record.observe(unavailable("home_barrier_lapsed"));
+    await eventually(() => changes(d).length >= 2, "the kept changes written");
+    await settle();
+    record.close();
+    expect(changes(d), "GOOGLE_AVAILABILITY_CUT_KEEPS_HEAD_AND_NEWEST").toEqual([
+      server({ state: "unavailable", reason: "home_mode", previous: null }),
+      server({ state: "unavailable", reason: "home_barrier_lapsed", previous: "home_mode" }),
+    ]);
+    expect(warnings, "GOOGLE_AVAILABILITY_CUT_WARNS_ONCE").toEqual([
+      expect.stringContaining(`Google availability (home_mode) ${REFUSED_WRITE_WARN}`),
+      expect.stringContaining(
+        `More than ${GOOGLE_AVAILABILITY_QUEUE_LIMIT} Google availability changes wait behind one that could not be kept`,
+      ),
+    ]);
+  });
+
+  test("a queue cut whose newest change leaves Google as the head does keeps the head alone (#5612 item 80)", async () => {
+    const d = db(),
+      warnings: string[] = [];
+    let refuse = true;
+    const record = host(d, warnings, (input) =>
+      refuse ? refused() : Promise.resolve(recordGovernanceEvent(d, input)),
+    );
+    record.observe(unavailable("home_mode"));
+    // An even count past the head ends on the head's own reason, as the push that cuts.
+    for (let i = 1; i <= GOOGLE_AVAILABILITY_QUEUE_LIMIT; i++)
+      record.observe(i % 2 === 1 ? available : unavailable("home_mode"));
+    await settle();
+    refuse = false;
+    record.observe(unavailable("home_mode"));
+    await eventually(() => changes(d).length >= 1, "the head written");
+    await settle();
+    record.close();
+    expect(changes(d), "GOOGLE_AVAILABILITY_CUT_TO_THE_HEAD_ALONE").toEqual([
+      server({ state: "unavailable", reason: "home_mode", previous: null }),
     ]);
   });
 
@@ -1059,5 +1460,78 @@ describe("google availability record (#5612 item 60)", () => {
       refusedPayloads.filter((payload) => !spec.safeParse(payload).success),
       "GOOGLE_AVAILABILITY_EVERY_QUEUED_CHANGE_VALIDATES",
     ).toEqual([]);
+  });
+
+  test("every event the record itself hands its writer validates and names the change it left: each home reason, a judged wait and a cut (#5612 item 75)", async () => {
+    const d = db(),
+      warnings: string[] = [];
+    const spec = GOVERNANCE_EVENT_SCHEMAS.google_availability.payload;
+    const handed: unknown[] = [];
+    let refuse = false;
+    recordedBefore(d, { state: "unavailable", reason: "home_owner", previous: null });
+    const { reads, connection } = flakyReads(d);
+    const record = createGoogleAvailabilityRecord({
+      db: connection,
+      record: (input) => {
+        handed.push(input.payload);
+        return refuse ? refused() : Promise.resolve(recordGovernanceEvent(d, input));
+      },
+      report: (body) => warnings.push(body),
+      now: () => NOW,
+      retryMs: 60_000,
+    });
+    // A change that waits for the last one to be read, then judged once it is: the end of that refusal.
+    record.observe(unavailable("token_missing"));
+    reads.failing = false;
+    // Every home reason entered from Google available, left for every reason, and ended.
+    for (const home of GOOGLE_HOME_REASONS.filter((reason) => reason !== "home_unset")) {
+      record.observe(unavailable(home));
+      for (const reason of GOOGLE_UNAVAILABLE_REASONS) {
+        record.observe(unavailable(reason));
+        record.observe(unavailable(home));
+        await settle();
+      }
+      record.observe(available);
+      await settle();
+    }
+    // A refused head with more changes queued behind it than the limit: a cut.
+    refuse = true;
+    record.observe(unavailable("home_mode"));
+    await settle();
+    for (let i = 1; i <= GOOGLE_AVAILABILITY_QUEUE_LIMIT; i++)
+      record.observe(i % 2 === 1 ? unavailable("token_missing") : unavailable("home_owner"));
+    await settle();
+    refuse = false;
+    record.observe(unavailable("home_owner"));
+    const all = () =>
+      queryGovernanceEvents(d, { kinds: ["google_availability"], limit: 10_000 }).map(
+        (change) => change.payload as GovernanceEventPayload<"google_availability">,
+      );
+    await eventually(() => all().at(-1)?.reason === "home_owner", "the cut's changes written");
+    record.close();
+    expect(
+      handed.filter((payload) => !spec.safeParse(payload).success),
+      "GOOGLE_AVAILABILITY_RECORD_HANDS_ONLY_VALID_EVENTS",
+    ).toEqual([]);
+    const kept = all();
+    const homeOf = (payload: GovernanceEventPayload<"google_availability"> | undefined) =>
+      payload?.state === "unavailable" &&
+      payload.reason?.startsWith("home_") &&
+      payload.reason !== "home_unset"
+        ? payload.reason
+        : null;
+    expect(
+      kept.filter((payload, i) => payload.previous !== homeOf(kept[i - 1])),
+      "GOOGLE_AVAILABILITY_RECORD_PREVIOUS_IS_THE_CHANGE_LEFT",
+    ).toEqual([]);
+    expect(kept.length, "GOOGLE_AVAILABILITY_RECORD_DRIVE_CONTROL").toBeGreaterThan(400);
+    expect(warnings, "GOOGLE_AVAILABILITY_RECORD_DRIVE_WARNINGS").toEqual([
+      expect.stringContaining(UNKNOWN_BASELINE_WARN),
+      expect.stringContaining(KNOWN_BASELINE_WARN),
+      expect.stringContaining(`Google availability (home_mode) ${REFUSED_WRITE_WARN}`),
+      expect.stringContaining(
+        `More than ${GOOGLE_AVAILABILITY_QUEUE_LIMIT} Google availability changes wait behind one that could not be kept`,
+      ),
+    ]);
   });
 });

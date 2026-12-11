@@ -613,7 +613,13 @@ across a restart ([governance events](../http-api.md#governance-event-kinds)),
 so the cause outlives its fix; the host-log WARN stays. Since #5612 item 67 a
 change that could not be recorded is tried again in order, before any later
 one, and the newest event outlives the 90-day retention of events in no
-session, so a restart compares with it. After Google refuses the
+session, so a restart compares with it. Since #5612 items 72, 74 and 80 a
+retry whose key holds another change is recorded under a fresh key, a last
+change that cannot be read is read again at each later change (until then a
+change into a refusal is recorded without `previous` and any other change
+waits), and at most 32 changes wait behind one that cannot be recorded, those
+between it and the newest collapsed into one, with a host-log WARN, as for a
+stop that drops queued changes. After Google refuses the
 connected grant's refresh as revoked, no Google call runs with that grant, its
 data stays until the owner confirms the purge through the
 [disconnect action](#google-disconnect), and reconnecting clears the
