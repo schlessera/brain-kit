@@ -200,7 +200,9 @@ end. When no complete turn has recorded one it is `{ state: "unknown" }`, never
 an empty list. A partial, expired or still recording turn never replaces the
 current set, and neither does a turn that changed nothing: capture takes the
 inventory only for an observation that saw a change. The route is authenticated
-like the other journal reads and is `Cache-Control: private, no-store`. The
+like the other journal reads, and every answer is `Cache-Control: private,
+no-store`, the app's refusals before the route included
+([other private routes](#private-routes-5604)). The
 per-turn `missing` entries are unchanged.
 
 ### Persisted Claude auto-memory history (additive, #1658)
@@ -783,7 +785,10 @@ Additively (#4211), version 1 `outward_action` accepts `google_write`, requiring
 strict irreversible Google metadata. New version 1 `google_reversible_action`
 records reversible decisions and their inverse reference. `google_call` gains
 optional `callId`, `effect`, `target`, `decision`, `admission` and
-`decisionEventId` metadata. The separate audit remains best-effort and is
+`decisionEventId` metadata. Additively (#5604 item 67), a `google_call`
+`approvals` entry for a card answer that never left names the card it marked
+(`toolUseId`), which `session_resume` replays the mark from
+([wire](wire.md#tool-resolution-receipts-additive-957)). The separate audit remains best-effort and is
 never safety evidence; neither are Google action receipts. Only the decision
 and inverse commit is required before dispatch. No mail body, snapshot or
 serialized message belongs in these governance payloads.
@@ -2037,6 +2042,29 @@ authentication guard's refusal (401, or 403 on a `tailscale` host), and the
 own answers too. The sections below name their
 routes' own refusals.
 
+<a id="private-routes-5604"></a>
+
+## Other routes documented private (additive, #5604)
+
+These routes promise `Cache-Control: private, no-store` on every answer, and
+so do the app's own refusals before any of them runs, as on the
+[Google routes](#google-routes-are-private-5604): the origin policy's 403 to
+another site's request, the authentication guard's refusal (401, or 403 on a
+`tailscale` host) and the 503 a host gives while it shuts down.
+
+- Every route under `/api/storage`: inventory, maintenance, attachment
+  removal, history, pressure guidance and events
+  ([HTTP inventory](../http-api.md#storage-inventory)).
+- The user history restoration routes under
+  `/api/sessions/:sessionId/turns/:turnId/revert`
+  ([HTTP inventory](../http-api.md#retained-turn-journal)).
+- `GET /api/journal/configuration-coverage`
+  ([configuration coverage](#brain-wide-configuration-coverage-additive-3257)).
+- Every route under `/api/trust-settings`, its receipts included
+  ([HTTP inventory](../http-api.md#human-trust-settings-publication)).
+
+Each of these routes sets the header on its own answers too.
+
 ## Google read grants (additive, #4207)
 
 Both routes are internal UI transport for the chat's read-grant list (#5215):
@@ -2052,10 +2080,12 @@ is a scoped 503. They never create authority.
 | Method and path | Request | Response |
 | --- | --- | --- |
 | `GET /api/sessions/:id/google/read-grants` | none | `{ grants: [{ id, operation, grantedAt, expiresAt, answeredCount, limit: 100 }] }` |
-| `POST /api/sessions/:id/google/read-grants/end` | strict JSON `{ id: string }` | `{ ended: boolean }`; malformed input is 400 |
+| `POST /api/sessions/:id/google/read-grants/end` | strict JSON `{ id: string }` | `{ ended: boolean }`; ends that one grant (the same read allowed on another running host is that host's own grant); malformed input is 400 |
 
 Times are epoch milliseconds. Only live grants are listed. A grant binds the
-session, principal, brain, account identity and operation. It expires after
+session, principal, brain, account identity, operation and the host that
+issued it: the same grant on another running host on the same UI database is
+that host's own, and neither host's replaces the other's (#5604). It expires after
 24 hours or 100 automatic answers, at host restart, policy-hash change,
 disconnect, reconnection or authority loss. A policy-hash change any host on
 the same UI database sees ends every grant issued before it, another running
@@ -2149,10 +2179,15 @@ so each label write's answer must be the state its inverse restores: every
 label it puts back, none it takes away, and neither Trash nor Spam unless it
 puts one back. A target that changed between its read and its write (moved to
 Trash while another target's inverse ran) leaves the undo `unknown`, never
-undone (#5599). A refusal's `reason`
+undone (#5599). An undo of a draft update also honours the draft's send lock,
+as a draft save does (#5604): as its request leaves, and again as it answers
+Google's confirmation, a send card on any host holding the draft refuses it
+`draft_locked/draft_locked`, and a lock that cannot be read refuses it
+`unavailable/state_unavailable`; nothing is written, and the undo stays
+offered. A refusal's `reason`
 names the guard or the precondition (`not_owner`, `no_such_undo`, an
 availability reason, the credential's own reason, `account_changed`, the
-policy's refusal cause, `precondition_failed`, `already_restored`,
+policy's refusal cause, `draft_locked`, `precondition_failed`, `already_restored`,
 `undo_target_missing`, `undo_target_unreadable`, `undo_read_not_approved`),
 and its `message` says what changed and that nothing was changed.
 

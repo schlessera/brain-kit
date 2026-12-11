@@ -136,6 +136,19 @@ async function hostedTurn(
       app: Awaited<ReturnType<typeof createApp>>,
       fake: ReturnType<typeof createIthacaMcp>,
     ) => void;
+    /** The owner's socket declares host outcomes in its hello before the turn, so it is sent `tool_resolution`. */
+    hello?: boolean;
+    /**
+     * After `inspect`, the host restarts: the app closes and a new one opens over the same database (#5604 item 67).
+     * `connect` opens a socket on it for the same principal, which says hello with host outcomes.
+     */
+    restarted?: (
+      app: Awaited<ReturnType<typeof createApp>>,
+      connect: () => Promise<{
+        sent: ServerMessage[];
+        send: (message: ClientMessage) => Promise<void>;
+      }>,
+    ) => void | Promise<void>;
   } = {},
 ) {
   const root = await mkdtemp(),
@@ -209,24 +222,27 @@ async function hostedTurn(
   backend.inferenceOrigin = async () => RECIPIENTS[backendId].origin;
   const native = createNativeJournalFixture(brain, root),
     broker = native.serve();
-  const app = await createApp({
-    config: testServerConfig(
-      { brain, db: resolve(root, "ui.db") },
-      {
-        BRAIN_UI_NATIVE_BRAIN_SOCKET: broker.socketPath,
-        AUTH_MODE: "password",
-        NODE_ENV: "test",
-        BRAIN_UI_PASSWORD_HASH: await Bun.password.hash("the bow only Odysseus can string"),
-        COOKIE_SECRET,
-        BRAIN_UI_MODEL_DISCOVERY: "0",
-        BRAIN_UI_PRICING_DISCOVERY: "0",
-      },
-    ),
-    registry: createStaticBackendRegistry([backend], backend.id),
-    observability: createRecordingObservability(),
-    googleOverrides: { fetch: googleTokenFetch },
-    googleMcpFetch: fake.fetch,
-  } as Parameters<typeof createApp>[0]);
+  const passwordHash = await Bun.password.hash("the bow only Odysseus can string");
+  const open = () =>
+    createApp({
+      config: testServerConfig(
+        { brain, db: resolve(root, "ui.db") },
+        {
+          BRAIN_UI_NATIVE_BRAIN_SOCKET: broker.socketPath,
+          AUTH_MODE: "password",
+          NODE_ENV: "test",
+          BRAIN_UI_PASSWORD_HASH: passwordHash,
+          COOKIE_SECRET,
+          BRAIN_UI_MODEL_DISCOVERY: "0",
+          BRAIN_UI_PRICING_DISCOVERY: "0",
+        },
+      ),
+      registry: createStaticBackendRegistry([backend], backend.id),
+      observability: createRecordingObservability(),
+      googleOverrides: { fetch: googleTokenFetch },
+      googleMcpFetch: fake.fetch,
+    } as Parameters<typeof createApp>[0]);
+  let app = await open();
   const sent: string[] = [];
   try {
     const exposure = options.exposure;
@@ -290,6 +306,17 @@ async function hostedTurn(
         readyState: 1,
       } as WSContext;
     await handlers.onOpen(undefined as never, ws);
+    if (options.hello)
+      handlers.onMessage(
+        {
+          data: JSON.stringify({
+            type: "client_hello",
+            protocolRev: 5,
+            capabilities: { toolResolution: true },
+          }),
+        } as MessageEvent,
+        ws,
+      );
     handlers.onMessage(
       {
         data: JSON.stringify({
@@ -340,6 +367,45 @@ async function hostedTurn(
         "SELECT recipient_key, account, principal_id FROM google_training_confirmations ORDER BY rowid",
       )
       .all();
+    if (options.restarted) {
+      await app.close();
+      app = await open();
+      const restartedApp = app;
+      await options.restarted(restartedApp, async () => {
+        const frames: ServerMessage[] = [];
+        const socket = {
+          send: (text: string) => frames.push(JSON.parse(text) as ServerMessage),
+          close() {},
+          readyState: 1,
+        } as WSContext;
+        const opened = createWsHandlers(restartedApp.wsHost, principal);
+        await opened.onOpen(undefined as never, socket);
+        const send = async (message: ClientMessage) => {
+          const before = frames.length;
+          await opened.onMessage({ data: JSON.stringify(message) } as MessageEvent, socket);
+          // Dispatch starts on a microtask; a resume answers once its history has loaded.
+          if (message.type === "session_resume")
+            await until(
+              () =>
+                frames
+                  .slice(before)
+                  .some(
+                    (frame) =>
+                      frame.type === "error" ||
+                      (frame.type === "status" && frame.detail === "Session loaded"),
+                  ),
+              () => frames.slice(before),
+            );
+          else await new Promise((resolve) => setTimeout(resolve, 0));
+        };
+        await send({
+          type: "client_hello",
+          protocolRev: 5,
+          capabilities: { toolResolution: true },
+        });
+        return { sent: frames, send };
+      });
+    }
     return { fake, sent, taint, audit, mcp: () => fake.calls, training };
   } finally {
     await app.close();
@@ -1301,6 +1367,7 @@ for (const fault of [
             ),
           );
         },
+        hello: true,
         inspect: async (app, _reload, _frames, principal) => {
           rows = app.db.query("SELECT COUNT(*) AS n FROM google_read_grants").get();
           listed = await routeGrants(app, principal);
@@ -1310,18 +1377,25 @@ for (const fault of [
     const approvals = outcome.audit.flatMap(
       (event) => (event.payload as { approvals?: unknown[] }).approvals ?? [],
     );
+    const reason =
+      fault === "the write's reply is lost"
+        ? "grant_storage_failed"
+        : "approval_storage_unavailable";
+    const card = cardOf(outcome.sent);
     // Each fault's reason before #5433: the failed write's own, and the fail-closed catch for a check that throws. The
-    // owner's accepted Allow for this session is withheld with it (#5604 item 55).
+    // owner's accepted Allow for this session is withheld with it (#5604 item 55), naming its card (#5604 item 67).
     expect(approvals.at(-1), "GOOGLE_WS_5433_DECLINE_REASON").toEqual({
       tool: "get_thread",
       answeredBy: "card",
       withheld: true,
       choice: null,
-      reason:
-        fault === "the write's reply is lost"
-          ? "grant_storage_failed"
-          : "approval_storage_unavailable",
+      reason,
+      toolUseId: card,
     });
+    // And the owner's tab is told, on the card it answered, that the answer never left (#5604 items 9 and 68).
+    expect(withheldMarks(outcome.sent), "GOOGLE_WS_5433_CARD_TOLD").toEqual([
+      expect.objectContaining({ toolUseId: card, outcome: "granted", withheld: { reason } }),
+    ]);
     expect(results, "GOOGLE_WS_5433_READ_DECLINED").toEqual([
       expect.objectContaining({
         ok: false,
@@ -1330,6 +1404,127 @@ for (const fault of [
     ]);
     expect(rows, "GOOGLE_WS_5433_ROW_LEFT").toEqual({ n: 1 });
     expect(listed, "GOOGLE_WS_5433_NOT_LISTED").toEqual([]);
+  }, 60_000);
+
+/** The one read card the owner's tab was asked to answer. */
+function cardOf(sent: string[]): string {
+  const cards = sent
+    .map((text) => JSON.parse(text) as ServerMessage)
+    .filter((frame) => frame.type === "tool_approval_request");
+  expect(cards, "one read card was raised").toHaveLength(1);
+  return (cards[0] as Extract<ServerMessage, { type: "tool_approval_request" }>).toolUseId;
+}
+
+/** The `tool_resolution` frames that mark a read card's answer withheld, in the order a tab received them. */
+const withheldMarks = (sent: Array<string | ServerMessage>) =>
+  sent
+    .map((frame) => (typeof frame === "string" ? (JSON.parse(frame) as ServerMessage) : frame))
+    .filter(
+      (frame): frame is Extract<ServerMessage, { type: "tool_resolution" }> =>
+        frame.type === "tool_resolution" && frame.withheld !== undefined,
+    );
+
+// ── #5604 item 67: the card a withheld answer marked is named in the call's audit line, so a resume replays the mark
+// after the host's memory lost it, to an eviction or a restart ──
+
+for (const loss of ["eviction", "restart"] as const)
+  test(`google read card's withheld mark is replayed on resume from the chat's audit line after the host's memory lost it to ${loss === "eviction" ? "an eviction" : "a restart"} (#5604 item 67)`, async () => {
+    const mail = ithacaMail()[`get_thread ${HALL}`]!;
+    let replayed: Array<Extract<ServerMessage, { type: "tool_resolution" }>> = [];
+    let live: typeof replayed | undefined;
+    let evicted: boolean | undefined;
+    const outcome = await hostedTurn(
+      "pi",
+      async (call) => {
+        await call("brain_google_gmail_read", { target: "thread", id: HALL, view: "structured" });
+      },
+      {
+        scenario: { [`get_thread ${HALL}`]: [{ result: prompt() }, mail] },
+        answer: (frame) =>
+          frame.type === "tool_approval_request"
+            ? {
+                type: "tool_approval",
+                toolUseId: frame.toolUseId,
+                turnId: frame.turnId,
+                updatedInput: { choice: "ALLOW_ONCE" },
+                forSession: true,
+                channel: "card",
+              }
+            : undefined,
+        hello: true,
+        // The owner's Allow for this session is accepted, and its grant cannot be written: the answer never leaves.
+        prepare: (app) => {
+          const store = app.wsHost.googleReadGrants!;
+          const grant = spyOn(store, "grant").mockImplementation(async () => {
+            throw new Error("The loom ledger reply was lost");
+          });
+          cleanups.push(() => grant.mockRestore());
+        },
+        inspect:
+          loss === "eviction"
+            ? async (app, reload, frames) => {
+                const card = cardOf(frames);
+                const coordinator = app.wsHost.coordinator;
+                // Later cards' outcomes push this one out of the host's 512 most recent.
+                for (let n = 0; n < 512; n++)
+                  coordinator.recordApprovalOutcome(`ithaca-oar-${n}`, {
+                    outcome: "granted",
+                    turnId: "turn-later",
+                    sessionId: SESSION,
+                    channel: "card",
+                  });
+                evicted = !coordinator.resolvedApprovals.has(card);
+                const before = frames.length;
+                live = withheldMarks(frames);
+                await reload();
+                replayed = withheldMarks(frames.slice(before));
+              }
+            : undefined,
+        restarted:
+          loss === "restart"
+            ? async (app, connect) => {
+                evicted = app.wsHost.coordinator.resolvedApprovals.size === 0;
+                const tab = await connect();
+                const before = tab.sent.length;
+                await tab.send({ type: "session_resume", sessionId: SESSION });
+                replayed = withheldMarks(tab.sent.slice(before));
+              }
+            : undefined,
+      },
+    );
+    const card = cardOf(outcome.sent);
+    const approvals = outcome.audit.flatMap(
+      (event) => (event.payload as { approvals?: unknown[] }).approvals ?? [],
+    );
+    expect(approvals.at(-1), "GOOGLE_WS_67_AUDIT_NAMES_CARD").toEqual({
+      tool: "get_thread",
+      answeredBy: "card",
+      withheld: true,
+      choice: null,
+      reason: "grant_storage_failed",
+      toolUseId: card,
+    });
+    // The live mark went out once, to the tab attached then.
+    expect(live ?? withheldMarks(outcome.sent), "GOOGLE_WS_67_LIVE_MARK").toEqual([
+      expect.objectContaining({ toolUseId: card, withheld: { reason: "grant_storage_failed" } }),
+    ]);
+    expect(evicted, `GOOGLE_WS_67_MEMORY_LOST ${loss}`).toBe(true);
+    // The resume replays it once, from the audit: the card, the chat, the turn that raised it, and the reason.
+    const turnId = (
+      outcome.sent
+        .map((text) => JSON.parse(text) as ServerMessage)
+        .find((frame) => frame.type === "tool_approval_request") as { turnId: string }
+    ).turnId;
+    expect(replayed, `GOOGLE_WS_67_RESUME_REPLAYED ${loss}`).toEqual([
+      {
+        type: "tool_resolution",
+        toolUseId: card,
+        outcome: "granted",
+        sessionId: SESSION,
+        turnId,
+        withheld: { reason: "grant_storage_failed" },
+      },
+    ]);
   }, 60_000);
 
 // ── #5450: grants the host voided stay void when the delete fails, until a delete succeeds or the host restarts ──
