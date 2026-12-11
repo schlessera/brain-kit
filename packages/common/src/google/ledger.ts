@@ -112,9 +112,10 @@ export function unknownGmailModifyInverse(
  * so such a record reads two ways and nothing may act on either reading: host
  * start's settlement and the CLI's (`settledGmailInverse`) keep it as stored,
  * and the undo refuses it (`packages/ui-server/src/google/undo.ts`).
- * `text` is a record `JSON.parse` already read.
+ * `text` is a record `JSON.parse` already read. Private to `storedRecord`, the one
+ * reading every reader uses (#5599 item 58).
  */
-export function namesAKeyTwice(text: string): boolean {
+function namesAKeyTwice(text: string): boolean {
   // One entry per open container: an object's keys so far, or null for an array.
   const open: (Set<string> | null)[] = [];
   let atKey = false;
@@ -235,7 +236,10 @@ function listedWrite(row: Record<string, unknown>): GoogleStandaloneWrite {
 }
 
 export interface GoogleLedger {
-  /** Account-wide replay protection. Pending means the send may have happened. */
+  /**
+   * Account-wide replay protection. Pending means the send may have happened. Opened read-only, as every plain read
+   * is (#5599 item 58): the reservation (`reserveSentDigest`) is the send's own write.
+   */
   sentDigest(account: string, digest: string): "pending" | "sent" | null;
   reserveSentDigest(account: string, digest: string, at: number): boolean;
   confirmSentDigest(account: string, digest: string): void;
@@ -268,7 +272,8 @@ export interface GoogleLedger {
    * this write's only when it keeps this write's own `result`, a draft's id and fingerprint, or none for a modify:
    * any other reads `unknown`, never `confirmed`, as the host's read-back does (`inverseState`,
    * `packages/ui-server/src/google/state-writes.ts`), and so does a confirmed record that reads two ways (it names
-   * a key twice, `namesAKeyTwice`) or none, whatever result it keeps (#5599 item 47).
+   * a key twice, `namesAKeyTwice`) or none, whatever result it keeps (#5599 item 47). Opened read-only, as every
+   * plain read is (#5599 item 58).
    */
   standaloneState(
     id: string,
@@ -305,6 +310,7 @@ export interface GoogleLedger {
   standaloneWrites(brainId: string): GoogleStandaloneWrite[];
   /** A brain's remembered approvals, a principal's only when one is named: opened read-only, as `standaloneWrites`. */
   list(brainId: string, principalId?: string): GoogleApproval[];
+  /** One scope's remembered approvals, for a decision: opened read-only, as every plain read is (#5599 item 58). */
   approvals(scope: GoogleApprovalScope): GoogleApproval[];
   remember(
     scope: GoogleApprovalScope,
@@ -394,10 +400,11 @@ function withSetAsideColumns(db: Database): void {
 /** Reopen per operation: deletion/replacement must never retain an unlinked approval database.
  * Reads of a missing file are empty and do not create state. Only a grant creates it.
  * Each operation opens the ledger one of three ways: `create` makes and migrates it (a grant, a send's reservation or
- * a prepared write), `write` opens an existing one read-write, and `read`, for the listings (#5599 item 55), opens it
- * read-only: no file, migration, set-aside column or write lock of its own, and nothing SQLite would recover by
+ * a prepared write), `write` opens an existing one read-write, and `read`, for every operation that only reads (the
+ * listings, #5599 item 55, and the sent digest, a standalone write's state and a scope's approvals, item 58), opens
+ * it read-only: no file, migration, set-aside column or write lock of its own, and nothing SQLite would recover by
  * writing. SQLite reads a log a stopped writer left without copying it into the ledger, and may leave an empty one
- * beside it.
+ * beside it. An operation whose read decides its own write in the same transaction opens it to write.
  * `report` is told when the ledger fails to close after an operation (#5604 item 34): an operation whose work
  * finished, its transaction committed, answers its own result all the same, and one whose work failed throws its own
  * failure. A report that throws is dropped. Default: a warning on stderr. */
@@ -494,7 +501,7 @@ export function openGoogleLedger(
   return {
     sentDigest: (account, digest) => {
       digestKey(account, digest);
-      return use("write", null, (db) => {
+      return use("read", null, (db) => {
         // Schema-v1 ledgers predate sends. No table means no earlier send support.
         if (
           !db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sent_digests'").get()
@@ -660,7 +667,7 @@ export function openGoogleLedger(
       if (!settled && state !== "withdrawn") throw new Error("Standalone inverse store is missing");
     },
     standaloneState: (id, result) =>
-      use("write", null, (db) => {
+      use("read", null, (db) => {
         key.parse(id);
         const expected =
           result === undefined
@@ -795,7 +802,7 @@ export function openGoogleLedger(
     },
     approvals: (raw) => {
       const s = scopeSchema.parse(raw);
-      return use("write", [], (db) =>
+      return use("read", [], (db) =>
         db
           .query<GoogleApproval, [string, string, string]>(`SELECT * FROM remembered_approvals
         WHERE principal_id=? AND brain_id=? AND account_identity=?`)

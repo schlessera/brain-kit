@@ -1273,6 +1273,58 @@ test("host draft update escalates when the chat's newest draft record is JSON bu
   }
 });
 
+test("host draft update escalates when the chat's newest draft record names a key twice: provenance stops there and never trusts an older record (#5599 item 57)", async () => {
+  const scope = {
+    sessionId: "ithaca",
+    principalId: "odysseus",
+    brainId: "brain",
+    account: ACCOUNT,
+  };
+  const f = fixture("allow");
+  const create = (subject: string) =>
+    f.call({
+      tool: "brain_google_gmail_draft",
+      input: {
+        action: "create",
+        to: ["penelope@example.com"],
+        subject,
+        body: "The ship is ready.",
+      },
+    });
+  const created = await create("Ithaca");
+  const id = (created as { result: { draft_id: string } }).result.draft_id;
+  // The older record proves brain-kit created this draft.
+  expect(
+    gmailDraftProvenance(f.db, scope, id),
+    "PROBE_DRAFT_PROVENANCE_BEFORE_TWICE",
+  ).toMatchObject({ createdByBrainKit: true });
+  await create("Aeaea");
+  // The newest record, another draft's, names a key twice. Its JSON.parse reading is that other draft's, so a reader
+  // that let the duplicate through would skip it and trust the older record.
+  const newest = inverses(f.db).at(-1)!.inverse_json;
+  const twice = newest.replace(
+    '"created_by_brain_kit":true',
+    '"created_by_brain_kit":false,"created_by_brain_kit":true',
+  );
+  expect(twice, "PROBE_NEWEST_DRAFT_RECORD_NAMES_A_KEY_TWICE").not.toBe(newest);
+  f.db
+    .query(
+      "UPDATE google_inverses SET inverse_json=? WHERE decision_event_id=(SELECT max(decision_event_id) FROM google_inverses)",
+    )
+    .run(twice);
+  expect(gmailDraftProvenance(f.db, scope, id), "DRAFT_NEWEST_TWICE_NO_PROVENANCE").toEqual({
+    createdByBrainKit: false,
+    fingerprint: null,
+  });
+  expect(
+    await f.call({
+      tool: "brain_google_gmail_draft",
+      input: { action: "update", draft_id: id, body: "The ship sails at dawn." },
+    }),
+    "DRAFT_NEWEST_TWICE_UPDATE_ESCALATES",
+  ).toMatchObject({ ok: true, admission: "card", effect: "irreversible" });
+});
+
 test("host draft write Google refuses outright (401, 403) withdraws its prepared inverse; an ambiguous failure keeps it unknown (#5604 B item 7)", async () => {
   for (const [name, status, error, kept] of [
     ["a 403", 403, { code: "forbidden", reason: "http_403" }, []],

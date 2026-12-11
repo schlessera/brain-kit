@@ -182,8 +182,9 @@ export class StreamAdapter {
         } else if (!parentToolUseId && msg.error) {
           const text = textOfParts(msg.message.content, "").trim();
           const status = statusFromText(text);
-          // Asked once for this failure: a refusal the relay hands over is spent on it (#5612 item 55).
-          const refused = this.hostRefused(text, status);
+          // Asked once for this failure: a refusal the relay hands over is spent on it (#5612 item 55). The request
+          // identifier the runtime reports with it may name the relay's refusal where its text does not (#5612 item 78).
+          const refused = this.hostRefused(text, status, msg.request_id);
           if (!refused && AUTH_ERROR_CLASSES.has(msg.error)) {
             this.report({
               kind: "auth_failure",
@@ -484,11 +485,21 @@ export class StreamAdapter {
   }
 
   /**
-   * The runtime's error as the host's refusal, only with a refusal the turn's own relay binds to it (#5612 items 50,
-   * 55 and 63): the relay's text alone is a provider's too. Asks the relay at most once per failure.
+   * The runtime's error as the host's refusal, only with a refusal or stop the turn's own relay binds to it (#5612
+   * items 50, 55, 63, 77 and 78): the relay's text alone is a provider's too. Asks the relay at most once per failure.
    */
-  private hostRefused(text: string, status: number | undefined): TurnFailure | null {
-    return liveHostRefusal(text, status, this.options.claimRelayRefusal);
+  private hostRefused(
+    text: string,
+    status: number | undefined,
+    requestId?: string,
+  ): TurnFailure | null {
+    const { claimRelayRefusal: claim, claimRelayStop: claimStop } = this.options;
+    return liveHostRefusal(
+      text,
+      status,
+      claim ? { claim, ...(claimStop ? { claimStop } : {}) } : undefined,
+      requestId,
+    );
   }
 
   private failure(errorClass: string, message: string, status: number | undefined): TurnFailure {
@@ -516,12 +527,18 @@ export class StreamAdapter {
 
 export interface StreamAdapterOptions {
   /**
-   * Hands over the refusal the turn's own relay binds to the failure being reported, given its text, spending it, or
-   * undefined when it has none or cannot attribute one (#5612 items 50, 55 and 63): a runtime error is the host's
-   * refusal only with it, and names its cause from it. Asked once per failure whose text is the relay's or repeats a
-   * refusal's identity. Host-only; never added to provider history.
+   * Hands over the refusal the turn's own relay binds to the failure being reported, given its text and the request
+   * identifier the runtime reported with it, spending it, or undefined when it has none or cannot attribute one (#5612
+   * items 50, 55, 63 and 78): a runtime error is the host's refusal only with it, and names its cause from it. Asked
+   * once per failure whose text is the relay's, or whose request identifier is a refusal's identity. Host-only; never
+   * added to provider history.
    */
-  claimRelayRefusal?: (text: string) => RelayRefusal | undefined;
+  claimRelayRefusal?: (text: string, requestId?: string) => RelayRefusal | undefined;
+  /**
+   * Hands over the relay's own stop of a forwarded stream that a failure the runtime words as a lost connection
+   * explains, spending it, or undefined (#5612 item 77). Asked once per such failure. Host-only.
+   */
+  claimRelayStop?: () => RelayRefusal | undefined;
   /** A fresh nonpersistent helper has no resumed history in its terminal totals. */
   freshRuntimeUsage?: boolean;
   /** Restricted autonomous accounting; no additional client frames. */

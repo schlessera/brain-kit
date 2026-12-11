@@ -1835,7 +1835,11 @@ identifier; `account_identity` is the host-resolved lowercased account address.
 `brain google revoke <approval-id> --json` returns
 `{ ok: true, operation: "revoke", data: { id, revoked: boolean } }`.
 An absent or other-brain id returns `revoked: false`. Both commands use the explicit shared `BRAIN_GOOGLE_LEDGER`, without
-opening the credential home. Owner-shell access is the standalone boundary. Neither command
+opening the credential home. `brain google approvals` opens the ledger
+read-only, as `brain google writes` does (#5599): it changes no row and leaves
+a log a stopped writer left to the next write rather than copying it into the
+ledger, and a missing ledger lists no approvals and is not created. `revoke`
+opens it to write. Owner-shell access is the standalone boundary. Neither command
 creates approvals or manages hosted session allowances. Listing/revocation
 works even when Google is disconnected. Success exits 0; storage
 failure exits 1 with the existing `{ ok: false, operation, error: { code,

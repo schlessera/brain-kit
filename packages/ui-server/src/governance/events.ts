@@ -746,7 +746,8 @@ export const GOVERNANCE_PAYLOAD_MAX_BYTES = 64 * 1024;
  * Events whose turn never named a session (a new conversation refused at
  * admission, a crash before `session_info`) have no catalog row to live with.
  * They are kept this long, matching the Activity hard ceiling; the newest
- * `google_availability` event is kept past it (#5612 item 67).
+ * `google_availability` event is kept past it (#5612 item 67), and an expired
+ * one it replaced goes with the insert that replaced it (#5612 item 73).
  */
 export const UNBOUND_GOVERNANCE_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
 
@@ -772,6 +773,15 @@ export type GovernanceEventInput<K extends GovernanceEventKind = GovernanceEvent
 export class GovernanceEventError extends Error {
   override name = "GovernanceEventError";
 }
+
+/**
+ * The refusal of a `google_availability` write whose dedupe key already holds
+ * another change (#5612 item 72): its payload or its `at` differ. The
+ * availability record (`createGoogleAvailabilityRecord`,
+ * `packages/ui-server/src/google/availability-record.ts`) retries that change
+ * under a fresh key; the message is how it knows, across the write worker.
+ */
+export const GOOGLE_AVAILABILITY_KEY_CONFLICT = "Conflicting availability retry";
 
 /** The stored record as the read API returns it. */
 export interface GovernanceEvent {
@@ -866,7 +876,9 @@ export function governanceEventRow(input: GovernanceEventInput): GovernanceEvent
 /**
  * Stores one validated row in its own immediate transaction. Database
  * failures propagate. Returns the row id, and whether this call stored it
- * (false when `dedupeKey` already recorded the event).
+ * (false when `dedupeKey` already recorded the event). A `taint`,
+ * `taint_exposure` or `google_availability` row whose key already holds
+ * different content throws `GovernanceEventError` instead.
  *
  * The session is attached only when its catalog row exists, so an emitter
  * never has to know whether `session_info` has landed yet; `bindTurnEvents`
@@ -893,12 +905,6 @@ export function insertGovernanceEvent(
           "INSERT INTO governance_turn_bindings(turn_id,session_id) VALUES (?,?) ON CONFLICT DO NOTHING",
         ).run(row.turnId, sessionId);
       }
-      // The newest `google_availability` event is the baseline the next start's
-      // availability record compares with (#5612 item 67): kept past the retention.
-      db.query(
-        "DELETE FROM governance_events WHERE session_id IS NULL AND kind NOT IN ('taint', 'taint_exposure') AND at < ? " +
-          "AND id IS NOT (SELECT MAX(id) FROM governance_events WHERE kind = 'google_availability')",
-      ).run(row.at - UNBOUND_GOVERNANCE_RETENTION_MS);
       const stored = db
         .query(`INSERT INTO governance_events
         (session_id, turn_id, at, kind, schema_version, actor, model, profile, payload, dedupe_key)
@@ -917,25 +923,39 @@ export function insertGovernanceEvent(
           row.payload,
           row.dedupeKey,
         ) as { id: number } | null;
+      // The row that holds this key when the insert did nothing, read before the
+      // prune below can delete it as expired (#5612 item 72).
+      const existing = stored
+        ? null
+        : (db
+            .query(
+              "SELECT id,turn_id,session_id,at,payload,actor,model,profile FROM governance_events WHERE kind = ? AND dedupe_key = ?",
+            )
+            .get(row.kind, row.dedupeKey) as {
+            id: number;
+            at: number;
+            turn_id: string | null;
+            session_id: string | null;
+            payload: string;
+            actor: string;
+            model: string | null;
+            profile: string | null;
+          });
+      // The newest `google_availability` event is the baseline the next start's
+      // availability record compares with (#5612 item 67): kept past the
+      // retention. Pruned after the insert, so the baseline an availability
+      // event replaces goes with it rather than at the next insert (#5612 item 73).
+      db.query(
+        "DELETE FROM governance_events WHERE session_id IS NULL AND kind NOT IN ('taint', 'taint_exposure') AND at < ? " +
+          "AND id IS NOT (SELECT MAX(id) FROM governance_events WHERE kind = 'google_availability')",
+      ).run(row.at - UNBOUND_GOVERNANCE_RETENTION_MS);
       if (stored) {
         const recordId = appendSafetyEvent(db, { ...row, sessionId }, safetyReserved);
         if (row.kind === "taint")
           db.query("INSERT INTO safety_legacy_events VALUES(?,?)").run(stored.id, recordId!);
         return { id: stored.id, recorded: true };
       }
-      const existing = db
-        .query(
-          "SELECT id,turn_id,session_id,payload,actor,model,profile FROM governance_events WHERE kind = ? AND dedupe_key = ?",
-        )
-        .get(row.kind, row.dedupeKey) as {
-        id: number;
-        turn_id: string | null;
-        session_id: string | null;
-        payload: string;
-        actor: string;
-        model: string | null;
-        profile: string | null;
-      };
+      if (!existing) throw new GovernanceEventError("Conflicting occurrence retry");
       if (
         (row.kind === "taint" || row.kind === "taint_exposure") &&
         (existing.turn_id !== row.turnId ||
@@ -949,6 +969,13 @@ export function insertGovernanceEvent(
       ) {
         throw new GovernanceEventError("Conflicting occurrence retry");
       }
+      // A key that holds another availability change is not this one's lost
+      // acknowledgement: answering it as recorded would drop this change (#5612 item 72).
+      if (
+        row.kind === "google_availability" &&
+        (existing.payload !== row.payload || existing.at !== row.at)
+      )
+        throw new GovernanceEventError(GOOGLE_AVAILABILITY_KEY_CONFLICT);
       return { id: existing.id, recorded: false };
     })
     .immediate();

@@ -11,6 +11,13 @@ import {
   type ProviderRelayReceipt,
 } from "../src/server/provider-relay";
 const origin = "http://127.0.0.1:43107";
+/** Every refusal identity this file's relays answered or named, each once (#5612 item 79). */
+const namedRefusals = new Set<string>();
+const namedOnce = (identity: string | undefined, label: string) => {
+  expect(identity, label).toMatch(/^brain-refusal-[0-9a-f]{32}$/);
+  expect(namedRefusals.has(identity!), label).toBe(false);
+  namedRefusals.add(identity!);
+};
 const causes = [
   "upstream",
   "cancelled",
@@ -348,6 +355,7 @@ for (const path of paths)
           });
           expect(JSON.parse(result!.body).error.reason).toBeUndefined();
           expect(inference.at(-1)).toMatchObject({ outcome: "refused", status, reason: detail });
+          namedOnce(inference.at(-1)?.refusal, "CAUSE_REFUSALS_NAMED_APART");
           if (typed)
             expect(inference.at(-1)?.denialReason, "TYPED_CAUSE_STAYS_HOST_ONLY").toBe(
               cause === "cancelled"
@@ -375,6 +383,25 @@ for (const path of paths)
             { outcome: "failed", status: 200 },
           ]);
         else expect(inference.at(-1)).toMatchObject({ outcome: "refused", status });
+        // #5612 item 77: a stream the relay ended itself names its stop and cause; one that failed upstream, neither.
+        if (isInference && streaming && typed) {
+          expect(inference.at(-1)?.denialReason, "RELAY_STOP_NAMES_ITS_CAUSE").toBe(
+            cause === "cancelled"
+              ? "turn_cancelled"
+              : cause === "budget"
+                ? "max_bytes_per_turn"
+                : cause === "unavailable"
+                  ? "egress_unavailable"
+                  : cause === "policy_denied"
+                    ? "destination_not_allowed"
+                    : "safety_changed",
+          );
+          namedOnce(inference.at(-1)?.refusal, "RELAY_STOP_NAMED_APART");
+        } else if (isInference && streaming)
+          expect(
+            [inference.at(-1)?.refusal, inference.at(-1)?.denialReason],
+            "UPSTREAM_STREAM_FAILURE_NAMES_NO_STOP",
+          ).toEqual([undefined, undefined]);
         expect(audits.at(-1)?.dispatched, "FETCH_START_IS_THE_DISPATCH_FACT").toBe(
           !path.startsWith("credentials") ||
             (path === "credentials return" && cause === "upstream"),

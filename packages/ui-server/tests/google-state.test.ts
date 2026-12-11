@@ -1749,3 +1749,69 @@ test("google narrowing refuses a modify record that does not parse or is not an 
   const settled = await f.state.settleInterruptedInversesAtHostStart();
   expect([...settled.unreadable].sort(), "NARROWING_UNREADABLE_SET_ASIDE").toEqual([...ids].sort());
 });
+
+/* ── What part G's probes left alive (#5599 item 57) ── */
+
+test("host start settles each row in a savepoint of its own: a row whose own write fails part way is set aside as stored, and the next row still settles (#5599 item 57)", async () => {
+  const f = fixture();
+  await inverseWith(f, "scylla", "gmail.modify", null);
+  await inverseWith(f, "loom", "gmail.modify", null);
+  const before = new Map(storedInverses(f.db).map((row) => [row.inverse_id, row.inverse_json]));
+  // Only scylla's settlement fails, after its row changed: a FAIL keeps the statement's change and refuses it, so only
+  // the row's own savepoint takes that change back.
+  f.db.exec(`CREATE TRIGGER refuse_scylla AFTER UPDATE OF inverse_json ON google_inverses
+    WHEN NEW.inverse_id='scylla' BEGIN SELECT RAISE(FAIL,'scylla refuses'); END`);
+  const T = 6_000_000;
+  const settled = await f.state.settleInterruptedInversesAtHostStart(T);
+  expect([settled.settled, settled.unreadable], "HOST_START_ROW_WRITE_FAILURE_NAMED").toEqual([
+    2,
+    ["scylla"],
+  ]);
+  expect(
+    f.db
+      .query(
+        "SELECT inverse_id,state,inverse_json,set_aside_reason,set_aside_at FROM google_inverses ORDER BY inverse_id",
+      )
+      .all(),
+    "HOST_START_ROW_WRITE_FAILURE_ROLLED_BACK_ALONE",
+  ).toEqual([
+    {
+      inverse_id: "loom",
+      state: "unknown",
+      inverse_json: JSON.stringify({ kind: "gmail.modify", changes: [], unknown_message_ids: [] }),
+      set_aside_reason: null,
+      set_aside_at: null,
+    },
+    {
+      inverse_id: "scylla",
+      state: "unknown",
+      inverse_json: before.get("scylla"),
+      set_aside_reason: "write_record_unreadable",
+      set_aside_at: T,
+    },
+  ]);
+});
+
+test("google narrowing refuses a record that reads two ways or none as the record's own failure, across the write worker; a refusal for another reason carries no such code (#5599 item 57)", async () => {
+  const f = fixture();
+  const narrowed = { kind: "gmail.modify", changes: [JSON.parse(labelChange("hall"))] };
+  await inverseWith(f, "twice", "gmail.modify", MODIFY_TWICE);
+  await inverseWith(f, "corrupt", "gmail.modify", '{"kind":"gmail.modify","changes":[');
+  await inverseWith(f, "array", "gmail.modify", "[]");
+  // Not a modify: refused before its record is read.
+  await inverseWith(f, "draft", "gmail.draft.save", null);
+  const failure = (inverseId: string) =>
+    f.state.narrowInverse("ithaca", inverseId, narrowed).then(
+      () => "narrowed",
+      (cause: { code?: unknown }) => cause.code ?? "no code",
+    );
+  expect(
+    [
+      await failure("twice"),
+      await failure("corrupt"),
+      await failure("array"),
+      await failure("draft"),
+    ],
+    "NARROWING_UNREADABLE_CODED",
+  ).toEqual(["record_unreadable", "record_unreadable", "record_unreadable", "no code"]);
+});

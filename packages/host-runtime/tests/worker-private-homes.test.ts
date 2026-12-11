@@ -11,7 +11,7 @@
  * Plans only: `workerCommand` is the argv bubblewrap would run, so a bind it
  * lists is in the worker's view.
  */
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { dlopen, ptr, read } from "bun:ffi";
 import {
   chmodSync,
@@ -21,11 +21,13 @@ import {
   mkdtempSync,
   realpathSync,
   renameSync,
+  readlinkSync,
   rmSync,
   statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { isWithin } from "@schlessera/brain-common/internal/safe-path";
@@ -1678,18 +1680,22 @@ describe("a separate worker identity and a home it cannot reach (#5565)", () => 
    * G1 review F1); the quay below the harbour is a directory the launch never
    * judged. Only the realm and the harbour are credited filesystems until a
    * case says otherwise. A case that declares `lstat` reads each directory of
-   * that chain through it, by its host path.
+   * that chain through it, by its host path. With `bay`, an open directory
+   * lies between the realm and the harbour (#5612 G1 fix round, O7), and is
+   * credited too.
    */
-  function identityFixture() {
+  function identityFixture(options: { bay?: boolean } = {}) {
     const f = layout();
     const realm = join(f.root, "realm"),
-      harbour = join(realm, "harbour"),
+      bay = join(realm, "bay"),
+      harbour = join(options.bay ? bay : realm, "harbour"),
       quay = join(harbour, "quay"),
       home = join(quay, "google-home");
     /** The realm as the launch found it: open, its harbour closed to every identity but the server's, the quay open. */
     const build = () => {
       mkdirSync(home, { recursive: true, mode: 0o700 });
       chmodSync(realm, 0o755);
+      if (options.bay) chmodSync(bay, 0o755);
       chmodSync(quay, 0o755);
       chmodSync(harbour, 0o700);
     };
@@ -1699,7 +1705,7 @@ describe("a separate worker identity and a home it cannot reach (#5565)", () => 
     );
     const credited: WorkerFilesystemReads = {
       statfs: (path: string) => ({
-        type: [realm, harbour, quay].includes(path)
+        type: [realm, ...(options.bay ? [bay] : []), harbour, quay].includes(path)
           ? POSIX_FILESYSTEMS.ext4
           : OTHER_FILESYSTEMS.fuse,
       }),
@@ -1717,6 +1723,7 @@ describe("a separate worker identity and a home it cannot reach (#5565)", () => 
     return {
       f,
       realm,
+      bay,
       harbour,
       quay,
       home,
@@ -1886,6 +1893,90 @@ describe("a separate worker identity and a home it cannot reach (#5565)", () => 
     rmSync(realm);
     renameSync(moored, realm);
     expect(lapsed(), "ROOT_BACK_IN_PLACE_HOLDS_CONTROL").toBe(false);
+  });
+
+  /**
+   * #5612 G1 fix round, O7: a directory between the bind's root and the
+   * barrier. Each directory of the chain is opened inside the one before it,
+   * never following a link at its own name, so a link put at the bay's place
+   * lapses the view, even one that leads to the very bay the launch read.
+   */
+  test("a live view's chain through a directory between its bind's root and its barrier records that directory, and a link put at its place lapses the view (#5612 G1 fix round, O7)", () => {
+    const { f, realm, bay, harbour, barriers, lapsed } = identityFixture({ bay: true });
+    expect(
+      barriers.map(({ barrier, chain }) => ({ barrier, chain })),
+      "INTERMEDIATE_DIRECTORY_JOINS_THE_CHAIN",
+    ).toEqual([
+      {
+        barrier: harbour,
+        chain: [realm, bay, harbour].map((path) => {
+          const { dev, ino } = lstatSync(path);
+          return { dev, ino };
+        }),
+      },
+    ]);
+    expect(lapsed(), "UNCHANGED_CHAIN_THROUGH_THE_BAY_HOLDS_CONTROL").toBe(false);
+    // The bay the view opened, moored elsewhere, with a link at its place: the path leads to the same nodes.
+    const moored = join(f.root, "bay-moored");
+    renameSync(bay, moored);
+    symlinkSync(moored, bay);
+    expect(lapsed(), "LINKED_INTERMEDIATE_DIRECTORY_LAPSES_THE_LIVE_VIEW").toBe(true);
+    rmSync(bay);
+    renameSync(moored, bay);
+    expect(lapsed(), "INTERMEDIATE_DIRECTORY_BACK_IN_PLACE_HOLDS_CONTROL").toBe(false);
+  });
+
+  /**
+   * #5612 G1 fix round, O7: the same link, put at the bay's place between the
+   * walk's steps. The walk has read the bay; before it opens the harbour,
+   * the bay moves away, the harbour moves out of it into another directory,
+   * and a link at the bay's place leads there. By host path the harbour is
+   * still the node the launch read; inside the bay the walk opened, it is
+   * gone. The walk is caught between its steps at its read of the bay
+   * (`fstatSync`, the module seam the native output fixture uses).
+   */
+  test("a link put at the place of a directory between the bind's root and the barrier while the chain is walked lapses the view: each directory is opened inside the one read before it (#5612 G1 fix round, O7)", () => {
+    const { f, bay, harbour, lapsed } = identityFixture({ bay: true });
+    const moored = join(f.root, "bay-moored"),
+      elsewhere = join(f.root, "elsewhere");
+    const fstat = fs.fstatSync;
+    let swapped = 0;
+    const between = spyOn(fs, "fstatSync").mockImplementation(((
+      ...args: Parameters<typeof fs.fstatSync>
+    ) => {
+      const info = Reflect.apply(fstat, fs, args) as fs.Stats;
+      let held: string | undefined;
+      try {
+        held = readlinkSync(`/proc/self/fd/${args[0]}`);
+      } catch {
+        /* not a descriptor this case follows */
+      }
+      if (held === bay && !swapped++) {
+        renameSync(bay, moored);
+        mkdirSync(elsewhere, { mode: 0o755 });
+        renameSync(join(moored, "harbour"), join(elsewhere, "harbour"));
+        symlinkSync(elsewhere, bay);
+      }
+      return info;
+    }) as typeof fs.fstatSync);
+    let result: boolean;
+    try {
+      result = lapsed();
+    } finally {
+      between.mockRestore();
+    }
+    expect(swapped, "BAY_REPLACED_BETWEEN_THE_WALKS_STEPS_CONTROL").toBe(1);
+    expect(
+      lstatSync(join(bay, "harbour")).ino,
+      "HOST_PATH_STILL_LEADS_TO_THE_RECORDED_HARBOUR_CONTROL",
+    ).toBe(lstatSync(join(elsewhere, "harbour")).ino);
+    expect(result, "LINK_PUT_BETWEEN_THE_WALKS_STEPS_LAPSES_THE_LIVE_VIEW").toBe(true);
+    // Everything back where the view found it: the chain holds again.
+    rmSync(bay);
+    renameSync(join(elsewhere, "harbour"), join(moored, "harbour"));
+    renameSync(moored, bay);
+    expect(lstatSync(harbour).isDirectory(), "HARBOUR_BACK_IN_PLACE_CONTROL").toBe(true);
+    expect(lapsed(), "CHAIN_BACK_IN_PLACE_HOLDS_CONTROL").toBe(false);
   });
 
   /**
