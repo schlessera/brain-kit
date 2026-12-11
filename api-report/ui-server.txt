@@ -2560,6 +2560,7 @@ signatures (every public export and the types it is made of)
         chatRetired?(target: ChatTarget | {
             conversationId: string;
         }): boolean;
+        sessionOwnedBy?(sessionId: string, principalId: string): boolean | null;
         saveConversationEpoch?(state: import("./conversation-storage.js").StoredConversationEpoch): Promise<void>;
         saveConversationTask?(principalId: string, receipt: import("@schlessera/brain-ui-sdk/protocol").ConversationWorkReceipt, facts?: string): Promise<void>;
         loadConversation?(id: string, principalId: string): Promise<import("./conversation-storage.js").StoredConversation | null>;

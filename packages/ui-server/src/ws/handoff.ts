@@ -49,6 +49,7 @@ import type { WsHost } from "./host.js";
 import { handleChatMessage, resolveRunBilling } from "./run-session.js";
 import { requireWorkerHostRecorded } from "../agent/worker-host.js";
 import { handoffProvenance, refuseUnlinkedHandoff, writeHandoffLink } from "./handoff-links.js";
+import { mayActOnSession } from "./session-recovery.js";
 import type { HandoffLink } from "./turns.js";
 
 /** The Activity name of the summary run on the source session. */
@@ -183,7 +184,11 @@ export async function startHandoff(
   };
   try {
     const sourceBackendId = catalog.getStoredBackendId(handoff.sourceSessionId);
-    if (!sourceBackendId)
+    // A source outside the caller's account is refused as an unknown one: nothing is read or linked (#5931).
+    if (
+      !sourceBackendId ||
+      !mayActOnSession(host, handoff.sourceSessionId, connection.authorization.principalId)
+    )
       return refuse(host, ws, msg, "The source chat isn't known to this server.");
     // A source whose own link no write recorded holds Google data no mark says yet (#5612 part A2's review F2).
     const unlinked = await refuseUnlinkedHandoff(host, handoff.sourceSessionId);
@@ -403,7 +408,11 @@ export async function prepareHandoff(
     });
   }
   const sourceBackendId = catalog.getStoredBackendId(msg.sourceSessionId);
-  if (!sourceBackendId)
+  // A source outside the caller's account is answered as an unknown one: its history is never read (#5931).
+  if (
+    !sourceBackendId ||
+    !mayActOnSession(host, msg.sourceSessionId, connection.authorization.principalId)
+  )
     return answer({ state: "failed", message: "This chat isn't known to this server." });
   if (coordinator.activeRuns() >= host.maxConcurrentSessions()) {
     return answer({ state: "failed", message: "The server is busy, so no summary was drafted." });

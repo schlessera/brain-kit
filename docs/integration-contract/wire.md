@@ -362,8 +362,8 @@ Re-delivery follows the same rule: a socket's open, its `client_hello` and
 follow-up queues of its own account's turns, `session_resume` sends again only
 the pending cards and questions of its own account's turns, and a socket
 opened while another account's turn runs is not given that turn's snapshot.
-The rest of a `session_resume` replay (history, queue, withheld marks read
-from the chat's audit) is not yet limited to the session's account (#5931).
+A `session_resume` of another account's chat replays nothing of it (#5931,
+below).
 An answer from outside the turn's account (`tool_approval`, `tool_denial`,
 the four ask answers, `ask_user_cancel`, `ask_answer_status`,
 `location_response`, `location_error`, `mask_response`, `mask_error`,
@@ -376,6 +376,35 @@ exact principal and a chat deletion's notice keep their own narrower rules.
 Frames that carry no turn or session (`server_hello`, `live_settings`, the
 host's connected `status`) still reach every connection. No frame's shape
 changes; a client of the turn's account receives exactly what it did before.
+
+**Who may act on a session (#5931).** A client message that acts on a
+session admits its sender only when the sender's account owns that chat, by
+the rule chat deletion and the HTTP chat routes use (`chatOwnedBy`,
+`packages/ui-server/src/ws/chat-lifecycle.ts`): every ownership record of the
+chat (its typed creator, its dialogue owner, its voice epochs) is the sender's
+login or another login of its account. That covers `session_resume` and all
+it replays (`session_info`, history, `session_queue`, `status`, pending cards
+and questions, withheld marks from the host's memory and from the chat's
+audit), `chat_message` naming a `sessionId` (a live follow-up, a queued
+message, a message joining a start, a start on a known chat, and the local
+exchanges it carries), `cancel` naming a `sessionId`, and the source of
+`handoff_prepare` and of `chat_message.handoff`. A chat outside the sender's
+account is answered exactly as an unknown one, and nothing of it is read,
+recorded, queued, delivered or started: `session_resume` and `chat_message`
+get `error` `SESSION_NOT_FOUND` with that `sessionId` (and the request's
+`requestId`), `handoff_prepare` gets `handoff_draft` `failed` with the
+unknown-chat message, `chat_message.handoff` gets `error` `HANDOFF_REJECTED`
+with the unknown-source message, and `cancel` gets nothing while the turn
+keeps running. A `cancel` without a `sessionId` considers only the turns its
+sender may act on; a turn whose session is not yet named belongs to the
+account of the principal that started it. With none it does nothing, and
+`CANCEL_AMBIGUOUS` counts only those turns. Two owner logins are one account;
+a proxy user, an agent login, a tailscale device and a system principal are
+each their own. A chat with no ownership record (one from before typed chats
+were bound to their creator, #3337, or one only a backend holds) is still
+admitted for every signed-in sender. A chat whose ownership cannot be read
+refuses the message as an unknown chat, and the host logs a WARN with the
+error's class. No frame's shape changes.
 
 A third-party client may rely on that: adding a frame type, or an optional
 field to an existing one, is not a breaking change. `BrainUiClient`
