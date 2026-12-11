@@ -7,7 +7,14 @@ import {
   googleApprovalKeys,
   type GoogleReadItem,
 } from "@schlessera/brain-ui-kit";
-import { googleReadCardName, googleReadSettledName } from "@schlessera/brain-ui-kit/internal";
+import {
+  googleNoteCardName,
+  googleNoteSettledName,
+  googleReadCardName,
+  googleReadSettledName,
+  googleTrainingCardName,
+  googleTrainingSettledName,
+} from "@schlessera/brain-ui-kit/internal";
 import {
   GOOGLE_NOTE_BODY_ALLOW,
   GOOGLE_NOTE_BODY_SCHEMA,
@@ -143,6 +150,8 @@ export function GoogleReadApproval({
         : choice === GOOGLE_TRAINING_DONT_SEND
           ? ("decline" as const)
           : undefined;
+    const settled = answer ?? closed;
+    // A group named as the card while it asks, and by its outcome once it settles (#5579, #5588), as the read card's row is.
     return (
       <div
         ref={card}
@@ -151,6 +160,12 @@ export function GoogleReadApproval({
         data-tool-use-id={toolCall.id}
         tabIndex={-1}
         className="rounded-[14px] outline-none"
+        role="group"
+        aria-label={
+          settled
+            ? googleTrainingSettledName(training.data.recipient, settled)
+            : googleTrainingCardName(training.data.recipient)
+        }
       >
         <GoogleTrainingWarningCard
           recipient={training.data.recipient}
@@ -180,6 +195,8 @@ export function GoogleReadApproval({
         : choice === GOOGLE_NOTE_DONT_WRITE
           ? ("decline" as const)
           : undefined;
+    const settled = answer ?? closed;
+    // A group named as the card while it asks, and by its outcome once it settles (#5579, #5588), as the read card's row is.
     return (
       <div
         ref={card}
@@ -188,6 +205,12 @@ export function GoogleReadApproval({
         data-tool-use-id={toolCall.id}
         tabIndex={-1}
         className="rounded-[14px] outline-none"
+        role="group"
+        aria-label={
+          settled
+            ? googleNoteSettledName(note.data.check, settled)
+            : googleNoteCardName(note.data.check)
+        }
       >
         <GoogleNoteBodyCard
           check={note.data.check}
