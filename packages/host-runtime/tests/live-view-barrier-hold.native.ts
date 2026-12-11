@@ -3,17 +3,17 @@
  * launched through `launchAgentWorkerSteps` while a server-owned directory
  * closes the Google home to the worker identity, keeps the view it was built
  * with, which lays no mask over the home. Once an access ACL lets that
- * identity search the directory, the home's check refuses
- * `home_barrier_lapsed` until that worker's end is confirmed, then clears by
- * itself: a launch planned now would lay the home's own mask through the
- * ACL. Its exit confirms that end while its runtime-state and turn-temp
- * handles are still open, so the refusal clears before they close (#5612 G1
- * review T13). Invoked only inside the disposable identity fixture
+ * identity search the directory, the home's check refuses while the worker
+ * runs and after its end: the ACL's mask shows as the server group's search
+ * bit, so the directory reads as open and the home as unmasked (`home_moved`)
+ * until a restart. The lapse that clears by itself once the worker ends
+ * (`home_barrier_lapsed`) cannot be reached for a directory in the server's
+ * own group, which is #5612 item 88. Invoked only inside the disposable identity fixture
  * (`identity-broker-qualification.native.ts`, `scripts/prove-worker-identity.ts`).
  */
 import { expect } from "bun:test";
 import { dlopen, ptr, read } from "bun:ffi";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { launchAgentWorkerAsync, WORKER_STATE } from "../src/server/worker-launcher.js";
 import { registerWorkerPrivateHomes } from "../src/server/worker-private-homes.js";
@@ -117,17 +117,26 @@ try {
     });
     // An access ACL now lets the worker identity search the harbour.
     expect(grantSearch(harbour, WORKER_UID), "NATIVE_LAPSE_ACL_LAID").toBe(0);
+    // The ACL's mask entry is what the mode's group bits show, and the harbour is in the server's own group: read by
+    // its mode bits, as `workerMaskCover` and `rootBindAclPassage` read a directory, the shared group may now search
+    // it. So the home has no closed directory above it and no mask over it: the check refuses `home_moved`, not the
+    // lapse that clears by itself, and keeps refusing until a restart (#5612 item 88).
+    const opened = statSync(harbour);
+    expect(
+      { group: opened.gid === process.getgid?.(), bits: opened.mode & 0o070 },
+      "NATIVE_ACL_MASK_SHOWS_AS_SHARED_GROUP_SEARCH",
+    ).toEqual({ group: true, bits: 0o010 });
     expect(check(), "NATIVE_OPENED_DIRECTORY_REFUSES_WHILE_THE_WORKER_RUNS").toMatchObject({
       ok: false,
-      reason: "home_barrier_lapsed",
+      reason: "home_moved",
     });
     worker.stdin.end();
     exit = await worker.exited;
     expect(exit, "NATIVE_LAPSE_WORKER_EXITS").toBe(0);
-    // Its exit confirmed its end, its handles still open: the hold goes with the end, not with a handle's close.
-    expect(check(), "NATIVE_CONFIRMED_EXIT_CLEARS_THE_LAPSE_WHILE_ITS_HANDLES_ARE_OPEN").toEqual({
-      ok: true,
-      path: home,
+    // Its end confirmed, the check still refuses: nothing masks the home until a restart lays the views again.
+    expect(check(), "NATIVE_CONFIRMED_EXIT_KEEPS_THE_REFUSAL").toMatchObject({
+      ok: false,
+      reason: "home_moved",
     });
   } finally {
     if (exit === undefined) {
@@ -137,8 +146,11 @@ try {
     await worker.state?.closeAsync();
     await worker.turnTemp?.closeAsync();
   }
-  // Nothing relies on the harbour: the root bind lays the home's own mask through the ACL.
-  expect(check(), "NATIVE_ENDED_WORKER_CLEARS_THE_LAPSE").toEqual({ ok: true, path: home });
+  // Its handles closed, the home is still unmasked behind a directory the shared group may search: still refused.
+  expect(check(), "NATIVE_ENDED_WORKER_KEEPS_THE_REFUSAL").toMatchObject({
+    ok: false,
+    reason: "home_moved",
+  });
   console.log(JSON.stringify({ liveViewBarrierHold: "pass", workerUid: WORKER_UID }));
 } finally {
   dispose();
