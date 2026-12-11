@@ -2388,7 +2388,7 @@ and `view` null, outcome `refused`, the refusal's code and reason, and `cause`
 `grant`, `search`, `write`, `undo` or `none`; `undo`, additively since #4217, is
 a precondition read of the owner's undo's own target, or, since #5599, a draft
 update's undo's read-back of its own draft, approved by the Undo click
-and recorded only once that answer was sent), `choice` (the value sent or null) and a
+and recorded as sent only once that answer was sent), `choice` (the value sent or null) and a
 host-owned `reason` (or null). A declined approval, for which nothing was
 chosen, keeps `none` with why. One rule covers an allowing answer that was
 chosen and never left (its request refused at its last check, or failed
@@ -2425,9 +2425,10 @@ answer that no longer holds, or whose connection cannot be read, is not sent
 and is withheld with `reason` `stale_authority`. A denial is sent
 unchecked and is never marked. Optional `confirmations` entries (#4213), at most
 26, record Google's confirmations of the call's writes, metadata only: `tool`,
-the `choices` Google offered, `answeredBy` (`card` only once Allow once was sent
-for the call's own card, `undo`, additively since #4217, only once it was sent
-for the owner's undo's own request, otherwise `none`), `choice` (`ALLOW_ONCE` or
+the `choices` Google offered, `answeredBy` (`card` once Allow once was sent
+for the call's own card, `undo`, additively since #4217, once it was sent
+for the owner's undo's own request, either also for one chosen and withheld as
+below, otherwise `none`), `choice` (`ALLOW_ONCE` or
 null) and a host-owned
 `reason` (or null): why it was declined, the failure that kept an
 allowed answer from being sent (`cancelled`, or the credential's reason), or
@@ -3028,7 +3029,8 @@ inverse recorded before the fence stays as it was, for the purge.
   from Google, such as `forbidden/http_403`, keeps its own code, and a modify
   lists that message unchanged. Google's dialog text never reaches the
   model; the call's `google_call` audit keeps each request and its answer as
-  metadata (`confirmations`), recording Allow once only once it was sent.
+  metadata (`confirmations`), recording Allow once as sent only once it was
+  sent, and one chosen and never sent as withheld.
 - **A turn that ends before a request leaves** (#5521). When the turn ends
   while a write request waits to leave (for the catalog, the account's write
   slot or its token, a confirmation's answer included), the transport's own
