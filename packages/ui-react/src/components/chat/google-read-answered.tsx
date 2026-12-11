@@ -255,24 +255,43 @@ function reportEndFailure(root: BrainUiRoot, failure: ReadFailure): void {
 const grantTime = z.number().min(-8.64e15).max(8.64e15);
 
 /**
+ * A grant id the host's End route accepts: 1 to 200 characters, as
+ * `createGoogleReadGrantRoutes` (`packages/ui-server/src/routes/google-read-grants.ts`)
+ * checks the End's body. The route keeps that range inline and ui-react does
+ * not depend on ui-server, so it is mirrored here. A listed id outside it
+ * would offer an End that can never succeed (#5400).
+ */
+const grantId = z.string().min(1).max(200);
+
+/**
  * A list answer this client applies (#5394). It is checked here, where it is
  * used, so it holds for whatever a root's api answers: the default client, or
  * one an embedder passed in. Every row is checked, and one that fails fails
  * the whole answer: dropping only the bad row would confirm the rest while a
- * grant the host holds went unshown. Fields this client does not know are
- * ignored, so a newer host may add one.
+ * grant the host holds went unshown. A row's fields must also agree with each
+ * other and with the host, and no two rows may share an id (#5400): the
+ * ordinary host never sends a row that breaks one of these, so an answer that
+ * does comes from a broken or foreign host and is not trusted as a whole.
+ * Fields this client does not know are ignored, so a newer host may add one.
  */
 const GRANT_LIST = z.object({
-  grants: z.array(
-    z.object({
-      id: z.string(),
-      operation: z.enum(GOOGLE_READ_OPERATIONS),
-      grantedAt: grantTime,
-      expiresAt: grantTime,
-      answeredCount: z.number().int().nonnegative(),
-      limit: z.number().int().nonnegative(),
-    }) satisfies z.ZodType<GoogleReadGrantRow>,
-  ),
+  grants: z
+    .array(
+      z
+        .object({
+          id: grantId,
+          operation: z.enum(GOOGLE_READ_OPERATIONS),
+          grantedAt: grantTime,
+          expiresAt: grantTime,
+          answeredCount: z.number().int().nonnegative(),
+          limit: z.number().int().min(1),
+        })
+        // Zod runs these only when every field of the row parsed, so each sees a well-formed row.
+        .refine((row) => row.answeredCount <= row.limit)
+        .refine((row) => row.grantedAt <= row.expiresAt) satisfies z.ZodType<GoogleReadGrantRow>,
+    )
+    // Likewise only over well-formed rows. The list keys its rows by id, and one End would end both.
+    .refine((rows) => new Set(rows.map((row) => row.id)).size === rows.length),
 });
 
 /**
