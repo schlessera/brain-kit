@@ -105,6 +105,18 @@ async function connected(deps: Partial<StandaloneGoogleOptions> = {}) {
     });
   return { ...f, google, asked, service };
 }
+/**
+ * What `brain google disconnect` cannot reach, in its stable order: the five it named first, then, since #5604, the
+ * Always choices saved on the Google account, which apply to a local agent's writes as to the host's.
+ */
+const UNREACHABLE = [
+  "provider_copies",
+  "backups",
+  "exports",
+  "note_history",
+  "command_output",
+  "google_always_choices",
+];
 const revocations = (google: ReturnType<typeof oauth>) =>
   google.calls.filter((call) => call.url === GOOGLE_REVOKE_ENDPOINT);
 
@@ -119,7 +131,7 @@ describe("brain google disconnect", () => {
         files: [GOOGLE_TOKEN_FILE, GOOGLE_PENDING_FILE, GOOGLE_GENERATION_FILE],
         revoke: { will: true },
         stores: [],
-        unreachable: ["provider_copies", "backups", "exports", "note_history", "command_output"],
+        unreachable: UNREACHABLE,
       },
     ]);
     expect(result, "GOOGLE_DISCONNECTED").toEqual({
@@ -135,7 +147,7 @@ describe("brain google disconnect", () => {
         removed: [GOOGLE_TOKEN_FILE, GOOGLE_PENDING_FILE, GOOGLE_GENERATION_FILE],
         failed: [],
         stores: [],
-        unreachable: ["provider_copies", "backups", "exports", "note_history", "command_output"],
+        unreachable: UNREACHABLE,
       } satisfies GoogleDisconnectData,
     });
     expect(
@@ -713,6 +725,64 @@ describe("the disconnect kept in the home (#5571)", () => {
       data: { status: "complete" },
     });
     expect(forgotten, "GOOGLE_STANDALONE_READER_FORGETS_ON_DISCONNECT").toEqual(["forget"]);
+  });
+
+  test("google disconnect: the plan and the answer name the Always choices saved on the Google account after the places named before (#5604)", async () => {
+    const f = await connected();
+    const result = await f.service().disconnect({ yes: false });
+    expect(
+      f.asked.map((plan) => plan.unreachable),
+      "GOOGLE_STANDALONE_PLAN_NAMES_ALWAYS_CHOICES",
+    ).toEqual([UNREACHABLE]);
+    expect(
+      result.ok ? (result.data as GoogleDisconnectData).unreachable : result.error,
+      "GOOGLE_STANDALONE_ANSWER_NAMES_ALWAYS_CHOICES",
+    ).toEqual(UNREACHABLE);
+  });
+
+  test("google disconnect: an inspection's token session in the same process is forgotten too, so the refresh it has in flight is aborted and hands out no token (#5604)", async () => {
+    const f = await connected();
+    // Google's token endpoint holds each refresh until its request is aborted; the revocation is answered as usual.
+    const held: AbortSignal[] = [];
+    let sent!: () => void;
+    const requested = new Promise<void>((resolve) => (sent = resolve));
+    const tokenFetch: GoogleTokenFetch = (url, init) => {
+      if (url !== GOOGLE_TOKEN_ENDPOINT) return f.google.fetch(url, init);
+      const signal = init.signal!;
+      held.push(signal);
+      sent();
+      return new Promise<Response>((_, reject) => {
+        const abort = () => reject(new DOMException("The refresh was aborted.", "AbortError"));
+        if (signal.aborted) abort();
+        signal.addEventListener("abort", abort, { once: true });
+      });
+    };
+    const service = f.service({ tokenFetch });
+    const inspection = await service.inspection();
+    expect(inspection.status, "GOOGLE_INSPECTION_AVAILABLE_CONTROL").toMatchObject({
+      ok: true,
+      data: { state: "available" },
+    });
+    const token = inspection.accessToken().then(
+      () => "issued",
+      (error: unknown) => error,
+    );
+    await requested;
+    expect(
+      held.map((signal) => signal.aborted),
+      "GOOGLE_INSPECTION_REFRESH_HELD_CONTROL",
+    ).toEqual([false]);
+    expect(await service.disconnect({ yes: true }), "GOOGLE_INSPECTION_DISCONNECTED").toMatchObject(
+      { ok: true, data: { status: "complete" } },
+    );
+    expect(
+      held.map((signal) => signal.aborted),
+      "GOOGLE_DISCONNECT_FORGETS_INSPECTION_SESSION",
+    ).toEqual([true]);
+    expect(await token, "GOOGLE_INSPECTION_ISSUES_NO_TOKEN_AFTER_DISCONNECT").toMatchObject({
+      name: "GoogleTokenError",
+      reason: "token_changed",
+    });
   });
 
   test("google disconnect: in one command, a revocation record read as unreadable restricts the read and still is no refusal, so disconnect revokes", async () => {

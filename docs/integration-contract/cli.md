@@ -280,8 +280,15 @@ and stores are out of the CLI's reach, and the server's
   the same stores.
 - `account`: the address the removed token named, or `null` when it did not
   open. `home` is the home's resolved path.
-- `unreachable`: `provider_copies`, `backups`, `exports`, `note_history` and
-  `command_output` (what `brain google` printed or the owner saved).
+- `unreachable`: `provider_copies` (copies a local agent's model provider
+  holds of what it read), `backups`, `exports`, `note_history`,
+  `command_output` (what `brain google` printed or the owner saved) and,
+  additively since #5604, `google_always_choices` (an **Always** approval
+  choice saved on the Google account, which applies to a local agent's
+  writes too). The values the server's [disconnect](http.md#google-disconnect)
+  also lists are named as it names them. Each is a stable value, in this
+  order, and the list may grow: a client shows a value it has no words for
+  as itself.
 
 The selected home is `BRAIN_UI_GOOGLE_HOME` when set, otherwise
 `BRAIN_GOOGLE_HOME`, otherwise `$XDG_DATA_HOME/brain/google` (absolute XDG

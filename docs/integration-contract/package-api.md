@@ -1118,6 +1118,11 @@ additive; nothing existing changes shape.
   GoogleUnknownChange[]`, optional `headingLevel`) lists the Gmail changes
   whose outcome is unknown, with the messages and drafts each may have
   touched and their count (`googleUnknownCount`); nothing in it is pressable.
+  Additively since #5604, a `GoogleUnknownChange` takes an optional
+  `setAside: { reason, at }` (`GoogleUnknownSetAsideReason`:
+  `write_record_unreadable` or `undo_record_unreadable`; `at` a host-formatted
+  `GmailDate`), and the list then says under that change that Brain could not
+  read its record, or its undo's, when it restarted, and set it aside then.
 
 `@schlessera/brain-ui-sdk/protocol` exports the routes' shapes:
 `GoogleUndoListing`, `GoogleUndoEntry`, `GoogleUndoUnknownChange`,
