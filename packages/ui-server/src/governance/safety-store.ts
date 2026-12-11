@@ -58,6 +58,13 @@ export interface SafetyCollectionInput {
   backendId: string;
   sourceSessionId?: string;
   policyHash?: string | null;
+  /**
+   * The host epoch of the host that begins the turn (#5604 item 65, `googleEpoch` in
+   * `packages/ui-server/src/app.ts`): the allowance policy trigger (migration 119) compares this collection's policy
+   * hash only with the last one the same host recorded. Without one the collection names no host and the trigger
+   * compares across hosts, as before.
+   */
+  hostEpoch?: string | null;
   at: number;
   /** Begin under the brain-wide restriction: a permanent gap before any delivery. */
   restricted?: boolean;
@@ -745,9 +752,58 @@ export function hasUnresolvedSafetyOccurrence(
     .get(JSON.stringify(turns), JSON.stringify(excludedOccurrenceIds));
 }
 
+/** How many Google session allowances each brain holds, or null when they cannot be counted (#5604 item 66). */
+function googleAllowanceCounts(db: Database): Map<string, number> | null {
+  try {
+    return new Map(
+      (
+        db
+          .query("SELECT brain_id, COUNT(*) AS n FROM google_session_allowances GROUP BY brain_id")
+          .all() as { brain_id: string; n: number }[]
+      ).map((row) => [row.brain_id, row.n]),
+    );
+  } catch {
+    // No allowance store (a database before migration 111): nothing for a trigger to void.
+    return null;
+  }
+}
+/** Why the allowance policy trigger (migrations 112 and 119) voided Google session allowances. */
+export type GoogleAllowanceVoidCause = "policy_changed" | "policy_unrecorded";
+/**
+ * One structured stderr line in the host log, as `logSafetyRecording` writes its own, for Google session allowances
+ * a policy voided (#5604 item 66): the cause, the brain and how many. Logging never changes what was voided.
+ */
+export function logGoogleAllowanceVoid(
+  cause: GoogleAllowanceVoidCause,
+  brainId: string,
+  voided: number,
+): void {
+  try {
+    process.stderr.write(
+      `${JSON.stringify({
+        severityText: "WARN",
+        body: "Google session allowances voided",
+        attributes: {
+          "google.cause": cause,
+          "google.brain_id": boundedCauseText(brainId, 128),
+          "google.voided": voided,
+        },
+      })}\n`,
+    );
+  } catch {
+    /* Logging never changes what was voided. */
+  }
+}
+
 /** Must commit before any first-turn bytes or tool execution. Callbacks cannot create a session. */
 export function beginSafetyCollection(db: Database, input: SafetyCollectionInput): string {
-  return db
+  // The session allowances this collection's policy hash voids, by brain (#5604 item 66): logged once it commits.
+  let voids: [string, number][] = [];
+  const cause: GoogleAllowanceVoidCause =
+    input.policyHash === undefined || input.policyHash === null
+      ? "policy_unrecorded"
+      : "policy_changed";
+  const collectionId = db
     .transaction(() => {
       for (const id of [
         input.turnId,
@@ -756,6 +812,7 @@ export function beginSafetyCollection(db: Database, input: SafetyCollectionInput
         input.sessionId,
         input.historyOwnerId,
         input.principalId,
+        input.hostEpoch,
       ]) {
         if (id !== null && id !== undefined && !/^[A-Za-z0-9_-]{1,128}$/.test(id))
           throw new SafetyUnavailable("Invalid bounded safety identity");
@@ -909,8 +966,9 @@ export function beginSafetyCollection(db: Database, input: SafetyCollectionInput
               ? "backend_history_not_reconstructed"
               : null;
       // The account comes from the principal's own row, never from the input.
-      db.query(`INSERT INTO safety_collections(id,turn_id,session_id,principal_id,principal_account,history_owner_id,generation,backend_id,started_at,gap,start_revision,tool_reuse)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,'[]')`).run(
+      // The host the collection names is set with the row, so the policy trigger below reads it (migration 119).
+      db.query(`INSERT INTO safety_collections(id,turn_id,session_id,principal_id,principal_account,history_owner_id,generation,backend_id,started_at,gap,start_revision,tool_reuse,host_epoch)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,'[]',?)`).run(
         input.bindingId,
         input.turnId,
         input.sessionId,
@@ -922,12 +980,19 @@ export function beginSafetyCollection(db: Database, input: SafetyCollectionInput
         input.at,
         gap,
         advance(db),
+        input.hostEpoch ?? null,
       );
+      const held = googleAllowanceCounts(db);
       db.query("UPDATE safety_collections SET policy_hash=?,restricted_begin=? WHERE id=?").run(
         input.policyHash ?? null,
         restricted ? 1 : 0,
         input.bindingId,
       );
+      const left = held && held.size ? googleAllowanceCounts(db) : null;
+      if (held && left)
+        voids = [...held]
+          .map(([brain, n]): [string, number] => [brain, n - (left.get(brain) ?? 0)])
+          .filter(([, n]) => n > 0);
       db.query(
         "UPDATE safety_meta SET scope_rows=scope_rows+1,scope_bytes=scope_bytes+2048 WHERE singleton=1",
       ).run();
@@ -986,6 +1051,8 @@ export function beginSafetyCollection(db: Database, input: SafetyCollectionInput
       return input.bindingId;
     })
     .immediate();
+  for (const [brain, n] of voids) logGoogleAllowanceVoid(cause, brain, n);
+  return collectionId;
 }
 /** Catalog owner records prove creation; never infer a new chat from an arbitrary callback. */
 export function safetyCatalogCreated(

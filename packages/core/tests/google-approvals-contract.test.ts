@@ -1,6 +1,16 @@
 /** Real CLI envelopes; no gog, account probe, keyring or network. */
+import { Database } from "bun:sqlite";
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+} from "node:fs";
 import { resolve } from "node:path";
 import { googleBrainId, openGoogleLedger } from "@schlessera/brain-common/internal/google-ledger";
 import { makeTempBrain, cleanup, runCli } from "./cli-harness.js";
@@ -76,19 +86,65 @@ test("google approvals and revoke retain the CLI JSON envelopes and exit codes",
   });
 });
 
-test("google approvals lists nothing from a missing ledger and does not create it (#5599 item 58)", async () => {
+test("google approvals opens the ledger read-only: a missing one lists nothing and is not created, and a log a stopped writer left is listed and kept byte for byte (#5599 items 58 and 59)", async () => {
   const brain = makeTempBrain();
   cleanups.push(() => cleanup(brain));
   mkdirSync(resolve("tmp"), { recursive: true });
   const home = mkdtempSync(resolve("tmp/google-cli-"));
   cleanups.push(() => rmSync(home, { recursive: true, force: true }));
   const path = resolve(home, "approvals.db");
-  const list = await runCli(brain, ["google", "approvals", "--json"], {
-    HOME: process.env.HOME!,
-    BRAIN_GOOGLE_LEDGER: path,
-  });
+  const env = { HOME: process.env.HOME!, BRAIN_GOOGLE_LEDGER: path };
+  const list = await runCli(brain, ["google", "approvals", "--json"], env);
   expect(
     [list.code, JSON.parse(list.stdout || "null"), existsSync(path)],
     "GOOGLE_CLI_APPROVALS_MISSING_LEDGER",
   ).toEqual([0, { ok: true, operation: "approvals", data: { approvals: [] } }, false]);
+  // The ledger as a writer left it when it stopped before it closed: its last approval committed to the log only.
+  const brainId = googleBrainId(brain),
+    source = resolve(home, "source.db"),
+    ledger = openGoogleLedger(source);
+  cleanups.push(() => ledger.close());
+  ledger.remember(
+    { brain_id: brainId, principal_id: "odysseus", account_identity: "odysseus@example.com" },
+    "gmail.modify",
+    ["archive"],
+    1,
+  );
+  const writer = new Database(source);
+  try {
+    writer.exec("PRAGMA wal_autocheckpoint=0");
+    writer
+      .query(
+        "INSERT INTO remembered_approvals VALUES('starred','odysseus',?,'odysseus@example.com','gmail.modify','label:STARRED',2)",
+      )
+      .run(brainId);
+    copyFileSync(source, path);
+    copyFileSync(`${source}-wal`, `${path}-wal`);
+  } finally {
+    writer.close();
+  }
+  chmodSync(path, 0o600);
+  chmodSync(`${path}-wal`, 0o600);
+  const digests = () =>
+    [path, `${path}-wal`].map((file) =>
+      existsSync(file) ? createHash("sha256").update(readFileSync(file)).digest("hex") : null,
+    );
+  const before = digests();
+  expect(
+    before.every((digest) => digest !== null),
+    "PROBE_GOOGLE_CLI_STOPPED_WRITER_LEFT_A_LOG",
+  ).toBe(true);
+  // The listing reads what the log committed and leaves the log to the next write: a read-write close would copy it
+  // into the ledger and delete it.
+  const listed = await runCli(brain, ["google", "approvals", "--json"], env);
+  expect(
+    [
+      listed.code,
+      (JSON.parse(listed.stdout || "null")?.data?.approvals ?? []).map(
+        (approval: { entity: string }) => approval.entity,
+      ),
+      digests(),
+    ],
+    "GOOGLE_CLI_APPROVALS_KEEP_STOPPED_WRITERS_LOG",
+  ).toEqual([0, ["archive", "label:STARRED"], before]);
 });

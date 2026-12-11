@@ -1,4 +1,4 @@
-import { safetyProjection } from "../governance/safety-store.js";
+import { logGoogleAllowanceVoid, safetyProjection } from "../governance/safety-store.js";
 /** Session authority only. Never copied by catalog handoff/fork/import. */
 import type { Database } from "bun:sqlite";
 import { z } from "zod";
@@ -63,8 +63,17 @@ function currentPrincipal(db: Database, c: GoogleAllowanceContext): boolean {
 }
 export const url = import.meta.url;
 export function setup(db: Database) {
-  const reconcile = (raw: GoogleAllowanceContext) => {
+  /**
+   * Answers how many of this host's allowances a policy change it sees voids (#5604 item 66): those granted under
+   * another full policy hash. The caller logs them once its transaction commits.
+   */
+  const reconcile = (raw: GoogleAllowanceContext): number => {
     const c = contextSchema.parse(raw);
+    const { voided } = db
+      .query(
+        "SELECT COUNT(*) AS voided FROM google_session_allowances WHERE brain_id=? AND host_epoch=? AND policy_hash<>?",
+      )
+      .get(c.brainId, c.hostEpoch, c.policyHash) as { voided: number };
     // Remove invalid authority; migration 113 also catches unobserved durable normal intervals. Another host's
     // allowances go only once its lease lapsed at `now`, or it never had one (#5604 item 30): a running host checks
     // its own, and none of them can admit this host's writes.
@@ -81,6 +90,11 @@ export function setup(db: Database) {
       c.hostEpoch,
       c.now,
     );
+    return voided;
+  };
+  /** Logs, on the host, what a committed reconcile's policy change voided (#5604 item 66). */
+  const logVoided = (brainId: string, voided: number) => {
+    if (voided > 0) logGoogleAllowanceVoid("policy_changed", brainId, voided);
   };
   return {
     /** Host start: another host's allowances go only once its lease lapsed at `now`, or it never had one (#5604). */
@@ -91,54 +105,57 @@ export function setup(db: Database) {
         `DELETE FROM google_session_allowances WHERE host_epoch<>? AND ${leaseLapsed("host_epoch")}`,
       ).run(epoch, now);
     },
-    reconcile: (c: GoogleAllowanceContext): void => db.transaction(() => reconcile(c)).immediate(),
+    reconcile: (c: GoogleAllowanceContext): void =>
+      logVoided(c.brainId, db.transaction(() => reconcile(c)).immediate()),
     grant: (
       raw: GoogleAllowanceContext,
       operation: GoogleOperation,
       entities: string[],
       cardId: string,
-    ): void =>
-      db
-        .transaction(() => {
-          const c = contextSchema.parse(raw);
-          z.enum(GOOGLE_OPERATIONS).parse(operation);
-          z.array(id).min(1).max(100).parse(entities);
-          id.parse(cardId);
-          reconcile(c);
-          if (
-            !currentPrincipal(db, c) ||
-            !c.tainted ||
-            safetyProjection(db, null, c.sessionId).restriction === "normal"
-          )
-            throw new Error("Google allowance requires current tainted owner authority");
-          assertLive(db, [["session", c.sessionId]]);
-          for (const entity of new Set(entities))
-            db.query(`INSERT INTO google_session_allowances
+    ): void => {
+      let voided = 0;
+      db.transaction(() => {
+        const c = contextSchema.parse(raw);
+        z.enum(GOOGLE_OPERATIONS).parse(operation);
+        z.array(id).min(1).max(100).parse(entities);
+        id.parse(cardId);
+        voided = reconcile(c);
+        if (
+          !currentPrincipal(db, c) ||
+          !c.tainted ||
+          safetyProjection(db, null, c.sessionId).restriction === "normal"
+        )
+          throw new Error("Google allowance requires current tainted owner authority");
+        assertLive(db, [["session", c.sessionId]]);
+        for (const entity of new Set(entities))
+          db.query(`INSERT INTO google_session_allowances
         (session_id,principal_id,brain_id,account_identity,operation,entity,host_epoch,policy_hash,granted_card_id,granted_at,expires_at,remaining_items)
         VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(session_id,principal_id,brain_id,account_identity,operation,entity)
         DO UPDATE SET host_epoch=excluded.host_epoch,policy_hash=excluded.policy_hash,granted_card_id=excluded.granted_card_id,
           granted_at=excluded.granted_at,expires_at=excluded.expires_at,remaining_items=excluded.remaining_items`).run(
-              ...scope(c),
-              operation,
-              entity,
-              c.hostEpoch,
-              c.policyHash,
-              cardId,
-              c.now,
-              c.now + GOOGLE_SESSION_ALLOWANCE_LIMITS.lifetimeMs,
-              GOOGLE_SESSION_ALLOWANCE_LIMITS.items,
-            );
-        })
-        .immediate(),
+            ...scope(c),
+            operation,
+            entity,
+            c.hostEpoch,
+            c.policyHash,
+            cardId,
+            c.now,
+            c.now + GOOGLE_SESSION_ALLOWANCE_LIMITS.lifetimeMs,
+            GOOGLE_SESSION_ALLOWANCE_LIMITS.items,
+          );
+      }).immediate();
+      logVoided(raw.brainId, voided);
+    },
     reserve: (
       c: GoogleAllowanceContext,
       operation: GoogleOperation,
       entities: string[],
       items: number,
-    ): GoogleAllowanceRow[] =>
-      db
+    ): GoogleAllowanceRow[] => {
+      let voided = 0;
+      const reserved = db
         .transaction(() => {
-          reconcile(c);
+          voided = reconcile(c);
           if (!currentPrincipal(db, c))
             throw new Error("Google allowance principal is no longer current");
           z.number().int().min(1).max(GOOGLE_SESSION_ALLOWANCE_LIMITS.items).parse(items);
@@ -164,7 +181,10 @@ export function setup(db: Database) {
           // Conservative charge: a later refusal or uncertain dispatch never refunds it.
           return rows;
         })
-        .immediate(),
+        .immediate();
+      logVoided(c.brainId, voided);
+      return reserved;
+    },
     revoke: (sessionId: string, principalId: string, brainId: string, cardId: string): boolean => {
       for (const value of [sessionId, principalId, brainId, cardId]) id.parse(value);
       return (

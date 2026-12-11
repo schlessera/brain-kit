@@ -22,6 +22,16 @@ import { replyToToolApproval } from "../../src/lib/tool-approval.js";
 import { createConversationPermissions } from "../../src/voice/conversation-permissions.js";
 import { GMAIL_TOOL_NAMES } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { googleApproval } from "../fixtures/google-approval.js";
+import { WsHost } from "../../../ui-server/src/ws/host.js";
+import { handleClientMessage as dispatch } from "../../../ui-server/src/ws/dispatch.js";
+import { createStaticBackendRegistry } from "../../../ui-server/src/agent/backend.js";
+import { createSessionCatalog } from "../../../ui-server/src/ws/session-catalog.js";
+import { createUiDb } from "../../../ui-server/src/db/client.js";
+import { createActivityStore } from "../../../ui-server/src/activity/store.js";
+import { createActivityStream } from "../../../ui-server/src/activity/stream.js";
+import { recordGovernanceEvent } from "../../../ui-server/src/governance/events.js";
+import { makeFakeBackend } from "../../../ui-server/tests/helpers/fake-backend.js";
+import { testAuthorization, testPrincipal } from "../../../ui-server/tests/helpers/principal.js";
 
 const roots: BrainUiRoot[] = [];
 /**
@@ -2366,35 +2376,116 @@ test.each([
   },
 );
 
-test("a read card that missed its withheld mark takes it from the resumed chat's replay, after the history (#5604 item 56)", async () => {
-  const s = socketScene(readFor("ithaca-loom-thread"), "timeline");
-  await settle();
-  fireEvent.click(within(s.card()!).getByRole("button", { name: "Allow once" }));
-  await settle();
-  act(() => s.socket.deliver(readGranted()));
-  await settle();
-  const line = () => readRow(s).querySelector("[data-google-answered-text]")!.textContent;
-  expect(line(), "MISSED_CARD_ALLOWED").toMatch(/^Allowed once · Read thread/);
-  // The marked frame went out while this tab's socket was down. The chat is resumed while its turn still runs: its
-  // history, which ends before the answer on screen, then the host's replay of the mark.
-  act(() => {
-    s.socket.deliver({
-      type: "session_history",
+/**
+ * A host as the server builds it (#5604 item 68): its own handlers answer this tab's frames, and everything they send
+ * reaches the tab's socket. `audit`: the host keeps Activity over a database whose `google_call` line names the read
+ * card a withheld answer marked (#5604 item 67), as after a restart; otherwise its memory holds the card's marked
+ * outcome.
+ */
+function readHost(s: ReturnType<typeof socketScene>, from: "memory" | "audit") {
+  const db = createUiDb(":memory:");
+  teardowns.push(() => db.close());
+  db.run("INSERT INTO sessions(id,title,created_at,last_active_at) VALUES ('ithaca','Voyage',0,0)");
+  const backend = makeFakeBackend({
+    id: "claude",
+    // The chat's history ends before the answer on screen: its turn still runs.
+    getHistory: async () => [{ role: "user", content: "Prepare the voyage home", toolCalls: [] }],
+  });
+  const store = createActivityStore(db, { writer: "ithaca-read-host" });
+  const host = new WsHost({
+    registry: createStaticBackendRegistry([backend], "claude"),
+    catalog: createSessionCatalog(() => db),
+    ...(from === "audit"
+      ? { activity: { store, stream: createActivityStream(store), governanceDb: db } }
+      : {}),
+  });
+  teardowns.push(() => host.close());
+  if (from === "memory") {
+    host.coordinator.recordApprovalOutcome("google-card", {
+      outcome: "granted",
+      turnId: "turn-ithaca",
       sessionId: "ithaca",
-      messages: [{ role: "user", content: "Prepare the voyage home", toolCalls: [] }],
+      channel: "card",
     });
-    s.socket.deliver(readGranted({ withheld: { reason: "stale_authority" } }));
-    s.socket.deliver({
-      type: "status",
-      status: "thinking",
-      detail: "Session in progress",
+    host.coordinator.markApprovalWithheld("google-card", "turn-ithaca", {
+      reason: "stale_authority",
+    });
+  } else
+    recordGovernanceEvent(db, {
+      kind: "google_call",
+      payload: {
+        callId: "call-loom",
+        tool: "brain_google_gmail_read",
+        operation: "gmail.thread.get",
+        view: null,
+        outcome: "refused",
+        code: "approval_denied",
+        reason: "stale_authority",
+        approvals: [
+          {
+            tool: "get_thread",
+            answeredBy: "card",
+            choice: null,
+            reason: "stale_authority",
+            withheld: true,
+            toolUseId: "google-card",
+          },
+        ],
+      },
       sessionId: "ithaca",
       turnId: "turn-ithaca",
+      actor: "interactive",
+      model: null,
+      profile: null,
     });
-  });
-  await settle();
-  expect(line(), "MISSED_CARD_REPLAYED_WITHHELD").toMatch(/^Withheld · Read thread/);
-});
+  const ws = { send: (text: string) => s.socket.deliver(JSON.parse(text)) };
+  host.clients.add(ws, testPrincipal().id);
+  /** Hands the host the frames this tab sent from `from` on, as its socket would. */
+  const relay = async (from: number) => {
+    for (const text of s.socket.sent.slice(from)) {
+      const frame = JSON.parse(text) as ClientMessage;
+      if (frame.type !== "client_hello" && frame.type !== "session_resume") continue;
+      await act(() =>
+        dispatch(host, ws, frame, {
+          principal: testPrincipal(),
+          authorization: testAuthorization(),
+        }),
+      );
+    }
+  };
+  return { relay };
+}
+
+test.each(["memory", "audit"] as const)(
+  "a read card that missed its withheld mark takes it from the host's replay as the tab resumes the chat, after the history, from the host's %s (#5604 items 56, 67 and 68)",
+  async (from) => {
+    const s = socketScene(readFor("ithaca-loom-thread"), "timeline");
+    await settle();
+    fireEvent.click(within(s.card()!).getByRole("button", { name: "Allow once" }));
+    await settle();
+    act(() => s.socket.deliver(readGranted()));
+    await settle();
+    const line = () => readRow(s).querySelector("[data-google-answered-text]")!.textContent;
+    expect(line(), "MISSED_CARD_ALLOWED").toMatch(/^Allowed once · Read thread/);
+    // The marked frame went out while this tab's socket was down. The tab's own frames reach a host built as the
+    // server builds it: its hello, which asks for host outcomes, and its resume of the chat it shows. Everything the
+    // host's handlers send back reaches the tab.
+    const sent = s.socket.sent.map((text) => JSON.parse(text) as ClientMessage);
+    expect(
+      sent.filter((frame) => frame.type === "client_hello" || frame.type === "session_resume"),
+      "the tab's own hello and resume",
+    ).toEqual([
+      expect.objectContaining({
+        type: "client_hello",
+        capabilities: expect.objectContaining({ toolResolution: true }),
+      }),
+      { type: "session_resume", sessionId: "ithaca" },
+    ]);
+    await readHost(s, from).relay(0);
+    await settle();
+    expect(line(), "MISSED_CARD_REPLAYED_WITHHELD").toMatch(/^Withheld · Read thread/);
+  },
+);
 
 test("a withheld mark changes no denied read card and no card answered elsewhere (#5604 item 9)", async () => {
   const denied = socketScene(readFor("ithaca-loom-thread"), "timeline");

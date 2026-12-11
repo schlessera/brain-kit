@@ -149,8 +149,46 @@ const record = (overrides: Partial<GoogleTokenRecord> = {}): GoogleTokenRecord =
 });
 
 const cleanups: (() => void | Promise<void>)[] = [];
-afterEach(async () => {
-  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+/**
+ * Runs every cleanup, newest first, even when one throws, then rethrows the first failure (#5604 item 70): a fixture
+ * whose cleanup fails never leaves an earlier one's home, held call or server behind.
+ */
+async function runCleanups(steps: (() => void | Promise<void>)[]) {
+  let first: { error: unknown } | undefined;
+  for (const cleanup of steps.splice(0).reverse())
+    try {
+      await cleanup();
+    } catch (error) {
+      first ??= { error };
+    }
+  if (first) throw first.error;
+}
+afterEach(() => runCleanups(cleanups));
+
+test("test cleanup runs every step past a failed one, newest first, and rethrows the first failure (#5604 item 70)", async () => {
+  const ran: string[] = [];
+  const removal = new Error("The odysseus-google-disconnect home could not be removed.");
+  const closing = new Error("The loopback MCP server did not close.");
+  const outcome = await runCleanups([
+    () => {
+      ran.push("home");
+    },
+    () => {
+      ran.push("server");
+      throw closing;
+    },
+    async () => {
+      ran.push("held call");
+      throw removal;
+    },
+  ]).then(
+    () => null,
+    (error: unknown) => error,
+  );
+  expect([ran, outcome], "CLEANUP_RUNS_EVERY_STEP_RETHROWS_THE_FIRST").toEqual([
+    ["held call", "server", "home"],
+    removal,
+  ]);
 });
 
 const capabilities = {
@@ -224,6 +262,8 @@ interface FixtureOptions {
   removals?: SessionHistoryRemovalOutcome[];
   /** How long a fence waits for the calls it cancelled. */
   fenceDrainMs?: number;
+  /** The clock the fence arms its drain bound on (`fenceClock`), in place of the real timers. */
+  fenceClock?: (pass: () => void, ms: number) => () => void;
   /** Runs as each content result's taint is recorded. */
   untrusted?: (turn: GoogleToolsTurn) => Promise<void>;
   /** The real training gate (#5127), with no confirmation yet, or another gate, in place of one that admits every call. */
@@ -398,6 +438,7 @@ async function fixture(options: FixtureOptions = {}) {
       reports.push(message);
     },
     ...(options.fenceDrainMs !== undefined ? { fenceDrainMs: options.fenceDrainMs } : {}),
+    ...(options.fenceClock ? { fenceClock: options.fenceClock } : {}),
     readApprovals: {
       store: grants,
       brainId: "/ithaca/brain",
@@ -2520,9 +2561,14 @@ describe("no write or answer after the fence (#5571)", () => {
 describe("a line on its way when the purge begins (#5604 item 23, item 43)", () => {
   /**
    * A fixture whose next call's audit line is held before it is recorded, until `release` and then `landing` ms more;
-   * `entered` once it is held.
+   * `entered` once it is held. A null `fenceDrainMs` leaves the fence its production drain bound, and `fenceClock`
+   * holds that bound's timer.
    */
-  async function heldLine(fenceDrainMs = 50, landing = 0) {
+  async function heldLine(
+    fenceDrainMs: number | null = 50,
+    landing = 0,
+    fenceClock?: (pass: () => void, ms: number) => () => void,
+  ) {
     let release!: () => void;
     const held = new Promise<void>((resolve) => {
       release = resolve;
@@ -2530,7 +2576,8 @@ describe("a line on its way when the purge begins (#5604 item 23, item 43)", () 
     // `written`: the lines whose write reached the audit store and settled there, kept or refused.
     const state = { entered: false, holding: false, written: 0 };
     const f = await fixture({
-      fenceDrainMs,
+      ...(fenceDrainMs === null ? {} : { fenceDrainMs }),
+      ...(fenceClock ? { fenceClock } : {}),
       audit: async () => {
         if (state.holding) {
           state.holding = false;
@@ -2637,58 +2684,33 @@ describe("a line on its way when the purge begins (#5604 item 23, item 43)", () 
   });
 
   /**
-   * The drain bound's clock, which the test holds (#5604 items 44 and 61). Only the fence's own drain timer counts:
-   * one `fence` (`createGoogleToolsHost`, `packages/ui-server/src/google/host.ts`) arms for exactly `bound` ms. It is
-   * never armed for real and passes only on `pass`; one armed after `pass` passes at once, so a second wait is
-   * counted, not waited out; and one the fence clears is no longer held, so `pass` never fires it. Every other timer,
-   * one of the same delay included, runs as it would. `restore` puts both globals back as they were, their
-   * descriptors included.
+   * The drain bound's clock, which the test holds (#5604 items 44, 61 and 70). The fence arms its drain bound on it
+   * (`fenceClock`, `createGoogleToolsHost`, `packages/ui-server/src/google/host.ts`), so each timer it holds is the
+   * fence's own by identity: no other timer reaches it, whatever its delay or caller. A held timer is never armed for
+   * real and passes only on `pass`; one armed after `pass` passes at once, so a second wait is counted, not waited
+   * out; and one the fence cancels is no longer held, so `pass` never fires it.
    */
-  function drainClock(bound: number) {
-    const descriptors = {
-      setTimeout: Object.getOwnPropertyDescriptor(globalThis, "setTimeout")!,
-      clearTimeout: Object.getOwnPropertyDescriptor(globalThis, "clearTimeout")!,
-    };
-    const original = globalThis.setTimeout,
-      clear = globalThis.clearTimeout;
-    // A held timer's handle is an object of the clock's own: no real timer stands behind it.
-    const handles = new WeakSet<object>();
+  function drainClock() {
+    const delays: number[] = [];
     const held = new Map<object, () => void>();
-    let armed = 0,
-      passing = false;
-    /** Whether the fence's own drain is arming this timer: its frame is on the stack. */
-    const drains = () => /\bfence\b.*google[\\/]host\.ts/.test(new Error().stack ?? "");
-    const controlled = (handler: unknown, delay?: number, ...args: unknown[]) => {
-      if (delay !== bound || typeof handler !== "function" || !drains())
-        return original(handler as () => void, delay, ...args);
-      armed++;
-      const fire = () => (handler as (...params: unknown[]) => void)(...args);
-      if (passing) return original(fire, 0);
-      const timer = { drainBound: armed };
-      handles.add(timer);
-      held.set(timer, fire);
-      return timer;
-    };
-    const cleared = (timer?: unknown) => {
-      if (typeof timer === "object" && timer !== null && handles.has(timer)) {
-        held.delete(timer);
-        return;
-      }
-      clear(timer as Parameters<typeof clearTimeout>[0]);
-    };
-    for (const [name, value] of [
-      ["setTimeout", controlled],
-      ["clearTimeout", cleared],
-    ] as const)
-      Object.defineProperty(globalThis, name, {
-        configurable: true,
-        enumerable: descriptors[name].enumerable ?? true,
-        writable: true,
-        value,
-      });
+    let passing = false;
     return {
-      armed: () => armed,
-      /** How many drain timers wait for `pass`: none the fence cleared. */
+      clock: (pass: () => void, ms: number) => {
+        delays.push(ms);
+        if (passing) {
+          queueMicrotask(pass);
+          return () => {};
+        }
+        const timer = {};
+        held.set(timer, pass);
+        return () => {
+          held.delete(timer);
+        };
+      },
+      /** Each drain bound the fence armed, in ms, in order. */
+      delays: () => [...delays],
+      armed: () => delays.length,
+      /** How many drain timers wait for `pass`: none the fence cancelled. */
       held: () => held.size,
       pass() {
         passing = true;
@@ -2697,44 +2719,15 @@ describe("a line on its way when the purge begins (#5604 item 23, item 43)", () 
           fire();
         }
       },
-      restore() {
-        Object.defineProperty(globalThis, "setTimeout", descriptors.setTimeout);
-        Object.defineProperty(globalThis, "clearTimeout", descriptors.clearTimeout);
-        held.clear();
-      },
     };
   }
 
-  /**
-   * What reaches the real `setTimeout` for `delay` ms, beneath a clock installed after it: each timer's handler.
-   * `restore` puts the global back as it was.
-   */
-  function realTimers(delay: number) {
-    const descriptor = Object.getOwnPropertyDescriptor(globalThis, "setTimeout")!,
-      original = globalThis.setTimeout;
-    const handlers: unknown[] = [];
-    Object.defineProperty(globalThis, "setTimeout", {
-      configurable: true,
-      enumerable: descriptor.enumerable ?? true,
-      writable: true,
-      value: (handler: () => void, ms?: number, ...args: unknown[]) => {
-        if (ms === delay) handlers.push(handler);
-        return original(handler, ms, ...args);
-      },
-    });
-    return {
-      handlers: () => handlers,
-      restore() {
-        Object.defineProperty(globalThis, "setTimeout", descriptor);
-      },
-    };
-  }
-
-  test("google disconnect: a line on its way holds the disconnect for the fence's own drain bound only, with no second wait for the line (#5604 item 43, item 44)", async () => {
+  test("google disconnect: a line on its way holds the disconnect for the fence's own production drain bound only, with no second wait for the line (#5604 items 43, 44 and 70)", async () => {
     // The call is held in its audit line until the end, so the fence waits its whole drain bound for it. The bound is
-    // one no run reaches by itself: it passes when this test passes it, however fast or slow the machine is.
-    const bound = 600_000;
-    const h = await heldLine(bound);
+    // the production default, not one the test sets (#5604 item 70); its timer is the clock's, so it passes when this
+    // test passes it, however fast or slow the machine is.
+    const clock = drainClock();
+    const h = await heldLine(null, 0, clock.clock);
     h.state.holding = true;
     const answer = h.f.call("ithaca", "brain_google_gmail_search", {
       query: "from:penelope",
@@ -2745,15 +2738,7 @@ describe("a line on its way when the purge begins (#5604 item 23, item 43)", () 
       await answer.catch(() => {});
     });
     await until(() => h.state.entered, "the held audit line");
-    const real = realTimers(bound);
-    cleanups.push(() => real.restore());
-    const clock = drainClock(bound);
-    cleanups.push(() => clock.restore());
-    // A timer of the bound's own delay that is not the drain's (#5604 item 61): not counted, not held, armed for real.
-    const decoy = () => {};
-    const other = setTimeout(decoy, bound);
-    cleanups.push(() => clearTimeout(other));
-    expect([clock.armed(), clock.held()], "DRAIN_CLOCK_COUNTS_ONLY_THE_DRAIN").toEqual([0, 0]);
+    expect(clock.armed(), "DRAIN_CLOCK_NOTHING_ARMED_BEFORE_THE_FENCE").toBe(0);
     let settled = false;
     const confirming = h.f.disconnect
       .confirm(h.f.owner, { reviewed: ["ithaca"], keep: ["ithaca"] })
@@ -2774,34 +2759,47 @@ describe("a line on its way when the purge begins (#5604 item 23, item 43)", () 
       ok: true,
       result: { status: "complete" },
     });
-    // The product timing, on the clock the bound runs on: one drain bound for the calls it cancelled, and none more
-    // for their lines, which the store refuses whenever they land.
-    expect(clock.armed(), "DISCONNECT_WAITS_ONE_DRAIN_BOUND").toBe(1);
+    // The product timing, on the clock the bound runs on: one drain bound for the calls it cancelled, the production
+    // default (`GOOGLE_FENCE_DRAIN_MS`, `packages/ui-server/src/google/host.ts`), and none more for their lines, which
+    // the store refuses whenever they land.
+    expect(clock.delays(), "DISCONNECT_WAITS_ONE_PRODUCTION_DRAIN_BOUND").toEqual([30_000]);
     expect([h.state.written, h.sweeps], "ONE_BOUND_LINE_STILL_HELD_SWEPT_ONCE").toEqual([0, [0]]);
-    // The drain's bound never reached a real timer: the only one of its delay is the decoy's (#5604 item 61).
-    expect(real.handlers(), "DRAIN_CLOCK_ARMS_NO_REAL_TIMER").toEqual([decoy]);
   });
 
-  test("google disconnect: a drain that ends before its bound clears its timer, which the clock then no longer holds (#5604 item 61)", async () => {
-    const bound = 600_000;
-    const h = await heldLine(bound);
-    expect(
-      await h.f.call("ithaca", "brain_google_gmail_search", {
-        query: "from:penelope",
-        view: "structured",
-      }),
-      "CLEARED_DRAIN_CALL_CONTROL",
-    ).toMatchObject({ ok: true });
-    const clock = drainClock(bound);
-    cleanups.push(() => clock.restore());
-    // Nothing is on its way: the drain ends at once, and the fence clears the timer it armed for the bound.
+  test("google disconnect: a call running when the disconnect begins is cancelled, so the drain ends before its bound and cancels its timer, which the clock then no longer holds (#5604 items 61 and 70)", async () => {
+    const clock = drainClock();
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    // Google holds the search's answer, and the transport keeps the call's cancellation: cancelling the call ends it.
+    const f = await fixture({
+      fenceClock: clock.clock,
+      mail: { search_threads: { ...ithacaMail().search_threads!, wait: held } },
+    });
+    cleanups.push(() => release());
+    await f.chat("ithaca", "The hall at Ithaca");
+    const answer = f.call("ithaca", "brain_google_gmail_search", {
+      query: "from:penelope",
+      view: "structured",
+    });
+    cleanups.push(async () => {
+      release();
+      await answer.catch(() => {});
+    });
+    await until(() => f.mcp.callsOf("search_threads").length > 0, "the held search");
+    // The call is still running when the disconnect begins: the fence cancels it, and the drain ends with it.
     const outcome = await Promise.race([
-      h.f.disconnect.confirm(h.f.owner, { reviewed: ["ithaca"], keep: ["ithaca"] }),
+      f.disconnect.confirm(f.owner, { reviewed: [], keep: [] }),
       Bun.sleep(watchdogMs(20_000)).then(() => "still waiting" as const),
     ]);
     expect(outcome, "CLEARED_DRAIN_CONFIRM_COMPLETE").toMatchObject({
       ok: true,
       result: { status: "complete" },
+    });
+    expect(await answer, "CLEARED_DRAIN_RUNNING_CALL_DISCONNECTED").toMatchObject({
+      ok: false,
+      error: { code: "unavailable", reason: "disconnected" },
     });
     expect([clock.armed(), clock.held()], "DRAIN_CLOCK_CLEARED_TIMER_NOT_HELD").toEqual([1, 0]);
   });

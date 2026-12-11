@@ -392,6 +392,11 @@ interface GoogleToolsHostOptions {
   withdrawCard?: (toolUseId: string, reason: string) => boolean;
   /** How long `fence` waits for running calls to end. Default {@link GOOGLE_FENCE_DRAIN_MS}. */
   fenceDrainMs?: number;
+  /**
+   * @internal Test seam (#5604 item 70): the clock `fence` arms its drain bound on, so a test holds that one timer
+   * by identity. It runs `pass` after `ms` and returns what cancels it. Default the real timers.
+   */
+  fenceClock?: (pass: () => void, ms: number) => () => void;
 }
 
 type GoogleMessageBodyResult =
@@ -588,6 +593,11 @@ const GOOGLE_CURSOR_LIMIT = 512;
 const GOOGLE_LABEL_TTL_MS = 5 * 60_000;
 /** How long a fence waits for the calls it cancelled to end before disconnect goes on without them. */
 const GOOGLE_FENCE_DRAIN_MS = 30_000;
+/** The real timers a fence's drain bound runs on, unless a test gives its own (`fenceClock`). */
+function realFenceClock(pass: () => void, ms: number): () => void {
+  const timer = setTimeout(pass, ms);
+  return () => clearTimeout(timer);
+}
 
 const WRITES_UNAVAILABLE: GoogleError = {
   code: "transport_incompatible",
@@ -2051,9 +2061,12 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         /* Unknown: the purged home's marker stands in for it, if it can be read. */
       }
       raised.ready = true;
-      let timer: ReturnType<typeof setTimeout> | undefined;
+      let cancel = () => {};
       const bound = new Promise<"bound">((resolve) => {
-        timer = setTimeout(() => resolve("bound"), options.fenceDrainMs ?? GOOGLE_FENCE_DRAIN_MS);
+        cancel = (options.fenceClock ?? realFenceClock)(
+          () => resolve("bound"),
+          options.fenceDrainMs ?? GOOGLE_FENCE_DRAIN_MS,
+        );
       });
       try {
         const ended = await Promise.race([
@@ -2066,7 +2079,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
               `Google disconnect went on while ${running.filter((flight) => flights.has(flight)).length} cancelled Gmail call(s) still ran; their results are withheld.`,
           );
       } finally {
-        clearTimeout(timer);
+        cancel();
       }
     },
 

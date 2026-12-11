@@ -35,9 +35,9 @@ update needs a hosted card, and draft reply a hosted conversation. Send and
 trash always need the owner's card in a hosted conversation, so they refuse
 here before any credential, ledger or request. Writes lists the undo record
 BRAIN_GOOGLE_LEDGER keeps for each such write: its state, and why and when one
-whose record could not be read was set aside. It reads only the ledger, lists
-nothing when the ledger's file does not exist, and refuses when
-BRAIN_GOOGLE_LEDGER is unset.
+whose record could not be read was set aside. Approvals and writes read that
+ledger, and nothing else, without changing it: they list nothing when its
+file does not exist, and refuse when BRAIN_GOOGLE_LEDGER is unset.
 
 Status is local. --catalog also lists the live tools of each Google MCP
 server the policy turns on and compares them with the tools brain google
