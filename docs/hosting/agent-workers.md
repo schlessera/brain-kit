@@ -840,21 +840,28 @@ Activity records such an entry, so its notices go to the host's log as one
 keeps (`hostCleanupRecorder`,
 `packages/host-runtime/src/server/cleanup-reconciler.ts`). Every launch
 keeps its inputs, its startup view among them, until its worker's end is
-confirmed (#5612 item 71).
+confirmed (#5612 item 71). A prepared native output, and a native
+maintenance stage across its commands, is deleted only once that end is
+confirmed, not when the exit settles: a retry of the broker's close that
+confirms it lets the stage, its checkpoint reference and its output-staging
+capacity go. An exit refused with its cleanup unconfirmed stays that
+execution's result even then: the stage is never published and runs no
+further command (`bindPreparedWorkerOutputExit`,
+`packages/host-runtime/src/server/worker-native-output.ts`, #5612 item 81).
 
 The refusal clears by itself once those workers end or the directory keeps
 the identity out again at the same place; no running worker is stopped for
 it. Until a close confirms a worker's end, its cleanup keeps the broker, the
-hold, the launch's inputs and, for the maintenance helper, its admission
-reservation; one whose end never confirms keeps them until the server
-restarts, and meanwhile the check passes only while those directories keep
-the identity out. The close that confirms the end releases the hold at once,
-whatever follows. The rest of its cleanup is part of the same close: the
-inputs a refused exit kept, and for the maintenance helper the owner's view
-and admission reservation. While one of those releases refuses, that close
-stays refused and is retried, through the handle's close or the
-reconciler's entry, and keeps only what it has not yet released (#5612 G1
-review F2, F3).
+hold, the launch's inputs, any native stage it wrote to and, for the
+maintenance helper, its admission reservation; one whose end never confirms
+keeps them until the server restarts, and meanwhile the check passes only
+while those directories keep the identity out. The close that confirms the
+end releases the hold at once, whatever follows. The rest of its cleanup is
+part of the same close: the inputs a refused exit kept, and for the
+maintenance helper the owner's view and admission reservation. While one of
+those releases refuses, that close stays refused and is retried, through the
+handle's close or the reconciler's entry, and keeps only what it has not yet
+released (#5612 G1 review F2, F3).
 
 To clear an `unverified_barrier` refusal, an owner can:
 
