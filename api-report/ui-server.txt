@@ -826,6 +826,7 @@ signatures (every public export and the types it is made of)
                     choices: z.ZodArray<z.ZodString>;
                     reason: z.ZodNullable<z.ZodString>;
                     tool: z.ZodString;
+                    withheld: z.ZodOptional<z.ZodLiteral<true>>;
                 }, z.core.$strict>>>;
                 corrects: z.ZodOptional<z.ZodLiteral<"approvals">>;
                 decision: z.ZodOptional<z.ZodEnum<{

@@ -34,6 +34,7 @@ import {
   checkSendTo,
   confirmationViews,
   editField,
+  endpointTools,
   endpointViews,
   googleRefusal,
   googleSettingsApi,
@@ -94,16 +95,34 @@ const NOW_WORDS: Record<GoogleEndpointRead["state"], string> = {
   unchecked: "isn't checked now",
 };
 
-/** An answered endpoint whose catalog lacks a tool Brain uses. An absent list (an older host) lacks none. */
+/** An answered endpoint whose catalog lacks a tool Brain uses, or changed one. An absent list (an older host) lacks none. */
 const lacksTools = (endpoint: GoogleEndpointRead) =>
   endpoint.state === "answered" && (endpoint.missingTools?.length ?? 0) > 0;
+
+/** "a tool", "2 tools". */
+const toolCount = (count: number) => (count === 1 ? "a tool" : `${count} tools`);
+
+/**
+ * What one endpoint's lacking tools are, after its name (#5604 item 39): the
+ * ones it no longer offers, the ones it changed, or both. An older host names
+ * no changed tool, so each it lacks is no longer offered.
+ */
+function lackingWords(endpoint: GoogleEndpointRead): string {
+  const { missing, changed } = endpointTools(endpoint);
+  const absent = missing?.length ?? 0,
+    altered = changed?.length ?? 0;
+  if (altered === 0) return `doesn't offer ${toolCount(absent)} Brain uses`;
+  if (absent === 0) return `changed ${toolCount(altered)} Brain uses`;
+  return `doesn't offer ${toolCount(absent)} and changed ${toolCount(altered)} Brain uses`;
+}
 
 /**
  * Check again's announcement (#5599 item 45): what the check found against
  * the endpoints shown when it was pressed, in one sentence. Tools an answered
- * endpoint no longer offers come first, counted rather than named (the
- * endpoint's line names them): that endpoint and how many, or how many
- * endpoints lack one. Otherwise it counts every change the list shows, by
+ * endpoint no longer offers, or changed so Brain's calls no longer fit (#5604
+ * item 39), come first, counted rather than named (the endpoint's lines name
+ * them): that endpoint and how many of each, or how many endpoints lack one.
+ * Otherwise it counts every change the list shows, by
  * URL: an endpoint whose state changed, one shown now and not before or
  * before and not now, and an answered endpoint that lacked tools and offers
  * them all now. Nothing changed only when there is none; else the one change,
@@ -115,12 +134,13 @@ function checkWords(
 ): string {
   const lacking = after.filter(lacksTools);
   if (lacking.length === 1) {
-    const { service, missingTools } = lacking[0]!;
-    const count = missingTools?.length ?? 0;
-    return `Checked Google's endpoints: ${SERVICE_WORDS[service] ?? service} doesn't offer ${count === 1 ? "a tool" : `${count} tools`} Brain uses.`;
+    const endpoint = lacking[0]!;
+    return `Checked Google's endpoints: ${SERVICE_WORDS[endpoint.service] ?? endpoint.service} ${lackingWords(endpoint)}.`;
   }
   if (lacking.length > 1)
-    return `Checked Google's endpoints: ${lacking.length} of them don't offer every tool Brain uses.`;
+    return lacking.some((endpoint) => (endpointTools(endpoint).changed?.length ?? 0) > 0)
+      ? `Checked Google's endpoints: ${lacking.length} of them changed or don't offer tools Brain uses.`
+      : `Checked Google's endpoints: ${lacking.length} of them don't offer every tool Brain uses.`;
   const was = new Map(before.map((endpoint) => [endpoint.url, endpoint]));
   const shown = new Set(after.map((endpoint) => endpoint.url));
   const name = (endpoint: GoogleEndpointRead) =>
@@ -157,7 +177,7 @@ function checkWords(
  *   (#5599 item 26). Check again itself holds until its request settles,
  *   and its announcement says what it found against the endpoints shown when
  *   it was pressed (`checkWords`): first how many tools an answered endpoint
- *   no longer offers, or how many endpoints lack one; else nothing changed,
+ *   no longer offers or changed, or how many endpoints lack one; else nothing changed,
  *   the one change, or how many endpoints changed. A change is an endpoint
  *   whose state changed, one shown now and not before or before and not now,
  *   or one that offers again every tool it lacked (#5599 item 45). The same

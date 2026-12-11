@@ -573,6 +573,8 @@ export const GOVERNANCE_EVENT_SCHEMAS = {
             answeredBy: z.enum(["card", "undo", "none"]),
             choice: z.string().max(128).nullable(),
             reason: z.string().max(64).nullable(),
+            // The allowed answer never left (#5599 item 49), as for an approval: `choice` is null and `reason` says why.
+            withheld: z.literal(true).optional(),
           }),
         )
         .max(26)
