@@ -10,7 +10,7 @@
  *
  * Keyless and offline.
  */
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -1763,6 +1763,12 @@ test("host write whose confirmation committed another fingerprint before its rep
     },
     draft_id: id,
   });
+  // The record another fingerprint confirmed leaves confirmed as a prepared one would (#5604 item 35): unknown, so
+  // never offered for undo, with the draft's id kept unverified.
+  expect(
+    inverses(f.db).map((row) => [row.state, row.inverse.result]),
+    "HOST_LOST_REPLY_FINGERPRINT_MISMATCH_RECORD",
+  ).toEqual([["unknown", { id, verified: false }]]);
 });
 
 // ------------------------------------------------------------------ Google's confirmation: the audit names what was sent
@@ -2275,6 +2281,54 @@ const SEND_FIELDS = {
 const sendCall = (draftId: string): GoogleToolCall => ({
   tool: "brain_google_gmail_send",
   input: { draft_id: draftId },
+});
+
+test("host send whose digest confirmation committed before the ledger failed to close answers its success, and the failure is reported (#5604 item 34)", async () => {
+  const f = fixture("allow");
+  const draftId = f.mailbox.seedDraft(SEND_FIELDS);
+  // Closing the host's ledger fails once its digest is recorded as sent: after the confirmation committed.
+  const close = Database.prototype.close;
+  let failed = 0;
+  const spy = spyOn(Database.prototype, "close").mockImplementation(function (
+    this: Database,
+    ...args: Parameters<Database["close"]>
+  ) {
+    let sent = false;
+    if (this.filename === f.ledgerPath)
+      try {
+        sent = !!this.query("SELECT 1 FROM sent_digests WHERE state='sent'").get();
+      } catch {
+        /* Not the digest store. */
+      }
+    close.apply(this, args);
+    if (!sent) return;
+    failed++;
+    throw new Error("The ledger could not be closed.");
+  });
+  cleanup.push(() => spy.mockRestore());
+  // The fixture's ledger reports with its default, a warning.
+  const warnings: string[] = [];
+  const warn = spyOn(console, "warn").mockImplementation((message: unknown) => {
+    warnings.push(String(message));
+  });
+  cleanup.push(() => warn.mockRestore());
+  const result = await f.call(sendCall(draftId));
+  spy.mockRestore();
+  warn.mockRestore();
+  expect(result, "HOST_SEND_CLOSE_FAILED_SUCCESS").toMatchObject({
+    ok: true,
+    tool: "brain_google_gmail_send",
+    operation: "gmail.draft.send",
+    result: { draft_id: draftId, thread_id: HALL },
+  });
+  const digest = (f.cards[0]!.input as SendCardInput).payload.message.digest;
+  expect(
+    [failed, f.ledger.sentDigest(ACCOUNT, digest), f.mailbox.sent.length],
+    "HOST_SEND_CLOSE_FAILED_RECORDED_SENT",
+  ).toEqual([1, "sent", 1]);
+  expect(warnings, "HOST_SEND_CLOSE_FAILED_REPORTED").toEqual([
+    "The Google ledger could not be closed after its operation (Error); the operation's own outcome stands.",
+  ]);
 });
 
 test("host send: one card with exactly the send_message fields, one send, the digest recorded, and the draft left in place never sent again unchanged", async () => {

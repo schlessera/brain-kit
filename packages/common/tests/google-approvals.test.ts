@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { decideGoogleCall } from "../src/google/decision.js";
 import { resolveGooglePolicy } from "../src/google/policy.js";
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import {
   chmodSync,
   statSync,
@@ -1016,4 +1016,154 @@ test("Google ledger never reads back as confirmed a standalone record that names
     confirmed.map(([id, , result]) => [id, ledger.standaloneState(id, result)]),
     "STANDALONE_TWICE_READ_BACK_UNKNOWN",
   ).toEqual(confirmed.map(([id]) => [id, "unknown"]));
+});
+
+/**
+ * Makes closing a ledger connection fail while `on`, as a failed checkpoint would report it: the connection is
+ * closed, then the close throws (#5604 item 34). Counts the failures.
+ */
+function failingLedgerClose() {
+  const close = Database.prototype.close;
+  let failing = false,
+    failed = 0;
+  const spy = spyOn(Database.prototype, "close").mockImplementation(function (
+    this: Database,
+    ...args: Parameters<Database["close"]>
+  ) {
+    close.apply(this, args);
+    if (!failing) return;
+    failed++;
+    throw new Error("The ledger could not be closed.");
+  });
+  cleanups.push(() => spy.mockRestore());
+  return {
+    /** What `work` answered, or the message it threw, with every close in it failing. */
+    outcome<T>(work: () => T): { value: T } | { threw: string } {
+      failing = true;
+      try {
+        return { value: work() };
+      } catch (error) {
+        return { threw: (error as Error).message };
+      } finally {
+        failing = false;
+      }
+    },
+    failed: () => failed,
+  };
+}
+
+test("a ledger that fails to close after an operation answers that operation's own result, reports the failure, and a failure before the commit still throws its own (#5604 item 34)", () => {
+  const path = resolve(scratch(), "ledger.sqlite"),
+    reports: string[] = [];
+  const ledger = openGoogleLedger(path, (message) => {
+    reports.push(message);
+  });
+  cleanups.push(() => ledger.close());
+  const close = failingLedgerClose();
+  const account = "odysseus@example.com",
+    scope = { brain_id: "ithaca", principal_id: "odysseus", account_identity: account },
+    sent = "a".repeat(64),
+    pending = "b".repeat(64),
+    at = Date.parse("2026-07-12T09:00:00Z");
+  const prepare = (id: string, expires = Date.now() + 60_000) =>
+    ledger.prepareStandalone({
+      id,
+      brain_id: "ithaca",
+      account_identity: account,
+      operation: "gmail.modify",
+      inverse: {
+        kind: "gmail.modify",
+        changes: [{ message_id: "hall", add_label_ids: ["INBOX"], remove_label_ids: [] }],
+      },
+      precondition: {},
+      created_at: Date.now(),
+      expires_at: expires,
+    });
+  // Remembered approvals: a grant, its reads and its revocation each answer as they committed.
+  expect(
+    close.outcome(() => ledger.remember(scope, "gmail.modify", ["archive"], at)),
+    "LEDGER_CLOSE_FAILED_REMEMBER_COMMITTED",
+  ).toEqual({ value: undefined });
+  const remembered = ledger.approvals(scope);
+  expect(remembered, "LEDGER_CLOSE_FAILED_REMEMBER_KEPT").toHaveLength(1);
+  expect(
+    [close.outcome(() => ledger.approvals(scope)), close.outcome(() => ledger.list("ithaca"))],
+    "LEDGER_CLOSE_FAILED_READS_ANSWER",
+  ).toEqual([{ value: remembered }, { value: remembered }]);
+  expect(
+    close.outcome(() => ledger.revoke("ithaca", remembered[0]!.id, "odysseus")),
+    "LEDGER_CLOSE_FAILED_REVOKE_COMMITTED",
+  ).toEqual({ value: true });
+  expect(ledger.approvals(scope), "LEDGER_CLOSE_FAILED_REVOKE_KEPT").toEqual([]);
+  // Sent digests: a reservation, its confirmation and a recorded failure each stand.
+  expect(
+    [
+      close.outcome(() => ledger.reserveSentDigest(account, sent, at)),
+      close.outcome(() => ledger.sentDigest(account, sent)),
+      close.outcome(() => ledger.confirmSentDigest(account, sent)),
+      close.outcome(() => ledger.reserveSentDigest(account, pending, at)),
+      close.outcome(() => ledger.failSentDigest(account, pending, "outcome_unknown/http_500")),
+    ],
+    "LEDGER_CLOSE_FAILED_DIGESTS_COMMITTED",
+  ).toEqual([
+    { value: true },
+    { value: "pending" },
+    { value: undefined },
+    { value: true },
+    { value: undefined },
+  ]);
+  expect(
+    [ledger.sentDigest(account, sent), ledger.sentDigest(account, pending)],
+    "LEDGER_CLOSE_FAILED_DIGESTS_KEPT",
+  ).toEqual(["sent", "pending"]);
+  // Standalone inverses: preparation, a recorded change, a settlement and the settlement of an interrupted one.
+  expect(
+    [
+      close.outcome(() => prepare("whole")),
+      close.outcome(() => ledger.recordStandaloneChange("whole", "hall")),
+      close.outcome(() => ledger.settleStandalone("whole", "confirmed")),
+      close.outcome(() => ledger.standaloneState("whole")),
+      close.outcome(() => prepare("interrupted")),
+      close.outcome(() => ledger.settleInterruptedStandalone()),
+    ],
+    "LEDGER_CLOSE_FAILED_STANDALONE_COMMITTED",
+  ).toEqual([
+    { value: undefined },
+    { value: undefined },
+    { value: undefined },
+    { value: "confirmed" },
+    { value: undefined },
+    { value: { settled: 1, unreadable: [] } },
+  ]);
+  expect(
+    [ledger.standaloneState("whole"), ledger.standaloneState("interrupted")],
+    "LEDGER_CLOSE_FAILED_STANDALONE_KEPT",
+  ).toEqual(["confirmed", "unknown"]);
+  // A purge answers its own read-back.
+  expect(
+    close.outcome(() => ledger.purge("sent_digests", account)),
+    "LEDGER_CLOSE_FAILED_PURGE_COMMITTED",
+  ).toEqual({ value: 0 });
+  expect(ledger.sentDigest(account, sent), "LEDGER_CLOSE_FAILED_PURGE_KEPT").toBeNull();
+  // Work that fails before its commit throws its own failure, never the close's, and keeps nothing.
+  expect(
+    [
+      close.outcome(() => ledger.confirmSentDigest(account, pending)),
+      close.outcome(() => prepare("lapsed", Date.now() - 1)),
+    ],
+    "LEDGER_CLOSE_FAILED_EARLIER_FAILURE_STANDS",
+  ).toEqual([
+    { threw: "Google send digest is not pending" },
+    { threw: "Invalid standalone inverse lifetime" },
+  ]);
+  expect(ledger.standaloneState("lapsed"), "LEDGER_CLOSE_FAILED_EARLIER_KEPT_NOTHING").toBeNull();
+  // Every failed close is reported, and the report names no path.
+  expect(close.failed(), "LEDGER_CLOSE_FAILED_SEEN").toBe(18);
+  expect(reports, "LEDGER_CLOSE_FAILED_REPORTED").toEqual(
+    Array.from(
+      { length: 18 },
+      () =>
+        "The Google ledger could not be closed after its operation (Error); the operation's own outcome stands.",
+    ),
+  );
 });

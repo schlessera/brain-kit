@@ -208,8 +208,9 @@ export interface GoogleLedger {
     inverse?: Record<string, unknown>,
   ): void;
   /**
-   * The state a standalone inverse has now, read back after its settlement failed (#5604): the settlement can
-   * commit before the ledger fails to close. Null when there is no such row or no ledger. A confirmed record is
+   * The state a standalone inverse has now, read back after its settlement failed (#5604): a failure to close the
+   * ledger no longer fails a settlement that committed (#5604 item 34), so it checks a settlement whose own failure
+   * may still have committed. Null when there is no such row or no ledger. A confirmed record is
    * this write's only when it keeps this write's own `result`, a draft's id and fingerprint, or none for a modify:
    * any other reads `unknown`, never `confirmed`, as the host's read-back does (`inverseState`,
    * `packages/ui-server/src/google/state-writes.ts`), and so does a confirmed record that reads two ways (it names
@@ -329,9 +330,29 @@ function withSetAsideColumns(db: Database): void {
 }
 
 /** Reopen per operation: deletion/replacement must never retain an unlinked approval database.
- * Reads of a missing file are empty and do not create state. Only a grant creates it. */
-export function openGoogleLedger(path: string): GoogleLedger {
+ * Reads of a missing file are empty and do not create state. Only a grant creates it.
+ * `report` is told when the ledger fails to close after an operation (#5604 item 34): an operation whose work
+ * finished, its transaction committed, answers its own result all the same, and one whose work failed throws its own
+ * failure. A report that throws is dropped. Default: a warning on stderr. */
+export function openGoogleLedger(
+  path: string,
+  report: (message: string) => void = (message) => console.warn(message),
+): GoogleLedger {
   let closed = false;
+  /** Closes `db` after its work; a failure to close is reported, never thrown (#5604 item 34). */
+  const release = (db: Database) => {
+    try {
+      db.close();
+    } catch (cause) {
+      try {
+        report(
+          `The Google ledger could not be closed after its operation (${cause instanceof Error ? cause.name : typeof cause}); the operation's own outcome stands.`,
+        );
+      } catch {
+        /* Dropped: the outcome stands either way. */
+      }
+    }
+  };
   function use<T>(create: boolean, absent: T, work: (db: Database) => T): T {
     if (closed) throw new Error("Google ledger is closed");
     if (!create && !lstatSync(path, { throwIfNoEntry: false })) return absent;
@@ -386,9 +407,11 @@ export function openGoogleLedger(path: string): GoogleLedger {
           state TEXT NOT NULL, inverse_json TEXT NOT NULL, precondition_json TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL,
           set_aside_reason TEXT, set_aside_at INTEGER, CHECK ((set_aside_reason IS NULL) = (set_aside_at IS NULL)));`);
       if (create) withSetAsideColumns(db);
+      // Work that returned has committed (its transaction, or each statement on its own): closing cannot undo it,
+      // so a failure to close never replaces its result (#5604 item 34).
       return work(db);
     } finally {
-      db.close();
+      release(db);
     }
   }
   const digestKey = (account: string, digest: string) => {

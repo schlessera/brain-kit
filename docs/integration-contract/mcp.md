@@ -2930,11 +2930,13 @@ inverse recorded before the fence stays as it was, for the purge.
   draft's `draft_id`. A record still prepared is kept `unknown` with every
   message Google confirmed the modify changed, the last one included when
   its own record failed too (#5592), or the draft's id as
-  `result: { id, verified: false }`. When the read-back itself fails after a
+  `result: { id, verified: false }`, and so is a draft's record confirmed
+  with another result, so its undo is never offered under a fingerprint this
+  write did not leave (#5604). When the read-back itself fails after a
   confirmation that did commit, a modify's record is marked `unknown` and
   keeps the undo it was confirmed with, and a draft's stays confirmed with
-  its fingerprint, since that mark changes only a draft record that is not
-  confirmed (#5604). An inverse
+  its fingerprint, since that mark keeps a draft record confirmed with this
+  write's own result (#5604). An inverse
   expires seven days after its write, and host start and, since #5128, every
   hour of a running host prune expired ones, each with its snapshot,
   except an `unknown` one (a modify whose outcome is unknown or that stopped
@@ -3120,9 +3122,11 @@ exists; inputs and results follow Google's public reference.
   token refresh that fails, the turn ending) reserves nothing. Once Google
   answers that it sent, the digest is recorded as sent
   (`outcome_unknown/digest_confirmation_failed` when it cannot be, which still
-  never sends it again). When the transport proves Google ran nothing (the
-  request never left, or Google asked to confirm and the host declined or its
-  answer never left), the reservation is released with the cause
+  never sends it again; a record that committed before the ledger failed to
+  close stands, and the failure goes to the host log, #5604). When the
+  transport proves Google ran nothing (the request never left, or Google
+  asked to confirm and the host declined or its answer never left), the
+  reservation is released with the cause
   `mcp/not_dispatched`, the only cause that releases one, and the call
   answers that failure (a cancellation as `policy_denied/cancelled`); if the
   release cannot be recorded, the call answers

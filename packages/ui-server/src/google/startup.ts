@@ -27,6 +27,10 @@ function settledCounts(writes: number, undos: number): string | null {
  * which keeps it (#5577). Another host sharing the database keeps its rows:
  * the cleanup and the settlement take only the rows whose host's lease has
  * lapsed or is absent (`leaseLapsed`, `packages/ui-server/src/google/host-lease.ts`).
+ * Once the lease is held, and never before, `clearOldReads` removes the read
+ * grants and the read answers still waiting to be chosen that a stopped host
+ * left (#5604 item 29). Nothing reads or shows them, so its failure restricts
+ * nothing: it is logged, and a retry of the start runs it again.
  * The host log gets one line with the count settled, when there is one,
  * naming interrupted writes and interrupted undos apart (#5599 item 48), and
  * one line with the id of each write, or undo, whose record was unreadable,
@@ -53,7 +57,12 @@ export async function initializeGoogleWrites(
   state: ReturnType<typeof createGoogleStateWrites>,
   report: (message: string) => void,
   clearOldAllowances: () => Promise<void> = async () => {},
-  options: { every?: Every; now?: () => number; lease?: GoogleHostLease } = {},
+  options: {
+    every?: Every;
+    now?: () => number;
+    lease?: GoogleHostLease;
+    clearOldReads?: () => Promise<void>;
+  } = {},
 ) {
   const now = options.now ?? Date.now;
   const lease = options.lease;
@@ -81,6 +90,14 @@ export async function initializeGoogleWrites(
         await lease.acquire(now());
         leased = true;
       }
+      if (options.clearOldReads)
+        await options
+          .clearOldReads()
+          .catch((cause: unknown) =>
+            tell(
+              `Google reads: the read grants and pending read answers of stopped hosts could not be removed (${String(cause)}); they stay unusable and unshown.`,
+            ),
+          );
       await clearOldAllowances();
       await state.clearSendLocksAtHostStart(now());
       const { settled, settledUndos, unreadable, unreadableUndos } =

@@ -143,6 +143,11 @@ export function setup(db: Database) {
     return row ? (claimOf(row.inverse_json)?.call_id ?? null) : null;
   };
   return {
+    /**
+     * Takes the draft's send lock for this card, or answers `draft_locked` when another card holds it. An expired
+     * lock is replaced, and so is another host's once that host's lease lapsed, or it never had one (#5604 item 31):
+     * a running host's lock holds the draft against every host's cards.
+     */
     acquireSendLock: (input: GoogleSendLock): "acquired" | "draft_locked" =>
       db
         .transaction(() => {
@@ -152,10 +157,11 @@ export function setup(db: Database) {
           const now = Date.now();
           if (lock.expiresAt <= now) throw new Error("Google send lock already expired");
           db.query(`DELETE FROM google_send_locks WHERE brain_id=? AND account=? AND draft_id=?
-        AND (host_epoch<>? OR expires_at<=?)`).run(
+        AND (expires_at<=? OR (host_epoch<>? AND ${leaseLapsed("host_epoch")}))`).run(
             lock.brainId,
             lock.account,
             lock.draftId,
+            now,
             lock.hostEpoch,
             now,
           );
@@ -621,16 +627,43 @@ export function setup(db: Database) {
      * A draft write Google answered with an id whose draft could not be verified
      * (#4213), or one Google confirmed whose confirmation here failed (#5577):
      * unknown, so never executable, with that id kept as its known target.
-     * Downgrade only, like `markInverseUnknown`.
+     * Downgrade only, like `markInverseUnknown`. A confirmed record stays only
+     * when it keeps this write's own result (`own`, a draft's id and
+     * fingerprint): one whose confirmation committed another result before its
+     * reply was lost leaves `confirmed` too, as a prepared one does, so its undo
+     * is never offered under a fingerprint this write did not leave (#5604
+     * item 35). Without `own`, no confirmed record is this write's.
      */
-    markInverseUnverified: (sessionId: string, inverseId: string, draftId: string): void =>
+    markInverseUnverified: (
+      sessionId: string,
+      inverseId: string,
+      draftId: string,
+      rawOwn?: GoogleInverseResult,
+    ): void =>
       db
         .transaction(() => {
           id.parse(sessionId);
           id.parse(inverseId);
           const target = z.string().regex(GMAIL_DRAFT_ID_PATTERN).parse(draftId);
+          const own = rawOwn === undefined ? null : inverseResultSchema.parse(rawOwn);
+          const row = db
+            .query(
+              "SELECT state,json_extract(inverse_json,'$.result') AS result FROM google_inverses WHERE session_id=? AND inverse_id=? AND operation='gmail.draft.save'",
+            )
+            .get(sessionId, inverseId) as { state: string; result: string | null } | null;
+          if (!row) return;
+          if (row.state === "confirmed") {
+            const stored = row.result === null ? null : storedRecord(row.result);
+            if (
+              own !== null &&
+              stored !== null &&
+              stored.id === own.id &&
+              stored.fingerprint === own.fingerprint
+            )
+              return;
+          }
           db.query(`UPDATE google_inverses SET state='unknown', inverse_json=json_set(inverse_json,'$.result',json(?))
-        WHERE session_id=? AND inverse_id=? AND operation='gmail.draft.save' AND state<>'confirmed'`).run(
+        WHERE session_id=? AND inverse_id=? AND operation='gmail.draft.save'`).run(
             JSON.stringify({ id: target, verified: false }),
             sessionId,
             inverseId,
@@ -812,8 +845,12 @@ export function createGoogleStateWrites(db: Database, writer?: SqliteWriter, hos
       confirmed?: readonly string[],
       partial?: Record<string, unknown>,
     ) => call("markInverseUnknown", sessionId, inverseId, confirmed, partial),
-    markInverseUnverified: (sessionId: string, inverseId: string, draftId: string) =>
-      call("markInverseUnverified", sessionId, inverseId, draftId),
+    markInverseUnverified: (
+      sessionId: string,
+      inverseId: string,
+      draftId: string,
+      own?: GoogleInverseResult,
+    ) => call("markInverseUnverified", sessionId, inverseId, draftId, own),
     pruneExpiredInverses: (now: number) => call("pruneExpiredInverses", now),
     claimInverseUndo: (sessionId: string, inverseId: string, callId: string) =>
       call("claimInverseUndo", sessionId, inverseId, callId, host),
@@ -830,7 +867,11 @@ export function createGoogleStateWrites(db: Database, writer?: SqliteWriter, hos
   };
 }
 
-/** Only a current, live card owns a draft; old epochs never confer authority. */
+/**
+ * Only a current, live card owns a draft: whether a send card holds the draft against a draft write of the host
+ * `hostEpoch`, by a live lock of this host's or of another host whose lease is live at `now` (#5604 item 31). A
+ * stopped host's lock confers nothing; the next host start deletes it.
+ */
 export function isDraftSendLocked(
   db: Database,
   brainId: string,
@@ -841,7 +882,8 @@ export function isDraftSendLocked(
 ): boolean {
   return !!db
     .query(
-      `SELECT 1 FROM google_send_locks WHERE brain_id=? AND account=? AND draft_id=? AND host_epoch=? AND expires_at>?`,
+      `SELECT 1 FROM google_send_locks WHERE brain_id=? AND account=? AND draft_id=? AND expires_at>?
+        AND (host_epoch=? OR NOT ${leaseLapsed("host_epoch")})`,
     )
-    .get(brainId, account, draftId, hostEpoch, now);
+    .get(brainId, account, draftId, now, hostEpoch, now);
 }

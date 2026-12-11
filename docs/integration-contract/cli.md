@@ -1896,9 +1896,12 @@ confirmation of a whole change fails and its row is still `prepared` in the
 ledger, the row is kept `unknown`, never executable, with every message Google
 confirmed the modify changed, the last one included when its own record
 failed too (#5592), or the draft's id as `result: { id, verified: false }`. A
-settlement that commits and then fails only as the ledger closes is read back
-as the host reads its own (#5604): a confirmation read back confirmed with
-the write's own result (a draft's id and fingerprint, none for a modify)
+ledger operation whose work committed keeps its own outcome when the ledger
+then fails to close: the failure is told on stderr and the write answers as
+the commit left it (#5604). A settlement whose own failure may still have
+committed is read back as the host reads its own (#5604): a confirmation
+read back confirmed with the write's own result (a draft's id and
+fingerprint, none for a modify)
 answers the write's success, and a stopped write's settlement read back as it
 was set answers the write's own refusal. Every other confirmation answers
 `recording_unavailable` as above, and a stopped write adds that its record
