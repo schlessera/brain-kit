@@ -15,6 +15,7 @@ import {
   type GooglePolicyField,
 } from "@schlessera/brain-ui-kit";
 import type {
+  GoogleEndpointRead,
   GooglePolicyProposalRead,
   GoogleSettingsAccountRead,
   GoogleSettingsRead,
@@ -76,7 +77,67 @@ function rowValue(account: GoogleSettingsAccountRead): string {
   if (account.revocation) return "Restricted";
   if (account.state === "available") return "Connected";
   if (account.reason === "token_missing") return "Not connected";
+  if (account.reason === "disconnected") return "Disconnected";
   return "Unavailable";
+}
+
+/** An endpoint's service as the kit's endpoint list names it. */
+const SERVICE_WORDS: Record<GoogleEndpointRead["service"], string> = {
+  gmail: "Gmail",
+  calendar: "Calendar",
+};
+/** What an endpoint does now, after "Gmail", in the kit's endpoint words. */
+const NOW_WORDS: Record<GoogleEndpointRead["state"], string> = {
+  answered: "answers now",
+  not_answered: "doesn't answer now",
+  refused: "refuses Brain's request now",
+  unchecked: "isn't checked now",
+};
+
+/** An answered endpoint whose catalog lacks a tool Brain uses. An absent list (an older host) lacks none. */
+const lacksTools = (endpoint: GoogleEndpointRead) =>
+  endpoint.state === "answered" && (endpoint.missingTools?.length ?? 0) > 0;
+
+/**
+ * Check again's announcement (#5599 item 45): what the check found against
+ * the endpoints shown when it was pressed, in one sentence. Tools an answered
+ * endpoint no longer offers come first, counted rather than named (the
+ * endpoint's line names them): that endpoint and how many, or how many
+ * endpoints lack one. Otherwise it counts every change the list shows, by
+ * URL: an endpoint whose state changed, one shown now and not before or
+ * before and not now, and an answered endpoint that lacked tools and offers
+ * them all now. Nothing changed only when there is none; else the one change,
+ * or how many endpoints changed.
+ */
+function checkWords(
+  before: readonly GoogleEndpointRead[],
+  after: readonly GoogleEndpointRead[],
+): string {
+  const lacking = after.filter(lacksTools);
+  if (lacking.length === 1) {
+    const { service, missingTools } = lacking[0]!;
+    const count = missingTools?.length ?? 0;
+    return `Checked Google's endpoints: ${SERVICE_WORDS[service] ?? service} doesn't offer ${count === 1 ? "a tool" : `${count} tools`} Brain uses.`;
+  }
+  if (lacking.length > 1)
+    return `Checked Google's endpoints: ${lacking.length} of them don't offer every tool Brain uses.`;
+  const was = new Map(before.map((endpoint) => [endpoint.url, endpoint]));
+  const shown = new Set(after.map((endpoint) => endpoint.url));
+  const name = (endpoint: GoogleEndpointRead) =>
+    SERVICE_WORDS[endpoint.service] ?? endpoint.service;
+  // What each changed endpoint does now, after its name. None lacks a tool now (above).
+  const changes: string[] = [];
+  for (const endpoint of after) {
+    const old = was.get(endpoint.url);
+    if (!old || old.state !== endpoint.state)
+      changes.push(`${name(endpoint)} ${NOW_WORDS[endpoint.state]}`);
+    else if (lacksTools(old)) changes.push(`${name(endpoint)} offers every tool Brain uses now`);
+  }
+  for (const endpoint of before)
+    if (!shown.has(endpoint.url)) changes.push(`${name(endpoint)} ${NOW_WORDS.unchecked}`);
+  if (changes.length === 0) return "Checked Google's endpoints: nothing changed.";
+  if (changes.length === 1) return `Checked Google's endpoints: ${changes[0]}.`;
+  return `Checked Google's endpoints: ${changes.length} of them changed.`;
 }
 
 /**
@@ -93,7 +154,15 @@ function rowValue(account: GoogleSettingsAccountRead): string {
  *   check runs that this screen did not ask for, the section reads the
  *   status again on a bounded backoff (`checkingPollDelay`), only while it
  *   is mounted, until the check has settled; then Check again comes back
- *   (#5599 item 26). Check again itself holds until its request settles.
+ *   (#5599 item 26). Check again itself holds until its request settles,
+ *   and its announcement says what it found against the endpoints shown when
+ *   it was pressed (`checkWords`): first how many tools an answered endpoint
+ *   no longer offers, or how many endpoints lack one; else nothing changed,
+ *   the one change, or how many endpoints changed. A change is an endpoint
+ *   whose state changed, one shown now and not before or before and not now,
+ *   or one that offers again every tool it lacked (#5599 item 45). The same
+ *   words twice in a row still change the live region, so they are said
+ *   again.
  * - **Training confirmations** of an account other than the policy's are
  *   marked as such and stay withdrawable (#5599 item 20).
  * - **Policy.** Nothing writes policy here. Each control's complete new value
@@ -302,6 +371,8 @@ export function GoogleSection({
   function checkEndpoints(): Promise<void> {
     if (checking) return Promise.resolve();
     const token = generation.current;
+    // What the owner saw when pressing: the announcement says what changed since.
+    const shown = read?.endpoints ?? [];
     setChecking(true);
     return api
       .checkEndpoints()
@@ -309,7 +380,7 @@ export function GoogleSection({
         if (!current(token)) return;
         setClock(Date.now());
         setRead((was) => was && { ...was, endpoints, checking: false });
-        announce("Checked Google's endpoints.");
+        announce(checkWords(shown, endpoints));
       })
       .catch((err: unknown) => {
         if (!current(token)) return;

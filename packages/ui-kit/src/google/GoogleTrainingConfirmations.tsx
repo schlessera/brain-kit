@@ -80,7 +80,9 @@ import {
  * `/` that ends `://`, a port's `:`) before they wrap inside a part, so at
  * 320px, where Withdrawing… is wider than Withdraw, the address still breaks
  * between its parts (#5599 item 38). The Withdraw button keeps the kit's
- * content-sized rule, as every Google list's running label does.
+ * content-sized rule, as every Google list's running label does. The voice
+ * explainer and the voice question break the account the same way (#5599
+ * item 43).
  *
  * Presentational only: the host lists, withdraws, records and formats every
  * time.
@@ -463,7 +465,7 @@ function VoiceGive({
       </span>
       <p style={{ ...EXPLAINER, margin: 0, overflowWrap: "anywhere" }}>
         Voice can't ask, so a voice provider gets no Gmail results until you confirm it here for{" "}
-        {account}.
+        <span data-google-voice-account="">{atSeparators(account)}</span>.
       </p>
       <Surface pad={0}>
         <ul className="bk-google-list" role="list" aria-labelledby={`${id}-title`}>
@@ -590,7 +592,9 @@ function VoiceQuestion({
         <dt style={CAPS}>Through</dt>
         <dd style={{ ...fact, fontFamily: font.body }}>Voice</dd>
         <dt style={CAPS}>Google account</dt>
-        <dd style={fact}>{account}</dd>
+        <dd style={fact} data-google-voice-account="">
+          {atSeparators(account)}
+        </dd>
       </dl>
       <div
         role="note"
