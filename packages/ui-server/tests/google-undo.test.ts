@@ -2412,6 +2412,15 @@ test("a draft update's undo whose send lock cannot be read at its dispatch refus
     undoUntouched(f, draftId, inverseId, writes),
     "UNDO_UNREADABLE_LOCK_NOTHING_WRITTEN",
   ).toEqual(UNDO_UNTOUCHED);
+  // The refusal is this undo's alone (#5604 item 73): once the store reads again, the undo offered again runs.
+  f.db.exec("ALTER TABLE google_send_locks_away RENAME TO google_send_locks");
+  expect(await f.run(inverseId), "UNDO_UNREADABLE_LOCK_RECOVERS_ON_RETRY").toMatchObject({
+    ok: true,
+    restored: [draftId],
+  });
+  expect(f.mailbox.drafts.get(draftId)!.plaintextBody, "UNDO_RETRY_RESTORED_THE_DRAFT").toBe(
+    "The ship is ready.",
+  );
 });
 
 test("a draft update's undo withholds its confirmation answer once another running host's send card took the draft after Google asked (#5604 item 63)", async () => {
@@ -2462,9 +2471,57 @@ test("a draft update's undo withholds its confirmation answer once another runni
   expect(inverses(f.db).at(-1)!.state, "UNDO_ANSWER_HELD_STAYS_OFFERED").toBe("confirmed");
 });
 
+test("a draft update's undo declines Google's confirmation once another running host's send card took the draft while its write was on its way, and sends no answer (#5604 item 73)", async () => {
+  let armed = false;
+  const f: Fixture = fixture(
+    "allow",
+    (policy) => policy,
+    (name) => {
+      // The undo's write passed its dispatch check and left; the other host takes the draft before Google asks.
+      if (armed && name === "update_draft") {
+        armed = false;
+        aeaea.take(draftId);
+      }
+    },
+  );
+  const { draftId, inverseId } = await updatedDraft(f);
+  const aeaea = await otherHost(f);
+  f.mailbox.script(`update_draft ${draftId}`, { result: prompt() });
+  const requests = f.fake.requests.length,
+    audits = f.audits.length;
+  armed = true;
+  expect(await f.run(inverseId), "UNDO_CONFIRMATION_HELD_BY_OTHER_HOST").toMatchObject({
+    ok: false,
+    error: UNDO_DRAFT_LOCKED,
+  });
+  expect(
+    sent(f, requests).filter(([, , answer]) => answer),
+    "UNDO_CONFIRMATION_HELD_NO_ANSWER_SENT",
+  ).toEqual([]);
+  // Declined as Google asked, never decided: the check that refuses is the confirmation's own, not the answer's.
+  expect(
+    f.audits.slice(audits).map((audit) => audit.confirmations),
+    "UNDO_CONFIRMATION_DECLINED_AS_ASKED",
+  ).toEqual([
+    [
+      {
+        tool: "update_draft",
+        choices: ["ALLOW_ONCE", "ALLOW_TOOL_ALWAYS", "DENY_ONCE"],
+        answeredBy: "none",
+        choice: null,
+        reason: "draft_locked",
+      },
+    ],
+  ]);
+  expect(
+    [f.mailbox.drafts.get(draftId)!.plaintextBody, inverses(f.db).at(-1)!.state],
+    "UNDO_CONFIRMATION_HELD_STAYS_OFFERED",
+  ).toEqual(["The ship sails at dawn.", "confirmed"]);
+});
+
 test("a draft create's undo under another card's send lock still refuses draft_cannot_be_deleted before any read: it has no dispatch to hold (#5604 item 63)", async () => {
   const f = fixture();
-  const { draftId, createInverse } = await updatedDraft(f);
+  const { draftId, inverseId, createInverse } = await updatedDraft(f);
   const aeaea = await otherHost(f);
   aeaea.take(draftId);
   const before = f.fake.requests.length;
@@ -2473,6 +2530,11 @@ test("a draft create's undo under another card's send lock still refuses draft_c
     error: { reason: "draft_cannot_be_deleted" },
   });
   expect(f.fake.requests.length, "UNDO_DRAFT_CREATE_UNDER_LOCK_SENDS_NOTHING").toBe(before);
+  // The same lock holds the draft update's undo (#5604 item 73): the create's refusal is its own, not a missing lock check.
+  expect(await f.run(inverseId), "UNDO_DRAFT_UPDATE_UNDER_THE_SAME_LOCK").toMatchObject({
+    ok: false,
+    error: UNDO_DRAFT_LOCKED,
+  });
 });
 
 /**
