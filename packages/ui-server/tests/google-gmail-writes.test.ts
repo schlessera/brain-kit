@@ -3223,6 +3223,7 @@ test("host routing that turns away while Google's read approval is open sends no
       choice: null,
       reason: "recipient_restricted",
       withheld: true,
+      toolUseId: f.readCards()[0]!.toolUseId,
     },
   ]);
 });
@@ -3728,6 +3729,7 @@ test("host routing that turns away while the owner's session grant for a pre-rea
       choice: null,
       reason: "recipient_restricted",
       withheld: true,
+      toolUseId: f.readCards()[0]!.toolUseId,
     },
   ]);
   expect(
@@ -3837,6 +3839,7 @@ test("host write's answer the owner chose on a pre-read's card whose request was
       choice: null,
       reason: "recipient_restricted",
       withheld: true,
+      toolUseId: f.readCards()[0]!.toolUseId,
     },
   ]);
   expect(f.answered, "CARD_WITHHELD_NO_ITEM").toEqual([]);
@@ -4972,6 +4975,13 @@ for (const fenced of [false, true])
                 choice: null,
                 reason: "admission_closed",
                 withheld: true,
+                toolUseId: f
+                  .readCards()
+                  .find(
+                    (card) =>
+                      (card.input as { arguments?: { threadId?: string } }).arguments?.threadId ===
+                      LOOM,
+                  )!.toolUseId,
               }
             : entry,
         ),

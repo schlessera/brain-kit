@@ -561,6 +561,8 @@ export const GOVERNANCE_EVENT_SCHEMAS = {
             reason: z.string().max(64).nullable(),
             // The chosen answer never left (#5576): `choice` is null and `reason` says why.
             withheld: z.literal(true).optional(),
+            // Additive (#5604 item 67): the card a withheld card answer marked, by its `toolUseId`.
+            toolUseId: z.string().min(1).max(200).optional(),
           }),
         )
         .max(128)

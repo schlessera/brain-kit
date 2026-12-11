@@ -993,6 +993,21 @@ describe("a Google read card's resolution marked withheld (#5604 item 9)", () =>
       "RESOLUTION_MARK_PAST_BOUND_DROPPED",
     ).toEqual({ ok: true, message: granted });
   });
+  test("a reason token is lowercase letters, digits and underscores only, at either side of its bound (#5604 item 68)", () => {
+    // 64 characters: every kind a token may hold.
+    const token = `ithaca_loom_${"0123456789".repeat(5)}_a`;
+    expect(token.length, "the token sits at its bound").toBe(64);
+    expect(
+      parse({ ...granted, withheld: { reason: token } }) as unknown,
+      "RESOLUTION_MARK_MIXED_AT_BOUND_KEPT",
+    ).toEqual({ ok: true, message: { ...granted, withheld: { reason: token } } });
+    // The same shapes with one capital letter, at 64 and at 65 characters, are not tokens.
+    for (const reason of [`I${token.slice(1)}`, `${token}X`, `${token.slice(0, 63)}Q`])
+      expect(
+        parse({ ...granted, withheld: { reason } }) as unknown,
+        `RESOLUTION_MARK_CAPITAL_DROPPED ${reason.length}`,
+      ).toEqual({ ok: true, message: granted });
+  });
   test("a mark that is not a reason token is dropped, never the resolution", () => {
     for (const withheld of [
       { reason: "Penelope's loom refused" },

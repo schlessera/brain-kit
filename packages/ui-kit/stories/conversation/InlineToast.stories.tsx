@@ -74,6 +74,23 @@ export const GoogleAnswerWithheld = meta.story({
     const verb = toast.querySelector<HTMLElement>("span")!;
     await expect(getComputedStyle(verb).color, "TOAST_WITHHELD_RED").toBe(red);
     await expect(overflowing(toast), "TOAST_WITHHELD_CONTAINED").toEqual([]);
+    // Vertically too (#5604 item 68): `overflowing` measures the horizontal axis only, so a line clipped from below
+    // while its text and width stay would pass it. Every element sits inside the toast's top and bottom edges, and
+    // neither the toast nor any of its elements hides content below its box.
+    const box = toast.getBoundingClientRect();
+    const clipped = [toast, ...toast.querySelectorAll<HTMLElement>("*")].flatMap((el) => {
+      const rect = el.getBoundingClientRect();
+      const name = `<${el.tagName.toLowerCase()}>${(el.textContent ?? "").trim().slice(0, 24)}`;
+      return [
+        ...(rect.height > 0 && (rect.top < box.top - 1 || rect.bottom > box.bottom + 1)
+          ? [`${name} escapes the toast's height`]
+          : []),
+        ...(el.scrollHeight > el.clientHeight + 1 && el.clientHeight > 0
+          ? [`${name} hides ${el.scrollHeight - el.clientHeight}px below its box`]
+          : []),
+      ];
+    });
+    await expect(clipped, "TOAST_WITHHELD_CONTAINED_VERTICALLY").toEqual([]);
     if (widthOf(parameters) === "narrow")
       await expect(window.innerWidth, "TOAST_WITHHELD_AT_320").toBe(320);
     else

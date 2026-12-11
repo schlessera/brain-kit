@@ -1846,8 +1846,18 @@ sends every chat's, so a tab whose socket was down when the mark went out
 still marks the card it kept. A tab that reloads draws no settled read card,
 so the replayed frame has nothing to mark there. A replayed mark changes no
 chat's run state. Only a marked `granted` outcome is replayed, from the
-settled outcomes the host retains: one evicted from them, or lost with a host
-restart, is not.
+settled outcomes the host retains. Since #5604 item 67 `session_resume` also
+replays the marks the chat's `google_call` audit lines record: a withheld card
+answer's entry names the card it marked (`toolUseId`,
+[mcp.md](mcp.md#host-gmail-tools-additive-0460-4207)), so a mark evicted from the retained outcomes, or lost
+with a host restart, still reaches a card a tab kept open when it resumes the
+chat. Each card is replayed once, the retained outcome first; one only the
+audit holds carries `toolUseId`, `outcome` `granted`, `sessionId`, the
+`turnId` of the turn whose call recorded the line, and `withheld`, nothing
+more. Only the resumed chat's lines are read, at most its 512 newest that name
+a card; `client_hello` replays the retained outcomes only. A line recorded
+before #5604 item 67 names no card and replays nothing. A line that cannot be
+read is skipped and logged once per resume, and the resume goes on.
 
 <a id="pending-approval-re-announcement-additive-5599"></a>
 
