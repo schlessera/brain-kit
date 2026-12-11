@@ -2591,3 +2591,43 @@ test("an undo settlement that keeps failing for another reason is retried on a b
     clock.restore();
   }
 });
+
+test("closing the host cancels an undo settlement retry the engine had pending: nothing runs after the close, on a controlled clock (#5599 item 57)", async () => {
+  let failingOn: string | null = null;
+  // When each settlement of the failing inverse ran, on the logical clock.
+  const attempts: number[] = [];
+  let clock: ReturnType<typeof retryClock> | undefined;
+  const f = fixture("allow", undefined, undefined, (state) => ({
+    ...state,
+    settleInverseUndo: async (...args: Parameters<State["settleInverseUndo"]>) => {
+      if (args[1] !== failingOn) return state.settleInverseUndo(...args);
+      attempts.push(clock!.now);
+      clock!.arm();
+      throw new Error("database is locked");
+    },
+  }));
+  const inverseId = await archive(f, [LOOM]);
+  failingOn = inverseId;
+  clock = retryClock();
+  try {
+    expect((await f.run(inverseId)).ok, "UNDO_CLOSE_RETRY_SETUP").toBe(false);
+    // The settlement and its first unknown marking failed; the marking's retry waits its second.
+    expect([attempts, clock.next()?.delay], "PROBE_UNDO_RETRY_PENDING_BEFORE_CLOSE").toEqual([
+      [0, 0],
+      1_000,
+    ]);
+    f.host.close?.();
+    // What a retry the close left behind would do: run at its due time.
+    const left = clock.next();
+    if (left) {
+      clock.fire(left);
+      await until(() => attempts.length > 2, "the retry the close left", 2_000).catch(() => {});
+    }
+    expect([left === undefined, attempts], "UNDO_CLOSE_CANCELS_PENDING_RETRY").toEqual([
+      true,
+      [0, 0],
+    ]);
+  } finally {
+    clock.restore();
+  }
+});

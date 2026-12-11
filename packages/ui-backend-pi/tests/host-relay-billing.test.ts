@@ -414,6 +414,7 @@ test("the web model's relay logs a refusal answered with its audit line unsettle
   agentFiles({ auth: storedLogin });
   const logs: { level: string; message: string; attrs: unknown }[] = [];
   const refusals = piRelayRefusals((level, message, attrs) => logs.push({ level, message, attrs }));
+  const named: (string | undefined)[] = [];
   const route = unsettledRefusalEgress();
   const socket = join((route as unknown as { dir: string }).dir, "inference.sock");
   const lent = await piWebModelAccess({
@@ -423,7 +424,10 @@ test("the web model's relay logs a refusal answered with its audit line unsettle
     brainPath: brain,
     primary: { origin: upstream.url.origin, billing: "subscription" },
     environment: {},
-    observe: refusals.unsettled,
+    observe: (event) => {
+      if (event.outcome === "refused") named.push(event.refusal);
+      refusals.unsettled(event);
+    },
   }).open(route as never, undefined);
   try {
     expect(await sendVia(socket, lent.grant.basePath), "PI_WEB_MODEL_UNSETTLED_REFUSED").toBe(403);
@@ -439,6 +443,9 @@ test("the web model's relay logs a refusal answered with its audit line unsettle
     // A second refusal for the same cause in the same turn is not logged again.
     expect(await sendVia(socket, lent.grant.basePath)).toBe(403);
     expect(logs.length, "PI_WEB_MODEL_UNSETTLED_ONCE_PER_TURN").toBe(1);
+    // #5612 item 79: each of the lent relay's refusals is named apart.
+    expect(named.length).toBe(2);
+    expect(new Set(named).size, "PI_WEB_MODEL_REFUSALS_NAMED_APART").toBe(2);
     // The web search's refusal is not the turn's own: it names no cause of the turn's failure.
     expect(
       refusals.refusal(RELAY_WORDS),
@@ -455,13 +462,19 @@ test("the turn's lent web model logs its relay's unsettled refusals through the 
   const { relay } = await prepareWithDir();
   const logs: { level: string; message: string }[] = [];
   const refusals = piRelayRefusals((level, message) => logs.push({ level, message }));
+  const named: (string | undefined)[] = [];
   const turnModel = (hostInference: PiHostInference | undefined) =>
     piTurnWebModel({
       hostInference,
       relayedModel: { provider: "anthropic", id: MODEL },
       agentDir,
       brainPath: brain,
-      relayRefusals: refusals,
+      relayRefusals: {
+        unsettled: (event) => {
+          if (event.outcome === "refused") named.push(event.refusal);
+          refusals.unsettled(event);
+        },
+      },
       environment: () => ({}),
     });
   expect(turnModel(undefined), "PI_TURN_WEB_MODEL_NEEDS_THE_TURN_RELAY").toBeUndefined();
@@ -470,9 +483,12 @@ test("the turn's lent web model logs its relay's unsettled refusals through the 
   const lent = await turnModel(relay)!.open(route as never, undefined);
   try {
     expect(await sendVia(socket, lent.grant.basePath), "PI_TURN_WEB_MODEL_REFUSED").toBe(403);
+    expect(await sendVia(socket, lent.grant.basePath)).toBe(403);
   } finally {
     lent.stop();
   }
+  // #5612 item 79: each refusal is named apart.
+  expect(new Set(named).size, "PI_TURN_WEB_MODEL_REFUSALS_NAMED_APART").toBe(2);
   expect(logs, "PI_TURN_WEB_MODEL_UNSETTLED_WARNS").toEqual([
     {
       level: "warn",

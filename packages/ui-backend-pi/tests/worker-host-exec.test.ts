@@ -8,6 +8,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { join } from "node:path";
 import * as worker from "@schlessera/brain-host-runtime/internal";
 import * as autonomous from "../src/autonomous-envelope.js";
+import * as workerLaunch from "../src/worker-launch.js";
 import { openPiWorkerSession } from "../src/worker-session.js";
 import { createFixtureWorkerStartupView } from "../../host-runtime/tests/helpers/worker-startup-view-fixture.js";
 
@@ -252,3 +253,72 @@ for (const [name, configure, message] of refusals)
       }
     });
   }
+
+// #5612 item 76: a restricted turn's relay keeps the same refusal evidence as a relayed turn's, so its refusals bind the
+// turn's failures by identity and the requests it sends retire the identities they carry.
+test("Pi restricted admission gives its envelope relay the turn's refusal evidence", async () => {
+  const fixture = layout();
+  const restoreEnv = saveEnv(["ANTHROPIC_API_KEY", "PI_CODING_AGENT_DIR"]);
+  process.env.PI_CODING_AGENT_DIR = join(fixture.root, "pi-agent");
+  process.env.ANTHROPIC_API_KEY = "sk-odysseus-offline";
+  const probe = spyOn(worker.workerHostBoundary, "probe").mockReturnValue({ ok: true });
+  const envelope = spyOn(autonomous, "piAutonomousEnvelope");
+  // The turn's context as the session hands it to its launch: what its failures are read against.
+  let launched: { turnContext: { relayRefusal?: (text: string) => unknown } } | undefined;
+  const launch = spyOn(workerLaunch, "launchPiWorker").mockImplementation(async (options) => {
+    launched = options as unknown as typeof launched;
+    throw new Error("worker launched");
+  });
+  try {
+    await expect(
+      openPiWorkerSession(
+        { brainPath: fixture.brain, model: "anthropic/claude-sonnet-4-6" },
+        join(fixture.root, "sessions"),
+        {
+          workerSandbox: {
+            brain: fixture.brain,
+            profile: "restricted",
+            restricted: true,
+            areas: [],
+            scratchAliasesRemoved: [],
+          },
+          workerStartupView: createFixtureWorkerStartupView(fixture.brain),
+          ...restrictedTurn,
+          caps,
+        },
+      ),
+    ).rejects.toThrow("worker launched");
+    expect(envelope, "RESTRICTED_ENVELOPE_STARTED").toHaveBeenCalledTimes(1);
+    const evidence = envelope.mock.calls[0]![3] as
+      | {
+          observe(event: worker.InferenceRelayEvent): void;
+          forwarding(sent: worker.InferenceRelayForwarding): void;
+          refusal(text: string): unknown;
+        }
+      | undefined;
+    expect(
+      typeof evidence?.observe === "function" && typeof evidence.forwarding === "function",
+      "RESTRICTED_RELAY_GETS_THE_TURNS_EVIDENCE",
+    ).toBe(true);
+    const name = `brain-refusal-${"7e".repeat(16)}`;
+    evidence!.observe({
+      method: "GET",
+      path: "/v1/messages",
+      outcome: "refused",
+      status: 405,
+      reason: "Only inference requests are relayed",
+      refusal: name,
+    });
+    // The turn reads its failures against that same evidence.
+    expect(
+      launched?.turnContext.relayRefusal?.(`405 Only inference requests are relayed (${name})`),
+      "RESTRICTED_TURN_BINDS_ITS_RELAYS_REFUSAL",
+    ).toEqual({ reason: undefined, status: 405 });
+  } finally {
+    probe.mockRestore();
+    envelope.mockRestore();
+    launch.mockRestore();
+    restoreEnv();
+    rmSync(fixture.root, { recursive: true, force: true });
+  }
+});

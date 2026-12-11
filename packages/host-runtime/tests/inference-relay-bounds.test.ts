@@ -144,6 +144,14 @@ test("more concurrent inference requests than the cap are refused as busy, and a
     expect(events.filter((event) => event.outcome === "refused")).toMatchObject([
       { status: 503, denialReason: "relay_busy" },
     ]);
+    // #5612 item 79: a second request over the cap is refused under a name of its own.
+    const again = await send(relay.socketPath);
+    expect(again.status).toBe(503);
+    const named = events
+      .filter((event) => event.outcome === "refused")
+      .map((event) => event.refusal);
+    expect(new Set(named).size, "BUSY_REFUSALS_NAMED_APART").toBe(2);
+    expect(JSON.parse(again.body).error.message).toBe(`Inference relay busy (${named[1]})`);
     release();
     for (const answer of await Promise.all(inflight)) expect(answer.status).toBe(200);
     expect((await send(relay.socketPath)).status, "FINISHED_STREAMS_FREE_THEIR_PLACES").toBe(200);

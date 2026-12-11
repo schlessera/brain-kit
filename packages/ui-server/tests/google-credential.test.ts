@@ -1445,12 +1445,12 @@ describe("google availability probe", () => {
     );
     const d = createUiDb(":memory:");
     cleanups.push(() => d.close());
+    // The record's own WARNs, asserted below: a reporter that throws would be caught by the record.
+    const recordWarnings: string[] = [];
     const record = createGoogleAvailabilityRecord({
       db: d,
       record: (input) => Promise.resolve(recordGovernanceEvent(d, input)),
-      report: (body) => {
-        throw new Error(`unexpected WARN: ${body}`);
-      },
+      report: (body) => recordWarnings.push(body),
     });
     cleanups.push(() => record.close());
     const told: unknown[] = [];
@@ -1473,16 +1473,17 @@ describe("google availability probe", () => {
     // Google refuses the refresh as revoked; the refresh's own line logs it.
     answer!(refused("invalid_grant")());
     expect(await invalid, "REFRESH_REFUSED_AS_REVOKED").toBe(true);
-    expect(
-      reports
-        .filter((line) => line.report.reason === "revoked")
-        .map((line) => line.report.severity),
-      "REFRESH_REVOCATION_LOGGED",
-    ).toEqual(["WARN"]);
     // The home is repaired: Google stays closed, now because the grant was revoked.
     chmodSync(f.home, 0o700);
     expect(reasonOf(await google.status()), "REVOKED_ONCE_THE_HOME_IS_REPAIRED").toBe("revoked");
     expect(reasonOf(await google.status()), "STILL_REVOKED").toBe("revoked");
+    // Read after the repair: the status that reports the revocation does not log it a second time.
+    expect(
+      reports
+        .filter((line) => line.report.reason === "revoked")
+        .map((line) => line.report.severity),
+      "REFRESH_REVOCATION_LOGGED_ONCE_PAST_THE_REPAIR",
+    ).toEqual(["WARN"]);
     expect(told, "AVAILABILITY_HEARS_EACH_CHANGE_PAST_A_REFRESH_REVOCATION").toEqual([
       { state: "available", reason: null },
       { state: "unavailable", reason: "home_mode" },
@@ -1497,6 +1498,7 @@ describe("google availability probe", () => {
       { state: "unavailable", reason: "home_mode", previous: null },
       { state: "unavailable", reason: "revoked", previous: "home_mode" },
     ]);
+    expect(recordWarnings, "AVAILABILITY_RECORD_WARNS_NOTHING").toEqual([]);
   });
 
   test("google: a reconnect to another account clears the revocation, and the probe and the transport follow the new grant at once; a disconnect fails the next call", async () => {
@@ -4087,7 +4089,10 @@ describe("google masks under a separate worker identity", () => {
         booted: GoogleHomeCheck;
         before: Agent;
         rebuilt: Agent;
-      } & Record<"live" | "opened" | "closedAgain" | "reopened" | "ended", GoogleHomeCheck>;
+      } & Record<
+        "live" | "opened" | "closedAgain" | "reopened" | "replaced" | "ended",
+        GoogleHomeCheck
+      >;
     };
     expect(uid, "NAMESPACE_ROOT_IS_THE_SERVER").toBe(0);
     const { home } = seen;
@@ -4142,6 +4147,13 @@ describe("google masks under a separate worker identity", () => {
     expect(seen.reopened, "REOPENED_BARRIER_REFUSES_AGAIN").toMatchObject({
       ok: false,
       reason: "home_barrier_lapsed",
+    });
+    // Another directory in its place, closed as it was when the check passed again: the view still walks the
+    // node its launch read, not this one, so the check refuses (#5612 item 66, item 82).
+    expect(seen.replaced, "REPLACED_BARRIER_DIRECTORY_REFUSES_THE_CHECK").toEqual({
+      ok: false,
+      reason: "home_barrier_lapsed",
+      detail: expect.stringContaining("running worker"),
     });
     // Once that worker ends, no live view relies on the directory, and the check passes on the home's own mask.
     expect(seen.ended, "ENDED_VIEW_CLEARS_THE_REFUSAL").toEqual({ ok: true, path: home });

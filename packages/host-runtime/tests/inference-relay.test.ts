@@ -401,6 +401,18 @@ describe("what the relay tells its turn about each request", () => {
       "RELAY_REFUSAL_IDENTITY_FORMAT",
     ).toBe(true);
     expect(new Set(identities).size, "RELAY_REFUSAL_IDENTITIES_DISTINCT").toBe(2);
+    // #5612 item 79: 128 random bits each, so two differ in most of their digits; a counter differs in one or two.
+    const [a, b] = identities.map((identity) => identity!.slice(-32));
+    expect(
+      [...a!].filter((digit, at) => digit !== b![at]).length,
+      "RELAY_REFUSAL_IDENTITIES_UNPREDICTABLE",
+    ).toBeGreaterThanOrEqual(16);
+    // #5612 item 78: the answer's request identifier is its identity, which the installed Claude runtime reports with
+    // the failure even where it rewords the message.
+    expect(
+      [first.headers["request-id"], second.headers["request-id"]],
+      "RELAY_REFUSAL_REQUEST_ID_NAMES_ITS_IDENTITY",
+    ).toEqual(identities);
     expect(
       [JSON.parse(first.body), JSON.parse(second.body)],
       "RELAY_REFUSAL_MESSAGE_NAMES_ITS_IDENTITY",
@@ -429,7 +441,7 @@ describe("what the relay tells its turn about each request", () => {
   });
 
   /** An upstream whose answer streams one chunk after its headers, then holds until `then` says how it ends. */
-  function breakingUpstream() {
+  function breakingUpstream(status = 200) {
     let end!: (how: "error") => void;
     const ending = new Promise<"error">((resolve) => {
       end = resolve;
@@ -454,7 +466,7 @@ describe("what the relay tells its turn about each request", () => {
               cancelled();
             },
           }),
-          { headers: { "content-type": "text/event-stream" } },
+          { status, headers: { "content-type": "text/event-stream" } },
         );
       },
     });
@@ -512,8 +524,32 @@ describe("what the relay tells its turn about each request", () => {
     }
   });
 
+  // #5612 item 79: whatever status the answer's headers carried.
+  test("an answer with an error status whose stream fails after its headers is reported failed too", async () => {
+    const upstreamBreaks = breakingUpstream(500);
+    try {
+      const stream = await openStream(upstreamBreaks.relay.socketPath);
+      upstreamBreaks.end("error");
+      expect(await stream.ended, "the client saw the stream break off").toBe("aborted");
+      expect(upstreamBreaks.events, "RELAY_REPORTS_STREAM_FAILURE_AFTER_AN_ERROR_STATUS").toEqual([
+        { method: "POST", path: "/v1/messages", outcome: "forwarded", status: 500 },
+        {
+          method: "POST",
+          path: "/v1/messages",
+          outcome: "failed",
+          status: 500,
+          reason: "Inference response interrupted",
+        },
+      ]);
+    } finally {
+      upstreamBreaks.stop();
+    }
+  });
+
   test("a client that cancels its own stream reports no failure", async () => {
     const upstreamHolds = breakingUpstream();
+    // A stream that breaks upstream beside it is still reported (#5612 item 79): only the cancel reports nothing.
+    const upstreamBreaks = breakingUpstream();
     try {
       const stream = await openStream(upstreamHolds.relay.socketPath);
       stream.destroy();
@@ -523,9 +559,95 @@ describe("what the relay tells its turn about each request", () => {
       expect(upstreamHolds.events, "RELAY_CLIENT_CANCEL_NOT_FAILED").toEqual([
         { method: "POST", path: "/v1/messages", outcome: "forwarded", status: 200 },
       ]);
+      const broken = await openStream(upstreamBreaks.relay.socketPath);
+      upstreamBreaks.end("error");
+      expect(await broken.ended).toBe("aborted");
+      expect(
+        upstreamBreaks.events.map((event) => event.outcome),
+        "RELAY_CLIENT_CANCEL_CONTROL_FAILURE_REPORTED",
+      ).toEqual(["forwarded", "failed"]);
     } finally {
       upstreamHolds.end("error");
       upstreamHolds.stop();
+      upstreamBreaks.stop();
+    }
+  });
+
+  // #5612 item 77: a stream the relay ends itself (here its byte budget, met by the answer's second chunk) is the host's
+  // stop: its `failed` event names it as a refused request is named, with its cause, both host-only.
+  test("a stream the relay ends itself is reported failed with a refusal's identity and its cause", async () => {
+    let next!: () => void;
+    const held = new Promise<void>((resolve) => (next = resolve));
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req) {
+        await req.text();
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            async start(controller) {
+              controller.enqueue(new TextEncoder().encode("event: message_start\n\n"));
+              await held;
+              controller.enqueue(new TextEncoder().encode("event: content_block_start\n\n"));
+            },
+          }),
+          { headers: { "content-type": "text/event-stream" } },
+        );
+      },
+    });
+    let spent = false;
+    const operation = () => {
+      const controller = new AbortController();
+      let outcome: string | undefined;
+      const failure = () => (spent ? ({ ok: false, reason: "budget" } as const) : undefined);
+      return {
+        admit: async () => true,
+        prepare: () => ({ ok: true }),
+        charge: (count: number) => (spent && count > 0 ? failure()! : { ok: true }),
+        failure,
+        dispatch(send: () => void) {
+          send();
+          return { ok: true };
+        },
+        signal: controller.signal,
+        outcome: () => outcome,
+        reason: () => (spent ? "max_bytes_per_turn" : undefined),
+        refusal: () => undefined,
+        finish(value: string) {
+          outcome ??= value;
+        },
+        mark() {},
+        observeUsage() {},
+      };
+    };
+    const events: InferenceRelayEvent[] = [];
+    const started = startInferenceRelay({
+      upstream: `http://127.0.0.1:${server.port}`,
+      routes: ANTHROPIC_INFERENCE_ROUTES,
+      credentials: { "x-api-key": KEY },
+      egress: { inference: () => operation() as never },
+      observe: (event) => events.push(event),
+    });
+    relays.push(started);
+    try {
+      const stream = await openStream(started.socketPath);
+      spent = true;
+      next();
+      expect(await stream.ended, "the client saw the stream break off").toBe("aborted");
+      expect(events, "RELAY_NAMES_ITS_OWN_STOP").toEqual([
+        { method: "POST", path: "/v1/messages", outcome: "forwarded", status: 200 },
+        {
+          method: "POST",
+          path: "/v1/messages",
+          outcome: "failed",
+          status: 200,
+          reason: "Inference egress limit exceeded",
+          denialReason: "max_bytes_per_turn",
+          refusal: expect.stringMatching(/^brain-refusal-[0-9a-f]{32}$/),
+        },
+      ]);
+    } finally {
+      void server.stop(true);
     }
   });
 
@@ -880,6 +1002,129 @@ describe("InferenceRefusalEvidence", () => {
     expect(evidence.claim(text(identity(2))), "EVIDENCE_NEWER_KEPT").toEqual({
       reason: "relay_busy",
       status: 503,
+    });
+    // #5612 item 79: forgotten by order too, so an unnamed failure names only the refusals still held.
+    const ordered = new InferenceRefusalEvidence();
+    ordered.observe(refused(identity(1), "training_unconfirmed"));
+    for (let n = 2; n <= 257; n++) ordered.observe(refused(identity(n), "relay_busy", 503));
+    expect(ordered.claim(text()), "EVIDENCE_OLDEST_FORGOTTEN_BY_ORDER").toEqual({
+      reason: "relay_busy",
+      status: 503,
+    });
+  });
+
+  // #5612 item 78: the installed Claude runtime rewords a relay refusal where a host's managed `apiKeyHelper` failed,
+  // but reports the answer's `request-id`, the refusal's identity, as the failure's request identifier.
+  test("a failure the runtime reports with a refusal's identity as its request identifier is that refusal's, once", () => {
+    const evidence = new InferenceRefusalEvidence();
+    evidence.observe(refused(identity(1), "training_unconfirmed"));
+    evidence.observe(forwarded(500));
+    const reworded = "The runtime reworded this failure.";
+    expect(evidence.claim(reworded, identity(1)), "EVIDENCE_REQUEST_ID_NAMES_ITS_REFUSAL").toEqual({
+      reason: "training_unconfirmed",
+      status: 403,
+    });
+    expect(evidence.claim(reworded, identity(1)), "EVIDENCE_REQUEST_ID_SPENT").toBeUndefined();
+    evidence.observe(refused(identity(2), "training_unconfirmed"));
+    evidence.observe(refused(identity(3), "training_unconfirmed"));
+    expect(
+      evidence.claim(text(identity(2)), identity(3)),
+      "EVIDENCE_TEXT_AND_REQUEST_ID_NAMING_TWO",
+    ).toBeUndefined();
+    expect(
+      evidence.claim(text(identity(2)), identity(2)),
+      "EVIDENCE_TEXT_AND_REQUEST_ID_AGREE",
+    ).toEqual({ reason: "training_unconfirmed", status: 403 });
+  });
+});
+
+// #5612 item 77: a stream the relay ended itself reaches its runtime only as a broken connection, so it binds only a
+// failure the runtime reports as one, by order; a stream that failed upstream is the provider's.
+describe("InferenceRefusalEvidence and the relay's own stops", () => {
+  const identity = (n: number) => `brain-refusal-${n.toString(16).padStart(32, "0")}`;
+  const forwarded = (status: number): InferenceRelayEvent => ({
+    method: "POST",
+    path: "/v1/messages",
+    outcome: "forwarded",
+    status,
+  });
+  const stopped = (refusal: string, denialReason = "max_bytes_per_turn"): InferenceRelayEvent => ({
+    method: "POST",
+    path: "/v1/messages",
+    outcome: "failed",
+    status: 200,
+    reason: "Inference egress limit exceeded",
+    denialReason,
+    refusal,
+  });
+  const brokeUpstream: InferenceRelayEvent = {
+    method: "POST",
+    path: "/v1/messages",
+    outcome: "failed",
+    status: 200,
+    reason: "Inference response interrupted",
+  };
+  const refusedUnnamed: InferenceRelayEvent = {
+    method: "POST",
+    path: "/v1/messages",
+    outcome: "refused",
+    status: 403,
+    reason: "Inference request refused",
+    denialReason: "training_unconfirmed",
+  };
+  const words = "Failed to authenticate. API Error: 403 Inference request refused";
+
+  test("a lost connection after the relay's stop is that stop's, once", () => {
+    const evidence = new InferenceRefusalEvidence();
+    evidence.observe(forwarded(200));
+    evidence.observe(stopped(identity(1)));
+    expect(evidence.claimStop(), "EVIDENCE_STOP_BINDS_A_LOST_CONNECTION").toEqual({
+      reason: "max_bytes_per_turn",
+      status: undefined,
+    });
+    expect(evidence.claimStop(), "EVIDENCE_STOP_SPENT").toBeUndefined();
+  });
+
+  test("a stop is no refusal in the relay's words, by name or by order, and no provider failure", () => {
+    const evidence = new InferenceRefusalEvidence();
+    evidence.observe(forwarded(200));
+    evidence.observe(stopped(identity(1)));
+    expect(evidence.claim(`${words} (${identity(1)})`), "EVIDENCE_STOP_NOT_NAMED").toBeUndefined();
+    evidence.observe(forwarded(200));
+    evidence.observe(stopped(identity(2)));
+    evidence.observe(refusedUnnamed);
+    // The stop does not make the refusal's failure ambiguous, and is not that failure's.
+    expect(evidence.claim(words), "EVIDENCE_STOP_NOT_A_PROVIDER_FAILURE").toEqual({
+      reason: "training_unconfirmed",
+      status: 403,
+    });
+  });
+
+  test("a stream that failed upstream binds no lost connection, and makes a stop's ambiguous", () => {
+    const evidence = new InferenceRefusalEvidence();
+    evidence.observe(forwarded(200));
+    evidence.observe(brokeUpstream);
+    expect(evidence.claimStop(), "EVIDENCE_UPSTREAM_FAILURE_BINDS_NO_STOP").toBeUndefined();
+    evidence.observe(forwarded(200));
+    evidence.observe(brokeUpstream);
+    evidence.observe(forwarded(200));
+    evidence.observe(stopped(identity(1)));
+    expect(
+      evidence.claimStop(),
+      "EVIDENCE_STOP_AMBIGUOUS_AFTER_AN_UPSTREAM_FAILURE",
+    ).toBeUndefined();
+  });
+
+  test("a stop before a later forwarded request explains nothing, as a refusal before one does not", () => {
+    const evidence = new InferenceRefusalEvidence();
+    evidence.observe(forwarded(200));
+    evidence.observe(stopped(identity(1)));
+    evidence.observe(forwarded(200));
+    expect(evidence.claimStop(), "EVIDENCE_STOP_BEFORE_A_RETRY_FORGOTTEN").toBeUndefined();
+    evidence.observe(stopped(identity(2), "egress_unavailable"));
+    expect(evidence.claimStop(), "EVIDENCE_STOP_OF_THE_RETRY").toEqual({
+      reason: "egress_unavailable",
+      status: undefined,
     });
   });
 });

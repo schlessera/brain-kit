@@ -214,16 +214,27 @@ describe("a refusal by the host inference relay", () => {
   const RELAYED_403 =
     'OpenAI API error (403): {"type":"brain_inference_refused","message":"Inference network admission refused"}';
 
+  /** A claim that counts how often it is asked (#5612 item 79): a failure asks its turn's relay at most once. */
+  function counted(refusal: { reason: string | undefined; status: number | undefined }) {
+    const asked: string[] = [];
+    return {
+      asked,
+      claim: (text: string) => {
+        asked.push(text);
+        return refusal;
+      },
+    };
+  }
+
   test("says why in the reviewed words, with the status the relay refused with", () => {
-    expect(
-      failureFromPiError(RELAYED_403, () => ({ reason: "training_declined", status: 403 })),
-      "PI_HOST_REFUSAL_SAYS_WHY",
-    ).toEqual({
+    const once = counted({ reason: "training_declined", status: 403 });
+    expect(failureFromPiError(RELAYED_403, once.claim), "PI_HOST_REFUSAL_SAYS_WHY").toEqual({
       errorClass: "host_refused",
       status: 403,
       message:
         "The host refused this model request. This chat holds Google results the owner chose not to send to this model provider, so nothing was sent; continue in a new chat, or choose Proceed when Brain asks again.",
     });
+    expect(once.asked, "PI_CLAIM_ASKED_ONCE_WITH_THE_FAILURE").toEqual([RELAYED_403]);
     expect(
       failureFromPiError(RELAYED_403, () => ({ reason: "max_bytes_per_turn", status: 403 })),
       "PI_HOST_REFUSAL_NAMES_A_HOST_CAUSE",
@@ -244,11 +255,13 @@ describe("a refusal by the host inference relay", () => {
       status: 403,
       message: "The host refused this model request.",
     });
-    // A provider's own failure is unchanged, whatever the relay refused earlier.
+    // A provider's own failure is unchanged, whatever the relay refused earlier, and never asks the relay.
+    const never = counted({ reason: "training_declined", status: 403 });
     expect(
-      failureFromPiError(PROVIDER_400, () => ({ reason: "training_declined", status: 403 })),
+      failureFromPiError(PROVIDER_400, never.claim),
       "PI_PROVIDER_FAILURE_NOT_A_HOST_REFUSAL",
     ).toEqual({ errorClass: "invalid_request", status: 400, message: PROVIDER_400 });
+    expect(never.asked, "PI_CLAIM_NOT_ASKED_FOR_PROVIDER_TEXT").toEqual([]);
   });
 
   // #5612 review F3: the relay's marker is text a provider can return too. A live turn's failure is the host's
@@ -465,6 +478,13 @@ describe("piRelayRefusals", () => {
       errorClass: "authentication_failed",
       status: 401,
       message: PROVIDER_401,
+    });
+    // #5612 item 79: that failure spent the ambiguity, so the relay still binds the next refusal to its own failure.
+    refusals.observe({ ...refused, denialReason: "training_unconfirmed" });
+    failures.observe(assistantEnd("error", { errorMessage: RELAYED }));
+    expect(failures.failure(), "PI_REFUSAL_AFTER_THE_PROVIDER_ERROR_BOUND").toMatchObject({
+      errorClass: "host_refused",
+      status: 403,
     });
   });
 

@@ -105,6 +105,7 @@ import {
   bindNativeMaintenanceExit,
   bindPreparedWorkerOutputExit,
   type PreparedWorkerOutput,
+  type WorkerEndConfirmation,
   type WorkerOutputStorage,
 } from "./worker-native-output.js";
 import {
@@ -2767,13 +2768,23 @@ export function* launchAgentWorkerSteps(input: WorkerLaunch): WorkerSteps<Launch
       inputsReleasing = undefined;
       throw failure;
     }));
+  let announceEnd = () => {};
+  /** The same confirmation, for the native stage this launch writes to (#5612 item 81). */
+  const endConfirmation: WorkerEndConfirmation = {
+    confirmed: () => endConfirmed,
+    whenConfirmed: new Promise<void>((resolve) => {
+      announceEnd = resolve;
+    }),
+  };
   /**
    * The worker's end is confirmed: its view is gone, so what it relied on is
    * released (#5612 E2 F2). The inputs a refused exit kept for it go with the
-   * close that confirmed it (`inputsAfterEnd`, #5612 item 71).
+   * close that confirmed it (`inputsAfterEnd`, #5612 item 71), and a native
+   * stage it wrote to may go too (#5612 item 81).
    */
   const confirmEnd = () => {
     endConfirmed = true;
+    announceEnd();
     releaseBarriers?.();
   };
   /**
@@ -2860,12 +2871,14 @@ export function* launchAgentWorkerSteps(input: WorkerLaunch): WorkerSteps<Launch
     if (!helper) status = yield* createWorkerStatusPipeSteps();
     if (input.maintenance?.output?.storage && !input.maintenance.credentials) {
       // Bind before bootstrap or spawn: setup failures must also settle the
-      // existing stage owner's drain through confirmed broker cleanup.
+      // existing stage owner's drain through confirmed broker cleanup. The
+      // stage's deletion waits for this launch's confirmed end, which a
+      // confirming retry of a refused close advances (#5612 item 81).
       const setupDrain = new Promise<void>((resolve, reject) => {
         completeMaintenanceSetup = resolve;
         failMaintenanceSetup = reject;
       });
-      bindNativeMaintenanceExit(input, setupDrain);
+      bindNativeMaintenanceExit(input, setupDrain, endConfirmation);
     }
     const bootInput = { ...input, limits: plan };
     transferNativeMaintenanceMasks(input, bootInput);
@@ -3080,7 +3093,10 @@ export function* launchAgentWorkerSteps(input: WorkerLaunch): WorkerSteps<Launch
     // (`closeIdentitySteps`). Any other refusal keeps it, ordinary or not: a
     // worker whose end is unknown may still see through that directory.
     void workerExit.then(confirmEnd, () => {});
-    if (input.preparedOutput) bindPreparedWorkerOutputExit(input.preparedOutput, workerExit);
+    // A prepared native output keeps this exit's result for publication, and
+    // its deletion waits for the same confirmed end (#5612 item 81).
+    if (input.preparedOutput)
+      bindPreparedWorkerOutputExit(input.preparedOutput, workerExit, endConfirmation);
     void workerExit.then(
       () => completeMaintenanceSetup?.(),
       (error) => failMaintenanceSetup?.(error),

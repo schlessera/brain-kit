@@ -1695,7 +1695,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       record: (event) => activity.governanceWrites.record(event),
       report: (body) => brainLog.emit({ severityText: "WARN", body }),
     });
-    // A change still queued when the server stops is dropped, as a restart drops it: the host log holds it.
+    // A change still queued when the server stops is dropped, as a restart drops it, with a WARN naming
+    // it (#5612 item 80): the host log holds it.
     disposal.own("google-availability", () => googleAvailability.close());
     const google = createGoogleCredential({
       env: googleEnv,
