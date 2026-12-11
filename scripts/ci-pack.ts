@@ -558,6 +558,17 @@ async function mapConcurrent<T, R>(
   return results;
 }
 
+/**
+ * Waits for every task, then returns their values in order or throws the first rejection in argument order.
+ * Unlike `Promise.all`, it never settles while a child one of the tasks started is still running (#5852).
+ */
+async function settled<T>(tasks: readonly Promise<T>[]): Promise<T[]> {
+  const results = await Promise.allSettled(tasks);
+  const failed = results.find((result) => result.status === "rejected");
+  if (failed) throw failed.reason;
+  return results.map((result) => (result as PromiseFulfilledResult<T>).value);
+}
+
 function fail(label: string, problems: string[]): void {
   if (problems.length) throw new Error(`${label}:\n  ${problems.join("\n  ")}`);
 }
@@ -583,6 +594,28 @@ async function probe(consumer: string, runtime: "bun" | "node", spec: ProbeSpec)
     [executable, PROBE, JSON.stringify(spec)],
     consumer,
   );
+}
+
+/**
+ * The React 18 consumer's Bun probe, Node probe and typecheck, started together. Returns the two probes'
+ * output once all three children have ended, or the first failure in that order: the caller removes the
+ * consumer directory next, so no child may still be running in it (#5852).
+ */
+export async function react18Children(
+  root: string,
+  react18: string,
+  spec: ProbeSpec,
+): Promise<string[]> {
+  const [bunOut, nodeOut] = await settled([
+    probe(react18, "bun", spec),
+    probe(react18, "node", spec),
+    runChecked(
+      "React 18 typecheck",
+      [join(root, "node_modules/.bin/tsc"), "-p", "tsconfig.json", "--pretty", "false"],
+      react18,
+    ),
+  ]);
+  return [bunOut!, nodeOut!];
 }
 
 export const BIN_PROBES: Record<BinProbe, (consumer: string) => Promise<void>> = {
@@ -788,16 +821,7 @@ async function ciPack(root: string, work: string): Promise<void> {
         "@schlessera/brain-module-diagrams/ui",
       ],
     };
-    const [bunOut, nodeOut] = await Promise.all([
-      probe(react18, "bun", react18Spec),
-      probe(react18, "node", react18Spec),
-      runChecked(
-        "React 18 typecheck",
-        [join(root, "node_modules/.bin/tsc"), "-p", "tsconfig.json", "--pretty", "false"],
-        react18,
-      ),
-    ]);
-    for (const out of [bunOut, nodeOut]) {
+    for (const out of await react18Children(root, react18, react18Spec)) {
       const trimmed = out.trim();
       if (trimmed) logs.push(trimmed);
     }
