@@ -66,6 +66,12 @@ export function piAutonomousEnvelope(
   model: Model<any> | undefined,
   agentDir: string,
   received?: Parameters<typeof startInferenceRelay>[0]["received"],
+  /**
+   * The turn's relay evidence (#5612 item 76), as the main pi relay's: each request the relay forwards, refuses or
+   * whose stream fails (`observe`), and each it sends, before it leaves (`forwarding`), so a restricted turn binds its
+   * relay's refusals to its failures by identity, and a request that carries an identity upstream retires it.
+   */
+  evidence?: Pick<Parameters<typeof startInferenceRelay>[0], "observe" | "forwarding">,
 ): { relay: InferenceRelay; inference: PiWorkerInference } {
   if (!model)
     throw new BackendRequestError("Autonomous pi turns need a declared vendor/model profile.");
@@ -110,6 +116,8 @@ export function piAutonomousEnvelope(
     routes: api.routes,
     credentials: api.header(key),
     received,
+    ...(evidence?.observe ? { observe: evidence.observe } : {}),
+    ...(evidence?.forwarding ? { forwarding: evidence.forwarding } : {}),
   });
   return {
     relay,

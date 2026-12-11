@@ -13,26 +13,22 @@
  * holds a reliance on the home.
  */
 import { createFixtureWorkerStartupView } from "./helpers/worker-startup-view-fixture.js";
+import { nativeOutputFixture } from "./helpers/native-output-fixture.js";
 import { until } from "../../../tests/helpers/until";
-import { identityControl } from "./helpers/identity-control-fixture.js";
+import { IDENTITY_HELPER, identitySeam } from "./helpers/identity-seam.js";
 import { expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readlinkSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import {
   launchAgentWorkerAsync,
   type IdentityWorkerStatus,
   type LaunchedWorker,
 } from "../src/server/worker-launcher";
-import { launchMaintenanceWorkerAsync } from "../src/server/maintenance-worker";
+import * as launcher from "../src/server/worker-launcher";
+import { launchMaintenanceWorkerAsync, maintenanceLaunch } from "../src/server/maintenance-worker";
+import { prepareNativeMaintenanceMasks } from "../src/server/worker-native-output";
+import { retainWorkerStartupView } from "../src/server/worker-startup-view";
 import * as admission from "../src/server/maintenance-temp-budget";
 import * as reconcilers from "../src/server/cleanup-reconciler";
 import * as identity from "../src/server/worker-identity";
@@ -40,10 +36,10 @@ import {
   liveViewBarrierLapsed,
   registerWorkerPrivateHomes,
 } from "../src/server/worker-private-homes";
-import { runWorkerStepsAsync, workerStepSleep, type WorkerSteps } from "../src/server/worker-steps";
+import { runWorkerStepsAsync } from "../src/server/worker-steps";
+import { processStateLedger } from "../src/server/worker-state-budget";
 
 const ROOT = resolve(import.meta.dir, "../../..");
-const IDENTITY_HELPER = "/usr/lib/odysseus/identity-helper";
 /** `NFS_SUPER_MAGIC`: a filesystem the launcher never credits, for every directory. */
 const NOTHING_CREDITED = { statfs: () => ({ type: 0x6969 }) };
 type Broker = ReturnType<typeof identity.prepareWorkerIdentity>;
@@ -82,95 +78,16 @@ function fixture() {
 }
 
 /**
- * The launcher's identity seam. The worker holds each requested root's
- * directory on descriptor 7 (state) or 8 (turn temp), as a supervisor holds
- * its tmpfs roots; the supervisor reports `status()`; `replies` answer the
- * stand-in control socket's requests (the broker's real termination and
- * close); `terminate`, given, replaces the broker's termination. What the
- * registry shows just before the launch spawns (once the broker is prepared,
- * after planning) and just after (while the launch waits for setup) is kept.
+ * The launcher's identity seam (`identitySeam`), its worker's roots under the
+ * fixture's directory, keeping what the fixture's registry shows just before
+ * and just after the launch spawns.
  */
 function seam(
   f: ReturnType<typeof fixture>,
   status: () => IdentityWorkerStatus,
-  options: { replies?: Record<string, object>; terminate?: () => never } = {},
+  options: Omit<Parameters<typeof identitySeam>[2], "observe"> = {},
 ) {
-  const prepare = identity.prepareWorkerIdentity;
-  const roots = { state: join(f.root, "state-root"), temp: join(f.root, "temp-root") };
-  for (const root of Object.values(roots)) mkdirSync(root);
-  const seen: { beforeSpawn?: boolean; afterSpawn?: boolean } = {};
-  let broker: Broker | undefined, control: ReturnType<typeof identityControl> | undefined;
-  const helper = spyOn(identity, "workerIdentityHelper").mockReturnValue(IDENTITY_HELPER);
-  const spy = spyOn(identity, "prepareWorkerIdentity").mockImplementation(
-    (...args: Parameters<typeof prepare>) => {
-      seen.beforeSpawn = f.held();
-      const real = (broker = prepare(...args));
-      control = identityControl(real, options.replies ? { replies: options.replies } : {});
-      const requested = new Set(args[2].map((root) => root.name));
-      return {
-        ...real,
-        command: [
-          "/bin/sh",
-          "-c",
-          'exec 7<"$1" 8<"$2"; exec sleep 30',
-          "sh",
-          roots.state,
-          roots.temp,
-        ],
-        *readySteps(supervisor: number) {
-          seen.afterSpawn = f.held();
-          // Until its bootstrap has executed the shell, those descriptors are the bootstrap's own.
-          const holds = (fd: number, root: string) => {
-            try {
-              return readlinkSync(`/proc/${supervisor}/fd/${fd}`) === root;
-            } catch {
-              return false;
-            }
-          };
-          while (!control!.ready() || !holds(7, roots.state) || !holds(8, roots.temp))
-            yield* workerStepSleep(1);
-          return {
-            ok: true as const,
-            workerUid: process.getuid!() + 1,
-            worker: { pid: supervisor, start: "1" },
-            roots: {
-              ...(requested.has("state") ? { state: { fd: 7, dev: 0, ino: 0 } } : {}),
-              ...(requested.has("temp") ? { temp: { fd: 8, dev: 0, ino: 0 } } : {}),
-            },
-          };
-        },
-        *requestSteps<T extends object>(operation: string): WorkerSteps<T> {
-          yield* workerStepSleep(1);
-          return (operation === "status" ? status() : { ok: true }) as T;
-        },
-        ...(options.terminate
-          ? {
-              *terminateSteps(): WorkerSteps<void> {
-                yield* workerStepSleep(1);
-                options.terminate!();
-              },
-            }
-          : {}),
-      };
-    },
-  );
-  return {
-    seen,
-    /** Answer later requests with `replies`, from a new stand-in on the same socket. */
-    answer: async (replies?: Record<string, object>) => {
-      await control!.stop();
-      // The stale socket would answer `listening()` before the new stand-in has bound it.
-      rmSync(control!.socket, { force: true });
-      control = identityControl(broker!, replies ? { replies } : {});
-      await control.listening();
-    },
-    restore: async () => {
-      spy.mockRestore();
-      helper.mockRestore();
-      await control?.stop();
-      broker?.discard();
-    },
-  };
+  return identitySeam(f.root, status, { ...options, observe: f.held });
 }
 
 /** Launch through the seam, with both handles unless `handles` is false. `end()` makes the supervisor answer `answer`. */
@@ -430,6 +347,36 @@ test("an exit whose close cannot confirm, with no handle to retry it, refuses wi
 });
 
 /**
+ * #5612 item 82 (part G1's review Q6, T7): once the unheld close has
+ * confirmed, it is done. Two retries at once, as a reconciler's and a racing
+ * caller's, close the broker once and release the launch's inputs once, and a
+ * retry after that closes and releases nothing.
+ */
+test("an unheld exit's close confirms once: two retries at once close the broker and release the inputs once, and a later retry does neither again", async () => {
+  const run = await launch({ handles: false, replies: { close: { ok: false } } });
+  try {
+    run.end();
+    const settled = (await run.settled()) as { error?: { close?: () => Promise<void> } };
+    expect(typeof settled.error?.close, "UNHELD_RETRYABLE_CLOSE_CONTROL").toBe("function");
+    const close = settled.error!.close!;
+    await run.seam.answer();
+    const closes = () => run.seam.operations().filter((operation) => operation === "close").length;
+    await Promise.all([close(), close()]);
+    expect(
+      { closes: closes(), releases: run.viewReleases(), held: run.held() },
+      "CONCURRENT_RETRIES_CLOSE_AND_RELEASE_ONCE",
+    ).toEqual({ closes: 1, releases: 1, held: false });
+    await close();
+    expect(
+      { closes: closes(), releases: run.viewReleases() },
+      "RETRY_AFTER_A_CONFIRMED_CLOSE_CLOSES_AND_RELEASES_NOTHING",
+    ).toEqual({ closes: 1, releases: 1 });
+  } finally {
+    await run.cleanup();
+  }
+});
+
+/**
  * A retry that confirms the broker's close knows the worker's end, so the
  * hold goes, but the close stays refused while the launch's inputs refuse
  * their release: the reconciler keeps it, and with it its owner's
@@ -647,6 +594,317 @@ test("a maintenance helper whose admission release refuses after its close confi
     f.cleanup();
   }
 });
+
+/**
+ * #5612 item 81 (part G1's O1, its review's F6): a prepared native output's
+ * cleanup waits for its worker's confirmed end, not for its exit's result.
+ * The real launcher runs a worker on a native stage (the fake native manager
+ * of `nativeOutputFixture`), and its exit cannot confirm the broker's close.
+ * Until a retry confirms it the stage, its checkpoint reference and its
+ * capacity stay; the retry that confirms it releases them. The exit's
+ * refusal stays the execution's result: nothing is published.
+ */
+test("a prepared native output's stage, checkpoint and capacity stay while its worker's end is unknown, and the retry that confirms the refused exit's close releases them without publishing", async () => {
+  const f = fixture(),
+    ledger = processStateLedger(),
+    before = { live: ledger.live, staging: ledger.outputStagingHeld };
+  const native = await nativeOutputFixture(f.root, f.brain);
+  const directory = (name: "stages" | "checkpoints") =>
+    readdirSync(join(f.root, ".brain-native", name));
+  let ended = false;
+  const s = seam(f, () => (ended ? { exited: true, code: 0 } : RUNNING), {
+    replies: { close: { ok: false } },
+  });
+  let pid: number | undefined;
+  try {
+    const worker = await launchAgentWorkerAsync({
+      brainPath: f.brain,
+      preparedOutput: native.output,
+      command: ["/bin/true"],
+      env: {},
+    });
+    pid = worker.pid;
+    worker.stdin.end();
+    worker.stdout.resume();
+    worker.stderr.resume();
+    // The output's own checkpoint reference is the last one left.
+    await native.view.cleanup();
+    const retained = () => ({
+      stages: directory("stages").length,
+      checkpoints: directory("checkpoints").length,
+      reservations: ledger.live - before.live,
+      staging: ledger.outputStagingHeld - before.staging > 0,
+    });
+    expect(retained(), "NATIVE_OUTPUT_RETAINED_WHILE_ITS_WORKER_RUNS_CONTROL").toEqual({
+      stages: 1,
+      checkpoints: 1,
+      reservations: 1,
+      staging: true,
+    });
+    ended = true;
+    const refusal = (await worker.exited.then(
+      () => undefined,
+      (error: unknown) => error,
+    )) as { message?: string; close?: () => Promise<void> } | undefined;
+    expect(
+      identity.workerCleanupUnconfirmed(refusal),
+      "NATIVE_OUTPUT_EXIT_CLOSE_UNCONFIRMED_CONTROL",
+    ).toBe(true);
+    expect(retained(), "UNCONFIRMED_END_KEEPS_THE_NATIVE_OUTPUT").toEqual({
+      stages: 1,
+      checkpoints: 1,
+      reservations: 1,
+      staging: true,
+    });
+    // Its owner's own cleanup refuses while the worker's end is unknown.
+    const early = await native.output.cleanup().then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(
+      identity.workerCleanupUnconfirmed(early),
+      "UNCONFIRMED_END_REFUSES_THE_NATIVE_OUTPUTS_CLEANUP",
+    ).toBe(true);
+    const close = refusal!.close!;
+    // A retry the supervisor still refuses keeps it all.
+    const unconfirmed = await close().then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(
+      identity.workerCleanupUnconfirmed(unconfirmed),
+      "UNCONFIRMED_RETRY_OF_THE_NATIVE_OUTPUTS_CLOSE_CONTROL",
+    ).toBe(true);
+    expect(retained(), "UNCONFIRMED_RETRY_KEEPS_THE_NATIVE_OUTPUT").toEqual({
+      stages: 1,
+      checkpoints: 1,
+      reservations: 1,
+      staging: true,
+    });
+    await s.answer();
+    const confirmed = await close().then(
+      () => undefined,
+      (error: unknown) => (error as Error).message,
+    );
+    expect(confirmed, "CONFIRMING_RETRY_COMPLETES_THE_NATIVE_OUTPUTS_CLEANUP").toBeUndefined();
+    expect(retained(), "CONFIRMING_RETRY_RELEASES_THE_STAGE_CHECKPOINT_AND_CAPACITY").toEqual({
+      stages: 0,
+      checkpoints: 0,
+      reservations: 0,
+      staging: false,
+    });
+    const publication = await native.output.publish().then(
+      () => undefined,
+      (error: unknown) => (error as Error).message,
+    );
+    expect(publication, "CONFIRMED_END_PUBLISHES_NOTHING").toBe("Native output is closed");
+  } finally {
+    try {
+      if (pid !== undefined) process.kill(pid, "SIGKILL");
+    } catch {
+      /* already gone */
+    }
+    await native.close().catch(() => {});
+    await s.restore();
+    f.cleanup();
+  }
+});
+
+/**
+ * #5612 item 81: only a confirmed end lets a prepared native output go. A
+ * termination that fails with an ordinary error leaves the worker's end
+ * unknown as surely as one that cannot confirm its cleanup, so the output's
+ * cleanup refuses, with that error, until a handle's close confirms the end;
+ * that close then releases the output with the launch's other inputs.
+ */
+test("a prepared native output stays while an ordinary termination error leaves its worker's end unknown, and the handle's close that confirms the end releases it", async () => {
+  const f = fixture(),
+    ledger = processStateLedger(),
+    before = ledger.live;
+  const native = await nativeOutputFixture(f.root, f.brain);
+  const stages = () => readdirSync(join(f.root, ".brain-native", "stages")).length;
+  let ended = false;
+  const s = seam(f, () => (ended ? FAILED : RUNNING), {
+    terminate: () => {
+      throw new Error("Ithaca's termination receipt could not be read");
+    },
+  });
+  let worker: LaunchedWorker | undefined;
+  try {
+    worker = await launchAgentWorkerAsync({
+      brainPath: f.brain,
+      preparedOutput: native.output,
+      command: ["/bin/true"],
+      env: {},
+      stateBytes: 1024 * 1024,
+      turnTempBytes: 1024 * 1024,
+    });
+    worker.stdin.end();
+    worker.stdout.resume();
+    worker.stderr.resume();
+    ended = true;
+    const refusal = await worker.exited.then(
+      () => undefined,
+      (error: unknown) => error as Error,
+    );
+    expect(
+      {
+        message: refusal?.message,
+        unconfirmed: identity.workerCleanupUnconfirmed(refusal),
+      },
+      "ORDINARY_TERMINATION_ERROR_ON_A_NATIVE_OUTPUT_CONTROL",
+    ).toEqual({ message: "Ithaca's termination receipt could not be read", unconfirmed: false });
+    const early = await native.output.cleanup().then(
+      () => undefined,
+      (error: unknown) => (error as Error).message,
+    );
+    expect(
+      { refused: early, stages: stages() },
+      "ORDINARY_TERMINATION_ERROR_KEEPS_THE_NATIVE_OUTPUT",
+    ).toEqual({ refused: "Ithaca's termination receipt could not be read", stages: 1 });
+    // The backend's own closes: the last one confirms the end and releases the launch's inputs.
+    await worker.state!.closeAsync();
+    await worker.turnTemp!.closeAsync();
+    expect(
+      { stages: stages(), reservations: ledger.live - before },
+      "CONFIRMING_CLOSE_RELEASES_THE_NATIVE_OUTPUT",
+    ).toEqual({ stages: 0, reservations: 0 });
+  } finally {
+    try {
+      if (worker) process.kill(worker.pid, "SIGKILL");
+    } catch {
+      /* already gone */
+    }
+    await native.close().catch(() => {});
+    await s.restore();
+    f.cleanup();
+  }
+});
+
+/**
+ * #5612 item 81, the native maintenance stage: a stage that outlives each
+ * command it runs. A command's exit, or its failed setup after the spawn,
+ * cannot confirm the broker's close, so the stage's owner can neither publish
+ * it nor delete it while the command's end is unknown. Once a retry of that
+ * close confirms the end, the owner's cleanup deletes the stage, and its
+ * publication still refuses with the command's own refusal: a command that
+ * failed supervision is never published. `first` is what the owner tries
+ * before the retry, since any cleanup attempt closes the stage to
+ * publication for good.
+ */
+for (const where of ["exit", "setup"] as const)
+  for (const first of ["publish", "cleanup"] as const)
+    test(`a native maintenance stage whose command's ${where} cannot confirm its close is deleted once a retry confirms it, and never published (owner tries ${first} first)`, async () => {
+      const f = fixture();
+      const stages = () => readdirSync(join(f.root, ".brain-native", "stages")).length;
+      let ended = false;
+      const s = seam(f, () => (ended ? { exited: true, code: 0 } : RUNNING), {
+        replies: { close: { ok: false } },
+        ...(where === "setup" ? { refuseSetup: true } : {}),
+      });
+      // The qualified identity the stage's own reads name; nothing reads as it here.
+      const reader = spyOn(launcher, "verifiedWorkerIdentity").mockReturnValue({
+        identity: "separate_uid",
+        workerUid: process.getuid!() + 1,
+      });
+      let native: Awaited<ReturnType<typeof nativeOutputFixture>> | undefined,
+        pid: number | undefined;
+      try {
+        native = await nativeOutputFixture(f.root, f.brain, [], { attested: true });
+        const stage = native.output;
+        // The command's own execution reference, as the maintenance helper gives it one.
+        const launch = maintenanceLaunch(
+          {
+            brainPath: f.brain,
+            startupView: retainWorkerStartupView(stage.view),
+            output: { ...stage.output, target: "/tmp/brain-maintenance-output" },
+            command: ["/bin/true"],
+            env: { PATH: "/usr/bin:/bin" },
+            credentials: false,
+          },
+          "separate",
+        );
+        await prepareNativeMaintenanceMasks(launch);
+        const settle = (settling: Promise<unknown>) =>
+          settling.then(
+            () => undefined,
+            (error: unknown) => error as { message: string; close?: () => Promise<void> },
+          );
+        let refusal: Awaited<ReturnType<typeof settle>>;
+        if (where === "setup") refusal = await settle(launchAgentWorkerAsync(launch));
+        else {
+          const worker = await launchAgentWorkerAsync(launch);
+          pid = worker.pid;
+          worker.stdin.end();
+          worker.stdout.resume();
+          worker.stderr.resume();
+          ended = true;
+          refusal = await settle(worker.exited);
+        }
+        expect(
+          {
+            unconfirmed: identity.workerCleanupUnconfirmed(refusal),
+            close: typeof refusal?.close,
+          },
+          "MAINTENANCE_STAGE_CLOSE_UNCONFIRMED_CONTROL",
+        ).toEqual({ unconfirmed: true, close: "function" });
+        const attempt = (operation: "publish" | "cleanup") =>
+          stage[operation]().then(
+            () => undefined,
+            (error: unknown) => ({
+              message: (error as Error).message,
+              unconfirmed: identity.workerCleanupUnconfirmed(error),
+            }),
+          );
+        const original = { message: refusal!.message, unconfirmed: true };
+        if (first === "publish")
+          expect(
+            await attempt("publish"),
+            "UNCONFIRMED_COMMAND_END_REFUSES_THE_STAGES_PUBLICATION",
+          ).toEqual(original);
+        else
+          expect(
+            await attempt("cleanup"),
+            "UNCONFIRMED_COMMAND_END_REFUSES_THE_STAGES_CLEANUP",
+          ).toEqual(original);
+        expect(stages(), "UNCONFIRMED_COMMAND_END_KEEPS_THE_STAGE").toBe(1);
+        await s.answer();
+        const confirmed = await refusal!.close!().then(
+          () => undefined,
+          (error: unknown) => (error as Error).message,
+        );
+        expect(confirmed, "CONFIRMING_RETRY_OF_THE_COMMANDS_CLOSE_CONTROL").toBeUndefined();
+        // The owner asked once, and was refused: the deletion runs again by itself once the end is confirmed.
+        if (first === "cleanup") {
+          await until(() => stages() === 0, "the refused deletion's own run").catch(() => {});
+          expect(stages(), "CONFIRMED_END_RUNS_A_REFUSED_DELETION_AGAIN").toBe(0);
+        }
+        if (first === "publish") {
+          expect(
+            await attempt("publish"),
+            "CONFIRMED_COMMAND_END_KEEPS_ITS_REFUSAL_FOR_PUBLICATION",
+          ).toEqual(original);
+          // Nobody asked for its deletion yet: the confirmed end alone deletes nothing.
+          expect(stages(), "STAGE_NOBODY_ASKED_TO_DELETE_STAYS").toBe(1);
+        }
+        expect(await attempt("cleanup"), "CONFIRMED_COMMAND_END_LETS_THE_STAGE_GO").toBeUndefined();
+        expect(stages(), "CONFIRMED_COMMAND_END_DELETES_THE_STAGE").toBe(0);
+        expect(await attempt("publish"), "DELETED_STAGE_PUBLISHES_NOTHING").toEqual({
+          message: "Native output is closed",
+          unconfirmed: false,
+        });
+      } finally {
+        try {
+          if (pid !== undefined) process.kill(pid, "SIGKILL");
+        } catch {
+          /* already gone */
+        }
+        await native?.close().catch(() => {});
+        reader.mockRestore();
+        await s.restore();
+        f.cleanup();
+      }
+    });
 
 /** A real broker whose ready file names `supervisor`, a process of this test's own, as its same-UID supervisor. */
 function readyBroker(supervisor: number): Broker {
