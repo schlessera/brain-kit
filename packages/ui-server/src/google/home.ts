@@ -484,7 +484,10 @@ function reachable(
  *   (`unverified_barrier`);
  * - where no directory denies it search, though the mode bits close one (an
  *   access ACL could grant it search, or cannot be read), the root bind lays
- *   the home's own mask through that directory (#5612 item 49): `masked`
+ *   the home's own mask through that directory (#5612 item 49); for one in
+ *   the server's shared group with an access ACL, whose mode's group bits
+ *   show the ACL's mask, the ACL's own entry for the owning group is what
+ *   closes it (#5612 item 88): `masked`
  *   where the kernel enforces that ACL on every such directory
  *   (`rootBindAclPassage`), so the identity passes only where the ACL lets it
  *   and bubblewrap, running as that identity, lays the mask there; and

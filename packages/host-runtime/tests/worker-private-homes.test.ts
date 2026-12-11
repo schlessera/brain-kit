@@ -37,6 +37,7 @@ import {
   liveViewBarrierLapsed,
   privateHomeMasks,
   registerWorkerPrivateHomes,
+  rootBindAclPassage,
   rootBindBarrier,
   type HomeBarrierReliance,
   type WorkerFilesystemReads,
@@ -55,6 +56,8 @@ afterEach(() => {
 /** An access ACL as `setfacl` would write it, set through the kernel's own attribute: `setfacl` is not on every host. */
 type Acl = {
   users?: [uid: number, perm: number][];
+  /** The owning group's own entry (`group::`), nothing unless given. */
+  group?: number;
   groups?: [gid: number, perm: number][];
   mask: number;
 };
@@ -62,7 +65,7 @@ const libc = dlopen("libc.so.6", {
   lsetxattr: { args: ["ptr", "ptr", "ptr", "u64", "i32"], returns: "i32" },
   __errno_location: { args: [], returns: "ptr" },
 });
-/** Sets `acl` on `path` (owner rwx, owning group and others nothing): 0, or the kernel's error number. */
+/** Sets `acl` on `path` (owner rwx, owning group as `acl.group` says, others nothing): 0, or the kernel's error number. */
 function setAcl(path: string, acl: Acl): number {
   const named = (tag: number, entries: [number, number][] = []) =>
     [...entries]
@@ -72,7 +75,7 @@ function setAcl(path: string, acl: Acl): number {
   const entries: [tag: number, perm: number, id: number][] = [
     [0x01, 0o7, none],
     ...named(0x02, acl.users),
-    [0x04, 0, none],
+    [0x04, acl.group ?? 0, none],
     ...named(0x08, acl.groups),
     [0x10, acl.mask, none],
     [0x20, 0, none],
@@ -1250,7 +1253,8 @@ describe("a separate worker identity and a home it cannot reach (#5565)", () => 
    * (`privateHomeMasks`), here in the test's own process: the keep's mode
    * bits read 0710, and `acl`, when given, is a real access ACL on it whose
    * mask they show. The shared group is 4243 here, so the keep's own group is
-   * not the identity's. With `foreign`, the server runs as uid 4242 here, so
+   * not the identity's; with `sharedGroup`, it is the test's own group, the
+   * keep's (#5612 item 88). With `foreign`, the server runs as uid 4242 here, so
    * the keep this test made is another user's. `workerUid` is the uid a probe
    * verified for the identity, or none. An ACL here may name only the mapped
    * uid and gid, so a grant to the identity's own uid names the mapped uid as
@@ -1263,6 +1267,7 @@ describe("a separate worker identity and a home it cannot reach (#5565)", () => 
     acl: Acl | undefined,
     options: {
       foreign?: boolean;
+      sharedGroup?: boolean;
       workerUid?: number;
       mode?: number;
       keepName?: string;
@@ -1282,7 +1287,7 @@ describe("a separate worker identity and a home it cannot reach (#5565)", () => 
     );
     const { getuid, getgid } = process;
     if (options.foreign) process.getuid = () => 4242;
-    process.getgid = () => 4243;
+    if (!options.sharedGroup) process.getgid = () => 4243;
     const { filesystem, device, mountinfo } = options;
     let masks: string[] | string, message: string | undefined;
     try {
@@ -1300,7 +1305,15 @@ describe("a separate worker identity and a home it cannot reach (#5565)", () => 
       process.getuid = getuid;
       process.getgid = getgid;
     }
-    return { mode: lstatSync(keep).mode & 0o7777, masks, message, brain: f.brain, root: f.root };
+    return {
+      mode: lstatSync(keep).mode & 0o7777,
+      masks,
+      message,
+      brain: f.brain,
+      root: f.root,
+      keep,
+      home,
+    };
   }
   const KEEP_HOME_MASK = [
     "--tmpfs",
@@ -1667,6 +1680,118 @@ describe("a separate worker identity and a home it cannot reach (#5565)", () => 
       ).toBe(0);
       expect(lapsed(), "VERIFIED_VIEW_BARRIER_GROUP_GRANT_LAPSES").toBe(true);
       release();
+    },
+  );
+
+  (NO_ACL ? test.skip : test)(
+    "a directory in the server's shared group is judged by its access ACL's owning-group entry, not by the mask the mode's group bits show: the root bind's search and the ACL passage both read it so (#5612 item 88)",
+    () => {
+      // The keep's mode reads 0710 in each case: the ACL's mask where it has one, its owning group's search where not.
+      const cases = {
+        // `group::---`, `mask::--x`: only the named user's grant shows in the group bits.
+        groupClosed: { users: [[MAPPED_UID, 0o1]], mask: 0o1 },
+        // `group::--x` under the same mask: the shared group may search it.
+        groupOpen: { users: [[MAPPED_UID, 0o1]], group: 0o1, mask: 0o1 },
+        // No ACL: the group bits are the group's own.
+        none: undefined,
+      } satisfies Record<string, Acl | undefined>;
+      const seen = Object.fromEntries(
+        Object.entries(cases).map(([name, acl]) => {
+          const server = keepMasks(acl, { sharedGroup: true, workerUid: OTHER_UID });
+          const foreign = keepMasks(acl, {
+            sharedGroup: true,
+            foreign: true,
+            workerUid: OTHER_UID,
+          });
+          // Only the keep lies on a credited filesystem: no ancestor of the fixture can be the passage.
+          const passage = rootBindAclPassage(server.home, {
+            statfs: (path) => ({
+              type: path === server.keep ? POSIX_FILESYSTEMS.ext4 : OTHER_FILESYSTEMS.fuse,
+            }),
+            mountinfo: () => "",
+          });
+          return [
+            name,
+            {
+              mode: server.mode,
+              shared: lstatSync(server.keep).gid === process.getgid!(),
+              server: server.masks,
+              foreign: foreign.masks,
+              passage,
+            },
+          ];
+        }),
+      );
+      for (const [name, { mode, shared }] of Object.entries(seen))
+        expect({ mode, shared }, `SHARED_GROUP_KEEP_READS_0710_CONTROL: ${name}`).toEqual({
+          mode: 0o710,
+          shared: true,
+        });
+      // The owning group's own entry closes the keep: for a verified uid the ACL does not name it is a barrier, the
+      // server's keep or another user's, and the root bind lays no mask; nothing denies a uid unverified, so the ACL
+      // decides who passes and the keep is a passage the kernel enforces.
+      expect(
+        seen.groupClosed,
+        "SHARED_GROUP_ACL_OWNING_ENTRY_CLOSED_IS_READ_PAST_THE_MASK",
+      ).toEqual({ mode: 0o710, shared: true, server: [], foreign: [], passage: "credited" });
+      // The controls: the owning group's entry grants search, or no ACL: the shared group searches the keep, so
+      // there is no barrier and no passage, and the root bind lays the home's mask.
+      for (const name of ["groupOpen", "none"] as const)
+        expect(seen[name], `SHARED_GROUP_SEARCHES_THE_KEEP_CONTROL: ${name}`).toEqual({
+          mode: 0o710,
+          shared: true,
+          server: KEEP_HOME_MASK,
+          foreign: KEEP_HOME_MASK,
+          passage: undefined,
+        });
+    },
+  );
+
+  (NO_ACL ? test.skip : test)(
+    "a live view behind a directory in the server's shared group keeps its barrier where an access ACL's owning-group entry still closes it to the uid its launch verified, and lapses where that entry opens it (#5612 item 88)",
+    () => {
+      const { harbour, place, plan, lapsed } = relianceFixture();
+      expect(lstatSync(harbour).gid, "RELIANCE_HARBOUR_IN_THE_SHARED_GROUP_CONTROL").toBe(
+        process.getgid!(),
+      );
+      // A verified uid no ACL here names: an ACL may name only the mapped uid.
+      const workerUid = MAPPED_UID + 1;
+      const planned = plan({ workerUid });
+      expect(planned.masks, "SHARED_GROUP_CLOSED_HARBOUR_LAYS_NO_MASK_CONTROL").toEqual([]);
+      const release = holdLiveViewBarriers(planned.barriers);
+      cleanups.push(release);
+      const masked = { masks: ["--tmpfs", place, "--remount-ro", place], barriers: [] };
+      // No ACL, its group bits open: the shared group may search it, and the view's barrier lapses.
+      chmodSync(harbour, 0o710);
+      expect(lapsed(), "SHARED_GROUP_MODE_OPENED_LAPSES_CONTROL").toBe(true);
+      chmodSync(harbour, 0o700);
+      expect(lapsed(), "SHARED_GROUP_MODE_CLOSED_AGAIN_HOLDS_CONTROL").toBe(false);
+      // `group::---`, `mask::--x`, a named user's grant: the mode reads 0710, yet only that user may search it.
+      expect(
+        setAcl(harbour, { users: [[MAPPED_UID, 0o1]], mask: 0o1 }),
+        "OWNING_CLOSED_ACL_LAID",
+      ).toBe(0);
+      expect(lstatSync(harbour).mode & 0o777, "OWNING_CLOSED_ACL_MASK_SHOWS_AS_GROUP_SEARCH").toBe(
+        0o710,
+      );
+      expect(lapsed(), "OWNING_CLOSED_ACL_KEEPS_THE_LIVE_VIEWS_BARRIER").toBe(false);
+      expect(plan({ workerUid }).masks, "OWNING_CLOSED_ACL_PLAN_FOR_THAT_UID_LAYS_NO_MASK").toEqual(
+        [],
+      );
+      // The control: the uid the ACL names passes it, so a plan for that uid masks the home.
+      expect(
+        plan({ workerUid: MAPPED_UID }),
+        "OWNING_CLOSED_ACL_NAMED_UID_IS_MASKED_CONTROL",
+      ).toEqual(masked);
+      // `group::--x` under the same mask: the shared group may search it, and the view's barrier lapses.
+      expect(
+        setAcl(harbour, { users: [[MAPPED_UID, 0o1]], group: 0o1, mask: 0o1 }),
+        "OWNING_OPEN_ACL_LAID",
+      ).toBe(0);
+      expect(lapsed(), "OWNING_OPEN_ACL_LAPSES_THE_LIVE_VIEW").toBe(true);
+      expect(plan({ workerUid }), "OWNING_OPEN_ACL_PLAN_MASKS_THE_HOME").toEqual(masked);
+      release();
+      expect(lapsed(), "OWNING_OPEN_ACL_ENDED_VIEW_RELIES_ON_NOTHING").toBe(false);
     },
   );
 

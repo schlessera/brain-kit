@@ -775,7 +775,11 @@ behind such a directory. Behind unverified ones alone it masks the home, and
 the launcher widens that mask to the highest directory the identity cannot
 search (`workerMaskCover`,
 `packages/host-runtime/src/server/worker-launcher.ts`), where the identity
-can lay it, so the root bind of a full view keeps launching. Where that wider
+can lay it, so the root bind of a full view keeps launching. A directory in
+the server's own group that has an access ACL is judged by that ACL's own
+entry for the owning group, not by the mode's group bits, which then show
+the ACL's mask (#5612 item 88): `group::---` with a named user's `--x`
+reads 0710, yet the shared group cannot search it. Where that wider
 mask would hold the brain or a directory workers must see, boot lays none,
 and every launch whose bind holds the home with an unverified directory
 between the bind's root and the home, the root bind of a full view included,

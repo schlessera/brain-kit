@@ -116,6 +116,7 @@ import { workerEnvironmentArgs } from "./worker-environment.js";
 import {
   holdLiveViewBarriers,
   privateHomeMasks,
+  sharedGroupSearches,
   WORKER_BIND_ROLES,
   type HomeBarrierReliance,
 } from "./worker-private-homes.js";
@@ -699,7 +700,11 @@ function serverSocketDirectory(
 /**
  * What a maintenance worker's mask over `path` (canonical) actually covers:
  * `path` itself, unless a separate worker identity is configured and an
- * ancestor is one that identity cannot search. Then the highest such ancestor
+ * ancestor is one that identity cannot search: no search for the server's
+ * shared group, by its owning group's class where it is in that group (for
+ * one with an access ACL, whose mode's group bits show the ACL's mask, the
+ * ACL's own entry for that group, #5612 item 88), else by others'. Then the
+ * highest such ancestor
  * is covered with an empty tmpfs instead, never its real contents: a worker
  * of another user could not pass it anyway. The launcher refuses the launch
  * when that wider cover overlaps the brain or the runtime (#4206 lets the
@@ -722,8 +727,7 @@ export function workerMaskCover(path: string): string {
       throw new WorkerHostError("a private mask ancestor changed or is linked");
     }
     // The verified helper keeps only the server's primary shared group.
-    const searchable = info.gid === sharedGid ? info.mode & 0o010 : info.mode & 0o001;
-    if (searchable) continue;
+    if (sharedGroupSearches(parent, info, sharedGid)) continue;
     if (info.uid !== serverUid)
       throw new WorkerHostError("a private mask ancestor is not server-owned");
     covered = parent;
