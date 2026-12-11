@@ -287,6 +287,9 @@ const BARE_FILE_RE =
 const BARE_DIR_RE =
   /(?<![\w./-])((?:\.\/)?\.?[a-z][a-z0-9_-]*(?:\/[a-z0-9._-]+)+\/)(?=$|[\s,;:!?)\]])/gi;
 const WIKILINK_RE = /\[\[([^\[\]\n|]+?)(?:\|([^\[\]\n]+?))?\]\]/g;
+// An address (`scheme://…` up to whitespace) is never a repo path, whatever
+// its query names: `https://host/get?file=plans/raft.svg` stays text.
+const URL_TOKEN_RE = /[a-z][a-z0-9+.-]*:\/\/\S+/gi;
 
 interface PathMatch {
   start: number;
@@ -329,6 +332,8 @@ export function scanBarePaths(text: string): PathMatch[] {
   }
   WIKILINK_RE.lastIndex = 0;
   while ((m = WIKILINK_RE.exec(text)) !== null) {
+    // An empty target names nothing: its text stays as written.
+    if (!m[1].trim()) continue;
     out.push({
       start: m.index,
       end: WIKILINK_RE.lastIndex,
@@ -338,11 +343,15 @@ export function scanBarePaths(text: string): PathMatch[] {
     });
   }
   out.sort((a, b) => a.start - b.start);
+  const addresses = [...text.matchAll(URL_TOKEN_RE)].map((u) => [u.index, u.index + u[0].length]);
+  const outside = out.filter(
+    (cand) => !addresses.some(([start, end]) => cand.start < end && cand.end > start),
+  );
 
   // Drop overlapping matches — keep the first (earlier) when ranges collide
   const merged: PathMatch[] = [];
   let cursor = 0;
-  for (const cand of out) {
+  for (const cand of outside) {
     if (cand.start >= cursor) {
       merged.push(cand);
       cursor = cand.end;

@@ -42,9 +42,10 @@ import {
 } from "@schlessera/brain-ui-kit";
 import { classifyLink } from "@schlessera/brain-ui-kit/links";
 import type { Block, ShowBlockPayload } from "@schlessera/brain-ui-sdk/client";
-import { memo } from "react";
+import { memo, useEffect } from "react";
 
 import { linkifyPaths } from "../brain-markdown-links.js";
+import { useFileStore } from "../../../stores/file-store.js";
 import { SupportingFiles } from "./supporting-files.js";
 
 import { TrackBlockCard } from "./track-block.js";
@@ -113,6 +114,32 @@ export function blockSummary({ block }: ShowBlockPayload): string {
   }
 }
 
+type ReceiptBlock = Extract<Block, { kind: "receipt" }>;
+
+/**
+ * A path or wikilink in a value opens as it does in prose; a render nothing
+ * will update (a share, a print) keeps the plain text. A wikilink resolves
+ * against the slug map, which this block loads itself: an answer may be this
+ * block alone, with no prose to load it.
+ */
+function ReceiptBlockCard({ block, isStatic }: { block: ReceiptBlock; isStatic: boolean }) {
+  const { kind: _kind, title, titleIcon, footnote, ...props } = block;
+  const ensureWikilinks = useFileStore((s) => s.ensureWikilinks);
+  const wantsSlugs = !isStatic && block.rows.some((row) => row.v.includes("[["));
+  useEffect(() => {
+    if (wantsSlugs) void ensureWikilinks();
+  }, [wantsSlugs, ensureWikilinks]);
+  return (
+    <Receipt
+      {...props}
+      title={text(title)}
+      titleIcon={kitIcon(titleIcon)}
+      footnote={text(footnote)}
+      renderValue={isStatic ? undefined : (row) => linkifyPaths(row.v)}
+    />
+  );
+}
+
 function BlockView({
   block,
   isStatic,
@@ -141,20 +168,8 @@ function BlockView({
     }
     case "bars":
       return <BarList rows={block.rows} />;
-    case "receipt": {
-      const { kind: _kind, title, titleIcon, footnote, ...props } = block;
-      return (
-        <Receipt
-          {...props}
-          title={text(title)}
-          titleIcon={kitIcon(titleIcon)}
-          footnote={text(footnote)}
-          // A path or wikilink in a value opens as it does in prose; a render
-          // nothing will update (a share, a print) keeps the plain text.
-          renderValue={isStatic ? undefined : (row) => linkifyPaths(row.v)}
-        />
-      );
-    }
+    case "receipt":
+      return <ReceiptBlockCard block={block} isStatic={isStatic} />;
     case "steps": {
       const { kind: _kind, ...props } = block;
       return <StepList {...props} />;

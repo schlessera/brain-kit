@@ -36,6 +36,16 @@ describe("the actual bare-path scanner", () => {
     expect(links(`Preview: ${scratch}`)).toEqual([{ kind: "file", path: scratch, text: scratch }]);
   });
 
+  test("a path inside an address stays text; one beside it is still a link", () => {
+    expect(
+      links("Get https://ithaca.example/get?file=plans/raft.svg&dir=notes/ then notes/raft.md"),
+    ).toEqual([{ kind: "file", path: "notes/raft.md", text: "notes/raft.md" }]);
+  });
+
+  test("an empty wikilink keeps its text", () => {
+    expect(renderBarePathsInText("an empty [[ ]] stays").join("")).toBe("an empty [[ ]] stays");
+  });
+
   test("a scratch directory keeps its leading dot", () => {
     expect(links("Look in .brain/scratch/raft/ next.")).toEqual([
       { kind: "dir", path: ".brain/scratch/raft", text: ".brain/scratch/raft/" },
