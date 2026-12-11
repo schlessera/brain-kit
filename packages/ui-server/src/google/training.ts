@@ -581,12 +581,13 @@ export interface GoogleHistoryAdmission {
   /**
    * Keeps why a read behind a live conversation's check of the chat's history failed (#5612 item 20): its mark
    * (`live_history`) or its voice provider's confirmation (`live_confirmation`), as `admit` and `holds` keep their
-   * own marker reads' (`model_request`); and the extraction judge's read of the marks of a turn's history
-   * (`extraction_judge`, #5612 item 27), attributed to that turn. Without `attribution` the read is a live
+   * own marker reads' (`model_request`); the extraction judge's read of the marks of a turn's history
+   * (`extraction_judge`, #5612 item 27), attributed to that turn; and a host log record's read of a chat's mark outside
+   * a turn's recorder (`host_log`, `chatHoldsGoogleData`, #5612 item 52). Without `attribution` the read is a live
    * conversation's: no turn, actor `voice`. Never throws.
    */
   unreadable(
-    read: "live_history" | "live_confirmation" | "extraction_judge",
+    read: "live_history" | "live_confirmation" | "extraction_judge" | "host_log",
     sessionId: string,
     error: unknown,
     attribution?: { turnId: string | null; actor: "interactive" | "voice" },

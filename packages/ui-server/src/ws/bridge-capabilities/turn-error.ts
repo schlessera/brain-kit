@@ -19,11 +19,19 @@ import type { WsHost } from "../host.js";
  * Whether a host log record about `sessionId` keeps no failure text, outside a running turn's recorder (#5612 item
  * 28, review F4): its chat holds Google data, read from what a turn's recorder reads (`holdsGoogleData`,
  * `packages/ui-server/src/activity/recorder.ts`): its mark, and what a handoff destination inherited while no write
- * recorded its link. A mark that cannot be read counts as one; the read's class is logged at WARN, its text never.
+ * recorded its link. A mark that cannot be read counts as one; the read's class is logged at WARN, its text never,
+ * and its cause is kept where the owner reads it (#5612 item 52): the `google_mark_unreadable` governance event, `read`
+ * `host_log`, through the host's Google history check (`unreadable`, `packages/ui-server/src/google/training.ts`), once
+ * per chat and read while that pair is among the most recent, attributed to `attribution`'s turn and actor (none and
+ * `interactive` by default). A host without that check logs the WARN alone.
  */
 export function chatHoldsGoogleData(
-  host: Pick<WsHost, "activity" | "catalog" | "coordinator" | "log">,
+  host: Pick<WsHost, "activity" | "catalog" | "coordinator" | "googleHistory" | "log">,
   sessionId: string | undefined,
+  attribution: { turnId: string | null; actor: "interactive" | "voice" } = {
+    turnId: null,
+    actor: "interactive",
+  },
 ): boolean {
   if (!sessionId) return false;
   const db = host.activity?.governanceDb;
@@ -38,6 +46,11 @@ export function chatHoldsGoogleData(
       body: "Google chat mark unreadable; the host log keeps no failure text for this chat",
       attributes: { "session.id": sessionId, "error.class": failureClass(error) ?? "unknown" },
     });
+    try {
+      host.googleHistory?.unreadable("host_log", sessionId, error, attribution);
+    } catch {
+      /* The record never throws; the chat counts as holding Google data either way. */
+    }
     return true;
   }
 }

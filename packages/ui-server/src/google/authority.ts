@@ -49,7 +49,8 @@ export function googleChatMarked(db: Database, sessionId: string): boolean {
 /**
  * Which read of a chat's mark failed: a turn's Activity recorder, a Google disconnect's chat deletion at commit, a
  * model request's history check, or a live conversation's history or its voice provider's confirmation (#5612 item 20),
- * or the extraction judge's check of what the turn's history holds (#5612 item 27).
+ * the extraction judge's check of what the turn's history holds (#5612 item 27), or a host log record's check of
+ * whether it may keep a failure's text, outside a turn's recorder (`chatHoldsGoogleData`, #5612 item 52).
  */
 export type GoogleMarkRead =
   | "activity_turn"
@@ -57,7 +58,8 @@ export type GoogleMarkRead =
   | "model_request"
   | "live_history"
   | "live_confirmation"
-  | "extraction_judge";
+  | "extraction_judge"
+  | "host_log";
 
 /**
  * The governance event that keeps why a chat's mark could not be read

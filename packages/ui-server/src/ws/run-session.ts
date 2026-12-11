@@ -599,7 +599,10 @@ export async function handleChatMessage(
           // recorder knows it, the log keeps the code alone (#5612 item 28, review F4). The client is still told.
           const googleChat = runningTurn.recorder
             ? runningTurn.recorder.holdsGoogleData()
-            : chatHoldsGoogleData(host, sessionId);
+            : chatHoldsGoogleData(host, sessionId, {
+                turnId: runningTurn.turnId,
+                actor: "interactive",
+              });
           host.reportTurnFailed("FOLLOWUP_FAILED", runningTurn, googleChat ? undefined : message);
           host.sendToClients(
             withTurnScope({ type: "error", code: "FOLLOWUP_FAILED", message }, runningTurn),
