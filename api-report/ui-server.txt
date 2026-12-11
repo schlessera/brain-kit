@@ -1797,6 +1797,7 @@ signatures (every public export and the types it is made of)
         granted_at: number;
         expires_at: number;
         answered_count: number;
+        policy_generation: number;
     }
   HandoffProvenance (packages/ui-server/src/ws/session-catalog-writes.ts)
     export interface HandoffProvenance {

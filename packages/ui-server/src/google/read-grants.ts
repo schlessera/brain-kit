@@ -45,6 +45,8 @@ interface GrantRow {
   granted_at: number;
   expires_at: number;
   answered_count: number;
+  /** The brain's policy count when it was issued (#5604 item 47). */
+  policy_generation: number;
 }
 const scope = (c: GoogleReadGrantContext) =>
   [c.sessionId, c.principalId, c.brainId, c.accountIdentity] as const;
@@ -87,6 +89,17 @@ function currentPrincipal(db: Database, c: GoogleReadGrantContext): boolean {
   );
 }
 
+/** How many policy changes any host has seen for the brain (#5604 item 47): 0 before the first. */
+function currentGeneration(db: Database, brainId: string): number {
+  return (
+    db
+      .query<{ generation: number }, [string]>(
+        "SELECT generation FROM google_read_policy_changes WHERE brain_id=?",
+      )
+      .get(brainId)?.generation ?? 0
+  );
+}
+
 export const url = import.meta.url;
 export function setup(db: Database) {
   const insertGap = (
@@ -101,18 +114,48 @@ export function setup(db: Database) {
       )
       .run(sessionId, since, cause, detail);
   /**
-   * This host's own grants that lost their authority go. Another host's go only once its lease lapsed at `now`, or
-   * it never had one (#5604 item 30): a running host checks its own, and none of them can serve this host's reads.
+   * The brain's policy changes so far, as every host has seen them (#5604 item 47). A host that sees the policy differ
+   * from the one it last saw itself counts one more, so every grant issued before stops serving, another running
+   * host's included. A host never compares its hash with another host's: two versions that hash one policy
+   * differently count nothing, and a host's first look at the policy is no change.
    */
-  function reconcile(c: GoogleReadGrantContext): void {
+  function policyGeneration(c: GoogleReadGrantContext): number {
+    const seen = db
+      .query<{ policy_hash: string }, [string, string]>(
+        "SELECT policy_hash FROM google_read_policy_views WHERE host_epoch=? AND brain_id=?",
+      )
+      .get(c.hostEpoch, c.brainId);
+    if (seen?.policy_hash !== c.policyHash) {
+      if (seen)
+        db.query(`INSERT INTO google_read_policy_changes (brain_id,generation,changed_at,host_epoch) VALUES (?,1,?,?)
+          ON CONFLICT(brain_id) DO UPDATE SET generation=generation+1,changed_at=excluded.changed_at,
+            host_epoch=excluded.host_epoch`).run(c.brainId, c.now, c.hostEpoch);
+      db.query(`INSERT INTO google_read_policy_views (host_epoch,brain_id,policy_hash,seen_at) VALUES (?,?,?,?)
+        ON CONFLICT(host_epoch,brain_id) DO UPDATE SET policy_hash=excluded.policy_hash,seen_at=excluded.seen_at`).run(
+        c.hostEpoch,
+        c.brainId,
+        c.policyHash,
+        c.now,
+      );
+    }
+    return currentGeneration(db, c.brainId);
+  }
+  /**
+   * This host's own grants that lost their authority go, and so do those issued before a policy change any host saw
+   * (#5604 item 47). Another host's go only once its lease lapsed at `now`, or it never had one (#5604 item 30): a
+   * running host checks its own, and none of them can serve this host's reads. Answers the brain's policy count.
+   */
+  function reconcile(c: GoogleReadGrantContext): number {
+    const generation = policyGeneration(c);
     db.query(`DELETE FROM google_read_grants WHERE brain_id=? AND
-      ((host_epoch=? AND (policy_hash<>? OR account_identity<>? OR expires_at<=?
+      ((host_epoch=? AND (policy_hash<>? OR policy_generation<>? OR account_identity<>? OR expires_at<=?
       OR (principal_id=? AND ?=0) OR principal_id NOT IN
         (SELECT id FROM principals WHERE kind IN ('owner','ambient') AND revoked_at IS NULL AND expires_at>?)))
       OR (host_epoch<>? AND ${leaseLapsed("host_epoch")}))`).run(
       c.brainId,
       c.hostEpoch,
       c.policyHash,
+      generation,
       c.accountIdentity,
       c.now,
       c.principalId,
@@ -121,6 +164,7 @@ export function setup(db: Database) {
       c.hostEpoch,
       c.now,
     );
+    return generation;
   }
   return {
     /**
@@ -129,13 +173,16 @@ export function setup(db: Database) {
      * it never had one (#5604). So does a read answer still waiting to be chosen (#5604 item 29): nothing in flight
      * survives its host, so one a stopped host left is a declined read's row whose delete failed (#5388), never
      * shown. A running host's stay, and so do this host's own, whose lease is live; one recorded before migration
-     * 116 names no host and goes.
+     * 116 names no host and goes. So does the policy a stopped host last saw (#5604 item 47).
      */
     clearOldEpochs(epoch: string, now: number = Date.now()): void {
       id.parse(epoch);
       z.number().int().nonnegative().parse(now);
       db.query(
         `DELETE FROM google_read_grants WHERE host_epoch<>? AND ${leaseLapsed("host_epoch")}`,
+      ).run(epoch, now);
+      db.query(
+        `DELETE FROM google_read_policy_views WHERE host_epoch<>? AND ${leaseLapsed("host_epoch")}`,
       ).run(epoch, now);
       db.query(
         `DELETE FROM google_read_answers WHERE selected=0 AND ${leaseLapsed("host_epoch")}`,
@@ -158,15 +205,16 @@ export function setup(db: Database) {
       z.enum(GOOGLE_READ_OPERATIONS).parse(operation);
       id.parse(grantId);
       db.transaction(() => {
-        reconcile(c);
+        const generation = reconcile(c);
         if (!currentPrincipal(db, c))
           throw new Error("Google read grant requires current owner authority");
         assertLive(db, [["session", c.sessionId]]);
         db.query(`INSERT INTO google_read_grants
-          (id,session_id,principal_id,brain_id,account_identity,operation,host_epoch,policy_hash,granted_at,expires_at,answered_count)
-          VALUES(?,?,?,?,?,?,?,?,?,?,0) ON CONFLICT(session_id,principal_id,brain_id,account_identity,operation)
+          (id,session_id,principal_id,brain_id,account_identity,operation,host_epoch,policy_hash,granted_at,expires_at,answered_count,policy_generation)
+          VALUES(?,?,?,?,?,?,?,?,?,?,0,?) ON CONFLICT(session_id,principal_id,brain_id,account_identity,operation)
           DO UPDATE SET id=excluded.id,host_epoch=excluded.host_epoch,policy_hash=excluded.policy_hash,
-            granted_at=excluded.granted_at,expires_at=excluded.expires_at,answered_count=0`).run(
+            granted_at=excluded.granted_at,expires_at=excluded.expires_at,answered_count=0,
+            policy_generation=excluded.policy_generation`).run(
           grantId,
           ...scope(c),
           operation,
@@ -174,6 +222,7 @@ export function setup(db: Database) {
           c.policyHash,
           c.now,
           c.now + GOOGLE_READ_GRANT_LIMITS.lifetimeMs,
+          generation,
         );
       }).immediate();
     },
@@ -600,10 +649,20 @@ export function createGoogleReadGrants(
       const c = contextSchema.parse(raw);
       if (!currentPrincipal(db, c)) return [];
       assertLive(db, [["session", c.sessionId]]);
+      // A grant issued before a policy change any host saw is listed no more (#5604 item 47), even before this
+      // host's next check deletes it.
       return db
         .query<GrantRow, (string | number)[]>(`SELECT * FROM google_read_grants WHERE ${where}
-        AND host_epoch=? AND policy_hash=? AND expires_at>? AND answered_count<? ORDER BY granted_at,id`)
-        .all(...scope(c), c.hostEpoch, c.policyHash, c.now, GOOGLE_READ_GRANT_LIMITS.requests)
+        AND host_epoch=? AND policy_hash=? AND policy_generation=? AND expires_at>? AND answered_count<?
+        ORDER BY granted_at,id`)
+        .all(
+          ...scope(c),
+          c.hostEpoch,
+          c.policyHash,
+          currentGeneration(db, c.brainId),
+          c.now,
+          GOOGLE_READ_GRANT_LIMITS.requests,
+        )
         .filter((row) => !withdrawn.has(row.id) && !hidden(row.brain_id, row.id))
         .map((row) => ({
           id: row.id,
