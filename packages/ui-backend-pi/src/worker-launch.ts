@@ -60,6 +60,7 @@ import {
   type LaunchedWorker,
   type WorkerStateHandle,
   type WorkerNoteFacts,
+  type InferenceRelayEvent,
 } from "@schlessera/brain-host-runtime/internal";
 
 import { piAutonomousEnvelope } from "./autonomous-envelope.js";
@@ -68,7 +69,8 @@ import {
   preparePiHostInference,
   type PiHostInference,
 } from "./host-inference.js";
-import type { CreatePiBackendOptions, SessionEnv } from "./backend-options.js";
+import type { BackendLogFn, CreatePiBackendOptions, SessionEnv } from "./backend-options.js";
+import type { RelayRefusal } from "./turn-failure.js";
 import { configuredProfiles } from "./profiles.js";
 import type { TurnContext } from "./turn-context.js";
 import { subprocessEnv, operatorAdmittedEnvNames } from "./config/env.js";
@@ -93,6 +95,87 @@ export function savedModel(entries: FileEntry[]): { provider: string; id: string
       return { provider: message.provider, id: message.model };
   }
   return undefined;
+}
+
+/** What one worker's host inference relay refused, as its turn's failure reads it (#5612 items 25 and 47). */
+interface PiRelayRefusals {
+  observe(event: InferenceRelayEvent): void;
+  /**
+   * The WARN half of `observe` alone, for the turn's other relays (the model lent to pi's web search, #5612 review
+   * F6): logged once per cause for the turn, shared with `observe`, and never a cause of the turn's own failure.
+   */
+  unsettled(event: InferenceRelayEvent): void;
+  /** The one cause and status the relay refused with, each undefined when they conflict; undefined before any. */
+  refusal(): RelayRefusal | undefined;
+}
+
+/**
+ * Collects the refusals of one worker's host inference relay, which lives as
+ * long as its turn (#5612 item 25): the turn's failure then says why in the
+ * host's words (`failureFromPiError`), and distinct causes name none. A
+ * refusal answered before what it recorded settled (`recording: "unsettled"`,
+ * its Google audit line) is logged at WARN once per cause, by its code alone,
+ * since that line may be missing (#5612 item 47).
+ */
+export function piRelayRefusals(log: BackendLogFn | undefined): PiRelayRefusals {
+  const reasons = new Set<string | undefined>(),
+    statuses = new Set<number>(),
+    warned = new Set<string>();
+  const one = <T>(values: Set<T>): T | undefined =>
+    values.size === 1 ? values.values().next().value : undefined;
+  const unsettled = (event: InferenceRelayEvent): void => {
+    if (event.outcome !== "refused") return;
+    const code = event.denialReason ?? "unknown";
+    if (event.recording !== "unsettled" || warned.has(code)) return;
+    warned.add(code);
+    try {
+      log?.(
+        "warn",
+        `A model request was refused (${code}) before its audit line was recorded; the audit line may be missing.`,
+        { reason: code },
+      );
+    } catch {
+      /* Observability must not fail the observed turn. */
+    }
+  };
+  return {
+    observe(event) {
+      if (event.outcome !== "refused") return;
+      reasons.add(event.denialReason);
+      statuses.add(event.status);
+      unsettled(event);
+    },
+    unsettled,
+    refusal: () =>
+      reasons.size === 0 ? undefined : { reason: one(reasons), status: one(statuses) },
+  };
+}
+
+/**
+ * The turn's model lent to pi's web search (#3688): the same model and credential store the turn's own relay uses,
+ * bound to the origin and credential class it reported (#5550), which is the admitted recipient's whenever provider
+ * folders named one (#2695). None without the turn's relay. Its relay's refusals answered before their audit line
+ * settled are logged by the turn's collector, once per cause for the turn (#5612 review F6).
+ */
+export function piTurnWebModel(options: {
+  hostInference: PiHostInference | undefined;
+  relayedModel: Pick<Model<any>, "provider" | "id"> | undefined;
+  agentDir: string;
+  brainPath: string;
+  relayRefusals: Pick<PiRelayRefusals, "unsettled"> | undefined;
+  environment: () => Readonly<Record<string, string | undefined>>;
+}): import("@schlessera/brain-ui-sdk/tool-contracts").WebModelAccess | undefined {
+  const { hostInference, relayedModel, relayRefusals } = options;
+  if (!hostInference || !relayedModel) return undefined;
+  return piWebModelAccess({
+    provider: relayedModel.provider,
+    modelId: relayedModel.id,
+    agentDir: options.agentDir,
+    brainPath: options.brainPath,
+    primary: hostInference,
+    environment: options.environment(),
+    ...(relayRefusals ? { observe: relayRefusals.unsettled } : {}),
+  });
 }
 
 /** The host-only parts of a session's environment, never serialized into its worker. */
@@ -129,6 +212,8 @@ interface PiWorkerAdmission {
   envelope: ReturnType<typeof piAutonomousEnvelope> | undefined;
   egress: WorkerSandbox["egress"] | undefined;
   hostInference: PiHostInference | undefined;
+  /** What the turn's relay refused (#5612 item 25); only a relayed turn has one. */
+  relayRefusals: PiRelayRefusals | undefined;
   /** The relayed turn's model, lent to the host web executor (#3688); never the worker's to name. */
   webModel: import("@schlessera/brain-ui-sdk/tool-contracts").WebModelAccess | undefined;
   cachedNpmModules: string | undefined;
@@ -186,6 +271,7 @@ export async function admitPiWorker(request: PiWorkerAdmissionRequest): Promise<
     );
   // Acquired inside the admission scope below, so every later failure releases it.
   let hostInference: PiHostInference | undefined;
+  const relayRefusals = egress && relayedModel ? piRelayRefusals(backend.log) : undefined;
   // A relayed worker gets only settings: the host keeps credentials and endpoints.
   if (!envelope)
     for (const name of egress ? ["settings.json"] : ["auth.json", "models.json", "settings.json"]) {
@@ -270,6 +356,7 @@ export async function admitPiWorker(request: PiWorkerAdmissionRequest): Promise<
         received: (path) => {
           if (!path.endsWith("/count_tokens")) startupTiming?.received();
         },
+        ...(relayRefusals ? { observe: relayRefusals.observe } : {}),
         ...(env.workerSignal ? { signal: env.workerSignal } : {}),
       });
       Object.assign(init, { relayed: hostInference.worker });
@@ -301,25 +388,21 @@ export async function admitPiWorker(request: PiWorkerAdmissionRequest): Promise<
     await hostInference?.settle();
     throw error;
   }
-  // The same model and credential store the turn's own relay uses, bound to the origin and credential class it
-  // reported (#5550), which is the admitted recipient's whenever provider folders named one (#2695).
-  const webModel =
-    hostInference && relayedModel
-      ? piWebModelAccess({
-          provider: relayedModel.provider,
-          modelId: relayedModel.id,
-          agentDir,
-          brainPath: backend.brainPath,
-          primary: hostInference,
-          environment: subprocessEnv(),
-        })
-      : undefined;
+  const webModel = piTurnWebModel({
+    hostInference,
+    relayedModel,
+    agentDir,
+    brainPath: backend.brainPath,
+    relayRefusals,
+    environment: subprocessEnv,
+  });
   return {
     agentDir,
     agentFiles,
     envelope,
     egress,
     hostInference,
+    relayRefusals,
     webModel,
     cachedNpmModules,
     init,
