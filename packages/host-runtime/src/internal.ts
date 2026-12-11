@@ -37,6 +37,7 @@ export type { MountRow } from "./server/namespace-qualification.js";
 export {
   kernelEnforcesPermissions,
   registerWorkerPrivateHomes,
+  rootBindAclPassage,
   rootBindBarrier,
   workerPrivateHomeRefusal,
   WorkerPrivateHomeError,

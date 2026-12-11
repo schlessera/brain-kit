@@ -5,11 +5,13 @@
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   INFERENCE_PLACEHOLDER,
   WORKER_INFERENCE_SOCKET,
+  type InferenceRelayEvent,
 } from "@schlessera/brain-host-runtime/internal";
 import { createClaudeSdkTurn } from "../src/sdk-options.js";
 
@@ -65,6 +67,7 @@ function turn(
   allowedTools = ["Bash", "mcp__brain-ui__show_block"],
   containment: "restricted" | "none" = "restricted",
   workerProviderMasks?: { folders: string[]; index: string },
+  relayObserve?: (event: InferenceRelayEvent) => void,
 ) {
   const brain = mkdtempSync(join(tmpdir(), "claude-autonomous-envelope-"));
   brains.push(brain);
@@ -107,6 +110,7 @@ function turn(
     confirmPatterns: [],
     turnLock: { acquire: () => undefined, release: () => undefined } as never,
     log: () => undefined,
+    ...(relayObserve ? { relayObserve } : {}),
   });
   finishers.push(sdkTurn.finishWorker);
   return sdkTurn;
@@ -216,6 +220,44 @@ describe("autonomous Claude envelope", () => {
     expect(options.strictMcpConfig).toBeUndefined();
     expect(options.persistSession).toBe(false);
     expect((options.env as Record<string, string>).ANTHROPIC_UNIX_SOCKET).toBe("");
+  });
+
+  // #5612 item 50: a live turn's failure is the host's refusal only with its relay's evidence, so a restricted turn's
+  // relay reports each request it refuses to the turn's observer.
+  test("the restricted relay reports each refusal to the turn's observer", async () => {
+    const before = relayDirs();
+    const events: InferenceRelayEvent[] = [];
+    turn(
+      { billing: "api", env: { ANTHROPIC_API_KEY: "sk-odysseus-real" } },
+      undefined,
+      "restricted",
+      undefined,
+      (event) => events.push(event),
+    );
+    const created = [...relayDirs()].filter((name) => !before.has(name));
+    expect(created).toHaveLength(1);
+    const status = await new Promise<number>((resolve, reject) => {
+      const sent = request(
+        {
+          // tmp-path: the socket of the relay production created under its own mkdtemp directory in tmpdir()
+          socketPath: join(tmpdir(), created[0]!, "relay.sock"),
+          path: "/v1/not-an-inference-route",
+          method: "POST",
+        },
+        (res) => {
+          res.resume();
+          res.on("end", () => resolve(res.statusCode!));
+          res.on("error", reject);
+        },
+      );
+      sent.on("error", reject);
+      sent.end("{}");
+    });
+    expect(status, "AUTONOMOUS_RELAY_REFUSED").toBe(403);
+    expect(
+      events.map((event) => event.outcome),
+      "AUTONOMOUS_RELAY_REFUSAL_OBSERVED",
+    ).toEqual(["refused"]);
   });
 
   test("finishing the turn stops its relay", async () => {

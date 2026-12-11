@@ -313,6 +313,13 @@ interface ClaudeSdkTurnOptions {
   confirmPatterns: readonly RegExp[];
   turnLock: TurnLockBinding;
   log: BackendLogFn;
+  /**
+   * A restricted autonomous turn's relay observer (#5612 item 50): its refusals are the evidence the turn's failure
+   * needs to be the host's.
+   */
+  relayObserve?: (
+    event: import("@schlessera/brain-host-runtime/internal").InferenceRelayEvent,
+  ) => void;
 }
 
 export function createClaudeSdkTurn(options: ClaudeSdkTurnOptions): ClaudeSdkTurn {
@@ -329,9 +336,14 @@ export function createClaudeSdkTurn(options: ClaudeSdkTurnOptions): ClaudeSdkTur
   // route out, a placeholder credential and no ambient project configuration.
   const envelope =
     options.req.autonomous?.containment === "restricted"
-      ? claudeAutonomousEnvelope(options.profile, turnEnv(options.profile), (path) => {
-          if (!path.endsWith("/count_tokens")) options.req.startupTiming?.received();
-        })
+      ? claudeAutonomousEnvelope(
+          options.profile,
+          turnEnv(options.profile),
+          (path) => {
+            if (!path.endsWith("/count_tokens")) options.req.startupTiming?.received();
+          },
+          options.relayObserve,
+        )
       : undefined;
   try {
     const turn = assembleClaudeSdkTurn(options, envelope);

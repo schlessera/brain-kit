@@ -534,6 +534,54 @@ export function rootBindBarrier(
 }
 
 /**
+ * Where the launcher's search for a bind of `/` that holds `path`
+ * (`rootBindBarrier`) finds no directory that denies the separate worker
+ * identity search, what passes for one on the path all the same (#5612 item
+ * 49): a server-owned directory whose mode bits close it to that identity, as
+ * `workerMaskCover` (`worker-launcher.ts`) judges an ancestor, while its access
+ * ACL could grant that identity search or cannot be read (`aclDenies`), so the
+ * search counts it as no barrier and the bind lays the home's own mask through
+ * it. `credited` where each such directory lies on a filesystem whose kernel
+ * enforces its mode bits and ACL (`kernelEnforcesPermissions`): the identity
+ * passes it only as the ACL grants, so bubblewrap, running as that identity,
+ * lays the mask wherever the identity could reach the home, and a launch whose
+ * verified uid the ACL does not name finds a barrier there. `unverified` where
+ * one lies on any other filesystem, or cannot be read: something else decides
+ * who passes it, so the mask is not known to be laid, and a launch whose
+ * verified uid the ACL does not name refuses (`unverified_barrier`). Nothing
+ * where the mode bits close no such directory. Without a verified uid, as
+ * `rootBindBarrier` judges. A Google home's check judges the home by it
+ * (`separation`, `packages/ui-server/src/google/home.ts`).
+ *
+ * @internal First-party implementation; no compatibility guarantee.
+ */
+export function rootBindAclPassage(
+  path: string,
+  reads: WorkerFilesystemReads = {},
+): "credited" | "unverified" | undefined {
+  const serverUid = process.getuid?.(),
+    sharedGid = process.getgid?.();
+  const parts = path.split("/").filter(Boolean);
+  let passage: "credited" | undefined;
+  for (let depth = 0; depth < parts.length; depth++) {
+    const directory = join("/", ...parts.slice(0, depth));
+    try {
+      const info = lstatSync(directory);
+      if (!info.isDirectory() || info.isSymbolicLink() || info.uid !== serverUid) continue;
+      const searchable = info.gid === sharedGid ? info.mode & 0o010 : info.mode & 0o001;
+      // Open by its mode bits, or closed by its ACL too: the search's own answer stands for it.
+      if (searchable || aclDenies(directory, info, sharedGid, undefined)) continue;
+      if (!kernelEnforcesPermissions(directory, reads)) return "unverified";
+      passage = "credited";
+    } catch {
+      // Unknown: nothing is known of who passes it.
+      return "unverified";
+    }
+  }
+  return passage;
+}
+
+/**
  * How the filesystem a directory lies on is read (#5589): `statfs`, as
  * `statfs(2)`, whose `type` is its `f_type`; `stat`, as `stat(2)`, whose
  * `dev` is the device of the directory's own filesystem; `mountinfo`, the

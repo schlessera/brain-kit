@@ -21,8 +21,11 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { WebModelAccess } from "@schlessera/brain-ui-sdk/tool-contracts";
+import type { InferenceRelayEvent } from "@schlessera/brain-host-runtime/internal";
 import { piWebModelAccess } from "../../ui-backend-pi/src/host-inference.js";
 import * as piInternal from "../../ui-backend-pi/src/internal.js";
+import type { GoogleToolsTurn } from "../src/google/host.js";
+import * as training from "../src/google/training.js";
 import type { WebBroker, WebReceipt } from "../src/web-tools/broker.js";
 import { createHostWebTools } from "../src/web-tools/host.js";
 import { createWebAccess } from "../src/ws/bridge-capabilities/web.js";
@@ -270,6 +273,8 @@ const PRIMARY = { origin: "https://chatgpt.com", billing: "subscription" } as co
 const turnModel = (
   modelId = MODEL,
   primary: { origin: string; billing: "subscription" | "api" } = PRIMARY,
+  /** What the lent model's relay reports for each request, as pi's turn collector receives it. */
+  observe?: (event: InferenceRelayEvent) => void,
 ): WebModelAccess => {
   const access = piWebModelAccess({
     provider: "openai-codex",
@@ -278,6 +283,7 @@ const turnModel = (
     brainPath: brain,
     primary,
     environment: {},
+    ...(observe ? { observe } : {}),
   });
   return {
     ...access,
@@ -311,7 +317,7 @@ async function search(
     signal?: AbortSignal;
     /** The turn's check for the Google results its conversation holds (#5547), on a host that keeps one. */
     gate?: {
-      admit(): Promise<string | null>;
+      admit(signal?: AbortSignal, unsettled?: () => void): Promise<string | null>;
       holds(recorded?: (line: Promise<void>) => void): string | null;
     };
   } = {},
@@ -614,6 +620,78 @@ test("a lent model request refused at dispatch is answered only once the refusal
   commit();
   expect(await pending, "WEB_MODEL_DISPATCH_REFUSED_AFTER_LINE").toMatchObject({ ok: false });
   expect(requests, "WEB_MODEL_DISPATCH_LINE_SENDS_NOTHING").toEqual([]);
+}, 60_000);
+
+// #5612 item 53: the lent model's refusal at admission waits for its audit line no longer than its own request, as
+// the turn's own relayed inference does, and its relay reports it answered before that line settled. The turn's own
+// signal stays live, so only the request's end can end the wait before the 30-second bound.
+test("a lent model's admission refusal whose audit line never settles ends with its request and reports its recording unsettled (#5612 item 53)", async () => {
+  startBroker();
+  const reports: string[] = [];
+  const history = training.createGoogleHistoryAdmission({
+    gate: {
+      retained: async () => ({
+        code: "policy_denied",
+        reason: "training_unconfirmed",
+        message: "Penelope's loom is not confirmed for this provider.",
+      }),
+      holds: () => null,
+    },
+    accounts: () => ["odysseus@example.com"],
+    // The refusal's audit line is a write that never settles.
+    audit: () => new Promise<void>(() => {}),
+    report: (message) => {
+      reports.push(message);
+    },
+  });
+  const turnLive = new AbortController();
+  const turn = {
+    turnId: "turn-ithaca",
+    principalId: "p-penelope",
+    sessionId: () => "s-ithaca",
+    signal: turnLive.signal,
+    posture: "interactive",
+    policy: () => null,
+    routing: async () => "recipient_unproven" as const,
+    tainted: () => true,
+  } as GoogleToolsTurn;
+  let asked = 0;
+  const events: InferenceRelayEvent[] = [];
+  const request = new AbortController();
+  const pending = search(
+    turnModel(MODEL, PRIMARY, (event) => events.push(event)),
+    {
+      signal: request.signal,
+      // The turn's gate, as `googleHistoryGate` (`prepareRelayedEgress`) builds the one the lent model is handed.
+      gate: {
+        admit: async (signal, unsettled) => {
+          asked++;
+          const refusal = await history.admit(turn, ["s-ithaca"], { signal, unsettled });
+          return refusal ? (refusal.reason ?? refusal.code) : null;
+        },
+        holds: () => null,
+      },
+    },
+  );
+  await until(() => asked > 0, "WEB_MODEL_ADMISSION_GATE_ASKED", 15_000);
+  // The request ends while its refusal still waits for its line; the turn does not.
+  request.abort();
+  expect((await pending).ok, "WEB_MODEL_ADMISSION_CALL_SETTLES").toBe(false);
+  const refused = () => events.find((event) => event.outcome === "refused");
+  expect(
+    await until(() => refused() !== undefined, "the relay answered the refusal", 5_000).then(
+      () => true,
+      () => false,
+    ),
+    "WEB_MODEL_ADMISSION_REFUSAL_ENDS_WITH_ITS_REQUEST",
+  ).toBe(true);
+  expect(refused()?.recording, "WEB_MODEL_ADMISSION_REFUSAL_REPORTS_UNSETTLED").toBe("unsettled");
+  expect(turnLive.signal.aborted, "WEB_MODEL_ADMISSION_TURN_STILL_LIVE").toBe(false);
+  expect(requests, "WEB_MODEL_ADMISSION_REFUSAL_SENDS_NOTHING").toEqual([]);
+  expect(
+    reports.filter((message) => message.includes("before its Google audit line")),
+    "WEB_MODEL_ADMISSION_UNSETTLED_LOGGED",
+  ).toHaveLength(1);
 }, 60_000);
 
 test("a lent model request the turn's check admits runs as before (#5547)", async () => {
