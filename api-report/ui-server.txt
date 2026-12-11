@@ -3072,6 +3072,7 @@ signatures (every public export and the types it is made of)
             operation: "gmail.draft.get" | "gmail.labels.list" | "gmail.message.get" | "gmail.search" | "gmail.thread.get";
         }[];
         markItemGap: (sessionId: string, since: number, cause: GoogleReadItemGapCause, detail: null | string) => Promise<void>;
+        policyGeneration(brainId: string): number;
         reconcile: (c: GoogleReadGrantContext) => Promise<void>;
         recordAnswer: (answer: GoogleReadAnswered) => Promise<void>;
         recordItems: (sessionId: string, items: GoogleReadItemRecord[], at: number, cut?: number) => Promise<void>;

@@ -89,15 +89,13 @@ function currentPrincipal(db: Database, c: GoogleReadGrantContext): boolean {
   );
 }
 
-/** How many policy changes any host has seen for the brain (#5604 item 47): 0 before the first. */
+/** SQL for how many policy changes any host has seen for the brain bound at `?` (#5604 item 47): 0 before the first. */
+const GENERATION =
+  "COALESCE((SELECT generation FROM google_read_policy_changes WHERE brain_id=?),0)";
 function currentGeneration(db: Database, brainId: string): number {
-  return (
-    db
-      .query<{ generation: number }, [string]>(
-        "SELECT generation FROM google_read_policy_changes WHERE brain_id=?",
-      )
-      .get(brainId)?.generation ?? 0
-  );
+  return db
+    .query<{ generation: number }, [string]>(`SELECT ${GENERATION} AS generation`)
+    .get(brainId)!.generation;
 }
 
 export const url = import.meta.url;
@@ -554,6 +552,15 @@ export function createGoogleReadGrants(
       voided.get(c.brainId)?.after.add(grantId);
       return call("grant", c, operation, grantId);
     },
+    /**
+     * How many policy changes any host has seen for the brain (#5604 item 47), read synchronously on this host's
+     * connection: a reserved grant serves only while this still equals the `policy_generation` it was reserved under,
+     * compared in the step that lets its answer go (#5604 G1 review F1). Throws when the count cannot be read.
+     */
+    policyGeneration(brainId: string): number {
+      id.parse(brainId);
+      return currentGeneration(db, brainId);
+    },
     /** A withdrawn or voided grant answers nothing, even though its reservation was counted. */
     reserve: async (c: GoogleReadGrantContext, operation: Operation) => {
       const grant = await call("reserve", c, operation);
@@ -650,16 +657,17 @@ export function createGoogleReadGrants(
       if (!currentPrincipal(db, c)) return [];
       assertLive(db, [["session", c.sessionId]]);
       // A grant issued before a policy change any host saw is listed no more (#5604 item 47), even before this
-      // host's next check deletes it.
+      // host's next check deletes it. The count is read in the statement that reads the grants, so both come from one
+      // snapshot: a change another host records meanwhile cannot fall between them (#5604 G1 review F2).
       return db
         .query<GrantRow, (string | number)[]>(`SELECT * FROM google_read_grants WHERE ${where}
-        AND host_epoch=? AND policy_hash=? AND policy_generation=? AND expires_at>? AND answered_count<?
+        AND host_epoch=? AND policy_hash=? AND policy_generation=${GENERATION} AND expires_at>? AND answered_count<?
         ORDER BY granted_at,id`)
         .all(
           ...scope(c),
           c.hostEpoch,
           c.policyHash,
-          currentGeneration(db, c.brainId),
+          c.brainId,
           c.now,
           GOOGLE_READ_GRANT_LIMITS.requests,
         )

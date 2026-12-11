@@ -921,6 +921,79 @@ test("a policy change only another host saw voids a live host's read grant: P to
   ).toEqual({ generation: 1, host_epoch: "aeaea" });
 });
 
+/**
+ * `db` as one host's connection sees it, with `before` run just before each statement that reads read grants: what
+ * another connection commits then lands between whatever the host read earlier and that read.
+ */
+function beforeGrantsRead(db: Database, before: () => void): Database {
+  const readsGrants = /^\s*SELECT\b[\s\S]*\bFROM\s+google_read_grants\b/;
+  const bound = (target: object, key: PropertyKey) => {
+    const value: unknown = Reflect.get(target, key, target);
+    return typeof value === "function" ? value.bind(target) : value;
+  };
+  return new Proxy(db, {
+    get(target, key) {
+      if (key !== "query") return bound(target, key);
+      return (sql: string) => {
+        const statement = target.query(sql);
+        if (!readsGrants.test(sql)) return statement;
+        return new Proxy(statement, {
+          get(inner, name) {
+            const value = bound(inner, name);
+            if ((name !== "all" && name !== "get") || typeof value !== "function") return value;
+            return (...args: unknown[]) => {
+              before();
+              return (value as (...a: unknown[]) => unknown)(...args);
+            };
+          },
+        });
+      };
+    },
+  });
+}
+
+test("the grant list reads the brain's policy count with the grants: a change another host saw just before the grants are read unlists the grants issued before it (#5604 item 47)", async () => {
+  const { f, host, readGrants } = sharedDatabase();
+  currentOwner(f.db);
+  const T = host.clock;
+  for (const epoch of ["ithaca", "aeaea"])
+    await createGoogleHostLease(f.db, epoch, f.writer).acquire(T);
+  // Aeaea, another host on its own connection, has seen policy P.
+  const other = createUiDb(f.db.filename);
+  cleanups.unshift(async () => other.close());
+  const aeaea = createGoogleReadGrants(other);
+  await aeaea.reconcile(readCheck("aeaea", T, "P"));
+  await readGrants.grant(readCheck("ithaca", T, "P"), "gmail.search", "grant-ithaca");
+  let armed = false,
+    landed = false;
+  // The policy becomes Q and back to P just before ithaca's list reads its grants; only aeaea checks meanwhile. Its
+  // procedures run on its connection with nothing awaited, so each commits before it returns.
+  const listing = createGoogleReadGrants(
+    beforeGrantsRead(f.db, () => {
+      if (!armed) return;
+      armed = false;
+      void aeaea.reconcile(readCheck("aeaea", T, "Q"));
+      void aeaea.reconcile(readCheck("aeaea", T, "P"));
+      landed = true;
+    }),
+    f.writer,
+  );
+  expect(
+    listing.list(readCheck("ithaca", T, "P")).map((grant) => grant.id),
+    "LIST_ONE_SNAPSHOT_LISTS_CURRENT_GRANT",
+  ).toEqual(["grant-ithaca"]);
+  armed = true;
+  expect(
+    listing.list(readCheck("ithaca", T, "P")),
+    "LIST_ONE_SNAPSHOT_UNLISTS_GRANT_BEFORE_CHANGE",
+  ).toEqual([]);
+  expect(landed, "the change landed during the listing").toBe(true);
+  expect(
+    f.db.query("SELECT generation FROM google_read_policy_changes WHERE brain_id='brain'").get(),
+    "LIST_ONE_SNAPSHOT_CHANGE_RECORDED",
+  ).toEqual({ generation: 2 });
+});
+
 test("two host versions that hash one policy differently void no read grant, and a host's first look at the policy is no change (#5604 item 47)", async () => {
   const { f, host, readGrants } = sharedDatabase();
   currentOwner(f.db);

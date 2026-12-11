@@ -435,9 +435,11 @@ Google state alone:
   running keeps its writes in flight, its undos, its send cards, what you
   allowed for the session and the reads it is asking you about.
 - A policy change any host sees ends the read grants every host issued
-  before it, a running host's included. Each host compares the policy with
-  the one it saw last itself, never with another host's, so an old and a new
-  host that read one policy differently end nothing.
+  before it, a running host's included, and an answer such a grant already
+  chose is not sent when the change is seen before its request to Google
+  leaves. Each host compares the policy with the one it saw last itself, never
+  with another host's, so an old and a new host that read one policy
+  differently end nothing.
 - A credential change (a disconnect, a revocation, a token for another
   account) ends every host's read grants, a running host's included: the
   hosts share the credential.
@@ -468,7 +470,11 @@ you about are asked for again.
 The release that records policy changes for read grants has its own
 one-time residual: during its deploy, the old host does not read that
 record, so a policy change only the new host sees, undone before the old host
-checks again, leaves the old host's read grants serving until it stops.
+checks again, leaves the old host's read grants serving until it stops. The
+same release first checks a draft's send lock again immediately before a
+save's request to Google. The old host still checks it only as a save starts,
+so during that deploy a draft save the old host started before another host's
+send card took the draft can still go through.
 
 Two hosts serving one database side by side, beyond a deploy's overlap, stay
 unsupported.
