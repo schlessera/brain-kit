@@ -4,6 +4,7 @@ import { SESSION_NOT_FOUND, SESSION_RECOVERY_FAILED } from "@schlessera/brain-ui
 import type { AppEnv } from "../app-env.js";
 import type { WsHost } from "../ws/host.js";
 import { readSessionRecovery } from "../ws/recovery.js";
+import { mayActOnSession } from "../ws/session-recovery.js";
 
 /**
  * `GET /api/sessions/:id/recovery` (#964, D52 §6). Mounted behind the auth
@@ -17,19 +18,22 @@ export function createSessionRecoveryRoutes(host: WsHost): Hono<AppEnv> {
     const principal = c.get("principal");
     if (!principal) return c.json({ error: "Authentication required", authRequired: true }, 401);
     const sessionId = c.req.param("id");
+    const notFound = () =>
+      c.json({ error: SESSION_NOT_FOUND, message: "This host has no such session." }, 404);
     try {
       const read = await readSessionRecovery(host, sessionId, principal);
       switch (read.kind) {
         case "ok":
-          return c.json(read.recovery);
+          // Another account's chat is answered as an unknown one, after the read so that a revoked caller is
+          // still told 401 first, as for any session (#5939).
+          return mayActOnSession(host, sessionId, principal.id)
+            ? c.json(read.recovery)
+            : notFound();
         case "unauthorized":
           // The established auth envelope, and nothing about the session.
           return c.json({ error: "Authentication required", authRequired: true }, 401);
         case "not_found":
-          return c.json(
-            { error: SESSION_NOT_FOUND, message: "This host has no such session." },
-            404,
-          );
+          return notFound();
       }
     } catch (err) {
       host.log.emit({

@@ -1,7 +1,8 @@
+import { mayActOnSession } from "../session-recovery.js";
 import type { ClientMessageHandler } from "./context.js";
 
 export const handleLocalExchange: ClientMessageHandler<"local_exchange"> = async (
-  { host, ws },
+  { host, ws, connection },
   msg,
 ) => {
   const { catalog } = host;
@@ -9,7 +10,11 @@ export const handleLocalExchange: ClientMessageHandler<"local_exchange"> = async
   // session; the next prompt handed to the backend carries its context.
   // Answered either way, so the client can say when it is not kept.
   // Answered once it is stored (#2850); the next prompt takes it meanwhile.
-  const saved = (await catalog.recordLocalExchange?.(msg.sessionId, msg.exchange, false)) ?? false;
+  // Another account's chat is answered as an unknown session, whose exchange
+  // is kept, and nothing enters the chat or its next prompt (#5939).
+  const saved = mayActOnSession(host, msg.sessionId, connection.authorization.principalId)
+    ? ((await catalog.recordLocalExchange?.(msg.sessionId, msg.exchange, false)) ?? false)
+    : catalog.recordLocalExchange !== undefined;
   host.sendMessage(ws, {
     type: "local_exchange_result",
     sessionId: msg.sessionId,

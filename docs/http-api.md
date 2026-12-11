@@ -728,7 +728,8 @@ reason, since nothing was published or pushed.
 ## Sessions and execution records
 
 All are protected; access is to the shared server record, not solely the
-calling principal's runs or sessions.
+calling principal's runs or sessions. The session list and history read are
+the exception: they answer only the caller's account's chats (#5939).
 
 **GET /api/sessions.** Optional `includeRetainedConversations=true` adds the caller's account's host-only conversation metadata in `retainedConversations` (#3963) (`id`, `created_at`), without fabricating backend sessions or tasks. At most 200 metadata rows are returned; `retainedAfter` is the exclusive ID cursor for the next page. Omit it for the first page. Dialogue itself uses the separately negotiated bounded WebSocket history protocol. Returns `{ sessions: ChatSession[],
 unavailableBackends?: string[] }`, newest lastActiveAt first. Each session has
@@ -744,7 +745,10 @@ describes.
 Each backend list has a three-second wait; unfinished work is reused by retries
 and is not canceled. One unavailable backend is omitted and identified in the
 optional list without discarding healthy backends; registry-level failure is
-500 `{ error }`.
+500 `{ error }`. Another account's chat (additive, #5939) is not listed, and
+a listed chat whose handoff source it is names it as an unknown source:
+`title: null`, no `backendId`
+([contract](integration-contract/http.md#session-reads-answer-only-the-chats-account-additive-5939)).
 
 **GET /api/sessions/:id.** ID is opaque; no body/query inputs. Returns
 `{ id, messages: SessionHistoryMessage[] }` using the stored owning backend.
@@ -755,6 +759,9 @@ A chat deleted under [explicit chat deletion](#explicit-chat-deletion-additive-3
 (additive, #3230) is the one exception: before or after its history is read it
 answers 404 `{ error: "SESSION_NOT_FOUND", message }` with no messages, and it
 is absent from `GET /api/sessions`, including `retainedConversations`.
+Another account's chat (additive, #5939) answers exactly as an id no backend
+holds: 200 `{ id, messages: [], googleReadAnswers: [] }`, with nothing of the
+chat read.
 
 <a id="retained-turn-journal"></a>
 
@@ -1480,7 +1487,8 @@ principal after its one asynchronous step (looking the session up in the
 backends when the catalog does not know it; the first backend that replays
 any history settles it, and each gets three seconds) and answers a revoked or expired
 one with the guard's 401 `{ error: "Authentication required", authRequired:
-true }`, disclosing nothing about the session. An unknown session is 404
+true }`, disclosing nothing about the session. An unknown session, and
+another account's (additive, #5939), is 404
 `{ error: "SESSION_NOT_FOUND", message }`. A storage failure, or a backend
 that failed or timed out when none had the session, is 500 `{ error: "SESSION_RECOVERY_FAILED", message }`, never a successful
 `unknown`.

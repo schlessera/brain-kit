@@ -170,6 +170,7 @@ import { createChatDeletion } from "./ws/chat-deletion.js";
 import { createDraftRoutes } from "./routes/drafts.js";
 import { createMarkupRoutes } from "./routes/markup.js";
 import { createSessionRecoveryRoutes } from "./routes/session-recovery.js";
+import { mayActOnSession } from "./ws/session-recovery.js";
 import { supportsSessionRecovery } from "./ws/recovery.js";
 import { createDraftWrites } from "./drafts/writes.js";
 import { createAttachmentRoutes } from "./attachments/routes.js";
@@ -2617,6 +2618,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         prepareHistory: (id, messages) => host.prepareHistory(id, messages),
         settled: () => host.historySettled(),
         retired: (target) => host.catalog.chatRetired?.(target) === true,
+        // The rule every WebSocket message acting on a session asks (#5931, #5939).
+        owns: (id, principalId) => mayActOnSession(host, id, principalId),
       }),
     );
     // GitHub detail pages and avatars for the chat components (#3796): display

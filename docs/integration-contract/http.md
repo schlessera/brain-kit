@@ -722,6 +722,28 @@ own. A history whose stored ownership evidence is corrupt or contradictory is
 listed for nobody. The shape, paging and `retainedAfter` cursor are unchanged
 ([wire](wire.md#retained-voice-history-belongs-to-its-account-additive-0450-3963)).
 
+<a id="session-reads-answer-only-the-chats-account-additive-5939"></a>
+
+### Session reads answer only the chat's account (additive, #5939)
+
+`GET /api/sessions`, `GET /api/sessions/:id` and
+`GET /api/sessions/:id/recovery` admit a chat only for the caller's account,
+by the rule every WebSocket message that acts on a session follows
+(`mayActOnSession`, `packages/ui-server/src/ws/session-recovery.ts`; the
+[wire contract](wire.md#server--client-frames)): every ownership record of
+the chat is the caller's login or another login of its account. Another
+account's chat is answered exactly as one no backend holds, and nothing of it
+is read: the list omits it, and a listed chat whose handoff source it is
+names that source with `title: null` and no `backendId`; the history read
+answers 200 `{ id, messages: [], googleReadAnswers: [] }`, as for an unknown
+id, without reading the chat's backend history, local exchanges or Google
+answers; the recovery read answers its 404 `SESSION_NOT_FOUND`, after the
+principal check that answers a revoked caller 401 first. Two owner logins are
+one account; a proxy user, an agent login and a tailscale device are each
+their own. A chat with no ownership record is still read and listed for every
+signed-in caller, and one whose ownership cannot be read is answered as
+another account's, with a WARN in the host log. No shape changes.
+
 <a id="root-server-warning-additive-1638"></a>
 
 ### Root server warning (additive, #1638)

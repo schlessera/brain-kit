@@ -47,6 +47,12 @@ export function createSessionRoutes(deps: {
   labels?: boolean;
   /** Whether a chat identity is retired (#3230). A retired chat is absent from every list and read. */
   retired?: (target: { sessionId: string } | { ownerId: string }) => boolean;
+  /**
+   * Whether `principalId`'s account may read chat `sessionId` (#5939): `mayActOnSession`, the rule every message
+   * acting on a session asks (#5931). Another account's chat is unlisted, names no listed chat's source, and reads
+   * as an unknown one. Without it, every chat is read and listed for every caller.
+   */
+  owns?: (sessionId: string, principalId: string) => boolean;
 }): Hono<AppEnv> {
   const { registry, db } = deps;
   const pending = new Map<AgentBackend, ReturnType<AgentBackend["listSessions"]>>();
@@ -83,11 +89,26 @@ export function createSessionRoutes(deps: {
     return row?.backendId ?? null;
   }
 
+  /** One request's `owns`, read once per chat. A caller with no principal owns nothing. */
+  function ownership(principalId: string | undefined): (sessionId: string) => boolean {
+    const { owns } = deps;
+    if (!owns) return () => true;
+    const read = new Map<string, boolean>();
+    return (sessionId) => {
+      let mine = read.get(sessionId);
+      if (mine === undefined)
+        read.set(sessionId, (mine = principalId !== undefined && owns(sessionId, principalId)));
+      return mine;
+    };
+  }
+
   return new Hono<AppEnv>()
     .get("/sessions", async (c) => {
       try {
         const backends = await registry.getBackends();
         await deps.settled?.();
+        const principal = c.get("principal");
+        const owned = ownership(principal?.id);
         // The catalog's accounting (total_cost_usd, num_turns) was write-only
         // for years on the default backend, whose listSessions hardcodes
         // zeros — merge the stored numbers in so the drawer's cost renders
@@ -127,18 +148,20 @@ export function createSessionRoutes(deps: {
             }),
           ),
         );
+        // Another account's chat is not listed (#5939).
         const listed = results
           .flatMap((result) => (result.status === "fulfilled" ? result.value : []))
-          .filter((session) => !deps.retired?.({ sessionId: session.id }));
+          .filter((session) => !deps.retired?.({ sessionId: session.id }) && owned(session.id));
         // A handoff destination names its source (#61). The title is the one
         // the source's own backend lists, else the catalog's first prompt.
+        // Another account's source is named as an unknown one: no title or backend (#5939).
         const titles = new Map(listed.map((session) => [session.id, session.title]));
         const sessions = listed
           .map((session) => {
             const stored = accounting.get(session.id);
             const from = stored?.handoffFrom;
             if (!from) return session;
-            const source = accounting.get(from);
+            const source = owned(from) ? accounting.get(from) : undefined;
             return {
               ...session,
               handoffFrom: {
@@ -155,7 +178,6 @@ export function createSessionRoutes(deps: {
         const unavailableBackends = results.flatMap((result, index) =>
           result.status === "rejected" ? [backends[index]!.id] : [],
         );
-        const principal = c.get("principal");
         const after = c.req.query("retainedAfter");
         if (after && (after.length > 2048 || !c.req.query("includeRetainedConversations")))
           return c.json({ error: "Invalid retained conversation cursor" }, 400);
@@ -196,6 +218,14 @@ export function createSessionRoutes(deps: {
       try {
         await deps.settled?.();
         if (gone()) return absent();
+        // Another account's chat reads as an unknown one, whose backend replays nothing (#5939): none of its
+        // history, local exchanges or Google answers is read.
+        if (!ownership(c.get("principal")?.id)(id))
+          return c.json({
+            id,
+            messages: [],
+            ...(deps.googleReadAnswers ? { googleReadAnswers: [] } : {}),
+          });
         const backend = await registry.getBackendForSession(getStoredBackendId(id));
         const messages = await backend.getHistory(id);
         await deps.settled?.();
