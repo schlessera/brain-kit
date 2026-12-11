@@ -3,9 +3,10 @@
  * answer, the preview's scrolling and geometry are the stories' play
  * functions under `stories/google/GoogleNoteBodyCard.stories.tsx`.
  */
-import { describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { Window } from "happy-dom";
-import type { ReactElement } from "react";
+import { act, type ReactElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
   GOOGLE_NOTE_BODY_SCHEMA,
@@ -23,7 +24,12 @@ import {
   updateNote,
   voyageNote,
 } from "../fixtures/google-note-bodies.js";
-import { GoogleNoteBodyCard } from "../src/google/GoogleNoteBodyCard.js";
+import {
+  GoogleNoteBodyCard,
+  googleNoteCardName,
+  googleNoteSettledName,
+  type GoogleNoteBodyAnswer,
+} from "../src/google/GoogleNoteBodyCard.js";
 
 function draw(element: ReactElement): Document {
   const { document } = new Window();
@@ -221,4 +227,102 @@ test("a source line's web link is shown as the text it is, never as a link", () 
   const doc = draw(<GoogleNoteBodyCard {...sourcedNote} onAnswer={() => {}} />);
   expect(parts(doc)[0]?.text?.endsWith(SOURCE_LINE), "NOTE_CARD_SHOWS_THE_SOURCE_LINE").toBe(true);
   expect(doc.querySelector("[data-google-note-preview] a"), "NOTE_CARD_LINK_IS_TEXT").toBeNull();
+});
+
+describe("what the card is called (#5579, #5588)", () => {
+  test("pending, its group is named as Brain's question; a host names its focus target the same", () => {
+    for (const [fixture, name] of [
+      [voyageNote, "Brain asks: Write a whole mail into your brain?"],
+      [unverifiedNote, "Brain asks: Write this into your brain unchecked?"],
+    ] as const) {
+      const card = draw(<GoogleNoteBodyCard {...fixture} onAnswer={() => {}} />).querySelector(
+        "[data-google-note-card]",
+      )!;
+      expect(
+        [card.getAttribute("role"), card.getAttribute("aria-label")],
+        `NOTE_CARD_GROUP_NAME ${fixture.check}`,
+      ).toEqual(["group", name]);
+      expect(googleNoteCardName(fixture.check), `NOTE_CARD_NAME_HELPER ${fixture.check}`).toBe(
+        name,
+      );
+    }
+  });
+
+  test("settled, it is named by its outcome in the line's own words and what the write was, never as still asking", () => {
+    const cases: [Parameters<typeof googleNoteSettledName>, string][] = [
+      [["copy", "write"], "Brain's note card: written, whole mail"],
+      [["copy", "decline"], "Brain's note card: not written, whole mail"],
+      [["unverified", "write"], "Brain's note card: written, unchecked write"],
+      [["copy", "ended"], "Brain's note card: ended with the turn, whole mail"],
+    ];
+    for (const [args, name] of cases)
+      expect(googleNoteSettledName(...args), `NOTE_SETTLED_NAME: ${args.join(" ")}`).toBe(name);
+  });
+});
+
+// #5560: a held key's repeats, or a key inside a composition, are not presses, as on the read card.
+describe("Enter and Space answer once per press", () => {
+  const saved = new Map<string, PropertyDescriptor | undefined>();
+  let win: Window;
+  let root: Root | undefined;
+
+  beforeAll(() => {
+    win = new Window();
+    for (const [key, value] of Object.entries({
+      window: win,
+      document: win.document,
+      navigator: win.navigator,
+      HTMLElement: win.HTMLElement,
+      IS_REACT_ACT_ENVIRONMENT: true,
+    })) {
+      saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+      Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
+    }
+  });
+  afterEach(async () => {
+    if (root) await act(async () => root!.unmount());
+    root = undefined;
+    win.document.body.innerHTML = "";
+  });
+  afterAll(() => {
+    for (const [key, descriptor] of saved) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  });
+
+  const press = (button: HTMLElement, init: Record<string, unknown>) =>
+    act(() => {
+      button.dispatchEvent(
+        new win.KeyboardEvent("keydown", { bubbles: true, ...init }) as unknown as Event,
+      );
+    });
+
+  test("Enter or Space held down, or pressed inside a composition, on Write it once or Don't write answers nothing; a fresh press answers once", () => {
+    const answers: GoogleNoteBodyAnswer[] = [];
+    const host = win.document.createElement("div") as unknown as HTMLElement;
+    win.document.body.appendChild(host as never);
+    root = createRoot(host);
+    act(() =>
+      root!.render(
+        <GoogleNoteBodyCard {...voyageNote} onAnswer={(answer) => answers.push(answer)} />,
+      ),
+    );
+    const buttons = [...host.querySelectorAll<HTMLElement>("[role='button']")];
+    expect(
+      buttons.map((b) => b.getAttribute("aria-label")),
+      "NOTE_HELD_KEYS_BUTTONS",
+    ).toEqual([
+      "Write it once: this whole mail goes into the note",
+      "Don't write, nothing enters your brain",
+    ]);
+    for (const button of buttons)
+      for (const key of ["Enter", " "])
+        for (const init of [{ repeat: true }, { isComposing: true }])
+          press(button, { key, ...init });
+    expect(answers, "NOTE_HELD_OR_COMPOSING_NOTHING").toEqual([]);
+    press(buttons[0]!, { key: "Enter" });
+    press(buttons[1]!, { key: " " });
+    expect(answers, "NOTE_FRESH_PRESS_ONCE").toEqual(["write", "decline"]);
+  });
 });

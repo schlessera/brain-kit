@@ -1,5 +1,6 @@
 import { useId, useState, type CSSProperties } from "react";
 
+import { guardApprovalActivation } from "../internal/approval-activation.js";
 import { Button } from "../primitives/Button.js";
 import { Chip } from "../primitives/Chip.js";
 import { Icon } from "../primitives/Icon.js";
@@ -101,6 +102,35 @@ const WORDS: Record<
     write: "Write it once: this text goes into the note unchecked",
   },
 };
+/** The answered line's first words: what the owner chose here, or how the card closed. */
+const settledWords = (settled: GoogleNoteBodyAnswer | GoogleReadClosure): string =>
+  settled === "write" ? "Written" : settled === "decline" ? "Not written" : CLOSED_WORDS[settled];
+
+const lower = (text: string) => text.charAt(0).toLowerCase() + text.slice(1);
+
+/**
+ * What a pending note card is called (#5579): its group's accessible name,
+ * and the name a host gives the focus target it wraps the card in, so focus
+ * that comes back to the card after a redraw is announced as the card.
+ */
+export function googleNoteCardName(check: GoogleNoteCheck): string {
+  return `Brain asks: ${WORDS[check].question}`;
+}
+
+/**
+ * What a note card is called once it settled (#5588), in its answered line's
+ * own words: "Brain's note card:", the outcome, then what the write was
+ * ("Brain's note card: written, whole mail"). The name a host gives the group
+ * it wraps an answered or closed card in, so the transcript never reads it as
+ * still asking.
+ */
+export function googleNoteSettledName(
+  check: GoogleNoteCheck,
+  settled: GoogleNoteBodyAnswer | GoogleReadClosure,
+): string {
+  return `Brain's note card: ${lower(settledWords(settled))}, ${lower(WORDS[check].line)}`;
+}
+
 const title: CSSProperties = {
   margin: 0,
   font: `600 15px/1.35 ${font.body}`,
@@ -250,12 +280,7 @@ export function GoogleNoteBodyCard(p: GoogleNoteBodyCardProps) {
   const words = WORDS[p.check];
   if (settled) {
     const written = p.answer ? p.answer === "write" : p.closed === "answered";
-    const outcome =
-      p.answer === "write"
-        ? "Written"
-        : p.answer === "decline"
-          ? "Not written"
-          : CLOSED_WORDS[p.closed!];
+    const outcome = settledWords(settled);
     return (
       <div
         style={{ ...box, gap: 8, padding: open ? 12 : "0 12px", borderWidth: 1 }}
@@ -356,12 +381,14 @@ export function GoogleNoteBodyCard(p: GoogleNoteBodyCardProps) {
     p.onAnswer ? () => p.onAnswer!(answer) : undefined;
   // A decision takes a 44px box, as the other Google cards' do.
   const decision: CSSProperties = { minHeight: 44 };
+  // A held key's repeats, or a key inside a composition, answer nothing (#5560), as on the read card.
   return (
     <div
       role="group"
-      aria-label={`Brain asks: ${words.question}`}
+      aria-label={googleNoteCardName(p.check)}
       style={box}
       data-google-note-card=""
+      onKeyDownCapture={guardApprovalActivation}
     >
       <div style={head}>
         <Icon icon="attention" size={14} color={accent.amber.ink} />
