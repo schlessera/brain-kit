@@ -1708,6 +1708,7 @@ export "./internal" (./src/internal.ts)
   linkTarget
   linkedTurnTempPaths
   loadedSdkIdentity
+  nativeMessageIdentity
   noFollowAt
   noFollowParent
   observeClassification
@@ -3868,6 +3869,7 @@ export "./server" (./src/server/index.ts)
   sessionPromptContextLocation
   sessionReplay
   sessionReplayLocation
+  setNativeMessageIdentity
   signedArea
   simplify
   stateRoomCopy
@@ -22226,6 +22228,8 @@ signatures (every public export and the types it is made of)
     };
   sessionWorkerProfileSchema (packages/ui-sdk/src/schemas.ts)
     const sessionWorkerProfileSchema: z.ZodType<SessionWorkerProfile>;
+  setNativeMessageIdentity (packages/ui-sdk/src/server/native-message-identity.ts)
+    export function setNativeMessageIdentity(message: SessionHistoryMessage, identity: string): void;
   sharedFileMetaSchema (packages/ui-sdk/src/track-schemas.ts)
     const sharedFileMetaSchema: z.ZodType<SharedFileMeta>;
   signedArea (packages/geo/src/coastline.ts) recorded in api-report/geo.txt

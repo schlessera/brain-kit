@@ -6,7 +6,10 @@
  * `packages/ui-server/src/google/read-approvals.ts`). The host keeps a card's mark in memory only among its last
  * settled outcomes (`TurnCoordinator.resolvedApprovals`), so a restart or an eviction loses it there; a
  * `session_resume` replays it from these lines instead (`resendWithheldResolutions`, `packages/ui-server/src/ws/resend.ts`).
- * Only the resumed chat's lines are read. A line recorded before #5604 item 67 names no card and replays nothing.
+ * Only the resumed chat's lines are read: every line of a call is filed under the chat the call started in, the one its
+ * cards were shown in, even when its turn's chat changes while a card waits (#5604 item 75, `createGoogleToolsHost` in
+ * `packages/ui-server/src/google/host.ts`), so a card's mark is read back with its own chat and no other. A line
+ * recorded before #5604 item 67 names no card and replays nothing.
  */
 import type { Database } from "bun:sqlite";
 

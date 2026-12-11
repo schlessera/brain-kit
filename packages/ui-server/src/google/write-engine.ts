@@ -529,6 +529,11 @@ export function createGoogleWriteEngine(
      * it once, whichever way the call ends.
      */
     let sendLocked: string | undefined;
+    /**
+     * Whether this draft save asked for its draft's reservation (#5604 item 72), under the call's own id: the call's
+     * `finally` ends it once, whichever way the call ends, and whether or not it was granted.
+     */
+    let draftReserved = false;
     /** The card-less items this call has already charged to the turn: never counted against itself. */
     let charged = 0;
     // The owner's answer on this call's own card, for Google's confirmation of the write.
@@ -1264,6 +1269,26 @@ export function createGoogleWriteEngine(
               : error("missing_admission", "The prepared write did not reach final admission."),
         }),
       };
+      // A draft save's last send-lock check is one transaction with its draft's reservation (#5604 item 72): from then
+      // until the save settles, no host's send card takes the draft, so none opens between that check and the request.
+      // A reservation that cannot be written refuses the save, which may be called again; nothing was sent.
+      if (operation === "gmail.draft.save" && draft && !sendLocked) {
+        draftReserved = true;
+        let reservation: "reserved" | "draft_locked";
+        try {
+          reservation = await options.state.reserveDraftMutation(
+            callId,
+            options.brainId,
+            account,
+            draft,
+          );
+        } catch (cause) {
+          report(`Google draft reservation failed: ${String(cause)}`);
+          return await withdraw(stateUnavailable);
+        }
+        if (reservation !== "reserved")
+          return await withdraw(writeError("draft_locked", "draft_locked"));
+      }
       // No retries. The concrete operation owns the last synchronous check before each request.
       let outcome: Awaited<ReturnType<PreparedGoogleWrite["execute"]>>;
       phase("execute");
@@ -1457,6 +1482,14 @@ export function createGoogleWriteEngine(
         sendLocked = undefined;
         await cleanup("Google card lock release", () =>
           options.state.releaseSendLock(sessionId, cardId),
+        );
+      }
+      // The draft save's reservation goes once its request settled, or it was refused (#5604 item 72): retried until it
+      // lands, as the card's lock is. It only deletes this call's own row, so the fence does not stop it.
+      if (draftReserved) {
+        draftReserved = false;
+        await cleanup("Google draft reservation release", () =>
+          options.state.releaseDraftMutation(callId),
         );
       }
       held?.();

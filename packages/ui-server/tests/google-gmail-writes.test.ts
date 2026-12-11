@@ -10,7 +10,7 @@
  *
  * Keyless and offline.
  */
-import { afterEach, expect, spyOn, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -62,7 +62,8 @@ import type {
 } from "@schlessera/brain-ui-sdk/tool-contracts";
 import type { GoogleAvailabilityStatus } from "../src/google/credential.js";
 import { createHash } from "node:crypto";
-import { GOVERNANCE_EVENT_SCHEMAS } from "../src/governance/events.js";
+import { GOVERNANCE_EVENT_SCHEMAS, recordGovernanceEvent } from "../src/governance/events.js";
+import { googleWithheldCardMarks } from "../src/activity/google-call-marks.js";
 import { watchdogMs } from "../../../scripts/test-deadlines.js";
 import {
   GOOGLE_SAFETY,
@@ -5468,4 +5469,193 @@ for (const fenced of [false, true])
     expect(stray(f.audits[0]!.approvals), "STRAY_LINE_KEPT_AS_WRITTEN").toEqual([
       { tool: "get_thread", answeredBy: "none", choice: null, reason: null },
     ]);
+  });
+
+describe("host draft save's reservation of its draft against every host's send cards (#5604 item 72)", () => {
+  /** A send card another running host opens on `draftId`, through its own state, as its write path takes the lock. */
+  const aeaeaCard = (draftId: string, cardId = "card-aeaea") => {
+    const now = Date.now();
+    return {
+      sessionId: "aeaea",
+      cardId,
+      turnId: "turn-aeaea",
+      principalId: "odysseus",
+      brainId: "brain",
+      account: ACCOUNT,
+      draftId,
+      hostEpoch: "aeaea-epoch",
+      createdAt: now,
+      expiresAt: now + 60 * 60_000,
+    };
+  };
+  /** A draft brain-kit created: under allow its update runs card-less, so only the send lock can stop it. */
+  const created = async (f: ReturnType<typeof fixture>) => {
+    const draft = await f.call({
+      tool: "brain_google_gmail_draft",
+      input: {
+        action: "create",
+        to: ["penelope@example.com"],
+        subject: "The suitors",
+        body: "Keep the suitors at the hall.",
+      },
+    });
+    return (draft as { result: { draft_id: string } }).result.draft_id;
+  };
+  const update = (draftId: string): GoogleToolCall => ({
+    tool: "brain_google_gmail_draft",
+    input: { action: "update", draft_id: draftId, body: "Send the suitors home." },
+  });
+  const reservations = (f: ReturnType<typeof fixture>) =>
+    f.db.query("SELECT COUNT(*) AS n FROM google_draft_mutations").get();
+
+  test("another running host's send card opened while the save's request is on its way refuses, and takes the draft once the save settled", async () => {
+    let onCall: (name: string) => void = () => {};
+    const f = fixture("allow", { onCall: (name) => onCall(name) });
+    const draftId = await created(f);
+    // Two running hosts, each with its live lease.
+    await createGoogleHostLease(f.db, "ithaca-epoch").acquire(Date.now());
+    await otherHost(f);
+    const aeaea = createGoogleStateWrites(f.db, undefined, "aeaea-epoch");
+    // The other host's card opens as the save's request reaches Google: after the save's last lock check.
+    let attempt: Promise<"acquired" | "draft_locked"> | undefined;
+    onCall = (name) => {
+      if (name !== "update_draft" || attempt) return;
+      attempt = aeaea.acquireSendLock(aeaeaCard(draftId));
+    };
+    expect(await f.call(update(draftId)), "SAVE_WENT").toMatchObject({ ok: true });
+    expect(attempt, "OTHER_HOST_CARD_OPENED_DURING_THE_REQUEST").toBeDefined();
+    expect(await attempt, "OTHER_HOST_CARD_HELD_OFF_WHILE_SAVE_IN_FLIGHT").toBe("draft_locked");
+    expect(reservations(f), "SAVE_RESERVATION_ENDED").toEqual({ n: 0 });
+    expect(await aeaea.acquireSendLock(aeaeaCard(draftId)), "OTHER_HOST_CARD_AFTER_SAVE").toBe(
+      "acquired",
+    );
+    expect(f.mailbox.drafts.get(draftId)?.plaintextBody, "SAVE_WROTE_ITS_DRAFT").toBe(
+      "Send the suitors home.",
+    );
+  });
+
+  test("a save whose reservation cannot be written refuses state_unavailable, sends nothing, and goes through when called again", async () => {
+    let failing = true;
+    const f = fixture("allow", {
+      state: (base) => ({
+        ...base,
+        reserveDraftMutation: (...args: Parameters<typeof base.reserveDraftMutation>) =>
+          failing
+            ? Promise.reject(new Error("The draft reservation store is unavailable."))
+            : base.reserveDraftMutation(...args),
+      }),
+    });
+    const draftId = await created(f);
+    const before = f.writes().length;
+    expect(await f.call(update(draftId)), "SAVE_RESERVATION_UNWRITABLE_REFUSED").toMatchObject({
+      ok: false,
+      error: { code: "unavailable", reason: "state_unavailable" },
+    });
+    expect(
+      [f.writes().length - before, f.mailbox.drafts.get(draftId)?.plaintextBody, reservations(f)],
+      "SAVE_RESERVATION_UNWRITABLE_NOTHING_SENT",
+    ).toEqual([0, "Keep the suitors at the hall.", { n: 0 }]);
+    failing = false;
+    expect(await f.call(update(draftId)), "SAVE_AFTER_RESERVATION_RECOVERED").toMatchObject({
+      ok: true,
+    });
+  });
+
+  test("a save whose reservation found another running host's send card refuses draft_locked, even once that card ended before its request", async () => {
+    let aeaea: ReturnType<typeof createGoogleStateWrites> | undefined;
+    // The other host's card holds the draft as the save reserves it, and ends right after.
+    const f = fixture("allow", {
+      state: (base) => ({
+        ...base,
+        reserveDraftMutation: async (...args: Parameters<typeof base.reserveDraftMutation>) => {
+          if (!aeaea) return base.reserveDraftMutation(...args);
+          await aeaea.acquireSendLock(aeaeaCard(args[3]));
+          try {
+            return await base.reserveDraftMutation(...args);
+          } finally {
+            await aeaea.releaseSendLock("aeaea", "card-aeaea");
+          }
+        },
+      }),
+    });
+    const draftId = await created(f);
+    await otherHost(f);
+    aeaea = createGoogleStateWrites(f.db, undefined, "aeaea-epoch");
+    const before = f.writes().length;
+    expect(await f.call(update(draftId)), "SAVE_RESERVATION_REFUSED_BY_CARD").toMatchObject({
+      ok: false,
+      error: { code: "draft_locked", reason: "draft_locked" },
+    });
+    expect(
+      [f.writes().length - before, f.mailbox.drafts.get(draftId)?.plaintextBody, reservations(f)],
+      "SAVE_RESERVATION_REFUSED_NOTHING_SENT",
+    ).toEqual([0, "Keep the suitors at the hall.", { n: 0 }]);
+  });
+});
+
+// ------------------------------------------------------------------ #5604 item 75: a fenced card answer names no card
+
+/**
+ * A draft create reaches Google, and its read-back goes to the owner's card, since the write's token named no
+ * credential (#5563). The owner allows it, and as the request carrying that answer asks for its token, the disconnect
+ * fences the host before its purge: the one line the fence keeps for a write that reached Google (#5756) carries the
+ * answer withheld and names no card, so no resume marks it (#5604 items 15 and 67). Unfenced, the turn ends there
+ * instead: the answer is withheld at its last check, and the line names its card, which a resume marks.
+ */
+for (const fenced of [true, false])
+  test(`host draft that reached Google, whose read-back card's answer is then ${fenced ? "taken by the disconnect fence before the purge, keeps a line that names no card and marks nothing" : "withheld because its turn ended, keeps a line that names its card and marks it"} (#5604 item 75)`, async () => {
+    let fence: Promise<void> | undefined,
+      stopped = false;
+    const f: ReturnType<typeof fixture> = fixture("allow", {
+      approvals: true,
+      // The line as the audit store keeps it: in the chat's governance events, read back as a resume reads it.
+      audited: (event) => {
+        recordGovernanceEvent(f.db, {
+          kind: "google_call",
+          payload: event,
+          sessionId: "ithaca",
+          turnId: "turn-ithaca",
+          actor: "interactive",
+          model: null,
+          profile: null,
+        });
+      },
+    });
+    f.unidentified();
+    f.beforeToken(() => {
+      // The read-back's card was answered; this token is for the request carrying that answer.
+      if (stopped || f.readCards().length === 0) return;
+      stopped = true;
+      if (fenced) fence = f.host.fence();
+      else f.end();
+    });
+    const result = await f.call(CREATE_ITHACA);
+    await fence;
+    expect(stopped, "the read-back card was answered and its request stopped").toBe(true);
+    expect(f.writes().length, `FENCED_CARD_WRITE_REACHED_GOOGLE ${fenced}`).toBe(1);
+    expect(readTools(f.readCards()), `FENCED_CARD_READ_BACK_CARD ${fenced}`).toEqual([
+      expect.stringMatching(/^get_draft /),
+    ]);
+    if (fenced)
+      expect(result, "FENCED_CARD_OUTCOME_UNKNOWN").toMatchObject({
+        ok: false,
+        error: { code: "outcome_unknown", reason: "cancelled" },
+      });
+    const card = f.readCards()[0]!.toolUseId;
+    const entries = f.audits.flatMap((line) => line.approvals ?? []);
+    // The line keeps the read-back's answer withheld; fenced, it names no card (#5604 item 15).
+    expect(entries, `FENCED_CARD_LINE_ENTRY ${fenced}`).toEqual([
+      {
+        tool: "get_draft",
+        answeredBy: "card",
+        choice: null,
+        reason: expect.any(String),
+        withheld: true,
+        ...(fenced ? {} : { toolUseId: card }),
+      },
+    ]);
+    expect(
+      googleWithheldCardMarks(f.db, "ithaca").marks.map((mark) => mark.toolUseId),
+      `FENCED_CARD_MARKS ${fenced}`,
+    ).toEqual(fenced ? [] : [card]);
   });

@@ -1430,13 +1430,13 @@ SessionHistoryMessage.failure?: TurnFailure   // on the assistant message the fa
   handling. Neither installed runtime reports an identity of the attempt with
   a broken connection, so a stop is bound by that order (#5612 item 86):
   while two forwarded answers stream at once, a stop or upstream failure of
-  either binds nothing, and each such failure keeps a failure that names no
-  refusal on the provider's handling until one such failure spends it, one
-  each. An unrelated failure still spends one such unit, so with several
-  failures still to be reported a later one can meet a stop the ambiguity no
-  longer covers (#5612 item 91). A request forwarded and stopped wholly between another
-  request's stop and that request's failure is read as the runtime's retry of
-  it; either way the failure is a host stop. It carries no `authAction` and
+  either binds nothing, and since #5612 item 91 every later failure in that
+  turn that names no refusal keeps the provider's handling: the relay cannot
+  tell when every failure still to be reported has been, so no report,
+  related or not, ends that ambiguity before the turn does. A request
+  forwarded and stopped wholly between another request's stop and that
+  request's failure is read as the runtime's retry of it; either way the
+  failure is a host stop. It carries no `authAction` and
   does not update subscription authentication status. Its message names a
   known, unambiguous host denial cause; conflicting observed causes and replay
   with only relay text claim no finer cause. Replay reads the relay's words
@@ -1450,9 +1450,13 @@ SessionHistoryMessage.failure?: TurnFailure   // on the assistant message the fa
   closed socket for a stop, or the Claude runtime's `apiKeyHelper` wording for
   a refusal it rewords, which replay now reads as an `unknown` failure rather
   than as answer text). That record is host-only, keyed to the answer's
-  position and the transcript's normalized words, so an edit or rebranch that
-  keeps those words at that position keeps its record (#5612 item 91), and it
-  changes nothing in provider history. A record
+  position, the transcript's normalized words and, since #5612 item 91, the
+  transcript entry that ended the answer (the Claude entry's `uuid`, the pi
+  entry's `id`), so an edit or rebranch that writes the same words at that
+  position as a new entry keeps no record of the old answer; a record made
+  before then, or for a transcript that names no entry, keeps the position
+  and words key. It changes nothing in provider history, and no frame carries
+  the entry's identity. A record
   that exists but cannot be read, or records that cannot be read at all, never
   let replay claim the host refused from the text alone: such an answer shows
   an `unknown` failure with the status its text names until a read succeeds.
@@ -1892,8 +1896,10 @@ audit holds carries `toolUseId`, `outcome` `granted`, `sessionId`, the
 more. Only the resumed chat's lines are read, at most its 512 newest that
 mention a card id; `client_hello` replays the retained outcomes only, so a
 chat a tab holds in the background gets an audit-only mark when it is next
-resumed, not on reconnect. A line is filed under the chat its call was
-running in when the line was written (#5604 item 75). A line recorded
+resumed, not on reconnect. Every line of a call, its corrections included,
+is filed under the chat the call started in, the one its card was shown in,
+even when the turn's chat changes while the card waits (#5604 item 75): that
+chat's resume replays the mark, and no other chat's does. A line recorded
 before #5604 item 67 names no card and replays nothing. A line that cannot be
 read is skipped and logged once per resume, and the resume goes on.
 
@@ -3951,7 +3957,8 @@ fence takes a call, whatever ended its turn first, nothing more of it is
 recorded: no receipt, refusal included, and no inverse mark or confirmation
 (#5604). A withdrawal only deletes, so it still runs. Audit receipts retain
 metadata only. Card-owned send locks end with the card and are cleared at host
-startup. A failed startup cleanup restricts only Google writes and retries
+startup, as are the draft reservations of a host whose lease lapsed and any
+that expired. A failed startup cleanup restricts only Google writes and retries
 with bounded backoff; reads and chats remain available.
 
 The #4213 MCP port targets `update_message_labels` once per message, and
@@ -4351,13 +4358,17 @@ call between normal and restricted states. A grant requires durable restriction;
 in-process-only restriction receives once-only approval if it cannot be kept.
 A null policy hash invalidates only its collection's session. A collection
 names the host that began its turn (#5604): its known full policy hash is
-compared only with the last one that host's collections recorded, and a
-difference invalidates every allowance, on any host, whose hash differs. A
-host's first collection after it starts, or two hosts that hash one policy
-differently, invalidate nothing. A collection that names no host (an older
-release's) compares with every allowance's hash, as before. Each invalidation
-by a policy hash is logged on the host with its cause, the brain and the
-count; no event or frame carries it. An entirely unobserved policy A→B→A file
+compared with the last one that host recorded, and a difference
+invalidates every allowance, on any host, whose hash differs. That last hash
+is kept per host apart from the chat-owned collections, so deleting the chats
+it was recorded in does not erase it (#5604 item 72). A host's first
+collection after it starts, with no last hash of its own, is compared with the
+last one each other host recorded instead: any that differs is a change, which
+invalidates as above, and with none that differs it invalidates nothing. A
+collection that names no host (an older release's) compares with every
+allowance's hash, as before. Each invalidation by a
+policy hash is logged on the host with its cause, the brain and the count, as
+a structured line and as a brain-log warning; no event or frame carries it. An entirely unobserved policy A→B→A file
 edit, with no intervening turn or Google call, cannot be detected.
 
 ### Gmail preparation (#4213)
@@ -4408,7 +4419,10 @@ not parse, a subject that is not one plain line, no sender),
 be refused, and `send_message` carries none. Every recipient is validated
 against `gmail.send_to` and `max_recipients`; display names grant no
 authority. A card-owned draft lock refuses a concurrent save or send of the
-draft, and the owner's undo of a draft update (`draft_locked`). After allow,
+draft, and the owner's undo of a draft update (`draft_locked`). A save's or
+undo's last lock check reserves the draft in the same transaction until its
+request settles, and no card takes the draft's lock while the reservation is
+live, on any host sharing the UI database (`draft_locked`, #5604). After allow,
 the host reacquires the account write lock and rechecks live authority,
 safety and the prepared input, and that the card's own send lock row still
 holds the draft, which it keeps until the send settles or is refused (#5604):

@@ -1,4 +1,8 @@
-import { logGoogleAllowanceVoid, safetyProjection } from "../governance/safety-store.js";
+import {
+  logGoogleAllowanceVoids,
+  reportGoogleAllowanceVoidsTo,
+  safetyProjection,
+} from "../governance/safety-store.js";
 /** Session authority only. Never copied by catalog handoff/fork/import. */
 import type { Database } from "bun:sqlite";
 import { z } from "zod";
@@ -65,7 +69,7 @@ export const url = import.meta.url;
 export function setup(db: Database) {
   /**
    * Answers how many of this host's allowances a policy change it sees voids (#5604 item 66): those granted under
-   * another full policy hash. The caller logs them once its transaction commits.
+   * another full policy hash. The host logs them once the procedure's transaction committed (#5604 item 72).
    */
   const reconcile = (raw: GoogleAllowanceContext): number => {
     const c = contextSchema.parse(raw);
@@ -92,10 +96,6 @@ export function setup(db: Database) {
     );
     return voided;
   };
-  /** Logs, on the host, what a committed reconcile's policy change voided (#5604 item 66). */
-  const logVoided = (brainId: string, voided: number) => {
-    if (voided > 0) logGoogleAllowanceVoid("policy_changed", brainId, voided);
-  };
   return {
     /** Host start: another host's allowances go only once its lease lapsed at `now`, or it never had one (#5604). */
     clearOldEpochs: (epoch: string, now: number = Date.now()): void => {
@@ -105,14 +105,16 @@ export function setup(db: Database) {
         `DELETE FROM google_session_allowances WHERE host_epoch<>? AND ${leaseLapsed("host_epoch")}`,
       ).run(epoch, now);
     },
-    reconcile: (c: GoogleAllowanceContext): void =>
-      logVoided(c.brainId, db.transaction(() => reconcile(c)).immediate()),
+    /** Answers how many allowances a policy change this host saw voided, for the host to log (#5604 item 72). */
+    reconcile: (c: GoogleAllowanceContext): number =>
+      db.transaction(() => reconcile(c)).immediate(),
+    /** Answers how many allowances a policy change this host saw voided, for the host to log (#5604 item 72). */
     grant: (
       raw: GoogleAllowanceContext,
       operation: GoogleOperation,
       entities: string[],
       cardId: string,
-    ): void => {
+    ): number => {
       let voided = 0;
       db.transaction(() => {
         const c = contextSchema.parse(raw);
@@ -144,16 +146,17 @@ export function setup(db: Database) {
             GOOGLE_SESSION_ALLOWANCE_LIMITS.items,
           );
       }).immediate();
-      logVoided(raw.brainId, voided);
+      return voided;
     },
+    /** The rows reserved, and how many allowances a policy change this host saw voided (#5604 item 72). */
     reserve: (
       c: GoogleAllowanceContext,
       operation: GoogleOperation,
       entities: string[],
       items: number,
-    ): GoogleAllowanceRow[] => {
+    ): { rows: GoogleAllowanceRow[]; voided: number } => {
       let voided = 0;
-      const reserved = db
+      const rows = db
         .transaction(() => {
           voided = reconcile(c);
           if (!currentPrincipal(db, c))
@@ -182,8 +185,7 @@ export function setup(db: Database) {
           return rows;
         })
         .immediate();
-      logVoided(c.brainId, voided);
-      return reserved;
+      return { rows, voided };
     },
     revoke: (sessionId: string, principalId: string, brainId: string, cardId: string): boolean => {
       for (const value of [sessionId, principalId, brainId, cardId]) id.parse(value);
@@ -197,8 +199,21 @@ export function setup(db: Database) {
     },
   };
 }
-export function createGoogleAllowances(db: Database, writer?: SqliteWriter) {
+/**
+ * `report`: the brain logger (#5604 item 72). The allowances a policy change voids are logged on the host once their
+ * write committed, as a structured line and through it, beside the read grants' voids; it also receives what a turn's
+ * safety collection voids through the governance writer of this database (`reportGoogleAllowanceVoidsTo`).
+ */
+export function createGoogleAllowances(
+  db: Database,
+  writer?: SqliteWriter,
+  report?: (message: string) => void,
+) {
   const call = procedureCaller(db, { url, setup }, undefined, writer);
+  if (report) reportGoogleAllowanceVoidsTo(db, report);
+  /** Logs what a committed procedure's policy change voided (#5604 items 66 and 72). */
+  const voided = (brainId: string, count: number) =>
+    logGoogleAllowanceVoids([{ cause: "policy_changed", brainId, voided: count }], report);
   // Shared by admission and owner HTTP listing while durable withdrawal retries.
   const withdrawnCards = new Set<string>();
   const visible = (rows: GoogleAllowanceRow[]) =>
@@ -213,19 +228,24 @@ export function createGoogleAllowances(db: Database, writer?: SqliteWriter) {
       };
     },
     clearOldEpochs: (epoch: string, now?: number) => call("clearOldEpochs", epoch, now),
-    reconcile: (c: GoogleAllowanceContext) => call("reconcile", c),
-    grant: (
+    reconcile: async (c: GoogleAllowanceContext): Promise<void> =>
+      voided(c.brainId, await call("reconcile", c)),
+    grant: async (
       c: GoogleAllowanceContext,
       operation: GoogleOperation,
       entities: string[],
       cardId: string,
-    ) => call("grant", c, operation, entities, cardId),
-    reserve: (
+    ): Promise<void> => voided(c.brainId, await call("grant", c, operation, entities, cardId)),
+    reserve: async (
       c: GoogleAllowanceContext,
       operation: GoogleOperation,
       entities: string[],
       items: number,
-    ) => call("reserve", c, operation, entities, items),
+    ): Promise<GoogleAllowanceRow[]> => {
+      const { rows, voided: count } = await call("reserve", c, operation, entities, items);
+      voided(c.brainId, count);
+      return rows;
+    },
     revoke: (sessionId: string, principalId: string, brainId: string, cardId: string) =>
       call("revoke", sessionId, principalId, brainId, cardId),
     list: (

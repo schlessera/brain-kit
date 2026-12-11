@@ -137,6 +137,8 @@ function harness(
     events: GoogleReadAnswered[] = [],
     deliveries: GoogleReadAnswered[] = [],
     audits: GoogleCallAudit[] = [],
+    // The chat each audit line is filed under, in the order written (#5604 item 75).
+    auditChats: Array<string | null> = [],
     reports: string[] = [],
     // What each read card was told of an answer that never left (#5604 item 9), unless a test tells it itself.
     told: Array<{ toolUseId: string; withheld: { reason: string } }> = [];
@@ -197,8 +199,9 @@ function harness(
       fetch: fake.fetch,
       principal: () => (state.owner ? "owner" : "none"),
       now: () => state.now,
-      audit: (_scope, event) => {
+      audit: (scope, event) => {
         audits.push(event);
+        auditChats.push(scope.sessionId);
       },
       report: (message) => {
         reports.push(message);
@@ -279,6 +282,7 @@ function harness(
     events,
     deliveries,
     audits,
+    auditChats,
     reports,
     told,
     fake,
@@ -662,6 +666,9 @@ for (const [what, stop] of STOPPED_WHILE_WAITING) {
     expect(h.told, "TURN_READ_STOPPED_TOLD").toEqual([
       { toolUseId: h.cards[0]!.toolUseId, withheld: { reason: "stale_authority" } },
     ]);
+    // The line naming the card is filed under the chat the call started in, the card's, even once the chat moved
+    // (#5604 item 75): a resume of that chat replays the mark, and no other chat's resume names the card.
+    expect(h.auditChats, "TURN_READ_STOPPED_LINE_IN_CALLS_CHAT").toEqual(["session-ithaca"]);
   });
 
   test(`google answer a session grant chose, whose ${what.replace(/^the /, "")} while its request waited for its token, is withheld and its item marked (#5612 item 15)`, async () => {

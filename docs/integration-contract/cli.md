@@ -1929,7 +1929,8 @@ its state; undo refuses it (#4217). A write that dispatched but whose ledger
 or inverse is gone when it settles never succeeds (#5577). A change Google
 confirmed, or a modify that confirmed messages before a call Google refused,
 refuses `unavailable/recording_unavailable`, saying Gmail made the change (or
-part of it) and its undo record is missing, with `partial` for a modify that
+part of it) and its undo record is missing, or, where the ledger still holds a
+row for it, that the record's state is unknown (#5604 item 74), with `partial` for a modify that
 stopped and `draft_id` for a draft Google confirmed. When only the
 confirmation of a whole change fails and its row is still `prepared` in the
 ledger, the row is kept `unknown`, never executable, with every message Google
@@ -1948,10 +1949,13 @@ could not be kept, but only a read-back that finds no row proves the record
 missing. A read-back that fails leaves the outcome unverified: the fallback
 changes only a row still `prepared`, so a row whose confirmation or
 settlement already committed keeps it, a confirmation staying `confirmed`
-with its undo, although the answer says its record could not be kept. A
+with its undo, and the answer says the state of its undo record is unknown,
+never that it could not be kept (#5604 item 74). A
 modify that stopped and whose narrowing
 fails is kept `unknown` with exactly what it changed and its own
-`unknown_message_ids`, never the prepared record's (#5604). Any other
+`unknown_message_ids`, never the prepared record's (#5604), and its message
+says the state of its undo record is unknown, never that it could not be kept
+(#5604 item 74). Any other
 write keeps its own refusal, `outcome_unknown` and its
 reason included, with its `partial` or unverified `draft_id`; its message
 adds that its record could not be kept and says Gmail made part of the change

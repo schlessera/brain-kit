@@ -16,7 +16,7 @@ import { gitResult } from "../../../core/tests/git-fixture.js";
 import { watchdogMs } from "../../../../scripts/test-deadlines.js";
 import { brainGitSync, runMaintenanceWorker } from "../../../host-runtime/src/server/maintenance-worker.js";
 import { parseMountinfo, WORKER_NAMESPACE_SEAL } from "../../../host-runtime/src/server/namespace-qualification.js";
-import { workerCommand, type WorkerLaunch } from "../../../host-runtime/src/server/worker-launcher.js";
+import { workerCommand, workerMaskCover, type WorkerLaunch } from "../../../host-runtime/src/server/worker-launcher.js";
 import { holdLiveViewBarriers, privateHomeMasks, registerWorkerPrivateHomes, WorkerPrivateHomeError, type HomeBarrierReliance, type WorkerFilesystemReads } from "../../../host-runtime/src/server/worker-private-homes.js";
 import { unqualifiedLaunches, workerPrivateStateProviders, type WorkerPrivateStateEvent } from "../../../host-runtime/src/server/worker-private-state.js";
 import { createFixtureWorkerStartupView } from "../../../host-runtime/tests/helpers/worker-startup-view-fixture.js";
@@ -47,6 +47,12 @@ const directories: [path: string, mode: number][] = [
   ["/opt/eurycleia/vault", 0o700], ["/opt/eurycleia/vault/google-home", 0o700],
   // #5612 item 59: Laertes's brain and home lie under a server-owned directory whose mode bits close it, and no ACL opens it yet.
   ["/opt/laertes", 0o700], ["/opt/laertes/brain", 0o755], ["/opt/laertes/google-home", 0o700], ["/opt/laertes-server-home", 0o755],
+  // #5612 item 88: Mentor's brain and home lie under a server-owned directory in the server's own group, closed at boot.
+  ["/opt/mentor", 0o700], ["/opt/mentor/brain", 0o755], ["/opt/mentor/google-home", 0o700], ["/opt/mentor-server-home", 0o755],
+  // Three more in that group, each over a home: one an ACL will close to its owning group, one it will open, one with none.
+  ["/opt/mentor-covers", 0o755], ["/opt/mentor-covers/closed", 0o700], ["/opt/mentor-covers/closed/google-home", 0o700],
+  ["/opt/mentor-covers/open", 0o700], ["/opt/mentor-covers/open/google-home", 0o700],
+  ["/opt/mentor-covers/plain", 0o710], ["/opt/mentor-covers/plain/google-home", 0o700],
   ...(process.argv[2] === "parent" ? [
     ["/root/odysseus", 0o700], ["/root/odysseus/brain", 0o755], ["/root/odysseus/brain/.brain/scratch", 0o755], ["/root/odysseus/google-home", 0o700],
     ["/root/odysseus/.local/share/brain/google", 0o700], ["/root/odysseus/private-state", 0o700], ["/root/odysseus/native-private", 0o700],
@@ -221,12 +227,13 @@ function rootBindPlan(brain: string, home: string, name: string, reads: WorkerFi
 /**
  * #5612 item 49: an access ACL laid on `path` as the kernel stores it
  * (`system.posix_acl_access`): its owner `rwx`, a named user `--x`, its owning
- * group and others nothing, and a mask of `--x`, so its mode reads 0710. The
+ * group `group` (nothing unless given, #5612 item 88) and others nothing, and
+ * a mask of `--x`, so its mode reads 0710. The
  * named user is the only uid the namespace maps (its root, the server): no
  * probe verified the worker identity's uid, so any named user's grant may be
  * its own. The answer is `lsetxattr(2)`'s errno, 0 when it is laid.
  */
-function layAccessAcl(path: string): number {
+function layAccessAcl(path: string, group = 0): number {
   const libc = dlopen("libc.so.6", {
     lsetxattr: { args: ["ptr", "ptr", "ptr", "u64", "i32"], returns: "i32" },
     __errno_location: { args: [], returns: "ptr" },
@@ -234,7 +241,7 @@ function layAccessAcl(path: string): number {
   try {
     const UNDEFINED_ID = 0xffffffff;
     // ACL_USER_OBJ, ACL_USER, ACL_GROUP_OBJ, ACL_MASK, ACL_OTHER: tag, permission, id.
-    const entries = [[0x01, 0o7, UNDEFINED_ID], [0x02, 0o1, 0], [0x04, 0, UNDEFINED_ID], [0x10, 0o1, UNDEFINED_ID], [0x20, 0, UNDEFINED_ID]] as const;
+    const entries = [[0x01, 0o7, UNDEFINED_ID], [0x02, 0o1, 0], [0x04, group, UNDEFINED_ID], [0x10, 0o1, UNDEFINED_ID], [0x20, 0, UNDEFINED_ID]] as const;
     const value = Buffer.alloc(4 + entries.length * 8);
     value.writeUInt32LE(2, 0);
     entries.forEach(([tag, perm, id], at) => { value.writeUInt16LE(tag, 4 + at * 8); value.writeUInt16LE(perm, 6 + at * 8); value.writeUInt32LE(id, 8 + at * 8); });
@@ -281,10 +288,60 @@ const penelope = process.argv[2] ? undefined : (() => {
     // #5612: the same for the directory that also holds the brain, where no mask is safe to lay.
     restatedOverBrain: checkGoogleHome(closed.result.home, googleHomeAreas(closed.layout), { mask: closed.masks.home, ...overReads }),
     acl: aclCase(),
+    sharedGroup: sharedGroupAclCase(),
   };
   credited.masks.close(); uncredited.masks.close(); overBrain.masks.close(); lower.masks.close();
   return result;
 })();
+
+/**
+ * #5612 item 88: Mentor's brain and home lie under one server-owned directory
+ * in the server's own shared group, the only group the worker identity keeps,
+ * whose mode bits close it at boot: boot leaves the home to the root bind, and
+ * a view planned then lays no mask over the home and relies on that directory,
+ * held here as the launcher holds a live view's. Then an access ACL grants a
+ * named user search while the owning group's own entry keeps none
+ * (`group::---`, `mask::--x`): its mode reads 0710, the ACL's mask, yet the
+ * shared group may not search it. The launcher's cover and the home's check
+ * read that entry, not the mask: the directory still closes the home to the
+ * shared group, the root bind lays the home's own mask through it, and the
+ * earlier view holds the check refused (`home_barrier_lapsed`) until it ends.
+ * Mentor's other directories, each over a home, read 0710 too: the cover
+ * widens only to the one whose owning group's entry closes it.
+ */
+function sharedGroupAclCase() {
+  const root = "/opt/mentor", serverHome = "/opt/mentor-server-home";
+  const booted = boot(root, serverHome);
+  const { brain, layout, masks } = booted, home = booted.result.home;
+  const check = () => checkGoogleHome(home, googleHomeAreas(layout), { mask: masks.home });
+  const dispose = registerWorkerPrivateHomes(brain, { homes: masks.homes });
+  // The root bind of an agent launch as the separate identity, with no verified uid: its masks, and what it relies on.
+  const plan = () => {
+    const barriers: HomeBarrierReliance[] = [];
+    const laid = privateHomeMasks(brain, ["--ro-bind", "/", "/"], { separateIdentity: true, barriers });
+    return { masks: laid, barriers };
+  };
+  try {
+    const before = plan();
+    const release = holdLiveViewBarriers(before.barriers);
+    const live = check();
+    const laid = layAccessAcl(root);
+    const opened = check();
+    const rebuilt = plan();
+    release();
+    const ended = check();
+    const { mode, gid } = statSync(root);
+    const covers = Object.fromEntries((["closed", "open", "plain"] as const).map((name) => {
+      const directory = `/opt/mentor-covers/${name}`;
+      const coverLaid = name === "closed" ? layAccessAcl(directory) : name === "open" ? layAccessAcl(directory, 0o1) : 0;
+      return [name, { laid: coverLaid, mode: statSync(directory).mode & 0o7777, cover: workerMaskCover(join(directory, "google-home")) }];
+    }));
+    return { home, unreachable: booted.result.unreachable, masks: booted.result.masks, booted: booted.result.check,
+      before: { masks: before.masks, barriers: before.barriers.map(({ barrier }) => barrier) }, live,
+      laid, mode: mode & 0o7777, directoryGroupIsShared: gid === process.getgid?.(), opened,
+      rebuilt: { masks: rebuilt.masks, barriers: rebuilt.barriers.map(({ barrier }) => barrier) }, ended, covers };
+  } finally { dispose(); masks.close(); }
+}
 
 /**
  * #5612 item 49: Eurycleia's brain and home lie under one server-owned

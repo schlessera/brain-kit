@@ -3860,6 +3860,21 @@ describe("google masks under a separate worker identity", () => {
           restated: GoogleHomeCheck;
           vault: { check: GoogleHomeCheck; planner: string[] | string };
         };
+        sharedGroup: {
+          home: string;
+          unreachable: boolean;
+          masks: string[];
+          booted: GoogleHomeCheck;
+          before: { masks: string[]; barriers: string[] };
+          rebuilt: { masks: string[]; barriers: string[] };
+          laid: number;
+          mode: number;
+          directoryGroupIsShared: boolean;
+          covers: Record<
+            "closed" | "open" | "plain",
+            { laid: number; mode: number; cover: string }
+          >;
+        } & Record<"live" | "opened" | "ended", GoogleHomeCheck>;
       };
     };
     expect(uid, "NAMESPACE_ROOT_IS_THE_SERVER").toBe(0);
@@ -4014,6 +4029,57 @@ describe("google masks under a separate worker identity", () => {
     expect(acl.planner.uncredited, "ACL_UNCREDITED_ROOT_BIND_LAYS_THE_HOMES_OWN_MASK").toEqual(
       acl.planner.credited,
     );
+    // #5612 item 88: the same ACL on a directory in the server's own group. The mode's group bits show its mask, but
+    // the owning group's own entry decides whether the shared group may search it.
+    const shared = seen.sharedGroup;
+    const sharedHomeMask = ["--tmpfs", shared.home, "--remount-ro", shared.home];
+    expect(
+      { laid: shared.laid, mode: shared.mode, shared: shared.directoryGroupIsShared },
+      "SHARED_GROUP_ACL_FIXTURE_LAID",
+    ).toEqual({ laid: 0, mode: 0o710, shared: true });
+    // The controls: boot left the home to the root bind behind the closed directory, and a view planned then relies on it.
+    expect(
+      shared.unreachable && !shared.masks.includes(shared.home),
+      "SHARED_GROUP_HOME_LEFT_TO_THE_ROOT_BIND_AT_BOOT_CONTROL",
+    ).toBe(true);
+    expect(shared.booted, "SHARED_GROUP_BOOT_CHECK_PASSES_CONTROL").toEqual({
+      ok: true,
+      path: shared.home,
+    });
+    expect(shared.before, "SHARED_GROUP_VIEW_RELIES_ON_THE_CLOSED_DIRECTORY_CONTROL").toEqual({
+      masks: [],
+      barriers: ["/opt/mentor"],
+    });
+    expect(shared.live, "SHARED_GROUP_LIVE_VIEW_BEHIND_ITS_BARRIER_PASSES_CONTROL").toEqual({
+      ok: true,
+      path: shared.home,
+    });
+    // Opened by the ACL: a view planned now lays the home's own mask through it and relies on nothing.
+    expect(
+      shared.rebuilt,
+      "SHARED_GROUP_VIEW_PLANNED_AFTER_THE_ACL_LAYS_THE_HOMES_OWN_MASK",
+    ).toEqual({
+      masks: sharedHomeMask,
+      barriers: [],
+    });
+    // The directory still closes the home to the shared group, so the check judges the ACL's passage, and the view
+    // planned before, with no mask, holds it refused until it ends: never `home_moved`, which waits for a restart.
+    expect(shared.opened, "SHARED_GROUP_ACL_OPENED_DIRECTORY_LAPSES_THE_LIVE_VIEW").toEqual({
+      ok: false,
+      reason: "home_barrier_lapsed",
+      detail: expect.stringContaining("running worker"),
+    });
+    expect(shared.ended, "SHARED_GROUP_ENDED_VIEW_PASSES_ON_THE_HOMES_OWN_MASK").toEqual({
+      ok: true,
+      path: shared.home,
+    });
+    // The launcher's mask cover reads the same entry: it widens to the directory whose owning group's entry closes it,
+    // and stops at the home where that entry, or a directory with no ACL, lets the shared group search.
+    expect(shared.covers, "SHARED_GROUP_MASK_COVER_READS_THE_OWNING_GROUPS_ENTRY").toEqual({
+      closed: { laid: 0, mode: 0o710, cover: "/opt/mentor-covers/closed" },
+      open: { laid: 0, mode: 0o710, cover: "/opt/mentor-covers/open/google-home" },
+      plain: { laid: 0, mode: 0o710, cover: "/opt/mentor-covers/plain/google-home" },
+    });
   }, 90_000);
 
   test("google: a live worker view built while a directory kept the worker identity out of the home holds the home's check refused once an access ACL opens that directory, until that worker ends (#5612 item 59)", () => {

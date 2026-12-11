@@ -261,11 +261,10 @@ for (const transition of ["latch recovery", "reservation release"])
     expect(store.read(c), "GOOGLE_RESTRICTION_NO_REVIVAL").toEqual([]);
   });
 
-// ------------------------------------------------------------------ the policy trigger compares a host's hashes with its own (#5604 items 65 and 66)
+// ------------------------------------------------------------------ the policy trigger compares a host's hash with its own last, and a host's first with every other host's last (#5604 items 65, 66 and 72)
 
-/** One policy as two versions hash it, and a second policy. */
-const P_ITHACA = "a".repeat(64),
-  P_AEAEA = "b".repeat(64),
+/** Two policies. A hash is the policy file's bytes', so every version hashes one policy the same. */
+const P = "a".repeat(64),
   Q = "c".repeat(64);
 /** A turn's safety collection on host `host` under `policyHash`; an older binary's names no host (`null`). */
 const collect = (
@@ -322,19 +321,19 @@ function captureStderr(stream: { write: unknown } = process.stderr) {
 const voidLines = (lines: unknown[]) =>
   lines.filter((line) => (line as { body?: unknown }).body === "Google session allowances voided");
 
-test("Google allowances survive two running hosts whose versions hash one policy differently, and each collection names its host (#5604 item 65)", async () => {
+test("Google allowances survive two running hosts on one policy whose turns alternate, and each collection names its host (#5604 items 65 and 72)", async () => {
   const { store, c, db, writer } = fixture();
   c.hostEpoch = "ithaca-epoch";
-  c.policyHash = P_ITHACA;
+  c.policyHash = P;
   await store.grant(c, "gmail.modify", ["archive"], "card");
-  // The two hosts' turns alternate during a deploy, each hashing the one policy its own way.
-  collect(db, c, "ithaca-1", P_ITHACA, "ithaca-epoch");
-  collect(db, c, "aeaea-1", P_AEAEA, "aeaea-epoch");
-  collect(db, c, "ithaca-2", P_ITHACA, "ithaca-epoch");
-  collect(db, c, "aeaea-2", P_AEAEA, "aeaea-epoch");
+  // The two hosts' turns alternate during a deploy, both on the one policy: Aeaea's first look sees Ithaca's last, P.
+  collect(db, c, "ithaca-1", P, "ithaca-epoch");
+  collect(db, c, "aeaea-1", P, "aeaea-epoch");
+  collect(db, c, "ithaca-2", P, "ithaca-epoch");
+  collect(db, c, "aeaea-2", P, "aeaea-epoch");
   expect(
     store.read(c).map((row) => row.entity),
-    "GOOGLE_TWO_VERSIONS_VOID_NO_ALLOWANCE",
+    "GOOGLE_TWO_HOSTS_ONE_POLICY_VOID_NOTHING",
   ).toEqual(["archive"]);
   // The governance writer carries the host across its boundary as the host's turns begin.
   await createGovernanceWrites(db, writer).safetyBegin({
@@ -344,7 +343,7 @@ test("Google allowances survive two running hosts whose versions hash one policy
     principalId: c.principalId,
     backendId: "claude",
     at: Date.now(),
-    policyHash: P_AEAEA,
+    policyHash: P,
     hostEpoch: "aeaea-epoch",
   });
   expect(store.read(c), "GOOGLE_WRITER_COLLECTION_VOIDS_NOTHING").toHaveLength(1);
@@ -362,65 +361,59 @@ test("Google allowances survive two running hosts whose versions hash one policy
   ]);
   // The alternation still voids on a real change either host then sees (#5604 item 73).
   collect(db, c, "aeaea-q", Q, "aeaea-epoch");
-  expect(store.read(c), "GOOGLE_TWO_VERSIONS_STILL_VOID_ON_A_CHANGE").toEqual([]);
+  expect(store.read(c), "GOOGLE_TWO_HOSTS_STILL_VOID_ON_A_CHANGE").toEqual([]);
 });
 
-test("Google allowances on two running hosts whose versions hash one policy differently: a change P to Q and back to P each host sees voids them, and a host whose view is unchanged voids nothing (#5604 item 73)", async () => {
+test("Google allowances on two running hosts on one policy: a change P to Q and back to P each host sees voids them, and a host whose view is unchanged voids nothing (#5604 item 73)", async () => {
   const { store, c, db } = fixture();
-  // Each version hashes P and Q its own way.
-  const Q_ITHACA = "d".repeat(64),
-    Q_AEAEA = "e".repeat(64);
   c.hostEpoch = "ithaca-epoch";
-  c.policyHash = P_ITHACA;
+  c.policyHash = P;
   await store.grant(c, "gmail.modify", ["archive"], "card-p");
-  collect(db, c, "ithaca-p", P_ITHACA, "ithaca-epoch");
-  collect(db, c, "aeaea-p", P_AEAEA, "aeaea-epoch");
+  collect(db, c, "ithaca-p", P, "ithaca-epoch");
+  collect(db, c, "aeaea-p", P, "aeaea-epoch");
   expect(store.read(c), "GOOGLE_TWO_HOSTS_P_KEEPS").toHaveLength(1);
-  collect(db, c, "aeaea-q", Q_AEAEA, "aeaea-epoch");
+  collect(db, c, "aeaea-q", Q, "aeaea-epoch");
   expect(store.read(c), "GOOGLE_TWO_HOSTS_OTHER_HOSTS_CHANGE_VOIDS").toEqual([]);
-  collect(db, c, "ithaca-q", Q_ITHACA, "ithaca-epoch");
-  await store.grant({ ...c, policyHash: Q_ITHACA }, "gmail.modify", ["archive"], "card-q");
-  // Aeaea's view is still Q as it hashes it: no change, whichever host began the turn before.
-  collect(db, c, "aeaea-q-again", Q_AEAEA, "aeaea-epoch");
-  expect(
-    store.read({ ...c, policyHash: Q_ITHACA }),
-    "GOOGLE_TWO_HOSTS_UNCHANGED_VIEW_KEEPS",
-  ).toHaveLength(1);
-  collect(db, c, "aeaea-p-again", P_AEAEA, "aeaea-epoch");
-  expect(store.read({ ...c, policyHash: Q_ITHACA }), "GOOGLE_TWO_HOSTS_BACK_TO_P_VOIDS").toEqual(
-    [],
+  collect(db, c, "ithaca-q", Q, "ithaca-epoch");
+  await store.grant({ ...c, policyHash: Q }, "gmail.modify", ["archive"], "card-q");
+  // Aeaea's view is still Q: no change, whichever host began the turn before.
+  collect(db, c, "aeaea-q-again", Q, "aeaea-epoch");
+  expect(store.read({ ...c, policyHash: Q }), "GOOGLE_TWO_HOSTS_UNCHANGED_VIEW_KEEPS").toHaveLength(
+    1,
   );
-  collect(db, c, "ithaca-p-again", P_ITHACA, "ithaca-epoch");
+  collect(db, c, "aeaea-p-again", P, "aeaea-epoch");
+  expect(store.read({ ...c, policyHash: Q }), "GOOGLE_TWO_HOSTS_BACK_TO_P_VOIDS").toEqual([]);
+  collect(db, c, "ithaca-p-again", P, "ithaca-epoch");
   expect(store.read(c), "GOOGLE_TWO_HOSTS_P_NEVER_REVIVES").toEqual([]);
 });
 
 test("Google allowances: a policy change one host sees, P to Q and back to P, voids them and none returns (#5604 item 65)", async () => {
   const { store, c, db } = fixture();
   c.hostEpoch = "ithaca-epoch";
-  c.policyHash = P_ITHACA;
+  c.policyHash = P;
   await store.grant(c, "gmail.modify", ["archive"], "card");
-  collect(db, c, "ithaca-p", P_ITHACA, "ithaca-epoch");
+  collect(db, c, "ithaca-p", P, "ithaca-epoch");
   expect(store.read(c), "GOOGLE_HOST_SAME_POLICY_KEEPS").toHaveLength(1);
   collect(db, c, "ithaca-q", Q, "ithaca-epoch");
   expect(store.read(c), "GOOGLE_HOST_POLICY_CHANGE_VOIDS").toEqual([]);
-  collect(db, c, "ithaca-p-again", P_ITHACA, "ithaca-epoch");
+  collect(db, c, "ithaca-p-again", P, "ithaca-epoch");
   expect(store.read(c), "GOOGLE_HOST_POLICY_RESTORE_NO_REVIVAL").toEqual([]);
 });
 
 test("Google allowances: a policy change only another running host sees voids this host's, and an older binary's collection keeps 112's comparison (#5604 item 65)", async () => {
   const { store, c, db } = fixture();
   c.hostEpoch = "ithaca-epoch";
-  c.policyHash = P_ITHACA;
+  c.policyHash = P;
   await store.grant(c, "gmail.modify", ["archive"], "card");
-  collect(db, c, "ithaca-p", P_ITHACA, "ithaca-epoch");
-  // The other host's first look is no change; its next sees the policy change.
-  collect(db, c, "aeaea-p", P_AEAEA, "aeaea-epoch");
-  expect(store.read(c), "GOOGLE_OTHER_HOST_FIRST_LOOK_KEEPS").toHaveLength(1);
+  collect(db, c, "ithaca-p", P, "ithaca-epoch");
+  // The other host's first look sees the policy Ithaca saw last: no change. Its next sees the policy change.
+  collect(db, c, "aeaea-p", P, "aeaea-epoch");
+  expect(store.read(c), "GOOGLE_OTHER_HOST_FIRST_LOOK_SAME_POLICY_KEEPS").toHaveLength(1);
   collect(db, c, "aeaea-q", Q, "aeaea-epoch");
   expect(store.read(c), "GOOGLE_OTHER_HOST_POLICY_CHANGE_VOIDS").toEqual([]);
   // A collection that names no host compares across hosts, as 112 did: fail closed.
   await store.grant(c, "gmail.modify", ["archive"], "card-again");
-  collect(db, c, "ithaca-p-again", P_ITHACA, "ithaca-epoch");
+  collect(db, c, "ithaca-p-again", P, "ithaca-epoch");
   expect(store.read(c), "GOOGLE_REGRANT_SERVES").toHaveLength(1);
   // A host's last hash is the one it recorded last, not the one its clock dates latest (#5604 item 73): Aeaea's first
   // turn began on a clock an hour ahead of its later ones, so the next turn, which sees Q again, voids nothing.
@@ -429,8 +422,54 @@ test("Google allowances: a policy change only another running host sees voids th
   ).run();
   collect(db, c, "aeaea-q-again", Q, "aeaea-epoch");
   expect(store.read(c), "GOOGLE_HOST_LAST_HASH_BY_RECORD_NOT_CLOCK").toHaveLength(1);
-  collect(db, c, "old-binary", P_AEAEA, null);
+  collect(db, c, "old-binary", Q, null);
   expect(store.read(c), "GOOGLE_NO_HOST_COLLECTION_KEEPS_112").toEqual([]);
+});
+
+/** Each host's latest policy observation (migration 120). */
+const observations = (db: Database) =>
+  db
+    .query("SELECT host_epoch, policy_hash FROM google_policy_observations ORDER BY host_epoch")
+    .all();
+
+test("Google allowances: a host's first look compares with every other host's last, so a new host on another policy voids the allowances granted under the old one, and none returns (#5604 item 72)", async () => {
+  const { store, c, db } = fixture();
+  c.hostEpoch = "ithaca-epoch";
+  c.policyHash = P;
+  await store.grant(c, "gmail.modify", ["archive"], "card-p");
+  collect(db, c, "ithaca-p", P, "ithaca-epoch");
+  expect(store.read(c), "GOOGLE_EXCURSION_ITHACA_ON_P_KEEPS").toHaveLength(1);
+  // Aeaea starts on Q. Its first look sees Ithaca's last, P: a change, though Aeaea never saw P itself.
+  collect(db, c, "aeaea-q", Q, "aeaea-epoch");
+  expect(store.read(c), "GOOGLE_NEW_HOST_FIRST_LOOK_OTHER_POLICY_VOIDS").toEqual([]);
+  expect(observations(db), "GOOGLE_EACH_HOST_KEEPS_ITS_LAST").toEqual([
+    { host_epoch: "aeaea-epoch", policy_hash: Q },
+    { host_epoch: "ithaca-epoch", policy_hash: P },
+  ]);
+  // Ithaca's next turn is on P again, its own last: no change, and nothing revives.
+  collect(db, c, "ithaca-p-again", P, "ithaca-epoch");
+  expect(store.read(c), "GOOGLE_EXCURSION_NO_REVIVAL").toEqual([]);
+});
+
+test("Google allowances: a host's first look voids nothing with no other host's last to compare with, and is a change when any other host's last differs (#5604 item 72)", async () => {
+  const { store, c, db } = fixture();
+  c.hostEpoch = "ithaca-epoch";
+  c.policyHash = Q;
+  await store.grant(c, "gmail.modify", ["archive"], "card-q");
+  // Aeaea's first look, under P, has no other host's last to compare with.
+  collect(db, c, "aeaea-p", P, "aeaea-epoch");
+  expect(store.read(c), "GOOGLE_FIRST_LOOK_ALONE_VOIDS_NOTHING").toHaveLength(1);
+  // Ithaca's first look, under Q, sees Aeaea's P: a change, which voids only what was granted under another policy.
+  collect(db, c, "ithaca-q", Q, "ithaca-epoch");
+  expect(store.read(c), "GOOGLE_FIRST_LOOK_CHANGE_KEEPS_ITS_OWN_POLICYS").toHaveLength(1);
+  // Circe's first look, under P, sees Aeaea's P and Ithaca's Q: one differs, so it is a change.
+  collect(db, c, "circe-p", P, "circe-epoch");
+  expect(store.read(c), "GOOGLE_FIRST_LOOK_ANY_OTHER_DIFFERS_VOIDS").toEqual([]);
+  expect(observations(db), "GOOGLE_FIRST_LOOKS_BECOME_ROWS").toEqual([
+    { host_epoch: "aeaea-epoch", policy_hash: P },
+    { host_epoch: "circe-epoch", policy_hash: P },
+    { host_epoch: "ithaca-epoch", policy_hash: Q },
+  ]);
 });
 
 test("Google allowances a policy change voids are logged on the host with the cause, the brain and how many, at a turn's collection and at a write's own check (#5604 item 66)", async () => {
@@ -438,18 +477,18 @@ test("Google allowances a policy change voids are logged on the host with the ca
   // In process, so the line the store writes reaches this test's stderr.
   const store = createGoogleAllowances(db);
   c.hostEpoch = "ithaca-epoch";
-  c.policyHash = P_ITHACA;
+  c.policyHash = P;
   await store.grant(c, "gmail.modify", ["archive", "label:STARRED"], "card");
   const stderr = captureStderr();
   try {
-    collect(db, c, "ithaca-p", P_ITHACA, "ithaca-epoch");
+    collect(db, c, "ithaca-p", P, "ithaca-epoch");
     collect(db, c, "ithaca-q", Q, "ithaca-epoch");
     expect(store.read(c), "GOOGLE_LOGGED_VOID_VOIDS").toEqual([]);
     // The write's own check under a policy the turns have not seen yet.
     await store.grant({ ...c, policyHash: Q }, "gmail.modify", ["archive"], "card-q");
-    await store.reconcile({ ...c, policyHash: P_ITHACA });
+    await store.reconcile({ ...c, policyHash: P });
     // A collection that voids nothing logs nothing.
-    collect(db, c, "ithaca-p-again", P_ITHACA, "ithaca-epoch");
+    collect(db, c, "ithaca-p-again", P, "ithaca-epoch");
     // A turn in the chat that records no policy voids that chat's allowances alone, and says so.
     await store.grant(c, "gmail.modify", ["archive"], "card-p");
     beginSafetyCollection(db, {
@@ -502,9 +541,9 @@ test("Google allowance voids whose commit fails are never logged, and the commit
   // In process, so the line the store writes reaches this test's stderr.
   const store = createGoogleAllowances(db);
   c.hostEpoch = "ithaca-epoch";
-  c.policyHash = P_ITHACA;
+  c.policyHash = P;
   await store.grant(c, "gmail.modify", ["archive"], "card");
-  collect(db, c, "ithaca-p", P_ITHACA, "ithaca-epoch");
+  collect(db, c, "ithaca-p", P, "ithaca-epoch");
   const stderr = captureStderr();
   let collected: unknown, reserved: unknown;
   try {

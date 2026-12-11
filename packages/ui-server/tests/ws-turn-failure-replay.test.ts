@@ -51,9 +51,23 @@ async function settled(complete: () => boolean) {
   await until(() => complete() && !testHost().coordinator.isTurnActive(), "turn to settle", 1_000);
 }
 
-/** Real backend history normalizers, with only their transcript transport replaced. */
-function harness(id: "claude" | "pi") {
+/**
+ * Real backend history normalizers, with only their transcript transport replaced. With `nativeIds` each transcript
+ * entry has its runtime's id, as Claude's `uuid` and pi's entry `id` are (#5612 item 91).
+ */
+function harness(id: "claude" | "pi", options: { nativeIds?: boolean } = {}) {
   const raw: any[] = [];
+  /** pi's entry ids, beside the messages in `raw`. */
+  const ids: (string | undefined)[] = [];
+  let entries = 0;
+  const entryId = () => `odysseus-entry-${++entries}`;
+  const append = (entry: any) => {
+    if (options.nativeIds) {
+      if (id === "claude") entry.uuid = entryId();
+      else ids[raw.length] = entryId();
+    }
+    raw.push(entry);
+  };
   const frames: ServerMessage[] = [];
   const ws: WSContext = { send: (data) => frames.push(JSON.parse(data)) };
   let failure: TurnFailure | undefined;
@@ -73,12 +87,12 @@ function harness(id: "claude" | "pi") {
       bridges.push(req.bridge);
       req.bridge.emit({ type: "session_info", sessionId: "s1", isNew: turns === 1 });
       if (persist && id === "claude") {
-        raw.push({ type: "user", message: { content: req.prompt } });
-        raw.push({
+        append({ type: "user", message: { content: req.prompt } });
+        append({
           type: "assistant",
           message: { model: "fixture", content: [{ type: "text", text: "Partial answer." }] },
         });
-        raw.push({
+        append({
           type: "assistant",
           message: {
             model: failure ? "<synthetic>" : "fixture",
@@ -86,10 +100,10 @@ function harness(id: "claude" | "pi") {
           },
         });
       } else if (persist) {
-        raw.push({ role: "user", content: req.prompt });
+        append({ role: "user", content: req.prompt });
         // pi retains each assistant step; Claude folds them into one message.
-        raw.push({ role: "assistant", content: [{ type: "text", text: "Partial answer." }] });
-        raw.push({
+        append({ role: "assistant", content: [{ type: "text", text: "Partial answer." }] });
+        append({
           role: "assistant",
           content: [{ type: "text", text: failure ? "" : "Success." }],
           stopReason: failure ? "error" : "stop",
@@ -126,7 +140,7 @@ function harness(id: "claude" | "pi") {
       await hold;
       return id === "claude"
         ? buildSessionHistory("s1", async () => raw, brainPath)
-        : normalizeMessages(raw);
+        : normalizeMessages(raw, ids);
     },
   });
   setBackendsForTests([backend], id);
@@ -146,6 +160,26 @@ function harness(id: "claude" | "pi") {
     },
     keepTranscriptText(text: string | undefined) {
       transcriptText = text;
+    },
+    /** The last `count` entries as a new branch writes them: the same words, each under a new id. */
+    rebranch(count: number) {
+      for (let index = raw.length - count; index < raw.length; index++)
+        if (id === "claude") raw[index] = { ...raw[index], uuid: entryId() };
+        else ids[index] = entryId();
+    },
+    /** The failed answer's last entry written again in `text`, as a new entry. */
+    rewriteFailure(text: string) {
+      const index = raw.length - 1;
+      if (id === "claude")
+        raw[index] = {
+          ...raw[index],
+          uuid: entryId(),
+          message: { ...raw[index].message, content: [{ type: "text", text }] },
+        };
+      else {
+        raw[index] = { ...raw[index], errorMessage: text };
+        ids[index] = entryId();
+      }
     },
     holdEnd() {
       let release!: () => void;
@@ -438,6 +472,70 @@ for (const id of ["claude", "pi"] as const)
           `UNRECORDED_HOST_BOUND_FAILURE_REPLAYS_ITS_TEXT ${bound.case}`,
         ).toEqual(bound.unrecorded);
       });
+
+    /** The words each runtime reports a broken stream in, which replay reads as an unknown failure. */
+    const LOST =
+      id === "claude"
+        ? "API Error: Connection to the API was lost (ECONNRESET). This is usually temporary \u2014 try again."
+        : "The socket connection was closed unexpectedly. For more information, pass `verbose: true` in the second argument to fetch()";
+    // #5612 item 91: a record is keyed to the native entry that ended its answer, where the transcript names one, so an
+    // answer a new branch writes in the same words at the same position keeps no record of the old one.
+    test("a rebranch that repeats a host-bound failure's words keeps no record of the old answer", async () => {
+      const h = harness(id, { nativeIds: true });
+      h.keepTranscriptText(LOST);
+      await h.send({ errorClass: "host_refused", message: STOPPED });
+      const replayed = await h.replay();
+      expect(replayed.at(-1)?.failure, "NATIVE_KEYED_RECORD_REPLAYS_AS_LIVE").toEqual({
+        errorClass: "host_refused",
+        message: STOPPED,
+      });
+      expect(JSON.stringify(replayed), "NATIVE_IDENTITY_NEVER_SERIALIZED").not.toContain(
+        "odysseus-entry-",
+      );
+      // The prompt is asked again on a new branch and its stream breaks upstream: the same words, as new entries.
+      h.rebranch(3);
+      expect(
+        (await h.replay()).at(-1)?.failure,
+        "REBRANCH_KEEPS_NO_RECORD_OF_THE_OLD_ANSWER",
+      ).toEqual({
+        errorClass: "unknown",
+        message: LOST,
+      });
+    });
+
+    test("an answer rewritten in the same normalized words keeps no record of the old one", async () => {
+      const h = harness(id, { nativeIds: true });
+      const refusal = (status: number, name: string) =>
+        id === "claude"
+          ? `Failed to authenticate. API Error: ${status} Inference request refused (brain-refusal-${name.repeat(16)})`
+          : `${status} Inference request refused (brain-refusal-${name.repeat(16)})`;
+      const live: TurnFailure = {
+        errorClass: "authentication_failed",
+        status: 401,
+        message: refusal(401, "7f"),
+      };
+      await h.send(live);
+      expect((await h.replay()).at(-1)?.failure, "RECORD_ON_ITS_OWN_ANSWER").toEqual(live);
+      // Another refusal, at another status, in its place: replay shows both in the same reviewed words.
+      h.rewriteFailure(refusal(403, "8e"));
+      expect((await h.replay()).at(-1)?.failure, "REWRITTEN_ANSWER_KEEPS_NO_RECORD").toEqual({
+        errorClass: "host_refused",
+        status: 403,
+        message: "The host refused this model request.",
+      });
+    });
+
+    // A record written before answers carried their entry's id names none: it keeps the position and words key.
+    test("a record that names no entry keeps its position and words key", async () => {
+      const h = harness(id);
+      h.keepTranscriptText(LOST);
+      await h.send({ errorClass: "host_refused", message: STOPPED });
+      h.rebranch(1);
+      expect((await h.replay()).at(-1)?.failure, "UNNAMED_RECORD_KEEPS_TODAYS_KEY").toEqual({
+        errorClass: "host_refused",
+        message: STOPPED,
+      });
+    });
 
     test("a live host refusal never relabels a failure the transcript keeps in another class", async () => {
       const h = harness(id);

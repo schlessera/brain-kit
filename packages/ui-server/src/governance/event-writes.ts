@@ -22,7 +22,9 @@ import {
   type SafetyReviewReceipt,
 } from "./safety-reviews.js";
 import {
-  beginSafetyCollection,
+  beginSafetyCollectionCounted,
+  googleAllowanceVoidReport,
+  logGoogleAllowanceVoids,
   acknowledgeSafety,
   endSafetyCollection,
   safetyProjection,
@@ -147,8 +149,9 @@ export function setup(db: Database) {
       }
     },
     // A failed begin is before any delivery: it refuses that turn alone and
-    // latches nothing (#3812). The app side names the retryable refusal.
-    safetyBegin: (input: SafetyCollectionInput) => beginSafetyCollection(db, input),
+    // latches nothing (#3812). The app side names the retryable refusal. What
+    // its policy hash voided is logged on the host's side (#5604 item 72).
+    safetyBegin: (input: SafetyCollectionInput) => beginSafetyCollectionCounted(db, input),
     safetyReady: (turnId: string, backendId: string, version: number) =>
       acknowledgeSafety(db, turnId, backendId, version),
     safetyOblige: (turnId: string, id: string, toolUseId: string, tool: string) =>
@@ -733,8 +736,9 @@ export function createGovernanceWrites(
     },
     async safetyBegin(input) {
       const paused = brainFailed();
+      let begun: Awaited<ReturnType<typeof beginSafetyCollectionCounted>>;
       try {
-        return await call("safetyBegin", {
+        begun = await call("safetyBegin", {
           ...input,
           ...(hostEpoch !== undefined && input.hostEpoch == null ? { hostEpoch } : {}),
           restricted: paused,
@@ -753,6 +757,9 @@ export function createGovernanceWrites(
         });
         throw refusal;
       }
+      // Committed: the allowances its policy hash voided go to the host log and the brain logger (#5604 item 72).
+      logGoogleAllowanceVoids(begun.voids, googleAllowanceVoidReport(db));
+      return begun.id;
     },
     safetyReady: (turnId, backendId, version) => call("safetyReady", turnId, backendId, version),
     async safetyOblige(turnId, obligationId, toolUseId, tool) {

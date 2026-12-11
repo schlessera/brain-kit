@@ -2382,7 +2382,7 @@ test.each([
  * card a withheld answer marked (#5604 item 67), as after a restart; otherwise its memory holds the card's marked
  * outcome.
  */
-function readHost(s: ReturnType<typeof socketScene>, from: "memory" | "audit") {
+function readHost(from: "memory" | "audit") {
   const db = createUiDb(":memory:");
   teardowns.push(() => db.close());
   db.run("INSERT INTO sessions(id,title,created_at,last_active_at) VALUES ('ithaca','Voyage',0,0)");
@@ -2438,42 +2438,94 @@ function readHost(s: ReturnType<typeof socketScene>, from: "memory" | "audit") {
       model: null,
       profile: null,
     });
-  const ws = { send: (text: string) => s.socket.deliver(JSON.parse(text)) };
-  host.clients.add(ws, testPrincipal().id);
-  /** Hands the host the frames this tab sent from `from` on, as its socket would. */
-  const relay = async (from: number) => {
-    for (const text of s.socket.sent.slice(from)) {
-      const frame = JSON.parse(text) as ClientMessage;
-      if (frame.type !== "client_hello" && frame.type !== "session_resume") continue;
-      await act(() =>
-        dispatch(host, ws, frame, {
-          principal: testPrincipal(),
-          authorization: testAuthorization(),
-        }),
-      );
-    }
+  /**
+   * The host's end of `socket`: what its handlers send reaches that socket, each withheld mark with the chat's run
+   * and streaming state just before and just after the tab took it (#5604 item 75).
+   */
+  const connect = (socket: HostSocket, root: BrainUiRoot) => {
+    const marks: Array<{ before: unknown; after: unknown }> = [];
+    const run = () => {
+      const chat = root.stores.chat.getState();
+      return {
+        run: chat.runStates.ithaca ?? "idle",
+        streaming: chat.buffers.ithaca?.isStreaming ?? false,
+      };
+    };
+    const ws = {
+      send: (text: string) => {
+        const frame = JSON.parse(text) as { type: string; withheld?: unknown };
+        if (frame.type !== "tool_resolution" || frame.withheld === undefined)
+          return socket.deliver(frame);
+        const before = run();
+        socket.deliver(frame);
+        marks.push({ before, after: run() });
+      },
+    };
+    host.clients.add(ws, testPrincipal().id);
+    /**
+     * Hands the host the frames this tab has sent on `socket` so far, as the socket would. Only those: the host here
+     * runs no turn, so its answer to the resume ends the chat's stream, and the read the tab's reconnect healing sends
+     * after that replaces the transcript with a history that holds no read card.
+     */
+    const relay = async () => {
+      for (const text of socket.sent.slice()) {
+        const frame = JSON.parse(text) as ClientMessage;
+        if (frame.type !== "client_hello" && frame.type !== "session_resume") continue;
+        await act(() =>
+          dispatch(host, ws, frame, {
+            principal: testPrincipal(),
+            authorization: testAuthorization(),
+          }),
+        );
+      }
+    };
+    return { relay, marks };
   };
-  return { relay };
+  return { connect };
 }
 
 test.each(["memory", "audit"] as const)(
-  "a read card that missed its withheld mark takes it from the host's replay as the tab resumes the chat, after the history, from the host's %s (#5604 items 56, 67 and 68)",
+  "a read card that missed its withheld mark while its socket was down takes it from the host's replay once the tab connects again and resumes the chat, from the host's %s, and the mark leaves the chat's run and streaming state as they were (#5604 items 56, 67, 68 and 75)",
   async (from) => {
     const s = socketScene(readFor("ithaca-loom-thread"), "timeline");
+    // The chat's history arrives while its turn streams: it keeps what is drawn, and the chat's restoration is done,
+    // so on reconnect only the tab's reconnect healing asks for the chat again, reattaching to the running turn.
+    act(() =>
+      s.socket.deliver({
+        type: "session_history",
+        sessionId: "ithaca",
+        messages: [{ role: "user", content: "Prepare the voyage home", toolCalls: [] }],
+      }),
+    );
     await settle();
+    expect(
+      s.root.stores.chat.getState().buffers.ithaca?.historyConfirmed,
+      "the chat's history is loaded before the socket drops",
+    ).toBe(true);
     fireEvent.click(within(s.card()!).getByRole("button", { name: "Allow once" }));
     await settle();
     act(() => s.socket.deliver(readGranted()));
     await settle();
     const line = () => readRow(s).querySelector("[data-google-answered-text]")!.textContent;
     expect(line(), "MISSED_CARD_ALLOWED").toMatch(/^Allowed once · Read thread/);
-    // The marked frame went out while this tab's socket was down. The tab's own frames reach a host built as the
-    // server builds it: its hello, which asks for host outcomes, and its resume of the chat it shows. Everything the
-    // host's handlers send back reaches the tab.
-    const sent = s.socket.sent.map((text) => JSON.parse(text) as ClientMessage);
     expect(
-      sent.filter((frame) => frame.type === "client_hello" || frame.type === "session_resume"),
-      "the tab's own hello and resume",
+      s.root.stores.chat.getState().buffers.ithaca?.isStreaming,
+      "the chat's turn is streaming when the socket drops",
+    ).toBe(true);
+    // The socket drops, and the marked frame goes out while it is down. The tab connects again on a new socket.
+    act(() => s.socket.close(1006, ""));
+    s.root.connection.reconnectNow();
+    const reopened = HostSocket.last!;
+    expect(reopened, "MISSED_CARD_NEW_SOCKET").not.toBe(s.socket);
+    act(() => reopened.open());
+    // The tab's frames on the new socket reach a host built as the server builds it: its hello, which asks for host
+    // outcomes, and the resume its reconnect healing sends for the chat it shows. Everything the host's handlers send
+    // back reaches the new socket.
+    expect(
+      reopened.sent
+        .map((text) => JSON.parse(text) as ClientMessage)
+        .filter((frame) => frame.type === "client_hello" || frame.type === "session_resume"),
+      "MISSED_CARD_RECONNECT_FRAMES",
     ).toEqual([
       expect.objectContaining({
         type: "client_hello",
@@ -2481,9 +2533,14 @@ test.each(["memory", "audit"] as const)(
       }),
       { type: "session_resume", sessionId: "ithaca" },
     ]);
-    await readHost(s, from).relay(0);
+    const tab = readHost(from).connect(reopened, s.root);
+    await tab.relay();
     await settle();
     expect(line(), "MISSED_CARD_REPLAYED_WITHHELD").toMatch(/^Withheld · Read thread/);
+    // The mark changes the card only: the chat's run and streaming state are what they were just before it.
+    expect(tab.marks.length, "MISSED_CARD_MARK_RELAYED").toBeGreaterThan(0);
+    for (const mark of tab.marks)
+      expect(mark.after, "MISSED_CARD_MARK_KEEPS_RUN_STATE").toEqual(mark.before);
   },
 );
 
