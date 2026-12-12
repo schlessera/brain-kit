@@ -138,7 +138,6 @@ import { createApifyRoutes } from "./routes/apify.js";
 import { createApifyHost } from "./apify/host.js";
 import { createGithubToolsHost } from "./github/host.js";
 import { createGithubDetails } from "./github/details.js";
-import { chatOwnedBy, resolveChat } from "./ws/chat-lifecycle.js";
 import { createGithubDetailRoutes } from "./routes/github-details.js";
 import { createApifyPolicyEdits } from "./apify/settings.js";
 import { apifyBudgetSource } from "./apify/budget-liability.js";
@@ -175,6 +174,8 @@ import { hostActivityViewer } from "./ws/activity-viewer.js";
 import { supportsSessionRecovery } from "./ws/recovery.js";
 import { createDraftWrites } from "./drafts/writes.js";
 import { createAttachmentRoutes } from "./attachments/routes.js";
+import { chatOwnedBy, resolveChat } from "./ws/chat-lifecycle.js";
+import { attachmentReadableBy } from "./attachments/store.js";
 import { createAttachmentReadRoutes } from "./routes/attachment-reads.js";
 import {
   ATTACHMENT_SWEEP_INTERVAL_MS,
@@ -1412,17 +1413,24 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     relayBudgets = budgets;
     // Catalog rows, and the profile rows and proposal binds that reference
     // them, commit on the write worker (#2850).
-    const catalog = createSessionCatalog(() => db, dbLog, scratchPins, {
-      pricing,
-      store: activity.store,
-      governance: activity.governanceWrites,
-      writer,
-      pricingConfig: {
-        brainPath: config.brainPath,
-        enabled: config.pricing.enabled,
-        ttlMs: config.pricing.ttlMs,
+    const catalog = createSessionCatalog(
+      () => db,
+      dbLog,
+      scratchPins,
+      {
+        pricing,
+        store: activity.store,
+        governance: activity.governanceWrites,
+        writer,
+        pricingConfig: {
+          brainPath: config.brainPath,
+          enabled: config.pricing.enabled,
+          ttlMs: config.pricing.ttlMs,
+        },
       },
-    });
+      // A chat no ownership record names is the owner's account's in this mode (#5940).
+      { authMode },
+    );
     const sessionProfiles = createSessionProfiles(
       db,
       governedTurns,
@@ -1759,6 +1767,28 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     const googlePolicyHash = () => googlePolicy().hash;
     const googleOwner = (principal: Principal) =>
       googlePrincipalKind(resolvePrincipal(db, principal.id), authMode, Date.now()) === "owner";
+    /**
+     * The GitHub and Google chat routes' account rule (#5948): `chatOwnedBy`, the one rule, over a chat's ownership
+     * records only (never its task inventories), in this host's auth mode (#5940). Only a chat this host holds a row
+     * or a record of is decided; any other id stays refused for every caller, as it was there, so another account's
+     * chat answers exactly as an unknown one. A read that fails refuses that chat, logged by class.
+     */
+    const ownsHeldChat = (sessionId: string, principalId: string) => {
+      try {
+        const chat = resolveChat(db, { sessionId }, { ownershipOnly: true });
+        return !("refused" in chat) && chatOwnedBy(db, chat, principalId, authMode);
+      } catch (error) {
+        brainLog.emit({
+          severityText: "WARN",
+          body: "chat ownership unreadable; a chat route was answered as for an unknown chat",
+          attributes: {
+            "session.id": sessionId,
+            "error.class": error instanceof Error ? error.name : "unknown",
+          },
+        });
+        return false;
+      }
+    };
     const googleReadStorage: GoogleReadApprovalStorage = {
       store: googleReadGrants,
       brainId: googleBrain,
@@ -1773,13 +1803,10 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
             answer,
           },
           (principalId) => {
-            const principal = resolvePrincipal(db, principalId),
-              chat = resolveChat(db, { sessionId: answer.sessionId });
+            const principal = resolvePrincipal(db, principalId);
+            // The one account rule, from ownership records only (#5948).
             return (
-              !!principal &&
-              googleOwner(principal) &&
-              !("refused" in chat) &&
-              chatOwnedBy(db, chat, principalId)
+              !!principal && googleOwner(principal) && ownsHeldChat(answer.sessionId, principalId)
             );
           },
         ),
@@ -2599,7 +2626,9 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         boundary,
       }),
     );
-    // The rule every WebSocket message acting on a session asks (#5931), for every HTTP route naming one (#5939).
+    // The rule every WebSocket message acting on a session asks (#5931), for every HTTP route naming one (#5939):
+    // ownership records only, a chat no record names the owner's account's in this mode, and a creator binding over
+    // another account's earlier voice records (#5940). A read that fails refuses that chat, logged by class.
     const ownsSession = (sessionId: string, principalId: string) =>
       mayActOnSession(host, sessionId, principalId);
     app.route("/api", createSessionProfileRoutes(sessionProfiles, ownsSession));
@@ -2610,11 +2639,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         db,
         googleReadAnswers: (id, principalId) => {
           const principal = principalId ? resolvePrincipal(db, principalId) : null;
-          const chat = resolveChat(db, { sessionId: id });
-          return principal &&
-            googleOwner(principal) &&
-            !("refused" in chat) &&
-            chatOwnedBy(db, chat, principal.id)
+          return principal && googleOwner(principal) && ownsHeldChat(id, principal.id)
             ? googleReadGrants.answers(id)
             : [];
         },
@@ -2632,10 +2657,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       createGithubDetailRoutes({
         details: createGithubDetails({ token: githubToolsToken }),
         principalValid: (principal) => host.isPrincipalValid(principal),
-        owns: (principal, sessionId) => {
-          const chat = resolveChat(db, { sessionId });
-          return !("refused" in chat) && chatOwnedBy(db, chat, principal.id);
-        },
+        owns: (principal, sessionId) => ownsHeldChat(sessionId, principal.id),
         retired: (sessionId) => host.catalog.chatRetired?.({ sessionId }) === true,
         history: async (sessionId) => {
           const stored = db
@@ -2656,10 +2678,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         tools: googleTools,
         policy: googlePolicy,
         principalValid: (principal) => host.isPrincipalValid(principal),
-        owns: (principal, sessionId) => {
-          const chat = resolveChat(db, { sessionId });
-          return !("refused" in chat) && chatOwnedBy(db, chat, principal.id);
-        },
+        owns: (principal, sessionId) => ownsHeldChat(sessionId, principal.id),
         retired: (sessionId) => host.catalog.chatRetired?.({ sessionId }) === true,
         history: async (sessionId) => {
           const stored = db
@@ -2682,10 +2701,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         policyHash: googlePolicyHash,
         authorized: (id) =>
           googlePrincipalKind(resolvePrincipal(db, id), authMode, Date.now()) === "owner",
-        owns: (id, sessionId) => {
-          const chat = resolveChat(db, { sessionId });
-          return !("refused" in chat) && chatOwnedBy(db, chat, id);
-        },
+        owns: (id, sessionId) => ownsHeldChat(sessionId, id),
         tainted: (sessionId) => !!activity.governanceWrites.taint(null, sessionId),
       }),
     );
@@ -2696,14 +2712,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         undo: () => googleTools.undo,
         authorized: (id) =>
           googlePrincipalKind(resolvePrincipal(db, id), authMode, Date.now()) === "owner",
-        owns: (id, sessionId) => {
-          const chat = resolveChat(db, { sessionId });
-          return (
-            !("refused" in chat) &&
-            chatOwnedBy(db, chat, id) &&
-            !host.catalog.chatRetired?.({ sessionId })
-          );
-        },
+        owns: (id, sessionId) =>
+          ownsHeldChat(sessionId, id) && !host.catalog.chatRetired?.({ sessionId }),
       }),
     );
     app.route(
@@ -2754,14 +2764,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         store: googleReadGrants,
         authorized: (id) =>
           googlePrincipalKind(resolvePrincipal(db, id), authMode, Date.now()) === "owner",
-        owns: (id, sessionId) => {
-          const chat = resolveChat(db, { sessionId });
-          return (
-            !("refused" in chat) &&
-            chatOwnedBy(db, chat, id) &&
-            !host.catalog.chatRetired?.({ sessionId })
-          );
-        },
+        owns: (id, sessionId) =>
+          ownsHeldChat(sessionId, id) && !host.catalog.chatRetired?.({ sessionId }),
         context: (principalId, sessionId) =>
           googleReadContext.context({
             principalId,
@@ -3096,12 +3100,27 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     app.route("/api", createDraftRoutes(drafts));
     // The markup layer's own bounded upload (#3975): too large for a socket frame.
     app.route("/api", createMarkupRoutes(host.coordinator));
+    // An original reads back only to its uploader's account or one that may act on a chat naming it (#5948). A read
+    // that fails refuses that file, logged by class; the chat's own ownership read logs as `mayActOnSession` does.
+    const attachmentReadable = (fileId: string, principalId: string) => {
+      try {
+        return attachmentReadableBy(db, fileId, principalId, ownsSession);
+      } catch (error) {
+        brainLog.emit({
+          severityText: "WARN",
+          body: "attachment ownership unreadable; the original was refused as an unknown one",
+          attributes: { "error.class": error instanceof Error ? error.name : "unknown" },
+        });
+        return false;
+      }
+    };
     app.route(
       "/api",
       createAttachmentRoutes({
         brainRoot: config.brainPath,
         store: drafts,
         instanceId: attachmentInstanceId,
+        readable: attachmentReadable,
       }),
     );
     // Only where server_hello advertises attachmentReads (#3589).
@@ -3157,7 +3176,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
     );
     app.route("/api", createQueueRoutes(intake));
     app.route("/api", createScheduleRoutes(schedules));
-    app.route("/api", createTrackRoutes(config.brainPath, drafts));
+    app.route("/api", createTrackRoutes(config.brainPath, drafts, attachmentReadable));
     app.route(
       "/api",
       createShareRoutes({
@@ -3301,6 +3320,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         viewer: (principal) => hostActivityViewer(host, principal),
         store: activity.store,
         log: observability.logger("governance"),
+        // Whose a steering change's overlapping turn is: its chat's account (#5948).
+        turnChat: (turnId) => journal.turnChat(turnId),
       }),
     );
     app.route(

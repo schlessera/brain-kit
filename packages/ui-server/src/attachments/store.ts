@@ -12,6 +12,7 @@ import type {
   AttachmentReadOutcome,
   AttachmentReadResult,
 } from "@schlessera/brain-ui-sdk/tool-contracts";
+import { sameAccount } from "../middleware/account-partition.js";
 
 /**
  * Ownership and accounting records of composer originals (#3153,
@@ -107,6 +108,29 @@ export function readAttachments(
     if (row) rows.set(id, row);
   }
   return rows;
+}
+
+/**
+ * Whether `principalId` may read original `fileId` back (#5948): the account that uploaded it (`created_by`, by the
+ * host's account rule, `sameAccount`), or an account that may act on a chat whose sent message names it (`owns`, the
+ * rule every route naming a session asks). A draft's or an outgoing snapshot's reference names no chat: only its
+ * uploader's account reads it. Anyone else is told the file is unknown. Throws when a record cannot be read.
+ */
+export function attachmentReadableBy(
+  db: Database,
+  fileId: string,
+  principalId: string,
+  owns: (sessionId: string, principalId: string) => boolean,
+): boolean {
+  const row = db.query("SELECT created_by FROM attachment_files WHERE file_id = ?").get(fileId) as {
+    created_by: string;
+  } | null;
+  if (!row) return false;
+  if (sameAccount(db, row.created_by, principalId)) return true;
+  const chats = db
+    .query("SELECT owner_id FROM attachment_refs WHERE file_id = ? AND owner = 'message'")
+    .all(fileId) as { owner_id: string }[];
+  return chats.some((chat) => owns(chat.owner_id, principalId));
 }
 
 export function hasAnyRef(db: Database, fileId: string): boolean {

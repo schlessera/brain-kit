@@ -41,6 +41,7 @@ import type { WSContext } from "../src/ws/clients";
 import { createWsHandlers } from "../src/ws/connection";
 import { WsHost } from "../src/ws/host";
 import { createSessionCatalog } from "../src/ws/session-catalog";
+import type { AuthMode } from "../src/middleware/auth";
 
 const SESSION = "ithaca-voyage";
 /** An id no catalog, coordinator or backend knows: what an unknown session is told is the reference. */
@@ -61,8 +62,11 @@ afterEach(async () => {
 
 type Frame = ServerMessage & Record<string, unknown>;
 
-/** `activity`: the host keeps Activity over the same database, so a resume reads a chat's audit lines. */
-async function fixture(options: { activity?: boolean } = {}) {
+/**
+ * `activity`: the host keeps Activity over the same database, so a resume reads a chat's audit lines. `authMode`: the
+ * host's auth mode, which places a chat with no ownership record (#5940), as `createApp` gives it to the catalog.
+ */
+async function fixture(options: { activity?: boolean; authMode?: AuthMode } = {}) {
   const db = createUiDb(":memory:");
   const ship = createPrincipal(db, {
     authMethod: "password",
@@ -169,7 +173,13 @@ async function fixture(options: { activity?: boolean } = {}) {
   const host = new WsHost({
     observability,
     registry: createStaticBackendRegistry([backend], backend.id),
-    catalog: createSessionCatalog(() => db),
+    catalog: createSessionCatalog(
+      () => db,
+      undefined,
+      undefined,
+      undefined,
+      options.authMode ? { authMode: options.authMode } : {},
+    ),
     googleOwner: (principal) => principal.kind === "owner",
     // As `createApp` wires it: a typed request from a usable principal binds the chat it creates to it (#3337).
     isPrincipalAuthorized: (id) => {
@@ -861,25 +871,41 @@ for (const mode of ["none", "tailscale", "passkey"] as const)
 
 /**
  * A chat with no ownership record (one from before #3337 bound typed chats to their creator, or one only a backend
- * holds) keeps today's admission: refusing it would leave its owner unable to reach it. Whether it should refuse, as
- * chat deletion does, is the maintainer's decision (#5931); this records the behaviour until then.
+ * holds) is the owner's account's in the host's auth mode (#5940, ruling A): under proxy auth an owner login resumes
+ * it, and a proxy user is told exactly what an unknown session is told. Each mode is covered in
+ * `unowned-mixed-chats.test.ts`.
  */
-test("a chat with no ownership record keeps today's admission", async () => {
-  const f = await fixture();
-  const penelope = await f.device(f.penelope);
+test("a chat with no ownership record is resumed by the owner's account only", async () => {
+  const f = await fixture({ authMode: "proxy" });
+  const penelope = await f.device(f.penelope),
+    home = await f.device(f.home);
   f.db.run(
     "INSERT INTO sessions(id,title,created_at,last_active_at,backend_id) VALUES ('aeolus-bag','The bag of winds',0,0,'fake')",
   );
   f.held.add("aeolus-bag");
-  const replay = await penelope.answer(
+  const replay = await home.answer(
+    { type: "session_resume", sessionId: "aeolus-bag" },
+    resumeSettled("aeolus-bag"),
+    "Ithaca's resume of the unowned chat",
+  );
+  expect(
+    replay.some((x) => x.type === "session_info" && x.sessionId === "aeolus-bag"),
+    "UNOWNED_CHAT_RESUMED_BY_THE_OWNER_LOGIN",
+  ).toBe(true);
+  const foreign = await penelope.answer(
     { type: "session_resume", sessionId: "aeolus-bag" },
     resumeSettled("aeolus-bag"),
     "Penelope's resume of the unowned chat",
   );
+  const unknown = await penelope.answer(
+    { type: "session_resume", sessionId: UNKNOWN },
+    resumeSettled(UNKNOWN),
+    "Penelope's unknown resume",
+  );
   expect(
-    replay.some((x) => x.type === "session_info" && x.sessionId === "aeolus-bag"),
-    "UNOWNED_CHAT_KEEPS_TODAYS_ADMISSION",
-  ).toBe(true);
+    renamed(foreign, "aeolus-bag", UNKNOWN),
+    "UNOWNED_CHAT_ANSWERED_AS_UNKNOWN_TO_A_PROXY_USER",
+  ).toEqual(renamed(unknown, UNKNOWN, UNKNOWN));
 });
 
 /**

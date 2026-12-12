@@ -1728,7 +1728,7 @@ are excluded from `steeringFiles`.
 
 The governance event API accepts/returns `steering_change`, version 1, with
 `path`, journal `sequence`, nullable `beforeHash`/`afterHash`, nullable
-`taintSourceEventId`, `overlappingTurnIds` and optional `tainted: true`. New observations retain effective restriction even when unknown coverage has no attributable source; older rows and events are unchanged. It records an observation, not
+`taintSourceEventId`, `overlappingTurnIds` and optional `tainted: true`. New observations retain effective restriction even when unknown coverage has no attributable source; older rows and events are unchanged. Served to an account (additive, #5948), the event's and each journal change's `overlappingTurnIds` name only that account's turns, by the account rule over each turn's chat, and an optional `otherAccountOverlaps` counts the others (absent when there are none; a turn with no chat, or one whose chat cannot be read, is counted); the stored record is unchanged. It records an observation, not
 an exclusive writer or per-write interception. Configuration inventory that
 cannot identify a retained local input is named in journal `missing` with
 `configuration_inputs_not_fully_identified`; raw-version availability remains

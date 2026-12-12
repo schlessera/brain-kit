@@ -100,6 +100,11 @@ interface AttachmentRoutesDeps {
   store: AwaitableDraftStore;
   /** This server process, for reservations. */
   instanceId: string;
+  /**
+   * Whether `principalId` may read original `fileId` back (#5948): its uploader's account, or one that may act on a
+   * chat whose sent message names it (`attachmentReadableBy`). False, and a read that throws, answer as an unknown id.
+   */
+  readable(fileId: string, principalId: string): boolean;
 }
 
 export function createAttachmentRoutes(deps: AttachmentRoutesDeps): Hono<AppEnv> {
@@ -287,9 +292,18 @@ export function createAttachmentRoutes(deps: AttachmentRoutesDeps): Hono<AppEnv>
     }),
   );
 
+  /** Whether the caller may read `fileId`, with a read that throws refusing it. */
+  const readable = (fileId: string, principalId: string) => {
+    try {
+      return deps.readable(fileId, principalId);
+    } catch {
+      return false;
+    }
+  };
+
   app.get(
     "/attachments/:fileId",
-    run(async (c) => {
+    run(async (c, principalId) => {
       const fileId = c.req.param("fileId") ?? "";
       const notFound = () =>
         fail(404, {
@@ -299,8 +313,11 @@ export function createAttachmentRoutes(deps: AttachmentRoutesDeps): Hono<AppEnv>
       if (!FILE_ID.test(fileId)) throw notFound();
       await store.settled?.();
       const row = store.attachments([fileId]).get(fileId);
-      // Any live reference authorizes a read; an unreferenced file reads as absent.
+      // A live reference keeps an original; an unreferenced file reads as absent.
       if (!row || row.state !== "stored" || !store.attachmentReferenced(fileId)) throw notFound();
+      // Only its uploader's account, or one that may act on a chat naming it, reads it; anyone else is told it is
+      // unknown, before a byte is read or its digest is checked (#5948).
+      if (!readable(fileId, principalId)) throw notFound();
       const read = await readVerified(brainRoot, row);
       if (!read.ok) {
         if (read.reason === "missing") throw notFound();

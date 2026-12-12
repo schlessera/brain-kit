@@ -4,6 +4,8 @@ import type { AppEnv } from "../app-env.js";
 import { isHumanOwner, type Principal } from "../db/principals.js";
 import type { CodeChangeHistory } from "../brain/code-change-history.js";
 import type { TurnJournal } from "../brain/turn-journal.js";
+import { overlapReader, servedOverlaps } from "../brain/journal-overlaps.js";
+import type { TurnJournalDetails } from "@schlessera/brain-ui-sdk/protocol";
 
 const INLINE_BYTES = 256 * 1024;
 const INLINE_LINES = 5_000;
@@ -48,6 +50,27 @@ export function createJournalRoutes({
     const principal = c.get("principal");
     return !owns || !principal || owns(c.req.param("sessionId")!, principal.id);
   };
+  /**
+   * A journal entry as served to the caller's account (#5948, K3): each change's `overlappingTurnIds` keeps only the
+   * account's turns, by the same rule over each turn's chat, and `otherAccountOverlaps` counts the rest. A journal
+   * that cannot name a turn's chat leaves every overlap counted. The stored record is unchanged.
+   */
+  const servedTo = (c: Context<AppEnv>, details: TurnJournalDetails): TurnJournalDetails => {
+    const principal = c.get("principal");
+    if (!owns || !principal) return details;
+    const mine = overlapReader(
+      principal.id,
+      (turnId) => (typeof journal.turnChat === "function" ? journal.turnChat(turnId) : null),
+      owns,
+    );
+    return {
+      ...details,
+      changes: details.changes.map((change) => ({
+        ...change,
+        ...servedOverlaps(change.overlappingTurnIds, mine),
+      })),
+    };
+  };
   const evidenceUnavailable = (c: Context<AppEnv>) =>
     c.json({ error: "Code change evidence is unavailable." }, 409);
   const revertUnavailable = (c: Context<AppEnv>) =>
@@ -71,7 +94,7 @@ export function createJournalRoutes({
           return c.json({ error: "Journal read authorization required." }, 403);
         const details = seen ? journal.details(session, turn) : null;
         return details
-          ? c.json(details)
+          ? c.json(servedTo(c, details))
           : c.json({ error: "No retained journal is available for this turn." }, 404);
       })
       .get("/sessions/:sessionId/turns/:turnId/journal/code/preview", async (c) => {

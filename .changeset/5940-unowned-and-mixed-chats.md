@@ -1,0 +1,8 @@
+---
+"@schlessera/brain-ui-server": minor
+"@schlessera/brain-ui-sdk": minor
+---
+
+A chat with no ownership record (one from before typed chats were bound to their creator, or one only a backend holds) now belongs to the owner's account in the host's auth mode: every owner login, and the operator under `none` and `tailscale`, may resume, follow up in, cancel, hand off, read and delete it, and a proxy user or an agent login is answered exactly as for a chat that does not exist. A chat whose creator binding sits beside another account's voice records from before that voice start was refused now reaches its creator's account again on the WebSocket, on every session route and in chat deletion; the other account's records stop counting and stay stored. `createSessionCatalog` takes the host's auth mode as an optional fifth argument (`{ authMode }`); without it, the catalog decides nothing for a chat with no record, as before.
+
+`GET /api/attachments/:fileId`, and a track resolved from an original, now read only to the account that uploaded the original or to an account that may act on a chat whose sent message names it; anyone else gets the unknown id's `404 ATTACHMENT_NOT_FOUND`. The GitHub and Google chat routes decide a chat from its ownership records alone, so a failing task-inventory read answers another account's chat as an unknown one. A `steering_change` event and its turn journal entry, served to an account, name only that account's overlapping turns, and the new optional `otherAccountOverlaps` (on `TurnJournalChange` and the event payload) counts the others; the stored record is unchanged.
