@@ -312,6 +312,8 @@ interface ChatPolicyPanelController {
   open: boolean;
   /** Occurrences to focus on open: a step mark's inputs. */
   target: readonly string[] | null;
+  /** Counts `openAt`: the same mark pressed again is a new request. */
+  request?: number;
   openAt(target?: readonly string[]): void;
   close(): void;
 }
@@ -327,18 +329,24 @@ export function useChatPolicyController(): ChatPolicyPanelController {
   const [state, setState] = useState<{
     open: boolean;
     target: readonly string[] | null;
+    request: number;
   }>({
     open: false,
     target: null,
+    request: 0,
   });
   const openAt = useCallback(
     (target?: readonly string[]) =>
-      setState({ open: true, target: target?.length ? [...target] : null }),
+      setState((s) => ({
+        open: true,
+        target: target?.length ? [...target] : null,
+        request: s.request + 1,
+      })),
     [],
   );
   // A no-op when already closed: the same state keeps the controller stable.
   const close = useCallback(
-    () => setState((s) => (s.open || s.target ? { open: false, target: null } : s)),
+    () => setState((s) => (s.open || s.target ? { ...s, open: false, target: null } : s)),
     [],
   );
   return useMemo(() => ({ ...state, openAt, close }), [state, openAt, close]);
@@ -634,6 +642,8 @@ export function ChatPolicyControl(p: ChatPolicyControlProps) {
   const [shown, setShown] = useState(20);
   const [handled, setHandled] = useState<string | null>(null);
   const targetKey = target?.join(" ") ?? "";
+  // Each request is handled once, the same mark pressed again included.
+  const requestKey = `${p.controller.request ?? 0}\0${targetKey}`;
   if (!open && (view || filter || shown !== 20 || handled !== null)) {
     setView(null);
     setFilter(null);
@@ -644,8 +654,8 @@ export function ChatPolicyControl(p: ChatPolicyControlProps) {
   const targeted = groups.filter((g) => g.inputs.some((i) => targets.has(i.entry.occurrence.id)));
   // A step mark's inputs: one row opens straight into its detail, several
   // open the overview with those rows highlighted and drawn.
-  if (open && handled !== targetKey) {
-    setHandled(targetKey);
+  if (open && handled !== requestKey) {
+    setHandled(requestKey);
     setFilter(null);
     setView(targeted.length === 1 ? { kind: "detail", key: targeted[0]!.key } : null);
     // The targeted rows are drawn, so Back from a detail finds its row.
@@ -691,8 +701,8 @@ export function ChatPolicyControl(p: ChatPolicyControlProps) {
       // Set while the panel commits: the phone sheet reads it in its own layout effect.
       initial.current = node;
     };
-    // oxlint-disable-next-line react-hooks/exhaustive-deps -- a new callback for each target is the point: the kit attaches it afresh.
-  }, [targetKey]);
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- a new callback for each request is the point: the kit attaches it afresh.
+  }, [requestKey]);
   // Opened from a mark, focus starts on its input: the occurrence in a
   // detail, or the first highlighted row. Read by the panel once it is placed.
   const focusDetail = view?.kind === "detail" && targeted.length === 1;
@@ -715,11 +725,11 @@ export function ChatPolicyControl(p: ChatPolicyControlProps) {
       return;
     }
     if (openedWith.current === null) {
-      openedWith.current = targetKey;
+      openedWith.current = requestKey;
       return;
     }
-    if (openedWith.current === targetKey) return;
-    openedWith.current = targetKey;
+    if (openedWith.current === requestKey) return;
+    openedWith.current = requestKey;
     const node = focusDetail
       ? highlightNode.current
       : firstTargeted

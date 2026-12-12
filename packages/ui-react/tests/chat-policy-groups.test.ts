@@ -64,6 +64,9 @@ test("an input groups under the canonical host of a provenance its proxy recorde
     inputHost(input({ detector: "tool_search_output", provenance: web("harbor.ithaca.example") })),
     "ONLY_THE_PROXY_DETECTOR",
   ).toBeNull();
+  // An address the host would refuse as a canonical host groups nothing (#5983 review).
+  for (const host of ["harbor_1.ithaca.example", "010.0.0.1", "-harbor.ithaca.example"])
+    expect(inputHost(input({ provenance: web(host) })), `NOT_CANONICAL: ${host}`).toBeNull();
   for (const host of [
     "sparta.example@harbor.ithaca.example",
     "harbor.ithaca.example/x",
