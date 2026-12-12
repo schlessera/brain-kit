@@ -64,6 +64,10 @@ describe("TRACKS", () => {
     [4871, "Reliability"],
     [5092, "Hardening"],
     [5914, "Hardening"],
+    // #736's nested epics (2026-12-12), under its Reliability track.
+    [5963, "Reliability"],
+    [5964, "Reliability"],
+    [5965, "Reliability"],
   ];
 
   test.each(expected)("#%d is on the %s track", (number, track) => {
