@@ -27,7 +27,10 @@ import {
   GOOGLE_TOKEN_ENDPOINT,
   googleConnectionDigest,
   googleConnectionMarker,
+  googleDisconnectPendingLedger,
+  googleDisconnectUnfinished,
   openGoogleEnvelope,
+  readGoogleDisconnectIntent,
   readGoogleTokenFile,
   removeGoogleDisconnectIntent,
   removeGoogleRevocation,
@@ -455,6 +458,58 @@ function identity(
   };
 }
 
+/** Where each purge path's disconnect is confirmed again (#5775). */
+const CONFIRM_AGAIN = {
+  host: "on the server (Settings › Accounts › Google, or POST /api/google/disconnect)",
+  cli: "with brain google disconnect",
+} as const;
+
+/**
+ * The `brain google disconnect` run that finishes a purge waiting for a ledger (#5775): with that ledger set, or, when
+ * the kept disconnect names none, with the one brain google's writes used.
+ */
+export function googleLedgerRun(path: string | null): string {
+  return path === null
+    ? "brain google disconnect, with BRAIN_GOOGLE_LEDGER set to the ledger brain google's writes used"
+    : `BRAIN_GOOGLE_LEDGER=${path} brain google disconnect`;
+}
+
+/**
+ * Refuses `disconnect_unfinished` while the kept disconnect's purge has not completed (#5775): a connect now would
+ * remove the record and bring back what the purge left (remembered approvals, undo records, training confirmations).
+ * The record stays, so Google stays closed. `stored` says the new token is already in the home.
+ */
+function refuseUnfinishedDisconnect(home: string, stored = false): void {
+  const kept = readGoogleDisconnectIntent(home);
+  if (!googleDisconnectUnfinished(kept)) return;
+  const unfinished =
+    kept.state === "kept"
+      ? (Object.keys(CONFIRM_AGAIN) as (keyof typeof CONFIRM_AGAIN)[]).filter(
+          (path) => kept.intent.purges[path] === "unfinished",
+        )
+      : [];
+  const why = unfinished.length
+    ? "The last Google disconnect did not finish its purge, so connecting now would bring back what it left: remembered approvals, undo records and training confirmations."
+    : "The recorded disconnect in the Google home (disconnect.json) cannot be read, or was kept before it recorded its purge, so whether its purge finished is unknown.";
+  // The CLI's purge waiting for a ledger finishes only in a run with that ledger set.
+  const ledger = kept.state === "kept" ? googleDisconnectPendingLedger(kept.intent, null) : null;
+  const where = unfinished.length
+    ? unfinished
+        .map((path) =>
+          path === "cli" && ledger ? `with ${googleLedgerRun(ledger.path)}` : CONFIRM_AGAIN[path],
+        )
+        .join(" and ")
+    : `where it was started: ${CONFIRM_AGAIN.host}, or ${CONFIRM_AGAIN.cli}`;
+  refuse(
+    "disconnect_unfinished",
+    `${why} Confirm the disconnect again ${where}, then connect. ${
+      stored
+        ? "The new token was stored, but the disconnect is kept, so Google stays closed."
+        : "Nothing was stored."
+    }`,
+  );
+}
+
 export async function connectGoogleOAuth(
   input: GoogleConnectInput,
   context: {
@@ -475,6 +530,8 @@ export async function connectGoogleOAuth(
   let pending: Pending;
   let listener: Awaited<ReturnType<typeof loopback>> | undefined;
   try {
+    // Before anything is stored or Google is asked (#5775): a disconnect whose purge did not finish stays in force.
+    refuseUnfinishedDisconnect(home);
     if (input.remote && input.authUrl !== undefined) {
       pending = await takePending(home, key);
       if (pending.expires <= now())
@@ -628,8 +685,10 @@ export async function connectGoogleOAuth(
     // under the other's completed marker. The lock is held from the `connecting` marker to the last record removal.
     const lock = await lockPublication(home, deps.lockWaitMs ?? LOCK_WAIT_MS);
     try {
-      // The lock was awaited: the home is checked again before anything is written into it.
+      // The lock was awaited: the home is checked again before anything is written into it, and so is the kept
+      // disconnect's purge (#5775), which a disconnect may have started since.
       context.checkHome();
+      refuseUnfinishedDisconnect(home);
       // Unknown during publication: even a failed token/marker write must never
       // leave the previous generation authorizing cached labels or cursors. Closed too
       // (#5594): whichever grant the token file holds, the host and brain google use
@@ -694,7 +753,8 @@ export async function connectGoogleOAuth(
           "The new token was stored, but the recorded revocation in the Google home cannot be removed, and while it is there Google can stay closed. Remove revocation.json from the home and connect again.",
         );
       }
-      // The owner's kept disconnect ends only here, with a completed connect.
+      // The owner's kept disconnect ends only here, with a completed connect, and only once its purge completed (#5775).
+      refuseUnfinishedDisconnect(home, true);
       try {
         removeGoogleDisconnectIntent(home);
       } catch {

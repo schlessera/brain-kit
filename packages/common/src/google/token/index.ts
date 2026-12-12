@@ -83,12 +83,19 @@ export {
   type GoogleRevocationRead,
 } from "./revocation.js";
 export {
+  completeGoogleDisconnectPurge,
   GOOGLE_DISCONNECT_FILE,
+  GOOGLE_DISCONNECT_PATHS,
+  googleDisconnectPendingLedger,
+  googleDisconnectUnfinished,
   readGoogleDisconnectIntent,
   removeGoogleDisconnectIntent,
+  reviseGoogleDisconnectIntent,
+  startedGoogleDisconnect,
   writeGoogleDisconnectIntent,
   type GoogleDisconnectIntent,
   type GoogleDisconnectIntentRead,
+  type GoogleDisconnectPath,
 } from "./disconnect-intent.js";
 export {
   GOOGLE_HOME_FILES,

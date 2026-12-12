@@ -1543,6 +1543,14 @@ describe("network approval scopes (#3595)", () => {
       h.host.clients.setCapabilities(capableWs as never, { networkGrants: true });
 
       reads.length = 0;
+      // Step 2 awaits a write, and on a slow runner the host's 1 s sweep (AUTHORIZATION_EXPIRY_SWEEP_MS), which
+      // syncs every tracked session, can tick inside that window and read session B (#5997). Stopping the sweep
+      // here leaves every read in the window to the scoped notification, so a notification that lost its scope
+      // still fails; step 1 above already counted the sweep's reads.
+      clearInterval(
+        (h.host as unknown as { authorizationExpiryTimer: ReturnType<typeof setInterval> })
+          .authorizationExpiryTimer,
+      );
       await h.addTaint("t-5131-a", "session-5131-a", "staged_share");
       await h.writer.idle();
       // Scoped safety notifications must not read unrelated session B, and changing session A must read once per sync (not double-read via broadcastNetworkGrants).
