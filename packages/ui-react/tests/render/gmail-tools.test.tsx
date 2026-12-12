@@ -1,10 +1,11 @@
 // The host Gmail read tools' results as the ui-kit Gmail components (#4210):
 // the bare and bridge spellings on both backends (and the legacy one left to
-// the generic renderer), both views of search, thread and message read from
-// recorded payloads, the safe fallback for drafts, the label list and cut or
-// broken output, the tool row's effect class and view, and the rest of a cut
-// body from the display-only detail route: what it asks, how its answers and
-// errors read, the prefix check, its stale-answer, unmount and cancel guards,
+// the generic renderer), both views of search, thread, message and draft read
+// from recorded payloads, the account's label list (#6004), the safe fallback
+// for cut or broken output, the tool row's effect class and view, and the rest
+// of a cut body from the display-only detail route: what it asks, how its
+// answers and errors read and who they say answered (#6004), the prefix check,
+// its stale-answer, unmount and cancel guards,
 // that the loaded text never reaches the session's stored transcript, and
 // what a failed load reports through the connection store (#5444).
 // Keyless, mounted in happy-dom.
@@ -52,6 +53,7 @@ import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
 import { BrainUiProvider, useRootStore } from "../../src/root-context.js";
 import type { ChatMessage, ToolCall } from "../../src/stores/chat-store.js";
 import {
+  DRAFT_ID,
   HIDDEN_ON_A_THREAD,
   HIDDEN_SUBJECT,
   HOSTILE_LINE,
@@ -62,8 +64,11 @@ import {
   SENDER_PATH,
   SESSION,
   THREAD,
+  UNSORTED_LABELS,
+  cutDraftRead,
   cutOutput,
   draftRead,
+  draftWithoutMessage,
   envelope,
   hostileMessageRead,
   labelsRead,
@@ -72,6 +77,7 @@ import {
   raftMessages,
   refusal,
   searchPage,
+  structuredDraftRead,
   threadRead,
 } from "../gmail-fixtures.js";
 
@@ -509,42 +515,157 @@ const controlsWith = (view: RenderResult, words: string) =>
     .filter((el) => el.textContent?.includes(words))
     .map(html);
 
-describe("the safe fallback: drafts, the label list, cut and broken output", () => {
-  test("a draft has no kit component yet, so it keeps the tool's own output", () => {
-    const result = draftRead();
-    const { view } = output("read", result);
-    expect(view.container.querySelector("[data-gmail-message], [data-gmail-thread]")).toBeNull();
-    expect(text(view)).toBe(JSON.stringify(result));
+describe("a draft (#6004)", () => {
+  /** The draft card the read drew, as its markup when the assertion fails. */
+  const draftCard = (view: RenderResult) =>
+    view.container.querySelector<HTMLElement>("[data-gmail-message][data-gmail-draft]");
+
+  test("content: the kit's draft, led by its Draft chip, addressed to its recipients, under the draft's own line", () => {
+    const { view } = output("read", draftRead());
+    const card = draftCard(view);
+    expect(card?.getAttribute("data-gmail-message"), "GMAIL_DRAFT_CONTENT_KIT").toBe("content");
+    expect(card?.getAttribute("aria-label"), "GMAIL_DRAFT_CONTENT_NAMED").toBe(
+      "Gmail draft to Odysseus",
+    );
+    expect(card!.querySelectorAll("[data-gmail-draft-chip]").length, "GMAIL_DRAFT_ONE_CHIP").toBe(
+      1,
+    );
+    expect(
+      html(card!.querySelector("[data-gmail-label='DRAFT']")),
+      "GMAIL_DRAFT_NO_DRAFT_LABEL",
+    ).toBeNull();
+    expect(
+      card!.querySelector("[data-gmail-draft-labels]")?.textContent,
+      "its other labels stay",
+    ).toBe("DraftRaft");
+    expect(
+      card!.querySelector("[data-gmail-view-line]")?.textContent,
+      "GMAIL_DRAFT_CONTENT_LINE",
+    ).toBe("Content view · draft text · not checked");
+    expect(text(view), "the draft's text is on screen").toContain(
+      "The bronze axe is by the cave mouth.",
+    );
+    expect(text(view), "GMAIL_DRAFT_NO_FALLBACK").not.toContain('"kind":"draft"');
+  });
+
+  test("structured: '1 draft' and the draft's structured line, and nothing anyone wrote", () => {
+    const { view } = output("read", structuredDraftRead());
+    const card = draftCard(view);
+    expect(card?.getAttribute("data-gmail-message"), "GMAIL_DRAFT_STRUCTURED_KIT").toBe(
+      "structured",
+    );
+    expect(card?.getAttribute("aria-label")).toBe("Gmail draft");
+    expect(text(view), "GMAIL_DRAFT_STRUCTURED_COUNT").toContain("1 draft");
+    expect(
+      card!.querySelector("[data-gmail-view-line]")?.textContent,
+      "GMAIL_DRAFT_STRUCTURED_LINE",
+    ).toBe("Structured view · dates, labels and counts only. Brain didn't read this draft.");
+    expect(card!.querySelectorAll("[data-gmail-draft-chip]").length).toBe(1);
+    expect(text(view)).not.toMatch(/Calypso|Odysseus|bronze axe/);
+    expect(text(view), "no fallback").not.toContain('"kind":"draft"');
+  });
+
+  for (const view of ["structured", "content"] as const)
+    test(`${view}: a draft Gmail returned without its message says so, with its id, and offers nothing to press`, () => {
+      const { view: drawn } = output("read", draftWithoutMessage(view));
+      const card = drawn.container.querySelector("[data-gmail-message='draft-without-message']");
+      expect(html(card), "GMAIL_DRAFT_WITHOUT_MESSAGE_KIT").not.toBeNull();
+      expect(card!.getAttribute("aria-label")).toBe("Gmail draft, no message");
+      expect(text(drawn), "GMAIL_DRAFT_WITHOUT_MESSAGE_WORDS").toContain(
+        "Gmail returned this draft without its message.",
+      );
+      expect(
+        card!.querySelector("[data-gmail-draft-id]")?.textContent,
+        "GMAIL_DRAFT_WITHOUT_MESSAGE_ID",
+      ).toBe(DRAFT_ID);
+      expect(
+        [...drawn.container.querySelectorAll("button, [role='button'], a")].map(html),
+        "GMAIL_DRAFT_WITHOUT_MESSAGE_NO_ACTION",
+      ).toEqual([]);
+      expect(text(drawn), "no fallback").not.toContain('"kind":"draft"');
+    });
+
+  test("a draft's cut body offers the rest, which loads from the display route as a message's does", async () => {
+    answer = () => Response.json(raftBody());
+    const { view } = output("read", cutDraftRead());
+    expect(html(draftCard(view)), "the draft card").not.toBeNull();
+    expect(detailState(view), "GMAIL_DRAFT_REST_OFFERED").toEqual(["idle"]);
+    await press(view, showTheRest(view));
+    expect(detailCalls()).toEqual([
+      { url: `/api/sessions/${SESSION}/google/gmail/messages/${RAFT}/body`, method: "GET" },
+    ]);
+    expect(detailState(view), "GMAIL_DRAFT_REST_LOADS").toEqual(["loaded"]);
+    expect(text(view)).toContain(REST_MARK);
   });
 
   test("a draft's hidden character shows as its marker, never as the override itself", () => {
     const { view } = output("read", draftRead(HOSTILE_LINE));
     expect(HOSTILE_LINE, "the fixture carries the override").toContain("\u{202E}");
-    expect(text(view), "GMAIL_FALLBACK_REVEALS").toContain("see the list‹U+202E›fdp.exe");
+    expect(html(draftCard(view)), "drawn as the kit's draft").not.toBeNull();
+    expect(text(view), "GMAIL_DRAFT_REVEALS").toContain("see the list‹U+202E›fdp.exe");
     expect(text(view)).not.toContain("\u{202E}");
   });
 
   test("a path a draft's body names is text, not a link or a button into the brain", () => {
     const { view } = output("read", draftRead(HOSTILE_LINE));
     expect(text(view), "the path is on screen").toContain(SENDER_PATH);
-    expect(controlsWith(view, SENDER_PATH), "GMAIL_FALLBACK_NO_LINKS").toEqual([]);
+    expect(controlsWith(view, SENDER_PATH), "GMAIL_DRAFT_NO_LINKS").toEqual([]);
     expect(html(view.container.querySelector("a, .brain-file-link")), "no link at all").toBeNull();
   });
+});
 
-  test("the account's label list keeps every entry, system labels a thread hides included, with its counts", () => {
+describe("the account's label list (#6004)", () => {
+  /** Each listed label's accessible name, in the order drawn, per group. */
+  const listed = (view: RenderResult, group: "system" | "user") =>
+    [
+      ...view.container.querySelectorAll(
+        `[data-gmail-label-group='${group}'] [data-gmail-account-label]`,
+      ),
+    ].map((row) => row.getAttribute("aria-label") ?? "");
+
+  test("UNREAD and STARRED, which a thread's chip row hides, are both listed, each with its counts", () => {
     const { name, renderer: r } = renderer("read");
     const result = labelsRead(HIDDEN_ON_A_THREAD);
     expect(r.summary?.(call(name, result)), "the row counts what the list holds").toBe("2 labels");
     const { view } = output("read", result);
     expect(
+      html(view.container.querySelector("[data-gmail-label-list]")),
+      "GMAIL_LABELS_KIT",
+    ).not.toBeNull();
+    expect(view.getAllByRole("listitem").length, "GMAIL_LABELS_UNREAD_STARRED_TWO_ITEMS").toBe(2);
+    expect(listed(view, "system"), "GMAIL_LABELS_UNREAD_STARRED_NAMED").toEqual([
+      "Starred: 1 of 3 threads unread, 1 of 4 messages unread",
+      "Unread: 7 of 7 threads unread, 9 of 9 messages unread",
+    ]);
+    expect(text(view)).toContain("Labels · 2");
+    expect(
       html(view.container.querySelector("[data-gmail-label]")),
       "no thread chip row",
     ).toBeNull();
-    expect(view.container.querySelector("pre")?.textContent, "GMAIL_LABELS_FALLBACK_EXACT").toBe(
-      JSON.stringify(result),
-    );
+    expect(text(view), "GMAIL_LABELS_NO_FALLBACK").not.toContain('"kind":"labels"');
   });
 
+  test("the owner's labels sort alphabetically, and a count Gmail did not give is never a 0", () => {
+    const { view } = output("read", labelsRead(UNSORTED_LABELS));
+    expect(
+      listed(view, "user").map((label) => label.split(":")[0]),
+      "GMAIL_LABELS_USER_ALPHABETICAL",
+    ).toEqual(["Family", "Raft", "Voyage"]);
+    expect(listed(view, "system").map((label) => label.split(":")[0])).toEqual([
+      "Starred",
+      "Unread",
+    ]);
+    const raft = view.container.querySelector("[data-gmail-account-label='Label_5']")!;
+    expect(raft.getAttribute("aria-label"), "GMAIL_LABELS_NULL_COUNT_SPOKEN").toBe(
+      "Raft: threads: count not given, messages: count not given",
+    );
+    const drawn = raft.querySelector("[data-gmail-label-counts]")?.textContent ?? "";
+    expect(drawn, "GMAIL_LABELS_NULL_COUNT_DASH").toBe("— unread · — threads— unread · — messages");
+    expect(drawn, "GMAIL_LABELS_NULL_NEVER_ZERO").not.toMatch(/\d/);
+  });
+});
+
+describe("the safe fallback: cut and broken output", () => {
   test("a read output an older host's history cut mid-JSON renders through the safe fallback", () => {
     const cut = cutOutput(JSON.stringify(hostileMessageRead()));
     expect(() => JSON.parse(cut), "the cut output is no longer JSON").toThrow();
@@ -603,7 +724,7 @@ describe("the transcript's Copy output", () => {
       marker: "see the list‹U+202E›fdp.exe",
     },
     {
-      kind: "the draft fallback",
+      kind: "a draft card",
       output: JSON.stringify(draftRead(HOSTILE_LINE)),
       marker: "see the list‹U+202E›fdp.exe",
     },
@@ -811,6 +932,8 @@ describe("the rest of a cut body", () => {
     expect(detailCalls()).toEqual([]);
   });
 
+  const CHANGED =
+    "The rest can't be shown: this message in Gmail no longer starts with what Brain read. What Brain read is still shown above.";
   for (const [label, body] of [
     [
       "a full body that no longer begins with what Brain read",
@@ -820,23 +943,39 @@ describe("the rest of a cut body", () => {
       "a full body shorter than what Brain read",
       raftBody({ body_text: RAFT_SHOWN.slice(0, 1_000), body_length: 1_000 }),
     ],
-    [
-      "a full body the same as what Brain read",
-      raftBody({ body_text: RAFT_SHOWN, body_length: RAFT_SHOWN.length }),
-    ],
     ["no text body at all", raftBody({ body_text: null, body_length: null })],
   ] as const) {
-    test(`${label} reads as unavailable, and nothing is spliced`, async () => {
+    test(`${label} reads as changed, not as Gmail unavailable, and nothing is spliced`, async () => {
       answer = () => Response.json(body);
       const { view } = output("read", messageRead("content"));
+      const brainRead = view.container.querySelector("[data-brain-read]")?.textContent;
       await press(view, showTheRest(view));
-      expect(detailState(view)).toEqual(["unavailable"]);
+      expect(detailState(view), "GMAIL_REST_CHANGED_STATE").toEqual(["changed"]);
       expect(view.container.querySelector("[data-gmail-rest]")).toBeNull();
-      expect(text(view)).toContain(
-        "The rest of this message can't load: Gmail isn't available to this brain right now.",
-      );
+      const section = view.container.querySelector("[data-gmail-detail]")!;
+      expect(text(view), "GMAIL_REST_CHANGED_WORDS").toContain(CHANGED);
+      expect(section.querySelector("[role='status']")?.textContent, "announced once").toBe(CHANGED);
+      expect(text(view), "GMAIL_REST_CHANGED_NOT_UNAVAILABLE").not.toContain("isn't available");
+      expect(
+        view.container.querySelector("[data-brain-read]")?.textContent,
+        "GMAIL_REST_CHANGED_BRAIN_READ_KEPT",
+      ).toBe(brainRead);
+      expect(controlsWith(view, "Try again"), "GMAIL_REST_CHANGED_NO_TRY_AGAIN").toEqual([]);
     });
   }
+
+  // A full body that is exactly what Brain read still begins with it: the kit has no words for that (#6004 Q1).
+  test("a full body the same as what Brain read reads as unavailable, and nothing is spliced", async () => {
+    answer = () =>
+      Response.json(raftBody({ body_text: RAFT_SHOWN, body_length: RAFT_SHOWN.length }));
+    const { view } = output("read", messageRead("content"));
+    await press(view, showTheRest(view));
+    expect(detailState(view)).toEqual(["unavailable"]);
+    expect(view.container.querySelector("[data-gmail-rest]")).toBeNull();
+    expect(text(view)).toContain(
+      "The rest of this message can't load: Gmail isn't available to this brain right now.",
+    );
+  });
 
   test("the display route's own cut says so under the rest", async () => {
     answer = () => Response.json(raftBody({ body_truncated: true }));
@@ -861,7 +1000,7 @@ describe("the rest of a cut body", () => {
       "unavailable",
       "not_connected",
       "unavailable",
-      "Gmail isn't available to this brain right now",
+      "The rest can't load: no Google account is connected to this brain now.",
     ],
     [
       503,
@@ -901,6 +1040,123 @@ describe("the rest of a cut body", () => {
       expect(text(view)).not.toContain(REST_MARK);
     });
   }
+
+  // #6004: who answered a failed load, in the line of #4653's 2026-12-04 copy table, never the host's reason
+  // token (Q3), and Try again only where a retry could be answered otherwise (Q4).
+  const COULD_NOT = "Couldn't load the rest of this message.";
+  const NOT_CONNECTED =
+    "The rest can't load: no Google account is connected to this brain now. What Brain read is still shown above.";
+  const typedReply = (status: number, code: string, reason: string) => () =>
+    Response.json({ error: { code, reason, message: "The host's words." } }, { status });
+  for (const [label, reply, state, line, retry] of [
+    [
+      "Gmail's own failure, passed on by the host with no status of Gmail's",
+      typedReply(502, "upstream_error", "transient_http"),
+      "error",
+      `${COULD_NOT} Gmail answered with an error.`,
+      true,
+    ],
+    [
+      "Gmail's refusal (its 403)",
+      typedReply(403, "forbidden", "http_403"),
+      "error",
+      `${COULD_NOT} Gmail refused access to it.`,
+      false,
+    ],
+    [
+      "a status from Brain's server with no typed error (a proxy's 504)",
+      () => new Response("<html>", { status: 504 }),
+      "error",
+      `${COULD_NOT} Brain's server answered 504.`,
+      true,
+    ],
+    [
+      "Brain's server refusing the request",
+      typedReply(400, "invalid_input", "message"),
+      "error",
+      `${COULD_NOT} Brain's server refused the request.`,
+      false,
+    ],
+    [
+      "Brain's server refusing this login",
+      typedReply(403, "forbidden", "not_owner"),
+      "error",
+      `${COULD_NOT} Brain's server didn't allow it for this login.`,
+      false,
+    ],
+    [
+      "Brain's server answering with another message's body",
+      () => Response.json(raftBody({ message_id: THREAD })),
+      "error",
+      `${COULD_NOT} Brain's server answered with an error.`,
+      true,
+    ],
+    [
+      "Brain's server declining Google's own approval request",
+      typedReply(403, "approval_denied", "approval"),
+      "error",
+      `${COULD_NOT} Brain's server answered with an error.`,
+      true,
+    ],
+    [
+      "no answer at all",
+      () => {
+        throw new TypeError("The ship is lost at sea.");
+      },
+      "error",
+      `${COULD_NOT} No answer from Brain's server.`,
+      true,
+    ],
+    [
+      "Google disconnected on this host",
+      typedReply(503, "unavailable", "disconnected"),
+      "unavailable",
+      NOT_CONNECTED,
+      false,
+    ],
+    [
+      "no token for an account",
+      typedReply(503, "unavailable", "token_missing"),
+      "unavailable",
+      NOT_CONNECTED,
+      false,
+    ],
+    [
+      "Google's access revoked",
+      typedReply(503, "unavailable", "revoked"),
+      "unavailable",
+      "The rest can't load: Google access for this brain was revoked. What Brain read is still shown above.",
+      false,
+    ],
+    [
+      "any other reason Google is unavailable",
+      typedReply(503, "unavailable", "token_key_unset"),
+      "unavailable",
+      "The rest of this message can't load: Gmail isn't available to this brain right now.",
+      false,
+    ],
+  ] as const)
+    test(`${label} reads "${line}"${retry ? ", with Try again" : ", with no Try again"}`, async () => {
+      answer = reply;
+      const { view } = output("read", messageRead("content"));
+      await press(view, showTheRest(view));
+      expect(detailState(view)).toEqual([state]);
+      expect(controlsWith(view, "Try again").length, "GMAIL_DETAIL_FAILURE_TRY_AGAIN").toBe(
+        retry ? 1 : 0,
+      );
+      const section = view.container.querySelector("[data-gmail-detail]")!;
+      expect(section.textContent, "GMAIL_DETAIL_FAILURE_LINE").toContain(line);
+      expect(
+        section.querySelector("[role='status']")?.textContent,
+        "GMAIL_DETAIL_FAILURE_ANNOUNCED",
+      ).toContain(line);
+      expect(section.textContent, "GMAIL_DETAIL_FAILURE_NOT_GENERIC").not.toContain(
+        "Gmail didn't answer",
+      );
+      expect(section.textContent, "GMAIL_DETAIL_FAILURE_NO_HOST_REASON").not.toMatch(
+        /Host reason|transient_http|http_403|not_owner|disconnected|token_|host_/,
+      );
+    });
 
   // #5542: Google asked to approve the read and the chat holds no session grant for reading emails (#5278).
   test("a route refusal for want of the session grant says how to give one, not that Gmail didn't answer; Try again loads once the grant exists", async () => {
@@ -1262,24 +1518,32 @@ describe("a failed load of the rest reports its cause (#5444)", () => {
       });
 
       test("the codes drawn as error report apart, each in its own words", async () => {
-        // One card, one kind after another: that state offers Try again.
-        const folded = [
-          SHAPES.forbidden,
+        // A refusal a retry would get again offers no Try again (#4653 Q4): one card each. The
+        // others share one card, one kind after another, through its Try again.
+        const final = [SHAPES.forbidden, SHAPES.invalid];
+        const retried = [
           SHAPES.upstream,
-          SHAPES.invalid,
           SHAPES.denied,
           SHAPES.silent,
           SHAPES.unreadable,
           SHAPES.proxy,
         ];
-        const page = cards(api, [["raft", raft]]);
-        for (const [i, shape] of folded.entries()) {
+        const page = cards(api, [
+          ...final.map((_, i) => [`final-${i}`, raft] as const),
+          ["raft", raft],
+        ]);
+        for (const [i, shape] of final.entries()) {
+          answer = shape.reply;
+          await press(page.view, page.showRest(`final-${i}`));
+          expect(page.stateOf(`final-${i}`), `${shape.label} draws as error`).toEqual(["error"]);
+        }
+        for (const [i, shape] of retried.entries()) {
           answer = shape.reply;
           await press(page.view, i === 0 ? page.showRest("raft") : page.tryAgain("raft"));
           expect(page.stateOf("raft"), `${shape.label} draws as error`).toEqual(["error"]);
         }
         expect(page.reports, "GMAIL_DETAIL_FOLDED_CODES_REPORT_APART").toEqual(
-          folded.map((shape) => shape.report),
+          [...final, ...retried].map((shape) => shape.report),
         );
       });
 

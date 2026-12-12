@@ -1,8 +1,9 @@
 /**
  * The Gmail payload mapping (#4210): every case of the pure pieces the cards
  * stand on. Dates in the reader's zone, structured items that carry nothing
- * a sender wrote, the prefix check on a full body, the route error each
- * detail state stands for, and the tool row's class and view.
+ * a sender wrote, a draft and the account's labels in the kit's terms
+ * (#6004), the prefix check on a full body, the route error each detail state
+ * stands for and who answered it (#6004), and the tool row's class and view.
  */
 import { describe, expect, test } from "bun:test";
 import {
@@ -12,22 +13,30 @@ import {
   type GoogleErrorCode,
 } from "@schlessera/brain-ui-sdk/tool-contracts";
 import {
+  accountLabels,
+  beginsWithRead,
   contentMessage,
   contentThread,
   detailErrorState,
+  detailFailure,
   gmailDate,
+  gmailDraft,
   gmailRowMeta,
   restOfBody,
   structuredMessage,
   structuredThread,
 } from "../src/components/chat/renderers/gmail-mapping.js";
 import {
+  DRAFT_ID,
   HIDDEN_ON_A_THREAD,
   HOSTILE_LINE,
   RAFT_FULL,
   RAFT_SHOWN,
+  UNSORTED_LABELS,
   contentHits,
+  cutDraftRead,
   draftRead,
+  draftWithoutMessage,
   hostileMessageRead,
   labelsRead,
   messageRead,
@@ -35,6 +44,7 @@ import {
   raftMessages,
   refusal,
   searchPage,
+  structuredDraftRead,
   threadRead,
 } from "./gmail-fixtures.js";
 
@@ -54,8 +64,13 @@ describe("recorded payloads", () => {
       ["read", messageRead("content")],
       ["read", labelsRead()],
       ["read", labelsRead(HIDDEN_ON_A_THREAD)],
+      ["read", labelsRead(UNSORTED_LABELS)],
       ["read", draftRead()],
       ["read", draftRead(HOSTILE_LINE)],
+      ["read", structuredDraftRead()],
+      ["read", draftWithoutMessage("structured")],
+      ["read", draftWithoutMessage("content")],
+      ["read", cutDraftRead()],
       ["read", hostileMessageRead()],
       [
         "read",
@@ -218,6 +233,38 @@ describe("structured items carry nothing a sender wrote", () => {
   });
 });
 
+describe("a draft and the account's labels (#6004)", () => {
+  test("a draft is drawn by its own id", () => {
+    expect(gmailDraft({ draft_id: DRAFT_ID })).toEqual({ draftId: DRAFT_ID });
+  });
+
+  test("every label stays, in the payload's order, and a count Gmail did not give stays null", () => {
+    const labels = accountLabels(UNSORTED_LABELS);
+    expect(
+      labels.map((label) => label.id),
+      "GMAIL_ACCOUNT_LABELS_EVERY_ENTRY",
+    ).toEqual(["Label_3", "UNREAD", "Label_5", "STARRED", "Label_1"]);
+    expect(labels[2], "GMAIL_ACCOUNT_LABELS_NULL_STAYS_NULL").toEqual({
+      id: "Label_5",
+      name: "Raft",
+      type: "user",
+      messagesTotal: null,
+      messagesUnread: null,
+      threadsTotal: null,
+      threadsUnread: null,
+    });
+    expect(labels[0]).toEqual({
+      id: "Label_3",
+      name: "Voyage",
+      type: "user",
+      messagesTotal: 31,
+      messagesUnread: 0,
+      threadsTotal: 9,
+      threadsUnread: 0,
+    });
+  });
+});
+
 describe("restOfBody", () => {
   test.each([
     [
@@ -264,6 +311,25 @@ describe("restOfBody", () => {
   });
 });
 
+describe("beginsWithRead (#6004)", () => {
+  test.each([
+    ["the full body after what Brain read", RAFT_SHOWN, raftBody(), true],
+    ["the same body", RAFT_SHOWN, raftBody({ body_text: RAFT_SHOWN }), true],
+    [
+      "a different first character",
+      RAFT_SHOWN,
+      raftBody({ body_text: `x${RAFT_FULL.slice(1)}` }),
+      false,
+    ],
+    ["a shorter body", RAFT_SHOWN, raftBody({ body_text: RAFT_SHOWN.slice(0, 100) }), false],
+    ["no text body, after Brain read some", RAFT_SHOWN, raftBody({ body_text: null }), false],
+    ["no text body, when Brain read none", "", raftBody({ body_text: null }), true],
+    ["a null shown body counts as none", null, raftBody({ body_text: "Ithaca" }), true],
+  ] as const)("%s", (_label, shown, body, expected) => {
+    expect(beginsWithRead(shown, body)).toBe(expected);
+  });
+});
+
 describe("detailErrorState", () => {
   const expected: Record<GoogleErrorCode, ReturnType<typeof detailErrorState>> = {
     not_found: "gone",
@@ -304,6 +370,66 @@ describe("detailErrorState", () => {
         `GMAIL_DETAIL_OTHER_APPROVAL_DENIED_IS_ERROR: ${reason}`,
       ).toBe("error");
     }
+  });
+});
+
+describe("detailFailure (#6004)", () => {
+  test.each([
+    ["no answer at all", "upstream_error", "host_no_answer", { by: "none" }],
+    [
+      "a status from Brain's server with no typed error",
+      "upstream_error",
+      "host_http_504",
+      { by: "host", status: 504 },
+    ],
+    [
+      "an answer that is not this message's body",
+      "upstream_error",
+      "host_malformed",
+      { by: "host" },
+    ],
+    ["Gmail's failure, passed on by the host", "upstream_error", "transient_http", { by: "gmail" }],
+    ["Gmail's tool error", "upstream_error", "tool_error", { by: "gmail" }],
+    ["a failed Gmail read with no reason", "upstream_error", null, { by: "gmail" }],
+    ["Gmail's own 403", "forbidden", "http_403", { by: "gmail", status: "forbidden" }],
+    ["the route's owner check", "forbidden", "not_owner", { by: "host", status: "forbidden" }],
+    ["a forbidden with no reason", "forbidden", null, { by: "host", status: "forbidden" }],
+    [
+      "an id the route refuses",
+      "invalid_input",
+      "message",
+      { by: "host", status: "invalid_input" },
+    ],
+    ["Google's approval, declined by the host", "approval_denied", "approval", { by: "host" }],
+    [
+      "Google disconnected on this host",
+      "unavailable",
+      "disconnected",
+      { by: "host", reason: "not_connected" },
+    ],
+    ["no token file", "unavailable", "token_missing", { by: "host", reason: "not_connected" }],
+    ["the kit's own word", "unavailable", "not_connected", { by: "host", reason: "not_connected" }],
+    ["revoked access", "unavailable", "revoked", { by: "host", reason: "revoked" }],
+    ["restricted access", "unavailable", "restricted", { by: "host", reason: "restricted" }],
+    ["a reason with no words of its own", "unavailable", "token_key_unset", undefined],
+    ["no reason", "unavailable", null, undefined],
+    ["a reason named like an object's own key", "unavailable", "constructor", undefined],
+    ["a policy refusal", "policy_denied", "disabled", undefined],
+    ["a revoked reason under another code", "policy_denied", "revoked", undefined],
+    ["a transport the host does not read", "transport_incompatible", "unexpected_shape", undefined],
+    ["a miss", "not_found", null, undefined],
+    ["the rate limit", "rate_limited", "http_429", undefined],
+    ["no session grant", "approval_denied", "no_session_grant", undefined],
+  ] as const)("%s", (_label, code, reason, expected) => {
+    expect(detailFailure(code, reason)).toEqual(expected);
+  });
+
+  test("every code drawn as error says who answered, and no other state does without a reason", () => {
+    for (const code of GOOGLE_ERROR_CODES)
+      expect(
+        detailFailure(code, null) !== undefined,
+        `GMAIL_DETAIL_FAILURE_FOR_EVERY_ERROR: ${code}`,
+      ).toBe(detailErrorState(code, null) === "error");
   });
 });
 

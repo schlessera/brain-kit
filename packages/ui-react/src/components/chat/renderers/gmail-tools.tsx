@@ -6,9 +6,8 @@
 // and the Claude bridge name. A refusal is part of the result schema, so it
 // reaches the card and is drawn in the result's own words. Output that is not
 // a result envelope (an exception's message, or a result the history
-// transport cut) and the results no kit component draws yet (a draft, the
-// account's label list) reach the fallback, which is safe for text a
-// stranger wrote.
+// transport cut) reaches the fallback, which is safe for text a stranger
+// wrote.
 //
 // The four write tools are not bound here. They run over the MCP write tools
 // (modify and draft save #4213, send and trash #4214); their results and mail
@@ -43,10 +42,10 @@ const SEARCH = {
 const READ = { ...GMAIL_READ_CONTRACT, payload: GOOGLE_RESULT_SCHEMAS[GMAIL_TOOL_NAMES.read] };
 
 /**
- * Output that is not a result envelope, or a result no kit component draws:
- * the words as they came, which may be a sender's. Hidden characters show as
- * their markers, as the kit shows them, and no path in the text becomes a
- * link: a sender's `knowledge/…` is not a file the agent named.
+ * Output that is not a result envelope: the words as they came, which may be
+ * a sender's. Hidden characters show as their markers, as the kit shows them,
+ * and no path in the text becomes a link: a sender's `knowledge/…` is not a
+ * file the agent named.
  */
 function Fallback({ tool }: { tool: ToolCallView }) {
   const text = useMemo(() => (tool.output ? revealInvisibles(tool.output) : ""), [tool.output]);
@@ -82,11 +81,7 @@ function SearchOutput({ tool }: { tool: ToolCallView }) {
 
 function ReadOutput({ tool }: { tool: ToolCallView }) {
   const result = readResult(tool);
-  return result ? (
-    <GmailReadCard result={result} fallback={<Fallback tool={tool} />} />
-  ) : (
-    <Fallback tool={tool} />
-  );
+  return result ? <GmailReadCard result={result} /> : <Fallback tool={tool} />;
 }
 
 /** "thread · 5 messages", "message", "draft", "12 labels": what was read, never a word a sender wrote. */

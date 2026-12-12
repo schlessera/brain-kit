@@ -281,12 +281,12 @@ export const messageRead = (view: "structured" | "content") =>
 
 type AccountLabel = {
   id: string;
-  name: string;
+  name: string | null;
   type: "system" | "user";
-  messages_total: number;
-  messages_unread: number;
-  threads_total: number;
-  threads_unread: number;
+  messages_total: number | null;
+  messages_unread: number | null;
+  threads_total: number | null;
+  threads_unread: number | null;
 };
 
 export const ACCOUNT_LABELS: AccountLabel[] = [
@@ -341,8 +341,42 @@ export const HIDDEN_ON_A_THREAD: AccountLabel[] = [
   },
 ];
 
+/**
+ * The account's labels in the order Gmail's API gives them, which is not the
+ * reader's: the owner's labels out of alphabetical order, one of them with
+ * counts Gmail did not give, between the two system labels a thread's chip
+ * row hides.
+ */
+export const UNSORTED_LABELS: AccountLabel[] = [
+  {
+    id: "Label_3",
+    name: "Voyage",
+    type: "user",
+    messages_total: 31,
+    messages_unread: 0,
+    threads_total: 9,
+    threads_unread: 0,
+  },
+  HIDDEN_ON_A_THREAD[0]!,
+  {
+    id: "Label_5",
+    name: "Raft",
+    type: "user",
+    messages_total: null,
+    messages_unread: null,
+    threads_total: null,
+    threads_unread: null,
+  },
+  HIDDEN_ON_A_THREAD[1]!,
+  ACCOUNT_LABELS[1]!,
+];
+
 export const labelsRead = (labels: AccountLabel[] = ACCOUNT_LABELS) =>
   envelope("read", { kind: "labels", view: "structured", labels });
+
+export const DRAFT_ID = "r-1234567890123456789";
+/** A draft's labels as Gmail gives them: its own `DRAFT`, and one of the owner's. */
+const DRAFT_LABELS = [{ id: "DRAFT", name: "DRAFT" }, L.raft];
 
 /** A draft of Calypso's answer, as the read tool returns it; `body_text` replaces its body. */
 export const draftRead = (body_text?: string) => {
@@ -350,16 +384,38 @@ export const draftRead = (body_text?: string) => {
   return envelope("read", {
     kind: "draft",
     view: "content",
-    draft_id: "r-1234567890123456789",
+    draft_id: DRAFT_ID,
     message: {
       ...message,
-      labels: [{ id: "DRAFT", name: "DRAFT" }],
+      labels: DRAFT_LABELS,
       ...(body_text === undefined
         ? {}
         : { untrusted: { ...message.untrusted, body_text, body_length: body_text.length } }),
     },
   });
 };
+
+/** The same draft as the structured view carries it: no recipient, no subject, no body. */
+export const structuredDraftRead = () =>
+  envelope("read", {
+    kind: "draft",
+    view: "structured",
+    draft_id: DRAFT_ID,
+    message: { ...raftStructured[1]!, labels: DRAFT_LABELS },
+  });
+
+/** A draft Gmail returned without its message, in either view. */
+export const draftWithoutMessage = (view: "structured" | "content") =>
+  envelope("read", { kind: "draft", view, draft_id: DRAFT_ID, message: null });
+
+/** A draft holding the cut tally: its rest loads on demand, as a message's does. */
+export const cutDraftRead = () =>
+  envelope("read", {
+    kind: "draft",
+    view: "content",
+    draft_id: DRAFT_ID,
+    message: { ...raftMessages[2]!, labels: DRAFT_LABELS },
+  });
 
 /** A path shaped like one of the brain's own files, written into mail by somebody else. */
 export const SENDER_PATH = "knowledge/ithaca/raft.md";

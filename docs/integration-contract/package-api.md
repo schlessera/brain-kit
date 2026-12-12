@@ -746,9 +746,9 @@ No existing export, key, glyph or prop changes. This ships in a minor.
 ## UI-kit Gmail drafts, account labels and detail outcomes (additive, #4653)
 
 `@schlessera/brain-ui-kit` gains these exports; no existing export, prop or
-copy changes, and no tool, wire or payload contract changes. ui-react keeps its
-text fallback for drafts and label lists until the rendered stories are signed
-off.
+copy changes, and no tool, wire or payload contract changes. ui-react draws
+Gmail drafts, the account's label list and the rest-load outcomes with them
+(#6004).
 
 - `GmailMessage` takes an optional `draft` (`GmailDraft`: `{ draftId }`). With
   it the message is drawn as the owner's unsent draft: a "Draft" chip leads the

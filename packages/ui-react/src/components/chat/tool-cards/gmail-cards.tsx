@@ -1,21 +1,25 @@
 // The host Gmail tools' read results as the ui-kit Gmail components (#4210).
 //
-// The components are #4209's, used unchanged. This file maps payloads onto
-// them (through `../renderers/gmail-mapping.ts`) and owns the one fetch they
-// trigger: a cut message's full body from #4207's display-only route, only
-// after the reader presses "Show the rest". What loads is this card's own
-// state: nothing here reaches the chat store, the socket or the model. A load
-// that fails reports its cause to the connection store (#5444).
+// The components are #4209's and #4653's (a draft, the account's label list,
+// and who answered a failed load of the rest), used unchanged. This file maps
+// payloads onto them (through `../renderers/gmail-mapping.ts`) and owns the
+// one fetch they trigger: a cut message's full body from #4207's display-only
+// route, only after the reader presses "Show the rest". What loads is this
+// card's own state: nothing here reaches the chat store, the socket or the
+// model. A load that fails reports its cause to the connection store (#5444).
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Callout,
+  GmailLabelList,
   GmailMessage,
   GmailResultList,
   GmailThread,
   type GmailBodyDetail,
   type GmailContentMessage,
+  type GmailDetailFailure,
   type GmailDetailState,
+  type GmailDraft,
 } from "@schlessera/brain-ui-kit";
 import {
   GMAIL_TOOL_NAMES,
@@ -31,10 +35,14 @@ import {
   type GmailBodyResult,
 } from "../../../lib/gmail-details.js";
 import {
+  accountLabels,
+  beginsWithRead,
   contentMessage,
   contentThread,
   detailErrorState,
+  detailFailure,
   gmailDate,
+  gmailDraft,
   restOfBody,
   structuredMessage,
   structuredThread,
@@ -54,19 +62,27 @@ export interface BodyDetail {
   /** The text after what Brain read, once loaded. */
   rest?: string;
   restTruncated?: boolean;
+  /** A failed load: who answered, and how (`detailFailure`). */
+  failure?: GmailDetailFailure;
 }
 
 /**
  * What one answer shows: the rest only when the full body begins with exactly
- * the text the tool result carried (`restOfBody`); otherwise the message
- * reads as unavailable and nothing is spliced.
+ * the text the tool result carried (`restOfBody`). A full body that no longer
+ * begins with it reads as changed in Gmail (`beginsWithRead`); one that is no
+ * more than what Brain read reads as unavailable. Nothing is spliced. A
+ * failure says who answered (`detailFailure`).
  */
 function settled(message: GmailContentMessagePayload, answer: GmailBodyResult): BodyDetail {
-  if (!answer.ok) return { state: detailErrorState(answer.error.code, answer.error.reason) };
-  const rest = restOfBody(message.untrusted.body_text, answer.body);
-  return rest
-    ? { state: "loaded", rest: rest.rest, restTruncated: rest.truncated }
-    : { state: "unavailable" };
+  if (!answer.ok) {
+    const { code, reason } = answer.error;
+    const failure = detailFailure(code, reason);
+    return { state: detailErrorState(code, reason), ...(failure ? { failure } : {}) };
+  }
+  const shown = message.untrusted.body_text;
+  const rest = restOfBody(shown, answer.body);
+  if (rest) return { state: "loaded", rest: rest.rest, restTruncated: rest.truncated };
+  return { state: beginsWithRead(shown, answer.body) ? "unavailable" : "changed" };
 }
 
 /**
@@ -199,6 +215,24 @@ function ContentMessage({ message }: { message: GmailContentMessagePayload }) {
   return <GmailMessage view="content" message={withDetail(message, detailFor)} />;
 }
 
+/** A draft in the content view: its message, when Gmail returned one, is a message's, the rest on demand included. */
+function ContentDraft({
+  draft,
+  message,
+}: {
+  draft: GmailDraft;
+  message: GmailContentMessagePayload | null;
+}) {
+  const detailFor = useBodyDetails();
+  return (
+    <GmailMessage
+      view="content"
+      draft={draft}
+      message={message === null ? null : withDetail(message, detailFor)}
+    />
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Results
 // ---------------------------------------------------------------------------
@@ -248,19 +282,12 @@ export function GmailSearchCard({
 }
 
 /**
- * `brain_google_gmail_read`'s result: a thread or a message in its view. A
- * draft and the account's label list have no kit component yet, so they keep
- * the caller's fallback. `GmailLabels` is a thread's chip row: it hides
- * UNREAD, STARRED and the other system labels, which would drop entries from
- * the account's list.
+ * `brain_google_gmail_read`'s result: a thread, a message or a draft in its
+ * view, or the account's label list. The list is `GmailLabelList`, the
+ * account's inventory, never `GmailLabels`: that is a thread's chip row, which
+ * hides UNREAD, STARRED and the superstars.
  */
-export function GmailReadCard({
-  result,
-  fallback,
-}: {
-  result: GoogleToolResult;
-  fallback: ReactNode;
-}) {
+export function GmailReadCard({ result }: { result: GoogleToolResult }) {
   if (!result.ok) return <GmailRefusal error={result.error} />;
   if (result.tool !== GMAIL_TOOL_NAMES.read) return null;
   const read = result.result;
@@ -280,8 +307,17 @@ export function GmailReadCard({
       ) : (
         <ContentMessage message={read.message} />
       );
-    case "labels":
     case "draft":
-      return <>{fallback}</>;
+      return read.view === "structured" ? (
+        <GmailMessage
+          view="structured"
+          draft={gmailDraft(read)}
+          message={read.message === null ? null : structuredMessage(read.message, withTime)}
+        />
+      ) : (
+        <ContentDraft draft={gmailDraft(read)} message={read.message} />
+      );
+    case "labels":
+      return <GmailLabelList labels={accountLabels(read.labels)} />;
   }
 }

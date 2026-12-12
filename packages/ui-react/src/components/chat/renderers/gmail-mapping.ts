@@ -12,10 +12,13 @@
 //   time zone, because the kit never computes a time.
 
 import type {
+  GmailAccountLabel,
   GmailContentMessage,
   GmailContentThread,
   GmailDate,
+  GmailDetailFailure,
   GmailDetailState,
+  GmailDraft,
   GmailStructuredMessage,
   GmailStructuredThread,
 } from "@schlessera/brain-ui-kit";
@@ -23,6 +26,7 @@ import type {
   GMAIL_TOOL_NAMES,
   GmailContentMessagePayload,
   GmailMessageBody,
+  GmailReadPayload,
   GmailSearchPayload,
   GmailStructuredMessagePayload,
   GoogleErrorCode,
@@ -43,6 +47,7 @@ export type GmailReadResult =
 
 type StructuredHit = Extract<GmailSearchPayload, { view: "structured" }>["threads"][number];
 type ContentHit = Extract<GmailSearchPayload, { view: "content" }>["threads"][number];
+type LabelEntry = Extract<GmailReadPayload, { kind: "labels" }>["labels"][number];
 
 interface DateOptions {
   /** A search row shows the day only; a message shows the time too. */
@@ -171,6 +176,30 @@ export function contentMessage(
 }
 
 /**
+ * A draft's own id, which the kit draws a draft by (#4653). The draft's
+ * message, when Gmail returned one, maps as any message does; the kit drops
+ * Gmail's own `DRAFT` label and its unread state.
+ */
+export const gmailDraft = (read: { draft_id: string }): GmailDraft => ({ draftId: read.draft_id });
+
+/**
+ * The account's label list in the kit's terms (#4653). Every entry, in the
+ * payload's order: the kit groups and sorts them, words the system labels,
+ * and draws a `null` count as "—", never as 0.
+ */
+export function accountLabels(labels: readonly LabelEntry[]): GmailAccountLabel[] {
+  return labels.map((label) => ({
+    id: label.id,
+    name: label.name,
+    type: label.type,
+    messagesTotal: label.messages_total,
+    messagesUnread: label.messages_unread,
+    threadsTotal: label.threads_total,
+    threadsUnread: label.threads_unread,
+  }));
+}
+
+/**
  * The part of a full body after what Brain read, or `null` when the full body
  * does not begin with exactly what the tool result carried. Nothing is ever
  * spliced: a body that changed, came back shorter, or no longer starts with
@@ -184,6 +213,16 @@ export function restOfBody(
   const full = body.body_text;
   if (full === null || full.length <= seen.length || !full.startsWith(seen)) return null;
   return { rest: full.slice(seen.length), truncated: body.body_truncated };
+}
+
+/**
+ * Whether a full body still begins with exactly what Brain read. One that
+ * does not shows no rest because the message in Gmail changed (`changed`,
+ * #4653), never because Gmail is unavailable. A body with no text begins
+ * only with nothing.
+ */
+export function beginsWithRead(shown: string | null, body: GmailMessageBody): boolean {
+  return (body.body_text ?? "").startsWith(shown ?? "");
 }
 
 /**
@@ -211,6 +250,70 @@ export function detailErrorState(
       return reason === "no_session_grant" ? "needs-grant" : "error";
     default:
       return "error";
+  }
+}
+
+/**
+ * The host's `unavailable` reasons the kit has words for, under the kit's
+ * names (#4653's copy table). The host never sends `not_connected`: its
+ * `disconnected` (the owner's disconnect, `DISCONNECTED` in
+ * `packages/ui-server/src/google/host.ts`) and `token_missing` (no token file,
+ * `GOOGLE_UNAVAILABLE_REASONS` in `packages/ui-server/src/google/credential.ts`)
+ * both mean no account is connected now. Any other reason keeps the kit's
+ * generic words.
+ */
+const UNAVAILABLE_REASONS = new Map<string, "not_connected" | "restricted" | "revoked">([
+  ["not_connected", "not_connected"],
+  ["disconnected", "not_connected"],
+  ["token_missing", "not_connected"],
+  ["restricted", "restricted"],
+  ["revoked", "revoked"],
+]);
+
+/** The status the host answered with no typed error, as `fetchGmailMessageBody` (`lib/gmail-details.ts`) records it. */
+const HOST_STATUS = /^host_http_(\d+)$/;
+
+/**
+ * Who answered a failed load of the rest, and how, for the kit's copy table
+ * (#4653: design brief of 2026-12-04 §3, rulings Q3 and Q4). `undefined`
+ * where the state's words need nobody: `gone`, `rate-limited`, `needs-grant`,
+ * and an `unavailable` whose reason the kit has no words for.
+ *
+ * - `"none"`: nothing answered (`host_no_answer`).
+ * - `"gmail"`: Gmail's answer, passed on by the host: `upstream_error`, and
+ *   Gmail's own 403 (`forbidden` with `http_403`, from the Workspace
+ *   transport). The transport keeps none of Gmail's statuses, so none is said.
+ * - `"host"`: what Brain's server said itself: a status with no typed error
+ *   (`host_http_<status>`), an answer that is not this message's body
+ *   (`host_malformed`), and its own typed refusals.
+ *
+ * `status` is only what a line says: the host's HTTP status, or `forbidden`
+ * and `invalid_input`, which a retry would get again, so the kit offers no
+ * Try again. Only `unavailable` gets a reason, and the kit never prints it.
+ */
+export function detailFailure(
+  code: GoogleErrorCode,
+  reason: string | null,
+): GmailDetailFailure | undefined {
+  const state = detailErrorState(code, reason);
+  if (state === "unavailable") {
+    const known = code === "unavailable" && reason !== null && UNAVAILABLE_REASONS.get(reason);
+    return known ? { by: "host", reason: known } : undefined;
+  }
+  if (state !== "error") return undefined;
+  switch (code) {
+    case "upstream_error": {
+      if (reason === "host_no_answer") return { by: "none" };
+      if (reason === "host_malformed") return { by: "host" };
+      const status = reason === null ? null : HOST_STATUS.exec(reason);
+      return status ? { by: "host", status: Number(status[1]) } : { by: "gmail" };
+    }
+    case "forbidden":
+      return { by: reason === "http_403" ? "gmail" : "host", status: "forbidden" };
+    case "invalid_input":
+      return { by: "host", status: "invalid_input" };
+    default:
+      return { by: "host" };
   }
 }
 
