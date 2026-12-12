@@ -37,12 +37,16 @@ import {
   googleGrantDigest,
   googleHomePurgeNames,
   GoogleTokenError,
+  completeGoogleDisconnectPurge,
+  googleDisconnectPendingLedger,
   purgeGoogleHome,
   readGoogleDisconnectIntent,
   readGoogleRevocation,
   removeGoogleDisconnectIntent,
   removeGoogleRevocation,
+  reviseGoogleDisconnectIntent,
   revokeGoogleGrant,
+  startedGoogleDisconnect,
   writeGoogleDisconnectIntent,
   writeGoogleRevocation,
   writeGoogleTokenFile,
@@ -64,6 +68,8 @@ const record = (overrides: Partial<GoogleTokenRecord> = {}): GoogleTokenRecord =
 });
 const AT = new Date("2026-07-12T09:30:00.000Z");
 const KEY = "penelope-weaves-by-day-unweaves-by-night-0123";
+/** The account a kept disconnect's purge is for (#5775), as the token named it. */
+const ODYSSEUS = "Odysseus@Example.com";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -249,23 +255,41 @@ describe("the disconnect kept in the home (#5571)", () => {
     expect(readGoogleDisconnectIntent(dir), "GOOGLE_NO_DISCONNECT_RECORD").toEqual({
       state: "none",
     });
-    writeGoogleDisconnectIntent(dir, { connection: MARKER, phase: "started", cause: null }, AT);
+    writeGoogleDisconnectIntent(
+      dir,
+      {
+        connection: MARKER,
+        phase: "started",
+        cause: null,
+        account: ODYSSEUS,
+        purges: { host: "unfinished" },
+      },
+      AT,
+    );
     expect(readGoogleDisconnectIntent(dir), "GOOGLE_DISCONNECT_RECORD_READ").toEqual({
       state: "kept",
-      intent: { connection: MARKER, phase: "started", cause: null, at: AT.toISOString() },
+      intent: {
+        connection: MARKER,
+        phase: "started",
+        cause: null,
+        at: AT.toISOString(),
+        account: ODYSSEUS,
+        purges: { host: "unfinished" },
+      },
     });
     expect(
       statSync(join(dir, GOOGLE_DISCONNECT_FILE)).mode & 0o777,
       "GOOGLE_DISCONNECT_RECORD_MODE",
     ).toBe(0o600);
-    // Content-free: its kind, the connection marker, the phase, the cause and the time, nothing a token or Google gave.
+    // Its kind, the connection marker, the phase, the cause, the time, the account its purge is for and each purge
+    // path's completion (#5775): no token, and nothing Google returned.
     expect(
       Object.keys(JSON.parse(readFileSync(join(dir, GOOGLE_DISCONNECT_FILE), "utf8"))).sort(),
       "GOOGLE_DISCONNECT_RECORD_CONTENT_FREE",
-    ).toEqual(["at", "cause", "connection", "kind", "phase"]);
+    ).toEqual(["account", "at", "cause", "connection", "kind", "phase", "purges"]);
     writeGoogleDisconnectIntent(
       dir,
-      { connection: null, phase: "ended", cause: "token_not_removed" },
+      { connection: null, phase: "ended", cause: "token_not_removed", account: null, purges: {} },
       AT,
     );
     expect(readGoogleDisconnectIntent(dir), "GOOGLE_DISCONNECT_RECORD_ENDED").toMatchObject({
@@ -276,7 +300,7 @@ describe("the disconnect kept in the home (#5571)", () => {
       () =>
         writeGoogleDisconnectIntent(
           dir,
-          { connection: REFRESH, phase: "started", cause: null },
+          { connection: REFRESH, phase: "started", cause: null, account: null, purges: {} },
           AT,
         ),
       "GOOGLE_DISCONNECT_RECORD_HOLDS_ONLY_A_MARKER",
@@ -331,7 +355,7 @@ describe("the disconnect kept in the home (#5571)", () => {
         () => {
           writeGoogleDisconnectIntent(
             join(dir, "elsewhere"),
-            { connection: MARKER, phase: "ended", cause: null },
+            { connection: MARKER, phase: "ended", cause: null, account: null, purges: {} },
             AT,
           );
           symlinkSync(join(dir, "elsewhere", GOOGLE_DISCONNECT_FILE), path);
@@ -353,6 +377,323 @@ describe("the disconnect kept in the home (#5571)", () => {
       readGoogleDisconnectIntent(dir),
       "GOOGLE_DISCONNECT_RECORD_UNKNOWN_CONTROL",
     ).toMatchObject({ state: "kept" });
+  });
+
+  test("google disconnect record: keeps the account its purge is for and each purge path's completion; one written before them reads as unfinished, for an unknown account (#5775)", () => {
+    const dir = home(),
+      path = join(dir, GOOGLE_DISCONNECT_FILE);
+    writeGoogleDisconnectIntent(
+      dir,
+      {
+        connection: MARKER,
+        phase: "ended",
+        cause: "revocation_failed",
+        account: ODYSSEUS,
+        purges: { host: "complete", cli: "unfinished" },
+      },
+      AT,
+    );
+    expect(readGoogleDisconnectIntent(dir), "DISCONNECT_RECORD_KEEPS_ACCOUNT_AND_PURGES").toEqual({
+      state: "kept",
+      intent: {
+        connection: MARKER,
+        phase: "ended",
+        cause: "revocation_failed",
+        at: AT.toISOString(),
+        account: ODYSSEUS,
+        purges: { host: "complete", cli: "unfinished" },
+      },
+    });
+    // A disconnect kept before #5775 says nothing of its purge: it reads as kept, for an account it never named, and
+    // with no purge recorded complete.
+    writeFileSync(
+      path,
+      JSON.stringify({
+        kind: "google-disconnect-v1",
+        connection: MARKER,
+        phase: "ended",
+        cause: null,
+        at: AT.toISOString(),
+      }),
+    );
+    expect(readGoogleDisconnectIntent(dir), "DISCONNECT_RECORD_LEGACY_IS_UNFINISHED").toEqual({
+      state: "kept",
+      intent: {
+        connection: MARKER,
+        phase: "ended",
+        cause: null,
+        at: AT.toISOString(),
+        account: null,
+        purges: {},
+      },
+    });
+    const valid = {
+      kind: "google-disconnect-v2",
+      connection: MARKER,
+      phase: "ended",
+      cause: null,
+      at: AT.toISOString(),
+      account: ODYSSEUS,
+      purges: { host: "complete" },
+    };
+    const rows: [string, Record<string, unknown>][] = [
+      ["no account", { ...valid, account: undefined }],
+      ["no purges", { ...valid, purges: undefined }],
+      ["an account that is no address", { ...valid, account: "Odysseus of Ithaca" }],
+      ["an account that is not text", { ...valid, account: 7 }],
+      ["a purge path nobody runs", { ...valid, purges: { voyage: "complete" } }],
+      ["a purge state nobody writes", { ...valid, purges: { host: "woven" } }],
+      ["purges that are a list", { ...valid, purges: ["host"] }],
+      ["the old kind with the new fields", { ...valid, kind: "google-disconnect-v1" }],
+    ];
+    for (const [name, shape] of rows) {
+      writeFileSync(path, JSON.stringify(shape));
+      expect(readGoogleDisconnectIntent(dir), `DISCONNECT_RECORD_V2_UNKNOWN: ${name}`).toEqual({
+        state: "unknown",
+      });
+    }
+    writeFileSync(path, JSON.stringify(valid));
+    expect(readGoogleDisconnectIntent(dir), "DISCONNECT_RECORD_V2_CONTROL").toMatchObject({
+      state: "kept",
+      intent: { account: ODYSSEUS, purges: { host: "complete" } },
+    });
+    expect(
+      () =>
+        writeGoogleDisconnectIntent(
+          dir,
+          {
+            connection: MARKER,
+            phase: "started",
+            cause: null,
+            account: REFRESH,
+            purges: { host: "unfinished" },
+          },
+          AT,
+        ),
+      "DISCONNECT_RECORD_ACCOUNT_IS_AN_ADDRESS",
+    ).toThrow();
+  });
+
+  test("google disconnect record: names the ledger brain google disconnect's purge is for, and finishes that purge only in a run that emptied it; one that names none waits for a run with a ledger (#5775)", () => {
+    const dir = home(),
+      path = join(dir, GOOGLE_DISCONNECT_FILE);
+    const ITHACA = "/srv/ithaca/google-ledger.sqlite",
+      SCHERIA = "/srv/scheria/google-ledger.sqlite";
+    const base = {
+      connection: MARKER,
+      phase: "ended" as const,
+      cause: null,
+      account: ODYSSEUS,
+      purges: { cli: "unfinished" as const },
+    };
+    writeGoogleDisconnectIntent(dir, { ...base, ledger: ITHACA }, AT);
+    expect(readGoogleDisconnectIntent(dir), "DISCONNECT_RECORD_KEEPS_THE_LEDGER").toEqual({
+      state: "kept",
+      intent: { ...base, at: AT.toISOString(), ledger: ITHACA },
+    });
+    writeGoogleDisconnectIntent(dir, { ...base, ledger: null }, AT);
+    expect(
+      [readGoogleDisconnectIntent(dir), JSON.parse(readFileSync(path, "utf8")).ledger],
+      "DISCONNECT_RECORD_KEEPS_NO_LEDGER",
+    ).toEqual([{ state: "kept", intent: { ...base, at: AT.toISOString(), ledger: null } }, null]);
+    // A record kept before the field: readable, and it says nothing of the ledger.
+    writeGoogleDisconnectIntent(dir, base, AT);
+    const unnamed = readGoogleDisconnectIntent(dir);
+    expect(
+      [unnamed.state, unnamed.state === "kept" && "ledger" in unnamed.intent],
+      "DISCONNECT_RECORD_WITHOUT_LEDGER_READS",
+    ).toEqual(["kept", false]);
+    const valid = { kind: "google-disconnect-v2", ...base, at: AT.toISOString() };
+    const rows: [string, unknown][] = [
+      ["a relative path", "google-ledger.sqlite"],
+      ["not text", 7],
+      ["a control character", "/srv/ithaca/\u0007ledger.sqlite"],
+      ["longer than any path", `/${"a".repeat(4096)}`],
+    ];
+    for (const [name, ledger] of rows) {
+      writeFileSync(path, JSON.stringify({ ...valid, ledger }));
+      expect(readGoogleDisconnectIntent(dir), `DISCONNECT_RECORD_LEDGER_UNKNOWN: ${name}`).toEqual({
+        state: "unknown",
+      });
+      expect(
+        () => writeGoogleDisconnectIntent(dir, { ...base, ledger: ledger as string }, AT),
+        `DISCONNECT_RECORD_LEDGER_REFUSED: ${name}`,
+      ).toThrow();
+    }
+    // The longest path Linux allows fits.
+    writeGoogleDisconnectIntent(dir, { ...base, ledger: `/${"a".repeat(4095)}` }, AT);
+    expect(readGoogleDisconnectIntent(dir).state, "DISCONNECT_RECORD_LONGEST_LEDGER").toBe("kept");
+
+    // Which ledger a start names: this run's, unless an unfinished purge already waits for one.
+    const kept = (intent: Partial<typeof base> & { ledger?: string | null }) =>
+      ({ state: "kept", intent: { ...base, at: AT.toISOString(), ...intent } }) as const;
+    const started = (
+      prior: Parameters<typeof startedGoogleDisconnect>[0],
+      who: "host" | "cli",
+      ledger?: string | null,
+    ) => startedGoogleDisconnect(prior, who, MARKER, ODYSSEUS, ledger).ledger;
+    expect(
+      [
+        started({ state: "none" }, "cli", ITHACA),
+        started({ state: "none" }, "cli", null),
+        started({ state: "none" }, "cli", undefined),
+        started(kept({ ledger: ITHACA }), "cli", SCHERIA),
+        started(kept({ ledger: ITHACA }), "cli", null),
+        started(kept({ ledger: null }), "cli", SCHERIA),
+        started(kept({ purges: { cli: "complete" } as never, ledger: ITHACA }), "cli", null),
+        started(kept({}), "cli", SCHERIA),
+        started({ state: "unknown" }, "cli", SCHERIA),
+        started(kept({ ledger: ITHACA }), "host"),
+      ],
+      "DISCONNECT_START_NAMES_THE_LEDGER",
+    ).toEqual([
+      ITHACA,
+      null,
+      undefined,
+      ITHACA,
+      ITHACA,
+      SCHERIA,
+      null,
+      undefined,
+      undefined,
+      ITHACA,
+    ]);
+
+    // Whether a run that emptied a ledger (or none) covers the one the purge waits for.
+    const intent = (ledger?: string | null, cli: "unfinished" | "complete" = "unfinished") => ({
+      ...base,
+      purges: { cli },
+      ...(ledger !== undefined ? { ledger } : {}),
+    });
+    expect(
+      [
+        googleDisconnectPendingLedger(intent(ITHACA), ITHACA),
+        googleDisconnectPendingLedger(intent(ITHACA), null),
+        googleDisconnectPendingLedger(intent(ITHACA), SCHERIA),
+        googleDisconnectPendingLedger(intent(null), null),
+        googleDisconnectPendingLedger(intent(), null),
+        googleDisconnectPendingLedger(intent(), SCHERIA),
+        googleDisconnectPendingLedger(intent(ITHACA, "complete"), null),
+        googleDisconnectPendingLedger({ ...base, purges: { host: "unfinished" } }, null),
+      ],
+      "DISCONNECT_PENDING_LEDGER",
+    ).toEqual([null, { path: ITHACA }, { path: ITHACA }, null, { path: null }, null, null, null]);
+
+    // Completion: refused, and the record left as it was, for a run that did not empty the named ledger.
+    writeGoogleDisconnectIntent(dir, { ...base, ledger: ITHACA }, AT);
+    const before = readFileSync(path, "utf8");
+    expect(
+      [completeGoogleDisconnectPurge(dir, "cli", AT, SCHERIA), readFileSync(path, "utf8")],
+      "DISCONNECT_COMPLETION_WAITS_FOR_THE_LEDGER",
+    ).toEqual([{ path: ITHACA }, before]);
+    expect(
+      [completeGoogleDisconnectPurge(dir, "cli", AT, ITHACA), readGoogleDisconnectIntent(dir)],
+      "DISCONNECT_COMPLETION_FOR_THE_LEDGER",
+    ).toEqual([
+      null,
+      {
+        state: "kept",
+        intent: { ...base, at: AT.toISOString(), purges: { cli: "complete" }, ledger: ITHACA },
+      },
+    ]);
+  });
+
+  test("google disconnect record: a path's write after awaited work changes only its own fields over the record as it is now, so the other path's purge survives (#5775)", () => {
+    const dir = home(),
+      path = join(dir, GOOGLE_DISCONNECT_FILE);
+    const ITHACA = "/srv/ithaca/google-ledger.sqlite";
+    // The server started with no account yet; brain google disconnect then recorded its purge, for Ithaca's ledger.
+    const host = startedGoogleDisconnect({ state: "none" }, "host", MARKER, null);
+    writeGoogleDisconnectIntent(dir, host, AT);
+    writeGoogleDisconnectIntent(
+      dir,
+      startedGoogleDisconnect(readGoogleDisconnectIntent(dir), "cli", null, null, ITHACA),
+      AT,
+    );
+    // The server's account, then its end, from its copy taken before: the CLI's purge and ledger stay.
+    reviseGoogleDisconnectIntent(dir, "host", { ...host, account: ODYSSEUS }, "account", AT);
+    reviseGoogleDisconnectIntent(
+      dir,
+      "host",
+      { ...host, account: ODYSSEUS, phase: "ended", cause: "revocation_failed" },
+      "ended",
+      AT,
+    );
+    expect(readGoogleDisconnectIntent(dir), "DISCONNECT_REVISE_KEEPS_THE_OTHER_PURGE").toEqual({
+      state: "kept",
+      intent: {
+        connection: null,
+        phase: "ended",
+        cause: "revocation_failed",
+        at: AT.toISOString(),
+        account: ODYSSEUS,
+        purges: { host: "unfinished", cli: "unfinished" },
+        ledger: ITHACA,
+      },
+    });
+    // An account the record already names stays; only one where it names none is filled in.
+    reviseGoogleDisconnectIntent(
+      dir,
+      "cli",
+      { ...host, account: "penelope@example.com" },
+      "account",
+      AT,
+    );
+    expect(
+      readGoogleDisconnectIntent(dir),
+      "DISCONNECT_REVISE_KEEPS_THE_RECORDED_ACCOUNT",
+    ).toMatchObject({ intent: { account: ODYSSEUS } });
+    // A path's own purge the record lost (rewritten over one that could not be read) comes back unfinished, with the
+    // CLI's ledger.
+    writeGoogleDisconnectIntent(dir, { ...host, account: null, purges: { host: "complete" } }, AT);
+    reviseGoogleDisconnectIntent(
+      dir,
+      "cli",
+      {
+        ...startedGoogleDisconnect({ state: "none" }, "cli", null, ODYSSEUS, ITHACA),
+        phase: "ended",
+        cause: null,
+      },
+      "ended",
+      AT,
+    );
+    expect(readGoogleDisconnectIntent(dir), "DISCONNECT_REVISE_RESTORES_ITS_OWN_PURGE").toEqual({
+      state: "kept",
+      intent: {
+        connection: MARKER,
+        phase: "ended",
+        cause: null,
+        at: AT.toISOString(),
+        account: ODYSSEUS,
+        purges: { host: "complete", cli: "unfinished" },
+        ledger: ITHACA,
+      },
+    });
+    // No readable record: the path's own one is written whole.
+    for (const [name, prepare] of [
+      ["none", () => rmSync(path)],
+      ["unknown", () => writeFileSync(path, "unravelled by night")],
+    ] as const) {
+      prepare();
+      reviseGoogleDisconnectIntent(
+        dir,
+        "host",
+        { ...host, account: ODYSSEUS, phase: "ended", cause: null },
+        "ended",
+        AT,
+      );
+      expect(readGoogleDisconnectIntent(dir), `DISCONNECT_REVISE_OVER_${name}`).toEqual({
+        state: "kept",
+        intent: {
+          connection: MARKER,
+          phase: "ended",
+          cause: null,
+          at: AT.toISOString(),
+          account: ODYSSEUS,
+          purges: { host: "unfinished" },
+        },
+      });
+    }
   });
 });
 
