@@ -1313,3 +1313,44 @@ test("#5980: a host that cannot enforce the host scope refuses it and keeps the 
     await f.close();
   }
 });
+for (const scope of ["exact", "host"] as const)
+  test(`#5980: a ${scope} rule from a bare IPv6 transport record names the bracketed host`, async () => {
+    const f = await fixture();
+    try {
+      const a = occurrence(f.bindingId, "proxy_input", null, "finalized");
+      // The proxy records IPv6 bare (`canonicalEgressHost`); selectors bracket it.
+      a.provenance = {
+        kind: "tunnel_authority",
+        authority: { host: "2001:db8::7", port: 8443 },
+        verifiedBy: "host_proxy",
+      };
+      await f.writes.record({
+        kind: "taint",
+        turnId: "voyage",
+        sessionId: "ithaca",
+        actor: "interactive",
+        model: null,
+        profile: "governed",
+        payload: { source: "egress_connection", tool: "shell", detail: null, occurrence: a },
+      });
+      const body = f.body(a.id);
+      const p = await f.combined.prepare(f.principal, {
+        ...body,
+        future: { ...body.future, ...(scope === "host" ? { scope } : {}) },
+      });
+      expect(p.review.proposed, "IPV6_SELECTOR_IS_BRACKETED").toContain('"host":"[2001:db8::7]"');
+      await f.combined.commit(f.principal, {
+        version: 1,
+        requestId: p.requestId,
+        reviewId: p.review.reviewId,
+        reviewedBytesHash: p.review.reviewedBytesHash,
+      });
+      expect((await f.settings.list(f.principal.id)).rules[0]?.selector).toEqual(
+        scope === "host"
+          ? { kind: "host", host: "[2001:db8::7]" }
+          : { kind: "tunnel_authority", host: "[2001:db8::7]", port: 8443 },
+      );
+    } finally {
+      await f.close();
+    }
+  });
