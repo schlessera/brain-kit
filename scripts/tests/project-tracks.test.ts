@@ -57,6 +57,17 @@ describe("TRACKS", () => {
     [3598, "Hardening"],
     [3690, "Voice"],
     [5635, "Reliability"],
+    // Open epics a triage pass found unmapped. #4871 is nested under #4660
+    // (Reliability); #5092 and #5914 are the chat policy surfaces beside #3428.
+    [4278, "Reliability"],
+    [4426, "Reliability"],
+    [4871, "Reliability"],
+    [5092, "Hardening"],
+    [5914, "Hardening"],
+    // #736's nested epics (2026-12-12), under its Reliability track.
+    [5963, "Reliability"],
+    [5964, "Reliability"],
+    [5965, "Reliability"],
   ];
 
   test.each(expected)("#%d is on the %s track", (number, track) => {
