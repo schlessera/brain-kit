@@ -383,10 +383,12 @@ export const hostileMessageRead = () => {
 };
 
 /**
- * A tool output the history transport cut, as its shrinker cuts a long
- * string: the head, then the elision marker (`shrinkWalk`,
- * `packages/ui-server/src/ws/shrink.ts:67-75`, at its 16 KiB pass). What is
- * left is no longer JSON.
+ * A JSON tool output as a host older than #4652 replayed it: cut like any
+ * long string, the head, then the elision marker (`shrinkWalk`,
+ * `packages/ui-server/src/ws/shrink.ts`, at its 16 KiB pass). What is left is
+ * no longer JSON. A current host withholds such an output instead and marks
+ * the call `outputCut` (`markCutOutputs`, same file), which the timeline row
+ * says (`tests/render/tool-result-cut.test.tsx`).
  */
 export function cutOutput(output: string, cap = 16 * 1024): string {
   const head = cap - 80;

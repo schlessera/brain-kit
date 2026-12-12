@@ -4,7 +4,7 @@ import type { AskUserRankSpec } from "@schlessera/brain-ui-sdk/protocol";
 import { useBrainUiRoot } from "../../root-context.js";
 import { useUIStore } from "../../stores/ui-store.js";
 import { formatRelativeTime } from "../../lib/format-time.js";
-import { DISMISSED_NOTE } from "./ask-user-card.js";
+import { DISMISSED_NOTE, WITHHELD_ANSWER_META } from "./ask-user-card.js";
 import { rankReaskMessage } from "./reask-text.js";
 import type { RecordHead } from "./answer-text.js";
 
@@ -16,6 +16,8 @@ export function AskUserRankExchangeCard(p: {
   rank: AskUserRankSpec;
   order?: string[];
   unchanged?: boolean;
+  /** Answered, but the replayed history withheld the order (#4652). */
+  answerWithheld?: boolean;
   cancelled?: boolean;
   lapsedNote?: string;
   /**
@@ -37,6 +39,18 @@ export function AskUserRankExchangeCard(p: {
     items: p.rank.items,
     cutoff: p.rank.cutoff,
   };
+  // No order is known, so the record lists no item in any order.
+  if (p.order && p.answerWithheld)
+    return (
+      <AskUserRankCard
+        {...base}
+        state="answered"
+        recordHead={p.record?.head ?? "Answered"}
+        recordIcon={p.record?.icon}
+        order={[]}
+        answerMeta={WITHHELD_ANSWER_META}
+      />
+    );
   if (p.order)
     return (
       <AskUserRankCard

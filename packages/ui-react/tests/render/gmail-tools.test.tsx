@@ -545,7 +545,7 @@ describe("the safe fallback: drafts, the label list, cut and broken output", () 
     );
   });
 
-  test("a read output the history transport cut renders through the safe fallback", () => {
+  test("a read output an older host's history cut mid-JSON renders through the safe fallback", () => {
     const cut = cutOutput(JSON.stringify(hostileMessageRead()));
     expect(() => JSON.parse(cut), "the cut output is no longer JSON").toThrow();
     const { view } = output("read", cut);
@@ -608,7 +608,7 @@ describe("the transcript's Copy output", () => {
       marker: "see the list‹U+202E›fdp.exe",
     },
     {
-      kind: "a cut output",
+      kind: "an older host's cut output",
       output: cutOutput(JSON.stringify(hostileMessageRead())),
       marker: "see the list‹U+202E›fdp.exe",
     },

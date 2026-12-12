@@ -37,7 +37,8 @@ export function withSubmittedAnswer(
   if (delivery.state === "answered" && isSettledExchange(exchange) && !exchange.cancelled)
     return exchange;
   const p = delivery.payload;
-  const base = { ...exchange, cancelled: undefined };
+  // The submitted answer is known here, so a history that withheld it (#4652) hides nothing.
+  const base = { ...exchange, cancelled: undefined, answerWithheld: undefined };
   switch (p.kind) {
     case "ask_user":
       return {

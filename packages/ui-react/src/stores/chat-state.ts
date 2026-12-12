@@ -177,6 +177,14 @@ export interface ToolCall {
   input: Record<string, unknown>;
   inputJson: string;
   output?: string;
+  /**
+   * The replayed history had to cut this call's output to fit its bound
+   * (#4652). With `output` absent the result was withheld whole (it was JSON,
+   * which a cut leaves unreadable); with `output` present that is only its
+   * start. Only a `session_history` frame sets it, and the timeline row, not
+   * the renderer, says so (`ToolResultCut`).
+   */
+  outputCut?: true;
   isError?: boolean;
   /**
    * The host stopped the turn before this tool finished (#4565); `output`
@@ -320,6 +328,15 @@ export interface AskUserExchange {
   /** A list exchange's per-item notes, keyed by item id. */
   notes?: Record<string, string>;
   cancelled?: boolean;
+  /**
+   * The replayed history withheld this exchange's answer (#4652): its tool
+   * call came back marked `outputCut`, with no output. The question was
+   * answered, but what was chosen is not known here. The answer field of the
+   * exchange's kind holds an empty value (`answers`, `order` or
+   * `formAnswers`), so every check for a settled exchange reads it as
+   * answered; the card draws no answer and says why.
+   */
+  answerWithheld?: true;
   /**
    * The user answered in the composer instead of choosing an option, and the
    * composer text was bound to the question (D38 §1: the card then quotes what
