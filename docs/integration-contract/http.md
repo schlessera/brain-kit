@@ -540,7 +540,7 @@ Clients must tolerate either mode being absent.
 
 ### Safety recording status and owner recovery (additive, #3810, #3812)
 
-For an owner principal, authenticated `GET /api/status` gains optional
+For the host's owner, authenticated `GET /api/status` gains optional
 `safetyRecording`: `{ latched, since, reason, cause, retained, lastRecovery }`.
 `latched` is true while the brain-wide safety recorder is failed. `since` is
 the Unix-millisecond time of the first latch; `reason` is `recording_failed`
@@ -554,6 +554,15 @@ only this process holds the loss because its durable notice could not commit;
 `trigger` is `boot`, `automatic` or `owner`. Other principals never receive
 the field.
 
+The host's owner is the principal the host's owner rule admits
+([who that is](#activity-reads-reach-the-runs-account-5933)): an owner login
+in every auth mode and the operator under `none` and `tailscale`, never a
+proxy user or a delegated agent login. Since #5945 (additive) the field and
+the recovery route below follow that rule; before, they admitted an owner
+login only, so under `none` and `tailscale` nobody could see the latch or
+recover it. A request whose owner rule cannot be read is answered as one from
+anyone else, and the host logs the failure by its error class.
+
 A brain-wide latch is the exception, not the rule. A failure before delivery
 refuses its one turn; lost evidence after delivery restricts its chat with a
 permanent gap; only an evidence store that cannot take a scoped fact latches
@@ -563,12 +572,13 @@ gap facts are durable and every producer that predates it has ended, failed or
 not
 ([proportionate containment](../decisions/proportionate-containment.md)).
 
-Owner-only `POST /api/status/safety-recording/recover` takes a JSON body
-(ignored), runs the same recovery and answers 200 with `{ recovery,
-safetyRecording }`. It refuses with 409 `{ code: "producers_open", message,
-retryable: true }`, changing nothing, while any safety producer or collection
-is open. Each recovery is recorded with its trigger, actor, time and the cause
-it cleared. Affected chats keep their gaps.
+`POST /api/status/safety-recording/recover`, for the host's owner only, takes
+a JSON body (ignored), runs the same recovery and answers 200 with `{ recovery,
+safetyRecording }`. Any other principal gets `403 { error: "Owner access
+required" }` and nothing runs. It refuses with 409 `{ code: "producers_open",
+message, retryable: true }`, changing nothing, while any safety producer or
+collection is open. Each recovery is recorded with its trigger, actor, time
+and the cause it cleared. Affected chats keep their gaps.
 
 <a id="google-status"></a>
 
@@ -1462,8 +1472,10 @@ login and a system principal never are.
   `digest: null` and `dismissedAt: 0`, and its own `actions`.
   `POST /api/activity/digest/dismiss` dismisses the stored digest only for
   the host's owner, and the caller's own `actions` for anyone.
-- `GET /api/activity/turn-timings/summary` keeps its own rule from before:
-  an owner login only (`requireOwner`).
+- `GET /api/activity/turn-timings/summary` answers the host's owner only
+  (#5945); any other principal gets `403 { error: "Owner access required" }`,
+  as does a request whose owner rule cannot be read, which the host logs by
+  its error class.
 
 <a id="runtime-stats-get-apiactivitystats-additive-in-0370"></a>
 
