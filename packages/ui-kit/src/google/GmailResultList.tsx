@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "../primitives/Button.js";
 import { Icon } from "../primitives/Icon.js";
 import { Surface } from "../primitives/Surface.js";
@@ -91,9 +91,12 @@ function structuredWhen(thread: Omit<GmailStructuredThread, "threadId">) {
 export function StructuredRow({
   item,
   attachments,
+  labels,
 }: {
   item: Omit<GmailStructuredThread, "threadId">;
   attachments?: number | null;
+  /** What stands in the labels' place: a draft's row leads with its "Draft" chip (#4653). */
+  labels?: ReactNode;
 }) {
   const when = structuredWhen(item);
   const bold = item.unread ? 650 : 500;
@@ -116,7 +119,7 @@ export function StructuredRow({
           </span>
         ) : null}
       </span>
-      <GmailLabels labels={item.labels} />
+      {labels ?? <GmailLabels labels={item.labels} />}
       <Flags flags={item} size={item.sizeBucket} attachments={attachments} />
     </li>
   );

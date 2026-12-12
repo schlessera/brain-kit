@@ -300,25 +300,40 @@ for (const mode of ["none", "tailscale", "passkey"] as const)
     expect(recovery.status, `${mode.toUpperCase()}_RECOVERS`).toBe(200);
   });
 
-/** A chat with no ownership record keeps the admission #5931 gives it (#5940 decides its future). */
-test("a chat with no ownership record is still read, listed and recovered for every caller", async () => {
-  const f = await ownershipFixture(cleanups);
-  const penelope = await f.device(f.penelope);
+/**
+ * A chat with no ownership record is the owner's account's in the host's auth mode (#5940, ruling A): under proxy
+ * auth an owner login reads, lists and recovers it, and a proxy user is answered as for an unknown chat.
+ */
+test("a chat with no ownership record is read, listed and recovered for the owner's account only", async () => {
+  const f = await ownershipFixture(cleanups, { authMode: "proxy" });
+  const penelope = await f.device(f.penelope),
+    home = await f.device(f.home);
   f.db.run(
     "INSERT INTO sessions(id,title,created_at,last_active_at,backend_id) VALUES ('aeolus-bag','The bag of winds',0,0,'fake')",
   );
   f.held.add("aeolus-bag");
-  const read = (await (await penelope.get("/sessions/aeolus-bag")).json()) as { messages: unknown };
+  const read = (await (await home.get("/sessions/aeolus-bag")).json()) as { messages: unknown };
   expect(read.messages, "UNOWNED_CHAT_READ").toEqual(HISTORY);
-  const list = (await (await penelope.get("/sessions")).json()) as { sessions: { id: string }[] };
+  const list = (await (await home.get("/sessions")).json()) as { sessions: { id: string }[] };
   expect(
     list.sessions.map((session) => session.id),
     "UNOWNED_CHAT_LISTED",
   ).toEqual(["aeolus-bag"]);
+  expect((await home.get("/sessions/aeolus-bag/recovery")).status, "UNOWNED_CHAT_RECOVERED").toBe(
+    200,
+  );
   expect(
-    (await penelope.get("/sessions/aeolus-bag/recovery")).status,
-    "UNOWNED_CHAT_RECOVERED",
-  ).toBe(200);
+    await said(await penelope.get("/sessions/aeolus-bag"), "aeolus-bag", UNKNOWN),
+    "UNOWNED_CHAT_READ_AS_UNKNOWN_BY_PROXY_USER",
+  ).toEqual(await said(await penelope.get(`/sessions/${UNKNOWN}`)));
+  const foreignList = (await (await penelope.get("/sessions")).json()) as {
+    sessions: { id: string }[];
+  };
+  expect(foreignList.sessions, "UNOWNED_CHAT_NOT_LISTED_FOR_PROXY_USER").toEqual([]);
+  expect(
+    await said(await penelope.get("/sessions/aeolus-bag/recovery"), "aeolus-bag", UNKNOWN),
+    "UNOWNED_CHAT_RECOVERY_AS_UNKNOWN_FOR_PROXY_USER",
+  ).toEqual(await said(await penelope.get(`/sessions/${UNKNOWN}/recovery`)));
 });
 
 test("a chat whose ownership cannot be read is read as unknown and left out of the list, and the rest is listed", async () => {

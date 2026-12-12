@@ -4,29 +4,41 @@ import { expect, fn, waitFor } from "storybook/test";
 
 import {
   clampedMessage,
+  cutDraft,
+  DRAFT_ID,
   herdsMessage,
   herdsRest,
   hiddenCharsMessage,
   L,
   linkMessage,
+  longDraft,
+  loomDraft,
   loomMessages,
   noBodyMessage,
+  quotedDraft,
   spartaMessages,
+  structuredDraft,
   structuredMessages,
   UNBROKEN_ADDRESS,
   UNBROKEN_FILENAME,
+  unaddressedDraft,
   unbrokenMessage,
   unreadBudgetMessage,
 } from "../../fixtures/gmail.js";
 import {
+  CONTENT_LINE_DRAFT,
+  DRAFT_WITHOUT_MESSAGE,
   GmailMessage,
+  STRUCTURED_LINE_DRAFT,
   type GmailBodyDetail,
   type GmailContentMessage,
+  type GmailDetailFailure,
   type GmailDetailState,
 } from "../../src/google/GmailMessage.js";
+import { readMailbox, splitMailboxes } from "../../src/google/mail-text.js";
 import { STRUCTURED_LINE_ONE } from "../../src/google/shared.js";
-import { stage } from "../_stage.js";
-import { cards, desktop, holdsTogether, narrow, widthOf } from "./_gmail.js";
+import { CONTROL_RING, ring, stage } from "../_stage.js";
+import { cards, containment, desktop, holdsTogether, narrow, widthOf } from "./_gmail.js";
 
 /**
  * One Gmail message (#4209; brief §3, §4, §6; rulings G2–G4). The body is
@@ -35,6 +47,13 @@ import { cards, desktop, holdsTogether, narrow, widthOf } from "./_gmail.js";
  * detail section GitHub uses, in its idle, loading, loaded, error,
  * rate-limited, unavailable and gone states, and the state of its own for a
  * read that waits on this chat's session grant for reading emails.
+ *
+ * A draft (#4653; brief of 2026-12-04 §1, ruling Q1) is the owner's own
+ * unsent message: a "Draft" chip leads its labels, its head line names the
+ * recipients and when it was saved, and nothing says unread. A draft Gmail
+ * returned without its message says so, with its id. The rest of a cut body
+ * also says when the message in Gmail no longer starts with what Brain read
+ * (`changed`), and who answered a load that failed (`failure`, rulings Q3–Q5).
  */
 const meta = preview.meta({
   title: "Gmail/GmailMessage",
@@ -660,3 +679,584 @@ export const Structured = meta.story({
   },
 });
 export const StructuredNarrow = Structured.extend({ ...narrow });
+
+// ---------------------------------------------------------- drafts (#4653)
+
+const draftOf = (message: GmailContentMessage) => ({
+  view: "content" as const,
+  draft: { draftId: DRAFT_ID },
+  message,
+});
+
+/**
+ * Every string under a content message's `untrusted`, as the card can show
+ * it: each mailbox by name and address, each line of the body, each
+ * attachment's file name and type. Walks the object's own keys, so a field
+ * the payload gains is walked too.
+ */
+function untrustedNeedles(message: GmailContentMessage): string[] {
+  const out: string[] = [];
+  for (const [key, value] of Object.entries(message.untrusted)) {
+    if (typeof value === "string") {
+      if (["from", "to", "cc", "bcc"].includes(key)) {
+        for (const mailbox of splitMailboxes(value)) {
+          const reading = readMailbox(mailbox);
+          for (const part of [reading.name, reading.address]) if (part) out.push(part);
+        }
+      } else {
+        out.push(...value.split("\n").filter((line) => line.trim().length > 3));
+      }
+    } else if (Array.isArray(value)) {
+      for (const item of value as readonly object[])
+        for (const part of Object.values(item)) if (typeof part === "string") out.push(part);
+    }
+  }
+  return out;
+}
+
+/** Play assertion 1 of the brief: no DRAFT label chip, one Draft chip, no Unread, the draft's view line, and every untrusted string guarded. */
+async function isADraft(canvasElement: HTMLElement, message: GmailContentMessage) {
+  await expect(
+    canvasElement.querySelectorAll("[data-gmail-label='DRAFT']"),
+    "GMAIL_DRAFT_STORY_NO_DRAFT_LABEL",
+  ).toHaveLength(0);
+  await expect(
+    [...canvasElement.querySelectorAll(".bk-gm-label")].filter((n) => n.textContent === "Draft"),
+    "GMAIL_DRAFT_STORY_ONE_DRAFT_CHIP",
+  ).toHaveLength(1);
+  await expect(canvasElement.textContent ?? "", "GMAIL_DRAFT_STORY_NO_UNREAD").not.toMatch(
+    /Unread/,
+  );
+  await expect(canvasElement.querySelector("[data-gmail-view-line]")).toHaveTextContent(
+    CONTENT_LINE_DRAFT,
+  );
+  const { unguarded } = containment(canvasElement, untrustedNeedles(message));
+  await expect(unguarded, "GMAIL_DRAFT_STORY_UNTRUSTED_GUARDED").toEqual([]);
+}
+
+/** A draft: the Draft chip, the recipients and when it was saved; no sender, nothing unread. */
+export const DraftContent = meta.story({
+  args: draftOf(loomDraft),
+  ...desktop,
+  play: async ({ canvas, canvasElement, parameters }) => {
+    await holdsTogether(canvasElement, widthOf(parameters), { controls: 0 });
+    await isADraft(canvasElement, loomDraft);
+    await expect(canvas.getByRole("article", { name: "Gmail draft to Telemachus" })).toBeVisible();
+    await expect(canvasElement.querySelector("[data-gmail-draft-recipients]")).toHaveTextContent(
+      "To Telemachus · cc Eumaeus",
+    );
+    await expect(canvasElement.querySelector("[data-gmail-saved]")).toHaveTextContent(
+      "saved Sat 11 Jul 18:02",
+    );
+    const { guarded } = containment(canvasElement, [
+      "Re: The loom, and what to tell the suitors",
+      "Telemachus",
+      "Eumaeus",
+      "loom-notes.txt",
+    ]);
+    await expect(guarded, "GMAIL_DRAFT_STORY_FIELDS_SHOWN").toHaveLength(4);
+    await expect(canvasElement.textContent ?? "").not.toContain("odysseus@example.com");
+  },
+});
+export const DraftContentNarrow = DraftContent.extend({ ...narrow });
+
+/** A draft addressed to nobody yet. */
+export const DraftNoRecipients = meta.story({
+  args: draftOf(unaddressedDraft),
+  ...desktop,
+  play: async ({ canvas, canvasElement, parameters }) => {
+    await holdsTogether(canvasElement, widthOf(parameters), { controls: 0 });
+    await isADraft(canvasElement, unaddressedDraft);
+    await expect(canvas.getByRole("article", { name: "Gmail draft" })).toBeVisible();
+    await expect(canvas.getByText("— no recipients yet")).toBeVisible();
+  },
+});
+export const DraftNoRecipientsNarrow = DraftNoRecipients.extend({ ...narrow });
+
+/** A draft whose body the payload cut: the read line, and the rest on demand, as a message's. */
+export const DraftCutIdle = meta.story({
+  args: draftOf({ ...cutDraft, detail: { state: "idle", onLoad: fn() } }),
+  ...desktop,
+  play: async ({ args, canvas, canvasElement, userEvent, parameters }) => {
+    await holdsTogether(canvasElement, widthOf(parameters), { controls: 2 });
+    await isADraft(canvasElement, cutDraft);
+    await expect(canvas.getByText(READ_LINE)).toBeVisible();
+    const load = canvas.getByRole("button", { name: "Show the rest · 16,384 characters" });
+    load.focus();
+    await userEvent.keyboard("{Enter}");
+    await expect((args.message as GmailContentMessage).detail!.onLoad).toHaveBeenCalled();
+  },
+});
+export const DraftCutIdleNarrow = DraftCutIdle.extend({ ...narrow });
+
+/** A draft reply: the message it answers folds behind Show quoted text. */
+export const DraftQuoted = meta.story({
+  args: draftOf(quotedDraft),
+  ...desktop,
+  play: async ({ canvas, canvasElement, parameters }) => {
+    await holdsTogether(canvasElement, widthOf(parameters));
+    await isADraft(canvasElement, quotedDraft);
+    await expect(canvas.getByRole("button", { name: "Show quoted text" })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+  },
+});
+export const DraftQuotedNarrow = DraftQuoted.extend({ ...narrow });
+
+/** A long subject and recipients: each wraps inside the card. */
+export const DraftLong = meta.story({
+  args: draftOf(longDraft),
+  ...desktop,
+  play: async ({ canvasElement, parameters }) => {
+    await holdsTogether(canvasElement, widthOf(parameters), { controls: 0 });
+    await isADraft(canvasElement, longDraft);
+    await expect(canvasElement.querySelector("[data-gmail-draft-recipients]")).toHaveTextContent(
+      "To Telemachus, Eumaeus, Eurycleia, Laertes, son of Arcesius, keeper of the orchard above the town · cc Penelope, Mentor, son of Alcimus, keeper of the house while its master is away",
+    );
+  },
+});
+export const DraftLongNarrow = DraftLong.extend({ ...narrow });
+
+/** The structured view of a draft: "1 draft", the draft's own view line, the Draft chip; nothing unread, nothing a stranger wrote. */
+export const DraftStructured = meta.story({
+  args: { view: "structured", draft: { draftId: DRAFT_ID }, message: structuredDraft },
+  ...desktop,
+  play: async ({ canvas, canvasElement, parameters }) => {
+    await holdsTogether(canvasElement, widthOf(parameters), { controls: 0 });
+    await expect(canvas.getByRole("region", { name: "Gmail draft" })).toBeVisible();
+    await expect(canvas.getByRole("heading", { name: "1 draft" })).toBeVisible();
+    await expect(canvas.getByText(STRUCTURED_LINE_DRAFT)).toBeVisible();
+    await expect(
+      [...canvasElement.querySelectorAll(".bk-gm-label")].map((n) => n.textContent),
+      "GMAIL_DRAFT_STORY_STRUCTURED_CHIPS",
+    ).toEqual(["Draft", "Ithaca/House"]);
+    await expect(canvasElement.querySelector("[data-unread]")).toBeNull();
+    for (const word of ["Telemachus", "loom", "@", "Unread"])
+      await expect(canvasElement.textContent ?? "").not.toContain(word);
+  },
+});
+export const DraftStructuredNarrow = DraftStructured.extend({ ...narrow });
+
+/** Play assertion 2 of the brief: the words, the draft id, and no buttons. */
+async function hasNoMessage(canvasElement: HTMLElement) {
+  await expect(
+    canvasElement.querySelector("[data-gmail-draft-empty]"),
+    "GMAIL_DRAFT_STORY_NULL_COPY",
+  ).toHaveTextContent(DRAFT_WITHOUT_MESSAGE);
+  await expect(
+    canvasElement.querySelector("[data-gmail-draft-id]"),
+    "GMAIL_DRAFT_STORY_NULL_ID",
+  ).toHaveTextContent(DRAFT_ID);
+  await expect(
+    canvasElement.querySelectorAll("button, [role='button'], a[href]"),
+    "GMAIL_DRAFT_STORY_NULL_NO_BUTTONS",
+  ).toHaveLength(0);
+  await expect(canvasElement.querySelector("[data-gmail-view-line]")).toBeNull();
+}
+
+/** A draft Gmail returned without its message, in the content view. */
+export const DraftWithoutMessage = meta.story({
+  args: { view: "content", draft: { draftId: DRAFT_ID }, message: null },
+  ...desktop,
+  play: async ({ canvas, canvasElement, parameters }) => {
+    await holdsTogether(canvasElement, widthOf(parameters), { controls: 0 });
+    await hasNoMessage(canvasElement);
+    await expect(canvas.getByRole("region", { name: "Gmail draft, no message" })).toBeVisible();
+    await expect(canvas.getByText(DRAFT_WITHOUT_MESSAGE)).toBeVisible();
+  },
+});
+export const DraftWithoutMessageNarrow = DraftWithoutMessage.extend({ ...narrow });
+
+/** The same, in the structured view: drawn the same. */
+export const DraftWithoutMessageStructured = meta.story({
+  args: { view: "structured", draft: { draftId: DRAFT_ID }, message: null },
+  ...desktop,
+  play: async ({ canvas, canvasElement, parameters }) => {
+    await holdsTogether(canvasElement, widthOf(parameters), { controls: 0 });
+    await hasNoMessage(canvasElement);
+    await expect(canvas.getByRole("region", { name: "Gmail draft, no message" })).toBeVisible();
+  },
+});
+export const DraftWithoutMessageStructuredNarrow = DraftWithoutMessageStructured.extend({
+  ...narrow,
+});
+
+// ------------------------------------- the rest, by what was answered (#4653)
+
+/** What Brain read of the short cut body the outcome stories draw. */
+const SHORT_READ_LINE = "Brain read the first 600 of 16,984 characters.";
+
+/** The herds, cut to the first 600 characters: a state past idle shows all Brain read, unclamped, and this keeps it one screen. */
+const shortCut = (
+  state: GmailDetailState,
+  extra: Partial<GmailBodyDetail> = {},
+): GmailContentMessage => ({
+  ...herdsMessage,
+  untrusted: {
+    ...herdsMessage.untrusted,
+    body: herdsMessage.untrusted.body!.slice(0, 600),
+    bodyLength: 49_152 - 32_768 + 600,
+  },
+  detail: { state, onLoad: fn(), onRetry: fn(), ...extra },
+});
+
+/** The section's own words, apart from its live region and its buttons. */
+const noticeOf = (canvasElement: HTMLElement) =>
+  [...canvasElement.querySelector("[data-gmail-detail]")!.children]
+    .filter((c) => c.getAttribute("role") !== "status" && !c.hasAttribute("data-bk-button"))
+    .map((c) => c.textContent)
+    .join("");
+
+/** One outcome: its notice, announced once, the read line unchanged, and Try again only where the table offers it. */
+async function outcome(canvasElement: HTMLElement, notice: string, retry: boolean) {
+  await expect(noticeOf(canvasElement), "GMAIL_DETAIL_STORY_NOTICE").toBe(notice);
+  await expect(
+    canvasElement.querySelector("[data-gmail-detail] [role='status']"),
+    "GMAIL_DETAIL_STORY_ANNOUNCED",
+  ).toHaveTextContent(notice);
+  await expect(
+    canvasElement.querySelector("[data-brain-read]"),
+    "GMAIL_DETAIL_STORY_BRAIN_READ",
+  ).toHaveTextContent(SHORT_READ_LINE);
+  await expect(canvasElement.textContent ?? "", "GMAIL_DETAIL_STORY_NO_HOST_REASON").not.toContain(
+    "Host reason",
+  );
+  await expect(
+    [...canvasElement.querySelectorAll("[data-gmail-detail] [data-bk-button]")].map(
+      (b) => b.textContent,
+    ),
+    "GMAIL_DETAIL_STORY_TRY_AGAIN",
+  ).toEqual(retry ? ["Try again"] : []);
+}
+
+const CHANGED =
+  "The rest can't be shown: this message in Gmail no longer starts with what Brain read. What Brain read is still shown above.";
+
+/** Changed: the message in Gmail no longer starts with what Brain read. Nothing to press. */
+export const TruncatedChanged = meta.story({
+  args: { view: "content", message: shortCut("changed") },
+  ...desktop,
+  play: async ({ canvasElement, parameters }) => {
+    await holdsTogether(canvasElement, widthOf(parameters), { controls: 0 });
+    await outcome(canvasElement, CHANGED, false);
+    await expect(noticeOf(canvasElement), "GMAIL_DETAIL_STORY_CHANGED").toContain(
+      "no longer starts with what Brain read",
+    );
+    await expect(noticeOf(canvasElement)).not.toContain("isn't available");
+  },
+});
+export const TruncatedChangedNarrow = TruncatedChanged.extend({ ...narrow });
+
+const failed = (failure: GmailDetailFailure) => shortCut("error", { failure });
+
+/** Error, Gmail's own answer: its status, and Try again. */
+export const TruncatedErrorGmail = meta.story({
+  args: { view: "content", message: failed({ by: "gmail", status: 503 }) },
+  ...desktop,
+  play: async ({ canvasElement, parameters }) => {
+    await holdsTogether(canvasElement, widthOf(parameters));
+    await outcome(
+      canvasElement,
+      "Couldn't load the rest of this message. Gmail answered 503.",
+      true,
+    );
+  },
+});
+export const TruncatedErrorGmailNarrow = TruncatedErrorGmail.extend({ ...narrow });
+
+/** Error, Gmail refused access: no Try again, which would get the same answer (Q4). */
+export const TruncatedErrorGmailForbidden = meta.story({
+  args: { view: "content", message: failed({ by: "gmail", status: "forbidden" }) },
+  ...desktop,
+  play: async ({ canvasElement, parameters }) => {
+    await holdsTogether(canvasElement, widthOf(parameters), { controls: 0 });
+    await outcome(
+      canvasElement,
+      "Couldn't load the rest of this message. Gmail refused access to it.",
+      false,
+    );
+  },
+});
+export const TruncatedErrorGmailForbiddenNarrow = TruncatedErrorGmailForbidden.extend({
+  ...narrow,
+});
+
+/**
+ * Error, Brain's server answered 502: never "Gmail answered". Try again asks
+ * the host again, and has a visible focus ring from the keyboard.
+ */
+export const TruncatedErrorHost = meta.story({
+  args: {
+    view: "content",
+    message: failed({ by: "host", status: 502, reason: "host_http_502" }),
+  },
+  ...desktop,
+  play: async ({ args, canvas, canvasElement, userEvent, parameters }) => {
+    await holdsTogether(canvasElement, widthOf(parameters));
+    await outcome(
+      canvasElement,
+      "Couldn't load the rest of this message. Brain's server answered 502.",
+      true,
+    );
+    await expect(canvasElement.textContent ?? "", "GMAIL_DETAIL_STORY_NOT_GMAIL").not.toContain(
+      "Gmail answered",
+    );
+    await expect(canvasElement.textContent ?? "").not.toContain("host_http_502");
+    const retry = canvas.getByRole("button", { name: "Try again" });
+    // From the keyboard, so the ring is the one a reader sees.
+    await userEvent.tab();
+    await expect(document.activeElement, "Try again is the first tab stop").toBe(retry);
+    await expect(ring(retry), "GMAIL_DETAIL_STORY_TRY_AGAIN_RING").toEqual(CONTROL_RING);
+    await userEvent.keyboard("{Enter}");
+    await expect(
+      (args.message as GmailContentMessage).detail!.onRetry,
+      "GMAIL_DETAIL_STORY_HOST_RETRY",
+    ).toHaveBeenCalled();
+  },
+});
+export const TruncatedErrorHostNarrow = TruncatedErrorHost.extend({ ...narrow });
+
+/** Error, Brain's server refused the request: no Try again (Q4). */
+export const TruncatedErrorHostInvalid = meta.story({
+  args: { view: "content", message: failed({ by: "host", status: "invalid_input" }) },
+  ...desktop,
+  play: async ({ canvasElement, parameters }) => {
+    await holdsTogether(canvasElement, widthOf(parameters), { controls: 0 });
+    await outcome(
+      canvasElement,
+      "Couldn't load the rest of this message. Brain's server refused the request.",
+      false,
+    );
+  },
+});
+export const TruncatedErrorHostInvalidNarrow = TruncatedErrorHostInvalid.extend({ ...narrow });
+
+/** Error, Brain's server didn't allow it for this login: no Try again (Q4). */
+export const TruncatedErrorHostForbidden = meta.story({
+  args: { view: "content", message: failed({ by: "host", status: "forbidden" }) },
+  ...desktop,
+  play: async ({ canvasElement, parameters }) => {
+    await holdsTogether(canvasElement, widthOf(parameters), { controls: 0 });
+    await outcome(
+      canvasElement,
+      "Couldn't load the rest of this message. Brain's server didn't allow it for this login.",
+      false,
+    );
+  },
+});
+export const TruncatedErrorHostForbiddenNarrow = TruncatedErrorHostForbidden.extend({
+  ...narrow,
+});
+
+/** Error, no answer at all: from Brain's server, never "Gmail didn't answer". */
+export const TruncatedErrorNoAnswer = meta.story({
+  args: { view: "content", message: failed({ by: "none", reason: "host_no_answer" }) },
+  ...desktop,
+  play: async ({ canvasElement, parameters }) => {
+    await holdsTogether(canvasElement, widthOf(parameters));
+    await outcome(
+      canvasElement,
+      "Couldn't load the rest of this message. No answer from Brain's server.",
+      true,
+    );
+    await expect(
+      canvasElement.textContent ?? "",
+      "GMAIL_DETAIL_STORY_NOT_GMAIL_SILENT",
+    ).not.toContain("Gmail didn't answer");
+  },
+});
+export const TruncatedErrorNoAnswerNarrow = TruncatedErrorNoAnswer.extend({ ...narrow });
+
+/** Unavailable, no Google account is connected now: never "Gmail isn't available". */
+export const TruncatedNotConnected = meta.story({
+  args: {
+    view: "content",
+    message: shortCut("unavailable", { failure: { by: "host", reason: "not_connected" } }),
+  },
+  ...desktop,
+  play: async ({ canvasElement, parameters }) => {
+    await holdsTogether(canvasElement, widthOf(parameters), { controls: 0 });
+    await outcome(
+      canvasElement,
+      "The rest can't load: no Google account is connected to this brain now. What Brain read is still shown above.",
+      false,
+    );
+    await expect(noticeOf(canvasElement), "GMAIL_DETAIL_STORY_NOT_CONNECTED").toContain(
+      "no Google account is connected",
+    );
+    await expect(noticeOf(canvasElement)).not.toContain("isn't available");
+  },
+});
+export const TruncatedNotConnectedNarrow = TruncatedNotConnected.extend({ ...narrow });
+
+/** Unavailable, Google access was revoked (or restricted). */
+export const TruncatedRevoked = meta.story({
+  args: {
+    view: "content",
+    message: shortCut("unavailable", { failure: { by: "host", reason: "revoked" } }),
+  },
+  ...desktop,
+  play: async ({ canvasElement, parameters }) => {
+    await holdsTogether(canvasElement, widthOf(parameters), { controls: 0 });
+    await outcome(
+      canvasElement,
+      "The rest can't load: Google access for this brain was revoked. What Brain read is still shown above.",
+      false,
+    );
+  },
+});
+export const TruncatedRevokedNarrow = TruncatedRevoked.extend({ ...narrow });
+
+/**
+ * Idle to changed, as the host drives it, from the keyboard: Show the rest
+ * goes as soon as it is pressed, the host answers that the body changed, and
+ * focus is on the message body. The read line is what it was when idle.
+ */
+export const TruncatedChangesOnDemand = meta.story({
+  ...desktop,
+  render: function LoadChanged() {
+    const [state, setState] = useState<GmailDetailState>("idle");
+    return (
+      <GmailMessage
+        view="content"
+        message={{
+          ...shortCut(state),
+          detail: {
+            state,
+            onLoad: () => {
+              setState("loading");
+              setTimeout(() => setState("changed"), 50);
+            },
+          },
+        }}
+      />
+    );
+  },
+  play: async ({ canvas, canvasElement, userEvent, parameters }) => {
+    const idleLine = canvasElement.querySelector("[data-brain-read]")!.textContent;
+    const load = canvas.getByRole("button", { name: "Show the rest · 16,384 characters" });
+    // From the keyboard: Show the rest has a visible ring before it goes. "Show what Brain read" may come first.
+    for (let i = 0; i < 3 && document.activeElement !== load; i++) await userEvent.tab();
+    await expect(document.activeElement, "Show the rest takes focus from the keyboard").toBe(load);
+    await expect(ring(load), "GMAIL_DETAIL_STORY_SHOW_REST_RING").toEqual(CONTROL_RING);
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() =>
+      expect(canvasElement.querySelector("[data-gmail-detail='changed']")).not.toBeNull(),
+    );
+    await expect(document.activeElement, "GMAIL_DETAIL_STORY_CHANGED_FOCUS_BODY").toBe(
+      bodyRegion(canvasElement),
+    );
+    await expect(
+      canvasElement.querySelector("[data-brain-read]")!.textContent,
+      "GMAIL_DETAIL_STORY_READ_LINE_UNCHANGED",
+    ).toBe(idleLine);
+    await expect(canvas.getByRole("status")).toHaveTextContent(CHANGED);
+    await expect(canvas.queryByRole("button", { name: "Try again" })).toBeNull();
+    await holdsTogether(canvasElement, widthOf(parameters), { controls: 0 });
+  },
+});
+export const TruncatedChangesOnDemandNarrow = TruncatedChangesOnDemand.extend({ ...narrow });
+
+/**
+ * Idle, then Brain's server answered 502, then Try again loads the rest, as
+ * the host drives it from the keyboard. Each control goes as soon as it is
+ * pressed, and focus stays on the message body.
+ */
+export const TruncatedHostErrorThenLoads = meta.story({
+  ...desktop,
+  render: function ErrorThenLoad() {
+    const [state, setState] = useState<GmailDetailState>("idle");
+    const go = (next: GmailDetailState) => () => {
+      setState("loading");
+      setTimeout(() => setState(next), 50);
+    };
+    return (
+      <GmailMessage
+        view="content"
+        message={{
+          ...shortCut(state),
+          detail: {
+            state,
+            rest: state === "loaded" ? herdsRest.slice(0, 600) : null,
+            failure: { by: "host", status: 502 },
+            onLoad: go("error"),
+            onRetry: go("loaded"),
+          },
+        }}
+      />
+    );
+  },
+  play: async ({ canvas, canvasElement, userEvent, parameters }) => {
+    const load = canvas.getByRole("button", { name: "Show the rest · 16,384 characters" });
+    load.focus();
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() =>
+      expect(canvasElement.querySelector("[data-gmail-detail='error']")).not.toBeNull(),
+    );
+    await expect(canvas.getByRole("status")).toHaveTextContent(
+      "Couldn't load the rest of this message. Brain's server answered 502.",
+    );
+    await expect(document.activeElement, "focus on the body after Show the rest").toBe(
+      bodyRegion(canvasElement),
+    );
+    const retry = canvas.getByRole("button", { name: "Try again" });
+    retry.focus();
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() =>
+      expect(
+        canvasElement.querySelector("[data-gmail-detail='loaded']"),
+        "GMAIL_DETAIL_STORY_HOST_ERROR_THEN_LOADS",
+      ).not.toBeNull(),
+    );
+    await expect(canvas.getByText("Loaded for you · Brain hasn't read this")).toBeVisible();
+    await expect(document.activeElement, "focus on the body after Try again").toBe(
+      bodyRegion(canvasElement),
+    );
+    await expect(canvas.getByText(SHORT_READ_LINE)).toBeVisible();
+    await holdsTogether(canvasElement, widthOf(parameters), { controls: 0 });
+  },
+});
+export const TruncatedHostErrorThenLoadsNarrow = TruncatedHostErrorThenLoads.extend({ ...narrow });
+
+/** Each outcome this issue adds: a state, and who answered. */
+const OUTCOMES: [GmailDetailState, GmailDetailFailure | null][] = [
+  ["changed", null],
+  ["error", { by: "gmail", status: 503 }],
+  ["error", { by: "gmail", status: "forbidden" }],
+  ["error", { by: "host", status: 502 }],
+  ["error", { by: "host", status: "invalid_input" }],
+  ["error", { by: "host", status: "forbidden" }],
+  ["error", { by: "none" }],
+  ["unavailable", { by: "host", reason: "not_connected" }],
+  ["unavailable", { by: "host", reason: "revoked" }],
+];
+
+/** Every outcome this issue adds, for one capture at each width. */
+export const EveryDetailOutcome = meta.story({
+  ...desktop,
+  play: async ({ canvasElement, parameters }) => {
+    // Try again on each failure a retry can change: Gmail's 503, the server's 502 and no answer.
+    await holdsTogether(canvasElement, widthOf(parameters), { controls: 3 });
+    await expect(
+      cards(canvasElement).map((c) =>
+        c.querySelector("[data-gmail-detail]")?.getAttribute("data-gmail-detail"),
+      ),
+    ).toEqual(OUTCOMES.map(([state]) => state));
+  },
+  render: () => (
+    <div style={{ display: "flex", flexDirection: "column", gap: 18, width: "100%" }}>
+      {OUTCOMES.map(([state, failure], i) => (
+        <GmailMessage
+          key={i}
+          view="content"
+          message={{
+            ...shortCut(state),
+            detail: { state, ...(failure ? { failure } : {}), onRetry: fn() },
+          }}
+        />
+      ))}
+    </div>
+  ),
+});
+export const EveryDetailOutcomeNarrow = EveryDetailOutcome.extend({ ...narrow });
