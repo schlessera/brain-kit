@@ -214,7 +214,7 @@ const ALWAYS = new Set([
 ]);
 
 /** Brain's label for a value it knows, in words that state its scope (D5); `null` for any other. */
-function knownChoiceLabel(operation: GoogleReadOperation, choice: string): string | null {
+export function knownChoiceLabel(operation: GoogleReadOperation, choice: string): string | null {
   const words = OPERATION[operation];
   switch (choice) {
     case "ALLOW_ONCE":
