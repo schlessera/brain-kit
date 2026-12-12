@@ -747,7 +747,8 @@ receipt diagnostics never enter provider history, inference usage or cost accoun
 
 #### Turn timing summary
 
-`GET /api/activity/turn-timings/summary` requires an authenticated owner.
+`GET /api/activity/turn-timings/summary` answers the host's owner only
+([who that is](http.md#activity-reads-reach-the-runs-account-5933), #5945).
 `since` (inclusive) and `before` (exclusive) select by acceptance time in
 epoch milliseconds. The server takes the newest `limit` records in that
 window (default 100, maximum 200), then applies optional `outcome` and

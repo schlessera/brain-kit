@@ -2547,6 +2547,9 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         },
         getSafetyRecording: () => activity.governanceWrites.recordingStatus(),
         recoverSafetyRecording: (actor) => activity.governanceWrites.recoverRecording(actor),
+        // The recorder and its recovery are the host's owner's, by the Google tools' rule (#5945).
+        hostOwner: googleOwner,
+        log: authLog,
         getGoogle: async (principalId) => {
           if (
             googlePrincipalKind(resolvePrincipal(db, principalId), authMode, Date.now()) !== "owner"
@@ -3119,6 +3122,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         // Host material and the host-wide aggregates reach the host's owner by
         // the rule the Google tools and the stream use (#5933).
         hostOwner: googleOwner,
+        log: authLog,
       }),
     );
     app.route(

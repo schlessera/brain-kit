@@ -27,6 +27,9 @@ import { undoGoogleInverse, useGoogleUndo } from "../../lib/google-undo.js";
  * shares one hold (`GoogleUndoScope`), so one undo runs at a time across both
  * lists. The Gmail changes that may have happened are the chat's, drawn once
  * beside its read grants (`GoogleUnknownChangesPanel`), not in each journal.
+ * The Google read requests an undo answered (#5774) are drawn under its row:
+ * the listing's for a used inverse, or, for one its refusal gave back, what
+ * this screen's last answer named.
  */
 
 const KNOWN_REASONS = new Set<string>(Object.keys(GOOGLE_UNDO_WORDS));
@@ -76,6 +79,8 @@ function useJournalUndo(sessionId: string, wanted: boolean) {
     const entry = byCall.get(callId);
     if (!entry) return undefined;
     const refusal = view.refusals[entry.inverseId];
+    // The reads its undo answered (#5774): the listing's for a used inverse, else what this screen's last answer named.
+    const reads = entry.reads ?? view.reads[entry.inverseId];
     const elsewhere = entry.inverseId !== mine && view.running.includes(entry.inverseId);
     return {
       inverseId: entry.inverseId,
@@ -84,6 +89,7 @@ function useJournalUndo(sessionId: string, wanted: boolean) {
         : { available: entry.undo.available, reason: reasonOf(entry.undo.reason) }),
       ...(refusal ? { refusal } : {}),
       ...(view.unverified ? { unverified: true } : {}),
+      ...(reads?.length ? { reads } : {}),
     };
   };
   return {

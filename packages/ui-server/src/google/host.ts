@@ -145,6 +145,7 @@ import {
   createGoogleUndo,
   googleUndoRead,
   googleUndoReads,
+  undoAnsweredReads,
   unsentUndoRead,
   type GoogleInverseReader,
   type GoogleUndoListing,
@@ -2176,6 +2177,8 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
                   );
                 } catch (error) {
                   report(() => `Gmail undo failed: ${shown(error)}`);
+                  // The reads Google asked it to approve are still the owner's to see (#5774).
+                  const answered = undoAnsweredReads(reads);
                   result = {
                     ok: false,
                     inverseId,
@@ -2184,6 +2187,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
                       reason: "state_unavailable",
                       message: "The undo could not be checked, so it did not run.",
                     },
+                    ...(answered.length ? { reads: answered } : {}),
                   };
                 }
                 const answer = result;

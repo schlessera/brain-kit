@@ -56,6 +56,13 @@ import { gmailDate } from "./renderers/gmail-mapping.js";
  * ended it, so the list is read again, and until a read succeeds nothing in
  * it shows as live or offers an end (#5439, #5454). Either way the failure
  * reports its kind (#5424).
+ *
+ * An End whose sign-in ended while it was on its way (the auth lock's epoch
+ * moved on, `createAuthLock`, `lib/auth-lock.ts`) writes nothing, whatever
+ * its answer (#5936). By then the lock may have dropped the account's
+ * payloads: a mark would put a view of the earlier chat back into the reset
+ * chat store, and a report would outlive the sign-in in the connection
+ * store, which the lock keeps.
  */
 async function endGoogleReadGrant(
   root: BrainUiRoot,
@@ -65,11 +72,18 @@ async function endGoogleReadGrant(
   const chat = root.stores.chat;
   const view = chat.getState().googleReadGrants[sessionId];
   if (view?.ending.includes(grantId) || view?.ended.some((row) => row.id === grantId)) return;
+  const signIn = root.authLock.epoch();
   chat.getState().markGoogleReadGrant(sessionId, grantId, "ending");
+  let refused: { reason: unknown } | null = null;
   try {
     // `ended: false` is a grant that had already lapsed: ended all the same.
     await root.api.endGoogleReadGrant(sessionId, grantId);
   } catch (reason) {
+    refused = { reason };
+  }
+  if (root.authLock.epoch() !== signIn) return;
+  if (refused) {
+    const { reason } = refused;
     const failure = readFailure(reason);
     const lost = failure !== "refused" || !turnedAway(reason);
     if (lost) {
@@ -306,14 +320,17 @@ const GRANT_LIST = z.object({
  * read, #5394) leaves what the list last said as unverified evidence:
  * nothing in it shows as live or offers an end until a read succeeds again.
  * A failed latest read also reports its kind once (#5401); a success lets
- * each kind report again. An older answer reports nothing and resets nothing.
+ * each kind report again. An older answer reports nothing and resets nothing,
+ * and so does one whose sign-in ended while it was on its way (#5936), as an
+ * End's does (`endGoogleReadGrant`).
  */
 function refreshGoogleReadGrants(root: BrainUiRoot, sessionId: string): void {
   const reads = latestReads.get(root) ?? new Map<string, number>();
   latestReads.set(root, reads);
   const revision = (reads.get(sessionId) ?? 0) + 1;
   reads.set(sessionId, revision);
-  const latest = () => reads.get(sessionId) === revision;
+  const signIn = root.authLock.epoch();
+  const latest = () => reads.get(sessionId) === revision && root.authLock.epoch() === signIn;
   const failed = (failure: ReadFailure) => {
     root.stores.chat.getState().markGoogleReadGrantsUnverified(sessionId);
     reportReadFailure(root, sessionId, failure);
