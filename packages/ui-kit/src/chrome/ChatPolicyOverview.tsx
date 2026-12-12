@@ -92,6 +92,7 @@ export function PolicyLimitsTip(p: PolicyLimitsTipProps) {
   const [open, setOpen] = useState(false);
   const pinned = useRef(false);
   const pressing = useRef(false);
+  const refocusing = useRef(false);
   const hide = useRef<ReturnType<typeof setTimeout> | null>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const root = useRef<HTMLSpanElement>(null);
@@ -111,8 +112,28 @@ export function PolicyLimitsTip(p: PolicyLimitsTipProps) {
     const outside = (event: globalThis.PointerEvent) => {
       if (!root.current?.contains(event.target as Node | null)) close();
     };
+    // Escape closes the tooltip and only the tooltip, wherever focus is: a
+    // hover opens it with focus still on the panel, and the panel closes on an
+    // Escape nobody took first. Capture runs before the panel's own handlers.
+    const escape = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const inside = root.current?.contains(document.activeElement);
+      close();
+      if (inside) {
+        // Back on the trigger without the focus handler opening it again.
+        refocusing.current = true;
+        trigger.current?.focus();
+        refocusing.current = false;
+      }
+    };
     document.addEventListener("pointerdown", outside, true);
-    return () => document.removeEventListener("pointerdown", outside, true);
+    document.addEventListener("keydown", escape, true);
+    return () => {
+      document.removeEventListener("pointerdown", outside, true);
+      document.removeEventListener("keydown", escape, true);
+    };
   }, [open]);
 
   const enter = (event: PointerEvent) => {
@@ -127,21 +148,13 @@ export function PolicyLimitsTip(p: PolicyLimitsTipProps) {
   };
   const focus = () => {
     // A tap focuses before it clicks: the click decides, not the focus.
-    if (pressing.current) return;
+    if (pressing.current || refocusing.current) return;
     clearHide();
     setOpen(true);
   };
   const blur = (event: FocusEvent) => {
     if (root.current?.contains(event.relatedTarget as Node | null)) return;
     close();
-  };
-  const keys = (event: KeyboardEvent) => {
-    if (event.key !== "Escape" || !open || event.nativeEvent.isComposing) return;
-    event.preventDefault();
-    event.stopPropagation();
-    const inside = root.current?.contains(document.activeElement);
-    close();
-    if (inside) trigger.current?.focus();
   };
   const click = () => {
     pressing.current = false;
@@ -161,7 +174,6 @@ export function PolicyLimitsTip(p: PolicyLimitsTipProps) {
       onPointerLeave={leave}
       onFocus={focus}
       onBlur={blur}
-      onKeyDown={keys}
       style={{ display: "inline-flex" }}
     >
       <button

@@ -971,6 +971,41 @@ export const TooltipEscape = meta.story({
 });
 export const TooltipEscapeNarrow = TooltipEscape.extend(narrow);
 
+/** Escape after a hover, with focus still on the panel, closes only the tooltip. */
+export const TooltipHoverEscape = meta.story({
+  render: scene("5.1"),
+  play: async ({ canvasElement }) => {
+    const panel = await openPanel(canvasElement);
+    const trigger = triggerIn(panel);
+    await userEvent.hover(trigger);
+    await waitFor(() => expect(tipIn(panel), "hover opens it").toBeVisible());
+    await expect(trigger, "focus is not on the trigger").not.toHaveFocus();
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(tipIn(panel), "Escape closes the tooltip").not.toBeVisible());
+    await expect(panelOf(canvasElement), "the panel stays open").not.toBeNull();
+    await userEvent.unhover(trigger);
+  },
+});
+
+/** Escape from inside the tooltip closes it and leaves it closed on the trigger. */
+export const TooltipEscapeFromInside = meta.story({
+  render: scene("5.1"),
+  play: async ({ canvasElement }) => {
+    const panel = await openPanel(canvasElement);
+    const trigger = triggerIn(panel);
+    await userEvent.tab();
+    await expect(trigger).toHaveFocus();
+    await userEvent.tab();
+    const exact = within(tipIn(panel)).getByRole("button", { name: "Exact rules" });
+    await expect(exact).toHaveFocus();
+    await userEvent.keyboard("{Escape}");
+    await expect(trigger, "focus returns to the trigger").toHaveFocus();
+    await waitFor(() => expect(tipIn(panel), "Escape closes the tooltip").not.toBeVisible());
+    await expect(trigger).toHaveAttribute("aria-expanded", "false");
+    await expect(panelOf(canvasElement), "the panel stays open").not.toBeNull();
+  },
+});
+
 /** The filters: single select; pressing the active one asks for none. */
 function FilterToggle() {
   const [active, setActive] = useState<PolicyFilter | null>(null);
