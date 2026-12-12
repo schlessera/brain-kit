@@ -8,6 +8,7 @@ import {
   choiceLabel,
   firstLine,
   GoogleMessage,
+  knownChoiceLabel,
   note,
   OPERATION,
   WITHHELD_NOTE,
@@ -56,6 +57,12 @@ import { CAPS, Field, META } from "./shared.js";
  *   (a grant's run partly withheld, beside End grant at 320px) wraps onto a
  *   second line instead of being cut, breaking before its count ("1
  *   withheld"), never inside it.
+ * - **The owner's Undo answers too** (#5774): its own precondition reads are a
+ *   change's reads, allowed with the change, and a read it does not own is
+ *   declined, drawn "not allowed" as the read card draws Don't allow, its
+ *   details giving the host's cause. The undo keeps none of Google's dialog,
+ *   so a request with no choices draws no Choices row, only what Brain sent
+ *   and the id the read named.
  */
 
 /** One request the host answered without a card. Every string in `request` but `operation`, `tool` and `choices` is untrusted. */
@@ -70,6 +77,12 @@ export interface GoogleReadAnsweredEntry {
    * before it reached Google. `reason` is the host's own reason token, drawn as written.
    */
   withheld?: { reason: string };
+  /**
+   * Brain answered nothing (#5774): the owner's Undo declined a read it did
+   * not own, so Google ran none, and `choice` is not drawn. `reason` is the
+   * host's own reason token, drawn as written. A declined entry is a line of its own.
+   */
+  declined?: { reason: string };
 }
 
 /**
@@ -194,8 +207,18 @@ const dd: CSSProperties = {
 function Dialog({ entry }: { entry: GoogleReadAnsweredEntry }) {
   const { request } = entry;
   const sent = request.choices.indexOf(entry.choice);
-  const sentLabel = sent === -1 ? { text: entry.choice, known: false } : choiceLabel(request, sent);
+  // A request whose choices were not kept (an owner's undo, #5774) still names a choice Brain knows in its own words.
+  const known = sent === -1 ? knownChoiceLabel(request.operation, entry.choice) : null;
+  const sentLabel =
+    sent !== -1
+      ? choiceLabel(request, sent)
+      : known !== null
+        ? { text: known, known: true }
+        : { text: entry.choice, known: false };
   const withheld = entry.withheld;
+  const declined = entry.declined;
+  // What the host gave as its cause: why the answer never left, or why Brain answered nothing.
+  const cause = declined?.reason ?? withheld?.reason;
   const ids: [string, string | undefined][] = [
     ["Thread id", request.arguments.threadId],
     ["Message id", request.arguments.messageId],
@@ -241,69 +264,78 @@ function Dialog({ entry }: { entry: GoogleReadAnsweredEntry }) {
             </dd>
           </>
         ) : null}
-        <dt style={CAPS}>Choices</dt>
-        <dd style={dd}>
-          <ul
-            style={{
-              margin: 0,
-              padding: 0,
-              listStyle: "none",
-              display: "flex",
-              flexDirection: "column",
-              gap: 2,
-            }}
-            data-google-answered-choices=""
-          >
-            {request.choices.map((value, i) => {
-              const label = request.labels?.[i];
-              return (
-                <li
-                  key={`${i}-${value}`}
-                  style={{ overflowWrap: "anywhere" }}
-                  data-sent={i === sent ? "" : undefined}
-                >
-                  <span style={{ color: color.ink }}>
-                    <Field text={value} />
-                  </span>
-                  {" · "}
-                  {label !== undefined && label !== "" ? (
-                    <span style={{ fontFamily: font.body }}>
-                      <Field text={label} />
-                      {request.labelsTruncated?.[i] ? " (cut)" : ""}
-                    </span>
-                  ) : (
-                    <span style={{ fontStyle: "italic" }}>no label</span>
-                  )}
-                  {i === sent ? (
-                    <span
-                      style={{
-                        color: withheld ? accent.red.ink : accent.teal.ink,
-                        fontWeight: 600,
-                      }}
+        {request.choices.length > 0 ? (
+          <>
+            <dt style={CAPS}>Choices</dt>
+            <dd style={dd}>
+              <ul
+                style={{
+                  margin: 0,
+                  padding: 0,
+                  listStyle: "none",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 2,
+                }}
+                data-google-answered-choices=""
+              >
+                {request.choices.map((value, i) => {
+                  const label = request.labels?.[i];
+                  return (
+                    <li
+                      key={`${i}-${value}`}
+                      style={{ overflowWrap: "anywhere" }}
+                      data-sent={i === sent ? "" : undefined}
                     >
-                      {withheld ? " · withheld" : " · sent"}
-                    </span>
-                  ) : null}
-                </li>
-              );
-            })}
-          </ul>
-        </dd>
-        <dt style={CAPS}>{withheld ? "Withheld" : "Sent"}</dt>
-        <dd
-          style={{ ...dd, font: `500 12px/1.5 ${font.body}`, color: color.ink }}
-          data-google-answered-sent=""
-        >
-          {sentLabel.known ? sentLabel.text : <Field text={sentLabel.text} />}
-        </dd>
-        {withheld ? (
+                      <span style={{ color: color.ink }}>
+                        <Field text={value} />
+                      </span>
+                      {" · "}
+                      {label !== undefined && label !== "" ? (
+                        <span style={{ fontFamily: font.body }}>
+                          <Field text={label} />
+                          {request.labelsTruncated?.[i] ? " (cut)" : ""}
+                        </span>
+                      ) : (
+                        <span style={{ fontStyle: "italic" }}>no label</span>
+                      )}
+                      {i === sent ? (
+                        <span
+                          style={{
+                            color: withheld ? accent.red.ink : accent.teal.ink,
+                            fontWeight: 600,
+                          }}
+                        >
+                          {withheld ? " · withheld" : " · sent"}
+                        </span>
+                      ) : null}
+                    </li>
+                  );
+                })}
+              </ul>
+            </dd>
+          </>
+        ) : null}
+        {declined ? null : (
+          <>
+            <dt style={CAPS}>{withheld ? "Withheld" : "Sent"}</dt>
+            <dd
+              style={{ ...dd, font: `500 12px/1.5 ${font.body}`, color: color.ink }}
+              data-google-answered-sent=""
+            >
+              {sentLabel.known ? sentLabel.text : <Field text={sentLabel.text} />}
+            </dd>
+          </>
+        )}
+        {cause ? (
           <>
             <dt style={CAPS}>Cause</dt>
             <dd
               style={{ ...dd, color: color.ink, overflowWrap: "anywhere" }}
-              data-google-answered-withheld=""
+              data-google-answered-withheld={withheld ? "" : undefined}
+              data-google-answered-declined={declined ? "" : undefined}
             >
-              {withheld.reason}
+              {cause}
             </dd>
           </>
         ) : null}
@@ -335,20 +367,24 @@ export function GoogleReadAnsweredLine(p: GoogleReadAnsweredLineProps) {
   const endable = grant === "live" || grant === "ending";
   const held = p.entries.filter((entry) => entry.withheld).length;
   const allHeld = held === count;
+  // Brain answered nothing (#5774): drawn as the read card draws Don't allow, with no why but the host's cause.
+  const declined = p.entries.filter((entry) => entry.declined).length;
+  const refused = declined === count;
   // A run partly withheld keeps its count with its word, so where the outcome wraps it breaks before "1 withheld", never inside it.
-  const outcome =
-    held === 0 ? (
-      ANSWERED_BY[p.answeredBy.kind]
-    ) : allHeld ? (
-      "withheld"
-    ) : (
-      <>
-        {`${ANSWERED_BY[p.answeredBy.kind]}, `}
-        <span style={{ whiteSpace: "nowrap" }} data-google-answered-held="">
-          {`${held} withheld`}
-        </span>
-      </>
-    );
+  const outcome = refused ? (
+    "not allowed"
+  ) : held === 0 ? (
+    ANSWERED_BY[p.answeredBy.kind]
+  ) : allHeld ? (
+    "withheld"
+  ) : (
+    <>
+      {`${ANSWERED_BY[p.answeredBy.kind]}, `}
+      <span style={{ whiteSpace: "nowrap" }} data-google-answered-held="">
+        {`${held} withheld`}
+      </span>
+    </>
+  );
   // Brain chose Allow once for each request, and answered Google only where that answer left: a line none of whose answers left says "chose".
   const verb = held > 0 && allHeld ? "chose" : "answered";
   return (
@@ -358,6 +394,7 @@ export function GoogleReadAnsweredLine(p: GoogleReadAnsweredLineProps) {
       data-answered-by={p.answeredBy.kind}
       data-entries={count}
       data-withheld={held > 0 ? held : undefined}
+      data-declined={declined > 0 ? declined : undefined}
     >
       <div style={row}>
         <button
@@ -382,9 +419,9 @@ export function GoogleReadAnsweredLine(p: GoogleReadAnsweredLineProps) {
           data-google-answered-toggle=""
         >
           <Icon
-            icon={held > 0 ? "withdrawn" : ICON[p.answeredBy.kind]}
+            icon={refused ? "deny" : held > 0 ? "withdrawn" : ICON[p.answeredBy.kind]}
             size={13}
-            color={held > 0 ? accent.red.ink : accent.teal.ink}
+            color={refused || held > 0 ? accent.red.ink : accent.teal.ink}
           />
           <span
             className="bk-google-answered-summary"
@@ -408,7 +445,7 @@ export function GoogleReadAnsweredLine(p: GoogleReadAnsweredLineProps) {
                 maxWidth: "100%",
                 whiteSpace: "normal",
                 fontWeight: 600,
-                color: held > 0 ? accent.red.ink : undefined,
+                color: refused || held > 0 ? accent.red.ink : undefined,
               }}
               data-google-answered-outcome=""
             >
@@ -462,9 +499,11 @@ export function GoogleReadAnsweredLine(p: GoogleReadAnsweredLineProps) {
       >
         {open ? (
           <>
-            <p style={{ ...note, color: color.inkDim }} data-google-answered-why="">
-              {why(p.answeredBy, verb, words)}
-            </p>
+            {refused ? null : (
+              <p style={{ ...note, color: color.inkDim }} data-google-answered-why="">
+                {why(p.answeredBy, verb, words)}
+              </p>
+            )}
             {held > 0 ? (
               <p style={{ ...note, color: accent.red.ink }} data-google-answered-withheld-note="">
                 {withheldNote(held, count)}

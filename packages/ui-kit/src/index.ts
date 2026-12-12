@@ -597,6 +597,7 @@ export {
 export {
   GoogleUndoControl,
   GoogleUndoScope,
+  type GoogleUndoAnsweredRead,
   type GoogleUndoControlProps,
   type GoogleUndoScopeProps,
 } from "./google/GoogleUndoControl.js";

@@ -161,6 +161,29 @@ export type GoogleUndoReason =
   | "record_unreadable";
 
 /**
+ * One Google read request the owner's Undo answered (#5774). While an undo
+ * runs, Google may ask to approve a read; the Undo click allows once the
+ * undo's own precondition reads (the messages, threads and drafts it is about
+ * to restore) and a draft update's read-back of its own draft, and declines
+ * anything else. Ids and host tokens only: Google's dialog text is never kept.
+ */
+export interface GoogleUndoAnsweredRead {
+  /** Google's read tool: `get_message`, `get_thread` or `get_draft` for an undo's own reads. */
+  tool: "get_message" | "get_thread" | "get_draft" | "search_threads" | "list_labels";
+  /** The message, thread or draft id the read named, from the approval's arguments; null when it named none. */
+  target: string | null;
+  /**
+   * `allowed_once`: the Undo chose Allow once. `declined`: it answered nothing, so Google ran no read; `reason`
+   * says why (`not_undo_target`, `allow_once_not_offered`, `undo_reads_closed`, or a live check that failed).
+   */
+  answer: "allowed_once" | "declined";
+  /** A host reason token: why it was declined, or what withheld it. Null for an answer that was sent. */
+  reason: string | null;
+  /** Allow once was chosen and never left (#5576): Google never received it, so the read returned nothing. */
+  withheld?: true;
+}
+
+/**
  * One recorded Gmail inverse of a chat (#4217). `callId` joins it to its
  * journal row: a reversible call's `JournalGoogleAction.callId`, or the
  * `google.callId` of a `google_write` outward receipt (an update of a draft
@@ -177,6 +200,11 @@ export interface GoogleUndoEntry {
   expiresAt: number;
   /** `reason` is null exactly when `available` is true. */
   undo: { available: boolean; reason: GoogleUndoReason | null };
+  /**
+   * Additively since #5774, present only when the inverse's undo was used (`undone`, `undone_partly` or
+   * `undo_outcome_unknown`) and Google asked it to approve a read: each read it answered, in order.
+   */
+  reads?: GoogleUndoAnsweredRead[];
 }
 
 /** A Gmail write, or an undo of one, whose outcome is unknown: what may have changed (#4217, #5577). */
@@ -200,6 +228,8 @@ export interface GoogleUndoUnknownChange {
    * stored: why (`write_record_unreadable`, `undo_record_unreadable`) and when, in epoch milliseconds.
    */
   setAside?: { reason: "write_record_unreadable" | "undo_record_unreadable"; at: number };
+  /** Additively since #5774, present only for an undo that answered reads Google asked it to approve: each, in order. */
+  reads?: GoogleUndoAnsweredRead[];
 }
 
 /** `GET /api/sessions/:id/google/inverses`: one owned chat's recorded inverses for its journal (#4217). */
@@ -212,12 +242,23 @@ export interface GoogleUndoListing {
   unknown: { count: number; changes: GoogleUndoUnknownChange[] };
 }
 
-/** `POST /api/sessions/:id/google/inverses/undo`: one undo's result, HTTP 200 whether it ran or was refused (#4217). */
+/**
+ * `POST /api/sessions/:id/google/inverses/undo`: one undo's result, HTTP 200 whether it ran or was refused (#4217).
+ * `reads`, additively since #5774, is present on either result only when Google asked the undo to approve a read:
+ * each read it answered, in order, whether or not the inverse was used.
+ */
 export type GoogleUndoResult =
-  | { ok: true; inverseId: string; operation: string; restored: string[] }
+  | {
+      ok: true;
+      inverseId: string;
+      operation: string;
+      restored: string[];
+      reads?: GoogleUndoAnsweredRead[];
+    }
   | {
       ok: false;
       inverseId: string;
+      reads?: GoogleUndoAnsweredRead[];
       /** `message` says what changed, or why nothing ran, in the owner's words. */
       error: { code: string; reason: string | null; message: string };
       /** Reached Google, then stopped: what it restored and what it left. The inverse is used. */

@@ -254,6 +254,10 @@ interface ReExportedProtocol {
   safetyReviewBodySchema: P.SafetyReviewBody;
   safetyReviewReceiptSchema: P.SafetyReviewReceipt;
   safetyReviewResponseSchema: P.SafetyReviewResponse;
+  safetyHostReviewOfferSchema: P.SafetyHostReviewOffer;
+  safetyHostReviewBodySchema: P.SafetyHostReviewBody;
+  safetyHostReviewReceiptSchema: P.SafetyHostReviewReceipt;
+  safetyHostReviewResponseSchema: P.SafetyHostReviewResponse;
   safetySessionKeySchema: P.SafetySessionKey;
   safetyPageSchema: P.SafetyPage;
   safetyUpdateSchema: P.SafetyUpdate;

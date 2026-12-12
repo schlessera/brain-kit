@@ -2019,7 +2019,7 @@ test("one governed worker turn reaches the owner timing summary with nested admi
   const { createActivityStream } = await import("../src/activity/stream.js");
   const { createActivityRoutes } = await import("../src/routes/activity.js");
   const { hostOwnerRule } = await import("./helpers/activity-viewer.js");
-  const { testPrincipal } = await import("./helpers/principal.js");
+  const { seedOwnerLogins, testPrincipal } = await import("./helpers/principal.js");
   const f = fixture();
   f.write("profiles: { interactive: governed }");
   const store = createActivityStore(f.db),
@@ -2062,6 +2062,8 @@ test("one governed worker turn reaches the owner timing summary with nested admi
       text: "Inspect Ithaca.",
       attachments: [],
     });
+    // The owner login is stored, where the host's owner rule reads it (#5945).
+    seedOwnerLogins(f.db, testPrincipal().id);
     const api = new Hono<AppEnv>();
     api.use("*", async (c, next) => {
       c.set("principal", testPrincipal());

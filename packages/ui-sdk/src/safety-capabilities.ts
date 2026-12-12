@@ -18,3 +18,6 @@ export const SAFETY_READ_CAPABILITIES: SafetyCapabilities = {
   detectorVersion: 1,
   limits: { pageRecords: 100, frameBytes: 262144, cursorBytes: 512, cursorLifetimeMs: 300000 },
 };
+
+/** Most inputs one per-host review names (#5979). A larger request is refused whole. */
+export const SAFETY_HOST_REVIEW_MAX_INPUTS = 100;

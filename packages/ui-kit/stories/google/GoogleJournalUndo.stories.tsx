@@ -12,9 +12,11 @@ import {
   type GoogleJournalCall,
   type GoogleJournalCallsProps,
   type GoogleOutwardReceiptProps,
+  type GoogleUndoAnsweredRead,
   type GoogleUndoReason,
   type GoogleUnknownChange,
 } from "../../src/index.js";
+import { accent } from "../../src/tokens.js";
 import { UNDO_REASON_WORDS, undoWords } from "../../tests/_undo-words.js";
 import { viewportAt } from "../_viewports.js";
 import { smallTargets } from "./_gmail.js";
@@ -25,8 +27,9 @@ import { smallTargets } from "./_gmail.js";
  * the changes that may have happened; then the Google outward receipt that
  * keeps an undo (an update of a draft Brain did not create), drawn with the
  * reversible list in one `GoogleUndoScope`, so one undo runs at a time across
- * both lists. Every story is drawn at the 680px desktop journal column and,
- * as `…Narrow`, at 320px.
+ * both lists. Then the Google read requests an undo answered, drawn under
+ * its row in the answered line's look (#5774). Every story is drawn at the
+ * 680px desktop journal column and, as `…Narrow`, at 320px.
  */
 const HALL = "19a0c3d2e4f50601",
   LOOM = "19a0c3d2e4f50602",
@@ -787,3 +790,205 @@ export const FocusAfterDropped = meta.story({
   },
 });
 export const FocusAfterDroppedNarrow = FocusAfterDropped.extend(narrow);
+
+/* ── The reads an undo answered (#5774) ─────────────────────────────────── */
+
+/** The answered lines under each list item of `root`, by item: each line's closed words. */
+const readLinesBy = (root: HTMLElement) =>
+  [...root.querySelectorAll("li")].map((li) =>
+    [...li.querySelectorAll("[data-google-undo-reads] [data-google-answered-toggle]")].map(
+      (el) => el.textContent,
+    ),
+  );
+/** The claims every answered-read story makes: each line inside the column, its outcome never cut, its target full size. */
+async function readsHold(root: HTMLElement) {
+  const lines = [
+    ...root.querySelectorAll<HTMLElement>("[data-google-undo-reads] [data-google-read-answered]"),
+  ];
+  for (const line of lines) {
+    await expect(
+      line.getBoundingClientRect().right,
+      "every answered line stays inside the column",
+    ).toBeLessThanOrEqual(root.getBoundingClientRect().right + 0.5);
+    const outcome = line.querySelector<HTMLElement>("[data-google-answered-outcome]")!;
+    await expect(
+      outcome.scrollWidth,
+      "the outcome is never what the ellipsis hides",
+    ).toBeLessThanOrEqual(outcome.clientWidth + 1);
+  }
+  await expect(root.scrollWidth, "no horizontal overflow").toBeLessThanOrEqual(root.clientWidth);
+  await expect(
+    smallTargets(root),
+    "every Undo and every line's toggle is a full target, measured",
+  ).toEqual([]);
+  return lines;
+}
+
+const READ_HALL: GoogleUndoAnsweredRead = {
+  tool: "get_message",
+  target: HALL,
+  answer: "allowed_once",
+  reason: null,
+};
+const UNDONE_WITH_READS: GoogleJournalCall[] = [
+  row("archive", {
+    undo: {
+      inverseId: "inv-archive",
+      available: false,
+      reason: "undone",
+      reads: [
+        READ_HALL,
+        { tool: "get_thread", target: LOOM, answer: "declined", reason: "not_undo_target" },
+      ],
+    },
+  }),
+  row("labels", { undo: { inverseId: "inv-labels", available: false, reason: "undone" } }),
+];
+
+/**
+ * An undone label change whose undo Google asked about twice: the read of its
+ * own message, allowed once with the change, and a read of a thread it does
+ * not restore, not allowed. Each is an answered line under the row, opening to
+ * what Brain sent or why it answered nothing, and the id the read named; none
+ * of Google's dialog is kept. The second row's undo answered no reads, and
+ * nothing is drawn for them.
+ */
+export const Reads = meta.story({
+  args: { calls: UNDONE_WITH_READS },
+  play: async ({ canvasElement, userEvent }) => {
+    const root = await looksRight(canvasElement, [
+      "Gmail label change · Allowed by policy",
+      "Gmail label change · Allowed by policy",
+    ]);
+    await expect(readLinesBy(root), "one answered line per read, under its own row").toEqual([
+      [
+        "Google asked to read an email: allowed with the change",
+        "Google asked to read a thread: not allowed",
+      ],
+      [],
+    ]);
+    await expect(
+      root.querySelectorAll("[data-google-undo-reads]"),
+      "an undo that answered no reads draws nothing for them",
+    ).toHaveLength(1);
+    const lines = await readsHold(root);
+    await expect(
+      lines.map(
+        (line) => line.querySelector<HTMLElement>("[data-google-answered-outcome]")!.style.color,
+      ),
+      "not allowed takes the red ink, as the read card's Don't allow; allowed takes none",
+    ).toEqual(["", accent.red.ink]);
+    for (const line of lines)
+      await userEvent.click(line.querySelector<HTMLElement>("[data-google-answered-toggle]")!);
+    await expect(
+      lines.map((line) => line.querySelector("[data-google-answered-why]")?.textContent ?? null),
+      "allowed once says why; not allowed gives only the host's cause",
+    ).toEqual([
+      "Brain answered Allow once for you: these reads belong to a change you allowed.",
+      null,
+    ]);
+    await expect(
+      lines.map((line) => [...line.querySelectorAll("dt")].map((dt) => dt.textContent)),
+    ).toEqual([
+      ["Sent", "Message id"],
+      ["Cause", "Thread id"],
+    ]);
+    await expect(
+      root.querySelectorAll("[data-google-answered-choices]"),
+      "Google's dialog is not kept",
+    ).toHaveLength(0);
+    await readsHold(root);
+  },
+});
+export const ReadsNarrow = Reads.extend(narrow);
+
+/**
+ * An undo whose authority ended while Google waited for its answer: Brain
+ * chose Allow once for the read of its own message, and that answer never
+ * left. The line says withheld, in red, and its details say Google never
+ * received it, with the host's cause.
+ */
+export const ReadsWithheld = meta.story({
+  args: {
+    calls: [
+      row("archive", {
+        undo: {
+          inverseId: "inv-archive",
+          available: true,
+          reason: null,
+          refusal:
+            "The Google policy changed while the undo was being checked. Nothing was changed; try again.",
+          reads: [{ ...READ_HALL, reason: "policy_changed", withheld: true }],
+        },
+      }),
+    ],
+  },
+  play: async ({ canvasElement, userEvent }) => {
+    const root = await looksRight(canvasElement, ["Gmail label change · Allowed by policy"]);
+    await expect(readLinesBy(root)).toEqual([["Google asked to read an email: withheld"]]);
+    const [line] = await readsHold(root);
+    await expect(line!.dataset.withheld, "the line is marked withheld").toBe("1");
+    await expect(
+      within(root).getByRole("button", { name: "Undo this Gmail label change" }),
+      "Undo stays offered",
+    ).toBeVisible();
+    await userEvent.click(line!.querySelector<HTMLElement>("[data-google-answered-toggle]")!);
+    await expect(line!.querySelector("[data-google-answered-why]")!.textContent).toBe(
+      "Brain chose Allow once for you: these reads belong to a change you allowed.",
+    );
+    await expect(line!.querySelector("[data-google-answered-withheld-note]")!.textContent).toBe(
+      "Google never received this answer: it was stopped before it left.",
+    );
+    await expect(line!.querySelector("[data-google-answered-withheld]")!.textContent).toBe(
+      "policy_changed",
+    );
+    await readsHold(root);
+  },
+});
+export const ReadsWithheldNarrow = ReadsWithheld.extend(narrow);
+
+/**
+ * The escalated draft update's receipt, undone: its undo read the draft
+ * before restoring it and once more after, each allowed once with the change,
+ * each an answered line under the receipt.
+ */
+export const ReceiptReads = meta.story({
+  render: () => (
+    <Journal
+      calls={[]}
+      receipts={[
+        RECEIPTS[0]!,
+        receiptRow({
+          inverseId: "inv-escalated",
+          available: false,
+          reason: "undone",
+          reads: [0, 1].map(() => ({
+            tool: "get_draft" as const,
+            target: ESCALATED,
+            answer: "allowed_once" as const,
+            reason: null,
+          })),
+        }),
+      ]}
+    />
+  ),
+  play: async ({ canvasElement, userEvent }) => {
+    const { outward } = await receiptLooksRight(canvasElement, RECEIPT_ROWS);
+    await expect(readLinesBy(outward), "the reads sit under the receipt that undid").toEqual([
+      [],
+      [
+        "Google asked to read a draft: allowed with the change",
+        "Google asked to read a draft: allowed with the change",
+      ],
+      [],
+    ]);
+    const lines = await readsHold(outward);
+    await userEvent.click(lines[0]!.querySelector<HTMLElement>("[data-google-answered-toggle]")!);
+    await expect(
+      [...lines[0]!.querySelectorAll("dd")].map((dd) => dd.textContent),
+      "what Brain sent, and the draft the read named",
+    ).toEqual(["Allow once", ESCALATED]);
+    await readsHold(outward);
+  },
+});
+export const ReceiptReadsNarrow = ReceiptReads.extend(narrow);

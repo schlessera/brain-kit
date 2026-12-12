@@ -272,10 +272,13 @@ function listCompatible(expected: Record<string, unknown>, live: Record<string, 
 }
 
 function headersFor(name: Tool, schema: unknown): HeaderParameter[] | undefined {
+  // `$defs` holds definitions other properties refer to: Google's write tools define their attachment type there
+  // (#5961). Only the fields we send are judged below, and a `$ref` on one of them stays refused, so a definition can
+  // only shape a field we never send.
   if (
     !object(schema) ||
     schema.type !== "object" ||
-    !compatibleKeys(schema, ["type", "properties", "required", "additionalProperties"])
+    !compatibleKeys(schema, ["type", "properties", "required", "additionalProperties", "$defs"])
   )
     return;
   const props = schema.properties === undefined ? {} : schema.properties;

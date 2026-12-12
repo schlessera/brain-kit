@@ -1,0 +1,5 @@
+---
+"@schlessera/brain-ui-server": patch
+---
+
+A handoff destination whose link to its source the server could not record no longer runs as if it had none (#5612). Until a write records the link and what the destination inherited with it, each of its turns, a summary or a new handoff from it, and a live voice provider's open first retry the write. A write in flight is waited for at most 10 seconds (or the turn timeout, if shorter), never past the turn's end. While none records it, its turns are refused before their backend starts with `BACKEND_REQUEST_ERROR`, and a summary or handoff from it with the same reason: "The server couldn't record which chat this one was handed off from, and that record carries what the earlier chat holds, so this chat can't continue yet. Send your message again to retry." A voice provider opens with its history withheld. After a restart, such a destination is found from its recorded first message and treated as holding Google data from an unknown account. A turn whose chat cannot be checked for a missing link is refused the same way, and the next one checks again. The source and every other chat run as usual.

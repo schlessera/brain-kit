@@ -1,8 +1,0 @@
----
-"@schlessera/brain-ui-server": minor
-"@schlessera/brain-ui-sdk": minor
-"@schlessera/brain-ui-react": minor
-"@schlessera/brain-ui-kit": patch
----
-
-Gmail undo and unbound Google approvals, continued (#5599). Host start settles every write and undo a stopped process left even when one of their records is unreadable (not JSON, naming a key twice so that it reads two ways, refused by SQLite's JSON functions, or an undo's holding a claim that is not one): that one becomes unknown, its record and snapshot kept as stored, and is named in the log, and the others settle as before. The owner's Undo click now also approves a draft update's read-back of its own draft, once, when Google asks, so the undo can confirm what it restored instead of ending unknown; nothing else it is asked is approved. A host now answers the additive `approval_resend` frame (advertised as `server_hello.capabilities.approvalResend`) by announcing that one pending approval again with its turn, and the app's recovery of a Google approval it could not answer for want of its turn uses it instead of resuming the whole chat. A timed-out undo request is cancelled in the browser (`BrainApi.undoGoogleInverse` takes an optional `signal`). The chat's list of Gmail changes that may have happened is read again after a Gmail write's result, once any read in flight has settled: however many results come while one is in flight, one read follows it, so results that keep coming never cut a read short. When a later listing drops a focused Undo, focus moves to that row's own words. ui-sdk adds `APPROVAL_RESEND_CAPABILITY`, `ClientApprovalResend` and `clientApprovalResendSchema`.

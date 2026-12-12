@@ -1,17 +1,19 @@
 import packageInfo from "@schlessera/brain-ui-server/package.json" with { type: "json" };
+import type { Logger } from "@opentelemetry/api-logs";
 import { Hono } from "hono";
 import type { Database } from "bun:sqlite";
 
 import type { ContentRendererDeclaration } from "@schlessera/brain-ui-sdk";
 import type { SystemStatus, WorkerHostStatus } from "@schlessera/brain-ui-sdk/protocol";
 
+import type { HostOwner } from "../activity/audience.js";
 import type { AppEnv } from "../app-env.js";
 import { boundedCauseText, failureText } from "../governance/safety-store.js";
 import type { RuntimeStatusSnapshot } from "../activity/runtime-status.js";
 import type { BackendBootFailure } from "../agent/backend.js";
 import type { SafetyRecordingStatus, SafetyRecovery } from "../governance/safety-store.js";
 import { requireJson } from "../middleware/origin.js";
-import { requireOwner } from "../middleware/require-owner.js";
+import { isHostOwnerRequest, requireHostOwner } from "../middleware/require-owner.js";
 import type { SubscriptionStatus } from "../agent/subscription.js";
 import type { MetricSnapshot } from "../observability/index.js";
 
@@ -68,10 +70,21 @@ interface StatusDeps {
   getSubscription?(): Promise<SubscriptionStatus>;
   /** Re-runs the boot's worker host probes and returns what they recorded (#1632). */
   checkWorkerHost?(): WorkerHostStatus | Promise<WorkerHostStatus>;
-  /** The brain-wide safety recorder: latched, since, reason, first cause (#3810). Owner only. */
+  /** The brain-wide safety recorder: latched, since, reason, first cause (#3810). Host's owner only. */
   getSafetyRecording?(): SafetyRecordingStatus;
-  /** Owner fallback for automatic safety-recording recovery (#3810). */
+  /** The host's owner's fallback for automatic safety-recording recovery (#3810). */
   recoverSafetyRecording?(actor: string): SafetyRecovery | Promise<SafetyRecovery>;
+  /**
+   * Whether a principal is the host's owner (#5945), who alone sees
+   * `safetyRecording` and runs its recovery: the host's owner rule
+   * (`googlePrincipalKind(…) === "owner"`,
+   * `packages/ui-server/src/google/authority.ts`), an owner login in every auth
+   * mode and the operator under `none` and `tailscale`. `createApp` passes its
+   * `googleOwner`. Without it the host has no owner, and neither reaches anyone.
+   */
+  hostOwner?: HostOwner;
+  /** Where a host's owner rule that cannot be read is logged, by class (#5945). */
+  log?: Logger;
   /**
    * The host's Google availability for the Google owner (#5124): its state, why
    * it is unavailable, and a definite revocation's cause. Undefined for anyone
@@ -101,15 +114,18 @@ export interface GoogleHostStatus {
 // cron job errors (raw stderr with filesystem paths), and whether a turn is
 // active — none of which should be readable unauthenticated.
 export function createStatusRoutes(deps: StatusDeps): Hono<AppEnv> {
+  // The recorder's recovery is the host's owner's, by the host's owner rule (#5945).
+  const ownerOnly = requireHostOwner(deps.hostOwner, deps.log);
   return new Hono<AppEnv>()
     .get("/status", async (c) => {
       const backendAvailability = deps.getBackendAvailability?.();
       const journalRecovery = deps.getJournalRecovery?.();
       const nativeRecovery = deps.getNativeRecovery?.();
       const subscription = deps.getSubscription ? await deps.getSubscription() : undefined;
-      // The cause names a turn and an error's text: the owner's, not every principal's.
+      // The cause names a turn and an error's text: the host's owner's, not every
+      // principal's. Whoever may recover the latch sees it (#5945).
       let safetyRecording: SafetyRecordingStatus | undefined;
-      if (deps.getSafetyRecording && c.get("principal")?.kind === "owner") {
+      if (deps.getSafetyRecording && isHostOwnerRequest(c, deps.hostOwner, deps.log)) {
         try {
           safetyRecording = deps.getSafetyRecording();
         } catch {
@@ -163,7 +179,7 @@ export function createStatusRoutes(deps: StatusDeps): Hono<AppEnv> {
       if (!deps.checkWorkerHost) return c.json({ error: "Not found" }, 404);
       return c.json(await deps.checkWorkerHost());
     })
-    .post("/status/safety-recording/recover", requireOwner(), requireJson(), async (c) => {
+    .post("/status/safety-recording/recover", ownerOnly, requireJson(), async (c) => {
       // Runs the same recovery the host runs by itself, with its preconditions:
       // it refuses, changing nothing, while any safety producer is open.
       if (!deps.recoverSafetyRecording) return c.json({ error: "Not found" }, 404);

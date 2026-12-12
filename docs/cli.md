@@ -519,7 +519,7 @@ page where you remove brain-kit's access by hand. Before it runs, it lists the
 account and those files on the controlling terminal and asks you to type
 `yes`. `--yes` skips the question for scripts; without a terminal and without
 `--yes` it refuses and changes nothing. Before it revokes, it records the
-disconnect in the home (`disconnect.json`, content-free), which it keeps:
+disconnect in the home (`disconnect.json`, which holds no token), which it keeps:
 until you connect again, `brain google status` reports `disconnected` and
 every read refuses without contacting Google, even if the token file could
 not be deleted. Connect removes it last, once the new token and connection
@@ -529,9 +529,21 @@ was written; when it was not, the disconnect is `partial`. With
 `BRAIN_GOOGLE_LEDGER` set, it then deletes the account's undo records that
 `brain google gmail modify` and `draft create` kept there, an unknown one
 included, and lists that store in its answer's `stores`; one it cannot empty
-makes the disconnect `partial`, and running it again finishes it. It takes
+makes the disconnect `partial`, and running it again with the same
+`BRAIN_GOOGLE_LEDGER` finishes it: a run without it, or with another ledger,
+leaves the purge unfinished and its answer's `pendingLedger` names the ledger
+to set. It takes
 those writes' lock first, so a write still running finishes before its record
 goes, and a write that takes the lock after it refuses.
+The record names the account whose undo records go, read before the token is
+removed: running disconnect again purges that account's records, never
+another's, even with no token left. Once its last store is empty, disconnect
+records that its purge finished. Until every disconnect recorded there has,
+`brain google connect` refuses `disconnect_unfinished` before it stores
+anything or opens Google's page, and says where to confirm the disconnect
+again; a record that cannot be read, or one kept before the purge was
+recorded, refuses the same way
+([the contract](integration-contract/cli.md#google-disconnect-completion-5775)).
 It cannot reach copies a model provider holds, backups, exports, notes and
 their git history, or output you saved from `brain google`. It exits `1`
 unless everything finished.
@@ -548,7 +560,9 @@ chat marked as holding Google data unless you keep it; a kept chat still holds
 its Google data ([the action](integration-contract/http.md#google-disconnect)).
 The server records its disconnect in its home the same way, so `brain google`
 run against the host's home refuses `disconnected` too, and the server stays
-disconnected across restarts until `brain google connect` completes.
+disconnected across restarts until `brain google connect` completes. While the
+server's purge has not finished, that connect refuses `disconnect_unfinished`:
+confirm the disconnect again on the server first.
 
 **Revocation.** When Google refuses to refresh the stored grant because access
 was revoked, including the refresh an expired or revoked token's HTTP 401 sets

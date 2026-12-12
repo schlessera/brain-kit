@@ -29,6 +29,11 @@ remains. Trusted future inputs have immutable trust-decision evidence rather
 than unresolved triggers. A human verdict accepts retained input; it never
 removes that input from context or proves it objectively safe.
 
+> **2026-12-12 — Superseded for one host's inputs.** The "range verdict"
+> wording below no longer forbids accepting one host's named inputs as a single
+> decision: [per-host-safety-review.md](per-host-safety-review.md). The rest of
+> the passage still binds.
+
 Every distinct signal is retained while already restricted. A, then B, then C
 from A's origin have independent identities. Resolving A and saving its origin
 rule leaves B and C unresolved; only future matching D can use that rule.

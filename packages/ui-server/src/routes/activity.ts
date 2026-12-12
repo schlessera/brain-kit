@@ -1,4 +1,6 @@
-import { requireOwner } from "../middleware/require-owner.js";
+import type { Logger } from "@opentelemetry/api-logs";
+
+import { requireHostOwner } from "../middleware/require-owner.js";
 import { sameAccount } from "../middleware/account-partition.js";
 import type { Principal } from "../db/principals.js";
 import {
@@ -52,7 +54,7 @@ import {
  * principal's) for the host's owner only (`deps.hostOwner`). A run of another
  * account is answered as one that never existed. Host-wide aggregates the rows
  * cannot be filtered out of (the stored digest, runtime stats, the
- * notification inbox) answer the host's owner only.
+ * notification inbox, the turn timing summary) answer the host's owner only.
  *
  * Resolution rules (origin R26): a run id that ever existed resolves — to
  * the full span tree while detail is retained, to its rollup ("detail
@@ -91,8 +93,11 @@ export function createActivityRoutes(deps: {
    * `packages/ui-server/src/google/authority.ts`): an owner login in every auth
    * mode and the operator under `none` and `tailscale`, never a proxy user, a
    * delegated agent or a system principal. `createApp` passes its `googleOwner`.
+   * The turn timing summary answers the host's owner only too (#5945).
    */
   hostOwner: HostOwner;
+  /** Where a host's owner rule the turn timing summary cannot read is logged, by class (#5945). */
+  log?: Logger;
 }): Hono<AppEnv> {
   const { db, store, notifier, actionNotices, hostOwner } = deps;
   const writes = deps.settingsWrites ?? createSettingsWrites(db);
@@ -189,7 +194,8 @@ export function createActivityRoutes(deps: {
         return c.json({ error: err instanceof Error ? err.message : "Failed to acknowledge" }, 500);
       }
     })
-    .get("/activity/turn-timings/summary", requireOwner(), (c) => {
+    .get("/activity/turn-timings/summary", requireHostOwner(hostOwner, deps.log), (c) => {
+      // A host-wide aggregate like the stats: the host's owner's, by the same rule (#5945).
       const limit = Number(c.req.query("limit") ?? 100),
         since = Number(c.req.query("since") ?? 0);
       const before = Number(c.req.query("before") ?? Number.MAX_SAFE_INTEGER);

@@ -310,6 +310,23 @@ test("a live write schema the codec cannot meet makes only that tool unavailable
   }
 });
 
+test("Google's live write schemas, which define their attachment type under $defs, are usable (#5961)", () => {
+  const catalog = readCatalog("gmail", freshTools());
+  for (const tool of ["create_draft", "update_draft", "send_message"] as const)
+    expect(catalog.has(tool), `LIVE_DEFS_SCHEMA_ACCEPTED ${tool}`).toBe(true);
+  // A definition may shape only a field brain-kit never sends: a reference on a sent field stays refused.
+  for (const field of ["to", "body"] as const) {
+    const tools = freshTools();
+    const send = tools.find((tool) => tool.name === "send_message")!;
+    // Typed as we send it, so only the reference itself can refuse it.
+    const ref = { type: "string", $ref: "#/$defs/Attachment" };
+    send.inputSchema.properties![field] = field === "to" ? { type: "array", items: ref } : ref;
+    const refused = readCatalog("gmail", tools);
+    expect(refused.has("send_message"), `REF_ON_SENT_FIELD_REFUSED ${field}`).toBe(false);
+    expect(refused.has("create_draft"), `REF_ON_SENT_FIELD_KEEPS_OTHERS ${field}`).toBe(true);
+  }
+});
+
 // ------------------------------------------------------------------ the client's write
 
 test("a write's final admission runs once, after the token, before the request; a refusal sends nothing", async () => {
