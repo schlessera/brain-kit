@@ -780,7 +780,19 @@ describe("a restricted chat: Gmail allowances", () => {
     expect(c.list()).toBeNull();
     await last(ALLOWANCES_PATH).answer({ allowances: [] });
     expect(c.list()).toBeNull();
-    expect(c.view.container.querySelector("[data-policy-effects]")).not.toBeNull();
+    expect(c.view.container.querySelector("[data-policy-limits]")).not.toBeNull();
+    expect(
+      c.view.container.querySelector("[data-policy-tip]")!.textContent,
+      "no Gmail line without an allowance",
+    ).not.toContain("Gmail");
+  });
+
+  test("#5983: the band's What's limited names the chat's Gmail allowances in a line", async () => {
+    const c = chat();
+    await last(ALLOWANCES_PATH).answer({ allowances: ALLOWANCES });
+    expect(
+      [...c.view.container.querySelectorAll("[data-policy-tip] li")].map((l) => l.textContent),
+    ).toContain("Gmail: 2 allowances you gave this chat still apply");
   });
 
   test("GOOGLE_CHAT_GROUPING: one row per granting card, with what is left of the backend's budget and when it ends", async () => {
@@ -909,8 +921,8 @@ describe("a restricted chat: Gmail allowances", () => {
       await last(REVOKE_ALLOWANCE_PATH).answer({ error: "no" }, status);
       const drawn = () => c.list()?.getAttribute("data-google-allowances") ?? null;
       expect(
-        c.view.container.querySelector("[data-policy-effects]"),
-        "the panel's While restricted section is still drawn",
+        c.view.container.querySelector("[data-policy-limits]"),
+        "the panel's What's limited is still drawn",
       ).not.toBeNull();
       expect(drawn(), `a revoke answered ${status}`).toBe(state);
       await earlier.answer({ allowances: ALLOWANCES });

@@ -308,18 +308,31 @@ async function mountComposer(
   });
   await document.fonts.ready;
   // The chat's profile and limits live in the chat policy panel (D59 P5),
-  // opened from its disc; the model picker keeps model and effort.
+  // opened from its disc and then its "Governed · Limits" link (#5983); the
+  // model picker keeps model and effort.
   const trigger = () =>
     host!.querySelector<HTMLElement>('button[aria-controls="chat-policy-panel"]')!;
+  const openLimits = async () => {
+    const link = () =>
+      [...host!.querySelectorAll<HTMLElement>("[data-policy-spend] button")].find((el) =>
+        el.textContent?.endsWith("· Limits"),
+      ) ?? null;
+    await expect.poll(link).not.toBeNull();
+    link()!.focus();
+    await userEvent.keyboard("{Enter}");
+    await expect.poll(() => profile("governed")).not.toBeNull();
+  };
   await expect.poll(trigger).not.toBeNull();
   trigger().focus();
   await userEvent.keyboard("{Enter}");
+  await openLimits();
   await expect.poll(() => profile("governed")?.disabled).toBe(false);
   return {
     socket,
     calls,
     facts,
     trigger,
+    openLimits,
     finishSave(value: SessionWorkerProfile) {
       saveResponse!(Response.json(value));
     },
@@ -419,6 +432,7 @@ test("mounted first send carries only its confirmed draft identity and waits for
   expect(f.socket.chats()).toEqual([]);
   f.trigger().focus();
   await userEvent.keyboard("{Enter}");
+  await f.openLimits();
   await expect.poll(() => profile("strict")).not.toBeNull();
   f.finishSave(profileFacts("strict", { draftPreferenceStored: true }));
   await expect.poll(() => profile("strict")!.checked).toBe(true);
@@ -531,6 +545,7 @@ test("mounted voice uses policy read-only while dictation remains interactive", 
   );
   f.trigger().focus();
   await userEvent.keyboard("{Enter}");
+  await f.openLimits();
   await expect.poll(() => host!.textContent).toContain("Voice uses this brain's policy");
   await expect.poll(() => profile("governed")!.disabled).toBe(true);
   expect(
@@ -545,6 +560,7 @@ test("mounted voice uses policy read-only while dictation remains interactive", 
   f.facts.set("ithaca-chat", profileFacts());
   f.trigger().focus();
   await userEvent.keyboard("{Enter}");
+  await f.openLimits();
   await expect.poll(() => profile("governed")!.disabled).toBe(false);
   flushSync(() => ui!.stores.voice.setState({ mode: "dictate" }));
   expect(profile("governed"), "SESSION_PROFILE_DICTATION_GROUP_REMAINS_PRESENT").not.toBeNull();
@@ -557,6 +573,7 @@ test("mounted policy lock and offline reasons stay readable with honest unknown 
   f.facts.set("ithaca-chat", profileFacts("governed", { policyProfile: "strict" }));
   f.trigger().focus();
   await userEvent.keyboard("{Enter}");
+  await f.openLimits();
   await expect.poll(() => profile("strict")!.disabled).toBe(true);
   expect(profile("strict")!.checked).toBe(true);
   expect(host!.textContent).toContain("Set by this brain's policy");

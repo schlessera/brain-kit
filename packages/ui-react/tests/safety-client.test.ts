@@ -19,7 +19,11 @@ const hello = {
 };
 const page: SafetyPage = {
   version: 1,
-  identity: { sessionId: "ithaca", historyOwnerId: "odysseus", historyGeneration: "1" },
+  identity: {
+    sessionId: "ithaca",
+    historyOwnerId: "odysseus",
+    historyGeneration: "1",
+  },
   snapshotId: "voyage_snapshot",
   cursor: null,
   highWater: "0",
@@ -28,19 +32,30 @@ const page: SafetyPage = {
   snapshotComplete: true,
   detailPruned: false,
   projection: {
-    session: { sessionId: "ithaca", historyOwnerId: "odysseus", historyGeneration: "1" },
+    session: {
+      sessionId: "ithaca",
+      historyOwnerId: "odysseus",
+      historyGeneration: "1",
+    },
     evidenceRevision: "0",
     unresolvedCount: 0,
     earliestUnresolvedId: null,
     pendingCount: 0,
     restriction: "restricted",
     reasons: ["coverage_unknown"],
-    coverage: { detectorVersion: 1, state: "incomplete", epochs: [], exclusions: [] },
+    coverage: {
+      detectorVersion: 1,
+      state: "incomplete",
+      epochs: [],
+      exclusions: [],
+    },
   },
 };
 
 function supportedClient(activeSessionId: string) {
-  const chat = createStore<{ activeSessionId: string | null }>(() => ({ activeSessionId }));
+  const chat = createStore<{ activeSessionId: string | null }>(() => ({
+    activeSessionId,
+  }));
   const safety = createSafetyStore(),
     sent: ClientMessage[] = [];
   const root = { stores: { chat, safety } } as unknown as BrainUiServices;
@@ -61,7 +76,9 @@ function supportedClient(activeSessionId: string) {
 
 test("an old host receives no safety read or unsubscribe frames and remains explicitly unavailable", () => {
   for (const id of [null, "ithaca"]) {
-    const chat = createStore<{ activeSessionId: string | null }>(() => ({ activeSessionId: id })),
+    const chat = createStore<{ activeSessionId: string | null }>(() => ({
+        activeSessionId: id,
+      })),
       safety = createSafetyStore(),
       sent: ClientMessage[] = [];
     const root = { stores: { chat, safety } } as unknown as BrainUiServices;
@@ -70,7 +87,11 @@ test("an old host receives no safety read or unsubscribe frames and remains expl
       return true;
     });
     try {
-      client.frame({ type: "server_hello", protocolRev: 2, capabilities: { multiSession: true } });
+      client.frame({
+        type: "server_hello",
+        protocolRev: 2,
+        capabilities: { multiSession: true },
+      });
       expect(safety.getState().status, "OLD_HOST_SAFETY_UNAVAILABLE").toBe("unavailable");
       expect(safety.getState().normal).toBe(false);
       expect(sent, "OLD_HOST_RECEIVES_NO_UNKNOWN_SAFETY_FRAME").toEqual([]);
@@ -148,7 +169,9 @@ test("disconnect retains only read-only facts; stale frames and a different owne
   const { safetyHistoryFixture } =
     await import("../../ui-server/tests/helpers/safety-history-fixture");
   const f = await safetyHistoryFixture(true, true),
-    chat = createStore<{ activeSessionId: string | null }>(() => ({ activeSessionId: "ithaca" })),
+    chat = createStore<{ activeSessionId: string | null }>(() => ({
+      activeSessionId: "ithaca",
+    })),
     safety = createSafetyStore(),
     sent: ClientMessage[] = [];
   const root = { stores: { chat, safety } } as unknown as BrainUiServices,
@@ -293,7 +316,10 @@ test("valid sessions keep paging, subscription and gap recovery on the published
     checkWire();
 
     client.frame({ type: "safety_unavailable", version: 1, reason: "gap" });
-    expect(sent.at(-1)).toMatchObject({ type: "safety_read", target: { sessionId: "ithaca" } });
+    expect(sent.at(-1)).toMatchObject({
+      type: "safety_read",
+      target: { sessionId: "ithaca" },
+    });
     expect(safety.getState().status).toBe("loading");
     chat.setState({ activeSessionId: "dialogue:odysseus" });
     chat.setState({ activeSessionId: "7f9e2c1a-0000-4000-8000-000000000001" });
@@ -315,7 +341,11 @@ for (const reason of ["gap", "expired", "generation_changed", "capacity"] as con
       client.frame(hello);
       const initial = sent.find((message) => message.type === "safety_read");
       if (initial?.type !== "safety_read") throw new Error("Missing initial read");
-      client.frame({ type: "safety_history", requestId: initial.requestId, page });
+      client.frame({
+        type: "safety_history",
+        requestId: initial.requestId,
+        page,
+      });
       expect(safety.getState().status).toBe("ready");
       const before = sent.length;
       client.frame({ type: "safety_unavailable", version: 1, reason });
@@ -324,8 +354,15 @@ for (const reason of ["gap", "expired", "generation_changed", "capacity"] as con
       if (fresh?.type !== "safety_read") throw new Error("Missing recovery read");
       expect(fresh.requestId).not.toBe(initial.requestId);
       expect(fresh).not.toHaveProperty("cursor");
-      expect(safety.getState()).toMatchObject({ status: "loading", normal: false });
-      client.frame({ type: "safety_history", requestId: initial.requestId, page });
+      expect(safety.getState()).toMatchObject({
+        status: "loading",
+        normal: false,
+      });
+      client.frame({
+        type: "safety_history",
+        requestId: initial.requestId,
+        page,
+      });
       expect(safety.getState().status, "STALE_PAGE_CANNOT_COMPLETE_RECOVERY").toBe("loading");
       const recordsFor = (id: string, sequence: string): SafetyRecord[] => [
         {
@@ -402,7 +439,11 @@ for (const reason of ["gap", "expired", "generation_changed", "capacity"] as con
       client.frame({
         type: "safety_history",
         requestId: fresh.requestId,
-        page: { ...normalPage, records: lastRecords, cursor: "recovery_page_2" },
+        page: {
+          ...normalPage,
+          records: lastRecords,
+          cursor: "recovery_page_2",
+        },
       });
       expect(safety.getState().status).toBe("ready");
       expect(safety.getState().normal).toBe(true);
@@ -438,7 +479,11 @@ for (const reason of ["capacity", "unauthorized", "unavailable"] as const) {
         reason,
       });
       expect(sent.length, "READ_REFUSAL_DOES_NOT_RETRY_IN_A_LOOP").toBe(before);
-      expect(safety.getState()).toMatchObject({ status: "unavailable", reason, normal: false });
+      expect(safety.getState()).toMatchObject({
+        status: "unavailable",
+        reason,
+        normal: false,
+      });
     } finally {
       client.dispose();
     }
@@ -477,7 +522,11 @@ test("consecutive capacity refusals stop after one recovery snapshot until expli
       reason: "capacity",
       normal: false,
     });
-    client.frame({ type: "safety_unavailable", version: 1, reason: "capacity" });
+    client.frame({
+      type: "safety_unavailable",
+      version: 1,
+      reason: "capacity",
+    });
     expect(sent.length).toBe(before);
     client.refresh();
     expect(sent.filter((message) => message.type === "safety_read")).toHaveLength(3);
@@ -495,10 +544,18 @@ test("only a valid advancing subscription update rearms capacity recovery", () =
       const complete = () => {
         const read = sent.findLast((message) => message.type === "safety_read");
         if (read?.type !== "safety_read") throw new Error("Missing read");
-        client.frame({ type: "safety_history", requestId: read.requestId, page });
+        client.frame({
+          type: "safety_history",
+          requestId: read.requestId,
+          page,
+        });
       };
       complete();
-      client.frame({ type: "safety_unavailable", version: 1, reason: "capacity" });
+      client.frame({
+        type: "safety_unavailable",
+        version: 1,
+        reason: "capacity",
+      });
       complete();
       const revision = advances ? "1" : "0";
       client.frame({
@@ -513,7 +570,11 @@ test("only a valid advancing subscription update rearms capacity recovery", () =
         },
       });
       const before = sent.length;
-      client.frame({ type: "safety_unavailable", version: 1, reason: "capacity" });
+      client.frame({
+        type: "safety_unavailable",
+        version: 1,
+        reason: "capacity",
+      });
       expect(
         sent.length > before,
         "ONLY_ADVANCING_CONTIGUOUS_UPDATE_REARMS_CAPACITY_RECOVERY",
@@ -532,7 +593,11 @@ for (const reason of ["capacity", "gap", "expired", "generation_changed"] as con
       client.frame(hello);
       const initial = sent.findLast((message) => message.type === "safety_read");
       if (initial?.type !== "safety_read") throw new Error("Missing read");
-      client.frame({ type: "safety_history", requestId: initial.requestId, page });
+      client.frame({
+        type: "safety_history",
+        requestId: initial.requestId,
+        page,
+      });
       client.frame({
         type: "safety_unavailable",
         version: 1,
@@ -551,7 +616,11 @@ for (const reason of ["capacity", "gap", "expired", "generation_changed"] as con
       client.frame({
         type: "safety_history",
         requestId: recovery.requestId,
-        page: { ...page, nextCursor: "recovery_page_2", snapshotComplete: false },
+        page: {
+          ...page,
+          nextCursor: "recovery_page_2",
+          snapshotComplete: false,
+        },
       });
       const paging = sent.length;
       client.frame({ type: "safety_unavailable", version: 1, reason });
@@ -578,7 +647,11 @@ test("a correlated capacity refusal terminates the active recovery page", () => 
     client.frame(hello);
     const initial = sent.findLast((message) => message.type === "safety_read");
     if (initial?.type !== "safety_read") throw new Error("Missing read");
-    client.frame({ type: "safety_history", requestId: initial.requestId, page });
+    client.frame({
+      type: "safety_history",
+      requestId: initial.requestId,
+      page,
+    });
     client.frame({
       type: "safety_unavailable",
       version: 1,
@@ -618,7 +691,10 @@ test("review F2: future rules require the additive boolean offer and live review
       try {
         f.client.frame({
           ...hello,
-          capabilities: { sessionSafetyHistory: true, sessionSafetyFutureRules: offered },
+          capabilities: {
+            sessionSafetyHistory: true,
+            sessionSafetyFutureRules: offered,
+          },
           safetyCapabilities: {
             ...SAFETY_READ_CAPABILITIES,
             review,
@@ -683,7 +759,10 @@ test("switching chats offline clears the former chat's safety evidence", () => {
       records: {},
     });
     client.frame(hello);
-    expect(sent.at(-1)).toMatchObject({ type: "safety_read", target: { sessionId: "pylos" } });
+    expect(sent.at(-1)).toMatchObject({
+      type: "safety_read",
+      target: { sessionId: "pylos" },
+    });
   } finally {
     client.dispose();
   }
@@ -705,6 +784,27 @@ test("#5980: the host scope is offered only with its own hello flag beside the f
         });
         expect(f.safety.getState().capabilities?.hostRules, "HOST_SCOPE_NEEDS_ITS_OFFER").toBe(
           future && host === true,
+        );
+      } finally {
+        f.client.dispose();
+      }
+    }
+});
+
+test("#5983: the per-host accept is offered only to a reviewer whose hello carries the offer", () => {
+  const offer = { version: 1 as const, maxInputs: 100 };
+  for (const review of [false, true])
+    for (const sent of [undefined, offer]) {
+      const f = supportedClient("ithaca");
+      try {
+        f.client.frame({
+          ...hello,
+          capabilities: { sessionSafetyHistory: true },
+          safetyCapabilities: { ...SAFETY_READ_CAPABILITIES, review },
+          ...(sent ? { safetyHostReview: sent } : {}),
+        });
+        expect(f.safety.getState().capabilities?.hostReview, "HOST_REVIEW_NEEDS_ITS_OFFER").toEqual(
+          review && sent ? offer : null,
         );
       } finally {
         f.client.dispose();

@@ -90,8 +90,17 @@ export function createSafetyClient(
           msg.safetyCapabilities?.review === true;
         // A host without the offer never receives the host scope from this client.
         const hostRules = future && msg.capabilities?.sessionSafetyHostRules === true;
+        // A client without the offer reviews one input at a time (#5979).
+        const hostReview =
+          msg.safetyCapabilities?.review === true ? (msg.safetyHostReview ?? null) : null;
         const capabilities = msg.safetyCapabilities
-          ? { ...msg.safetyCapabilities, originRules: future, recipientRules: future, hostRules }
+          ? {
+              ...msg.safetyCapabilities,
+              originRules: future,
+              recipientRules: future,
+              hostRules,
+              hostReview,
+            }
           : null;
         requestId = null;
         store

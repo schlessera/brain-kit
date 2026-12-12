@@ -1,9 +1,10 @@
 /// <reference types="@vitest/browser-playwright" />
 /**
- * Reviewing a chat's inputs from the chat policy panel (D59), in real
- * Chromium against the real owner HTTP and WS stack. The disc opens the
- * panel; a step's mark opens it at that step's inputs; every Accept is one
- * explicit verdict through the reviewer, and nothing is accepted in bulk.
+ * Reviewing a chat's inputs from the chat policy panel (D59, on the kit's
+ * overview and inner views since #5983), in real Chromium against the real
+ * owner HTTP and WS stack. The disc opens the panel; a step's mark opens it at
+ * that step's rows; a row opens its detail, and every Accept there is one
+ * explicit decision through the reviewer.
  */
 import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest";
 import { watchdogMs } from "../../../../scripts/test-deadlines.js";
@@ -19,6 +20,7 @@ import {
   ChatPolicyProvider,
   useChatPolicyController,
 } from "../../src/components/chat/chat-policy.js";
+import { inputHost } from "../../src/components/chat/chat-policy-groups.js";
 import { createSafetyClient } from "../../src/lib/safety-client.js";
 import { ToolCallTimeline } from "../../src/components/chat/tool-call-timeline.js";
 import { turnToolIndexBuilds } from "../../src/components/chat/turn-tool-index.js";
@@ -247,21 +249,60 @@ const message = defaultMessage;
 const discIn = (root: ParentNode = host!) =>
   root.querySelector<HTMLButtonElement>('button[aria-controls="chat-policy-panel"]')!;
 const panel = () => document.querySelector<HTMLElement>("[data-policy-panel]");
-const rows = () => [...(panel()?.querySelectorAll<HTMLElement>("[data-safety-trigger]") ?? [])];
-const rowWith = (text: string) => rows().find((e) => e.textContent?.includes(text))!;
-/** The accepted history mounts its rows only while open; open it as the owner does. */
-function history() {
-  const d = panel()?.querySelector<HTMLDetailsElement>("[data-policy-accepted]") ?? null;
-  if (d && !d.open)
-    flushSync(() => {
-      d.open = true;
-      d.dispatchEvent(new Event("toggle"));
-    });
-  return d;
+/** The overview's rows (#5983): one per host, one for every other input. */
+const rows = () =>
+  [...(panel()?.querySelectorAll<HTMLElement>("[data-policy-row]") ?? [])].filter(
+    (r) => r.dataset.policyRow !== "placeholder",
+  );
+const labelOf = (r: HTMLElement) => r.querySelector("[data-policy-row-label]")?.textContent ?? "";
+const rowNamed = (label: string) => rows().find((r) => labelOf(r) === label) ?? null;
+const rowButton = (label: string) =>
+  rowNamed(label)?.querySelector<HTMLButtonElement>("button.bk-policy-row-main") ?? null;
+const reviewRows = () => rows().filter((r) => r.dataset.policyRow === "review");
+const detail = () => panel()?.querySelector<HTMLElement>("[data-policy-detail]") ?? null;
+const detailLabel = () =>
+  detail()?.querySelector("[data-policy-detail-label]")?.textContent ?? null;
+const action = (text: string) =>
+  [
+    ...(detail()?.querySelectorAll<HTMLElement>("[data-policy-detail-actions] [role=button]") ??
+      []),
+  ].find((b) => b.textContent === text) ?? null;
+const enabled = (b: HTMLElement | null) => !!b && b.getAttribute("aria-disabled") !== "true";
+const SOURCE_LABELS: Record<string, string> = {
+  web_fetch: "Web fetch",
+  egress_connection: "Network input",
+  workspace_read: "Workspace read",
+  mcp_document: "External tool input",
+  staged_share: "Shared input",
+  chat_attachment: "Chat attachment",
+};
+/** The row an input is drawn in: its host, or its source. */
+function labelFor(id: string, root: BrainUiRoot = ui!) {
+  const r = root.stores.safety.getState().records[id];
+  if (r?.kind !== "occurrence") throw new Error(`Missing input ${id}`);
+  const evidence = { occurrence: r, exposure: r.exposure, decision: null };
+  return (
+    inputHost(evidence) ??
+    (r.detector === "tool_search_output" ? "Local search result" : SOURCE_LABELS[r.source]!)
+  );
 }
-const rowById = (id: string) =>
-  panel()?.querySelector<HTMLElement>(`[data-safety-trigger="${id}"]`) ??
-  (history(), panel()?.querySelector<HTMLElement>(`[data-safety-trigger="${id}"]`) ?? null);
+async function back() {
+  const button = panel()?.querySelector<HTMLElement>("[data-policy-back]");
+  if (!button) return;
+  await userEvent.click(button);
+  await expect.poll(detail).toBeNull();
+}
+/** Opens a row's detail, from the overview or from another row's detail. */
+async function openRow(label: string) {
+  if (detail() && detailLabel() === label) return detail()!;
+  await back();
+  await expect
+    .poll(() => rowButton(label), { message: `ROW_HAS_A_WAY_IN ${label}` })
+    .not.toBeNull();
+  await userEvent.click(rowButton(label)!);
+  await expect.poll(detailLabel).toBe(label);
+  return detail()!;
+}
 const marks = (root: ParentNode = host!) =>
   [...root.querySelectorAll<HTMLButtonElement>("[data-safety-indicator] > button")].filter(
     (b) => b.getClientRects().length > 0,
@@ -280,17 +321,16 @@ async function closePanel() {
   await userEvent.keyboard("{Escape}");
   await expect.poll(() => panel()).toBeNull();
 }
-/** Accept one input with the in-place confirmation, as the owner does, and
- * wait for that verdict's own fresh read. A live update can lower the count
- * before the commit response asks for the read, and a confirmation opened
- * while a read runs closes. The reviewer also cancels, sending nothing, when
- * the evidence changes under a review in flight; as the owner would, the
- * helper then refreshes and accepts once more, and says so if it fails. */
-async function accept(row: HTMLElement, root: BrainUiRoot = ui!) {
-  const id = row.dataset.safetyTrigger!;
+/** Accept one row's input from its detail, as the owner does, and wait for
+ * that verdict's own fresh read. A live update can lower the count before the
+ * commit response asks for the read. The reviewer also cancels, sending
+ * nothing, when the evidence changes under a review in flight; as the owner
+ * would, the helper then refreshes and accepts once more, and says so if it
+ * fails. */
+async function accept(label: string, root: BrainUiRoot = ui!) {
   const state = () =>
     JSON.stringify({
-      row: rowById(id)?.textContent,
+      detail: detail()?.textContent,
       status: root.stores.safety.getState().status,
       reason: root.stores.safety.getState().reason,
       tick: root.stores.safety.getState().refreshTick,
@@ -299,20 +339,21 @@ async function accept(row: HTMLElement, root: BrainUiRoot = ui!) {
   for (let attempt = 0; ; attempt++) {
     const tick = root.stores.safety.getState().refreshTick;
     await expect
-      .poll(
-        () =>
-          root.stores.safety.getState().status === "ready" &&
-          !!rowById(id)?.querySelector("[data-accept]"),
-        { timeout: watchdogMs(5000), message: `ACCEPT_AVAILABLE ${state()}` },
-      )
+      .poll(() => root.stores.safety.getState().status, { timeout: watchdogMs(5000) })
+      .toBe("ready");
+    await openRow(label);
+    await expect
+      .poll(() => enabled(action("Accept")), {
+        timeout: watchdogMs(5000),
+        message: `ACCEPT_AVAILABLE ${state()}`,
+      })
       .toBe(true);
-    await userEvent.click(rowById(id)!.querySelector<HTMLElement>("[data-accept]")!);
-    await userEvent.click(page.getByRole("button", { name: "Accept this input", exact: true }));
+    await userEvent.click(action("Accept")!);
     const settled = () =>
       root.stores.safety.getState().refreshTick > tick &&
       root.stores.safety.getState().status === "ready"
         ? "read"
-        : /No decision was sent/.test(rowById(id)?.textContent ?? "")
+        : /No decision was sent/.test(detail()?.textContent ?? "")
           ? "cancelled"
           : "";
     await expect
@@ -323,12 +364,8 @@ async function accept(row: HTMLElement, root: BrainUiRoot = ui!) {
       .not.toBe("");
     if (settled() === "read") return;
     if (attempt > 0) throw new Error(`ACCEPT_CANCELLED_TWICE ${state()}`);
-    // The row's own Refresh clears its result and reads the evidence again.
-    await userEvent.click(
-      [...rowById(id)!.querySelectorAll<HTMLElement>("button,[role=button]")].find((b) =>
-        b.textContent?.includes("Refresh safety evidence"),
-      )!,
-    );
+    // The detail's own Refresh clears its result and reads the evidence again.
+    await userEvent.click(action("Refresh")!);
   }
 }
 
@@ -356,14 +393,7 @@ for (const width of [320, 1280])
           panel()!.querySelector("[data-chat-policy-live]"),
           "LIVE_REGION_MOVES_INTO_THE_MODAL_SHEET",
         ).not.toBeNull();
-      expect(rows(), "PANEL_LISTS_EVERY_UNRESOLVED_INPUT").toHaveLength(3);
-      expect(rowWith("Network input").textContent, "INPUT_WITH_NO_STEP_IS_LISTED").toContain(
-        "could not identify which tool opened it",
-      );
-      expect(rowWith("Workspace read").textContent, "REVIEW_NAMES_LINKED_SEARCH").toContain(
-        "Local search (Grep)",
-      );
-      expect(panel()!.textContent).toContain("The host did not record a verified origin");
+      expect(reviewRows(), "PANEL_LISTS_EVERY_UNRESOLVED_INPUT").toHaveLength(3);
       if (width >= 480) {
         const popoverLayer = getComputedStyle(document.documentElement)
           .getPropertyValue("--bk-z-popover")
@@ -372,40 +402,43 @@ for (const width of [320, 1280])
           popoverLayer,
         );
       }
-      const order = rows().map((r) => r.dataset.safetyTrigger);
-      const first = rows()[0]!;
-      await userEvent.click(first.querySelector<HTMLElement>("[data-accept]")!);
-      expect(first.textContent, "CONFIRMATION_IN_PLACE").toContain(
-        "Its content stays in the model's context. This gives no permission to send data.",
-      );
+      expect(
+        (await openRow("Network input")).textContent,
+        "INPUT_WITH_NO_STEP_IS_LISTED",
+      ).toContain("could not identify which tool opened it");
+      const search = (await openRow("Workspace read")).textContent;
+      expect(search, "REVIEW_NAMES_LINKED_SEARCH").toContain("Local search (Grep)");
+      expect(search).toContain("The host did not record a verified origin");
+      expect(
+        panel()!.querySelectorAll("[data-chat-policy-live]"),
+        "ONE_LIVE_REGION_IN_A_DETAIL",
+      ).toHaveLength(width < 480 ? 1 : 0);
+      await back();
+      const order = rows().map(labelOf);
+      await openRow(order[0]!);
+      expect((await patch()).prepares, "OPENING_A_DETAIL_SENDS_NOTHING").toBe(0);
       expect(panel()!.textContent).not.toMatch(
         /Mark as safe|Marked safe|trust this origin|future repositories|Verified safe/i,
       );
-      await userEvent.click(page.getByRole("button", { name: "Accept this input", exact: true }));
+      await userEvent.click(action("Accept")!);
       await expect
         .poll(() => ui!.stores.safety.getState().projection?.unresolvedCount, { timeout: 5000 })
         .toBe(2);
       const state = await patch();
       expect(state.commits, "ONE_EXPLICIT_VERDICT").toBe(1);
       expect(state.decisions).toHaveLength(1);
+      await expect.poll(() => reviewRows().length, { timeout: 5000 }).toBe(2);
       await expect
-        .poll(() => rows().filter((r) => r.querySelector("[data-accept]")).length, {
-          timeout: 5000,
-        })
-        .toBe(2);
-      await expect
-        .poll(
-          () =>
-            document.activeElement
-              ?.closest("[data-safety-trigger]")
-              ?.getAttribute("data-safety-trigger"),
-          { message: "FOCUS_MOVES_TO_NEXT_ROW" },
-        )
-        .toBe(order[1]);
+        .poll(() => document.activeElement, { message: "FOCUS_MOVES_TO_NEXT_ROW" })
+        .toBe(rowButton(order[1]!));
       expect(
-        panel()!.querySelector("[data-policy-accepted] summary")?.textContent,
-        "ACCEPTED_LINE",
-      ).toBe("1 accepted · 1 by you");
+        rowNamed(order[0]!)!.querySelector("[data-policy-row-meta]")!.textContent,
+        "THE_ACCEPTED_ROW_SAYS_SO",
+      ).toContain("accepted by you");
+      expect(
+        panel()!.querySelector('[data-filter="cleared"]')!.getAttribute("aria-label"),
+        "ACCEPTED_COUNT",
+      ).toBe("1 cleared");
       expect(disc.getAttribute("aria-label")).toBe("Chat policy: 2 inputs to review");
       await page.screenshot({
         element: panel()!,
@@ -436,27 +469,33 @@ test("a step mark opens the panel at its inputs; a resolved step opens at its ac
     "2 inputs to review · Opens chat policy",
   );
   const ids = mark.parentElement!.dataset.occurrences!.split(" ");
+  const labels = ids.map((id) => labelFor(id));
   // Opened from the disc first: a mark pressed while the panel is open still moves focus to its input.
   await openPanel();
   await expect.poll(() => document.activeElement?.hasAttribute("data-policy-heading")).toBe(true);
   mark.focus();
   await userEvent.keyboard("{Enter}");
-  const firstTarget = rows().find((r) => ids.includes(r.dataset.safetyTrigger!))!;
+  const highlighted = () =>
+    rows()
+      .filter((r) => r.hasAttribute("data-highlighted"))
+      .map(labelOf);
+  await expect.poll(highlighted, { message: "MARK_HIGHLIGHTS_ITS_ROWS" }).toEqual(
+    rows()
+      .map(labelOf)
+      .filter((l) => labels.includes(l)),
+  );
   await expect
-    .poll(() => document.activeElement?.closest("[data-safety-trigger]"), {
-      message: "MARK_FOCUSES_ITS_FIRST_UNRESOLVED_ROW",
-    })
-    .toBe(firstTarget);
-  expect(firstTarget.dataset.highlighted).toBe("true");
+    .poll(() => document.activeElement, { message: "MARK_FOCUSES_ITS_FIRST_ROW" })
+    .toBe(rowButton(highlighted()[0]!));
   expect(document.querySelector("[data-safety-details]"), "NO_PER_STEP_DIALOG").toBeNull();
-  for (const [index, id] of ids.entries()) {
-    await accept(rowById(id)!);
+  for (const [index, label] of labels.entries()) {
+    await accept(label);
     await expect
       .poll(
         () =>
           ui!.stores.safety.getState().status === "ready" &&
           ui!.stores.safety.getState().projection?.unresolvedCount === 2 - index &&
-          rowById(id)?.closest("[data-policy-accepted]") != null,
+          rowNamed(label)?.dataset.policyRow === "cleared",
         { timeout: 5000 },
       )
       .toBe(true);
@@ -469,18 +508,19 @@ test("a step mark opens the panel at its inputs; a resolved step opens at its ac
   await closePanel();
   await userEvent.click(markForToolResolved()!);
   await expect.poll(() => panel()).not.toBeNull();
-  const accepted = panel()!.querySelector<HTMLDetailsElement>("[data-policy-accepted]")!;
-  expect(accepted.open, "RESOLVED_STEP_OPENS_ACCEPTED").toBe(true);
   await expect
     .poll(
       () =>
-        ids.includes(
-          document.activeElement
-            ?.closest("[data-safety-trigger]")
-            ?.getAttribute("data-safety-trigger") ?? "",
-        ),
-      { message: "RESOLVED_STEP_FOCUSES_ITS_ACCEPTED_ROW" },
+        rows()
+          .filter((r) => r.hasAttribute("data-highlighted"))
+          .map((r) => r.dataset.policyRow),
+      { message: "RESOLVED_STEP_OPENS_AT_ITS_ACCEPTED_ROWS" },
     )
+    .toEqual(["cleared", "cleared"]);
+  await expect
+    .poll(() => labels.includes(labelOf(document.activeElement!.closest("li")!)), {
+      message: "RESOLVED_STEP_FOCUSES_ITS_ACCEPTED_ROW",
+    })
     .toBe(true);
   function markForToolResolved() {
     return marks().find((b) => b.parentElement?.dataset.occurrences === ids.join(" "));
@@ -512,14 +552,17 @@ const reused: ChatMessage = {
 function transcriptCounts() {
   return marks().map(reviewCount);
 }
-/** The rows a mark opens the panel at. */
+/** The details a mark opens the panel at: its one row's detail, or each highlighted row's. */
 async function details(button: HTMLButtonElement) {
-  const ids = button.parentElement!.dataset.occurrences!.split(" ");
   await userEvent.click(button);
   await expect.poll(() => panel()).not.toBeNull();
-  const sections = rows()
-    .filter((r) => ids.includes(r.dataset.safetyTrigger!))
-    .map((e) => e.textContent ?? "");
+  const sections: string[] = [];
+  if (detail()) sections.push(detail()!.textContent ?? "");
+  else
+    for (const label of rows()
+      .filter((r) => r.hasAttribute("data-highlighted"))
+      .map(labelOf))
+      sections.push((await openRow(label)).textContent ?? "");
   await closePanel();
   return sections;
 }
@@ -540,17 +583,17 @@ for (const width of [320, 1280])
       expect(sections).toHaveLength(2);
       const search = sections.find((text) => text.includes("Workspace read"))!,
         fetch = sections.find((text) => text.includes("Web fetch"))!;
+      const unknown =
+        hostSaw === "id"
+          ? "Unknown. More than one tool used this call ID"
+          : "Unknown. The host could not verify that only one tool used this call ID in this turn.";
       if (hostSaw) {
         expect(search, "HOST_UNKNOWN_NAMES_NO_ACTION").not.toMatch(/(Local search|Bash|Grep)/);
-        expect(search, "HOST_UNKNOWN_RENDERS_UNKNOWN").toContain(
-          hostSaw === "id"
-            ? "Action · Unknown. The host saw more than one tool"
-            : "Action · Unknown. The host could not verify that only one tool used this call ID in this turn.",
-        );
+        expect(search, "HOST_UNKNOWN_RENDERS_UNKNOWN").toContain(unknown);
       } else expect(search, "NO_HOST_FLAG_KEEPS_THE_LABEL").toContain("Local search (Grep)");
       if (hostSaw === "turn")
         expect(fetch, "TURN_WIDE_COVERS_EVERY_INPUT").toContain(
-          "Action · Unknown. The host could not verify",
+          "Unknown. The host could not verify",
         );
       else expect(fetch, "UNIQUE_ID_KEEPS_ITS_ACTION").toContain("WebFetch");
       await userEvent.click(page.getByRole("button", { name: /^3 steps/ }));
@@ -569,7 +612,7 @@ for (const width of [320, 1280])
       );
       expect(only).toHaveLength(1);
       expect(only[0], "EXPANDED_VIEW_USES_THE_SAME_ATTRIBUTION").toContain(
-        hostSaw ? "Action · Unknown" : "Local search (Grep)",
+        hostSaw ? unknown : "Local search (Grep)",
       );
       expect(ui!.stores.safety.getState().projection?.unresolvedCount).toBe(3);
     });
@@ -585,18 +628,18 @@ test("an open panel keeps the host attribution through a refresh", async () => {
     })
     .toBeGreaterThan(0);
   await openPanel();
-  const search = () =>
-    rows().find((e) => e.textContent?.includes("Workspace read"))?.textContent ?? "";
+  await openRow("Workspace read");
+  const search = () => (detailLabel() === "Workspace read" ? (detail()?.textContent ?? "") : "");
   const seen: string[] = [];
   const observer = new MutationObserver(() => seen.push(search()));
   observer.observe(panel()!, { subtree: true, childList: true, characterData: true });
   try {
     flushSync(() => ui!.stores.safety.getState().begin("odyssey_refresh"));
     expect(ui!.stores.safety.getState().projection).toBeNull();
-    expect(search(), "REFRESH_KEEPS_THE_HOST_VERDICT").toContain("Action · Unknown");
+    expect(search(), "REFRESH_KEEPS_THE_HOST_VERDICT").toContain("Unknown.");
     ui!.stores.safety.getState().refresh();
     await expect.poll(() => ui!.stores.safety.getState().status, { timeout: 5000 }).toBe("ready");
-    await accept(rowWith("Web fetch"));
+    await accept("Web fetch");
     await expect
       .poll(
         () =>
@@ -605,6 +648,7 @@ test("an open panel keeps the host attribution through a refresh", async () => {
         { timeout: 5000 },
       )
       .toBe(true);
+    await openRow("Workspace read");
   } finally {
     observer.disconnect();
   }
@@ -612,7 +656,7 @@ test("an open panel keeps the host attribution through a refresh", async () => {
     seen.filter((text) => /(Local search|Bash|Grep)/.test(text)),
     "REVIEW_NEVER_NAMES_A_FLAGGED_ACTION",
   ).toEqual([]);
-  expect(search()).toContain("Action · Unknown");
+  expect(search()).toContain("Unknown.");
 });
 
 test("mounted step marks share one turn index per messages array", async () => {
@@ -759,29 +803,30 @@ test("open delivery, pruning, recorder loss and explicit unavailable evidence re
     "Chat policy: recording input, 4 inputs to review",
   );
   await openPanel();
-  expect(panel()!.textContent, "OPEN_DELIVERY_EXPLAINS_REFUSAL").toContain(
-    "Input is still arriving",
-  );
-  const id = rowWith("Input is still arriving").dataset.safetyTrigger!;
-  const section = () => rowById(id)!;
+  const arriving = rows().find((r) => r.dataset.policyRow === "arriving")!;
+  expect(arriving, "OPEN_DELIVERY_IS_ARRIVING").toBeTruthy();
+  await userEvent.click(arriving.querySelector<HTMLElement>("button")!);
+  await expect.poll(detail).not.toBeNull();
+  const section = () => detail()!;
+  expect(section().textContent, "OPEN_DELIVERY_EXPLAINS_REFUSAL").toContain("Still arriving");
   expect(section().textContent).toContain("WebFetch");
-  expect(section().querySelector("[data-accept]"), "OPEN_DELIVERY_OFFERS_NO_GRANT").toBeNull();
+  expect(enabled(action("Accept")), "OPEN_DELIVERY_OFFERS_NO_GRANT").toBe(false);
   flushSync(() => ui!.stores.safety.getState().refresh());
   expect(section().textContent).toContain("Current evidence is unavailable or incomplete.");
   expect(section().textContent, "REFRESH_PRESERVES_DELIVERY_UNCERTAINTY").not.toContain(
-    "Delivery could not be confirmed",
+    "never confirmed",
   );
-  expect(section().textContent).not.toContain("New chat");
-  await expect.poll(() => section().textContent).toContain("Input is still arriving");
+  expect(action("New chat")).toBeNull();
+  await expect.poll(() => section().textContent).toContain("Still arriving");
   const live = ui!.stores.safety.getState().projection!;
   flushSync(() =>
     ui!.stores.safety.setState({
       projection: { ...live, reasons: [...live.reasons, "recording_failed"] },
     }),
   );
-  expect(section().textContent).toContain("Recording failed. This chat stays restricted.");
-  expect(section().textContent).toContain("New chat in the chat header");
-  expect(section().textContent).not.toContain("Input is still arriving");
+  expect(section().textContent).toContain("Recording failed. This chat stays restricted");
+  expect(enabled(action("New chat")), "RECORDER_LOSS_OFFERS_NEW_CHAT").toBe(true);
+  expect(section().textContent).not.toContain("Still arriving");
   flushSync(() => ui!.stores.safety.setState({ projection: live }));
   await closePanel();
   await patch({ action: "prune" });
@@ -800,9 +845,7 @@ test("open delivery, pruning, recorder loss and explicit unavailable evidence re
     panel()!.querySelector("[data-policy-reason]")!.textContent,
     "RECORDER_LOSS_IS_THE_REASON",
   ).toContain("Recording is unavailable");
-  expect(panel()!.querySelector('[data-policy-slot="footer"]')!.textContent).toContain(
-    "Start a new chat",
-  );
+  expect(panel()!.querySelector("[data-policy-action]")!.textContent).toBe("New chat");
   expect(discIn().getAttribute("aria-label")).not.toContain("normal policy");
   expect((await patch()).commits).toBe(0);
 });
@@ -811,7 +854,7 @@ test("only a complete healthy zero-trigger read restores normal; partial state n
   await scene(320, "light");
   await openPanel();
   for (let remaining = 3; remaining > 0; remaining--) {
-    await accept(rows().find((r) => r.querySelector("[data-accept]"))!);
+    await accept(labelOf(reviewRows()[0]!));
     await expect
       .poll(
         () =>
@@ -832,9 +875,12 @@ test("only a complete healthy zero-trigger read restores normal; partial state n
     })
     .toBe(true);
   expect(
-    panel()!.querySelector('[data-policy-slot="effects"]'),
+    panel()!.querySelector("[data-policy-limits]"),
     "NORMAL_HAS_NO_RESTRICTION_EFFECTS",
   ).toBeNull();
+  expect(panel()!.querySelector("[data-policy-band]")!.getAttribute("data-policy-band")).toBe(
+    "normal",
+  );
   expect((await patch()).commits).toBe(3);
   flushSync(() => ui!.stores.safety.setState({ status: "partial", normal: true }));
   expect(discIn().getAttribute("aria-label"), "PARTIAL_STATE_CANNOT_PRINT_NORMAL").not.toContain(
@@ -854,7 +900,8 @@ test("read-only clients keep evidence without grant controls and retirement purg
     }),
   );
   await openPanel();
-  expect(panel()!.textContent).toContain("Only the authenticated owner");
+  await openRow(labelOf(rows()[0]!));
+  expect(detail()!.textContent).toContain("Only the authenticated owner");
   flushSync(() =>
     ui!.stores.safety.setState({
       capabilities: {
@@ -863,11 +910,15 @@ test("read-only clients keep evidence without grant controls and retirement purg
       },
     }),
   );
-  expect(panel()!.textContent).toContain("This host has not enabled safety reviews");
-  expect(panel()!.querySelector("[data-accept]"), "READ_ONLY_VIEW_OFFERS_NO_GRANT").toBeNull();
+  expect(detail()!.textContent).toContain("This host has not enabled safety reviews");
+  expect(
+    panel()!.querySelector("[data-policy-detail-actions]"),
+    "READ_ONLY_VIEW_OFFERS_NO_GRANT",
+  ).toBeNull();
   await patch({ action: "retire" });
   await expect.poll(() => ui!.stores.safety.getState().reason, { timeout: 5000 }).toBe("retired");
   expect(rows(), "RETIRED_HISTORY_PURGES_OPEN_ROWS").toHaveLength(0);
+  expect(detail(), "RETIRED_HISTORY_CLOSES_THE_OPEN_DETAIL").toBeNull();
   expect(discIn().getAttribute("aria-label")).toBe("Chat policy: policy state unknown");
   expect(host!.querySelectorAll("[data-safety-indicator]").length).toBe(0);
   expect(Object.keys(ui!.stores.safety.getState().records)).toEqual([]);
@@ -878,10 +929,11 @@ test("same-owner disconnect and replay keep read-only evidence without resuming 
   const mark = markForTool(),
     disc = discIn();
   await openPanel();
-  await userEvent.click(rows()[0]!.querySelector<HTMLElement>("[data-accept]")!);
+  const count = rows().length;
+  await openRow(labelOf(rows()[0]!));
+  expect(enabled(action("Accept"))).toBe(true);
   const before = disc.getBoundingClientRect(),
-    buttons = host!.querySelectorAll("[data-safety-indicator]").length,
-    count = rows().length;
+    buttons = host!.querySelectorAll("[data-safety-indicator]").length;
   const client = safetyClient!,
     current = ui!;
   socket!.close();
@@ -899,12 +951,12 @@ test("same-owner disconnect and replay keep read-only evidence without resuming 
     current.stores.safety.getState().normal,
     "DISCONNECTED_EVIDENCE_CANNOT_RESTORE_NORMAL",
   ).toBe(false);
-  expect(panel()!.textContent).toContain("It will refresh on reconnect");
-  expect(panel()!.textContent).not.toContain("Only the authenticated owner");
-  expect(panel()!.textContent).not.toContain("Refresh safety evidence");
+  expect(detail()!.textContent).toContain("It will refresh on reconnect");
+  expect(detail()!.textContent).not.toContain("Only the authenticated owner");
+  expect(action("Refresh"), "NO_REFRESH_BUTTON_OFFLINE").toBeNull();
+  expect(action("Accept"), "NO_ACCEPT_OFFLINE").toBeNull();
   client.refresh();
   expect(current.stores.safety.getState().reason).toBe("disconnected");
-  expect(panel()!.textContent).not.toContain("Accept this input");
   socket = new WebSocket(fixture!.url.replace("http:", "ws:") + "/ws");
   const next = socket;
   next.onopen = () =>
@@ -922,9 +974,9 @@ test("same-owner disconnect and replay keep read-only evidence without resuming 
   };
   await expect.poll(() => current.stores.safety.getState().status, { timeout: 5000 }).toBe("ready");
   expect(mark.isConnected, "REPLAY_RETAINS_ORIGINAL_MARK_NODE").toBe(true);
-  expect(panel()!.textContent, "RECONNECT_DISCARDS_UNSUBMITTED_CONFIRMATION").not.toContain(
-    "Accept this input",
-  );
+  await expect
+    .poll(() => enabled(action("Accept")), { message: "RECONNECT_REFRESHES_WITHOUT_A_BUTTON" })
+    .toBe(true);
   expect((await patch()).commits, "RECONNECT_DOES_NOT_SEND_A_DECISION").toBe(0);
 });
 
@@ -950,10 +1002,7 @@ test("two live owner views keep independent review scope and converge after ever
     for (let remaining = 3; remaining > 0; remaining--) {
       const active = remaining % 2 === 1 ? first : second;
       await openPanel(discIn(active.host));
-      await accept(
-        rows().find((r) => r.querySelector("[data-accept]"))!,
-        active.ui,
-      );
+      await accept(labelOf(reviewRows()[0]!), active.ui);
       for (const current of [first, second]) {
         await expect
           .poll(
@@ -995,6 +1044,14 @@ test("two live owner views keep independent review scope and converge after ever
   }
 });
 
+/** The detail a mark opens, or its first highlighted row's. */
+async function markDetail(mark: HTMLButtonElement) {
+  await userEvent.click(mark);
+  await expect.poll(() => panel()).not.toBeNull();
+  if (detail()) return detail()!;
+  return openRow(labelOf(rows().find((r) => r.hasAttribute("data-highlighted"))!));
+}
+
 for (const width of [320, 1280])
   for (const theme of ["light", "dark"])
     test(`${width} ${theme}: historical source admission is distinct from a human verdict`, async () => {
@@ -1018,15 +1075,15 @@ for (const width of [320, 1280])
         b.getAttribute("aria-label")?.includes("trusted at admission"),
       )!;
       expect(mark, "SOURCE_DECISION_NEVER_READS_AS_UNRESOLVED_OR_HUMAN_VERDICT").toBeTruthy();
-      await userEvent.click(mark);
-      await expect
-        .poll(() => history()?.textContent)
-        .toContain("source rule ithaca-source · trust revision 7");
-      expect(panel()!.textContent).toContain("grants no current recipient permission");
-      expect(panel()!.querySelector("[data-accept]")).toBeNull();
-      expect(panel()!.querySelector("[data-policy-accepted] summary")!.textContent).toContain(
-        "from a trusted source",
-      );
+      const opened = await markDetail(mark);
+      expect(opened.textContent).toContain("source rule ithaca-source · trust revision 7");
+      expect(opened.textContent).toContain("grants no current recipient permission");
+      expect(action("Accept")).toBeNull();
+      await back();
+      expect(
+        rows().map((r) => r.querySelector("[data-policy-row-meta]")!.textContent),
+        "ROWS_SAY_TRUSTED_AT_ADMISSION",
+      ).toEqual(rows().map(() => expect.stringContaining("trusted at admission")));
       const bounds = panel()!.getBoundingClientRect();
       expect(bounds.left).toBeGreaterThanOrEqual(0);
       expect(bounds.right).toBeLessThanOrEqual(innerWidth);
@@ -1042,7 +1099,7 @@ for (const theme of ["light", "dark"])
     const mark = markForTool();
     await userEvent.click(mark);
     await expect.poll(() => panel()).not.toBeNull();
-    await accept(rowWith("Web fetch"));
+    await accept("Web fetch");
     await expect
       .poll(
         () =>
@@ -1058,11 +1115,11 @@ for (const theme of ["light", "dark"])
     await userEvent.click(mark);
     await expect.poll(() => panel()).not.toBeNull();
     await expect
-      .poll(() => document.activeElement?.closest("[data-safety-trigger]")?.textContent ?? "", {
+      .poll(() => document.activeElement?.closest("li")?.textContent ?? "", {
         message: "GROUP_OPENS_AT_ITS_REMAINING_INPUT",
       })
       .toContain("Workspace read");
-    expect(history()!.textContent).toContain("Accepted by you");
+    expect(rowNamed("Web fetch")!.textContent).toContain("accepted by you");
   });
 
 for (const width of [320, 1280])
@@ -1151,22 +1208,24 @@ for (const width of [320, 1280])
           );
         await userEvent.click(mark);
         await expect.poll(() => panel()).not.toBeNull();
-        const accepted = history()!;
-        expect(accepted.textContent).toContain("Trusted at admission");
-        if (hasReviewed) expect(accepted.textContent).toContain("Accepted by you");
-        if (hasReviewed)
-          expect(
-            accepted.querySelector(`[data-safety-trigger="${reviewed.id}"]`)?.textContent,
-            "HISTORY_KEEPS_THE_RECORDED_SOURCE",
-          ).toContain("The host did not record a verified origin");
-        expect(
-          accepted.querySelector("summary")!.textContent,
-          "ACCEPTED_LINE_SPLITS_SOURCE_AND_HUMAN",
-        ).toBe(
-          hasReviewed
-            ? "2 accepted · 1 from a trusted source · 1 by you"
-            : "1 accepted · 1 from a trusted source",
+        if (detail()) await back();
+        const meta = (label: string) =>
+          rowNamed(label)?.querySelector("[data-policy-row-meta]")?.textContent ?? "";
+        expect(meta(labelFor(trusted.id)), "TRUSTED_AT_ADMISSION_ROW").toContain(
+          "trusted at admission",
         );
+        if (hasReviewed) {
+          const human = labelFor(reviewed.id);
+          expect(meta(human), "ACCEPTED_BY_YOU_ROW").toContain("accepted by you");
+          expect((await openRow(human)).textContent, "HISTORY_KEEPS_THE_RECORDED_SOURCE").toContain(
+            "The host did not record a verified origin",
+          );
+          await back();
+        }
+        expect(
+          panel()!.querySelector('[data-filter="cleared"]')!.getAttribute("aria-label"),
+          "CLEARED_COUNTS_SOURCE_AND_HUMAN",
+        ).toBe(hasReviewed ? "2 cleared" : "1 cleared");
         const bounds = panel()!.getBoundingClientRect();
         expect(bounds.left).toBeGreaterThanOrEqual(0);
         expect(bounds.right).toBeLessThanOrEqual(innerWidth);
@@ -1203,291 +1262,68 @@ for (const width of [320, 1280])
             };
         flushSync(() => ui!.stores.safety.setState({ records }));
         await openPanel();
-        const expected = tunnel ? "[::1]:443" : "http://[::1]:8080";
-        await expect
-          .poll(() => history()?.textContent, {
-            message: "IPV6_HISTORY_BRACKETS_THE_EXACT_AUTHORITY",
-          })
-          .toContain(expected);
+        const exact = tunnel ? "[::1]:443" : "http://[::1]:8080",
+          port = tunnel ? "tunnel · :443" : "http · :8080";
+        const shown: string[] = [];
+        for (const label of rows().map(labelOf)) {
+          shown.push(label, (await openRow(label)).textContent ?? "");
+          await back();
+        }
+        const text = shown.join("\n");
+        expect(text, "IPV6_ROWS_BRACKET_THE_HOST").toMatch(
+          new RegExp(`\\[::1\\]|${exact.replace(/[[\]]/g, "\\$&")}`),
+        );
+        if (rows().some((r) => labelOf(r) === "[::1]"))
+          expect(text, "A_HOST_ROW_NAMES_ITS_PORT").toContain(port);
+        expect(text, "IPV6_NEVER_UNBRACKETED").not.toMatch(/(^|[^[])::1:/);
       });
 
-const verified = () => rowWith("https://ithaca.invalid");
-for (const width of [320, 1280])
-  for (const allow of [false, true])
-    test(`${width}: future origin review, recipient ${allow}, exact bytes then A only and reload`, async () => {
-      await scene(width, "light");
-      await patch({ action: "add_verified" });
-      await expect.poll(() => ui!.stores.safety.getState().projection?.unresolvedCount).toBe(4);
-      await openPanel();
-      const id = verified().dataset.safetyTrigger!,
-        section = () => rowById(id)!;
-      await userEvent.click(section().querySelector<HTMLElement>("[data-accept]")!);
-      const future = section().querySelector<HTMLInputElement>("input[type=checkbox]")!;
-      expect(future.parentElement!.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
-      expect(future.checked, "COMBINED_DEFAULT_ONLY_THIS_INPUT").toBe(false);
-      await userEvent.click(
-        page.getByRole("checkbox", {
-          name: /Also trust https:\/\/ithaca\.invalid:443 from now on/,
-        }),
-      );
-      const recipient = page.getByRole("checkbox", { name: "Allow sending data while restricted" });
-      await expect.element(recipient).not.toBeChecked();
-      if (allow) await userEvent.click(recipient);
-      await userEvent.click(page.getByRole("button", { name: "Review rule", exact: true }));
-      await expect
-        .element(page.getByRole("group", { name: "Exact future rule review" }))
-        .toBeVisible();
-      expect(section().textContent).toContain("ithaca.invalid");
-      expect((await patch()).commits).toBe(0);
-      await userEvent.click(
-        page.getByRole("button", {
-          name: allow
-            ? "Save rule, allow sending while restricted, and accept this input"
-            : "Save source rule and accept this input",
-          exact: true,
-        }),
-      );
-      await expect.poll(() => ui!.stores.safety.getState().projection?.unresolvedCount).toBe(3);
-      expect((await patch()).decisions).toHaveLength(1);
-      expect(discIn().getAttribute("aria-label")).not.toContain("normal policy");
-      await disposeView();
-      await view();
-      await openPanel();
-      await expect.poll(() => rowById(id)?.textContent).toContain("Future rule: present");
-      expect((await patch()).commits, "COMBINED_RELOAD_STATUS_NEVER_REPLAYS").toBe(1);
-    });
-
-async function futureReviewScene(width: number, partial = false) {
-  await scene(width, "light");
-  await patch({ action: "add_verified" });
-  await expect.poll(() => ui!.stores.safety.getState().projection?.unresolvedCount).toBe(4);
-  await openPanel();
-  const id = verified().dataset.safetyTrigger!,
-    section = () => rowById(id)!;
-  await userEvent.click(section().querySelector<HTMLElement>("[data-accept]")!);
-  await userEvent.click(page.getByRole("checkbox", { name: /Also trust .* from now on/ }));
-  await userEvent.click(page.getByRole("button", { name: "Review rule", exact: true }));
-  await expect.element(page.getByRole("group", { name: "Exact future rule review" })).toBeVisible();
-  if (partial) await patch({ action: "fail_combined_verdict" });
-  await userEvent.click(
-    page.getByRole("button", { name: "Save source rule and accept this input", exact: true }),
-  );
-  await expect.poll(() => ui!.stores.safety.getState().status).toBe("ready");
-  return section;
-}
-for (const width of [320, 1280])
-  test(`${width} review F3: focus refresh replaces commit-time rule presence`, async () => {
-    const section = await futureReviewScene(width);
-    await expect.poll(() => ui!.stores.safety.getState().projection?.unresolvedCount).toBe(3);
-    await expect.poll(() => section().textContent).toContain("Future rule: present");
-    await patch({ action: "remove_future_rule" });
-    window.dispatchEvent(new Event("focus"));
-    await expect.poll(() => section().textContent).toContain("Future rule: removed");
-    expect(section().textContent, "F3_NO_STALE_COMMIT_TIME_PRESENCE").not.toContain(
-      "currently present",
-    );
-    expect(section().textContent).not.toContain("Future rule: present");
-  });
-for (const width of [320, 1280])
-  test(`${width} review F4: partial operation is distinct from another tab's acceptance`, async () => {
-    const section = await futureReviewScene(width, true);
-    await expect.poll(() => section().textContent).toContain("Rule publication proved");
-    await patch({ action: "individual_safe" });
-    await expect.poll(() => ui!.stores.safety.getState().projection?.unresolvedCount).toBe(3);
-    window.dispatchEvent(new Event("focus"));
-    await expect.poll(() => section().textContent).toContain("Accepted by you");
-    expect(section().textContent, "F4_PARTIAL_RECEIPT_IS_NOT_CURRENT_INPUT_STATE").not.toContain(
-      "this input is still unresolved",
-    );
-    expect(section().textContent).not.toContain("this input remains unresolved");
-  });
-
-for (const width of [320, 1280])
-  for (const older of ["success", "error"] as const)
-    test(`${width} matrix CS-O ${older}: an older focus response cannot overwrite newer revocation`, async () => {
-      const section = await futureReviewScene(width);
-      await expect.poll(() => section().textContent).toContain("Future rule: present");
-      const entered = Promise.withResolvers<void>(),
-        release = Promise.withResolvers<void>(),
-        returned = Promise.withResolvers<void>();
-      let held = false;
-      const occurrenceId = section().dataset.safetyTrigger;
-      statusBarrier = async (body) => {
-        if (!held && body.occurrenceId === occurrenceId) {
-          held = true;
-          entered.resolve();
-          await release.promise;
-          returned.resolve();
-          if (older === "error") throw new Error("Older status read failed");
-        }
-      };
-      try {
-        window.dispatchEvent(new Event("focus"));
-        await entered.promise;
-        await patch({ action: "remove_future_rule" });
-        window.dispatchEvent(new Event("focus"));
-        await expect.poll(() => section().textContent).toContain("Future rule: removed");
-        release.resolve();
-        await returned.promise;
-        // The transport already holds a complete JSON body; drain its promise chain
-        // and React's render frames after releasing the deliberately older response.
-        await new Promise<void>((resolve) =>
-          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-        );
-        expect(section().textContent, "R2F2_LATE_PRESENT_CANNOT_OVERWRITE_REMOVED").toContain(
-          "Future rule: removed",
-        );
-        expect(section().textContent).not.toContain("Future rule: present");
-      } finally {
-        release.resolve();
-        statusBarrier = undefined;
-      }
-    });
-
-for (const width of [320, 1280])
-  test(`${width} matrix CS-F initial / CS-R recovery: failed first read of a partial operation is not JSON null (round 3 F3)`, async () => {
-    const old = await futureReviewScene(width, true);
-    await expect.poll(() => old().textContent).toContain("Rule publication proved");
-    const target = old().dataset.safetyTrigger;
-    await disposeView();
+test(
+  "an individual live update precedes the commit response",
+  { timeout: watchdogMs(20000) },
+  async () => {
+    await page.viewport(320, 900);
+    fixture = (await commands.safetyServer({ op: "start" })) as typeof fixture;
     await view();
-    const entered = Promise.withResolvers<void>();
-    statusBarrier = async (body) => {
-      if (body.occurrenceId === target) {
-        entered.resolve();
-        throw new Error("Controlled first status-read loss");
-      }
-    };
+    await patch({ action: "add_verified" });
+    await expect.poll(() => ui!.stores.safety.getState().projection?.unresolvedCount).toBe(4);
     await openPanel();
-    await entered.promise;
-    const section = () => rowById(target!)!;
-    await expect.poll(() => section().textContent).toContain("Could not verify");
-    expect(section().textContent).not.toContain("Future rule: present");
-    expect(ui!.stores.safety.getState().projection?.unresolvedCount).toBe(4);
-    statusBarrier = undefined;
-    window.dispatchEvent(new Event("focus"));
-    await expect.poll(() => section().textContent).toContain("Future rule: present");
-    expect(section().textContent).not.toContain("Could not verify");
-  });
-for (const width of [320, 1280])
-  test(`${width} matrix CS-M: a status response for another target cannot set presence`, async () => {
-    const old = await futureReviewScene(width, true);
-    await expect.poll(() => old().textContent).toContain("Rule publication proved");
-    const target = old().dataset.safetyTrigger;
-    await disposeView();
-    await view();
-    statusBarrier = async (body, result) => {
-      if (body.occurrenceId === target)
-        result.body = {
-          ...(result.body as Record<string, unknown>),
-          occurrenceId: "wrong_occurrence",
-        };
-    };
-    await openPanel();
-    const section = () => rowById(target!)!;
-    await expect.poll(() => section().textContent).toContain("Could not verify");
-    expect(section().textContent).not.toContain("Future rule: present");
-  });
-
-for (const width of [320, 1280])
-  test(`${width} matrix CS-F later / CS-E: expired receipt null clears display without hiding read failure`, async () => {
-    const section = await futureReviewScene(width, true);
-    await expect.poll(() => section().textContent).toContain("Future rule: present");
-    const target = section().dataset.safetyTrigger;
-    statusBarrier = async (body) => {
-      if (body.occurrenceId === target) throw new Error("Later read failed");
-    };
-    window.dispatchEvent(new Event("focus"));
-    await expect.poll(() => section().textContent).toContain("Could not verify");
-    await patch({ action: "expire_future_receipts" });
-    statusBarrier = undefined;
-    window.dispatchEvent(new Event("focus"));
-    await expect.poll(() => section().textContent).not.toContain("Could not verify");
-    expect(section().textContent).not.toContain("Future rule:");
-    expect(ui!.stores.safety.getState().projection?.unresolvedCount).toBe(4);
-  });
-
-for (const future of [false, true])
-  test(
-    `fable F1 browser: ${future ? "combined" : "individual"} live update precedes commit response`,
-    { timeout: watchdogMs(20000) },
-    async () => {
-      await page.viewport(320, 900);
-      fixture = (await commands.safetyServer({ op: "start" })) as typeof fixture;
-      await view();
-      await patch({ action: "add_verified" });
-      await expect.poll(() => ui!.stores.safety.getState().projection?.unresolvedCount).toBe(4);
-      await openPanel();
-      const id = verified().dataset.safetyTrigger!,
-        section = () => rowById(id)!;
-      let responseObserved = false;
-      commitBarrier = async (result) => {
-        const receipt = result.body as {
-          stage?: string;
-          receipt?: { stage: string };
-          currentProjection: { evidenceRevision: string };
-        };
-        expect(result.status).toBe(200);
-        expect(receipt.stage ?? receipt.receipt?.stage).toBe("verdict_committed");
-        await expect
-          .poll(() => ui!.stores.safety.getState().revision, { timeout: watchdogMs(5000) })
-          .toBe(receipt.currentProjection.evidenceRevision);
-        responseObserved = true;
+    await openRow("ithaca.invalid");
+    let responseObserved = false;
+    commitBarrier = async (result) => {
+      const receipt = result.body as {
+        receipt?: { stage: string };
+        currentProjection: { evidenceRevision: string };
       };
-      const tick = ui!.stores.safety.getState().refreshTick;
-      await userEvent.click(section().querySelector<HTMLElement>("[data-accept]")!);
-      if (future) {
-        await userEvent.click(page.getByRole("checkbox", { name: /Also trust .* from now on/ }));
-        await userEvent.click(page.getByRole("button", { name: "Review rule", exact: true }));
-        await expect
-          .element(page.getByRole("group", { name: "Exact future rule review" }))
-          .toBeVisible();
-        await userEvent.click(
-          page.getByRole("button", { name: "Save source rule and accept this input", exact: true }),
-        );
-      } else
-        await userEvent.click(page.getByRole("button", { name: "Accept this input", exact: true }));
-      // Protected publication and response delivery have no one-second product deadline.
-      // First await the real committed response with its own live update observed;
-      // then await React's acknowledgement. Both are bounded hang watchdogs.
-      await expect.poll(() => responseObserved, { timeout: watchdogMs(5000) }).toBe(true);
-      // The live update already moved the input to Accepted; no cancellation is reported.
+      expect(result.status).toBe(200);
+      expect(receipt.receipt?.stage).toBe("verdict_committed");
       await expect
-        .poll(() => section().textContent, { timeout: watchdogMs(5000) })
-        .toContain("Accepted by you");
-      expect(panel()!.textContent).not.toContain("Review cancelled");
-      expect(panel()!.textContent).not.toContain("result is unknown");
-      // The row moved to Accepted before the response; its reviewer still checks the receipt and reads afresh.
-      await expect
-        .poll(() => ui!.stores.safety.getState().refreshTick > tick, {
-          timeout: watchdogMs(5000),
-          message: "POST_COMMIT_READ_RUNS_AFTER_THE_ROW_MOVES",
-        })
-        .toBe(true);
-    },
-  );
-test("fable F2 browser: cancel future preparation then individual review is accepted", async () => {
-  await page.viewport(320, 900);
-  fixture = (await commands.safetyServer({ op: "start" })) as typeof fixture;
-  await view();
-  await patch({ action: "add_verified" });
-  await expect.poll(() => ui!.stores.safety.getState().projection?.unresolvedCount).toBe(4);
-  await openPanel();
-  const id = verified().dataset.safetyTrigger!,
-    section = () => rowById(id)!;
-  await userEvent.click(section().querySelector<HTMLElement>("[data-accept]")!);
-  await userEvent.click(page.getByRole("checkbox", { name: /Also trust .* from now on/ }));
-  await userEvent.click(page.getByRole("button", { name: "Review rule", exact: true }));
-  await expect.element(page.getByRole("group", { name: "Exact future rule review" })).toBeVisible();
-  await userEvent.click(page.getByRole("button", { name: "Cancel rule review", exact: true }));
-  await userEvent.click(section().querySelector<HTMLElement>("[data-accept]")!);
-  await userEvent.click(page.getByRole("button", { name: "Accept this input", exact: true }));
-  await expect.poll(() => section().textContent, { timeout: 5000 }).toContain("Accepted by you");
-  ui!.stores.safety.getState().refresh();
-  await expect.poll(() => ui!.stores.safety.getState().status).toBe("ready");
-  expect(panel()!.textContent).not.toContain("No decision was sent");
-  expect((await patch()).decisions).toHaveLength(1);
-});
+        .poll(() => ui!.stores.safety.getState().revision, { timeout: watchdogMs(5000) })
+        .toBe(receipt.currentProjection.evidenceRevision);
+      responseObserved = true;
+    };
+    const tick = ui!.stores.safety.getState().refreshTick;
+    await userEvent.click(action("Accept")!);
+    // Response delivery has no one-second product deadline. First await the
+    // real committed response with its own live update observed; then await
+    // React's acknowledgement. Both are bounded hang watchdogs.
+    await expect.poll(() => responseObserved, { timeout: watchdogMs(5000) }).toBe(true);
+    // The live update already settled the input; no cancellation is reported.
+    await expect
+      .poll(() => rowNamed("ithaca.invalid")?.dataset.policyRow, { timeout: watchdogMs(5000) })
+      .toBe("cleared");
+    expect(panel()!.textContent).not.toContain("Review cancelled");
+    expect(panel()!.textContent).not.toContain("result is unknown");
+    // The row settled before the response; its reviewer still checks the receipt and reads afresh.
+    await expect
+      .poll(() => ui!.stores.safety.getState().refreshTick > tick, {
+        timeout: watchdogMs(5000),
+        message: "POST_COMMIT_READ_RUNS_AFTER_THE_ROW_MOVES",
+      })
+      .toBe(true);
+    expect((await patch()).decisions).toHaveLength(1);
+  },
+);
 
 for (const width of [320, 1280])
   test(`${width}: refused fetches need no verdict and ended unknown delivery explains recovery`, async () => {
@@ -1517,31 +1353,32 @@ for (const width of [320, 1280])
       }),
     );
     await openPanel();
-    const section = () => rowById(entry.id)!;
-    expect(section().closest("[data-policy-accepted]"), "REFUSED_FETCH_IS_HISTORY").not.toBeNull();
-    expect(section().textContent).toContain("Fetch refused before delivery");
-    expect(section().querySelector("[data-accept]")).toBeNull();
-    expect(panel()!.querySelector("[data-policy-accepted] summary")!.textContent).toContain(
-      "1 refused before delivery",
-    );
+    const label = labelFor(entry.id);
+    expect(rowNamed(label)!.dataset.policyRow, "REFUSED_FETCH_IS_HISTORY").toBe("cleared");
+    expect(rowNamed(label)!.textContent).toContain("refused before delivery");
+    const section = await openRow(label);
+    expect(section.textContent).toContain("refused before delivery");
+    expect(action("Accept")).toBeNull();
+    await back();
     flushSync(() =>
       ui!.stores.safety.setState({
         records: { ...state.records, [exposure.id]: { ...exposure, state: "interrupted_unknown" } },
         projection: state.projection,
       }),
     );
-    expect(section().textContent).toContain("Delivery could not be confirmed");
+    expect(rowNamed(label)!.dataset.policyRow).toBe("blocked");
+    expect((await openRow(label)).textContent).toContain("never confirmed as delivered");
     flushSync(() =>
       ui!.stores.safety.setState({
         records: { ...state.records, [exposure.id]: { ...exposure, state: "open" } },
         projection: { ...projection, coverage: { ...projection.coverage, epochs: [] } },
       }),
     );
-    expect(section().textContent).not.toContain("Input is still arriving");
-    expect(section().textContent).toContain("Delivery could not be confirmed");
-    expect(section().textContent).toContain(
-      width === 320 ? "New chat in the chat header" : "New conversation in Sessions",
-    );
+    expect(detail()!.textContent).not.toContain("Still arriving");
+    expect(detail()!.textContent).toContain("never confirmed as delivered");
+    expect(enabled(action("New chat")), "ENDED_UNKNOWN_DELIVERY_OFFERS_NEW_CHAT").toBe(true);
+    await back();
+    expect(panel()!.querySelector("[data-policy-action]")!.textContent).toBe("New chat");
   });
 
 test("a workspace search names the known source and a live recorder can still acknowledge coverage", async () => {
@@ -1574,19 +1411,18 @@ test("a workspace search names the known source and a live recorder can still ac
     /^Chat policy: recording input/,
   );
   await openPanel();
-  expect(panel()!.querySelector("[data-policy-reason]")!.textContent).toContain(
-    "Waiting for the host to confirm input recording",
+  expect(panel()!.querySelector("[data-policy-band] h2")!.textContent).toBe("Starting recording");
+  expect(panel()!.querySelector("[data-policy-subtitle]")!.textContent).toBe(
+    "Restricted until the host confirms recording",
   );
   expect(
-    panel()!.querySelector('[data-policy-slot="footer"]')!.textContent,
+    panel()!.querySelector("[data-policy-action]"),
     "STARTING_RECORDER_OFFERS_NO_NEW_CHAT",
-  ).not.toContain("Start a new chat");
+  ).toBeNull();
   expect(panel()!.textContent).not.toContain("Earlier inputs were not fully recorded");
-  const detail = () => rowById(original.id)!;
-  expect(detail().textContent).toContain("A matched path is in the workspace");
-  expect(detail().textContent).not.toContain(
-    "could not identify the source of every returned match",
-  );
+  const detailText = async () => (await openRow("Local search result")).textContent ?? "";
+  expect(await detailText()).toContain("A matched path is in the workspace");
+  expect(await detailText()).not.toContain("could not identify the source of every returned match");
   for (const [source, label] of [
     ["staged_share", "Shared input"],
     ["chat_attachment", "Chat attachment"],
@@ -1599,8 +1435,8 @@ test("a workspace search names the known source and a live recorder can still ac
         },
       }),
     );
-    expect(detail().textContent).toContain(`Source · ${label}`);
-    expect(detail().textContent).not.toContain("could not identify the source");
+    expect(await detailText()).toContain(`Source · ${label}`);
+    expect(await detailText()).not.toContain("could not identify the source");
   }
 });
 
@@ -1742,7 +1578,8 @@ for (const width of [390, 1280])
     expect(discBox.left - area.left, "DISC_IS_TOP_LEFT").toBeLessThanOrEqual(16);
     expect(discBox.top - area.top, "DISC_IS_IN_THE_TOP_BAND").toBeLessThanOrEqual(10);
     await openPanel(disc);
-    await userEvent.click(page.getByRole("button", { name: "Show Web fetch in chat" }));
+    await openRow("Web fetch");
+    await userEvent.click(page.getByRole("button", { name: /^Show .* in chat$/ }));
     await expect.poll(() => panel(), { message: "SHOW_IN_CHAT_CLOSES_THE_PANEL" }).toBeNull();
     await expect
       .poll(

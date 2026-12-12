@@ -1,9 +1,10 @@
 /**
- * The chat policy panel (D59), rendered: it lists every unresolved input,
- * including one no tool step draws; Accept records exactly one verdict
- * through the existing reviewer with the unchanged request body, and is
- * unavailable wherever review was unavailable before; one live region
- * announces a settled state change once.
+ * The chat policy panel (D59, redesigned by #5983 on the kit's overview and
+ * inner views), rendered: it lists every input, one row per host and one row
+ * for every other input; a row's detail accepts one host's inputs as one
+ * decision, or one input through the existing reviewer with the unchanged
+ * request body, and is unavailable wherever review was unavailable before;
+ * one live region announces a settled state change once.
  */
 import { registerChatPolicyDom, unregisterChatPolicyDom } from "./chat-policy-dom.js";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
@@ -13,6 +14,7 @@ import {
   startTransition,
   Suspense,
   use,
+  useEffect,
   useImperativeHandle,
   useState,
   type Ref,
@@ -21,17 +23,25 @@ import {
   SAFETY_READ_CAPABILITIES,
   type SafetyHistoryProjection,
   type SafetyRecord,
+  type TurnBudgetReceipt,
 } from "@schlessera/brain-ui-sdk/protocol";
 import {
   ChatPolicyControl,
   ChatPolicyProvider,
+  ChatProfileSlotProvider,
   useChatPolicyController,
+  type ChatProfileSlot,
 } from "../../src/components/chat/chat-policy.js";
+import { timeOfDay } from "../../src/components/chat/chat-policy-groups.js";
 import { ToolSafetyIndicator } from "../../src/components/chat/safety-indicator.js";
 import { createBrainUiRoot, type BrainUiRoot } from "../../src/root.js";
 import { BrainUiProvider } from "../../src/root-context.js";
 
-const session = { sessionId: "ithaca", historyOwnerId: "odysseus", historyGeneration: "1" };
+const session = {
+  sessionId: "ithaca",
+  historyOwnerId: "odysseus",
+  historyGeneration: "1",
+};
 const at = Date.UTC(2026, 6, 12, 4, 40);
 const epoch = {
   id: "epoch_1",
@@ -68,6 +78,43 @@ function occurrence(
     ...patch,
   } as SafetyRecord;
 }
+/** An input the host proxy recorded from a transport-verified web origin. */
+function fromHost(
+  id: string,
+  host: string,
+  patch: Partial<Extract<SafetyRecord, { kind: "occurrence" }>> & {
+    scheme?: "http" | "https";
+    port?: number;
+  } = {},
+): SafetyRecord {
+  const { scheme = "https", port = 443, ...rest } = patch;
+  return occurrence(id, {
+    source: "egress_connection",
+    provenance: {
+      kind: "web_origin",
+      origin: { scheme, host, port },
+      verifiedBy: "host_transport",
+    },
+    ...rest,
+  });
+}
+function verdict(occurrenceId: string, requestId = "req_ogygia"): SafetyRecord {
+  return {
+    kind: "safe_decision",
+    id: `verdict_${occurrenceId}`,
+    sequence: "9",
+    observedAt: at,
+    turnId: "voyage",
+    bindingId: "binding_1",
+    occurrenceId,
+    detailPruned: false,
+    session,
+    requestId,
+    principalId: "odysseus",
+    verdict: "safe",
+    channel: "owner_history",
+  } as SafetyRecord;
+}
 function projection(patch: Partial<SafetyHistoryProjection> = {}): SafetyHistoryProjection {
   return {
     session,
@@ -77,7 +124,12 @@ function projection(patch: Partial<SafetyHistoryProjection> = {}): SafetyHistory
     pendingCount: 0,
     restriction: "restricted",
     reasons: ["unresolved"],
-    coverage: { detectorVersion: 1, state: "complete", epochs: [epoch], exclusions: [] },
+    coverage: {
+      detectorVersion: 1,
+      state: "complete",
+      epochs: [epoch],
+      exclusions: [],
+    },
     ...patch,
   };
 }
@@ -88,6 +140,7 @@ let requests: { path: string; body: unknown }[];
 let holdPrepare: Promise<void> | undefined;
 let commitLost = false;
 let holdCommit: Promise<void> | undefined;
+let newChats = 0;
 beforeAll(registerChatPolicyDom);
 afterAll(unregisterChatPolicyDom);
 afterEach(cleanup);
@@ -97,6 +150,7 @@ beforeEach(() => {
   holdPrepare = undefined;
   commitLost = false;
   holdCommit = undefined;
+  newChats = 0;
   root = createBrainUiRoot({
     storage: null,
     request: async (url, init) => {
@@ -106,9 +160,29 @@ beforeEach(() => {
       if (path.endsWith("/google/allowances")) return Response.json({ allowances: [] });
       const body = init?.body ? JSON.parse(String(init.body)) : undefined;
       requests.push({ path, body });
+      const hostReceipt = (stage: "prepared" | "verdict_committed") =>
+        Response.json({
+          version: 1,
+          currentProjection: null,
+          receipt: {
+            version: 1,
+            requestId: "req_harbor",
+            operationId: stage === "prepared" ? null : "op_harbor",
+            session,
+            host: body.host,
+            occurrenceIds: body.occurrenceIds,
+            stage,
+            verdict: stage === "prepared" ? "unresolved" : "committed",
+            projection: null,
+            reason: null,
+          },
+        });
+      if (path.endsWith("/safety/reviews/host/prepare")) return hostReceipt("prepared");
       if (path.endsWith("/safety/reviews/prepare") && holdPrepare) await holdPrepare;
       if (path.endsWith("/commit") && holdCommit) await holdCommit;
       if (path.endsWith("/commit") && commitLost) throw new TypeError("Network connection lost");
+      if (path.endsWith("/safety/reviews/host/req_harbor/commit"))
+        return hostReceipt("verdict_committed");
       if (path.endsWith("/safety/reviews/future/status")) return Response.json(null);
       if (path.endsWith("/safety/reviews/prepare"))
         return Response.json({
@@ -147,7 +221,14 @@ beforeEach(() => {
   });
   root.stores.chat.setState({
     activeSessionId: "ithaca",
-    buffers: { ithaca: { messages: [], isStreaming: false, askUser: null, lastTouched: at } },
+    buffers: {
+      ithaca: {
+        messages: [],
+        isStreaming: false,
+        askUser: null,
+        lastTouched: at,
+      },
+    },
   });
   root.authLock.state.setState({ phase: "active" } as never);
 });
@@ -160,11 +241,15 @@ function evidence(
     review?: boolean;
     originRules?: boolean;
     recipientRules?: boolean;
+    hostReview?: boolean;
     readOnlyReason?: "owner_required" | "review_unavailable" | null;
+    revision?: string;
   } = {},
 ) {
   const records = patch.records ?? {
-    occ_fetch: occurrence("occ_fetch", { entry: { kind: "tool", toolUseId: "tool_a" } }),
+    occ_fetch: occurrence("occ_fetch", {
+      entry: { kind: "tool", toolUseId: "tool_a" },
+    }),
     occ_network: occurrence("occ_network_conn", {
       id: "occ_network",
       occurrenceId: "occ_network",
@@ -179,13 +264,14 @@ function evidence(
       reason: null,
       identity: session,
       normal: false,
-      revision: "7",
+      revision: patch.revision ?? "7",
       records,
       capabilities: {
         ...SAFETY_READ_CAPABILITIES,
         review: patch.review ?? true,
         originRules: patch.originRules ?? false,
         recipientRules: patch.recipientRules ?? false,
+        hostReview: patch.hostReview ? { version: 1, maxInputs: 100 } : null,
         readOnlyReason: patch.readOnlyReason ?? null,
       },
       projection: projection(patch.projection),
@@ -193,72 +279,115 @@ function evidence(
   );
 }
 
-function Panel() {
+let control!: ReturnType<typeof useChatPolicyController>;
+const shownInChat: string[] = [];
+function Panel({ profile }: { profile?: ChatProfileSlot }) {
   const controller = useChatPolicyController();
-  return (
+  useEffect(() => {
+    control = controller;
+  });
+  const panel = (
     <ChatPolicyProvider value={controller}>
       <ChatPolicyControl
         controller={controller}
         phone={false}
-        onNewChat={() => {}}
-        canShow={() => false}
-        onShow={() => {}}
+        onNewChat={() => {
+          newChats++;
+        }}
+        canShow={() => true}
+        onShow={(_turn, id) => shownInChat.push(id)}
       />
     </ChatPolicyProvider>
   );
+  return profile ? (
+    <ChatProfileSlotProvider value={{ value: profile, publish() {} }}>
+      {panel}
+    </ChatProfileSlotProvider>
+  ) : (
+    panel
+  );
 }
-function mount() {
+function mount(profile?: ChatProfileSlot) {
   const view = render(
     <BrainUiProvider root={root}>
-      <Panel />
+      <Panel profile={profile} />
     </BrainUiProvider>,
   );
-  const disc = () =>
-    view.container.querySelector<HTMLButtonElement>('button[aria-controls="chat-policy-panel"]')!;
+  const q = <T extends Element = HTMLElement>(s: string) => view.container.querySelector<T>(s);
+  const qa = (s: string) => [...view.container.querySelectorAll<HTMLElement>(s)];
+  const disc = () => q<HTMLButtonElement>('button[aria-controls="chat-policy-panel"]')!;
   const open = () =>
     act(() => {
       fireEvent.click(disc());
     });
-  const row = (id: string) =>
-    view.container.querySelector<HTMLElement>(`[data-safety-trigger="${id}"]`);
-  return { view, disc, open, row };
+  const rows = () => qa("[data-policy-row]").filter((r) => r.dataset.policyRow !== "placeholder");
+  const label = (r: HTMLElement) => r.querySelector("[data-policy-row-label]")?.textContent ?? "";
+  const labels = (state?: string) =>
+    rows()
+      .filter((r) => !state || r.dataset.policyRow === state)
+      .map(label);
+  const row = (name: string) => rows().find((r) => label(r) === name) ?? null;
+  const rowButton = (name: string) =>
+    row(name)?.querySelector<HTMLButtonElement>("button.bk-policy-row-main") ?? null;
+  const press = (el: Element | null) =>
+    act(() => {
+      fireEvent.click(el!);
+    });
+  const openRow = (name: string) => press(rowButton(name));
+  const detail = () => q("[data-policy-detail]");
+  const actions = () => qa("[data-policy-detail-actions] [role=button]");
+  const action = (text: string) => actions().find((b) => b.textContent === text) ?? null;
+  const enabled = (b: HTMLElement | null) => !!b && b.getAttribute("aria-disabled") !== "true";
+  const back = () => press(q("[data-policy-back]"));
+  const occurrences = () => qa("[data-occurrence]").map((o) => o.dataset.occurrence);
+  /** Accept one input from its row's detail. */
+  const acceptRow = (name: string) => {
+    if (detail()) back();
+    openRow(name);
+    press(action("Accept"));
+  };
+  return {
+    view,
+    q,
+    qa,
+    disc,
+    open,
+    rows,
+    labels,
+    row,
+    rowButton,
+    press,
+    openRow,
+    detail,
+    actions,
+    action,
+    enabled,
+    back,
+    occurrences,
+    acceptRow,
+  };
 }
 const flush = () => act(() => new Promise((resolve) => setTimeout(resolve, 0)));
 
-test("the panel lists an input that no tool step draws, oldest first", () => {
+test("the panel lists every input, one that no tool step draws too, most recent first", () => {
   evidence();
   const p = mount();
   p.open();
-  const rows = [
-    ...p.view.container.querySelectorAll<HTMLElement>(
-      '[data-policy-slot="review"] [data-safety-trigger]',
-    ),
-  ].map((r) => r.dataset.safetyTrigger);
-  expect(rows, "PANEL_LISTS_EVERY_UNRESOLVED_INPUT_OLDEST_FIRST").toEqual([
-    "occ_fetch",
-    "occ_network",
+  expect(p.labels("review"), "PANEL_LISTS_EVERY_UNRESOLVED_INPUT_MOST_RECENT_FIRST").toEqual([
+    "Network input",
+    "Web fetch",
   ]);
-  expect(p.row("occ_network")!.textContent).toContain("Network input");
-  expect(p.row("occ_network")!.textContent).toContain("could not identify which tool opened it");
+  p.openRow("Network input");
+  expect(p.detail()!.textContent).toContain("could not identify which tool opened it");
 });
 
 test("Accept commits exactly one verdict through the reviewer, with the request body unchanged", async () => {
   evidence();
   const p = mount();
   p.open();
-  act(() => {
-    fireEvent.click(p.row("occ_fetch")!.querySelector<HTMLElement>("[data-accept]")!);
-  });
-  expect(p.row("occ_fetch")!.textContent).toContain(
-    "Its content stays in the model's context. This gives no permission to send data.",
-  );
-  expect(requests, "CONFIRMATION_SENDS_NOTHING").toEqual([]);
-  const confirm = [
-    ...p.row("occ_fetch")!.querySelectorAll<HTMLElement>("button,[role=button]"),
-  ].find((b) => b.textContent?.includes("Accept this input"))!;
-  act(() => {
-    fireEvent.click(confirm);
-  });
+  p.openRow("Web fetch");
+  expect(requests, "OPENING_THE_DETAIL_SENDS_NOTHING").toEqual([]);
+  p.press(p.action("Accept"));
   await flush();
   await flush();
   const body = {
@@ -281,22 +410,22 @@ const unavailable: [string, Parameters<typeof evidence>[0], string][] = [
       records: { occ_fetch: occurrence("occ_fetch", { exposure: "open" }) },
       projection: { unresolvedCount: 1 },
     },
-    "Input is still arriving",
+    "Still arriving",
   ],
   [
     "pending recording",
     { projection: { pendingCount: 1 } },
-    "Input is still being recorded. Accept will be available when recording finishes.",
+    "Still being recorded. You can accept when recording finishes.",
   ],
   [
     "a failed recorder",
     { projection: { reasons: ["unresolved", "recording_failed"] } },
-    "Recording failed. This chat stays restricted.",
+    "Recording failed. This chat stays restricted",
   ],
   [
     "a reader who is not the owner",
     { review: false, readOnlyReason: "owner_required" },
-    "Only the authenticated owner can accept this input.",
+    "Only the authenticated owner can accept inputs.",
   ],
   [
     "a host with review disabled",
@@ -309,19 +438,20 @@ for (const [name, patch, why] of unavailable)
     evidence(patch);
     const p = mount();
     p.open();
-    const row = p.row("occ_fetch")!;
-    expect(row.querySelector("[data-accept]"), "NO_ACCEPT").toBeNull();
-    expect(row.textContent).toContain(why);
+    p.openRow("Web fetch");
+    expect(
+      p.actions().filter((b) => b.textContent?.startsWith("Accept") && p.enabled(b)),
+      "NO_ACCEPT",
+    ).toEqual([]);
+    expect(p.detail()!.textContent).toContain(why);
   });
 
-test("the control row offers Accept when review is available", () => {
+test("a row's detail offers Accept when review is available", () => {
   evidence();
   const p = mount();
   p.open();
-  expect(
-    p.row("occ_fetch")!.querySelector("[data-accept]"),
-    "ACCEPT_AVAILABLE_CONTROL",
-  ).not.toBeNull();
+  p.openRow("Web fetch");
+  expect(p.enabled(p.action("Accept")), "ACCEPT_AVAILABLE_CONTROL").toBe(true);
 });
 
 test("one live region announces a settled state change once, and the UI never says Mark as safe", async () => {
@@ -337,11 +467,23 @@ test("one live region announces a settled state change once, and the UI never sa
     const text = live()[0]!.textContent ?? "";
     if (announced.at(-1) !== text) announced.push(text);
   });
-  observer.observe(live()[0]!, { childList: true, characterData: true, subtree: true });
-  act(() => root.stores.safety.setState({ status: "loading", projection: null, records: {} }));
+  observer.observe(live()[0]!, {
+    childList: true,
+    characterData: true,
+    subtree: true,
+  });
+  act(() =>
+    root.stores.safety.setState({
+      status: "loading",
+      projection: null,
+      records: {},
+    }),
+  );
   await act(() => new Promise((resolve) => setTimeout(resolve, 100)));
   evidence({
-    records: { occ_network: occurrence("occ_network", { source: "egress_connection" }) },
+    records: {
+      occ_network: occurrence("occ_network", { source: "egress_connection" }),
+    },
     projection: { unresolvedCount: 1 },
   });
   await act(() => new Promise((resolve) => setTimeout(resolve, 1600)));
@@ -351,19 +493,7 @@ test("one live region announces a settled state change once, and the UI never sa
   expect(p.view.container.textContent).not.toMatch(/Mark(ed)? (as )?safe/i);
 });
 
-const confirmAccept = (p: ReturnType<typeof mount>, id: string) => {
-  act(() => {
-    fireEvent.click(p.row(id)!.querySelector<HTMLElement>("[data-accept]")!);
-  });
-  const confirm = [...p.row(id)!.querySelectorAll<HTMLElement>("button,[role=button]")].find((b) =>
-    b.textContent?.includes("Accept this input"),
-  )!;
-  act(() => {
-    fireEvent.click(confirm);
-  });
-};
-
-test("a review in flight survives closing the panel: the row drawn again offers no second Accept", async () => {
+test("a review in flight survives closing the panel: the detail drawn again offers no second Accept", async () => {
   evidence();
   let release!: () => void;
   holdPrepare = new Promise((resolve) => {
@@ -371,20 +501,19 @@ test("a review in flight survives closing the panel: the row drawn again offers 
   });
   const p = mount();
   p.open();
-  confirmAccept(p, "occ_fetch");
+  p.acceptRow("Web fetch");
   await flush();
   expect(
     requests.map((r) => r.path),
     "PREPARE_SENT",
   ).toEqual(["/api/sessions/ithaca/safety/reviews/prepare"]);
   p.open(); // close
-  expect(p.row("occ_fetch")).toBeNull();
+  expect(p.detail()).toBeNull();
   p.open(); // reopen while the prepare is held
-  expect(
-    p.row("occ_fetch")!.querySelector("[data-accept]"),
-    "NO_SECOND_ACCEPT_WHILE_IN_FLIGHT",
-  ).toBeNull();
-  expect(p.row("occ_fetch")!.textContent).toContain("Recording your decision");
+  p.openRow("Web fetch");
+  expect(p.action("Accept"), "NO_SECOND_ACCEPT_WHILE_IN_FLIGHT").toBeNull();
+  expect(p.enabled(p.action("Accepting…"))).toBe(false);
+  expect(p.occurrences()).toEqual(["accepting"]);
   release();
   await flush();
   await flush();
@@ -406,7 +535,7 @@ test("an unknown result stays visible on the accepted input when a live verdict 
   commitLost = true;
   const p = mount();
   p.open();
-  confirmAccept(p, "occ_fetch");
+  p.acceptRow("Web fetch");
   await flush();
   await flush();
   expect(requests.map((r) => r.path).at(-1), "COMMIT_IN_FLIGHT").toBe(
@@ -418,21 +547,7 @@ test("an unknown result stays visible on the accepted input when a live verdict 
     root.stores.safety.setState({
       records: {
         ...state.records,
-        verdict_1: {
-          kind: "safe_decision",
-          id: "verdict_1",
-          sequence: "9",
-          observedAt: at,
-          turnId: "voyage",
-          bindingId: "binding_1",
-          occurrenceId: "occ_fetch",
-          detailPruned: false,
-          session,
-          requestId: "req_other",
-          principalId: "odysseus",
-          verdict: "safe",
-          channel: "owner_history",
-        } as SafetyRecord,
+        verdict_1: verdict("occ_fetch", "req_other"),
       },
       projection: projection({ unresolvedCount: 1 }),
       revision: "9",
@@ -441,22 +556,19 @@ test("an unknown result stays visible on the accepted input when a live verdict 
   release();
   await flush();
   await flush();
-  const accepted = p.view.container.querySelector<HTMLDetailsElement>("[data-policy-accepted]")!;
-  act(() => {
-    accepted.open = true;
-    accepted.dispatchEvent(new Event("toggle"));
-  });
-  const row = p.row("occ_fetch")!;
-  expect(row.closest("[data-policy-accepted]"), "MOVED_TO_ACCEPTED").not.toBeNull();
-  expect(row.textContent, "UNKNOWN_RESULT_STAYS_VISIBLE").toContain("The result is unknown");
-  expect(
-    [...row.querySelectorAll<HTMLElement>("button,[role=button]")].some((b) =>
-      b.textContent?.includes("Refresh safety evidence"),
-    ),
-  ).toBe(true);
+  expect(p.row("Web fetch")!.dataset.policyRow, "MOVED_TO_CLEARED").toBe("cleared");
+  expect(p.row("Web fetch")!.textContent, "THE_ROW_SAYS_THE_RESULT_IS_UNKNOWN").toContain(
+    "result unknown",
+  );
+  p.openRow("Web fetch");
+  expect(p.occurrences()).toEqual(["unknown"]);
+  expect(p.detail()!.textContent, "UNKNOWN_RESULT_STAYS_VISIBLE").toContain(
+    "The result is unknown",
+  );
+  expect(p.enabled(p.action("Refresh"))).toBe(true);
 });
 
-test("focus moves to the next input and comes back to it after the commit's own refresh redraws the rows", async () => {
+test("focus moves to the next row and comes back to it after the commit's own refresh redraws the rows", async () => {
   evidence();
   let release!: () => void;
   holdCommit = new Promise((resolve) => {
@@ -464,37 +576,21 @@ test("focus moves to the next input and comes back to it after the commit's own 
   });
   const p = mount();
   p.open();
-  confirmAccept(p, "occ_fetch");
+  p.acceptRow("Network input");
   await flush();
   await flush();
-  // The live verdict lands first: the input leaves the queue and focus moves on.
+  // The live verdict lands first: the input leaves review, its detail closes and focus moves on.
   const state = root.stores.safety.getState();
   act(() =>
     root.stores.safety.setState({
-      records: {
-        ...state.records,
-        verdict_1: {
-          kind: "safe_decision",
-          id: "verdict_1",
-          sequence: "9",
-          observedAt: at,
-          turnId: "voyage",
-          bindingId: "binding_1",
-          occurrenceId: "occ_fetch",
-          detailPruned: false,
-          session,
-          requestId: "req_ogygia",
-          principalId: "odysseus",
-          verdict: "safe",
-          channel: "owner_history",
-        } as SafetyRecord,
-      },
+      records: { ...state.records, verdict_1: verdict("occ_network") },
       projection: projection({ unresolvedCount: 1 }),
       revision: "9",
     }),
   );
-  const next = () => p.row("occ_network")!.querySelector<HTMLElement>("[data-accept]");
-  expect(document.activeElement, "FOCUS_MOVES_TO_THE_NEXT_INPUT").toBe(next());
+  expect(p.detail(), "THE_DETAIL_CLOSES").toBeNull();
+  const next = () => p.rowButton("Web fetch");
+  expect(document.activeElement, "FOCUS_MOVES_TO_THE_NEXT_ROW").toBe(next());
   // Then the commit response asks for a fresh read, which redraws the rows.
   const tick = root.stores.safety.getState().refreshTick;
   release();
@@ -504,8 +600,14 @@ test("focus moves to the next input and comes back to it after the commit's own 
     tick,
   );
   const live = root.stores.safety.getState();
-  act(() => root.stores.safety.setState({ status: "loading", projection: null, records: {} }));
-  expect(next(), "THE_READ_REDRAWS_THE_ROW_WITHOUT_ACCEPT").toBeNull();
+  act(() =>
+    root.stores.safety.setState({
+      status: "loading",
+      projection: null,
+      records: {},
+    }),
+  );
+  expect(next(), "THE_READ_REDRAWS_THE_ROW_WITHOUT_A_WAY_IN").toBeNull();
   act(() =>
     root.stores.safety.setState({
       status: "ready",
@@ -513,7 +615,7 @@ test("focus moves to the next input and comes back to it after the commit's own 
       records: live.records,
     }),
   );
-  expect(document.activeElement, "FOCUS_RETURNS_TO_THE_NEXT_INPUT_AFTER_THE_READ").toBe(next());
+  expect(document.activeElement, "FOCUS_RETURNS_TO_THE_NEXT_ROW_AFTER_THE_READ").toBe(next());
 });
 
 test("an open delivery trusted at admission is recording, though the host leaves it out of the count", () => {
@@ -524,7 +626,11 @@ test("an open delivery trusted at admission is recording, though the host leaves
         detector: "proxy_input",
         provenance: {
           kind: "web_origin",
-          origin: { scheme: "https", host: "harbour.ogygia.example", port: 443 },
+          origin: {
+            scheme: "https",
+            host: "harbour.ogygia.example",
+            port: 443,
+          },
           verifiedBy: "host_transport",
         },
         admission: {
@@ -552,22 +658,10 @@ test("an open delivery trusted at admission is recording, though the host leaves
 
 test("a refresh's first page does not bring an accepted input back to review", () => {
   const decided = {
-    occ_fetch: occurrence("occ_fetch", { entry: { kind: "tool", toolUseId: "tool_a" } }),
-    verdict_1: {
-      kind: "safe_decision",
-      id: "verdict_1",
-      sequence: "9",
-      observedAt: at,
-      turnId: "voyage",
-      bindingId: "binding_1",
-      occurrenceId: "occ_fetch",
-      detailPruned: false,
-      session,
-      requestId: "req_ogygia",
-      principalId: "odysseus",
-      verdict: "safe",
-      channel: "owner_history",
-    } as SafetyRecord,
+    occ_fetch: occurrence("occ_fetch", {
+      entry: { kind: "tool", toolUseId: "tool_a" },
+    }),
+    verdict_1: verdict("occ_fetch"),
   };
   evidence({
     records: decided,
@@ -580,20 +674,20 @@ test("a refresh's first page does not bring an accepted input back to review", (
   });
   const p = mount();
   p.open();
-  expect(
-    p.view.container.querySelector('[data-policy-slot="review"] [data-safety-trigger]'),
-  ).toBeNull();
+  expect(p.labels("cleared")).toEqual(["Web fetch"]);
+  expect(p.labels("review")).toEqual([]);
   // The refresh's first page holds the input but not yet its verdict.
   act(() =>
-    root.stores.safety.setState({ status: "partial", records: { occ_fetch: decided.occ_fetch } }),
+    root.stores.safety.setState({
+      status: "partial",
+      records: { occ_fetch: decided.occ_fetch },
+    }),
   );
-  expect(
-    p.view.container.querySelector('[data-policy-slot="review"] [data-safety-trigger="occ_fetch"]'),
-    "PARTIAL_PAGE_KEEPS_THE_COMPLETE_HISTORY",
-  ).toBeNull();
+  expect(p.labels("review"), "PARTIAL_PAGE_KEEPS_THE_COMPLETE_HISTORY").toEqual([]);
+  expect(p.labels("cleared")).toEqual(["Web fetch"]);
 });
 
-test("an open exposure in an ended epoch is not recording: no delivery is left to wait for", () => {
+test("an open exposure in an ended epoch is not recording: it can never be confirmed, so the chat is restricted", () => {
   evidence({
     records: { occ_fetch: occurrence("occ_fetch", { exposure: "open" }) },
     projection: {
@@ -608,8 +702,351 @@ test("an open exposure in an ended epoch is not recording: no delivery is left t
   });
   const p = mount();
   expect(p.disc().getAttribute("aria-label"), "ENDED_EPOCH_IS_NOT_RECORDING").toBe(
-    "Chat policy: 1 input to review",
+    "Chat policy: restricted for this chat, 1 input to review",
   );
+  p.open();
+  expect(p.labels("blocked")).toEqual(["Web fetch"]);
+  expect(p.q("[data-policy-action]")!.textContent, "A_BLOCKED_INPUT_OFFERS_NEW_CHAT").toBe(
+    "New chat",
+  );
+});
+
+test("before any complete read, each page of the first read is shown, so a disconnect mid-read keeps the newest evidence", () => {
+  const first = {
+    occ_fetch: occurrence("occ_fetch", {
+      entry: { kind: "tool", toolUseId: "tool_a" },
+    }),
+  };
+  act(() =>
+    root.stores.safety.setState({
+      supported: true,
+      status: "partial",
+      reason: null,
+      identity: session,
+      normal: false,
+      revision: "9",
+      records: first,
+      capabilities: {
+        ...SAFETY_READ_CAPABILITIES,
+        review: true,
+        readOnlyReason: null,
+      },
+      projection: projection({ unresolvedCount: 1 }),
+    }),
+  );
+  const p = mount();
+  p.open();
+  expect(p.labels("review")).toEqual(["Web fetch"]);
+  // Page two adds the fetch's verdict and a new input, then the socket drops before the last page.
+  act(() =>
+    root.stores.safety.setState({
+      records: {
+        ...first,
+        verdict_1: verdict("occ_fetch"),
+        occ_network: occurrence("occ_network", { source: "egress_connection" }),
+      },
+    }),
+  );
+  act(() =>
+    root.stores.safety.setState({
+      status: "unavailable",
+      reason: "disconnected",
+    }),
+  );
+  expect(p.labels("review"), "FIRST_READ_SHOWS_ITS_NEWEST_PAGE").toEqual(["Network input"]);
+});
+
+/** A host whose reviews answer per session, and whose commit can be held or lost. */
+function sessionsRoot(
+  handle: (
+    path: string,
+    body: { session?: typeof session; occurrenceId?: string },
+  ) => Promise<void>,
+) {
+  root.dispose();
+  root = createBrainUiRoot({
+    storage: null,
+    request: async (url, init) => {
+      const path = new URL(String(url), "http://fixture.invalid").pathname;
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      requests.push({ path, body });
+      const reqSession = body?.session ?? session;
+      if (path.endsWith("/safety/reviews/prepare"))
+        return Response.json({
+          version: 1,
+          currentProjection: null,
+          receipt: {
+            version: 1,
+            requestId: `req_${reqSession.sessionId}_${body.occurrenceId}`,
+            operationId: null,
+            session: reqSession,
+            occurrenceId: body.occurrenceId,
+            stage: "prepared",
+            verdict: "unresolved",
+            projection: null,
+            reason: null,
+          },
+        });
+      if (path.endsWith("/commit")) await handle(path, body);
+      return Response.json({});
+    },
+  });
+  root.authLock.state.setState({ phase: "active" } as never);
+}
+const sessionB = {
+  sessionId: "scheria",
+  historyOwnerId: "odysseus",
+  historyGeneration: "1",
+};
+const buffers = {
+  ithaca: { messages: [], isStreaming: false, askUser: null, lastTouched: at },
+  scheria: { messages: [], isStreaming: false, askUser: null, lastTouched: at },
+};
+function openChat(
+  which: "ithaca" | "scheria",
+  records: Record<string, SafetyRecord>,
+  historyScopeKey = `${which}:1`,
+) {
+  const identity = which === "ithaca" ? session : sessionB;
+  act(() => {
+    root.stores.chat.setState({ activeSessionId: which, buffers });
+    root.stores.safety.setState({
+      supported: true,
+      status: "ready",
+      reason: null,
+      identity,
+      normal: false,
+      revision: which === "ithaca" ? "7" : "3",
+      historyScopeKey,
+      records,
+      capabilities: {
+        ...SAFETY_READ_CAPABILITIES,
+        review: true,
+        readOnlyReason: null,
+      },
+      projection: projection({
+        session: identity,
+        evidenceRevision: which === "ithaca" ? "7" : "3",
+        unresolvedCount: Object.keys(records).length,
+        earliestUnresolvedId: Object.keys(records)[0]!,
+      }),
+    });
+  });
+}
+
+test("a safety review settling after switching chats preserves session B's outcomes and retains session A's outcomes on return (#5142)", async () => {
+  let releaseSessionA!: () => void;
+  const holdSessionA = new Promise<void>((resolve) => {
+    releaseSessionA = resolve;
+  });
+  sessionsRoot(async (_path, body) => {
+    if (body.session?.sessionId === "ithaca") {
+      await holdSessionA;
+      throw new TypeError("Network connection lost in Ithaca");
+    }
+    throw new TypeError("Network connection lost in Scheria");
+  });
+  const sessionA = {
+    occ_fetch: occurrence("occ_fetch", {
+      entry: { kind: "tool", toolUseId: "tool_a" },
+    }),
+    occ_network: occurrence("occ_network", {
+      source: "egress_connection",
+      observedAt: at + 1000,
+    }),
+  };
+  openChat("ithaca", sessionA);
+  const p = mount();
+  p.open();
+
+  // Start a review in session A (commit held in flight).
+  p.acceptRow("Web fetch");
+  await flush();
+  await flush();
+  expect(requests.map((r) => r.path).at(-1)).toBe(
+    "/api/sessions/ithaca/safety/reviews/req_ithaca_occ_fetch/commit",
+  );
+
+  // Switch to session B while session A's review is in flight, then record a
+  // real outcome in session B on occ_scheria and on occ_fetch: the same
+  // occurrence id as session A, and a distinct one.
+  openChat("scheria", {
+    occ_fetch: occurrence("occ_fetch", {
+      turnId: "phaiakia",
+      observedAt: at + 2000,
+    }),
+    occ_scheria: occurrence("occ_scheria", {
+      turnId: "phaiakia",
+      source: "chat_attachment",
+      observedAt: at + 3000,
+    }),
+  });
+  const text = (name: string) => {
+    if (p.detail()) p.back();
+    p.openRow(name);
+    return p.detail()!.textContent;
+  };
+  p.acceptRow("Chat attachment");
+  await flush();
+  await flush();
+  expect(text("Chat attachment"), "SESSION_B_OUTCOME_RECORDED").toContain("The result is unknown");
+
+  // Session B's occ_fetch reports into session B's scope, not session A's stale scope.
+  p.acceptRow("Web fetch");
+  await flush();
+  await flush();
+  expect(text("Web fetch"), "SESSION_B_SAME_ID_OUTCOME_VISIBLE").toContain("The result is unknown");
+  expect(text("Chat attachment"), "SESSION_B_OTHER_OUTCOME_PRESERVED").toContain(
+    "The result is unknown",
+  );
+
+  // Release session A's held commit and verify session B's outcomes stay intact.
+  releaseSessionA();
+  await flush();
+  await flush();
+  expect(text("Chat attachment"), "SESSION_B_OUTCOME_INTACT_AFTER_A_SETTLES").toContain(
+    "The result is unknown",
+  );
+  expect(text("Web fetch"), "SESSION_B_FETCH_OUTCOME_INTACT_AFTER_A_SETTLES").toContain(
+    "The result is unknown",
+  );
+
+  // Switch back to session A: session A's outcome, recorded when its review
+  // cancelled or settled, is still preserved for session A.
+  openChat("ithaca", sessionA);
+  expect(text("Web fetch"), "SESSION_A_OUTCOME_RETAINED_ON_RETURN").toContain(
+    "the result is unknown",
+  );
+});
+
+test("a review settling asynchronously after a history scope change does not overwrite the active scope's outcomes and retains its own scope's outcome on return (#5142)", async () => {
+  let releaseScopeA!: () => void;
+  const holdScopeA = new Promise<void>((resolve) => {
+    releaseScopeA = resolve;
+  });
+  sessionsRoot(async (_path, body) => {
+    if (body.occurrenceId === "occ_ithaca") await holdScopeA;
+    throw new TypeError("Network connection lost");
+  });
+  const scopeA = { occ_ithaca: occurrence("occ_ithaca") };
+  openChat("ithaca", scopeA, "ithaca:1");
+  const p = mount();
+  p.open();
+
+  // Start commit on occ_ithaca in scope A and hold it in flight.
+  p.acceptRow("Web fetch");
+  await flush();
+  await flush();
+
+  // Switch to scope B (historyScopeKey changes; the chat, identity and
+  // revision stay ready so scope A's unmounted busy reviewer stays alive).
+  openChat(
+    "ithaca",
+    { occ_scheria: occurrence("occ_scheria", { source: "chat_attachment" }) },
+    "ithaca:2",
+  );
+  p.acceptRow("Chat attachment");
+  await flush();
+  await flush();
+  p.openRow("Chat attachment");
+  expect(p.detail()!.textContent, "SCOPE_B_OUTCOME_RECORDED").toContain("The result is unknown");
+
+  // Release scope A's in-flight commit: its reviewer settles into scope A's
+  // report and must not overwrite scope B's outcome. Close and reopen the
+  // panel, so the detail reads outcomes from the panel's state.
+  releaseScopeA();
+  await flush();
+  await flush();
+  p.open(); // close
+  p.open(); // reopen
+  p.openRow("Chat attachment");
+  expect(p.detail()!.textContent, "SCOPE_B_OUTCOME_PRESERVED_WHEN_SCOPE_A_SETTLES").toContain(
+    "The result is unknown",
+  );
+  expect(p.action("Accept"), "SCOPE_B_OFFERS_NO_SECOND_ACCEPT").toBeNull();
+
+  // Switching back to scope A retains scope A's settled outcome.
+  openChat("ithaca", scopeA, "ithaca:1");
+  if (p.detail()) p.back();
+  p.openRow("Web fetch");
+  expect(p.detail()!.textContent, "SCOPE_A_OUTCOME_RETAINED_ON_RETURN").toContain(
+    "The result is unknown",
+  );
+});
+
+test("switching from session B to session A and back to session B while session A's review cancels preserves session B's outcomes (#5142)", async () => {
+  let releaseSessionA!: () => void;
+  const holdSessionA = new Promise<void>((resolve) => {
+    releaseSessionA = resolve;
+  });
+  sessionsRoot(async (_path, body) => {
+    if (body.session?.sessionId === "ithaca") await holdSessionA;
+    throw new TypeError("Network connection lost");
+  });
+  const a = { occ_ithaca: occurrence("occ_ithaca") };
+  const b = {
+    occ_scheria: occurrence("occ_scheria", {
+      turnId: "phaiakia",
+      source: "chat_attachment",
+    }),
+  };
+  openChat("scheria", b);
+  const p = mount();
+  p.open();
+  p.acceptRow("Chat attachment");
+  await flush();
+  await flush();
+  const text = (name: string) => {
+    if (p.detail()) p.back();
+    p.openRow(name);
+    return p.detail()!.textContent;
+  };
+  expect(text("Chat attachment"), "SESSION_B_INITIAL_OUTCOME").toContain("The result is unknown");
+
+  // Switch to session A, start a review, then switch back to session B
+  // (cancelling session A's review into session A's scope as B becomes active).
+  openChat("ithaca", a);
+  p.acceptRow("Web fetch");
+  await flush();
+  await flush();
+  openChat("scheria", b);
+  releaseSessionA();
+  await flush();
+  await flush();
+
+  expect(text("Chat attachment"), "SESSION_B_PRESERVED_AFTER_A_CANCEL_SETTLES").toContain(
+    "The result is unknown",
+  );
+  openChat("ithaca", a);
+  expect(text("Web fetch"), "SESSION_A_PRESERVED_ON_RETURN").toContain("the result is unknown");
+});
+
+test("this layer saves no rule from the panel: a row's detail offers Trusted sources, which opens Settings › Security (#4436, #5983)", async () => {
+  const proxied = {
+    occ_fetch: fromHost("occ_fetch", "ithaca.invalid", { source: "web_fetch" }),
+  };
+  for (const originRules of [false, true]) {
+    evidence({
+      records: proxied,
+      projection: { unresolvedCount: 1 },
+      originRules,
+      recipientRules: originRules,
+    });
+    const p = mount();
+    p.open();
+    await flush();
+    p.openRow("ithaca.invalid");
+    expect(p.detail()!.textContent, "NO_IN_PLACE_RULE").not.toMatch(/Always allow|Also trust/);
+    expect(p.actions().map((b) => b.textContent)).toEqual(["Accept", "Trusted sources"]);
+    p.press(p.action("Trusted sources"));
+    expect(
+      [root.stores.ui.getState().settingsPanelOpen, root.stores.ui.getState().settingsTab],
+      "TRUSTED_SOURCES_OPENS_SETTINGS_SECURITY",
+    ).toEqual([true, "security"]);
+    expect(p.detail(), "THE_PANEL_CLOSES").toBeNull();
+    cleanup();
+    act(() => root.stores.ui.setState({ settingsPanelOpen: false }));
+  }
 });
 
 test("a step mark keeps its accepted state through a refresh's first page", () => {
@@ -646,7 +1083,9 @@ test("a step mark keeps its accepted state through a refresh's first page", () =
     }),
   );
   const decided = {
-    occ_fetch: occurrence("occ_fetch", { entry: { kind: "tool", toolUseId: "tool_a" } }),
+    occ_fetch: occurrence("occ_fetch", {
+      entry: { kind: "tool", toolUseId: "tool_a" },
+    }),
     verdict_1: {
       kind: "safe_decision",
       id: "verdict_1",
@@ -680,7 +1119,10 @@ test("a step mark keeps its accepted state through a refresh's first page", () =
   const mark = () => view.container.querySelector("[data-safety-indicator] button")!;
   expect(mark().getAttribute("aria-label")).toBe("Input accepted by you · Opens chat policy");
   act(() =>
-    root.stores.safety.setState({ status: "partial", records: { occ_fetch: decided.occ_fetch } }),
+    root.stores.safety.setState({
+      status: "partial",
+      records: { occ_fetch: decided.occ_fetch },
+    }),
   );
   expect(mark().getAttribute("aria-label"), "PARTIAL_PAGE_KEEPS_THE_MARK").toBe(
     "Input accepted by you · Opens chat policy",
@@ -697,7 +1139,9 @@ test("a step mark rendered and then discarded never becomes the held verdict (#5
     status: "complete" as const,
   });
   const decided = {
-    occ_fetch: occurrence("occ_fetch", { entry: { kind: "tool", toolUseId: "tool_a" } }),
+    occ_fetch: occurrence("occ_fetch", {
+      entry: { kind: "tool", toolUseId: "tool_a" },
+    }),
     verdict_1: {
       kind: "safe_decision",
       id: "verdict_1",
@@ -714,8 +1158,13 @@ test("a step mark rendered and then discarded never becomes the held verdict (#5
       channel: "owner_history",
     } as SafetyRecord,
   };
-  const open = occurrence("occ_cyclops", { entry: { kind: "tool", toolUseId: "tool_b" } });
-  evidence({ records: { ...decided, occ_cyclops: open }, projection: { unresolvedCount: 1 } });
+  const open = occurrence("occ_cyclops", {
+    entry: { kind: "tool", toolUseId: "tool_b" },
+  });
+  evidence({
+    records: { ...decided, occ_cyclops: open },
+    projection: { unresolvedCount: 1 },
+  });
   const never = new Promise<never>(() => {});
   /** Suspends the render it is in, so React discards that render and keeps the committed one. */
   function Hold({ hold }: { hold: boolean }) {
@@ -750,570 +1199,14 @@ test("a step mark rendered and then discarded never becomes the held verdict (#5
   expect(mark().dataset.occurrences).toBe("occ_fetch");
   // A refresh's first page: the committed step keeps its own complete read, not the discarded one.
   await act(async () =>
-    root.stores.safety.setState({ status: "partial", records: { occ_fetch: decided.occ_fetch } }),
+    root.stores.safety.setState({
+      status: "partial",
+      records: { occ_fetch: decided.occ_fetch },
+    }),
   );
   expect(mark().dataset.occurrences, "DISCARDED_RENDER_IS_NOT_HELD").toBe("occ_fetch");
   expect(mark().querySelector("button")!.getAttribute("aria-label")).toBe(
     "Input accepted by you · Opens chat policy",
-  );
-});
-
-test("before any complete read, each page of the first read is shown, so a disconnect mid-read keeps the newest evidence", () => {
-  const first = {
-    occ_fetch: occurrence("occ_fetch", { entry: { kind: "tool", toolUseId: "tool_a" } }),
-  };
-  act(() =>
-    root.stores.safety.setState({
-      supported: true,
-      status: "partial",
-      reason: null,
-      identity: session,
-      normal: false,
-      revision: "9",
-      records: first,
-      capabilities: { ...SAFETY_READ_CAPABILITIES, review: true, readOnlyReason: null },
-      projection: projection({ unresolvedCount: 1 }),
-    }),
-  );
-  const p = mount();
-  p.open();
-  // Page two adds the fetch's verdict and a new input, then the socket drops before the last page.
-  act(() =>
-    root.stores.safety.setState({
-      records: {
-        ...first,
-        verdict_1: {
-          kind: "safe_decision",
-          id: "verdict_1",
-          sequence: "9",
-          observedAt: at,
-          turnId: "voyage",
-          bindingId: "binding_1",
-          occurrenceId: "occ_fetch",
-          detailPruned: false,
-          session,
-          requestId: "req_ogygia",
-          principalId: "odysseus",
-          verdict: "safe",
-          channel: "owner_history",
-        } as SafetyRecord,
-        occ_network: occurrence("occ_network", { source: "egress_connection" }),
-      },
-    }),
-  );
-  act(() => root.stores.safety.setState({ status: "unavailable", reason: "disconnected" }));
-  const queue = [
-    ...p.view.container.querySelectorAll<HTMLElement>(
-      '[data-policy-slot="review"] [data-safety-trigger]',
-    ),
-  ].map((r) => r.dataset.safetyTrigger);
-  expect(queue, "FIRST_READ_SHOWS_ITS_NEWEST_PAGE").toEqual(["occ_network"]);
-});
-
-test("a safety review settling after switching chats preserves session B's outcomes and retains session A's outcomes on return (#5142)", async () => {
-  const sessionB = { sessionId: "scheria", historyOwnerId: "odysseus", historyGeneration: "1" };
-  let releaseSessionA!: () => void;
-  const holdSessionA = new Promise<void>((resolve) => {
-    releaseSessionA = resolve;
-  });
-  let failSessionBCommit = false;
-  root.dispose();
-  root = createBrainUiRoot({
-    storage: null,
-    request: async (url, init) => {
-      const path = new URL(String(url), "http://fixture.invalid").pathname;
-      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
-      requests.push({ path, body });
-      const reqSession = body?.session ?? session;
-      if (path.endsWith("/safety/reviews/prepare")) {
-        return Response.json({
-          version: 1,
-          currentProjection: null,
-          receipt: {
-            version: 1,
-            requestId: `req_${reqSession.sessionId}`,
-            operationId: null,
-            session: reqSession,
-            occurrenceId: body.occurrenceId,
-            stage: "prepared",
-            verdict: "unresolved",
-            projection: null,
-            reason: null,
-          },
-        });
-      }
-      if (path.endsWith("/commit")) {
-        if (reqSession.sessionId === "ithaca") {
-          await holdSessionA;
-          throw new TypeError("Network connection lost in Ithaca");
-        }
-        if (failSessionBCommit) throw new TypeError("Network connection lost in Scheria");
-        return Response.json({
-          version: 1,
-          currentProjection: null,
-          receipt: {
-            version: 1,
-            requestId: `req_${reqSession.sessionId}`,
-            operationId: "op_b",
-            session: reqSession,
-            occurrenceId: body.occurrenceId,
-            stage: "verdict_committed",
-            verdict: "committed",
-            projection: null,
-            reason: null,
-          },
-        });
-      }
-      return Response.json({});
-    },
-  });
-  const setSessionA = (records?: Record<string, SafetyRecord>, unresolvedCount = 2) => {
-    act(() => {
-      root.stores.chat.setState({
-        activeSessionId: "ithaca",
-        buffers: {
-          ithaca: { messages: [], isStreaming: false, askUser: null, lastTouched: at },
-          scheria: { messages: [], isStreaming: false, askUser: null, lastTouched: at },
-        },
-      });
-      root.stores.safety.setState({
-        supported: true,
-        status: "ready",
-        reason: null,
-        identity: session,
-        normal: false,
-        revision: "7",
-        historyScopeKey: "ithaca:1",
-        records: records ?? {
-          occ_fetch: occurrence("occ_fetch", { entry: { kind: "tool", toolUseId: "tool_a" } }),
-          occ_network: occurrence("occ_network", {
-            source: "egress_connection",
-            observedAt: at + 1000,
-          }),
-        },
-        capabilities: { ...SAFETY_READ_CAPABILITIES, review: true, readOnlyReason: null },
-        projection: projection({ unresolvedCount }),
-      });
-    });
-  };
-  const setSessionB = () => {
-    act(() => {
-      root.stores.chat.setState({ activeSessionId: "scheria" });
-      root.stores.safety.setState({
-        supported: true,
-        status: "ready",
-        reason: null,
-        identity: sessionB,
-        normal: false,
-        revision: "3",
-        historyScopeKey: "scheria:1",
-        records: {
-          // Same occurrence id as session A plus a distinct id: tests both
-          // cross-scope reuse of ReviewRow and isolated scope outcome maps.
-          occ_fetch: occurrence("occ_fetch", { turnId: "phaiakia", observedAt: at + 2000 }),
-          occ_scheria: occurrence("occ_scheria", { turnId: "phaiakia", observedAt: at + 3000 }),
-        },
-        capabilities: { ...SAFETY_READ_CAPABILITIES, review: true, readOnlyReason: null },
-        projection: projection({
-          session: sessionB,
-          evidenceRevision: "3",
-          unresolvedCount: 2,
-          earliestUnresolvedId: "occ_fetch",
-        }),
-      });
-    });
-  };
-
-  root.authLock.state.setState({ phase: "active" } as never);
-  setSessionA();
-  const p = mount();
-  p.open();
-
-  // Start a review in session A (commit held in flight).
-  confirmAccept(p, "occ_fetch");
-  await flush();
-  await flush();
-  expect(requests.map((r) => r.path).at(-1)).toBe(
-    "/api/sessions/ithaca/safety/reviews/req_ithaca/commit",
-  );
-
-  // Switch to session B while session A's review is in flight, then record a
-  // real outcome in session B on occ_scheria and on occ_fetch.
-  setSessionB();
-  failSessionBCommit = true;
-  confirmAccept(p, "occ_scheria");
-  await flush();
-  await flush();
-  expect(p.row("occ_scheria")!.textContent, "SESSION_B_OUTCOME_RECORDED").toContain(
-    "The result is unknown",
-  );
-
-  // Also test session B's occ_fetch row (same occurrence id as session A): its
-  // reviewer must report into session B's scope, not session A's stale scope.
-  confirmAccept(p, "occ_fetch");
-  await flush();
-  await flush();
-  expect(p.row("occ_fetch")!.textContent, "SESSION_B_SAME_ID_OUTCOME_VISIBLE").toContain(
-    "The result is unknown",
-  );
-  expect(p.row("occ_scheria")!.textContent, "SESSION_B_OTHER_OUTCOME_PRESERVED").toContain(
-    "The result is unknown",
-  );
-
-  // Release session A's held commit and verify session B's outcomes stay intact.
-  releaseSessionA();
-  await flush();
-  await flush();
-  expect(p.row("occ_scheria")!.textContent, "SESSION_B_OUTCOME_INTACT_AFTER_A_SETTLES").toContain(
-    "The result is unknown",
-  );
-  expect(
-    p.row("occ_fetch")!.textContent,
-    "SESSION_B_FETCH_OUTCOME_INTACT_AFTER_A_SETTLES",
-  ).toContain("The result is unknown");
-
-  // Switch back to session A: session A's outcome recorded when its review
-  // cancelled/settled must still be preserved for session A.
-  setSessionA();
-  expect(p.row("occ_fetch")!.textContent, "SESSION_A_OUTCOME_RETAINED_ON_RETURN").toContain(
-    "the result is unknown",
-  );
-});
-
-test("prepareFuture resolving after scope change does not leak prepared rule state into the new scope (#5142)", async () => {
-  const sessionB = { sessionId: "scheria", historyOwnerId: "odysseus", historyGeneration: "1" };
-  let releaseFuture!: () => void;
-  const holdFuture = new Promise<void>((resolve) => {
-    releaseFuture = resolve;
-  });
-  root.dispose();
-  root = createBrainUiRoot({
-    storage: null,
-    request: async (url, init) => {
-      const path = new URL(String(url), "http://fixture.invalid").pathname;
-      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
-      requests.push({ path, body });
-      if (path.endsWith("/safety/reviews/future/prepare")) {
-        await holdFuture;
-        return Response.json({
-          version: 1,
-          requestId: "req_future_ithaca",
-          session,
-          occurrenceId: body.occurrenceId,
-          rule: { requestId: "req_future_ithaca", operationId: null, currentRule: "absent" },
-          review: {
-            reviewId: "rev_ithaca",
-            reviewedBytesHash: "a".repeat(64),
-            diff: "+ allow https://harbour.ogygia.example:443",
-          },
-        });
-      }
-      return Response.json({});
-    },
-  });
-  const originProv = {
-    kind: "web_origin" as const,
-    origin: { scheme: "https" as const, host: "harbour.ogygia.example", port: 443 },
-    verifiedBy: "host_transport" as const,
-  };
-  root.authLock.state.setState({ phase: "active" } as never);
-  act(() => {
-    root.stores.chat.setState({
-      activeSessionId: "ithaca",
-      buffers: {
-        ithaca: { messages: [], isStreaming: false, askUser: null, lastTouched: at },
-        scheria: { messages: [], isStreaming: false, askUser: null, lastTouched: at },
-      },
-    });
-    root.stores.safety.setState({
-      supported: true,
-      status: "ready",
-      reason: null,
-      identity: session,
-      normal: false,
-      revision: "7",
-      historyScopeKey: "ithaca:1",
-      records: { occ_fetch: occurrence("occ_fetch", { provenance: originProv }) },
-      capabilities: {
-        ...SAFETY_READ_CAPABILITIES,
-        review: true,
-        originRules: true,
-        readOnlyReason: null,
-      },
-      projection: projection({ unresolvedCount: 1 }),
-    });
-  });
-
-  const p = mount();
-  p.open();
-  act(() => {
-    fireEvent.click(p.row("occ_fetch")!.querySelector<HTMLElement>("[data-accept]")!);
-  });
-  const checkbox = p.row("occ_fetch")!.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
-  act(() => {
-    fireEvent.click(checkbox);
-  });
-  const reviewRule = [
-    ...p.row("occ_fetch")!.querySelectorAll<HTMLElement>("button,[role=button]"),
-  ].find((b) => b.textContent?.includes("Review rule"))!;
-  act(() => {
-    fireEvent.click(reviewRule);
-  });
-  await flush();
-
-  // Switch to session B with the same occurrence id while future prepare is in flight.
-  act(() => {
-    root.stores.chat.setState({ activeSessionId: "scheria" });
-    root.stores.safety.setState({
-      supported: true,
-      status: "ready",
-      reason: null,
-      identity: sessionB,
-      normal: false,
-      revision: "3",
-      historyScopeKey: "scheria:1",
-      records: {
-        occ_fetch: occurrence("occ_fetch", { turnId: "phaiakia", provenance: originProv }),
-      },
-      capabilities: {
-        ...SAFETY_READ_CAPABILITIES,
-        review: true,
-        originRules: true,
-        readOnlyReason: null,
-      },
-      projection: projection({ session: sessionB, evidenceRevision: "3", unresolvedCount: 1 }),
-    });
-  });
-  releaseFuture();
-  await flush();
-  await flush();
-
-  // Session B's row must stay clean and still offer Accept (not Ithaca's prepared diff).
-  expect(p.row("occ_fetch")!.textContent).not.toContain(
-    "+ allow https://harbour.ogygia.example:443",
-  );
-  expect(
-    p.row("occ_fetch")!.querySelector("[data-accept]"),
-    "SESSION_B_ROW_NOT_POLLUTED_BY_STALE_PREPARE",
-  ).not.toBeNull();
-});
-
-test("an in-flight ReviewRow settling asynchronously after a scope change does not overwrite the active scope's outcomes and retains its own scope's outcome on return (#5142)", async () => {
-  let releaseScopeA!: () => void;
-  const holdScopeA = new Promise<void>((resolve) => {
-    releaseScopeA = resolve;
-  });
-  root.dispose();
-  root = createBrainUiRoot({
-    storage: null,
-    request: async (url, init) => {
-      const path = new URL(String(url), "http://fixture.invalid").pathname;
-      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
-      if (path.endsWith("/safety/reviews/prepare")) {
-        return Response.json({
-          version: 1,
-          currentProjection: null,
-          receipt: {
-            version: 1,
-            requestId: `req_${body.occurrenceId}`,
-            operationId: null,
-            session,
-            occurrenceId: body.occurrenceId,
-            stage: "prepared",
-            verdict: "unresolved",
-            projection: null,
-            reason: null,
-          },
-        });
-      }
-      if (path.endsWith("/commit")) {
-        if (body.occurrenceId === "occ_ithaca") await holdScopeA;
-        throw new TypeError("Network connection lost");
-      }
-      return Response.json({});
-    },
-  });
-  const openScope = (historyScopeKey: string, occId: string) => {
-    act(() => {
-      root.stores.chat.setState({
-        activeSessionId: "ithaca",
-        buffers: { ithaca: { messages: [], isStreaming: false, askUser: null, lastTouched: at } },
-      });
-      root.stores.safety.setState({
-        supported: true,
-        status: "ready",
-        reason: null,
-        identity: session,
-        normal: false,
-        revision: "7",
-        historyScopeKey,
-        records: { [occId]: occurrence(occId) },
-        capabilities: { ...SAFETY_READ_CAPABILITIES, review: true, readOnlyReason: null },
-        projection: projection({ unresolvedCount: 1, earliestUnresolvedId: occId }),
-      });
-    });
-  };
-  root.authLock.state.setState({ phase: "active" } as never);
-  openScope("ithaca:1", "occ_ithaca");
-  const p = mount();
-  p.open();
-
-  // Start commit on occ_ithaca in scope A and hold it in flight.
-  confirmAccept(p, "occ_ithaca");
-  await flush();
-  await flush();
-
-  // Switch to scope B (historyScopeKey changes; activeSessionId/identity/revision
-  // stay ready so scope A's unmounted busy reviewer stays alive until releaseScopeA).
-  openScope("ithaca:2", "occ_scheria");
-  confirmAccept(p, "occ_scheria");
-  await flush();
-  await flush();
-  expect(p.row("occ_scheria")!.textContent, "SCOPE_B_OUTCOME_RECORDED").toContain(
-    "The result is unknown",
-  );
-
-  // NOW release scope A's in-flight commit: its reviewer settles into scope A's
-  // report closure and must NOT overwrite scope B's active outcome. Close and
-  // reopen the panel so ReviewRow reads outcomes from ChatPolicyControl state
-  // (not only its mounted local state).
-  releaseScopeA();
-  await flush();
-  await flush();
-  p.open(); // close
-  p.open(); // reopen
-  expect(
-    p.row("occ_scheria")!.textContent,
-    "SCOPE_B_OUTCOME_PRESERVED_WHEN_SCOPE_A_SETTLES",
-  ).toContain("The result is unknown");
-  expect(
-    p.row("occ_scheria")!.querySelector("[data-accept]"),
-    "SCOPE_B_OFFERS_NO_SECOND_ACCEPT",
-  ).toBeNull();
-
-  // Switching back to scope A retains scope A's settled outcome.
-  openScope("ithaca:1", "occ_ithaca");
-  expect(p.row("occ_ithaca")!.textContent, "SCOPE_A_OUTCOME_RETAINED_ON_RETURN").toContain(
-    "The result is unknown",
-  );
-});
-
-test("switching from session B to session A and back to session B while session A's review cancels preserves session B's outcomes (#5142)", async () => {
-  const sessionB = { sessionId: "scheria", historyOwnerId: "odysseus", historyGeneration: "1" };
-  let releaseSessionA!: () => void;
-  const holdSessionA = new Promise<void>((resolve) => {
-    releaseSessionA = resolve;
-  });
-  root.dispose();
-  root = createBrainUiRoot({
-    storage: null,
-    request: async (url, init) => {
-      const path = new URL(String(url), "http://fixture.invalid").pathname;
-      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
-      const reqSession = body?.session ?? session;
-      if (path.endsWith("/safety/reviews/prepare")) {
-        return Response.json({
-          version: 1,
-          currentProjection: null,
-          receipt: {
-            version: 1,
-            requestId: `req_${reqSession.sessionId}`,
-            operationId: null,
-            session: reqSession,
-            occurrenceId: body.occurrenceId,
-            stage: "prepared",
-            verdict: "unresolved",
-            projection: null,
-            reason: null,
-          },
-        });
-      }
-      if (path.endsWith("/commit")) {
-        if (reqSession.sessionId === "ithaca") await holdSessionA;
-        throw new TypeError("Network connection lost");
-      }
-      return Response.json({});
-    },
-  });
-  const openSessionA = () => {
-    act(() => {
-      root.stores.chat.setState({
-        activeSessionId: "ithaca",
-        buffers: {
-          ithaca: { messages: [], isStreaming: false, askUser: null, lastTouched: at },
-          scheria: { messages: [], isStreaming: false, askUser: null, lastTouched: at },
-        },
-      });
-      root.stores.safety.setState({
-        supported: true,
-        status: "ready",
-        reason: null,
-        identity: session,
-        normal: false,
-        revision: "7",
-        historyScopeKey: "ithaca:1",
-        records: { occ_ithaca: occurrence("occ_ithaca") },
-        capabilities: { ...SAFETY_READ_CAPABILITIES, review: true, readOnlyReason: null },
-        projection: projection({ unresolvedCount: 1, earliestUnresolvedId: "occ_ithaca" }),
-      });
-    });
-  };
-  const openSessionB = () => {
-    act(() => {
-      root.stores.chat.setState({
-        activeSessionId: "scheria",
-        buffers: {
-          ithaca: { messages: [], isStreaming: false, askUser: null, lastTouched: at },
-          scheria: { messages: [], isStreaming: false, askUser: null, lastTouched: at },
-        },
-      });
-      root.stores.safety.setState({
-        supported: true,
-        status: "ready",
-        reason: null,
-        identity: sessionB,
-        normal: false,
-        revision: "3",
-        historyScopeKey: "scheria:1",
-        records: { occ_scheria: occurrence("occ_scheria", { turnId: "phaiakia" }) },
-        capabilities: { ...SAFETY_READ_CAPABILITIES, review: true, readOnlyReason: null },
-        projection: projection({
-          session: sessionB,
-          evidenceRevision: "3",
-          unresolvedCount: 1,
-          earliestUnresolvedId: "occ_scheria",
-        }),
-      });
-    });
-  };
-  root.authLock.state.setState({ phase: "active" } as never);
-  openSessionB();
-  const p = mount();
-  p.open();
-  confirmAccept(p, "occ_scheria");
-  await flush();
-  await flush();
-  expect(p.row("occ_scheria")!.textContent, "SESSION_B_INITIAL_OUTCOME").toContain(
-    "The result is unknown",
-  );
-
-  // Switch to session A, start a review, then switch back to session B (cancelling
-  // session A's review into session A's scope as the active session becomes B).
-  openSessionA();
-  confirmAccept(p, "occ_ithaca");
-  await flush();
-  await flush();
-  openSessionB();
-  releaseSessionA();
-  await flush();
-  await flush();
-
-  expect(p.row("occ_scheria")!.textContent, "SESSION_B_PRESERVED_AFTER_A_CANCEL_SETTLES").toContain(
-    "The result is unknown",
-  );
-  openSessionA();
-  expect(p.row("occ_ithaca")!.textContent, "SESSION_A_PRESERVED_ON_RETURN").toContain(
-    "the result is unknown",
   );
 });
 
@@ -1328,7 +1221,9 @@ test("a streamed flush that rebuilds a step's tool list renders its mark once, s
   };
   evidence({
     records: {
-      occ_fetch: occurrence("occ_fetch", { entry: { kind: "tool", toolUseId: "tool_a" } }),
+      occ_fetch: occurrence("occ_fetch", {
+        entry: { kind: "tool", toolUseId: "tool_a" },
+      }),
     },
     projection: { unresolvedCount: 1 },
   });
@@ -1361,48 +1256,617 @@ test("a streamed flush that rebuilds a step's tool list renders its mark once, s
   }
 });
 
-test("when future rules are unavailable, Accept shows only single-input confirmation (#4436)", async () => {
-  const proxied = {
-    occ_fetch: occurrence("occ_fetch", {
-      detector: "proxy_input",
-      provenance: {
-        kind: "web_origin",
-        origin: { scheme: "https", host: "ithaca.invalid", port: 443 },
-        verifiedBy: "host_transport",
+// #5983: the overview, the host detail and the per-host accept.
+
+const HARBOR = "harbor.ithaca.example";
+const SIGNALS = "signals.pharos.example";
+
+test("the reported case: 30 of 34 inputs never confirmed, one host 26 times — the band says it can't return to normal, offers New chat, and that host is one row", () => {
+  const records: Record<string, SafetyRecord> = {};
+  for (let i = 0; i < 26; i++)
+    records[`sig_${i}`] = fromHost(`sig_${i}`, SIGNALS, {
+      exposure: "interrupted_unknown",
+      port: i % 2 ? 443 : 8443,
+      observedAt: at + i,
+    });
+  for (let i = 0; i < 2; i++) {
+    records[`tide_${i}`] = fromHost(`tide_${i}`, "tides.ithaca.example", {
+      exposure: "interrupted_unknown",
+      observedAt: at - 100 - i,
+    });
+    records[`cel_${i}`] = fromHost(`cel_${i}`, "cellar.ithaca.example", {
+      exposure: "interrupted_unknown",
+      observedAt: at - 200 - i,
+    });
+  }
+  for (let i = 0; i < 4; i++)
+    records[`har_${i}`] = fromHost(`har_${i}`, HARBOR, {
+      observedAt: at + 1000 + i,
+    });
+  evidence({ records, projection: { unresolvedCount: 34 } });
+  const p = mount();
+  p.open();
+  const band = p.q("[data-policy-band]")!;
+  expect(band.dataset.policyBand, "THE_CHAT_CANNOT_RETURN_TO_NORMAL").toBe("restricted");
+  expect(band.querySelector("[data-policy-subtitle]")!.textContent).toBe(
+    "30 inputs can't be cleared",
+  );
+  expect(p.q("[data-policy-action]")!.textContent, "THE_BAND_OFFERS_NEW_CHAT").toBe("New chat");
+  expect(p.labels(), "ONE_ROW_PER_HOST").toEqual([
+    HARBOR,
+    SIGNALS,
+    "tides.ithaca.example",
+    "cellar.ithaca.example",
+  ]);
+  expect(p.row(SIGNALS)!.dataset.policyRow).toBe("blocked");
+  expect(p.row(SIGNALS)!.querySelector("[data-policy-row-meta]")!.textContent).toMatch(
+    /^26 times · last .* · not confirmed$/,
+  );
+  expect(p.q("[data-policy-total]")!.textContent).toBe("34total");
+  p.press(p.q("[data-policy-action]"));
+  expect(newChats, "NEW_CHAT_STARTS_A_CHAT").toBe(1);
+  expect(p.q("[data-policy-panel]"), "AND_CLOSES_THE_PANEL").toBeNull();
+});
+
+test("one host on any scheme and port is one row; an input without verified provenance is never merged into another row", () => {
+  evidence({
+    records: {
+      a: fromHost("a", HARBOR, { observedAt: at + 3 }),
+      b: fromHost("b", "Harbor.Ithaca.Example", {
+        scheme: "http",
+        port: 8080,
+        observedAt: at + 2,
+      }),
+      c: occurrence("c", {
+        source: "egress_connection",
+        provenance: {
+          kind: "tunnel_authority",
+          authority: { host: HARBOR, port: 22 },
+          verifiedBy: "host_proxy",
+        },
+        observedAt: at + 1,
+      }),
+      // A fetch of the same page with no provenance the host verified, twice.
+      d: occurrence("d", { source: "web_fetch", observedAt: at }),
+      e: occurrence("e", { source: "web_fetch", observedAt: at - 1 }),
+    },
+    projection: { unresolvedCount: 5 },
+  });
+  const p = mount();
+  p.open();
+  expect(p.labels(), "GROUPED_BY_HOST_ONLY").toEqual([HARBOR, "Web fetch", "Web fetch"]);
+  expect(p.row(HARBOR)!.querySelector("[data-policy-row-meta]")!.textContent).toMatch(
+    /^3 times · last /,
+  );
+  expect(
+    p.rows().map((r) => r.querySelector("[data-policy-row-meta]")!.textContent!.split(" · ")[0]),
+    "AN_UNVERIFIED_INPUT_IS_ITS_OWN_ROW",
+  ).toEqual(["3 times", "1 input", "1 input"]);
+});
+
+test("counts cover every input, whatever the filter and the page; one filter at a time", () => {
+  const records: Record<string, SafetyRecord> = {};
+  for (let i = 0; i < 25; i++)
+    records[`h_${i}`] = fromHost(`h_${i}`, `isle-${String(i).padStart(2, "0")}.example`, {
+      exposure: i < 3 ? "interrupted_unknown" : "finalized",
+      observedAt: at + i,
+    });
+  evidence({ records, projection: { unresolvedCount: 25 } });
+  const p = mount();
+  p.open();
+  const cells = () =>
+    p
+      .qa("[data-filter]")
+      .map((b) => [b.dataset.filter, b.getAttribute("aria-label"), b.getAttribute("aria-pressed")]);
+  const total = () => p.q("[data-policy-total]")!.textContent;
+  expect(total()).toBe("25total");
+  expect(cells()).toEqual([
+    ["review", "22 to review", "false"],
+    ["blocked", "3 blocked", "false"],
+  ]);
+  expect(p.rows(), "TWENTY_ROWS_A_PAGE").toHaveLength(20);
+  expect(p.q("[data-policy-more]")!.textContent).toBe("Show 5 more hosts (5 left)");
+  p.press(p.q('[data-filter="blocked"]'));
+  expect(p.labels(), "THE_FILTER_SHOWS_ITS_ROWS").toEqual([
+    "isle-02.example",
+    "isle-01.example",
+    "isle-00.example",
+  ]);
+  expect([total(), cells()], "COUNTS_COVER_EVERY_INPUT_UNDER_A_FILTER").toEqual([
+    "25total",
+    [
+      ["review", "22 to review", "false"],
+      ["blocked", "3 blocked", "true"],
+    ],
+  ]);
+  expect(p.q("[data-policy-note]")!.textContent).toContain("Showing blocked only · 3 hosts");
+  // One at a time: another filter replaces it; pressing the active one clears it.
+  p.press(p.q('[data-filter="review"]'));
+  expect(
+    cells().map((c) => c[2]),
+    "ONE_FILTER_AT_A_TIME",
+  ).toEqual(["true", "false"]);
+  expect(p.rows()).toHaveLength(20);
+  p.press(p.q('[data-filter="review"]'));
+  expect(cells().map((c) => c[2])).toEqual(["false", "false"]);
+  p.press(p.q("[data-policy-more]"));
+  expect(p.rows(), "SHOW_MORE_DRAWS_THE_REST").toHaveLength(25);
+  expect(total()).toBe("25total");
+});
+
+test("a row's detail and Back: focus returns to the row and the filter is kept", () => {
+  evidence({
+    records: {
+      a: fromHost("a", HARBOR, { observedAt: at + 2 }),
+      b: fromHost("b", SIGNALS, {
+        exposure: "interrupted_unknown",
+        observedAt: at + 1,
+      }),
+    },
+    projection: { unresolvedCount: 2 },
+  });
+  const p = mount();
+  p.open();
+  p.press(p.q('[data-filter="blocked"]'));
+  p.openRow(SIGNALS);
+  expect(p.q("[data-policy-detail-label]")!.textContent).toBe(SIGNALS);
+  expect(document.activeElement, "THE_DETAIL_TAKES_FOCUS_ON_BACK").toBe(p.q("[data-policy-back]"));
+  expect(p.detail()!.textContent).toContain("never confirmed as delivered");
+  expect(
+    p.actions().map((b) => b.textContent),
+    "A_BLOCKED_HOST_OFFERS_NEW_CHAT",
+  ).toEqual(["New chat", "Trusted sources"]);
+  p.back();
+  expect(document.activeElement, "BACK_RETURNS_FOCUS_TO_THE_ROW").toBe(p.rowButton(SIGNALS));
+  expect(
+    p.q('[data-filter="blocked"]')!.getAttribute("aria-pressed"),
+    "BACK_RESTORES_THE_FILTER",
+  ).toBe("true");
+});
+
+/** Two inputs from one host that offers the per-host accept. */
+function harbor(extra: Record<string, SafetyRecord> = {}) {
+  evidence({
+    records: {
+      har_old: fromHost("har_old", HARBOR, {
+        scheme: "http",
+        port: 80,
+        observedAt: at,
+      }),
+      har_new: fromHost("har_new", HARBOR, { observedAt: at + 10 }),
+      ...extra,
+    },
+    projection: { unresolvedCount: 2 + Object.keys(extra).length },
+    hostReview: true,
+  });
+}
+
+test("Accept N sends one per-host request naming exactly the inputs shown: one that arrives after is not in it and stays to review", async () => {
+  harbor();
+  const p = mount();
+  p.open();
+  p.openRow(HARBOR);
+  expect(p.occurrences()).toEqual(["review", "review"]);
+  // A third input from the host arrives after the detail was drawn.
+  const state = root.stores.safety.getState();
+  act(() =>
+    root.stores.safety.setState({
+      records: {
+        ...state.records,
+        har_late: fromHost("har_late", HARBOR, { observedAt: at + 20 }),
+      },
+      projection: projection({ unresolvedCount: 3, evidenceRevision: "8" }),
+      revision: "8",
+    }),
+  );
+  expect(p.occurrences(), "THE_DETAIL_KEEPS_WHAT_IT_DREW").toEqual(["review", "review"]);
+  const accept = p.action("Accept 2")!;
+  expect(accept.getAttribute("aria-label")).toBe(`Accept 2 inputs from ${HARBOR}`);
+  p.press(accept);
+  await flush();
+  await flush();
+  const body = {
+    version: 1,
+    session,
+    host: HARBOR,
+    occurrenceIds: ["har_new", "har_old"],
+    expectedEvidenceRevision: "8",
+    verdict: "safe",
+  };
+  expect(requests, "ONE_PER_HOST_REQUEST_NAMING_THE_INPUTS_SHOWN").toEqual([
+    { path: "/api/sessions/ithaca/safety/reviews/host/prepare", body },
+    {
+      path: "/api/sessions/ithaca/safety/reviews/host/req_harbor/commit",
+      body,
+    },
+  ]);
+  // The live verdicts land: the two leave review, the late one stays.
+  const now = root.stores.safety.getState();
+  act(() =>
+    root.stores.safety.setState({
+      records: {
+        ...now.records,
+        v1: verdict("har_new", "req_harbor"),
+        v2: verdict("har_old", "req_harbor"),
+      },
+      projection: projection({ unresolvedCount: 1, evidenceRevision: "9" }),
+      revision: "9",
+    }),
+  );
+  expect(p.detail(), "THE_DETAIL_CLOSES_AFTER_THE_ACCEPT").toBeNull();
+  expect(p.row(HARBOR)!.dataset.policyRow, "THE_LATE_INPUT_STAYS_TO_REVIEW").toBe("review");
+  expect(p.row(HARBOR)!.querySelector("[data-policy-row-meta]")!.textContent).toMatch(
+    /^1 to review · 2 cleared · last /,
+  );
+});
+
+test("Accept N is one decision: its inputs show accepting together, and an unknown result marks all of them unknown with Refresh, never accepted, never sent again", async () => {
+  harbor();
+  let release!: () => void;
+  holdCommit = new Promise((resolve) => {
+    release = resolve;
+  });
+  commitLost = true;
+  const p = mount();
+  p.open();
+  p.openRow(HARBOR);
+  p.press(p.action("Accept 2"));
+  await flush();
+  await flush();
+  expect(p.occurrences(), "ACCEPTING_TOGETHER").toEqual(["accepting", "accepting"]);
+  expect(p.enabled(p.action("Accepting…"))).toBe(false);
+  expect(p.q("[data-policy-view-status]")!.textContent).toBe("Accepting 2");
+  release();
+  await flush();
+  await flush();
+  expect(p.occurrences(), "AN_UNKNOWN_RESULT_MARKS_ALL_OF_THEM").toEqual(["unknown", "unknown"]);
+  expect(p.detail()!.textContent).toContain("The host didn't confirm the accept.");
+  expect(p.q("[data-chat-policy-live]")!.textContent, "NEVER_ANNOUNCED_AS_ACCEPTED").not.toContain(
+    "Accepted",
+  );
+  const tick = root.stores.safety.getState().refreshTick;
+  p.press(p.action("Refresh"));
+  expect(root.stores.safety.getState().refreshTick, "REFRESH_READS_AGAIN").toBe(tick + 1);
+  await flush();
+  expect(
+    requests.map((r) => r.path),
+    "NEVER_SENT_AGAIN",
+  ).toEqual([
+    "/api/sessions/ithaca/safety/reviews/host/prepare",
+    "/api/sessions/ithaca/safety/reviews/host/req_harbor/commit",
+  ]);
+});
+
+test("a host that does not offer the per-host call gets no Accept N: each of its inputs is reviewed individually", async () => {
+  evidence({
+    records: {
+      har_old: fromHost("har_old", HARBOR, { observedAt: at }),
+      har_new: fromHost("har_new", HARBOR, { observedAt: at + 10 }),
+    },
+    projection: { unresolvedCount: 2 },
+    hostReview: false,
+  });
+  const p = mount();
+  p.open();
+  p.openRow(HARBOR);
+  expect(
+    p.actions().map((b) => b.textContent),
+    "NO_ACCEPT_N_WITHOUT_THE_OFFER",
+  ).toEqual(["Accept", "Trusted sources"]);
+  p.press(p.action("Accept"));
+  await flush();
+  await flush();
+  expect(
+    requests.map((r) => [r.path, (r.body as { occurrenceId?: string }).occurrenceId]),
+    "ONE_INPUT_AT_A_TIME",
+  ).toEqual([
+    ["/api/sessions/ithaca/safety/reviews/prepare", "har_new"],
+    ["/api/sessions/ithaca/safety/reviews/req_ogygia/commit", "har_new"],
+  ]);
+});
+
+test("the live region says Accepted N from the host once, after a committed accept", async () => {
+  harbor();
+  const p = mount();
+  p.open();
+  const live = () => p.q("[data-chat-policy-live]")!.textContent;
+  const said: string[] = [];
+  const observer = new MutationObserver(() => {
+    if (said.at(-1) !== live()) said.push(live()!);
+  });
+  observer.observe(p.q("[data-chat-policy-live]")!, {
+    childList: true,
+    characterData: true,
+    subtree: true,
+  });
+  p.openRow(HARBOR);
+  p.press(p.action("Accept 2"));
+  await flush();
+  await flush();
+  observer.disconnect();
+  expect(said, "ANNOUNCES_THE_ACCEPT_ONCE").toEqual([`Accepted 2 from ${HARBOR}`]);
+});
+
+test("while disconnected the last read is dimmed with no row action, and it refreshes on reconnect without a button", () => {
+  harbor({
+    sig: fromHost("sig", SIGNALS, {
+      exposure: "interrupted_unknown",
+      observedAt: at - 5,
+    }),
+  });
+  const p = mount();
+  p.open();
+  const live = root.stores.safety.getState();
+  act(() => root.stores.safety.getState().disconnected());
+  expect(p.q("[data-policy-band]")!.dataset.policyBand).toBe("unknown");
+  expect(p.q("[data-policy-band] h2")!.textContent).toBe("Offline");
+  expect(p.q("[data-policy-action]"), "NO_BAND_ACTION_OFFLINE").toBeNull();
+  expect(p.labels(), "THE_LAST_READ_STAYS").toEqual([HARBOR, SIGNALS]);
+  expect(
+    p.rows().map((r) => [r.hasAttribute("data-dimmed"), r.querySelectorAll("button").length]),
+    "DIMMED_AND_NO_ROW_ACTION",
+  ).toEqual([
+    [true, 0],
+    [true, 0],
+  ]);
+  expect(p.qa("[data-filter]").every((b) => (b as HTMLButtonElement).disabled)).toBe(true);
+  act(() =>
+    root.stores.safety.setState({
+      status: "ready",
+      reason: null,
+      capabilities: live.capabilities,
+      projection: live.projection,
+      records: live.records,
+    }),
+  );
+  expect(
+    p.rows().map((r) => r.querySelectorAll("button").length),
+    "REFRESHES_ON_RECONNECT",
+  ).toEqual([1, 1]);
+});
+
+test("a detail open while disconnected is read-only", () => {
+  harbor();
+  const p = mount();
+  p.open();
+  p.openRow(HARBOR);
+  act(() => root.stores.safety.getState().disconnected());
+  expect(p.actions(), "NO_ACTION_OFFLINE").toEqual([]);
+  expect(p.detail()!.textContent).toContain("unavailable while disconnected");
+});
+
+test("a first read draws placeholder rows, never Nothing to review or the normal band", () => {
+  act(() =>
+    root.stores.safety.setState({
+      supported: true,
+      status: "loading",
+      reason: null,
+      identity: session,
+      normal: false,
+      records: {},
+      projection: null,
+      capabilities: {
+        ...SAFETY_READ_CAPABILITIES,
+        review: true,
+        readOnlyReason: null,
       },
     }),
-  };
-  evidence({
-    records: proxied,
-    projection: { unresolvedCount: 1 },
-    originRules: false,
-    recipientRules: false,
-  });
-  const unavailable = mount();
-  unavailable.open();
-  act(() => {
-    fireEvent.click(unavailable.row("occ_fetch")!.querySelector<HTMLElement>("[data-accept]")!);
-  });
-  expect(unavailable.row("occ_fetch")!.textContent).toContain("Accept this input");
-  expect(
-    unavailable.row("occ_fetch")!.textContent,
-    "NO_FUTURE_RULE_OPTION_WHEN_UNAVAILABLE",
-  ).not.toContain("Also trust");
-  cleanup();
-
-  evidence({
-    records: proxied,
-    projection: { unresolvedCount: 1 },
-    originRules: true,
-    recipientRules: true,
-  });
-  const available = mount();
-  available.open();
-  await flush();
-  act(() => {
-    fireEvent.click(available.row("occ_fetch")!.querySelector<HTMLElement>("[data-accept]")!);
-  });
-  expect(available.row("occ_fetch")!.textContent).toContain(
-    "Also trust https://ithaca.invalid:443 from now on",
   );
+  const p = mount();
+  p.open();
+  expect(p.q("[data-policy-band]")!.dataset.policyBand, "NEVER_THE_NORMAL_BAND").toBe("unknown");
+  expect(p.qa('[data-policy-row="placeholder"]'), "PLACEHOLDER_ROWS").toHaveLength(2);
+  expect(p.view.container.textContent, "NEVER_NOTHING_TO_REVIEW").not.toMatch(
+    /Nothing to review|No untrusted input|No inputs yet/,
+  );
+});
+
+test("a step mark with one host opens its detail with the occurrence focused; Back returns focus to the row", () => {
+  harbor({
+    other: occurrence("other", {
+      source: "chat_attachment",
+      observedAt: at - 50,
+    }),
+  });
+  const p = mount();
+  act(() => control.openAt(["har_old"]));
+  expect(p.q("[data-policy-detail-label]")!.textContent, "OPENS_THE_HOSTS_DETAIL").toBe(HARBOR);
+  const highlighted = p.qa("[data-occurrence][data-highlighted]");
+  expect(highlighted, "THE_OCCURRENCE_IS_HIGHLIGHTED").toHaveLength(1);
+  expect(document.activeElement, "AND_FOCUSED").toBe(highlighted[0]);
+  p.back();
+  expect(document.activeElement, "BACK_RETURNS_FOCUS_TO_THE_ROW").toBe(p.rowButton(HARBOR));
+});
+
+test("a step mark with several rows opens the overview with those rows highlighted and focus on the first", () => {
+  harbor({
+    other: occurrence("other", {
+      source: "chat_attachment",
+      observedAt: at - 50,
+    }),
+    third: occurrence("third", {
+      source: "github_result",
+      observedAt: at - 60,
+    }),
+  });
+  const p = mount();
+  act(() => control.openAt(["har_old", "third"]));
+  expect(p.detail(), "STAYS_ON_THE_OVERVIEW").toBeNull();
+  expect(
+    p
+      .rows()
+      .filter((r) => r.hasAttribute("data-highlighted"))
+      .map((r) => r.textContent),
+    "THOSE_ROWS_ARE_HIGHLIGHTED",
+  ).toEqual([expect.stringContaining(HARBOR), expect.stringContaining("GitHub result")]);
+  expect(document.activeElement, "FOCUS_ON_THE_FIRST").toBe(p.rowButton(HARBOR));
+});
+
+const COVERAGE =
+  "Built-in inference and relayed brain CLI providers; other provider and tool spend is not metered" as const;
+function receipt(observedAt: number, chatUsd: number | null): TurnBudgetReceipt {
+  return {
+    listPriceCostUsd: 4,
+    tokens: 1200,
+    observedAt,
+    coverage: COVERAGE,
+    scopes: [
+      {
+        scope: "turn",
+        costUsd: 4,
+        tokens: 1200,
+        unknownRuns: 0,
+        warnUsd: 100,
+        blockUsd: 200,
+        blockTokens: 0,
+        warning: false,
+        blocked: false,
+      },
+      {
+        scope: "session",
+        costUsd: chatUsd,
+        tokens: null,
+        unknownRuns: 1,
+        warnUsd: 2000,
+        blockUsd: 4000,
+        blockTokens: 0,
+        warning: false,
+        blocked: false,
+      },
+      {
+        scope: "day",
+        costUsd: 2500,
+        tokens: 9000,
+        unknownRuns: 0,
+        warnUsd: 2000,
+        blockUsd: 4000,
+        blockTokens: 0,
+        warning: true,
+        blocked: false,
+        resetAt: at + 86400000,
+      },
+    ],
+  };
+}
+const journal = (budget: TurnBudgetReceipt) => ({
+  state: "recorded",
+  changedFiles: null,
+  steeringFiles: null,
+  costUsd: null,
+  costIsEstimate: null,
+  profile: null,
+  actor: null,
+  model: null,
+  policyHash: null,
+  sharedAttribution: false,
+  observedAt: null,
+  budget,
+});
+
+test("the spend summary shows the latest receipt's three scopes with its time; an unpriced scope and a chat without a receipt read not reported, never $0", () => {
+  evidence();
+  const figures = (p: ReturnType<typeof mount>) =>
+    p
+      .qa("[data-spend-figure]")
+      .map((f) => [
+        f.dataset.spendFigure,
+        f.querySelector("[data-spend-value]")!.textContent,
+        f.querySelector("[data-spend-caption]")!.textContent,
+      ]);
+  const none = mount();
+  none.open();
+  expect(figures(none), "NO_RECEIPT_IS_NOT_REPORTED").toEqual([
+    ["turn", "—", "turn · not reported"],
+    ["chat", "—", "chat · not reported"],
+    ["today", "—", "today · not reported"],
+  ]);
+  expect(none.q("[data-policy-as-of]")).toBeNull();
+  cleanup();
+  const latest = at + 60_000;
+  act(() =>
+    root.stores.chat.setState({
+      buffers: {
+        ithaca: {
+          messages: [],
+          isStreaming: false,
+          askUser: null,
+          lastTouched: at,
+          journals: {
+            older: journal(receipt(at, 10)),
+            newer: journal(receipt(latest, null)),
+          },
+        } as never,
+      },
+    }),
+  );
+  const p = mount();
+  p.open();
+  expect(figures(p), "THE_LATEST_RECEIPT_WITH_NULL_AS_NOT_REPORTED").toEqual([
+    ["turn", "$4", "turn · of $200"],
+    ["chat", "—", "chat · not reported"],
+    ["today", "$2.5k", "today · warned at $2k"],
+  ]);
+  expect(p.q("[data-policy-as-of]")!.textContent, "LABELLED_WITH_ITS_TIME").toBe(
+    ` · as of ${timeOfDay(latest)}`,
+  );
+  expect(p.q("[data-policy-spend-note]")!.textContent, "SAYS_WHAT_IS_UNMETERED").toBe(
+    "Other provider and tool spend is not metered.",
+  );
+  expect(p.q("[data-policy-spend]")!.textContent).not.toContain("$0");
+});
+
+test("Governed · Limits opens the chat's profile and limits, where Governed or Strict can still be changed", () => {
+  evidence();
+  const chosen: string[] = [];
+  const p = mount({
+    chat: {
+      profile: "governed",
+      limits: [{ name: "Turn cost", value: "$200" }],
+      onProfile: (profile) => chosen.push(profile),
+    },
+    refresh() {},
+  });
+  p.open();
+  expect(p.q('[data-policy-overview] input[type="radio"]'), "NOT_IN_THE_OVERVIEW").toBeNull();
+  const link = p.qa("[data-policy-spend] button").find((b) => b.textContent?.includes("Limits"))!;
+  expect(link.textContent).toBe("Governed · Limits");
+  p.press(link);
+  const view = p.q("[data-policy-limits-view]")!;
+  expect(view.textContent).toContain("Limits for this chat");
+  const strict = [...view.querySelectorAll<HTMLInputElement>('input[type="radio"]')].find(
+    (r) => r.value === "strict",
+  )!;
+  act(() => {
+    fireEvent.click(strict);
+  });
+  expect(chosen, "STRICT_CAN_BE_CHOSEN").toEqual(["strict"]);
+});
+
+test("the band's tooltip holds the restriction lines plus Strict, and Exact rules opens the long-form text", () => {
+  evidence();
+  const p = mount({ chat: { profile: "strict", limits: null }, refresh() {} });
+  p.open();
+  const lines = p.qa("[data-policy-tip] li").map((l) => l.textContent);
+  expect(lines, "RESTRICTION_LINES_AND_STRICT").toEqual([
+    "Pushes, GitHub writes and sends ask you first. In a voice turn they're refused",
+    "Skill, instruction and memory edits are flagged",
+    "Web only to sites this chat already used, or that you allow",
+    "Strict mode: the brain is read-only, and edits go through server tools",
+  ]);
+  const exact = p
+    .qa("[data-policy-tip] button")
+    .find((b) => b.textContent?.includes("Exact rules"))!;
+  p.press(exact);
+  expect(p.q("[data-policy-exact-rules]")!.textContent).toContain(
+    "Recognised outward actions (visible git pushes",
+  );
+});
+
+test("Review in the band opens the first row to review", () => {
+  evidence({ projection: { unresolvedCount: 2 } });
+  const p = mount();
+  p.open();
+  expect(p.q("[data-policy-action]")!.textContent).toBe("Review");
+  p.press(p.q("[data-policy-action]"));
+  expect(p.q("[data-policy-detail-label]")!.textContent).toBe("Network input");
 });

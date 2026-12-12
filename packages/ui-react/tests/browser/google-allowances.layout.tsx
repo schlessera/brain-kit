@@ -3,7 +3,7 @@
  * (`ChatPolicyControl`, D59), with the disc where the Chat page draws it, at a
  * phone and a desktop width in both themes. The page picks the panel's shell
  * by width: the bottom sheet below 480px, the popover from it. The list must
- * sit in the panel's "While restricted" section, never in the transcript,
+ * sit in the panel under its list of inputs, never in the transcript,
  * without widening the panel, the column or the page; Revoke must name the
  * granting card, and the list must show the host's fresh read afterwards.
  * Captures are review images for the placement sign-off, not baselines.
@@ -101,9 +101,9 @@ const ALLOWANCES = [
 ];
 
 /**
- * Where the list sits: in the panel, in its While restricted section (P2),
- * where the transcript's old safety notice kept its restriction notices, and
- * never loose in the transcript.
+ * Where the list sits: in the panel, under its list of inputs (#5983; the
+ * band's "What's limited?" names it in a line), and never loose in the
+ * transcript.
  */
 function placement(panel: HTMLElement, column: HTMLElement, list: HTMLElement) {
   return {
@@ -112,7 +112,7 @@ function placement(panel: HTMLElement, column: HTMLElement, list: HTMLElement) {
     transcript: column.contains(list),
   };
 }
-const PLACED = { panel: true, section: "effects", transcript: false };
+const PLACED = { panel: true, section: "list", transcript: false };
 
 /** The panel and every box inside it that holds the list: a clipping box among them would hide an overflow from the panel's own width. */
 const between = (panel: HTMLElement, list: HTMLElement) =>

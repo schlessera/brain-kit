@@ -34,9 +34,9 @@ const NONE: Omit<Shown, "state"> = { grants: [], unshown: 0, nextEnd: null, reco
 
 /**
  * A restricted chat's Gmail allowances (#4212): the container for the kit's
- * `GoogleAllowanceList`, drawn in the chat policy panel's While restricted
- * section (`ChatPolicyControl`) only while the panel reports the chat
- * restricted. Its parent remounts it for each chat and owner, and whenever
+ * `GoogleAllowanceList`, drawn under the chat policy panel's list
+ * (`ChatPolicyControl`) only while the panel reports the chat restricted;
+ * the band's "What's limited?" names them in a line (#5983). Its parent remounts it for each chat and owner, and whenever
  * the chat becomes restricted again, so every appearance reads the host
  * afresh.
  *
@@ -71,7 +71,14 @@ const NONE: Omit<Shown, "state"> = { grants: [], unshown: 0, nextEnd: null, reco
  * started (`reads`); a revoke answer that changes the list's state starts
  * none, but supersedes every read started before it.
  */
-export function GoogleAllowancesPanel({ sessionId }: { sessionId: string }) {
+export function GoogleAllowancesPanel({
+  sessionId,
+  onCount,
+}: {
+  sessionId: string;
+  /** How many allowances the last ready answer listed (0 otherwise), for the panel's tooltip line (#5983). */
+  onCount?: (count: number) => void;
+}) {
   const root = useBrainUiRoot();
   const api = useMemo(() => googleStandingApi(root), [root]);
   const lifetime = useRef(0);
@@ -220,6 +227,9 @@ export function GoogleAllowancesPanel({ sessionId }: { sessionId: string }) {
     setShown({ state: "loading", ...NONE });
     void load(generation);
   }
+
+  const count = shown?.state === "ready" ? shown.grants.length + shown.unshown : 0;
+  useEffect(() => onCount?.(count), [count, onCount]);
 
   if (!shown) return null;
   return (

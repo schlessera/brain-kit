@@ -24,7 +24,12 @@ async function fixture(future = false) {
       actor: "interactive",
       model: null,
       profile: "governed",
-      payload: { source: "egress_connection", tool: "shell", detail: null, occurrence: o },
+      payload: {
+        source: "egress_connection",
+        tool: "shell",
+        detail: null,
+        occurrence: o,
+      },
     });
     return o;
   };
@@ -66,7 +71,11 @@ async function fixture(future = false) {
         new CombinedSafetyReviews(host.db, host.reviews!, futureSettings),
       ),
     );
-    futureServer = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: app.fetch });
+    futureServer = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: app.fetch,
+    });
   }
   const safety = createSafetyStore(),
     chat = createStore(() => ({ activeSessionId: "ithaca" as string | null })),
@@ -149,7 +158,9 @@ test("an explicit real owner review affects only A and never installs a receipt 
     expect(f.progress.at(-1)?.stage, "ONLY_HOST_COMMITTED_VERDICT_REPORTS_SUCCESS").toBe(
       "committed",
     );
-    const current = await f.host.history.read(f.host.principal, { sessionId: "ithaca" });
+    const current = await f.host.history.read(f.host.principal, {
+      sessionId: "ithaca",
+    });
     expect(current.projection.unresolvedCount, "B_AND_C_STAY_UNRESOLVED").toBe(2);
     expect(
       current.records.filter((r) => r.kind === "safe_decision").map((r) => r.occurrenceId),
@@ -174,7 +185,9 @@ test("owner loss while prepare is returning cancels commit and settles the pendi
   try {
     f.setTransport(async (url, init) => {
       const response = await fetch(url, init);
-      prepared = Response.json(await response.json(), { status: response.status });
+      prepared = Response.json(await response.json(), {
+        status: response.status,
+      });
       hold.entered();
       return hold.promise;
     });
@@ -222,7 +235,9 @@ test("late commit receipts do not replace a newer live B/C/D projection", async 
       const response = await fetch(url, init);
       if (url.endsWith("/commit")) {
         await f.host.add("D");
-        const next = await f.host.history.read(f.host.principal, { sessionId: "ithaca" });
+        const next = await f.host.history.read(f.host.principal, {
+          sessionId: "ithaca",
+        });
         const old = f.safety.getState();
         expect(
           old.update({
@@ -275,10 +290,14 @@ test("a lost commit response remains unknown and no refresh replays it", async (
 test("read-only capability and changed chat selection never send a verdict", async () => {
   const f = await fixture();
   try {
-    f.safety.setState({ capabilities: { ...f.safety.getState().capabilities!, review: false } });
+    f.safety.setState({
+      capabilities: { ...f.safety.getState().capabilities!, review: false },
+    });
     await f.reviewer.markSafe(f.a.id);
     expect(f.requests, "READ_ONLY_CAPABILITY_CANNOT_REVIEW").toHaveLength(0);
-    f.safety.setState({ capabilities: f.host.reviews!.capabilities(f.host.principal) });
+    f.safety.setState({
+      capabilities: f.host.reviews!.capabilities(f.host.principal),
+    });
     const hold = gate();
     let response: Response;
     f.setTransport(async (url, init) => {
@@ -306,7 +325,9 @@ test("disconnect after preparation discards authority and a fresh read never res
   try {
     f.setTransport(async (url, init) => {
       const response = await fetch(url, init);
-      prepared = Response.json(await response.json(), { status: response.status });
+      prepared = Response.json(await response.json(), {
+        status: response.status,
+      });
       hold.entered();
       return hold.promise;
     });
@@ -316,7 +337,9 @@ test("disconnect after preparation discards authority and a fresh read never res
     hold.release(prepared!);
     await pending;
     expect(f.requests, "DISCONNECT_CANNOT_RESUME_PREPARED_REVIEW").toHaveLength(1);
-    const page = await f.host.history.read(f.host.principal, { sessionId: "ithaca" });
+    const page = await f.host.history.read(f.host.principal, {
+      sessionId: "ithaca",
+    });
     f.safety.getState().reset(true, f.host.reviews!.capabilities(f.host.principal));
     f.safety.getState().begin("reconnected");
     f.safety.getState().page("reconnected", page);
@@ -445,7 +468,10 @@ for (const timing of ["pending", "idle"] as const)
         else if (change === "disconnect") f.safety.setState({ status: "unavailable" });
         else
           f.safety.setState({
-            capabilities: { ...f.safety.getState().capabilities!, review: false },
+            capabilities: {
+              ...f.safety.getState().capabilities!,
+              review: false,
+            },
           });
         hold.release(new Response());
         await pending;
@@ -555,7 +581,9 @@ for (const boundary of ["before", "after"] as const)
   });
 
 for (const future of [false, true])
-  test(`fable F1: ${future ? "combined" : "individual"} own live verdict update before HTTP response still commits`, async () => {
+  test(`fable F1: ${
+    future ? "combined" : "individual"
+  } own live verdict update before HTTP response still commits`, async () => {
     const f = await fixture(future);
     try {
       f.setTransport(async (url, init) => {
@@ -563,7 +591,10 @@ for (const future of [false, true])
         if (url.endsWith("/commit")) {
           const result = await response.clone().json();
           const projection = result.currentProjection;
-          f.safety.setState({ revision: projection.evidenceRevision, projection });
+          f.safety.setState({
+            revision: projection.evidenceRevision,
+            projection,
+          });
         }
         return response;
       });
@@ -577,14 +608,18 @@ for (const future of [false, true])
     }
   });
 for (const cancel of [false, true])
-  test(`fable F2: prepared future ${cancel ? "cancel then " : ""}individual review stays recorded after refresh`, async () => {
+  test(`fable F2: prepared future ${
+    cancel ? "cancel then " : ""
+  }individual review stays recorded after refresh`, async () => {
     const f = await fixture(true);
     try {
       await f.reviewer.prepareFuture(f.a.id, false);
       if (cancel) f.reviewer.cancelFuture();
       await f.reviewer.markSafe(f.a.id);
       expect(f.progress.at(-1)?.stage).toBe("committed");
-      const page = await f.host.history.read(f.host.principal, { sessionId: "ithaca" });
+      const page = await f.host.history.read(f.host.principal, {
+        sessionId: "ithaca",
+      });
       f.safety.setState({ revision: page.highWater });
       expect(
         f.progress.at(-1)?.message,
@@ -601,7 +636,9 @@ test("cancelFuture discards a prepared future review so a later revision adds no
     await f.reviewer.prepareFuture(f.a.id, false);
     const countAfterPrepare = f.progress.length;
     f.reviewer.cancelFuture();
-    f.safety.setState({ revision: String(Number(f.safety.getState().revision) + 1) });
+    f.safety.setState({
+      revision: String(Number(f.safety.getState().revision) + 1),
+    });
     expect(f.progress, "CANCEL_FUTURE_PREVENTS_STALE_REVISION_PROGRESS").toHaveLength(
       countAfterPrepare,
     );
@@ -629,7 +666,9 @@ test("#5980: a client sends the host scope only to a host that offers it, and ne
       recipientWhileRestricted: false,
     });
     expect(exact?.review.coverage).toBeUndefined();
-    f.safety.setState({ capabilities: { ...f.safety.getState().capabilities!, hostRules: true } });
+    f.safety.setState({
+      capabilities: { ...f.safety.getState().capabilities!, hostRules: true },
+    });
     const host = await f.reviewer.prepareFuture(f.a.id, false, "host");
     expect(bodies.at(-1)).toEqual({
       incomingContent: true,
@@ -638,6 +677,48 @@ test("#5980: a client sends the host scope only to a host that offers it, and ne
     });
     expect(host?.review.coverage).toContain("plain http");
     expect(host?.review.proposed).toContain('{"kind":"host","host":"ithaca.invalid"}');
+  } finally {
+    await f.close();
+  }
+});
+
+test("#5983: one host's accept names exactly the inputs shown, as one decision, and only with the offer", async () => {
+  const f = await fixture(true);
+  try {
+    expect(f.safety.getState().capabilities?.hostReview).toBeUndefined();
+    await f.reviewer.markHostSafe("ithaca.invalid", [f.a.id, f.b.id]);
+    expect(f.requests, "NO_OFFER_NOTHING_SENT").toEqual([]);
+    f.safety.setState({
+      capabilities: {
+        ...f.safety.getState().capabilities!,
+        hostReview: { version: 1, maxInputs: 100 },
+      },
+    });
+    const bodies: { occurrenceIds: string[]; host: string }[] = [];
+    f.setTransport(async (url, init) => {
+      if (url.includes("/reviews/host/")) bodies.push(JSON.parse(String(init.body)));
+      return fetch(url, init);
+    });
+    await f.reviewer.markHostSafe("ithaca.invalid", [f.a.id, f.b.id]);
+    expect(f.progress.at(-1)?.stage, "HOST_DECISION_COMMITTED").toBe("committed");
+    expect(
+      bodies.map((b) => b.occurrenceIds),
+      "ONE_PREPARE_ONE_COMMIT_NAMING_THE_SHOWN_INPUTS",
+    ).toEqual([
+      [f.a.id, f.b.id],
+      [f.a.id, f.b.id],
+    ]);
+    const current = await f.host.history.read(f.host.principal, {
+      sessionId: "ithaca",
+    });
+    expect(
+      current.records
+        .filter((r) => r.kind === "safe_decision")
+        .map((r) => r.occurrenceId)
+        .sort(),
+      "ONLY_THE_NAMED_INPUTS_ARE_ACCEPTED",
+    ).toEqual([f.a.id, f.b.id].sort());
+    expect(current.projection.unresolvedCount, "C_STAYS_TO_REVIEW").toBe(1);
   } finally {
     await f.close();
   }

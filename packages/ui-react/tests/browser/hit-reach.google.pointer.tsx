@@ -229,10 +229,10 @@ for (const width of [320, 1280]) {
     // The panel's own controls are drawn beside the list, once: the probe below holds them to their edges too.
     expect(
       page
-        .getByText("What the record covers", { exact: true })
+        .getByText("What's limited?", { exact: true })
         .elements()
         .map((node) => panel.contains(node)),
-      "the panel's coverage disclosure, once",
+      "the band's restriction tooltip trigger, once",
     ).toEqual([true]);
     reach(panel, "restricted chat policy panel with Gmail allowances");
   });

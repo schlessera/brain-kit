@@ -1,6 +1,6 @@
-// A chat policy panel with nothing to review draws no "To review" section: the
-// Gmail allowances (#4212) live under While restricted, so they never keep an
-// empty review heading alive in the states where main draws none.
+// A chat policy panel that has not read the chat says nothing about what is in
+// it: no "Nothing to review", no empty review section and never the normal
+// band, whatever else (the Gmail allowances, #4212) it draws (#5983).
 import { registerChatPolicyDom, unregisterChatPolicyDom } from "./chat-policy-dom.js";
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { act, cleanup, render } from "@testing-library/react";
@@ -64,7 +64,7 @@ for (const [what, patch] of [
     },
   ],
 ] as const)
-  test(`CHAT_POLICY_NO_EMPTY_REVIEW: ${what} draws no To review section`, () => {
+  test(`CHAT_POLICY_NO_EMPTY_REVIEW: ${what} draws no review section and never looks normal`, () => {
     const root = createBrainUiRoot({
       storage: null,
       request: async () => Response.json({ allowances: [] }),
@@ -88,5 +88,12 @@ for (const [what, patch] of [
       view.container.querySelector('[data-policy-slot="review"]'),
       "CHAT_POLICY_NO_EMPTY_REVIEW",
     ).toBeNull();
+    expect(view.container.textContent, "CHAT_POLICY_NO_EMPTY_REVIEW").not.toMatch(
+      /Nothing to review|No untrusted input/,
+    );
+    expect(
+      view.container.querySelector("[data-policy-band]")?.getAttribute("data-policy-band"),
+      "UNKNOWN_NEVER_LOOKS_NORMAL",
+    ).toBe("unknown");
     root.dispose();
   });

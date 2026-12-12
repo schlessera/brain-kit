@@ -37,7 +37,7 @@ const inner=f.url.replace('ws:','http:').replace('/ws','');let commits=0,prepare
 app.post('/fixture',async c=>{
  const input=await c.req.json();
  if(input.action==='request'){
-  if(typeof input.path!=='string'||!/^\/api\/sessions\/ithaca\/safety\/reviews\/(prepare|future\/(prepare|commit|status)|[A-Za-z0-9_-]+\/commit)$/.test(input.path))return c.json({error:'invalid fixture route'},400);
+  if(typeof input.path!=='string'||!/^\/api\/sessions\/ithaca\/safety\/reviews\/(prepare|future\/(prepare|commit|status)|host\/prepare|host\/[A-Za-z0-9_-]+\/commit|[A-Za-z0-9_-]+\/commit)$/.test(input.path))return c.json({error:'invalid fixture route'},400);
   if(input.path.endsWith('/commit'))commits++;else if(input.path.endsWith('/prepare'))prepares++;
   const response=input.path.includes('/future/')?await futureApp.request(inner+input.path,{method:'POST',headers:{origin:inner,'content-type':'application/json'},body:input.body}):await fetch(inner+input.path,{method:'POST',headers:{cookie:f.cookie,origin:inner,'content-type':'application/json'},body:input.body});
   return c.json({status:response.status,body:await response.json()});

@@ -7,12 +7,15 @@ import type {
   SafetyUpdate,
   SafetyRecord,
   SafetyHistoryProjection,
+  SafetyHostReviewOffer,
 } from "@schlessera/brain-ui-sdk/protocol";
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 /** The host's strict DTO plus the scopes its hello offers beside it. */
 type SafetyClientCapabilities = SafetyCapabilities & {
   /** `server_hello.capabilities.sessionSafetyHostRules`: host-on-any-port rules (#5980). */
   hostRules?: boolean;
+  /** `server_hello.safetyHostReview`: one host's inputs as one decision (#5979). */
+  hostReview?: SafetyHostReviewOffer | null;
 };
 export interface SafetyState {
   supported: boolean;

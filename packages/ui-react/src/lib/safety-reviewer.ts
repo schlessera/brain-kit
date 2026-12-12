@@ -1,4 +1,8 @@
-import type { SafetyReviewBody, SafetyFuturePrepared } from "@schlessera/brain-ui-sdk/protocol";
+import type {
+  SafetyFuturePrepared,
+  SafetyHostReviewBody,
+  SafetyReviewBody,
+} from "@schlessera/brain-ui-sdk/protocol";
 import type { BrainUiServices } from "../root.js";
 import { safetyEvidence } from "./safety-evidence.js";
 
@@ -45,7 +49,10 @@ export function createSafetyReviewer(
   let prepared: SafetyFuturePrepared | null = null,
     preparedEpoch: number | null = null,
     preparedRevision: string | null = null,
-    preparedTarget: { session: SafetyReviewBody["session"]; occurrenceId: string } | null = null;
+    preparedTarget: {
+      session: SafetyReviewBody["session"];
+      occurrenceId: string;
+    } | null = null;
   const discardFuture = () => {
     prepared = null;
     preparedTarget = null;
@@ -78,7 +85,10 @@ export function createSafetyReviewer(
       prepared = null;
       const target = { session: { ...identity }, occurrenceId };
       const owned = (controller = new AbortController());
-      changed({ stage: "pending", message: "Preparing the exact future rule…" });
+      changed({
+        stage: "pending",
+        message: "Preparing the exact future rule…",
+      });
       try {
         const result = await root.api.safetyFuturePrepare(
           {
@@ -115,7 +125,10 @@ export function createSafetyReviewer(
         preparedTarget = target;
         preparedEpoch = epoch;
         preparedRevision = s.revision;
-        changed({ stage: "review", message: "Review the exact policy change before saving." });
+        changed({
+          stage: "review",
+          message: "Review the exact policy change before saving.",
+        });
         return result;
       } catch {
         if (!owned.signal.aborted)
@@ -189,7 +202,9 @@ export function createSafetyReviewer(
               ? "This operation recorded a safe verdict. Reading current restrictions…"
               : result.rule.publication === "proved"
                 ? "The rule was saved; this operation did not complete its verdict. Reading current restrictions…"
-                : `Publication was ${result.rule.publication === "unknown" ? "not confirmed" : "refused"}. This operation did not record a verdict. Fresh review is required.`,
+                : `Publication was ${
+                    result.rule.publication === "unknown" ? "not confirmed" : "refused"
+                  }. This operation did not record a verdict. Fresh review is required.`,
         });
         controller = null;
         s.refresh();
@@ -293,6 +308,115 @@ export function createSafetyReviewer(
           message: dispatched
             ? "The result is unknown. Refresh evidence to check; this decision will not be sent again."
             : "Could not prepare this review. Refresh evidence before trying again.",
+        });
+      } finally {
+        if (controller === owned) controller = null;
+        committing = false;
+      }
+    },
+    /**
+     * One host's inputs as one decision (#5979), all or nothing: the request
+     * names exactly `occurrenceIds`, the inputs the owner was shown, and never
+     * the host's current inputs. Sent only to a host that offered the call.
+     */
+    async markHostSafe(host: string, occurrenceIds: readonly string[]): Promise<void> {
+      if (disposed || controller || occurrenceIds.length === 0) return;
+      discardFuture();
+      const s = root.stores.safety.getState(),
+        identity = s.identity,
+        offer = s.capabilities?.hostReview,
+        epoch = root.authLock.epoch(),
+        requestId = s.requestId;
+      const records = safetyEvidence(s.records);
+      if (
+        s.status !== "ready" ||
+        !s.capabilities?.review ||
+        !offer ||
+        occurrenceIds.length > offer.maxInputs ||
+        new Set(occurrenceIds).size !== occurrenceIds.length ||
+        !identity ||
+        !("sessionId" in identity) ||
+        root.stores.chat.getState().activeSessionId !== identity.sessionId ||
+        root.authLock.state.getState().phase !== "active" ||
+        occurrenceIds.some((id) => {
+          const evidence = records.get(id);
+          return !evidence || evidence.decision || evidence.exposure !== "finalized";
+        })
+      )
+        return;
+      const body: SafetyHostReviewBody = {
+        version: 1,
+        session: identity,
+        host,
+        occurrenceIds: [...occurrenceIds],
+        expectedEvidenceRevision: s.revision,
+        verdict: "safe",
+      };
+      const owned = (controller = new AbortController());
+      const live = () =>
+        !disposed &&
+        !owned.signal.aborted &&
+        root.authLock.epoch() === epoch &&
+        root.authLock.state.getState().phase === "active" &&
+        root.stores.chat.getState().activeSessionId === identity.sessionId &&
+        root.stores.safety.getState().requestId === requestId &&
+        JSON.stringify(root.stores.safety.getState().identity) === JSON.stringify(identity) &&
+        root.stores.safety.getState().capabilities?.review === true;
+      const matches = (value: { session: unknown; host: string; occurrenceIds: string[] }) =>
+        JSON.stringify(value.session) === JSON.stringify(identity) &&
+        value.host === host &&
+        JSON.stringify(value.occurrenceIds) === JSON.stringify(body.occurrenceIds);
+      changed({ stage: "pending", message: "Recording your decision…" });
+      let dispatched = false;
+      try {
+        const prepared = await root.api.safetyHostPrepare(offer, body, owned.signal);
+        if (!live()) return;
+        if (
+          !matches(prepared.receipt) ||
+          prepared.receipt.stage !== "prepared" ||
+          !prepared.receipt.requestId ||
+          prepared.receipt.reason ||
+          root.stores.safety.getState().revision !== body.expectedEvidenceRevision
+        ) {
+          changed({
+            stage: "refused",
+            message:
+              "The evidence changed or these inputs cannot be reviewed. Nothing was accepted. Read the current evidence before trying again.",
+          });
+          controller = null;
+          root.stores.safety.getState().refresh();
+          return;
+        }
+        dispatched = true;
+        committing = true;
+        const result = await root.api.safetyHostCommit(
+          offer,
+          prepared.receipt.requestId,
+          body,
+          owned.signal,
+        );
+        if (!live()) return;
+        if (!matches(result.receipt) || result.receipt.requestId !== prepared.receipt.requestId)
+          throw new Error("Different safety receipt");
+        const committed =
+          result.receipt.stage === "verdict_committed" &&
+          result.receipt.verdict === "committed" &&
+          !result.receipt.reason;
+        changed({
+          stage: committed ? "committed" : "refused",
+          message: committed
+            ? "Decision recorded. Reading current restrictions…"
+            : "The host refused this decision. Nothing was accepted. Read current evidence before trying again.",
+        });
+        controller = null;
+        root.stores.safety.getState().refresh();
+      } catch {
+        if (!live()) return;
+        changed({
+          stage: dispatched ? "unknown" : "refused",
+          message: dispatched
+            ? "The host didn't confirm the accept. Refresh to see where it stands; it will not be sent again."
+            : "Could not prepare this review. Nothing was accepted. Refresh evidence before trying again.",
         });
       } finally {
         if (controller === owned) controller = null;
