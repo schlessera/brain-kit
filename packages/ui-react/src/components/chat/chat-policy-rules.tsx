@@ -92,6 +92,14 @@ export function useHostRules(
     [],
   );
   const live = useRef(new AbortController());
+  // Each read and each Undo takes a new number per host; only the latest one
+  // may write what the host's row says (#5987 review).
+  const turns = useRef(new Map<string, number>());
+  const turn = (host: string) => {
+    const next = (turns.current.get(host) ?? 0) + 1;
+    turns.current.set(host, next);
+    return () => turns.current.get(host) === next;
+  };
   useEffect(() => {
     const controller = new AbortController();
     live.current = controller;
@@ -103,17 +111,18 @@ export function useHostRules(
         identity = s.identity && "sessionId" in s.identity ? s.identity : null;
       if (!identity || s.capabilities?.hostFutureRules !== true) return;
       const key = JSON.stringify(identity),
-        signal = live.current.signal;
+        signal = live.current.signal,
+        latest = turn(host);
       void root.api
         .safetyHostFutureStatus(true, { version: 1, session: identity, host }, signal)
         .then((result) => {
-          if (signal.aborted) return;
+          if (signal.aborted || !latest()) return;
           if (result && (result.host !== host || JSON.stringify(result.session) !== key))
             throw new Error("Different rule status");
           set(key, host, hostRuleOf(result));
         })
         .catch(() => {
-          if (!signal.aborted) set(key, host, { state: "unconfirmed" });
+          if (!signal.aborted && latest()) set(key, host, { state: "unconfirmed" });
         });
     },
     [root, set],
@@ -134,7 +143,8 @@ export function useHostRules(
       const rule = byHost[host];
       if (rule?.state !== "saved" || !enabled) return;
       const key = sessionKey,
-        signal = live.current.signal;
+        signal = live.current.signal,
+        latest = turn(host);
       set(key, host, { state: "removing", ruleId: rule.ruleId, accepted: rule.accepted });
       let dispatched = false;
       try {
@@ -149,13 +159,14 @@ export function useHostRules(
         if (prepared.receipt.stage !== "prepared") throw new Error("Removal not prepared");
         dispatched = true;
         const done = await root.api.trustCommit(prepared, signal);
-        if (signal.aborted) return;
+        // A read that started after this Undo is newer: it says what is there now.
+        if (signal.aborted || !latest()) return;
         if (done.receipt.stage === "committed" && done.receipt.currentRule === "removed") {
           set(key, host, { state: "removed", accepted: rule.accepted });
           announce("Rule removed");
         } else set(key, host, { state: "unconfirmed" });
       } catch {
-        if (signal.aborted) return;
+        if (signal.aborted || !latest()) return;
         // Nothing was sent before the commit: the rule is as it was.
         set(key, host, dispatched ? { state: "unconfirmed" } : rule);
       }
@@ -191,6 +202,8 @@ export function RuleScreen(p: {
   blocked: number;
   /** Inputs to review in the chat beyond this host's. */
   others: number;
+  /** The chat stays restricted whatever is accepted: a structural restriction, or one not known. */
+  stays: boolean;
   outcome: SafetyReviewProgress | null;
   report(targetScope: string, key: string, value: SafetyReviewProgress | null): void;
   onBack(): void;
@@ -230,21 +243,25 @@ export function RuleScreen(p: {
   const settled = p.outcome && p.outcome.stage !== "pending" && p.outcome.stage !== "review";
   // Prepare what is shown; again whenever the scope, the switch or the evidence changes.
   const acceptKey = p.accept.join(" ");
+  // One prepare at a time: a change while one is in flight waits for it, then
+  // prepares what is now selected (#5987 review).
+  const preparing = useRef<Promise<unknown>>(Promise.resolve());
   useEffect(() => {
     if (committed || state.status !== "ready") return;
     let current = true;
     setPrepared(null);
-    void reviewer.current
-      ?.prepareHostRule(
+    const run = preparing.current.then(async () => {
+      if (!current) return;
+      const value = await reviewer.current?.prepareHostRule(
         p.host,
         p.ruleOccurrenceId,
         acceptKey ? acceptKey.split(" ") : [],
         send,
         scope,
-      )
-      .then((value) => {
-        if (current) setPrepared(value);
-      });
+      );
+      if (current) setPrepared(value ?? null);
+    });
+    preparing.current = run.catch(() => {});
     return () => {
       current = false;
     };
@@ -320,7 +337,7 @@ export function RuleScreen(p: {
               },
             ]
           : []),
-        ...(p.blocked || p.others > 0
+        ...(p.blocked || p.others > 0 || p.stays
           ? [
               {
                 will: false,

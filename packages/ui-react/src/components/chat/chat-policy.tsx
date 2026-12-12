@@ -669,9 +669,10 @@ export function ChatPolicyControl(p: ChatPolicyControlProps) {
   // A row that no longer exists (another chat, a sign-out) has no detail.
   if ((view?.kind === "detail" || view?.kind === "rule") && !viewGroup) setView(null);
 
-  // Rules saved from the panel (#5987), read for the hosts that can be drawn.
+  // Rules saved from the panel (#5987), read for every host, so the rules
+  // count and filter cover them all, not only the drawn page.
   const hostRules = useHostRules(
-    groups.slice(0, shown).flatMap((g) => (g.host ? [g.host] : [])),
+    groups.flatMap((g) => (g.host ? [g.host] : [])),
     open,
     setAnnounced,
   );
@@ -1084,6 +1085,7 @@ export function ChatPolicyControl(p: ChatPolicyControlProps) {
           counts.review + counts.blocked - view.ids.length - viewGroup.counts.blocked,
         )}
         outcome={outcomeMap[`rule:${viewGroup.host}`] ?? null}
+        stays={!!facts.structural || facts.state === "unknown"}
         report={reportRule}
         onBack={() => setView({ kind: "detail", key: viewGroup.key })}
         live={liveIn === "view" ? live : null}

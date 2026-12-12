@@ -161,7 +161,7 @@ let commitLost = false;
 let holdCommit: Promise<void> | undefined;
 let newChats = 0;
 /** One host's retained "Save rule", as `/future/host/status` reads it (#5987). */
-let hostRuleStatus: unknown = null;
+let hostRuleStatus: unknown = null as unknown;
 /** What a "Save rule" commit answers: its stage, or a lost response. */
 let hostRuleCommit: "verdict_committed" | "rule_saved" | "unknown" | "lost" = "verdict_committed";
 /** What the trust-settings removal answers. */
@@ -206,7 +206,10 @@ beforeEach(() => {
           },
         });
       if (path.endsWith("/safety/reviews/host/prepare")) return hostReceipt("prepared");
-      if (path.endsWith("/safety/reviews/future/host/status")) return Response.json(hostRuleStatus);
+      if (path.endsWith("/safety/reviews/future/host/status"))
+        return Response.json(
+          typeof hostRuleStatus === "function" ? hostRuleStatus(body.host) : hostRuleStatus,
+        );
       if (path.endsWith("/safety/reviews/future/host/prepare")) {
         lastRulePrepare = body;
         return Response.json({
@@ -2497,5 +2500,123 @@ test("review: the same step mark pressed again after Back opens its detail again
   );
   expect(document.activeElement, "AND_FOCUSES_ITS_INPUT").toBe(
     p.q("[data-occurrence][data-highlighted]"),
+  );
+});
+
+test("review: a scope changed while the first prepare is in flight is prepared once that one returns, and Save comes back", async () => {
+  harborRules();
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const request = root.api.safetyHostFuturePrepare;
+  let calls = 0;
+  root.api.safetyHostFuturePrepare = async (...args) => {
+    if (calls++ === 0) await held;
+    return request(...args);
+  };
+  try {
+    const p = mount();
+    await openRule(p);
+    act(() => {
+      fireEvent.click(scopeOption(p, "exact"));
+    });
+    release();
+    for (let i = 0; i < 4; i++) await flush();
+    expect(rulePrepares().at(-1)!.future.scope, "THE_SELECTED_SCOPE_IS_PREPARED").toBeUndefined();
+    expect(save(p).getAttribute("aria-disabled"), "SAVE_COMES_BACK").toBeNull();
+    expect(save(p).textContent).toBe("Save rule");
+  } finally {
+    root.api.safetyHostFuturePrepare = request;
+  }
+});
+
+test("review: a rule read that started before Undo never brings the removed rule back", async () => {
+  harborRules({
+    records: { har_new: fromHost("har_new", HARBOR), v1: verdict("har_new", "req_rule") },
+    projection: { unresolvedCount: 0 },
+  });
+  hostRuleStatus = savedStatus(["har_new"], "verdict_committed");
+  const p = mount();
+  p.open();
+  await flush();
+  // A focus read is held until after Undo has finished.
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const read = root.api.safetyHostFutureStatus;
+  root.api.safetyHostFutureStatus = async (...args) => {
+    await held;
+    return read(...args);
+  };
+  try {
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    p.press(p.row(HARBOR)!.querySelector("button"));
+    await flush();
+    await flush();
+    expect(p.row(HARBOR)!.textContent).toContain("Rule removed");
+    release();
+    await flush();
+    await flush();
+    expect(p.row(HARBOR)!.textContent, "A_STALE_READ_NEVER_RESTORES_THE_RULE").toContain(
+      "Rule removed",
+    );
+  } finally {
+    root.api.safetyHostFutureStatus = read;
+  }
+});
+
+test("review: the rules count and filter cover a host beyond the first page", async () => {
+  const records: Record<string, SafetyRecord> = {};
+  for (let i = 0; i < 25; i++) {
+    const id = `h_${i}`;
+    records[id] = fromHost(id, `isle-${String(i).padStart(2, "0")}.example`, {
+      observedAt: at + i,
+    });
+    records[`v_${i}`] = verdict(id, "req_rule");
+  }
+  evidence({
+    records,
+    projection: { unresolvedCount: 0 },
+    hostReview: true,
+    originRules: true,
+    hostRules: true,
+    hostFutureRules: true,
+  });
+  hostRuleStatus = (host: string) =>
+    host === "isle-00.example"
+      ? { ...savedStatus(["h_0"], "verdict_committed"), host: "isle-00.example" }
+      : null;
+  const p = mount();
+  p.open();
+  await flush();
+  expect(p.labels()).not.toContain("isle-00.example");
+  expect(p.q('[data-filter="rules"]')?.getAttribute("aria-label"), "COUNTED_BEYOND_THE_PAGE").toBe(
+    "1 rules",
+  );
+  p.press(p.q('[data-filter="rules"]'));
+  expect(p.labels(), "THE_FILTER_SHOWS_IT").toEqual(["isle-00.example"]);
+});
+
+test("review: under a restriction nothing accepted can lift, the rule screen says it does not lift it", async () => {
+  harborRules({
+    records: { har_new: fromHost("har_new", HARBOR) },
+    projection: {
+      unresolvedCount: 1,
+      coverage: {
+        detectorVersion: 1,
+        state: "incomplete",
+        epochs: [{ ...epoch, status: "incomplete", endSequence: "3", reason: "detector_lost" }],
+        exclusions: [],
+      },
+    },
+  });
+  const p = mount();
+  await openRule(p);
+  expect(will(p), "SAYS_IT_DOES_NOT_LIFT_IT").toContain(
+    "will-not: Not lift this chat's restriction",
   );
 });
