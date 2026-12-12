@@ -1921,3 +1921,18 @@ test("review: another step mark on the same host moves the highlight and focus t
   expect(focused(), "AND_FOCUSED").toEqual([1, true]);
   expect(p.action("Accept 3"), "AND_ACCEPTED_WITH_THE_REST").not.toBeNull();
 });
+
+test("review: the same step mark pressed again after Back opens its detail again, its input focused", () => {
+  harbor();
+  const p = mount();
+  act(() => control.openAt(["har_old"]));
+  p.back();
+  expect(p.detail()).toBeNull();
+  act(() => control.openAt(["har_old"]));
+  expect(p.q("[data-policy-detail-label]")?.textContent, "THE_SAME_MARK_REOPENS_ITS_DETAIL").toBe(
+    HARBOR,
+  );
+  expect(document.activeElement, "AND_FOCUSES_ITS_INPUT").toBe(
+    p.q("[data-occurrence][data-highlighted]"),
+  );
+});

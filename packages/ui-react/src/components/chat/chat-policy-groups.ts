@@ -62,8 +62,17 @@ export function inputHost(entry: SafetyEvidence): string | null {
   if (!address || /[\s/@?#%\\*]/u.test(bracketed.replace(/^\[[0-9a-fA-F:.]+\]$/u, "ipv6")))
     return null;
   try {
+    // As the host checks a canonical host (`canonicalTrustHost`,
+    // `packages/common/src/taint-trust.ts`): an address it would refuse is no
+    // host, so its inputs stay reviewable one at a time.
     const host = new URL(`http://${bracketed}`).hostname.toLowerCase();
-    return (host.endsWith(".") ? host.slice(0, -1) : host) || null;
+    if (bracketed.startsWith("[") || /^[0-9.]+$/u.test(host))
+      return host === bracketed ? host : null;
+    const dns = host.endsWith(".") ? host.slice(0, -1) : host;
+    return dns.length <= 253 &&
+      dns.split(".").every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u.test(label))
+      ? dns
+      : null;
   } catch {
     return null;
   }
