@@ -4,6 +4,7 @@ import { TrustedSourcesSchema } from "@schlessera/brain-ui-sdk/schemas";
 export type TrustSelector =
   | { kind: "web_origin"; scheme: "http" | "https"; host: string; port: number }
   | { kind: "tunnel_authority"; host: string; port: number }
+  | { kind: "host"; host: string }
   | {
       kind: "github_repository";
       host: "github.com";
@@ -60,6 +61,8 @@ export interface TrustOperation {
     expiresAt: number;
     expired?: boolean;
     includesFutureRepositories: boolean;
+    /** A host-on-any-port rule's coverage in the host's words (#5980). */
+    coverage?: string;
   };
   policy: TrustPolicy;
   capabilities: TrustCapabilities;
@@ -70,6 +73,8 @@ export function trustTarget(selector: TrustSelector): string {
       return `${selector.scheme}://${selector.host}:${selector.port}`;
     case "tunnel_authority":
       return `${selector.host}:${selector.port} · opaque tunnel`;
+    case "host":
+      return `${selector.host} · any port · https, plain http and opaque tunnels`;
     case "github_repository":
       return `github.com/${selector.owner}/${selector.repository} · repository ID ${selector.repositoryId}`;
     case "github_owner":

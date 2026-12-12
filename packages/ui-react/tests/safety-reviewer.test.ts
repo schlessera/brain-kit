@@ -609,3 +609,36 @@ test("cancelFuture discards a prepared future review so a later revision adds no
     await f.close();
   }
 });
+
+test("#5980: a client sends the host scope only to a host that offers it, and never names the exact scope", async () => {
+  const f = await fixture(true);
+  try {
+    const bodies: unknown[] = [];
+    f.setTransport(async (url, init) => {
+      if (url.endsWith("/future/prepare")) bodies.push(JSON.parse(String(init.body)).future);
+      return fetch(url, init);
+    });
+    expect(f.safety.getState().capabilities?.hostRules).toBeUndefined();
+    expect(await f.reviewer.prepareFuture(f.a.id, false, "host"), "NO_OFFER_NO_HOST_SCOPE").toBe(
+      null,
+    );
+    expect(bodies).toEqual([]);
+    const exact = await f.reviewer.prepareFuture(f.a.id, false);
+    expect(bodies.at(-1), "EXACT_SCOPE_SENDS_NO_SCOPE_FIELD").toEqual({
+      incomingContent: true,
+      recipientWhileRestricted: false,
+    });
+    expect(exact?.review.coverage).toBeUndefined();
+    f.safety.setState({ capabilities: { ...f.safety.getState().capabilities!, hostRules: true } });
+    const host = await f.reviewer.prepareFuture(f.a.id, false, "host");
+    expect(bodies.at(-1)).toEqual({
+      incomingContent: true,
+      recipientWhileRestricted: false,
+      scope: "host",
+    });
+    expect(host?.review.coverage).toContain("plain http");
+    expect(host?.review.proposed).toContain('{"kind":"host","host":"ithaca.invalid"}');
+  } finally {
+    await f.close();
+  }
+});

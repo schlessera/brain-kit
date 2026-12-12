@@ -1,5 +1,10 @@
 # Owner-reviewed session safety and prospective trust
 
+> **2026-12-12 — "Exact web origin … No wildcard" partly superseded by
+> [host-any-port-trust-rule.md](host-any-port-trust-rule.md) (maintainer ruling
+> on #5980).** A rule may also name one canonical host on every transport and
+> port, matched exactly. Nothing else in this record changes.
+
 **Maintainer decision, 2026-11-05:** individual finalized-trigger review may
 restore normal policy, and Settings may manage future source trust with
 separate recipient permission. The ruling is recorded in
