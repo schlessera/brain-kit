@@ -69,6 +69,7 @@
  */
 import { googleAccountsMatch } from "@schlessera/brain-common/internal/google-operations";
 import {
+  completeGoogleDisconnectPurge,
   createGoogleTokenReader,
   createGoogleTokenSession,
   googleConnectionProblem,
@@ -82,8 +83,10 @@ import {
   readGoogleRevocation,
   readGoogleTokenFile,
   revokeGoogleGrant,
+  startedGoogleDisconnect,
   writeGoogleDisconnectIntent,
   writeGoogleRevocation,
+  type GoogleDisconnectIntent,
   type GoogleTokenEvent,
   type GoogleTokenFetch,
   type GoogleTokenReader,
@@ -205,6 +208,12 @@ export interface GoogleHomeDisconnect {
   failed: { name: string; code: string }[];
   /** The account the removed token file named, when it opened. */
   account: string | null;
+  /**
+   * The account the purge is for, as the kept disconnect records it (#5775): the token's, taken before the token is
+   * removed, when this disconnect began over none; otherwise the one an earlier disconnect recorded, whatever token
+   * the home holds now. Null when unknown: an account-scoped store then loses every row.
+   */
+  purgeAccount: string | null;
   /**
    * Whether the disconnect is kept in the home (#5571): `kept`, so Google
    * stays closed after a restart until a connect completes; `failed` when it
@@ -335,6 +344,12 @@ export interface GoogleCredential {
    * its placement check or the record cannot be written. Never throws.
    */
   keepDisconnect(): "kept" | "failed";
+  /**
+   * Records in the kept disconnect that the host's purge completed (#5775), once its last store step read back
+   * empty; until then a connect refuses `disconnect_unfinished`. `failed` when the home fails its placement check or
+   * holds no readable disconnect, or the record cannot be written. Never throws.
+   */
+  keepPurged(): "kept" | "failed";
 }
 
 const DETAILS: Readonly<
@@ -616,23 +631,37 @@ export function createGoogleCredential(options: GoogleCredentialOptions): Google
   }
 
   /**
-   * `keepDisconnect`, logging a failure: the record, `started`, names the
-   * connection marker the home holds now when a completed connect wrote it.
+   * Set when `keepDisconnect` began a disconnect over none kept (#5775): the `disconnect` that follows takes the
+   * purge's account from the token it reads. A process that stops before then leaves the account unknown, which
+   * restricts more, never less.
    */
-  function keepStarted(): { intent: "kept" | "failed"; connection: string | null } {
+  let takeAccount = false;
+
+  /**
+   * `keepDisconnect`, logging a failure: the record, `started`, names the
+   * connection marker the home holds now when a completed connect wrote it,
+   * the account an earlier disconnect recorded (#5775), and the host's purge
+   * as unfinished. `fresh`: no disconnect was kept before it.
+   */
+  function keepStarted(): {
+    intent: "kept" | "failed";
+    record: Omit<GoogleDisconnectIntent, "at">;
+    fresh: boolean;
+  } {
     let code = "unknown",
-      connection: string | null = null;
+      record = startedGoogleDisconnect({ state: "unknown" }, "host", null, null),
+      fresh = false;
     try {
       const placed = place();
       if (placed.ok) {
         const generation = readGoogleGeneration(placed.home);
-        connection = generation !== null && /^[a-f0-9]{32}$/.test(generation) ? generation : null;
-        writeGoogleDisconnectIntent(
-          placed.home,
-          { connection, phase: "started", cause: null },
-          new Date(now()),
-        );
-        return { intent: "kept", connection };
+        const connection =
+          generation !== null && /^[a-f0-9]{32}$/.test(generation) ? generation : null;
+        const prior = readGoogleDisconnectIntent(placed.home);
+        fresh = prior.state === "none";
+        record = startedGoogleDisconnect(prior, "host", connection, null);
+        writeGoogleDisconnectIntent(placed.home, record, new Date(now()));
+        return { intent: "kept", record, fresh };
       }
       code = placed.reason;
     } catch (error) {
@@ -642,7 +671,7 @@ export function createGoogleCredential(options: GoogleCredentialOptions): Google
       `Google disconnect could not be kept in the home (${code}): Google stays closed on this host only until it restarts, unless the token file is gone.`,
       { severity: "WARN", state: "unavailable", reason: "disconnect_unsaved" },
     );
-    return { intent: "failed", connection };
+    return { intent: "failed", record, fresh };
   }
 
   /**
@@ -821,6 +850,7 @@ export function createGoogleCredential(options: GoogleCredentialOptions): Google
         removed: [],
         failed: [{ name: ".", code: reason }],
         account: null,
+        purgeAccount: null,
         intent,
       });
       let result: GoogleHomeDisconnect;
@@ -831,6 +861,10 @@ export function createGoogleCredential(options: GoogleCredentialOptions): Google
         // Kept before anything is revoked or removed (#5571): from here on, a restart keeps Google closed too, until a connect completes.
         const started = keepStarted();
         intent = started.intent;
+        let record = started.record;
+        // Over none kept, here or when `keepDisconnect` began this disconnect, the token names the purge's account (#5775).
+        const fresh = started.fresh || takeAccount;
+        takeAccount = false;
         const problem = googleTokenKeyProblem(key);
         const read = problem ? null : await readGoogleTokenFile(placed.home, key!);
         let revocation: GoogleHomeDisconnect["revocation"];
@@ -847,6 +881,17 @@ export function createGoogleCredential(options: GoogleCredentialOptions): Google
               : { state: "failed", reason: read.reason };
         else {
           account = read.record.account.email;
+          // The account the purge is for, kept before the token is revoked or removed (#5775): a retry purges it whatever
+          // the home holds by then. Not kept, this disconnect still purges it, and a retry purges every account's rows.
+          if (fresh) {
+            record = { ...record, account };
+            if (intent === "kept")
+              try {
+                writeGoogleDisconnectIntent(placed.home, record, new Date(now()));
+              } catch {
+                /* The record keeps no account: a retry purges every account's rows, which restricts more, never less. */
+              }
+          }
           const kept = readGoogleRevocation(placed.home, read.record);
           // Google already refused this grant: nothing more is sent. A record that cannot be read proves nothing, so the grant is revoked.
           if (kept.state === "revoked" || session.revoked(read.record))
@@ -863,7 +908,8 @@ export function createGoogleCredential(options: GoogleCredentialOptions): Google
         }
         // Awaited work happened: the home is checked again before anything in it is removed.
         const still = place();
-        if (!still.ok) return { ...failedHome(still.reason), revocation, account };
+        if (!still.ok)
+          return { ...failedHome(still.reason), revocation, account, purgeAccount: record.account };
         const purged = purgeGoogleHome(still.home);
         // The kept disconnect says how its home step ended; a failure to say so leaves `started`, which restricts all the same.
         if (intent === "kept") {
@@ -876,7 +922,7 @@ export function createGoogleCredential(options: GoogleCredentialOptions): Google
           try {
             writeGoogleDisconnectIntent(
               still.home,
-              { connection: started.connection, phase: "ended", cause },
+              { ...record, phase: "ended", cause },
               new Date(now()),
             );
           } catch {
@@ -889,6 +935,7 @@ export function createGoogleCredential(options: GoogleCredentialOptions): Google
           removed: purged.removed,
           failed: purged.failed,
           account,
+          purgeAccount: record.account,
           intent,
         };
       } catch {
@@ -911,6 +958,28 @@ export function createGoogleCredential(options: GoogleCredentialOptions): Google
       );
       return result;
     },
-    keepDisconnect: () => keepStarted().intent,
+    keepDisconnect: () => {
+      const started = keepStarted();
+      takeAccount = started.fresh;
+      return started.intent;
+    },
+    keepPurged() {
+      let code = "unknown";
+      try {
+        const placed = place();
+        if (placed.ok) {
+          completeGoogleDisconnectPurge(placed.home, "host", new Date(now()));
+          return "kept";
+        }
+        code = placed.reason;
+      } catch (error) {
+        code = String((error as NodeJS.ErrnoException).code ?? "unknown");
+      }
+      tell(
+        `Google disconnect could not record its completed purge in the home (${code}): a connect refuses until the next confirm records it.`,
+        { severity: "WARN", state: "unavailable", reason: "disconnect_unfinished" },
+      );
+      return "failed";
+    },
   };
 }

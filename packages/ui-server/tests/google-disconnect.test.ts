@@ -1323,7 +1323,8 @@ describe("disconnect", () => {
       count("SELECT COUNT(*) AS n FROM activity_events WHERE span_id='toolu_hall'"),
       "ACTIVITY_SPAN_KEPT_WITHHELD",
     ).toBe(2);
-    // The home holds only the kept disconnect, content-free, which keeps Google closed until a connect completes (#5571).
+    // The home holds only the kept disconnect, which keeps Google closed until a connect completes (#5571): no token
+    // and nothing Google returned, only the address its purge was for and that the host's purge completed (#5775).
     expect(readdirSync(f.home), "GOOGLE_HOME_EMPTY").toEqual([GOOGLE_DISCONNECT_FILE]);
     expect(readGoogleDisconnectIntent(f.home), "GOOGLE_DISCONNECT_KEPT_ENDED").toEqual({
       state: "kept",
@@ -1332,6 +1333,8 @@ describe("disconnect", () => {
         phase: "ended",
         cause: null,
         at: expect.any(String),
+        account: "odysseus@example.com",
+        purges: { host: "complete" },
       },
     });
     expect(
@@ -2904,6 +2907,7 @@ describe("the disconnect kept in the home (#5571)", () => {
       token: "removed",
       intent: "kept",
     });
+    // With the account its purge is for, taken from the token before the token is removed (#5775).
     expect(seen as unknown, "GOOGLE_KEPT_BEFORE_THE_REVOCATION").toEqual({
       state: "kept",
       intent: {
@@ -2911,6 +2915,8 @@ describe("the disconnect kept in the home (#5571)", () => {
         phase: "started",
         cause: null,
         at: expect.any(String),
+        account: "odysseus@example.com",
+        purges: { host: "unfinished" },
       },
     });
   });
@@ -3286,6 +3292,8 @@ describe("a connect keeps the disconnect until it completes (#5571)", () => {
           connection: "11111111111111111111111111111111",
           phase: "ended",
           cause: "token_not_removed",
+          account: "odysseus@example.com",
+          purges: { host: "complete" },
         },
         new Date("2026-07-12T09:30:00Z"),
       );

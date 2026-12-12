@@ -58,6 +58,7 @@ import {
   googleHomePurgeNames,
   GOOGLE_MANUAL_REVOKE_URL,
   GOOGLE_TOKEN_FILE,
+  completeGoogleDisconnectPurge,
   googleTokenKeyProblem,
   purgeGoogleHome,
   readGoogleDisconnectIntent,
@@ -65,6 +66,7 @@ import {
   readGoogleRevocation,
   readGoogleTokenFile,
   revokeGoogleGrant,
+  startedGoogleDisconnect,
   writeGoogleDisconnectIntent,
   writeGoogleRevocation,
   type GoogleTokenFetch,
@@ -1196,14 +1198,18 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
       const generation = check.exists ? readGoogleGeneration(check.path) : null;
       const connection =
         generation !== null && /^[a-f0-9]{32}$/.test(generation) ? generation : null;
+      // The account the purge is for (#5775): the one an earlier disconnect kept in the home recorded, never the token
+      // this one reads; the token's, taken before the token is removed, only when none was kept.
+      let disconnect = startedGoogleDisconnect(
+        check.exists ? readGoogleDisconnectIntent(check.path) : { state: "none" },
+        "cli",
+        connection,
+        record?.account.email ?? null,
+      );
       let intent: GoogleDisconnectData["intent"] = null;
       if (check.exists) {
         try {
-          writeGoogleDisconnectIntent(
-            check.path,
-            { connection, phase: "started", cause: null },
-            new Date(),
-          );
+          writeGoogleDisconnectIntent(check.path, disconnect, new Date());
           intent = "kept";
         } catch {
           intent = "failed";
@@ -1248,17 +1254,14 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
             : revocation.state === "failed"
               ? ("revocation_failed" as const)
               : null;
+        disconnect = { ...disconnect, phase: "ended", cause };
         try {
-          writeGoogleDisconnectIntent(
-            still.path,
-            { connection, phase: "ended", cause },
-            new Date(),
-          );
+          writeGoogleDisconnectIntent(still.path, disconnect, new Date());
         } catch {
           /* `started` stays, and restricts. */
         }
       }
-      // The account's standalone inverses, as its writes keyed them; every one when the token did not open (#5128).
+      // The recorded account's standalone inverses, as its writes keyed them; every one when it is unknown (#5128, #5775).
       const stores: GoogleDisconnectData["stores"] = ledgerName
         ? [
             {
@@ -1266,12 +1269,22 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
               outcome: await purgeStandaloneInverses(
                 ledgerName,
                 options.root,
-                record ? record.account.email.toLowerCase() : null,
+                disconnect.account?.toLowerCase() ?? null,
                 stderr,
               ),
             },
           ]
         : [];
+      // Its last store step read back empty: this command's purge is complete, and only then may a connect end the
+      // disconnect (#5775). A record that cannot say so leaves the purge unfinished, and the disconnect partial.
+      let recorded = intent !== "kept";
+      if (intent === "kept" && still.ok && stores.every((store) => store.outcome === "purged"))
+        try {
+          completeGoogleDisconnectPurge(still.path, "cli", new Date());
+          recorded = true;
+        } catch {
+          recorded = false;
+        }
       // Nothing the account gave stays in this process: the session's tokens, every inspection's (#5604), and the
       // reader's decrypted record.
       session.forget();
@@ -1282,7 +1295,8 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
         purged.token !== "failed" &&
         purged.failed.length === 0 &&
         intent !== "failed" &&
-        stores.every((store) => store.outcome === "purged");
+        stores.every((store) => store.outcome === "purged") &&
+        recorded;
       const data: GoogleDisconnectData = {
         status: !local
           ? "partial"

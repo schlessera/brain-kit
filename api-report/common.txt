@@ -297,6 +297,7 @@ export "./internal/google-operations" (./src/google/index.ts)
 export "./internal/google-token" (./src/google/token/index.ts)
   GOOGLE_CONNECTING_MARKER
   GOOGLE_DISCONNECT_FILE
+  GOOGLE_DISCONNECT_PATHS
   GOOGLE_GENERATION_FILE
   GOOGLE_GMAIL_WRITE_SCOPE
   GOOGLE_HOME_FILES
@@ -317,6 +318,7 @@ export "./internal/google-token" (./src/google/token/index.ts)
   type GoogleConnectionProblem
   type GoogleDisconnectIntent
   type GoogleDisconnectIntentRead
+  type GoogleDisconnectPath
   type GoogleHomePurge
   type GoogleRefreshFailure
   type GoogleRefreshOptions
@@ -338,11 +340,13 @@ export "./internal/google-token" (./src/google/token/index.ts)
   type GoogleTokenRecord
   type GoogleTokenSession
   type GoogleTokenSessionOptions
+  completeGoogleDisconnectPurge
   createGoogleTokenReader
   createGoogleTokenSession
   googleConnectionDigest
   googleConnectionMarker
   googleConnectionProblem
+  googleDisconnectUnfinished
   googleGrantDigest
   googleHomePurgeNames
   googleTokenKeyProblem
@@ -360,6 +364,7 @@ export "./internal/google-token" (./src/google/token/index.ts)
   revokeGoogleGrant
   sealGoogleEnvelope
   sealGoogleToken
+  startedGoogleDisconnect
   writeGoogleDisconnectIntent
   writeGoogleRevocation
   writeGoogleTokenFile

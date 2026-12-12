@@ -561,7 +561,7 @@ place mail can end up.
 | Chats (the UI database and the agent backend's session history) | Every Google result the model received, in full, and whatever the model wrote from it | No expiry: until the chat is deleted | Deleted, unless you keep the chat; a kept chat still holds its Google data |
 | Chat marks | Which chats hold Google data, for which account; no content. A handoff copies its source's marks to the new chat | The chat's life | Deleted with the chat; a kept chat keeps its mark |
 | Activity | No Google tool input or output, only a byte count and a marker; in a chat that holds Google data, no subagent transcript and no runtime failure text; the turn's lifecycle and the last auth failure `/api/status` reports keep none either. Other tools' input and output are kept, and a model can write mail into them | Google tool spans at most 30 days (`GOOGLE_SPAN_RETENTION_MS`, `packages/ui-server/src/activity/google-spans.ts`); everything else by your Activity retention | Nothing to purge: no Google tool record holds mail; other tools' records stay |
-| Governance log | Audit lines of each Google call, with no mail content; receipts of each Gmail write decision, which keep the operation and the Gmail message and draft ids it acted on, and a send's digest | Kept with the governance log; deleting a chat keeps them | The audit lines go; the write receipts stay |
+| Governance log | Audit lines of each Google call, with no mail content; receipts of each Gmail write decision, which keep the operation and the Gmail message and draft ids it acted on, and a send's digest | Kept with the governance log; deleting a chat keeps them | The audit lines go, and so do the write receipts, except a kept chat's |
 | Answered reads and named mail | Google's approval dialog for each read the host answered without a card; the subject, sender and date of up to 1,000 mails per chat, so a later card can name them | The chat's life | Deleted, except a kept chat's |
 | The note rule's record | Hashes of the Gmail ids each result or write answer returned and of each run of 40 words in its bodies; no text. At most 1,000 ids and 1,000 bodies per chat (`GOOGLE_NOTE_RECORD_LIMITS`, `packages/ui-server/src/google/note-prints.ts`). A handoff copies its source's record to the new chat | The chat's life | Deleted, except a kept chat's |
 | Session read grants and write allowances | What you allowed for the rest of a session | At most 24 hours and 100 uses, never past the host process | Deleted |
@@ -571,7 +571,7 @@ place mail can end up.
 | Remembered approvals (Google ledger) | The operation and target you allowed for good | Until you revoke it | The account's deleted |
 | Sent digests (Google ledger) | A SHA-256 digest of each approved send, so it is never sent twice | No expiry | The account's deleted |
 | Training confirmations | Which model provider (on its warning card) or voice provider (in Settings) you confirmed, for which account, and when | Until you withdraw it | The account's deleted |
-| The Google home | The encrypted token file; the connection marker; the revocation record; a pending connect attempt (ten minutes) | Until disconnect | Removed, even when revocation at Google fails |
+| The Google home | The encrypted token file; the connection marker; the revocation record; a pending connect attempt (ten minutes); after a disconnect, its record (`disconnect.json`), which names the disconnected account's address and whether its purge finished | Until disconnect; the disconnect's record until the next completed connect | Removed, even when revocation at Google fails; the disconnect's record stays |
 | Server memory | The access token, the decrypted token record, the label list (five minutes), search cursors (30 minutes), Google's tool list (a day at most) | The server process | Forgotten |
 | Notes in the brain | Your own notes: facts, a summary, short quotes, a source line; a whole mail only when you approved its card | Your git history | Left alone: disconnect cannot reach them |
 
@@ -713,7 +713,9 @@ In this order (`createGoogleDisconnect`,
    running as the purge began. An undo you started and a running endpoint
    check stop the same way. The disconnect is kept in the Google home
    (`disconnect.json`), so Google stays closed across restarts until a
-   connect completes.
+   connect completes. It names the account's address, read before the token
+   is removed, so a disconnect you confirm again purges that account, whatever
+   the home holds by then.
 2. **It revokes the grant at Google**, unless Google already refused it.
 3. **It removes the token file** and the home's other Google files, even when
    the revocation failed or the key is missing, and forgets what the server
@@ -723,7 +725,13 @@ In this order (`createGoogleDisconnect`,
    every Google audit line; the answered reads, named mail and note-rule record
    of every chat you do not keep; the account's training confirmations; and the
    account's undo records with their snapshots, session allowances, send locks,
-   remembered approvals and sent digests, a kept chat's included.
+   remembered approvals and sent digests, a kept chat's included; and the Gmail
+   write receipts in the governance log, with the message and draft ids and
+   send digests they name, of every chat you do not keep. Once every store is
+   empty, it records in `disconnect.json` that its purge finished. Until then
+   `brain google connect` refuses (`disconnect_unfinished`) and stores
+   nothing, so nothing the purge left becomes live again: confirm the
+   disconnect again, then connect.
 5. **It deletes every chat that holds Google data** and that you reviewed and
    did not keep, through the
    [chat-deletion lifecycle](../http-api.md#explicit-chat-deletion-additive-3230).
@@ -741,8 +749,9 @@ In this order (`createGoogleDisconnect`,
 - **Backups and exports**, including backups of the UI database, the Google
   home and the ledger.
 - **Records a chat deletion keeps**: Activity's records of other tools, whose
-  input a model may have written from mail, the Gmail write receipts in the
-  governance log, with the message and draft ids they name, and turn journals.
+  input a model may have written from mail, a kept chat's Gmail write receipts
+  in the governance log, with the message and draft ids they name, and turn
+  journals.
 - **Copies on your devices**: a browser may hold a deleted chat's text until it
   reconnects.
 - **Google's side**: an **Always** approval choice saved on your Google account,

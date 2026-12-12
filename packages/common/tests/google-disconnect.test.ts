@@ -64,6 +64,8 @@ const record = (overrides: Partial<GoogleTokenRecord> = {}): GoogleTokenRecord =
 });
 const AT = new Date("2026-07-12T09:30:00.000Z");
 const KEY = "penelope-weaves-by-day-unweaves-by-night-0123";
+/** The account a kept disconnect's purge is for (#5775), as the token named it. */
+const ODYSSEUS = "Odysseus@Example.com";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -249,23 +251,41 @@ describe("the disconnect kept in the home (#5571)", () => {
     expect(readGoogleDisconnectIntent(dir), "GOOGLE_NO_DISCONNECT_RECORD").toEqual({
       state: "none",
     });
-    writeGoogleDisconnectIntent(dir, { connection: MARKER, phase: "started", cause: null }, AT);
+    writeGoogleDisconnectIntent(
+      dir,
+      {
+        connection: MARKER,
+        phase: "started",
+        cause: null,
+        account: ODYSSEUS,
+        purges: { host: "unfinished" },
+      },
+      AT,
+    );
     expect(readGoogleDisconnectIntent(dir), "GOOGLE_DISCONNECT_RECORD_READ").toEqual({
       state: "kept",
-      intent: { connection: MARKER, phase: "started", cause: null, at: AT.toISOString() },
+      intent: {
+        connection: MARKER,
+        phase: "started",
+        cause: null,
+        at: AT.toISOString(),
+        account: ODYSSEUS,
+        purges: { host: "unfinished" },
+      },
     });
     expect(
       statSync(join(dir, GOOGLE_DISCONNECT_FILE)).mode & 0o777,
       "GOOGLE_DISCONNECT_RECORD_MODE",
     ).toBe(0o600);
-    // Content-free: its kind, the connection marker, the phase, the cause and the time, nothing a token or Google gave.
+    // Its kind, the connection marker, the phase, the cause, the time, the account its purge is for and each purge
+    // path's completion (#5775): no token, and nothing Google returned.
     expect(
       Object.keys(JSON.parse(readFileSync(join(dir, GOOGLE_DISCONNECT_FILE), "utf8"))).sort(),
       "GOOGLE_DISCONNECT_RECORD_CONTENT_FREE",
-    ).toEqual(["at", "cause", "connection", "kind", "phase"]);
+    ).toEqual(["account", "at", "cause", "connection", "kind", "phase", "purges"]);
     writeGoogleDisconnectIntent(
       dir,
-      { connection: null, phase: "ended", cause: "token_not_removed" },
+      { connection: null, phase: "ended", cause: "token_not_removed", account: null, purges: {} },
       AT,
     );
     expect(readGoogleDisconnectIntent(dir), "GOOGLE_DISCONNECT_RECORD_ENDED").toMatchObject({
@@ -276,7 +296,7 @@ describe("the disconnect kept in the home (#5571)", () => {
       () =>
         writeGoogleDisconnectIntent(
           dir,
-          { connection: REFRESH, phase: "started", cause: null },
+          { connection: REFRESH, phase: "started", cause: null, account: null, purges: {} },
           AT,
         ),
       "GOOGLE_DISCONNECT_RECORD_HOLDS_ONLY_A_MARKER",
@@ -331,7 +351,7 @@ describe("the disconnect kept in the home (#5571)", () => {
         () => {
           writeGoogleDisconnectIntent(
             join(dir, "elsewhere"),
-            { connection: MARKER, phase: "ended", cause: null },
+            { connection: MARKER, phase: "ended", cause: null, account: null, purges: {} },
             AT,
           );
           symlinkSync(join(dir, "elsewhere", GOOGLE_DISCONNECT_FILE), path);
@@ -353,6 +373,101 @@ describe("the disconnect kept in the home (#5571)", () => {
       readGoogleDisconnectIntent(dir),
       "GOOGLE_DISCONNECT_RECORD_UNKNOWN_CONTROL",
     ).toMatchObject({ state: "kept" });
+  });
+
+  test("google disconnect record: keeps the account its purge is for and each purge path's completion; one written before them reads as unfinished, for an unknown account (#5775)", () => {
+    const dir = home(),
+      path = join(dir, GOOGLE_DISCONNECT_FILE);
+    writeGoogleDisconnectIntent(
+      dir,
+      {
+        connection: MARKER,
+        phase: "ended",
+        cause: "revocation_failed",
+        account: ODYSSEUS,
+        purges: { host: "complete", cli: "unfinished" },
+      },
+      AT,
+    );
+    expect(readGoogleDisconnectIntent(dir), "DISCONNECT_RECORD_KEEPS_ACCOUNT_AND_PURGES").toEqual({
+      state: "kept",
+      intent: {
+        connection: MARKER,
+        phase: "ended",
+        cause: "revocation_failed",
+        at: AT.toISOString(),
+        account: ODYSSEUS,
+        purges: { host: "complete", cli: "unfinished" },
+      },
+    });
+    // A disconnect kept before #5775 says nothing of its purge: it reads as kept, for an account it never named, and
+    // with no purge recorded complete.
+    writeFileSync(
+      path,
+      JSON.stringify({
+        kind: "google-disconnect-v1",
+        connection: MARKER,
+        phase: "ended",
+        cause: null,
+        at: AT.toISOString(),
+      }),
+    );
+    expect(readGoogleDisconnectIntent(dir), "DISCONNECT_RECORD_LEGACY_IS_UNFINISHED").toEqual({
+      state: "kept",
+      intent: {
+        connection: MARKER,
+        phase: "ended",
+        cause: null,
+        at: AT.toISOString(),
+        account: null,
+        purges: {},
+      },
+    });
+    const valid = {
+      kind: "google-disconnect-v2",
+      connection: MARKER,
+      phase: "ended",
+      cause: null,
+      at: AT.toISOString(),
+      account: ODYSSEUS,
+      purges: { host: "complete" },
+    };
+    const rows: [string, Record<string, unknown>][] = [
+      ["no account", { ...valid, account: undefined }],
+      ["no purges", { ...valid, purges: undefined }],
+      ["an account that is no address", { ...valid, account: "Odysseus of Ithaca" }],
+      ["an account that is not text", { ...valid, account: 7 }],
+      ["a purge path nobody runs", { ...valid, purges: { voyage: "complete" } }],
+      ["a purge state nobody writes", { ...valid, purges: { host: "woven" } }],
+      ["purges that are a list", { ...valid, purges: ["host"] }],
+      ["the old kind with the new fields", { ...valid, kind: "google-disconnect-v1" }],
+    ];
+    for (const [name, shape] of rows) {
+      writeFileSync(path, JSON.stringify(shape));
+      expect(readGoogleDisconnectIntent(dir), `DISCONNECT_RECORD_V2_UNKNOWN: ${name}`).toEqual({
+        state: "unknown",
+      });
+    }
+    writeFileSync(path, JSON.stringify(valid));
+    expect(readGoogleDisconnectIntent(dir), "DISCONNECT_RECORD_V2_CONTROL").toMatchObject({
+      state: "kept",
+      intent: { account: ODYSSEUS, purges: { host: "complete" } },
+    });
+    expect(
+      () =>
+        writeGoogleDisconnectIntent(
+          dir,
+          {
+            connection: MARKER,
+            phase: "started",
+            cause: null,
+            account: REFRESH,
+            purges: { host: "unfinished" },
+          },
+          AT,
+        ),
+      "DISCONNECT_RECORD_ACCOUNT_IS_AN_ADDRESS",
+    ).toThrow();
   });
 });
 

@@ -59,8 +59,10 @@ disconnect, policy }`:
   Connect removes the record; a record for another grant restricts nothing.
 - `disconnect`: `{ phase, cause, at }` while a disconnect is kept in the home
   (since 0.46.0, #5571), else `null`. Disconnect, the CLI's or the server's,
-  writes it before it revokes anything (`disconnect.json`, content-free); the
-  purge never removes it, and only a completed connect does. While it is
+  writes it before it revokes anything (`disconnect.json`, which holds no
+  token; since #5775 it also names the account its purge is for and whether
+  each disconnect's purge completed, [below](#google-disconnect-completion-5775));
+  the purge never removes it, and only a completed connect does. While it is
   there, readable or not, the reason is `disconnected` and reads refuse
   `unavailable` / `disconnected` before any request, whatever the home still
   holds. `phase` is `started` (the disconnect did not reach its end) or
@@ -126,7 +128,9 @@ invalid ID-token claims or another address refuse without storing a token. A
 kept revocation and a kept disconnect stay in force until the new connection
 is published (since #5571): connect stores the token, checks the home again
 and publishes the new connection marker, and only then removes the revocation
-and, last, the disconnect. From the moment connect starts replacing the token
+and, last, the disconnect. A kept disconnect whose purge did not complete
+refuses connect `unavailable` / `disconnect_unfinished` before anything is
+stored (since #5775, [below](#google-disconnect-completion-5775)). From the moment connect starts replacing the token
 until it publishes the new marker, Google is closed for whichever grant the
 token file holds, whatever records the home keeps (since #5594): `status`
 reports `connect_incomplete` unless another reason already makes Google
@@ -271,9 +275,10 @@ and stores are out of the CLI's reach, and the server's
 - `stores` (since #5128): `[{ store, outcome: "purged" | "failed" }]`, the
   ledger stores it empties for the account after the home's files. With
   `BRAIN_GOOGLE_LEDGER` set it is `google_standalone_inverses`: every inverse
-  the standalone writes recorded for the address the token named, lower-cased,
-  whatever its state or expiry, an `unknown` one included (every one when the
-  token did not open). It takes the writes' lock before it looks for the
+  the standalone writes recorded for the account the kept disconnect names
+  (since #5775, [below](#google-disconnect-completion-5775)), lower-cased,
+  whatever its state or expiry, an `unknown` one included (every one when that
+  account is unknown). It takes the writes' lock before it looks for the
   ledger, so a write that holds it, the ledger's first write included,
   finishes first, and one that takes it later refuses
   ([below](#gmail-write-command-availability-4213-4214)). Another account's
@@ -284,7 +289,8 @@ and stores are out of the CLI's reach, and the server's
   empty: a ledger it does not name is out of its reach. The confirmation lists
   the same stores.
 - `account`: the address the removed token named, or `null` when it did not
-  open. `home` is the home's resolved path.
+  open. `home` is the home's resolved path. Since #5775 `status` is `partial`
+  too when the kept disconnect could not record its purge complete.
 - `unreachable`: `provider_copies` (copies a local agent's model provider
   holds of what it read), `backups`, `exports`, `note_history`,
   `command_output` (what `brain google` printed or the owner saved) and,
@@ -307,6 +313,37 @@ use, so its status is authoritative for a host home. `brain doctor` retains the 
 placement check: the standalone home must be private and outside every brain
 repository. `BRAIN_GOOGLE_ROOT_UID` can declare the uid root's ancestors show
 as inside a user namespace.
+
+<a id="google-disconnect-completion-5775"></a>
+
+### Disconnect completion (additive, 0.46.0, #5775)
+
+The kept disconnect (`disconnect.json`, `GoogleDisconnectIntent`,
+`packages/common/src/google/token/disconnect-intent.ts`) records the account
+its purge is for and, for each disconnect that has run on the home (`host`,
+the server's [disconnect](http.md#google-disconnect); `cli`, `brain google
+disconnect`), whether its purge completed. The account is the address the
+token named when the first disconnect over no kept one began, taken before
+the token is removed. Every later disconnect, until a connect removes the
+record, empties that account's rows, never those of the account a token read
+then names: a retry with no token left, or after another account's token
+reached the home, leaves every other account's rows. When the account is
+unknown (the token did not open, or the record there could not be read), each
+account-scoped store loses every row. Each disconnect records its own purge
+`unfinished` as it starts and `complete` once its last store step read back
+empty; one that cannot record it ends `partial`.
+
+`connect` refuses `unavailable` / `disconnect_unfinished` while any recorded
+purge is `unfinished`, while the record cannot be read, and for a record kept
+before #5775, which records no purge: whether its purge finished is unknown.
+It refuses before it asks Google anything or stores anything, a `--remote`
+attempt included, checks again under the home's connect lock before it writes,
+and once more before it removes the record, so a disconnect that started
+meanwhile is never ended by it. The message names where to confirm the
+disconnect again (on the server, or with `brain google disconnect`); the last
+check's message also says the new token was stored. Google stays closed: the
+record stays, and status reports `disconnected`. Once the next disconnect
+records its purge complete, connect proceeds as above.
 
 ## External compute (additive, 0.45.0, #3107)
 

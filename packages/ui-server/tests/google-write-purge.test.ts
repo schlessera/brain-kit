@@ -18,10 +18,29 @@
  */
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { join, resolve } from "node:path";
 import { openGoogleLedger } from "@schlessera/brain-common/internal/google-ledger";
-import { writeGoogleTokenFile } from "@schlessera/brain-common/internal/google-token";
+import {
+  GOOGLE_DISCONNECT_FILE,
+  GOOGLE_GENERATION_FILE,
+  GOOGLE_TOKEN_FILE,
+  readGoogleDisconnectIntent,
+  writeGoogleTokenFile,
+  type GoogleTokenFetch,
+} from "@schlessera/brain-common/internal/google-token";
+import { createStandaloneGoogle } from "../../core/src/lib/google/standalone.js";
+import { googlePolicy } from "../../core/tests/support/google.js";
 import { createStaticBackendRegistry } from "../src/agent/backend.js";
 import { googleHostEnv } from "../src/config/env.js";
 import { createUiDb } from "../src/db/client.js";
@@ -463,6 +482,9 @@ describe("disconnect purges G2's stores (#5128)", () => {
       );
     return {
       app,
+      root,
+      brain,
+      home,
       ledgerPath,
       request,
       inverses: () =>
@@ -707,7 +729,223 @@ describe("disconnect purges G2's stores (#5128)", () => {
     ).toEqual([[], [], [], [], []]);
   }, 60_000);
 
-  test("google disconnect: a ledger it cannot open leaves the answer partial with the database purged, and the next confirm finishes it", async () => {
+  /**
+   * The governance receipts of one chat's Gmail writes, as `createGoogleWriteEngine` records them
+   * (`packages/ui-server/src/google/write-engine.ts`): a reversible modify, a modify refused before its decision (an
+   * `outward_action` whose input lists the message ids), a draft update with its draft's id and its undo, a draft
+   * save recorded as an outward action with the draft's id and digest, and an approved send with the draft's id
+   * and the send digest. Each id is the chat's own, so a test can tell which chat's receipts still name it.
+   */
+  function seedReceipts(
+    db: Database,
+    session: string,
+    ids: { message: string; draft: string; digest: string },
+  ) {
+    const at = Date.parse("2026-07-12T09:15:00Z");
+    const insert = (kind: string, payload: Record<string, unknown>) =>
+      db
+        .query(
+          "INSERT INTO governance_events (session_id,turn_id,at,kind,schema_version,actor,payload) VALUES (?,?,?,?,1,'interactive',?)",
+        )
+        .run(session, `turn-${session}`, at, kind, JSON.stringify(payload));
+    const reversible = (callId: string, operation: string, target: string) =>
+      insert("google_reversible_action", {
+        callId,
+        tool: operation === "gmail.modify" ? "update_message_labels" : "update_draft",
+        operation,
+        effect: "reversible",
+        target,
+        tainted: false,
+        decision: "approved",
+        admission: null,
+        inverseId: `inverse-${callId}`,
+      });
+    const outward = (
+      callId: string,
+      operation: string,
+      input: Record<string, unknown>,
+      target: string,
+      decision: string,
+    ) =>
+      insert("outward_action", {
+        tool: operation === "gmail.send" ? "send_draft" : "update_message_labels",
+        action: "google_write",
+        input: JSON.stringify(input),
+        inputTruncated: false,
+        target,
+        historyRewrite: false,
+        tainted: false,
+        decision,
+        rule: null,
+        google: { callId, operation, effect: "irreversible" },
+      });
+    reversible(`${session}-modify`, "gmail.modify", "gmail.modify");
+    outward(
+      `${session}-modify-refused`,
+      "gmail.modify",
+      { items: 1, message_ids: [ids.message], operation: "gmail.modify" },
+      "gmail.modify",
+      "refused",
+    );
+    reversible(`${session}-draft`, "gmail.draft.save", ids.draft);
+    outward(
+      `${session}-draft-outward`,
+      "gmail.draft.save",
+      { bytes: 412, digest: ids.digest, draft_id: ids.draft, operation: "gmail.draft.save" },
+      ids.draft,
+      "approved",
+    );
+    outward(
+      `${session}-send`,
+      "gmail.send",
+      { digest: ids.digest, draft_id: ids.draft, operation: "gmail.send" },
+      ids.draft,
+      "approved",
+    );
+  }
+
+  test("google disconnect: no Gmail write receipt of a chat the owner did not keep holds a message id, draft id or send digest; a kept chat's receipts and other tools' outward actions stay unchanged (#5793)", async () => {
+    const h = await host();
+    const aeaea = {
+        message: "19a0c3d2e4f5aea0",
+        draft: "r-aeaea-circe-loom",
+        digest: "c".repeat(64),
+      },
+      ithaca = {
+        message: "19a0c3d2e4f5b1ca",
+        draft: "r-ithaca-penelope-loom",
+        digest: "d".repeat(64),
+      };
+    seedServingDb(h.app.db, (db) => {
+      seedReceipts(db, "aeaea", aeaea);
+      seedReceipts(db, "ithaca", ithaca);
+      // A GitHub write's outward action in the same chat: not Google's, so disconnect never touches it.
+      db.query(
+        "INSERT INTO governance_events (session_id,turn_id,at,kind,schema_version,actor,payload) VALUES ('aeaea','turn-aeaea',?,'outward_action',1,'interactive',?)",
+      ).run(
+        Date.parse("2026-07-12T09:16:00Z"),
+        JSON.stringify({
+          tool: "Bash",
+          action: "gh_write",
+          input: 'gh issue comment 7 --body "The loom is unwoven by night"',
+          inputTruncated: false,
+          target: "ithaca/voyage",
+          historyRewrite: false,
+          tainted: false,
+          decision: "approved",
+          rule: null,
+        }),
+      );
+    });
+    const receiptsNaming = (id: string) =>
+      (
+        h.app.db
+          .query(
+            "SELECT COUNT(*) AS n FROM governance_events WHERE (kind='google_reversible_action' OR (kind='outward_action' AND json_extract(payload,'$.action')='google_write')) AND instr(payload, ?) > 0",
+          )
+          .get(id) as { n: number }
+      ).n;
+    const rowsOf = (where: string) =>
+      h.app.db.query(`SELECT * FROM governance_events WHERE ${where} ORDER BY id`).all();
+    const KEPT =
+      "session_id='ithaca' AND (kind='google_reversible_action' OR (kind='outward_action' AND json_extract(payload,'$.action')='google_write'))";
+    const GITHUB = "kind='outward_action' AND json_extract(payload,'$.action')='gh_write'";
+    expect(
+      [aeaea.message, aeaea.draft, aeaea.digest].map(receiptsNaming),
+      "RECEIPTS_SEEDED_CONTROL",
+    ).toEqual([1, 3, 2]);
+    const kept = rowsOf(KEPT),
+      github = rowsOf(GITHUB);
+    expect(kept.length, "KEPT_RECEIPTS_SEEDED_CONTROL").toBe(5);
+    const answer = (await (
+      await h.request("POST", { reviewed: ["ithaca"], keep: ["ithaca"] })
+    ).json()) as { status: string; stores: { store: string; outcome: string }[] };
+    expect(
+      [aeaea.message, aeaea.draft, aeaea.digest].map(
+        (id) =>
+          (
+            h.app.db
+              .query("SELECT COUNT(*) AS n FROM governance_events WHERE instr(payload, ?) > 0")
+              .get(id) as { n: number }
+          ).n,
+      ),
+      "RECEIPTS_HOLD_NO_GMAIL_ID",
+    ).toEqual([0, 0, 0]);
+    expect(
+      rowsOf(
+        "session_id='aeaea' AND (kind='google_reversible_action' OR (kind='outward_action' AND json_extract(payload,'$.action')='google_write'))",
+      ),
+      "RECEIPTS_OF_UNKEPT_CHAT_GONE",
+    ).toEqual([]);
+    expect(rowsOf(KEPT), "KEPT_CHAT_RECEIPTS_UNCHANGED").toEqual(kept);
+    expect(rowsOf(GITHUB), "NON_GOOGLE_OUTWARD_UNCHANGED").toEqual(github);
+    expect(answer, "RECEIPT_PURGE_ANSWER").toMatchObject({
+      status: "complete",
+      stores: expect.arrayContaining([{ store: "google_write_receipts", outcome: "purged" }]),
+    });
+  }, 60_000);
+
+  /**
+   * `brain google connect --write` run from the host's shell into its home, the remote flow: the attempt is started,
+   * then completed from the redirect, with Google's code exchange answered offline. Answers the finished attempt, or
+   * the refusal that stopped it.
+   */
+  async function connectFromShell(h: Awaited<ReturnType<typeof host>>) {
+    googlePolicy(h.brain);
+    const client = "ithaca-client.apps.example.com",
+      credentials = join(h.root, "desktop.json");
+    writeFileSync(
+      credentials,
+      JSON.stringify({ installed: { client_id: client, client_secret: "loom-client" } }),
+    );
+    const now = Date.parse("2026-07-12T11:00:00Z"),
+      urls: URL[] = [];
+    const claims = {
+      iss: "https://accounts.google.com",
+      aud: client,
+      exp: now / 1000 + 3600,
+      email_verified: true,
+      email: "odysseus@example.com",
+      sub: "110248495921238986420",
+    };
+    const exchange: GoogleTokenFetch = async () =>
+      Response.json({
+        refresh_token: "1//odysseus-reconnected-grant",
+        access_token: "ya29.unused",
+        token_type: "Bearer",
+        scope:
+          "https://www.googleapis.com/auth/gmail.readonly openid email https://www.googleapis.com/auth/gmail.modify",
+        id_token: `e30.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.loom-signature`,
+      });
+    const service = createStandaloneGoogle({
+      root: h.brain,
+      terminal: null,
+      oauth: { fetch: exchange, now: () => now },
+      stderr: (line) => {
+        urls.push(new URL(line));
+      },
+      env: {
+        BRAIN_UI_GOOGLE_HOME: h.home,
+        BRAIN_UI_GOOGLE_TOKEN_KEY: GOOGLE_TEST_KEY,
+        BRAIN_GOOGLE_ROOT_UID: String(statSync("/").uid),
+      },
+    });
+    const started = structuredClone(
+      await service.connect({ write: true, remote: true, credentials }),
+    );
+    if (!started.ok) return started;
+    const auth = urls.at(-1)!,
+      redirect = new URL(auth.searchParams.get("redirect_uri")!);
+    redirect.search = new URLSearchParams({
+      state: auth.searchParams.get("state")!,
+      code: "loom-auth-code",
+    }).toString();
+    return structuredClone(
+      await service.connect({ write: true, remote: true, authUrl: redirect.href }),
+    );
+  }
+
+  test("google disconnect: one whose ledger step failed keeps Google closed and refuses a connect, its leftovers out of reach, and the next confirm finishes it for the recorded account alone, after which connect succeeds (#5775)", async () => {
     const h = await host();
     // A ledger readable by others is refused before it is opened.
     chmodSync(h.ledgerPath, 0o644);
@@ -723,12 +961,140 @@ describe("disconnect purges G2's stores (#5128)", () => {
       [h.inverses(), h.allowances(), h.locks()],
       "LEDGER_FAILURE_STILL_PURGES_THE_DATABASE",
     ).toEqual([[PENELOPE], [PENELOPE], [PENELOPE]]);
+    // A connect of the same account refuses, naming what to do, and stores nothing: Google stays closed.
+    const record = readFileSync(join(h.home, GOOGLE_DISCONNECT_FILE));
+    const refused = await connectFromShell(h);
+    expect(refused, "CONNECT_REFUSED_AFTER_LEDGER_FAILURE").toMatchObject({
+      ok: false,
+      operation: "connect",
+      error: {
+        code: "unavailable",
+        reason: "disconnect_unfinished",
+        message: expect.stringContaining("POST /api/google/disconnect"),
+      },
+    });
+    expect(
+      [
+        existsSync(join(h.home, GOOGLE_TOKEN_FILE)),
+        existsSync(join(h.home, GOOGLE_GENERATION_FILE)),
+        readFileSync(join(h.home, GOOGLE_DISCONNECT_FILE)).equals(record),
+      ],
+      "CONNECT_REFUSAL_STORES_NOTHING",
+    ).toEqual([false, false, true]);
+    // The kept disconnect names the account it purges, as the token named it before it was removed, and that the
+    // host's purge did not finish.
+    expect(readGoogleDisconnectIntent(h.home), "UNFINISHED_PURGE_RECORDED").toMatchObject({
+      state: "kept",
+      intent: { account: "Odysseus@Example.com", purges: { host: "unfinished" } },
+    });
+    // The remembered approvals and digests it left are still in the ledger, and none is live: no write resolves an
+    // account to act as, so none runs on a remembered approval, and no chat offers an Undo.
+    expect([h.approvals(), h.digests()], "LEFTOVERS_STILL_IN_THE_LEDGER").toEqual([
+      [ODYSSEUS, PENELOPE],
+      [ODYSSEUS, PENELOPE],
+    ]);
+    const credential = h.app.wsHost.google!;
+    expect(await credential.status(), "LEFTOVERS_GOOGLE_STAYS_CLOSED").toMatchObject({
+      state: "unavailable",
+      reason: "disconnected",
+    });
+    expect(
+      await credential.resolveAccount(ODYSSEUS),
+      "LEFTOVERS_NO_WRITE_ON_A_REMEMBERED_APPROVAL",
+    ).toMatchObject({ ok: false, error: { code: "unavailable", reason: "disconnected" } });
+    const undo = h.app.wsHost.googleTools?.undo;
+    expect(undo, "LEFTOVERS_UNDO_HOST_CONTROL").toBeDefined();
+    expect(
+      ["ithaca", "aeaea"]
+        .flatMap((session) => undo!.list(session).inverses.map((entry) => entry.inverseId))
+        .filter((id) => ["fleece", "siren", "bow"].includes(id)),
+      "LEFTOVERS_NO_UNDO_OFFERED",
+    ).toEqual([]);
+    // The next confirm finishes the purge, for the account the kept disconnect recorded: the token is gone, and
+    // another account's rows stay.
     chmodSync(h.ledgerPath, 0o600);
     const second = (await (
       await h.request("POST", { reviewed: ["ithaca"], keep: ["ithaca"] })
     ).json()) as { status: string };
-    // The token is gone now, so the account is unknown and the rest of each store goes with it.
     expect(second.status, "RECONFIRM_FINISHES").toBe("complete");
-    expect([h.approvals(), h.digests()], "RECONFIRM_FINISHES_LEDGER_PURGE").toEqual([[], []]);
-  }, 60_000);
+    expect([h.approvals(), h.digests()], "RECONFIRM_PURGES_THE_RECORDED_ACCOUNT_ONLY").toEqual([
+      [PENELOPE],
+      [PENELOPE],
+    ]);
+    expect(
+      readGoogleDisconnectIntent(h.home),
+      "RECONFIRM_RECORDS_THE_PURGE_COMPLETE",
+    ).toMatchObject({
+      state: "kept",
+      intent: { account: "Odysseus@Example.com", purges: { host: "complete" } },
+    });
+    // Now a connect succeeds, and finds none of the leftovers.
+    expect(await connectFromShell(h), "CONNECT_AFTER_FINISHED_PURGE").toMatchObject({
+      ok: true,
+      data: { account: "odysseus@example.com" },
+    });
+    expect(existsSync(join(h.home, GOOGLE_DISCONNECT_FILE)), "CONNECT_ENDS_THE_DISCONNECT").toBe(
+      false,
+    );
+    expect(await credential.status(), "CONNECT_OPENS_GOOGLE").toMatchObject({
+      state: "available",
+    });
+    expect(
+      [h.inverses(), h.allowances(), h.locks(), h.approvals(), h.digests()],
+      "CONNECT_FINDS_NO_LEFTOVERS",
+    ).toEqual([[PENELOPE], [PENELOPE], [PENELOPE], [PENELOPE], [PENELOPE]]);
+  }, 90_000);
+
+  test("google disconnect: a retry with no token left purges the account the kept disconnect recorded, and no other account's (#5775)", async () => {
+    const h = await host();
+    chmodSync(h.ledgerPath, 0o644);
+    const first = (await (
+      await h.request("POST", { reviewed: ["ithaca"], keep: ["ithaca"] })
+    ).json()) as { status: string; token: string };
+    expect(first, "NO_TOKEN_FIRST_PARTIAL").toMatchObject({ status: "partial", token: "removed" });
+    chmodSync(h.ledgerPath, 0o600);
+    const second = (await (
+      await h.request("POST", { reviewed: ["ithaca"], keep: ["ithaca"] })
+    ).json()) as { status: string; account: string | null };
+    expect(second, "NO_TOKEN_RETRY_COMPLETES").toMatchObject({ status: "complete", account: null });
+    expect([h.approvals(), h.digests()], "NO_TOKEN_RETRY_PURGES_RECORDED_ACCOUNT_ONLY").toEqual([
+      [PENELOPE],
+      [PENELOPE],
+    ]);
+  }, 90_000);
+
+  test("google disconnect: a retry after another account's token reached the home purges the recorded account's rows, not the token's (#5775)", async () => {
+    const h = await host();
+    chmodSync(h.ledgerPath, 0o644);
+    const first = (await (
+      await h.request("POST", { reviewed: ["ithaca"], keep: ["ithaca"] })
+    ).json()) as { status: string };
+    expect(first.status, "RETRY_FIRST_PARTIAL").toBe("partial");
+    // Penelope's grant reaches the home by hand or through a release before #5775; the purge is still Odysseus's.
+    await writeGoogleTokenFile(
+      h.home,
+      {
+        version: 1,
+        clientId: "ithaca-client.apps.example.com",
+        clientSecret: "loom-client",
+        refreshToken: "loom-refresh-penelope",
+        account: { email: PENELOPE },
+        scopes: [...GOOGLE_WRITE_GRANT],
+        connectedAt: "2026-07-12T10:00:00Z",
+      },
+      GOOGLE_TEST_KEY,
+    );
+    chmodSync(h.ledgerPath, 0o600);
+    const second = (await (
+      await h.request("POST", { reviewed: ["ithaca"], keep: ["ithaca"] })
+    ).json()) as { status: string; account: string | null };
+    expect(second, "RETRY_WITH_ANOTHER_TOKEN").toMatchObject({
+      status: "complete",
+      account: PENELOPE,
+    });
+    expect(
+      [h.inverses(), h.allowances(), h.locks(), h.approvals(), h.digests()],
+      "RETRY_PURGES_RECORDED_ACCOUNT_ONLY",
+    ).toEqual([[PENELOPE], [PENELOPE], [PENELOPE], [PENELOPE], [PENELOPE]]);
+  }, 90_000);
 });

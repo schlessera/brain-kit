@@ -154,7 +154,8 @@ describe("brain google disconnect", () => {
       revocations(f.google).map((call) => Object.fromEntries(call.form)),
       "GOOGLE_REFRESH_TOKEN_REVOKED",
     ).toEqual([{ token: GOOGLE_TEST_RECORD.refreshToken }]);
-    // The home keeps only the disconnect, content-free, so every later command refuses until a connect completes (#5571).
+    // The home keeps only the disconnect, holding no token, so every later command refuses until a connect completes
+    // (#5571); it names the account its purge was for and that the command's purge completed (#5775).
     expect(readdirSync(f.home), "GOOGLE_HOME_EMPTY").toEqual([GOOGLE_DISCONNECT_FILE]);
     expect(readGoogleDisconnectIntent(f.home), "GOOGLE_DISCONNECT_KEPT").toEqual({
       state: "kept",
@@ -163,6 +164,8 @@ describe("brain google disconnect", () => {
         phase: "ended",
         cause: null,
         at: expect.any(String),
+        account: "odysseus@example.com",
+        purges: { cli: "complete" },
       },
     });
     expect(await f.service().status(), "GOOGLE_STATUS_AFTER").toMatchObject({
@@ -613,6 +616,7 @@ describe("the disconnect kept in the home (#5571)", () => {
       ok: true,
       data: { status: "complete", intent: "kept" },
     });
+    // With the account its purge is for, taken from the token before the token is removed (#5775).
     expect(seen as unknown, "GOOGLE_CLI_KEPT_BEFORE_THE_REVOCATION").toEqual({
       state: "kept",
       intent: {
@@ -620,8 +624,17 @@ describe("the disconnect kept in the home (#5571)", () => {
         phase: "started",
         cause: null,
         at: expect.any(String),
+        account: "odysseus@example.com",
+        purges: { cli: "unfinished" },
       },
     });
+    // The purge's last step done, the command records its purge complete.
+    expect(readGoogleDisconnectIntent(home), "GOOGLE_CLI_RECORDS_ITS_PURGE_COMPLETE").toMatchObject(
+      {
+        state: "kept",
+        intent: { phase: "ended", account: "odysseus@example.com", purges: { cli: "complete" } },
+      },
+    );
   });
 
   test("google disconnect: one that cannot be kept in the home is partial, so the CLI exits 1 and says so in --json", async () => {
@@ -692,7 +705,13 @@ describe("the disconnect kept in the home (#5571)", () => {
     // The host's disconnect, kept in its home before it revokes.
     writeGoogleDisconnectIntent(
       f.home,
-      { connection: "22222222222222222222222222222222", phase: "started", cause: null },
+      {
+        connection: "22222222222222222222222222222222",
+        phase: "started",
+        cause: null,
+        account: null,
+        purges: { host: "unfinished" },
+      },
       new Date("2026-07-12T09:30:00Z"),
     );
     expect(
@@ -918,14 +937,94 @@ describe("the standalone ledger (#5128)", () => {
         }),
       },
     ]);
+    // The command's purge did not finish (#5775): a connect refuses and stores nothing, so the account's undo records
+    // stay out of reach, and the kept disconnect names the account its purge is for.
+    const refused = await f.service({ env: l.env }).connect({
+      write: false,
+      remote: true,
+      credentials: f.credentials,
+    });
+    expect(refused, "STANDALONE_CONNECT_REFUSES_UNFINISHED_PURGE").toMatchObject({
+      ok: false,
+      error: { code: "unavailable", reason: "disconnect_unfinished" },
+    });
+    expect(
+      [existsSync(join(f.home, GOOGLE_TOKEN_FILE)), existsSync(join(f.home, GOOGLE_PENDING_FILE))],
+      "STANDALONE_CONNECT_REFUSAL_STORES_NOTHING",
+    ).toEqual([false, false]);
+    expect(readGoogleDisconnectIntent(f.home), "STANDALONE_UNFINISHED_PURGE_KEPT").toMatchObject({
+      state: "kept",
+      intent: { account: "odysseus@example.com", purges: { cli: "unfinished" } },
+    });
     chmodSync(l.path, 0o600);
-    // The token is gone, so the account is unknown now: every standalone inverse in the ledger goes.
     const again = await runCliInProcess(f.root, ["google", "disconnect", "--yes", "--json"]);
     expect(
       [again.code, JSON.parse(again.stdout).data.status],
       "STANDALONE_RERUN_COMPLETES",
     ).toEqual([0, "complete"]);
-    expect(l.rows("standalone_inverses"), "STANDALONE_RERUN_PURGES").toEqual([]);
+    expect(l.rows("standalone_inverses"), "STANDALONE_RERUN_PURGES").toEqual([
+      "penelope@example.com",
+    ]);
+    expect(readGoogleDisconnectIntent(f.home), "STANDALONE_RERUN_RECORDS_COMPLETE").toMatchObject({
+      state: "kept",
+      intent: { account: "odysseus@example.com", purges: { cli: "complete" } },
+    });
+  });
+
+  test("google disconnect: a retry with no token left purges the account the kept disconnect recorded, and no other account's (#5775)", async () => {
+    const f = await connected();
+    const l = ledgered(f);
+    chmodSync(l.path, 0o644);
+    const command = () =>
+      createStandaloneGoogle({
+        root: f.root,
+        env: l.env,
+        terminal: null,
+        oauth: { fetch: f.google.fetch },
+      });
+    expect(await command().disconnect({ yes: true }), "NO_TOKEN_FIRST_PARTIAL").toMatchObject({
+      ok: true,
+      data: { status: "partial", token: "removed" },
+    });
+    chmodSync(l.path, 0o600);
+    expect(await command().disconnect({ yes: true }), "NO_TOKEN_RETRY_COMPLETES").toMatchObject({
+      ok: true,
+      data: { status: "complete", account: null, revocation: { state: "no_token" } },
+    });
+    expect(l.rows("standalone_inverses"), "NO_TOKEN_RETRY_PURGES_RECORDED_ACCOUNT_ONLY").toEqual([
+      "penelope@example.com",
+    ]);
+  });
+
+  test("google disconnect: a retry after another account's token reached the home purges the recorded account's rows, not the token's (#5775)", async () => {
+    const f = await connected();
+    const l = ledgered(f);
+    chmodSync(l.path, 0o644);
+    const command = () =>
+      createStandaloneGoogle({
+        root: f.root,
+        env: l.env,
+        terminal: null,
+        oauth: { fetch: f.google.fetch },
+      });
+    expect(await command().disconnect({ yes: true }), "RETRY_FIRST_PARTIAL").toMatchObject({
+      ok: true,
+      data: { status: "partial", account: "odysseus@example.com" },
+    });
+    // Penelope's grant reaches the home by hand or through a release before #5775; the purge is still Odysseus's.
+    await f.token({ account: { email: "penelope@example.com", subject: "ithaca-queen" } });
+    chmodSync(l.path, 0o600);
+    expect(await command().disconnect({ yes: true }), "RETRY_WITH_ANOTHER_TOKEN").toMatchObject({
+      ok: true,
+      data: {
+        status: "complete",
+        account: "penelope@example.com",
+        stores: [{ store: "google_standalone_inverses", outcome: "purged" }],
+      },
+    });
+    expect(l.rows("standalone_inverses"), "RETRY_PURGES_RECORDED_ACCOUNT_ONLY").toEqual([
+      "penelope@example.com",
+    ]);
   });
 
   test("google disconnect: without BRAIN_GOOGLE_LEDGER no store is listed, and none is claimed", async () => {
@@ -1080,7 +1179,13 @@ describe("the standalone writes and disconnect in one order (#5128)", () => {
         tokenReader: afterFirstRead(() => {
           writeGoogleDisconnectIntent(
             w.home,
-            { connection: "22222222222222222222222222222222", phase: "started", cause: null },
+            {
+              connection: "22222222222222222222222222222222",
+              phase: "started",
+              cause: null,
+              account: "odysseus@example.com",
+              purges: { cli: "unfinished" },
+            },
             new Date("2026-07-12T09:30:00Z"),
           );
           held.release();
