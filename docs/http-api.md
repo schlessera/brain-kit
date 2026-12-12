@@ -2817,8 +2817,8 @@ type 415 and an oversized body 413. The full shapes are in
 
 | Method | Path | Result |
 | --- | --- | --- |
-| GET | `/api/sessions/:id/google/inverses` | `{ inverses, truncated, unknown: { count, changes } }`: the chat's newest 1,000 recorded inverses, each with `undo: { available, reason }`, and every change whose outcome is unknown, expired ones included, with the messages and drafts it may have touched and their count, and, additively since #5604, why and when host start set a change's unreadable record aside (`setAside`). |
-| POST | `/api/sessions/:id/google/inverses/undo` | One undo's result, HTTP 200 whether it ran or was refused: `{ ok: true, inverseId, operation, restored }` or `{ ok: false, inverseId, error: { code, reason, message }, partial?, mayHaveChanged? }`. |
+| GET | `/api/sessions/:id/google/inverses` | `{ inverses, truncated, unknown: { count, changes } }`: the chat's newest 1,000 recorded inverses, each with `undo: { available, reason }`, and every change whose outcome is unknown, expired ones included, with the messages and drafts it may have touched and their count, and, additively since #5604, why and when host start set a change's unreadable record aside (`setAside`). Additively since #5774, an inverse whose undo was used, and an unknown change an undo left, carry `reads`: each Google read request that undo answered. |
+| POST | `/api/sessions/:id/google/inverses/undo` | One undo's result, HTTP 200 whether it ran or was refused: `{ ok: true, inverseId, operation, restored, reads? }` or `{ ok: false, inverseId, error: { code, reason, message }, partial?, mayHaveChanged?, reads? }`. `reads` (additive, #5774) names each Google read request the undo answered: its tool, the id it named, Allow once or declined, the host's reason, and whether the answer was withheld. |
 
 An undo is the owner's own action on screen. Nothing it reads or writes
 returns to a model, so it raises no approval card and passes no training gate.

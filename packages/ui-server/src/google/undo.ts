@@ -79,10 +79,13 @@ import {
   type GooglePolicy,
   type GooglePrincipalKind,
 } from "@schlessera/brain-common/internal/google-operations";
+import type { GoogleUndoAnsweredRead } from "@schlessera/brain-ui-sdk/protocol";
 import type { GoogleCallAudit } from "./host.js";
 import type { GoogleReadApprovalAudit } from "./read-approvals.js";
 import {
   failedOnRecord,
+  GOOGLE_UNDO_READS_KEPT,
+  googleUndoReadsSchema,
   type createGoogleStateWrites,
   type GoogleSetAsideReason,
   type GoogleUndoSettlement,
@@ -117,6 +120,8 @@ interface GoogleUndoEntry {
   expiresAt: number;
   /** Whether Undo runs now, and why not when it does not. */
   undo: { available: boolean; reason: GoogleUndoReason | null };
+  /** The reads its used undo answered, when Google asked any (#5774). */
+  reads?: GoogleUndoAnsweredRead[];
 }
 
 /** A write, or an undo, whose outcome is unknown: what may have changed. */
@@ -137,6 +142,8 @@ interface GoogleUnknownChange {
   count: number;
   /** Present when host start set the row aside, its record unreadable and kept as stored: why, and when (#5604). */
   setAside?: { reason: GoogleSetAsideReason; at: number };
+  /** The reads its undo answered, when Google asked any (#5774). */
+  reads?: GoogleUndoAnsweredRead[];
 }
 
 export interface GoogleUndoListing {
@@ -147,11 +154,19 @@ export interface GoogleUndoListing {
   unknown: { count: number; changes: GoogleUnknownChange[] };
 }
 
+/** `reads`: each read request Google asked this undo to approve, and its answer (#5774); absent when it asked none. */
 export type GoogleUndoResult =
-  | { ok: true; inverseId: string; operation: string; restored: string[] }
+  | {
+      ok: true;
+      inverseId: string;
+      operation: string;
+      restored: string[];
+      reads?: GoogleUndoAnsweredRead[];
+    }
   | {
       ok: false;
       inverseId: string;
+      reads?: GoogleUndoAnsweredRead[];
       error: GoogleError;
       /** Reached Google, then stopped: what it restored and what it left. The inverse is used. */
       partial?: { restored: string[]; unchanged: string[] };
@@ -254,6 +269,16 @@ const parse = (text: string): unknown => {
  * before offering or running it, as host start does.
  */
 const undoOf = (row: InverseRow) => undoRecord.safeParse(storedRecord(row.inverse_json)?.undo).data;
+/**
+ * The reads a used undo answered (#5774), as its record keeps them, for display: none when it kept none, or when the
+ * record or its reads cannot be read one way.
+ */
+function readsOf(row: InverseRow): { reads?: GoogleUndoAnsweredRead[] } {
+  const reads = googleUndoReadsSchema.safeParse(
+    (storedRecord(row.inverse_json)?.undo as { reads?: unknown } | undefined)?.reads,
+  ).data;
+  return reads?.length ? { reads } : {};
+}
 /**
  * Whether an undo of an unknown change may have run (#5599 item 41): host
  * start kept an interrupted undo as stored, whatever kept it (its record
@@ -381,6 +406,7 @@ function unknownChange(row: InverseRow, now: number): GoogleUnknownChange {
     ...(row.set_aside_reason !== null && row.set_aside_at !== null
       ? { setAside: { reason: row.set_aside_reason, at: row.set_aside_at } }
       : {}),
+    ...readsOf(row),
   };
 }
 
@@ -627,8 +653,56 @@ export interface GoogleUndoReads {
   live: (() => GoogleError | null) | null;
   /** What stopped one of its reads at its final admission, the first time one did: the undo ends with it. */
   stopped: GoogleError | null;
+  /**
+   * Each approval Google asked of the undo's reads, in order, with the id it named (#5774): the audit entry its
+   * answer is recorded in, and whether Allow once was chosen for it. Shown to the owner (`undoAnsweredReads`).
+   */
+  answered: GoogleUndoAnswer[];
 }
-export const googleUndoReads = (): GoogleUndoReads => ({ open: null, live: null, stopped: null });
+/** One approval an undo answered: its audit entry, the id the read named, and whether Allow once was chosen. */
+interface GoogleUndoAnswer {
+  entry: GoogleReadApprovalAudit;
+  tool: McpApproval["tool"];
+  target: string | null;
+  chosen: boolean;
+}
+export const googleUndoReads = (): GoogleUndoReads => ({
+  open: null,
+  live: null,
+  stopped: null,
+  answered: [],
+});
+
+/** The argument naming what each read tool reads: the read's target. */
+const TARGET_ARGUMENT: Partial<Record<McpApproval["tool"], string>> = {
+  get_message: "messageId",
+  get_thread: "threadId",
+  get_draft: "draftId",
+};
+/** The id a read's approval names, from its own arguments: the only Google value an answered read keeps. */
+function readTarget(request: McpApproval): string | null {
+  const name = TARGET_ARGUMENT[request.tool];
+  const value = name === undefined ? undefined : request.arguments[name];
+  return typeof value === "string" && value.length > 0 && value.length <= 2048 ? value : null;
+}
+const REASON_TOKEN = /^[a-z0-9_]{1,64}$/;
+
+/**
+ * The reads an undo answered (#5774), for its owner: each read's tool, the id it named, its answer and the host's
+ * reason, in order, at most `GOOGLE_UNDO_READS_KEPT`. Allow once that left is `allowed_once`; one chosen and never
+ * sent is `allowed_once` and `withheld`; anything else was declined, and Google ran no read.
+ */
+export function undoAnsweredReads(reads: GoogleUndoReads): GoogleUndoAnsweredRead[] {
+  return reads.answered.map(({ entry, tool, target, chosen }): GoogleUndoAnsweredRead => {
+    const reason = entry.reason !== null && REASON_TOKEN.test(entry.reason) ? entry.reason : null;
+    if (entry.answeredBy === "undo" && entry.choice === "ALLOW_ONCE" && !entry.withheld)
+      return { tool, target, answer: "allowed_once", reason: null };
+    // Chosen and never sent: withheld, whether its request recorded why or ended before it could.
+    if (chosen || entry.withheld)
+      return { tool, target, answer: "allowed_once", reason, withheld: true };
+    return { tool, target, answer: "declined", reason };
+  });
+}
 
 /**
  * One read of an undo, as the host sends it: the approval answer decided for
@@ -678,6 +752,14 @@ export function answerUndoRead(
     reason: null,
   };
   audit.push(entry);
+  // Shown to the owner with the id the read named (#5774), whatever the answer.
+  const answer: GoogleUndoAnswer = {
+    entry,
+    tool: request.tool,
+    target: readTarget(request),
+    chosen: false,
+  };
+  if (reads.answered.length < GOOGLE_UNDO_READS_KEPT) reads.answered.push(answer);
   const decline = (reason: string) => {
     entry.reason = reason;
     return null;
@@ -694,6 +776,7 @@ export function answerUndoRead(
   else open.remaining.set(key, left - 1);
   // Decided, not yet sent: its request still waits for its token.
   read.pending = entry;
+  answer.chosen = true;
   return "ALLOW_ONCE";
 }
 
@@ -913,6 +996,7 @@ export function createGoogleUndo(options: GoogleUndoOptions) {
             "reason" in verdict
               ? { available: false, reason: verdict.reason }
               : { available: true, reason: null },
+          ...readsOf(row),
         };
       });
     const changes = unknown.map((row) => unknownChange(row, at));
@@ -947,6 +1031,11 @@ export function createGoogleUndo(options: GoogleUndoOptions) {
     const callId = randomUUID();
     Object.assign(audit, { callId, effect: "reversible", target: null });
     let dispatching = false;
+    /** The reads Google asked this undo to approve so far, and its answers (#5774): none when it asked none. */
+    const answeredReads = (): { reads?: GoogleUndoAnsweredRead[] } => {
+      const answered = undoAnsweredReads(reads);
+      return answered.length ? { reads: answered } : {};
+    };
     // Each refusal is its own copy: the shared constants above never reach a caller that could change them.
     const refuse = (
       error: GoogleError,
@@ -956,6 +1045,7 @@ export function createGoogleUndo(options: GoogleUndoOptions) {
       inverseId,
       error: { ...(signal?.aborted && !dispatching ? UNDO_DISCONNECTED : error) },
       ...extra,
+      ...answeredReads(),
     });
     let principal: GooglePrincipalKind = "none";
     try {
@@ -1024,8 +1114,13 @@ export function createGoogleUndo(options: GoogleUndoOptions) {
       cleanup("Google undo release", async () => {
         if (!gone()) await state.releaseInverseUndo(sessionId, inverseId, callId);
       });
+    // The used inverse keeps the reads its undo answered with its outcome (#5774), so a journal opened later shows them.
     const settle = async (outcome: GoogleUndoSettlement) => {
-      if (!gone()) await state.settleInverseUndo(sessionId, inverseId, callId, outcome);
+      if (!gone())
+        await state.settleInverseUndo(sessionId, inverseId, callId, {
+          ...outcome,
+          ...answeredReads(),
+        });
     };
     const unknownAfter = (restored: string[], unchanged: string[], unknown: string[]) =>
       cleanup("Google undo unknown marking", () =>
@@ -1267,7 +1362,13 @@ export function createGoogleUndo(options: GoogleUndoOptions) {
         return refuse(outcome.error, {
           partial: { restored: outcome.restored, unchanged: outcome.unchanged },
         });
-      return { ok: true, inverseId, operation: row.operation, restored: outcome.restored };
+      return {
+        ok: true,
+        inverseId,
+        operation: row.operation,
+        restored: outcome.restored,
+        ...answeredReads(),
+      };
     } catch (cause) {
       report(`Google undo failed: ${String(cause)}`);
       if (dispatching) {

@@ -5272,6 +5272,7 @@ export type {
   JournalGoogleAction,
   ConfigurationCoverageRead,
   GoogleUndoReason,
+  GoogleUndoAnsweredRead,
   GoogleUndoEntry,
   GoogleUndoUnknownChange,
   GoogleUndoListing,

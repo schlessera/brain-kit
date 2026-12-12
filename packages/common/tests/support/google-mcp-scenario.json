@@ -18,24 +18,33 @@
       "messageId": { "type": "string" }, "addLabelIds": { "type": "array", "items": { "type": "string" } },
       "removeLabelIds": { "type": "array", "items": { "type": "string" } }
     } } },
-    { "name": "create_draft", "inputSchema": { "type": "object", "properties": {
+    { "name": "create_draft", "inputSchema": { "$defs": { "Attachment": { "type": "object", "required": ["content"], "properties": {
+      "content": { "type": "string", "format": "byte" }, "filename": { "type": "string" },
+      "id": { "type": "string", "readOnly": true }, "inline": { "type": "boolean" }, "mimeType": { "type": "string" }
+    } } }, "type": "object", "properties": {
       "to": { "type": "array", "items": { "type": "string" } }, "cc": { "type": "array", "items": { "type": "string" } },
       "bcc": { "type": "array", "items": { "type": "string" } }, "subject": { "type": "string" }, "body": { "type": "string" },
       "htmlBody": { "type": "string" }, "replyToMessageId": { "type": "string" },
-      "attachments": { "type": "array", "items": { "type": "object", "properties": { "filename": { "type": "string" }, "content": { "type": "string" } } } },
+      "attachments": { "type": "array", "items": { "$ref": "#/$defs/Attachment" } },
       "includeSignature": { "type": "boolean" }
     } } },
-    { "name": "update_draft", "inputSchema": { "type": "object", "required": ["draftId"], "properties": {
+    { "name": "update_draft", "inputSchema": { "$defs": { "Attachment": { "type": "object", "required": ["content"], "properties": {
+      "content": { "type": "string", "format": "byte" }, "filename": { "type": "string" },
+      "id": { "type": "string", "readOnly": true }, "inline": { "type": "boolean" }, "mimeType": { "type": "string" }
+    } } }, "type": "object", "required": ["draftId"], "properties": {
       "draftId": { "type": "string" }, "to": { "type": "array", "items": { "type": "string" } },
       "cc": { "type": "array", "items": { "type": "string" } }, "bcc": { "type": "array", "items": { "type": "string" } },
       "subject": { "type": "string" }, "body": { "type": "string" }, "htmlBody": { "type": "string" },
-      "attachments": { "type": "array", "items": { "type": "object", "properties": { "filename": { "type": "string" }, "content": { "type": "string" } } } }
+      "attachments": { "type": "array", "items": { "$ref": "#/$defs/Attachment" } }
     } } },
-    { "name": "send_message", "inputSchema": { "type": "object", "properties": {
+    { "name": "send_message", "inputSchema": { "$defs": { "Attachment": { "type": "object", "required": ["content"], "properties": {
+      "content": { "type": "string", "format": "byte" }, "filename": { "type": "string" },
+      "id": { "type": "string", "readOnly": true }, "inline": { "type": "boolean" }, "mimeType": { "type": "string" }
+    } } }, "type": "object", "properties": {
       "to": { "type": "array", "items": { "type": "string" } }, "cc": { "type": "array", "items": { "type": "string" } },
       "bcc": { "type": "array", "items": { "type": "string" } }, "subject": { "type": "string" }, "body": { "type": "string" },
       "htmlBody": { "type": "string" },
-      "attachments": { "type": "array", "items": { "type": "object", "properties": { "filename": { "type": "string" }, "content": { "type": "string" } } } },
+      "attachments": { "type": "array", "items": { "$ref": "#/$defs/Attachment" } },
       "includeSignature": { "type": "boolean" }, "draftId": { "type": "string" }, "replyToMessageId": { "type": "string" },
       "replyThreadId": { "type": "string" }
     } } },

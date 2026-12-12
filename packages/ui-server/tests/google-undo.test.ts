@@ -25,6 +25,7 @@ import type {
   GooglePrincipalKind,
 } from "@schlessera/brain-common/internal/google-operations";
 import type { GoogleToolCall } from "@schlessera/brain-ui-sdk/tool-contracts";
+import type { GoogleUndoAnsweredRead } from "@schlessera/brain-ui-sdk/protocol";
 import type { PermissionDecision } from "@schlessera/brain-ui-sdk/server";
 import { Hono } from "hono";
 import { until } from "../../../tests/helpers/until";
@@ -1652,6 +1653,14 @@ test("the owner's Undo approves each precondition read of its own targets once, 
     inverseId: id,
     operation: "gmail.modify",
     restored: [HALL, LOOM],
+    reads: (
+      [
+        ["get_message", HALL],
+        ["get_thread", HALL],
+        ["get_message", LOOM],
+        ["get_thread", LOOM],
+      ] as const
+    ).map(([tool, target]) => ({ tool, target, answer: "allowed_once", reason: null })),
   });
   expect(answered(f).slice(before), "UNDO_READ_ALLOW_ONCE_SENT").toEqual([
     ["get_message", HALL, "ALLOW_ONCE"],
@@ -1701,6 +1710,10 @@ test("the thread the owner's Undo approves is the one its target's read names, n
     inverseId: id,
     operation: "gmail.modify",
     restored: [HALL],
+    reads: [
+      { tool: "get_message", target: HALL, answer: "allowed_once", reason: null },
+      { tool: "get_thread", target: BOW, answer: "allowed_once", reason: null },
+    ],
   });
   expect(answered(f).slice(before), "UNDO_OWN_THREAD_ALLOW_ONCE_SENT").toEqual([
     ["get_message", HALL, "ALLOW_ONCE"],
@@ -1728,6 +1741,12 @@ test("the owner's Undo approves its draft's read-back once, as it approves the p
     inverseId,
     operation: "gmail.draft.save",
     restored: [draftId],
+    reads: [draftId, draftId].map((target) => ({
+      tool: "get_draft",
+      target,
+      answer: "allowed_once",
+      reason: null,
+    })),
   });
   // The precondition read, then the read-back once the undo's write went: each Allow once, for that draft.
   expect(answered(f).slice(before), "UNDO_READBACK_ALLOW_ONCE_SENT").toEqual([
@@ -2870,4 +2889,178 @@ describe("a draft update's undo reserves its draft against every host's send car
       "UNDO_RESERVATION_REFUSED_NOTHING_WRITTEN",
     ).toEqual([...UNDO_UNTOUCHED, { n: 0 }]);
   });
+});
+
+// ------------------------------------------------------------------ the reads the owner's Undo answered, shown to the owner (#5774)
+
+/** One read the owner's Undo answered, as the answer and the listing carry it: Allow once sent. */
+const allowedRead = (
+  tool: GoogleUndoAnsweredRead["tool"],
+  target: string,
+): GoogleUndoAnsweredRead => ({
+  tool,
+  target,
+  answer: "allowed_once",
+  reason: null,
+});
+
+/** The listing as the journal reads it later, through the owner's route: nothing in memory joins it. */
+async function listedOverHttp(f: Fixture) {
+  const app = new Hono<AppEnv>();
+  app.use("*", async (c, next) => {
+    c.set("principal", { id: "odysseus", kind: "owner" } as never);
+    await next();
+  });
+  app.route(
+    "/api",
+    createGoogleUndoRoutes({
+      undo: () => f.host.undo,
+      authorized: () => true,
+      owns: () => true,
+    }),
+  );
+  return (await (await app.request("/api/sessions/ithaca/google/inverses")).json()) as ReturnType<
+    Fixture["list"]
+  >;
+}
+
+test("an undo's answer names each read its Undo answered: the tool, the target, the answer and why, on success and on refusal (#5774)", async () => {
+  // Allowed once and sent: each precondition read of its own targets, and a target's thread while labels are hidden.
+  const f = fixture("allow", hiding);
+  const id = await archive(f, [HALL, LOOM]);
+  for (const key of [
+    `get_message ${HALL}`,
+    `get_message ${LOOM}`,
+    `get_thread ${HALL}`,
+    `get_thread ${LOOM}`,
+  ])
+    f.mailbox.script(key, { result: prompt() });
+  expect(await f.run(id), "UNDO_ANSWER_READS_OK").toEqual({
+    ok: true,
+    inverseId: id,
+    operation: "gmail.modify",
+    restored: [HALL, LOOM],
+    reads: [
+      allowedRead("get_message", HALL),
+      allowedRead("get_thread", HALL),
+      allowedRead("get_message", LOOM),
+      allowedRead("get_thread", LOOM),
+    ],
+  });
+  // Declined: Google offered no Allow once, so the Undo answered nothing and the undo refused, writing nothing.
+  const g = fixture();
+  const declined = await archive(g, [HALL]);
+  g.mailbox.script(`get_message ${HALL}`, { result: prompt(["ALLOW_TOOL_ALWAYS", "DENY_ONCE"]) });
+  const refused = await g.run(declined);
+  expect(refused, "UNDO_ANSWER_READS_REFUSED").toMatchObject({
+    ok: false,
+    inverseId: declined,
+    reads: [
+      { tool: "get_message", target: HALL, answer: "declined", reason: "allow_once_not_offered" },
+    ],
+  });
+  expect((refused as { reads: unknown[] }).reads, "UNDO_ANSWER_READS_REFUSED_ONLY_IDS").toEqual([
+    { tool: "get_message", target: HALL, answer: "declined", reason: "allow_once_not_offered" },
+  ]);
+  // Withheld: Allow once was chosen, and the undo's authority ended before it left.
+  for (const [name, stop, error] of STOPS) {
+    let armed = false;
+    const h = fixture(
+      "allow",
+      (policy) => policy,
+      (call) => {
+        if (armed && call === "get_message") {
+          armed = false;
+          h.onToken(() => stop(h));
+        }
+      },
+    );
+    const stopped = await archive(h, [HALL, LOOM]);
+    h.mailbox.script(`get_message ${HALL}`, { result: prompt() });
+    armed = true;
+    expect(await h.run(stopped), `UNDO_ANSWER_READS_WITHHELD ${name}`).toMatchObject({
+      ok: false,
+      error,
+      reads: [
+        {
+          tool: "get_message",
+          target: HALL,
+          answer: "allowed_once",
+          reason: error.reason,
+          withheld: true,
+        },
+      ],
+    });
+  }
+  // An undo Google asked nothing of answers with no reads at all.
+  const n = fixture();
+  const quiet = await archive(n, [HALL]);
+  const ran = await n.run(quiet);
+  expect([ran.ok, "reads" in ran], "UNDO_ANSWER_NO_READS").toEqual([true, false]);
+  expect("reads" in n.list().inverses[0]!, "UNDO_LISTING_NO_READS").toBe(false);
+});
+
+test("the used inverse keeps the reads its Undo answered, and the listing returns them after a reload, an unknown change's too (#5774)", async () => {
+  // A draft update's undo: its precondition read and its read-back of its own draft, each allowed once.
+  let readBack = "";
+  const f = fixture(
+    "allow",
+    (policy) => policy,
+    (name) => {
+      if (readBack && name === "update_draft") f.mailbox.script(readBack, { result: prompt() });
+    },
+  );
+  const { draftId, inverseId } = await updatedDraft(f);
+  readBack = `get_draft ${draftId}`;
+  f.mailbox.script(readBack, { result: prompt() });
+  const reads = [allowedRead("get_draft", draftId), allowedRead("get_draft", draftId)];
+  expect(await f.run(inverseId), "UNDO_ANSWER_READS_DRAFT").toMatchObject({ ok: true, reads });
+  const row = inverses(f.db).at(-1)!;
+  expect([row.state, row.inverse.undo.reads], "UNDO_RECORD_KEEPS_READS").toEqual(["undone", reads]);
+  const listed = await listedOverHttp(f);
+  expect(
+    listed.inverses.find((entry) => entry.inverseId === inverseId),
+    "UNDO_LISTING_READS_USED",
+  ).toMatchObject({ undo: { available: false, reason: "undone" }, reads });
+  expect(
+    listed.inverses
+      .filter((entry) => entry.inverseId !== inverseId)
+      .map((entry) => "reads" in entry),
+    "UNDO_LISTING_READS_ONLY_ITS_OWN",
+  ).toEqual([false]);
+  // An undo whose request may have run: its unknown change, and its entry, keep the reads its Undo answered.
+  const g = fixture();
+  const id = await archive(g, [HALL, LOOM]);
+  for (const message of [HALL, LOOM])
+    g.mailbox.script(`get_message ${message}`, { result: prompt() });
+  g.mailbox.script(`update_message_labels ${LOOM}`, { result: { isError: true } });
+  const unknownReads = [allowedRead("get_message", HALL), allowedRead("get_message", LOOM)];
+  expect(await g.run(id), "UNDO_ANSWER_READS_UNKNOWN").toMatchObject({
+    ok: false,
+    error: { code: "outcome_unknown" },
+    reads: unknownReads,
+  });
+  const later = await listedOverHttp(g);
+  expect(later.unknown.changes, "UNDO_LISTING_READS_UNKNOWN").toMatchObject([
+    { inverseId: id, cause: "undo", reads: unknownReads },
+  ]);
+  expect(later.inverses[0], "UNDO_LISTING_READS_UNKNOWN_ENTRY").toMatchObject({
+    inverseId: id,
+    undo: { reason: "undo_outcome_unknown" },
+    reads: unknownReads,
+  });
+  // An undo refused before it could have run gives its inverse back as it was: the answer named its reads, the
+  // listing keeps none.
+  const h = fixture();
+  const offered = await archive(h, [HALL]);
+  h.mailbox.script(`get_message ${HALL}`, { result: prompt(["ALLOW_TOOL_ALWAYS", "DENY_ONCE"]) });
+  expect(await h.run(offered), "UNDO_RELEASED_ANSWER_READS").toMatchObject({
+    ok: false,
+    reads: [{ tool: "get_message", target: HALL, answer: "declined" }],
+  });
+  const released = (await listedOverHttp(h)).inverses[0]!;
+  expect([released.undo, "reads" in released], "UNDO_LISTING_RELEASED_NO_READS").toEqual([
+    { available: true, reason: null },
+    false,
+  ]);
 });

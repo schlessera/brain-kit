@@ -75,11 +75,32 @@ export type GoogleInversePrepared = z.infer<typeof inverseSchema>;
 const inverseResultSchema = z.strictObject({ id, fingerprint: z.string().regex(/^[a-f0-9]{64}$/) });
 export type GoogleInverseResult = z.infer<typeof inverseResultSchema>;
 const targets = z.array(id).max(25);
+/** At most this many of an undo's answered reads are kept: a modify's 25 targets and their 25 threads, twice. */
+export const GOOGLE_UNDO_READS_KEPT = 100;
+/**
+ * The Google read requests an undo answered (#5774), as its inverse keeps them and the listing returns them: the
+ * tool, the id it named, the answer and the host's reason token. Ids and tokens only: never Google's dialog text.
+ */
+export const googleUndoReadsSchema = z
+  .array(
+    z.strictObject({
+      tool: z.enum(["get_message", "get_thread", "get_draft", "search_threads", "list_labels"]),
+      target: id.nullable(),
+      answer: z.enum(["allowed_once", "declined"]),
+      reason: z
+        .string()
+        .regex(/^[a-z0-9_]{1,64}$/)
+        .nullable(),
+      withheld: z.literal(true).optional(),
+    }),
+  )
+  .max(GOOGLE_UNDO_READS_KEPT);
 /**
  * An undo's outcome as its inverse keeps it (#4217): `done` once Google
  * confirmed it, `unknown` once a request that may have run lost its answer.
  * The targets restored, those left unchanged, and those that may have
- * changed. Ids only: no label names, no draft text.
+ * changed, and, when Google asked it to approve any, the reads it answered
+ * (#5774). Ids only: no label names, no draft text, no Google dialog.
  */
 const settlementSchema = z.strictObject({
   outcome: z.enum(["done", "unknown"]),
@@ -88,6 +109,7 @@ const settlementSchema = z.strictObject({
   unknown: targets,
   /** The undo reached Google but was stopped before every target was restored. */
   partial: z.boolean(),
+  reads: googleUndoReadsSchema.optional(),
 });
 export type GoogleUndoSettlement = z.infer<typeof settlementSchema>;
 /**

@@ -457,3 +457,139 @@ describe("GoogleUndoScope: one undo at a time across both lists (#4217)", () => 
     expect(control(DRAFT_SAVE).textContent).toBe("Undoing…");
   });
 });
+
+/* ── The reads an undo answered (#5774) ─────────────────────────────────── */
+
+const HALL = "19a0c3d2e4f50601";
+/** Allowed once and sent, declined, and allowed once but withheld: one of each, as the host lists them. */
+const READS: NonNullable<GoogleCallUndo["reads"]> = [
+  { tool: "get_message", target: HALL, answer: "allowed_once", reason: null },
+  { tool: "get_thread", target: HALL, answer: "declined", reason: "not_undo_target" },
+  {
+    tool: "get_draft",
+    target: DRAFT,
+    answer: "allowed_once",
+    reason: "policy_changed",
+    withheld: true,
+  },
+];
+const READ_LINES = [
+  "Google asked to read an email: allowed with the change",
+  "Google asked to read a thread: not allowed",
+  "Google asked to read a draft: withheld",
+];
+/** Each answered line under the undo's row: its closed words. */
+const readLines = (doc: Document | ParentNode) =>
+  [...doc.querySelectorAll("[data-google-undo-reads] [data-google-answered-toggle]")].map(
+    (el) => el.textContent,
+  );
+
+describe("the reads an undo answered, under its row (#5774)", () => {
+  test("a reversible row draws one answered line per read, in the answered line's words", () => {
+    const doc = draw(
+      <GoogleJournalCalls
+        calls={[{ ...REVERSIBLE, undo: { ...live("inv-archive"), reads: READS } }]}
+        onUndo={noop}
+      />,
+    );
+    expect(readLines(doc), "UNDO_READS_LINES").toEqual(READ_LINES);
+    const lines = [...doc.querySelectorAll("[data-google-read-answered]")];
+    expect(
+      lines.map((el) => [el.getAttribute("data-answered-by"), el.getAttribute("data-entries")]),
+      "UNDO_READS_ONE_LINE_EACH_AS_A_CHANGE",
+    ).toEqual(READS.map(() => ["write", "1"]));
+    expect(
+      lines.map((el) => [el.getAttribute("data-declined"), el.getAttribute("data-withheld")]),
+      "UNDO_READS_MARKED",
+    ).toEqual([
+      [null, null],
+      ["1", null],
+      [null, "1"],
+    ]);
+    // Under the row's own Undo line, inside its list item.
+    const item = doc.querySelector("li")!;
+    expect(item.contains(doc.querySelector("[data-google-undo-reads]")), "UNDO_READS_IN_ROW").toBe(
+      true,
+    );
+    expect(
+      item.lastElementChild!.hasAttribute("data-google-undo-reads"),
+      "UNDO_READS_UNDER_UNDO_LINE",
+    ).toBe(true);
+  });
+
+  test("an escalated draft update's receipt draws its reads under the receipt", () => {
+    const doc = draw(
+      receipt({
+        undo: { inverseId: "inv-escalated", available: false, reason: "undone", reads: READS },
+        onUndo: noop,
+      }),
+    );
+    expect(readLines(doc), "UNDO_READS_RECEIPT").toEqual(READ_LINES);
+  });
+
+  test("an undo that answered no reads draws nothing for them", () => {
+    for (const undo of [live("inv-archive"), { ...live("inv-archive"), reads: [] }]) {
+      const doc = draw(<GoogleJournalCalls calls={[{ ...REVERSIBLE, undo }]} onUndo={noop} />);
+      expect(doc.querySelector("[data-google-undo-reads]"), "UNDO_READS_NONE").toBeNull();
+      expect(doc.querySelector("[data-google-read-answered]")).toBeNull();
+    }
+  });
+
+  test("each line's details say what Brain sent, or why it declined, and the id the read named, never a Google dialog", async () => {
+    await render(
+      <GoogleJournalCalls
+        calls={[{ ...REVERSIBLE, undo: { ...live("inv-archive"), reads: READS } }]}
+        onUndo={noop}
+      />,
+    );
+    const toggles = [
+      ...document.querySelectorAll<HTMLElement>(
+        "[data-google-undo-reads] [data-google-answered-toggle]",
+      ),
+    ];
+    for (const toggle of toggles) await click(toggle);
+    const lines = [...document.querySelectorAll<HTMLElement>("[data-google-read-answered]")];
+    const terms = (line: HTMLElement) =>
+      [...line.querySelectorAll("dt")].map((dt) => [
+        dt.textContent,
+        dt.nextElementSibling!.textContent,
+      ]);
+    const why = (line: HTMLElement) =>
+      line.querySelector("[data-google-answered-why]")?.textContent ?? null;
+    expect(
+      lines.map((line) => [why(line), terms(line)]),
+      "UNDO_READS_DETAILS",
+    ).toEqual([
+      [
+        "Brain answered Allow once for you: these reads belong to a change you allowed.",
+        [
+          ["Sent", "Allow once"],
+          ["Message id", HALL],
+        ],
+      ],
+      [
+        null,
+        [
+          ["Cause", "not_undo_target"],
+          ["Thread id", HALL],
+        ],
+      ],
+      [
+        "Brain chose Allow once for you: these reads belong to a change you allowed.",
+        [
+          ["Withheld", "Allow once"],
+          ["Cause", "policy_changed"],
+          ["Draft id", DRAFT],
+        ],
+      ],
+    ]);
+    expect(
+      lines.map((line) => line.querySelector("[data-google-answered-choices]")),
+      "UNDO_READS_NO_GOOGLE_CHOICES",
+    ).toEqual([null, null, null]);
+    expect(
+      lines[2]!.querySelector("[data-google-answered-withheld-note]")!.textContent,
+      "UNDO_READS_WITHHELD_NOTE",
+    ).toBe("Google never received this answer: it was stopped before it left.");
+  });
+});
