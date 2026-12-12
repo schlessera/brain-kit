@@ -1043,7 +1043,7 @@ describe("disconnect purges G2's stores (#5128)", () => {
       [h.inverses(), h.allowances(), h.locks(), h.approvals(), h.digests()],
       "CONNECT_FINDS_NO_LEFTOVERS",
     ).toEqual([[PENELOPE], [PENELOPE], [PENELOPE], [PENELOPE], [PENELOPE]]);
-  }, 90_000);
+  });
 
   test("google disconnect: a retry with no token left purges the account the kept disconnect recorded, and no other account's (#5775)", async () => {
     const h = await host();
@@ -1061,7 +1061,7 @@ describe("disconnect purges G2's stores (#5128)", () => {
       [PENELOPE],
       [PENELOPE],
     ]);
-  }, 90_000);
+  });
 
   test("google disconnect: a retry after another account's token reached the home purges the recorded account's rows, not the token's (#5775)", async () => {
     const h = await host();
@@ -1096,5 +1096,5 @@ describe("disconnect purges G2's stores (#5128)", () => {
       [h.inverses(), h.allowances(), h.locks(), h.approvals(), h.digests()],
       "RETRY_PURGES_RECORDED_ACCOUNT_ONLY",
     ).toEqual([[PENELOPE], [PENELOPE], [PENELOPE], [PENELOPE], [PENELOPE]]);
-  }, 90_000);
+  });
 });
