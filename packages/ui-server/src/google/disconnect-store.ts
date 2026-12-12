@@ -6,8 +6,9 @@
  * disconnect started (`google_disconnect_deletions`, migration 110, #5571),
  * and the purge of each G1b host store that holds data from the account, the
  * account's training confirmations included, and of each G2 write store that
- * holds the account's rows (#5128). Kept apart from `./disconnect.ts` so the
- * write worker loads no Google transport or token code.
+ * holds the account's rows (#5128), and the Gmail write receipts of every
+ * chat the owner does not keep (#5793). Kept apart from `./disconnect.ts` so
+ * the write worker loads no Google transport or token code.
  */
 import type { Database } from "bun:sqlite";
 import { z } from "zod";
@@ -21,8 +22,9 @@ import {
 } from "../ws/chat-lifecycle.js";
 
 /**
- * The host stores the purge empties at G1b, in order. A chat the owner keeps keeps its own rows in the chat-scoped
- * ones. The training confirmations go last (#5547): every one for the disconnected account, so a reconnect warns again.
+ * The host stores the purge empties at G1b, in order, with the Gmail write receipts beside the other governance rows
+ * (#5793). A chat the owner keeps keeps its own rows in the chat-scoped ones. The training confirmations go last
+ * (#5547): every one for the disconnected account, so a reconnect warns again.
  */
 export const GOOGLE_HOST_STORES = [
   "google_read_grants",
@@ -31,6 +33,7 @@ export const GOOGLE_HOST_STORES = [
   "google_read_item_gaps",
   "google_note_prints",
   "google_call_events",
+  "google_write_receipts",
   "google_training_confirmations",
 ] as const;
 export type GoogleHostStore = (typeof GOOGLE_HOST_STORES)[number];
@@ -58,6 +61,16 @@ const STORE_SQL: Readonly<
     table: "governance_events",
     where: "kind='google_call'",
     chatScoped: false,
+  },
+  // The governance receipt of each Gmail write decision (#5793; `createGoogleWriteEngine`): a reversible one's target
+  // names a draft, an irreversible one's input the message ids, the draft id and a send's digest. Deleted whole, as the
+  // same call's `google_call` line is, with every chat the owner does not keep, the chats a deletion already retired
+  // included; a kept chat's stay as they are. Another tool's outward action is never one.
+  google_write_receipts: {
+    table: "governance_events",
+    where:
+      "(kind='google_reversible_action' OR (kind='outward_action' AND json_extract(payload,'$.action')='google_write'))",
+    chatScoped: true,
   },
   // The owner's "does not train on my data" confirmations for the account (#5547): consent for an account no longer connected.
   google_training_confirmations: {
