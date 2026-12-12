@@ -2620,3 +2620,70 @@ test("review: under a restriction nothing accepted can lift, the rule screen say
     "will-not: Not lift this chat's restriction",
   );
 });
+
+test("review: a focus read while Undo commits never discards the removal", async () => {
+  harborRules({
+    records: { har_new: fromHost("har_new", HARBOR), v1: verdict("har_new", "req_rule") },
+    projection: { unresolvedCount: 0 },
+  });
+  hostRuleStatus = savedStatus(["har_new"], "verdict_committed");
+  const p = mount();
+  p.open();
+  await flush();
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const commit = root.api.trustCommit;
+  root.api.trustCommit = async (...args) => {
+    await held;
+    return commit(...args);
+  };
+  try {
+    p.press(p.row(HARBOR)!.querySelector("button"));
+    await flush();
+    await flush();
+    // The rule is still present while the removal commits; a focus read sees it.
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await flush();
+    release();
+    await flush();
+    await flush();
+    expect(p.row(HARBOR)!.textContent, "THE_REMOVAL_IS_KEPT").toContain("Rule removed");
+    expect(p.q("[data-chat-policy-live]")!.textContent, "AND_ANNOUNCED").toBe("Rule removed");
+  } finally {
+    root.api.trustCommit = commit;
+  }
+});
+
+test("review: Undo counts the inputs the rule trusted at admission among those that stay accepted", async () => {
+  harborRules({
+    records: {
+      har_new: fromHost("har_new", HARBOR),
+      v1: verdict("har_new", "req_rule"),
+      har_late: fromHost("har_late", HARBOR, {
+        observedAt: at + 30,
+        admission: {
+          trusted: true,
+          ruleId: "rule_harbor",
+          policyHash: "a".repeat(64),
+          trustRevision: "5",
+          collectionRevision: "2",
+        },
+      }),
+    },
+    projection: { unresolvedCount: 0 },
+  });
+  hostRuleStatus = savedStatus(["har_new"], "verdict_committed");
+  const p = mount();
+  p.open();
+  await flush();
+  p.press(p.row(HARBOR)!.querySelector("button"));
+  await flush();
+  await flush();
+  expect(p.row(HARBOR)!.querySelector("[data-policy-row-meta]")!.textContent, "BOTH_STAY").toBe(
+    "Rule removed · 2 inputs stay accepted",
+  );
+});

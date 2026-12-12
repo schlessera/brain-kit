@@ -940,11 +940,24 @@ export function ChatPolicyControl(p: ChatPolicyControlProps) {
           onPress: () => hostRules.check(g.host!),
         },
       };
-    if (rule?.state === "removed")
+    if (rule?.state === "removed") {
+      // What the rule accepted stays accepted: its save's own decision, and
+      // every input it trusted at admission since (Q3 on #5914).
+      const stay = new Set([
+        ...rule.accepted,
+        ...g.inputs
+          .filter(
+            (i) =>
+              i.entry.occurrence.admission?.trusted &&
+              i.entry.occurrence.admission.ruleId === rule.ruleId,
+          )
+          .map((i) => i.entry.occurrence.id),
+      ]).size;
       return {
         state: g.state,
-        meta: `Rule removed · ${rule.accepted} ${rule.accepted === 1 ? "input stays" : "inputs stay"} accepted`,
+        meta: `Rule removed · ${stay} ${stay === 1 ? "input stays" : "inputs stay"} accepted`,
       };
+    }
     if (rule?.state === "removing")
       return { state: settledRow ? "rule" : g.state, meta: `${meta} · removing the rule…` };
     if (rule?.state === "saved")

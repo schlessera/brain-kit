@@ -25,9 +25,10 @@ const NO_RULES: Readonly<Record<string, HostRule>> = {};
 
 /** What a host's row says about a rule saved from the panel. */
 export type HostRule =
-  | { state: "saved"; ruleId: string; accepted: number }
-  | { state: "removed"; accepted: number }
-  | { state: "removing"; ruleId: string; accepted: number }
+  /** `accepted`: the inputs the save's own decision accepted. */
+  | { state: "saved"; ruleId: string; accepted: readonly string[] }
+  | { state: "removed"; ruleId: string; accepted: readonly string[] }
+  | { state: "removing"; ruleId: string; accepted: readonly string[] }
   | { state: "unconfirmed" };
 
 /**
@@ -40,13 +41,13 @@ function hostRuleOf(result: SafetyHostFutureResult | null): HostRule | null {
   if (!result || result.stage === "refused") return null;
   const rule = result.rule;
   if (result.stage === "prepared" && rule.publication === "not_published") return null;
-  const accepted = result.stage === "verdict_committed" ? result.occurrenceIds.length : 0;
+  const accepted = result.stage === "verdict_committed" ? result.occurrenceIds : [];
   if (
     rule.publication === "proved" &&
     (result.stage === "verdict_committed" || result.stage === "rule_saved")
   ) {
     if (rule.currentRule === "present") return { state: "saved", ruleId: rule.ruleId, accepted };
-    if (rule.currentRule === "removed") return { state: "removed", accepted };
+    if (rule.currentRule === "removed") return { state: "removed", ruleId: rule.ruleId, accepted };
   }
   return { state: "unconfirmed" };
 }
@@ -95,6 +96,9 @@ export function useHostRules(
   // Each read and each Undo takes a new number per host; only the latest one
   // may write what the host's row says (#5987 review).
   const turns = useRef(new Map<string, number>());
+  // A host's Undo in flight: no read of that host starts until it settles,
+  // so a read of the rule it is removing never discards the removal.
+  const undoing = useRef(new Set<string>());
   const turn = (host: string) => {
     const next = (turns.current.get(host) ?? 0) + 1;
     turns.current.set(host, next);
@@ -109,7 +113,8 @@ export function useHostRules(
     (host: string) => {
       const s = root.stores.safety.getState(),
         identity = s.identity && "sessionId" in s.identity ? s.identity : null;
-      if (!identity || s.capabilities?.hostFutureRules !== true) return;
+      if (!identity || s.capabilities?.hostFutureRules !== true || undoing.current.has(host))
+        return;
       const key = JSON.stringify(identity),
         signal = live.current.signal,
         latest = turn(host);
@@ -146,6 +151,7 @@ export function useHostRules(
         signal = live.current.signal,
         latest = turn(host);
       set(key, host, { state: "removing", ruleId: rule.ruleId, accepted: rule.accepted });
+      undoing.current.add(host);
       let dispatched = false;
       try {
         const policy = await root.api.trustSettings(signal);
@@ -162,13 +168,15 @@ export function useHostRules(
         // A read that started after this Undo is newer: it says what is there now.
         if (signal.aborted || !latest()) return;
         if (done.receipt.stage === "committed" && done.receipt.currentRule === "removed") {
-          set(key, host, { state: "removed", accepted: rule.accepted });
+          set(key, host, { state: "removed", ruleId: rule.ruleId, accepted: rule.accepted });
           announce("Rule removed");
         } else set(key, host, { state: "unconfirmed" });
       } catch {
         if (signal.aborted || !latest()) return;
         // Nothing was sent before the commit: the rule is as it was.
         set(key, host, dispatched ? { state: "unconfirmed" } : rule);
+      } finally {
+        undoing.current.delete(host);
       }
     },
     [announce, byHost, enabled, root, sessionKey, set],
