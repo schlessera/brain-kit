@@ -499,4 +499,22 @@ describe("a cut ask exchange reads answered, its answer not shown", () => {
     expect(shown.answerWithheld, "ASK_WITHHELD_CLEARED_BY_OWN_ANSWER").toBeUndefined();
     expect(shown.answers).toEqual({ "Which harbour first?": "Ithaca" });
   });
+
+  test("an answer the host confirmed and this device still holds is shown over a withheld record", () => {
+    const shown = withSubmittedAnswer(
+      { requestId: "ask-one", questions: [], answers: {}, answerWithheld: true },
+      {
+        requestId: "ask-one",
+        submissionId: "sub-1",
+        sessionId: SESSION,
+        state: "answered",
+        payload: { kind: "ask_user", answers: { "Which harbour first?": "Ithaca" } },
+        submittedAt: 0,
+      },
+    );
+    expect(shown.answerWithheld, "ASK_WITHHELD_CLEARED_BY_CONFIRMED_ANSWER").toBeUndefined();
+    expect(shown.answers, "ASK_WITHHELD_SHOWS_CONFIRMED_ANSWER").toEqual({
+      "Which harbour first?": "Ithaca",
+    });
+  });
 });
