@@ -2957,6 +2957,17 @@ test("#5976: a newer list with different suffixes never changes what a saved dom
   const newer = suffixList("fixture-newer", {
     extraSuffixes: { private: ["harbor.ithaca.example"] },
   });
+  // Recomputing would make this name its own domain; the pinned rule still covers it.
+  expect(
+    originTrustMatchSnapshot(
+      t.live.read(),
+      domainWeb("quay.harbor.ithaca.example"),
+      "incomingContent",
+      "0",
+      newer,
+    )?.ruleId,
+    "PINNED_DOMAIN_STILL_COVERS",
+  ).toBe("ithaca-domain");
   for (const host of [
     "ithaca.example",
     "palace.ithaca.example",
