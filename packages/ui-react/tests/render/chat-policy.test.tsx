@@ -2747,3 +2747,42 @@ test("review: a failed prepare is shown and can be prepared again", async () => 
     root.api.safetyHostFuturePrepare = prepare;
   }
 });
+
+test("review: Undo on two hosts in a row announces Rule removed each time", async () => {
+  const SIGNALS_RULE = "signals.pharos.example";
+  harborRules({
+    records: {
+      har_new: fromHost("har_new", HARBOR),
+      v1: verdict("har_new", "req_rule"),
+      sig: fromHost("sig", SIGNALS_RULE, { observedAt: at - 5 }),
+      v2: verdict("sig", "req_rule"),
+    },
+    projection: { unresolvedCount: 0 },
+  });
+  hostRuleStatus = (host: string) => ({
+    ...savedStatus([host === HARBOR ? "har_new" : "sig"], "verdict_committed"),
+    host,
+  });
+  const p = mount();
+  p.open();
+  await flush();
+  const live = p.q("[data-chat-policy-live]")!;
+  const said: string[] = [];
+  // Each text the region is given, in order: one per record, not per callback.
+  const observer = new MutationObserver((records) => {
+    for (const record of records) {
+      if (record.type === "characterData") said.push(record.target.textContent ?? "");
+      for (const node of record.addedNodes) said.push(node.textContent ?? "");
+    }
+  });
+  observer.observe(live, { childList: true, characterData: true, subtree: true });
+  for (const host of [HARBOR, SIGNALS_RULE]) {
+    p.press(p.row(host)!.querySelector("button"));
+    for (let i = 0; i < 3; i++) await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+  }
+  observer.disconnect();
+  expect(
+    said.filter((text) => text === "Rule removed"),
+    "EACH_REMOVAL_IS_A_CHANGE_THE_REGION_ANNOUNCES",
+  ).toHaveLength(2);
+});

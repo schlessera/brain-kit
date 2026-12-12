@@ -12,6 +12,7 @@ import {
   type CSSProperties,
   type ReactNode,
 } from "react";
+import { flushSync } from "react-dom";
 import { useStore } from "zustand";
 import {
   ChatPolicyPanel,
@@ -558,30 +559,44 @@ export function ChatPolicyControl(p: ChatPolicyControlProps) {
   }
   const outcomeMap = auth === "active" ? (outcomes[scope] ?? EMPTY_OUTCOMES) : EMPTY_OUTCOMES;
   const [announced, setAnnounced] = useState("");
+  // An event's words: the region empties first, so the same words said again
+  // ("Rule removed" for a second host) are a change it announces (#5987 review).
+  // Called only from settled async work, never while React renders.
+  const say = useCallback((text: string) => {
+    flushSync(() => setAnnounced(""));
+    setAnnounced(text);
+  }, []);
   const scopeNow = useRef(scope);
   scopeNow.current = scope;
-  const reportForScope = useCallback<Report>((targetScope, key, value) => {
-    setOutcomes((current) => {
-      const existing = current[targetScope];
-      if (value && value.stage !== "review")
-        return { ...current, [targetScope]: { ...existing, [key]: value } };
-      if (!existing || !(key in existing)) return current;
-      const nextScope = { ...existing };
-      delete nextScope[key];
-      if (Object.keys(nextScope).length === 0) {
-        const next = { ...current };
-        delete next[targetScope];
-        return next;
-      }
-      return { ...current, [targetScope]: nextScope };
-    });
-    // A committed per-host accept is said once, in the chat it was made in.
-    if (value?.stage === "committed" && value.host && targetScope === scopeNow.current)
-      setAnnounced(`Accepted ${value.ids.length} from ${value.host}`);
-    // A rule saved from the panel, likewise (#5987).
-    if (value?.stage === "committed" && key.startsWith("rule:") && targetScope === scopeNow.current)
-      setAnnounced("Rule saved");
-  }, []);
+  const reportForScope = useCallback<Report>(
+    (targetScope, key, value) => {
+      setOutcomes((current) => {
+        const existing = current[targetScope];
+        if (value && value.stage !== "review")
+          return { ...current, [targetScope]: { ...existing, [key]: value } };
+        if (!existing || !(key in existing)) return current;
+        const nextScope = { ...existing };
+        delete nextScope[key];
+        if (Object.keys(nextScope).length === 0) {
+          const next = { ...current };
+          delete next[targetScope];
+          return next;
+        }
+        return { ...current, [targetScope]: nextScope };
+      });
+      // A committed per-host accept is said once, in the chat it was made in.
+      if (value?.stage === "committed" && value.host && targetScope === scopeNow.current)
+        say(`Accepted ${value.ids.length} from ${value.host}`);
+      // A rule saved from the panel, likewise (#5987).
+      if (
+        value?.stage === "committed" &&
+        key.startsWith("rule:") &&
+        targetScope === scopeNow.current
+      )
+        say("Rule saved");
+    },
+    [say],
+  );
   const reportRule = useCallback(
     (targetScope: string, key: string, value: SafetyReviewProgress | null) =>
       reportForScope(targetScope, key, value ? { ...value, ids: [], host: null } : null),
@@ -674,7 +689,7 @@ export function ChatPolicyControl(p: ChatPolicyControlProps) {
   const hostRules = useHostRules(
     groups.flatMap((g) => (g.host ? [g.host] : [])),
     open,
-    setAnnounced,
+    say,
   );
   const ruleOf = (g: PolicyGroup): HostRule | undefined =>
     g.host ? hostRules.rules[g.host] : undefined;
