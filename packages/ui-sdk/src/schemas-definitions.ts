@@ -1805,6 +1805,8 @@ const historyMessageSchema = z.looseObject({
       input: z.record(z.string(), z.unknown()),
       output: z.string().optional(),
       isError: z.boolean().optional(),
+      // A marker this build cannot read is dropped, not the history (#4652).
+      outputCut: z.literal(true).optional().catch(undefined),
     }),
   ),
   parts: z.array(messagePartSchema).optional(),

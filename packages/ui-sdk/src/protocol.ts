@@ -1254,6 +1254,14 @@ export interface SessionHistoryMessage {
     input: Record<string, unknown>;
     output?: string;
     isError?: boolean;
+    /**
+     * Replay cut this call's output to fit the history bound (additive;
+     * #4652). With `output`, that output is plain text and ends with
+     * `…[N chars elided]`. Without it, the output was a JSON text and is
+     * withheld, never sent cut mid-way: a typed renderer shows its cut state.
+     * Absent means the output is as recorded.
+     */
+    outputCut?: true;
   }>;
   /** Chronological ordering of thinking/text/tool segments. */
   parts?: MessagePart[];

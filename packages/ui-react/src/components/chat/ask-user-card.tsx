@@ -96,6 +96,12 @@ function quoted(text: string): string {
 /** The lapsed row on a dismissed card: what happened, in the app's terms. */
 export const DISMISSED_NOTE = "dismissed · the agent got no answer";
 
+/**
+ * The record's line on an answered card whose answer the replayed history
+ * withheld (#4652): it was answered, and the answer is not here to show.
+ */
+export const WITHHELD_ANSWER_META = "you answered · reloading the chat left the answer out";
+
 export function AskUserCard({
   record,
   requestId,
@@ -106,6 +112,7 @@ export function AskUserCard({
   endedPrompt,
   typed,
   answeredAt,
+  answerWithheld,
   onSubmit,
   onCancel,
   onReask,
@@ -115,6 +122,11 @@ export function AskUserCard({
   requestId: string;
   questions: AskUserQuestion[];
   answered?: Record<string, string>;
+  /**
+   * Answered, but the replayed history withheld what (#4652): the card
+   * draws no answer, only `WITHHELD_ANSWER_META`.
+   */
+  answerWithheld?: boolean;
   cancelled?: boolean;
   lapsedNote?: string;
   /**
@@ -253,6 +265,41 @@ export function AskUserCard({
     }
     setState((prev) =>
       prev.map((s, i) => (i === qi ? { ...s, otherOpen: false, otherText: trimmed } : s)),
+    );
+  }
+
+  if (answered && answerWithheld) {
+    // The kit draws each question of a group beside its answer, so a group
+    // with no answers to show lists none of its questions, only their count.
+    if (questions.length > 1)
+      return (
+        <AskUserGroupCard
+          key={requestId}
+          id={requestId}
+          state="answered"
+          recordHead={record?.head ?? `Answered · ${questions.length} questions`}
+          recordIcon={record?.icon}
+          questions={[]}
+          answerMeta={WITHHELD_ANSWER_META}
+        />
+      );
+    // One question keeps its words; its one record row carries the line in
+    // place of an answer, as `answerMeta` sits under an answer's first row.
+    const q = questions[0];
+    return (
+      <KitAskUserCard
+        key={requestId}
+        id={`${requestId}-0`}
+        state="answered"
+        recordHead={record?.head ?? "Answered"}
+        recordIcon={record?.icon}
+        tag={q?.header}
+        question={q?.question ?? ""}
+        options={[]}
+        showActions={false}
+        answers={[""]}
+        answerMeta={WITHHELD_ANSWER_META}
+      />
     );
   }
 

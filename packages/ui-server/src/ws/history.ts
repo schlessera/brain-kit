@@ -12,6 +12,9 @@ import { HISTORY_CHUNK_BYTES, jsonBytes, shrinkForReplication } from "./shrink.j
  * the connection and wedge the reconnect loop). The first frame replaces the
  * client transcript; continuation frames carry `append: true`. An empty
  * history still emits one (empty, replacing) frame so the client settles.
+ * A tool output the bound cut is marked `outputCut`, and one that was a JSON
+ * text is withheld rather than sent cut (#4652, `shrinkForReplication`).
+ * `messages` is the backend's record and is never written.
  *
  * Every frame carries `sessionId` so a client with multiple sessions open can
  * demux it: a history load for a background session must never replace the

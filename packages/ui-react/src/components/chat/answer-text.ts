@@ -34,10 +34,17 @@ export function withSubmittedAnswer(
   // Once the host confirmed it, the transcript's own record is that answer.
   // Before then, and when another answer closed the question, the card shows
   // what THIS user submitted: the footer says it is kept, and Copy copies it.
-  if (delivery.state === "answered" && isSettledExchange(exchange) && !exchange.cancelled)
+  // A record whose answer a replay withheld (#4652) is not that answer, so the held one is shown.
+  if (
+    delivery.state === "answered" &&
+    isSettledExchange(exchange) &&
+    !exchange.cancelled &&
+    !exchange.answerWithheld
+  )
     return exchange;
   const p = delivery.payload;
-  const base = { ...exchange, cancelled: undefined };
+  // The submitted answer is known here, so a history that withheld it (#4652) hides nothing.
+  const base = { ...exchange, cancelled: undefined, answerWithheld: undefined };
   switch (p.kind) {
     case "ask_user":
       return {
