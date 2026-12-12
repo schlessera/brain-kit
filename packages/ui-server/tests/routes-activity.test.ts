@@ -741,10 +741,12 @@ describe("activity rollups: the days window (#127)", () => {
 
 test("owner timing summary separates builds, open and absent steps, and caps the record window", async () => {
   const { Hono } = await import("hono");
-  const { testPrincipal } = await import("./helpers/principal.js");
+  const { seedOwnerLogins, testPrincipal } = await import("./helpers/principal.js");
   const { createTurnLifecycle } = await import("../src/activity/turn-lifecycle.js");
   const { db, store } = seeded();
   try {
+    // The owner login is stored, where the host's owner rule reads it (#5945).
+    seedOwnerLogins(db, ROUTE_OWNER);
     const app = new Hono<import("../src/app-env.js").AppEnv>();
     app.use("*", async (c, next) => {
       if (c.req.header("X-Fixture-Owner")) c.set("principal", testPrincipal());
