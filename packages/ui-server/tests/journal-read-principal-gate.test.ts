@@ -327,6 +327,17 @@ describe("journal read routes enforce Option B per-turn principal ownership (#43
       const owner = await acting(t);
       const agentA = await acting(t, owner.principal.id);
       const agentB = await acting(t, owner.principal.id);
+      // Agent A's typed request stored the chat and its creator binding (#3337). A chat with no ownership record
+      // would be the owner's account's alone (#5940), so the agent's own chat is where Option B applies to it.
+      seedServingDb(t.app.db, (seeding) => {
+        seeding.run(
+          "INSERT INTO sessions(id,title,created_at,last_active_at,backend_id) VALUES ('sess-mounted','Telemachus sails',1,1,'fixture')",
+        );
+        seeding.run(
+          "INSERT INTO chat_session_owners(session_id,principal_id,principal_account,created_at) VALUES ('sess-mounted',?,NULL,1)",
+          [agentA.principal.id],
+        );
+      });
       const journal = t.app.wsHost.journal!;
       await journal.ready;
 
@@ -367,8 +378,15 @@ describe("journal read routes enforce Option B per-turn principal ownership (#43
         const own = await t.fetch(path, { headers: { cookie: agentA.cookie } });
         expect(own.status, `MOUNTED_AGENT_A_ALLOWED_${path}`).toBe(200);
 
+        // The agent's chat is its own account's: the owner reads it as an unknown chat (#5939).
         const human = await t.fetch(path, { headers: { cookie: owner.cookie } });
-        expect(human.status, `MOUNTED_OWNER_ALLOWED_${path}`).toBe(200);
+        const unknown = await t.fetch(path.replace("sess-mounted", "sess-never-sailed"), {
+          headers: { cookie: owner.cookie },
+        });
+        expect(
+          [human.status, (await human.text()).replaceAll("sess-mounted", "sess-never-sailed")],
+          `MOUNTED_OWNER_READS_THE_AGENTS_CHAT_AS_UNKNOWN_${path}`,
+        ).toEqual([unknown.status, await unknown.text()]);
       }
     } finally {
       await t.close();

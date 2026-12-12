@@ -16,18 +16,19 @@ import {
 import { createUntrustedMarkWrites } from "../files/untrusted-mark-writes.js";
 import type { SqliteWriter } from "../db/write-worker.js";
 import {
-  safeResolve,
   listDirectory,
   readFileContent,
   readDescriptor,
   readDescriptorBytes,
   resolveAncestors,
+  resolveForClient,
   resolveForRaw,
   readHtmlPreview,
   buildWikilinkMap,
   NotFoundError,
   PathEscapeError,
   TooLargeError,
+  type AttachmentAdmission,
 } from "../files/walker.js";
 
 const WIKILINK_TTL_MS = 30_000;
@@ -281,13 +282,23 @@ async function rawFileResponse(
 /**
  * Whether `path` names a file this request may read: the `GET /files/content`
  * rule, without reading it. A path that no longer resolves inside the brain
- * (a parent became a link out of it) is as unreadable as a missing one.
+ * (a parent became a link out of it), and an original `admit` denies, is as
+ * unreadable as a missing one.
  */
-async function readableFile(path: string, brainRoot: string): Promise<boolean> {
+async function readableFile(
+  path: string,
+  brainRoot: string,
+  admit: AttachmentAdmission,
+): Promise<boolean> {
   try {
-    return (await stat(await safeResolve(path, brainRoot))).isFile();
+    return (await stat(await resolveForClient(path, brainRoot, admit))).isFile();
   } catch (err) {
-    if (err instanceof PathEscapeError || (err as NodeJS.ErrnoException).code) return false;
+    if (
+      err instanceof PathEscapeError ||
+      err instanceof NotFoundError ||
+      (err as NodeJS.ErrnoException).code
+    )
+      return false;
     throw err;
   }
 }
@@ -319,6 +330,21 @@ interface FilesRouteDeps {
   log?: Logger;
   /** The untrusted-mark records (#2673) and the hosted write worker they commit on. Absent: the mark routes are not mounted. */
   marks?: { db: Database; writer?: SqliteWriter };
+  /**
+   * Whether `principalId` may read composer original `fileId` (`attachmentReadableBy`, #5948). Every route here
+   * answers a path to an original it denies, and the attachment area itself, exactly as a missing file. Absent, no
+   * original is reachable by its path.
+   */
+  attachmentReadable?: (fileId: string, principalId: string) => boolean;
+}
+
+/** The originals this request's caller may reach by their path (#5948). */
+function admission(
+  c: Context<AppEnv>,
+  readable: FilesRouteDeps["attachmentReadable"],
+): AttachmentAdmission {
+  const principal = c.get("principal");
+  return (fileId) => !!principal && !!readable && readable(fileId, principal.id);
 }
 
 export function createFilesRoutes(deps: FilesRouteDeps): Hono<AppEnv> {
@@ -342,8 +368,9 @@ export function createFilesRoutes(deps: FilesRouteDeps): Hono<AppEnv> {
       if (!path) return c.json({ error: "missing_path" }, 400);
       const raw = c.req.query("raw") === "1";
       try {
+        const admit = admission(c, deps.attachmentReadable);
         if (raw) {
-          const file = await resolveForRaw(path, brainRoot);
+          const file = await resolveForRaw(path, brainRoot, admit);
           return await rawFileResponse(
             c.req.raw,
             path,
@@ -361,7 +388,7 @@ export function createFilesRoutes(deps: FilesRouteDeps): Hono<AppEnv> {
             log,
           );
         }
-        const result = await readFileContent(path, brainRoot);
+        const result = await readFileContent(path, brainRoot, admit);
         return c.json({ path, ...result });
       } catch (err) {
         const { body, status } = errorResponse(err, log);
@@ -376,7 +403,12 @@ export function createFilesRoutes(deps: FilesRouteDeps): Hono<AppEnv> {
       if (!path) return c.json({ error: "missing_path" }, 400);
       if (!HTML_REQUEST.test(path)) return c.json({ error: "not_html" }, 400);
       try {
-        const preview = await readHtmlPreview(path, brainRoot, c.req.method === "HEAD");
+        const preview = await readHtmlPreview(
+          path,
+          brainRoot,
+          c.req.method === "HEAD",
+          admission(c, deps.attachmentReadable),
+        );
         if (!preview) return c.json({ error: "not_html" }, 400);
         return new Response(preview.bytes, {
           status: 200,
@@ -400,7 +432,11 @@ export function createFilesRoutes(deps: FilesRouteDeps): Hono<AppEnv> {
       const path = c.req.query("path");
       if (!path) return c.json({ error: "missing_path" }, 400);
       try {
-        const result = await resolveAncestors(path, brainRoot);
+        const result = await resolveAncestors(
+          path,
+          brainRoot,
+          admission(c, deps.attachmentReadable),
+        );
         return c.json({ path, ...result });
       } catch (err) {
         const { body, status } = errorResponse(err, log);
@@ -434,7 +470,14 @@ export function createFilesRoutes(deps: FilesRouteDeps): Hono<AppEnv> {
         return c.json(body, status);
       }
     });
-  if (deps.marks) mountUntrustedMarks(app, brainRoot, deps.marks, log);
+  if (deps.marks)
+    mountUntrustedMarks(
+      app,
+      brainRoot,
+      deps.marks,
+      (c) => admission(c, deps.attachmentReadable),
+      log,
+    );
   return app;
 }
 
@@ -449,6 +492,7 @@ function mountUntrustedMarks(
   app: Hono<AppEnv>,
   brainRoot: string,
   store: NonNullable<FilesRouteDeps["marks"]>,
+  admitted: (c: Context<AppEnv>) => AttachmentAdmission,
   log?: Logger,
 ) {
   const marks = { db: store.db, writes: createUntrustedMarkWrites(store.db, store.writer) };
@@ -457,11 +501,11 @@ function mountUntrustedMarks(
     return c.json(body, status);
   };
   /** The request's record key, after the same path validation as a read. */
-  const keyFor = async (path: string | undefined) => {
+  const keyFor = async (path: string | undefined, admit: AttachmentAdmission) => {
     if (!path) return { error: "missing_path" as const };
     const key = markKey(path);
     if (key === null) throw new PathEscapeError(path);
-    return { key, readable: await readableFile(key, brainRoot) };
+    return { key, readable: await readableFile(key, brainRoot, admit) };
   };
   const detail = (key: string, readable: boolean, principal: Principal | undefined) => {
     const mark = getUntrustedMark(marks.db, key);
@@ -474,7 +518,7 @@ function mountUntrustedMarks(
 
   app.get("/files/untrusted", async (c) => {
     try {
-      const target = await keyFor(c.req.query("path"));
+      const target = await keyFor(c.req.query("path"), admitted(c));
       if ("error" in target) return c.json(target, 400);
       const view = detail(target.key, target.readable, c.get("principal"));
       return view ? c.json(view) : c.json({ error: "not_found" }, 404);
@@ -486,10 +530,11 @@ function mountUntrustedMarks(
   app.get("/files/untrusted/list", async (c) => {
     const principal = c.get("principal");
     const owner = isHumanOwner(principal);
+    const admit = admitted(c);
     try {
       const rows: ReturnType<typeof markView>[] = [];
       for (const mark of listUntrustedMarks(marks.db)) {
-        const readable = await readableFile(mark.path, brainRoot);
+        const readable = await readableFile(mark.path, brainRoot, admit);
         if (readable || owner) rows.push(markView(mark, principal, !readable));
       }
       // Missing records first, because they need the owner's action; then newest first.
@@ -514,7 +559,7 @@ function mountUntrustedMarks(
     if (body.path !== undefined && typeof body.path !== "string")
       return c.json({ error: "invalid_path" }, 400);
     try {
-      const target = await keyFor(body.path as string | undefined);
+      const target = await keyFor(body.path as string | undefined, admitted(c));
       if ("error" in target) return c.json(target, 400);
       if (!target.readable) return c.json({ error: "not_found" }, 404);
       const principal = c.get("principal");

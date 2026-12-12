@@ -14,6 +14,8 @@ export async function readAttachmentTrack(
   brainRoot: string,
   store: Pick<AwaitableDraftStore, "attachments" | "attachmentReferenced">,
   path: string,
+  /** Whether the reader may read this original (#5948); one it may not is refused as a path with none stored. */
+  readable: (fileId: string) => boolean = () => true,
 ): Promise<TrackFileView> {
   const match = new RegExp(`^${ATTACHMENT_DIR.replace(/[.]/g, "\\.")}/([a-f0-9-]{36})/[^/]+$`).exec(
     path,
@@ -26,7 +28,8 @@ export async function readAttachmentTrack(
     row.state !== "stored" ||
     row.kind !== "track" ||
     attachmentPath(row.file_id, row.stored_name) !== path ||
-    !store.attachmentReferenced(fileId)
+    !store.attachmentReferenced(fileId) ||
+    !readable(fileId)
   ) {
     throw Error("No referenced track is stored at this path.");
   }

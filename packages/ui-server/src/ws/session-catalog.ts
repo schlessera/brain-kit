@@ -11,6 +11,7 @@ import {
   type DialogueTarget,
 } from "./dialogue-storage.js";
 import { principalAccount, sameAccount } from "../middleware/account-partition.js";
+import type { AuthMode } from "../middleware/auth.js";
 import {
   createActivityStore,
   priceUsage,
@@ -59,6 +60,7 @@ import {
   type ChatTarget,
   type RetireChatInput,
   type RetireChatResult,
+  type OwnershipRecord,
   type RetiredChatIdentities,
 } from "./chat-lifecycle.js";
 import * as retries from "./retry-requests.js";
@@ -152,8 +154,9 @@ export interface SessionCatalog {
   /**
    * Whether `principalId` may act on session `sessionId` (#5931): `chatOwnedBy` over the chat's ownership records
    * (`resolveChat`), the rule chat deletion and the HTTP chat routes use. A new session's creator binding commits
-   * with its row (#3337), so until that write lands it is read from the pending row. Null when the chat has no
-   * ownership record at all. Throws when the read fails.
+   * with its row (#3337), so until that write lands it is read from the pending row. A chat with no ownership record
+   * at all is decided by the host's auth mode (#5940), when the catalog was told it, and is null otherwise. Throws
+   * when the read fails.
    */
   sessionOwnedBy?(sessionId: string, principalId: string): boolean | null;
   saveConversationEpoch?(
@@ -421,6 +424,13 @@ export function createSessionCatalog(
     writer?: SqliteWriter;
     pricingConfig?: ActivityPricingConfig;
   },
+  ownership: {
+    /**
+     * The host's auth mode, which places a chat no ownership record names (#5940): `createApp` passes its own.
+     * Absent, `sessionOwnedBy` decides nothing for such a chat and answers null.
+     */
+    authMode?: AuthMode;
+  } = {},
 ): SessionCatalog {
   let accountingDeps = accounting;
   // Governance rows commit on the write worker when the app has one (#2850).
@@ -640,19 +650,23 @@ export function createSessionCatalog(
     },
     dialogueAudience: (owner, principalId) => sameAccount(db(), ownerRecord(owner), principalId),
     sessionOwnedBy: (sessionId, principalId) => {
+      // One rule (`chatOwnedBy`): a chat no record names an owner of is the owner's account's in the host's auth
+      // mode (#5940), which only a catalog told the mode can apply.
+      const owned = (owners: readonly OwnershipRecord[]) =>
+        owners.length === 0 && ownership.authMode === undefined
+          ? null
+          : chatOwnedBy(db(), { owners }, principalId, ownership.authMode);
       const chat = resolveChat(db(), { sessionId }, { ownershipOnly: true });
-      if (!("refused" in chat)) return chatOwnedBy(db(), chat, principalId);
+      if (!("refused" in chat)) return owned(chat.owners);
       const creator = pendingCreator(sessionId);
       if (creator)
-        return chatOwnedBy(
-          db(),
-          { owners: [{ principalId: creator, account: principalAccount(db(), creator) }] },
-          principalId,
-        );
+        return owned([
+          { principalId: creator, account: principalAccount(db(), creator), source: "creator" },
+        ]);
       // No pending creator: the row is committed, or there is none. The write worker commits on its own connection,
       // so the row and its binding may have landed after the read above; they commit together, so read again.
       const committed = resolveChat(db(), { sessionId }, { ownershipOnly: true });
-      return "refused" in committed ? null : chatOwnedBy(db(), committed, principalId);
+      return owned("refused" in committed ? [] : committed.owners);
     },
     dialogueOwnerForId: (ownerId, principalId) =>
       isRetired(db(), "dialogue_owner", ownerId)

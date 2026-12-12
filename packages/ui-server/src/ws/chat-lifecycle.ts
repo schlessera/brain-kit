@@ -8,7 +8,12 @@
 import type { Database } from "bun:sqlite";
 import { isUsablePrincipal, resolvePrincipal } from "../db/principals.js";
 import { googleChatMarked, googlePrincipalKind } from "../google/authority.js";
-import { sameAccount, type AccountRecord } from "../middleware/account-partition.js";
+import {
+  accountScope,
+  durableAccount,
+  sameAccount,
+  type AccountRecord,
+} from "../middleware/account-partition.js";
 import type { AuthMode } from "../middleware/auth.js";
 
 type RetiredKind =
@@ -116,6 +121,15 @@ export function nativeTaskRetired(
   return isRetired(db, "native_task", nativeTaskKey(conversationId, epoch, nativeHandle));
 }
 
+/**
+ * Where an ownership record comes from, which `chatOwnedBy` needs (#5940): the typed session-creation binding
+ * (`chat_session_owners`, #3337), or a record a voice start wrote (a `dialogue_owners` row or a `conversation_epochs`
+ * row). Absent: any other record (a typed turn's safety collection under its history owner), which always counts.
+ */
+export type OwnershipSource = "creator" | "voice";
+/** One ownership record of a chat, with the durable account stored beside its principal (#3962) and its source. */
+export type OwnershipRecord = AccountRecord & { source?: OwnershipSource };
+
 interface Resolved {
   id: string;
   kind: "session" | "provisional";
@@ -123,10 +137,13 @@ interface Resolved {
   generation: number;
   /**
    * Every deletion-relevant ownership record, each with the durable account
-   * the server stored beside its principal (#3962): never empty. Attribution
-   * only; a record never authorizes anyone (`chatOwnedBy` decides).
+   * the server stored beside its principal (#3962). Attribution only; a record
+   * never authorizes anyone (`chatOwnedBy` decides). Empty only for a session
+   * chat this host's catalog holds a row for and no record names an owner of
+   * (#5940): one from before typed chats were bound to their creator (#3337),
+   * or one a backend held before the host first saw it.
    */
-  owners: AccountRecord[];
+  owners: OwnershipRecord[];
   identities: RetiredChatIdentities;
 }
 type OwnerRow = { principal_id: string | null; principal_account: string | null };
@@ -134,9 +151,11 @@ type OwnerRow = { principal_id: string | null; principal_account: string | null 
  * The exact current identity set of a chat, from verified ownership records
  * only: canonical dialogue owners (with every alias an earlier adoption
  * joined), recorded voice conversation epochs and the typed session-creation
- * binding (#3337). A chat with no such record has unknown ownership. Records
- * naming different logins are returned as they are; whether they are one
- * account is `chatOwnedBy`'s question (#4138). Ownership-only mode omits task/request inventories.
+ * binding (#3337). A session chat the catalog holds a row for but no record
+ * names is returned with no owners, for `chatOwnedBy`'s rule for unowned chats
+ * (#5940); any other target with no record is unavailable. Records naming
+ * different logins are returned as they are; whether they are one account is
+ * `chatOwnedBy`'s question (#4138). Ownership-only mode omits task/request inventories.
  */
 export function resolveChat(
   db: Database,
@@ -145,12 +164,13 @@ export function resolveChat(
 ): Resolved | { refused: "unavailable" | "stale" } {
   const owners = new Set<string>(),
     conversations = new Set<string>(),
-    records = new Map<string, AccountRecord>();
+    records = new Map<string, OwnershipRecord>();
   // A record without a principal is unknown ownership, kept so it refuses.
-  const record = (row: OwnerRow) => {
-    records.set(JSON.stringify([row.principal_id, row.principal_account]), {
+  const record = (row: OwnerRow, source?: OwnershipSource) => {
+    records.set(JSON.stringify([source ?? null, row.principal_id, row.principal_account]), {
       principalId: row.principal_id,
       account: row.principal_account,
+      ...(source ? { source } : {}),
     });
   };
   let id: string,
@@ -168,21 +188,22 @@ export function resolveChat(
       .get(sessionId) as (OwnerRow & { id: string; generation: number }) | null;
     if (owner) {
       owners.add(owner.id);
-      record(owner);
+      record(owner, "voice");
       generation = owner.generation;
     }
     for (const row of db
       .query("SELECT id,principal_id,principal_account FROM conversation_epochs WHERE session_id=?")
       .all(sessionId) as (OwnerRow & { id: string })[]) {
       conversations.add(row.id);
-      record(row);
+      record(row, "voice");
     }
     // The principal whose typed request created the session (#3337). It joins
-    // the other records: every one of them must be the caller's account.
+    // the other records: every one of them must be the caller's account, but
+    // another account's voice record (`chatOwnedBy`, #5940).
     const creator = db
       .query("SELECT principal_id,principal_account FROM chat_session_owners WHERE session_id=?")
       .get(sessionId) as OwnerRow | null;
-    if (creator) record(creator);
+    if (creator) record(creator, "creator");
   } else {
     if (!target.ownerId || target.ownerId.length > MAX_ID) return { refused: "unavailable" };
     const owner = db
@@ -215,7 +236,7 @@ export function resolveChat(
       kind = "provisional";
       generation = owner.generation;
       owners.add(owner.id);
-      record(owner);
+      record(owner, "voice");
     }
   }
   for (const owner of [...owners]) {
@@ -242,9 +263,15 @@ export function resolveChat(
     const row = db
       .query("SELECT principal_id,principal_account FROM conversation_epochs WHERE id=?")
       .get(conversation) as OwnerRow | null;
-    if (row) record(row);
+    if (row) record(row, "voice");
   }
-  if (!records.size) return { refused: "unavailable" };
+  const backend = sessionId
+    ? (db.query("SELECT backend_id FROM sessions WHERE id=?").get(sessionId) as {
+        backend_id: string | null;
+      } | null)
+    : null;
+  // No record names an owner: a session chat the catalog holds is an unowned chat (#5940); anything else is unknown.
+  if (!records.size && !backend) return { refused: "unavailable" };
   const tasks: string[] = [],
     requests: string[] = [],
     nativeTasks: string[] = [];
@@ -265,11 +292,6 @@ export function resolveChat(
         nativeTasks.push(nativeTaskKey(conversation, row.epoch, row.native_handle));
       }
     }
-  const backend = sessionId
-    ? (db.query("SELECT backend_id FROM sessions WHERE id=?").get(sessionId) as {
-        backend_id: string | null;
-      } | null)
-    : null;
   return {
     id,
     kind,
@@ -288,23 +310,63 @@ export function resolveChat(
 }
 
 /**
- * Whether every ownership record of a resolved chat is the caller's account
- * (#4138): the caller's own login, or another login of the same durable
- * account, proven by that record's current principal row or by the account
- * stored beside it. Missing, corrupt, contradictory or mixed-account evidence
- * refuses. The caller proves its account only by its own current row, so a
- * stored account is never a credential; whether the caller may act at all is
- * `authorizedOwner`'s question, asked separately. Today only owner logins
- * share an account: agent, ambient and system records match only themselves.
+ * Whether the caller's account may act on a resolved chat: the one account rule for a chat, which
+ * `sessionOwnedBy` (and so `mayActOnSession` and every HTTP route naming a session), the HTTP `owns`
+ * callbacks and chat deletion ask. Policy: docs/decisions/unowned-and-mixed-chats.md.
+ *
+ * - **Records (#4138).** Every counted ownership record is the caller's account: the caller's own login, or
+ *   another login of the same durable account, proven by that record's current principal row or by the
+ *   account stored beside it. Missing, corrupt, contradictory or mixed-account evidence refuses. The caller
+ *   proves its account only by its own current row, so a stored account is never a credential. Today only
+ *   owner logins share an account: agent, ambient and system records match only themselves.
+ * - **Mixed evidence (#5940, M1).** Where the chat has a creator binding (#3337), it decides: a voice record
+ *   (`dialogue_owners`, `conversation_epochs`) of another account than the creator's, which a voice start
+ *   wrote before #5939 refused one, does not count. It stays stored. A mixed chat with no creator binding
+ *   still refuses everyone.
+ * - **No record (#5940, A).** A chat no record names an owner of is the owner's account's in the host's
+ *   current auth mode (`accountScope(principal, authMode) === "owner"`): owner logins in every mode and the
+ *   operator under `none` and `tailscale`, never a proxy user, an agent or a system principal. A caller that
+ *   does not know the host's mode passes none and gets the owner in every mode: an owner login only.
+ *
+ * Whether the caller may act at all is `authorizedOwner`'s question, asked separately.
  */
 export function chatOwnedBy(
   db: Database,
-  chat: Pick<Resolved, "owners">,
+  chat: { owners: readonly OwnershipRecord[] },
   principalId: string,
+  authMode?: AuthMode,
 ): boolean {
-  return (
-    chat.owners.length > 0 && chat.owners.every((owner) => sameAccount(db, owner, principalId))
-  );
+  const counted = countedOwners(db, chat.owners);
+  if (counted.length === 0) return ownersAccount(db, principalId, authMode);
+  return counted.every((owner) => sameAccount(db, owner, principalId));
+}
+
+/**
+ * The records that decide a chat's account (#5940, M1): every record, except that a creator binding drops a
+ * voice record that is provably another account's: it is not the creator's account, its evidence reads (it is
+ * the same account as itself), and its account is established, by its principal's live row or by the durable
+ * account stored beside it. A voice record whose evidence is missing, corrupt or contradictory, or whose
+ * principal is gone with no account stored, is an unknown, never another account's: it still counts and
+ * refuses. Nothing is removed from storage.
+ */
+function countedOwners(
+  db: Database,
+  owners: readonly OwnershipRecord[],
+): readonly OwnershipRecord[] {
+  const creator = owners.find((owner) => owner.source === "creator");
+  if (!creator) return owners;
+  const anotherAccount = (owner: OwnershipRecord) =>
+    !sameAccount(db, creator, owner) &&
+    sameAccount(db, owner, owner) &&
+    (owner.account != null || resolvePrincipal(db, owner.principalId!) !== null);
+  return owners.filter((owner) => owner.source !== "voice" || !anotherAccount(owner));
+}
+
+/** Whether `principalId` is the owner's account (#5940, A): in `authMode`, or without one in every mode. */
+function ownersAccount(db: Database, principalId: string, authMode?: AuthMode): boolean {
+  const principal = resolvePrincipal(db, principalId);
+  if (!principal) return false;
+  return (authMode ? accountScope(principal, authMode) : durableAccount(principal)) === "owner";
 }
 
 /**

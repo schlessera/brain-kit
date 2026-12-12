@@ -31,11 +31,14 @@ export function authorizeProfile(db: Database, principalId: string, now: number)
     throw new SessionProfileError(401, "Authentication required.");
 }
 
-/** A preference may grant writes only to the proven owner of this chat. */
+/**
+ * A preference may grant writes only to the proven owner of this chat: a chat no ownership record names, which the
+ * owner's account may otherwise act on (#5940), proves no owner and is refused here.
+ */
 export function authorizeCodeChanges(db: Database, principalId: string, sessionId: string): void {
   authorizeProfile(db, principalId, Date.now());
   const chat = resolveChat(db, { sessionId }, { ownershipOnly: true });
-  if ("refused" in chat || !chatOwnedBy(db, chat, principalId))
+  if ("refused" in chat || chat.owners.length === 0 || !chatOwnedBy(db, chat, principalId))
     throw new SessionProfileError(404, "This chat is not available to this principal.");
 }
 

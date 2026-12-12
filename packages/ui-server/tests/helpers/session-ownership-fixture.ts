@@ -16,8 +16,11 @@ import type {
 } from "@schlessera/brain-ui-sdk/server";
 import { until } from "../../../../tests/helpers/until";
 import type { AppEnv } from "../../src/app-env";
+import { createActivityStore } from "../../src/activity/store";
+import { createActivityStream } from "../../src/activity/stream";
 import { createStaticBackendRegistry } from "../../src/agent/backend";
 import { createUiDb } from "../../src/db/client";
+import type { AuthMode } from "../../src/middleware/auth";
 import {
   createPrincipal,
   isUsablePrincipal,
@@ -47,12 +50,14 @@ const SUMMARY = "Odysseus sails for Ithaca; the suitors wait in the hall.";
 export type Frame = ServerMessage & Record<string, unknown>;
 
 /**
- * `conversation`: the host offers a keyless live-conversation provider. Each call registers its teardown on
- * `cleanups`, which the test file drains after every test.
+ * `conversation`: the host offers a keyless live-conversation provider. `authMode`: the host's auth mode, which the
+ * catalog places a chat with no ownership record by (#5940), as `createApp` gives it; absent, the catalog decides
+ * nothing for such a chat. `activity`: the host keeps Activity over the same database, through a synchronous store.
+ * Each call registers its teardown on `cleanups`, which the test file drains after every test.
  */
 export async function ownershipFixture(
   cleanups: (() => unknown)[],
-  options: { conversation?: boolean } = {},
+  options: { conversation?: boolean; authMode?: AuthMode; activity?: boolean } = {},
 ) {
   const db = createUiDb(":memory:");
   const ship = createPrincipal(db, {
@@ -147,9 +152,21 @@ export async function ownershipFixture(
     },
   };
   const live = options.conversation ? fakeLiveProvider() : undefined;
+  const store = options.activity
+    ? createActivityStore(db, { writer: "session-ownership", pricing: { resolve: () => null } })
+    : undefined;
   const host = new WsHost({
+    ...(store
+      ? { activity: { store, stream: createActivityStream(store), governanceDb: db } }
+      : {}),
     registry: createStaticBackendRegistry([backend], backend.id),
-    catalog: createSessionCatalog(() => db),
+    catalog: createSessionCatalog(
+      () => db,
+      undefined,
+      undefined,
+      undefined,
+      options.authMode ? { authMode: options.authMode } : {},
+    ),
     googleOwner: (principal) => principal.kind === "owner",
     // As `createApp` wires it: a typed request from a usable principal binds the chat it creates to it (#3337).
     isPrincipalAuthorized: (id) => {
