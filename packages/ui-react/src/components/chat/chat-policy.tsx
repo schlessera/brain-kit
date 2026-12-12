@@ -655,6 +655,8 @@ export function ChatPolicyControl(p: ChatPolicyControlProps) {
       if (!node || assigned) return;
       assigned = true;
       highlightNode.current = node;
+      // Set while the panel commits: the phone sheet reads it in its own layout effect.
+      initial.current = node;
     };
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- a new callback for each target is the point: the kit attaches it afresh.
   }, [targetKey]);
@@ -887,6 +889,8 @@ export function ChatPolicyControl(p: ChatPolicyControlProps) {
                   ref={(node) => {
                     if (node) rows.current.set(g.key, node);
                     else rows.current.delete(g.key);
+                    // Set while the panel commits: the phone sheet reads it in its own layout effect.
+                    if (node && g === firstTargeted) initial.current = node;
                   }}
                   state={g.state}
                   label={g.host ?? sourceOf(g.inputs[0]!.entry)}
