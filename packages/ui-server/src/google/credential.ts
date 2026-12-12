@@ -82,6 +82,7 @@ import {
   readGoogleGeneration,
   readGoogleRevocation,
   readGoogleTokenFile,
+  reviseGoogleDisconnectIntent,
   revokeGoogleGrant,
   startedGoogleDisconnect,
   writeGoogleDisconnectIntent,
@@ -883,11 +884,18 @@ export function createGoogleCredential(options: GoogleCredentialOptions): Google
           account = read.record.account.email;
           // The account the purge is for, kept before the token is revoked or removed (#5775): a retry purges it whatever
           // the home holds by then. Not kept, this disconnect still purges it, and a retry purges every account's rows.
+          // Written over the record as it is now, so a `brain google disconnect` that wrote meanwhile keeps its purge.
           if (fresh) {
             record = { ...record, account };
             if (intent === "kept")
               try {
-                writeGoogleDisconnectIntent(placed.home, record, new Date(now()));
+                reviseGoogleDisconnectIntent(
+                  placed.home,
+                  "host",
+                  record,
+                  "account",
+                  new Date(now()),
+                );
               } catch {
                 /* The record keeps no account: a retry purges every account's rows, which restricts more, never less. */
               }
@@ -912,6 +920,8 @@ export function createGoogleCredential(options: GoogleCredentialOptions): Google
           return { ...failedHome(still.reason), revocation, account, purgeAccount: record.account };
         const purged = purgeGoogleHome(still.home);
         // The kept disconnect says how its home step ended; a failure to say so leaves `started`, which restricts all the same.
+        // Written over the record as it is now, never the copy taken before the revocation: a `brain google disconnect`
+        // that recorded its purge meanwhile keeps it (#5775).
         if (intent === "kept") {
           const cause =
             purged.token === "failed"
@@ -920,9 +930,11 @@ export function createGoogleCredential(options: GoogleCredentialOptions): Google
                 ? ("revocation_failed" as const)
                 : null;
           try {
-            writeGoogleDisconnectIntent(
+            reviseGoogleDisconnectIntent(
               still.home,
+              "host",
               { ...record, phase: "ended", cause },
+              "ended",
               new Date(now()),
             );
           } catch {

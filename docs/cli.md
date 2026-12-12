@@ -529,7 +529,10 @@ was written; when it was not, the disconnect is `partial`. With
 `BRAIN_GOOGLE_LEDGER` set, it then deletes the account's undo records that
 `brain google gmail modify` and `draft create` kept there, an unknown one
 included, and lists that store in its answer's `stores`; one it cannot empty
-makes the disconnect `partial`, and running it again finishes it. It takes
+makes the disconnect `partial`, and running it again with the same
+`BRAIN_GOOGLE_LEDGER` finishes it: a run without it, or with another ledger,
+leaves the purge unfinished and its answer's `pendingLedger` names the ledger
+to set. It takes
 those writes' lock first, so a write still running finishes before its record
 goes, and a write that takes the lock after it refuses.
 The record names the account whose undo records go, read before the token is

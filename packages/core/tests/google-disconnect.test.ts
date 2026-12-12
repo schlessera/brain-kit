@@ -27,6 +27,7 @@ import {
   GOOGLE_TOKEN_FILE,
   readGoogleDisconnectIntent,
   removeGoogleDisconnectIntent,
+  startedGoogleDisconnect,
   writeGoogleDisconnectIntent,
   writeGoogleRevocation,
   type GoogleTokenFetch,
@@ -147,6 +148,7 @@ describe("brain google disconnect", () => {
         removed: [GOOGLE_TOKEN_FILE, GOOGLE_PENDING_FILE, GOOGLE_GENERATION_FILE],
         failed: [],
         stores: [],
+        pendingLedger: null,
         unreachable: UNREACHABLE,
       } satisfies GoogleDisconnectData,
     });
@@ -166,6 +168,8 @@ describe("brain google disconnect", () => {
         at: expect.any(String),
         account: "odysseus@example.com",
         purges: { cli: "complete" },
+        // Run without BRAIN_GOOGLE_LEDGER: its purge had no ledger to empty.
+        ledger: null,
       },
     });
     expect(await f.service().status(), "GOOGLE_STATUS_AFTER").toMatchObject({
@@ -626,6 +630,7 @@ describe("the disconnect kept in the home (#5571)", () => {
         at: expect.any(String),
         account: "odysseus@example.com",
         purges: { cli: "unfinished" },
+        ledger: null,
       },
     });
     // The purge's last step done, the command records its purge complete.
@@ -635,6 +640,44 @@ describe("the disconnect kept in the home (#5571)", () => {
         intent: { phase: "ended", account: "odysseus@example.com", purges: { cli: "complete" } },
       },
     );
+  });
+
+  test("google disconnect: the server's purge, started in the same home while the command waits on the revocation, survives the command's own writes, so a connect still refuses (#5775)", async () => {
+    let home = "";
+    // The server's disconnect over the same home, meanwhile: it records its purge unfinished.
+    const f = await reading([
+      () => {
+        writeGoogleDisconnectIntent(
+          home,
+          startedGoogleDisconnect(readGoogleDisconnectIntent(home), "host", null, null),
+          new Date("2026-07-12T09:05:00Z"),
+        );
+        return new Response(null, { status: 200 });
+      },
+    ]);
+    home = f.home;
+    expect(await f.command().disconnect({ yes: true }), "SHARED_HOME_CLI_COMPLETE").toMatchObject({
+      ok: true,
+      data: { status: "complete", intent: "kept" },
+    });
+    expect(readGoogleDisconnectIntent(home), "SHARED_HOME_HOST_PURGE_SURVIVES").toMatchObject({
+      state: "kept",
+      intent: {
+        phase: "ended",
+        account: "odysseus@example.com",
+        purges: { host: "unfinished", cli: "complete" },
+      },
+    });
+    expect(
+      await f.command().connect({ write: false, remote: true, credentials: f.credentials }),
+      "SHARED_HOME_CONNECT_REFUSES",
+    ).toMatchObject({
+      ok: false,
+      error: {
+        reason: "disconnect_unfinished",
+        message: expect.stringContaining("POST /api/google/disconnect"),
+      },
+    });
   });
 
   test("google disconnect: one that cannot be kept in the home is partial, so the CLI exits 1 and says so in --json", async () => {

@@ -288,6 +288,13 @@ and stores are out of the CLI's reach, and the server's
   missing. Without `BRAIN_GOOGLE_LEDGER` it is
   empty: a ledger it does not name is out of its reach. The confirmation lists
   the same stores.
+- `pendingLedger` (since #5775, [below](#google-disconnect-completion-5775)):
+  `{ path, message }` when every store this run lists was emptied but the kept
+  disconnect's purge is for a ledger this run did not empty, else `null`.
+  `path` is that ledger's resolved path, or `null` when the record names none;
+  `message` names the run that finishes the purge
+  (`BRAIN_GOOGLE_LEDGER=<path> brain google disconnect`). `status` is then
+  `partial`.
 - `account`: the address the removed token named, or `null` when it did not
   open. `home` is the home's resolved path. Since #5775 `status` is `partial`
   too when the kept disconnect could not record its purge complete.
@@ -333,6 +340,24 @@ account-scoped store loses every row. Each disconnect records its own purge
 `unfinished` as it starts and `complete` once its last store step read back
 empty; one that cannot record it ends `partial`.
 
+The record also names the ledger `brain google disconnect`'s purge is for
+(`ledger`: `BRAIN_GOOGLE_LEDGER`, resolved, as the run that started the purge
+set it; `null` when it ran with none, so had nothing to empty). While that
+purge is `unfinished` for a ledger, only a run whose purge of that ledger reads
+back empty records it `complete`. A later run with no ledger, or with another
+one, leaves it `unfinished` and the ledger named, answers `partial`, and says
+in `pendingLedger` which ledger to set. A record without the field (one kept
+before it, or rewritten over a record that could not be read) does not say
+which ledger: an `unfinished` CLI purge then completes only in a run with
+`BRAIN_GOOGLE_LEDGER` set whose purge reads back empty, and the answer's
+`pendingLedger.path` is `null`. A purge started without a ledger completes on
+an empty `stores`, so a home whose disconnects never used one is never held.
+Each disconnect writes the record over what it holds when it writes, re-read
+just before, and changes only its own fields: its own purge state, the end of
+its home step, and the account only where the record names none. Another
+disconnect's purge state, the server's or the CLI's on a home both use, stays
+as that disconnect wrote it.
+
 `connect` refuses `unavailable` / `disconnect_unfinished` while any recorded
 purge is `unfinished`, while the record cannot be read, and for a record kept
 before #5775, which records no purge: whether its purge finished is unknown.
@@ -340,7 +365,8 @@ It refuses before it asks Google anything or stores anything, a `--remote`
 attempt included, checks again under the home's connect lock before it writes,
 and once more before it removes the record, so a disconnect that started
 meanwhile is never ended by it. The message names where to confirm the
-disconnect again (on the server, or with `brain google disconnect`); the last
+disconnect again (on the server, or with `brain google disconnect`, naming
+`BRAIN_GOOGLE_LEDGER=<path>` when its purge waits for a ledger); the last
 check's message also says the new token was stored. Google stays closed: the
 record stays, and status reports `disconnected`. Once the next disconnect
 records its purge complete, connect proceeds as above.

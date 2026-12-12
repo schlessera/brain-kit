@@ -1,4 +1,5 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import * as crypto from "node:crypto";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
@@ -21,6 +22,7 @@ import {
   googleConnectionDigest,
   googleConnectionMarker,
   openGoogleEnvelope,
+  readGoogleDisconnectIntent,
   readGoogleGeneration,
   readGoogleTokenFile,
   sealGoogleEnvelope,
@@ -28,6 +30,10 @@ import {
   writeGoogleDisconnectIntent,
   writeGoogleRevocation,
 } from "@schlessera/brain-common/internal/google-token";
+import {
+  googleLedgerPath,
+  openGoogleLedger,
+} from "@schlessera/brain-common/internal/google-ledger";
 import {
   GOOGLE_CONNECT_LOCK_FILE,
   GOOGLE_PENDING_FILE,
@@ -1129,6 +1135,105 @@ test("connect refuses a kept disconnect that predates the record of its purge, o
     error: { code: "unavailable", reason: "disconnect_unfinished" },
   });
   expect(homeFiles(h.home), "CONNECT_UNREADABLE_STORES_NOTHING").toEqual(unreadable);
+});
+
+test("connect refuses while brain google disconnect's unfinished purge names a ledger a later run without it, or with another, did not empty; a run with that ledger finishes it, and connect proceeds (#5775)", async () => {
+  const h = harness();
+  expect(await h.run(), "LEDGER_PURGE_CONNECTED_CONTROL").toMatchObject({ ok: true });
+  // Ithaca's ledger holds Odysseus's undo record; Scheria's is another ledger, empty.
+  const ithaca = join(h.base, "ledgers", "ithaca.sqlite"),
+    scheria = join(h.base, "ledgers", "scheria.sqlite");
+  const ledger = openGoogleLedger(ithaca);
+  const at = Date.parse("2026-07-12T09:00:00Z");
+  ledger.prepareStandalone({
+    id: "bow",
+    brain_id: "ithaca-brain",
+    account_identity: "odysseus@example.com",
+    operation: "gmail.modify",
+    inverse: { kind: "gmail.modify", changes: [{ message_id: "19a0c3d2e4f50601" }] },
+    precondition: { labels: ["INBOX"] },
+    created_at: at,
+    expires_at: at + 604_800_000,
+  });
+  ledger.close();
+  openGoogleLedger(scheria).close();
+  const inverses = () => {
+    const read = new Database(ithaca, { readonly: true });
+    try {
+      return read.query("SELECT id FROM standalone_inverses").all();
+    } finally {
+      read.close();
+    }
+  };
+  const disconnect = (path?: string) =>
+    createStandaloneGoogle({
+      root: h.root,
+      env: { ...h.env, ...(path ? { BRAIN_GOOGLE_LEDGER: path } : {}) },
+      terminal: null,
+      oauth: { fetch: async () => new Response(null, { status: 200 }) },
+    }).disconnect({ yes: true });
+  const named = googleLedgerPath(ithaca, h.root);
+  // Ithaca's ledger is refused (others can read it): the command's purge is unfinished, for that ledger.
+  chmodSync(ithaca, 0o644);
+  expect(await disconnect(ithaca), "LEDGER_PURGE_FIRST_PARTIAL").toMatchObject({
+    ok: true,
+    data: {
+      status: "partial",
+      stores: [{ store: "google_standalone_inverses", outcome: "failed" }],
+    },
+  });
+  chmodSync(ithaca, 0o600);
+  // A run without a ledger, then one with Scheria's: neither empties Ithaca's, so neither finishes the purge.
+  for (const [path, label] of [
+    [undefined, "NO_LEDGER"],
+    [scheria, "OTHER_LEDGER"],
+  ] as const) {
+    expect(await disconnect(path), `${label}_RETRY_STAYS_PARTIAL`).toMatchObject({
+      ok: true,
+      data: {
+        status: "partial",
+        pendingLedger: {
+          path: named,
+          message: expect.stringContaining(`BRAIN_GOOGLE_LEDGER=${named}`),
+        },
+      },
+    });
+    expect(
+      readGoogleDisconnectIntent(h.home),
+      `${label}_RETRY_LEAVES_THE_PURGE_UNFINISHED`,
+    ).toMatchObject({
+      state: "kept",
+      intent: { account: "odysseus@example.com", purges: { cli: "unfinished" }, ledger: named },
+    });
+    expect(structuredClone(await h.run()), `${label}_RETRY_CONNECT_REFUSES`).toMatchObject({
+      ok: false,
+      error: {
+        code: "unavailable",
+        reason: "disconnect_unfinished",
+        message: expect.stringContaining(`BRAIN_GOOGLE_LEDGER=${named}`),
+      },
+    });
+  }
+  expect(inverses(), "LEDGER_LEFTOVERS_STILL_THERE").toHaveLength(1);
+  // A run with Ithaca's ledger empties it, and only that run finishes the purge: connect proceeds.
+  expect(await disconnect(ithaca), "NAMED_LEDGER_RETRY_COMPLETES").toMatchObject({
+    ok: true,
+    data: {
+      status: "complete",
+      pendingLedger: null,
+      stores: [{ store: "google_standalone_inverses", outcome: "purged" }],
+    },
+  });
+  expect(inverses(), "NAMED_LEDGER_RETRY_PURGES").toEqual([]);
+  expect(readGoogleDisconnectIntent(h.home), "NAMED_LEDGER_RETRY_RECORDS_COMPLETE").toMatchObject({
+    state: "kept",
+    intent: { purges: { cli: "complete" } },
+  });
+  expect(await h.run(), "CONNECT_AFTER_NAMED_LEDGER_PURGE").toMatchObject({ ok: true });
+  expect(
+    existsSync(join(h.home, GOOGLE_DISCONNECT_FILE)),
+    "CONNECT_AFTER_NAMED_LEDGER_PURGE_ENDS_THE_DISCONNECT",
+  ).toBe(false);
 });
 
 /**

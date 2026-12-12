@@ -27,6 +27,17 @@
  *   and `complete` only once its own last store step read back empty. A connect
  *   refuses unless every path it names is `complete`
  *   ({@link googleDisconnectUnfinished}).
+ * - **`ledger`**: the ledger the `cli` purge is for (`BRAIN_GOOGLE_LEDGER`,
+ *   resolved), null when it ran with none, so had nothing to empty. A `cli`
+ *   purge that is unfinished for a ledger completes only in a run whose purge
+ *   of that ledger read back empty ({@link completeGoogleDisconnectPurge}); a
+ *   run without it, or with another, leaves it unfinished. Absent when the
+ *   record does not say which (it was kept before the field, or over one that
+ *   could not be read): an unfinished `cli` purge then completes only in a run
+ *   with a ledger whose purge read back empty.
+ * - **Each write changes only its own fields** over the record as it is when
+ *   written ({@link reviseGoogleDisconnectIntent}), so a path never puts back
+ *   the other path's purge state from a copy taken before awaited work.
  *
  * - **Unknown is not clean.** A record that is present but cannot be read or
  *   does not parse restricts as a readable one does, and its purge is
@@ -35,7 +46,8 @@
  * - **Nothing Google returned.** The connection marker it closed (the random
  *   value connect wrote, `connection-generation`) when one was readable, the
  *   phase, the cause of a step that did not finish, the time, the account
- *   address and each path's completion. Never a token.
+ *   address, each path's completion and the `cli` purge's ledger path. Never a
+ *   token.
  * - **Written atomically,** mode 0600, through a temporary file renamed over
  *   it; read without following a link or blocking, as the revocation record
  *   is (`./revocation.ts`).
@@ -56,7 +68,8 @@ import {
 import { join } from "node:path";
 
 export const GOOGLE_DISCONNECT_FILE = "disconnect.json";
-const MAX_BYTES = 4096;
+/** Room for a ledger path as long as Linux allows (`PATH_MAX`), escaped. */
+const MAX_BYTES = 16_384;
 const KIND = "google-disconnect-v2";
 /** The record before #5775: no account and no purge recorded. */
 const LEGACY_KIND = "google-disconnect-v1";
@@ -69,6 +82,8 @@ export type GoogleDisconnectPath = (typeof GOOGLE_DISCONNECT_PATHS)[number];
 const PURGE_STATES = ["unfinished", "complete"] as const;
 /** An account address as a token record names it: one plain address, nothing else. */
 const ADDRESS = /^[^\s@]{1,256}@[^\s@]{1,253}$/;
+/** A resolved ledger path: absolute, at most `PATH_MAX`, no control character or line separator. */
+const LEDGER = /^\/[^\p{Cc}\u2028\u2029]{0,4095}$/u;
 
 /**
  * What a kept disconnect says. `started`: written before the revocation, and
@@ -85,6 +100,11 @@ export interface GoogleDisconnectIntent {
   account: string | null;
   /** Each purge path that has run, and whether its purge completed (#5775); none in a record kept before it. */
   purges: Partial<Record<GoogleDisconnectPath, (typeof PURGE_STATES)[number]>>;
+  /**
+   * The ledger the `cli` purge is for, resolved (#5775); null when that purge ran with none. Absent (undefined) when
+   * the record does not say which.
+   */
+  ledger?: string | null;
 }
 export type GoogleDisconnectIntentRead =
   | { state: "none" }
@@ -127,10 +147,13 @@ export function readGoogleDisconnectIntent(home: string): GoogleDisconnectIntent
   }
   const shape = object(value);
   const legacy = shape?.kind === LEGACY_KIND;
+  // The ledger is optional: a record kept before it names none (#5775).
+  const ledger = !legacy && shape !== null && "ledger" in shape;
   if (
     !shape ||
     !(shape.kind === KIND || legacy) ||
-    Object.keys(shape).length !== (legacy ? 5 : 7) ||
+    Object.keys(shape).length !== (legacy ? 5 : ledger ? 8 : 7) ||
+    (ledger && !isLedger(shape.ledger)) ||
     !(
       shape.connection === null ||
       (typeof shape.connection === "string" && /^[a-f0-9]{32}$/.test(shape.connection))
@@ -153,6 +176,7 @@ export function readGoogleDisconnectIntent(home: string): GoogleDisconnectIntent
       // A record kept before #5775 never named its account, nor any purge complete.
       account: legacy ? null : (shape.account as string | null),
       purges: purges!,
+      ...(ledger ? { ledger: shape.ledger as string | null } : {}),
     },
   };
 }
@@ -163,6 +187,8 @@ const object = (value: unknown) =>
     : null;
 const isAccount = (value: unknown): value is string | null =>
   value === null || (typeof value === "string" && ADDRESS.test(value));
+const isLedger = (value: unknown): value is string | null =>
+  value === null || (typeof value === "string" && LEDGER.test(value));
 /** Each recorded path's purge state, or null when the value is anything a disconnect does not write. */
 function purgesOf(value: unknown): GoogleDisconnectIntent["purges"] | null {
   const shape = object(value);
@@ -196,21 +222,48 @@ export function googleDisconnectUnfinished(read: GoogleDisconnectIntentRead): bo
  * (#5775): the account a readable kept disconnect recorded, never `account`; `account` (the token's, or null) only
  * when no disconnect was kept; null when the kept one cannot be read. `path`'s purge is unfinished from here; another
  * path's state is carried over.
+ *
+ * The `cli` path's `ledger` is the one this run purges (resolved; null without one; undefined when it cannot be
+ * resolved), unless the kept record's `cli` purge is unfinished for a ledger: that one stays, or stays unnamed, until
+ * a run that empties it completes the purge. Over a record that cannot be read, the ledger is unnamed. The `host`
+ * path keeps whatever ledger the record names.
  */
 export function startedGoogleDisconnect(
   prior: GoogleDisconnectIntentRead,
   path: GoogleDisconnectPath,
   connection: string | null,
   account: string | null,
+  ledger?: string | null,
 ): Omit<GoogleDisconnectIntent, "at"> {
   const kept = prior.state === "kept" ? prior.intent : null;
+  const named =
+    prior.state === "unknown"
+      ? undefined
+      : path === "host" || (kept?.purges.cli === "unfinished" && kept.ledger !== null)
+        ? kept?.ledger
+        : ledger;
   return {
     connection,
     phase: "started",
     cause: null,
     account: kept ? kept.account : prior.state === "none" ? account : null,
     purges: { ...kept?.purges, [path]: "unfinished" },
+    ...(named !== undefined ? { ledger: named } : {}),
   };
+}
+
+/**
+ * The ledger the kept disconnect's `cli` purge still waits for, when a run whose purge emptied `ledger` (resolved;
+ * null when it had none) does not cover it (#5775): the ledger the record names, or `path: null` when it names none
+ * and the run had no ledger. Null when the run covers it, or the `cli` purge is not unfinished.
+ */
+export function googleDisconnectPendingLedger(
+  intent: Omit<GoogleDisconnectIntent, "at">,
+  ledger: string | null,
+): { path: string | null } | null {
+  if (intent.purges.cli !== "unfinished" || intent.ledger === null) return null;
+  if (intent.ledger === undefined) return ledger === null ? { path: null } : null;
+  return intent.ledger === ledger ? null : { path: intent.ledger };
 }
 
 /** Keeps the owner's disconnect in `home`, at `at`. Atomic, mode 0600. Throws when it cannot. */
@@ -222,6 +275,8 @@ export function writeGoogleDisconnectIntent(
   if (!(intent.connection === null || /^[a-f0-9]{32}$/.test(intent.connection)))
     throw new Error("The connection marker is not one connect writes.");
   if (!isAccount(intent.account)) throw new Error("The account is not one plain address.");
+  if (intent.ledger !== undefined && !isLedger(intent.ledger))
+    throw new Error("The ledger is not one resolved path.");
   const purges = purgesOf(intent.purges);
   if (!purges) throw new Error("The purges name a path or a state no disconnect writes.");
   const bytes = Buffer.from(
@@ -233,6 +288,8 @@ export function writeGoogleDisconnectIntent(
       at: at.toISOString(),
       account: intent.account,
       purges,
+      // Undefined is left out: a record that does not say which ledger.
+      ledger: intent.ledger,
     })}\n`,
     "utf8",
   );
@@ -277,19 +334,62 @@ export function writeGoogleDisconnectIntent(
 
 /**
  * Records `path`'s purge complete in the kept disconnect (#5775), once that path's last store step read back empty;
- * the rest of the record stays as it is. Throws when no readable disconnect is kept, or it cannot be written: the
- * purge then stays unfinished, and a connect refuses.
+ * the rest of the record stays as it is, re-read just before the write. A `cli` purge unfinished for a ledger the run
+ * did not empty (`ledger`: the one it emptied, resolved; null when it had none) stays unfinished, and the ledger it
+ * waits for is returned ({@link googleDisconnectPendingLedger}); null once recorded complete. Throws when no readable
+ * disconnect is kept, or it cannot be written: the purge then stays unfinished, and a connect refuses.
  */
 export function completeGoogleDisconnectPurge(
   home: string,
   path: GoogleDisconnectPath,
   at: Date,
-): void {
+  ledger: string | null = null,
+): { path: string | null } | null {
   const read = readGoogleDisconnectIntent(home);
   if (read.state !== "kept") throw new Error("No readable disconnect is kept in the home.");
+  const pending = path === "cli" ? googleDisconnectPendingLedger(read.intent, ledger) : null;
+  if (pending) return pending;
   writeGoogleDisconnectIntent(
     home,
     { ...read.intent, purges: { ...read.intent.purges, [path]: "complete" } },
+    at,
+  );
+  return null;
+}
+
+/**
+ * Writes one change of `path`'s to the kept disconnect over the record as it is now, re-read just before the write,
+ * never over a copy taken before awaited work (#5775): the other path may have written meanwhile, and its purge state
+ * stays as it is. The change is the account (`account`: `own`'s, set only where the record names none) or the end of
+ * `path`'s home step (`ended`: `own`'s `phase` and `cause`, and the account where the record names none). `path`'s
+ * own purge state, and the `cli` path's ledger, come from `own` only where the record has lost them. With no
+ * readable record kept, `own` (the record `path` started, the change applied) is written whole. No lock spans the two
+ * paths: a write landing between this read and the rename is lost.
+ */
+export function reviseGoogleDisconnectIntent(
+  home: string,
+  path: GoogleDisconnectPath,
+  own: Omit<GoogleDisconnectIntent, "at">,
+  change: "account" | "ended",
+  at: Date,
+): void {
+  const read = readGoogleDisconnectIntent(home);
+  if (read.state !== "kept") return writeGoogleDisconnectIntent(home, own, at);
+  const current = read.intent;
+  const lost = current.purges[path] === undefined;
+  const ledger = lost && path === "cli" ? own.ledger : current.ledger;
+  writeGoogleDisconnectIntent(
+    home,
+    {
+      connection: current.connection,
+      phase: change === "ended" ? own.phase : current.phase,
+      cause: change === "ended" ? own.cause : current.cause,
+      account: current.account ?? own.account,
+      purges: lost
+        ? { ...current.purges, [path]: own.purges[path] ?? "unfinished" }
+        : current.purges,
+      ...(ledger !== undefined ? { ledger } : {}),
+    },
     at,
   );
 }

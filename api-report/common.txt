@@ -346,6 +346,7 @@ export "./internal/google-token" (./src/google/token/index.ts)
   googleConnectionDigest
   googleConnectionMarker
   googleConnectionProblem
+  googleDisconnectPendingLedger
   googleDisconnectUnfinished
   googleGrantDigest
   googleHomePurgeNames
@@ -361,6 +362,7 @@ export "./internal/google-token" (./src/google/token/index.ts)
   refreshGoogleAccessToken
   removeGoogleDisconnectIntent
   removeGoogleRevocation
+  reviseGoogleDisconnectIntent
   revokeGoogleGrant
   sealGoogleEnvelope
   sealGoogleToken

@@ -46,9 +46,11 @@ import {
   GOOGLE_TOKEN_ENDPOINT,
   GOOGLE_TOKEN_FILE,
   GoogleTokenError,
+  googleDisconnectUnfinished,
   readGoogleDisconnectIntent,
   removeGoogleDisconnectIntent,
   removeGoogleRevocation,
+  startedGoogleDisconnect,
   writeGoogleDisconnectIntent,
   writeGoogleRevocation,
   writeGoogleTokenFile,
@@ -2919,6 +2921,40 @@ describe("the disconnect kept in the home (#5571)", () => {
         purges: { host: "unfinished" },
       },
     });
+  });
+
+  test("google disconnect: brain google disconnect's purge, started in the same home while the server waits on the revocation, survives the server's own writes, so a connect still refuses (#5775)", async () => {
+    let home = "";
+    // brain google disconnect over the same home, meanwhile: it records its purge unfinished, and its ledger step fails.
+    const f = await fixture({
+      revoke: [
+        () => {
+          writeGoogleDisconnectIntent(
+            home,
+            startedGoogleDisconnect(readGoogleDisconnectIntent(home), "cli", null, null),
+            new Date("2026-07-12T09:05:00Z"),
+          );
+          return new Response(null, { status: 200 });
+        },
+      ],
+    });
+    home = f.home;
+    expect(
+      await f.disconnect.confirm(f.owner, { reviewed: [], keep: [] }),
+      "SHARED_HOME_HOST_COMPLETE",
+    ).toMatchObject({ ok: true, result: { status: "complete" } });
+    expect(readGoogleDisconnectIntent(home), "SHARED_HOME_CLI_PURGE_SURVIVES").toMatchObject({
+      state: "kept",
+      intent: {
+        phase: "ended",
+        account: "odysseus@example.com",
+        purges: { host: "complete", cli: "unfinished" },
+      },
+    });
+    expect(
+      googleDisconnectUnfinished(readGoogleDisconnectIntent(home)),
+      "SHARED_HOME_CONNECT_STILL_REFUSES",
+    ).toBe(true);
   });
 
   test("google disconnect: kept in the home before the cancelled calls drain, so a restart meanwhile keeps Google closed", async () => {
