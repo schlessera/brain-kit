@@ -2660,22 +2660,67 @@ test("#5976: Settings shows a domain rule the shipped list calls a public suffix
   const newer = suffixList("fixture-suffix", { extraSuffixes: { private: ["ithaca.example"] } });
   const f = await fixture({ originEnforcement: true, suffixList: newer });
   writeFileSync(f.path, domainPolicy([rule, domainRule]));
-  const read = await f.settings.list("odysseus");
-  expect(read.needsReview, "NEEDS_REVIEW_SHOWN").toEqual([
-    {
-      ruleId: "ithaca-domain",
-      reason: "domain_is_public_suffix",
-      domain: "ithaca.example",
-      savedWithListVersion: "tldts@7.5.4",
-      listVersion: "fixture-suffix",
-    },
-  ]);
-  // Nothing is stored: the policy still holds the rule as saved, and the shipped list clears it.
-  expect(read.origins).toEqual([rule, domainRule]);
+  const lines: string[] = [];
+  const stderr = spyOn(process.stderr, "write").mockImplementation(((
+    chunk: string | Uint8Array,
+  ) => {
+    lines.push(String(chunk));
+    return true;
+  }) as typeof process.stderr.write);
+  const recorded = () =>
+    f.db
+      .query("SELECT rule_id,reason,domain,saved_list_version,list_version FROM trust_rule_reviews")
+      .all();
+  const logged = () =>
+    lines
+      .map((line) => JSON.parse(line) as { severityText: string; body: string; attributes: object })
+      .filter((line) => line.body.startsWith("Trust rule"));
   const shipped = createTrustSettings({ ...f.options, suffixList: SHIPPED_SUFFIX_LIST });
   try {
+    const read = await f.settings.list("odysseus");
+    expect(read.needsReview, "NEEDS_REVIEW_SHOWN").toEqual([
+      {
+        ruleId: "ithaca-domain",
+        reason: "domain_is_public_suffix",
+        domain: "ithaca.example",
+        savedWithListVersion: "tldts@7.5.4",
+        listVersion: "fixture-suffix",
+      },
+    ]);
+    // The policy still holds the rule as saved; the cause is recorded durably, once.
+    expect(read.origins).toEqual([rule, domainRule]);
+    await f.settings.list("odysseus");
+    expect(recorded(), "CAUSE_RECORDED").toEqual([
+      {
+        rule_id: "ithaca-domain",
+        reason: "domain_is_public_suffix",
+        domain: "ithaca.example",
+        saved_list_version: "tldts@7.5.4",
+        list_version: "fixture-suffix",
+      },
+    ]);
+    expect(logged(), "CAUSE_LOGGED_ONCE").toEqual([
+      {
+        severityText: "WARN",
+        body: "Trust rule needs review: its domain is now a public suffix",
+        attributes: {
+          "trust.rule_id": "ithaca-domain",
+          "trust.reason": "domain_is_public_suffix",
+          "trust.domain": "ithaca.example",
+          "trust.saved_list_version": "tldts@7.5.4",
+          "trust.list_version": "fixture-suffix",
+        },
+      },
+    ]);
+    // The shipped list clears it by itself, and the record with it.
     expect((await shipped.list("odysseus")).needsReview, "CLEARS_BY_ITSELF").toEqual([]);
+    expect(recorded(), "RECORD_CLEARS").toEqual([]);
+    expect(logged().at(-1)).toMatchObject({
+      severityText: "INFO",
+      body: "Trust rule review cleared",
+    });
   } finally {
+    stderr.mockRestore();
     shipped.close();
   }
 });

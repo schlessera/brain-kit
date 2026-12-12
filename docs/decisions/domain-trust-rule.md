@@ -45,7 +45,12 @@ review.** It matches nothing, and Settings › Security shows it as needing
 review until the owner removes it. The state is a function of the stored
 domain and the shipped list, with no stored flag, so it clears by itself if a
 later list stops saying so. No other rule and no other chat is affected.
-Matching without the list's answer matches no domain rule.
+Matching without the list's answer matches no domain rule. The cause is
+recorded where the owner can see it: each trust refresh keeps one
+`trust_rule_reviews` row per rule that needs review and writes one structured
+log line when a cause is first seen or clears (`recordReviews`,
+`packages/ui-server/src/brain/trust-settings.ts`). Matching never reads that
+record back.
 
 Every review that creates or removes such a rule names the literal domain and
 says that it covers every name under it (`domainRuleCoverage`,

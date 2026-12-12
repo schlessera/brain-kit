@@ -270,6 +270,50 @@ export function createTrustSettings(options: {
     );
   const call = procedureCaller(options.db, writes, undefined, options.writer),
     now = options.now ?? Date.now;
+  /** Record the cause of every rule that needs review durably, with one
+   * structured log line when a cause is first seen or clears (#5976). Matching
+   * never reads it back, and a failed record never fails the refresh. */
+  const recordReviews = async (rules: readonly TrustRule[]) => {
+    const log = (severityText: string, body: string, attributes: object) => {
+      try {
+        process.stderr.write(`${JSON.stringify({ severityText, body, attributes })}\n`);
+      } catch {
+        /* Logging never changes containment. */
+      }
+    };
+    try {
+      const current = needsReview(rules),
+        key = (ruleId: string, domain: string, listVersion: string) =>
+          JSON.stringify([ruleId, domain, listVersion]);
+      const recorded = (
+        options.db
+          .query("SELECT rule_id,domain,list_version FROM trust_rule_reviews WHERE brain_id=?")
+          .all(brain) as { rule_id: string; domain: string; list_version: string }[]
+      ).map((r) => key(r.rule_id, r.domain, r.list_version));
+      const wanted = current.map((c) => key(c.ruleId, c.domain, c.listVersion));
+      // Write only when the recorded causes differ from the current ones.
+      if (recorded.length === wanted.length && wanted.every((k) => recorded.includes(k))) return;
+      const { detected, cleared } = await call("reviews", brain, JSON.stringify(current), now());
+      for (const cause of detected)
+        log("WARN", "Trust rule needs review: its domain is now a public suffix", {
+          "trust.rule_id": cause.ruleId,
+          "trust.reason": cause.reason,
+          "trust.domain": cause.domain,
+          "trust.saved_list_version": cause.savedWithListVersion,
+          "trust.list_version": cause.listVersion,
+        });
+      for (const cause of cleared)
+        log("INFO", "Trust rule review cleared", {
+          "trust.rule_id": cause.ruleId,
+          "trust.domain": cause.domain,
+          "trust.list_version": cause.listVersion,
+        });
+    } catch (error) {
+      log("ERROR", "Trust rule review record failed", {
+        "trust.error": error instanceof Error ? error.message.slice(0, 256) : "unknown",
+      });
+    }
+  };
   const authority = (principal: string, expected?: string) => {
     const value = options.authority(principal);
     if (!value || (expected !== undefined && expected !== value))
@@ -599,6 +643,7 @@ export function createTrustSettings(options: {
     );
     retained = withInstances(next, instances);
     retainedFor = value;
+    await recordReviews(rules);
     // Publish this durable revision to this reader's fences before returning.
     const current = freshProjection();
     flush();

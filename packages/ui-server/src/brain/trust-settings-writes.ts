@@ -83,6 +83,57 @@ export function setup(db: Database) {
         })
         .immediate();
     },
+    /** Record why each current rule needs review and forget a cause that
+     * cleared (#5976). Returns the causes first seen and the ones cleared. */
+    reviews(brain: string, current: string, now: number) {
+      return db
+        .transaction(() => {
+          const causes = JSON.parse(current) as {
+            ruleId: string;
+            reason: string;
+            domain: string;
+            savedWithListVersion: string;
+            listVersion: string;
+          }[];
+          const key = (c: { ruleId: string; domain: string; listVersion: string }) =>
+            JSON.stringify([c.ruleId, c.domain, c.listVersion]);
+          const keep = new Set(causes.map(key));
+          const recorded = db
+            .query("SELECT rule_id,domain,list_version FROM trust_rule_reviews WHERE brain_id=?")
+            .all(brain) as { rule_id: string; domain: string; list_version: string }[];
+          const cleared = recorded.filter(
+            (r) =>
+              !keep.has(key({ ruleId: r.rule_id, domain: r.domain, listVersion: r.list_version })),
+          );
+          for (const r of cleared)
+            db.query(
+              "DELETE FROM trust_rule_reviews WHERE brain_id=? AND rule_id=? AND domain=? AND list_version=?",
+            ).run(brain, r.rule_id, r.domain, r.list_version);
+          const detected = causes.filter(
+            (c) =>
+              db
+                .query("INSERT OR IGNORE INTO trust_rule_reviews VALUES (?,?,?,?,?,?,?)")
+                .run(
+                  brain,
+                  c.ruleId,
+                  c.reason,
+                  c.domain,
+                  c.savedWithListVersion,
+                  c.listVersion,
+                  now,
+                ).changes === 1,
+          );
+          return {
+            detected,
+            cleared: cleared.map((r) => ({
+              ruleId: r.rule_id,
+              domain: r.domain,
+              listVersion: r.list_version,
+            })),
+          };
+        })
+        .immediate();
+    },
     projection(
       brain: string,
       revision: string,

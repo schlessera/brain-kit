@@ -7161,9 +7161,11 @@ only the combined reviews compute a domain, from a reviewed input. The read
 adds `needsReview`, one entry `{ ruleId, reason: "domain_is_public_suffix",
 domain, savedWithListVersion, listVersion }` per domain rule whose stored
 domain the shipped Public Suffix List now calls a public suffix. Such a rule
-matches nothing; the entry is computed on every read, never stored, and goes
-away by itself under a list that no longer says so. Settings › Security shows
-it as needing review and removes it
+matches nothing; the entry is computed on every read and goes away by itself
+under a list that no longer says so. The host also records the cause in
+`trust_rule_reviews` and logs it once when first seen and once when it clears;
+matching never reads that record. Settings › Security shows it as needing
+review and removes it
 ([ruling](../decisions/domain-trust-rule.md)).
 `POST /api/trust-settings/prepare` accepts strict version-1 JSON with
 `expectedTrustRevision`, `expectedPolicyHash` and exactly one `change`:
