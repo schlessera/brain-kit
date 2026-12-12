@@ -92,6 +92,7 @@ Selectors are strict tagged objects:
 | `web_origin` | `scheme: http\|https`, canonical `host`, integer `port` 1–65535 (effective default 80/443 explicit) |
 | `tunnel_authority` | canonical `host`, explicit integer `port` 1–65535 |
 | `host` | canonical `host` only (additive, 0.46.0, #5980) |
+| `domain` | canonical DNS `domain` of at least two labels, and the `listVersion` of the Public Suffix List it was computed with (additive, 0.46.0, #5976) |
 | `github_repository` | `host: github.com`, lowercase `owner`, lowercase `repository`, stable `repositoryId` |
 | `github_owner` | `host: github.com`, lowercase `owner`, stable `ownerId` |
 
@@ -110,7 +111,13 @@ and never imply HTTPS identity. A `host` rule is the one exception, by its own
 [ruling](decisions/host-any-port-trust-rule.md): it matches a host-verified web
 origin over `http` or `https` and a host-verified opaque tunnel whose canonical
 host equals its own, on any port. It never matches a subdomain, a parent domain,
-a longer name ending in its host or another spelling of an IP literal. Redirects require separate proof/matching.
+a longer name ending in its host or another spelling of an IP literal. A
+`domain` rule, by [its ruling](decisions/domain-trust-rule.md), matches the
+same transports for its stored domain and every name under it on a label
+boundary, never a sibling, a longer name ending in the same characters, the
+bare suffix or an IP literal. Only the host writes one, computed from a
+reviewed input; it matches nothing while the shipped Public Suffix List calls
+its domain a public suffix. Redirects require separate proof/matching.
 GitHub owner tokens are 1–39 ASCII alphanumeric/hyphen bytes, without edge or
 repeated hyphens; repository tokens are 1–100 ASCII alphanumeric/`_.-` bytes,
 excluding `.` and `..`. Stable provider IDs are nonzero decimal strings of

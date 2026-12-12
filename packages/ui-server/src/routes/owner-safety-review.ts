@@ -4,6 +4,7 @@ import {
   combinedCommitSchema,
   combinedHostPrepareSchema,
   combinedHostStatusSchema,
+  combinedHostScopeSchema,
 } from "../governance/combined-safety-reviews.js";
 import { TrustSettingsError } from "../brain/trust-settings.js";
 import { Hono } from "hono";
@@ -81,6 +82,20 @@ export function createOwnerSafetyReviewRoutes(
         if (input.session.sessionId !== c.req.param("id") || new URL(c.req.url).search)
           return c.json({ code: "unavailable" }, 400);
         return c.json(await combined.hostStatus(c.get("principal")!, input));
+      } catch {
+        return c.json({ code: "unavailable", retryable: false }, 404);
+      }
+    });
+  // The domain a domain rule would save for one input, computed by the host (#5976).
+  if (combined)
+    app.post(`${prefix}/future/host/scope`, async (c) => {
+      try {
+        const raw = await readJsonBody(c, 16384);
+        if (raw instanceof Response) return raw;
+        const input = combinedHostScopeSchema.parse(raw);
+        if (input.session.sessionId !== c.req.param("id") || new URL(c.req.url).search)
+          return c.json({ code: "unavailable" }, 400);
+        return c.json(combined.hostScope(c.get("principal")!, input));
       } catch {
         return c.json({ code: "unavailable", retryable: false }, 404);
       }

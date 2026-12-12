@@ -1,6 +1,7 @@
 import type {
   SafetyFuturePrepared,
   SafetyHostFuturePrepared,
+  SafetyHostFutureScopeResult,
   SafetyHostReviewBody,
   SafetyReviewBody,
 } from "@schlessera/brain-ui-sdk/protocol";
@@ -19,6 +20,7 @@ export function createSafetyReviewer(
   let controller: AbortController | null = null,
     disposed = false,
     committing = false;
+  const scopeReads = new Set<AbortController>();
   const cancel = () => {
     if (!controller && !prepared && !hostPrepared) return;
     controller?.abort();
@@ -443,7 +445,7 @@ export function createSafetyReviewer(
       ruleOccurrenceId: string,
       occurrenceIds: readonly string[],
       recipientWhileRestricted: boolean,
-      scope: "exact" | "host",
+      scope: "exact" | "host" | "domain",
     ): Promise<SafetyHostFuturePrepared | null> {
       const s = root.stores.safety.getState(),
         identity = s.identity,
@@ -455,6 +457,7 @@ export function createSafetyReviewer(
         !s.capabilities?.review ||
         s.capabilities.hostFutureRules !== true ||
         (scope === "host" && s.capabilities.hostRules !== true) ||
+        (scope === "domain" && s.capabilities.domainRules !== true) ||
         (recipientWhileRestricted && s.capabilities.recipientRules !== true) ||
         !identity ||
         !("sessionId" in identity) ||
@@ -480,7 +483,7 @@ export function createSafetyReviewer(
             future: {
               incomingContent: true,
               recipientWhileRestricted,
-              ...(scope === "host" ? { scope } : {}),
+              ...(scope !== "exact" ? { scope } : {}),
             },
           },
           owned.signal,
@@ -492,8 +495,8 @@ export function createSafetyReviewer(
           result.host !== host ||
           JSON.stringify(result.occurrenceIds) !== JSON.stringify([...occurrenceIds]) ||
           result.rule.requestId !== result.requestId ||
-          // The host scope's review says what it covers; the exact address's never does.
-          (scope === "host") !== (result.review.coverage !== undefined) ||
+          // The host and domain scopes' reviews say what they cover; the exact address's never does.
+          (scope !== "exact") !== (result.review.coverage !== undefined) ||
           now.capabilities?.hostFutureRules !== true ||
           now.requestId !== s.requestId ||
           now.revision !== s.revision
@@ -584,8 +587,47 @@ export function createSafetyReviewer(
         committing = false;
       }
     },
+    /** The domain a domain rule would save for one input, as the host reports
+     * it (#5976). Null without the host's offer, or when anything changed. */
+    async readDomainScope(ruleOccurrenceId: string): Promise<SafetyHostFutureScopeResult | null> {
+      const s = root.stores.safety.getState(),
+        identity = s.identity,
+        epoch = root.authLock.epoch();
+      if (
+        disposed ||
+        s.status !== "ready" ||
+        s.capabilities?.hostFutureRules !== true ||
+        s.capabilities.domainRules !== true ||
+        !identity ||
+        !("sessionId" in identity) ||
+        root.authLock.state.getState().phase !== "active"
+      )
+        return null;
+      const owned = new AbortController();
+      scopeReads.add(owned);
+      try {
+        const result = await root.api.safetyHostFutureScope(
+          true,
+          { version: 1, session: identity, ruleOccurrenceId },
+          owned.signal,
+        );
+        if (
+          disposed ||
+          root.authLock.epoch() !== epoch ||
+          JSON.stringify(result.session) !== JSON.stringify(identity) ||
+          result.ruleOccurrenceId !== ruleOccurrenceId
+        )
+          return null;
+        return result;
+      } catch {
+        return null;
+      } finally {
+        scopeReads.delete(owned);
+      }
+    },
     dispose() {
       disposed = true;
+      for (const read of scopeReads) read.abort();
       cancel();
       offSafety();
       offChat();

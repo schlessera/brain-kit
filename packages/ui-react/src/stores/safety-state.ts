@@ -14,6 +14,8 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 type SafetyClientCapabilities = SafetyCapabilities & {
   /** `server_hello.capabilities.sessionSafetyHostRules`: host-on-any-port rules (#5980). */
   hostRules?: boolean;
+  /** `server_hello.capabilities.sessionSafetyDomainRules`: domain rules (#5976). */
+  domainRules?: boolean;
   /** `server_hello.safetyHostReview`: one host's inputs as one decision (#5979). */
   hostReview?: SafetyHostReviewOffer | null;
   /** `server_hello.capabilities.sessionSafetyHostFutureRules`: one host's "Save rule" (#5985). */

@@ -182,6 +182,7 @@ client code has a gap. Source owners are listed after the table.
 | POST | `/api/sessions/:id/safety/reviews/future/host/prepare` | S | Prepare one host's "Save rule": a reviewed rule plus its named inputs as one decision, or the rule alone | Live password-mode human owner, exact Origin and bounded JSON; selector from the host's record of a named input with verified provenance; the per-host review's refusals; no publication or verdict yet (#5985). |
 | POST | `/api/sessions/:id/safety/reviews/future/host/commit` | S | Publish the reviewed rule then commit the bound per-host decision | Same live owner/session authority; exact review ID and reviewed-bytes hash; durable publication proof precedes the decision; retries never republish (#5985). |
 | POST | `/api/sessions/:id/safety/reviews/future/host/status` | S | Read a host's retained "Save rule" completion and current rule presence | Same live owner, exact Origin and bounded JSON session/host; read-only, redacted uncommitted verdict handles, JSON null for unretained receipts (#5985). |
+| POST | `/api/sessions/:id/safety/reviews/future/host/scope` | S | Read the domain a domain rule would save for one input, or why there is none | Same live owner, exact Origin and bounded JSON session/input; the input's own record with verified provenance and the shipped Public Suffix List; read-only; only where the host enforces domain rules (#5976). |
 | GET | `/api/sessions/:id/network-grants` | S | List active standing network grants for a chat | Authenticated owner of the session's account (#3595); read-only, `Cache-Control: no-store`, reflects live taint-class suspension. |
 | DELETE | `/api/sessions/:id/network-grants/:grantId` | S | Revoke one standing network grant for a chat | Authenticated owner of the session's account (#3595); records `network_grant_revoked`, `Cache-Control: no-store`, affects later connections only. |
 | GET | `/api/sessions/:id/github/:owner/:repo/:number/:part` | I | Page one part of a GitHub object a session's GitHub tool result returned | Chat GitHub components (#3796, #3795); owner account only, display data never provider context, no compatibility guarantee. |
@@ -2844,7 +2845,9 @@ The three supported POST endpoints under
 password-mode owner, exact Origin, JSON and session-generation fences.
 `prepare` binds one finalized host-attested origin or explicit tunnel to exact
 reviewed policy bytes and the original single-verdict request; with
-`future.scope: "host"` the rule names that input's host on any port instead. `commit` requires
+`future.scope: "host"` the rule names that input's host on any port instead,
+and with `future.scope: "domain"` the domain the host computes for it from the
+shipped Public Suffix List. `commit` requires
 the request ID, review ID and reviewed-bytes hash; publication proof precedes
 any verdict. `status` is a read-only POST accepting version, session and
 occurrence ID, not a GET endpoint. It returns retained operation completion,

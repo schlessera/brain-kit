@@ -166,6 +166,11 @@ let hostRuleStatus: unknown = null as unknown;
 let hostRuleCommit: "verdict_committed" | "rule_saved" | "unknown" | "lost" = "verdict_committed";
 /** What the trust-settings removal answers. */
 let removal: "committed" | "unknown" = "committed";
+/** What `/future/host/scope` reports for the input (#5976): a domain, or why there is none. */
+let domainReply: { domain: string; reason: null } | { domain: null; reason: string } = {
+  domain: "ithaca.example",
+  reason: null,
+};
 beforeAll(registerChatPolicyDom);
 afterAll(unregisterChatPolicyDom);
 afterEach(cleanup);
@@ -179,6 +184,7 @@ beforeEach(() => {
   hostRuleStatus = null;
   hostRuleCommit = "verdict_committed";
   removal = "committed";
+  domainReply = { domain: "ithaca.example", reason: null };
   root = createBrainUiRoot({
     storage: null,
     request: async (url, init) => {
@@ -210,6 +216,14 @@ beforeEach(() => {
         return Response.json(
           typeof hostRuleStatus === "function" ? hostRuleStatus(body.host) : hostRuleStatus,
         );
+      if (path.endsWith("/safety/reviews/future/host/scope"))
+        return Response.json({
+          version: 1,
+          session,
+          ruleOccurrenceId: body.ruleOccurrenceId,
+          listVersion: "tldts@7.5.4",
+          ...domainReply,
+        });
       if (path.endsWith("/safety/reviews/future/host/prepare")) {
         lastRulePrepare = body;
         return Response.json({
@@ -227,7 +241,7 @@ beforeEach(() => {
             expiresAt: at + 600_000,
             repositoryIdentity: null,
             includesFutureRepositories: false,
-            ...(body.future.scope === "host"
+            ...(body.future.scope === "host" || body.future.scope === "domain"
               ? { coverage: "web origins over http and https and opaque tunnels, any port" }
               : {}),
           },
@@ -361,6 +375,7 @@ function evidence(
     recipientRules?: boolean;
     hostReview?: boolean;
     hostRules?: boolean;
+    domainRules?: boolean;
     hostFutureRules?: boolean;
     readOnlyReason?: "owner_required" | "review_unavailable" | null;
     revision?: string;
@@ -393,6 +408,7 @@ function evidence(
         recipientRules: patch.recipientRules ?? false,
         hostReview: patch.hostReview ? { version: 1, maxInputs: 100 } : null,
         hostRules: patch.hostRules ?? false,
+        domainRules: patch.domainRules ?? false,
         hostFutureRules: patch.hostFutureRules ?? false,
         readOnlyReason: patch.readOnlyReason ?? null,
       },
@@ -2130,6 +2146,84 @@ test("a scope the host does not advertise cannot be selected or sent", async () 
     rulePrepares().map((b) => b.future.scope),
     "NEVER_SENDS_AN_UNADVERTISED_SCOPE",
   ).toEqual(rulePrepares().map(() => undefined));
+});
+
+// #5976: the domain scope, as the host reports it for the input.
+const scopeReads = () => requests.filter((r) => r.path.endsWith("/future/host/scope"));
+test("the domain option is the literal domain the host reports, tagged Broad; choosing it sends the scope, names the domain in words, warns and names it on Save", async () => {
+  harborRules({ domainRules: true });
+  // A domain no client could derive from the host's name: only the host's report can label it.
+  domainReply = { domain: "pharos.example", reason: null };
+  const p = mount();
+  await openRule(p);
+  await flush();
+  expect(
+    scopeReads().map((r) => r.body),
+    "ASKS_THE_HOST_FOR_THIS_INPUT",
+  ).toEqual([{ version: 1, session, ruleOccurrenceId: "har_new" }]);
+  const domain = scopeOption(p, "domain");
+  expect(domain.getAttribute("aria-disabled"), "DOMAIN_OFFERED").toBeNull();
+  expect(domain.textContent, "LABEL_IS_THE_HOSTS_DOMAIN").toContain("pharos.example");
+  expect(domain.textContent).toContain("Broad");
+  expect(p.view.container.textContent, "CLIENT_COMPUTES_NO_DOMAIN").not.toContain(
+    "*.ithaca.example",
+  );
+  act(() => {
+    fireEvent.click(domain);
+  });
+  await flush();
+  await flush();
+  expect(rulePrepares().at(-1)!.future, "SENDS_THE_DOMAIN_SCOPE").toEqual({
+    incomingContent: true,
+    recipientWhileRestricted: false,
+    scope: "domain",
+  });
+  expect(will(p)[1], "DOMAIN_SCOPE_IN_WORDS").toBe(
+    "will: Trust pharos.example and every host under it in every future chat: web addresses over http and https, and opaque tunnels, on any port",
+  );
+  expect(p.q("[data-policy-rule-warning]")!.textContent, "GOLD_WARNING").toContain(
+    "Covers pharos.example and every host under it",
+  );
+  expect(save(p).textContent, "SAVE_NAMES_THE_DOMAIN").toBe("Save rule for pharos.example");
+});
+for (const [reason, words] of [
+  ["ip_literal", "an IP address has no domain"],
+  ["single_label", "a single-label name has no domain"],
+  ["public_suffix", "this name is a public suffix"],
+] as const)
+  test(`the domain option is drawn disabled with the host's reason: ${reason}`, async () => {
+    harborRules({ domainRules: true });
+    domainReply = { domain: null, reason };
+    const p = mount();
+    await openRule(p);
+    await flush();
+    const domain = scopeOption(p, "domain");
+    expect(domain.getAttribute("aria-disabled"), "NO_DOMAIN_DISABLED").toBe("true");
+    expect(domain.textContent, "NO_DOMAIN_SAYS_WHY").toContain(words);
+    act(() => {
+      fireEvent.click(domain);
+    });
+    await flush();
+    expect(rulePrepares().map((b) => b.future.scope)).not.toContain("domain");
+  });
+test("a client talking to a host without the domain scope draws it disabled, never asks for it and never sends it", async () => {
+  harborRules({ domainRules: false });
+  const p = mount();
+  await openRule(p);
+  await flush();
+  expect(scopeOption(p, "domain").getAttribute("aria-disabled"), "DOMAIN_NEEDS_THE_HOST").toBe(
+    "true",
+  );
+  expect(scopeOption(p, "domain").textContent).toContain("needs host support");
+  act(() => {
+    fireEvent.click(scopeOption(p, "domain"));
+  });
+  await flush();
+  expect(scopeReads(), "NO_SCOPE_READ").toEqual([]);
+  expect(
+    rulePrepares().map((b) => b.future.scope),
+    "NEVER_SENDS_DOMAIN",
+  ).not.toContain("domain");
 });
 
 test("saving from a host with inputs to accept ends with the rule's receipt and those inputs accepted, announced once", async () => {

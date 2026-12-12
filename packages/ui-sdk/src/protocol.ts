@@ -16,6 +16,8 @@ export type {
   SafetyHostFuturePrepared,
   SafetyHostFutureResult,
   SafetyHostFutureStatus,
+  SafetyHostFutureScope,
+  SafetyHostFutureScopeResult,
   SafetySessionKey,
   SafetyTarget,
   SafetyIdentity,

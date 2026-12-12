@@ -1037,6 +1037,14 @@ signatures (every public export and the types it is made of)
         incomingContent: boolean;
         recipientWhileRestricted: boolean;
     }
+  TrustRuleNeedsReview (packages/ui-react/src/lib/trust-settings.ts)
+    interface TrustRuleNeedsReview {
+        ruleId: string;
+        reason: "domain_is_public_suffix";
+        domain: string;
+        savedWithListVersion: string;
+        listVersion: string;
+    }
   TrustSelector (packages/ui-react/src/lib/trust-settings.ts)
     export type TrustSelector = {
         kind: "web_origin";
@@ -1050,6 +1058,10 @@ signatures (every public export and the types it is made of)
     } | {
         kind: "host";
         host: string;
+    } | {
+        kind: "domain";
+        domain: string;
+        listVersion: string;
     } | {
         kind: "github_repository";
         host: "github.com";
@@ -1066,6 +1078,7 @@ signatures (every public export and the types it is made of)
     export interface TrustSettingsRead extends TrustPolicy {
         origins: TrustRule[];
         repositories: TrustRule[];
+        needsReview?: TrustRuleNeedsReview[];
         capabilities: TrustCapabilities;
         mutationAllowed?: boolean;
         instances?: Record<string, string>;
@@ -2233,6 +2246,29 @@ signatures (every public export and the types it is made of)
                 stage: "committed" | "file_published" | "partial" | "prepared" | "refused" | "unknown";
                 version: 1;
             };
+            session: {
+                historyGeneration: string;
+                historyOwnerId: string;
+                sessionId: string;
+            };
+            version: 1;
+        }>;
+        safetyHostFutureScope: (offered: boolean, body: SafetyHostFutureScope, signal: AbortSignal) => Promise<{
+            domain: null;
+            listVersion: string;
+            reason: "ip_literal" | "public_suffix" | "single_label";
+            ruleOccurrenceId: string;
+            session: {
+                historyGeneration: string;
+                historyOwnerId: string;
+                sessionId: string;
+            };
+            version: 1;
+        } | {
+            domain: string;
+            listVersion: string;
+            reason: null;
+            ruleOccurrenceId: string;
             session: {
                 historyGeneration: string;
                 historyOwnerId: string;
@@ -4019,6 +4055,29 @@ signatures (every public export and the types it is made of)
                 stage: "committed" | "file_published" | "partial" | "prepared" | "refused" | "unknown";
                 version: 1;
             };
+            session: {
+                historyGeneration: string;
+                historyOwnerId: string;
+                sessionId: string;
+            };
+            version: 1;
+        }>;
+        safetyHostFutureScope: (offered: boolean, body: import("@schlessera/brain-ui-sdk").SafetyHostFutureScope, signal: AbortSignal) => Promise<{
+            domain: null;
+            listVersion: string;
+            reason: "ip_literal" | "public_suffix" | "single_label";
+            ruleOccurrenceId: string;
+            session: {
+                historyGeneration: string;
+                historyOwnerId: string;
+                sessionId: string;
+            };
+            version: 1;
+        } | {
+            domain: string;
+            listVersion: string;
+            reason: null;
+            ruleOccurrenceId: string;
             session: {
                 historyGeneration: string;
                 historyOwnerId: string;

@@ -1,6 +1,7 @@
 import type {
   SafetyHostFuturePrepared,
   SafetyHostFutureResult,
+  SafetyHostFutureScopeResult,
 } from "@schlessera/brain-ui-sdk/protocol";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useStore } from "zustand";
@@ -196,6 +197,14 @@ export function useHostRules(
 /** What the host scope covers, in words: both transports, plain http included. */
 const HOST_SCOPE_WORDS = "web addresses over http and https, and opaque tunnels, on any port";
 
+/** Why the domain scope cannot be chosen, in words. */
+const NO_DOMAIN: Record<SafetyHostFutureScopeResult["reason"] & string, string> = {
+  ip_literal: "an IP address has no domain",
+  single_label: "a single-label name has no domain",
+  public_suffix: "this name is a public suffix",
+};
+type RuleScope = "domain" | "host" | "exact";
+
 /**
  * The rule screen for one host: the scopes the host advertises, the two
  * switches, the "This will" lines of the prepared operation, and Save. What
@@ -226,11 +235,17 @@ export function RuleScreen(p: {
   const root = useBrainUiRoot(),
     state = useStore(root.stores.safety);
   const hostRules = state.capabilities?.hostRules === true,
+    domainRules = state.capabilities?.domainRules === true,
     recipientRules = state.capabilities?.recipientRules === true;
-  const [scope, setScope] = useState<"host" | "exact">(hostRules ? "host" : "exact");
+  const [scope, setScope] = useState<RuleScope>(hostRules ? "host" : "exact");
+  // The domain is the host's: computed from the input's record, never here (#5976).
+  const [domainScope, setDomainScope] = useState<SafetyHostFutureScopeResult | null | "checking">(
+    "checking",
+  );
   // Sending while restricted is off each time the screen opens.
   const [send, setSend] = useState(false);
   const [prepared, setPrepared] = useState<SafetyHostFuturePrepared | null>(null);
+  const [preparedFor, setPreparedFor] = useState<RuleScope | null>(null);
   const reviewer = useRef<ReturnType<typeof createSafetyReviewer> | null>(null);
   const key = `rule:${p.host}`;
   const { report, scope: reportScope } = p;
@@ -251,6 +266,17 @@ export function RuleScreen(p: {
       if (!busy) r.dispose();
     };
   }, [root, report, reportScope, key]);
+  useEffect(() => {
+    if (!domainRules) return;
+    let current = true;
+    setDomainScope("checking");
+    void reviewer.current?.readDomainScope(p.ruleOccurrenceId).then((value) => {
+      if (current) setDomainScope(value);
+    });
+    return () => {
+      current = false;
+    };
+  }, [domainRules, p.ruleOccurrenceId]);
   // Saved once: the reviewed bytes are never sent again from this screen.
   const [committed, setCommitted] = useState(false);
   const settled = p.outcome && p.outcome.stage !== "pending" && p.outcome.stage !== "review";
@@ -265,6 +291,7 @@ export function RuleScreen(p: {
     if (committed || state.status !== "ready") return;
     let current = true;
     setPrepared(null);
+    setPreparedFor(null);
     const run = preparing.current.then(async () => {
       if (!current) return;
       const value = await reviewer.current?.prepareHostRule(
@@ -274,7 +301,10 @@ export function RuleScreen(p: {
         send,
         scope,
       );
-      if (current) setPrepared(value ?? null);
+      if (current) {
+        setPrepared(value ?? null);
+        setPreparedFor(value ? scope : null);
+      }
     });
     preparing.current = run.catch(() => {});
     return () => {
@@ -283,19 +313,27 @@ export function RuleScreen(p: {
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- prepared again only for a new scope, switch, input set or evidence revision.
   }, [scope, send, acceptKey, state.revision, state.status, retry]);
 
-  const preparedScope = prepared
-    ? prepared.review.coverage !== undefined
-      ? "host"
-      : "exact"
-    : null;
+  const preparedScope = prepared ? preparedFor : null;
   const ready = !!prepared && preparedScope === scope && !committed;
+  const domain =
+    domainRules && domainScope !== "checking" && domainScope?.domain ? domainScope.domain : null;
   const scopes: PolicyScopeOption[] = [
     {
       value: "domain",
-      label: `*.${p.host.split(".").slice(1).join(".") || p.host}`,
-      sublabel: "every host under this domain",
-      tag: "not-yet",
-      disabled: "needs host support",
+      label: domain ?? "Domain",
+      sublabel: domain ? "this domain and every host under it" : "",
+      tag: domainRules ? "broad" : "not-yet",
+      ...(domain
+        ? {}
+        : {
+            disabled: !domainRules
+              ? "needs host support"
+              : domainScope === "checking"
+                ? "checking with the host…"
+                : domainScope?.reason
+                  ? NO_DOMAIN[domainScope.reason]
+                  : "the host could not say",
+          }),
     },
     {
       value: "host",
@@ -339,9 +377,11 @@ export function RuleScreen(p: {
         {
           will: true,
           text:
-            preparedScope === "host"
-              ? `Trust ${p.host} in every future chat: ${HOST_SCOPE_WORDS}`
-              : `Trust ${p.exact} in every future chat: this exact address only`,
+            preparedScope === "domain" && domain
+              ? `Trust ${domain} and every host under it in every future chat: ${HOST_SCOPE_WORDS}`
+              : preparedScope === "host"
+                ? `Trust ${p.host} in every future chat: ${HOST_SCOPE_WORDS}`
+                : `Trust ${p.exact} in every future chat: this exact address only`,
         },
         ...(send ? [{ will: true, text: "Let restricted chats send data to it" }] : []),
         ...(p.blocked
@@ -365,7 +405,8 @@ export function RuleScreen(p: {
           : []),
       ]
     : [{ will: true, text: "Preparing what this rule will do…" }];
-  const scopeLabel = scope === "host" ? p.host : p.exact;
+  const broad = scope === "domain" && domain !== null;
+  const scopeLabel = broad ? domain : scope === "host" ? p.host : p.exact;
   const saving = p.outcome?.stage === "pending" && committed;
   const failed = !committed && !prepared && p.outcome?.stage === "refused";
   return (
@@ -375,12 +416,19 @@ export function RuleScreen(p: {
         scopes={scopes}
         value={scope}
         onScope={(value) => {
-          if (value === "host" || value === "exact") setScope(value);
+          if (value === "host" || value === "exact" || (value === "domain" && domain))
+            setScope(value);
         }}
         switches={switches}
         effects={failed ? [{ will: false, text: p.outcome!.message }] : effects}
         warning={
-          send ? `Restricted chats can send data to ${scopeLabel} without asking.` : undefined
+          broad
+            ? `Covers ${domain} and every host under it${
+                send ? ", and restricted chats can send data to them without asking." : "."
+              }`
+            : send
+              ? `Restricted chats can send data to ${scopeLabel} without asking.`
+              : undefined
         }
         notConfirmed={
           settled && p.outcome!.stage !== "committed" && committed ? p.outcome!.message : undefined
@@ -392,7 +440,7 @@ export function RuleScreen(p: {
               ? "Prepare again"
               : !ready
                 ? "Preparing…"
-                : send
+                : send || broad
                   ? `Save rule for ${scopeLabel}`
                   : "Save rule",
           disabled: (!ready && !failed) || saving,

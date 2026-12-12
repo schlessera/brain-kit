@@ -78,6 +78,10 @@ export class OwnerSafetyReviews {
   hostRules(principal: Principal): boolean {
     return this.futureRules(principal) && !!this.trust?.hostRulesAvailable();
   }
+  /** The domain scope, offered beside the host scope (#5976). */
+  domainRules(principal: Principal): boolean {
+    return this.futureRules(principal) && !!this.trust?.domainRulesAvailable();
+  }
   capabilities(principal: Principal): SafetyCapabilities {
     const review = this.authorized(principal);
     return {

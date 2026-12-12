@@ -9,12 +9,15 @@ import {
   safetyFutureStatusSchema,
   safetyHostFuturePrepareSchema,
   safetyHostFutureStatusSchema,
+  safetyHostFutureScopeSchema,
 } from "@schlessera/brain-ui-sdk/schemas";
+import { canonicalTrustHost } from "@schlessera/brain-common/internal/governance-policy";
 import type { SafetyHostReviewBody } from "@schlessera/brain-ui-sdk/protocol";
 import type { Principal } from "../db/principals.js";
 import { TrustSettingsError, type TrustSettings, type Receipt } from "../brain/trust-settings.js";
 import { OwnerSafetyReviews } from "./owner-safety-reviews.js";
 import { eligible, hostEligible, hostRuleSource } from "./safety-reviews.js";
+import { trustDomainOf, type SuffixList } from "../brain/public-suffix.js";
 type Binding = NonNullable<ReturnType<TrustSettings["safetyReview"]>>;
 type IndividualBinding = Extract<Binding, { body: { occurrenceId: string } }>;
 type HostBinding = Exclude<Binding, IndividualBinding>;
@@ -24,9 +27,9 @@ export const combinedPrepareSchema = safetyFuturePrepareSchema;
 export const combinedCommitSchema = safetyFutureCommitSchema;
 export const combinedHostPrepareSchema = safetyHostFuturePrepareSchema;
 export const combinedHostStatusSchema = safetyHostFutureStatusSchema;
-/** Only transport-attested inputs give a selector; never a request field. The
- * owner picks the scope (#5980); the host still comes from the input's record. */
-function selectorOf(db: Database, occurrenceId: string, scope: "exact" | "host") {
+export const combinedHostScopeSchema = safetyHostFutureScopeSchema;
+/** The verified transport address of an input's own record; never a request field. */
+function addressOf(db: Database, occurrenceId: string) {
   const row = db
     .query("SELECT payload,detector FROM safety_records WHERE id=? AND kind='occurrence'")
     .get(occurrenceId) as { payload: string; detector: string } | null;
@@ -47,6 +50,35 @@ function selectorOf(db: Database, occurrenceId: string, scope: "exact" | "host")
     address.host.includes(":") && !address.host.startsWith("[")
       ? `[${address.host}]`
       : address.host;
+  return { provenance, host };
+}
+/** The domain a domain rule would save for this input: computed from its own
+ * record and the shipped list, pinned with the list's version (#5976). */
+function domainOf(db: Database, occurrenceId: string, list: SuffixList) {
+  const { host } = addressOf(db, occurrenceId);
+  let canonical: string;
+  try {
+    canonical = canonicalTrustHost(host);
+  } catch {
+    throw new TrustSettingsError("provenance_unavailable");
+  }
+  return trustDomainOf(canonical, list);
+}
+/** Only transport-attested inputs give a selector; never a request field. The
+ * owner picks the scope (#5980, #5976); the host or domain still comes from the
+ * input's record. */
+function selectorOf(
+  db: Database,
+  occurrenceId: string,
+  scope: "exact" | "host" | "domain",
+  list: SuffixList,
+) {
+  const { provenance, host } = addressOf(db, occurrenceId);
+  if (scope === "domain") {
+    const found = domainOf(db, occurrenceId, list);
+    if (found.domain === null) throw new TrustSettingsError(`no_domain_${found.reason}`);
+    return { kind: "domain", domain: found.domain, listVersion: found.listVersion };
+  }
   return scope === "host"
     ? { kind: "host", host }
     : provenance.kind === "web_origin"
@@ -59,6 +91,10 @@ export class CombinedSafetyReviews {
     private readonly reviews: OwnerSafetyReviews,
     private readonly settings: TrustSettings,
   ) {}
+  /** The list a domain rule is computed from: the one the Settings host ships. */
+  private get list(): SuffixList {
+    return this.settings.suffixList;
+  }
   private check(principal: Principal, body: z.infer<typeof safetyReviewBodySchema>) {
     const projection = this.reviews.delivery(principal, body);
     const reason = eligible(this.db, body, { principalId: principal.id, channel: "owner_history" });
@@ -74,42 +110,18 @@ export class CombinedSafetyReviews {
   async prepare(principal: Principal, raw: unknown, signal?: AbortSignal) {
     const { future, ...body } = combinedPrepareSchema.parse(raw);
     this.check(principal, body);
-    const row = this.db
-      .query("SELECT payload,detector FROM safety_records WHERE id=? AND kind='occurrence'")
-      .get(body.occurrenceId) as { payload: string; detector: string } | null;
-    const payload = row ? JSON.parse(row.payload) : null,
-      provenance = payload?.occurrence?.provenance ?? payload?.provenance;
     // Only transport-attested inputs qualify. Browser targets and display URLs
-    // never establish provenance, nor does a mutable repository name.
-    if (
-      row?.detector !== "proxy_input" ||
-      !provenance ||
-      !(
-        (provenance.kind === "web_origin" && provenance.verifiedBy === "host_transport") ||
-        (provenance.kind === "tunnel_authority" && provenance.verifiedBy === "host_proxy")
-      )
-    )
-      throw new TrustSettingsError("provenance_unavailable");
-    // The owner picks the scope; the host still comes from the input's own record.
+    // never establish provenance, nor does a mutable repository name. The owner
+    // picks the scope; the host or domain still comes from the input's own record.
     const { scope = "exact", ...permissions } = future;
-    // Transport records a bare IPv6 literal; selectors bracket it (as `originProvenance`).
-    const address = provenance.kind === "web_origin" ? provenance.origin : provenance.authority;
-    const host =
-      address.host.includes(":") && !address.host.startsWith("[")
-        ? `[${address.host}]`
-        : address.host;
-    const selector =
-      scope === "host"
-        ? { kind: "host", host }
-        : provenance.kind === "web_origin"
-          ? { kind: "web_origin", ...provenance.origin, host }
-          : { kind: "tunnel_authority", ...provenance.authority, host };
+    const selector = selectorOf(this.db, body.occurrenceId, scope, this.list);
     if (!this.settings.preparationAvailable()) throw new TrustSettingsError("unavailable", 503);
     const policy = await this.settings.list(principal.id);
     this.check(principal, body);
     if (
       !policy.capabilities.originRules ||
       (scope === "host" && !policy.capabilities.hostRules) ||
+      (scope === "domain" && !policy.capabilities.domainRules) ||
       (future.recipientWhileRestricted && !policy.capabilities.recipientRules)
     )
       throw new TrustSettingsError("enforcement_unavailable");
@@ -262,13 +274,14 @@ export class CombinedSafetyReviews {
     const { future, ruleOccurrenceId, ...body } = combinedHostPrepareSchema.parse(raw);
     this.hostCheck(principal, body, ruleOccurrenceId);
     const { scope = "exact", ...permissions } = future;
-    const selector = selectorOf(this.db, ruleOccurrenceId, scope);
+    const selector = selectorOf(this.db, ruleOccurrenceId, scope, this.list);
     if (!this.settings.preparationAvailable()) throw new TrustSettingsError("unavailable", 503);
     const policy = await this.settings.list(principal.id);
     this.hostCheck(principal, body, ruleOccurrenceId);
     if (
       !policy.capabilities.originRules ||
       (scope === "host" && !policy.capabilities.hostRules) ||
+      (scope === "domain" && !policy.capabilities.domainRules) ||
       (future.recipientWhileRestricted && !policy.capabilities.recipientRules)
     )
       throw new TrustSettingsError("enforcement_unavailable");
@@ -356,6 +369,23 @@ export class CombinedSafetyReviews {
       rule,
       verdict: verdict && !committed ? { ...verdict, requestId: null, operationId: null } : verdict,
       currentProjection,
+    };
+  }
+  /** The domain a domain rule would save for one input, or why there is none
+   * (#5976). Read only: the same owner and session fences as a host's rule. */
+  hostScope(principal: Principal, raw: unknown) {
+    const input = safetyHostFutureScopeSchema.parse(raw);
+    this.reviews.delivery(principal, input);
+    if (!this.settings.domainRulesAvailable()) throw new TrustSettingsError("unavailable", 503);
+    const actor = { principalId: principal.id, channel: "owner_history" as const };
+    if (hostRuleSource(this.db, input.session, input.ruleOccurrenceId, actor) === null)
+      throw new TrustSettingsError("provenance_unavailable");
+    const found = domainOf(this.db, input.ruleOccurrenceId, this.list);
+    return {
+      version: 1 as const,
+      session: input.session,
+      ruleOccurrenceId: input.ruleOccurrenceId,
+      ...found,
     };
   }
   async hostStatus(principal: Principal, raw: unknown) {

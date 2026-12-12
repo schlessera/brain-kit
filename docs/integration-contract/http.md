@@ -2113,7 +2113,13 @@ and subdomain cannot borrow another selector's permission. Since 0.46.0
 capabilities: it matches a verified web origin over either scheme and a
 verified opaque tunnel whose canonical host equals its own, on any port, and
 never a subdomain, parent domain or longer name
-([ruling](../decisions/host-any-port-trust-rule.md)).
+([ruling](../decisions/host-any-port-trust-rule.md)). Since 0.46.0 (additive,
+#5976) a `domain` rule is enforced on the same admission over the same
+transports for its stored domain and every name under it on a label boundary,
+and never a sibling, a longer name ending in the same characters, the bare
+suffix or an IP literal. Admission reads the stored domain only; while the
+Public Suffix List the host ships calls that domain a public suffix, the rule
+matches nothing ([ruling](../decisions/domain-trust-rule.md)).
 
 Standing recipient permission bypasses only the taint-network card. Source-only
 trust grants no recipient permission after unrelated input restricts a chat.

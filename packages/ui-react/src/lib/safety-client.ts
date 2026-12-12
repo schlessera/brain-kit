@@ -90,6 +90,8 @@ export function createSafetyClient(
           msg.safetyCapabilities?.review === true;
         // A host without the offer never receives the host scope from this client.
         const hostRules = future && msg.capabilities?.sessionSafetyHostRules === true;
+        // Nor the domain scope (#5976).
+        const domainRules = future && msg.capabilities?.sessionSafetyDomainRules === true;
         // A client without the offer reviews one input at a time (#5979).
         const hostReview =
           msg.safetyCapabilities?.review === true ? (msg.safetyHostReview ?? null) : null;
@@ -99,6 +101,7 @@ export function createSafetyClient(
               originRules: future,
               recipientRules: future,
               hostRules,
+              domainRules,
               hostReview,
               // One host's "Save rule" binds the per-host decision: never without its offer (#5985).
               hostFutureRules:

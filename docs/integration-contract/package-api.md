@@ -7152,6 +7152,19 @@ commit reports `enforcement: "enforced"` for the selector only where origin
 admission enforces it, and otherwise the existing `partial` stage with
 `policy_saved_runtime_enforcement_unavailable`. Settings › Security names the
 scope in words and lists, edits and removes such rules; it does not create one.
+Since 0.46.0 (additive, #5976) the capabilities also carry `domainRules`, true
+where origin admission enforces a domain rule
+(`{ kind: "domain", domain, listVersion }`). Such a rule lists under `origins`,
+and its reviews add `review.coverage` naming the literal domain and every name
+under it. The plain prepare refuses to create one (`domain_requires_input`):
+only the combined reviews compute a domain, from a reviewed input. The read
+adds `needsReview`, one entry `{ ruleId, reason: "domain_is_public_suffix",
+domain, savedWithListVersion, listVersion }` per domain rule whose stored
+domain the shipped Public Suffix List now calls a public suffix. Such a rule
+matches nothing; the entry is computed on every read, never stored, and goes
+away by itself under a list that no longer says so. Settings › Security shows
+it as needing review and removes it
+([ruling](../decisions/domain-trust-rule.md)).
 `POST /api/trust-settings/prepare` accepts strict version-1 JSON with
 `expectedTrustRevision`, `expectedPolicyHash` and exactly one `change`:
 `{action:create|edit,rule}` or `{action:remove,ruleId}`. The host issues the

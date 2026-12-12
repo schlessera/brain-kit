@@ -778,6 +778,23 @@ export function TrustSettingsSection({ active }: { active: boolean }) {
                         opaque tunnels. Subdomains and parent domains are not included.
                       </p>
                     )}
+                    {rule.selector.kind === "domain" && (
+                      <p className="text-xs">
+                        Covers {rule.selector.domain} and every name under it on every port: web
+                        addresses over https and plain http, and opaque tunnels. Saved with the
+                        Public Suffix List {rule.selector.listVersion}.
+                      </p>
+                    )}
+                    {read.needsReview
+                      ?.filter((entry) => entry.ruleId === rule.id)
+                      .map((entry) => (
+                        <div key={entry.ruleId} data-trust-needs-review="">
+                          <Callout
+                            tone="gold"
+                            text={`Needs review: the Public Suffix List this host ships (${entry.listVersion}) now lists ${entry.domain} as a public suffix, shared by names with different owners. This rule matches nothing until you remove it.`}
+                          />
+                        </div>
+                      ))}
                     <div className="flex flex-wrap gap-4">
                       <Button
                         label="Edit"

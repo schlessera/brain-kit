@@ -6,6 +6,7 @@ import {
   type TrustRule,
 } from "@schlessera/brain-common/internal/governance-policy";
 import type { LiveTrustRevision } from "../governance/effective-safety.js";
+import { isPublicSuffix, SHIPPED_SUFFIX_LIST, type SuffixList } from "./public-suffix.js";
 
 export interface OriginTrust extends LiveTrustRevision {
   refresh?(signal?: AbortSignal): Promise<unknown>;
@@ -49,12 +50,14 @@ function originProvenance(destination: OriginDestination): TrustProvenance | nul
     };
   return null;
 }
-/** All admission evidence, including an unmatched verdict, uses this same snapshot. */
+/** All admission evidence, including an unmatched verdict, uses this same snapshot.
+ * A domain rule is re-checked against the list the host ships (#5976). */
 export function originTrustMatchSnapshot(
   p: ReturnType<OriginTrust["read"]> | undefined,
   destination: OriginDestination,
   capability: TrustMatch["capability"],
   collectionRevision: string,
+  list: SuffixList = SHIPPED_SUFFIX_LIST,
 ): TrustMatch | null {
   if (!p) return null;
   const provenance = originProvenance(destination);
@@ -75,5 +78,6 @@ export function originTrustMatchSnapshot(
         : value.kind === "tunnel_authority"
           ? { kind: "host_proxy" }
           : { kind: "unknown" },
+    isPublicSuffix(list),
   );
 }

@@ -17,12 +17,14 @@ import { classifySessionRecoveryResponse } from "@schlessera/brain-ui-sdk/schema
 import {
   safetyHostFuturePreparedSchema,
   safetyHostFutureResultSchema,
+  safetyHostFutureScopeResultSchema,
   safetyHostReviewResponseSchema,
   safetyReviewResponseSchema,
 } from "@schlessera/brain-ui-sdk/schemas";
 import type {
   SafetyHostFuturePrepare,
   SafetyHostFutureStatus,
+  SafetyHostFutureScope,
   SafetyHostReviewBody,
   SafetyHostReviewOffer,
   SafetyReviewBody,
@@ -550,6 +552,21 @@ export function createBrainApi(
         await hostFuture(
           offered,
           `/sessions/${encodeURIComponent(sessionId)}/safety/reviews/future/host/commit`,
+          body,
+          signal,
+        ),
+      ),
+    /** The domain a domain rule would save for one input (#5976); sent only
+     * to a host that advertised `sessionSafetyDomainRules`. */
+    safetyHostFutureScope: async (
+      offered: boolean,
+      body: SafetyHostFutureScope,
+      signal: AbortSignal,
+    ) =>
+      safetyHostFutureScopeResultSchema.parse(
+        await hostFuture(
+          offered,
+          `/sessions/${encodeURIComponent(body.session.sessionId)}/safety/reviews/future/host/scope`,
           body,
           signal,
         ),

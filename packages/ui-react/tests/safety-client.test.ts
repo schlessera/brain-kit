@@ -838,3 +838,27 @@ test("#5987: one host's Save rule is offered only with the future-rule offer, th
         }
       }
 });
+
+test("#5976: the domain scope is offered only with its own hello flag beside the future-rule offer", () => {
+  for (const future of [false, true])
+    for (const domain of [undefined, false, true]) {
+      const f = supportedClient("ithaca");
+      try {
+        f.client.frame({
+          ...hello,
+          capabilities: {
+            sessionSafetyHistory: true,
+            sessionSafetyFutureRules: future,
+            sessionSafetyHostRules: true,
+            ...(domain === undefined ? {} : { sessionSafetyDomainRules: domain }),
+          },
+          safetyCapabilities: { ...SAFETY_READ_CAPABILITIES, review: true },
+        });
+        expect(f.safety.getState().capabilities?.domainRules, "DOMAIN_SCOPE_NEEDS_ITS_OFFER").toBe(
+          future && domain === true,
+        );
+      } finally {
+        f.client.dispose();
+      }
+    }
+});

@@ -5,6 +5,7 @@ export type TrustSelector =
   | { kind: "web_origin"; scheme: "http" | "https"; host: string; port: number }
   | { kind: "tunnel_authority"; host: string; port: number }
   | { kind: "host"; host: string }
+  | { kind: "domain"; domain: string; listVersion: string }
   | {
       kind: "github_repository";
       host: "github.com";
@@ -33,9 +34,20 @@ export interface TrustCapabilities {
   repositoryIdentity: boolean;
   readOnlyReason: string | null;
 }
+/** A domain rule the shipped Public Suffix List now calls a public suffix: it
+ * matches nothing until the owner removes it (#5976). */
+interface TrustRuleNeedsReview {
+  ruleId: string;
+  reason: "domain_is_public_suffix";
+  domain: string;
+  savedWithListVersion: string;
+  listVersion: string;
+}
 export interface TrustSettingsRead extends TrustPolicy {
   origins: TrustRule[];
   repositories: TrustRule[];
+  /** Absent from a host without domain rules. */
+  needsReview?: TrustRuleNeedsReview[];
   capabilities: TrustCapabilities;
   mutationAllowed?: boolean;
   instances?: Record<string, string>;
@@ -61,7 +73,7 @@ export interface TrustOperation {
     expiresAt: number;
     expired?: boolean;
     includesFutureRepositories: boolean;
-    /** A host-on-any-port rule's coverage in the host's words (#5980). */
+    /** A host-on-any-port or domain rule's coverage in the host's words (#5980, #5976). */
     coverage?: string;
   };
   policy: TrustPolicy;
@@ -75,6 +87,8 @@ export function trustTarget(selector: TrustSelector): string {
       return `${selector.host}:${selector.port} · opaque tunnel`;
     case "host":
       return `${selector.host} · any port · https, plain http and opaque tunnels`;
+    case "domain":
+      return `${selector.domain} and every name under it · any port · https, plain http and opaque tunnels`;
     case "github_repository":
       return `github.com/${selector.owner}/${selector.repository} · repository ID ${selector.repositoryId}`;
     case "github_owner":
@@ -151,6 +165,7 @@ export function parseTrustSettingsRead(raw: unknown): TrustSettingsRead {
       typeof rawCapabilities?.readOnlyReason === "string" ? rawCapabilities.readOnlyReason : null,
   };
   const instances = normalizeInstances(raw.instances);
+  const needsReview = parseNeedsReview(raw.needsReview, rules);
   return {
     revision: raw.revision,
     policyHash: raw.policyHash,
@@ -161,5 +176,31 @@ export function parseTrustSettingsRead(raw: unknown): TrustSettingsRead {
     capabilities,
     ...(raw.mutationAllowed !== undefined ? { mutationAllowed: raw.mutationAllowed === true } : {}),
     ...(instances !== undefined ? { instances } : {}),
+    ...(needsReview !== undefined ? { needsReview } : {}),
   };
+}
+
+/** Only a domain rule the read lists can need review; anything else is malformed. */
+function parseNeedsReview(value: unknown, rules: TrustRule[]): TrustRuleNeedsReview[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value)) throw new Error("Malformed trust settings needsReview");
+  return value.map((item) => {
+    const rule = isPlainRecord(item) ? rules.find((r) => r.id === item.ruleId) : undefined;
+    if (
+      !isPlainRecord(item) ||
+      rule?.selector.kind !== "domain" ||
+      item.reason !== "domain_is_public_suffix" ||
+      item.domain !== rule.selector.domain ||
+      typeof item.savedWithListVersion !== "string" ||
+      typeof item.listVersion !== "string"
+    )
+      throw new Error("Malformed trust settings needsReview entry");
+    return {
+      ruleId: rule.id,
+      reason: item.reason,
+      domain: item.domain,
+      savedWithListVersion: item.savedWithListVersion,
+      listVersion: item.listVersion,
+    };
+  });
 }

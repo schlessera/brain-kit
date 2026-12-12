@@ -79,6 +79,20 @@ const tunnel = z.strictObject({ kind: z.literal("tunnel_authority"), host, port 
 /** One canonical host on every transport and port: web origins over http or
  * https and opaque tunnels. The name matches exactly, never a subdomain or suffix. */
 const hostOnly = z.strictObject({ kind: z.literal("host"), host });
+/** A DNS name of at least two labels: never an IP literal or a single label. */
+const domainName = host.refine(
+  (value) => !value.startsWith("[") && !/^[0-9.]+$/u.test(value) && value.includes("."),
+  "Use a DNS name of at least two labels",
+);
+/** The registrable domain the host computed from the Public Suffix List when
+ * the rule was saved, and that list's version (#5976). It matches the domain
+ * and every name under it on label boundaries; the list is never read again
+ * to widen or move it. */
+const domainScope = z.strictObject({
+  kind: z.literal("domain"),
+  domain: domainName,
+  listVersion: z.string().regex(/^[A-Za-z0-9@._+-]{1,128}$/u),
+});
 const repo = z.strictObject({
   kind: z.literal("github_repository"),
   host: z.literal("github.com"),
@@ -93,7 +107,7 @@ const namespace = z.strictObject({
   ownerId: providerId,
 });
 export const TrustSelectorSchema = z
-  .discriminatedUnion("kind", [web, tunnel, hostOnly, repo, namespace])
+  .discriminatedUnion("kind", [web, tunnel, hostOnly, domainScope, repo, namespace])
   .refine(
     (value) => utf8(JSON.stringify(value)) <= TRUST_LIMITS.selectorBytes,
     "Selector byte limit exceeded",
@@ -171,6 +185,9 @@ function selectorKey(value: TrustSelector): string {
       return JSON.stringify([value.kind, value.host, value.port]);
     case "host":
       return JSON.stringify([value.kind, value.host]);
+    // The list version is evidence, not identity: one domain is one rule.
+    case "domain":
+      return JSON.stringify([value.kind, value.domain]);
     case "github_repository":
       return JSON.stringify([
         value.kind,
@@ -277,6 +294,8 @@ export interface TrustMatch {
  * Pure candidate evaluation, NOT dispatch authorization. Each signal/redirect is evaluated separately.
  * The host must independently bind proof to the actual operation, current authority and this rule.
  * No verifier means unknown, even when the input asserts verifiedBy. No historical verdict API exists.
+ * A domain rule matches only when the caller also says, from the list it ships,
+ * whether the stored domain is itself a public suffix; one that is matches nothing.
  */
 export function matchTrustRules(
   rules: readonly TrustRule[],
@@ -284,6 +303,7 @@ export function matchTrustRules(
   capability: TrustMatch["capability"],
   admission: TrustAdmission,
   verify?: (provenance: TrustProvenance, rule: TrustRule) => TrustVerification,
+  isPublicSuffix?: (domain: string) => boolean,
 ): TrustMatch | null {
   const parsed = TrustProvenanceSchema.safeParse(provenance);
   if (
@@ -317,6 +337,19 @@ export function matchTrustRules(
       matches = canonicalTrustHost(p.origin.host) === s.host;
     if (s.kind === "host" && p.kind === "tunnel_authority" && proof.kind === "host_proxy")
       matches = canonicalTrustHost(p.authority.host) === s.host;
+    // The same transports as the host scope, for the stored domain and every
+    // name under it on a label boundary. A domain the shipped list now calls a
+    // public suffix matches nothing until the owner removes the rule (#5976).
+    if (
+      s.kind === "domain" &&
+      ((p.kind === "web_origin" && proof.kind === "host_transport") ||
+        (p.kind === "tunnel_authority" && proof.kind === "host_proxy")) &&
+      isPublicSuffix?.(s.domain) === false
+    )
+      matches = underTrustDomain(
+        canonicalTrustHost(p.kind === "web_origin" ? p.origin.host : p.authority.host),
+        s.domain,
+      );
     if (
       p.kind === "github_read" &&
       proof.kind === "managed_acquisition" &&
@@ -343,6 +376,12 @@ export function matchTrustRules(
       });
   }
   return null;
+}
+/** Whether a canonical host is the domain or a name under it, on a label
+ * boundary. An IP literal is never under a domain. */
+function underTrustDomain(host: string, domain: string): boolean {
+  if (host.startsWith("[") || /^[0-9.]+$/u.test(host)) return false;
+  return host === domain || host.endsWith(`.${domain}`);
 }
 /** Honest implementation availability. Parsing/candidate matching enables no host capability. */
 export const TRUST_RUNTIME_CAPABILITIES = Object.freeze({

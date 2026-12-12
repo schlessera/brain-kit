@@ -4,6 +4,7 @@ import { createTrustSettings } from "../src/brain/trust-settings";
 import { CombinedSafetyReviews } from "../src/governance/combined-safety-reviews";
 import { safetyHistoryFixture } from "./helpers/safety-history-fixture";
 import { occurrence } from "../src/governance/occurrence";
+import { SHIPPED_SUFFIX_LIST } from "../src/brain/public-suffix";
 
 async function fixture(checkpoint?: (stage: string) => void | Promise<void>, now?: () => number) {
   const f = await safetyHistoryFixture(true, true);
@@ -1354,3 +1355,165 @@ for (const scope of ["exact", "host"] as const)
       await f.close();
     }
   });
+
+// #5976: the owner picks the domain scope; the host computes the domain from the input's own record.
+const recordFrom = async (f: Awaited<ReturnType<typeof fixture>>, host: string) => {
+  const a = occurrence(f.bindingId, "proxy_input", null, "finalized");
+  a.provenance = {
+    kind: "web_origin",
+    origin: { scheme: "https", host, port: 8443 },
+    verifiedBy: "host_transport",
+  };
+  await f.writes.record({
+    kind: "taint",
+    turnId: "voyage",
+    sessionId: "ithaca",
+    actor: "interactive",
+    model: null,
+    profile: "governed",
+    payload: { source: "egress_connection", tool: "shell", detail: null, occurrence: a },
+  });
+  return a;
+};
+const domainBody = (f: Awaited<ReturnType<typeof fixture>>, id: string, recipient = false) => {
+  const body = f.body(id);
+  return {
+    ...body,
+    future: { ...body.future, recipientWhileRestricted: recipient, scope: "domain" as const },
+  };
+};
+test("#5976: the domain scope saves the input's registrable domain with the list version, reviewed in words, enforced, and the hello offers it", async () => {
+  const f = await fixture();
+  try {
+    f.reviews!.enableFutureRules(f.settings);
+    const socket = await f.connect();
+    if (socket.hello.type !== "server_hello") throw new Error("Missing hello");
+    expect(socket.hello.capabilities?.sessionSafetyDomainRules, "DOMAIN_SCOPE_ADVERTISED").toBe(
+      true,
+    );
+    const a = await recordFrom(f, "quay.harbor.ithaca.co.uk");
+    const scope = f.combined.hostScope(f.principal, {
+      version: 1,
+      session: f.body(a.id).session,
+      ruleOccurrenceId: a.id,
+    });
+    expect(scope, "HOST_REPORTS_THE_DOMAIN").toMatchObject({
+      domain: "ithaca.co.uk",
+      listVersion: SHIPPED_SUFFIX_LIST.version,
+      reason: null,
+    });
+    const body = domainBody(f, a.id);
+    expect(
+      await rejected(
+        f.combined.prepare(f.principal, {
+          ...body,
+          future: { ...body.future, domain: "troy.example" },
+        }),
+      ),
+      "REQUEST_FIELD_NEVER_NAMES_THE_DOMAIN",
+    ).not.toBe("accepted");
+    const p = await f.combined.prepare(f.principal, body);
+    expect(p.review.coverage, "DOMAIN_REVIEW_NAMES_THE_DOMAIN").toContain(
+      "ithaca.co.uk and every name under it",
+    );
+    expect(p.review.proposed).toContain(
+      `{"kind":"domain","domain":"ithaca.co.uk","listVersion":"${SHIPPED_SUFFIX_LIST.version}"}`,
+    );
+    expect(p.review.proposed).not.toContain("troy.example");
+    const saved = await f.combined.commit(f.principal, {
+      version: 1,
+      requestId: p.requestId,
+      reviewId: p.review.reviewId,
+      reviewedBytesHash: p.review.reviewedBytesHash,
+    });
+    expect(saved.stage).toBe("verdict_committed");
+    expect(saved.rule.enforcement, "DOMAIN_RULE_ENFORCED").toBe("enforced");
+    expect((await f.settings.list(f.principal.id)).rules).toEqual([
+      expect.objectContaining({
+        selector: {
+          kind: "domain",
+          domain: "ithaca.co.uk",
+          listVersion: SHIPPED_SUFFIX_LIST.version,
+        },
+        incomingContent: true,
+        recipientWhileRestricted: false,
+      }),
+    ]);
+  } finally {
+    await f.close();
+  }
+});
+test("#5976: recipient permission on a domain rule stays off unless the owner's request turns it on", async () => {
+  const f = await fixture();
+  try {
+    const a = await recordFrom(f, "palace.ithaca.invalid");
+    const p = await f.combined.prepare(f.principal, domainBody(f, a.id, true));
+    expect(p.review.proposed).toContain('"recipientWhileRestricted":true');
+    expect(p.review.proposed).toContain('"domain":"ithaca.invalid"');
+  } finally {
+    await f.close();
+  }
+});
+for (const [name, host, reason] of [
+  ["an IPv4 literal", "192.0.2.7", "ip_literal"],
+  ["an IPv6 literal", "2001:db8::7", "ip_literal"],
+  ["a single-label host", "harbor", "single_label"],
+  ["a host that is itself a public suffix", "github.io", "public_suffix"],
+] as const)
+  test(`#5976: ${name} offers no domain scope, says why, and the scope is refused`, async () => {
+    const f = await fixture();
+    try {
+      const a = await recordFrom(f, host);
+      expect(
+        f.combined.hostScope(f.principal, {
+          version: 1,
+          session: f.body(a.id).session,
+          ruleOccurrenceId: a.id,
+        }),
+        "NO_DOMAIN_REASON",
+      ).toMatchObject({ domain: null, reason });
+      expect(await rejected(f.combined.prepare(f.principal, domainBody(f, a.id)))).toBe(
+        `no_domain_${reason}`,
+      );
+      expect(f.db.query("SELECT count(*) n FROM safety_review_requests").get()).toEqual({ n: 0 });
+    } finally {
+      await f.close();
+    }
+  });
+test("#5976: a host that cannot enforce the domain scope refuses it", async () => {
+  const f = await fixture();
+  try {
+    const list = f.settings.list;
+    f.settings.list = async (principal) => {
+      const policy = await list(principal);
+      return { ...policy, capabilities: { ...policy.capabilities, domainRules: false } };
+    };
+    const a = await f.add("A");
+    expect(
+      await rejected(f.combined.prepare(f.principal, domainBody(f, a.id))),
+      "DOMAIN_SCOPE_NEEDS_ENFORCEMENT",
+    ).toBe("enforcement_unavailable");
+  } finally {
+    await f.close();
+  }
+});
+test("#5976: the scope read names only an input of this session with host-verified provenance", async () => {
+  const f = await fixture();
+  try {
+    const unverified = await f.add("B", false);
+    expect(
+      await rejected(
+        Promise.resolve().then(() =>
+          f.combined.hostScope(f.principal, {
+            version: 1,
+            session: f.body(unverified.id).session,
+            ruleOccurrenceId: unverified.id,
+          }),
+        ),
+      ),
+      "VERIFIED_PROVENANCE_ONLY",
+    ).toBe("provenance_unavailable");
+  } finally {
+    await f.close();
+  }
+});

@@ -4380,6 +4380,18 @@ client sends `scope` only to a host that offers it and never sends
 `scope: "exact"`, so an older host's strict body still parses. A prepared
 host-scope review adds `review.coverage`, the host's words naming both
 transports, plain `http` and any port; other reviews omit it.
+Since 0.46.0 (additive, #5976) `scope` also takes `"domain"`: the host
+computes the registrable domain of the input's verified host from the Public
+Suffix List it ships and saves `{ kind: "domain", domain, listVersion }`
+([ruling](../decisions/domain-trust-rule.md)). An input without a domain (an IP
+literal, a single-label host, a host that is itself a public suffix) refuses
+with `no_domain_ip_literal`, `no_domain_single_label` or
+`no_domain_public_suffix`. The host offers the scope with the additive boolean
+`server_hello.capabilities.sessionSafetyDomainRules`, true only where
+`sessionSafetyFutureRules` is true and origin admission also enforces domain
+rules; otherwise it refuses with `enforcement_unavailable`. Its
+`review.coverage` names the literal domain and says that it covers every name
+under it.
 Only finalized proxy occurrences with host-attested web-origin or explicitly
 labelled tunnel provenance qualify. Repository choices remain unavailable.
 The response binds a request ID, exact session/occurrence, the proposed policy
@@ -4544,7 +4556,19 @@ the single-input combined endpoints refuse a per-host binding
 
 POST `/future/host/status` with `{ version: 1, session, host }` reads the
 retained operation for that host, selected as `/future/status` selects one, or
-JSON null. Lifetimes, capacity, authority, Origin/JSON and provider-history
+JSON null.
+
+Since 0.46.0 (additive, #5976) POST `/future/host/scope` with
+`{ version: 1, session, ruleOccurrenceId }` reads the domain a domain rule
+would save for that input, computed from its own record and the shipped list:
+`{ version: 1, session, ruleOccurrenceId, domain, listVersion, reason: null }`,
+or `domain: null` with `reason` `ip_literal`, `single_label` or
+`public_suffix`. It writes nothing, is mounted only beside the per-host
+operation, answers 404 `unavailable` where the host does not enforce domain
+rules or the input is not this session's or lacks verified provenance, and is
+sent by a client only to a host advertising `sessionSafetyDomainRules`. The
+rule screen labels the domain option with the reported domain and draws it
+disabled with the reason otherwise; the client never computes a domain. Lifetimes, capacity, authority, Origin/JSON and provider-history
 rules are those of the single-input operation
 ([decision](../decisions/per-host-save-rule.md)).
 

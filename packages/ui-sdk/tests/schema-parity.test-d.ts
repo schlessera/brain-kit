@@ -262,6 +262,8 @@ interface ReExportedProtocol {
   safetyHostFuturePreparedSchema: P.SafetyHostFuturePrepared;
   safetyHostFutureResultSchema: P.SafetyHostFutureResult;
   safetyHostFutureStatusSchema: P.SafetyHostFutureStatus;
+  safetyHostFutureScopeSchema: P.SafetyHostFutureScope;
+  safetyHostFutureScopeResultSchema: P.SafetyHostFutureScopeResult;
   safetySessionKeySchema: P.SafetySessionKey;
   safetyPageSchema: P.SafetyPage;
   safetyUpdateSchema: P.SafetyUpdate;

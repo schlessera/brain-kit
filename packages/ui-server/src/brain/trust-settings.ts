@@ -26,6 +26,12 @@ import * as writes from "./trust-settings-writes.js";
 import type { createTrustGitHubIdentity, TrustGitHubIdentity } from "./trust-github-identity.js";
 import { ReferenceTransportError } from "./reference-transport.js";
 import { resolvePrincipal, isUsablePrincipal } from "../db/principals.js";
+import {
+  domainRuleCoverage,
+  isPublicSuffix,
+  SHIPPED_SUFFIX_LIST,
+  type SuffixList,
+} from "./public-suffix.js";
 const hash = (s: string | Uint8Array) => createHash("sha256").update(s).digest("hex");
 const id = () => randomBytes(24).toString("base64url");
 const exactDiff = (before: string | null, after: string) =>
@@ -220,6 +226,8 @@ export function createTrustSettings(options: {
   recoveryWaitMs?: number;
   /** Host-only deterministic crash/race injection, never wired from HTTP. */
   checkpoint?(stage: string): void | Promise<void>;
+  /** Host-only: the Public Suffix List a domain rule is re-checked against (#5976). */
+  suffixList?: SuffixList;
 }) {
   let root: string;
   try {
@@ -236,9 +244,30 @@ export function createTrustSettings(options: {
     originRules: options.originEnforcement === true,
     /** The origin admission enforces host-on-any-port rules too (#5980). */
     hostRules: options.originEnforcement === true,
+    /** And domain rules, re-checked against the shipped list (#5976). */
+    domainRules: options.originEnforcement === true,
     recipientRules: options.originEnforcement === true,
     readOnlyReason: options.originEnforcement ? null : "Runtime trust enforcement is unavailable",
   };
+  const suffixes = options.suffixList ?? SHIPPED_SUFFIX_LIST,
+    suffix = isPublicSuffix(suffixes);
+  /** A domain rule whose stored domain the shipped list now calls a public
+   * suffix matches nothing and is shown as needing review. Computed from the
+   * stored domain and the shipped list, never stored, so it clears by itself. */
+  const needsReview = (rules: readonly TrustRule[]) =>
+    rules.flatMap((rule) =>
+      rule.selector.kind === "domain" && suffix(rule.selector.domain)
+        ? [
+            {
+              ruleId: rule.id,
+              reason: "domain_is_public_suffix" as const,
+              domain: rule.selector.domain,
+              savedWithListVersion: rule.selector.listVersion,
+              listVersion: suffixes.version,
+            },
+          ]
+        : [],
+    );
   const call = procedureCaller(options.db, writes, undefined, options.writer),
     now = options.now ?? Date.now;
   const authority = (principal: string, expected?: string) => {
@@ -662,6 +691,14 @@ export function createTrustSettings(options: {
       capabilities.originRules &&
       capabilities.recipientRules &&
       capabilities.hostRules,
+    /** Whether this host can also prepare and enforce a domain rule (#5976). */
+    domainRulesAvailable: () =>
+      preparationAvailable() &&
+      capabilities.originRules &&
+      capabilities.recipientRules &&
+      capabilities.domainRules,
+    /** The list a domain rule is computed from and re-checked against. */
+    suffixList: suffixes,
     /** Stop the policy watch and the recovery retry timer; no later read starts either again. */
     close() {
       closed = true;
@@ -827,6 +864,7 @@ export function createTrustSettings(options: {
         mutationAllowed,
         origins: p.rules.filter((r) => !r.selector.kind.startsWith("github_")),
         repositories: p.rules.filter((r) => r.selector.kind.startsWith("github_")),
+        needsReview: needsReview(p.error ? [] : p.rules),
         capabilities,
       };
     },
@@ -848,6 +886,14 @@ export function createTrustSettings(options: {
         !options.github
       )
         throw new TrustSettingsError("repository_identity_unavailable", 503);
+      // A domain is computed by the host from a named input's own record; no
+      // request names one (#5976). An edit keeps the stored selector unchanged.
+      if (
+        input.change.action === "create" &&
+        input.change.rule.selector.kind === "domain" &&
+        safetyReview === undefined
+      )
+        throw new TrustSettingsError("domain_requires_input");
       const request = await options.lock.withLock(BRAIN_LOCK_KEY, async () => {
         authority(principal, auth);
         const p = await refresh();
@@ -927,7 +973,11 @@ export function createTrustSettings(options: {
           base,
           topology: identity,
           rule: change.action === "remove" ? null : change.rule,
-          ...(covered?.kind === "host" ? { coverage: hostRuleCoverage(covered.host) } : {}),
+          ...(covered?.kind === "host"
+            ? { coverage: hostRuleCoverage(covered.host) }
+            : covered?.kind === "domain"
+              ? { coverage: domainRuleCoverage(covered.domain) }
+              : {}),
           ...(githubIdentity ? { githubIdentity } : {}),
         };
         let resolvedSafetyReview: Payload["safetyReview"];
@@ -1158,7 +1208,8 @@ export function createTrustSettings(options: {
               latest.policyHash === payload.proposedHash &&
               (changedRule?.selector.kind === "web_origin" ||
                 changedRule?.selector.kind === "tunnel_authority" ||
-                changedRule?.selector.kind === "host");
+                changedRule?.selector.kind === "host" ||
+                changedRule?.selector.kind === "domain");
             receipt.enforcement = supported ? "enforced" : "unavailable";
             receipt.stage = supported ? "committed" : "partial";
             receipt.reason = supported ? null : "policy_saved_runtime_enforcement_unavailable";

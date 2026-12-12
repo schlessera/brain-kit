@@ -5,6 +5,11 @@
 > on #5980).** A rule may also name one canonical host on every transport and
 > port, matched exactly. Nothing else in this record changes.
 
+> **2026-12-12 — the same sentence partly superseded again by
+> [domain-trust-rule.md](domain-trust-rule.md) (maintainer rulings on #5976).**
+> A rule may also name one domain from the Public Suffix List, pinned when it
+> is saved. Nothing else in this record changes.
+
 **Maintainer decision, 2026-11-05:** individual finalized-trigger review may
 restore normal policy, and Settings may manage future source trust with
 separate recipient permission. The ruling is recorded in

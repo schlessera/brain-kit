@@ -141,6 +141,8 @@ export function createWsHandlers(host: WsHost, principal: Principal) {
                 sessionSafetyHostFutureRules:
                   !!hostReview && (host.ownerSafetyReviews?.futureRules(principal) ?? false),
                 sessionSafetyHostRules: host.ownerSafetyReviews?.hostRules(principal) ?? false,
+                // Domain rules from the Public Suffix List the host ships (#5976).
+                sessionSafetyDomainRules: host.ownerSafetyReviews?.domainRules(principal) ?? false,
               }
             : {}),
           multiSession: true,

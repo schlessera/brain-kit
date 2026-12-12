@@ -720,6 +720,17 @@ const checks: Record<string, Check> = {
     body: { code: "unavailable", retryable: false },
     verify: unavailableSafetyReview,
   },
+  "POST /api/sessions/:id/safety/reviews/future/host/scope": {
+    path: "/api/sessions/fixture-session/safety/reviews/future/host/scope",
+    init: json("POST", {
+      version: 1,
+      session: safetyHostReviewBody.session,
+      ruleOccurrenceId: "missing-occurrence",
+    }),
+    status: 404,
+    body: { code: "unavailable", retryable: false },
+    verify: unavailableSafetyReview,
+  },
   "POST /api/sessions/:id/safety/reviews/host/prepare": {
     path: "/api/sessions/fixture-session/safety/reviews/host/prepare",
     init: json("POST", safetyHostReviewBody),

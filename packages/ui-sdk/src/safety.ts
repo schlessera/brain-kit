@@ -389,8 +389,10 @@ export const safetyFuturePrepareSchema = safetyReviewBodySchema.extend({
   future: z.strictObject({
     incomingContent: z.literal(true),
     recipientWhileRestricted: z.boolean(),
-    /** Absent means the exact address. `host` needs `sessionSafetyHostRules` (#5980). */
-    scope: z.enum(["exact", "host"]).optional(),
+    /** Absent means the exact address. `host` needs `sessionSafetyHostRules` (#5980);
+     * `domain` needs `sessionSafetyDomainRules`, and the host computes the domain
+     * from the input's own record (#5976). */
+    scope: z.enum(["exact", "host", "domain"]).optional(),
   }),
 });
 export const safetyFutureCommitSchema = z.strictObject({
@@ -425,7 +427,8 @@ export const safetyFuturePreparedSchema = z.strictObject({
     expiresAt: time,
     repositoryIdentity: z.null(),
     includesFutureRepositories: z.boolean(),
-    /** Present only for a host-on-any-port rule: what it covers, in words (#5980). */
+    /** Present only for a host-on-any-port or domain rule: what it covers, in
+     * words (#5980, #5976). A domain rule's words name the literal domain. */
     coverage: text(512).optional(),
   }),
   rule: futureRuleReceipt,
@@ -496,7 +499,37 @@ export const safetyHostFutureStatusSchema = z.strictObject({
   session: safetySessionKeySchema,
   host: text(253),
 });
+/** The domain a domain rule would save for one input, as the host computes it
+ * from that input's own record and the list it ships (#5976). Read only;
+ * sent to a host advertising `sessionSafetyDomainRules`. */
+export const safetyHostFutureScopeSchema = z.strictObject({
+  version: z.literal(1),
+  session: safetySessionKeySchema,
+  ruleOccurrenceId: id,
+});
+const listVersion = z.string().regex(/^[A-Za-z0-9@._+-]{1,128}$/u);
+export const safetyHostFutureScopeResultSchema = z.discriminatedUnion("reason", [
+  z.strictObject({
+    version: z.literal(1),
+    session: safetySessionKeySchema,
+    ruleOccurrenceId: id,
+    domain: text(253),
+    listVersion,
+    reason: z.null(),
+  }),
+  z.strictObject({
+    version: z.literal(1),
+    session: safetySessionKeySchema,
+    ruleOccurrenceId: id,
+    domain: z.null(),
+    listVersion,
+    /** An IP literal, a single-label host, or a host that is itself a public suffix. */
+    reason: z.enum(["ip_literal", "single_label", "public_suffix"]),
+  }),
+]);
 export type SafetyHostFuturePrepare = z.infer<typeof safetyHostFuturePrepareSchema>;
 export type SafetyHostFuturePrepared = z.infer<typeof safetyHostFuturePreparedSchema>;
 export type SafetyHostFutureResult = z.infer<typeof safetyHostFutureResultSchema>;
 export type SafetyHostFutureStatus = z.infer<typeof safetyHostFutureStatusSchema>;
+export type SafetyHostFutureScope = z.infer<typeof safetyHostFutureScopeSchema>;
+export type SafetyHostFutureScopeResult = z.infer<typeof safetyHostFutureScopeResultSchema>;

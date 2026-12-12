@@ -582,3 +582,149 @@ test("policy with a host rule round-trips, and today's selectors read unchanged 
     }).success,
   ).toBe(false);
 });
+
+// #5976: one registrable domain, pinned when the rule was saved.
+const ithaca = TrustRuleSchema.parse({
+  id: "ithaca",
+  label: "Ithaca, every name",
+  selector: { kind: "domain", domain: "ithaca.example", listVersion: "tldts@7.5.4" },
+});
+/** The shipped list's answer, as the host gives it: here only `example` is a suffix. */
+const shipped = (domain: string) => domain === "example";
+const domainMatch = (
+  rules: TrustRule[],
+  p: unknown,
+  capability: "incomingContent" | "recipientWhileRestricted" = "incomingContent",
+  isPublicSuffix: ((domain: string) => boolean) | undefined = shipped,
+) => matchTrustRules(rules, p, capability, admission, verified, isPublicSuffix);
+test("a domain rule matches the domain and names any number of labels under it, over http, https and a tunnel, on any port", () => {
+  for (const p of [
+    webInput("https://ithaca.example"),
+    webInput("http://ithaca.example:8080"),
+    tunnelInput("ithaca.example:2222"),
+    webInput("https://palace.ithaca.example:8443"),
+    webInput("http://west.wing.palace.ithaca.example"),
+    tunnelInput("harbor.ithaca.example:22"),
+  ])
+    expect(domainMatch([ithaca], p)?.ruleId, "DOMAIN_COVERS_NAMES_UNDER_IT").toBe("ithaca");
+});
+test("a domain rule refuses a sibling domain", () => {
+  expect(domainMatch([ithaca], webInput("https://troy.example"))).toBeNull();
+  expect(domainMatch([ithaca], tunnelInput("palace.troy.example:443"))).toBeNull();
+});
+test("a domain rule refuses a longer name that merely ends in the same characters", () => {
+  for (const name of ["oldithaca.example", "palace.newithaca.example"]) {
+    expect(domainMatch([ithaca], webInput(`https://${name}`)), "LABEL_BOUNDARY").toBeNull();
+    expect(domainMatch([ithaca], tunnelInput(`${name}:443`)), "LABEL_BOUNDARY").toBeNull();
+  }
+  expect(domainMatch([ithaca], webInput("https://ithaca.example.troy.example"))).toBeNull();
+});
+test("a domain rule refuses the bare public suffix", () => {
+  expect(domainMatch([ithaca], webInput("https://example"))).toBeNull();
+  expect(domainMatch([ithaca], tunnelInput("example:443"))).toBeNull();
+});
+test("a domain rule matches a name differing by case or a trailing dot only after canonicalisation", () => {
+  expect(domainMatch([ithaca], webInput("http://PALACE.Ithaca.example.:8080"))?.ruleId).toBe(
+    "ithaca",
+  );
+  for (const raw of ["PALACE.ithaca.example", "palace.ithaca.example.", "Ithaca.example"]) {
+    expect(domainMatch([ithaca], { ...webProof, origin: { ...origin, host: raw } })).toBeNull();
+    expect(
+      domainMatch([ithaca], {
+        kind: "tunnel_authority",
+        authority: { kind: "tunnel_authority", host: raw, port: 443 },
+        verifiedBy: "host_proxy",
+      }),
+    ).toBeNull();
+  }
+  for (const domain of ["Ithaca.example", "ithaca.example."])
+    expect(
+      TrustSelectorSchema.safeParse({ ...ithaca.selector, domain }).success,
+      "STORED_DOMAIN_IS_CANONICAL",
+    ).toBe(false);
+});
+test("a domain rule refuses an IP literal, and an IP literal or single label is never a domain", () => {
+  expect(domainMatch([ithaca], webInput("http://192.0.2.7:8080"))).toBeNull();
+  expect(domainMatch([ithaca], webInput("http://[2001:db8::7]:8080"))).toBeNull();
+  expect(domainMatch([ithaca], tunnelInput("192.0.2.7:22"))).toBeNull();
+  for (const domain of ["192.0.2.7", "[2001:db8::7]", "ithaca"])
+    expect(TrustSelectorSchema.safeParse({ ...ithaca.selector, domain }).success).toBe(false);
+});
+test("a domain rule matches only host-verified provenance, never a claim, a display URL or the other transport's proof", () => {
+  const web = webInput("http://palace.ithaca.example:8080"),
+    tunnel = tunnelInput("palace.ithaca.example:2222");
+  expect(matchTrustRules([ithaca], web, "incomingContent", admission, undefined, shipped)).toBe(
+    null,
+  );
+  expect(
+    matchTrustRules(
+      [ithaca],
+      web,
+      "incomingContent",
+      admission,
+      () => ({ kind: "host_proxy" }),
+      shipped,
+    ),
+  ).toBeNull();
+  expect(
+    matchTrustRules(
+      [ithaca],
+      tunnel,
+      "incomingContent",
+      admission,
+      () => ({ kind: "host_transport" }),
+      shipped,
+    ),
+  ).toBeNull();
+  for (const p of [
+    { ...web, verifiedBy: "worker" },
+    { ...tunnel, verifiedBy: "host_transport" },
+    { kind: "domain", domain: "ithaca.example" },
+    { kind: "display_url", url: "https://palace.ithaca.example/" },
+  ])
+    expect(domainMatch([ithaca], p)).toBeNull();
+});
+test("a domain rule grants recipient permission only when the owner turned it on", () => {
+  const input = webInput("http://palace.ithaca.example:8080");
+  expect(ithaca.recipientWhileRestricted).toBe(false);
+  expect(domainMatch([ithaca], input, "recipientWhileRestricted")).toBeNull();
+  const sending = TrustRuleSchema.parse({ ...ithaca, recipientWhileRestricted: true });
+  expect(domainMatch([sending], input, "recipientWhileRestricted")?.capability).toBe(
+    "recipientWhileRestricted",
+  );
+});
+test("a domain rule whose stored domain the shipped list calls a public suffix matches nothing, and every other rule keeps matching", () => {
+  const input = webInput("https://palace.ithaca.example");
+  // Without the list's answer nothing is known, so nothing matches.
+  expect(
+    matchTrustRules([ithaca], input, "incomingContent", admission, verified),
+    "NO_LIST_NO_MATCH",
+  ).toBeNull();
+  const suffix = (domain: string) => domain === "example" || domain === "ithaca.example";
+  expect(domainMatch([ithaca], input, "incomingContent", suffix), "SUFFIX_RECHECK").toBeNull();
+  expect(domainMatch([ithaca, palace], input, "incomingContent", suffix)?.ruleId).toBe("palace");
+  // The same rule matches again once the list no longer says so.
+  expect(domainMatch([ithaca], input, "incomingContent", shipped)?.ruleId).toBe("ithaca");
+});
+test("policy with a domain rule round-trips with its literal domain and list version, and today's selectors read unchanged beside it", () => {
+  const today = [source, palace];
+  const policy = { schema_version: 1, taint: { trusted_sources: [...today, ithaca] } };
+  const read = GovernancePolicySchema.parse(JSON.parse(JSON.stringify(policy))).taint
+    ?.trusted_sources;
+  expect(read).toEqual([...today, ithaca]);
+  expect(read?.[2]?.selector).toEqual({
+    kind: "domain",
+    domain: "ithaca.example",
+    listVersion: "tldts@7.5.4",
+  });
+  // One domain is one rule, whichever list version saved it.
+  expect(
+    TrustedSourcesSchema.safeParse([
+      ithaca,
+      { ...ithaca, id: "again", selector: { ...ithaca.selector, listVersion: "tldts@7.6.8" } },
+    ]).success,
+  ).toBe(false);
+  expect(TrustSelectorSchema.safeParse({ kind: "domain", domain: "ithaca.example" }).success).toBe(
+    false,
+  );
+});

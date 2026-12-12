@@ -498,6 +498,11 @@ export const mountLifetimes: Record<string, { shared: boolean; effects: string }
     effects:
       "Per-host combined owner review reads durable policy, request and decision state; fresh authority, history and publisher lifetime.",
   },
+  "POST /api/sessions/:id/safety/reviews/future/host/scope": {
+    shared: false,
+    effects:
+      "Reads one input's durable record and the shipped Public Suffix List; fresh authority and history, no write.",
+  },
   "POST /api/sessions/:id/safety/reviews/host/prepare": {
     shared: false,
     effects:

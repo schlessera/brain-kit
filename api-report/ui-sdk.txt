@@ -394,6 +394,8 @@ export "." (./src/index.ts)
   type SafetyHostFuturePrepare
   type SafetyHostFuturePrepared
   type SafetyHostFutureResult
+  type SafetyHostFutureScope
+  type SafetyHostFutureScopeResult
   type SafetyHostFutureStatus
   type SafetyHostReviewBody
   type SafetyHostReviewOffer
@@ -1358,6 +1360,8 @@ export "./client" (./src/client/index.ts)
   type SafetyHostFuturePrepare
   type SafetyHostFuturePrepared
   type SafetyHostFutureResult
+  type SafetyHostFutureScope
+  type SafetyHostFutureScopeResult
   type SafetyHostFutureStatus
   type SafetyHostReviewBody
   type SafetyHostReviewOffer
@@ -1859,6 +1863,8 @@ export "./internal/safety" (./src/safety.ts)
   type SafetyHostFuturePrepare
   type SafetyHostFuturePrepared
   type SafetyHostFutureResult
+  type SafetyHostFutureScope
+  type SafetyHostFutureScopeResult
   type SafetyHostFutureStatus
   type SafetyHostReviewBody
   type SafetyHostReviewOffer
@@ -1890,6 +1896,8 @@ export "./internal/safety" (./src/safety.ts)
   safetyHostFuturePrepareSchema
   safetyHostFuturePreparedSchema
   safetyHostFutureResultSchema
+  safetyHostFutureScopeResultSchema
+  safetyHostFutureScopeSchema
   safetyHostFutureStatusSchema
   safetyHostReviewBodySchema
   safetyHostReviewOfferSchema
@@ -2296,6 +2304,8 @@ export "./protocol" (./src/protocol.ts)
   type SafetyHostFuturePrepare
   type SafetyHostFuturePrepared
   type SafetyHostFutureResult
+  type SafetyHostFutureScope
+  type SafetyHostFutureScopeResult
   type SafetyHostFutureStatus
   type SafetyHostReviewBody
   type SafetyHostReviewOffer
@@ -2649,6 +2659,8 @@ export "./schemas" (./src/schemas.ts)
   safetyHostFuturePrepareSchema
   safetyHostFuturePreparedSchema
   safetyHostFutureResultSchema
+  safetyHostFutureScopeResultSchema
+  safetyHostFutureScopeSchema
   safetyHostFutureStatusSchema
   safetyHostReviewBodySchema
   safetyHostReviewOfferSchema
@@ -3582,6 +3594,8 @@ export "./server" (./src/server/index.ts)
   type SafetyHostFuturePrepare
   type SafetyHostFuturePrepared
   type SafetyHostFutureResult
+  type SafetyHostFutureScope
+  type SafetyHostFutureScopeResult
   type SafetyHostFutureStatus
   type SafetyHostReviewBody
   type SafetyHostReviewOffer
@@ -17780,6 +17794,10 @@ signatures (every public export and the types it is made of)
     export type SafetyHostFuturePrepared = z.infer<typeof safetyHostFuturePreparedSchema>;
   SafetyHostFutureResult (packages/ui-sdk/src/safety.ts)
     export type SafetyHostFutureResult = z.infer<typeof safetyHostFutureResultSchema>;
+  SafetyHostFutureScope (packages/ui-sdk/src/safety.ts)
+    export type SafetyHostFutureScope = z.infer<typeof safetyHostFutureScopeSchema>;
+  SafetyHostFutureScopeResult (packages/ui-sdk/src/safety.ts)
+    export type SafetyHostFutureScopeResult = z.infer<typeof safetyHostFutureScopeResultSchema>;
   SafetyHostFutureStatus (packages/ui-sdk/src/safety.ts)
     export type SafetyHostFutureStatus = z.infer<typeof safetyHostFutureStatusSchema>;
   SafetyHostReviewBody (packages/ui-sdk/src/safety.ts)
@@ -19416,6 +19434,10 @@ signatures (every public export and the types it is made of)
             host: z.ZodString;
             kind: z.ZodLiteral<"host">;
         }, z.core.$strict>, z.ZodObject<{
+            domain: z.ZodString;
+            kind: z.ZodLiteral<"domain">;
+            listVersion: z.ZodString;
+        }, z.core.$strict>, z.ZodObject<{
             host: z.ZodLiteral<"github.com">;
             kind: z.ZodLiteral<"github_repository">;
             owner: z.ZodString;
@@ -20636,6 +20658,7 @@ signatures (every public export and the types it is made of)
             incomingContent: z.ZodLiteral<true>;
             recipientWhileRestricted: z.ZodBoolean;
             scope: z.ZodOptional<z.ZodEnum<{
+                domain: "domain";
                 exact: "exact";
                 host: "host";
             }>>;
@@ -20944,6 +20967,7 @@ signatures (every public export and the types it is made of)
             incomingContent: z.ZodLiteral<true>;
             recipientWhileRestricted: z.ZodBoolean;
             scope: z.ZodOptional<z.ZodEnum<{
+                domain: "domain";
                 exact: "exact";
                 host: "host";
             }>>;
@@ -21239,6 +21263,48 @@ signatures (every public export and the types it is made of)
     }, z.core.$strict>;
   safetyHostFutureResultSchema (packages/ui-sdk/src/schemas.ts)
     const safetyHostFutureResultSchema: z.ZodType<SafetyHostFutureResult>;
+  safetyHostFutureScopeResultSchema (packages/ui-sdk/src/safety.ts)
+    const safetyHostFutureScopeResultSchema: z.ZodDiscriminatedUnion<[z.ZodObject<{
+        domain: z.ZodString;
+        listVersion: z.ZodString;
+        reason: z.ZodNull;
+        ruleOccurrenceId: z.ZodString;
+        session: z.ZodObject<{
+            historyGeneration: z.ZodString;
+            historyOwnerId: z.ZodString;
+            sessionId: z.ZodString;
+        }, z.core.$strict>;
+        version: z.ZodLiteral<1>;
+    }, z.core.$strict>, z.ZodObject<{
+        domain: z.ZodNull;
+        listVersion: z.ZodString;
+        reason: z.ZodEnum<{
+            ip_literal: "ip_literal";
+            public_suffix: "public_suffix";
+            single_label: "single_label";
+        }>;
+        ruleOccurrenceId: z.ZodString;
+        session: z.ZodObject<{
+            historyGeneration: z.ZodString;
+            historyOwnerId: z.ZodString;
+            sessionId: z.ZodString;
+        }, z.core.$strict>;
+        version: z.ZodLiteral<1>;
+    }, z.core.$strict>], "reason">;
+  safetyHostFutureScopeResultSchema (packages/ui-sdk/src/schemas.ts)
+    const safetyHostFutureScopeResultSchema: z.ZodType<SafetyHostFutureScopeResult>;
+  safetyHostFutureScopeSchema (packages/ui-sdk/src/safety.ts)
+    const safetyHostFutureScopeSchema: z.ZodObject<{
+        ruleOccurrenceId: z.ZodString;
+        session: z.ZodObject<{
+            historyGeneration: z.ZodString;
+            historyOwnerId: z.ZodString;
+            sessionId: z.ZodString;
+        }, z.core.$strict>;
+        version: z.ZodLiteral<1>;
+    }, z.core.$strict>;
+  safetyHostFutureScopeSchema (packages/ui-sdk/src/schemas.ts)
+    const safetyHostFutureScopeSchema: z.ZodType<SafetyHostFutureScope>;
   safetyHostFutureStatusSchema (packages/ui-sdk/src/safety.ts)
     const safetyHostFutureStatusSchema: z.ZodObject<{
         host: z.ZodString;

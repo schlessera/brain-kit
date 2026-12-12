@@ -22,6 +22,7 @@ import { queryGovernanceEvents } from "../src/governance/events.js";
 import { Hono } from "hono";
 import { createKeyedLock, BRAIN_LOCK_KEY } from "@schlessera/brain-ui-sdk/server";
 import { createTrustSettings, TRUST_PROJECTION_LOCK_KEY } from "../src/brain/trust-settings.js";
+import { SHIPPED_SUFFIX_LIST, suffixList } from "../src/brain/public-suffix.js";
 import { createTrustSettingsRoutes } from "../src/routes/trust-settings.js";
 import { createUiDb } from "../src/db/client.js";
 import { openSqliteWriter } from "../src/db/write-worker.js";
@@ -2613,4 +2614,72 @@ test("#5980: a host rule saved where the proxy does not enforce it reports the e
     enforcement: "unavailable",
     reason: "policy_saved_runtime_enforcement_unavailable",
   });
+});
+
+// #5976: a domain rule, pinned when the rule was saved.
+const domainSelector = {
+  kind: "domain" as const,
+  domain: "ithaca.example",
+  listVersion: "tldts@7.5.4",
+};
+const domainPolicy = (rules: object[]) =>
+  `---\nschema_version: 1\ntaint:\n  trusted_sources: ${JSON.stringify(rules)}\n---\nThe voyage policy.\n`;
+test("#5976: a request never names a domain: the plain Settings create of a domain rule is refused", async () => {
+  const f = await fixture({ originEnforcement: true });
+  expect((await f.settings.list("odysseus")).capabilities).toMatchObject({ domainRules: true });
+  const refused = await f
+    .prepare({ action: "create", rule: { ...rule, selector: domainSelector } })
+    .then(
+      () => "accepted",
+      (error: { code?: string }) => error.code,
+    );
+  expect(refused, "DOMAIN_ONLY_FROM_AN_INPUT").toBe("domain_requires_input");
+  expect(readFileSync(f.path, "utf8")).toBe(initial);
+});
+test("#5976: a saved domain rule is listed, named in its review words, removed, and a policy with only earlier selectors reads unchanged", async () => {
+  const f = await fixture({ originEnforcement: true });
+  const domainRule = { ...rule, id: "ithaca-domain", selector: domainSelector };
+  writeFileSync(f.path, domainPolicy([rule, domainRule]));
+  const listed = await f.settings.list("odysseus");
+  expect(listed.origins).toEqual([rule, domainRule]);
+  expect(listed.needsReview).toEqual([]);
+  const removing = await f.prepare({ action: "remove", ruleId: domainRule.id });
+  expect(removing.review.coverage, "DOMAIN_REVIEW_NAMES_THE_DOMAIN").toContain(
+    "ithaca.example and every name under it",
+  );
+  expect((await f.commit(removing)).receipt).toMatchObject({
+    stage: "committed",
+    enforcement: "enforced",
+    currentRule: "removed",
+  });
+  expect((await f.settings.list("odysseus")).origins).toEqual([rule]);
+  expect(readFileSync(f.path, "utf8")).not.toContain("ithaca.example");
+});
+test("#5976: Settings shows a domain rule the shipped list calls a public suffix as needing review, and only that rule", async () => {
+  const domainRule = { ...rule, id: "ithaca-domain", selector: domainSelector };
+  const newer = suffixList("fixture-suffix", { extraSuffixes: { private: ["ithaca.example"] } });
+  const f = await fixture({ originEnforcement: true, suffixList: newer });
+  writeFileSync(f.path, domainPolicy([rule, domainRule]));
+  const read = await f.settings.list("odysseus");
+  expect(read.needsReview, "NEEDS_REVIEW_SHOWN").toEqual([
+    {
+      ruleId: "ithaca-domain",
+      reason: "domain_is_public_suffix",
+      domain: "ithaca.example",
+      savedWithListVersion: "tldts@7.5.4",
+      listVersion: "fixture-suffix",
+    },
+  ]);
+  // Nothing is stored: the policy still holds the rule as saved, and the shipped list clears it.
+  expect(read.origins).toEqual([rule, domainRule]);
+  const shipped = createTrustSettings({ ...f.options, suffixList: SHIPPED_SUFFIX_LIST });
+  try {
+    expect((await shipped.list("odysseus")).needsReview, "CLEARS_BY_ITSELF").toEqual([]);
+  } finally {
+    shipped.close();
+  }
+});
+test("#5976: a host without origin enforcement does not offer domain rules", async () => {
+  const f = await fixture();
+  expect((await f.settings.list("odysseus")).capabilities).toMatchObject({ domainRules: false });
 });

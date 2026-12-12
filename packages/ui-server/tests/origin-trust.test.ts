@@ -21,6 +21,7 @@ import { occurrence } from "../src/governance/occurrence.js";
 import { safetyProjection, pruneSafetyDetail } from "../src/governance/safety-store.js";
 import { prepareTurnEgress } from "../src/brain/turn-egress.js";
 import { originTrustMatchSnapshot, type OriginTrust } from "../src/brain/origin-trust.js";
+import { SHIPPED_SUFFIX_LIST, suffixList } from "../src/brain/public-suffix.js";
 import { connectedSafetySession } from "./helpers/connected-safety.js";
 function get(socketPath: string, target: string): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -2887,4 +2888,118 @@ test("#5980: a host rule matches only the host-verified destination, never a loo
       originTrustMatchSnapshot(t.live.read(), { ...tunnel, host }, "incomingContent", "0"),
     ).toBeNull();
   }
+});
+
+// #5976: one registrable domain, pinned when the rule was saved.
+const domainRule = (recipientWhileRestricted = false): TrustRule => ({
+  id: "ithaca-domain",
+  label: "Ithaca, every name",
+  incomingContent: true,
+  recipientWhileRestricted,
+  selector: { kind: "domain", domain: "ithaca.example", listVersion: "tldts@7.5.4" },
+});
+const domainWeb = (host: string, port = 8080) => ({ host, port, method: "GET", protocol: "http:" });
+const domainTunnel = (host: string, port = 2222) => ({ host, port, method: "CONNECT" });
+test("#5976: a domain rule matches the domain and names under it over http, https and a tunnel on any port, and nothing else", () => {
+  const t = trust(domainRule(true));
+  for (const host of ["ithaca.example", "palace.ithaca.example", "west.wing.palace.ithaca.example"])
+    for (const destination of [
+      domainWeb(host),
+      { ...domainWeb(host, 443), protocol: "https:" },
+      domainTunnel(host),
+    ])
+      for (const capability of ["incomingContent", "recipientWhileRestricted"] as const)
+        expect(
+          originTrustMatchSnapshot(t.live.read(), destination, capability, "0")?.ruleId,
+          "DOMAIN_ADMITS_NAMES_UNDER_IT",
+        ).toBe("ithaca-domain");
+  for (const host of [
+    "troy.example",
+    "oldithaca.example",
+    "example",
+    "PALACE.ithaca.example",
+    "palace.ithaca.example.",
+    "192.0.2.7",
+    "2001:db8::7",
+  ]) {
+    expect(
+      originTrustMatchSnapshot(t.live.read(), domainWeb(host), "incomingContent", "0"),
+      `NOT_UNDER_DOMAIN ${host}`,
+    ).toBeNull();
+    expect(
+      originTrustMatchSnapshot(t.live.read(), domainTunnel(host), "incomingContent", "0"),
+    ).toBeNull();
+  }
+});
+test("#5976: only a domain rule with recipient permission lets a restricted chat send to a name under it", () => {
+  const destination = domainWeb("palace.ithaca.example");
+  expect(
+    originTrustMatchSnapshot(
+      trust(domainRule(true)).live.read(),
+      destination,
+      "recipientWhileRestricted",
+      "0",
+    )?.ruleId,
+  ).toBe("ithaca-domain");
+  expect(
+    originTrustMatchSnapshot(
+      trust(domainRule(false)).live.read(),
+      destination,
+      "recipientWhileRestricted",
+      "0",
+    ),
+    "RECIPIENT_PERMISSION_OFF",
+  ).toBeNull();
+});
+test("#5976: a newer list with different suffixes never changes what a saved domain rule matches", () => {
+  const t = trust(domainRule());
+  // In this list `harbor.ithaca.example` is a suffix: recomputing would move the domain.
+  const newer = suffixList("fixture-newer", {
+    extraSuffixes: { private: ["harbor.ithaca.example"] },
+  });
+  for (const host of [
+    "ithaca.example",
+    "palace.ithaca.example",
+    "quay.harbor.ithaca.example",
+    "harbor.ithaca.example",
+    "troy.example",
+  ])
+    for (const destination of [domainWeb(host), domainTunnel(host)])
+      expect(
+        originTrustMatchSnapshot(t.live.read(), destination, "incomingContent", "0", newer)?.ruleId,
+        `PINNED ${host}`,
+      ).toBe(originTrustMatchSnapshot(t.live.read(), destination, "incomingContent", "0")?.ruleId);
+});
+test("#5976: a stored domain the shipped list calls a public suffix matches nothing, other rules keep matching, and it matches again once the list stops saying so", () => {
+  const t = trust(domainRule());
+  t.publish([
+    domainRule(),
+    {
+      id: "troy-host",
+      label: "Troy",
+      incomingContent: true,
+      recipientWhileRestricted: false,
+      selector: { kind: "host", host: "troy.example" },
+    },
+  ]);
+  const suffix = suffixList("fixture-suffix", { extraSuffixes: { private: ["ithaca.example"] } });
+  const under = domainWeb("palace.ithaca.example");
+  expect(
+    originTrustMatchSnapshot(t.live.read(), under, "incomingContent", "0", suffix),
+    "SUFFIX_RECHECK",
+  ).toBeNull();
+  expect(
+    originTrustMatchSnapshot(
+      t.live.read(),
+      domainWeb("troy.example"),
+      "incomingContent",
+      "0",
+      suffix,
+    )?.ruleId,
+  ).toBe("troy-host");
+  expect(
+    originTrustMatchSnapshot(t.live.read(), under, "incomingContent", "0", SHIPPED_SUFFIX_LIST)
+      ?.ruleId,
+    "CLEARS_BY_ITSELF",
+  ).toBe("ithaca-domain");
 });
