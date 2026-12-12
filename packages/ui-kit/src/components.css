@@ -923,6 +923,79 @@ button.bk-policy-row-main:hover { background: var(--bk-color-raised); }
 button.bk-policy-row-main:focus-visible { outline: 2px solid var(--bk-focus-ring); outline-offset: -2px; }
 .bk-policy-row[data-highlighted] { border-radius: 8px; background: var(--bk-surface-tint-amber); }
 .bk-policy-row[data-dimmed] [data-policy-row-label] { color: var(--bk-color-ink-dim); }
+/* The chat policy panel's inner views (#5982): Back, a host's occurrences,
+ * the rule screen's nested scopes and its switches. */
+.bk-policy-back {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 36px;
+  margin: 0;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--bk-color-ink);
+  font: 500 13px/1.3 "Plus Jakarta Sans", sans-serif;
+  text-align: start;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.bk-policy-back:hover { background: var(--bk-color-raised); }
+.bk-policy-back:focus-visible,
+.bk-policy-occurrence:focus-visible,
+.bk-policy-scope-option:focus-visible {
+  outline: 2px solid var(--bk-focus-ring);
+  outline-offset: -2px;
+}
+.bk-policy-occurrence {
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 10px;
+  min-height: 40px;
+  padding: 4px 0 4px 4px;
+  border-radius: 8px;
+}
+.bk-policy-occurrence[data-highlighted] { background: var(--bk-surface-tint-amber); padding-inline-start: 8px; }
+.bk-policy-scope {
+  box-sizing: border-box;
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding: 8px;
+  border: 1px dashed var(--bk-color-edge);
+  border-radius: 10px;
+}
+.bk-policy-scope[data-selected] { border: 1px solid var(--bk-teal-ink); background: var(--bk-surface-tint-teal); }
+.bk-policy-scope-option {
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  column-gap: 8px;
+  align-items: start;
+  min-height: 36px;
+  padding: 2px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.bk-policy-scope[data-disabled] > .bk-policy-scope-option { cursor: not-allowed; opacity: 0.5; }
+.bk-policy-scope-dot {
+  box-sizing: border-box;
+  width: 14px;
+  height: 14px;
+  margin-top: 1px;
+  border: 1.5px solid var(--bk-color-ink-mute);
+  border-radius: 99px;
+}
+.bk-policy-scope[data-selected] > .bk-policy-scope-option > .bk-policy-scope-dot {
+  border: 4px solid var(--bk-teal-ink);
+}
+
 .bk-policy-more {
   box-sizing: border-box;
   width: 100%;
@@ -942,6 +1015,9 @@ button.bk-policy-row-main:focus-visible { outline: 2px solid var(--bk-focus-ring
   .bk-policy-band-action, .bk-policy-more { min-height: 44px; }
   .bk-policy-band-close { width: 44px; height: 44px; }
   [data-policy-part] .bk-text-btn { min-width: 44px; }
+  /* An inner view's Back, occurrence rows and scope options grow to 44px.
+   * A switch reaches 44px through `.bk-switch::before`. */
+  .bk-policy-back, .bk-policy-occurrence, .bk-policy-scope-option { min-height: 44px; }
 }
 .bk-disc-glyph {
   position: relative;

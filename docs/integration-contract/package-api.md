@@ -8174,3 +8174,36 @@ control; `filters`, `list` and `spend` draw after it, before the earlier
 slots. Without them the panel draws exactly as before. `MeterProps` gains
 optional `marks?` (positions 0–100 drawn as ticks); without it `Meter` is
 unchanged.
+
+The panel's inner views (additive, #5982) add a host's detail and the rule
+screen, each drawn from plain values with intent reported through callbacks:
+
+- `PolicyInnerView` (`PolicyInnerViewProps`: `backLabel`, `onBack`,
+  `status?`, `statusTone?` (`amber`, `teal`, `muted`), `children?`): a strip
+  with Back ("Back to {backLabel}") and the view's state in words, then the
+  view.
+- `PolicyHostDetail` (`PolicyHostDetailProps`: `source`, `label`, `summary`,
+  `facts?` `{ label, text }[]`, `seenCount?`, `occurrences` of
+  `PolicyOccurrence` `{ id, state, time, meta?, repeat?, onShow?,
+  highlighted? }` (`PolicyOccurrenceState`: `review`, `arriving`, `blocked`,
+  `accepted`, `accepting`, `unknown`), `reason?` (`PolicyDetailReason`
+  `{ kind, text }`), `primary?` and `secondary?` (`PolicyDetailAction`
+  `{ label, onPress, look?, disabled?, icon?, ariaLabel? }`), `highlightRef?`).
+  Facts, the reason and each action are drawn only when given; every
+  occurrence's glyph carries its state in words; a disabled action is
+  described by the reason.
+- `PolicyRuleScreen` (`PolicyRuleScreenProps`: `title?`, `scopes` of
+  `PolicyScopeOption` `{ value, label, sublabel, tag?, disabled? }` broadest
+  first, `value`, `onScope(value)`, `switches?` (`PolicyRuleSwitch` `{ label,
+  description, on, onChange(on), disabled? }`, at most two), `effects`
+  (`PolicyRuleEffect` `{ will, text }`), `warning?`, `notConfirmed?`, `save`
+  `{ label, onPress, disabled? }`). The scopes are nested boxes in one radio
+  group with a roving tab stop; the arrow keys select and skip a disabled
+  scope, whose `disabled` reason replaces its sublabel and describes it. A
+  switch is named by its label and described by its description.
+
+`ChatPolicyPanelProps` gains optional `view?`, an inner view drawn in place of
+the overview; the consumer keys each view. Opening one moves focus to its
+Back; closing it restores the overview's scroll position and returns focus to
+the control that opened it. Escape and an outside press still close the
+panel. Without `view` the panel draws exactly as before.

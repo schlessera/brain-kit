@@ -143,6 +143,15 @@ export interface ChatPolicyPanelProps {
   list?: ReactNode;
   /** The spend summary (`PolicySpend`), after the list. */
   spend?: ReactNode;
+  /**
+   * An inner view (`PolicyInnerView`) drawn in place of the overview: a host's
+   * detail, the rule screen, or the consumer's own. The consumer owns which
+   * one is open, and gives each view its own `key`, so moving from one view
+   * to another starts the new view at its top with focus on its Back. Opening
+   * one moves focus to its Back; closing it restores the overview's scroll
+   * position and returns focus to the control that opened it.
+   */
+  view?: ReactNode;
   /** The header's title, a script-only focus stop (`tabIndex=-1`). */
   headingRef?: Ref<HTMLHeadingElement>;
   /** Takes focus on open instead of the title. */
@@ -158,11 +167,18 @@ const EDGE = 16;
 const WIDTH = 360;
 
 /**
- * One panel for the chat's policy: header (P1), then the slots P2–P6 in that
- * order, each drawn only when given. The kit owns the shell (sheet or
- * popover, Escape, outside press, focus in and back to the disc); the
- * consumer fills the slots and owns every action in them. There is no bulk
- * accept slot: review is one input at a time.
+ * One panel for the chat's policy: the state band (or the header, P1), the
+ * count filters, the host list and the spend summary
+ * (`docs/decisions/chat-policy-overview.md`), then the slots P2–P6, each drawn
+ * only when given, and in place of all of them one inner view: a host's
+ * detail or the rule screen (`ChatPolicyDetail.tsx`). The kit owns the shell
+ * (sheet or popover, Escape, outside press, focus in and back to the disc,
+ * and an inner view's way back); the consumer fills the slots and owns every
+ * action in them. A host's detail offers "Accept N" for all of its inputs at
+ * once: one host call recorded as one decision, all or nothing (the
+ * maintainer's ruling on epic #5914, 2026-12-12,
+ * https://github.com/schlessera/brain-kit/issues/5914#issuecomment-7647477567).
+ * The kit draws the button and reports the press.
  */
 export function ChatPolicyPanel(p: ChatPolicyPanelProps) {
   const fallbackId = useId();
@@ -173,6 +189,13 @@ export function ChatPolicyPanel(p: ChatPolicyPanelProps) {
     heading.current = node;
     assignRef(p.headingRef, node);
   };
+  const {
+    overview: overviewRef,
+    view: viewRef,
+    back,
+    remember,
+  } = useInnerView(p.open, Boolean(p.view), heading);
+  const initialFocus = p.initialFocus ?? (p.view ? back : undefined);
   const glyph = CHAT_POLICY_GLYPH[p.state];
   const amber = p.state === "review" || p.state === "recording" || p.state === "restricted";
   const title = p.title ?? chatPolicyTitle(p.state, { count: p.count, strict: p.strict });
@@ -249,7 +272,7 @@ export function ChatPolicyPanel(p: ChatPolicyPanelProps) {
         {node}
       </section>
     ) : null;
-  const body = (
+  const overview = (
     <>
       {p.band ? (
         <PolicyBand
@@ -289,6 +312,25 @@ export function ChatPolicyPanel(p: ChatPolicyPanelProps) {
       ) : null}
     </>
   );
+  const body = (
+    <>
+      <div
+        ref={overviewRef}
+        hidden={Boolean(p.view)}
+        data-policy-overview=""
+        onFocus={remember}
+        onClickCapture={remember}
+        onKeyDownCapture={remember}
+      >
+        {overview}
+      </div>
+      {p.view ? (
+        <div ref={viewRef} data-policy-inner="">
+          {p.view}
+        </div>
+      ) : null}
+    </>
+  );
 
   if (p.phone) {
     return (
@@ -299,7 +341,7 @@ export function ChatPolicyPanel(p: ChatPolicyPanelProps) {
         labelledBy={headingId}
         closeLabel={p.band ? undefined : "Close chat policy"}
         data-policy-panel="sheet"
-        initialFocus={p.initialFocus ?? heading}
+        initialFocus={initialFocus ?? heading}
         returnFocus={() => (p.returnFocus ? p.returnFocus() : p.anchor.current)}
         onClose={p.onClose}
       >
@@ -308,10 +350,92 @@ export function ChatPolicyPanel(p: ChatPolicyPanelProps) {
     );
   }
   return (
-    <PolicyPopover {...p} id={id} headingId={headingId} heading={heading}>
+    <PolicyPopover
+      {...p}
+      initialFocus={initialFocus}
+      id={id}
+      headingId={headingId}
+      heading={heading}
+    >
       {body}
     </PolicyPopover>
   );
+}
+
+/** The nearest ancestor that scrolls: the popover, or the sheet's surface. */
+function scroller(node: HTMLElement | null): HTMLElement | null {
+  for (let at = node?.parentElement; at; at = at.parentElement) {
+    const y = getComputedStyle(at).overflowY;
+    if (y === "auto" || y === "scroll") return at;
+  }
+  return null;
+}
+
+/**
+ * The way into and back out of an inner view. Each press, key or focus in
+ * the overview keeps its scroll position and the control it landed on, which
+ * is what opens a view. Opening one moves to its top and its Back; closing it
+ * puts both back.
+ */
+function useInnerView(
+  open: boolean,
+  inView: boolean,
+  heading: RefObject<HTMLHeadingElement | null>,
+) {
+  const overview = useRef<HTMLDivElement | null>(null);
+  const view = useRef<HTMLDivElement | null>(null);
+  const back = useRef<HTMLElement | null>(null);
+  const kept = useRef<{ scroll: number; focus: HTMLElement | null }>({ scroll: 0, focus: null });
+  // What the open panel shows: the view or the overview; null until it opens.
+  const shown = useRef<boolean | null>(null);
+
+  useLayoutEffect(() => {
+    const before = back.current;
+    back.current = view.current?.querySelector<HTMLElement>("[data-policy-back]") ?? null;
+    if (!open) {
+      shown.current = null;
+      return;
+    }
+    // Opening straight into a view is the panel's own initial focus.
+    if (shown.current === null) {
+      shown.current = inView;
+      return;
+    }
+    if (shown.current === inView) {
+      // One view to another (a host's detail to its rule screen, keyed by
+      // the consumer, so its Back is a new node): the new view starts at its
+      // top, and the Back that held focus is gone, so focus moves to the new
+      // view's.
+      if (!inView || back.current === before) return;
+      const box = scroller(overview.current);
+      if (box) box.scrollTop = 0;
+      const lost = !document.activeElement || document.activeElement === document.body;
+      if (lost) back.current?.focus({ preventScroll: true });
+      return;
+    }
+    shown.current = inView;
+    const box = scroller(overview.current);
+    if (inView) {
+      if (box) box.scrollTop = 0;
+      back.current?.focus({ preventScroll: true });
+      return;
+    }
+    if (box) box.scrollTop = kept.current.scroll;
+    const target = kept.current.focus;
+    if (target?.isConnected && target.getClientRects().length > 0)
+      target.focus({ preventScroll: true });
+    else heading.current?.focus({ preventScroll: true });
+  });
+
+  const remember = (event: { target: EventTarget }) => {
+    if (shown.current) return;
+    const control = (event.target as Element).closest?.<HTMLElement>(
+      "button, [role='button'], a[href], [tabindex]",
+    );
+    if (!control || !overview.current?.contains(control)) return;
+    kept.current = { scroll: scroller(overview.current)?.scrollTop ?? 0, focus: control };
+  };
+  return { overview, view, back, remember };
 }
 
 function PolicyPopover(

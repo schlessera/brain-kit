@@ -466,8 +466,11 @@ const FILTERS: { key: PolicyFilter; word: string }[] = [
   { key: "rules", word: "rules" },
 ];
 
+/** What a glyph can stand for: a row, a filter, or an occurrence in a host's detail. */
+export type PolicyMarkKind = PolicyRowState | PolicyFilter | "accepting" | "unknown";
+
 /** A state's glyph: a dot, a ring, a diamond or an icon, always beside a word. */
-function Mark({ kind, size = 14 }: { kind: PolicyRowState | PolicyFilter; size?: number }) {
+export function Mark({ kind, size = 14 }: { kind: PolicyMarkKind; size?: number }) {
   const shape = (style: CSSProperties) => (
     <span
       aria-hidden="true"
@@ -502,6 +505,13 @@ function Mark({ kind, size = 14 }: { kind: PolicyRowState | PolicyFilter; size?:
         height: 8,
         borderRadius: 99,
         border: `1.5px solid ${accent.amber.mark}`,
+      });
+    case "accepting":
+      return shape({
+        width: 8,
+        height: 8,
+        borderRadius: 99,
+        border: `1.5px solid ${accent.teal.ink}`,
       });
     case "rule":
     case "rules":

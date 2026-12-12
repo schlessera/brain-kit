@@ -379,6 +379,21 @@ export {
   type PolicySpendFigure,
   type PolicySpendProps,
 } from "./chrome/ChatPolicyOverview.js";
+export {
+  PolicyHostDetail,
+  PolicyInnerView,
+  PolicyRuleScreen,
+  type PolicyDetailAction,
+  type PolicyDetailReason,
+  type PolicyHostDetailProps,
+  type PolicyInnerViewProps,
+  type PolicyOccurrence,
+  type PolicyOccurrenceState,
+  type PolicyRuleEffect,
+  type PolicyRuleScreenProps,
+  type PolicyRuleSwitch,
+  type PolicyScopeOption,
+} from "./chrome/ChatPolicyDetail.js";
 export { MessageBubble, type MessageBubbleProps } from "./chrome/MessageBubble.js";
 export { ScreenBody, type ScreenBodyProps } from "./chrome/ScreenBody.js";
 export { ScreenHeader, type ScreenHeaderProps } from "./chrome/ScreenHeader.js";
