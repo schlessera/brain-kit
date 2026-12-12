@@ -2277,6 +2277,25 @@ ol.bk-ut-list { list-style: decimal outside; }
 }
 .bk-gm-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; min-width: 0; }
 
+/* An account's labels (#4653): a row is the label's name, then its counts,
+ * threads first. Rows are not controls, so only a row that a "Show all"
+ * revealed takes focus, from script. Below 560px of the frame the counts
+ * drop under the name; from there they stand in one column beside it. */
+.bk-gm-lrow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  column-gap: 12px;
+  row-gap: 2px;
+  align-items: start;
+  padding: 10px 14px;
+  border-top: 1px solid var(--bk-color-line);
+}
+.bk-gm-lrow:first-child { border-top: none; }
+.bk-gm-lrow:focus-visible { outline: 2px solid var(--bk-focus-ring); outline-offset: -2px; }
+@container (min-width: 560px) {
+  .bk-gm-lrow { grid-template-columns: minmax(0, 1fr) minmax(0, 48%); }
+}
+
 /* ── Google components (#4212) ───────────────────────────────────────────
  * A remembered approval's row. On a phone the "since" line sits under the
  * action words and Revoke stays level with them; once the list is 480px or

@@ -743,6 +743,35 @@ payload contract changes here.
 its API, copy and markup are unchanged. The semantic `IconName` gains `star`.
 No existing export, key, glyph or prop changes. This ships in a minor.
 
+## UI-kit Gmail drafts, account labels and detail outcomes (additive, #4653)
+
+`@schlessera/brain-ui-kit` gains these exports; no existing export, prop or
+copy changes, and no tool, wire or payload contract changes. ui-react keeps its
+text fallback for drafts and label lists until the rendered stories are signed
+off.
+
+- `GmailMessage` takes an optional `draft` (`GmailDraft`: `{ draftId }`). With
+  it the message is drawn as the owner's unsent draft: a "Draft" chip leads the
+  labels and Gmail's `DRAFT` label is not drawn, the head line names the
+  recipients and the save time, nothing says unread, and the content view's
+  line is "Content view · draft text · not checked". `GmailMessageProps`
+  allows `message: null` only together with `draft`: Gmail returned the draft
+  without its message, which is drawn with the draft id and no action.
+- `GmailLabelList` (`GmailLabelListProps`: `labels`, optional `limit`, default
+  12) draws an account's labels (`GmailAccountLabel`: `id`, `name` or `null`,
+  `type` `"system" | "user"`, and the four counts, each a number or `null`):
+  system labels in Gmail's order, the owner's alphabetically, threads before
+  messages, a `null` count as "—" and never 0, and "Show all N labels" after
+  the first `limit` of the owner's.
+- `GmailDetailState` gains `"changed"`: the message in Gmail no longer starts
+  with what Brain read, so the rest can't be shown. `GmailBodyDetail` gains
+  `failure` (`GmailDetailFailure`: `by` `"gmail" | "host" | "none"`, optional
+  `status`, optional `reason`), which says who answered a failed load and
+  replaces `errorStatus` when set. `status` `"forbidden"` and
+  `"invalid_input"` offer no Try again. In `unavailable`, `reason`
+  `not_connected`, `restricted` and `revoked` say why; any other keeps the
+  generic sentence. No `reason` is ever printed.
+
 ## Image markup tool (additive, 0.45.0, #3975)
 
 `request_image_markup` is described in

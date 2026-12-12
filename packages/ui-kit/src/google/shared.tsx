@@ -60,7 +60,7 @@ export interface GmailFlags {
 }
 
 /** System labels as the words Gmail shows for them (ruling G5). */
-const SYSTEM_WORDS: Record<string, string> = {
+export const SYSTEM_WORDS: Readonly<Record<string, string>> = {
   INBOX: "Inbox",
   IMPORTANT: "Important",
   SENT: "Sent",
