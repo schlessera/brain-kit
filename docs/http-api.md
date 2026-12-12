@@ -10,7 +10,7 @@ compatibility guarantee. Authentication requirements are a separate property.
 A public liveness probe can be supported; an authenticated settings route can
 be internal.
 
-The inventory includes the additive Queue intake, poke, scheduled-task, session-draft, composer-file, session-recovery, attachment-read, interactive HTML preview, saved-audio transcription, human-started hygiene-review, governance-event, roadblock-report, reference-grant, session network-grant, Apify-state, Apify-policy, retained-journal/user-revert, untrusted-mark, chat-deletion, individual, per-host and combined future-source safety-review, safety-recording recovery, GitHub detail-page, Gmail message-body, Google read-grant, Google approval and chat-allowance management, Gmail undo, Google training-confirmation, Google disconnect, Google settings, live-persona and markup-upload, human trust Settings, sync policy-review and storage-events routes (whose `/api/settings/voice` also carries the live-service default) mounted by `createApp`: 230 unique declared
+The inventory includes the additive Queue intake, poke, scheduled-task, session-draft, composer-file, session-recovery, attachment-read, interactive HTML preview, saved-audio transcription, human-started hygiene-review, governance-event, roadblock-report, reference-grant, session network-grant, Apify-state, Apify-policy, retained-journal/user-revert, untrusted-mark, chat-deletion, individual, per-host and combined (single-input and per-host) future-source safety-review, safety-recording recovery, GitHub detail-page, Gmail message-body, Google read-grant, Google approval and chat-allowance management, Gmail undo, Google training-confirmation, Google disconnect, Google settings, live-persona and markup-upload, human trust Settings, sync policy-review and storage-events routes (whose `/api/settings/voice` also carries the live-service default) mounted by `createApp`: 233 unique declared
 method/path pairs, plus the conditional SPA fallback. It describes the current
 implementation, including limitations, rather than a proposed redesign.
 Unknown response fields must be tolerated. There is no HTTP API revision
@@ -179,6 +179,9 @@ client code has a gap. Source owners are listed after the table.
 | POST | `/api/sessions/:id/safety/reviews/future/prepare` | S | Prepare one selected verdict and optional future source rule | Live password-mode human owner, exact Origin and bounded JSON; host-attested origin/tunnel and exact evidence revision; no publication or verdict yet (#3611). |
 | POST | `/api/sessions/:id/safety/reviews/future/commit` | S | Publish the reviewed rule then commit its original selected verdict | Same live owner/session authority; exact review ID and reviewed-bytes hash; durable publication proof precedes verdict; retries never republish (#3611). |
 | POST | `/api/sessions/:id/safety/reviews/future/status` | S | Read retained combined completion and current rule presence | Same live owner, exact Origin and bounded JSON session/occurrence; read-only, redacted uncommitted verdict handles, JSON null for unretained receipts (#3611). |
+| POST | `/api/sessions/:id/safety/reviews/future/host/prepare` | S | Prepare one host's "Save rule": a reviewed rule plus its named inputs as one decision, or the rule alone | Live password-mode human owner, exact Origin and bounded JSON; selector from the host's record of a named input with verified provenance; the per-host review's refusals; no publication or verdict yet (#5985). |
+| POST | `/api/sessions/:id/safety/reviews/future/host/commit` | S | Publish the reviewed rule then commit the bound per-host decision | Same live owner/session authority; exact review ID and reviewed-bytes hash; durable publication proof precedes the decision; retries never republish (#5985). |
+| POST | `/api/sessions/:id/safety/reviews/future/host/status` | S | Read a host's retained "Save rule" completion and current rule presence | Same live owner, exact Origin and bounded JSON session/host; read-only, redacted uncommitted verdict handles, JSON null for unretained receipts (#5985). |
 | GET | `/api/sessions/:id/network-grants` | S | List active standing network grants for a chat | Authenticated owner of the session's account (#3595); read-only, `Cache-Control: no-store`, reflects live taint-class suspension. |
 | DELETE | `/api/sessions/:id/network-grants/:grantId` | S | Revoke one standing network grant for a chat | Authenticated owner of the session's account (#3595); records `network_grant_revoked`, `Cache-Control: no-store`, affects later connections only. |
 | GET | `/api/sessions/:id/github/:owner/:repo/:number/:part` | I | Page one part of a GitHub object a session's GitHub tool result returned | Chat GitHub components (#3796, #3795); owner account only, display data never provider context, no compatibility guarantee. |
@@ -263,7 +266,7 @@ Authentication factories live in [auth.ts](../packages/ui-server/src/middleware/
 [passkeys.ts](../packages/ui-server/src/middleware/passkeys.ts) and
 [principals.ts](../packages/ui-server/src/middleware/principals.ts).
 [app.ts](../packages/ui-server/src/app.ts) owns prefixing and middleware order.
-All 230 declared endpoints are mounted regardless of backend, renderer or
+All 233 declared endpoints are mounted regardless of backend, renderer or
 speech-provider availability: unavailable capabilities return the responses
 below rather than removing their handlers. Only static serving is conditional.
 
@@ -2752,6 +2755,19 @@ are the refusal codes. The receipt is the individual one with `host` and
 through this route, nor a per-host handle through the individual one
 (`request_conflict`). The call is offered in `server_hello.safetyHostReview`
 ([wire contract](integration-contract/wire.md#per-host-review-one-decision-for-one-hosts-inputs-5979)).
+
+### Per-host "Save rule" (#5985)
+
+`POST /api/sessions/:id/safety/reviews/future/host/prepare`, `/future/host/commit`
+and `/future/host/status` are the per-host counterparts of the combined
+single-input endpoints below. Prepare takes the per-host review body plus
+`ruleOccurrenceId` and `future`, with 0 to 100 inputs; the host derives the
+rule's selector from its own record of `ruleOccurrenceId`. Commit publishes and
+proves the rule, then commits the bound per-host decision, or saves the rule
+alone (`stage: "rule_saved"`) when no input was named. Status reads a host's
+retained operation by `{ version: 1, session, host }`. Fences, lifetimes and
+error envelopes are the single-input operation's
+([wire contract](integration-contract/wire.md#per-host-save-rule-5985)).
 
 
 The authenticated status response also includes `journalCleanup` (#3815):

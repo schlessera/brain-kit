@@ -504,7 +504,7 @@ export function verifiedInputHost(db: Database, occurrenceId: string): string | 
   }
 }
 /** Every named input must qualify, or the whole request is refused. */
-function hostEligible(
+export function hostEligible(
   db: Database,
   body: SafetyHostReviewBody,
   actor: SafetyReviewer,
@@ -527,6 +527,39 @@ function hostEligible(
     if (host !== body.host) return "host_mismatch";
   }
   return null;
+}
+/** The host a "Save rule" derives its selector from (#5985): an input of this
+ * session and generation, of the caller's account, with host-verified
+ * provenance. Unlike a verdict it may be unresolved, open or undeliverable. */
+export function hostRuleSource(
+  db: Database,
+  session: SafetyHostReviewBody["session"],
+  occurrenceId: string,
+  actor: SafetyReviewer,
+): string | null {
+  const r = db
+    .query(`SELECT c.turn_id,c.principal_id,c.principal_account,c.generation
+    FROM safety_records r JOIN safety_collections c ON c.id=r.collection_id
+    WHERE r.id=? AND r.kind='occurrence'`)
+    .get(occurrenceId) as {
+    turn_id: string;
+    principal_id: string | null;
+    principal_account: string | null;
+    generation: string;
+  } | null;
+  if (
+    !r ||
+    !sameAccount(
+      db,
+      { principalId: r.principal_id, account: r.principal_account },
+      actor.principalId,
+    ) ||
+    r.generation !== session.historyGeneration ||
+    !safetyScopeTurns(db, null, session.sessionId).has(r.turn_id) ||
+    db.query("SELECT 1 FROM safety_retired_turns WHERE turn_id=?").get(r.turn_id)
+  )
+    return null;
+  return verifiedInputHost(db, occurrenceId);
 }
 function clearNormalAllowances(db: Database, session: SafetyHostReviewBody["session"]): void {
   db.query(`DELETE FROM google_session_allowances WHERE session_id=? OR session_id IN
@@ -636,6 +669,35 @@ export function commitHostSafetyReview(
       // An individual handle never hashes equal to a host body, nor the reverse.
       if (row.body_hash !== fingerprint(body, actor))
         return hostReceipt(body, requestId, row.operation_id, "request_conflict", null);
+      // A handle a "Save rule" bound (#5985) commits only after that rule's
+      // durable publication proof, through this route or the combined one.
+      const publication = db
+        .query(`SELECT proof,payload,receipt,brain_id,principal_id,authority
+      FROM trust_settings_operations WHERE json_extract(payload,'$.safetyReview.requestId')=?`)
+        .get(requestId) as {
+        proof: string | null;
+        payload: string;
+        receipt: string;
+        brain_id: string;
+        principal_id: string;
+        authority: string;
+      } | null;
+      if (publication) {
+        const proof = publication.proof ? JSON.parse(publication.proof) : null;
+        const rule = JSON.parse(publication.receipt),
+          payload = JSON.parse(publication.payload);
+        if (
+          !proof ||
+          rule.publication !== "proved" ||
+          proof.operationId !== rule.operationId ||
+          proof.reviewedBytesHash !== payload.proposedHash ||
+          proof.brain !== publication.brain_id ||
+          proof.principal !== actor.principalId ||
+          publication.principal_id !== actor.principalId ||
+          proof.authority !== publication.authority
+        )
+          return hostReceipt(body, requestId, row.operation_id, "publication_unproven", null);
+      }
       if (row.terminal_at !== null) {
         if (clock(now) >= row.terminal_at + RECEIPT_MS)
           return hostReceipt(body, requestId, row.operation_id, "request_expired", null);

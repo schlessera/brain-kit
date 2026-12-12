@@ -118,10 +118,18 @@ interface Payload {
   topology: string;
   rule: TrustRule | null;
   githubIdentity?: TrustGitHubIdentity;
-  safetyReview?: {
-    body: import("@schlessera/brain-ui-sdk/protocol").SafetyReviewBody;
-    requestId: string;
-  };
+  safetyReview?:
+    | {
+        body: import("@schlessera/brain-ui-sdk/protocol").SafetyReviewBody;
+        requestId: string;
+      }
+    | {
+        /** One host's "Save rule" (#5985): its per-host request, or none when it
+         * names nothing to accept; the rule's selector came from `ruleOccurrenceId`. */
+        body: import("@schlessera/brain-ui-sdk/protocol").SafetyHostReviewBody;
+        ruleOccurrenceId: string;
+        requestId: string | null;
+      };
 }
 interface Row {
   principal_id: string;
@@ -672,6 +680,8 @@ export function createTrustSettings(options: {
       principal: string,
       session: import("@schlessera/brain-ui-sdk/protocol").SafetySessionKey,
       occurrenceId: string,
+      /** A per-host "Save rule" (#5985) is found by its host instead. */
+      by: "occurrenceId" | "host" = "occurrenceId",
     ) {
       authority(principal);
       return options.lock.withLock(BRAIN_LOCK_KEY, async () => {
@@ -681,7 +691,7 @@ export function createTrustSettings(options: {
             .query(`SELECT o.request_id FROM trust_settings_operations o
           LEFT JOIN safety_decisions d ON d.request_id=json_extract(o.payload,'$.safetyReview.requestId')
           WHERE o.brain_id=? AND o.principal_id=? AND o.retain_until>=?
-          AND json_extract(o.payload,'$.safetyReview.body.occurrenceId')=?
+          AND json_extract(o.payload,?)=?
           AND json_extract(o.payload,'$.safetyReview.body.session.sessionId')=?
           AND json_extract(o.payload,'$.safetyReview.body.session.historyOwnerId')=?
           AND json_extract(o.payload,'$.safetyReview.body.session.historyGeneration')=?
@@ -694,6 +704,7 @@ export function createTrustSettings(options: {
               brain,
               principal,
               now(),
+              `$.safetyReview.body.${by}`,
               occurrenceId,
               session.sessionId,
               session.historyOwnerId,

@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
 import {
+  safetyHostFuturePrepareSchema,
+  safetyHostFutureResultSchema,
   safetyHostReviewBodySchema,
   safetyHostReviewResponseSchema,
   safetyReviewBodySchema,
@@ -144,4 +146,69 @@ test("per-host review names one host and at most the maximum of distinct inputs 
   expect(
     dropped.ok && "safetyHostReview" in dropped.message && dropped.message.safetyHostReview,
   ).toBeFalsy();
+});
+
+test("per-host Save rule binds a rule source and accepts zero to the maximum of inputs (#5985)", () => {
+  const { occurrenceId: _one, ...rest } = body;
+  const save = {
+    ...rest,
+    host: "ithaca.invalid",
+    ruleOccurrenceId: "harbour-a",
+    occurrenceIds: ["harbour-a", "harbour-b"],
+    future: { incomingContent: true as const, recipientWhileRestricted: false },
+  };
+  expect(safetyHostFuturePrepareSchema.parse(save)).toEqual(save);
+  expect(
+    safetyHostFuturePrepareSchema.safeParse({ ...save, occurrenceIds: [] }).success,
+    "HOST_SAVE_RULE_ALONE",
+  ).toBe(true);
+  for (const value of [
+    { ...save, occurrenceIds: ["harbour-a", "harbour-a"] },
+    {
+      ...save,
+      occurrenceIds: Array.from({ length: SAFETY_HOST_REVIEW_MAX_INPUTS + 1 }, (_, i) => `h${i}`),
+    },
+    { ...save, ruleOccurrenceId: undefined },
+    { ...save, selector: { kind: "web_origin", scheme: "https", host: "troy.invalid", port: 443 } },
+    { ...save, future: { incomingContent: false, recipientWhileRestricted: false } },
+  ])
+    expect(
+      safetyHostFuturePrepareSchema.safeParse(value).success,
+      "HOST_SAVE_RULE_CONTRACT_IS_STRICT",
+    ).toBe(false);
+  const rule = {
+    version: 1,
+    requestId: "rule",
+    operationId: "operation",
+    stage: "committed",
+    publication: "proved",
+    ruleId: "rule-id",
+    publishedTrustRevision: "2",
+    currentRule: "present",
+    enforcement: "enforced",
+    reason: null,
+  };
+  const projection = {
+    session: save.session,
+    evidenceRevision: "13",
+    unresolvedCount: 0,
+    earliestUnresolvedId: null,
+    pendingCount: 0,
+    restriction: "normal",
+    reasons: [],
+    coverage: { detectorVersion: 1, state: "complete", epochs: [], exclusions: [] },
+  };
+  expect(
+    safetyHostFutureResultSchema.safeParse({
+      version: 1,
+      requestId: "rule",
+      session: save.session,
+      host: save.host,
+      occurrenceIds: [],
+      stage: "rule_saved",
+      rule,
+      verdict: null,
+      currentProjection: projection,
+    }).success,
+  ).toBe(true);
 });

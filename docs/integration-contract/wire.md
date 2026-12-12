@@ -4453,6 +4453,45 @@ history, and there is still no session-wide clear, no review spanning hosts and
 no verdict inherited by later input
 ([decision](../decisions/per-host-safety-review.md)).
 
+### Per-host "Save rule" (#5985)
+
+Additive. When `capabilities.sessionSafetyHostFutureRules` is true (sent only
+where `sessionSafetyFutureRules` and `server_hello.safetyHostReview` both hold
+for the principal), an owner may POST
+`/api/sessions/:id/safety/reviews/future/host/prepare` with
+`SafetyHostFuturePrepare`: `{ version: 1, session, host, ruleOccurrenceId,
+occurrenceIds, expectedEvidenceRevision, verdict: "safe", future:
+{ incomingContent: true, recipientWhileRestricted } }`. `occurrenceIds` holds 0
+to `maxInputs` distinct inputs to accept. The host derives the rule's selector
+from its own record of `ruleOccurrenceId`, which must be an input of that
+session and generation with host-verified provenance for `host` (it may be
+unresolved, open or undeliverable, and is not accepted by this); no request
+field names a selector. When inputs are named, every refusal of the per-host
+review applies unchanged. The response, `SafetyHostFuturePrepared`, binds the
+request ID, session, host, inputs, the proposed policy bytes/diff, review ID
+and reviewed-bytes hash, and the rule receipt.
+
+POST `/future/host/commit` with `{ version: 1, requestId, reviewId,
+reviewedBytesHash }`. The rule is published and its publication proved before
+anything is accepted; then the bound per-host decision commits over exactly the
+named inputs. With no input named, the rule is saved and no verdict is
+recorded. `SafetyHostFutureResult` carries `stage`: `verdict_committed`,
+`rule_saved` (proved, nothing named), `partial` (proved, decision not
+committed), `unknown`, `prepared` or `refused`, with the rule receipt, the
+per-host verdict receipt or null, and a separate live `currentProjection`. A
+refused or unknown publication accepts nothing; a proved publication resumes
+only its original per-host handle, and a bound per-host handle refuses
+`publication_unproven` on the per-host route until that proof exists. Retries
+return the stored outcome and never republish. Generic Settings commits and
+the single-input combined endpoints refuse a per-host binding
+(`request_conflict`), and the reverse.
+
+POST `/future/host/status` with `{ version: 1, session, host }` reads the
+retained operation for that host, selected as `/future/status` selects one, or
+JSON null. Lifetimes, capacity, authority, Origin/JSON and provider-history
+rules are those of the single-input operation
+([decision](../decisions/per-host-save-rule.md)).
+
 ### Google standing admission (additive, #4212)
 
 The real host runs every Gmail write through these contracts over the MCP

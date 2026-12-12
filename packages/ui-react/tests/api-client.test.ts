@@ -402,3 +402,65 @@ describe("per-host safety review (#5979)", () => {
     );
   });
 });
+
+describe("per-host Save rule (#5985)", () => {
+  const session = { sessionId: "ithaca", historyOwnerId: "voyage", historyGeneration: "1" };
+  const signal = new AbortController().signal;
+  const save = {
+    version: 1 as const,
+    session,
+    host: "ithaca.invalid",
+    ruleOccurrenceId: "harbour-a",
+    occurrenceIds: [],
+    expectedEvidenceRevision: "12",
+    verdict: "safe" as const,
+    future: { incomingContent: true as const, recipientWhileRestricted: false },
+  };
+  function client(response: unknown) {
+    const urls: string[] = [];
+    const api = createBrainApi(
+      () => "/api",
+      async (url) => {
+        urls.push(url);
+        return new Response(JSON.stringify(response), { status: 200 });
+      },
+    );
+    return { api, urls };
+  }
+
+  test("a host that did not advertise it is never sent any of the three calls", async () => {
+    const { api, urls } = client(null);
+    const commit = {
+      version: 1 as const,
+      requestId: "r",
+      reviewId: "v",
+      reviewedBytesHash: "a".repeat(64),
+    };
+    await expect(api.safetyHostFuturePrepare(false, save, signal)).rejects.toThrow(
+      "Per-host rule review unavailable",
+    );
+    await expect(api.safetyHostFutureCommit(false, "ithaca", commit, signal)).rejects.toThrow(
+      "Per-host rule review unavailable",
+    );
+    await expect(
+      api.safetyHostFutureStatus(false, { version: 1, session, host: save.host }, signal),
+    ).rejects.toThrow("Per-host rule review unavailable");
+    expect(urls, "HOST_SAVE_RULE_CLIENT_NEEDS_CAPABILITY").toEqual([]);
+  });
+
+  test("an advertising host is sent status and its null or malformed reply is validated", async () => {
+    const empty = client(null);
+    expect(
+      await empty.api.safetyHostFutureStatus(
+        true,
+        { version: 1, session, host: save.host },
+        signal,
+      ),
+    ).toBeNull();
+    expect(empty.urls).toEqual(["/api/sessions/ithaca/safety/reviews/future/host/status"]);
+    const malformed = client({ version: 1, stage: "rule_saved" });
+    await expect(
+      malformed.api.safetyHostFutureStatus(true, { version: 1, session, host: save.host }, signal),
+    ).rejects.toThrow();
+  });
+});

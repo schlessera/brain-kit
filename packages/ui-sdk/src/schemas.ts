@@ -194,6 +194,10 @@ import {
   safetyFuturePreparedSchema as rawSafetyFuturePreparedSchema,
   safetyFutureResultSchema as rawSafetyFutureResultSchema,
   safetyFutureStatusSchema as rawSafetyFutureStatusSchema,
+  safetyHostFuturePrepareSchema as rawSafetyHostFuturePrepareSchema,
+  safetyHostFuturePreparedSchema as rawSafetyHostFuturePreparedSchema,
+  safetyHostFutureResultSchema as rawSafetyHostFutureResultSchema,
+  safetyHostFutureStatusSchema as rawSafetyHostFutureStatusSchema,
   safetyHostReviewBodySchema as rawSafetyHostReviewBodySchema,
   safetyHostReviewOfferSchema as rawSafetyHostReviewOfferSchema,
   safetyHostReviewReceiptSchema as rawSafetyHostReviewReceiptSchema,
@@ -212,6 +216,10 @@ import {
   type SafetyFutureResult,
   type SafetyFutureStatus,
   type SafetyHistoryProjection,
+  type SafetyHostFuturePrepare,
+  type SafetyHostFuturePrepared,
+  type SafetyHostFutureResult,
+  type SafetyHostFutureStatus,
   type SafetyHostReviewBody,
   type SafetyHostReviewOffer,
   type SafetyHostReviewReceipt,
@@ -269,6 +277,14 @@ export const safetyHostReviewReceiptSchema: z.ZodType<SafetyHostReviewReceipt> =
   rawSafetyHostReviewReceiptSchema;
 export const safetyHostReviewResponseSchema: z.ZodType<SafetyHostReviewResponse> =
   rawSafetyHostReviewResponseSchema;
+export const safetyHostFuturePrepareSchema: z.ZodType<SafetyHostFuturePrepare> =
+  rawSafetyHostFuturePrepareSchema;
+export const safetyHostFuturePreparedSchema: z.ZodType<SafetyHostFuturePrepared> =
+  rawSafetyHostFuturePreparedSchema;
+export const safetyHostFutureResultSchema: z.ZodType<SafetyHostFutureResult> =
+  rawSafetyHostFutureResultSchema;
+export const safetyHostFutureStatusSchema: z.ZodType<SafetyHostFutureStatus> =
+  rawSafetyHostFutureStatusSchema;
 export const safetyPageSchema: z.ZodType<SafetyPage> = rawSafetyPageSchema;
 export const safetyUpdateSchema: z.ZodType<SafetyUpdate> = rawSafetyUpdateSchema;
 export const safetyCapabilitiesSchema: z.ZodType<SafetyCapabilities> = rawSafetyCapabilitiesSchema;
