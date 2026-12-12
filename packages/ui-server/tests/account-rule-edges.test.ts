@@ -868,9 +868,9 @@ test("upgrading gives an existing original its uploader's account only where a l
       uploader.id,
       1,
     );
-  // The table as it stood before 121, with the raft's login pruned before the upgrade.
+  // The table as it stood before 122, with the raft's login pruned before the upgrade.
   db.exec(`ALTER TABLE attachment_files DROP COLUMN created_by_account;
-    DELETE FROM _migrations WHERE filename='121_attachment_uploader_account.sql'`);
+    DELETE FROM _migrations WHERE filename='122_attachment_uploader_account.sql'`);
   revokePrincipal(db, raft.id, Date.now());
   prunePrincipals(db, Date.now() + PRINCIPAL_RETENTION_MS + 1);
   db.close();
