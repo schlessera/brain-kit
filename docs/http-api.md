@@ -902,6 +902,16 @@ cannot be absolute, contain `..`, NUL or Windows path syntax, or escape the
 canonical brain root via symlinks. Directory browse exclusions are not a second
 access-control layer on this read endpoint.
 
+A path in the composer attachment area (`.brain-ui/attachments/`) names an
+original, and reads only where `GET /api/attachments/:fileId` would read that
+original to the caller (#5948). The area is recognised on the path as written,
+normalised (`./`, a doubled slash, letter case), and on the path its links lead
+to. A refused original answers exactly as a missing file, here and on
+`/api/files/html`, `/api/files/resolve` (`exists: false`) and the untrusted-mark
+routes. The area itself and an original's directory answer as missing to every
+caller on all of these and on `/api/files/tree`, and the tree and
+`/api/files/wikilinks` leave out any link into the area.
+
 Default response is `FileContentResponse`:
 `{ path, kind: "markdown" | "html" | "text" | "binary", size, mtime, mime,
 content?: string }`. Binary files return metadata at any size. When the
@@ -1374,8 +1384,11 @@ and SHA-256 through no link. A live reference keeps it readable: a draft
 revision, an outgoing snapshot or a sent message. It reads only to the account
 that uploaded it, or to an account that may act on a chat whose sent message
 names it (#5948); any other caller, and one whose ownership read fails, gets the
-`404 ATTACHMENT_NOT_FOUND` an unknown id gets, before a byte is read. The track
-`GET /api/tracks` resolves from an original follows the same rule. Answers carry
+`404 ATTACHMENT_NOT_FOUND` an unknown id gets, before a byte is read. The
+uploader's account is the one stored beside the uploader when the original was
+recorded, so an owner login's original stays the owner's after that login is
+pruned. The track `GET /api/tracks` resolves from an original, and the
+[file routes](#file-content) reading it by its path, follow the same rule. Answers carry
 `Content-Security-Policy: default-src 'none'`, `X-Content-Type-Options:
 nosniff`, and `Content-Disposition: attachment` for every kind except an image
 preview. `404 ATTACHMENT_NOT_FOUND` for an unknown, unreferenced or missing

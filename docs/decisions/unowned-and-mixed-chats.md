@@ -48,6 +48,9 @@ never told the mode decides nothing for a chat with no record, as before.
 ## Consequences
 
 - On a `proxy` host a proxy user loses their own pre-076 chats: nothing proves they are theirs.
+- Asking to delete a chat stays an owner login's (`authorizedOwner`, `packages/ui-server/src/ws/chat-lifecycle.ts`):
+  the operator under `none` and `tailscale` may act on a chat with no record but cannot delete it. The deletions a
+  confirmed Google disconnect starts keep their own rule (`authorizedToRetire`).
 - A grant of code changes still needs a proven owner (`authorizeCodeChanges`,
   `packages/ui-server/src/ws/session-profile-writes.ts`): the owner's account may act on a chat with no record, but
   cannot let an agent write code in it.

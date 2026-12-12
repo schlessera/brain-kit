@@ -3172,6 +3172,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         brainRoot: config.brainPath,
         log: observability.logger("files"),
         marks: { db, writer },
+        // An original read by its path follows the same rule (#5948).
+        attachmentReadable,
       }),
     );
     app.route("/api", createQueueRoutes(intake));

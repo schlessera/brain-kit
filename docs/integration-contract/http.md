@@ -1334,6 +1334,12 @@ disposition with the requested filename. Oversized JSON text responses
 include the file size and modification time. Each transfer uses bounded
 server memory.
 
+A composer original's path (`.brain-ui/attachments/<fileId>/<name>`) reads on
+the file routes only to whom `GET /api/attachments/:fileId` reads it (#5948),
+by its spelling and by where links lead; anyone else, and every caller asking
+for the area or an original's directory, gets a missing file's answer. See
+[the file content route](../http-api.md#file-content).
+
 <a id="interactive-html-preview-additive-1084"></a>
 
 ### Interactive HTML preview (additive, #1084)

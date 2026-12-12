@@ -2,7 +2,9 @@
  * The account rule's last edges (#5948):
  *
  * - `GET /api/attachments/:fileId` (and an original's track) reads only to its uploader's account or one that may act
- *   on a chat whose sent message names it; anyone else is told what an unknown id is told.
+ *   on a chat whose sent message names it; anyone else is told what an unknown id is told. The file routes read an
+ *   original by its path under the same rule, by any spelling or link, and answer anyone else as a missing file. An
+ *   owner login's original stays the owner's account's after that login is pruned.
  * - The GitHub and Google chat routes' `owns` callbacks in `createApp` read a chat's ownership records only, so a
  *   failing task-inventory read answers another account's chat as an unknown one.
  * - A `steering_change` event and its journal entry, served to an account, name only that account's overlapping turns
@@ -12,9 +14,9 @@
  * Telemachus as a third proxy user. Every refusal is compared, field for field, with an unknown id's.
  */
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { Hono } from "hono";
 import { generateSignedCookie } from "hono/cookie";
 import type { AppEnv } from "../src/app-env";
@@ -22,7 +24,15 @@ import { createActivityStore } from "../src/activity/store";
 import { overlapReader, servedOverlaps } from "../src/brain/journal-overlaps";
 import { createTurnJournal } from "../src/brain/turn-journal";
 import { createUiDb } from "../src/db/client";
-import { createPrincipal, resolvePrincipal, type Principal } from "../src/db/principals";
+import { attachmentReadableBy, insertAttachment } from "../src/attachments/store";
+import {
+  createPrincipal,
+  PRINCIPAL_RETENTION_MS,
+  prunePrincipals,
+  resolvePrincipal,
+  revokePrincipal,
+  type Principal,
+} from "../src/db/principals";
 import { queryGovernanceEvents } from "../src/governance/events";
 import { principalAccount } from "../src/middleware/account-partition";
 import { createGovernanceRoutes } from "../src/routes/governance";
@@ -215,7 +225,11 @@ test("an original whose ownership cannot be read is refused as unknown and logge
   const query = t.app.db.query.bind(t.app.db);
   const failing = spyOn(t.app.db, "query").mockImplementation(((sql: string) => {
     const statement = query(sql);
-    if (!sql.startsWith("SELECT created_by FROM attachment_files")) return statement;
+    if (
+      !sql.startsWith("SELECT created_by") ||
+      !sql.includes("FROM attachment_files WHERE file_id")
+    )
+      return statement;
     return new Proxy(statement, {
       get(target, property) {
         if (property === "get")
@@ -281,7 +295,20 @@ async function passwordApp() {
         )[0]!,
       },
     });
-  return { t, ship: ship!, mentor: mentor!, as };
+  /** A request as `principal` to a full path, from the app's own origin, so it may also write. */
+  const send =
+    (principal: Principal) =>
+    async (path: string, init: RequestInit = {}) => {
+      const headers = new Headers(init.headers);
+      headers.set(
+        "cookie",
+        (await generateSignedCookie("brain_ui_session", principal.id, SECRET)).split(";")[0]!,
+      );
+      headers.set("origin", "http://localhost");
+      headers.set("host", "localhost");
+      return t.fetch(path, { ...init, headers });
+    };
+  return { t, ship: ship!, mentor: mentor!, as, send };
 }
 
 test("each GitHub and Google chat route reads only a chat's ownership records: a failing task read answers another account's chat as an unknown one", async () => {
@@ -565,4 +592,314 @@ test("an overlapping turn whose chat is unknown, unreadable or another account's
     overlappingTurnIds: [],
     otherAccountOverlaps: 1,
   });
+});
+
+/** A small page of the voyage, uploaded as an original. */
+const HARBOUR =
+  "<!doctype html><title>Harbour of Phorcys</title><p>Land at dawn, below the olive tree.</p>";
+
+/** Where the file routes find original `fileId`. */
+function originalPath(t: HttpContractApp, fileId: string) {
+  const { stored_name } = t.app.db
+    .query("SELECT stored_name FROM attachment_files WHERE file_id=?")
+    .get(fileId) as { stored_name: string };
+  return `.brain-ui/attachments/${fileId}/${stored_name}`;
+}
+
+/** Each file route that reads one path's bytes or text. */
+const FILE_READS = {
+  RAW: (path: string) => `/api/files/content?raw=1&path=${encodeURIComponent(path)}`,
+  CONTENT: (path: string) => `/api/files/content?path=${encodeURIComponent(path)}`,
+  PREVIEW: (path: string) => `/api/files/html?path=${encodeURIComponent(path)}`,
+} as const;
+
+test("the file routes read an original by its path only for whom the attachment route reads it, and answer anyone else as a missing file", async () => {
+  const { t, as } = await proxyApp();
+  const [odysseus, penelope] = ["odysseus", "penelope"].map(as) as [
+    ReturnType<typeof as>,
+    ReturnType<typeof as>,
+  ];
+  for (const user of [odysseus, penelope])
+    expect((await user("/api/sessions")).status, "PROXY_USER_SIGNED_IN").toBe(200);
+  seedChats(t, [[SESSION, "odysseus"]]);
+  const chart = await upload(odysseus, "voyage-draft", "harbour-chart.html", HARBOUR);
+  reference(t, chart, "message", SESSION);
+  const path = originalPath(t, chart);
+  const missing = path.replace(chart, NO_FILE);
+
+  for (const [read, url] of Object.entries(FILE_READS)) {
+    expect((await odysseus(url(path))).status, `UPLOADER_${read}_READS_ITS_ORIGINAL_BY_PATH`).toBe(
+      200,
+    );
+    expect(
+      await said(await penelope(url(path)), chart, NO_FILE),
+      `PROXY_USER_${read}_OTHER_ACCOUNTS_ORIGINAL_AS_MISSING`,
+    ).toEqual(await said(await penelope(url(missing))));
+  }
+  expect(await (await odysseus(FILE_READS.RAW(path))).text(), "UPLOADER_READS_THE_BYTES").toBe(
+    HARBOUR,
+  );
+  const resolve = (user: typeof odysseus, p: string) =>
+    user(`/api/files/resolve?path=${encodeURIComponent(p)}`);
+  expect(
+    ((await (await resolve(odysseus, path)).json()) as { exists: boolean }).exists,
+    "UPLOADER_RESOLVES_ITS_ORIGINAL",
+  ).toBe(true);
+  expect(
+    await said(await resolve(penelope, path), chart, NO_FILE),
+    "PROXY_USER_RESOLVES_OTHER_ACCOUNTS_ORIGINAL_AS_MISSING",
+  ).toEqual(await said(await resolve(penelope, missing)));
+  const mark = (user: typeof odysseus, p: string, method: "GET" | "PUT") =>
+    method === "GET"
+      ? user(`/api/files/untrusted?path=${encodeURIComponent(p)}`)
+      : user("/api/files/untrusted", {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ path: p }),
+        });
+  for (const method of ["GET", "PUT"] as const)
+    expect(
+      await said(await mark(penelope, path, method), chart, NO_FILE),
+      `PROXY_USER_${method}_MARK_OF_OTHER_ACCOUNTS_ORIGINAL_AS_MISSING`,
+    ).toEqual(await said(await mark(penelope, missing, method)));
+  expect((await mark(odysseus, path, "PUT")).status, "UPLOADER_MARKS_ITS_ORIGINAL").toBe(200);
+  // Every proxy user may administer marks (`isHumanOwner`), so the record still lists: as a missing file's does.
+  const marked = async (user: typeof odysseus) => {
+    const listed = await user("/api/files/untrusted/list");
+    expect(listed.status, "MARK_LIST_READS").toBe(200);
+    return ((await listed.json()) as { marks: { path: string; missing: boolean }[] }).marks.map(
+      ({ path, missing }) => ({ path, missing }),
+    );
+  };
+  expect(await marked(odysseus), "UPLOADER_MARK_LIST_SHOWS_ITS_ORIGINAL").toEqual([
+    { path, missing: false },
+  ]);
+  expect(
+    await marked(penelope),
+    "PROXY_USER_MARK_LIST_SHOWS_OTHER_ACCOUNTS_ORIGINAL_AS_MISSING",
+  ).toEqual([{ path, missing: true }]);
+});
+
+test("another spelling of an original's path, or a link to it, reads only for whom the path does; the area is listed to no one", async () => {
+  const { t, as } = await proxyApp();
+  const [odysseus, penelope] = ["odysseus", "penelope"].map(as) as [
+    ReturnType<typeof as>,
+    ReturnType<typeof as>,
+  ];
+  for (const user of [odysseus, penelope])
+    expect((await user("/api/sessions")).status, "PROXY_USER_SIGNED_IN").toBe(200);
+  seedChats(t, [[SESSION, "odysseus"]]);
+  const chart = await upload(odysseus, "voyage-draft", "harbour-chart.html", HARBOUR);
+  const log = await upload(odysseus, "voyage-draft", "voyage-log.md", "# Days at sea\n");
+  reference(t, chart, "message", SESSION);
+  reference(t, log, "message", SESSION);
+  const path = originalPath(t, chart);
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  const missing = path.replace(chart, NO_FILE);
+  const brain = t.brainPath;
+  mkdirSync(join(brain, "logbook"), { recursive: true });
+  writeFileSync(join(brain, "logbook/voyage.md"), "# The voyage\n");
+  symlinkSync("../.brain-ui/attachments", join(brain, "logbook/area"));
+  symlinkSync("../.brain-ui", join(brain, "logbook/ui"));
+  symlinkSync(`../.brain-ui/attachments/${chart}`, join(brain, "logbook/harbour"));
+  symlinkSync(`../${path}`, join(brain, "logbook/harbour-chart.html"));
+  // On a case-insensitive filesystem another case names the same directory; here a copy stands in for it.
+  const otherCase = `.Brain-UI/Attachments/${chart}/${name}`;
+  mkdirSync(join(brain, dirname(otherCase)), { recursive: true });
+  writeFileSync(join(brain, otherCase), HARBOUR);
+
+  for (const [alias, aliasPath] of Object.entries({
+    DOT_SEGMENT: `./${path}`,
+    DOUBLE_SLASH: path.replace("/attachments/", "//attachments/"),
+    INNER_DOT: path.replace("/attachments/", "/./attachments/"),
+    OTHER_CASE: otherCase,
+    LINKED_AREA: `logbook/area/${chart}/${name}`,
+    LINKED_PARENT: `logbook/ui/attachments/${chart}/${name}`,
+    LINKED_DIRECTORY: `logbook/harbour/${name}`,
+    LINKED_FILE: "logbook/harbour-chart.html",
+  })) {
+    for (const [read, url] of Object.entries(FILE_READS))
+      expect(
+        await said(await penelope(url(aliasPath))),
+        `ALIAS_${alias}_${read}_AS_MISSING`,
+      ).toEqual(await said(await penelope(url(missing))));
+    expect(
+      await (await odysseus(FILE_READS.RAW(aliasPath))).text(),
+      `ALIAS_${alias}_STILL_READS_TO_ITS_UPLOADER`,
+    ).toBe(HARBOUR);
+  }
+
+  const tree = (user: typeof odysseus, p: string) =>
+    user(`/api/files/tree?path=${encodeURIComponent(p)}`);
+  const NOWHERE = ".brain-ui/no-such-directory";
+  for (const [label, listed] of [
+    ["AREA", ".brain-ui/attachments"],
+    ["AREA_OTHER_SPELLING", "./.brain-ui//attachments/"],
+    ["ORIGINALS_DIRECTORY", `.brain-ui/attachments/${chart}`],
+    ["LINKED_AREA", "logbook/area"],
+    ["AREA_BELOW_A_LINKED_PARENT", "logbook/ui/attachments"],
+    ["LINKED_ORIGINALS_DIRECTORY", "logbook/harbour"],
+  ] as const)
+    for (const [who, user] of [
+      ["UPLOADER", odysseus],
+      ["PROXY_USER", penelope],
+    ] as const)
+      expect(
+        await said(await tree(user, listed), listed, NOWHERE),
+        `${who}_LISTS_NO_${label}`,
+      ).toEqual(await said(await tree(user, NOWHERE)));
+  for (const [who, user] of [
+    ["UPLOADER", odysseus],
+    ["PROXY_USER", penelope],
+  ] as const) {
+    const entries = (
+      (await (await tree(user, "logbook")).json()) as { entries: { name: string }[] }
+    ).entries;
+    expect(
+      entries.map((entry) => entry.name),
+      `${who}_TREE_LEAVES_OUT_LINKS_INTO_THE_AREA`,
+    ).toEqual(["ui", "voyage.md"]);
+    const { slugs } = (await (await user("/api/files/wikilinks?refresh=1")).json()) as {
+      slugs: Record<string, string>;
+    };
+    expect(
+      Object.values(slugs).filter((linked) => linked.startsWith("logbook/")),
+      `${who}_WIKILINKS_NAME_NO_ORIGINAL`,
+    ).toEqual(["logbook/voyage.md"]);
+  }
+});
+
+test("a delegated agent asking for an owner's original by its path is answered as for a missing file", async () => {
+  const { t, ship, mentor, send } = await passwordApp();
+  const chart = await upload(send(ship), "voyage-draft", "harbour-chart.html", HARBOUR);
+  reference(t, chart, "draft", "voyage-draft");
+  const path = originalPath(t, chart);
+  const missing = path.replace(chart, NO_FILE);
+  for (const [read, url] of Object.entries(FILE_READS)) {
+    expect((await send(ship)(url(path))).status, `OWNER_${read}_READS_ITS_ORIGINAL_BY_PATH`).toBe(
+      200,
+    );
+    expect(
+      await said(await send(mentor)(url(path)), chart, NO_FILE),
+      `AGENT_${read}_OWNERS_ORIGINAL_AS_MISSING`,
+    ).toEqual(await said(await send(mentor)(url(missing))));
+  }
+});
+
+test("an owner login's original stays the owner's after that login is pruned: another owner login reads its draft's file", async () => {
+  const { t, ship, send } = await passwordApp();
+  const council = await upload(send(ship), "council-draft", "council.txt", "Not sent yet");
+  reference(t, council, "draft", "council-draft");
+  const [home, counsel] = seedServingDb(t.app.db, (db) => {
+    revokePrincipal(db, ship.id, Date.now());
+    prunePrincipals(db, Date.now() + PRINCIPAL_RETENTION_MS + 1);
+    const login = createPrincipal(db, {
+      authMethod: "password",
+      label: "Odysseus at Ithaca",
+      ttlSeconds: 3600,
+    });
+    return [
+      login,
+      createPrincipal(db, {
+        authMethod: "delegated",
+        createdBy: login.id,
+        label: "Mentor",
+        ttlSeconds: 3600,
+      }),
+    ];
+  });
+  expect(resolvePrincipal(t.app.db, ship.id), "UPLOADER_LOGIN_PRUNED").toBeNull();
+  expect(
+    await (await send(home!)(`/api/attachments/${council}`)).text(),
+    "ANOTHER_OWNER_LOGIN_READS_A_PRUNED_LOGINS_DRAFT_ORIGINAL",
+  ).toBe("Not sent yet");
+  expect(
+    await (await send(home!)(FILE_READS.RAW(originalPath(t, council)))).text(),
+    "ANOTHER_OWNER_LOGIN_READS_IT_BY_PATH",
+  ).toBe("Not sent yet");
+  // The stored account admits the owner's logins only.
+  expect(
+    await said(await send(counsel!)(`/api/attachments/${council}`), council, NO_FILE),
+    "AGENT_STILL_TOLD_UNKNOWN",
+  ).toEqual(await said(await send(counsel!)(`/api/attachments/${NO_FILE}`)));
+});
+
+test("upgrading gives an existing original its uploader's account only where a live owner login proves it", () => {
+  const dir = mkdtempSync(join(tmpdir(), "odysseus-attachment-account-"));
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  let db = createUiDb(join(dir, "ui.db"));
+  const ship = createPrincipal(db, { authMethod: "password", label: "Odysseus", ttlSeconds: 3600 });
+  const raft = createPrincipal(db, {
+    authMethod: "password",
+    label: "Odysseus on the raft",
+    ttlSeconds: 3600,
+  });
+  const mentor = createPrincipal(db, {
+    authMethod: "delegated",
+    createdBy: ship.id,
+    label: "Mentor",
+    ttlSeconds: 3600,
+  });
+  const files = {
+    ship: "00000000-0000-4000-8000-00000000000a",
+    raft: "00000000-0000-4000-8000-00000000000b",
+    mentor: "00000000-0000-4000-8000-00000000000c",
+  };
+  for (const [who, uploader] of [
+    ["ship", ship],
+    ["raft", raft],
+    ["mentor", mentor],
+  ] as const)
+    insertAttachment(
+      db,
+      "council-draft",
+      {
+        fileId: files[who],
+        sha256: "a".repeat(64),
+        bytes: 12,
+        storedName: `${who}.txt`,
+        incomingName: null,
+        mediaType: "text/plain",
+        kind: "text",
+        reader: "text",
+        trackRejected: false,
+        track: null,
+      },
+      uploader.id,
+      1,
+    );
+  // The table as it stood before 121, with the raft's login pruned before the upgrade.
+  db.exec(`ALTER TABLE attachment_files DROP COLUMN created_by_account;
+    DELETE FROM _migrations WHERE filename='121_attachment_uploader_account.sql'`);
+  revokePrincipal(db, raft.id, Date.now());
+  prunePrincipals(db, Date.now() + PRINCIPAL_RETENTION_MS + 1);
+  db.close();
+  db = createUiDb(join(dir, "ui.db"));
+  cleanups.push(() => db.close());
+  expect(
+    db.query("SELECT created_by_account FROM attachment_files ORDER BY file_id").all(),
+    "UPGRADE_UPLOADER_ACCOUNTS",
+  ).toEqual([
+    { created_by_account: "owner" },
+    { created_by_account: null },
+    { created_by_account: null },
+  ]);
+  const home = createPrincipal(db, {
+    authMethod: "password",
+    label: "Odysseus at Ithaca",
+    ttlSeconds: 3600,
+  });
+  const noChat = () => false;
+  expect(
+    attachmentReadableBy(db, files.ship, home.id, noChat),
+    "UPGRADE_PROVEN_OWNER_ORIGINAL_READS",
+  ).toBe(true);
+  expect(
+    attachmentReadableBy(db, files.raft, home.id, noChat),
+    "UPGRADE_UNPROVEN_ORIGINAL_REFUSES",
+  ).toBe(false);
+  expect(
+    attachmentReadableBy(db, files.mentor, home.id, noChat),
+    "UPGRADE_AGENT_ORIGINAL_STAYS_ITS_OWN",
+  ).toBe(false);
 });
