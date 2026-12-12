@@ -661,7 +661,7 @@ export interface PolicyHostRowProps {
   label: string;
   /** Counts and times in words: "26 times · last 08:31 · not confirmed". */
   meta?: string;
-  /** The row opens its detail view: the row is a button with a chevron. */
+  /** The row opens its detail view: the row is a button with a chevron. Ignored with `action`. */
   onOpen?: () => void;
   /** One trailing action instead of the chevron: Undo on a receipt, Check on an unconfirmed rule. */
   action?: { label: string; onPress: () => void; ariaLabel?: string };
@@ -680,8 +680,9 @@ export const PolicyHostRow = forwardRef<HTMLButtonElement, PolicyHostRowProps>(
   function PolicyHostRow(p, ref) {
     const words = POLICY_ROW_WORDS[p.state];
     const live = !p.dimmed;
-    const open = live && p.onOpen ? p.onOpen : undefined;
+    // One trailing control: an action replaces the chevron, never joins it.
     const action = live ? p.action : undefined;
+    const open = live && !action && p.onOpen ? p.onOpen : undefined;
     const text = (
       <>
         <Mark kind={p.state} />
@@ -889,6 +890,23 @@ function spendFigureWords(f: PolicySpendFigure): {
   };
 }
 
+/**
+ * Where one figure's bar fills to and where its warn and stop marks sit, 0-100.
+ * The stop is the scale (the warn mark when there is no stop). A $0 threshold
+ * is a threshold: its mark stays, and a zero scale is reached at once.
+ */
+function spendMeter(f: PolicySpendFigure, level: SpendLevel): { value: number; marks?: number[] } {
+  const stop = f.stopUsd ?? null;
+  const warn = f.warnUsd ?? null;
+  const scale = stop ?? warn;
+  if (level === "unknown" || scale === null) return { value: 0 };
+  const at = (usd: number) => (scale > 0 ? Math.min(100, Math.max(0, (usd / scale) * 100)) : 100);
+  return {
+    value: at(f.usd ?? 0),
+    marks: [...(warn !== null ? [at(warn)] : []), ...(stop !== null ? [100] : [])],
+  };
+}
+
 export interface PolicySpendProps {
   figures: PolicySpendFigure[];
   /** The header link's words ("Governed · Limits"); a chevron follows. */
@@ -958,16 +976,7 @@ export function PolicySpend(p: PolicySpendProps) {
       >
         {p.figures.map((f) => {
           const words = spendFigureWords(f);
-          const scale = f.stopUsd ?? f.warnUsd ?? null;
-          const value =
-            words.level === "unknown" || !scale ? 0 : Math.min(100, ((f.usd ?? 0) / scale) * 100);
-          const marks =
-            scale && words.level !== "unknown"
-              ? [
-                  ...(f.warnUsd && f.stopUsd ? [(f.warnUsd / f.stopUsd) * 100] : []),
-                  ...(f.stopUsd ? [100] : []),
-                ]
-              : undefined;
+          const { value, marks } = spendMeter(f, words.level);
           const ink =
             words.level === "stopped"
               ? accent.red.ink

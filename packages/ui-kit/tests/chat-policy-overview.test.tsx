@@ -13,6 +13,7 @@ import type { ChatPolicyState } from "../src/chrome/ChatPolicy.js";
 import {
   PolicyBand,
   PolicyFilters,
+  PolicyHostRow,
   PolicySpend,
   formatSpendUsd,
   policyBandAction,
@@ -138,6 +139,28 @@ describe("count filters", () => {
   });
 });
 
+describe("host rows", () => {
+  test("an action replaces the chevron: one trailing control, never both", () => {
+    const host = mount(
+      <ul>
+        <PolicyHostRow
+          state="cleared"
+          label="harbor.ithaca.example"
+          onOpen={noop}
+          action={{ label: "Undo", onPress: noop }}
+        />
+        <PolicyHostRow state="review" label="tides.ithaca.example" onOpen={noop} />
+      </ul>,
+    );
+    const [withAction, withOpen] = [...host.querySelectorAll("li")];
+    expect(
+      [...withAction!.querySelectorAll("button")].map((b) => b.getAttribute("aria-label")),
+    ).toEqual(["Undo harbor.ithaca.example"]);
+    expect(withAction!.querySelector("button.bk-policy-row-main")).toBeNull();
+    expect(withOpen!.querySelectorAll("button.bk-policy-row-main")).toHaveLength(1);
+  });
+});
+
 describe("spend", () => {
   const figures = (host: ReturnType<typeof mount>) =>
     [...host.querySelectorAll("[data-spend-figure]")].map((f) => ({
@@ -154,6 +177,28 @@ describe("spend", () => {
       { level: "unknown", value: "—", caption: "today · not reported" },
     ]);
     expect(host.textContent).not.toContain("$0");
+  });
+
+  const css = (el: { getAttribute(name: string): string | null } | null, prop: string) =>
+    (el?.getAttribute("style") ?? "").match(new RegExp(`(?:^|;)${prop}:([^;]+)`))?.[1] ?? null;
+  const bars = (host: ReturnType<typeof mount>) =>
+    [...host.querySelectorAll("[data-spend-figure]")].map((f) => ({
+      fill: css(f.querySelector("[data-meter-marks] > span > span"), "width"),
+      marks: [...f.querySelectorAll("[data-meter-mark]")].map((m) => css(m, "left")),
+    }));
+
+  test("a $0 threshold keeps its mark, and a $0 stop is reached at once", () => {
+    const host = spend([
+      { label: "turn", usd: 1, warnUsd: 0, stopUsd: 10 },
+      { label: "chat", usd: 0, warnUsd: 0, stopUsd: 0 },
+      { label: "today", usd: 5, warnUsd: 10, stopUsd: 20 },
+    ]);
+    expect(figures(host).map((f) => f.level)).toEqual(["warned", "stopped", "ok"]);
+    expect(bars(host)).toEqual([
+      { fill: "10%", marks: ["0%", "100%"] },
+      { fill: "100%", marks: ["100%", "100%"] },
+      { fill: "25%", marks: ["50%", "100%"] },
+    ]);
   });
 
   test("past warn and at stop, the label says so in words", () => {
