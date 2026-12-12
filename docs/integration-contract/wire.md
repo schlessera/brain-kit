@@ -4406,6 +4406,53 @@ return JSON null without needing another write to prune storage. Authority and
 session fences still apply before delivery. The UI sequences focus reads so an older
 success or failure cannot replace a newer rule-presence result.
 
+### Per-host review: one decision for one host's inputs (#5979)
+
+Additive. A host offers it in `server_hello.safetyHostReview: { version: 1,
+maxInputs }`, sent only to a principal for whom `safetyCapabilities.review` is
+true. `maxInputs` (100 today) is the hard ceiling on the inputs one request
+names. The offer is its own optional field because `safetyCapabilities` and its
+`limits` are strict objects an older client would reject whole; clients drop a
+malformed offer and keep the rest of the hello. A client without the offer
+reviews one input at a time and never sends the call.
+
+The owner POSTs `/api/sessions/:id/safety/reviews/host/prepare`, then
+`/api/sessions/:id/safety/reviews/host/:requestId/commit`, each with
+`SafetyHostReviewBody`: `{ version: 1, session, host, occurrenceIds,
+expectedEvidenceRevision, verdict: "safe" }`. `occurrenceIds` holds 1 to
+`maxInputs` distinct IDs, the inputs the owner was shown for that host; more,
+fewer, a repeated ID or any extra field is refused whole as `invalid_request`.
+`host` is a canonical host. The host server derives each input's host from its
+own record, never from the request: the canonical host of a `web_origin`
+verified by `host_transport` or a `tunnel_authority` verified by `host_proxy`,
+recorded by the proxy detector. Scheme and port do not split a host.
+
+Every named input must belong to that session and history generation, carry
+such provenance for the named host, be finalized, unresolved and not trusted
+at admission. One input that fails refuses the whole request, with nothing
+recorded, at prepare and again inside the commit's FULL transaction; there is
+no partial result. A commit records one decision: one immutable `safe_decision`
+record per named input, each with the request's `requestId`, so a safety read
+shows every covered input accepted under the same request and `unresolvedCount`
+lower by their number. An input the request does not name, including one that
+arrives later, is never covered.
+
+The response is `{ version: 1, receipt, currentProjection }`, plus
+`{ code, reason, retryable: false }` on refusal. `SafetyHostReviewReceipt` is the
+individual receipt with `host` and `occurrenceIds` in place of `occurrenceId`.
+Codes and their statuses are the individual review's: `unauthorized`,
+`unavailable` (also for `retired`, and with reason `provenance_unavailable`,
+`host_mismatch` or `already_resolved`), `stale_revision`, `not_finalized`,
+`request_conflict`, `request_expired`, `capacity`, `recording_failed` and
+`resync_required`. Live password-mode owner authority, exact Origin, bounded
+JSON, request lifetime, receipt retention and replay behave as for the
+individual review: a replayed commit returns the stored receipt, and a changed
+body under the same request ID is `request_conflict`. Individual and per-host
+handles never commit through each other's route. Nothing here enters provider
+history, and there is still no session-wide clear, no review spanning hosts and
+no verdict inherited by later input
+([decision](../decisions/per-host-safety-review.md)).
+
 ### Google standing admission (additive, #4212)
 
 The real host runs every Gmail write through these contracts over the MCP
