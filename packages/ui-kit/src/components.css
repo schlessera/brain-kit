@@ -779,6 +779,169 @@
  * the label expands. Neither is the only cue: the glyph's shape and the
  * accessible name carry the state too. */
 .bk-policy-heading:focus-visible { outline: 2px solid var(--bk-focus-ring); outline-offset: 0; }
+
+/* The chat policy overview (#5978, docs/decisions/chat-policy-overview.md):
+ * the band's action and close, the restriction tooltip's trigger, the count
+ * cells, the host rows and "Show N more". Every state keeps a glyph and a
+ * word, so nothing here is the only cue. Dimmed (the last read, offline) is
+ * drawn in quieter inks rather than opacity, so the text keeps its contrast. */
+.bk-policy-band-action,
+.bk-policy-band-close,
+.bk-policy-limits-trigger,
+.bk-policy-filter,
+button.bk-policy-row-main,
+.bk-policy-more {
+  appearance: none;
+  margin: 0;
+  font: inherit;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.bk-policy-band-action {
+  min-height: 34px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: var(--bk-on-fill);
+  color: var(--bk-amber-fill);
+  font: 600 12.5px/1 "Plus Jakarta Sans", sans-serif;
+  white-space: nowrap;
+}
+.bk-policy-band-action[data-band-tone="unknown"] {
+  background: transparent;
+  border-color: var(--bk-color-ink-mute);
+  color: var(--bk-color-ink);
+}
+.bk-policy-band-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+}
+.bk-policy-limits-trigger {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: 500 11.5px/1.5 "Plus Jakarta Sans", sans-serif;
+  color: var(--bk-color-ink-dim);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+}
+.bk-policy-limits-trigger[data-on-fill] { color: var(--bk-on-fill); }
+.bk-policy-band-action:hover,
+.bk-policy-band-close:hover { filter: brightness(0.94); }
+.bk-policy-limits-trigger:hover { text-decoration-thickness: 2px; }
+.bk-policy-band-action:focus-visible,
+.bk-policy-band-close:focus-visible,
+.bk-policy-limits-trigger:focus-visible,
+.bk-policy-filter:focus-visible,
+.bk-policy-more:focus-visible {
+  outline: 2px solid var(--bk-focus-ring);
+  outline-offset: 2px;
+}
+.bk-policy-band-glyph[data-pulse] { animation: bk-policy-pulse 1.6s ease-in-out infinite; }
+@keyframes bk-policy-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.4; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .bk-policy-band-glyph[data-pulse] { animation: none; }
+}
+[data-motion="reduce"] .bk-policy-band-glyph[data-pulse] { animation: none; }
+
+.bk-policy-cell {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 2px;
+  min-width: 0;
+  min-height: 48px;
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--bk-color-ink);
+  text-align: start;
+}
+.bk-policy-filter { border-color: var(--bk-color-edge); }
+.bk-policy-filter:hover:not(:disabled) { background: var(--bk-color-raised); }
+.bk-policy-filter[aria-pressed="true"] {
+  background: var(--bk-color-raised);
+  border-color: var(--bk-color-ink-mute);
+  box-shadow: 0 0 0 1px var(--bk-color-ink-mute);
+}
+.bk-policy-filter:disabled { cursor: default; }
+.bk-policy-cell-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font: 600 15px/1.2 "JetBrains Mono", ui-monospace, monospace;
+}
+.bk-policy-cell-word {
+  max-width: 100%;
+  font: 400 10.5px/1.3 "Plus Jakarta Sans", sans-serif;
+  color: var(--bk-color-ink-mute);
+  overflow-wrap: anywhere;
+}
+[data-policy-filters][data-dimmed] .bk-policy-cell-count { color: var(--bk-color-ink-dim); }
+[data-policy-filters][data-dimmed] [data-mark],
+.bk-policy-row[data-dimmed] [data-mark] { opacity: 0.45; }
+
+.bk-policy-row { display: flex; align-items: center; border-top: 1px solid var(--bk-color-edge); }
+.bk-policy-row-main {
+  box-sizing: border-box;
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 10px;
+  min-height: 48px;
+  padding: 6px 10px 6px 14px;
+  text-align: start;
+}
+button.bk-policy-row-main {
+  width: 100%;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+}
+button.bk-policy-row-main:hover { background: var(--bk-color-raised); }
+button.bk-policy-row-main:focus-visible { outline: 2px solid var(--bk-focus-ring); outline-offset: -2px; }
+.bk-policy-row[data-highlighted] { border-radius: 8px; background: var(--bk-surface-tint-amber); }
+.bk-policy-row[data-dimmed] [data-policy-row-label] { color: var(--bk-color-ink-dim); }
+.bk-policy-more {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 40px;
+  border: 1px solid var(--bk-color-edge);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--bk-color-ink);
+  font: 500 12.5px/1.3 "Plus Jakarta Sans", sans-serif;
+}
+.bk-policy-more:hover { background: var(--bk-color-raised); }
+/* Under a coarse pointer every target in the overview reaches 44px: the band's
+ * action and close, "More", and each text action (Undo, Check, Show all,
+ * Exact rules, the limits link), which the kit's TextButton draws 44px tall
+ * but only as wide as its word. The trigger reaches through `.bk-hit`. */
+@media (any-pointer: coarse) {
+  .bk-policy-band-action, .bk-policy-more { min-height: 44px; }
+  .bk-policy-band-close { width: 44px; height: 44px; }
+  [data-policy-part] .bk-text-btn { min-width: 44px; }
+}
 .bk-disc-glyph {
   position: relative;
   display: inline-flex;

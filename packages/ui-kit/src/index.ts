@@ -351,10 +351,33 @@ export {
   PolicyDisc,
   chatPolicyName,
   chatPolicyTitle,
+  type ChatPolicyBand,
   type ChatPolicyPanelProps,
   type ChatPolicyState,
   type PolicyDiscProps,
 } from "./chrome/ChatPolicy.js";
+export {
+  PolicyBand,
+  PolicyFilters,
+  PolicyHostList,
+  PolicyHostRow,
+  PolicyLimitsTip,
+  PolicyPlaceholderRow,
+  PolicySpend,
+  policyBandAction,
+  policyBandTitle,
+  type ChatPolicyUnknown,
+  type PolicyBandProps,
+  type PolicyFilter,
+  type PolicyFiltersProps,
+  type PolicyHostListProps,
+  type PolicyHostRowProps,
+  type PolicyLimitLine,
+  type PolicyLimitsTipProps,
+  type PolicyRowState,
+  type PolicySpendFigure,
+  type PolicySpendProps,
+} from "./chrome/ChatPolicyOverview.js";
 export { MessageBubble, type MessageBubbleProps } from "./chrome/MessageBubble.js";
 export { ScreenBody, type ScreenBodyProps } from "./chrome/ScreenBody.js";
 export { ScreenHeader, type ScreenHeaderProps } from "./chrome/ScreenHeader.js";

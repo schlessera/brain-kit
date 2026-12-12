@@ -8090,3 +8090,46 @@ policy indicator ([D59](../decisions/design-kit/components-and-interactions.md#2
 `pip?`, `ring?` (`pending` or `dashed`), `expanded?`, `controls?` and
 `buttonRef?` (the button element). `DiscButton` stays a function component. Omitting them draws the existing discs
 unchanged. `IconName` gains `policy-recording` and `policy-restricted`.
+
+The panel's overview (additive, #5978,
+[the overview record](../decisions/chat-policy-overview.md)) adds these
+presentational parts, each drawn from plain values with intent reported
+through callbacks:
+
+- `PolicyBand` (`PolicyBandProps`: `state`, `unknown?`
+  (`ChatPolicyUnknown`: `reading`, `offline`, `unavailable`), `count?`,
+  `title?`, `subtitle?`, `reason?`, `limits?`, `onAction?`, `onClose?`,
+  `closeLabel?`, `headingId?`, `headingRef?`). It draws at most one action,
+  worded by `policyBandAction(state, unknown)`: "Review" (review), "New chat"
+  (restricted), "Refresh" (unknown, unavailable), and none otherwise, whatever
+  `onAction` is. `policyBandTitle(state, { count?, unknown? })` is its
+  default title; unknown never reads as normal.
+- `PolicyLimitsTip` (`PolicyLimitsTipProps`: `lines` of `PolicyLimitLine`
+  `{ icon, text }`, `onExactRules?`, `label?`, `heading?`, `onFill?`): "What's
+  limited?" and its tooltip, open on hover, focus and tap; Escape closes it
+  and is not passed on to the panel. The band draws it from `limits`, except
+  in the normal state.
+- `PolicyFilters` (`PolicyFiltersProps`: `total`, `counts` by `PolicyFilter`
+  (`review`, `blocked`, `cleared`, `rules`), `active?`, `onFilter(filter |
+  null)`, `dimmed?`): the total as a label and a toolbar of `aria-pressed`
+  buttons. A zero count is not drawn unless it is `active`; pressing the
+  active filter calls `onFilter(null)`.
+- `PolicyHostRow` (`PolicyHostRowProps`: `state` (`PolicyRowState`:
+  `review`, `arriving`, `blocked`, `cleared`, `rule`, `unconfirmed`),
+  `label`, `meta?`, `onOpen?`, `action?` `{ label, onPress, ariaLabel? }`,
+  `highlighted?`, `dimmed?`), forwarding the ref of its first control;
+  `PolicyPlaceholderRow`; and `PolicyHostList` (`PolicyHostListProps`:
+  `children?`, `label?`, `note?`, `onShowAll?`, `more?` `{ left, step?,
+  onMore }`).
+- `PolicySpend` (`PolicySpendProps`: `figures` of `PolicySpendFigure`
+  `{ label, usd: number | null, warnUsd?, stopUsd?, warned?, stopped? }`,
+  `linkLabel?`, `onLink?`, `asOf?`, `note?`). An unknown `usd` draws "—" and
+  "not reported", never `$0`; past warn or at stop the caption says so.
+
+`ChatPolicyPanelProps` gains optional `band?` (`ChatPolicyBand`:
+`PolicyBandProps` without what the panel supplies), `filters?`, `list?` and
+`spend?`. With `band`, the band replaces the header and carries the close
+control; `filters`, `list` and `spend` draw after it, before the earlier
+slots. Without them the panel draws exactly as before. `MeterProps` gains
+optional `marks?` (positions 0–100 drawn as ticks); without it `Meter` is
+unchanged.
