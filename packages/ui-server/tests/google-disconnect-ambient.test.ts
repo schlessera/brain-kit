@@ -105,8 +105,10 @@ async function host(authMode: AuthMode, options: { busy?: (sessionId: string) =>
       removed: ["token.json"],
       failed: [],
       account: "odysseus@example.com",
+      purgeAccount: "odysseus@example.com",
       intent: "kept",
     }),
+    keepPurged: () => "kept",
   } as never;
   const tools = { fence: async () => {}, purge: () => {} } as never;
   // The disconnect's WARN lines, as the host log receives them.
