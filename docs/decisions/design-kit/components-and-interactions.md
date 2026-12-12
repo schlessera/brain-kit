@@ -1609,6 +1609,12 @@ The animation is a scoped amendment to D52's static row, recorded
 
 ## 2026-11-29 — D59: the chat policy disc and panel (#5092)
 
+> **2026-12-12 — Superseded in part ([chat policy overview](../chat-policy-overview.md)).**
+> The panel anatomy P1–P6 under "The panel" is replaced by the state band, the
+> restriction tooltip, the count filters, the host list and the spend summary
+> (#5914, #5978). The disc, its states, the shell rules, "Show in chat" and
+> the geometry still bind.
+
 **Source.** The maintainer's rulings on the
 [chat policy indicator epic](https://github.com/schlessera/brain-kit/issues/5092),
 2026-11-29. They amend [D52 §7](sessions-and-drafts.md#7-what-the-kit-gains)

@@ -62,9 +62,11 @@ export "." (./src/index.ts)
   type CapacitySegment
   type CapacitySegmentKind
   type CapacityThresholds
+  type ChatPolicyBand
   ChatPolicyPanel
   type ChatPolicyPanelProps
   type ChatPolicyState
+  type ChatPolicyUnknown
   type ChatProfileFacts
   ChatProfileGroup
   type ChatProfileGroupProps
@@ -418,8 +420,25 @@ export "." (./src/index.ts)
   type PlaceMapProps
   Placeholder
   type PlaceholderProps
+  PolicyBand
+  type PolicyBandProps
   PolicyDisc
   type PolicyDiscProps
+  type PolicyFilter
+  PolicyFilters
+  type PolicyFiltersProps
+  PolicyHostList
+  type PolicyHostListProps
+  PolicyHostRow
+  type PolicyHostRowProps
+  type PolicyLimitLine
+  PolicyLimitsTip
+  type PolicyLimitsTipProps
+  PolicyPlaceholderRow
+  type PolicyRowState
+  PolicySpend
+  type PolicySpendFigure
+  type PolicySpendProps
   QueueItemRow
   type QueueItemRowProps
   type QueueState
@@ -627,6 +646,8 @@ export "." (./src/index.ts)
   markupSummary
   overCapMessage
   percentLabel
+  policyBandAction
+  policyBandTitle
   projectionReasonText
   registrableDomain
   revealInvisibles
@@ -1078,7 +1099,7 @@ signatures (every public export and the types it is made of)
     }
   ButtonTone (packages/ui-kit/src/types.ts)
     export type ButtonTone = "primary" | "affirm" | "ghost" | "quiet" | "danger" | "suggest";
-  CHAT_POLICY_GLYPH (packages/ui-kit/src/chrome/ChatPolicy.tsx)
+  CHAT_POLICY_GLYPH (packages/ui-kit/src/chrome/chat-policy-state.ts)
     const CHAT_POLICY_GLYPH: Record<ChatPolicyState, IconName>;
   Callout (packages/ui-kit/src/primitives/Callout.tsx)
     export function Callout(p: CalloutProps): import("react").JSX.Element;
@@ -1129,6 +1150,8 @@ signatures (every public export and the types it is made of)
         low: number;
         veryLow: number;
     }
+  ChatPolicyBand (packages/ui-kit/src/chrome/ChatPolicy.tsx)
+    export type ChatPolicyBand = Omit<PolicyBandProps, "state" | "count" | "title" | "onClose" | "closeLabel" | "headingId" | "headingRef">;
   ChatPolicyPanel (packages/ui-kit/src/chrome/ChatPolicy.tsx)
     export function ChatPolicyPanel(p: ChatPolicyPanelProps): import("react").JSX.Element;
   ChatPolicyPanelProps (packages/ui-kit/src/chrome/ChatPolicy.tsx)
@@ -1147,13 +1170,19 @@ signatures (every public export and the types it is made of)
         accepted?: ReactNode;
         chat?: ReactNode;
         footer?: ReactNode;
+        band?: ChatPolicyBand;
+        filters?: ReactNode;
+        list?: ReactNode;
+        spend?: ReactNode;
         headingRef?: Ref<HTMLHeadingElement>;
         initialFocus?: RefObject<HTMLElement | null>;
         returnFocus?: () => HTMLElement | null;
         onClose: (reason: OverlayCloseReason) => void;
     }
-  ChatPolicyState (packages/ui-kit/src/chrome/ChatPolicy.tsx)
+  ChatPolicyState (packages/ui-kit/src/chrome/chat-policy-state.ts)
     export type ChatPolicyState = "normal" | "review" | "recording" | "restricted" | "unknown";
+  ChatPolicyUnknown (packages/ui-kit/src/chrome/ChatPolicyOverview.tsx)
+    export type ChatPolicyUnknown = "reading" | "offline" | "unavailable";
   ChatProfileFacts (packages/ui-kit/src/chrome/ChatProfileGroup.tsx)
     export interface ChatProfileFacts {
         profile: "governed" | "strict" | null;
@@ -3429,6 +3458,7 @@ signatures (every public export and the types it is made of)
         height?: number;
         gradient?: boolean;
         labelWidth?: number;
+        marks?: number[];
     }
   MicButton (packages/ui-kit/src/voice/MicButton.tsx)
     export function MicButton(p: MicButtonProps): import("react").JSX.Element;
@@ -3706,6 +3736,23 @@ signatures (every public export and the types it is made of)
         gap?: number;
         radius?: number;
     }
+  PolicyBand (packages/ui-kit/src/chrome/ChatPolicyOverview.tsx)
+    export function PolicyBand({ headingRef, ...p }: PolicyBandProps): import("react").JSX.Element;
+  PolicyBandProps (packages/ui-kit/src/chrome/ChatPolicyOverview.tsx)
+    export interface PolicyBandProps {
+        state: ChatPolicyState;
+        unknown?: ChatPolicyUnknown;
+        count?: number;
+        title?: string;
+        subtitle?: string;
+        reason?: string;
+        limits?: PolicyLimitsTipProps;
+        onAction?: () => void;
+        onClose?: () => void;
+        closeLabel?: string;
+        headingId?: string;
+        headingRef?: Ref<HTMLHeadingElement>;
+    }
   PolicyDisc (packages/ui-kit/src/chrome/ChatPolicy.tsx)
     const PolicyDisc: import("react").ForwardRefExoticComponent<PolicyDiscProps & import("react").RefAttributes<HTMLButtonElement>>;
   PolicyDiscProps (packages/ui-kit/src/chrome/ChatPolicy.tsx)
@@ -3717,6 +3764,86 @@ signatures (every public export and the types it is made of)
         controls?: string;
         onClick: () => void;
         style?: CSSProperties;
+    }
+  PolicyFilter (packages/ui-kit/src/chrome/ChatPolicyOverview.tsx)
+    export type PolicyFilter = "review" | "blocked" | "cleared" | "rules";
+  PolicyFilters (packages/ui-kit/src/chrome/ChatPolicyOverview.tsx)
+    export function PolicyFilters(p: PolicyFiltersProps): import("react").JSX.Element;
+  PolicyFiltersProps (packages/ui-kit/src/chrome/ChatPolicyOverview.tsx)
+    export interface PolicyFiltersProps {
+        total: number;
+        counts: Partial<Record<PolicyFilter, number>>;
+        active?: PolicyFilter | null;
+        onFilter: (filter: PolicyFilter | null) => void;
+        dimmed?: boolean;
+    }
+  PolicyHostList (packages/ui-kit/src/chrome/ChatPolicyOverview.tsx)
+    export function PolicyHostList(p: PolicyHostListProps): import("react").JSX.Element;
+  PolicyHostListProps (packages/ui-kit/src/chrome/ChatPolicyOverview.tsx)
+    export interface PolicyHostListProps {
+        children?: ReactNode;
+        label?: string;
+        note?: string;
+        onShowAll?: () => void;
+        more?: {
+            left: number;
+            step?: number;
+            onMore: () => void;
+        };
+    }
+  PolicyHostRow (packages/ui-kit/src/chrome/ChatPolicyOverview.tsx)
+    const PolicyHostRow: import("react").ForwardRefExoticComponent<PolicyHostRowProps & import("react").RefAttributes<HTMLButtonElement>>;
+  PolicyHostRowProps (packages/ui-kit/src/chrome/ChatPolicyOverview.tsx)
+    export interface PolicyHostRowProps {
+        state: PolicyRowState;
+        label: string;
+        meta?: string;
+        onOpen?: () => void;
+        action?: {
+            label: string;
+            onPress: () => void;
+            ariaLabel?: string;
+        };
+        highlighted?: boolean;
+        dimmed?: boolean;
+    }
+  PolicyLimitLine (packages/ui-kit/src/chrome/ChatPolicyOverview.tsx)
+    export interface PolicyLimitLine {
+        icon: IconName;
+        text: string;
+    }
+  PolicyLimitsTip (packages/ui-kit/src/chrome/ChatPolicyOverview.tsx)
+    export function PolicyLimitsTip(p: PolicyLimitsTipProps): import("react").JSX.Element;
+  PolicyLimitsTipProps (packages/ui-kit/src/chrome/ChatPolicyOverview.tsx)
+    export interface PolicyLimitsTipProps {
+        lines: PolicyLimitLine[];
+        onExactRules?: () => void;
+        label?: string;
+        heading?: string;
+        onFill?: boolean;
+    }
+  PolicyPlaceholderRow (packages/ui-kit/src/chrome/ChatPolicyOverview.tsx)
+    export function PolicyPlaceholderRow(): import("react").JSX.Element;
+  PolicyRowState (packages/ui-kit/src/chrome/ChatPolicyOverview.tsx)
+    export type PolicyRowState = "review" | "arriving" | "blocked" | "cleared" | "rule" | "unconfirmed";
+  PolicySpend (packages/ui-kit/src/chrome/ChatPolicyOverview.tsx)
+    export function PolicySpend(p: PolicySpendProps): import("react").JSX.Element;
+  PolicySpendFigure (packages/ui-kit/src/chrome/ChatPolicyOverview.tsx)
+    export interface PolicySpendFigure {
+        label: string;
+        usd: number | null;
+        warnUsd?: number | null;
+        stopUsd?: number | null;
+        warned?: boolean;
+        stopped?: boolean;
+    }
+  PolicySpendProps (packages/ui-kit/src/chrome/ChatPolicyOverview.tsx)
+    export interface PolicySpendProps {
+        figures: PolicySpendFigure[];
+        linkLabel?: string;
+        onLink?: () => void;
+        asOf?: string;
+        note?: string;
     }
   QueueItemRow (packages/ui-kit/src/rows/QueueItemRow.tsx)
     export function QueueItemRow(p: QueueItemRowProps): import("react").JSX.Element;
@@ -4873,6 +5000,13 @@ signatures (every public export and the types it is made of)
     export function overCapMessage(bytes: number, maxBytes?: number): string;
   percentLabel (packages/ui-kit/src/storage/capacity-geometry.ts)
     export function percentLabel(fraction: number): string;
+  policyBandAction (packages/ui-kit/src/chrome/ChatPolicyOverview.tsx)
+    export function policyBandAction(state: ChatPolicyState, unknown?: ChatPolicyUnknown): "Review" | "New chat" | "Refresh" | null;
+  policyBandTitle (packages/ui-kit/src/chrome/ChatPolicyOverview.tsx)
+    export function policyBandTitle(state: ChatPolicyState, opts?: {
+        count?: number;
+        unknown?: ChatPolicyUnknown;
+    }): string;
   projectionReasonText (packages/ui-kit/src/storage/history-geometry.ts)
     export function projectionReasonText(reason: HistoryEvidenceReason, n?: number): string;
   refusalSentence (packages/render-template/src/links.ts) recorded in api-report/render-template.txt

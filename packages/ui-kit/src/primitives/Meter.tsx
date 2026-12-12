@@ -25,6 +25,12 @@ export interface MeterProps {
   gradient?: boolean;
   /** Label gutter width for the row variant. Stacked labels use the track width. */
   labelWidth?: number;
+  /**
+   * Thin ticks across the track at these positions, 0-100: a spend figure's
+   * warn and stop marks. Decorative; the caller says what each one means in
+   * words. Omitted, the meter draws exactly as before.
+   */
+  marks?: number[];
 }
 
 export function Meter(p: MeterProps) {
@@ -76,13 +82,48 @@ export function Meter(p: MeterProps) {
     color: color.inkDim,
   };
 
+  const bar = (
+    <span style={track}>
+      <span style={fill} />
+      {res > 0 ? <span style={reserveFill} /> : null}
+    </span>
+  );
+  // The track clips its fill to the rounded ends, so the ticks sit on a
+  // wrapper beside it: they stand 2px proud of the track on each side.
+  const marked = p.marks?.length ? (
+    <span
+      data-meter-marks=""
+      style={{
+        position: "relative",
+        display: "flex",
+        flexDirection: "column",
+        ...(row ? { flex: 1 } : { flex: "none", width: "100%" }),
+      }}
+    >
+      {bar}
+      {p.marks.map((at, i) => (
+        <span
+          key={i}
+          aria-hidden="true"
+          data-meter-mark=""
+          style={{
+            position: "absolute",
+            top: -2,
+            bottom: -2,
+            left: `${Math.max(0, Math.min(100, at))}%`,
+            width: 1,
+            marginLeft: at >= 100 ? -1 : 0,
+            background: color.inkMute,
+          }}
+        />
+      ))}
+    </span>
+  ) : null;
+
   return (
     <div style={wrap}>
       {p.label ? <span style={labelStyle}>{p.label}</span> : null}
-      <span style={track}>
-        <span style={fill} />
-        {res > 0 ? <span style={reserveFill} /> : null}
-      </span>
+      {marked ?? bar}
       {p.valueText ? <span style={valueStyle}>{p.valueText}</span> : null}
     </div>
   );

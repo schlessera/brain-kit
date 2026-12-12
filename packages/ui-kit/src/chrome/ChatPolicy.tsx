@@ -2,29 +2,14 @@ import { forwardRef, useEffect, useId, useLayoutEffect, useRef, useState } from 
 import type { CSSProperties, KeyboardEvent, ReactNode, Ref, RefObject } from "react";
 
 import { assignRef } from "../internal/assign-ref.js";
-import { Icon, type IconName } from "../primitives/Icon.js";
+import { Icon } from "../primitives/Icon.js";
 import { accent, color, font, token, z } from "../tokens.js";
+import { PolicyBand, type PolicyBandProps } from "./ChatPolicyOverview.js";
 import { DiscButton } from "./DiscButton.js";
 import { Overlay, type OverlayCloseReason } from "./Overlay.js";
+import { CHAT_POLICY_GLYPH, type ChatPolicyState } from "./chat-policy-state.js";
 
-/**
- * The chat policy disc and its panel (D59).
- *
- * The states, in the record's codes: `normal` S1, `review` S2, `recording` S3,
- * `restricted` S4 and `unknown` S5. Strict (S6) is not a state of its own but a
- * pip over any of them. The kit draws and names a state; the consumer derives
- * it from the host's projection and owns every action.
- */
-export type ChatPolicyState = "normal" | "review" | "recording" | "restricted" | "unknown";
-
-/** Each state's glyph. Every state is a different shape, so none relies on colour. */
-export const CHAT_POLICY_GLYPH: Record<ChatPolicyState, IconName> = {
-  normal: "secure",
-  review: "policy",
-  recording: "policy-recording",
-  restricted: "policy-restricted",
-  unknown: "unverified",
-};
+export { CHAT_POLICY_GLYPH, type ChatPolicyState };
 
 const inputs = (count: number) => `${count} ${count === 1 ? "input" : "inputs"} to review`;
 
@@ -114,6 +99,15 @@ export const PolicyDisc = forwardRef<HTMLButtonElement, PolicyDiscProps>(
   },
 );
 
+/**
+ * The overview's band, as `ChatPolicyPanel` draws it: the panel supplies the
+ * state, count, title, close and heading (#5978).
+ */
+export type ChatPolicyBand = Omit<
+  PolicyBandProps,
+  "state" | "count" | "title" | "onClose" | "closeLabel" | "headingId" | "headingRef"
+>;
+
 export interface ChatPolicyPanelProps {
   id?: string;
   open: boolean;
@@ -138,6 +132,17 @@ export interface ChatPolicyPanelProps {
   chat?: ReactNode;
   /** P6: trusted sources, what the record covers, and S4's primary action. */
   footer?: ReactNode;
+  /**
+   * The approved overview (`docs/decisions/chat-policy-overview.md`): given,
+   * the state band replaces the header and carries the close control.
+   */
+  band?: ChatPolicyBand;
+  /** The count filters (`PolicyFilters`), drawn after the header, before the slots above. */
+  filters?: ReactNode;
+  /** The host list (`PolicyHostList`), after the filters. */
+  list?: ReactNode;
+  /** The spend summary (`PolicySpend`), after the list. */
+  spend?: ReactNode;
   /** The header's title, a script-only focus stop (`tabIndex=-1`). */
   headingRef?: Ref<HTMLHeadingElement>;
   /** Takes focus on open instead of the title. */
@@ -246,7 +251,23 @@ export function ChatPolicyPanel(p: ChatPolicyPanelProps) {
     ) : null;
   const body = (
     <>
-      {header}
+      {p.band ? (
+        <PolicyBand
+          {...p.band}
+          state={p.state}
+          count={p.count}
+          title={p.title}
+          headingId={headingId}
+          headingRef={setHeading}
+          closeLabel="Close chat policy"
+          onClose={() => p.onClose("close-button")}
+        />
+      ) : (
+        header
+      )}
+      {p.filters ? <div data-policy-slot="filters">{p.filters}</div> : null}
+      {p.list ? <div data-policy-slot="list">{p.list}</div> : null}
+      {p.spend ? <div data-policy-slot="spend">{p.spend}</div> : null}
       {slot("effects", "While restricted", p.effects)}
       {slot("review", "To review", p.review)}
       {slot("accepted", undefined, p.accepted)}
@@ -276,7 +297,7 @@ export function ChatPolicyPanel(p: ChatPolicyPanelProps) {
         open={p.open}
         variant="sheet"
         labelledBy={headingId}
-        closeLabel="Close chat policy"
+        closeLabel={p.band ? undefined : "Close chat policy"}
         data-policy-panel="sheet"
         initialFocus={p.initialFocus ?? heading}
         returnFocus={() => (p.returnFocus ? p.returnFocus() : p.anchor.current)}
