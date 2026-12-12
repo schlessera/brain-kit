@@ -79,7 +79,7 @@ bun run website:check
 bun run website:preview
 ```
 
-The build uses the locked Node 22.23.3 executable in `website/node_modules/`.
+The build uses the locked Node 26.14.0 executable in `website/node_modules/`.
 It builds the public packages before compiling the real UI demo. Framework
 dependencies belong to this private build project, outside the published
 workspaces. Fonts are self-hosted, checked against the existing capture font

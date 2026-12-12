@@ -130,6 +130,7 @@ async function inventory(path = "") {
   }
 }
 await inventory();
+const websitePackage = await Bun.file(resolve(website, "package.json")).json();
 const manifest = {
   schemaVersion: 1,
   sourceSha,
@@ -137,9 +138,9 @@ const manifest = {
   base,
   brainKit,
   exportRecipeHash: await exportRecipeHash(),
-  runtime: "node-22.23.3",
+  runtime: `node-${websitePackage.devDependencies.node}`,
   bun: Bun.version,
-  astro: "7.3.5",
+  astro: websitePackage.devDependencies.astro,
   lockHash: await sha256(resolve(website, "package-lock.json")),
   workspaceLockHash: await sha256(resolve(root, "bun.lock")),
   publicationHash: await sha256(resolve(website, "publication.mjs")),
