@@ -443,3 +443,142 @@ test("frontmatter parser reports trust defaults and invalid-policy fallback with
   expect(invalid.errors.join(" ")).toContain("Duplicate trust");
   expect(invalid.effective.taint.trusted_sources).toEqual([]);
 });
+
+// #5980: one canonical host on every transport and port, never a lookalike.
+const palace = TrustRuleSchema.parse({
+  id: "palace",
+  label: "Palace",
+  selector: {
+    kind: "host",
+    host: parseTrustOrigin("https://palace.ithaca.example").host,
+  },
+});
+const webInput = (url: string): TrustProvenance => ({
+  kind: "web_origin",
+  origin: parseTrustOrigin(url),
+  verifiedBy: "host_transport",
+});
+const tunnelInput = (authority: string): TrustProvenance => ({
+  kind: "tunnel_authority",
+  authority: parseTrustTunnel(authority),
+  verifiedBy: "host_proxy",
+});
+test("a host rule saved from an https input trusts http and tunnel inputs from that host on other ports", () => {
+  for (const p of [
+    webInput("https://palace.ithaca.example"),
+    webInput("http://palace.ithaca.example:8080"),
+    tunnelInput("palace.ithaca.example:2222"),
+  ])
+    expect(match([palace], p)?.ruleId).toBe("palace");
+  expect(match([palace], webInput("http://troy.example:8080"))).toBeNull();
+});
+test("a host rule refuses a subdomain", () => {
+  expect(match([palace], webInput("https://west.palace.ithaca.example"))).toBeNull();
+  expect(match([palace], tunnelInput("west.palace.ithaca.example:443"))).toBeNull();
+});
+test("a host rule refuses a parent domain", () => {
+  expect(match([palace], webInput("https://ithaca.example"))).toBeNull();
+  expect(match([palace], tunnelInput("ithaca.example:443"))).toBeNull();
+});
+test("a host rule refuses a longer name that ends in the rule's host", () => {
+  expect(match([palace], webInput("https://oldpalace.ithaca.example"))).toBeNull();
+  expect(match([palace], tunnelInput("oldpalace.ithaca.example:443"))).toBeNull();
+  expect(match([palace], webInput("https://palace.ithaca.example.troy.example"))).toBeNull();
+});
+test("a host rule matches a name differing by case or a trailing dot only after canonicalisation", () => {
+  expect(match([palace], webInput("http://PALACE.Ithaca.example.:8080"))?.ruleId).toBe("palace");
+  expect(match([palace], tunnelInput("Palace.ithaca.example.:2222"))?.ruleId).toBe("palace");
+  for (const raw of ["PALACE.ithaca.example", "palace.ithaca.example."]) {
+    expect(match([palace], { ...webProof, origin: { ...origin, host: raw } })).toBeNull();
+    expect(
+      match([palace], {
+        kind: "tunnel_authority",
+        authority: { kind: "tunnel_authority", host: raw, port: 443 },
+        verifiedBy: "host_proxy",
+      }),
+    ).toBeNull();
+  }
+  expect(() =>
+    TrustRuleSchema.parse({
+      ...palace,
+      selector: { kind: "host", host: "Palace.ithaca.example" },
+    }),
+  ).toThrow();
+  expect(() =>
+    TrustRuleSchema.parse({
+      ...palace,
+      selector: { kind: "host", host: "palace.ithaca.example." },
+    }),
+  ).toThrow();
+});
+test("a host rule refuses an IP literal, and an IP rule matches that exact address only", () => {
+  expect(match([palace], webInput("http://192.0.2.7:8080"))).toBeNull();
+  expect(match([palace], webInput("http://[2001:db8::7]:8080"))).toBeNull();
+  const ip = TrustRuleSchema.parse({
+    ...palace,
+    selector: { kind: "host", host: "192.0.2.7" },
+  });
+  expect(match([ip], tunnelInput("192.0.2.7:2222"))?.ruleId).toBe("palace");
+  expect(match([ip], webInput("http://192.0.2.70"))).toBeNull();
+  expect(match([ip], webInput("http://192.0.2.7.troy.example"))).toBeNull();
+});
+test("a host rule matches only host-verified provenance, never a claim or the other transport's proof", () => {
+  const web = webInput("http://palace.ithaca.example:8080"),
+    tunnel = tunnelInput("palace.ithaca.example:2222");
+  expect(matchTrustRules([palace], web, "incomingContent", admission)).toBeNull();
+  expect(matchTrustRules([palace], tunnel, "incomingContent", admission)).toBeNull();
+  expect(match([palace], web, "incomingContent", () => ({ kind: "host_proxy" }))).toBeNull();
+  expect(
+    match([palace], tunnel, "incomingContent", () => ({
+      kind: "host_transport",
+    })),
+  ).toBeNull();
+  for (const p of [
+    { ...web, verifiedBy: "worker" },
+    { ...tunnel, verifiedBy: "host_transport" },
+    { kind: "host", host: "palace.ithaca.example" },
+    { kind: "display_url", url: "https://palace.ithaca.example/" },
+  ])
+    expect(match([palace], p)).toBeNull();
+});
+test("a host rule grants recipient permission only when the owner turned it on", () => {
+  const input = webInput("http://palace.ithaca.example:8080");
+  expect(palace.recipientWhileRestricted).toBe(false);
+  expect(match([palace], input, "recipientWhileRestricted")).toBeNull();
+  const sending = TrustRuleSchema.parse({
+    ...palace,
+    recipientWhileRestricted: true,
+  });
+  expect(match([sending], input, "recipientWhileRestricted")?.capability).toBe(
+    "recipientWhileRestricted",
+  );
+  expect(
+    match([sending], tunnelInput("palace.ithaca.example:2222"), "recipientWhileRestricted"),
+  ).not.toBeNull();
+});
+test("policy with a host rule round-trips, and today's selectors read unchanged beside it", () => {
+  const today = [
+    source,
+    TrustRuleSchema.parse({
+      ...source,
+      id: "tunnel",
+      selector: parseTrustTunnel("ithaca.example:22"),
+    }),
+  ];
+  expect(TrustedSourcesSchema.parse(JSON.parse(JSON.stringify(today)))).toEqual(today);
+  const policy = {
+    schema_version: 1,
+    taint: { trusted_sources: [...today, palace] },
+  };
+  expect(
+    GovernancePolicySchema.parse(JSON.parse(JSON.stringify(policy))).taint?.trusted_sources,
+  ).toEqual([...today, palace]);
+  expect(TrustedSourcesSchema.safeParse([palace, { ...palace, id: "again" }]).success).toBe(false);
+  expect(
+    TrustSelectorSchema.safeParse({
+      kind: "host",
+      host: "palace.ithaca.example",
+      port: 443,
+    }).success,
+  ).toBe(false);
+});

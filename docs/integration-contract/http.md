@@ -1344,6 +1344,12 @@ disposition with the requested filename. Oversized JSON text responses
 include the file size and modification time. Each transfer uses bounded
 server memory.
 
+A composer original's path (`.brain-ui/attachments/<fileId>/<name>`) reads on
+the file routes only to whom `GET /api/attachments/:fileId` reads it (#5948),
+by its spelling and by where links lead; anyone else, and every caller asking
+for the area or an original's directory, gets a missing file's answer. See
+[the file content route](../http-api.md#file-content).
+
 <a id="interactive-html-preview-additive-1084"></a>
 
 ### Interactive HTML preview (additive, #1084)
@@ -1740,7 +1746,7 @@ are excluded from `steeringFiles`.
 
 The governance event API accepts/returns `steering_change`, version 1, with
 `path`, journal `sequence`, nullable `beforeHash`/`afterHash`, nullable
-`taintSourceEventId`, `overlappingTurnIds` and optional `tainted: true`. New observations retain effective restriction even when unknown coverage has no attributable source; older rows and events are unchanged. It records an observation, not
+`taintSourceEventId`, `overlappingTurnIds` and optional `tainted: true`. New observations retain effective restriction even when unknown coverage has no attributable source; older rows and events are unchanged. Served to an account (additive, #5948), the event's and each journal change's `overlappingTurnIds` name only that account's turns, by the account rule over each turn's chat, and an optional `otherAccountOverlaps` counts the others (absent when there are none; a turn with no chat, or one whose chat cannot be read, is counted); the stored record is unchanged. It records an observation, not
 an exclusive writer or per-write interception. Configuration inventory that
 cannot identify a retained local input is named in journal `missing` with
 `configuration_inputs_not_fully_identified`; raw-version availability remains
@@ -2102,7 +2108,12 @@ rules for verified exact web origins and explicitly selected opaque tunnel
 authorities. Repository enforcement stays unavailable pending its independent
 read qualification. A CONNECT authority never asserts HTTPS or a Git path.
 Redirects and concurrent traffic receive independent decisions; scheme, port
-and subdomain cannot borrow another selector's permission.
+and subdomain cannot borrow another selector's permission. Since 0.46.0
+(additive, #5980) a `host` rule is enforced on the same admission for both
+capabilities: it matches a verified web origin over either scheme and a
+verified opaque tunnel whose canonical host equals its own, on any port, and
+never a subdomain, parent domain or longer name
+([ruling](../decisions/host-any-port-trust-rule.md)).
 
 Standing recipient permission bypasses only the taint-network card. Source-only
 trust grants no recipient permission after unrelated input restricts a chat.

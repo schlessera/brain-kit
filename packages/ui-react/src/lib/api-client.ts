@@ -14,8 +14,19 @@ import { POLICY_CHANGE_REVIEW_SCHEMA } from "@schlessera/brain-ui-sdk/tool-contr
 import { apiBase } from "./backend.js";
 import { readSyncResult } from "./sync-stream.js";
 import { classifySessionRecoveryResponse } from "@schlessera/brain-ui-sdk/schemas";
-import { safetyReviewResponseSchema } from "@schlessera/brain-ui-sdk/schemas";
-import type { SafetyReviewBody } from "@schlessera/brain-ui-sdk/protocol";
+import {
+  safetyHostFuturePreparedSchema,
+  safetyHostFutureResultSchema,
+  safetyHostReviewResponseSchema,
+  safetyReviewResponseSchema,
+} from "@schlessera/brain-ui-sdk/schemas";
+import type {
+  SafetyHostFuturePrepare,
+  SafetyHostFutureStatus,
+  SafetyHostReviewBody,
+  SafetyHostReviewOffer,
+  SafetyReviewBody,
+} from "@schlessera/brain-ui-sdk/protocol";
 import type {
   HygieneReviewRead,
   HygieneReviewCommand,
@@ -479,7 +490,96 @@ export function createBrainApi(
     return parsed.data;
   }
 
+  /** One host's named inputs as one decision (#5979). Sent only to a host that
+   * offered it, and never with more inputs than it offered to take. */
+  async function safetyHostReview(
+    offer: SafetyHostReviewOffer | null | undefined,
+    body: SafetyHostReviewBody,
+    requestId: string | null,
+    signal: AbortSignal,
+  ) {
+    if (!offer) throw new ApiRequestError("Per-host review unavailable", 0);
+    if (body.occurrenceIds.length > offer.maxInputs)
+      throw new ApiRequestError("Too many inputs for one review", 0);
+    const path = `/sessions/${encodeURIComponent(body.session.sessionId)}/safety/reviews/host/${requestId === null ? "prepare" : `${encodeURIComponent(requestId)}/commit`}`;
+    const res = await request(`${getBase()}${path}`, {
+      method: "POST",
+      cache: "no-store",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal,
+    });
+    const value = await res.json(),
+      parsed = safetyHostReviewResponseSchema.safeParse(value);
+    if (!parsed.success)
+      throw new ApiRequestError(
+        typeof value?.reason === "string" ? value.reason : "Safety review unavailable",
+        res.status,
+      );
+    return parsed.data;
+  }
+
+  /** "Save rule" for one host (#5985), sent only to a host that advertised
+   * `sessionSafetyHostFutureRules`. */
+  function hostFuture(offered: boolean, path: string, body: unknown, signal: AbortSignal) {
+    if (!offered) throw new ApiRequestError("Per-host rule review unavailable", 0);
+    return fetchJson(path, { method: "POST", body: JSON.stringify(body), signal });
+  }
+
   return {
+    safetyHostFuturePrepare: async (
+      offered: boolean,
+      body: SafetyHostFuturePrepare,
+      signal: AbortSignal,
+    ) =>
+      safetyHostFuturePreparedSchema.parse(
+        await hostFuture(
+          offered,
+          `/sessions/${encodeURIComponent(body.session.sessionId)}/safety/reviews/future/host/prepare`,
+          body,
+          signal,
+        ),
+      ),
+    safetyHostFutureCommit: async (
+      offered: boolean,
+      sessionId: string,
+      body: SafetyFutureCommit,
+      signal: AbortSignal,
+    ) =>
+      safetyHostFutureResultSchema.parse(
+        await hostFuture(
+          offered,
+          `/sessions/${encodeURIComponent(sessionId)}/safety/reviews/future/host/commit`,
+          body,
+          signal,
+        ),
+      ),
+    safetyHostFutureStatus: async (
+      offered: boolean,
+      body: SafetyHostFutureStatus,
+      signal: AbortSignal,
+    ) =>
+      safetyHostFutureResultSchema
+        .nullable()
+        .parse(
+          await hostFuture(
+            offered,
+            `/sessions/${encodeURIComponent(body.session.sessionId)}/safety/reviews/future/host/status`,
+            body,
+            signal,
+          ),
+        ),
+    safetyHostPrepare: (
+      offer: SafetyHostReviewOffer | null | undefined,
+      body: SafetyHostReviewBody,
+      signal: AbortSignal,
+    ) => safetyHostReview(offer, body, null, signal),
+    safetyHostCommit: (
+      offer: SafetyHostReviewOffer | null | undefined,
+      requestId: string,
+      body: SafetyHostReviewBody,
+      signal: AbortSignal,
+    ) => safetyHostReview(offer, body, requestId, signal),
     safetyFutureStatus: async (
       body: {
         version: 1;

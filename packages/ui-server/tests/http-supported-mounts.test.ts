@@ -43,6 +43,12 @@ const safetyReviewBody = {
   expectedEvidenceRevision: "0",
   verdict: "safe",
 };
+const { occurrenceId: _occurrenceId, ...safetyReviewScope } = safetyReviewBody;
+const safetyHostReviewBody = {
+  ...safetyReviewScope,
+  host: "ithaca.invalid",
+  occurrenceIds: ["missing-occurrence"],
+};
 const unavailableSafetyReview: NonNullable<Check["verify"]> = async (response, t) => {
   expect(response.headers.get("cache-control")).toBe("no-store");
   expect(t.app.db.query("SELECT COUNT(*) n FROM safety_review_requests").get()).toEqual({ n: 0 });
@@ -676,6 +682,54 @@ const checks: Record<string, Check> = {
   "POST /api/sessions/:id/safety/reviews/:requestId/commit": {
     path: "/api/sessions/fixture-session/safety/reviews/missing-request/commit",
     init: json("POST", safetyReviewBody),
+    status: 404,
+    body: { code: "unavailable", reason: "unavailable", retryable: false },
+    verify: unavailableSafetyReview,
+  },
+  "POST /api/sessions/:id/safety/reviews/future/host/prepare": {
+    path: "/api/sessions/fixture-session/safety/reviews/future/host/prepare",
+    init: json("POST", {
+      ...safetyHostReviewBody,
+      ruleOccurrenceId: "missing-occurrence",
+      future: { incomingContent: true, recipientWhileRestricted: false },
+    }),
+    status: 403,
+    body: { code: "unavailable", reason: "invalid_request", retryable: false },
+    verify: unavailableSafetyReview,
+  },
+  "POST /api/sessions/:id/safety/reviews/future/host/commit": {
+    path: "/api/sessions/fixture-session/safety/reviews/future/host/commit",
+    init: json("POST", {
+      version: 1,
+      requestId: "missing-request",
+      reviewId: "missing-review",
+      reviewedBytesHash: "a".repeat(64),
+    }),
+    status: 404,
+    body: { code: "unavailable", reason: "unavailable", retryable: false },
+    verify: unavailableSafetyReview,
+  },
+  "POST /api/sessions/:id/safety/reviews/future/host/status": {
+    path: "/api/sessions/fixture-session/safety/reviews/future/host/status",
+    init: json("POST", {
+      version: 1,
+      session: safetyHostReviewBody.session,
+      host: safetyHostReviewBody.host,
+    }),
+    status: 404,
+    body: { code: "unavailable", retryable: false },
+    verify: unavailableSafetyReview,
+  },
+  "POST /api/sessions/:id/safety/reviews/host/prepare": {
+    path: "/api/sessions/fixture-session/safety/reviews/host/prepare",
+    init: json("POST", safetyHostReviewBody),
+    status: 404,
+    body: { code: "unavailable", reason: "unavailable", retryable: false },
+    verify: unavailableSafetyReview,
+  },
+  "POST /api/sessions/:id/safety/reviews/host/:requestId/commit": {
+    path: "/api/sessions/fixture-session/safety/reviews/host/missing-request/commit",
+    init: json("POST", safetyHostReviewBody),
     status: 404,
     body: { code: "unavailable", reason: "unavailable", retryable: false },
     verify: unavailableSafetyReview,

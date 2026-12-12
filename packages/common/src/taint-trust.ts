@@ -76,6 +76,9 @@ const web = z.strictObject({
   port,
 });
 const tunnel = z.strictObject({ kind: z.literal("tunnel_authority"), host, port });
+/** One canonical host on every transport and port: web origins over http or
+ * https and opaque tunnels. The name matches exactly, never a subdomain or suffix. */
+const hostOnly = z.strictObject({ kind: z.literal("host"), host });
 const repo = z.strictObject({
   kind: z.literal("github_repository"),
   host: z.literal("github.com"),
@@ -90,7 +93,7 @@ const namespace = z.strictObject({
   ownerId: providerId,
 });
 export const TrustSelectorSchema = z
-  .discriminatedUnion("kind", [web, tunnel, repo, namespace])
+  .discriminatedUnion("kind", [web, tunnel, hostOnly, repo, namespace])
   .refine(
     (value) => utf8(JSON.stringify(value)) <= TRUST_LIMITS.selectorBytes,
     "Selector byte limit exceeded",
@@ -166,6 +169,8 @@ function selectorKey(value: TrustSelector): string {
       return JSON.stringify([value.kind, value.scheme, value.host, value.port]);
     case "tunnel_authority":
       return JSON.stringify([value.kind, value.host, value.port]);
+    case "host":
+      return JSON.stringify([value.kind, value.host]);
     case "github_repository":
       return JSON.stringify([
         value.kind,
@@ -307,6 +312,11 @@ export function matchTrustRules(
       proof.kind === "host_proxy"
     )
       matches = selectorKey(s) === selectorKey(p.authority);
+    // Any port and either scheme or a tunnel, but only the exact canonical host.
+    if (s.kind === "host" && p.kind === "web_origin" && proof.kind === "host_transport")
+      matches = canonicalTrustHost(p.origin.host) === s.host;
+    if (s.kind === "host" && p.kind === "tunnel_authority" && proof.kind === "host_proxy")
+      matches = canonicalTrustHost(p.authority.host) === s.host;
     if (
       p.kind === "github_read" &&
       proof.kind === "managed_acquisition" &&

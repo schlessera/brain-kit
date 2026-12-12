@@ -6,6 +6,7 @@ import {
   serverSafetyUpdateSchema,
   serverSafetyUnavailableSchema,
   safetyCapabilitiesSchema,
+  safetyHostReviewOfferSchema,
 } from "./safety.js";
 import { POLICY_CHANGE_REVIEW_SCHEMA } from "./tool-contracts/policy.js";
 import {
@@ -1805,6 +1806,8 @@ const historyMessageSchema = z.looseObject({
       input: z.record(z.string(), z.unknown()),
       output: z.string().optional(),
       isError: z.boolean().optional(),
+      // A marker this build cannot read is dropped, not the history (#4652).
+      outputCut: z.literal(true).optional().catch(undefined),
     }),
   ),
   parts: z.array(messagePartSchema).optional(),
@@ -1852,6 +1855,8 @@ export const attachmentLimitsSchema = z.looseObject({
 
 export const serverHelloSchema = z.looseObject({
   safetyCapabilities: safetyCapabilitiesSchema.optional().catch(undefined),
+  // A malformed per-host review offer is dropped: the client reviews one input at a time.
+  safetyHostReview: safetyHostReviewOfferSchema.optional().catch(undefined),
   type: z.literal("server_hello"),
   conversationProfile: z
     .lazy(() => conversationProfileSchema)

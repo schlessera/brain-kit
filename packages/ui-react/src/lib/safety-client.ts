@@ -88,8 +88,10 @@ export function createSafetyClient(
         const future =
           msg.capabilities?.sessionSafetyFutureRules === true &&
           msg.safetyCapabilities?.review === true;
+        // A host without the offer never receives the host scope from this client.
+        const hostRules = future && msg.capabilities?.sessionSafetyHostRules === true;
         const capabilities = msg.safetyCapabilities
-          ? { ...msg.safetyCapabilities, originRules: future, recipientRules: future }
+          ? { ...msg.safetyCapabilities, originRules: future, recipientRules: future, hostRules }
           : null;
         requestId = null;
         store

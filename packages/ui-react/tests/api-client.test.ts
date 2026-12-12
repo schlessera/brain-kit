@@ -331,3 +331,136 @@ describe("requestJson (#4725)", () => {
     expect(error).toBe(failure);
   });
 });
+
+describe("per-host safety review (#5979)", () => {
+  const session = { sessionId: "ithaca", historyOwnerId: "voyage", historyGeneration: "1" };
+  const body = {
+    version: 1 as const,
+    session,
+    host: "ithaca.invalid",
+    occurrenceIds: ["harbour-a", "harbour-b"],
+    expectedEvidenceRevision: "12",
+    verdict: "safe" as const,
+  };
+  const receipt = {
+    version: 1 as const,
+    requestId: "harbour-request",
+    operationId: "harbour-operation",
+    session,
+    host: "ithaca.invalid",
+    occurrenceIds: body.occurrenceIds,
+    stage: "prepared" as const,
+    verdict: "unresolved" as const,
+    projection: null,
+    reason: null,
+  };
+  function client(response: unknown = { version: 1, receipt, currentProjection: null }) {
+    const urls: string[] = [];
+    const api = createBrainApi(
+      () => "/api",
+      async (url) => {
+        urls.push(url);
+        return new Response(JSON.stringify(response), { status: 200 });
+      },
+    );
+    return { api, urls };
+  }
+  const signal = new AbortController().signal;
+
+  test("a host that did not offer the call is never sent it", async () => {
+    const { api, urls } = client();
+    for (const offer of [null, undefined])
+      await expect(api.safetyHostPrepare(offer, body, signal)).rejects.toThrow(
+        "Per-host review unavailable",
+      );
+    await expect(api.safetyHostCommit(null, "harbour-request", body, signal)).rejects.toThrow(
+      "Per-host review unavailable",
+    );
+    expect(urls, "HOST_REVIEW_CLIENT_NEEDS_OFFER").toEqual([]);
+  });
+
+  test("more inputs than the host offered to take are never sent", async () => {
+    const { api, urls } = client();
+    await expect(api.safetyHostPrepare({ version: 1, maxInputs: 1 }, body, signal)).rejects.toThrow(
+      "Too many inputs for one review",
+    );
+    expect(urls, "HOST_REVIEW_CLIENT_RESPECTS_MAXIMUM").toEqual([]);
+  });
+
+  test("an offered host is sent prepare and commit and its response is validated", async () => {
+    const { api, urls } = client();
+    const offer = { version: 1 as const, maxInputs: 100 };
+    expect((await api.safetyHostPrepare(offer, body, signal)).receipt).toEqual(receipt);
+    await api.safetyHostCommit(offer, "harbour-request", body, signal);
+    expect(urls).toEqual([
+      "/api/sessions/ithaca/safety/reviews/host/prepare",
+      "/api/sessions/ithaca/safety/reviews/host/harbour-request/commit",
+    ]);
+    const malformed = client({ version: 1, receipt: { ...receipt, occurrenceIds: [] } });
+    await expect(malformed.api.safetyHostPrepare(offer, body, signal)).rejects.toThrow(
+      ApiRequestError,
+    );
+  });
+});
+
+describe("per-host Save rule (#5985)", () => {
+  const session = { sessionId: "ithaca", historyOwnerId: "voyage", historyGeneration: "1" };
+  const signal = new AbortController().signal;
+  const save = {
+    version: 1 as const,
+    session,
+    host: "ithaca.invalid",
+    ruleOccurrenceId: "harbour-a",
+    occurrenceIds: [],
+    expectedEvidenceRevision: "12",
+    verdict: "safe" as const,
+    future: { incomingContent: true as const, recipientWhileRestricted: false },
+  };
+  function client(response: unknown) {
+    const urls: string[] = [];
+    const api = createBrainApi(
+      () => "/api",
+      async (url) => {
+        urls.push(url);
+        return new Response(JSON.stringify(response), { status: 200 });
+      },
+    );
+    return { api, urls };
+  }
+
+  test("a host that did not advertise it is never sent any of the three calls", async () => {
+    const { api, urls } = client(null);
+    const commit = {
+      version: 1 as const,
+      requestId: "r",
+      reviewId: "v",
+      reviewedBytesHash: "a".repeat(64),
+    };
+    await expect(api.safetyHostFuturePrepare(false, save, signal)).rejects.toThrow(
+      "Per-host rule review unavailable",
+    );
+    await expect(api.safetyHostFutureCommit(false, "ithaca", commit, signal)).rejects.toThrow(
+      "Per-host rule review unavailable",
+    );
+    await expect(
+      api.safetyHostFutureStatus(false, { version: 1, session, host: save.host }, signal),
+    ).rejects.toThrow("Per-host rule review unavailable");
+    expect(urls, "HOST_SAVE_RULE_CLIENT_NEEDS_CAPABILITY").toEqual([]);
+  });
+
+  test("an advertising host is sent status and its null or malformed reply is validated", async () => {
+    const empty = client(null);
+    expect(
+      await empty.api.safetyHostFutureStatus(
+        true,
+        { version: 1, session, host: save.host },
+        signal,
+      ),
+    ).toBeNull();
+    expect(empty.urls).toEqual(["/api/sessions/ithaca/safety/reviews/future/host/status"]);
+    const malformed = client({ version: 1, stage: "rule_saved" });
+    await expect(
+      malformed.api.safetyHostFutureStatus(true, { version: 1, session, host: save.host }, signal),
+    ).rejects.toThrow();
+  });
+});

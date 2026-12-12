@@ -1,9 +1,21 @@
 export type { SafetyFuturePrepare, SafetyFutureCommit, SafetyFuturePrepared } from "./safety.js";
-export { SESSION_SAFETY_CAPABILITY, SAFETY_READ_CAPABILITIES } from "./safety-capabilities.js";
+export {
+  SESSION_SAFETY_CAPABILITY,
+  SAFETY_READ_CAPABILITIES,
+  SAFETY_HOST_REVIEW_MAX_INPUTS,
+} from "./safety-capabilities.js";
 export type {
   SafetyReviewBody,
   SafetyReviewReceipt,
   SafetyReviewResponse,
+  SafetyHostReviewOffer,
+  SafetyHostReviewBody,
+  SafetyHostReviewReceipt,
+  SafetyHostReviewResponse,
+  SafetyHostFuturePrepare,
+  SafetyHostFuturePrepared,
+  SafetyHostFutureResult,
+  SafetyHostFutureStatus,
   SafetySessionKey,
   SafetyTarget,
   SafetyIdentity,
@@ -28,6 +40,7 @@ import type {
   ServerSafetyUpdate,
   ServerSafetyUnavailable,
   SafetyCapabilities,
+  SafetyHostReviewOffer,
 } from "./safety.js";
 // ============================================================
 // brain-kit chat-UI wire protocol
@@ -1161,6 +1174,12 @@ export interface ServerHello {
   /** Read sidecar only; absent means unavailable. */
   safetyCapabilities?: SafetyCapabilities;
   /**
+   * Per-host review (#5979): present only when this principal may accept one
+   * host's named inputs as a single decision, with the most inputs one request
+   * may name. Absent means review one input at a time.
+   */
+  safetyHostReview?: SafetyHostReviewOffer;
+  /**
    * Known destination/profile before explicit Start; no provider has opened.
    * Present only when the effective live service is non-null (#3616): it is
    * that service's profile. A multi-service host with nothing saved and no
@@ -1254,6 +1273,14 @@ export interface SessionHistoryMessage {
     input: Record<string, unknown>;
     output?: string;
     isError?: boolean;
+    /**
+     * Replay cut this call's output to fit the history bound (additive;
+     * #4652). With `output`, that output is plain text and ends with
+     * `…[N chars elided]`. Without it, the output was a JSON text and is
+     * withheld, never sent cut mid-way: a typed renderer shows its cut state.
+     * Absent means the output is as recorded.
+     */
+    outputCut?: true;
   }>;
   /** Chronological ordering of thinking/text/tool segments. */
   parts?: MessagePart[];

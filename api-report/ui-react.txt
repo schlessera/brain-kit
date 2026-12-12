@@ -176,6 +176,7 @@ signatures (every public export and the types it is made of)
         annotations?: Record<string, AskUserAnnotation>;
         notes?: Record<string, string>;
         cancelled?: boolean;
+        answerWithheld?: true;
         typed?: boolean;
         answeredAt?: number;
     }
@@ -948,6 +949,7 @@ signatures (every public export and the types it is made of)
         input: Record<string, unknown>;
         inputJson: string;
         output?: string;
+        outputCut?: true;
         isError?: boolean;
         hostStop?: HostStopCause;
         status: "streaming" | "pending_approval" | "approved" | "denied" | "complete";
@@ -1015,6 +1017,7 @@ signatures (every public export and the types it is made of)
             expiresAt: number;
             expired?: boolean;
             includesFutureRepositories: boolean;
+            coverage?: string;
         };
         policy: TrustPolicy;
         capabilities: TrustCapabilities;
@@ -1044,6 +1047,9 @@ signatures (every public export and the types it is made of)
         kind: "tunnel_authority";
         host: string;
         port: number;
+    } | {
+        kind: "host";
+        host: string;
     } | {
         kind: "github_repository";
         host: "github.com";
@@ -1766,6 +1772,7 @@ signatures (every public export and the types it is made of)
             requestId: string;
             review: {
                 base: null | string;
+                coverage?: string | undefined;
                 diff: string;
                 expiresAt: number;
                 includesFutureRepositories: boolean;
@@ -1852,6 +1859,610 @@ signatures (every public export and the types it is made of)
             stage: "partial" | "prepared" | "refused" | "unknown" | "verdict_committed";
             verdict: null | {
                 occurrenceId: string;
+                operationId: null | string;
+                projection: null | {
+                    attributionUnknown?: undefined | {
+                        bindingId: string;
+                        toolUseIds: null | string[];
+                    }[];
+                    coverage: {
+                        detectorVersion: 1;
+                        epochs: {
+                            acknowledged: string[];
+                            backendId: string;
+                            endSequence: null | string;
+                            id: string;
+                            mandatory: string[];
+                            reason: null | string;
+                            startSequence: string;
+                            status: "complete" | "incomplete" | "unknown";
+                        }[];
+                        exclusions: string[];
+                        state: "complete" | "incomplete" | "unknown";
+                    };
+                    earliestUnresolvedId: null | string;
+                    evidenceRevision: string;
+                    pendingCount: number;
+                    reasons: ("capacity" | "coverage_unknown" | "recording_failed" | "recording_pending" | "unresolved")[];
+                    restriction: "normal" | "restricted";
+                    session: null | {
+                        historyGeneration: string;
+                        historyOwnerId: string;
+                        sessionId: string;
+                    };
+                    unresolvedCount: number;
+                };
+                reason: null | string;
+                requestId: null | string;
+                session: {
+                    historyGeneration: string;
+                    historyOwnerId: string;
+                    sessionId: string;
+                };
+                stage: "prepared" | "refused" | "verdict_committed";
+                verdict: "committed" | "unresolved";
+                version: 1;
+            };
+            version: 1;
+        }>;
+        safetyHostCommit: (offer: SafetyHostReviewOffer | null | undefined, requestId: string, body: SafetyHostReviewBody, signal: AbortSignal) => Promise<{
+            code: "capacity" | "not_finalized" | "recording_failed" | "request_conflict" | "request_expired" | "resync_required" | "retired" | "stale_revision" | "unauthorized" | "unavailable";
+            currentProjection: null | {
+                attributionUnknown?: undefined | {
+                    bindingId: string;
+                    toolUseIds: null | string[];
+                }[];
+                coverage: {
+                    detectorVersion: 1;
+                    epochs: {
+                        acknowledged: string[];
+                        backendId: string;
+                        endSequence: null | string;
+                        id: string;
+                        mandatory: string[];
+                        reason: null | string;
+                        startSequence: string;
+                        status: "complete" | "incomplete" | "unknown";
+                    }[];
+                    exclusions: string[];
+                    state: "complete" | "incomplete" | "unknown";
+                };
+                earliestUnresolvedId: null | string;
+                evidenceRevision: string;
+                pendingCount: number;
+                reasons: ("capacity" | "coverage_unknown" | "recording_failed" | "recording_pending" | "unresolved")[];
+                restriction: "normal" | "restricted";
+                session: null | {
+                    historyGeneration: string;
+                    historyOwnerId: string;
+                    sessionId: string;
+                };
+                unresolvedCount: number;
+            };
+            reason: string;
+            receipt: {
+                host: string;
+                occurrenceIds: string[];
+                operationId: null | string;
+                projection: null | {
+                    attributionUnknown?: undefined | {
+                        bindingId: string;
+                        toolUseIds: null | string[];
+                    }[];
+                    coverage: {
+                        detectorVersion: 1;
+                        epochs: {
+                            acknowledged: string[];
+                            backendId: string;
+                            endSequence: null | string;
+                            id: string;
+                            mandatory: string[];
+                            reason: null | string;
+                            startSequence: string;
+                            status: "complete" | "incomplete" | "unknown";
+                        }[];
+                        exclusions: string[];
+                        state: "complete" | "incomplete" | "unknown";
+                    };
+                    earliestUnresolvedId: null | string;
+                    evidenceRevision: string;
+                    pendingCount: number;
+                    reasons: ("capacity" | "coverage_unknown" | "recording_failed" | "recording_pending" | "unresolved")[];
+                    restriction: "normal" | "restricted";
+                    session: null | {
+                        historyGeneration: string;
+                        historyOwnerId: string;
+                        sessionId: string;
+                    };
+                    unresolvedCount: number;
+                };
+                reason: null | string;
+                requestId: null | string;
+                session: {
+                    historyGeneration: string;
+                    historyOwnerId: string;
+                    sessionId: string;
+                };
+                stage: "prepared" | "refused" | "verdict_committed";
+                verdict: "committed" | "unresolved";
+                version: 1;
+            };
+            retryable: false;
+            version: 1;
+        } | {
+            currentProjection: null | {
+                attributionUnknown?: undefined | {
+                    bindingId: string;
+                    toolUseIds: null | string[];
+                }[];
+                coverage: {
+                    detectorVersion: 1;
+                    epochs: {
+                        acknowledged: string[];
+                        backendId: string;
+                        endSequence: null | string;
+                        id: string;
+                        mandatory: string[];
+                        reason: null | string;
+                        startSequence: string;
+                        status: "complete" | "incomplete" | "unknown";
+                    }[];
+                    exclusions: string[];
+                    state: "complete" | "incomplete" | "unknown";
+                };
+                earliestUnresolvedId: null | string;
+                evidenceRevision: string;
+                pendingCount: number;
+                reasons: ("capacity" | "coverage_unknown" | "recording_failed" | "recording_pending" | "unresolved")[];
+                restriction: "normal" | "restricted";
+                session: null | {
+                    historyGeneration: string;
+                    historyOwnerId: string;
+                    sessionId: string;
+                };
+                unresolvedCount: number;
+            };
+            receipt: {
+                host: string;
+                occurrenceIds: string[];
+                operationId: null | string;
+                projection: null | {
+                    attributionUnknown?: undefined | {
+                        bindingId: string;
+                        toolUseIds: null | string[];
+                    }[];
+                    coverage: {
+                        detectorVersion: 1;
+                        epochs: {
+                            acknowledged: string[];
+                            backendId: string;
+                            endSequence: null | string;
+                            id: string;
+                            mandatory: string[];
+                            reason: null | string;
+                            startSequence: string;
+                            status: "complete" | "incomplete" | "unknown";
+                        }[];
+                        exclusions: string[];
+                        state: "complete" | "incomplete" | "unknown";
+                    };
+                    earliestUnresolvedId: null | string;
+                    evidenceRevision: string;
+                    pendingCount: number;
+                    reasons: ("capacity" | "coverage_unknown" | "recording_failed" | "recording_pending" | "unresolved")[];
+                    restriction: "normal" | "restricted";
+                    session: null | {
+                        historyGeneration: string;
+                        historyOwnerId: string;
+                        sessionId: string;
+                    };
+                    unresolvedCount: number;
+                };
+                reason: null | string;
+                requestId: null | string;
+                session: {
+                    historyGeneration: string;
+                    historyOwnerId: string;
+                    sessionId: string;
+                };
+                stage: "prepared" | "refused" | "verdict_committed";
+                verdict: "committed" | "unresolved";
+                version: 1;
+            };
+            version: 1;
+        }>;
+        safetyHostFutureCommit: (offered: boolean, sessionId: string, body: SafetyFutureCommit, signal: AbortSignal) => Promise<{
+            currentProjection: {
+                attributionUnknown?: undefined | {
+                    bindingId: string;
+                    toolUseIds: null | string[];
+                }[];
+                coverage: {
+                    detectorVersion: 1;
+                    epochs: {
+                        acknowledged: string[];
+                        backendId: string;
+                        endSequence: null | string;
+                        id: string;
+                        mandatory: string[];
+                        reason: null | string;
+                        startSequence: string;
+                        status: "complete" | "incomplete" | "unknown";
+                    }[];
+                    exclusions: string[];
+                    state: "complete" | "incomplete" | "unknown";
+                };
+                earliestUnresolvedId: null | string;
+                evidenceRevision: string;
+                pendingCount: number;
+                reasons: ("capacity" | "coverage_unknown" | "recording_failed" | "recording_pending" | "unresolved")[];
+                restriction: "normal" | "restricted";
+                session: null | {
+                    historyGeneration: string;
+                    historyOwnerId: string;
+                    sessionId: string;
+                };
+                unresolvedCount: number;
+            };
+            host: string;
+            occurrenceIds: string[];
+            requestId: string;
+            rule: {
+                currentRule: "changed" | "present" | "removed" | "unknown";
+                enforcement: "enforced" | "unavailable";
+                operationId: string;
+                publication: "not_published" | "proved" | "unknown";
+                publishedTrustRevision: null | string;
+                reason: null | string;
+                requestId: string;
+                ruleId: string;
+                stage: "committed" | "file_published" | "partial" | "prepared" | "refused" | "unknown";
+                version: 1;
+            };
+            session: {
+                historyGeneration: string;
+                historyOwnerId: string;
+                sessionId: string;
+            };
+            stage: "partial" | "prepared" | "refused" | "rule_saved" | "unknown" | "verdict_committed";
+            verdict: null | {
+                host: string;
+                occurrenceIds: string[];
+                operationId: null | string;
+                projection: null | {
+                    attributionUnknown?: undefined | {
+                        bindingId: string;
+                        toolUseIds: null | string[];
+                    }[];
+                    coverage: {
+                        detectorVersion: 1;
+                        epochs: {
+                            acknowledged: string[];
+                            backendId: string;
+                            endSequence: null | string;
+                            id: string;
+                            mandatory: string[];
+                            reason: null | string;
+                            startSequence: string;
+                            status: "complete" | "incomplete" | "unknown";
+                        }[];
+                        exclusions: string[];
+                        state: "complete" | "incomplete" | "unknown";
+                    };
+                    earliestUnresolvedId: null | string;
+                    evidenceRevision: string;
+                    pendingCount: number;
+                    reasons: ("capacity" | "coverage_unknown" | "recording_failed" | "recording_pending" | "unresolved")[];
+                    restriction: "normal" | "restricted";
+                    session: null | {
+                        historyGeneration: string;
+                        historyOwnerId: string;
+                        sessionId: string;
+                    };
+                    unresolvedCount: number;
+                };
+                reason: null | string;
+                requestId: null | string;
+                session: {
+                    historyGeneration: string;
+                    historyOwnerId: string;
+                    sessionId: string;
+                };
+                stage: "prepared" | "refused" | "verdict_committed";
+                verdict: "committed" | "unresolved";
+                version: 1;
+            };
+            version: 1;
+        }>;
+        safetyHostFuturePrepare: (offered: boolean, body: SafetyHostFuturePrepare, signal: AbortSignal) => Promise<{
+            currentProjection: null | {
+                attributionUnknown?: undefined | {
+                    bindingId: string;
+                    toolUseIds: null | string[];
+                }[];
+                coverage: {
+                    detectorVersion: 1;
+                    epochs: {
+                        acknowledged: string[];
+                        backendId: string;
+                        endSequence: null | string;
+                        id: string;
+                        mandatory: string[];
+                        reason: null | string;
+                        startSequence: string;
+                        status: "complete" | "incomplete" | "unknown";
+                    }[];
+                    exclusions: string[];
+                    state: "complete" | "incomplete" | "unknown";
+                };
+                earliestUnresolvedId: null | string;
+                evidenceRevision: string;
+                pendingCount: number;
+                reasons: ("capacity" | "coverage_unknown" | "recording_failed" | "recording_pending" | "unresolved")[];
+                restriction: "normal" | "restricted";
+                session: null | {
+                    historyGeneration: string;
+                    historyOwnerId: string;
+                    sessionId: string;
+                };
+                unresolvedCount: number;
+            };
+            host: string;
+            occurrenceIds: string[];
+            requestId: string;
+            review: {
+                base: null | string;
+                coverage?: string | undefined;
+                diff: string;
+                expiresAt: number;
+                includesFutureRepositories: boolean;
+                proposed: string;
+                repositoryIdentity: null;
+                reviewId: string;
+                reviewedBytesHash: string;
+            };
+            rule: {
+                currentRule: "changed" | "present" | "removed" | "unknown";
+                enforcement: "enforced" | "unavailable";
+                operationId: string;
+                publication: "not_published" | "proved" | "unknown";
+                publishedTrustRevision: null | string;
+                reason: null | string;
+                requestId: string;
+                ruleId: string;
+                stage: "committed" | "file_published" | "partial" | "prepared" | "refused" | "unknown";
+                version: 1;
+            };
+            session: {
+                historyGeneration: string;
+                historyOwnerId: string;
+                sessionId: string;
+            };
+            version: 1;
+        }>;
+        safetyHostFutureStatus: (offered: boolean, body: SafetyHostFutureStatus, signal: AbortSignal) => Promise<null | {
+            currentProjection: {
+                attributionUnknown?: undefined | {
+                    bindingId: string;
+                    toolUseIds: null | string[];
+                }[];
+                coverage: {
+                    detectorVersion: 1;
+                    epochs: {
+                        acknowledged: string[];
+                        backendId: string;
+                        endSequence: null | string;
+                        id: string;
+                        mandatory: string[];
+                        reason: null | string;
+                        startSequence: string;
+                        status: "complete" | "incomplete" | "unknown";
+                    }[];
+                    exclusions: string[];
+                    state: "complete" | "incomplete" | "unknown";
+                };
+                earliestUnresolvedId: null | string;
+                evidenceRevision: string;
+                pendingCount: number;
+                reasons: ("capacity" | "coverage_unknown" | "recording_failed" | "recording_pending" | "unresolved")[];
+                restriction: "normal" | "restricted";
+                session: null | {
+                    historyGeneration: string;
+                    historyOwnerId: string;
+                    sessionId: string;
+                };
+                unresolvedCount: number;
+            };
+            host: string;
+            occurrenceIds: string[];
+            requestId: string;
+            rule: {
+                currentRule: "changed" | "present" | "removed" | "unknown";
+                enforcement: "enforced" | "unavailable";
+                operationId: string;
+                publication: "not_published" | "proved" | "unknown";
+                publishedTrustRevision: null | string;
+                reason: null | string;
+                requestId: string;
+                ruleId: string;
+                stage: "committed" | "file_published" | "partial" | "prepared" | "refused" | "unknown";
+                version: 1;
+            };
+            session: {
+                historyGeneration: string;
+                historyOwnerId: string;
+                sessionId: string;
+            };
+            stage: "partial" | "prepared" | "refused" | "rule_saved" | "unknown" | "verdict_committed";
+            verdict: null | {
+                host: string;
+                occurrenceIds: string[];
+                operationId: null | string;
+                projection: null | {
+                    attributionUnknown?: undefined | {
+                        bindingId: string;
+                        toolUseIds: null | string[];
+                    }[];
+                    coverage: {
+                        detectorVersion: 1;
+                        epochs: {
+                            acknowledged: string[];
+                            backendId: string;
+                            endSequence: null | string;
+                            id: string;
+                            mandatory: string[];
+                            reason: null | string;
+                            startSequence: string;
+                            status: "complete" | "incomplete" | "unknown";
+                        }[];
+                        exclusions: string[];
+                        state: "complete" | "incomplete" | "unknown";
+                    };
+                    earliestUnresolvedId: null | string;
+                    evidenceRevision: string;
+                    pendingCount: number;
+                    reasons: ("capacity" | "coverage_unknown" | "recording_failed" | "recording_pending" | "unresolved")[];
+                    restriction: "normal" | "restricted";
+                    session: null | {
+                        historyGeneration: string;
+                        historyOwnerId: string;
+                        sessionId: string;
+                    };
+                    unresolvedCount: number;
+                };
+                reason: null | string;
+                requestId: null | string;
+                session: {
+                    historyGeneration: string;
+                    historyOwnerId: string;
+                    sessionId: string;
+                };
+                stage: "prepared" | "refused" | "verdict_committed";
+                verdict: "committed" | "unresolved";
+                version: 1;
+            };
+            version: 1;
+        }>;
+        safetyHostPrepare: (offer: SafetyHostReviewOffer | null | undefined, body: SafetyHostReviewBody, signal: AbortSignal) => Promise<{
+            code: "capacity" | "not_finalized" | "recording_failed" | "request_conflict" | "request_expired" | "resync_required" | "retired" | "stale_revision" | "unauthorized" | "unavailable";
+            currentProjection: null | {
+                attributionUnknown?: undefined | {
+                    bindingId: string;
+                    toolUseIds: null | string[];
+                }[];
+                coverage: {
+                    detectorVersion: 1;
+                    epochs: {
+                        acknowledged: string[];
+                        backendId: string;
+                        endSequence: null | string;
+                        id: string;
+                        mandatory: string[];
+                        reason: null | string;
+                        startSequence: string;
+                        status: "complete" | "incomplete" | "unknown";
+                    }[];
+                    exclusions: string[];
+                    state: "complete" | "incomplete" | "unknown";
+                };
+                earliestUnresolvedId: null | string;
+                evidenceRevision: string;
+                pendingCount: number;
+                reasons: ("capacity" | "coverage_unknown" | "recording_failed" | "recording_pending" | "unresolved")[];
+                restriction: "normal" | "restricted";
+                session: null | {
+                    historyGeneration: string;
+                    historyOwnerId: string;
+                    sessionId: string;
+                };
+                unresolvedCount: number;
+            };
+            reason: string;
+            receipt: {
+                host: string;
+                occurrenceIds: string[];
+                operationId: null | string;
+                projection: null | {
+                    attributionUnknown?: undefined | {
+                        bindingId: string;
+                        toolUseIds: null | string[];
+                    }[];
+                    coverage: {
+                        detectorVersion: 1;
+                        epochs: {
+                            acknowledged: string[];
+                            backendId: string;
+                            endSequence: null | string;
+                            id: string;
+                            mandatory: string[];
+                            reason: null | string;
+                            startSequence: string;
+                            status: "complete" | "incomplete" | "unknown";
+                        }[];
+                        exclusions: string[];
+                        state: "complete" | "incomplete" | "unknown";
+                    };
+                    earliestUnresolvedId: null | string;
+                    evidenceRevision: string;
+                    pendingCount: number;
+                    reasons: ("capacity" | "coverage_unknown" | "recording_failed" | "recording_pending" | "unresolved")[];
+                    restriction: "normal" | "restricted";
+                    session: null | {
+                        historyGeneration: string;
+                        historyOwnerId: string;
+                        sessionId: string;
+                    };
+                    unresolvedCount: number;
+                };
+                reason: null | string;
+                requestId: null | string;
+                session: {
+                    historyGeneration: string;
+                    historyOwnerId: string;
+                    sessionId: string;
+                };
+                stage: "prepared" | "refused" | "verdict_committed";
+                verdict: "committed" | "unresolved";
+                version: 1;
+            };
+            retryable: false;
+            version: 1;
+        } | {
+            currentProjection: null | {
+                attributionUnknown?: undefined | {
+                    bindingId: string;
+                    toolUseIds: null | string[];
+                }[];
+                coverage: {
+                    detectorVersion: 1;
+                    epochs: {
+                        acknowledged: string[];
+                        backendId: string;
+                        endSequence: null | string;
+                        id: string;
+                        mandatory: string[];
+                        reason: null | string;
+                        startSequence: string;
+                        status: "complete" | "incomplete" | "unknown";
+                    }[];
+                    exclusions: string[];
+                    state: "complete" | "incomplete" | "unknown";
+                };
+                earliestUnresolvedId: null | string;
+                evidenceRevision: string;
+                pendingCount: number;
+                reasons: ("capacity" | "coverage_unknown" | "recording_failed" | "recording_pending" | "unresolved")[];
+                restriction: "normal" | "restricted";
+                session: null | {
+                    historyGeneration: string;
+                    historyOwnerId: string;
+                    sessionId: string;
+                };
+                unresolvedCount: number;
+            };
+            receipt: {
+                host: string;
+                occurrenceIds: string[];
                 operationId: null | string;
                 projection: null | {
                     attributionUnknown?: undefined | {
@@ -2947,6 +3558,7 @@ signatures (every public export and the types it is made of)
             requestId: string;
             review: {
                 base: null | string;
+                coverage?: string | undefined;
                 diff: string;
                 expiresAt: number;
                 includesFutureRepositories: boolean;
@@ -3033,6 +3645,610 @@ signatures (every public export and the types it is made of)
             stage: "partial" | "prepared" | "refused" | "unknown" | "verdict_committed";
             verdict: null | {
                 occurrenceId: string;
+                operationId: null | string;
+                projection: null | {
+                    attributionUnknown?: undefined | {
+                        bindingId: string;
+                        toolUseIds: null | string[];
+                    }[];
+                    coverage: {
+                        detectorVersion: 1;
+                        epochs: {
+                            acknowledged: string[];
+                            backendId: string;
+                            endSequence: null | string;
+                            id: string;
+                            mandatory: string[];
+                            reason: null | string;
+                            startSequence: string;
+                            status: "complete" | "incomplete" | "unknown";
+                        }[];
+                        exclusions: string[];
+                        state: "complete" | "incomplete" | "unknown";
+                    };
+                    earliestUnresolvedId: null | string;
+                    evidenceRevision: string;
+                    pendingCount: number;
+                    reasons: ("capacity" | "coverage_unknown" | "recording_failed" | "recording_pending" | "unresolved")[];
+                    restriction: "normal" | "restricted";
+                    session: null | {
+                        historyGeneration: string;
+                        historyOwnerId: string;
+                        sessionId: string;
+                    };
+                    unresolvedCount: number;
+                };
+                reason: null | string;
+                requestId: null | string;
+                session: {
+                    historyGeneration: string;
+                    historyOwnerId: string;
+                    sessionId: string;
+                };
+                stage: "prepared" | "refused" | "verdict_committed";
+                verdict: "committed" | "unresolved";
+                version: 1;
+            };
+            version: 1;
+        }>;
+        safetyHostCommit: (offer: import("@schlessera/brain-ui-sdk").SafetyHostReviewOffer | null | undefined, requestId: string, body: import("@schlessera/brain-ui-sdk").SafetyHostReviewBody, signal: AbortSignal) => Promise<{
+            code: "capacity" | "not_finalized" | "recording_failed" | "request_conflict" | "request_expired" | "resync_required" | "retired" | "stale_revision" | "unauthorized" | "unavailable";
+            currentProjection: null | {
+                attributionUnknown?: undefined | {
+                    bindingId: string;
+                    toolUseIds: null | string[];
+                }[];
+                coverage: {
+                    detectorVersion: 1;
+                    epochs: {
+                        acknowledged: string[];
+                        backendId: string;
+                        endSequence: null | string;
+                        id: string;
+                        mandatory: string[];
+                        reason: null | string;
+                        startSequence: string;
+                        status: "complete" | "incomplete" | "unknown";
+                    }[];
+                    exclusions: string[];
+                    state: "complete" | "incomplete" | "unknown";
+                };
+                earliestUnresolvedId: null | string;
+                evidenceRevision: string;
+                pendingCount: number;
+                reasons: ("capacity" | "coverage_unknown" | "recording_failed" | "recording_pending" | "unresolved")[];
+                restriction: "normal" | "restricted";
+                session: null | {
+                    historyGeneration: string;
+                    historyOwnerId: string;
+                    sessionId: string;
+                };
+                unresolvedCount: number;
+            };
+            reason: string;
+            receipt: {
+                host: string;
+                occurrenceIds: string[];
+                operationId: null | string;
+                projection: null | {
+                    attributionUnknown?: undefined | {
+                        bindingId: string;
+                        toolUseIds: null | string[];
+                    }[];
+                    coverage: {
+                        detectorVersion: 1;
+                        epochs: {
+                            acknowledged: string[];
+                            backendId: string;
+                            endSequence: null | string;
+                            id: string;
+                            mandatory: string[];
+                            reason: null | string;
+                            startSequence: string;
+                            status: "complete" | "incomplete" | "unknown";
+                        }[];
+                        exclusions: string[];
+                        state: "complete" | "incomplete" | "unknown";
+                    };
+                    earliestUnresolvedId: null | string;
+                    evidenceRevision: string;
+                    pendingCount: number;
+                    reasons: ("capacity" | "coverage_unknown" | "recording_failed" | "recording_pending" | "unresolved")[];
+                    restriction: "normal" | "restricted";
+                    session: null | {
+                        historyGeneration: string;
+                        historyOwnerId: string;
+                        sessionId: string;
+                    };
+                    unresolvedCount: number;
+                };
+                reason: null | string;
+                requestId: null | string;
+                session: {
+                    historyGeneration: string;
+                    historyOwnerId: string;
+                    sessionId: string;
+                };
+                stage: "prepared" | "refused" | "verdict_committed";
+                verdict: "committed" | "unresolved";
+                version: 1;
+            };
+            retryable: false;
+            version: 1;
+        } | {
+            currentProjection: null | {
+                attributionUnknown?: undefined | {
+                    bindingId: string;
+                    toolUseIds: null | string[];
+                }[];
+                coverage: {
+                    detectorVersion: 1;
+                    epochs: {
+                        acknowledged: string[];
+                        backendId: string;
+                        endSequence: null | string;
+                        id: string;
+                        mandatory: string[];
+                        reason: null | string;
+                        startSequence: string;
+                        status: "complete" | "incomplete" | "unknown";
+                    }[];
+                    exclusions: string[];
+                    state: "complete" | "incomplete" | "unknown";
+                };
+                earliestUnresolvedId: null | string;
+                evidenceRevision: string;
+                pendingCount: number;
+                reasons: ("capacity" | "coverage_unknown" | "recording_failed" | "recording_pending" | "unresolved")[];
+                restriction: "normal" | "restricted";
+                session: null | {
+                    historyGeneration: string;
+                    historyOwnerId: string;
+                    sessionId: string;
+                };
+                unresolvedCount: number;
+            };
+            receipt: {
+                host: string;
+                occurrenceIds: string[];
+                operationId: null | string;
+                projection: null | {
+                    attributionUnknown?: undefined | {
+                        bindingId: string;
+                        toolUseIds: null | string[];
+                    }[];
+                    coverage: {
+                        detectorVersion: 1;
+                        epochs: {
+                            acknowledged: string[];
+                            backendId: string;
+                            endSequence: null | string;
+                            id: string;
+                            mandatory: string[];
+                            reason: null | string;
+                            startSequence: string;
+                            status: "complete" | "incomplete" | "unknown";
+                        }[];
+                        exclusions: string[];
+                        state: "complete" | "incomplete" | "unknown";
+                    };
+                    earliestUnresolvedId: null | string;
+                    evidenceRevision: string;
+                    pendingCount: number;
+                    reasons: ("capacity" | "coverage_unknown" | "recording_failed" | "recording_pending" | "unresolved")[];
+                    restriction: "normal" | "restricted";
+                    session: null | {
+                        historyGeneration: string;
+                        historyOwnerId: string;
+                        sessionId: string;
+                    };
+                    unresolvedCount: number;
+                };
+                reason: null | string;
+                requestId: null | string;
+                session: {
+                    historyGeneration: string;
+                    historyOwnerId: string;
+                    sessionId: string;
+                };
+                stage: "prepared" | "refused" | "verdict_committed";
+                verdict: "committed" | "unresolved";
+                version: 1;
+            };
+            version: 1;
+        }>;
+        safetyHostFutureCommit: (offered: boolean, sessionId: string, body: import("@schlessera/brain-ui-sdk").SafetyFutureCommit, signal: AbortSignal) => Promise<{
+            currentProjection: {
+                attributionUnknown?: undefined | {
+                    bindingId: string;
+                    toolUseIds: null | string[];
+                }[];
+                coverage: {
+                    detectorVersion: 1;
+                    epochs: {
+                        acknowledged: string[];
+                        backendId: string;
+                        endSequence: null | string;
+                        id: string;
+                        mandatory: string[];
+                        reason: null | string;
+                        startSequence: string;
+                        status: "complete" | "incomplete" | "unknown";
+                    }[];
+                    exclusions: string[];
+                    state: "complete" | "incomplete" | "unknown";
+                };
+                earliestUnresolvedId: null | string;
+                evidenceRevision: string;
+                pendingCount: number;
+                reasons: ("capacity" | "coverage_unknown" | "recording_failed" | "recording_pending" | "unresolved")[];
+                restriction: "normal" | "restricted";
+                session: null | {
+                    historyGeneration: string;
+                    historyOwnerId: string;
+                    sessionId: string;
+                };
+                unresolvedCount: number;
+            };
+            host: string;
+            occurrenceIds: string[];
+            requestId: string;
+            rule: {
+                currentRule: "changed" | "present" | "removed" | "unknown";
+                enforcement: "enforced" | "unavailable";
+                operationId: string;
+                publication: "not_published" | "proved" | "unknown";
+                publishedTrustRevision: null | string;
+                reason: null | string;
+                requestId: string;
+                ruleId: string;
+                stage: "committed" | "file_published" | "partial" | "prepared" | "refused" | "unknown";
+                version: 1;
+            };
+            session: {
+                historyGeneration: string;
+                historyOwnerId: string;
+                sessionId: string;
+            };
+            stage: "partial" | "prepared" | "refused" | "rule_saved" | "unknown" | "verdict_committed";
+            verdict: null | {
+                host: string;
+                occurrenceIds: string[];
+                operationId: null | string;
+                projection: null | {
+                    attributionUnknown?: undefined | {
+                        bindingId: string;
+                        toolUseIds: null | string[];
+                    }[];
+                    coverage: {
+                        detectorVersion: 1;
+                        epochs: {
+                            acknowledged: string[];
+                            backendId: string;
+                            endSequence: null | string;
+                            id: string;
+                            mandatory: string[];
+                            reason: null | string;
+                            startSequence: string;
+                            status: "complete" | "incomplete" | "unknown";
+                        }[];
+                        exclusions: string[];
+                        state: "complete" | "incomplete" | "unknown";
+                    };
+                    earliestUnresolvedId: null | string;
+                    evidenceRevision: string;
+                    pendingCount: number;
+                    reasons: ("capacity" | "coverage_unknown" | "recording_failed" | "recording_pending" | "unresolved")[];
+                    restriction: "normal" | "restricted";
+                    session: null | {
+                        historyGeneration: string;
+                        historyOwnerId: string;
+                        sessionId: string;
+                    };
+                    unresolvedCount: number;
+                };
+                reason: null | string;
+                requestId: null | string;
+                session: {
+                    historyGeneration: string;
+                    historyOwnerId: string;
+                    sessionId: string;
+                };
+                stage: "prepared" | "refused" | "verdict_committed";
+                verdict: "committed" | "unresolved";
+                version: 1;
+            };
+            version: 1;
+        }>;
+        safetyHostFuturePrepare: (offered: boolean, body: import("@schlessera/brain-ui-sdk").SafetyHostFuturePrepare, signal: AbortSignal) => Promise<{
+            currentProjection: null | {
+                attributionUnknown?: undefined | {
+                    bindingId: string;
+                    toolUseIds: null | string[];
+                }[];
+                coverage: {
+                    detectorVersion: 1;
+                    epochs: {
+                        acknowledged: string[];
+                        backendId: string;
+                        endSequence: null | string;
+                        id: string;
+                        mandatory: string[];
+                        reason: null | string;
+                        startSequence: string;
+                        status: "complete" | "incomplete" | "unknown";
+                    }[];
+                    exclusions: string[];
+                    state: "complete" | "incomplete" | "unknown";
+                };
+                earliestUnresolvedId: null | string;
+                evidenceRevision: string;
+                pendingCount: number;
+                reasons: ("capacity" | "coverage_unknown" | "recording_failed" | "recording_pending" | "unresolved")[];
+                restriction: "normal" | "restricted";
+                session: null | {
+                    historyGeneration: string;
+                    historyOwnerId: string;
+                    sessionId: string;
+                };
+                unresolvedCount: number;
+            };
+            host: string;
+            occurrenceIds: string[];
+            requestId: string;
+            review: {
+                base: null | string;
+                coverage?: string | undefined;
+                diff: string;
+                expiresAt: number;
+                includesFutureRepositories: boolean;
+                proposed: string;
+                repositoryIdentity: null;
+                reviewId: string;
+                reviewedBytesHash: string;
+            };
+            rule: {
+                currentRule: "changed" | "present" | "removed" | "unknown";
+                enforcement: "enforced" | "unavailable";
+                operationId: string;
+                publication: "not_published" | "proved" | "unknown";
+                publishedTrustRevision: null | string;
+                reason: null | string;
+                requestId: string;
+                ruleId: string;
+                stage: "committed" | "file_published" | "partial" | "prepared" | "refused" | "unknown";
+                version: 1;
+            };
+            session: {
+                historyGeneration: string;
+                historyOwnerId: string;
+                sessionId: string;
+            };
+            version: 1;
+        }>;
+        safetyHostFutureStatus: (offered: boolean, body: import("@schlessera/brain-ui-sdk").SafetyHostFutureStatus, signal: AbortSignal) => Promise<null | {
+            currentProjection: {
+                attributionUnknown?: undefined | {
+                    bindingId: string;
+                    toolUseIds: null | string[];
+                }[];
+                coverage: {
+                    detectorVersion: 1;
+                    epochs: {
+                        acknowledged: string[];
+                        backendId: string;
+                        endSequence: null | string;
+                        id: string;
+                        mandatory: string[];
+                        reason: null | string;
+                        startSequence: string;
+                        status: "complete" | "incomplete" | "unknown";
+                    }[];
+                    exclusions: string[];
+                    state: "complete" | "incomplete" | "unknown";
+                };
+                earliestUnresolvedId: null | string;
+                evidenceRevision: string;
+                pendingCount: number;
+                reasons: ("capacity" | "coverage_unknown" | "recording_failed" | "recording_pending" | "unresolved")[];
+                restriction: "normal" | "restricted";
+                session: null | {
+                    historyGeneration: string;
+                    historyOwnerId: string;
+                    sessionId: string;
+                };
+                unresolvedCount: number;
+            };
+            host: string;
+            occurrenceIds: string[];
+            requestId: string;
+            rule: {
+                currentRule: "changed" | "present" | "removed" | "unknown";
+                enforcement: "enforced" | "unavailable";
+                operationId: string;
+                publication: "not_published" | "proved" | "unknown";
+                publishedTrustRevision: null | string;
+                reason: null | string;
+                requestId: string;
+                ruleId: string;
+                stage: "committed" | "file_published" | "partial" | "prepared" | "refused" | "unknown";
+                version: 1;
+            };
+            session: {
+                historyGeneration: string;
+                historyOwnerId: string;
+                sessionId: string;
+            };
+            stage: "partial" | "prepared" | "refused" | "rule_saved" | "unknown" | "verdict_committed";
+            verdict: null | {
+                host: string;
+                occurrenceIds: string[];
+                operationId: null | string;
+                projection: null | {
+                    attributionUnknown?: undefined | {
+                        bindingId: string;
+                        toolUseIds: null | string[];
+                    }[];
+                    coverage: {
+                        detectorVersion: 1;
+                        epochs: {
+                            acknowledged: string[];
+                            backendId: string;
+                            endSequence: null | string;
+                            id: string;
+                            mandatory: string[];
+                            reason: null | string;
+                            startSequence: string;
+                            status: "complete" | "incomplete" | "unknown";
+                        }[];
+                        exclusions: string[];
+                        state: "complete" | "incomplete" | "unknown";
+                    };
+                    earliestUnresolvedId: null | string;
+                    evidenceRevision: string;
+                    pendingCount: number;
+                    reasons: ("capacity" | "coverage_unknown" | "recording_failed" | "recording_pending" | "unresolved")[];
+                    restriction: "normal" | "restricted";
+                    session: null | {
+                        historyGeneration: string;
+                        historyOwnerId: string;
+                        sessionId: string;
+                    };
+                    unresolvedCount: number;
+                };
+                reason: null | string;
+                requestId: null | string;
+                session: {
+                    historyGeneration: string;
+                    historyOwnerId: string;
+                    sessionId: string;
+                };
+                stage: "prepared" | "refused" | "verdict_committed";
+                verdict: "committed" | "unresolved";
+                version: 1;
+            };
+            version: 1;
+        }>;
+        safetyHostPrepare: (offer: import("@schlessera/brain-ui-sdk").SafetyHostReviewOffer | null | undefined, body: import("@schlessera/brain-ui-sdk").SafetyHostReviewBody, signal: AbortSignal) => Promise<{
+            code: "capacity" | "not_finalized" | "recording_failed" | "request_conflict" | "request_expired" | "resync_required" | "retired" | "stale_revision" | "unauthorized" | "unavailable";
+            currentProjection: null | {
+                attributionUnknown?: undefined | {
+                    bindingId: string;
+                    toolUseIds: null | string[];
+                }[];
+                coverage: {
+                    detectorVersion: 1;
+                    epochs: {
+                        acknowledged: string[];
+                        backendId: string;
+                        endSequence: null | string;
+                        id: string;
+                        mandatory: string[];
+                        reason: null | string;
+                        startSequence: string;
+                        status: "complete" | "incomplete" | "unknown";
+                    }[];
+                    exclusions: string[];
+                    state: "complete" | "incomplete" | "unknown";
+                };
+                earliestUnresolvedId: null | string;
+                evidenceRevision: string;
+                pendingCount: number;
+                reasons: ("capacity" | "coverage_unknown" | "recording_failed" | "recording_pending" | "unresolved")[];
+                restriction: "normal" | "restricted";
+                session: null | {
+                    historyGeneration: string;
+                    historyOwnerId: string;
+                    sessionId: string;
+                };
+                unresolvedCount: number;
+            };
+            reason: string;
+            receipt: {
+                host: string;
+                occurrenceIds: string[];
+                operationId: null | string;
+                projection: null | {
+                    attributionUnknown?: undefined | {
+                        bindingId: string;
+                        toolUseIds: null | string[];
+                    }[];
+                    coverage: {
+                        detectorVersion: 1;
+                        epochs: {
+                            acknowledged: string[];
+                            backendId: string;
+                            endSequence: null | string;
+                            id: string;
+                            mandatory: string[];
+                            reason: null | string;
+                            startSequence: string;
+                            status: "complete" | "incomplete" | "unknown";
+                        }[];
+                        exclusions: string[];
+                        state: "complete" | "incomplete" | "unknown";
+                    };
+                    earliestUnresolvedId: null | string;
+                    evidenceRevision: string;
+                    pendingCount: number;
+                    reasons: ("capacity" | "coverage_unknown" | "recording_failed" | "recording_pending" | "unresolved")[];
+                    restriction: "normal" | "restricted";
+                    session: null | {
+                        historyGeneration: string;
+                        historyOwnerId: string;
+                        sessionId: string;
+                    };
+                    unresolvedCount: number;
+                };
+                reason: null | string;
+                requestId: null | string;
+                session: {
+                    historyGeneration: string;
+                    historyOwnerId: string;
+                    sessionId: string;
+                };
+                stage: "prepared" | "refused" | "verdict_committed";
+                verdict: "committed" | "unresolved";
+                version: 1;
+            };
+            retryable: false;
+            version: 1;
+        } | {
+            currentProjection: null | {
+                attributionUnknown?: undefined | {
+                    bindingId: string;
+                    toolUseIds: null | string[];
+                }[];
+                coverage: {
+                    detectorVersion: 1;
+                    epochs: {
+                        acknowledged: string[];
+                        backendId: string;
+                        endSequence: null | string;
+                        id: string;
+                        mandatory: string[];
+                        reason: null | string;
+                        startSequence: string;
+                        status: "complete" | "incomplete" | "unknown";
+                    }[];
+                    exclusions: string[];
+                    state: "complete" | "incomplete" | "unknown";
+                };
+                earliestUnresolvedId: null | string;
+                evidenceRevision: string;
+                pendingCount: number;
+                reasons: ("capacity" | "coverage_unknown" | "recording_failed" | "recording_pending" | "unresolved")[];
+                restriction: "normal" | "restricted";
+                session: null | {
+                    historyGeneration: string;
+                    historyOwnerId: string;
+                    sessionId: string;
+                };
+                unresolvedCount: number;
+            };
+            receipt: {
+                host: string;
+                occurrenceIds: string[];
                 operationId: null | string;
                 projection: null | {
                     attributionUnknown?: undefined | {

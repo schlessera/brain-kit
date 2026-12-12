@@ -2563,3 +2563,54 @@ test("receipt read reports host-clock review.expired verdict across expiry bound
   expect(afterCommitExpiry.receipt.publication).toBe("proved");
   expect(afterCommitExpiry.review.expired).toBe(true);
 });
+
+// #5980: one canonical host on every transport and port.
+const hostRule = {
+  id: "ithaca-host",
+  label: "Ithaca, any port",
+  incomingContent: true,
+  recipientWhileRestricted: false,
+  selector: { kind: "host" as const, host: "example.org" },
+};
+test("#5980: a host-on-any-port rule is reviewed in words, committed enforced, listed, round-tripped and removed", async () => {
+  const f = await fixture({ originEnforcement: true });
+  expect((await f.settings.list("odysseus")).capabilities).toMatchObject({ hostRules: true });
+  const draft = await f.prepare({ action: "create", rule: hostRule });
+  for (const words of ["any port", "https", "plain http", "opaque tunnels"])
+    expect(draft.review.coverage, "HOST_RULE_REVIEW_NAMES_TRANSPORTS").toContain(words);
+  expect(draft.review.proposed).toContain('{"kind":"host","host":"example.org"}');
+  const saved = await f.commit(draft);
+  expect(saved.receipt, "HOST_RULE_ENFORCED").toMatchObject({
+    stage: "committed",
+    publication: "proved",
+    enforcement: "enforced",
+    currentRule: "present",
+    reason: null,
+  });
+  expect(readFileSync(f.path, "utf8")).toBe(draft.review.proposed);
+  expect(readFileSync(f.path, "utf8")).toContain("The voyage policy.");
+  const listed = await f.settings.list("odysseus");
+  expect(listed.origins).toEqual([hostRule]);
+  expect(f.settings.live.read().rules).toEqual([hostRule]);
+  const removing = await f.prepare({ action: "remove", ruleId: hostRule.id });
+  expect(removing.review.coverage).toContain("plain http");
+  expect((await f.commit(removing)).receipt).toMatchObject({
+    stage: "committed",
+    enforcement: "enforced",
+    currentRule: "removed",
+  });
+  expect((await f.settings.list("odysseus")).origins).toEqual([]);
+  // An exact-address rule's review carries no host-scope words.
+  expect((await f.prepare()).review).not.toHaveProperty("coverage");
+});
+test("#5980: a host rule saved where the proxy does not enforce it reports the existing partial stage", async () => {
+  const f = await fixture();
+  expect((await f.settings.list("odysseus")).capabilities).toMatchObject({ hostRules: false });
+  const saved = await f.commit(await f.prepare({ action: "create", rule: hostRule }));
+  expect(saved.receipt, "UNENFORCED_HOST_RULE_IS_PARTIAL").toMatchObject({
+    stage: "partial",
+    publication: "proved",
+    enforcement: "unavailable",
+    reason: "policy_saved_runtime_enforcement_unavailable",
+  });
+});

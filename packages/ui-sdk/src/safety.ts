@@ -1,5 +1,6 @@
 /** Host-owned safety sidecars. Never provider conversation data. */
 import { z } from "zod";
+import { SAFETY_HOST_REVIEW_MAX_INPUTS } from "./safety-capabilities.js";
 
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
 const revision = z
@@ -214,7 +215,11 @@ export const safetyCapabilitiesSchema = z.strictObject({
     receiptLifetimeMs: z.literal(86400000).optional(),
   }),
 });
-export { SESSION_SAFETY_CAPABILITY, SAFETY_READ_CAPABILITIES } from "./safety-capabilities.js";
+export {
+  SESSION_SAFETY_CAPABILITY,
+  SAFETY_READ_CAPABILITIES,
+  SAFETY_HOST_REVIEW_MAX_INPUTS,
+} from "./safety-capabilities.js";
 export type SafetySessionKey = z.infer<typeof safetySessionKeySchema>;
 export type SafetyTarget = z.infer<typeof safetyTargetSchema>;
 export type SafetyIdentity = z.infer<typeof safetyIdentitySchema>;
@@ -273,6 +278,67 @@ export type SafetyReviewBody = z.infer<typeof safetyReviewBodySchema>;
 export type SafetyReviewReceipt = z.infer<typeof safetyReviewReceiptSchema>;
 export type SafetyReviewResponse = z.infer<typeof safetyReviewResponseSchema>;
 
+/** Offered in `server_hello.safetyHostReview` to an owner who may review. */
+export const safetyHostReviewOfferSchema = z.looseObject({
+  version: z.literal(1),
+  maxInputs: z.number().int().min(1).max(SAFETY_HOST_REVIEW_MAX_INPUTS),
+});
+const hostInputs = z
+  .array(id)
+  .min(1)
+  .max(SAFETY_HOST_REVIEW_MAX_INPUTS)
+  .refine((ids) => new Set(ids).size === ids.length, { message: "An input is named twice" });
+/** One host's named inputs, accepted as one decision or not at all (#5979).
+ * No principal, channel, range, later input or standing rule input. */
+export const safetyHostReviewBodySchema = z.strictObject({
+  version: z.literal(1),
+  session: safetySessionKeySchema,
+  host: text(253),
+  occurrenceIds: hostInputs,
+  expectedEvidenceRevision: revision,
+  verdict: z.literal("safe"),
+});
+export const safetyHostReviewReceiptSchema = z.strictObject({
+  version: z.literal(1),
+  requestId: id.nullable(),
+  operationId: id.nullable(),
+  session: safetySessionKeySchema,
+  host: text(253),
+  occurrenceIds: hostInputs,
+  stage: z.enum(["prepared", "verdict_committed", "refused"]),
+  verdict: z.enum(["unresolved", "committed"]),
+  projection: safetyProjectionSchema.nullable(),
+  reason: text(512).nullable(),
+});
+const hostReviewResultSchema = z.strictObject({
+  version: z.literal(1),
+  receipt: safetyHostReviewReceiptSchema,
+  currentProjection: safetyProjectionSchema.nullable(),
+});
+export const safetyHostReviewResponseSchema = z.union([
+  hostReviewResultSchema,
+  hostReviewResultSchema.extend({
+    code: z.enum([
+      "unauthorized",
+      "unavailable",
+      "stale_revision",
+      "not_finalized",
+      "request_conflict",
+      "request_expired",
+      "retired",
+      "capacity",
+      "recording_failed",
+      "resync_required",
+    ]),
+    reason: text(512),
+    retryable: z.literal(false),
+  }),
+]);
+export type SafetyHostReviewOffer = z.infer<typeof safetyHostReviewOfferSchema>;
+export type SafetyHostReviewBody = z.infer<typeof safetyHostReviewBodySchema>;
+export type SafetyHostReviewReceipt = z.infer<typeof safetyHostReviewReceiptSchema>;
+export type SafetyHostReviewResponse = z.infer<typeof safetyHostReviewResponseSchema>;
+
 export const clientSafetyReadSchema = z.strictObject({
   type: z.literal("safety_read"),
   requestId: id,
@@ -323,6 +389,8 @@ export const safetyFuturePrepareSchema = safetyReviewBodySchema.extend({
   future: z.strictObject({
     incomingContent: z.literal(true),
     recipientWhileRestricted: z.boolean(),
+    /** Absent means the exact address. `host` needs `sessionSafetyHostRules` (#5980). */
+    scope: z.enum(["exact", "host"]).optional(),
   }),
 });
 export const safetyFutureCommitSchema = z.strictObject({
@@ -357,6 +425,8 @@ export const safetyFuturePreparedSchema = z.strictObject({
     expiresAt: time,
     repositoryIdentity: z.null(),
     includesFutureRepositories: z.boolean(),
+    /** Present only for a host-on-any-port rule: what it covers, in words (#5980). */
+    coverage: text(512).optional(),
   }),
   rule: futureRuleReceipt,
   currentProjection: safetyProjectionSchema.nullable(),
@@ -382,3 +452,51 @@ export const safetyFutureStatusSchema = z.strictObject({
   occurrenceId: id,
 });
 export type SafetyFutureStatus = z.infer<typeof safetyFutureStatusSchema>;
+
+/** "Save rule" for one host (#5985): the reviewed rule, then the per-host
+ * decision of #5979 over `occurrenceIds`, or the rule alone when that list is
+ * empty. The host derives the rule's selector from its own record of
+ * `ruleOccurrenceId`, never from a request field. */
+export const safetyHostFuturePrepareSchema = z.strictObject({
+  version: z.literal(1),
+  session: safetySessionKeySchema,
+  host: text(253),
+  ruleOccurrenceId: id,
+  occurrenceIds: z
+    .array(id)
+    .max(SAFETY_HOST_REVIEW_MAX_INPUTS)
+    .refine((ids) => new Set(ids).size === ids.length, { message: "An input is named twice" }),
+  expectedEvidenceRevision: revision,
+  verdict: z.literal("safe"),
+  future: safetyFuturePrepareSchema.shape.future,
+});
+const hostFutureTarget = {
+  version: z.literal(1),
+  requestId: id,
+  session: safetySessionKeySchema,
+  host: text(253),
+  occurrenceIds: z.array(id).max(SAFETY_HOST_REVIEW_MAX_INPUTS),
+};
+export const safetyHostFuturePreparedSchema = z.strictObject({
+  ...hostFutureTarget,
+  review: safetyFuturePreparedSchema.shape.review,
+  rule: futureRuleReceipt,
+  currentProjection: safetyProjectionSchema.nullable(),
+});
+/** `rule_saved`: the rule's publication is proved and nothing was named to accept. */
+export const safetyHostFutureResultSchema = z.strictObject({
+  ...hostFutureTarget,
+  stage: z.enum(["prepared", "verdict_committed", "rule_saved", "partial", "unknown", "refused"]),
+  rule: futureRuleReceipt,
+  verdict: safetyHostReviewReceiptSchema.nullable(),
+  currentProjection: safetyProjectionSchema,
+});
+export const safetyHostFutureStatusSchema = z.strictObject({
+  version: z.literal(1),
+  session: safetySessionKeySchema,
+  host: text(253),
+});
+export type SafetyHostFuturePrepare = z.infer<typeof safetyHostFuturePrepareSchema>;
+export type SafetyHostFuturePrepared = z.infer<typeof safetyHostFuturePreparedSchema>;
+export type SafetyHostFutureResult = z.infer<typeof safetyHostFutureResultSchema>;
+export type SafetyHostFutureStatus = z.infer<typeof safetyHostFutureStatusSchema>;

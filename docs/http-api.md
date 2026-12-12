@@ -10,7 +10,7 @@ compatibility guarantee. Authentication requirements are a separate property.
 A public liveness probe can be supported; an authenticated settings route can
 be internal.
 
-The inventory includes the additive Queue intake, poke, scheduled-task, session-draft, composer-file, session-recovery, attachment-read, interactive HTML preview, saved-audio transcription, human-started hygiene-review, governance-event, roadblock-report, reference-grant, session network-grant, Apify-state, Apify-policy, retained-journal/user-revert, untrusted-mark, chat-deletion, individual and combined future-source safety-review, safety-recording recovery, GitHub detail-page, Gmail message-body, Google read-grant, Google approval and chat-allowance management, Gmail undo, Google training-confirmation, Google disconnect, Google settings, live-persona and markup-upload, human trust Settings, sync policy-review and storage-events routes (whose `/api/settings/voice` also carries the live-service default) mounted by `createApp`: 228 unique declared
+The inventory includes the additive Queue intake, poke, scheduled-task, session-draft, composer-file, session-recovery, attachment-read, interactive HTML preview, saved-audio transcription, human-started hygiene-review, governance-event, roadblock-report, reference-grant, session network-grant, Apify-state, Apify-policy, retained-journal/user-revert, untrusted-mark, chat-deletion, individual, per-host and combined (single-input and per-host) future-source safety-review, safety-recording recovery, GitHub detail-page, Gmail message-body, Google read-grant, Google approval and chat-allowance management, Gmail undo, Google training-confirmation, Google disconnect, Google settings, live-persona and markup-upload, human trust Settings, sync policy-review and storage-events routes (whose `/api/settings/voice` also carries the live-service default) mounted by `createApp`: 233 unique declared
 method/path pairs, plus the conditional SPA fallback. It describes the current
 implementation, including limitations, rather than a proposed redesign.
 Unknown response fields must be tolerated. There is no HTTP API revision
@@ -94,7 +94,7 @@ client code has a gap. Source owners are listed after the table.
 | GET | `/api/markup/:requestId/source` | S | Read the source an open `markup_request` bound | Markup editor (#3975); only the request's own principal and turn, while it is open and the source keeps its bound hash. The file viewer previews images up to 25 MiB. |
 | POST | `/api/markup/:requestId` | S | Upload one drawn markup layer for an open `markup_request` | Markup editor (#3975); only the request's own principal and turn, inclusive 52,428,800-byte layer cap, streaming body bound; preserve the general frame and mask limits. |
 | POST | `/api/drafts/:draftId/files` | S | Store one composer file as a durable, read-only original | Composer file attachments (#3153); preserve streaming admission, idempotency receipts, draft and pool bounds and the no-execution boundary. |
-| GET | `/api/attachments/:fileId` | S | Read back one referenced composer original after checking its digest | Composer file attachments (#3153); preserve reference-only authorization, digest checking and the download headers. |
+| GET | `/api/attachments/:fileId` | S | Read back one referenced composer original after checking its digest | Composer file attachments (#3153); preserve the account rule over its uploader and the chats naming it (#5948), digest checking and the download headers. |
 | GET | `/api/files/content` | S | Read content metadata/text or raw bytes | Independent content clients and SDK service-worker policy; raw API media remains network-only. |
 | GET | `/api/files/html` | I | Serve an HTML file for the sandboxed, script-running preview | React file viewer iframe and "Open in new tab" link (#1084); browser-rendered UI transport. Its isolation headers are specified below. |
 | GET | `/api/files/resolve` | I | Resolve ancestor navigation and existence | React file browser; view/navigation helpers are paired UI transport. |
@@ -174,9 +174,14 @@ client code has a gap. Source owners are listed after the table.
 | GET | `/api/sessions/:id/safety` | S | Read bounded revisioned host safety evidence | Authenticated principal of the history owner's account (#3952); immutable records, snapshot aggregate/high-water, scoped cursor, explicit coverage/unavailable, no mutation (#3604). |
 | POST | `/api/sessions/:id/safety/reviews/prepare` | S | Prepare review of one finalized safety occurrence | Live password-mode human owner, exact Origin and bounded JSON; host-issued body/brain/principal/generation-bound handle (#3603). |
 | POST | `/api/sessions/:id/safety/reviews/:requestId/commit` | S | Commit or read back one individual safe verdict | Live owner rechecked on the acquired FULL transaction and final response; immutable receipt plus fresh aggregate, no bulk clear or standing rule (#3603). |
+| POST | `/api/sessions/:id/safety/reviews/host/prepare` | S | Prepare one host's named finalized inputs as one decision | Live password-mode human owner, exact Origin and bounded JSON; at most 100 distinct inputs, each with host-verified provenance for the named host; host-issued body/brain/principal/generation-bound handle (#5979). |
+| POST | `/api/sessions/:id/safety/reviews/host/:requestId/commit` | S | Commit or read back one per-host decision | Live owner rechecked on the acquired FULL transaction and final response; every named input or none, one request ID on every covered input; never an unnamed or later input (#5979). |
 | POST | `/api/sessions/:id/safety/reviews/future/prepare` | S | Prepare one selected verdict and optional future source rule | Live password-mode human owner, exact Origin and bounded JSON; host-attested origin/tunnel and exact evidence revision; no publication or verdict yet (#3611). |
 | POST | `/api/sessions/:id/safety/reviews/future/commit` | S | Publish the reviewed rule then commit its original selected verdict | Same live owner/session authority; exact review ID and reviewed-bytes hash; durable publication proof precedes verdict; retries never republish (#3611). |
 | POST | `/api/sessions/:id/safety/reviews/future/status` | S | Read retained combined completion and current rule presence | Same live owner, exact Origin and bounded JSON session/occurrence; read-only, redacted uncommitted verdict handles, JSON null for unretained receipts (#3611). |
+| POST | `/api/sessions/:id/safety/reviews/future/host/prepare` | S | Prepare one host's "Save rule": a reviewed rule plus its named inputs as one decision, or the rule alone | Live password-mode human owner, exact Origin and bounded JSON; selector from the host's record of a named input with verified provenance; the per-host review's refusals; no publication or verdict yet (#5985). |
+| POST | `/api/sessions/:id/safety/reviews/future/host/commit` | S | Publish the reviewed rule then commit the bound per-host decision | Same live owner/session authority; exact review ID and reviewed-bytes hash; durable publication proof precedes the decision; retries never republish (#5985). |
+| POST | `/api/sessions/:id/safety/reviews/future/host/status` | S | Read a host's retained "Save rule" completion and current rule presence | Same live owner, exact Origin and bounded JSON session/host; read-only, redacted uncommitted verdict handles, JSON null for unretained receipts (#5985). |
 | GET | `/api/sessions/:id/network-grants` | S | List active standing network grants for a chat | Authenticated owner of the session's account (#3595); read-only, `Cache-Control: no-store`, reflects live taint-class suspension. |
 | DELETE | `/api/sessions/:id/network-grants/:grantId` | S | Revoke one standing network grant for a chat | Authenticated owner of the session's account (#3595); records `network_grant_revoked`, `Cache-Control: no-store`, affects later connections only. |
 | GET | `/api/sessions/:id/github/:owner/:repo/:number/:part` | I | Page one part of a GitHub object a session's GitHub tool result returned | Chat GitHub components (#3796, #3795); owner account only, display data never provider context, no compatibility guarantee. |
@@ -261,7 +266,7 @@ Authentication factories live in [auth.ts](../packages/ui-server/src/middleware/
 [passkeys.ts](../packages/ui-server/src/middleware/passkeys.ts) and
 [principals.ts](../packages/ui-server/src/middleware/principals.ts).
 [app.ts](../packages/ui-server/src/app.ts) owns prefixing and middleware order.
-All 228 declared endpoints are mounted regardless of backend, renderer or
+All 233 declared endpoints are mounted regardless of backend, renderer or
 speech-provider availability: unavailable capabilities return the responses
 below rather than removing their handlers. Only static serving is conditional.
 
@@ -777,7 +782,11 @@ attribution is missing or unknown) receives HTTP 403 with
 `Cache-Control: private, no-store`. GET `/api/sessions/:sessionId/turns/:turnId/journal`
 returns `TurnJournalDetails`: summary, ordered observations, overlapping turn
 IDs and missing-detail reasons. No retained turn in that session is JSON 404 for
-an authorized human owner/ambient caller.
+an authorized human owner/ambient caller. A change's `overlappingTurnIds` names
+only the caller's account's turns, by the account rule over each turn's chat,
+and an optional `otherAccountOverlaps` counts the rest, absent when there are
+none (additive, #5948); a turn with no chat, or one whose chat cannot be read,
+is counted. The stored record is unchanged.
 Another account's chat (additive, #5939) reads as one with no retained turn,
 on all three routes and the checkout code routes, and nothing of it is read.
 An expired summary is still readable, with no raw detail or review actions.
@@ -898,6 +907,16 @@ runtime-stats and cost-tracking contract continues to govern those payloads.
 cannot be absolute, contain `..`, NUL or Windows path syntax, or escape the
 canonical brain root via symlinks. Directory browse exclusions are not a second
 access-control layer on this read endpoint.
+
+A path in the composer attachment area (`.brain-ui/attachments/`) names an
+original, and reads only where `GET /api/attachments/:fileId` would read that
+original to the caller (#5948). The area is recognised on the path as written,
+normalised (`./`, a doubled slash, letter case), and on the path its links lead
+to. A refused original answers exactly as a missing file, here and on
+`/api/files/html`, `/api/files/resolve` (`exists: false`) and the untrusted-mark
+routes. The area itself and an original's directory answer as missing to every
+caller on all of these and on `/api/files/tree`, and the tree and
+`/api/files/wikilinks` leave out any link into the area.
 
 Default response is `FileContentResponse`:
 `{ path, kind: "markdown" | "html" | "text" | "binary", size, mtime, mime,
@@ -1367,8 +1386,15 @@ before migration 079 has that slot as its first snapshot.
 ### `GET /api/attachments/:fileId`
 
 Streams one original up to 25,000,000 bytes, after checking its recorded size
-and SHA-256 through no link. Any live reference authorizes the read: a draft
-revision, an outgoing snapshot or a sent message. Answers carry
+and SHA-256 through no link. A live reference keeps it readable: a draft
+revision, an outgoing snapshot or a sent message. It reads only to the account
+that uploaded it, or to an account that may act on a chat whose sent message
+names it (#5948); any other caller, and one whose ownership read fails, gets the
+`404 ATTACHMENT_NOT_FOUND` an unknown id gets, before a byte is read. The
+uploader's account is the one stored beside the uploader when the original was
+recorded, so an owner login's original stays the owner's after that login is
+pruned. The track `GET /api/tracks` resolves from an original, and the
+[file routes](#file-content) reading it by its path, follow the same rule. Answers carry
 `Content-Security-Policy: default-src 'none'`, `X-Content-Type-Options:
 nosniff`, and `Content-Disposition: attachment` for every kind except an image
 preview. `404 ATTACHMENT_NOT_FOUND` for an unknown, unreferenced or missing
@@ -2144,7 +2170,7 @@ read by any authenticated principal.
 | `egress_connection` | 1 | `connectionId` (optional), `dispatched` (optional), `failureReason` (optional), `recipientAdmission` (optional), `recipientApproved` (optional), `approvalScope` (optional, #3595), `standingRecipient` (optional), `trustedSource` (optional), `host`, `port`, `method`, `path` (optional), `bytes`, `accounting`, `durationMs`, optional inference clocks (`admitMs`, `bodyMs`, `credentialMs`, `dispatchMs`, `headersMs`, `firstChunkMs`, `loopLagMaxMs`), optional provider usage (`inputTokens`, `cacheReadTokens`, `cacheCreationTokens`), `outcome`, `inference` (optional), `provider` (optional, #3246), `managedReference` (optional, #3613), `reason` (optional) | A completed, denied, failed or cancelled proxy connection. HTTP has a path and conservative wire accounting; opaque CONNECT has no path or plaintext claim. Only the concrete inference relay sets `inference: true`, only a validated provider-relay operation sets `provider: true`, and only the fixed host GitHub acquisition wire sets `managedReference: true`. Optional `approvalScope` (`once`, `origin`, `session` or `legacy`) records which tainted-destination approval scope admitted the connection; a connection admitted with `once`, `origin` or `session` does not pollute `contactedHosts`. Each operation supplies its own exclusive tag. These host records grant no contacted-host authority to a tainted session's worker traffic. Managed acquisition retains ordinary recipient restrictions and claims no model-content delivery or repository trust. Headers, query strings and content are absent. |
 | `network_grant` | 1 | `grantId`, `scope`, `origin` (optional), `transport` (optional), `scheme` (optional), `host` (optional), `port` (optional), `grantedClasses`, `historyGeneration`, `toolUseId`, `principalId` | A host-owned standing `origin` or `session` network grant created by approving a tainted-destination `Network` card while safety coverage is complete (#3595). Active for the chat's current `historyGeneration` while safety coverage remains complete (`coverage.state === "complete"`), unresolved taint classes remain a subset of `grantedClasses` and no `network_grant_revoked` event exists for `grantId`. Never overrides `network.deny`, voice restrictions or managed GitHub acquisition isolation. |
 | `network_grant_revoked` | 1 | `grantId`, `principalId` | Explicit owner revocation of a session's standing network grant via `DELETE /api/sessions/:id/network-grants/:grantId` (#3595). Affects later connections only. |
-| `steering_change` | 1 | `path`, `sequence`, `beforeHash`, `afterHash`, `taintSourceEventId`, `overlappingTurnIds`, `tainted` (optional) | One observed steering change, attributed to its turn. Hashes identify retained regular-file versions or are `null`; the source is the current unresolved taint event or `null`. New observations may carry `tainted: true` for effective restriction, including unknown coverage without an attributable source. Historical rows retain their original attribution. Shared windows remain shared, not exclusive writer claims. |
+| `steering_change` | 1 | `path`, `sequence`, `beforeHash`, `afterHash`, `taintSourceEventId`, `overlappingTurnIds`, `tainted` (optional) | One observed steering change, attributed to its turn. Hashes identify retained regular-file versions or are `null`; the source is the current unresolved taint event or `null`. New observations may carry `tainted: true` for effective restriction, including unknown coverage without an attributable source. Historical rows retain their original attribution. Shared windows remain shared, not exclusive writer claims. As served (additive, #5948), `overlappingTurnIds` names only the caller's account's turns, by the account rule over each turn's chat, and an optional served-only `otherAccountOverlaps` counts the others, absent when there are none; the stored event is unchanged. |
 | `policy_change` | 1 | `requestId`, `baseHash`, `proposedHash`, `sections`, `outcome` | Explicit user-approved policy publication. Actor is `user`; outcome is `updated`; hashes identify the exact reviewed and written bytes. |
 | `scratch_overage` | 1 | `bytes`, `pinnedFiles`, `pinnedBytes`, `overageBytes` | Scratch remains above its cap after a prune that preserved retained links. Counts are remaining bytes and pinned files/bytes; `overageBytes` is the excess. A background pass has actor `server` and no session or turn; unbound retention applies. |
 | `promotion` | 1 | `source`, `destination`, `bytes`, `originalLink`, `rewrittenLink` | A linked turn-temp file was copied into `.brain/scratch/turns/<turnId>/` and its link rewritten. `destination` is brain-relative. |
@@ -2708,6 +2734,62 @@ the writer and SQLite trigger. Resolving a known event cannot repair unknown
 detector coverage, recording loss or another unresolved event. No model/voice
 tool, WS mutation frame, Settings rule or provider transcript edit is added.
 
+### Per-host safety review (#5979)
+
+`POST /api/sessions/:id/safety/reviews/host/prepare` prepares one decision for
+one host's inputs. `POST /api/sessions/:id/safety/reviews/host/:requestId/commit`
+commits or reads back that host-issued handle. Both accept only this strict
+JSON body:
+
+```json
+{
+  "version": 1,
+  "session": {
+    "sessionId": "ithaca",
+    "historyOwnerId": "voyage",
+    "historyGeneration": "1"
+  },
+  "host": "harbour.ithaca.invalid",
+  "occurrenceIds": ["harbour-notice", "harbour-tides"],
+  "expectedEvidenceRevision": "12",
+  "verdict": "safe"
+}
+```
+
+`occurrenceIds` names 1 to 100 distinct inputs, the ones the owner was shown
+for that host. A larger request, an input named twice and any other field are
+refused whole with `400`. The host derives each input's host from its own
+record: the canonical host of a web origin the host transport verified or of a
+tunnel the host proxy labelled; scheme and port never split a host. Every named
+input must belong to that session and generation, carry such provenance for the
+named host, be finalized, unresolved and not trusted at admission. One input
+that fails refuses the whole request, at prepare and again inside the commit's
+FULL transaction, and nothing is recorded: there is no partial result.
+
+The commit records one decision: one immutable `safe_decision` record per named
+input, all with the same `requestId`. Nothing the request does not name is
+covered, so an input that arrives later stays unresolved. Authority, Origin,
+JSON, path/body session agreement, handle expiry, receipt retention, capacity,
+replay and the status codes are those of the individual review above, and so
+are the refusal codes. The receipt is the individual one with `host` and
+`occurrenceIds` in place of `occurrenceId`. An individual handle never commits
+through this route, nor a per-host handle through the individual one
+(`request_conflict`). The call is offered in `server_hello.safetyHostReview`
+([wire contract](integration-contract/wire.md#per-host-review-one-decision-for-one-hosts-inputs-5979)).
+
+### Per-host "Save rule" (#5985)
+
+`POST /api/sessions/:id/safety/reviews/future/host/prepare`, `/future/host/commit`
+and `/future/host/status` are the per-host counterparts of the combined
+single-input endpoints below. Prepare takes the per-host review body plus
+`ruleOccurrenceId` and `future`, with 0 to 100 inputs; the host derives the
+rule's selector from its own record of `ruleOccurrenceId`. Commit publishes and
+proves the rule, then commits the bound per-host decision, or saves the rule
+alone (`stage: "rule_saved"`) when no input was named. Status reads a host's
+retained operation by `{ version: 1, session, host }`. Fences, lifetimes and
+error envelopes are the single-input operation's
+([wire contract](integration-contract/wire.md#per-host-save-rule-5985)).
+
 
 The authenticated status response also includes `journalCleanup` (#3815):
 current retained-checkpoint counts and bytes, plus `lastFailure`, a durable
@@ -2761,7 +2843,8 @@ The three supported POST endpoints under
 `/api/sessions/:id/safety/reviews/future/` use the individual review's live
 password-mode owner, exact Origin, JSON and session-generation fences.
 `prepare` binds one finalized host-attested origin or explicit tunnel to exact
-reviewed policy bytes and the original single-verdict request. `commit` requires
+reviewed policy bytes and the original single-verdict request; with
+`future.scope: "host"` the rule names that input's host on any port instead. `commit` requires
 the request ID, review ID and reviewed-bytes hash; publication proof precedes
 any verdict. `status` is a read-only POST accepting version, session and
 occurrence ID, not a GET endpoint. It returns retained operation completion,

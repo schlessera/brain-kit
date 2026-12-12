@@ -35,6 +35,10 @@ const exactDiff = (before: string | null, after: string) =>
     .concat(after.split("\n").map((line) => `+ ${line}`))
     .join("\n");
 const digest = z.string().regex(/^[a-f0-9]{64}$/u);
+/** The words every review of a host-on-any-port rule carries (#5980). */
+export const hostRuleCoverage = (host: string) =>
+  `Covers ${host} on any port: web addresses over https and plain http, and opaque tunnels. ` +
+  "Subdomains and parent domains are not included.";
 const MAX_TRUST_REVISION = 18446744073709551615n;
 const revision = z
   .string()
@@ -117,11 +121,21 @@ interface Payload {
   base: string | null;
   topology: string;
   rule: TrustRule | null;
+  /** Review words for a host-on-any-port rule being created, edited or removed. */
+  coverage?: string;
   githubIdentity?: TrustGitHubIdentity;
-  safetyReview?: {
-    body: import("@schlessera/brain-ui-sdk/protocol").SafetyReviewBody;
-    requestId: string;
-  };
+  safetyReview?:
+    | {
+        body: import("@schlessera/brain-ui-sdk/protocol").SafetyReviewBody;
+        requestId: string;
+      }
+    | {
+        /** One host's "Save rule" (#5985): its per-host request, or none when it
+         * names nothing to accept; the rule's selector came from `ruleOccurrenceId`. */
+        body: import("@schlessera/brain-ui-sdk/protocol").SafetyHostReviewBody;
+        ruleOccurrenceId: string;
+        requestId: string | null;
+      };
 }
 interface Row {
   principal_id: string;
@@ -220,6 +234,8 @@ export function createTrustSettings(options: {
     ...TRUST_RUNTIME_CAPABILITIES,
     repositoryIdentity: !!options.github,
     originRules: options.originEnforcement === true,
+    /** The origin admission enforces host-on-any-port rules too (#5980). */
+    hostRules: options.originEnforcement === true,
     recipientRules: options.originEnforcement === true,
     readOnlyReason: options.originEnforcement ? null : "Runtime trust enforcement is unavailable",
   };
@@ -622,6 +638,7 @@ export function createTrustSettings(options: {
         expired: r.expires_at < now(),
         repositoryIdentity: payload.githubIdentity ?? null,
         includesFutureRepositories: payload.rule?.selector.kind === "github_owner",
+        ...(payload.coverage ? { coverage: payload.coverage } : {}),
       },
       policy: p,
       capabilities,
@@ -639,6 +656,12 @@ export function createTrustSettings(options: {
     /** Whether this host can both prepare and enforce a future origin rule. */
     futureRulesAvailable: () =>
       preparationAvailable() && capabilities.originRules && capabilities.recipientRules,
+    /** Whether this host can also prepare and enforce a host-on-any-port rule. */
+    hostRulesAvailable: () =>
+      preparationAvailable() &&
+      capabilities.originRules &&
+      capabilities.recipientRules &&
+      capabilities.hostRules,
     /** Stop the policy watch and the recovery retry timer; no later read starts either again. */
     close() {
       closed = true;
@@ -672,6 +695,8 @@ export function createTrustSettings(options: {
       principal: string,
       session: import("@schlessera/brain-ui-sdk/protocol").SafetySessionKey,
       occurrenceId: string,
+      /** A per-host "Save rule" (#5985) is found by its host instead. */
+      by: "occurrenceId" | "host" = "occurrenceId",
     ) {
       authority(principal);
       return options.lock.withLock(BRAIN_LOCK_KEY, async () => {
@@ -681,24 +706,33 @@ export function createTrustSettings(options: {
             .query(`SELECT o.request_id FROM trust_settings_operations o
           LEFT JOIN safety_decisions d ON d.request_id=json_extract(o.payload,'$.safetyReview.requestId')
           WHERE o.brain_id=? AND o.principal_id=? AND o.retain_until>=?
-          AND json_extract(o.payload,'$.safetyReview.body.occurrenceId')=?
+          AND json_extract(o.payload,?)=?
           AND json_extract(o.payload,'$.safetyReview.body.session.sessionId')=?
           AND json_extract(o.payload,'$.safetyReview.body.session.historyOwnerId')=?
           AND json_extract(o.payload,'$.safetyReview.body.session.historyGeneration')=?
-          ORDER BY (d.id IS NOT NULL) DESC,
+          ORDER BY ${
+            by === "host"
+              ? // One host may have several "Save rule" operations over different
+                // inputs (#5985): the newest one that attempted publication owns
+                // the host's recovery state, so an older committed one never hides
+                // a newer partial or unknown one. Unpublished preparations come last.
+                `CASE WHEN o.proof IS NOT NULL OR o.stage='writing' OR json_extract(o.receipt,'$.publication')='unknown' THEN 0 ELSE 1 END,o.rowid DESC`
+              : `(d.id IS NOT NULL) DESC,
             EXISTS(SELECT 1 FROM json_each(?) present_rule WHERE present_rule.value=json_extract(o.receipt,'$.ruleId')) DESC,
             CASE WHEN o.proof IS NOT NULL THEN 0 WHEN o.stage='writing' OR json_extract(o.receipt,'$.publication')='unknown' THEN 1 ELSE 2 END,
             length(coalesce(json_extract(o.proof,'$.publishedTrustRevision'),'')) DESC,
-            coalesce(json_extract(o.proof,'$.publishedTrustRevision'),'') DESC,o.rowid DESC LIMIT 1`)
+            coalesce(json_extract(o.proof,'$.publishedTrustRevision'),'') DESC,o.rowid DESC`
+          } LIMIT 1`)
             .get(
               brain,
               principal,
               now(),
+              `$.safetyReview.body.${by}`,
               occurrenceId,
               session.sessionId,
               session.historyOwnerId,
               session.historyGeneration,
-              JSON.stringify(present),
+              ...(by === "host" ? [] : [JSON.stringify(present)]),
             ) as { request_id: string } | null;
         if (!select()) return null;
         const p = await refresh();
@@ -884,6 +918,7 @@ export function createTrustSettings(options: {
           196608
         )
           throw new TrustSettingsError("capacity", 503);
+        const covered = (change.action === "remove" ? existing : change.rule)?.selector;
         const basePayload: Payload = {
           input,
           reviewId: id(),
@@ -892,6 +927,7 @@ export function createTrustSettings(options: {
           base,
           topology: identity,
           rule: change.action === "remove" ? null : change.rule,
+          ...(covered?.kind === "host" ? { coverage: hostRuleCoverage(covered.host) } : {}),
           ...(githubIdentity ? { githubIdentity } : {}),
         };
         let resolvedSafetyReview: Payload["safetyReview"];
@@ -1121,7 +1157,8 @@ export function createTrustSettings(options: {
               !latest.error &&
               latest.policyHash === payload.proposedHash &&
               (changedRule?.selector.kind === "web_origin" ||
-                changedRule?.selector.kind === "tunnel_authority");
+                changedRule?.selector.kind === "tunnel_authority" ||
+                changedRule?.selector.kind === "host");
             receipt.enforcement = supported ? "enforced" : "unavailable";
             receipt.stage = supported ? "committed" : "partial";
             receipt.reason = supported ? null : "policy_saved_runtime_enforcement_unavailable";

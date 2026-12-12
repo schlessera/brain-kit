@@ -941,36 +941,6 @@ const UNPROVEN: [string, (f: Awaited<ReturnType<typeof fixture>>) => void][] = [
     },
   ],
   [
-    "an agent's voice epoch",
-    (f) => {
-      f.db
-        .query(
-          "INSERT INTO conversation_epochs(id,principal_id,principal_account,epoch,session_id,updated_at) VALUES('mentor-voice',?,NULL,1,'ithaca',0)",
-        )
-        .run(f.agent.id);
-    },
-  ],
-  [
-    "an ambient principal's voice epoch",
-    (f) => {
-      f.db
-        .query(
-          "INSERT INTO conversation_epochs(id,principal_id,principal_account,epoch,session_id,updated_at) VALUES('penelope-voice',?,NULL,1,'ithaca',0)",
-        )
-        .run(f.penelope.id);
-    },
-  ],
-  [
-    "a system principal's voice epoch",
-    (f) => {
-      f.db
-        .query(
-          "INSERT INTO conversation_epochs(id,principal_id,principal_account,epoch,session_id,updated_at) VALUES('watch-voice',?,NULL,1,'ithaca',0)",
-        )
-        .run(f.system.id);
-    },
-  ],
-  [
     "an unknown principal's voice epoch",
     (f) => {
       f.db
@@ -1012,6 +982,41 @@ for (const [name, unprove] of UNPROVEN)
         await retire(catalog, f.home.id, "retire-pylos", "pylos"),
         `DELETION_UNRELATED_CHAT_USABLE: ${name}`,
       ).toMatchObject({ status: "retired", lifecycleId: "pylos" });
+    } finally {
+      await catalog.settled!();
+      await f.close();
+    }
+  });
+
+/**
+ * Another account's voice epoch beside the chat's creator binding, as a voice start wrote one before #5939 refused
+ * it (#5940, ruling M1): the binding decides, the epoch stops counting and stays stored, and the creator's account
+ * deletes the chat. An epoch whose principal is gone with no stored account stays unproven (`UNPROVEN`).
+ */
+const OTHER_ACCOUNTS: [string, string, (f: Awaited<ReturnType<typeof fixture>>) => string][] = [
+  ["an agent's voice epoch", "mentor-voice", (f) => f.agent.id],
+  ["an ambient principal's voice epoch", "penelope-voice", (f) => f.penelope.id],
+  ["a system principal's voice epoch", "watch-voice", (f) => f.system.id],
+];
+for (const [name, epoch, principalOf] of OTHER_ACCOUNTS)
+  test(`deletion admits the creator's account over ${name}, and rewrites none of its records`, async () => {
+    const f = await fixture();
+    const catalog = catalogOf(f);
+    try {
+      await sharedChat(f, catalog);
+      f.db
+        .query(
+          "INSERT INTO conversation_epochs(id,principal_id,principal_account,epoch,session_id,updated_at) VALUES(?,?,NULL,1,'ithaca',0)",
+        )
+        .run(epoch, principalOf(f));
+      const before = evidence(f.db);
+      const caller = [f.home, f.ship].find(f.authorized)!;
+      expect(
+        await retire(catalog, caller.id, `retire-ithaca-${caller.id}`),
+        `DELETION_CREATOR_BINDING_DECIDES: ${name}`,
+      ).toMatchObject({ status: "retired", lifecycleId: "ithaca" });
+      // Retirement fences the chat; it rewrites no ownership record, the other account's epoch included.
+      expect(evidence(f.db), `DELETION_OTHER_ACCOUNT_EPOCH_KEPT: ${name}`).toEqual(before);
     } finally {
       await catalog.settled!();
       await f.close();
