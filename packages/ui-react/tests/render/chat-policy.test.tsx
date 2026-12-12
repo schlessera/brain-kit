@@ -2687,3 +2687,63 @@ test("review: Undo counts the inputs the rule trusted at admission among those t
     "Rule removed · 2 inputs stay accepted",
   );
 });
+
+test("review: a read begun before Save never hides the save's own Rule not confirmed", async () => {
+  harborRules();
+  hostRuleCommit = "lost";
+  const p = mount();
+  await openRule(p);
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const read = root.api.safetyHostFutureStatus;
+  root.api.safetyHostFutureStatus = async (...args) => {
+    await held;
+    return read(...args);
+  };
+  try {
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    p.press(save(p));
+    await flush();
+    await flush();
+    release();
+    await flush();
+    await flush();
+    p.back();
+    p.back();
+    expect(p.row(HARBOR)!.dataset.policyRow, "THE_SAVE_OUTCOME_STAYS").toBe("unconfirmed");
+  } finally {
+    root.api.safetyHostFutureStatus = read;
+  }
+});
+
+test("review: a failed prepare is shown and can be prepared again", async () => {
+  harborRules();
+  const prepare = root.api.safetyHostFuturePrepare;
+  let calls = 0;
+  root.api.safetyHostFuturePrepare = async (...args) => {
+    if (calls++ === 0) throw new TypeError("Network connection lost");
+    return prepare(...args);
+  };
+  try {
+    const p = mount();
+    await openRule(p);
+    expect(will(p), "THE_FAILURE_IS_SHOWN").toEqual([
+      "will-not: Could not prepare this rule. Refresh evidence before trying again.",
+    ]);
+    expect(
+      [save(p).textContent, save(p).getAttribute("aria-disabled")],
+      "IT_CAN_BE_ASKED_AGAIN",
+    ).toEqual(["Prepare again", null]);
+    p.press(save(p));
+    await flush();
+    await flush();
+    expect(save(p).textContent).toBe("Save rule");
+    expect(will(p)[0]).toBe("will: Accept 2 inputs in this chat");
+  } finally {
+    root.api.safetyHostFuturePrepare = prepare;
+  }
+});

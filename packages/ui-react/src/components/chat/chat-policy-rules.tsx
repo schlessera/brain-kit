@@ -182,7 +182,12 @@ export function useHostRules(
     [announce, byHost, enabled, root, sessionKey, set],
   );
   const mark = useCallback(
-    (host: string, rule: HostRule | null) => set(sessionKey, host, rule),
+    (host: string, rule: HostRule | null) => {
+      // A save's own outcome is newer than any read already in flight.
+      turn(host);
+      set(sessionKey, host, rule);
+    },
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- `turn` only reads and bumps a ref.
     [sessionKey, set],
   );
   return { rules: enabled ? byHost : {}, check: read, undo, mark };
@@ -254,6 +259,8 @@ export function RuleScreen(p: {
   // One prepare at a time: a change while one is in flight waits for it, then
   // prepares what is now selected (#5987 review).
   const preparing = useRef<Promise<unknown>>(Promise.resolve());
+  // A prepare that failed is shown, and can be asked for again (#5987 review).
+  const [retry, setRetry] = useState(0);
   useEffect(() => {
     if (committed || state.status !== "ready") return;
     let current = true;
@@ -274,7 +281,7 @@ export function RuleScreen(p: {
       current = false;
     };
     // oxlint-disable-next-line react-hooks/exhaustive-deps -- prepared again only for a new scope, switch, input set or evidence revision.
-  }, [scope, send, acceptKey, state.revision, state.status]);
+  }, [scope, send, acceptKey, state.revision, state.status, retry]);
 
   const preparedScope = prepared
     ? prepared.review.coverage !== undefined
@@ -360,6 +367,7 @@ export function RuleScreen(p: {
     : [{ will: true, text: "Preparing what this rule will do…" }];
   const scopeLabel = scope === "host" ? p.host : p.exact;
   const saving = p.outcome?.stage === "pending" && committed;
+  const failed = !committed && !prepared && p.outcome?.stage === "refused";
   return (
     <PolicyInnerView backLabel={p.host} onBack={p.onBack}>
       {p.live}
@@ -370,7 +378,7 @@ export function RuleScreen(p: {
           if (value === "host" || value === "exact") setScope(value);
         }}
         switches={switches}
-        effects={effects}
+        effects={failed ? [{ will: false, text: p.outcome!.message }] : effects}
         warning={
           send ? `Restricted chats can send data to ${scopeLabel} without asking.` : undefined
         }
@@ -380,13 +388,19 @@ export function RuleScreen(p: {
         save={{
           label: saving
             ? "Saving rule…"
-            : !ready
-              ? "Preparing…"
-              : send
-                ? `Save rule for ${scopeLabel}`
-                : "Save rule",
-          disabled: !ready || saving,
+            : failed
+              ? "Prepare again"
+              : !ready
+                ? "Preparing…"
+                : send
+                  ? `Save rule for ${scopeLabel}`
+                  : "Save rule",
+          disabled: (!ready && !failed) || saving,
           onPress: () => {
+            if (failed) {
+              setRetry((n) => n + 1);
+              return;
+            }
             if (!ready) return;
             setCommitted(true);
             setPrepared(null);
