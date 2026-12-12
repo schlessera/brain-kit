@@ -69,6 +69,10 @@ export class OwnerSafetyReviews {
   futureRules(principal: Principal): boolean {
     return this.authorized(principal) && !!this.trust?.futureRulesAvailable();
   }
+  /** The host-on-any-port scope, offered beside the standing-rule flag (#5980). */
+  hostRules(principal: Principal): boolean {
+    return this.futureRules(principal) && !!this.trust?.hostRulesAvailable();
+  }
   capabilities(principal: Principal): SafetyCapabilities {
     const review = this.authorized(principal);
     return {

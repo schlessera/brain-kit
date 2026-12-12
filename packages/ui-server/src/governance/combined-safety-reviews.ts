@@ -51,15 +51,24 @@ export class CombinedSafetyReviews {
       )
     )
       throw new TrustSettingsError("provenance_unavailable");
+    // The owner picks the scope; the host still comes from the input's own record.
+    const { scope = "exact", ...permissions } = future;
     const selector =
-      provenance.kind === "web_origin"
-        ? { kind: "web_origin", ...provenance.origin }
-        : { kind: "tunnel_authority", ...provenance.authority };
+      scope === "host"
+        ? {
+            kind: "host",
+            host:
+              provenance.kind === "web_origin" ? provenance.origin.host : provenance.authority.host,
+          }
+        : provenance.kind === "web_origin"
+          ? { kind: "web_origin", ...provenance.origin }
+          : { kind: "tunnel_authority", ...provenance.authority };
     if (!this.settings.preparationAvailable()) throw new TrustSettingsError("unavailable", 503);
     const policy = await this.settings.list(principal.id);
     this.check(principal, body);
     if (
       !policy.capabilities.originRules ||
+      (scope === "host" && !policy.capabilities.hostRules) ||
       (future.recipientWhileRestricted && !policy.capabilities.recipientRules)
     )
       throw new TrustSettingsError("enforcement_unavailable");
@@ -72,7 +81,7 @@ export class CombinedSafetyReviews {
         expectedPolicyHash: policy.policyHash,
         change: {
           action: "create",
-          rule: { id: crypto.randomUUID(), label: "Reviewed source", selector, ...future },
+          rule: { id: crypto.randomUUID(), label: "Reviewed source", selector, ...permissions },
         },
       },
       signal,

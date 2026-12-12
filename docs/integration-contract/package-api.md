@@ -7111,6 +7111,18 @@ The optional `/api/trust-settings` HTTP surface is a policy-publication
 building block. `GET /api/trust-settings` reads the current trust-only revision,
 exact policy hash, `origins`, `repositories`, repository-identity availability,
 and independently advertised runtime enforcement capabilities. The composed host enables origin/recipient enforcement; repository enforcement remains unavailable.
+Since 0.46.0 (additive, #5980) the read's `capabilities` also carry `hostRules`,
+true where origin admission enforces a host-on-any-port rule
+(`{ kind: "host", host }`, [the selector](../supported-inputs.md#prospective-trust-policy-data-additive-3607)).
+Such a rule lists under `origins`; a client that reads no `hostRules: true`
+treats the scope as unavailable. Every operation that creates, edits or removes
+such a rule adds `review.coverage`, the host's words for what it covers: that
+host on any port, web addresses over `https` and plain `http`, and opaque
+tunnels, with no subdomain or parent domain. Other reviews omit the field. The
+commit reports `enforcement: "enforced"` for the selector only where origin
+admission enforces it, and otherwise the existing `partial` stage with
+`policy_saved_runtime_enforcement_unavailable`. Settings › Security names the
+scope in words and lists, edits and removes such rules; it does not create one.
 `POST /api/trust-settings/prepare` accepts strict version-1 JSON with
 `expectedTrustRevision`, `expectedPolicyHash` and exactly one `change`:
 `{action:create|edit,rule}` or `{action:remove,ruleId}`. The host issues the

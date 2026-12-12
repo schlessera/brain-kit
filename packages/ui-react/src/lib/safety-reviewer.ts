@@ -57,6 +57,7 @@ export function createSafetyReviewer(
     async prepareFuture(
       occurrenceId: string,
       recipientWhileRestricted: boolean,
+      scope: "exact" | "host" = "exact",
     ): Promise<SafetyFuturePrepared | null> {
       const s = root.stores.safety.getState(),
         identity = s.identity,
@@ -67,6 +68,7 @@ export function createSafetyReviewer(
         s.status !== "ready" ||
         !s.capabilities?.review ||
         !s.capabilities?.originRules ||
+        (scope === "host" && s.capabilities.hostRules !== true) ||
         !identity ||
         !("sessionId" in identity) ||
         root.stores.chat.getState().activeSessionId !== identity.sessionId ||
@@ -85,7 +87,12 @@ export function createSafetyReviewer(
             occurrenceId,
             expectedEvidenceRevision: s.revision,
             verdict: "safe",
-            future: { incomingContent: true, recipientWhileRestricted },
+            // The exact address sends no scope, so older hosts' strict body still parses.
+            future: {
+              incomingContent: true,
+              recipientWhileRestricted,
+              ...(scope === "host" ? { scope } : {}),
+            },
           },
           owned.signal,
         );
