@@ -131,6 +131,36 @@ test("Save rule publishes the rule, then accepts the host's named inputs as one 
   }
 });
 
+test("a newer uncertain Save rule for a host is what its status reads, not an older committed one", async () => {
+  let crash = false;
+  const f = await fixture((stage) => {
+    if (stage === "renamed" && crash) throw new Error("crash before proof");
+  });
+  try {
+    const a = await f.add(),
+      first = await f.combined.hostPrepare(f.principal, f.body(a.id, [a.id]));
+    expect((await f.combined.hostCommit(f.principal, f.commitInput(first))).stage).toBe(
+      "verdict_committed",
+    );
+    const b = await f.add({ scheme: "http", port: 80 }),
+      second = await f.combined.hostPrepare(f.principal, f.body(b.id, [b.id]));
+    crash = true;
+    expect((await f.combined.hostCommit(f.principal, f.commitInput(second))).stage).toBe("unknown");
+    const status = await f.restart().hostStatus(f.principal, {
+      version: 1,
+      session: second.session,
+      host: "ithaca.invalid",
+    });
+    expect(status, "COMBINED_HOST_STATUS_NEWEST_PUBLICATION_OWNS_RECOVERY").toMatchObject({
+      requestId: second.requestId,
+      occurrenceIds: [b.id],
+      stage: "unknown",
+    });
+  } finally {
+    await f.close();
+  }
+});
+
 test("a host with nothing to accept gets its rule saved and no verdict", async () => {
   const f = await fixture();
   try {
