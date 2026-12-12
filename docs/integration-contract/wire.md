@@ -4474,7 +4474,9 @@ for the principal), an owner may POST
 `/api/sessions/:id/safety/reviews/future/host/prepare` with
 `SafetyHostFuturePrepare`: `{ version: 1, session, host, ruleOccurrenceId,
 occurrenceIds, expectedEvidenceRevision, verdict: "safe", future:
-{ incomingContent: true, recipientWhileRestricted } }`. `occurrenceIds` holds 0
+{ incomingContent: true, recipientWhileRestricted, scope? } }`. `future` is the
+single-input operation's: `scope: "host"` saves the host on any port and needs
+`sessionSafetyHostRules` (#5980); absent or `"exact"` saves the exact address. `occurrenceIds` holds 0
 to `maxInputs` distinct inputs to accept. The host derives the rule's selector
 from its own record of `ruleOccurrenceId`, which must be an input of that
 session and generation with host-verified provenance for `host` (it may be

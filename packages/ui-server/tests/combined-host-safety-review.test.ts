@@ -205,6 +205,37 @@ test("the rule's selector comes from the host's record of the named rule source"
   }
 });
 
+test("Save rule can save the host on any port, and brackets a bare IPv6 transport host", async () => {
+  const f = await fixture();
+  try {
+    const a = await f.add({ scheme: "http", port: 8080 });
+    const scoped = f.body(a.id, [a.id]);
+    const p = await f.combined.hostPrepare(f.principal, {
+      ...scoped,
+      future: { ...scoped.future, scope: "host" as const },
+    });
+    expect(p.review.coverage, "COMBINED_HOST_SCOPE_IN_WORDS").toContain(
+      "ithaca.invalid on any port",
+    );
+    expect((await f.combined.hostCommit(f.principal, f.commitInput(p))).stage).toBe(
+      "verdict_committed",
+    );
+    expect(
+      (await f.settings.list(f.principal.id)).rules[0]!.selector,
+      "COMBINED_HOST_SCOPE_SELECTOR_FROM_RECORD",
+    ).toEqual({ kind: "host", host: "ithaca.invalid" });
+    const v6 = await f.add({ host: "2001:db8::1" });
+    const q = await f.combined.hostPrepare(f.principal, f.body(v6.id, [v6.id], "[2001:db8::1]"));
+    await f.combined.hostCommit(f.principal, f.commitInput(q));
+    expect(
+      (await f.settings.list(f.principal.id)).rules.map((rule) => rule.selector),
+      "COMBINED_HOST_IPV6_BRACKETED",
+    ).toContainEqual({ kind: "web_origin", scheme: "https", host: "[2001:db8::1]", port: 443 });
+  } finally {
+    await f.close();
+  }
+});
+
 const refusals: [string, (f: Awaited<ReturnType<typeof fixture>>) => Promise<string[]>, string][] =
   [
     [

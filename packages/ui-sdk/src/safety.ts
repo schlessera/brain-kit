@@ -468,10 +468,7 @@ export const safetyHostFuturePrepareSchema = z.strictObject({
     .refine((ids) => new Set(ids).size === ids.length, { message: "An input is named twice" }),
   expectedEvidenceRevision: revision,
   verdict: z.literal("safe"),
-  future: z.strictObject({
-    incomingContent: z.literal(true),
-    recipientWhileRestricted: z.boolean(),
-  }),
+  future: safetyFuturePrepareSchema.shape.future,
 });
 const hostFutureTarget = {
   version: z.literal(1),

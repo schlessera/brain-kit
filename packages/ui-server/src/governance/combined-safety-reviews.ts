@@ -24,8 +24,9 @@ export const combinedPrepareSchema = safetyFuturePrepareSchema;
 export const combinedCommitSchema = safetyFutureCommitSchema;
 export const combinedHostPrepareSchema = safetyHostFuturePrepareSchema;
 export const combinedHostStatusSchema = safetyHostFutureStatusSchema;
-/** Only transport-attested inputs give a selector; never a request field. */
-function selectorOf(db: Database, occurrenceId: string) {
+/** Only transport-attested inputs give a selector; never a request field. The
+ * owner picks the scope (#5980); the host still comes from the input's record. */
+function selectorOf(db: Database, occurrenceId: string, scope: "exact" | "host") {
   const row = db
     .query("SELECT payload,detector FROM safety_records WHERE id=? AND kind='occurrence'")
     .get(occurrenceId) as { payload: string; detector: string } | null;
@@ -40,9 +41,17 @@ function selectorOf(db: Database, occurrenceId: string) {
     )
   )
     throw new TrustSettingsError("provenance_unavailable");
-  return provenance.kind === "web_origin"
-    ? { kind: "web_origin", ...provenance.origin }
-    : { kind: "tunnel_authority", ...provenance.authority };
+  // Transport records a bare IPv6 literal; selectors bracket it (as `originProvenance`).
+  const address = provenance.kind === "web_origin" ? provenance.origin : provenance.authority;
+  const host =
+    address.host.includes(":") && !address.host.startsWith("[")
+      ? `[${address.host}]`
+      : address.host;
+  return scope === "host"
+    ? { kind: "host", host }
+    : provenance.kind === "web_origin"
+      ? { kind: "web_origin", ...provenance.origin, host }
+      : { kind: "tunnel_authority", ...provenance.authority, host };
 }
 export class CombinedSafetyReviews {
   constructor(
@@ -252,12 +261,14 @@ export class CombinedSafetyReviews {
   async hostPrepare(principal: Principal, raw: unknown, signal?: AbortSignal) {
     const { future, ruleOccurrenceId, ...body } = combinedHostPrepareSchema.parse(raw);
     this.hostCheck(principal, body, ruleOccurrenceId);
-    const selector = selectorOf(this.db, ruleOccurrenceId);
+    const { scope = "exact", ...permissions } = future;
+    const selector = selectorOf(this.db, ruleOccurrenceId, scope);
     if (!this.settings.preparationAvailable()) throw new TrustSettingsError("unavailable", 503);
     const policy = await this.settings.list(principal.id);
     this.hostCheck(principal, body, ruleOccurrenceId);
     if (
       !policy.capabilities.originRules ||
+      (scope === "host" && !policy.capabilities.hostRules) ||
       (future.recipientWhileRestricted && !policy.capabilities.recipientRules)
     )
       throw new TrustSettingsError("enforcement_unavailable");
@@ -270,7 +281,7 @@ export class CombinedSafetyReviews {
         expectedPolicyHash: policy.policyHash,
         change: {
           action: "create",
-          rule: { id: crypto.randomUUID(), label: "Reviewed source", selector, ...future },
+          rule: { id: crypto.randomUUID(), label: "Reviewed source", selector, ...permissions },
         },
       },
       signal,

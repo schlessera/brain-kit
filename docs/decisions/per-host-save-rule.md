@@ -32,7 +32,9 @@ the single-input combined operation is unchanged.
   of `ruleOccurrenceId`: a transport-verified web origin or a proxy-labelled
   tunnel of the named host, in that session and generation. That input may be
   unconfirmed or blocked; it is never accepted by this. No request field names
-  a selector.
+  a selector; the owner only picks the scope the single-input operation offers
+  (the exact address, or the host on any port of
+  [host-any-port-trust-rule.md](host-any-port-trust-rule.md)).
 - **The panel draws no policy diff** (ruling 3). The commit stays bound to the
   reviewed bytes (`reviewedBytesHash`), so what is committed is what was
   prepared; what the panel draws is #5987's.

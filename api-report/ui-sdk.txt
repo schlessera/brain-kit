@@ -20941,6 +20941,10 @@ signatures (every public export and the types it is made of)
         future: z.ZodObject<{
             incomingContent: z.ZodLiteral<true>;
             recipientWhileRestricted: z.ZodBoolean;
+            scope: z.ZodOptional<z.ZodEnum<{
+                exact: "exact";
+                host: "host";
+            }>>;
         }, z.core.$strict>;
         host: z.ZodString;
         occurrenceIds: z.ZodArray<z.ZodString>;
@@ -21011,6 +21015,7 @@ signatures (every public export and the types it is made of)
         requestId: z.ZodString;
         review: z.ZodObject<{
             base: z.ZodNullable<z.ZodString>;
+            coverage: z.ZodOptional<z.ZodString>;
             diff: z.ZodString;
             expiresAt: z.ZodNumber;
             includesFutureRepositories: z.ZodBoolean;
