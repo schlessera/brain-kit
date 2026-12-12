@@ -2499,7 +2499,8 @@ confirm empties, in order:
 `google_home` (the token file and the rest of the home's Google files), then
 `google_read_grants`, `google_read_answers`, `google_read_items`,
 `google_read_item_gaps`, `google_note_prints` (the note rule's record, #5126),
-`google_call_events` and, since #5547, `google_training_confirmations`, then,
+`google_call_events`, since #5793 `google_write_receipts` (the Gmail write
+receipts in the governance log) and, since #5547, `google_training_confirmations`, then,
 since #5128, the Gmail write stores: `google_inverses` (each inverse with its
 snapshot, the undo state it keeps and its `unknown` list),
 `google_session_allowances`, `google_send_locks`, and in the host's Google
@@ -2510,7 +2511,7 @@ since #5604, as the [hosting guide](../hosting/google.md#what-disconnect-cannot-
 discloses them: `activity_records` (Activity's records of other tools, whose
 input a model may have written from mail), `gmail_write_receipts` (the Gmail
 write receipts in the governance log, with the message and draft ids they
-name), `turn_journals`, `offline_devices` (a device that holds a deleted
+name; since #5793 only a kept chat's stay), `turn_journals`, `offline_devices` (a device that holds a deleted
 chat's text until it reconnects) and `google_always_choices` (an **Always**
 approval choice saved on the Google account). Each is a stable value, and the
 list may grow: a client shows a value it has no words for as itself. A kept
@@ -2543,7 +2544,9 @@ Otherwise confirm, in order:
    claim the purge did not remove: offered again if the undo never reached its
    request, `unknown` if it may have). Confirm waits for those calls to end
    (at most 30 seconds). In the same step it keeps the disconnect in the Google home
-   (`disconnect.json`, content-free, #5571): from then on, a restart included,
+   (`disconnect.json`, holding no token, #5571; since #5775 it names the
+   account the purge is for and whether the host's purge completed,
+   [cli](cli.md#google-disconnect-completion-5775)): from then on, a restart included,
    every call refuses `disconnected` and no Google request is sent, until a
    connect completes and removes it: last, once the new token and connection
    marker are in place, so a connect that fails part-way leaves Google
@@ -2583,8 +2586,17 @@ Otherwise confirm, in order:
    what may have changed, included, so the chat's undo list no longer shows
    it), its session allowances and send locks, and its remembered approvals
    and sent-message digests in the host's ledger. They are matched by the
-   address the token named, lower-cased, as the write path keys them; when the
-   account is unknown every row of each goes. Another account's rows stay. The
+   address the kept disconnect names (since #5775: the token's, read before
+   the token was removed, when this disconnect began over none kept; an
+   earlier disconnect's otherwise, whatever token the home holds by now),
+   lower-cased, as the write path keys them, and so are the training
+   confirmations; when the account is unknown every row of each goes. Another
+   account's rows stay. Since #5793 every Gmail write receipt in the
+   governance log (`google_reversible_action`, and `outward_action` with
+   `action` `google_write`, which name the message and draft ids a write acted
+   on and a send's digest) goes with every chat the owner does not keep, the
+   chats a deletion already retired included; a kept chat's stay unchanged,
+   and so does every other tool's outward action. The
    ledger's standalone inverses are `brain google disconnect`'s
    ([cli](cli.md#google-commands-additive-0460-4208)): a standalone write
    refuses the server's home (`host_home`), so each belongs to a standalone
@@ -2638,8 +2650,13 @@ tools' input and output, which a model can write from mail.
 The answer's `status` is `complete`, `revocation_failed` (every local step
 finished, but the grant may still stand at Google) or `partial` (a local step
 did not finish, the disconnect could not be kept in the Google home (`intent`
-is `failed`), or a listed chat's deletion did not; preview and confirm
-again). `complete` needs every listed chat's cleanup finished. `revocation` is `{ state, reason,
+is `failed`), its purge's completion could not be recorded there (since
+#5775), or a listed chat's deletion did not; preview and confirm
+again). Since #5775, once every store in `purges` read back empty, confirm
+records the host's purge complete in the kept disconnect; until it has,
+`brain google connect` refuses `disconnect_unfinished` and stores nothing
+([cli](cli.md#google-disconnect-completion-5775)), so nothing the purge left
+becomes live again. `complete` needs every listed chat's cleanup finished. `revocation` is `{ state, reason,
 manualStep }`, with `state` `revoked`, `already_invalid`, `already_revoked`,
 `no_token` or `failed`; a failure names Google's account connections page in
 `manualStep`. `token` is `removed`, `absent` or `failed`. `intent` is `kept`
