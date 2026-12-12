@@ -1704,6 +1704,11 @@ Show in chat closes the panel, expands the message window when the input's
 turn is behind "Show N earlier messages", scrolls to the step (or the turn
 when no step is drawn) and focuses it.
 
+> **2026-12-12 — Superseded for one host's inputs.** "Never offers 'accept
+> all'" below no longer forbids "Accept N" for one host's named inputs, recorded
+> as one decision: [per-host-safety-review.md](../per-host-safety-review.md).
+> The rest of the paragraph still binds.
+
 **No bulk accept.** The ADR's rule binds the panel: there is no session-wide
 clear, range verdict or verdict inherited by later input. The panel speeds up
 one-by-one review and never offers "accept all".

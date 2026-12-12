@@ -2,7 +2,11 @@
  * this module mounts no route and never infers a human from a caller body. */
 import type { Database } from "bun:sqlite";
 import { z } from "zod";
-import { safetyReviewBodySchema as bodySchema } from "@schlessera/brain-ui-sdk/internal/safety";
+import {
+  safetyReviewBodySchema as bodySchema,
+  safetyHostReviewBodySchema as hostBodySchema,
+} from "@schlessera/brain-ui-sdk/internal/safety";
+import { canonicalTrustHost } from "@schlessera/brain-common/internal/taint-trust";
 import { isUsablePrincipal, resolvePrincipal, type Principal } from "../db/principals.js";
 import { sameAccount } from "../middleware/account-partition.js";
 import { assertLive, ChatRetiredError } from "../ws/chat-lifecycle.js";
@@ -16,6 +20,7 @@ import {
 
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
 export type SafetyReviewBody = z.infer<typeof bodySchema>;
+export type SafetyHostReviewBody = z.infer<typeof hostBodySchema>;
 /** Stamped by the host after authority checks, never read from a browser body. */
 export type SafetyReviewAuthority = Pick<
   Principal,
@@ -70,7 +75,7 @@ function reviewer(actor: SafetyReviewer): void {
   )
     throw new SafetyUnavailable("Invalid host reviewer");
 }
-function fingerprint(body: SafetyReviewBody, actor: SafetyReviewer): string {
+function fingerprint(body: SafetyReviewBody | SafetyHostReviewBody, actor: SafetyReviewer): string {
   // Schema parsing pins object/key order; semantically identical JSON retries
   // do not depend on the caller's property insertion order.
   return new Bun.CryptoHasher("sha256")
@@ -120,7 +125,7 @@ function receipt(
  * the login that wrote it is pruned too (#3962). */
 export function safetyReviewTarget(
   db: Database,
-  body: SafetyReviewBody,
+  body: Pick<SafetyReviewBody, "session">,
   principalId: string,
 ): "retired" | "unavailable" | null {
   const s = db
@@ -418,6 +423,271 @@ export function commitSafetyReview(
         throw new SafetyUnavailable("Safety review receipt capacity");
       // Receipt retention starts when the terminal result is stored, including
       // the projection work after a decision. A clock correction cannot shorten it.
+      db.query("UPDATE safety_review_requests SET terminal_at=?,receipt=? WHERE id=?").run(
+        Math.max(at, clock(now)),
+        json,
+        requestId,
+      );
+      return result;
+    })
+    .immediate();
+}
+
+// ---- One host's named inputs as one decision (#5979) ----
+// The individual review above stays one input per request. This request names
+// one host and the exact inputs the owner was shown for it; its commit records
+// one decision covering all of them, or nothing. Every decision row it writes
+// carries this request's ID; no input it does not name is ever covered.
+
+export interface SafetyHostReviewReceipt {
+  version: 1;
+  requestId: string | null;
+  operationId: string | null;
+  session: SafetyHostReviewBody["session"];
+  host: string;
+  occurrenceIds: string[];
+  stage: "prepared" | "verdict_committed" | "refused";
+  verdict: "unresolved" | "committed";
+  projection: SafetyProjection | null;
+  reason: string | null;
+}
+function hostReceipt(
+  body: SafetyHostReviewBody,
+  requestId: string | null,
+  operationId: string | null,
+  reason: string | null,
+  projection: SafetyProjection | null,
+  committed = false,
+): SafetyHostReviewReceipt {
+  return {
+    version: 1,
+    requestId,
+    operationId,
+    session: body.session,
+    host: body.host,
+    occurrenceIds: body.occurrenceIds,
+    stage: committed ? "verdict_committed" : reason ? "refused" : "prepared",
+    verdict: committed ? "committed" : "unresolved",
+    projection,
+    reason,
+  };
+}
+/** The canonical host of an input's host-verified provenance: a web origin the
+ * host transport attested or a tunnel the host proxy labelled. Scheme and port
+ * never split a host. Null when the host server holds no such record. */
+export function verifiedInputHost(db: Database, occurrenceId: string): string | null {
+  const row = db
+    .query("SELECT payload,detector FROM safety_records WHERE id=? AND kind='occurrence'")
+    .get(occurrenceId) as { payload: string; detector: string | null } | null;
+  if (row?.detector !== "proxy_input") return null;
+  let provenance: Record<string, unknown> | null | undefined;
+  try {
+    const payload = JSON.parse(row.payload);
+    provenance = payload?.occurrence?.provenance ?? payload?.provenance;
+  } catch {
+    return null;
+  }
+  const address =
+    provenance?.kind === "web_origin" && provenance.verifiedBy === "host_transport"
+      ? (provenance.origin as { host?: unknown } | undefined)?.host
+      : provenance?.kind === "tunnel_authority" && provenance.verifiedBy === "host_proxy"
+        ? (provenance.authority as { host?: unknown } | undefined)?.host
+        : null;
+  if (typeof address !== "string") return null;
+  try {
+    // Selectors bracket IPv6; a transport identity may be bare.
+    return canonicalTrustHost(
+      address.includes(":") && !address.startsWith("[") ? `[${address}]` : address,
+    );
+  } catch {
+    return null;
+  }
+}
+/** Every named input must qualify, or the whole request is refused. */
+function hostEligible(
+  db: Database,
+  body: SafetyHostReviewBody,
+  actor: SafetyReviewer,
+): string | null {
+  for (const occurrenceId of body.occurrenceIds) {
+    const problem = eligible(
+      db,
+      {
+        version: 1,
+        session: body.session,
+        occurrenceId,
+        expectedEvidenceRevision: body.expectedEvidenceRevision,
+        verdict: "safe",
+      },
+      actor,
+    );
+    if (problem) return problem;
+    const host = verifiedInputHost(db, occurrenceId);
+    if (host === null) return "provenance_unavailable";
+    if (host !== body.host) return "host_mismatch";
+  }
+  return null;
+}
+function clearNormalAllowances(db: Database, session: SafetyHostReviewBody["session"]): void {
+  db.query(`DELETE FROM google_session_allowances WHERE session_id=? OR session_id IN
+      (SELECT session_id FROM safety_sessions WHERE history_owner_id=? AND generation=?)`).run(
+    session.sessionId,
+    session.historyOwnerId,
+    session.historyGeneration,
+  );
+}
+export function prepareHostSafetyReview(
+  db: Database,
+  value: SafetyHostReviewBody,
+  actor: SafetyReviewer,
+  now: () => number = Date.now,
+): SafetyHostReviewReceipt {
+  const body = hostBodySchema.parse(value);
+  reviewer(actor);
+  return db
+    .transaction(() => {
+      const observedAt = clock(now);
+      if (!authorized(db, actor, observedAt))
+        return hostReceipt(body, null, null, "unauthorized", null);
+      const reason = safetyReviewTarget(db, body, actor.principalId);
+      if (reason) return hostReceipt(body, null, null, reason, null);
+      prune(db, observedAt);
+      // One request reserves one receipt, in the same budget as individual reviews.
+      const totals = db
+        .query(`SELECT COUNT(*) n,COALESCE(SUM(reserved_bytes),0) bytes,
+      COALESCE(SUM(terminal_at IS NULL AND expires_at>?),0) pending,
+      COALESCE(SUM(principal_id=? AND terminal_at IS NULL AND expires_at>?),0) own FROM safety_review_requests`)
+        .get(observedAt, actor.principalId, observedAt) as {
+        n: number;
+        bytes: number;
+        pending: number;
+        own: number;
+      };
+      if (
+        totals.n >= 10000 ||
+        totals.bytes + RECEIPT_BYTES > 16777216 ||
+        totals.pending >= 256 ||
+        totals.own >= 32
+      )
+        return hostReceipt(body, null, null, "capacity", null);
+      const requestId = crypto.randomUUID(),
+        operationId = crypto.randomUUID();
+      const projection = safetyProjection(db, null, body.session.sessionId);
+      if (projection.restriction === "normal") clearNormalAllowances(db, body.session);
+      const problem =
+        hostEligible(db, body, actor) ??
+        (projection.evidenceRevision !== body.expectedEvidenceRevision ? "stale_revision" : null);
+      const at = clock(now);
+      if (!authorized(db, actor, at)) return hostReceipt(body, null, null, "unauthorized", null);
+      const result = hostReceipt(
+        body,
+        requestId,
+        operationId,
+        problem,
+        problem ? null : projection,
+      );
+      const json = JSON.stringify(result);
+      if (Buffer.byteLength(json) > RECEIPT_BYTES)
+        throw new SafetyUnavailable("Safety review receipt capacity");
+      // The row keeps the first named input; the body hash binds all of them.
+      db.query("INSERT INTO safety_review_requests VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run(
+        requestId,
+        operationId,
+        body.session.sessionId,
+        body.session.historyOwnerId,
+        body.session.historyGeneration,
+        body.occurrenceIds[0]!,
+        actor.principalId,
+        actor.channel,
+        fingerprint(body, actor),
+        at,
+        at + REQUEST_MS,
+        problem ? at : null,
+        json,
+        RECEIPT_BYTES,
+      );
+      return result;
+    })
+    .immediate();
+}
+export function commitHostSafetyReview(
+  db: Database,
+  requestId: string,
+  value: SafetyHostReviewBody,
+  actor: SafetyReviewer,
+  locallyPending: boolean,
+  locallyFailed: boolean = false,
+  now: () => number = Date.now,
+): SafetyHostReviewReceipt {
+  const body = hostBodySchema.parse(value);
+  id.parse(requestId);
+  reviewer(actor);
+  return db
+    .transaction(() => {
+      if (actor.authority && !authorized(db, actor, clock(now)))
+        return hostReceipt(body, requestId, null, "unauthorized", null);
+      const invalid = safetyReviewTarget(db, body, actor.principalId);
+      if (invalid) return hostReceipt(body, requestId, null, invalid, null);
+      const row = db
+        .query("SELECT * FROM safety_review_requests WHERE id=?")
+        .get(requestId) as RequestRow | null;
+      if (!row || row.principal_id !== actor.principalId || row.channel !== actor.channel)
+        return hostReceipt(body, requestId, null, "unavailable", null);
+      // An individual handle never hashes equal to a host body, nor the reverse.
+      if (row.body_hash !== fingerprint(body, actor))
+        return hostReceipt(body, requestId, row.operation_id, "request_conflict", null);
+      if (row.terminal_at !== null) {
+        if (clock(now) >= row.terminal_at + RECEIPT_MS)
+          return hostReceipt(body, requestId, row.operation_id, "request_expired", null);
+        return JSON.parse(row.receipt) as SafetyHostReviewReceipt;
+      }
+      let projection = safetyProjection(db, null, body.session.sessionId);
+      if (projection.restriction === "normal") clearNormalAllowances(db, body.session);
+      const eligibility = hostEligible(db, body, actor),
+        at = clock(now);
+      const reason = !authorized(db, actor, at)
+        ? "unauthorized"
+        : at < row.issued_at || at >= row.expires_at
+          ? "request_expired"
+          : (eligibility ??
+            (locallyFailed ||
+            projection.reasons.some((r) => r === "recording_failed" || r === "capacity")
+              ? "recording_failed"
+              : null) ??
+            (locallyPending || projection.pendingCount ? "recording_pending" : null) ??
+            (projection.evidenceRevision !== body.expectedEvidenceRevision
+              ? "stale_revision"
+              : null));
+      if (!reason) {
+        // All or nothing: every row commits in this transaction, or none does.
+        for (const occurrenceId of body.occurrenceIds)
+          db.query("INSERT INTO safety_decisions VALUES(?,?,?,?,?,?,?,?,?,?,?)").run(
+            crypto.randomUUID(),
+            occurrenceId,
+            body.session.sessionId,
+            body.session.historyOwnerId,
+            body.session.historyGeneration,
+            advanceSafetyRevision(db),
+            actor.principalId,
+            requestId,
+            at,
+            "safe",
+            actor.channel,
+          );
+        projection = safetyProjection(db, null, body.session.sessionId);
+        if (projection.restriction === "normal") clearNormalAllowances(db, body.session);
+      }
+      const result = hostReceipt(
+        body,
+        requestId,
+        row.operation_id,
+        reason,
+        reason ? null : projection,
+        !reason,
+      );
+      const json = JSON.stringify(result);
+      if (Buffer.byteLength(json) > RECEIPT_BYTES)
+        throw new SafetyUnavailable("Safety review receipt capacity");
       db.query("UPDATE safety_review_requests SET terminal_at=?,receipt=? WHERE id=?").run(
         Math.max(at, clock(now)),
         json,
