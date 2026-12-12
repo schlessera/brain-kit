@@ -115,6 +115,7 @@ import * as ghResults from "../../stories/github/GitHubResultList.stories.js";
 import * as ghDetail from "../../stories/github/GitHubDetailSection.stories.js";
 import * as ghWrite from "../../stories/github/GitHubWrite.stories.js";
 import * as gmLabels from "../../stories/google/GmailLabels.stories.js";
+import * as gmLabelList from "../../stories/google/GmailLabelList.stories.js";
 import * as gmResults from "../../stories/google/GmailResultList.stories.js";
 import * as gmThread from "../../stories/google/GmailThread.stories.js";
 import * as gmMessage from "../../stories/google/GmailMessage.stories.js";
@@ -760,6 +761,63 @@ const GMAIL: [story: unknown, name: string, width: 320 | 760 | 1280, height: num
   [gmMessage.TruncatedNeedsGrantNarrow, "gmail-detail-needs-grant-phone", 320, 900],
 ];
 
+// Gmail drafts, an account's labels and the rest of a cut body by what was
+// answered (#4653, design brief of 2026-12-04 and rulings Q1–Q5): every
+// draft and label-list story the brief lists at 320px and in the 680px
+// column of a 1280px viewport, in both themes, and the changed state and
+// every classified outcome at both widths. These catch a Draft chip drawn
+// as a label, a count column that stopped moving beside the name at 560px,
+// a name that escaped the card or an outcome notice in the wrong tone; the
+// copy, focus and targets are the stories' own play functions.
+const GMAIL_DRAFTS_AND_LABELS: [
+  story: unknown,
+  name: string,
+  width: 320 | 760 | 1280,
+  height: number,
+][] = [
+  [gmMessage.DraftContent, "gmail-draft", 1280, 420],
+  [gmMessage.DraftContentNarrow, "gmail-draft-phone", 320, 480],
+  [gmMessage.DraftNoRecipients, "gmail-draft-no-recipients", 1280, 400],
+  [gmMessage.DraftNoRecipientsNarrow, "gmail-draft-no-recipients-phone", 320, 460],
+  [gmMessage.DraftCutIdle, "gmail-draft-cut", 1280, 560],
+  [gmMessage.DraftCutIdleNarrow, "gmail-draft-cut-phone", 320, 640],
+  [gmMessage.DraftQuoted, "gmail-draft-quoted", 1280, 420],
+  [gmMessage.DraftQuotedNarrow, "gmail-draft-quoted-phone", 320, 500],
+  [gmMessage.DraftLong, "gmail-draft-long", 1280, 460],
+  [gmMessage.DraftLongNarrow, "gmail-draft-long-phone", 320, 760],
+  [gmMessage.DraftStructured, "gmail-draft-structured", 1280, 240],
+  [gmMessage.DraftStructuredNarrow, "gmail-draft-structured-phone", 320, 300],
+  [gmMessage.DraftWithoutMessage, "gmail-draft-without-message", 1280, 200],
+  [gmMessage.DraftWithoutMessageNarrow, "gmail-draft-without-message-phone", 320, 240],
+  [gmMessage.DraftWithoutMessageStructured, "gmail-draft-without-message-structured", 1280, 200],
+  [
+    gmMessage.DraftWithoutMessageStructuredNarrow,
+    "gmail-draft-without-message-structured-phone",
+    320,
+    240,
+  ],
+  [gmLabelList.Typical, "gmail-label-list", 1280, 1060],
+  [gmLabelList.TypicalNarrow, "gmail-label-list-phone", 320, 1440],
+  [gmLabelList.UnreadAndStarred, "gmail-label-list-unread-starred", 1280, 260],
+  [gmLabelList.UnreadAndStarredNarrow, "gmail-label-list-unread-starred-phone", 320, 320],
+  [gmLabelList.ManyLabels, "gmail-label-list-many", 1280, 1260],
+  [gmLabelList.ManyLabelsNarrow, "gmail-label-list-many-phone", 320, 1700],
+  [gmLabelList.ManyLabelsExpanded, "gmail-label-list-many-expanded", 1280, 2800],
+  [gmLabelList.ManyLabelsExpandedNarrow, "gmail-label-list-many-expanded-phone", 320, 3800],
+  [gmLabelList.LongNames, "gmail-label-list-long", 1280, 1100],
+  [gmLabelList.LongNamesNarrow, "gmail-label-list-long-phone", 320, 1300],
+  [gmLabelList.WithheldName, "gmail-label-list-withheld", 1280, 300],
+  [gmLabelList.WithheldNameNarrow, "gmail-label-list-withheld-phone", 320, 360],
+  [gmLabelList.CountsNotGiven, "gmail-label-list-counts-not-given", 1280, 360],
+  [gmLabelList.CountsNotGivenNarrow, "gmail-label-list-counts-not-given-phone", 320, 460],
+  [gmLabelList.Empty, "gmail-label-list-empty", 1280, 180],
+  [gmLabelList.EmptyNarrow, "gmail-label-list-empty-phone", 320, 220],
+  [gmMessage.TruncatedChanged, "gmail-detail-changed", 1280, 560],
+  [gmMessage.TruncatedChangedNarrow, "gmail-detail-changed-phone", 320, 800],
+  [gmMessage.EveryDetailOutcome, "gmail-detail-outcomes", 1280, 4300],
+  [gmMessage.EveryDetailOutcomeNarrow, "gmail-detail-outcomes-phone", 320, 6400],
+];
+
 // Google's read approval (#5208, card design D1–D7), on the same matrix:
 // Brain's question over Google's inert message, every choice as one tap with
 // the session choice after Allow once, the taint banner, Google's own label
@@ -992,6 +1050,7 @@ for (const light of [false, true]) {
   for (const [story, name, width, height] of [
     ...GITHUB,
     ...GMAIL,
+    ...GMAIL_DRAFTS_AND_LABELS,
     ...GOOGLE_READ,
     ...GOOGLE_READ_ANSWERED,
     ...GOOGLE_TRAINING,

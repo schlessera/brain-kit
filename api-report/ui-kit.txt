@@ -182,14 +182,19 @@ export "." (./src/index.ts)
   type GitHubThreadProps
   GitHubWriteNotice
   type GitHubWriteNoticeProps
+  type GmailAccountLabel
   type GmailAttachment
   type GmailBodyDetail
   type GmailContentMessage
   type GmailContentThread
   type GmailDate
+  type GmailDetailFailure
   type GmailDetailState
+  type GmailDraft
   type GmailFlags
   type GmailLabel
+  GmailLabelList
+  type GmailLabelListProps
   GmailLabels
   type GmailLabelsProps
   GmailMessage
@@ -1910,6 +1915,16 @@ signatures (every public export and the types it is made of)
     export interface GitHubWriteNoticeProps {
         outcome: "declined" | "changed" | "unknown";
     }
+  GmailAccountLabel (packages/ui-kit/src/google/GmailLabelList.tsx)
+    export interface GmailAccountLabel {
+        id: string;
+        name: string | null;
+        type: "system" | "user";
+        messagesTotal: number | null;
+        messagesUnread: number | null;
+        threadsTotal: number | null;
+        threadsUnread: number | null;
+    }
   GmailAttachment (packages/ui-kit/src/google/GmailMessage.tsx)
     export interface GmailAttachment {
         filename: string | null;
@@ -1922,6 +1937,7 @@ signatures (every public export and the types it is made of)
         rest?: string | null;
         restTruncated?: boolean;
         errorStatus?: number | string;
+        failure?: GmailDetailFailure;
         resetAt?: string;
         resetIn?: string;
         onLoad?: () => void;
@@ -1959,8 +1975,18 @@ signatures (every public export and the types it is made of)
         full: string;
         iso?: string;
     }
+  GmailDetailFailure (packages/ui-kit/src/google/GmailMessage.tsx)
+    export interface GmailDetailFailure {
+        by: "gmail" | "host" | "none";
+        status?: number | string;
+        reason?: string | null;
+    }
   GmailDetailState (packages/ui-kit/src/google/GmailMessage.tsx)
-    export type GmailDetailState = "idle" | "loading" | "loaded" | "error" | "rate-limited" | "unavailable" | "gone" | "needs-grant";
+    export type GmailDetailState = "idle" | "loading" | "loaded" | "error" | "rate-limited" | "unavailable" | "gone" | "needs-grant" | "changed";
+  GmailDraft (packages/ui-kit/src/google/GmailMessage.tsx)
+    export interface GmailDraft {
+        draftId: string;
+    }
   GmailFlags (packages/ui-kit/src/google/shared.tsx)
     export interface GmailFlags {
         unread?: boolean | null;
@@ -1971,6 +1997,13 @@ signatures (every public export and the types it is made of)
     export interface GmailLabel {
         id: string;
         name: string | null;
+    }
+  GmailLabelList (packages/ui-kit/src/google/GmailLabelList.tsx)
+    export function GmailLabelList(p: GmailLabelListProps): import("react").JSX.Element;
+  GmailLabelListProps (packages/ui-kit/src/google/GmailLabelList.tsx)
+    export interface GmailLabelListProps {
+        labels: readonly GmailAccountLabel[];
+        limit?: number;
     }
   GmailLabels (packages/ui-kit/src/google/GmailLabels.tsx)
     export function GmailLabels(p: GmailLabelsProps): import("react").JSX.Element | null;
@@ -1986,9 +2019,19 @@ signatures (every public export and the types it is made of)
     export type GmailMessageProps = {
         view: "content";
         message: GmailContentMessage;
+        draft?: undefined;
     } | {
         view: "structured";
         message: GmailStructuredMessage;
+        draft?: undefined;
+    } | {
+        view: "content";
+        draft: GmailDraft;
+        message: GmailContentMessage | null;
+    } | {
+        view: "structured";
+        draft: GmailDraft;
+        message: GmailStructuredMessage | null;
     };
   GmailResultList (packages/ui-kit/src/google/GmailResultList.tsx)
     export function GmailResultList(p: GmailResultListProps): import("react").JSX.Element;

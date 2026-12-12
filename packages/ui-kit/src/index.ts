@@ -522,11 +522,19 @@ export {
   type GmailAttachment,
   type GmailBodyDetail,
   type GmailContentMessage,
+  type GmailDetailFailure,
   type GmailDetailState,
+  type GmailDraft,
   type GmailMessageProps,
   type GmailStructuredMessage,
 } from "./google/GmailMessage.js";
 export { GmailLabels, type GmailLabelsProps } from "./google/GmailLabels.js";
+/* An account's labels (#4653). */
+export {
+  GmailLabelList,
+  type GmailAccountLabel,
+  type GmailLabelListProps,
+} from "./google/GmailLabelList.js";
 /* Google's approval of a read, answered on the owner's card (#5208, ruling 8, D1–D7). */
 export {
   GoogleReadApprovalCard,
