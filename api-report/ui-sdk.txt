@@ -18204,6 +18204,7 @@ signatures (every public export and the types it is made of)
             input: Record<string, unknown>;
             output?: string;
             isError?: boolean;
+            outputCut?: true;
         }>;
         parts?: MessagePart[];
         attachmentCount?: number;
