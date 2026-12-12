@@ -4326,6 +4326,19 @@ are true, a password-mode owner may
 POST `/api/sessions/:id/safety/reviews/future/prepare` with the individual
 review body plus `future: { incomingContent: true, recipientWhileRestricted:
 boolean }`. The recipient flag is independently chosen, off by default.
+Since 0.46.0 (additive, #5980) `future` also takes an optional `scope`:
+absent means the exact origin or tunnel, and `"host"` saves one host on any
+port over `http`, `https` and opaque tunnels
+([ruling](../decisions/host-any-port-trust-rule.md)). The host still derives
+that host from the input's own verified provenance; no request field names it.
+The host offers the scope with the additive boolean
+`server_hello.capabilities.sessionSafetyHostRules`, true only where
+`sessionSafetyFutureRules` is true and origin admission also enforces host
+rules; otherwise a `"host"` scope refuses with `enforcement_unavailable`. A
+client sends `scope` only to a host that offers it and never sends
+`scope: "exact"`, so an older host's strict body still parses. A prepared
+host-scope review adds `review.coverage`, the host's words naming both
+transports, plain `http` and any port; other reviews omit it.
 Only finalized proxy occurrences with host-attested web-origin or explicitly
 labelled tunnel provenance qualify. Repository choices remain unavailable.
 The response binds a request ID, exact session/occurrence, the proposed policy

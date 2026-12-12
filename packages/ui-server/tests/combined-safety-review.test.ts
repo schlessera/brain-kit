@@ -1246,3 +1246,111 @@ test("future-rule offer is false when runtime origin enforcement is disabled (#4
     await f.close();
   }
 });
+
+// #5980: the owner picks the host scope; the host still comes from the input's own record.
+test("#5980: the host scope saves one host rule from the input's record, reviewed in words, and the hello offers it", async () => {
+  const f = await fixture();
+  try {
+    f.reviews!.enableFutureRules(f.settings);
+    const socket = await f.connect();
+    if (socket.hello.type !== "server_hello") throw new Error("Missing hello");
+    expect(socket.hello.capabilities?.sessionSafetyHostRules, "HOST_SCOPE_ADVERTISED").toBe(true);
+    const a = await f.add("A");
+    const body = { ...f.body(a.id), future: { ...f.body(a.id).future, scope: "host" as const } };
+    expect(
+      await rejected(
+        f.combined.prepare(f.principal, {
+          ...body,
+          future: { ...body.future, host: "troy.invalid" },
+        }),
+      ),
+      "REQUEST_FIELD_NEVER_NAMES_THE_HOST",
+    ).not.toBe("accepted");
+    const p = await f.combined.prepare(f.principal, body);
+    for (const words of ["any port", "https", "plain http", "opaque tunnels"])
+      expect(p.review.coverage, "HOST_SCOPE_REVIEW_NAMES_TRANSPORTS").toContain(words);
+    expect(p.review.proposed).toContain('{"kind":"host","host":"ithaca.invalid"}');
+    const saved = await f.combined.commit(f.principal, {
+      version: 1,
+      requestId: p.requestId,
+      reviewId: p.review.reviewId,
+      reviewedBytesHash: p.review.reviewedBytesHash,
+    });
+    expect(saved.stage).toBe("verdict_committed");
+    expect(saved.rule.enforcement).toBe("enforced");
+    expect((await f.settings.list(f.principal.id)).rules).toEqual([
+      expect.objectContaining({
+        selector: { kind: "host", host: "ithaca.invalid" },
+        incomingContent: true,
+        recipientWhileRestricted: false,
+      }),
+    ]);
+  } finally {
+    await f.close();
+  }
+});
+test("#5980: a host that cannot enforce the host scope refuses it and keeps the exact address", async () => {
+  const f = await fixture();
+  try {
+    const list = f.settings.list;
+    f.settings.list = async (principal) => {
+      const policy = await list(principal);
+      return { ...policy, capabilities: { ...policy.capabilities, hostRules: false } };
+    };
+    const a = await f.add("A");
+    const body = f.body(a.id);
+    expect(
+      await rejected(
+        f.combined.prepare(f.principal, { ...body, future: { ...body.future, scope: "host" } }),
+      ),
+      "HOST_SCOPE_NEEDS_HOST_ENFORCEMENT",
+    ).toBe("enforcement_unavailable");
+    expect(f.db.query("SELECT count(*) n FROM safety_review_requests").get()).toEqual({ n: 0 });
+    const p = await f.combined.prepare(f.principal, body);
+    expect(p.review).not.toHaveProperty("coverage");
+    expect(p.review.proposed).toContain('"kind":"web_origin"');
+  } finally {
+    await f.close();
+  }
+});
+for (const scope of ["exact", "host"] as const)
+  test(`#5980: a ${scope} rule from a bare IPv6 transport record names the bracketed host`, async () => {
+    const f = await fixture();
+    try {
+      const a = occurrence(f.bindingId, "proxy_input", null, "finalized");
+      // The proxy records IPv6 bare (`canonicalEgressHost`); selectors bracket it.
+      a.provenance = {
+        kind: "tunnel_authority",
+        authority: { host: "2001:db8::7", port: 8443 },
+        verifiedBy: "host_proxy",
+      };
+      await f.writes.record({
+        kind: "taint",
+        turnId: "voyage",
+        sessionId: "ithaca",
+        actor: "interactive",
+        model: null,
+        profile: "governed",
+        payload: { source: "egress_connection", tool: "shell", detail: null, occurrence: a },
+      });
+      const body = f.body(a.id);
+      const p = await f.combined.prepare(f.principal, {
+        ...body,
+        future: { ...body.future, ...(scope === "host" ? { scope } : {}) },
+      });
+      expect(p.review.proposed, "IPV6_SELECTOR_IS_BRACKETED").toContain('"host":"[2001:db8::7]"');
+      await f.combined.commit(f.principal, {
+        version: 1,
+        requestId: p.requestId,
+        reviewId: p.review.reviewId,
+        reviewedBytesHash: p.review.reviewedBytesHash,
+      });
+      expect((await f.settings.list(f.principal.id)).rules[0]?.selector).toEqual(
+        scope === "host"
+          ? { kind: "host", host: "[2001:db8::7]" }
+          : { kind: "tunnel_authority", host: "[2001:db8::7]", port: 8443 },
+      );
+    } finally {
+      await f.close();
+    }
+  });

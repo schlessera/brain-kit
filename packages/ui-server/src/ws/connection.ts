@@ -132,6 +132,7 @@ export function createWsHandlers(host: WsHost, principal: Principal) {
                 sessionSafetyNonDelivery: true,
                 sessionSafetyAttribution: true,
                 sessionSafetyFutureRules: host.ownerSafetyReviews?.futureRules(principal) ?? false,
+                sessionSafetyHostRules: host.ownerSafetyReviews?.hostRules(principal) ?? false,
               }
             : {}),
           multiSession: true,

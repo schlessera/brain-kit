@@ -2761,7 +2761,8 @@ The three supported POST endpoints under
 `/api/sessions/:id/safety/reviews/future/` use the individual review's live
 password-mode owner, exact Origin, JSON and session-generation fences.
 `prepare` binds one finalized host-attested origin or explicit tunnel to exact
-reviewed policy bytes and the original single-verdict request. `commit` requires
+reviewed policy bytes and the original single-verdict request; with
+`future.scope: "host"` the rule names that input's host on any port instead. `commit` requires
 the request ID, review ID and reviewed-bytes hash; publication proof precedes
 any verdict. `status` is a read-only POST accepting version, session and
 occurrence ID, not a GET endpoint. It returns retained operation completion,

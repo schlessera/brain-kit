@@ -323,6 +323,8 @@ export const safetyFuturePrepareSchema = safetyReviewBodySchema.extend({
   future: z.strictObject({
     incomingContent: z.literal(true),
     recipientWhileRestricted: z.boolean(),
+    /** Absent means the exact address. `host` needs `sessionSafetyHostRules` (#5980). */
+    scope: z.enum(["exact", "host"]).optional(),
   }),
 });
 export const safetyFutureCommitSchema = z.strictObject({
@@ -357,6 +359,8 @@ export const safetyFuturePreparedSchema = z.strictObject({
     expiresAt: time,
     repositoryIdentity: z.null(),
     includesFutureRepositories: z.boolean(),
+    /** Present only for a host-on-any-port rule: what it covers, in words (#5980). */
+    coverage: text(512).optional(),
   }),
   rule: futureRuleReceipt,
   currentProjection: safetyProjectionSchema.nullable(),
