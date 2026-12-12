@@ -42,6 +42,7 @@ import { safetyEvidence, type SafetyEvidence } from "../../lib/safety-evidence.j
 import { createSafetyReviewer, type SafetyReviewProgress } from "../../lib/safety-reviewer.js";
 import { RESTRICTION_EFFECTS } from "../files/untrusted-marks.js";
 import { turnToolIndex } from "./turn-tool-index.js";
+import { RuleScreen, useHostRules, type HostRule } from "./chat-policy-rules.js";
 import {
   dayAndTime,
   groupMeta,
@@ -516,7 +517,12 @@ type Report = (targetScope: string, key: string, value: ReviewOutcome | null) =>
 const EMPTY_OUTCOMES: Outcomes = {};
 
 /** An inner view: a row's detail, the long-form restriction rules, or the chat's limits. */
-type PolicyView = { kind: "detail"; key: string } | { kind: "exact" } | { kind: "limits" };
+type PolicyView =
+  | { kind: "detail"; key: string }
+  /** A host's rule screen, with the inputs its detail drew that can be accepted. */
+  | { kind: "rule"; key: string; ids: readonly string[] }
+  | { kind: "exact" }
+  | { kind: "limits" };
 
 /** The disc, its panel and the one live region that announces a state change. */
 export function ChatPolicyControl(p: ChatPolicyControlProps) {
@@ -560,7 +566,15 @@ export function ChatPolicyControl(p: ChatPolicyControlProps) {
     // A committed per-host accept is said once, in the chat it was made in.
     if (value?.stage === "committed" && value.host && targetScope === scopeNow.current)
       setAnnounced(`Accepted ${value.ids.length} from ${value.host}`);
+    // A rule saved from the panel, likewise (#5987).
+    if (value?.stage === "committed" && key.startsWith("rule:") && targetScope === scopeNow.current)
+      setAnnounced("Rule saved");
   }, []);
+  const reportRule = useCallback(
+    (targetScope: string, key: string, value: SafetyReviewProgress | null) =>
+      reportForScope(targetScope, key, value ? { ...value, ids: [], host: null } : null),
+    [reportForScope],
+  );
   const profile = useChatProfileSlot()?.value ?? null;
   const strict = profile?.chat.profile === "strict";
   const disc = useRef<HTMLButtonElement>(null),
@@ -636,12 +650,31 @@ export function ChatPolicyControl(p: ChatPolicyControlProps) {
       if (last >= 0) setShown((n) => Math.max(n, Math.ceil((last + 1) / 20) * 20));
     }
   }
-  const viewGroup = view?.kind === "detail" ? groups.find((g) => g.key === view.key) : undefined;
+  const viewGroup =
+    view?.kind === "detail" || view?.kind === "rule"
+      ? groups.find((g) => g.key === view.key)
+      : undefined;
   // A row that no longer exists (another chat, a sign-out) has no detail.
-  if (view?.kind === "detail" && !viewGroup) setView(null);
+  if ((view?.kind === "detail" || view?.kind === "rule") && !viewGroup) setView(null);
+
+  // Rules saved from the panel (#5987), read for the hosts that can be drawn.
+  const hostRules = useHostRules(
+    groups.slice(0, shown).flatMap((g) => (g.host ? [g.host] : [])),
+    open,
+    setAnnounced,
+  );
+  const ruleOf = (g: PolicyGroup): HostRule | undefined =>
+    g.host ? hostRules.rules[g.host] : undefined;
+  const hasRule = (g: PolicyGroup) => {
+    const rule = ruleOf(g);
+    return rule?.state === "saved" || rule?.state === "removing" || rule?.state === "unconfirmed";
+  };
+  const ruleCount = groups.filter(hasRule).length;
 
   const rows = useRef(new Map<string, HTMLElement>());
-  const visibleGroups = groups.filter((g) => inFilter(g, filter));
+  const visibleGroups = groups.filter((g) =>
+    filter === "rules" ? hasRule(g) : inFilter(g, filter),
+  );
   const page = visibleGroups.slice(0, shown);
   const firstTargeted = targeted.length > 1 ? page.find((g) => targeted.includes(g)) : undefined;
   const highlightNode = useRef<HTMLElement | null>(null);
@@ -687,13 +720,37 @@ export function ChatPolicyControl(p: ChatPolicyControlProps) {
     }
   });
 
-  // Back from a row's detail returns focus to that row, wherever the detail was opened from.
+  // Back from a row's detail or rule screen returns focus to that row,
+  // wherever the view was opened from.
   const detailOf = useRef<string | null>(null);
   useLayoutEffect(() => {
     const was = detailOf.current;
-    detailOf.current = view?.kind === "detail" ? view.key : null;
+    detailOf.current = view?.kind === "detail" || view?.kind === "rule" ? view.key : null;
     if (was && !view) rows.current.get(was)?.focus({ preventScroll: true });
   }, [view]);
+
+  // A save settles on the rule screen: a saved rule returns to its row, now a
+  // receipt; a rule not confirmed says so on its row until Check reads it.
+  const ruleOutcomes = Object.entries(outcomeMap)
+    .filter(([key, o]) => key.startsWith("rule:") && o.stage !== "pending")
+    .map(([key, o]) => `${key}\0${o.stage}`)
+    .join("\n");
+  const seenRules = useRef("");
+  useEffect(() => {
+    if (ruleOutcomes === seenRules.current) return;
+    const before = new Set(seenRules.current.split("\n"));
+    seenRules.current = ruleOutcomes;
+    for (const line of ruleOutcomes ? ruleOutcomes.split("\n") : []) {
+      if (before.has(line)) continue;
+      const [key, stage] = line.split("\0") as [string, string];
+      const host = key.slice("rule:".length);
+      if (stage === "committed") {
+        hostRules.check(host);
+        setView((v) => (v?.kind === "rule" && v.key === `host:${host}` ? null : v));
+      } else if (stage === "unknown" || stage === "partial")
+        hostRules.mark(host, { state: "unconfirmed" });
+    }
+  }, [ruleOutcomes, hostRules]);
 
   // Focus after a committed accept: the detail closes, and focus moves to the
   // next row with inputs to review, or to the heading when none is left. A
@@ -843,6 +900,45 @@ export function ChatPolicyControl(p: ChatPolicyControlProps) {
         (o.stage === "unknown" || o.stage === "partial") &&
         g.inputs.some((i) => o.ids.includes(i.entry.occurrence.id)),
     );
+  // A settled host with a rule saved from the panel is a receipt: Undo, or
+  // Check while the rule is not confirmed (#5987).
+  const rowOf = (
+    g: PolicyGroup,
+  ): Pick<Parameters<typeof PolicyHostRow>[0], "state" | "meta" | "action"> => {
+    const meta = unsettled(g) ? `${groupMeta(g)} · result unknown` : groupMeta(g);
+    const rule = ruleOf(g);
+    const settledRow = g.counts.review === 0 && g.counts.arriving === 0;
+    if (rule?.state === "unconfirmed")
+      return {
+        state: "unconfirmed",
+        meta: "Rule not confirmed",
+        action: {
+          label: "Check",
+          ariaLabel: `Check the rule for ${g.host}`,
+          onPress: () => hostRules.check(g.host!),
+        },
+      };
+    if (rule?.state === "removed")
+      return {
+        state: g.state,
+        meta: `Rule removed · ${rule.accepted} ${rule.accepted === 1 ? "input stays" : "inputs stay"} accepted`,
+      };
+    if (rule?.state === "removing")
+      return { state: settledRow ? "rule" : g.state, meta: `${meta} · removing the rule…` };
+    if (rule?.state === "saved")
+      return settledRow
+        ? {
+            state: g.counts.cleared === g.inputs.length ? "cleared" : "rule",
+            meta: `${meta} · trusted from now on`,
+            action: {
+              label: "Undo",
+              ariaLabel: `Undo the rule for ${g.host}`,
+              onPress: () => void hostRules.undo(g.host!),
+            },
+          }
+        : { state: g.state, meta: `${meta} · trusted from now on` };
+    return { state: g.state, meta };
+  };
   const allHosts = visibleGroups.every((g) => g.host);
   const word = filter === "review" ? "to review" : filter;
   const note = filter
@@ -879,9 +975,8 @@ export function ChatPolicyControl(p: ChatPolicyControlProps) {
                     if (node) rows.current.set(g.key, node);
                     else rows.current.delete(g.key);
                   }}
-                  state={g.state}
+                  {...rowOf(g)}
                   label={g.host ?? sourceOf(g.inputs[0]!.entry)}
-                  meta={unsettled(g) ? `${groupMeta(g)} · result unknown` : groupMeta(g)}
                   highlighted={targets.size > 0 && targeted.includes(g)}
                   dimmed={dimmed}
                   onOpen={() => setView({ kind: "detail", key: g.key })}
@@ -937,6 +1032,7 @@ export function ChatPolicyControl(p: ChatPolicyControlProps) {
         onBack={() => setView(null)}
         onNewChat={newChat}
         onTrustedSources={trustedSources}
+        onRule={(ids) => setView({ kind: "rule", key: viewGroup.key, ids })}
         onCommit={(key, outcome, ids) => {
           after.current = {
             key,
@@ -949,6 +1045,24 @@ export function ChatPolicyControl(p: ChatPolicyControlProps) {
             reading: false,
           };
         }}
+        live={liveIn === "view" ? live : null}
+      />
+    ) : view?.kind === "rule" && viewGroup?.host ? (
+      <RuleScreen
+        key={`${scope}:rule:${viewGroup.key}`}
+        scope={scope}
+        host={viewGroup.host}
+        ruleOccurrenceId={viewGroup.inputs[0]!.entry.occurrence.id}
+        exact={describe(viewGroup.inputs[0]!.entry, null).destination ?? viewGroup.host}
+        accept={view.ids}
+        blocked={viewGroup.counts.blocked}
+        others={Math.max(
+          0,
+          counts.review + counts.blocked - view.ids.length - viewGroup.counts.blocked,
+        )}
+        outcome={outcomeMap[`rule:${viewGroup.host}`] ?? null}
+        report={reportRule}
+        onBack={() => setView({ kind: "detail", key: viewGroup.key })}
         live={liveIn === "view" ? live : null}
       />
     ) : view?.kind === "exact" ? (
@@ -1014,7 +1128,7 @@ export function ChatPolicyControl(p: ChatPolicyControlProps) {
           total > 0 ? (
             <PolicyFilters
               total={total}
-              counts={counts}
+              counts={{ ...counts, rules: ruleCount }}
               active={filter}
               dimmed={dimmed}
               onFilter={(next) => {
@@ -1160,6 +1274,8 @@ function HostDetail(p: {
   onBack(): void;
   onNewChat(): void;
   onTrustedSources(): void;
+  /** Opens the host's rule screen with the inputs this detail drew that can be accepted. */
+  onRule(ids: readonly string[]): void;
   onCommit(key: string, outcome: string, ids: readonly string[]): void;
   live: ReactNode;
 }) {
@@ -1228,6 +1344,20 @@ function HostDetail(p: {
     icon: "next",
     onPress: p.onTrustedSources,
   };
+  // A host's own rule screen, where the host offers "Save rule" (#5987); any
+  // other row, or a host without the offer, links to Trusted sources.
+  const rules = !!group.host && state.capabilities?.hostFutureRules === true && owner && readable;
+  const acceptable =
+    review.length && !recording && !recordingFailed && review.length <= (offer?.maxInputs ?? 0)
+      ? reviewIds
+      : [];
+  const always: PolicyDetailAction = {
+    label: "Always allow…",
+    look: "rule",
+    ariaLabel: `Always allow ${group.host}…`,
+    onPress: () => p.onRule(acceptable),
+  };
+  const link = rules ? always : trusted;
 
   let reason: PolicyDetailReason | undefined,
     primary: PolicyDetailAction | undefined,
@@ -1267,7 +1397,7 @@ function HostDetail(p: {
       text: "Still being recorded. You can accept when recording finishes.",
     };
     primary = { label: "Accept", disabled: true, onPress: () => {} };
-    secondary = trusted;
+    secondary = link;
   } else if (review.length) {
     const { source } = describe(single!.entry, null);
     primary = perHost
@@ -1281,14 +1411,14 @@ function HostDetail(p: {
           ariaLabel: `Accept ${source} from ${dayAndTime(single!.entry.occurrence.observedAt)}`,
           onPress: accept,
         };
-    secondary = trusted;
+    secondary = link;
   } else if (arriving.length) {
     reason = {
       kind: "arriving",
       text: "Still arriving. You can accept it when delivery finishes.",
     };
     primary = { label: "Accept", disabled: true, onPress: () => {} };
-    secondary = trusted;
+    secondary = link;
   } else if (blocked.length) {
     reason = {
       kind: "blocked",
@@ -1296,9 +1426,14 @@ function HostDetail(p: {
         blocked.length === 1 ? "it" : "they"
       } can't be accepted.`,
     };
-    primary = { label: "New chat", onPress: p.onNewChat };
-    secondary = trusted;
-  } else secondary = trusted;
+    if (rules) {
+      primary = { ...always, look: "fill" };
+      secondary = { label: "New chat", look: "plain", onPress: p.onNewChat };
+    } else {
+      primary = { label: "New chat", onPress: p.onNewChat };
+      secondary = link;
+    }
+  } else secondary = link;
   if (!primary && secondary) {
     primary = secondary;
     secondary = undefined;

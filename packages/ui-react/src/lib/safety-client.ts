@@ -100,6 +100,9 @@ export function createSafetyClient(
               recipientRules: future,
               hostRules,
               hostReview,
+              // One host's "Save rule" binds the per-host decision: never without its offer (#5985).
+              hostFutureRules:
+                future && !!hostReview && msg.capabilities?.sessionSafetyHostFutureRules === true,
             }
           : null;
         requestId = null;

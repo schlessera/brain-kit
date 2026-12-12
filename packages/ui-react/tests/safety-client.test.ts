@@ -811,3 +811,30 @@ test("#5983: the per-host accept is offered only to a reviewer whose hello carri
       }
     }
 });
+
+test("#5987: one host's Save rule is offered only with the future-rule offer, the per-host offer and its own flag", () => {
+  const offer = { version: 1 as const, maxInputs: 100 };
+  for (const future of [false, true])
+    for (const sent of [undefined, offer])
+      for (const flag of [false, true]) {
+        const f = supportedClient("ithaca");
+        try {
+          f.client.frame({
+            ...hello,
+            capabilities: {
+              sessionSafetyHistory: true,
+              sessionSafetyFutureRules: future,
+              sessionSafetyHostFutureRules: flag,
+            },
+            safetyCapabilities: { ...SAFETY_READ_CAPABILITIES, review: true },
+            ...(sent ? { safetyHostReview: sent } : {}),
+          });
+          expect(
+            f.safety.getState().capabilities?.hostFutureRules,
+            "HOST_SAVE_RULE_NEEDS_EVERY_OFFER",
+          ).toBe(future && !!sent && flag);
+        } finally {
+          f.client.dispose();
+        }
+      }
+});

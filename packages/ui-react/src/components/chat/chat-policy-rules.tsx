@@ -1,0 +1,374 @@
+import type {
+  SafetyHostFuturePrepared,
+  SafetyHostFutureResult,
+} from "@schlessera/brain-ui-sdk/protocol";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useStore } from "zustand";
+import {
+  PolicyInnerView,
+  PolicyRuleScreen,
+  type PolicyRuleEffect,
+  type PolicyRuleSwitch,
+  type PolicyScopeOption,
+} from "@schlessera/brain-ui-kit";
+import { useBrainUiRoot } from "../../root-context.js";
+import { createSafetyReviewer, type SafetyReviewProgress } from "../../lib/safety-reviewer.js";
+
+/**
+ * Rules from the chat policy panel (#5987): one host's "Save rule" through the
+ * combined host operation (#5985), the rule's receipt on its row, and Undo
+ * through the reviewed trust-settings removal (Q3 on #5914). Undo removes the
+ * rule only; the inputs it accepted stay accepted.
+ */
+
+const NO_RULES: Readonly<Record<string, HostRule>> = {};
+
+/** What a host's row says about a rule saved from the panel. */
+export type HostRule =
+  | { state: "saved"; ruleId: string; accepted: number }
+  | { state: "removed"; accepted: number }
+  | { state: "removing"; ruleId: string; accepted: number }
+  | { state: "unconfirmed" };
+
+/**
+ * A host's retained "Save rule", as the host reads it now. A review that was
+ * prepared and never published saved nothing; a refused one neither. The
+ * stages prepared (published or not known), partial and unknown, and a
+ * publication not proved, are one: not confirmed.
+ */
+function hostRuleOf(result: SafetyHostFutureResult | null): HostRule | null {
+  if (!result || result.stage === "refused") return null;
+  const rule = result.rule;
+  if (result.stage === "prepared" && rule.publication === "not_published") return null;
+  const accepted = result.stage === "verdict_committed" ? result.occurrenceIds.length : 0;
+  if (
+    rule.publication === "proved" &&
+    (result.stage === "verdict_committed" || result.stage === "rule_saved")
+  ) {
+    if (rule.currentRule === "present") return { state: "saved", ruleId: rule.ruleId, accepted };
+    if (rule.currentRule === "removed") return { state: "removed", accepted };
+  }
+  return { state: "unconfirmed" };
+}
+
+/**
+ * The rule each drawn host saved from the panel, read when the panel opens, on
+ * window focus, after a save, and on Check. Undo prepares and commits the
+ * rule's removal, and reads the host's rule again.
+ */
+export function useHostRules(
+  hosts: readonly string[],
+  open: boolean,
+  announce: (text: string) => void,
+) {
+  const root = useBrainUiRoot(),
+    state = useStore(root.stores.safety),
+    auth = useStore(root.authLock.state, (s) => s.phase);
+  const session = state.identity && "sessionId" in state.identity ? state.identity : null;
+  const sessionKey = JSON.stringify(session);
+  const enabled =
+    open &&
+    auth === "active" &&
+    state.status === "ready" &&
+    !!session &&
+    state.capabilities?.review === true &&
+    state.capabilities.hostFutureRules === true;
+  const [rules, setRules] = useState<{ key: string; byHost: Readonly<Record<string, HostRule>> }>({
+    key: sessionKey,
+    byHost: {},
+  });
+  // Another chat or owner reads its own rules.
+  if (rules.key !== sessionKey) setRules({ key: sessionKey, byHost: {} });
+  const byHost = rules.key === sessionKey ? rules.byHost : NO_RULES;
+  const set = useCallback(
+    (key: string, host: string, rule: HostRule | null) =>
+      setRules((current) => {
+        if (current.key !== key) return current;
+        const next = { ...current.byHost };
+        if (rule) next[host] = rule;
+        else delete next[host];
+        return { key, byHost: next };
+      }),
+    [],
+  );
+  const live = useRef(new AbortController());
+  useEffect(() => {
+    const controller = new AbortController();
+    live.current = controller;
+    return () => controller.abort();
+  }, [sessionKey, enabled]);
+  const read = useCallback(
+    (host: string) => {
+      const s = root.stores.safety.getState(),
+        identity = s.identity && "sessionId" in s.identity ? s.identity : null;
+      if (!identity || s.capabilities?.hostFutureRules !== true) return;
+      const key = JSON.stringify(identity),
+        signal = live.current.signal;
+      void root.api
+        .safetyHostFutureStatus(true, { version: 1, session: identity, host }, signal)
+        .then((result) => {
+          if (signal.aborted) return;
+          if (result && (result.host !== host || JSON.stringify(result.session) !== key))
+            throw new Error("Different rule status");
+          set(key, host, hostRuleOf(result));
+        })
+        .catch(() => {
+          if (!signal.aborted) set(key, host, { state: "unconfirmed" });
+        });
+    },
+    [root, set],
+  );
+  const hostsKey = hosts.join("\0");
+  useEffect(() => {
+    if (!enabled) return;
+    const all = () => {
+      for (const host of hostsKey ? hostsKey.split("\0") : []) read(host);
+    };
+    all();
+    window.addEventListener("focus", all);
+    return () => window.removeEventListener("focus", all);
+  }, [enabled, hostsKey, read]);
+
+  const undo = useCallback(
+    async (host: string) => {
+      const rule = byHost[host];
+      if (rule?.state !== "saved" || !enabled) return;
+      const key = sessionKey,
+        signal = live.current.signal;
+      set(key, host, { state: "removing", ruleId: rule.ruleId, accepted: rule.accepted });
+      let dispatched = false;
+      try {
+        const policy = await root.api.trustSettings(signal);
+        const prepared = await root.api.trustPrepare(
+          { action: "remove", ruleId: rule.ruleId },
+          policy.revision,
+          policy.policyHash,
+          signal,
+        );
+        if (signal.aborted) return;
+        if (prepared.receipt.stage !== "prepared") throw new Error("Removal not prepared");
+        dispatched = true;
+        const done = await root.api.trustCommit(prepared, signal);
+        if (signal.aborted) return;
+        if (done.receipt.stage === "committed" && done.receipt.currentRule === "removed") {
+          set(key, host, { state: "removed", accepted: rule.accepted });
+          announce("Rule removed");
+        } else set(key, host, { state: "unconfirmed" });
+      } catch {
+        if (signal.aborted) return;
+        // Nothing was sent before the commit: the rule is as it was.
+        set(key, host, dispatched ? { state: "unconfirmed" } : rule);
+      }
+    },
+    [announce, byHost, enabled, root, sessionKey, set],
+  );
+  const mark = useCallback(
+    (host: string, rule: HostRule | null) => set(sessionKey, host, rule),
+    [sessionKey, set],
+  );
+  return { rules: enabled ? byHost : {}, check: read, undo, mark };
+}
+
+/** What the host scope covers, in words: both transports, plain http included. */
+const HOST_SCOPE_WORDS = "web addresses over http and https, and opaque tunnels, on any port";
+
+/**
+ * The rule screen for one host: the scopes the host advertises, the two
+ * switches, the "This will" lines of the prepared operation, and Save. What
+ * is drawn is what was prepared: the lines follow the prepared receipt, and
+ * Save commits exactly those reviewed bytes once.
+ */
+export function RuleScreen(p: {
+  scope: string;
+  host: string;
+  /** The input whose own record gives the rule's selector. */
+  ruleOccurrenceId: string;
+  /** The exact address of that input, for the narrowest scope. */
+  exact: string;
+  /** The inputs the detail drew that can be accepted. */
+  accept: readonly string[];
+  /** The host's inputs that can never be accepted. */
+  blocked: number;
+  /** Inputs to review in the chat beyond this host's. */
+  others: number;
+  outcome: SafetyReviewProgress | null;
+  report(targetScope: string, key: string, value: SafetyReviewProgress | null): void;
+  onBack(): void;
+  /** The live region, while the phone sheet holds it. */
+  live: ReactNode;
+}) {
+  const root = useBrainUiRoot(),
+    state = useStore(root.stores.safety);
+  const hostRules = state.capabilities?.hostRules === true,
+    recipientRules = state.capabilities?.recipientRules === true;
+  const [scope, setScope] = useState<"host" | "exact">(hostRules ? "host" : "exact");
+  // Sending while restricted is off each time the screen opens.
+  const [send, setSend] = useState(false);
+  const [prepared, setPrepared] = useState<SafetyHostFuturePrepared | null>(null);
+  const reviewer = useRef<ReturnType<typeof createSafetyReviewer> | null>(null);
+  const key = `rule:${p.host}`;
+  const { report, scope: reportScope } = p;
+  // The reviewer outlives the screen while a save is in flight, reporting only
+  // into the chat it started in.
+  useEffect(() => {
+    let unmounted = false,
+      busy = false;
+    const r = createSafetyReviewer(root, (value) => {
+      busy = value.stage === "pending";
+      report(reportScope, key, value);
+      if (unmounted && !busy) r.dispose();
+    });
+    reviewer.current = r;
+    return () => {
+      unmounted = true;
+      reviewer.current = null;
+      if (!busy) r.dispose();
+    };
+  }, [root, report, reportScope, key]);
+  // Saved once: the reviewed bytes are never sent again from this screen.
+  const [committed, setCommitted] = useState(false);
+  const settled = p.outcome && p.outcome.stage !== "pending" && p.outcome.stage !== "review";
+  // Prepare what is shown; again whenever the scope, the switch or the evidence changes.
+  const acceptKey = p.accept.join(" ");
+  useEffect(() => {
+    if (committed || state.status !== "ready") return;
+    let current = true;
+    setPrepared(null);
+    void reviewer.current
+      ?.prepareHostRule(
+        p.host,
+        p.ruleOccurrenceId,
+        acceptKey ? acceptKey.split(" ") : [],
+        send,
+        scope,
+      )
+      .then((value) => {
+        if (current) setPrepared(value);
+      });
+    return () => {
+      current = false;
+    };
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- prepared again only for a new scope, switch, input set or evidence revision.
+  }, [scope, send, acceptKey, state.revision, state.status]);
+
+  const preparedScope = prepared
+    ? prepared.review.coverage !== undefined
+      ? "host"
+      : "exact"
+    : null;
+  const ready = !!prepared && preparedScope === scope && !committed;
+  const scopes: PolicyScopeOption[] = [
+    {
+      value: "domain",
+      label: `*.${p.host.split(".").slice(1).join(".") || p.host}`,
+      sublabel: "every host under this domain",
+      tag: "not-yet",
+      disabled: "needs host support",
+    },
+    {
+      value: "host",
+      label: p.host,
+      sublabel: "this host, any port",
+      tag: "recommended",
+      ...(hostRules ? {} : { disabled: "needs host support" }),
+    },
+    { value: "exact", label: p.exact, sublabel: "this exact address" },
+  ];
+  const switches: PolicyRuleSwitch[] = [
+    {
+      label: "Trust what it sends back",
+      description: "Its input is accepted as it arrives.",
+      on: true,
+      disabled: true,
+      onChange: () => {},
+    },
+    ...(recipientRules
+      ? [
+          {
+            label: "Let restricted chats send to it",
+            description: "A restricted chat can send data to it without asking.",
+            on: send,
+            onChange: (on: boolean) => setSend(on),
+          },
+        ]
+      : []),
+  ];
+  const accepting = prepared?.occurrenceIds.length ?? 0;
+  const effects: PolicyRuleEffect[] = prepared
+    ? [
+        ...(accepting
+          ? [
+              {
+                will: true,
+                text: `Accept ${accepting} ${accepting === 1 ? "input" : "inputs"} in this chat`,
+              },
+            ]
+          : []),
+        {
+          will: true,
+          text:
+            preparedScope === "host"
+              ? `Trust ${p.host} in every future chat: ${HOST_SCOPE_WORDS}`
+              : `Trust ${p.exact} in every future chat: this exact address only`,
+        },
+        ...(send ? [{ will: true, text: "Let restricted chats send data to it" }] : []),
+        ...(p.blocked
+          ? [
+              {
+                will: false,
+                text: `Not clear the ${p.blocked} here: ${p.blocked === 1 ? "it was" : "they were"} never confirmed, so ${p.blocked === 1 ? "it stays" : "they stay"} blocked`,
+              },
+            ]
+          : []),
+        ...(p.blocked || p.others > 0
+          ? [
+              {
+                will: false,
+                text:
+                  p.others > 0
+                    ? `Not lift this chat's restriction (${p.others} ${p.others === 1 ? "other" : "others"})`
+                    : "Not lift this chat's restriction",
+              },
+            ]
+          : []),
+      ]
+    : [{ will: true, text: "Preparing what this rule will do…" }];
+  const scopeLabel = scope === "host" ? p.host : p.exact;
+  const saving = p.outcome?.stage === "pending" && committed;
+  return (
+    <PolicyInnerView backLabel={p.host} onBack={p.onBack}>
+      {p.live}
+      <PolicyRuleScreen
+        scopes={scopes}
+        value={scope}
+        onScope={(value) => {
+          if (value === "host" || value === "exact") setScope(value);
+        }}
+        switches={switches}
+        effects={effects}
+        warning={
+          send ? `Restricted chats can send data to ${scopeLabel} without asking.` : undefined
+        }
+        notConfirmed={
+          settled && p.outcome!.stage !== "committed" && committed ? p.outcome!.message : undefined
+        }
+        save={{
+          label: saving
+            ? "Saving rule…"
+            : !ready
+              ? "Preparing…"
+              : send
+                ? `Save rule for ${scopeLabel}`
+                : "Save rule",
+          disabled: !ready || saving,
+          onPress: () => {
+            if (!ready) return;
+            setCommitted(true);
+            setPrepared(null);
+            void reviewer.current?.commitHostRule();
+          },
+        }}
+      />
+    </PolicyInnerView>
+  );
+}

@@ -16,6 +16,8 @@ type SafetyClientCapabilities = SafetyCapabilities & {
   hostRules?: boolean;
   /** `server_hello.safetyHostReview`: one host's inputs as one decision (#5979). */
   hostReview?: SafetyHostReviewOffer | null;
+  /** `server_hello.capabilities.sessionSafetyHostFutureRules`: one host's "Save rule" (#5985). */
+  hostFutureRules?: boolean;
 };
 export interface SafetyState {
   supported: boolean;

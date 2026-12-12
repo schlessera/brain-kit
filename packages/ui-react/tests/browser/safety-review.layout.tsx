@@ -1597,3 +1597,43 @@ for (const width of [390, 1280])
       "SHOW_IN_CHAT_SCROLLS_THE_STEP_INTO_VIEW",
     ).toBe(true);
   });
+
+/** "Save rule" from a host's detail (#5987), against the real combined host operation. */
+for (const width of [320, 1280])
+  test(`${width}: Always allow… saves the reviewed rule and accepts only the named input, and reload shows its receipt`, async () => {
+    await scene(width, "light");
+    await patch({ action: "add_verified" });
+    await expect.poll(() => ui!.stores.safety.getState().projection?.unresolvedCount).toBe(4);
+    expect(
+      ui!.stores.safety.getState().capabilities?.hostFutureRules,
+      "HOST_OFFERS_SAVE_RULE",
+    ).toBe(true);
+    await openPanel();
+    await openRow("ithaca.invalid");
+    await userEvent.click(action("Always allow…")!);
+    const rule = () => panel()!.querySelector<HTMLElement>("[data-policy-rule]");
+    await expect.poll(rule).not.toBeNull();
+    const save = () => [...rule()!.querySelectorAll<HTMLElement>("[role=button]")].at(-1)!;
+    await expect.poll(() => save().textContent, { timeout: watchdogMs(5000) }).toBe("Save rule");
+    expect(rule()!.textContent, "THIS_WILL_ACCEPTS_THE_NAMED_INPUT").toContain(
+      "Accept 1 input in this chat",
+    );
+    expect((await patch()).commits, "NOTHING_COMMITTED_BEFORE_SAVE").toBe(0);
+    await userEvent.click(save());
+    await expect
+      .poll(() => ui!.stores.safety.getState().projection?.unresolvedCount, {
+        timeout: watchdogMs(5000),
+      })
+      .toBe(3);
+    expect((await patch()).decisions, "ONLY_THE_NAMED_INPUT_IS_ACCEPTED").toHaveLength(1);
+    await expect
+      .poll(() => rowNamed("ithaca.invalid")?.textContent ?? "", { timeout: watchdogMs(5000) })
+      .toContain("trusted from now on");
+    await disposeView();
+    await view();
+    await openPanel();
+    await expect
+      .poll(() => rowNamed("ithaca.invalid")?.textContent ?? "", { timeout: watchdogMs(5000) })
+      .toContain("trusted from now on");
+    expect((await patch()).commits, "RELOAD_STATUS_NEVER_REPLAYS").toBe(1);
+  });

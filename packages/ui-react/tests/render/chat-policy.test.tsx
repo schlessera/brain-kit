@@ -22,6 +22,7 @@ import {
 import {
   SAFETY_READ_CAPABILITIES,
   type SafetyHistoryProjection,
+  type SafetyHostFuturePrepare,
   type SafetyRecord,
   type TurnBudgetReceipt,
 } from "@schlessera/brain-ui-sdk/protocol";
@@ -134,6 +135,24 @@ function projection(patch: Partial<SafetyHistoryProjection> = {}): SafetyHistory
   };
 }
 
+/** A diff the host prepares; the panel never draws it (#5985 ruling 3). */
+const RULE_DIFF = "+ trusted harbor rule bytes";
+let lastRulePrepare: unknown = null;
+function ruleReceipt(stage: string, publication: string, currentRule: string) {
+  return {
+    version: 1,
+    requestId: "req_rule",
+    operationId: "op_rule",
+    stage,
+    publication,
+    ruleId: "rule_harbor",
+    publishedTrustRevision: publication === "proved" ? "5" : null,
+    currentRule,
+    enforcement: "enforced",
+    reason: null,
+  };
+}
+
 let root: BrainUiRoot;
 let requests: { path: string; body: unknown }[];
 /** Holds the prepare response until released; makes the commit fail in transit. */
@@ -141,6 +160,12 @@ let holdPrepare: Promise<void> | undefined;
 let commitLost = false;
 let holdCommit: Promise<void> | undefined;
 let newChats = 0;
+/** One host's retained "Save rule", as `/future/host/status` reads it (#5987). */
+let hostRuleStatus: unknown = null;
+/** What a "Save rule" commit answers: its stage, or a lost response. */
+let hostRuleCommit: "verdict_committed" | "rule_saved" | "unknown" | "lost" = "verdict_committed";
+/** What the trust-settings removal answers. */
+let removal: "committed" | "unknown" = "committed";
 beforeAll(registerChatPolicyDom);
 afterAll(unregisterChatPolicyDom);
 afterEach(cleanup);
@@ -151,6 +176,9 @@ beforeEach(() => {
   commitLost = false;
   holdCommit = undefined;
   newChats = 0;
+  hostRuleStatus = null;
+  hostRuleCommit = "verdict_committed";
+  removal = "committed";
   root = createBrainUiRoot({
     storage: null,
     request: async (url, init) => {
@@ -178,6 +206,93 @@ beforeEach(() => {
           },
         });
       if (path.endsWith("/safety/reviews/host/prepare")) return hostReceipt("prepared");
+      if (path.endsWith("/safety/reviews/future/host/status")) return Response.json(hostRuleStatus);
+      if (path.endsWith("/safety/reviews/future/host/prepare")) {
+        lastRulePrepare = body;
+        return Response.json({
+          version: 1,
+          requestId: "req_rule",
+          session,
+          host: body.host,
+          occurrenceIds: body.occurrenceIds,
+          review: {
+            reviewId: "review_rule",
+            base: null,
+            proposed: "{}",
+            diff: RULE_DIFF,
+            reviewedBytesHash: "b".repeat(64),
+            expiresAt: at + 600_000,
+            repositoryIdentity: null,
+            includesFutureRepositories: false,
+            ...(body.future.scope === "host"
+              ? { coverage: "web origins over http and https and opaque tunnels, any port" }
+              : {}),
+          },
+          rule: ruleReceipt("prepared", "not_published", "unknown"),
+          currentProjection: null,
+        });
+      }
+      if (path.endsWith("/safety/reviews/future/host/commit")) {
+        if (hostRuleCommit === "lost") throw new TypeError("Network connection lost");
+        const p = lastRulePrepare as { host: string; occurrenceIds: string[] };
+        const stage = hostRuleCommit;
+        return Response.json({
+          version: 1,
+          requestId: "req_rule",
+          session,
+          host: p.host,
+          occurrenceIds: p.occurrenceIds,
+          stage,
+          rule:
+            stage === "unknown"
+              ? ruleReceipt("unknown", "unknown", "unknown")
+              : ruleReceipt("committed", "proved", "present"),
+          verdict: null,
+          currentProjection: projection(),
+        });
+      }
+      if (path.endsWith("/trust-settings") && !init?.method)
+        return Response.json({ revision: "4", policyHash: "c".repeat(64), error: null, rules: [] });
+      if (path.endsWith("/trust-settings/prepare") || path.endsWith("/trust-settings/commit"))
+        return Response.json({
+          receipt: {
+            requestId: "req_remove",
+            stage: path.endsWith("/prepare")
+              ? "prepared"
+              : removal === "committed"
+                ? "committed"
+                : "unknown",
+            publication: path.endsWith("/prepare")
+              ? "not_published"
+              : removal === "committed"
+                ? "proved"
+                : "unknown",
+            currentRule: path.endsWith("/prepare")
+              ? "present"
+              : removal === "committed"
+                ? "removed"
+                : "unknown",
+            enforcement: "enforced",
+            reason: null,
+          },
+          review: {
+            reviewId: "review_remove",
+            reviewedBytesHash: "d".repeat(64),
+            base: null,
+            proposed: "{}",
+            diff: RULE_DIFF,
+            expiresAt: at + 600_000,
+            includesFutureRepositories: false,
+          },
+          policy: { revision: "4", policyHash: "c".repeat(64), error: null, rules: [] },
+          capabilities: {
+            originRules: true,
+            repositoryRules: false,
+            recipientRules: true,
+            repositoryIdentity: false,
+            readOnlyReason: null,
+          },
+        });
       if (path.endsWith("/safety/reviews/prepare") && holdPrepare) await holdPrepare;
       if (path.endsWith("/commit") && holdCommit) await holdCommit;
       if (path.endsWith("/commit") && commitLost) throw new TypeError("Network connection lost");
@@ -242,6 +357,8 @@ function evidence(
     originRules?: boolean;
     recipientRules?: boolean;
     hostReview?: boolean;
+    hostRules?: boolean;
+    hostFutureRules?: boolean;
     readOnlyReason?: "owner_required" | "review_unavailable" | null;
     revision?: string;
   } = {},
@@ -272,6 +389,8 @@ function evidence(
         originRules: patch.originRules ?? false,
         recipientRules: patch.recipientRules ?? false,
         hostReview: patch.hostReview ? { version: 1, maxInputs: 100 } : null,
+        hostRules: patch.hostRules ?? false,
+        hostFutureRules: patch.hostFutureRules ?? false,
         readOnlyReason: patch.readOnlyReason ?? null,
       },
       projection: projection(patch.projection),
@@ -1021,7 +1140,7 @@ test("switching from session B to session A and back to session B while session 
   expect(text("Web fetch"), "SESSION_A_PRESERVED_ON_RETURN").toContain("the result is unknown");
 });
 
-test("this layer saves no rule from the panel: a row's detail offers Trusted sources, which opens Settings › Security (#4436, #5983)", async () => {
+test("without the host's Save rule a row's detail offers no rule, only Trusted sources, which opens Settings › Security (#4436, #5983)", async () => {
   const proxied = {
     occ_fetch: fromHost("occ_fetch", "ithaca.invalid", { source: "web_fetch" }),
   };
@@ -1869,4 +1988,448 @@ test("Review in the band opens the first row to review", () => {
   expect(p.q("[data-policy-action]")!.textContent).toBe("Review");
   p.press(p.q("[data-policy-action]"));
   expect(p.q("[data-policy-detail-label]")!.textContent).toBe("Network input");
+});
+
+// #5987: rules from the panel: the rule screen, receipts and Undo.
+
+/** Two inputs to review and one never confirmed, from one host that offers "Save rule". */
+function harborRules(patch: Parameters<typeof evidence>[0] = {}) {
+  evidence({
+    records: {
+      har_old: fromHost("har_old", HARBOR, { scheme: "http", port: 80, observedAt: at }),
+      har_new: fromHost("har_new", HARBOR, { observedAt: at + 10 }),
+      har_lost: fromHost("har_lost", HARBOR, {
+        exposure: "interrupted_unknown",
+        observedAt: at - 10,
+      }),
+    },
+    projection: { unresolvedCount: 3 },
+    hostReview: true,
+    originRules: true,
+    recipientRules: true,
+    hostRules: true,
+    hostFutureRules: true,
+    ...patch,
+  });
+}
+const savedStatus = (ids: string[], stage: string, currentRule = "present") => ({
+  version: 1,
+  requestId: "req_rule",
+  session,
+  host: HARBOR,
+  occurrenceIds: ids,
+  stage,
+  rule: ruleReceipt("committed", "proved", currentRule),
+  verdict: null,
+  currentProjection: projection(),
+});
+const rulePrepares = () =>
+  requests
+    .filter((r) => r.path.endsWith("/future/host/prepare"))
+    .map((r) => r.body as SafetyHostFuturePrepare);
+async function openRule(p: ReturnType<typeof mount>) {
+  p.open();
+  p.openRow(HARBOR);
+  p.press(p.action("Always allow…"));
+  await flush();
+  await flush();
+}
+const ruleScreen = (p: ReturnType<typeof mount>) => p.q("[data-policy-rule]");
+const will = (p: ReturnType<typeof mount>) =>
+  p
+    .qa("[data-policy-rule] [data-will]")
+    .map((l) => `${l.dataset.will}: ${l.lastElementChild?.textContent}`);
+const save = (p: ReturnType<typeof mount>) =>
+  [...ruleScreen(p)!.querySelectorAll<HTMLElement>("[role=button]")].at(-1)!;
+const scopeOption = (p: ReturnType<typeof mount>, value: string) =>
+  p.q(`[data-policy-rule] [role=radio][data-scope="${value}"]`)!;
+
+test("Always allow… opens the kit's rule screen; its This will lines follow the prepared operation and name each scope in words", async () => {
+  harborRules();
+  const p = mount();
+  await openRule(p);
+  expect(ruleScreen(p), "THE_KIT_RULE_SCREEN").not.toBeNull();
+  expect(scopeOption(p, "host").getAttribute("aria-checked"), "HOST_SCOPE_BY_DEFAULT").toBe("true");
+  expect(scopeOption(p, "domain").getAttribute("aria-disabled"), "DOMAIN_NOT_YET").toBe("true");
+  expect(rulePrepares().at(-1), "PREPARES_THE_INPUTS_THE_DETAIL_DREW").toEqual({
+    version: 1,
+    session,
+    host: HARBOR,
+    ruleOccurrenceId: "har_new",
+    occurrenceIds: ["har_new", "har_old"],
+    expectedEvidenceRevision: "7",
+    verdict: "safe",
+    future: { incomingContent: true, recipientWhileRestricted: false, scope: "host" },
+  });
+  expect(will(p), "HOST_SCOPE_IN_WORDS").toEqual([
+    "will: Accept 2 inputs in this chat",
+    `will: Trust ${HARBOR} in every future chat: web addresses over http and https, and opaque tunnels, on any port`,
+    "will-not: Not clear the 1 here: it was never confirmed, so it stays blocked",
+    "will-not: Not lift this chat's restriction",
+  ]);
+  act(() => {
+    fireEvent.click(scopeOption(p, "exact"));
+  });
+  await flush();
+  await flush();
+  expect(rulePrepares().at(-1)!.future, "THE_EXACT_ADDRESS_SENDS_NO_SCOPE").toEqual({
+    incomingContent: true,
+    recipientWhileRestricted: false,
+  });
+  expect(will(p)[1], "EXACT_SCOPE_IN_WORDS").toBe(
+    `will: Trust https://${HARBOR}:443 in every future chat: this exact address only`,
+  );
+  expect(p.view.container.textContent, "NO_POLICY_DIFF").not.toContain(RULE_DIFF);
+});
+
+test("Let restricted chats send to it is off on every open, warns and names the scope when on, and is absent without the capability", async () => {
+  harborRules();
+  const p = mount();
+  await openRule(p);
+  const sending = () =>
+    p.qa("[data-policy-rule] [role=switch]").map((s) => s.getAttribute("aria-checked"));
+  expect(sending(), "SENDING_OFF_WHEN_OPENED").toEqual(["true", "false"]);
+  act(() => {
+    fireEvent.click(p.qa("[data-policy-rule] [role=switch]")[1]!);
+  });
+  await flush();
+  await flush();
+  expect(rulePrepares().at(-1)!.future.recipientWhileRestricted).toBe(true);
+  expect(p.q("[data-policy-rule-warning]")!.textContent).toContain(HARBOR);
+  expect(save(p).textContent, "SAVE_NAMES_THE_SCOPE").toBe(`Save rule for ${HARBOR}`);
+  p.back(); // to the host's detail
+  p.press(p.action("Always allow…"));
+  await flush();
+  expect(sending(), "SENDING_OFF_ON_EVERY_OPEN").toEqual(["true", "false"]);
+  cleanup();
+  harborRules({ recipientRules: false });
+  const without = mount();
+  await openRule(without);
+  expect(
+    without.qa("[data-policy-rule] [role=switch]").map((s) => s.textContent),
+    "NO_SENDING_SWITCH_WITHOUT_THE_CAPABILITY",
+  ).toHaveLength(1);
+});
+
+test("a scope the host does not advertise cannot be selected or sent", async () => {
+  harborRules({ hostRules: false });
+  const p = mount();
+  await openRule(p);
+  expect(scopeOption(p, "host").getAttribute("aria-disabled"), "HOST_SCOPE_DISABLED").toBe("true");
+  expect(scopeOption(p, "exact").getAttribute("aria-checked")).toBe("true");
+  act(() => {
+    fireEvent.click(scopeOption(p, "host"));
+    fireEvent.click(scopeOption(p, "domain"));
+  });
+  await flush();
+  expect(scopeOption(p, "exact").getAttribute("aria-checked"), "SELECTION_STAYS").toBe("true");
+  expect(
+    rulePrepares().map((b) => b.future.scope),
+    "NEVER_SENDS_AN_UNADVERTISED_SCOPE",
+  ).toEqual(rulePrepares().map(() => undefined));
+});
+
+test("saving from a host with inputs to accept ends with the rule's receipt and those inputs accepted, announced once", async () => {
+  harborRules({
+    records: {
+      har_old: fromHost("har_old", HARBOR, { observedAt: at }),
+      har_new: fromHost("har_new", HARBOR, { observedAt: at + 10 }),
+    },
+    projection: { unresolvedCount: 2 },
+  });
+  const p = mount();
+  await openRule(p);
+  hostRuleStatus = savedStatus(["har_new", "har_old"], "verdict_committed");
+  p.press(save(p));
+  await flush();
+  await flush();
+  expect(
+    requests.filter((r) => r.path.endsWith("/future/host/commit")).map((r) => r.body),
+    "COMMITS_THE_REVIEWED_BYTES_ONCE",
+  ).toEqual([
+    {
+      version: 1,
+      requestId: "req_rule",
+      reviewId: "review_rule",
+      reviewedBytesHash: "b".repeat(64),
+    },
+  ]);
+  // The live verdicts land under the operation's request.
+  const now = root.stores.safety.getState();
+  act(() =>
+    root.stores.safety.setState({
+      records: {
+        ...now.records,
+        v1: verdict("har_new", "req_rule"),
+        v2: verdict("har_old", "req_rule"),
+      },
+      projection: projection({ unresolvedCount: 0 }),
+      revision: "9",
+    }),
+  );
+  await flush();
+  expect(ruleScreen(p), "BACK_TO_THE_LIST").toBeNull();
+  const row = p.row(HARBOR)!;
+  expect([row.dataset.policyRow, row.querySelector("[data-policy-row-meta]")!.textContent]).toEqual(
+    [
+      "cleared",
+      expect.stringMatching(/^2 times · last .* · accepted by you · trusted from now on$/),
+    ],
+  );
+  expect(row.querySelector("button")!.textContent, "THE_RECEIPT_OFFERS_UNDO").toBe("Undo");
+  expect(p.q('[data-filter="rules"]')!.getAttribute("aria-label")).toBe("1 rules");
+  expect(p.q("[data-chat-policy-live]")!.textContent, "ANNOUNCES_RULE_SAVED").toBe("Rule saved");
+});
+
+test("saving from a blocked host ends with the rule's receipt and its inputs still blocked", async () => {
+  harborRules({
+    records: { har_lost: fromHost("har_lost", HARBOR, { exposure: "interrupted_unknown" }) },
+    projection: { unresolvedCount: 1 },
+  });
+  hostRuleCommit = "rule_saved";
+  const p = mount();
+  p.open();
+  p.openRow(HARBOR);
+  expect(
+    p.actions().map((b) => b.textContent),
+    "A_BLOCKED_HOST_LEADS_WITH_THE_RULE",
+  ).toEqual(["Always allow…", "New chat"]);
+  p.press(p.action("Always allow…"));
+  await flush();
+  await flush();
+  expect(rulePrepares().at(-1)!.occurrenceIds, "NOTHING_TO_ACCEPT").toEqual([]);
+  expect(will(p)).toContain(
+    "will-not: Not clear the 1 here: it was never confirmed, so it stays blocked",
+  );
+  hostRuleStatus = savedStatus([], "rule_saved");
+  p.press(save(p));
+  await flush();
+  await flush();
+  const row = p.row(HARBOR)!;
+  expect([row.dataset.policyRow, row.querySelector("[data-policy-row-meta]")!.textContent]).toEqual(
+    ["rule", expect.stringMatching(/ · not confirmed · trusted from now on$/)],
+  );
+  expect(p.labels("blocked"), "ITS_INPUT_STAYS_BLOCKED").toEqual([]);
+  expect(root.stores.safety.getState().projection!.unresolvedCount).toBe(1);
+});
+
+test("an unconfirmed publication shows Rule not confirmed · Check, accepts nothing and is never sent again without a new review", async () => {
+  harborRules();
+  hostRuleCommit = "unknown";
+  const p = mount();
+  await openRule(p);
+  p.press(save(p));
+  await flush();
+  await flush();
+  expect(p.q("[data-policy-rule-unconfirmed]")!.textContent, "SAYS_NOTHING_WAS_ACCEPTED").toContain(
+    "Nothing was accepted",
+  );
+  expect(save(p).getAttribute("aria-disabled"), "NO_SECOND_SAVE").toBe("true");
+  p.press(save(p));
+  await flush();
+  expect(
+    requests.filter((r) => r.path.endsWith("/future/host/commit")),
+    "NEVER_SENT_AGAIN",
+  ).toHaveLength(1);
+  p.back();
+  p.back();
+  const row = p.row(HARBOR)!;
+  expect([row.dataset.policyRow, row.textContent]).toEqual([
+    "unconfirmed",
+    expect.stringContaining("Rule not confirmed"),
+  ]);
+  // Check reads the stage again; it publishes nothing.
+  hostRuleStatus = savedStatus(["har_new", "har_old"], "unknown");
+  const reads = requests.filter((r) => r.path.endsWith("/future/host/status")).length;
+  p.press(row.querySelector("button"));
+  await flush();
+  expect(
+    requests.filter((r) => r.path.endsWith("/future/host/status")).length,
+    "CHECK_READS_THE_STAGE",
+  ).toBe(reads + 1);
+  expect(p.row(HARBOR)!.dataset.policyRow).toBe("unconfirmed");
+  hostRuleStatus = savedStatus(["har_new", "har_old"], "verdict_committed");
+  p.press(p.row(HARBOR)!.querySelector("button"));
+  await flush();
+  expect(p.row(HARBOR)!.textContent, "A_CONFIRMED_RULE_AFTER_CHECK").toContain(
+    "trusted from now on",
+  );
+  expect(requests.filter((r) => r.path.endsWith("/future/host/commit"))).toHaveLength(1);
+});
+
+test("Undo removes the rule through the reviewed trust-settings flow; its inputs stay accepted and the row says how many", async () => {
+  harborRules({
+    records: {
+      har_old: fromHost("har_old", HARBOR, { observedAt: at }),
+      har_new: fromHost("har_new", HARBOR, { observedAt: at + 10 }),
+      v1: verdict("har_new", "req_rule"),
+      v2: verdict("har_old", "req_rule"),
+    },
+    projection: { unresolvedCount: 0, restriction: "normal", reasons: [] },
+  });
+  hostRuleStatus = savedStatus(["har_new", "har_old"], "verdict_committed");
+  const p = mount();
+  p.open();
+  await flush();
+  const before = root.stores.safety.getState().records;
+  p.press(p.row(HARBOR)!.querySelector("button"));
+  await flush();
+  await flush();
+  expect(
+    requests.filter((r) => r.path.includes("/trust-settings")).map((r) => [r.path, r.body ?? null]),
+    "PREPARE_THEN_COMMIT_THE_REMOVAL_OF_THAT_RULE",
+  ).toEqual([
+    ["/api/trust-settings", null],
+    [
+      "/api/trust-settings/prepare",
+      {
+        version: 1,
+        change: { action: "remove", ruleId: "rule_harbor" },
+        expectedTrustRevision: "4",
+        expectedPolicyHash: "c".repeat(64),
+      },
+    ],
+    [
+      "/api/trust-settings/commit",
+      {
+        version: 1,
+        requestId: "req_remove",
+        reviewId: "review_remove",
+        reviewedBytesHash: "d".repeat(64),
+      },
+    ],
+  ]);
+  const row = p.row(HARBOR)!;
+  expect(row.querySelector("[data-policy-row-meta]")!.textContent, "SAYS_HOW_MANY_STAY").toBe(
+    "Rule removed · 2 inputs stay accepted",
+  );
+  expect(row.dataset.policyRow, "NO_INPUT_CHANGES_STATE").toBe("cleared");
+  expect(root.stores.safety.getState().records, "NO_UN_ACCEPT").toBe(before);
+  expect(
+    requests.some((r) => r.path.includes("/safety/reviews/") && r.path.endsWith("/commit")),
+  ).toBe(false);
+  expect(p.q("[data-chat-policy-live]")!.textContent, "ANNOUNCES_RULE_REMOVED").toBe(
+    "Rule removed",
+  );
+});
+
+test("an unconfirmed removal reads Rule not confirmed · Check", async () => {
+  harborRules({
+    records: { har_new: fromHost("har_new", HARBOR), v1: verdict("har_new", "req_rule") },
+    projection: { unresolvedCount: 0 },
+  });
+  hostRuleStatus = savedStatus(["har_new"], "verdict_committed");
+  removal = "unknown";
+  const p = mount();
+  p.open();
+  await flush();
+  p.press(p.row(HARBOR)!.querySelector("button"));
+  await flush();
+  await flush();
+  expect([p.row(HARBOR)!.dataset.policyRow, p.row(HARBOR)!.textContent]).toEqual([
+    "unconfirmed",
+    expect.stringContaining("Rule not confirmed"),
+  ]);
+});
+
+for (const [who, patch] of [
+  ["a principal who is not the owner", { review: false, readOnlyReason: "owner_required" }],
+  ["a host with reviews off", { review: false, readOnlyReason: "review_unavailable" }],
+] as const)
+  test(`the rule screen and Undo are absent for ${who}`, async () => {
+    harborRules({
+      records: { har_new: fromHost("har_new", HARBOR), v1: verdict("har_new", "req_rule") },
+      projection: { unresolvedCount: 0 },
+      ...patch,
+    });
+    hostRuleStatus = savedStatus(["har_new"], "verdict_committed");
+    const p = mount();
+    p.open();
+    await flush();
+    expect(p.row(HARBOR)!.querySelector("[data-policy-row-meta]")!.textContent).not.toContain(
+      "trusted from now on",
+    );
+    expect(p.row(HARBOR)!.textContent, "NO_UNDO").not.toContain("Undo");
+    p.openRow(HARBOR);
+    expect(p.action("Always allow…"), "NO_RULE_SCREEN").toBeNull();
+    expect(
+      requests.filter((r) => r.path.endsWith("/future/host/status")),
+      "NO_RULE_READ",
+    ).toEqual([]);
+  });
+
+test("a host without Save rule, and a row that is not a host, get Trusted sources, never Always allow (#4436)", () => {
+  harborRules({
+    records: {
+      har_new: fromHost("har_new", HARBOR),
+      fetch: occurrence("fetch", { source: "web_fetch", observedAt: at - 50 }),
+    },
+    projection: { unresolvedCount: 2 },
+    hostFutureRules: false,
+  });
+  const p = mount();
+  p.open();
+  p.openRow(HARBOR);
+  expect(
+    p.actions().map((b) => b.textContent),
+    "NO_RULE_WITHOUT_THE_OFFER",
+  ).toEqual(["Accept", "Trusted sources"]);
+  cleanup();
+  harborRules({
+    records: {
+      har_new: fromHost("har_new", HARBOR),
+      fetch: occurrence("fetch", { source: "web_fetch", observedAt: at - 50 }),
+    },
+    projection: { unresolvedCount: 2 },
+  });
+  const q = mount();
+  q.open();
+  q.openRow("Web fetch");
+  expect(
+    q.actions().map((b) => b.textContent),
+    "NOT_A_HOST_NO_RULE",
+  ).toEqual(["Accept", "Trusted sources"]);
+});
+
+test("Back from the rule screen returns to the host's detail", async () => {
+  harborRules();
+  const p = mount();
+  await openRule(p);
+  p.back();
+  expect(p.q("[data-policy-detail-label]")!.textContent).toBe(HARBOR);
+  expect(document.activeElement).toBe(p.q("[data-policy-back]"));
+});
+
+test("a rule prepared for one history scope never reaches another (#5142)", async () => {
+  harborRules();
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const request = root.api.safetyHostFuturePrepare;
+  root.api.safetyHostFuturePrepare = async (...args) => {
+    await held;
+    return request(...args);
+  };
+  try {
+    const p = mount();
+    await openRule(p);
+    expect(will(p), "STILL_PREPARING").toEqual(["will: Preparing what this rule will do…"]);
+    // Another history scope with the same host and inputs.
+    act(() => root.stores.safety.setState({ historyScopeKey: "ithaca:2" }));
+    release();
+    await flush();
+    await flush();
+    p.openRow(HARBOR);
+    p.press(p.action("Always allow…"));
+    await flush();
+    await flush();
+    expect(
+      requests.filter((r) => r.path.endsWith("/future/host/commit")),
+      "NOTHING_COMMITTED_ACROSS_SCOPES",
+    ).toEqual([]);
+    expect(will(p)[0]).toBe("will: Accept 2 inputs in this chat");
+  } finally {
+    root.api.safetyHostFuturePrepare = request;
+  }
 });

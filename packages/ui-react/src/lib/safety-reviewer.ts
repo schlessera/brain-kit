@@ -1,5 +1,6 @@
 import type {
   SafetyFuturePrepared,
+  SafetyHostFuturePrepared,
   SafetyHostReviewBody,
   SafetyReviewBody,
 } from "@schlessera/brain-ui-sdk/protocol";
@@ -19,9 +20,10 @@ export function createSafetyReviewer(
     disposed = false,
     committing = false;
   const cancel = () => {
-    if (!controller && !prepared) return;
+    if (!controller && !prepared && !hostPrepared) return;
     controller?.abort();
     prepared = null;
+    hostPrepared = null;
     if (!disposed)
       changed({
         stage: committing ? "unknown" : "refused",
@@ -53,7 +55,15 @@ export function createSafetyReviewer(
       session: SafetyReviewBody["session"];
       occurrenceId: string;
     } | null = null;
+  /** One host's prepared "Save rule" (#5985), bound to the revision it read. */
+  let hostPrepared: {
+    value: SafetyHostFuturePrepared;
+    epoch: number;
+    revision: string;
+    session: SafetyReviewBody["session"];
+  } | null = null;
   const discardFuture = () => {
+    hostPrepared = null;
     prepared = null;
     preparedTarget = null;
     preparedEpoch = null;
@@ -418,6 +428,157 @@ export function createSafetyReviewer(
             ? "The host didn't confirm the accept. Refresh to see where it stands; it will not be sent again."
             : "Could not prepare this review. Nothing was accepted. Refresh evidence before trying again.",
         });
+      } finally {
+        if (controller === owned) controller = null;
+        committing = false;
+      }
+    },
+    /**
+     * Prepares one host's "Save rule" (#5985): the rule from `ruleOccurrenceId`'s
+     * own record at `scope`, and one decision over exactly `occurrenceIds`, or
+     * the rule alone when none is named. Sent only to a host that offered it.
+     */
+    async prepareHostRule(
+      host: string,
+      ruleOccurrenceId: string,
+      occurrenceIds: readonly string[],
+      recipientWhileRestricted: boolean,
+      scope: "exact" | "host",
+    ): Promise<SafetyHostFuturePrepared | null> {
+      const s = root.stores.safety.getState(),
+        identity = s.identity,
+        epoch = root.authLock.epoch();
+      if (
+        disposed ||
+        controller ||
+        s.status !== "ready" ||
+        !s.capabilities?.review ||
+        s.capabilities.hostFutureRules !== true ||
+        (scope === "host" && s.capabilities.hostRules !== true) ||
+        (recipientWhileRestricted && s.capabilities.recipientRules !== true) ||
+        !identity ||
+        !("sessionId" in identity) ||
+        root.stores.chat.getState().activeSessionId !== identity.sessionId ||
+        root.authLock.state.getState().phase !== "active"
+      )
+        return null;
+      discardFuture();
+      const owned = (controller = new AbortController());
+      changed({ stage: "pending", message: "Preparing the rule…" });
+      try {
+        const result = await root.api.safetyHostFuturePrepare(
+          true,
+          {
+            version: 1,
+            session: identity,
+            host,
+            ruleOccurrenceId,
+            occurrenceIds: [...occurrenceIds],
+            expectedEvidenceRevision: s.revision,
+            verdict: "safe",
+            // The exact address sends no scope, so older hosts' strict body still parses.
+            future: {
+              incomingContent: true,
+              recipientWhileRestricted,
+              ...(scope === "host" ? { scope } : {}),
+            },
+          },
+          owned.signal,
+        );
+        if (disposed || owned.signal.aborted || root.authLock.epoch() !== epoch) return null;
+        const now = root.stores.safety.getState();
+        if (
+          JSON.stringify(result.session) !== JSON.stringify(identity) ||
+          result.host !== host ||
+          JSON.stringify(result.occurrenceIds) !== JSON.stringify([...occurrenceIds]) ||
+          result.rule.requestId !== result.requestId ||
+          // The host scope's review says what it covers; the exact address's never does.
+          (scope === "host") !== (result.review.coverage !== undefined) ||
+          now.capabilities?.hostFutureRules !== true ||
+          now.requestId !== s.requestId ||
+          now.revision !== s.revision
+        ) {
+          changed({
+            stage: "refused",
+            message: "The evidence changed. Read current evidence before saving a rule.",
+          });
+          return null;
+        }
+        hostPrepared = { value: result, epoch, revision: s.revision, session: { ...identity } };
+        changed({ stage: "review", message: "Review what this rule will do before saving." });
+        return result;
+      } catch {
+        if (!owned.signal.aborted)
+          changed({
+            stage: "refused",
+            message: "Could not prepare this rule. Refresh evidence before trying again.",
+          });
+        return null;
+      } finally {
+        if (controller === owned) controller = null;
+      }
+    },
+    /** Commits the prepared "Save rule" once: the reviewed bytes, never sent again. */
+    async commitHostRule(): Promise<void> {
+      const p = hostPrepared;
+      if (disposed || controller || !p) return;
+      hostPrepared = null;
+      const s = root.stores.safety.getState();
+      if (
+        s.revision !== p.revision ||
+        root.authLock.epoch() !== p.epoch ||
+        root.authLock.state.getState().phase !== "active" ||
+        s.status !== "ready" ||
+        s.capabilities?.hostFutureRules !== true ||
+        JSON.stringify(s.identity) !== JSON.stringify(p.session) ||
+        root.stores.chat.getState().activeSessionId !== p.session.sessionId
+      )
+        return;
+      const owned = (controller = new AbortController());
+      committing = true;
+      changed({ stage: "pending", message: "Saving the rule…" });
+      try {
+        const result = await root.api.safetyHostFutureCommit(
+          true,
+          p.session.sessionId,
+          {
+            version: 1,
+            requestId: p.value.requestId,
+            reviewId: p.value.review.reviewId,
+            reviewedBytesHash: p.value.review.reviewedBytesHash,
+          },
+          owned.signal,
+        );
+        if (disposed || owned.signal.aborted) return;
+        if (
+          result.requestId !== p.value.requestId ||
+          result.host !== p.value.host ||
+          JSON.stringify(result.session) !== JSON.stringify(p.session) ||
+          JSON.stringify(result.occurrenceIds) !== JSON.stringify(p.value.occurrenceIds)
+        )
+          throw new Error("Different rule receipt");
+        const saved = result.stage === "verdict_committed" || result.stage === "rule_saved";
+        changed({
+          stage: saved
+            ? "committed"
+            : result.stage === "partial"
+              ? "partial"
+              : result.stage === "refused"
+                ? "refused"
+                : "unknown",
+          message: saved
+            ? "Rule saved. Reading current restrictions…"
+            : "Couldn't confirm the rule was saved. Nothing was accepted. Check again from the list.",
+        });
+        controller = null;
+        s.refresh();
+      } catch {
+        if (!owned.signal.aborted)
+          changed({
+            stage: "unknown",
+            message:
+              "Couldn't confirm the rule was saved. Check again from the list; it will not be sent again.",
+          });
       } finally {
         if (controller === owned) controller = null;
         committing = false;

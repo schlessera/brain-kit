@@ -723,3 +723,47 @@ test("#5983: one host's accept names exactly the inputs shown, as one decision, 
     await f.close();
   }
 });
+
+test("#5987: one host's Save rule commits the reviewed rule and one decision over exactly the named inputs, once", async () => {
+  const f = await fixture(true);
+  try {
+    expect(
+      await f.reviewer.prepareHostRule("ithaca.invalid", f.a.id, [f.a.id, f.b.id], false, "exact"),
+      "NO_OFFER_NO_PREPARE",
+    ).toBe(null);
+    expect(f.requests).toEqual([]);
+    f.safety.setState({
+      capabilities: {
+        ...f.safety.getState().capabilities!,
+        hostReview: { version: 1, maxInputs: 100 },
+        hostFutureRules: true,
+      },
+    });
+    const prepared = await f.reviewer.prepareHostRule(
+      "ithaca.invalid",
+      f.a.id,
+      [f.a.id, f.b.id],
+      false,
+      "exact",
+    );
+    expect(prepared?.occurrenceIds, "PREPARED_FOR_THE_NAMED_INPUTS").toEqual([f.a.id, f.b.id]);
+    await f.reviewer.commitHostRule();
+    expect(f.progress.at(-1)?.stage, "RULE_SAVED").toBe("committed");
+    await f.reviewer.commitHostRule();
+    expect(
+      f.requests.filter((u) => u.endsWith("/future/host/commit")),
+      "COMMITTED_ONCE",
+    ).toHaveLength(1);
+    const current = await f.host.history.read(f.host.principal, { sessionId: "ithaca" });
+    expect(
+      current.records
+        .filter((r) => r.kind === "safe_decision")
+        .map((r) => r.occurrenceId)
+        .sort(),
+      "ONLY_THE_NAMED_INPUTS_ARE_ACCEPTED",
+    ).toEqual([f.a.id, f.b.id].sort());
+    expect(current.projection.unresolvedCount, "C_STAYS_TO_REVIEW").toBe(1);
+  } finally {
+    await f.close();
+  }
+});
