@@ -686,6 +686,40 @@ const checks: Record<string, Check> = {
     body: { code: "unavailable", reason: "unavailable", retryable: false },
     verify: unavailableSafetyReview,
   },
+  "POST /api/sessions/:id/safety/reviews/future/host/prepare": {
+    path: "/api/sessions/fixture-session/safety/reviews/future/host/prepare",
+    init: json("POST", {
+      ...safetyHostReviewBody,
+      ruleOccurrenceId: "missing-occurrence",
+      future: { incomingContent: true, recipientWhileRestricted: false },
+    }),
+    status: 403,
+    body: { code: "unavailable", reason: "invalid_request", retryable: false },
+    verify: unavailableSafetyReview,
+  },
+  "POST /api/sessions/:id/safety/reviews/future/host/commit": {
+    path: "/api/sessions/fixture-session/safety/reviews/future/host/commit",
+    init: json("POST", {
+      version: 1,
+      requestId: "missing-request",
+      reviewId: "missing-review",
+      reviewedBytesHash: "a".repeat(64),
+    }),
+    status: 404,
+    body: { code: "unavailable", reason: "unavailable", retryable: false },
+    verify: unavailableSafetyReview,
+  },
+  "POST /api/sessions/:id/safety/reviews/future/host/status": {
+    path: "/api/sessions/fixture-session/safety/reviews/future/host/status",
+    init: json("POST", {
+      version: 1,
+      session: safetyHostReviewBody.session,
+      host: safetyHostReviewBody.host,
+    }),
+    status: 404,
+    body: { code: "unavailable", retryable: false },
+    verify: unavailableSafetyReview,
+  },
   "POST /api/sessions/:id/safety/reviews/host/prepare": {
     path: "/api/sessions/fixture-session/safety/reviews/host/prepare",
     init: json("POST", safetyHostReviewBody),

@@ -257,6 +257,12 @@ exemption or timestamp/argv inference follows. Owner scope explicitly includes
 future repositories in that current namespace; stable IDs plus approved-owner
 boundaries prevent name reuse/transfer from silently inheriting exact-repo trust.
 
+> **2026-12-12 — Superseded for one host's "Save rule".** "Then commits only
+> the selected finalized verdict" below: that operation commits one per-host
+> decision, or no verdict when nothing can be accepted:
+> [per-host-save-rule.md](per-host-save-rule.md). The rest of the passage still
+> binds.
+
 Rules apply only prospectively from publication revision; Settings CRUD clears
 no past occurrence. Combined rule-plus-verdict first publishes/proves the exact
 rule, then commits only the selected finalized verdict. Prepared, published,

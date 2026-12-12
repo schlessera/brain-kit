@@ -452,3 +452,51 @@ export const safetyFutureStatusSchema = z.strictObject({
   occurrenceId: id,
 });
 export type SafetyFutureStatus = z.infer<typeof safetyFutureStatusSchema>;
+
+/** "Save rule" for one host (#5985): the reviewed rule, then the per-host
+ * decision of #5979 over `occurrenceIds`, or the rule alone when that list is
+ * empty. The host derives the rule's selector from its own record of
+ * `ruleOccurrenceId`, never from a request field. */
+export const safetyHostFuturePrepareSchema = z.strictObject({
+  version: z.literal(1),
+  session: safetySessionKeySchema,
+  host: text(253),
+  ruleOccurrenceId: id,
+  occurrenceIds: z
+    .array(id)
+    .max(SAFETY_HOST_REVIEW_MAX_INPUTS)
+    .refine((ids) => new Set(ids).size === ids.length, { message: "An input is named twice" }),
+  expectedEvidenceRevision: revision,
+  verdict: z.literal("safe"),
+  future: safetyFuturePrepareSchema.shape.future,
+});
+const hostFutureTarget = {
+  version: z.literal(1),
+  requestId: id,
+  session: safetySessionKeySchema,
+  host: text(253),
+  occurrenceIds: z.array(id).max(SAFETY_HOST_REVIEW_MAX_INPUTS),
+};
+export const safetyHostFuturePreparedSchema = z.strictObject({
+  ...hostFutureTarget,
+  review: safetyFuturePreparedSchema.shape.review,
+  rule: futureRuleReceipt,
+  currentProjection: safetyProjectionSchema.nullable(),
+});
+/** `rule_saved`: the rule's publication is proved and nothing was named to accept. */
+export const safetyHostFutureResultSchema = z.strictObject({
+  ...hostFutureTarget,
+  stage: z.enum(["prepared", "verdict_committed", "rule_saved", "partial", "unknown", "refused"]),
+  rule: futureRuleReceipt,
+  verdict: safetyHostReviewReceiptSchema.nullable(),
+  currentProjection: safetyProjectionSchema,
+});
+export const safetyHostFutureStatusSchema = z.strictObject({
+  version: z.literal(1),
+  session: safetySessionKeySchema,
+  host: text(253),
+});
+export type SafetyHostFuturePrepare = z.infer<typeof safetyHostFuturePrepareSchema>;
+export type SafetyHostFuturePrepared = z.infer<typeof safetyHostFuturePreparedSchema>;
+export type SafetyHostFutureResult = z.infer<typeof safetyHostFutureResultSchema>;
+export type SafetyHostFutureStatus = z.infer<typeof safetyHostFutureStatusSchema>;

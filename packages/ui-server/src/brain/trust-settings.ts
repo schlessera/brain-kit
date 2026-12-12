@@ -124,10 +124,18 @@ interface Payload {
   /** Review words for a host-on-any-port rule being created, edited or removed. */
   coverage?: string;
   githubIdentity?: TrustGitHubIdentity;
-  safetyReview?: {
-    body: import("@schlessera/brain-ui-sdk/protocol").SafetyReviewBody;
-    requestId: string;
-  };
+  safetyReview?:
+    | {
+        body: import("@schlessera/brain-ui-sdk/protocol").SafetyReviewBody;
+        requestId: string;
+      }
+    | {
+        /** One host's "Save rule" (#5985): its per-host request, or none when it
+         * names nothing to accept; the rule's selector came from `ruleOccurrenceId`. */
+        body: import("@schlessera/brain-ui-sdk/protocol").SafetyHostReviewBody;
+        ruleOccurrenceId: string;
+        requestId: string | null;
+      };
 }
 interface Row {
   principal_id: string;
@@ -687,6 +695,8 @@ export function createTrustSettings(options: {
       principal: string,
       session: import("@schlessera/brain-ui-sdk/protocol").SafetySessionKey,
       occurrenceId: string,
+      /** A per-host "Save rule" (#5985) is found by its host instead. */
+      by: "occurrenceId" | "host" = "occurrenceId",
     ) {
       authority(principal);
       return options.lock.withLock(BRAIN_LOCK_KEY, async () => {
@@ -696,24 +706,33 @@ export function createTrustSettings(options: {
             .query(`SELECT o.request_id FROM trust_settings_operations o
           LEFT JOIN safety_decisions d ON d.request_id=json_extract(o.payload,'$.safetyReview.requestId')
           WHERE o.brain_id=? AND o.principal_id=? AND o.retain_until>=?
-          AND json_extract(o.payload,'$.safetyReview.body.occurrenceId')=?
+          AND json_extract(o.payload,?)=?
           AND json_extract(o.payload,'$.safetyReview.body.session.sessionId')=?
           AND json_extract(o.payload,'$.safetyReview.body.session.historyOwnerId')=?
           AND json_extract(o.payload,'$.safetyReview.body.session.historyGeneration')=?
-          ORDER BY (d.id IS NOT NULL) DESC,
+          ORDER BY ${
+            by === "host"
+              ? // One host may have several "Save rule" operations over different
+                // inputs (#5985): the newest one that attempted publication owns
+                // the host's recovery state, so an older committed one never hides
+                // a newer partial or unknown one. Unpublished preparations come last.
+                `CASE WHEN o.proof IS NOT NULL OR o.stage='writing' OR json_extract(o.receipt,'$.publication')='unknown' THEN 0 ELSE 1 END,o.rowid DESC`
+              : `(d.id IS NOT NULL) DESC,
             EXISTS(SELECT 1 FROM json_each(?) present_rule WHERE present_rule.value=json_extract(o.receipt,'$.ruleId')) DESC,
             CASE WHEN o.proof IS NOT NULL THEN 0 WHEN o.stage='writing' OR json_extract(o.receipt,'$.publication')='unknown' THEN 1 ELSE 2 END,
             length(coalesce(json_extract(o.proof,'$.publishedTrustRevision'),'')) DESC,
-            coalesce(json_extract(o.proof,'$.publishedTrustRevision'),'') DESC,o.rowid DESC LIMIT 1`)
+            coalesce(json_extract(o.proof,'$.publishedTrustRevision'),'') DESC,o.rowid DESC`
+          } LIMIT 1`)
             .get(
               brain,
               principal,
               now(),
+              `$.safetyReview.body.${by}`,
               occurrenceId,
               session.sessionId,
               session.historyOwnerId,
               session.historyGeneration,
-              JSON.stringify(present),
+              ...(by === "host" ? [] : [JSON.stringify(present)]),
             ) as { request_id: string } | null;
         if (!select()) return null;
         const p = await refresh();

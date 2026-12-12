@@ -15,6 +15,12 @@
  * received the full tool output server-side — this only bounds what the
  * browser renders.
  *
+ * A history tool call whose output a pass cuts says so (#4652): the shadow
+ * copy carries `outputCut: true`. An output that parsed as JSON before the
+ * cut is withheld rather than cut, because a typed renderer parses it and a
+ * JSON text cut mid-way parses as nothing; the renderer shows its cut state
+ * instead of raw truncated JSON. A plain-text output keeps its elided head.
+ *
  * Ported from oh-my-pi's collab replication-shrink.
  */
 
@@ -29,6 +35,12 @@ export const HISTORY_CHUNK_BYTES = 400_000;
 interface ShrinkPass {
   stringCap: number;
   arrayLimit: number;
+}
+
+/** One pass as the walk applies it, with the typed-output test shared across passes. */
+interface WalkPass extends ShrinkPass {
+  /** Whether a tool call's recorded output is a JSON text, decided once per call. */
+  isTyped: (call: object, output: string) => boolean;
 }
 
 /**
@@ -70,17 +82,48 @@ const IDENTITY_FIELDS = new Set([
   "backendId",
 ]);
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/**
+ * Whether a tool output is a JSON text: the only thing a typed renderer
+ * parses (#4652). The host knows no renderer, so it asks the output itself,
+ * as recorded and before any cut. Any JSON value counts, so no JSON text ever
+ * reaches the browser cut mid-way.
+ */
+function parsesAsJson(output: string): boolean {
+  try {
+    JSON.parse(output);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Mark each retained history tool call whose output this pass cut (#4652):
+ * `outputCut: true`, and a typed output withheld instead of sent cut. The
+ * walk has already cut every output longer than the pass's `stringCap`, so
+ * the same comparison names those calls. Only the shadow copy changes.
+ */
+function markCutOutputs(source: readonly unknown[], shrunk: unknown[], pass: WalkPass): void {
+  for (let i = 0; i < shrunk.length; i++) {
+    const from = source[i];
+    const to = shrunk[i];
+    if (!isRecord(from) || !isRecord(to)) continue;
+    if (typeof from.output !== "string" || from.output.length <= pass.stringCap) continue;
+    to.outputCut = true;
+    if (pass.isTyped(from, from.output)) delete to.output;
+  }
+}
+
 /**
  * Recursively walk `value`, head-truncating any string longer than
  * `stringCap` and head-clipping any array longer than `arrayLimit`. Returns a
  * freshly built deep clone; short strings/numbers/booleans pass through.
  */
-function shrinkWalk(
-  value: unknown,
-  stringCap: number,
-  arrayLimit: number,
-  opaque = false,
-): unknown {
+function shrinkWalk(value: unknown, pass: WalkPass, opaque = false): unknown {
+  const { stringCap, arrayLimit } = pass;
   if (typeof value === "string") {
     if (value.length <= stringCap) return value;
     let headLen = Math.max(0, stringCap - STRING_ELISION_RESERVE);
@@ -92,7 +135,7 @@ function shrinkWalk(
   if (Array.isArray(value)) {
     const keep = Math.min(value.length, arrayLimit);
     const out: unknown[] = new Array(keep);
-    for (let i = 0; i < keep; i++) out[i] = shrinkWalk(value[i], stringCap, arrayLimit, opaque);
+    for (let i = 0; i < keep; i++) out[i] = shrinkWalk(value[i], pass, opaque);
     return out;
   }
   if (value && typeof value === "object") {
@@ -105,7 +148,7 @@ function shrinkWalk(
       out[k] =
         !opaque && IDENTITY_FIELDS.has(k) && typeof src[k] === "string"
           ? src[k]
-          : shrinkWalk(src[k], stringCap, arrayLimit, opaque || k === "input");
+          : shrinkWalk(src[k], pass, opaque || k === "input");
     }
     // History parts refer to toolCalls by array index. Head clipping preserves
     // retained indices, but references to removed tools must go with them.
@@ -115,6 +158,7 @@ function shrinkWalk(
       Array.isArray(out.toolCalls)
     ) {
       const toolCount = out.toolCalls.length;
+      if (Array.isArray(src.toolCalls)) markCutOutputs(src.toolCalls, out.toolCalls, pass);
       if (Array.isArray(out.parts)) {
         out.parts = out.parts.filter(
           (part) =>
@@ -143,13 +187,22 @@ function shrinkWalk(
  * {@link MAX_WS_MESSAGE_BYTES}; otherwise return a deep-cloned shadow shrunk
  * along both string and array axes until it fits. The wire shape is preserved:
  * only string leaves and array tails change — discriminator fields, ids, and
- * other small metadata pass through untouched.
+ * other small metadata pass through untouched — except that a history tool
+ * call whose output was cut gains `outputCut: true` and, when that output is
+ * a JSON text, loses `output` (#4652). `value` itself is never written.
  */
 export function shrinkForReplication<T>(value: T, maxBytes = MAX_WS_MESSAGE_BYTES): T {
   if (jsonBytes(value) <= maxBytes) return value;
+  // Parse each cut output once for the whole shrink, not once per pass.
+  const typed = new WeakMap<object, boolean>();
+  const isTyped = (call: object, output: string) => {
+    let known = typed.get(call);
+    if (known === undefined) typed.set(call, (known = parsesAsJson(output)));
+    return known;
+  };
   let shrunk: unknown = value;
   for (const pass of SHRINK_PASSES) {
-    shrunk = shrinkWalk(value, pass.stringCap, pass.arrayLimit);
+    shrunk = shrinkWalk(value, { ...pass, isTyped });
     if (jsonBytes(shrunk) <= maxBytes) return shrunk as T;
   }
   return shrunk as T;

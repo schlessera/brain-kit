@@ -794,6 +794,7 @@ function DeliveredExchange({
       requestId={ex.requestId}
       form={ex.form}
       answers={ex.formAnswers}
+      answerWithheld={ex.answerWithheld}
       cancelled={ex.cancelled}
       lapsedNote={lapsedNote}
       endedPrompt={endedPrompt}
@@ -809,6 +810,7 @@ function DeliveredExchange({
       rank={ex.rank}
       order={ex.order}
       unchanged={ex.unchanged}
+      answerWithheld={ex.answerWithheld}
       cancelled={ex.cancelled}
       lapsedNote={lapsedNote}
       endedPrompt={endedPrompt}
@@ -823,6 +825,7 @@ function DeliveredExchange({
       requestId={ex.requestId}
       list={ex.list}
       answered={ex.answers}
+      answerWithheld={ex.answerWithheld}
       notes={ex.notes}
       cancelled={ex.cancelled}
       lapsedNote={lapsedNote}
@@ -838,6 +841,7 @@ function DeliveredExchange({
       requestId={ex.requestId}
       questions={ex.questions}
       answered={ex.answers}
+      answerWithheld={ex.answerWithheld}
       cancelled={ex.cancelled}
       lapsedNote={lapsedNote}
       endedPrompt={endedPrompt}

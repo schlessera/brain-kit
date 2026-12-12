@@ -7,7 +7,9 @@ import {
 } from "./google-read-approval.js";
 import { ToolSafetyIndicator } from "./safety-indicator.js";
 import { useBrainUiRoot } from "../../root-context.js";
-import { TextButton } from "@schlessera/brain-ui-kit";
+import { TextButton, ToolResultCut } from "@schlessera/brain-ui-kit";
+import { GITHUB_TOOL_NAMES, GMAIL_TOOL_NAMES } from "@schlessera/brain-ui-sdk/tool-contracts";
+import { apifyToolName } from "./renderers/apify-tools.js";
 import { memo, useMemo, useState, useEffect, useRef, type CSSProperties } from "react";
 import { Check, X, Layers, ChevronDown, ChevronRight, FileText } from "../icons.js";
 import { awaitsDecision, useChatStore, type ToolCall } from "../../stores/chat-store.js";
@@ -315,6 +317,21 @@ function googleRow(toolCall: ToolCall): boolean {
   return toolCall.approvalKind === "google" || bare.startsWith("brain_google_");
 }
 
+const GITHUB_TOOLS = new Set<string>(Object.values(GITHUB_TOOL_NAMES));
+const GMAIL_TOOLS = new Set<string>(Object.values(GMAIL_TOOL_NAMES));
+
+/**
+ * Where a cut result came from, as the reader knows it (#4652), for the row's
+ * `ToolResultCut`: the service a tool pack draws, read from the call's bare
+ * name under any backend's spelling. Any other tool's note says "This result".
+ */
+function cutSource(name: string): string | undefined {
+  const bare = name.startsWith("mcp__") ? name.split("__").at(-1)! : name;
+  if (GITHUB_TOOLS.has(bare)) return "GitHub";
+  if (GMAIL_TOOLS.has(bare)) return "Gmail";
+  return apifyToolName(name) ? "Apify" : undefined;
+}
+
 function resolveQuietly(
   renderers: ToolRendererRegistry,
   toolCall: ToolCall,
@@ -588,6 +605,16 @@ function ToolCallEntryView({
                     )}
                   </EnclosingCopyControl>
                 </div>
+              )}
+
+              {/* A result the replayed history cut (#4652), said once by the row for every
+                  renderer: below the start it kept, or in place of a result it withheld whole,
+                  which no renderer draws and nothing here can copy. */}
+              {toolCall.outputCut && (
+                <ToolResultCut
+                  source={cutSource(toolCall.name)}
+                  kept={toolCall.output && Output ? "start" : "none"}
+                />
               )}
             </div>
           </motion.div>

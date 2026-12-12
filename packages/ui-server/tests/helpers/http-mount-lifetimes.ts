@@ -483,6 +483,21 @@ export const mountLifetimes: Record<string, { shared: boolean; effects: string }
     effects:
       "Individual verdicts and replay use durable request/decision state; fresh history, writer and authority.",
   },
+  "POST /api/sessions/:id/safety/reviews/future/host/prepare": {
+    shared: false,
+    effects:
+      "Per-host combined owner review reads durable policy, request and decision state; fresh authority, history and publisher lifetime.",
+  },
+  "POST /api/sessions/:id/safety/reviews/future/host/commit": {
+    shared: false,
+    effects:
+      "Per-host combined owner review reads durable policy, request and decision state; fresh authority, history and publisher lifetime.",
+  },
+  "POST /api/sessions/:id/safety/reviews/future/host/status": {
+    shared: false,
+    effects:
+      "Per-host combined owner review reads durable policy, request and decision state; fresh authority, history and publisher lifetime.",
+  },
   "POST /api/sessions/:id/safety/reviews/host/prepare": {
     shared: false,
     effects:

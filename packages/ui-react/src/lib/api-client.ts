@@ -15,10 +15,14 @@ import { apiBase } from "./backend.js";
 import { readSyncResult } from "./sync-stream.js";
 import { classifySessionRecoveryResponse } from "@schlessera/brain-ui-sdk/schemas";
 import {
+  safetyHostFuturePreparedSchema,
+  safetyHostFutureResultSchema,
   safetyHostReviewResponseSchema,
   safetyReviewResponseSchema,
 } from "@schlessera/brain-ui-sdk/schemas";
 import type {
+  SafetyHostFuturePrepare,
+  SafetyHostFutureStatus,
   SafetyHostReviewBody,
   SafetyHostReviewOffer,
   SafetyReviewBody,
@@ -515,7 +519,56 @@ export function createBrainApi(
     return parsed.data;
   }
 
+  /** "Save rule" for one host (#5985), sent only to a host that advertised
+   * `sessionSafetyHostFutureRules`. */
+  function hostFuture(offered: boolean, path: string, body: unknown, signal: AbortSignal) {
+    if (!offered) throw new ApiRequestError("Per-host rule review unavailable", 0);
+    return fetchJson(path, { method: "POST", body: JSON.stringify(body), signal });
+  }
+
   return {
+    safetyHostFuturePrepare: async (
+      offered: boolean,
+      body: SafetyHostFuturePrepare,
+      signal: AbortSignal,
+    ) =>
+      safetyHostFuturePreparedSchema.parse(
+        await hostFuture(
+          offered,
+          `/sessions/${encodeURIComponent(body.session.sessionId)}/safety/reviews/future/host/prepare`,
+          body,
+          signal,
+        ),
+      ),
+    safetyHostFutureCommit: async (
+      offered: boolean,
+      sessionId: string,
+      body: SafetyFutureCommit,
+      signal: AbortSignal,
+    ) =>
+      safetyHostFutureResultSchema.parse(
+        await hostFuture(
+          offered,
+          `/sessions/${encodeURIComponent(sessionId)}/safety/reviews/future/host/commit`,
+          body,
+          signal,
+        ),
+      ),
+    safetyHostFutureStatus: async (
+      offered: boolean,
+      body: SafetyHostFutureStatus,
+      signal: AbortSignal,
+    ) =>
+      safetyHostFutureResultSchema
+        .nullable()
+        .parse(
+          await hostFuture(
+            offered,
+            `/sessions/${encodeURIComponent(body.session.sessionId)}/safety/reviews/future/host/status`,
+            body,
+            signal,
+          ),
+        ),
     safetyHostPrepare: (
       offer: SafetyHostReviewOffer | null | undefined,
       body: SafetyHostReviewBody,

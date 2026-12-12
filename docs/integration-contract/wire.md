@@ -459,6 +459,39 @@ invalidates a known older allowance/dismissal until a fresh observation arrives;
 it is metadata, not a boolean capability or a new grant. Older clients ignore
 both optional additions. The protocol revision remains 5.
 
+<a id="cut-tool-outputs-in-replayed-history-additive-4652"></a>
+
+### Cut tool outputs in replayed history (additive, #4652)
+
+```
+SessionHistoryMessage.toolCalls[].outputCut?: true
+```
+
+`session_history` bounds each replayed message to 400,000 UTF-8 bytes by
+cutting its long strings, one tighter pass at a time, until it fits
+(`shrinkForReplication`, `packages/ui-server/src/ws/shrink.ts`). A tool call
+whose `output` a pass cut says so with `outputCut: true`:
+
+- **Plain text** keeps its head, ending `…[N chars elided]`, beside the marker.
+- **A JSON output** is withheld: the call carries the marker and no `output`.
+  The host knows no renderer, so it asks the output itself, as recorded and
+  before the cut: an output that parsed as JSON is a typed result. A JSON text
+  cut mid-way parses as nothing, so a typed renderer (the GitHub and Gmail
+  packs, any renderer that parses a payload) never receives one. The app's
+  timeline row, not the renderer, draws the kit's `ToolResultCut` for such a
+  call; `ToolCallView` does not carry the marker.
+- **An output no pass cut** is sent as recorded, with no marker. A history
+  within the bound is sent untouched.
+
+The marker describes the frame only. The provider-facing history is the
+backend's record and keeps its exact bytes: the agent received the whole
+output when the tool ran, and `GET /api/sessions/:id` still returns it uncut.
+A client that cannot read the marker (an older one, or a value other than
+`true`) drops the marker, never the history; an older client sees a withheld
+output as a call with no output. The bound, the `…[N tool calls elided]`
+notice for calls past the array limit, and live `tool_result` frames are
+unchanged. The protocol revision remains 5.
+
 <a id="durable-queue-and-actions-additive"></a>
 
 ### Durable Queue and Actions (additive)
@@ -4465,6 +4498,47 @@ handles never commit through each other's route. Nothing here enters provider
 history, and there is still no session-wide clear, no review spanning hosts and
 no verdict inherited by later input
 ([decision](../decisions/per-host-safety-review.md)).
+
+### Per-host "Save rule" (#5985)
+
+Additive. When `capabilities.sessionSafetyHostFutureRules` is true (sent only
+where `sessionSafetyFutureRules` and `server_hello.safetyHostReview` both hold
+for the principal), an owner may POST
+`/api/sessions/:id/safety/reviews/future/host/prepare` with
+`SafetyHostFuturePrepare`: `{ version: 1, session, host, ruleOccurrenceId,
+occurrenceIds, expectedEvidenceRevision, verdict: "safe", future:
+{ incomingContent: true, recipientWhileRestricted, scope? } }`. `future` is the
+single-input operation's: `scope: "host"` saves the host on any port and needs
+`sessionSafetyHostRules` (#5980); absent or `"exact"` saves the exact address. `occurrenceIds` holds 0
+to `maxInputs` distinct inputs to accept. The host derives the rule's selector
+from its own record of `ruleOccurrenceId`, which must be an input of that
+session and generation with host-verified provenance for `host` (it may be
+unresolved, open or undeliverable, and is not accepted by this); no request
+field names a selector. When inputs are named, every refusal of the per-host
+review applies unchanged. The response, `SafetyHostFuturePrepared`, binds the
+request ID, session, host, inputs, the proposed policy bytes/diff, review ID
+and reviewed-bytes hash, and the rule receipt.
+
+POST `/future/host/commit` with `{ version: 1, requestId, reviewId,
+reviewedBytesHash }`. The rule is published and its publication proved before
+anything is accepted; then the bound per-host decision commits over exactly the
+named inputs. With no input named, the rule is saved and no verdict is
+recorded. `SafetyHostFutureResult` carries `stage`: `verdict_committed`,
+`rule_saved` (proved, nothing named), `partial` (proved, decision not
+committed), `unknown`, `prepared` or `refused`, with the rule receipt, the
+per-host verdict receipt or null, and a separate live `currentProjection`. A
+refused or unknown publication accepts nothing; a proved publication resumes
+only its original per-host handle, and a bound per-host handle refuses
+`publication_unproven` on the per-host route until that proof exists. Retries
+return the stored outcome and never republish. Generic Settings commits and
+the single-input combined endpoints refuse a per-host binding
+(`request_conflict`), and the reverse.
+
+POST `/future/host/status` with `{ version: 1, session, host }` reads the
+retained operation for that host, selected as `/future/status` selects one, or
+JSON null. Lifetimes, capacity, authority, Origin/JSON and provider-history
+rules are those of the single-input operation
+([decision](../decisions/per-host-save-rule.md)).
 
 ### Google standing admission (additive, #4212)
 

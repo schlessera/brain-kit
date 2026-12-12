@@ -90,6 +90,7 @@ import { page, commands } from "vitest/browser";
 import * as agentOrbit from "../../stories/agents/AgentOrbit.stories.js";
 import * as agentRunCard from "../../stories/agents/AgentRunCard.stories.js";
 import * as turnErrorCard from "../../stories/conversation/TurnErrorCard.stories.js";
+import * as toolResultCut from "../../stories/conversation/ToolResultCut.stories.js";
 import * as inlineToast from "../../stories/conversation/InlineToast.stories.js";
 import * as graphView from "../../stories/agents/GraphView.stories.js";
 import * as laneChart from "../../stories/agents/LaneChart.stories.js";
@@ -975,6 +976,17 @@ const GOOGLE_NOTE: [story: unknown, name: string, width: 320 | 760 | 1280, heigh
   [gNote.NotWrittenNarrow, "google-note-not-written-phone", 320, 120],
   [gNote.WrittenOpenNarrow, "google-note-written-open-phone", 320, 1100],
 ];
+// A tool result the chat's history could not bring back whole (#4652): the
+// note where a GitHub issue or a Gmail message card would be, and under a
+// plain-text result's start, at both widths. These catch a note that lost its
+// hairline or glyph, or words that escaped the row at 320px; its name, words
+// and focus are the stories' own play functions.
+const TOOL_RESULT_CUT: [story: unknown, name: string, width: 320 | 760 | 1280, height: number][] = [
+  [toolResultCut.GitHubRead, "tool-result-cut-github", 760, 160],
+  [toolResultCut.GmailReadNarrow, "tool-result-cut-gmail-phone", 320, 260],
+  [toolResultCut.PlainTextStart, "tool-result-cut-start", 760, 260],
+  [toolResultCut.EveryState, "tool-result-cut-states-phone", 320, 760],
+];
 /** Like `inViewport`, with the outer window grown to fit, so a tall card is captured at 1:1 rather than scaled down. */
 async function inTallViewport(width: number, height: number, body: () => Promise<void>) {
   const frameBefore = { width: window.innerWidth, height: window.innerHeight };
@@ -997,6 +1009,7 @@ for (const light of [false, true]) {
     ...GOOGLE_TRAINING,
     ...GOOGLE_NOTE,
     ...GOOGLE_SETTINGS,
+    ...TOOL_RESULT_CUT,
   ]) {
     test(`${name}${light ? ", on paper" : ""}`, async () => {
       await inTallViewport(width, height, async () => {
