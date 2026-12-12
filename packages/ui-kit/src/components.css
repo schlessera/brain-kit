@@ -249,6 +249,9 @@
   /* The chat policy disc's recording pulse is a static ring (D59). One more
    * class than the pulse declared further down, which would otherwise win. */
   .bk-disc.bk-disc[data-ring="pending"] > .bk-disc-paint { animation: none; }
+  /* The policy band's recording glyph holds still. An element more than the
+   * pulse declared further down, which would otherwise win. */
+  span.bk-policy-band-glyph[data-pulse] { animation: none; }
 
   /* The voice surface (#3692): one static level line instead of moving bars,
    * a flat tint instead of the sweep, a solid cursor, a ring that follows
@@ -853,9 +856,7 @@ button.bk-policy-row-main,
   0%, 100% { opacity: 1; }
   50% { opacity: 0.4; }
 }
-@media (prefers-reduced-motion: reduce) {
-  .bk-policy-band-glyph[data-pulse] { animation: none; }
-}
+/* The media query's half is in the reduced-motion block above. */
 [data-motion="reduce"] .bk-policy-band-glyph[data-pulse] { animation: none; }
 
 .bk-policy-cell {
