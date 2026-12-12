@@ -111,6 +111,10 @@ export function createWsHandlers(host: WsHost, principal: Principal) {
       const { coordinator, catalog } = host;
 
       const livePersona = host.conversations?.livePersona(principal);
+      // Per-host review (#5979) only where this principal may review at all.
+      const hostReview = host.safetyHistory
+        ? host.ownerSafetyReviews?.hostReviewOffer(principal)
+        : null;
       // Handshake first (rev 2, additive): protocol revision + coarse
       // capabilities, so the client can gate behavior instead of sniffing.
       host.sendMessage(ws, {
@@ -123,6 +127,7 @@ export function createWsHandlers(host: WsHost, principal: Principal) {
                 host.ownerSafetyReviews?.capabilities(principal) ?? SAFETY_READ_CAPABILITIES,
             }
           : {}),
+        ...(hostReview ? { safetyHostReview: hostReview } : {}),
         capabilities: {
           ...(host.safetyHistory
             ? {

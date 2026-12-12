@@ -6,6 +6,7 @@ import {
   serverSafetyUpdateSchema,
   serverSafetyUnavailableSchema,
   safetyCapabilitiesSchema,
+  safetyHostReviewOfferSchema,
 } from "./safety.js";
 import { POLICY_CHANGE_REVIEW_SCHEMA } from "./tool-contracts/policy.js";
 import {
@@ -1852,6 +1853,8 @@ export const attachmentLimitsSchema = z.looseObject({
 
 export const serverHelloSchema = z.looseObject({
   safetyCapabilities: safetyCapabilitiesSchema.optional().catch(undefined),
+  // A malformed per-host review offer is dropped: the client reviews one input at a time.
+  safetyHostReview: safetyHostReviewOfferSchema.optional().catch(undefined),
   type: z.literal("server_hello"),
   conversationProfile: z
     .lazy(() => conversationProfileSchema)
