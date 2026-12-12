@@ -690,6 +690,9 @@ test("the status route shows the recorder to the owner only, and recovery requir
             recovered.push(actor);
             return { recovered: true } as never;
           },
+          // The host's owner rule (#5945), here naming the owner login; the real rule's
+          // answer in each auth mode is `host-owner-routes.test.ts`'s.
+          hostOwner: (principal) => principal.id === "owner-id",
         }) as never,
       );
   expect(
@@ -1252,6 +1255,8 @@ test("serving-phase automatic and owner safety recovery commit through writer wi
           isTurnActive: () => false,
           getSafetyRecording: f.writes.recordingStatus.bind(f.writes),
           recoverSafetyRecording: f.writes.recoverRecording.bind(f.writes),
+          // The caller is the host's owner (#5945): this test is about where recovery writes.
+          hostOwner: () => true,
         }) as never,
       );
     server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: app.fetch });

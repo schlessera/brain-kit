@@ -276,6 +276,7 @@ export "." (./src/index.ts)
   type GoogleTrainingRecipientView
   GoogleTrainingWarningCard
   type GoogleTrainingWarningCardProps
+  type GoogleUndoAnsweredRead
   GoogleUndoControl
   type GoogleUndoControlProps
   type GoogleUndoReason
@@ -2089,6 +2090,7 @@ signatures (every public export and the types it is made of)
         reason: GoogleUndoReason | null;
         refusal?: string | null;
         unverified?: boolean;
+        reads?: readonly GoogleUndoAnsweredRead[];
     }
   GoogleDisconnectAnswer (packages/ui-kit/src/google/google-settings.ts)
     export interface GoogleDisconnectAnswer {
@@ -2384,6 +2386,9 @@ signatures (every public export and the types it is made of)
         withheld?: {
             reason: string;
         };
+        declined?: {
+            reason: string;
+        };
     }
   GoogleReadAnsweredLine (packages/ui-kit/src/google/GoogleReadAnsweredLine.tsx)
     export function GoogleReadAnsweredLine(p: GoogleReadAnsweredLineProps): import("react").JSX.Element | null;
@@ -2563,6 +2568,14 @@ signatures (every public export and the types it is made of)
         answer?: GoogleTrainingAnswer;
         closed?: GoogleReadClosure;
         onAnswer?: (answer: GoogleTrainingAnswer) => void;
+    }
+  GoogleUndoAnsweredRead (packages/ui-kit/src/google/GoogleUndoControl.tsx)
+    export interface GoogleUndoAnsweredRead {
+        tool: "get_message" | "get_thread" | "get_draft" | "search_threads" | "list_labels";
+        target: string | null;
+        answer: "allowed_once" | "declined";
+        reason: string | null;
+        withheld?: boolean;
     }
   GoogleUndoControl (packages/ui-kit/src/google/GoogleUndoControl.tsx)
     export function GoogleUndoControl({ undo, operationWords, onUndo }: GoogleUndoControlProps): import("react").JSX.Element;
