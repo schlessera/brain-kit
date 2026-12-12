@@ -3232,11 +3232,12 @@ describe("the grant list's other answers from the host (#5384)", () => {
     ];
     const [HTTP, INJECTED_API] = TRANSPORTS as [Transport, Transport];
 
-    // Every shape of failure this client can meet, and the kind it is reported as. A rejection this client cannot
-    // place is never named more closely than unreachable.
+    // Every shape of failure this client can meet, and the kind it is reported as, or null for one that ends
+    // sign-in and so reports nothing (#5936). A rejection this client cannot place is never named more closely
+    // than unreachable.
     const SHAPES: {
       shape: string;
-      failure: Failure;
+      failure: Failure | null;
       open: (answer: () => unknown) => Opened;
       fail: () => unknown;
     }[] = [
@@ -3330,17 +3331,19 @@ describe("the grant list's other answers from the host (#5384)", () => {
           });
         },
       },
-      // A sign-out or an account change is a failure like any other: the list could not be checked, and its report
-      // claims no cause. A 401 is an error status; a cancelled read is one this client cannot place.
+      // A 401 ends sign-in: the root's request wrapper (`createRoot`, `root.ts`) expires it before the read
+      // settles, and a read whose sign-in ended while it was on its way writes nothing, neither a report nor a view
+      // of the earlier chat (#5936). A read cancelled while sign-in stays current is a failure like any other: the
+      // list could not be checked, and its report claims no cause, since this client cannot place a cancellation.
       {
         shape: "over HTTP, a 401",
-        failure: "refused",
+        failure: null,
         open: overHttp,
         fail: () => Response.json({ error: "Sign in again." }, { status: 401 }),
       },
       {
         shape: "through an api passed to the root, a 401",
-        failure: "refused",
+        failure: null,
         open: throughAnInjectedApi,
         fail: () => {
           throw new ApiRequestError("Sign in again.", 401);
@@ -3384,7 +3387,11 @@ describe("the grant list's other answers from the host (#5384)", () => {
       },
     ];
     for (const { shape, failure, open, fail } of SHAPES) {
-      test(`a read that fails ${shape}, after a live list, reports ${failure} once and leaves the list unconfirmed as before`, async () => {
+      const outcome =
+        failure === null
+          ? "ends sign-in, and writes nothing: no report, and the list stays as it was"
+          : `reports ${failure} once and leaves the list unconfirmed as before`;
+      test(`a read that fails ${shape}, after a live list, ${outcome}`, async () => {
         let failing = false;
         const { root, reads } = open(() => (failing ? fail() : live()));
         const reports = reportsOf(root);
@@ -3402,17 +3409,37 @@ describe("the grant list's other answers from the host (#5384)", () => {
           page.answered(record("a2", "t1", AT + 2, "Wool for the shroud", GRANT));
           await settle();
           expect(reads(), `ONE_FAILED_READ: ${shape}`).toBe(before + 1);
-          expect(reports.seen, `FAILED_READ_REPORTS_ITS_KIND_ONCE: ${shape}`).toEqual([
-            REPORT[failure],
-          ]);
-          expect(
-            root.stores.connection.getState().lastError,
-            `THE_REPORT_IS_THE_STORES_LAST_ERROR: ${shape}`,
-          ).toMatchObject(REPORT[failure]);
-          expect(
-            standing(page, root),
-            `FAILED_READ_STILL_LEAVES_THE_LIST_UNCONFIRMED: ${shape}`,
-          ).toEqual(unconfirmed(2));
+          if (failure === null) {
+            // No gate is drawn here, so nothing drops the account's payloads: the list the chat held before the
+            // read is the one it still holds.
+            expect(
+              root.authLock.state.getState().phase,
+              `A_READ_ANSWERED_401_ENDS_SIGN_IN: ${shape}`,
+            ).toBe("locked");
+            expect(reports.seen, `A_READ_WHOSE_SIGN_IN_ENDED_REPORTS_NOTHING: ${shape}`).toEqual(
+              [],
+            );
+            expect(
+              root.stores.connection.getState().lastError,
+              `A_READ_WHOSE_SIGN_IN_ENDED_LEAVES_NO_LAST_ERROR: ${shape}`,
+            ).toBeNull();
+            expect(
+              standing(page, root),
+              `A_READ_WHOSE_SIGN_IN_ENDED_LEAVES_THE_LIST_AS_IT_WAS: ${shape}`,
+            ).toEqual({ ...THREADS_LIVE, lines: [LINE_LIVE, LINE_LIVE] });
+          } else {
+            expect(reports.seen, `FAILED_READ_REPORTS_ITS_KIND_ONCE: ${shape}`).toEqual([
+              REPORT[failure],
+            ]);
+            expect(
+              root.stores.connection.getState().lastError,
+              `THE_REPORT_IS_THE_STORES_LAST_ERROR: ${shape}`,
+            ).toMatchObject(REPORT[failure]);
+            expect(
+              standing(page, root),
+              `FAILED_READ_STILL_LEAVES_THE_LIST_UNCONFIRMED: ${shape}`,
+            ).toEqual(unconfirmed(2));
+          }
           expect(fallback(page), `FAILED_READ_LEAVES_THE_CHAT_DRAWN: ${shape}`).toBeNull();
         } finally {
           reports.stop();
@@ -3809,6 +3836,14 @@ describe("the grant list's other answers from the host (#5384)", () => {
       lines: [LINE_ENDED],
       store: { verified: true, grants: [], ending: [], ended: ["grant-threads"] },
     };
+    /** The threads grant with its End still on its way: no End to press on the list or the line. */
+    const ENDING = {
+      list: true,
+      unconfirmed: false,
+      rows: [{ id: "grant-threads", state: "ending", end: ["disabled"] }],
+      lines: [{ by: "grant", end: ["disabled"], ended: false }],
+      store: { verified: true, grants: ["grant-threads"], ending: ["grant-threads"], ended: [] },
+    };
 
     type Control = "line" | "list";
     const CONTROLS: Control[] = ["line", "list"];
@@ -3941,14 +3976,16 @@ describe("the grant list's other answers from the host (#5384)", () => {
 
     // Every shape of failed End this client can meet, the kind it is reported as, and whether it leaves the End in
     // doubt. What a 2xx End decodes to is not checked (#5395's C3), so only a body that cannot be decoded is
-    // unreadable. A sign-out or an account change is a failure like any other: a 401 is an error status, and a
-    // cancelled End one this client cannot place. An End is in doubt when it may have reached the host, and the
-    // host may have ended the grant: its answer could not be read or never arrived (#5439), or its status is not a
-    // 4xx (#5454). A 5xx can come from a proxy that gave up waiting while the host ended the grant, and the client
-    // cannot tell it from the host's own. Only a 4xx says the End was turned away.
+    // unreadable. A 401 ends sign-in: the root's request wrapper (`createRoot`, `root.ts`) expires it before the
+    // End settles, and an End whose sign-in ended while it was on its way writes nothing, neither a report nor a
+    // view of the earlier chat, and stays on its way (#5936); its kind is null. An End cancelled while sign-in stays
+    // current is a failure like any other, one this client cannot place. An End is in doubt when it may have
+    // reached the host, and the host may have ended the grant: its answer could not be read or never arrived
+    // (#5439), or its status is not a 4xx (#5454). A 5xx can come from a proxy that gave up waiting while the host
+    // ended the grant, and the client cannot tell it from the host's own. Only a 4xx says the End was turned away.
     const END_SHAPES: {
       shape: string;
-      failure: Failure;
+      failure: Failure | null;
       inDoubt: boolean;
       open: Transport["open"];
       fail: () => unknown;
@@ -3984,7 +4021,7 @@ describe("the grant list's other answers from the host (#5384)", () => {
       },
       {
         shape: "over HTTP, a 401",
-        failure: "refused",
+        failure: null,
         inDoubt: false,
         open: overHttp,
         fail: () => Response.json({ error: "Sign in again." }, { status: 401 }),
@@ -4078,7 +4115,7 @@ describe("the grant list's other answers from the host (#5384)", () => {
       },
       {
         shape: "through an api passed to the root, a 401",
-        failure: "refused",
+        failure: null,
         inDoubt: false,
         open: throughAnInjectedApi,
         fail: () => {
@@ -4191,7 +4228,11 @@ describe("the grant list's other answers from the host (#5384)", () => {
     ];
     for (const { shape, failure, inDoubt, open, fail } of END_SHAPES) {
       for (const control of CONTROLS) {
-        test(`the ${control}'s End, failed ${shape}, reports ${failure} once, after the grant is back to live with its End ready`, async () => {
+        const outcome =
+          failure === null
+            ? "ends sign-in, and writes nothing: no report, and the End is still on its way"
+            : `reports ${failure} once, after the grant is back to live with its End ready`;
+        test(`the ${control}'s End, failed ${shape}, ${outcome}`, async () => {
           const { root, reads, ends } = open(live, fail);
           const reports = endReportsOf(root);
           let page: ReturnType<typeof openChat> | undefined;
@@ -4206,24 +4247,45 @@ describe("the grant list's other answers from the host (#5384)", () => {
             fireEvent.click(endOn(page, control));
             expect(ends(), `ONE_END_PER_PRESS: ${shape}, ${control}`).toBe(1);
             await settle();
-            expect(
-              reports.seen,
-              `A_FAILED_END_REPORTS_ITS_KIND_ONCE: ${shape}, ${control}`,
-            ).toEqual([END_REPORT[failure]]);
-            expect(
-              root.stores.connection.getState().lastError,
-              `THE_REPORT_IS_THE_STORES_LAST_ERROR: ${shape}, ${control}`,
-            ).toMatchObject(END_REPORT[failure]);
-            expect(
-              reports.endingAtEach,
-              `THE_REPORT_COMES_AFTER_THE_GRANT_IS_BACK_TO_LIVE: ${shape}, ${control}`,
-            ).toEqual([[]]);
-            expect(
-              standing(page, root),
-              `A_FAILED_END_STILL_LEAVES_THE_GRANT_LIVE_AND_ITS_END_READY: ${shape}, ${control}`,
-            ).toEqual(THREADS_LIVE);
+            if (failure === null) {
+              // No gate is drawn here, so nothing drops the account's payloads: the End the chat marked as on its
+              // way is still marked so.
+              expect(
+                root.authLock.state.getState().phase,
+                `AN_END_ANSWERED_401_ENDS_SIGN_IN: ${shape}, ${control}`,
+              ).toBe("locked");
+              expect(
+                reports.seen,
+                `AN_END_WHOSE_SIGN_IN_ENDED_REPORTS_NOTHING: ${shape}, ${control}`,
+              ).toEqual([]);
+              expect(
+                root.stores.connection.getState().lastError,
+                `AN_END_WHOSE_SIGN_IN_ENDED_LEAVES_NO_LAST_ERROR: ${shape}, ${control}`,
+              ).toBeNull();
+              expect(
+                standing(page, root),
+                `AN_END_WHOSE_SIGN_IN_ENDED_IS_STILL_ON_ITS_WAY: ${shape}, ${control}`,
+              ).toEqual(ENDING);
+            } else {
+              expect(
+                reports.seen,
+                `A_FAILED_END_REPORTS_ITS_KIND_ONCE: ${shape}, ${control}`,
+              ).toEqual([END_REPORT[failure]]);
+              expect(
+                root.stores.connection.getState().lastError,
+                `THE_REPORT_IS_THE_STORES_LAST_ERROR: ${shape}, ${control}`,
+              ).toMatchObject(END_REPORT[failure]);
+              expect(
+                reports.endingAtEach,
+                `THE_REPORT_COMES_AFTER_THE_GRANT_IS_BACK_TO_LIVE: ${shape}, ${control}`,
+              ).toEqual([[]]);
+              expect(
+                standing(page, root),
+                `A_FAILED_END_STILL_LEAVES_THE_GRANT_LIVE_AND_ITS_END_READY: ${shape}, ${control}`,
+              ).toEqual(THREADS_LIVE);
+            }
             // An End in doubt reads the list once, and here it lists the grant still held (#5439, #5454); an End
-            // turned away with a 4xx reads nothing.
+            // turned away with a 4xx, or whose sign-in ended, reads nothing.
             if (inDoubt)
               expect(reads(), `A_LOST_END_READS_THE_LIST_ONCE: ${shape}, ${control}`).toBe(
                 before + 1,
@@ -4500,7 +4562,11 @@ describe("the grant list's other answers from the host (#5384)", () => {
       // An unreadable or unreachable End, or one answered with a status that is not a 4xx, may have reached the
       // host, which may have ended the grant: only its answer was lost. An End turned away with a 4xx did not end it.
       const LOST: Failure[] = ["unreadable", "unreachable"];
-      const LOST_SHAPES = END_SHAPES.filter((s) => s.inDoubt);
+      // An End whose sign-in ended is never in doubt: it writes nothing, so it reads nothing either.
+      const LOST_SHAPES = END_SHAPES.filter(
+        (s): s is (typeof END_SHAPES)[number] & { failure: Failure } =>
+          s.inDoubt && s.failure !== null,
+      );
       const REFUSED_SHAPES = END_SHAPES.filter((s) => !s.inDoubt);
 
       /**
@@ -4613,9 +4679,13 @@ describe("the grant list's other answers from the host (#5384)", () => {
         }
       }
 
-      for (const { shape, open, fail } of REFUSED_SHAPES) {
+      for (const { shape, failure, open, fail } of REFUSED_SHAPES) {
         for (const control of CONTROLS) {
-          test(`the ${control}'s End, refused ${shape}, reads nothing, and the grant is live with its End ready at once`, async () => {
+          const outcome =
+            failure === null
+              ? "ends sign-in with the End still on its way and nothing reported"
+              : "the grant is live with its End ready at once";
+          test(`the ${control}'s End, refused ${shape}, reads nothing, and ${outcome}`, async () => {
             const rereads = heldReads();
             const { root, reads, ends } = open(rereads.read, fail);
             const reports = endReportsOf(root);
@@ -4631,13 +4701,24 @@ describe("the grant list's other answers from the host (#5384)", () => {
               expect(ends(), `ONE_END_PER_PRESS: ${label}`).toBe(1);
               await settle();
               expect(reads(), `A_REFUSED_END_READS_NOTHING: ${label}`).toBe(before);
-              expect(
-                standing(page, root),
-                `A_REFUSED_END_LEAVES_THE_GRANT_LIVE_WITH_ITS_END_READY: ${label}`,
-              ).toEqual(THREADS_LIVE);
-              expect(reports.seen, `A_REFUSED_END_REPORTS_ITS_KIND_ONCE: ${label}`).toEqual([
-                END_REPORT.refused,
-              ]);
+              if (failure === null) {
+                expect(
+                  root.authLock.state.getState().phase,
+                  `A_401_END_ENDS_SIGN_IN: ${label}`,
+                ).toBe("locked");
+                expect(standing(page, root), `A_401_END_IS_STILL_ON_ITS_WAY: ${label}`).toEqual(
+                  ENDING,
+                );
+                expect(reports.seen, `A_401_END_REPORTS_NOTHING: ${label}`).toEqual([]);
+              } else {
+                expect(
+                  standing(page, root),
+                  `A_REFUSED_END_LEAVES_THE_GRANT_LIVE_WITH_ITS_END_READY: ${label}`,
+                ).toEqual(THREADS_LIVE);
+                expect(reports.seen, `A_REFUSED_END_REPORTS_ITS_KIND_ONCE: ${label}`).toEqual([
+                  END_REPORT.refused,
+                ]);
+              }
             } finally {
               reports.stop();
               if (page) page.done();
@@ -4970,13 +5051,14 @@ describe("the grant list's other answers from the host (#5384)", () => {
       }
     });
 
-    test('an End answered after sign-in expired is refused with "Account context changed": the list is unconfirmed with no End, and then the gate draws the sign-in screen', async () => {
+    test('an End answered after sign-in expired is refused with "Account context changed": while the work is saved the End is still on its way, and then the gate draws the sign-in screen', async () => {
       const heldEnd = deferred<Response>();
       const { root, ends, gets } = shellRoot((init) =>
         init?.method === "POST" ? heldEnd.promise : Response.json({ grants: [threads()] }),
       );
       const save = heldSave(root);
       const page = await openShell(root);
+      const reports = reportsOf(root);
       try {
         await answeredLive(page);
         expect(
@@ -4993,15 +5075,25 @@ describe("the grant list's other answers from the host (#5384)", () => {
         });
         heldEnd.resolve(Response.json({ ended: true }));
         await settle();
-        // The host ended the grant, yet the grant is not drawn ended: the wrapper refused its answer.
+        // The host ended the grant, yet the grant is not drawn ended: the wrapper refused its answer. The End's
+        // sign-in ended while it was on its way (#5936), so it writes nothing, and it reads nothing either.
         expect(gets(), "SHELL_ACCOUNT_CHANGED_SENDS_NO_READ").toBe(before);
         expect(
           standing(page, root),
-          "SHELL_ACCOUNT_CHANGED_WHILE_SAVING_LEAVES_THE_LIST_UNCONFIRMED",
-        ).toEqual(UNCONFIRMED);
-        expect(shellShows(page).ends, "SHELL_ACCOUNT_CHANGED_WHILE_SAVING_DRAWS_NO_END").toEqual(
-          [],
-        );
+          "SHELL_ACCOUNT_CHANGED_WHILE_SAVING_THE_END_IS_STILL_ON_ITS_WAY",
+        ).toEqual({
+          list: true,
+          unconfirmed: false,
+          rows: [{ id: "grant-threads", state: "ending", end: ["disabled"] }],
+          lines: [{ by: "grant", end: ["disabled"], ended: false }],
+          store: {
+            verified: true,
+            grants: ["grant-threads"],
+            ending: ["grant-threads"],
+            ended: [],
+          },
+        });
+        expect(reports.seen, "SHELL_ACCOUNT_CHANGED_REPORTS_NOTHING").toEqual([]);
 
         save.resolve();
         await settle();
@@ -5013,6 +5105,110 @@ describe("the grant list's other answers from the host (#5384)", () => {
           NONE_HELD,
         );
       } finally {
+        reports.stop();
+        // A save still held is let go, so the lock's transition does not wait past the test.
+        save.resolve();
+        page.done();
+      }
+    });
+
+    /**
+     * What the root's stores hold once the lock dropped the account's payloads: every report the connection store
+     * took since `reports` began (the lock keeps that store, so a report outlives the sign-in), and every chat the
+     * chat store holds a grant view for.
+     */
+    const writtenAfterReset = (
+      root: ReturnType<typeof createBrainUiRoot>,
+      reports: ReturnType<typeof reportsOf>,
+    ) => ({
+      reports: reports.seen,
+      views: Object.keys(root.stores.chat.getState().googleReadGrants),
+    });
+    const NOTHING_WRITTEN = { reports: [], views: [] };
+
+    // The wrapper waits for the lock before a 401's promise rejects, so the End's failure arrives after the lock
+    // dropped the account's payloads. Its sign-in ended while it was on its way (#5936): it writes nothing.
+    test("an End answered 401 writes nothing once sign-in is reset: no report of its failure, and no view of the earlier chat (#5936)", async () => {
+      const { root, ends, gets } = shellRoot((init) =>
+        init?.method === "POST"
+          ? Response.json({ error: "Authentication required." }, { status: 401 })
+          : Response.json({ grants: [threads()] }),
+      );
+      const save = heldSave(root);
+      const page = await openShell(root);
+      const reports = reportsOf(root);
+      try {
+        await answeredLive(page);
+        expect(
+          standing(page, root),
+          "SHELL_401_RESET: the grant is listed live, its End ready",
+        ).toEqual(THREADS_LIVE);
+        const before = gets();
+        fireEvent.click(within(row(page, "grant-threads")!).getByRole("button", { name: END }));
+        await settle();
+        expect(ends(), "SHELL_401_RESET_END_SENT_ONCE").toEqual([{ id: "grant-threads" }]);
+        expect(root.authLock.state.getState().phase, "SHELL_401_RESET_EXPIRES_SIGN_IN").toBe(
+          "saving",
+        );
+
+        save.resolve();
+        await settle();
+        expect(root.authLock.state.getState().phase, "SHELL_401_RESET_LOCKS").toBe("locked");
+        expect(shellShows(page), "SHELL_401_RESET_SHOWS_THE_SIGN_IN_SCREEN").toEqual(SIGNED_OUT);
+        expect(writtenAfterReset(root, reports), "SHELL_401_RESET_END_WRITES_NOTHING").toEqual(
+          NOTHING_WRITTEN,
+        );
+        expect(gets(), "SHELL_401_RESET_READS_NOTHING_MORE").toBe(before);
+      } finally {
+        reports.stop();
+        // A save still held is let go, so the lock's transition does not wait past the test.
+        save.resolve();
+        page.done();
+      }
+    });
+
+    // The same for a read of the list (#5936): `createRoot`'s request wrapper refuses an answer that arrives under
+    // a newer sign-in, but a refusal, and a 401 the wrapper waited on the lock for, still reach the read's failure.
+    test("a read of the list answered 401 writes nothing once sign-in is reset: no report of its failure, and no view of the earlier chat (#5936)", async () => {
+      let refuse = false;
+      const { root, ends, gets } = shellRoot(() =>
+        refuse
+          ? Response.json({ error: "Authentication required." }, { status: 401 })
+          : Response.json({ grants: [threads()] }),
+      );
+      const save = heldSave(root);
+      const page = await openShell(root);
+      const reports = reportsOf(root);
+      try {
+        await answeredLive(page);
+        expect(
+          standing(page, root),
+          "SHELL_READ_401_RESET: the grant is listed live, its End ready",
+        ).toEqual(THREADS_LIVE);
+        const before = gets();
+        refuse = true;
+        // A new answered line reads the list again, and the host answers that read 401.
+        page.answered(record("a2", "t1", AT + 2, "The loom, unpicked", GRANT));
+        await settle();
+        expect(gets(), "SHELL_READ_401_RESET_READ_SENT_ONCE").toBe(before + 1);
+        expect(root.authLock.state.getState().phase, "SHELL_READ_401_RESET_EXPIRES_SIGN_IN").toBe(
+          "saving",
+        );
+
+        save.resolve();
+        await settle();
+        expect(root.authLock.state.getState().phase, "SHELL_READ_401_RESET_LOCKS").toBe("locked");
+        expect(shellShows(page), "SHELL_READ_401_RESET_SHOWS_THE_SIGN_IN_SCREEN").toEqual(
+          SIGNED_OUT,
+        );
+        expect(
+          writtenAfterReset(root, reports),
+          "SHELL_READ_401_RESET_READ_WRITES_NOTHING",
+        ).toEqual(NOTHING_WRITTEN);
+        expect(gets(), "SHELL_READ_401_RESET_READS_NOTHING_MORE").toBe(before + 1);
+        expect(ends(), "SHELL_READ_401_RESET_SENDS_NO_END").toEqual([]);
+      } finally {
+        reports.stop();
         // A save still held is let go, so the lock's transition does not wait past the test.
         save.resolve();
         page.done();
