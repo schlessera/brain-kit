@@ -1363,7 +1363,7 @@ export function publicationWorkflowProblems(text: string): string[] {
   if (!checkouts.length || checkouts.some((step) => step.with?.["persist-credentials"] !== false))
     fail("checkout credentials must not persist");
   const upload = steps.findIndex(
-    (step) => step.uses === pinned("actions/upload-pages-artifact@v4"),
+    (step) => step.uses === pinned("actions/upload-pages-artifact@v5"),
   );
   for (const command of [
     "bun website/scripts/check.ts",

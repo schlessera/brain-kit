@@ -224,7 +224,7 @@ describe("GitHub is the sole provider for every contribution", () => {
     const premature = Bun.YAML.parse(pages) as Workflow;
     const steps = premature.jobs.artifact!.steps;
     const upload = steps.findIndex(
-      (step) => step.uses === pinned("actions/upload-pages-artifact@v4"),
+      (step) => step.uses === pinned("actions/upload-pages-artifact@v5"),
     );
     expect(upload).toBeGreaterThan(0);
     steps.unshift(...steps.splice(upload, 1));
