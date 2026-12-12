@@ -176,6 +176,7 @@ signatures (every public export and the types it is made of)
         annotations?: Record<string, AskUserAnnotation>;
         notes?: Record<string, string>;
         cancelled?: boolean;
+        answerWithheld?: true;
         typed?: boolean;
         answeredAt?: number;
     }
@@ -948,6 +949,7 @@ signatures (every public export and the types it is made of)
         input: Record<string, unknown>;
         inputJson: string;
         output?: string;
+        outputCut?: true;
         isError?: boolean;
         hostStop?: HostStopCause;
         status: "streaming" | "pending_approval" | "approved" | "denied" | "complete";
