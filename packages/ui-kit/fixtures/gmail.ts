@@ -6,7 +6,7 @@
 // no clock; every hidden character is spelled as an escape.
 
 import type {
-  GmailContentMessage, GmailContentThread, GmailDate, GmailLabel, GmailStructuredMessage, GmailStructuredThread,
+  GmailAccountLabel, GmailContentMessage, GmailContentThread, GmailDate, GmailLabel, GmailStructuredMessage, GmailStructuredThread,
 } from "../src/index.js";
 import { OGYGIA_UTC_OFFSET } from "./time.js";
 
@@ -56,6 +56,9 @@ export const L = {
   withheld: { id: "Label_8", name: null },
   /** The longest name the payload carries: 2,250 characters (225 escaped to ten each), none of them a place to break. */
   longest: { id: "Label_9", name: unbroken("Ithaca", 2_250) },
+  draft: { id: "DRAFT", name: "DRAFT" },
+  /** A nested label: Gmail's slash, as the owner wrote it. */
+  house: { id: "Label_10", name: "Ithaca/House" },
 } satisfies Record<string, GmailLabel>;
 
 // ---------------------------------------------------------------- mailboxes
@@ -490,3 +493,160 @@ export const unbrokenMessage: GmailContentMessage = {
 
 /** Structured views of a thread and a message: dates, labels, counts. */
 export const structuredMessages: GmailStructuredMessage[] = loomMessages.map(({ untrusted: _untrusted, detail: _detail, ...structured }) => structured);
+
+// ------------------------------------------------------- drafts (#4653)
+// Odysseus's own drafts, saved and not sent: the From is always his account.
+
+/** A draft's id as `draft_id` carries it. */
+export const DRAFT_ID = "r-5526710094871203345";
+
+/** Short enough to stand unclamped at 320px: a draft's story has no control of its own. */
+const draftBody = "Tell them nothing about the raft. Seventeen days of open water, if the wind holds.";
+
+/** Odysseus to Telemachus, copied to Eumaeus, about what to tell the suitors; one attachment. */
+export const loomDraft: GmailContentMessage = {
+  messageId: "19a1d4a7f0000001",
+  date: mailDate("2026-07-11T18:02"),
+  labels: [L.draft, L.house],
+  sizeBucket: "under_10kb",
+  unread: false,
+  starred: false,
+  hasAttachment: true,
+  attachmentCount: 1,
+  untrusted: {
+    from: ODYSSEUS, to: TELEMACHUS, cc: EUMAEUS, subject: "Re: The loom, and what to tell the suitors", snippet: draftBody,
+    body: draftBody, bodyTruncated: false, bodyLength: draftBody.length,
+    attachments: [{ filename: "loom-notes.txt", mimeType: "text/plain", size: 2_048 }],
+  },
+};
+
+/** A draft addressed to nobody yet. */
+export const unaddressedDraft: GmailContentMessage = {
+  ...loomDraft,
+  messageId: "19a1d4a7f0000002",
+  labels: [L.draft],
+  hasAttachment: false,
+  attachmentCount: 0,
+  untrusted: { ...loomDraft.untrusted, to: null, cc: null, subject: "For the steward, when there is one", snippet: "Count the wine jars twice.", body: "Count the wine jars twice. Mark the ones the suitors opened.", bodyLength: null, attachments: [] },
+};
+
+/** A draft whose body the payload cut: the swineherd's tally, quoted back to him. */
+export const cutDraft: GmailContentMessage = {
+  ...loomDraft,
+  messageId: "19a1d4a7f0000003",
+  labels: [L.draft, L.estate],
+  sizeBucket: "under_100kb",
+  hasAttachment: false,
+  attachmentCount: 0,
+  untrusted: {
+    ...loomDraft.untrusted, to: EUMAEUS, cc: null, subject: "Re: The count of the herds, every day since you sailed", snippet: HERD_LINE,
+    body: herdsBody, bodyTruncated: true, bodyLength: 49_152, attachments: [],
+  },
+};
+
+/** A draft reply with Telemachus's message quoted under it. */
+export const quotedDraft: GmailContentMessage = {
+  ...loomDraft,
+  messageId: "19a1d4a7f0000004",
+  labels: [L.draft, L.family],
+  hasAttachment: false,
+  attachmentCount: 0,
+  untrusted: {
+    ...loomDraft.untrusted, to: TELEMACHUS, cc: null, subject: "Re: Leaving for Sparta", snippet: "Go to Sparta. Ask Menelaus, and believe half of it.",
+    body: `Go to Sparta. Ask Menelaus, and believe half of it.\n\n${loomQuote("Wed, 8 Jul 2026 at 07:15", "Telemachus <telemachus@example.com>", ["Nestor sent me on with a chariot and his son, Peisistratus.", "", "I will write from Sparta."])}`,
+    bodyLength: null, attachments: [],
+  },
+};
+
+/** A draft with a long subject and many recipients, one of them with a long name and address. */
+export const longDraft: GmailContentMessage = {
+  ...loomDraft,
+  messageId: "19a1d4a7f0000005",
+  untrusted: {
+    ...loomDraft.untrusted,
+    to: `${TELEMACHUS}, ${EUMAEUS}, ${EURYCLEIA}, ${LAERTES_LONG}`,
+    cc: `${PENELOPE}, "Mentor, son of Alcimus, keeper of the house while its master is away" <mentor.son-of-alcimus@example.com>`,
+    subject: "Re: The loom, the herds, the orchard, the storerooms, the bow that no suitor can string, and everything else that must stay exactly as it is until the ship comes in",
+  },
+};
+
+/** The structured view of a draft: dates, labels and counts. */
+export const structuredDraft: GmailStructuredMessage = (({ untrusted: _untrusted, detail: _detail, ...structured }) => structured)(loomDraft);
+
+// ------------------------------------------- an account's labels (#4653)
+
+/** A label as `list_labels` answered, with its counts in the payload's order: messages, then threads. */
+const label = (id: string, name: string | null, type: "system" | "user", messages: [number | null, number | null], threads: [number | null, number | null]): GmailAccountLabel => ({
+  id, name, type, messagesTotal: messages[0], messagesUnread: messages[1], threadsTotal: threads[0], threadsUnread: threads[1],
+});
+
+/** Odysseus's system labels, in the order `list_labels` happened to answer: not Gmail's sidebar order. */
+export const systemAccountLabels: GmailAccountLabel[] = [
+  label("CATEGORY_UPDATES", "CATEGORY_UPDATES", "system", [96, 4], [80, 4]),
+  label("SENT", "SENT", "system", [212, 0], [180, 0]),
+  label("INBOX", "INBOX", "system", [512, 18], [340, 12]),
+  label("UNREAD", "UNREAD", "system", [61, 61], [44, 44]),
+  label("STARRED", "STARRED", "system", [31, 0], [27, 0]),
+  label("YELLOW_STAR", "YELLOW_STAR", "system", [null, null], [null, null]),
+  label("DRAFT", "DRAFT", "system", [5, 0], [5, 0]),
+  label("IMPORTANT", "IMPORTANT", "system", [148, 6], [120, 5]),
+  label("TRASH", "TRASH", "system", [23, 0], [19, 0]),
+  label("SPAM", "SPAM", "system", [7, 7], [7, 7]),
+  label("CATEGORY_PERSONAL", "CATEGORY_PERSONAL", "system", [301, 9], [220, 8]),
+];
+
+/** Eight of the owner's labels, in the payload's order: one nested, one long enough to wrap. */
+export const userAccountLabels: GmailAccountLabel[] = [
+  label("Label_4", "Suitors — deal with after the festival of Apollo, not before", "user", [402, 0], [120, 0]),
+  label("Label_10", "Ithaca/House", "user", [77, 3], [58, 3]),
+  label("Label_3", "Voyage", "user", [64, 0], [41, 0]),
+  label("Label_1", "Family", "user", [150, 2], [96, 2]),
+  label("Label_5", "Raft", "user", [12, 0], [9, 0]),
+  label("Label_6", "Estate · herds and orchards", "user", [233, 0], [140, 0]),
+  label("Label_2", "Ithaca", "user", [88, 1], [70, 1]),
+  label("Label_11", "Calypso", "user", [19, 0], [11, 0]),
+];
+
+/** System labels and eight of the owner's. */
+export const accountLabels: GmailAccountLabel[] = [...systemAccountLabels, ...userAccountLabels];
+
+/** Only UNREAD and STARRED, which the chip row says as flags: here they are two labels. */
+export const unreadStarredLabels: GmailAccountLabel[] = [
+  label("UNREAD", "UNREAD", "system", [61, 61], [44, 44]),
+  label("STARRED", "STARRED", "system", [31, 0], [27, 0]),
+];
+
+const VOYAGE_NAMES = [
+  "Aeaea", "Aeolia", "Antinous", "Arete", "Argos", "Athena", "Calypso", "Charybdis", "Cicones", "Circe", "Ctesippus", "Demodocus",
+  "Elpenor", "Eumaeus", "Euryalus", "Eurycleia", "Eurylochus", "Eurymachus", "Helen", "Helios", "Ismarus", "Ithaca", "Laertes", "Laestrygonians",
+  "Leucothea", "Lotus-eaters", "Medon", "Melanthius", "Melantho", "Menelaus", "Mentor", "Nausicaa", "Nestor", "Ogygia", "Penelope", "Phaeacia",
+  "Pharos", "Phemius", "Polyphemus", "Poseidon", "Pylos", "Scheria", "Scylla", "Sirens", "Sparta", "Teiresias", "Telemachus", "Thrinacia",
+];
+
+/** Forty-eight of the owner's labels, one a person or a place of the voyage each, in the payload's (reverse) order. */
+export const manyUserAccountLabels: GmailAccountLabel[] = VOYAGE_NAMES.map((name, i) =>
+  label(`Label_${100 + i}`, `Voyage/${name}`, "user", [i + 3, i % 5 === 0 ? 1 : 0], [i + 2, i % 5 === 0 ? 1 : 0]),
+).reverse();
+
+/** Long and nested names: a deep path, a long sentence, the longest name the payload carries and one the host escaped. */
+export const longAccountLabels: GmailAccountLabel[] = [
+  label("Label_20", "Ithaca/House/Storerooms/Wine, grain and the oil Eurycleia keeps back", "user", [14, 0], [9, 0]),
+  label("Label_4", "Suitors — deal with after the festival of Apollo, not before", "user", [402, 0], [120, 0]),
+  label(L.longest.id, L.longest.name, "user", [3, 0], [2, 0]),
+  label(L.escaped.id, L.escaped.name, "user", [8, 1], [6, 1]),
+];
+
+/** A label whose name the host withheld, between two named ones. */
+export const withheldAccountLabels: GmailAccountLabel[] = [
+  label("Label_8812", null, "user", [9, 0], [9, 0]),
+  label("Label_1", "Family", "user", [150, 2], [96, 2]),
+  label("Label_3", "Voyage", "user", [64, 0], [41, 0]),
+];
+
+/** Labels whose counts the payload did not give. */
+export const uncountedAccountLabels: GmailAccountLabel[] = [
+  label("INBOX", "INBOX", "system", [null, null], [null, null]),
+  label("UNREAD", "UNREAD", "system", [null, null], [null, null]),
+  label("Label_1", "Family", "user", [null, null], [null, null]),
+  label("Label_3", "Voyage", "user", [null, null], [null, null]),
+];

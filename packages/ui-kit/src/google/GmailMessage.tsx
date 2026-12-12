@@ -60,6 +60,32 @@ import {
  *   is unchanged: GitHub's keeps its own behaviour.
  * - **Links** in the body keep the full-address interstitial. It names no
  *   author: a From header is a claim anyone can write.
+ *
+ * **A draft** (`draft`, #4653; design brief of 2026-12-04, rulings Q1 and
+ * Q3–Q5 of 2026-12-06) is the owner's own unsent message, so it never reads
+ * as one received:
+ *
+ * - A neutral "Draft" chip leads the label row, and Gmail's own `DRAFT`
+ *   label is dropped from it, which would say the same thing twice. Every
+ *   other label stays.
+ * - No sender line: the owner's account is always the From. The head line
+ *   names the recipients ("To Telemachus · cc Eumaeus", or "— no recipients
+ *   yet"), and the date reads "saved Sat 11 Jul 18:02": the last save.
+ * - No unread dot and no "Unread," for a screen reader.
+ * - The content view's line is "Content view · draft text · not checked"
+ *   (Q1): the owner, Brain or a quoted sender may have written it. The
+ *   structured view says "1 draft" and that Brain didn't read this draft.
+ * - The body, its quoted history, the truncation line, the rest on demand
+ *   and the attachments are a message's, unchanged.
+ * - A draft Gmail returned without its message (`message: null`) says so,
+ *   with the draft's id under it in mono, in either view: no view line,
+ *   because nothing was read, and no action, because reading again is the
+ *   agent's call.
+ *
+ * The rest on demand also says when it can't be shown because the message
+ * in Gmail no longer starts with what Brain read (`changed`), and who
+ * answered a load that failed (`failure`), in the shared detail section's
+ * words (#4653).
  */
 export interface GmailAttachment {
   filename: string | null;
@@ -89,7 +115,24 @@ export type GmailDetailState =
   | "rate-limited"
   | "unavailable"
   | "gone"
-  | "needs-grant";
+  | "needs-grant"
+  | "changed";
+
+/**
+ * Who answered a load of the rest that failed (#4653). `by`: `"gmail"` for
+ * Google's answer through the host (`upstream_error`, or `forbidden` from
+ * Google), `"host"` for Brain's server's own refusal or proxy answer,
+ * `"none"` for no answer at all. `status`: an HTTP status, or the refusal
+ * code `"forbidden"` or `"invalid_input"`, neither of which offers Try
+ * again. `reason`: the host's closed reason token, which the section never
+ * prints; in `unavailable`, `not_connected`, `restricted` and `revoked` say
+ * why the rest can't load.
+ */
+export interface GmailDetailFailure {
+  by: "gmail" | "host" | "none";
+  status?: number | string;
+  reason?: string | null;
+}
 
 export interface GmailBodyDetail {
   state: GmailDetailState;
@@ -99,6 +142,8 @@ export interface GmailBodyDetail {
   restTruncated?: boolean;
   /** `error`: what Gmail answered, e.g. 502. */
   errorStatus?: number | string;
+  /** `error`: who answered, and how; `unavailable`: the reason. Replaces `errorStatus` when set. */
+  failure?: GmailDetailFailure;
   /** `rate-limited`: when the limit resets, and how long until then. */
   resetAt?: string;
   resetIn?: string;
@@ -127,9 +172,28 @@ export interface GmailContentMessage extends GmailStructuredMessage {
   detail?: GmailBodyDetail;
 }
 
+/** A draft's own id (`draft_id`): what `GmailMessage` draws a draft by. */
+export interface GmailDraft {
+  draftId: string;
+}
+
+/**
+ * A message, or a draft. `message` may be `null` only for a draft: Gmail
+ * returned the draft without its message.
+ */
 export type GmailMessageProps =
-  | { view: "content"; message: GmailContentMessage }
-  | { view: "structured"; message: GmailStructuredMessage };
+  | { view: "content"; message: GmailContentMessage; draft?: undefined }
+  | { view: "structured"; message: GmailStructuredMessage; draft?: undefined }
+  | { view: "content"; draft: GmailDraft; message: GmailContentMessage | null }
+  | { view: "structured"; draft: GmailDraft; message: GmailStructuredMessage | null };
+
+/** A draft's content-view line (ruling Q1): its text may be the owner's, Brain's or a quoted sender's. */
+export const CONTENT_LINE_DRAFT = "Content view · draft text · not checked";
+/** A draft's structured-view line. */
+export const STRUCTURED_LINE_DRAFT =
+  "Structured view · dates, labels and counts only. Brain didn't read this draft.";
+/** What a draft Gmail returned without its message says. */
+export const DRAFT_WITHOUT_MESSAGE = "Gmail returned this draft without its message.";
 
 const MUTED_ITALIC = { fontStyle: "italic", color: color.inkMute } as const;
 
@@ -373,6 +437,9 @@ export function MessageBody({ message }: { message: GmailContentMessage }) {
               reach
               attribute="data-gmail-detail"
               errorStatus={detail.errorStatus}
+              failure={detail.failure}
+              lead="The rest"
+              account="Google"
               grantNote={GMAIL_GRANT_NOTE}
               resetAt={detail.resetAt}
               resetIn={detail.resetIn}
@@ -407,46 +474,156 @@ export function senderLabel(from: string | null): string | null {
   return reading.name ?? reading.address ?? first;
 }
 
-export function GmailMessage(p: GmailMessageProps) {
-  if (p.view === "structured") {
-    const m = p.message;
-    return (
-      <div style={{ width: "100%", minWidth: 0 }}>
-        <Surface pad={0}>
-          <section
-            className="bk-gm-frame"
-            aria-label="Gmail message"
-            data-gmail-message="structured"
-          >
-            <header
-              style={{ padding: "12px 14px", display: "flex", flexDirection: "column", gap: 3 }}
-            >
-              <h3 style={{ margin: 0, font: `650 13.5px/1.35 ${font.body}`, color: color.ink }}>
-                1 message
-              </h3>
-              <span style={{ ...META, color: color.inkDim }} data-gmail-view-line="">
-                {STRUCTURED_LINE_ONE}
-              </span>
-            </header>
-            <ul className="bk-gm-list">
-              <StructuredRow item={m} attachments={m.attachmentCount} />
-            </ul>
-          </section>
-        </Surface>
-      </div>
-    );
-  }
+/** A draft's label row: the "Draft" chip first, then its other labels; Gmail's own `DRAFT` label would say it twice. */
+function DraftLabels({ labels }: { labels: readonly GmailLabel[] }) {
+  return (
+    <div className="bk-gm-labels" data-gmail-draft-labels="">
+      <span className="bk-gm-label" data-gmail-draft-chip="">
+        Draft
+      </span>
+      <GmailLabels labels={labels.filter((label) => label.id !== "DRAFT")} />
+    </div>
+  );
+}
 
-  const m = p.message;
+/** A draft has no unread state of its own to show: the owner wrote it. */
+const asDraft = <T extends GmailFlags>(m: T): T => ({ ...m, unread: null });
+
+/** A draft's head line: who it is addressed to, "To Telemachus · cc Eumaeus", or that nobody is yet. */
+function DraftRecipients({ message }: { message: GmailContentMessage }) {
+  const u = message.untrusted;
+  const parts: [string, string][] = [];
+  for (const [word, header] of [
+    ["to", u.to],
+    ["cc", u.cc],
+    ["bcc", u.bcc],
+  ] as const) {
+    const names = header ? mailboxLabels(header) : [];
+    if (names.length > 0) parts.push([word, names.join(", ")]);
+  }
+  if (parts.length === 0)
+    return <span style={{ ...MUTED_ITALIC, fontWeight: 400 }}>— no recipients yet</span>;
+  return (
+    <span data-gmail-draft-recipients="">
+      {parts.map(([word, names], i) => (
+        <span key={word}>
+          {i > 0 ? " · " : null}
+          {i === 0 ? word.charAt(0).toUpperCase() + word.slice(1) : word} <Field text={names} />
+        </span>
+      ))}
+    </span>
+  );
+}
+
+/** The card's header for the structured view and for a draft without its message. */
+function CountHeader({ title, line }: { title: string; line?: string }) {
+  return (
+    <header style={{ padding: "12px 14px", display: "flex", flexDirection: "column", gap: 3 }}>
+      <h3 style={{ margin: 0, font: `650 13.5px/1.35 ${font.body}`, color: color.ink }}>{title}</h3>
+      {line ? (
+        <span style={{ ...META, color: color.inkDim }} data-gmail-view-line="">
+          {line}
+        </span>
+      ) : null}
+    </header>
+  );
+}
+
+/** A draft Gmail returned without its message: what happened, and the draft's id. Nothing to read and nothing to press. */
+function DraftWithoutMessage({ draftId }: { draftId: string }) {
+  return (
+    <div style={{ width: "100%", minWidth: 0 }}>
+      <Surface pad={0}>
+        <section
+          className="bk-gm-frame"
+          aria-label="Gmail draft, no message"
+          data-gmail-message="draft-without-message"
+        >
+          <CountHeader title="1 draft" />
+          <div
+            style={{
+              display: "flex",
+              flexDirection: "column",
+              gap: 2,
+              padding: "10px 14px 12px",
+              borderTop: `1px solid ${color.line}`,
+              minWidth: 0,
+            }}
+          >
+            <p style={{ margin: 0, font: `400 12px/1.5 ${font.body}`, ...MUTED_ITALIC }}>
+              <span aria-hidden="true">— </span>
+              <span data-gmail-draft-empty="">{DRAFT_WITHOUT_MESSAGE}</span>
+            </p>
+            <div style={{ font: `400 12px/1.5 ${font.body}`, color: color.inkMute, minWidth: 0 }}>
+              Draft{" "}
+              <span
+                style={{
+                  font: `500 11.5px/1.5 ${font.mono}`,
+                  color: color.inkDim,
+                  overflowWrap: "anywhere",
+                }}
+                data-gmail-draft-id=""
+              >
+                {draftId}
+              </span>
+            </div>
+          </div>
+        </section>
+      </Surface>
+    </div>
+  );
+}
+
+function StructuredMessage({
+  message,
+  draft,
+}: {
+  message: GmailStructuredMessage;
+  draft: boolean;
+}) {
+  const m = draft ? asDraft(message) : message;
+  return (
+    <div style={{ width: "100%", minWidth: 0 }}>
+      <Surface pad={0}>
+        <section
+          className="bk-gm-frame"
+          aria-label={draft ? "Gmail draft" : "Gmail message"}
+          data-gmail-message="structured"
+          data-gmail-draft={draft ? "" : undefined}
+        >
+          <CountHeader
+            title={draft ? "1 draft" : "1 message"}
+            line={draft ? STRUCTURED_LINE_DRAFT : STRUCTURED_LINE_ONE}
+          />
+          <ul className="bk-gm-list">
+            <StructuredRow
+              item={m}
+              attachments={m.attachmentCount}
+              labels={draft ? <DraftLabels labels={m.labels} /> : undefined}
+            />
+          </ul>
+        </section>
+      </Surface>
+    </div>
+  );
+}
+
+function ContentMessage({ message, draft }: { message: GmailContentMessage; draft: boolean }) {
+  const m = draft ? asDraft(message) : message;
   const u = m.untrusted;
   const name = senderLabel(u.from);
+  const to = u.to ? mailboxLabels(u.to).join(", ") : "";
+  const label = draft
+    ? `Gmail draft${to ? ` to ${accessibleName(to)}` : ""}`
+    : `Email${name ? ` from ${accessibleName(name)}` : ""}`;
   return (
     <div style={{ width: "100%", minWidth: 0 }}>
       <Surface pad={0}>
         <article
           className="bk-gm-frame"
-          aria-label={`Email${name ? ` from ${accessibleName(name)}` : ""}`}
+          aria-label={label}
           data-gmail-message="content"
+          data-gmail-draft={draft ? "" : undefined}
         >
           <header
             style={{
@@ -476,7 +653,7 @@ export function GmailMessage(p: GmailMessageProps) {
                 minWidth: 0,
               }}
             >
-              <GmailLabels labels={m.labels} />
+              {draft ? <DraftLabels labels={m.labels} /> : <GmailLabels labels={m.labels} />}
               <Flags
                 flags={{ starred: m.starred }}
                 attachments={m.attachmentCount}
@@ -484,7 +661,7 @@ export function GmailMessage(p: GmailMessageProps) {
               />
             </div>
             <span style={PROVENANCE} data-gmail-view-line="">
-              {CONTENT_LINE}
+              {draft ? CONTENT_LINE_DRAFT : CONTENT_LINE}
             </span>
           </header>
           <div
@@ -510,21 +687,59 @@ export function GmailMessage(p: GmailMessageProps) {
                 >
                   {m.unread ? <UnreadDot unread /> : null}
                   {m.unread ? <span className="bk-sr-only">Unread, </span> : null}
-                  {name ? (
+                  {draft ? (
+                    <DraftRecipients message={m} />
+                  ) : name ? (
                     <Field text={name} />
                   ) : (
                     <span style={{ ...MUTED_ITALIC, fontWeight: 400 }}>— sender not given</span>
                   )}
                 </span>
-                {m.date ? <When date={m.date} style={META} /> : null}
+                {m.date ? (
+                  draft ? (
+                    <span
+                      style={{ ...META, flex: "none", whiteSpace: "nowrap" }}
+                      data-gmail-saved=""
+                    >
+                      saved <When date={m.date} />
+                    </span>
+                  ) : (
+                    <When date={m.date} style={META} />
+                  )
+                ) : null}
               </div>
-              <SenderAddress from={u.from} />
-              <Recipients message={m} />
+              {draft ? null : (
+                <>
+                  <SenderAddress from={u.from} />
+                  <Recipients message={m} />
+                </>
+              )}
             </div>
             <MessageBody message={m} />
           </div>
         </article>
       </Surface>
     </div>
+  );
+}
+
+export function GmailMessage(p: GmailMessageProps) {
+  if (p.draft !== undefined) {
+    if (p.view === "structured")
+      return p.message === null ? (
+        <DraftWithoutMessage draftId={p.draft.draftId} />
+      ) : (
+        <StructuredMessage message={p.message} draft />
+      );
+    return p.message === null ? (
+      <DraftWithoutMessage draftId={p.draft.draftId} />
+    ) : (
+      <ContentMessage message={p.message} draft />
+    );
+  }
+  return p.view === "structured" ? (
+    <StructuredMessage message={p.message} draft={false} />
+  ) : (
+    <ContentMessage message={p.message} draft={false} />
   );
 }
