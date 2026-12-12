@@ -117,6 +117,9 @@ export function PolicyLimitsTip(p: PolicyLimitsTipProps) {
     // Escape nobody took first. Capture runs before the panel's own handlers.
     const escape = (event: globalThis.KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+      // A modal opened above the panel takes its own Escape.
+      const modal = document.activeElement?.closest("dialog[open]");
+      if (modal && !modal.contains(root.current)) return;
       event.preventDefault();
       event.stopPropagation();
       const inside = root.current?.contains(document.activeElement);
@@ -143,6 +146,8 @@ export function PolicyLimitsTip(p: PolicyLimitsTipProps) {
   };
   const leave = (event: PointerEvent) => {
     if (event.pointerType !== "mouse" || pinned.current) return;
+    // Focus inside keeps it open: hiding would drop focus to the page.
+    if (root.current?.contains(document.activeElement)) return;
     clearHide();
     hide.current = setTimeout(() => setOpen(false), 150);
   };
@@ -185,6 +190,14 @@ export function PolicyLimitsTip(p: PolicyLimitsTipProps) {
         aria-controls={tipId}
         onPointerDown={() => {
           pressing.current = true;
+          // A press dragged off the trigger and released ends in no click.
+          document.addEventListener(
+            "pointerup",
+            () => {
+              pressing.current = false;
+            },
+            { capture: true, once: true },
+          );
         }}
         onPointerCancel={() => {
           pressing.current = false;
@@ -525,16 +538,13 @@ export interface PolicyFiltersProps {
  * except the active filter's, which stays at 0 so the list does not jump.
  */
 export function PolicyFilters(p: PolicyFiltersProps) {
-  const shown = FILTERS.filter(
-    ({ key }) => (p.counts[key] ?? 0) > 0 || (p.active === key && p.counts[key] !== undefined),
-  );
+  const shown = FILTERS.filter(({ key }) => (p.counts[key] ?? 0) > 0 || p.active === key);
   const buttons = useRef<(HTMLButtonElement | null)[]>([]);
-  const [focusIndex, setFocusIndex] = useState(0);
+  // The tab stop is the filter focus last rested on, else the active one.
+  const [focusKey, setFocusKey] = useState<PolicyFilter | null>(null);
+  const focusIndex = shown.findIndex(({ key }) => key === focusKey);
   const activeIndex = shown.findIndex(({ key }) => key === p.active);
-  const tabStop = Math.min(
-    activeIndex >= 0 ? activeIndex : focusIndex,
-    Math.max(0, shown.length - 1),
-  );
+  const tabStop = focusIndex >= 0 ? focusIndex : Math.max(0, activeIndex);
   // A toolbar is one tab stop; the arrow keys, Home and End move within it.
   const keys = (event: KeyboardEvent<HTMLDivElement>) => {
     const current = buttons.current.findIndex((b) => b === document.activeElement);
@@ -556,7 +566,6 @@ export function PolicyFilters(p: PolicyFiltersProps) {
               : null;
     if (next === null) return;
     event.preventDefault();
-    setFocusIndex(next);
     buttons.current[next]?.focus();
   };
   return (
@@ -604,7 +613,7 @@ export function PolicyFilters(p: PolicyFiltersProps) {
                 aria-label={`${count} ${word}`}
                 disabled={p.dimmed}
                 tabIndex={i === tabStop ? 0 : -1}
-                onFocus={() => setFocusIndex(i)}
+                onFocus={() => setFocusKey(key)}
                 onClick={() => p.onFilter(pressed ? null : key)}
               >
                 <span className="bk-policy-cell-count">

@@ -130,6 +130,12 @@ describe("count filters", () => {
     expect(rules.getAttribute("aria-label")).toBe("0 rules");
     expect(rules.getAttribute("aria-pressed")).toBe("true");
   });
+  test("an omitted count is zero, and the active filter still draws at 0", () => {
+    const host = drawn({}, "rules");
+    const rules = host.querySelector("[data-filter='rules']");
+    expect(rules?.getAttribute("aria-label")).toBe("0 rules");
+    expect(rules?.getAttribute("aria-pressed")).toBe("true");
+  });
 });
 
 describe("spend", () => {

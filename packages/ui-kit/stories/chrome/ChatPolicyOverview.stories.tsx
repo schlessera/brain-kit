@@ -971,6 +971,74 @@ export const TooltipEscape = meta.story({
 });
 export const TooltipEscapeNarrow = TooltipEscape.extend(narrow);
 
+/** Moving the pointer away does not hide a tooltip that holds keyboard focus. */
+export const TooltipHoverKeepsFocus = meta.story({
+  render: scene("5.1"),
+  play: async ({ canvasElement }) => {
+    const panel = await openPanel(canvasElement);
+    const trigger = triggerIn(panel);
+    await userEvent.hover(trigger);
+    await waitFor(() => expect(tipIn(panel), "hover opens it").toBeVisible());
+    await userEvent.tab();
+    await userEvent.tab();
+    const exact = within(tipIn(panel)).getByRole("button", { name: "Exact rules" });
+    await expect(exact).toHaveFocus();
+    await userEvent.unhover(trigger);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    await expect(tipIn(panel), "focus inside keeps it open").toBeVisible();
+    await expect(exact).toHaveFocus();
+  },
+});
+
+/** A press dragged off the trigger leaves keyboard focus able to open it. */
+export const TooltipDragOff = meta.story({
+  render: scene("5.1"),
+  play: async ({ canvasElement }) => {
+    const panel = await openPanel(canvasElement);
+    const trigger = triggerIn(panel);
+    const heading = panel.querySelector<HTMLElement>("[data-policy-heading]")!;
+    await userEvent.pointer([
+      { keys: "[MouseLeft>]", target: trigger },
+      { target: heading },
+      { keys: "[/MouseLeft]", target: heading },
+    ]);
+    heading.focus();
+    await waitFor(() => expect(tipIn(panel)).not.toBeVisible());
+    await userEvent.tab();
+    await expect(trigger).toHaveFocus();
+    await waitFor(() => expect(tipIn(panel), "focus opens it").toBeVisible());
+  },
+});
+
+/** A modal opened above the panel keeps its own Escape; the tooltip ignores it. */
+export const TooltipUnderModal = meta.story({
+  render: scene("5.1"),
+  play: async ({ canvasElement }) => {
+    const panel = await openPanel(canvasElement);
+    const trigger = triggerIn(panel);
+    await userEvent.hover(trigger);
+    await waitFor(() => expect(tipIn(panel), "hover opens it").toBeVisible());
+    const modal = document.createElement("dialog");
+    const inside = document.createElement("button");
+    inside.textContent = "Inside the modal";
+    modal.append(inside);
+    canvasElement.append(modal);
+    const seen: boolean[] = [];
+    modal.addEventListener("keydown", (event) => seen.push(event.defaultPrevented));
+    try {
+      modal.showModal();
+      inside.focus();
+      await userEvent.keyboard("{Escape}");
+      await expect(seen, "the modal gets Escape, untaken").toEqual([false]);
+      await expect(tipIn(panel), "the tooltip under it stays").toBeVisible();
+    } finally {
+      modal.close();
+      modal.remove();
+      await userEvent.unhover(trigger);
+    }
+  },
+});
+
 /** Escape after a hover, with focus still on the panel, closes only the tooltip. */
 export const TooltipHoverEscape = meta.story({
   render: scene("5.1"),
@@ -1052,6 +1120,21 @@ export const FiltersSingleSelect = meta.story({
     await expect(blocked).toHaveFocus();
     await userEvent.keyboard("{End}");
     await expect(canvas.getByRole("button", { name: "1 rules" })).toHaveFocus();
+  },
+});
+
+/** The tab stop follows the arrow keys, not the active filter. */
+export const FiltersRovingTabStop = meta.story({
+  render: () => <FilterToggle />,
+  play: async ({ canvas }) => {
+    const review = canvas.getByRole("button", { name: "4 to review" });
+    const blocked = canvas.getByRole("button", { name: "30 blocked" });
+    await userEvent.click(review);
+    await expect(review).toHaveAttribute("aria-pressed", "true");
+    await userEvent.keyboard("{ArrowRight}");
+    await expect(blocked).toHaveFocus();
+    await expect(blocked, "the focused filter is the tab stop").toHaveAttribute("tabindex", "0");
+    await expect(review, "the active one is not a second stop").toHaveAttribute("tabindex", "-1");
   },
 });
 
