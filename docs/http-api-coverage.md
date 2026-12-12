@@ -143,6 +143,8 @@ row's real mounting check. They do not establish mounting by themselves.
 | `POST /api/sessions/:id/safety/reviews/future/prepare` | `mounted supported handler: POST /api/sessions/:id/safety/reviews/future/prepare` | SR |
 | `POST /api/sessions/:id/safety/reviews/future/commit` | `mounted supported handler: POST /api/sessions/:id/safety/reviews/future/commit` | SR |
 | `POST /api/sessions/:id/safety/reviews/future/status` | `mounted supported handler: POST /api/sessions/:id/safety/reviews/future/status` | SR |
+| `POST /api/sessions/:id/safety/reviews/host/prepare` | `mounted supported handler: POST /api/sessions/:id/safety/reviews/host/prepare` | SR |
+| `POST /api/sessions/:id/safety/reviews/host/:requestId/commit` | `mounted supported handler: POST /api/sessions/:id/safety/reviews/host/:requestId/commit` | SR |
 | `GET /api/sessions/:id/network-grants` | `mounted supported handler: GET /api/sessions/:id/network-grants` | NG |
 | `DELETE /api/sessions/:id/network-grants/:grantId` | `mounted supported handler: DELETE /api/sessions/:id/network-grants/:grantId` | NG |
 | `GET /api/sessions/:id/attachment-reads` | `mounted supported handler: GET /api/sessions/:id/attachment-reads` | X |

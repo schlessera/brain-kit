@@ -1,9 +1,17 @@
 export type { SafetyFuturePrepare, SafetyFutureCommit, SafetyFuturePrepared } from "./safety.js";
-export { SESSION_SAFETY_CAPABILITY, SAFETY_READ_CAPABILITIES } from "./safety-capabilities.js";
+export {
+  SESSION_SAFETY_CAPABILITY,
+  SAFETY_READ_CAPABILITIES,
+  SAFETY_HOST_REVIEW_MAX_INPUTS,
+} from "./safety-capabilities.js";
 export type {
   SafetyReviewBody,
   SafetyReviewReceipt,
   SafetyReviewResponse,
+  SafetyHostReviewOffer,
+  SafetyHostReviewBody,
+  SafetyHostReviewReceipt,
+  SafetyHostReviewResponse,
   SafetySessionKey,
   SafetyTarget,
   SafetyIdentity,
@@ -28,6 +36,7 @@ import type {
   ServerSafetyUpdate,
   ServerSafetyUnavailable,
   SafetyCapabilities,
+  SafetyHostReviewOffer,
 } from "./safety.js";
 // ============================================================
 // brain-kit chat-UI wire protocol
@@ -1160,6 +1169,12 @@ export type ConsumerServerMessage = Exclude<ServerMessage, ServerPong>;
 export interface ServerHello {
   /** Read sidecar only; absent means unavailable. */
   safetyCapabilities?: SafetyCapabilities;
+  /**
+   * Per-host review (#5979): present only when this principal may accept one
+   * host's named inputs as a single decision, with the most inputs one request
+   * may name. Absent means review one input at a time.
+   */
+  safetyHostReview?: SafetyHostReviewOffer;
   /**
    * Known destination/profile before explicit Start; no provider has opened.
    * Present only when the effective live service is non-null (#3616): it is

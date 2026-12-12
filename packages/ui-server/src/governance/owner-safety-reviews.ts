@@ -2,12 +2,17 @@
 import type { Database } from "bun:sqlite";
 import { readSnapshot } from "../db/write-worker.js";
 import {
+  SAFETY_HOST_REVIEW_MAX_INPUTS,
   SAFETY_READ_CAPABILITIES,
   type SafetyCapabilities,
+  type SafetyHostReviewBody,
+  type SafetyHostReviewOffer,
+  type SafetyHostReviewResponse,
   type SafetyReviewBody,
   type SafetyReviewResponse,
 } from "@schlessera/brain-ui-sdk/protocol";
 import {
+  safetyHostReviewResponseSchema,
   safetyProjectionSchema,
   safetyReviewResponseSchema,
 } from "@schlessera/brain-ui-sdk/schemas";
@@ -85,13 +90,19 @@ export class OwnerSafetyReviews {
       },
     };
   }
-  private current(principal: Principal, body: SafetyReviewBody) {
+  /** Per-host review (#5979), offered on the same terms as individual review. */
+  hostReviewOffer(principal: Principal): SafetyHostReviewOffer | null {
+    return this.authorized(principal)
+      ? { version: 1, maxInputs: SAFETY_HOST_REVIEW_MAX_INPUTS }
+      : null;
+  }
+  private current(principal: Principal, body: Pick<SafetyReviewBody, "session">) {
     if (!this.authorized(principal)) throw new OwnerSafetyUnavailable("unauthorized");
     if (safetyReviewTarget(this.db, body, principal.id))
       throw new OwnerSafetyUnavailable("unavailable");
     return this.writes.safety(null, body.session.sessionId);
   }
-  delivery(principal: Principal, body: SafetyReviewBody) {
+  delivery(principal: Principal, body: Pick<SafetyReviewBody, "session">) {
     return safetyProjectionSchema.parse(readSnapshot(this.db, () => this.current(principal, body)));
   }
   async review(
@@ -118,6 +129,36 @@ export class OwnerSafetyReviews {
           : await this.writes.safetyCommitReview(requestId, body, actor);
       const currentProjection = this.delivery(principal, body);
       return safetyReviewResponseSchema.parse({ version: 1, receipt, currentProjection });
+    } finally {
+      const left = this.pending.get(principal.id)! - 1;
+      if (left) this.pending.set(principal.id, left);
+      else this.pending.delete(principal.id);
+    }
+  }
+  /** One host's named inputs as one decision (#5979). The same live owner
+   * authority, pending-request limits and final-delivery fence as `review`. */
+  async hostReview(
+    principal: Principal,
+    body: SafetyHostReviewBody,
+    requestId: string | null,
+  ): Promise<SafetyHostReviewResponse> {
+    this.delivery(principal, body);
+    const count = this.pending.get(principal.id) ?? 0;
+    if (count >= 32 || [...this.pending.values()].reduce((a, b) => a + b, 0) >= 256)
+      throw new OwnerSafetyUnavailable("capacity");
+    this.pending.set(principal.id, count + 1);
+    try {
+      const actor: SafetyReviewer = {
+        principalId: principal.id,
+        channel: "owner_history",
+        authority: epoch(principal, this.brainKey),
+      };
+      const receipt =
+        requestId === null
+          ? await this.writes.safetyPrepareHostReview(body, actor)
+          : await this.writes.safetyCommitHostReview(requestId, body, actor);
+      const currentProjection = this.delivery(principal, body);
+      return safetyHostReviewResponseSchema.parse({ version: 1, receipt, currentProjection });
     } finally {
       const left = this.pending.get(principal.id)! - 1;
       if (left) this.pending.set(principal.id, left);

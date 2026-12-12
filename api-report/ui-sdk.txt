@@ -351,6 +351,7 @@ export "." (./src/index.ts)
   type RenderRequest
   type ResolutionEffect
   type RuntimeNotice
+  SAFETY_HOST_REVIEW_MAX_INPUTS
   SAFETY_READ_CAPABILITIES
   SESSION_DRAFT_LIMITS
   SESSION_NOT_FOUND
@@ -390,6 +391,10 @@ export "." (./src/index.ts)
   type SafetyFuturePrepare
   type SafetyFuturePrepared
   type SafetyHistoryProjection
+  type SafetyHostReviewBody
+  type SafetyHostReviewOffer
+  type SafetyHostReviewReceipt
+  type SafetyHostReviewResponse
   type SafetyIdentity
   type SafetyPage
   type SafetyRecord
@@ -1299,6 +1304,7 @@ export "./client" (./src/client/index.ts)
   type ResolutionEffect
   type ResolveActionInput
   type RuntimeNotice
+  SAFETY_HOST_REVIEW_MAX_INPUTS
   SAFETY_READ_CAPABILITIES
   SESSION_DRAFT_LIMITS
   SESSION_NOT_FOUND
@@ -1345,6 +1351,10 @@ export "./client" (./src/client/index.ts)
   type SafetyFuturePrepare
   type SafetyFuturePrepared
   type SafetyHistoryProjection
+  type SafetyHostReviewBody
+  type SafetyHostReviewOffer
+  type SafetyHostReviewReceipt
+  type SafetyHostReviewResponse
   type SafetyIdentity
   type SafetyPage
   type SafetyRecord
@@ -1828,6 +1838,7 @@ export "./internal/safety" (./src/safety.ts)
   type ClientSafetyRead
   type ClientSafetySubscribe
   type ClientSafetyUnsubscribe
+  SAFETY_HOST_REVIEW_MAX_INPUTS
   SAFETY_READ_CAPABILITIES
   SESSION_SAFETY_CAPABILITY
   type SafetyCapabilities
@@ -1837,6 +1848,10 @@ export "./internal/safety" (./src/safety.ts)
   type SafetyFutureResult
   type SafetyFutureStatus
   type SafetyHistoryProjection
+  type SafetyHostReviewBody
+  type SafetyHostReviewOffer
+  type SafetyHostReviewReceipt
+  type SafetyHostReviewResponse
   type SafetyIdentity
   type SafetyPage
   type SafetyRecord
@@ -1860,6 +1875,10 @@ export "./internal/safety" (./src/safety.ts)
   safetyFuturePreparedSchema
   safetyFutureResultSchema
   safetyFutureStatusSchema
+  safetyHostReviewBodySchema
+  safetyHostReviewOfferSchema
+  safetyHostReviewReceiptSchema
+  safetyHostReviewResponseSchema
   safetyIdentitySchema
   safetyOccurrenceAdmissionSchema
   safetyPageSchema
@@ -2218,6 +2237,7 @@ export "./protocol" (./src/protocol.ts)
   type RenderRequest
   type ResolutionEffect
   type RuntimeNotice
+  SAFETY_HOST_REVIEW_MAX_INPUTS
   SAFETY_READ_CAPABILITIES
   SESSION_DRAFT_LIMITS
   SESSION_NOT_FOUND
@@ -2257,6 +2277,10 @@ export "./protocol" (./src/protocol.ts)
   type SafetyFuturePrepare
   type SafetyFuturePrepared
   type SafetyHistoryProjection
+  type SafetyHostReviewBody
+  type SafetyHostReviewOffer
+  type SafetyHostReviewReceipt
+  type SafetyHostReviewResponse
   type SafetyIdentity
   type SafetyPage
   type SafetyRecord
@@ -2602,6 +2626,10 @@ export "./schemas" (./src/schemas.ts)
   safetyFuturePreparedSchema
   safetyFutureResultSchema
   safetyFutureStatusSchema
+  safetyHostReviewBodySchema
+  safetyHostReviewOfferSchema
+  safetyHostReviewReceiptSchema
+  safetyHostReviewResponseSchema
   safetyPageSchema
   safetyProjectionSchema
   safetyReviewBodySchema
@@ -3481,6 +3509,7 @@ export "./server" (./src/server/index.ts)
   type ReverseGeocodeConfig
   type ReverseGeocodeResult
   type RuntimeNotice
+  SAFETY_HOST_REVIEW_MAX_INPUTS
   SAFETY_READ_CAPABILITIES
   SESSION_DRAFT_LIMITS
   SESSION_NOT_FOUND
@@ -3526,6 +3555,10 @@ export "./server" (./src/server/index.ts)
   type SafetyFuturePrepare
   type SafetyFuturePrepared
   type SafetyHistoryProjection
+  type SafetyHostReviewBody
+  type SafetyHostReviewOffer
+  type SafetyHostReviewReceipt
+  type SafetyHostReviewResponse
   type SafetyIdentity
   type SafetyPage
   type SafetyRecord
@@ -16195,6 +16228,8 @@ signatures (every public export and the types it is made of)
         cause: "aborted" | "unspecified";
         message: string;
     }
+  SAFETY_HOST_REVIEW_MAX_INPUTS (packages/ui-sdk/src/safety-capabilities.ts)
+    const SAFETY_HOST_REVIEW_MAX_INPUTS: 100;
   SAFETY_READ_CAPABILITIES (packages/ui-sdk/src/safety-capabilities.ts)
     const SAFETY_READ_CAPABILITIES: SafetyCapabilities;
   SESSION_DRAFT_LIMITS (packages/ui-sdk/src/protocol.ts)
@@ -17711,6 +17746,14 @@ signatures (every public export and the types it is made of)
     export type SafetyFutureStatus = z.infer<typeof safetyFutureStatusSchema>;
   SafetyHistoryProjection (packages/ui-sdk/src/safety.ts)
     export type SafetyHistoryProjection = z.infer<typeof safetyProjectionSchema>;
+  SafetyHostReviewBody (packages/ui-sdk/src/safety.ts)
+    export type SafetyHostReviewBody = z.infer<typeof safetyHostReviewBodySchema>;
+  SafetyHostReviewOffer (packages/ui-sdk/src/safety.ts)
+    export type SafetyHostReviewOffer = z.infer<typeof safetyHostReviewOfferSchema>;
+  SafetyHostReviewReceipt (packages/ui-sdk/src/safety.ts)
+    export type SafetyHostReviewReceipt = z.infer<typeof safetyHostReviewReceiptSchema>;
+  SafetyHostReviewResponse (packages/ui-sdk/src/safety.ts)
+    export type SafetyHostReviewResponse = z.infer<typeof safetyHostReviewResponseSchema>;
   SafetyIdentity (packages/ui-sdk/src/safety.ts)
     export type SafetyIdentity = z.infer<typeof safetyIdentitySchema>;
   SafetyPage (packages/ui-sdk/src/safety.ts)
@@ -17925,6 +17968,7 @@ signatures (every public export and the types it is made of)
   ServerHello (packages/ui-sdk/src/protocol.ts)
     export interface ServerHello {
         safetyCapabilities?: SafetyCapabilities;
+        safetyHostReview?: SafetyHostReviewOffer;
         conversationProfile?: ConversationProfile;
         conversationProfiles?: ConversationProfile[];
         liveDefault?: LiveDefault;
@@ -20847,6 +20891,364 @@ signatures (every public export and the types it is made of)
     }, z.core.$strict>;
   safetyFutureStatusSchema (packages/ui-sdk/src/schemas.ts)
     const safetyFutureStatusSchema: z.ZodType<SafetyFutureStatus>;
+  safetyHostReviewBodySchema (packages/ui-sdk/src/safety.ts)
+    const safetyHostReviewBodySchema: z.ZodObject<{
+        expectedEvidenceRevision: z.ZodString;
+        host: z.ZodString;
+        occurrenceIds: z.ZodArray<z.ZodString>;
+        session: z.ZodObject<{
+            historyGeneration: z.ZodString;
+            historyOwnerId: z.ZodString;
+            sessionId: z.ZodString;
+        }, z.core.$strict>;
+        verdict: z.ZodLiteral<"safe">;
+        version: z.ZodLiteral<1>;
+    }, z.core.$strict>;
+  safetyHostReviewBodySchema (packages/ui-sdk/src/schemas.ts)
+    const safetyHostReviewBodySchema: z.ZodType<SafetyHostReviewBody>;
+  safetyHostReviewOfferSchema (packages/ui-sdk/src/safety.ts)
+    const safetyHostReviewOfferSchema: z.ZodObject<{
+        maxInputs: z.ZodNumber;
+        version: z.ZodLiteral<1>;
+    }, z.core.$loose>;
+  safetyHostReviewOfferSchema (packages/ui-sdk/src/schemas.ts)
+    const safetyHostReviewOfferSchema: z.ZodType<SafetyHostReviewOffer>;
+  safetyHostReviewReceiptSchema (packages/ui-sdk/src/safety.ts)
+    const safetyHostReviewReceiptSchema: z.ZodObject<{
+        host: z.ZodString;
+        occurrenceIds: z.ZodArray<z.ZodString>;
+        operationId: z.ZodNullable<z.ZodString>;
+        projection: z.ZodNullable<z.ZodObject<{
+            attributionUnknown: z.ZodOptional<z.ZodArray<z.ZodObject<{
+                bindingId: z.ZodString;
+                toolUseIds: z.ZodNullable<z.ZodArray<z.ZodString>>;
+            }, z.core.$strict>>>;
+            coverage: z.ZodObject<{
+                detectorVersion: z.ZodLiteral<1>;
+                epochs: z.ZodArray<z.ZodObject<{
+                    acknowledged: z.ZodArray<z.ZodString>;
+                    backendId: z.ZodString;
+                    endSequence: z.ZodNullable<z.ZodString>;
+                    id: z.ZodString;
+                    mandatory: z.ZodArray<z.ZodString>;
+                    reason: z.ZodNullable<z.ZodString>;
+                    startSequence: z.ZodString;
+                    status: z.ZodEnum<{
+                        complete: "complete";
+                        incomplete: "incomplete";
+                        unknown: "unknown";
+                    }>;
+                }, z.core.$strict>>;
+                exclusions: z.ZodArray<z.ZodString>;
+                state: z.ZodEnum<{
+                    complete: "complete";
+                    incomplete: "incomplete";
+                    unknown: "unknown";
+                }>;
+            }, z.core.$strict>;
+            earliestUnresolvedId: z.ZodNullable<z.ZodString>;
+            evidenceRevision: z.ZodString;
+            pendingCount: z.ZodNumber;
+            reasons: z.ZodArray<z.ZodEnum<{
+                capacity: "capacity";
+                coverage_unknown: "coverage_unknown";
+                recording_failed: "recording_failed";
+                recording_pending: "recording_pending";
+                unresolved: "unresolved";
+            }>>;
+            restriction: z.ZodEnum<{
+                normal: "normal";
+                restricted: "restricted";
+            }>;
+            session: z.ZodNullable<z.ZodObject<{
+                historyGeneration: z.ZodString;
+                historyOwnerId: z.ZodString;
+                sessionId: z.ZodString;
+            }, z.core.$strict>>;
+            unresolvedCount: z.ZodNumber;
+        }, z.core.$strict>>;
+        reason: z.ZodNullable<z.ZodString>;
+        requestId: z.ZodNullable<z.ZodString>;
+        session: z.ZodObject<{
+            historyGeneration: z.ZodString;
+            historyOwnerId: z.ZodString;
+            sessionId: z.ZodString;
+        }, z.core.$strict>;
+        stage: z.ZodEnum<{
+            prepared: "prepared";
+            refused: "refused";
+            verdict_committed: "verdict_committed";
+        }>;
+        verdict: z.ZodEnum<{
+            committed: "committed";
+            unresolved: "unresolved";
+        }>;
+        version: z.ZodLiteral<1>;
+    }, z.core.$strict>;
+  safetyHostReviewReceiptSchema (packages/ui-sdk/src/schemas.ts)
+    const safetyHostReviewReceiptSchema: z.ZodType<SafetyHostReviewReceipt>;
+  safetyHostReviewResponseSchema (packages/ui-sdk/src/safety.ts)
+    const safetyHostReviewResponseSchema: z.ZodUnion<readonly [z.ZodObject<{
+        currentProjection: z.ZodNullable<z.ZodObject<{
+            attributionUnknown: z.ZodOptional<z.ZodArray<z.ZodObject<{
+                bindingId: z.ZodString;
+                toolUseIds: z.ZodNullable<z.ZodArray<z.ZodString>>;
+            }, z.core.$strict>>>;
+            coverage: z.ZodObject<{
+                detectorVersion: z.ZodLiteral<1>;
+                epochs: z.ZodArray<z.ZodObject<{
+                    acknowledged: z.ZodArray<z.ZodString>;
+                    backendId: z.ZodString;
+                    endSequence: z.ZodNullable<z.ZodString>;
+                    id: z.ZodString;
+                    mandatory: z.ZodArray<z.ZodString>;
+                    reason: z.ZodNullable<z.ZodString>;
+                    startSequence: z.ZodString;
+                    status: z.ZodEnum<{
+                        complete: "complete";
+                        incomplete: "incomplete";
+                        unknown: "unknown";
+                    }>;
+                }, z.core.$strict>>;
+                exclusions: z.ZodArray<z.ZodString>;
+                state: z.ZodEnum<{
+                    complete: "complete";
+                    incomplete: "incomplete";
+                    unknown: "unknown";
+                }>;
+            }, z.core.$strict>;
+            earliestUnresolvedId: z.ZodNullable<z.ZodString>;
+            evidenceRevision: z.ZodString;
+            pendingCount: z.ZodNumber;
+            reasons: z.ZodArray<z.ZodEnum<{
+                capacity: "capacity";
+                coverage_unknown: "coverage_unknown";
+                recording_failed: "recording_failed";
+                recording_pending: "recording_pending";
+                unresolved: "unresolved";
+            }>>;
+            restriction: z.ZodEnum<{
+                normal: "normal";
+                restricted: "restricted";
+            }>;
+            session: z.ZodNullable<z.ZodObject<{
+                historyGeneration: z.ZodString;
+                historyOwnerId: z.ZodString;
+                sessionId: z.ZodString;
+            }, z.core.$strict>>;
+            unresolvedCount: z.ZodNumber;
+        }, z.core.$strict>>;
+        receipt: z.ZodObject<{
+            host: z.ZodString;
+            occurrenceIds: z.ZodArray<z.ZodString>;
+            operationId: z.ZodNullable<z.ZodString>;
+            projection: z.ZodNullable<z.ZodObject<{
+                attributionUnknown: z.ZodOptional<z.ZodArray<z.ZodObject<{
+                    bindingId: z.ZodString;
+                    toolUseIds: z.ZodNullable<z.ZodArray<z.ZodString>>;
+                }, z.core.$strict>>>;
+                coverage: z.ZodObject<{
+                    detectorVersion: z.ZodLiteral<1>;
+                    epochs: z.ZodArray<z.ZodObject<{
+                        acknowledged: z.ZodArray<z.ZodString>;
+                        backendId: z.ZodString;
+                        endSequence: z.ZodNullable<z.ZodString>;
+                        id: z.ZodString;
+                        mandatory: z.ZodArray<z.ZodString>;
+                        reason: z.ZodNullable<z.ZodString>;
+                        startSequence: z.ZodString;
+                        status: z.ZodEnum<{
+                            complete: "complete";
+                            incomplete: "incomplete";
+                            unknown: "unknown";
+                        }>;
+                    }, z.core.$strict>>;
+                    exclusions: z.ZodArray<z.ZodString>;
+                    state: z.ZodEnum<{
+                        complete: "complete";
+                        incomplete: "incomplete";
+                        unknown: "unknown";
+                    }>;
+                }, z.core.$strict>;
+                earliestUnresolvedId: z.ZodNullable<z.ZodString>;
+                evidenceRevision: z.ZodString;
+                pendingCount: z.ZodNumber;
+                reasons: z.ZodArray<z.ZodEnum<{
+                    capacity: "capacity";
+                    coverage_unknown: "coverage_unknown";
+                    recording_failed: "recording_failed";
+                    recording_pending: "recording_pending";
+                    unresolved: "unresolved";
+                }>>;
+                restriction: z.ZodEnum<{
+                    normal: "normal";
+                    restricted: "restricted";
+                }>;
+                session: z.ZodNullable<z.ZodObject<{
+                    historyGeneration: z.ZodString;
+                    historyOwnerId: z.ZodString;
+                    sessionId: z.ZodString;
+                }, z.core.$strict>>;
+                unresolvedCount: z.ZodNumber;
+            }, z.core.$strict>>;
+            reason: z.ZodNullable<z.ZodString>;
+            requestId: z.ZodNullable<z.ZodString>;
+            session: z.ZodObject<{
+                historyGeneration: z.ZodString;
+                historyOwnerId: z.ZodString;
+                sessionId: z.ZodString;
+            }, z.core.$strict>;
+            stage: z.ZodEnum<{
+                prepared: "prepared";
+                refused: "refused";
+                verdict_committed: "verdict_committed";
+            }>;
+            verdict: z.ZodEnum<{
+                committed: "committed";
+                unresolved: "unresolved";
+            }>;
+            version: z.ZodLiteral<1>;
+        }, z.core.$strict>;
+        version: z.ZodLiteral<1>;
+    }, z.core.$strict>, z.ZodObject<{
+        code: z.ZodEnum<{
+            capacity: "capacity";
+            not_finalized: "not_finalized";
+            recording_failed: "recording_failed";
+            request_conflict: "request_conflict";
+            request_expired: "request_expired";
+            resync_required: "resync_required";
+            retired: "retired";
+            stale_revision: "stale_revision";
+            unauthorized: "unauthorized";
+            unavailable: "unavailable";
+        }>;
+        currentProjection: z.ZodNullable<z.ZodObject<{
+            attributionUnknown: z.ZodOptional<z.ZodArray<z.ZodObject<{
+                bindingId: z.ZodString;
+                toolUseIds: z.ZodNullable<z.ZodArray<z.ZodString>>;
+            }, z.core.$strict>>>;
+            coverage: z.ZodObject<{
+                detectorVersion: z.ZodLiteral<1>;
+                epochs: z.ZodArray<z.ZodObject<{
+                    acknowledged: z.ZodArray<z.ZodString>;
+                    backendId: z.ZodString;
+                    endSequence: z.ZodNullable<z.ZodString>;
+                    id: z.ZodString;
+                    mandatory: z.ZodArray<z.ZodString>;
+                    reason: z.ZodNullable<z.ZodString>;
+                    startSequence: z.ZodString;
+                    status: z.ZodEnum<{
+                        complete: "complete";
+                        incomplete: "incomplete";
+                        unknown: "unknown";
+                    }>;
+                }, z.core.$strict>>;
+                exclusions: z.ZodArray<z.ZodString>;
+                state: z.ZodEnum<{
+                    complete: "complete";
+                    incomplete: "incomplete";
+                    unknown: "unknown";
+                }>;
+            }, z.core.$strict>;
+            earliestUnresolvedId: z.ZodNullable<z.ZodString>;
+            evidenceRevision: z.ZodString;
+            pendingCount: z.ZodNumber;
+            reasons: z.ZodArray<z.ZodEnum<{
+                capacity: "capacity";
+                coverage_unknown: "coverage_unknown";
+                recording_failed: "recording_failed";
+                recording_pending: "recording_pending";
+                unresolved: "unresolved";
+            }>>;
+            restriction: z.ZodEnum<{
+                normal: "normal";
+                restricted: "restricted";
+            }>;
+            session: z.ZodNullable<z.ZodObject<{
+                historyGeneration: z.ZodString;
+                historyOwnerId: z.ZodString;
+                sessionId: z.ZodString;
+            }, z.core.$strict>>;
+            unresolvedCount: z.ZodNumber;
+        }, z.core.$strict>>;
+        reason: z.ZodString;
+        receipt: z.ZodObject<{
+            host: z.ZodString;
+            occurrenceIds: z.ZodArray<z.ZodString>;
+            operationId: z.ZodNullable<z.ZodString>;
+            projection: z.ZodNullable<z.ZodObject<{
+                attributionUnknown: z.ZodOptional<z.ZodArray<z.ZodObject<{
+                    bindingId: z.ZodString;
+                    toolUseIds: z.ZodNullable<z.ZodArray<z.ZodString>>;
+                }, z.core.$strict>>>;
+                coverage: z.ZodObject<{
+                    detectorVersion: z.ZodLiteral<1>;
+                    epochs: z.ZodArray<z.ZodObject<{
+                        acknowledged: z.ZodArray<z.ZodString>;
+                        backendId: z.ZodString;
+                        endSequence: z.ZodNullable<z.ZodString>;
+                        id: z.ZodString;
+                        mandatory: z.ZodArray<z.ZodString>;
+                        reason: z.ZodNullable<z.ZodString>;
+                        startSequence: z.ZodString;
+                        status: z.ZodEnum<{
+                            complete: "complete";
+                            incomplete: "incomplete";
+                            unknown: "unknown";
+                        }>;
+                    }, z.core.$strict>>;
+                    exclusions: z.ZodArray<z.ZodString>;
+                    state: z.ZodEnum<{
+                        complete: "complete";
+                        incomplete: "incomplete";
+                        unknown: "unknown";
+                    }>;
+                }, z.core.$strict>;
+                earliestUnresolvedId: z.ZodNullable<z.ZodString>;
+                evidenceRevision: z.ZodString;
+                pendingCount: z.ZodNumber;
+                reasons: z.ZodArray<z.ZodEnum<{
+                    capacity: "capacity";
+                    coverage_unknown: "coverage_unknown";
+                    recording_failed: "recording_failed";
+                    recording_pending: "recording_pending";
+                    unresolved: "unresolved";
+                }>>;
+                restriction: z.ZodEnum<{
+                    normal: "normal";
+                    restricted: "restricted";
+                }>;
+                session: z.ZodNullable<z.ZodObject<{
+                    historyGeneration: z.ZodString;
+                    historyOwnerId: z.ZodString;
+                    sessionId: z.ZodString;
+                }, z.core.$strict>>;
+                unresolvedCount: z.ZodNumber;
+            }, z.core.$strict>>;
+            reason: z.ZodNullable<z.ZodString>;
+            requestId: z.ZodNullable<z.ZodString>;
+            session: z.ZodObject<{
+                historyGeneration: z.ZodString;
+                historyOwnerId: z.ZodString;
+                sessionId: z.ZodString;
+            }, z.core.$strict>;
+            stage: z.ZodEnum<{
+                prepared: "prepared";
+                refused: "refused";
+                verdict_committed: "verdict_committed";
+            }>;
+            verdict: z.ZodEnum<{
+                committed: "committed";
+                unresolved: "unresolved";
+            }>;
+            version: z.ZodLiteral<1>;
+        }, z.core.$strict>;
+        retryable: z.ZodLiteral<false>;
+        version: z.ZodLiteral<1>;
+    }, z.core.$strict>]>;
+  safetyHostReviewResponseSchema (packages/ui-sdk/src/schemas.ts)
+    const safetyHostReviewResponseSchema: z.ZodType<SafetyHostReviewResponse>;
   safetyIdentitySchema (packages/ui-sdk/src/safety.ts)
     const safetyIdentitySchema: z.ZodUnion<readonly [z.ZodObject<{
         historyGeneration: z.ZodString;

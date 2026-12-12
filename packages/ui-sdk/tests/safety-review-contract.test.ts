@@ -1,10 +1,12 @@
 import { expect, test } from "bun:test";
 import {
+  safetyHostReviewBodySchema,
+  safetyHostReviewResponseSchema,
   safetyReviewBodySchema,
   safetyReviewResponseSchema,
   parseServerMessage,
 } from "../src/schemas";
-import { SAFETY_READ_CAPABILITIES } from "../src/protocol";
+import { SAFETY_HOST_REVIEW_MAX_INPUTS, SAFETY_READ_CAPABILITIES } from "../src/protocol";
 
 const body = {
   version: 1 as const,
@@ -79,4 +81,67 @@ test("review responses and negotiated capabilities remain optional bounded sidec
       }),
     ),
   ).toMatchObject({ message: { safetyCapabilities: { review: true, readOnlyReason: null } } });
+});
+
+test("per-host review names one host and at most the maximum of distinct inputs (#5979)", () => {
+  const { occurrenceId: _one, ...rest } = body;
+  const host = { ...rest, host: "ithaca.invalid", occurrenceIds: ["harbour-a", "harbour-b"] };
+  expect(safetyHostReviewBodySchema.parse(host)).toEqual(host);
+  const ids = (n: number) => Array.from({ length: n }, (_, i) => `harbour-${i}`);
+  expect(
+    safetyHostReviewBodySchema.safeParse({
+      ...host,
+      occurrenceIds: ids(SAFETY_HOST_REVIEW_MAX_INPUTS),
+    }).success,
+  ).toBe(true);
+  for (const value of [
+    { ...host, occurrenceIds: [] },
+    { ...host, occurrenceIds: ids(SAFETY_HOST_REVIEW_MAX_INPUTS + 1) },
+    { ...host, occurrenceIds: ["harbour-a", "harbour-a"] },
+    { ...host, host: undefined },
+    { ...host, occurrenceId: "harbour-a" },
+    { ...host, principalId: "odysseus" },
+    { ...host, range: { from: "1", to: "9" } },
+    { ...host, future: { incomingContent: true, recipientWhileRestricted: false } },
+  ])
+    expect(
+      safetyHostReviewBodySchema.safeParse(value).success,
+      "HOST_REVIEW_CONTRACT_IS_STRICT_AND_BOUNDED",
+    ).toBe(false);
+  const receipt = {
+    version: 1,
+    requestId: "review",
+    operationId: "operation",
+    session: host.session,
+    host: host.host,
+    occurrenceIds: host.occurrenceIds,
+    stage: "refused",
+    verdict: "unresolved",
+    projection: null,
+    reason: "host_mismatch",
+  };
+  expect(
+    safetyHostReviewResponseSchema.safeParse({
+      version: 1,
+      receipt,
+      currentProjection: null,
+      code: "unavailable",
+      reason: "host_mismatch",
+      retryable: false,
+    }).success,
+  ).toBe(true);
+  const hello = { type: "server_hello", protocolRev: 5 } as const;
+  expect(
+    parseServerMessage(
+      JSON.stringify({ ...hello, safetyHostReview: { version: 1, maxInputs: 100 } }),
+    ),
+  ).toMatchObject({ ok: true, message: { safetyHostReview: { maxInputs: 100 } } });
+  // A malformed offer is dropped; the hello itself still parses.
+  const dropped = parseServerMessage(
+    JSON.stringify({ ...hello, safetyHostReview: { version: 1, maxInputs: 0 } }),
+  );
+  expect(dropped.ok).toBe(true);
+  expect(
+    dropped.ok && "safetyHostReview" in dropped.message && dropped.message.safetyHostReview,
+  ).toBeFalsy();
 });
