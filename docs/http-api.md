@@ -94,7 +94,7 @@ client code has a gap. Source owners are listed after the table.
 | GET | `/api/markup/:requestId/source` | S | Read the source an open `markup_request` bound | Markup editor (#3975); only the request's own principal and turn, while it is open and the source keeps its bound hash. The file viewer previews images up to 25 MiB. |
 | POST | `/api/markup/:requestId` | S | Upload one drawn markup layer for an open `markup_request` | Markup editor (#3975); only the request's own principal and turn, inclusive 52,428,800-byte layer cap, streaming body bound; preserve the general frame and mask limits. |
 | POST | `/api/drafts/:draftId/files` | S | Store one composer file as a durable, read-only original | Composer file attachments (#3153); preserve streaming admission, idempotency receipts, draft and pool bounds and the no-execution boundary. |
-| GET | `/api/attachments/:fileId` | S | Read back one referenced composer original after checking its digest | Composer file attachments (#3153); preserve reference-only authorization, digest checking and the download headers. |
+| GET | `/api/attachments/:fileId` | S | Read back one referenced composer original after checking its digest | Composer file attachments (#3153); preserve the account rule over its uploader and the chats naming it (#5948), digest checking and the download headers. |
 | GET | `/api/files/content` | S | Read content metadata/text or raw bytes | Independent content clients and SDK service-worker policy; raw API media remains network-only. |
 | GET | `/api/files/html` | I | Serve an HTML file for the sandboxed, script-running preview | React file viewer iframe and "Open in new tab" link (#1084); browser-rendered UI transport. Its isolation headers are specified below. |
 | GET | `/api/files/resolve` | I | Resolve ancestor navigation and existence | React file browser; view/navigation helpers are paired UI transport. |
@@ -777,7 +777,11 @@ attribution is missing or unknown) receives HTTP 403 with
 `Cache-Control: private, no-store`. GET `/api/sessions/:sessionId/turns/:turnId/journal`
 returns `TurnJournalDetails`: summary, ordered observations, overlapping turn
 IDs and missing-detail reasons. No retained turn in that session is JSON 404 for
-an authorized human owner/ambient caller.
+an authorized human owner/ambient caller. A change's `overlappingTurnIds` names
+only the caller's account's turns, by the account rule over each turn's chat,
+and an optional `otherAccountOverlaps` counts the rest, absent when there are
+none (additive, #5948); a turn with no chat, or one whose chat cannot be read,
+is counted. The stored record is unchanged.
 Another account's chat (additive, #5939) reads as one with no retained turn,
 on all three routes and the checkout code routes, and nothing of it is read.
 An expired summary is still readable, with no raw detail or review actions.
@@ -898,6 +902,16 @@ runtime-stats and cost-tracking contract continues to govern those payloads.
 cannot be absolute, contain `..`, NUL or Windows path syntax, or escape the
 canonical brain root via symlinks. Directory browse exclusions are not a second
 access-control layer on this read endpoint.
+
+A path in the composer attachment area (`.brain-ui/attachments/`) names an
+original, and reads only where `GET /api/attachments/:fileId` would read that
+original to the caller (#5948). The area is recognised on the path as written,
+normalised (`./`, a doubled slash, letter case), and on the path its links lead
+to. A refused original answers exactly as a missing file, here and on
+`/api/files/html`, `/api/files/resolve` (`exists: false`) and the untrusted-mark
+routes. The area itself and an original's directory answer as missing to every
+caller on all of these and on `/api/files/tree`, and the tree and
+`/api/files/wikilinks` leave out any link into the area.
 
 Default response is `FileContentResponse`:
 `{ path, kind: "markdown" | "html" | "text" | "binary", size, mtime, mime,
@@ -1367,8 +1381,15 @@ before migration 079 has that slot as its first snapshot.
 ### `GET /api/attachments/:fileId`
 
 Streams one original up to 25,000,000 bytes, after checking its recorded size
-and SHA-256 through no link. Any live reference authorizes the read: a draft
-revision, an outgoing snapshot or a sent message. Answers carry
+and SHA-256 through no link. A live reference keeps it readable: a draft
+revision, an outgoing snapshot or a sent message. It reads only to the account
+that uploaded it, or to an account that may act on a chat whose sent message
+names it (#5948); any other caller, and one whose ownership read fails, gets the
+`404 ATTACHMENT_NOT_FOUND` an unknown id gets, before a byte is read. The
+uploader's account is the one stored beside the uploader when the original was
+recorded, so an owner login's original stays the owner's after that login is
+pruned. The track `GET /api/tracks` resolves from an original, and the
+[file routes](#file-content) reading it by its path, follow the same rule. Answers carry
 `Content-Security-Policy: default-src 'none'`, `X-Content-Type-Options:
 nosniff`, and `Content-Disposition: attachment` for every kind except an image
 preview. `404 ATTACHMENT_NOT_FOUND` for an unknown, unreferenced or missing
@@ -2144,7 +2165,7 @@ read by any authenticated principal.
 | `egress_connection` | 1 | `connectionId` (optional), `dispatched` (optional), `failureReason` (optional), `recipientAdmission` (optional), `recipientApproved` (optional), `approvalScope` (optional, #3595), `standingRecipient` (optional), `trustedSource` (optional), `host`, `port`, `method`, `path` (optional), `bytes`, `accounting`, `durationMs`, optional inference clocks (`admitMs`, `bodyMs`, `credentialMs`, `dispatchMs`, `headersMs`, `firstChunkMs`, `loopLagMaxMs`), optional provider usage (`inputTokens`, `cacheReadTokens`, `cacheCreationTokens`), `outcome`, `inference` (optional), `provider` (optional, #3246), `managedReference` (optional, #3613), `reason` (optional) | A completed, denied, failed or cancelled proxy connection. HTTP has a path and conservative wire accounting; opaque CONNECT has no path or plaintext claim. Only the concrete inference relay sets `inference: true`, only a validated provider-relay operation sets `provider: true`, and only the fixed host GitHub acquisition wire sets `managedReference: true`. Optional `approvalScope` (`once`, `origin`, `session` or `legacy`) records which tainted-destination approval scope admitted the connection; a connection admitted with `once`, `origin` or `session` does not pollute `contactedHosts`. Each operation supplies its own exclusive tag. These host records grant no contacted-host authority to a tainted session's worker traffic. Managed acquisition retains ordinary recipient restrictions and claims no model-content delivery or repository trust. Headers, query strings and content are absent. |
 | `network_grant` | 1 | `grantId`, `scope`, `origin` (optional), `transport` (optional), `scheme` (optional), `host` (optional), `port` (optional), `grantedClasses`, `historyGeneration`, `toolUseId`, `principalId` | A host-owned standing `origin` or `session` network grant created by approving a tainted-destination `Network` card while safety coverage is complete (#3595). Active for the chat's current `historyGeneration` while safety coverage remains complete (`coverage.state === "complete"`), unresolved taint classes remain a subset of `grantedClasses` and no `network_grant_revoked` event exists for `grantId`. Never overrides `network.deny`, voice restrictions or managed GitHub acquisition isolation. |
 | `network_grant_revoked` | 1 | `grantId`, `principalId` | Explicit owner revocation of a session's standing network grant via `DELETE /api/sessions/:id/network-grants/:grantId` (#3595). Affects later connections only. |
-| `steering_change` | 1 | `path`, `sequence`, `beforeHash`, `afterHash`, `taintSourceEventId`, `overlappingTurnIds`, `tainted` (optional) | One observed steering change, attributed to its turn. Hashes identify retained regular-file versions or are `null`; the source is the current unresolved taint event or `null`. New observations may carry `tainted: true` for effective restriction, including unknown coverage without an attributable source. Historical rows retain their original attribution. Shared windows remain shared, not exclusive writer claims. |
+| `steering_change` | 1 | `path`, `sequence`, `beforeHash`, `afterHash`, `taintSourceEventId`, `overlappingTurnIds`, `tainted` (optional) | One observed steering change, attributed to its turn. Hashes identify retained regular-file versions or are `null`; the source is the current unresolved taint event or `null`. New observations may carry `tainted: true` for effective restriction, including unknown coverage without an attributable source. Historical rows retain their original attribution. Shared windows remain shared, not exclusive writer claims. As served (additive, #5948), `overlappingTurnIds` names only the caller's account's turns, by the account rule over each turn's chat, and an optional served-only `otherAccountOverlaps` counts the others, absent when there are none; the stored event is unchanged. |
 | `policy_change` | 1 | `requestId`, `baseHash`, `proposedHash`, `sections`, `outcome` | Explicit user-approved policy publication. Actor is `user`; outcome is `updated`; hashes identify the exact reviewed and written bytes. |
 | `scratch_overage` | 1 | `bytes`, `pinnedFiles`, `pinnedBytes`, `overageBytes` | Scratch remains above its cap after a prune that preserved retained links. Counts are remaining bytes and pinned files/bytes; `overageBytes` is the excess. A background pass has actor `server` and no session or turn; unbound retention applies. |
 | `promotion` | 1 | `source`, `destination`, `bytes`, `originalLink`, `rewrittenLink` | A linked turn-temp file was copied into `.brain/scratch/turns/<turnId>/` and its link rewritten. `destination` is brain-relative. |

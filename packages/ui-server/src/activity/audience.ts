@@ -39,7 +39,17 @@ export interface ActivityViewer {
   sees(run: RunPrincipal): boolean;
 }
 
-/** A run no account holds: it has no principal, or a system principal started it. */
+/**
+ * A run no account holds: it has no principal, or a system principal started it.
+ *
+ * A turn's run is never host material only because a receipt beat its placement (#5948): no receipt of a run can be
+ * recorded before the run is placed. A turn's lifecycle is created at its admission, before any recorder exists, and
+ * its first write records the acceptance (`activity_turn_clients`) in the same transaction as the lifecycle row
+ * (`createTurnLifecycle`, `packages/ui-server/src/activity/turn-lifecycle.ts`). A recorder writes its run's root span,
+ * which names the turn's principal, before any other span or event of the run (`ensureRoot`, `createTurnRecorder`,
+ * `packages/ui-server/src/activity/recorder.ts`), through one ordered write queue. Proven by
+ * `packages/ui-server/tests/activity-pre-acceptance.test.ts`.
+ */
 function isHostMaterial(run: RunPrincipal): boolean {
   return run.principalId === null || run.kind === "system";
 }

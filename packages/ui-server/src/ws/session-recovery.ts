@@ -27,10 +27,11 @@ export function sessionNotFound(sessionId: string, requestId?: string): ServerMe
  * the chat's ownership records, which chat deletion and the HTTP chat routes use too. Every message that acts on a
  * session asks this, and nothing else: `session_resume`, `chat_message`, `cancel` and a handoff's source.
  *
- * A chat with no ownership record keeps today's admission. That is a chat from before typed chats were bound to
- * their creator (#3337), one only a backend holds, or one on a catalog that keeps no ownership: refusing it would
- * leave its owner unable to reach it, and whether it should refuse is the maintainer's to decide (#5931). A read
- * that fails refuses this message only, and is logged by its class.
+ * A chat with no ownership record (one from before typed chats were bound to their creator, #3337, or one only a
+ * backend holds) is the owner's account's in the host's auth mode, and a creator binding outweighs another
+ * account's earlier voice records (#5940): `chatOwnedBy` decides both, from the mode `createApp` gives the
+ * catalog. A catalog that keeps no ownership, or was not told the mode, answers nothing for such a chat, and it is
+ * admitted as before. A read that fails refuses this message only, and is logged by its class.
  */
 export function mayActOnSession(host: WsHost, sessionId: string, principalId: string): boolean {
   try {

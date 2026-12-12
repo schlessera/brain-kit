@@ -91,7 +91,10 @@ export interface TurnJournalChange {
   actor: "agent" | "user";
   before: JournalVersion | null;
   after: JournalVersion | null;
+  /** Other turns that touched this path in the same window: served, only the reader's account's (#5948). */
   overlappingTurnIds: string[];
+  /** How many overlapping turns of other accounts the host left out of `overlappingTurnIds` (additive, #5948); absent when none. */
+  otherAccountOverlaps?: number;
   /** Effective restriction at this observation; unknown coverage may have no source event. Historical attribution is unchanged. */
   tainted?: true;
   taintSourceEventId?: number;

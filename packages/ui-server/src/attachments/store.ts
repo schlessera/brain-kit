@@ -12,6 +12,7 @@ import type {
   AttachmentReadOutcome,
   AttachmentReadResult,
 } from "@schlessera/brain-ui-sdk/tool-contracts";
+import { principalAccount, sameAccount } from "../middleware/account-partition.js";
 
 /**
  * Ownership and accounting records of composer originals (#3153,
@@ -107,6 +108,34 @@ export function readAttachments(
     if (row) rows.set(id, row);
   }
   return rows;
+}
+
+/**
+ * Whether `principalId` may read original `fileId` back (#5948): the account that uploaded it (`created_by`, with the
+ * durable account stored beside it, by the host's account rule, `sameAccount`), or an account that may act on a chat
+ * whose sent message names it (`owns`, the rule every route naming a session asks). The stored account keeps an owner
+ * login's upload the owner's after that login is pruned; an uploader gone with none stored is unknown and matches only
+ * itself. A draft's or an outgoing snapshot's reference names no chat: only its uploader's account reads it. Anyone
+ * else is told the file is unknown. Throws when a record cannot be read.
+ */
+export function attachmentReadableBy(
+  db: Database,
+  fileId: string,
+  principalId: string,
+  owns: (sessionId: string, principalId: string) => boolean,
+): boolean {
+  const row = db
+    .query("SELECT created_by, created_by_account FROM attachment_files WHERE file_id = ?")
+    .get(fileId) as { created_by: string; created_by_account: string | null } | null;
+  if (!row) return false;
+  if (
+    sameAccount(db, { principalId: row.created_by, account: row.created_by_account }, principalId)
+  )
+    return true;
+  const chats = db
+    .query("SELECT owner_id FROM attachment_refs WHERE file_id = ? AND owner = 'message'")
+    .all(fileId) as { owner_id: string }[];
+  return chats.some((chat) => owns(chat.owner_id, principalId));
 }
 
 export function hasAnyRef(db: Database, fileId: string): boolean {
@@ -223,8 +252,8 @@ export function insertAttachment(
 ): void {
   db.query(
     `INSERT INTO attachment_files (file_id, draft_id, sha256, bytes, stored_name, incoming_name, media_type, kind, reader,
-       track_rejected, track_json, state, created_at, created_by, ever_referenced, unreferenced_since)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'stored', ?, ?, 0, NULL)`,
+       track_rejected, track_json, state, created_at, created_by, created_by_account, ever_referenced, unreferenced_since)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'stored', ?, ?, ?, 0, NULL)`,
   ).run(
     file.fileId,
     draftId,
@@ -239,6 +268,8 @@ export function insertAttachment(
     file.track ? JSON.stringify(file.track) : null,
     at,
     principalId,
+    // The uploader's durable account, from its own principal row (#5948, as #3962 stores it beside a chat's records).
+    principalAccount(db, principalId),
   );
 }
 

@@ -2929,6 +2929,15 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
         ? row.principal_id
         : null;
     },
+    /** The chat a journaled turn ran in, or null when the journal holds none for it (#5948). */
+    turnChat(turnId: string): string | null {
+      const row = db
+        .query("SELECT session_id FROM turn_journal_turns WHERE turn_id=?")
+        .get(turnId) as { session_id: unknown } | null;
+      return typeof row?.session_id === "string" && row.session_id.length > 0
+        ? row.session_id
+        : null;
+    },
     details(sessionId: string, turnId: string): TurnJournalDetails | null {
       const row = db
         .query("SELECT * FROM turn_journal_turns WHERE turn_id=? AND session_id=?")

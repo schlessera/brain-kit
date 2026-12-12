@@ -401,10 +401,17 @@ account of the principal that started it. With none it does nothing, and
 `CANCEL_AMBIGUOUS` counts only those turns. Two owner logins are one account;
 a proxy user, an agent login, a tailscale device and a system principal are
 each their own. A chat with no ownership record (one from before typed chats
-were bound to their creator, #3337, or one only a backend holds) is still
-admitted for every signed-in sender. A chat whose ownership cannot be read
-refuses the message as an unknown chat, and the host logs a WARN with the
-error's class. No frame's shape changes.
+were bound to their creator, #3337, or one only a backend holds) is the owner's
+account's in the host's current auth mode (#5940, ruling A): every owner login,
+and the operator under `none` and `tailscale`, may act on it; a proxy user, an
+agent login and a system principal are answered exactly as for an unknown chat.
+A chat whose creator binding sits beside another account's voice records from
+before #5939 (a dialogue owner or a voice epoch) is its creator's account's,
+and the other account is answered as for an unknown chat (ruling M1); those
+records stay stored, and a mixed chat with no creator binding still refuses
+everyone. Policy: `docs/decisions/unowned-and-mixed-chats.md`. A chat whose
+ownership cannot be read refuses the message as an unknown chat, and the host
+logs a WARN with the error's class. No frame's shape changes.
 The same rule covers the frames that act on a session outside a turn
 (#5939): `local_exchange`, `conversation_start` naming a `sessionId` (a new
 voice conversation, or a resume that names one), and the handoff key that

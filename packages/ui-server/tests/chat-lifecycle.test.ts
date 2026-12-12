@@ -245,13 +245,22 @@ test("unauthorized, foreign, unknown, stale, unsupported and busy chats refuse b
       "ANOTHER_ACCOUNT_CANNOT_RETIRE",
     ).toEqual({ status: "refused", reason: "unauthorized" });
     expect(consulted, "BUSY_NOT_ASKED_FOR_FOREIGN_CHAT").toBe(0);
-    // A typed native-only chat with no recorded owner: ownership is never guessed.
+    // A typed native-only chat with no recorded owner is the owner's account's (#5940, ruling A): another account
+    // is refused as for a chat that does not exist, and no owner is guessed. The owner retires it below.
     catalog.persistSessionStub("scheria", "Ask the Phaeacians for a ship", null, "claude");
     await catalog.settled!();
     expect(
-      await catalog.retireChat!(request(f.owner, { target: { sessionId: "scheria" } }), idle),
-      "UNKNOWN_OWNERSHIP_REFUSES",
-    ).toEqual({ status: "refused", reason: "unavailable" });
+      await catalog.retireChat!(
+        request(f.other, { operationId: "retire-scheria", target: { sessionId: "scheria" } }),
+        idle,
+      ),
+      "UNKNOWN_OWNERSHIP_REFUSES_ANOTHER_ACCOUNT",
+    ).toEqual(
+      await catalog.retireChat!(
+        request(f.other, { operationId: "retire-nowhere", target: { sessionId: "nowhere" } }),
+        idle,
+      ),
+    );
     expect(
       await catalog.retireChat!(
         request(f.owner, { expected: { backendId: "claude", generation: 2 } }),
@@ -282,6 +291,17 @@ test("unauthorized, foreign, unknown, stale, unsupported and busy chats refuse b
     });
     expect(fences(db), "NO_RETIREMENT_AFTER_REFUSAL").toBe(0);
     expect(await readable(catalog, f.owner, "voyage")).toEqual([MARKER]);
+    expect(
+      await catalog.retireChat!(
+        request(f.second, { operationId: "retire-scheria", target: { sessionId: "scheria" } }),
+        idle,
+      ),
+      "UNKNOWN_OWNERSHIP_IS_THE_OWNERS_ACCOUNTS",
+    ).toMatchObject({ status: "retired", lifecycleId: "scheria" });
+    expect(
+      db.query("SELECT 1 FROM chat_session_owners WHERE session_id='scheria'").get(),
+      "NO_OWNER_GUESSED",
+    ).toBeNull();
   } finally {
     await f.host.close();
   }

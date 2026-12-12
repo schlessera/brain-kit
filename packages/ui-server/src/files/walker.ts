@@ -12,7 +12,8 @@ import {
   BRAIN_WORKSPACES_DIR,
 } from "@schlessera/brain-common/internal/worker-areas";
 import type { FileEntry, FileContentKind } from "@schlessera/brain-ui-sdk/protocol";
-import { FILE_PREVIEW_LIMIT_BYTES } from "@schlessera/brain-ui-sdk/protocol";
+import { ATTACHMENT_DIR, FILE_PREVIEW_LIMIT_BYTES } from "@schlessera/brain-ui-sdk/protocol";
+import { FILE_ID } from "../attachments/store.js";
 
 const HARD_EXCLUDE_DIRS = new Set([".git", "node_modules"]);
 const HARD_EXCLUDE_FILE_PATTERNS = [/\.db$/i, /\.db-wal$/i, /\.db-shm$/i];
@@ -111,6 +112,58 @@ async function resolveFilePath(rel: string, root: string) {
   if (result.ok) return result;
   if (result.reason === "error") throw result.error;
   throw new PathEscapeError(rel);
+}
+
+type ResolvedPath = Awaited<ReturnType<typeof resolveFilePath>>;
+
+/**
+ * Whether one request may reach composer original `fileId` by its path: the rule
+ * `GET /api/attachments/:fileId` reads it under (`attachmentReadableBy`, #5948), for
+ * the request's caller. Absent, no original is reachable.
+ */
+export type AttachmentAdmission = (fileId: string) => boolean;
+
+const ATTACHMENT_AREA = ATTACHMENT_DIR.toLowerCase().split("/");
+
+/**
+ * Where `abs`, under the canonical brain `root`, stands in the attachment area
+ * (`ATTACHMENT_DIR`): null outside it; the original's file id inside one
+ * original's directory; `"area"` for the area itself, an original's directory,
+ * or an entry no original is stored under. Compared without case: a
+ * case-insensitive filesystem resolves another spelling to the same directory.
+ */
+function attachmentTarget(root: string, abs: string): string | "area" | null {
+  const parts = relative(root, abs).split(sep).filter(Boolean);
+  if (!ATTACHMENT_AREA.every((part, index) => parts[index]?.toLowerCase() === part)) return null;
+  const fileId = parts[ATTACHMENT_AREA.length];
+  return parts.length > ATTACHMENT_AREA.length + 1 && fileId !== undefined && FILE_ID.test(fileId)
+    ? fileId
+    : "area";
+}
+
+/**
+ * `resolveFilePath` for a client's request (#5948). A path in the attachment
+ * area resolves only when `admit` holds for the original it names. It is
+ * decided on the canonical path, where every spelling (`./`, a doubled slash,
+ * another case) and every link to an original arrives: the store keeps
+ * originals only in a plain area that no link leads to (`attachmentRoot`). The
+ * area itself and an original's directory resolve for no one: listing them
+ * would name file ids or originals. Refused exactly as a missing file is.
+ */
+async function resolveClientPath(rel: string, root: string, admit?: AttachmentAdmission) {
+  const path = await resolveFilePath(rel, root);
+  const target = attachmentTarget(path.root, path.canonical);
+  if (target !== null && (target === "area" || !admit?.(target))) throw new NotFoundError(rel);
+  return path;
+}
+
+/** The validated lexical path of a client's request, `resolveClientPath`'s rule applied. */
+export async function resolveForClient(
+  rel: string,
+  root: string,
+  admit?: AttachmentAdmission,
+): Promise<string> {
+  return (await resolveClientPath(rel, root, admit)).lexical;
 }
 
 /** Open a regular file through descriptors that never follow a link (#1626). */
@@ -229,7 +282,7 @@ const AGENT_WRITABLE = [BRAIN_SCRATCH_DIR, BRAIN_WORKSPACES_DIR];
  * Use the path already validated by the resolver. A link swapped in after
  * validation fails the open, and the caller owns the descriptor thereafter.
  */
-function openAreaFile(rel: string, path: Awaited<ReturnType<typeof resolveFilePath>>) {
+function openAreaFile(rel: string, path: ResolvedPath) {
   if (process.platform !== "linux") return undefined;
   const inArea = (absolute: string) =>
     AGENT_WRITABLE.some((area) => isWithin(join(path.root, area), absolute, { separator: sep }));
@@ -291,7 +344,8 @@ export function isBrowseablePath(rel: string): boolean {
  */
 export async function listDirectory(rel: string, root: string): Promise<FileEntry[]> {
   const matcher = loadIgnore(root);
-  const abs = await safeResolve(rel, root);
+  // No original is listed (#5948): the area and an original's directory resolve for no one.
+  const { lexical: abs, root: canonicalRoot } = await resolveClientPath(rel, root);
   let s;
   try {
     s = await stat(abs);
@@ -323,12 +377,13 @@ export async function listDirectory(rel: string, root: string): Promise<FileEntr
     } catch {
       continue; // broken symlink
     }
-    // Resolve symlinks: drop ones that escape the root
+    // Resolve symlinks: drop ones that escape the root, or lead into the attachment area (#5948)
     if (isSymlink) {
       try {
         const real = await realpath(join(abs, d.name));
         const absRoot = resolve(root);
         if (!isWithin(absRoot, real, { separator: sep })) continue;
+        if (attachmentTarget(canonicalRoot, real) !== null) continue;
       } catch {
         continue;
       }
@@ -488,8 +543,12 @@ interface FileContent {
   content?: string;
 }
 
-export async function readFileContent(rel: string, root: string): Promise<FileContent> {
-  const path = await resolveFilePath(rel, root);
+export async function readFileContent(
+  rel: string,
+  root: string,
+  admit?: AttachmentAdmission,
+): Promise<FileContent> {
+  const path = await resolveClientPath(rel, root, admit);
   const fd = openAreaFile(rel, path) ?? openRegularFile(path.canonical, rel);
   try {
     const info = fileInfo(fd, rel);
@@ -530,6 +589,7 @@ export async function readFileContent(rel: string, root: string): Promise<FileCo
 export async function resolveForRaw(
   rel: string,
   root: string,
+  admit?: AttachmentAdmission,
 ): Promise<{
   abs: string;
   mime: string;
@@ -539,7 +599,7 @@ export async function resolveForRaw(
   fd: number;
   anchored: boolean;
 }> {
-  const path = await resolveFilePath(rel, root);
+  const path = await resolveClientPath(rel, root, admit);
   const abs = path.canonical;
   const anchoredFd = openAreaFile(rel, path);
   const fd = anchoredFd ?? openRegularFile(abs, rel);
@@ -564,8 +624,13 @@ export async function resolveForRaw(
 }
 
 /** Load at most the preview limit from the same descriptor as the size check. */
-export async function readHtmlPreview(rel: string, root: string, head: boolean) {
-  const path = await resolveFilePath(rel, root);
+export async function readHtmlPreview(
+  rel: string,
+  root: string,
+  head: boolean,
+  admit?: AttachmentAdmission,
+) {
+  const path = await resolveClientPath(rel, root, admit);
   const fd = openAreaFile(rel, path) ?? openRegularFile(path.canonical, rel);
   try {
     const info = fileInfo(fd, rel);
@@ -590,13 +655,15 @@ export async function buildWikilinkMap(root: string): Promise<Record<string, str
   const matcher = await loadIgnore(root);
   const out: Record<string, string> = Object.create(null);
   const visited = new Set<string>();
+  const canonicalRoot = await realpath(root);
 
   async function walk(rel: string): Promise<void> {
     const abs = await safeResolve(rel, root);
     let dirents;
     try {
       const canonical = await realpath(abs);
-      if (visited.has(canonical)) return;
+      // A link into the attachment area, or to a directory above it, would name its originals (#5948).
+      if (visited.has(canonical) || attachmentTarget(canonicalRoot, canonical) !== null) return;
       visited.add(canonical);
       dirents = await readdir(abs, { withFileTypes: true });
     } catch {
@@ -658,6 +725,7 @@ export async function buildWikilinkMap(root: string): Promise<Record<string, str
 export async function resolveAncestors(
   rel: string,
   root: string,
+  admit?: AttachmentAdmission,
 ): Promise<{ ancestors: string[]; exists: boolean; type?: "dir" | "file" }> {
   const normalized = rel.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
   if (!normalized) return { ancestors: [], exists: true, type: "dir" };
@@ -667,7 +735,7 @@ export async function resolveAncestors(
     ancestors.push(parts.slice(0, i).join("/"));
   }
   try {
-    const abs = await safeResolve(normalized, root);
+    const abs = await resolveForClient(normalized, root, admit);
     const s = await stat(abs);
     return { ancestors, exists: true, type: s.isDirectory() ? "dir" : "file" };
   } catch {

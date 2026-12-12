@@ -14,8 +14,10 @@ import type { Principal } from "../db/principals.js";
 import {
   isGovernanceEventKind,
   queryGovernanceEvents,
+  type GovernanceEvent,
   type GovernanceEventKind,
 } from "../governance/events.js";
+import { overlapReader, servedOverlaps } from "../brain/journal-overlaps.js";
 
 const GOVERNANCE_EVENTS_DEFAULT_LIMIT = 100;
 const GOVERNANCE_EVENTS_MAX_LIMIT = 500;
@@ -46,6 +48,27 @@ export interface GovernanceRoutesDeps {
    * failure's class (`recordUnreadableCheck`).
    */
   log: Logger;
+  /**
+   * The chat a journaled turn ran in (`TurnJournal.turnChat`), which decides whose a `steering_change` event's
+   * overlapping turn is (#5948). Absent, or null for a turn, the overlap is counted and never named.
+   */
+  turnChat?(turnId: string): string | null;
+}
+
+/** A `steering_change` event as served to the reader `mine` decides for (#5948): its overlaps; every other event as stored. */
+function servedEvent(event: GovernanceEvent, mine: (turnId: string) => boolean): GovernanceEvent {
+  const overlaps = event.payload.overlappingTurnIds;
+  if (event.kind !== "steering_change" || !Array.isArray(overlaps)) return event;
+  return {
+    ...event,
+    payload: {
+      ...event.payload,
+      ...servedOverlaps(
+        overlaps.filter((turnId): turnId is string => typeof turnId === "string"),
+        mine,
+      ),
+    },
+  };
 }
 
 /** Whether `read` admits, with a read that throws admitting nothing (#5946) and handing its error to `failed`. */
@@ -72,7 +95,9 @@ function admits(read: () => boolean, failed?: (error: unknown) => void): boolean
  * caller's `query_activity` counts it (`roadblockEpisodesVisibleTo`). A
  * host-owner check, a reader, or a run's placement or audience that cannot be
  * read leaves out what it decides, and the request records it once in
- * `deps.log`.
+ * `deps.log`. A `steering_change` event names only the caller's account's
+ * overlapping turns, by the same rule over each turn's chat, and counts the
+ * rest in `otherAccountOverlaps` (#5948, K3); the stored event is unchanged.
  */
 export function createGovernanceRoutes(deps: GovernanceRoutesDeps): Hono<AppEnv> {
   const { db, log } = deps;
@@ -192,8 +217,16 @@ export function createGovernanceRoutes(deps: GovernanceRoutesDeps): Hono<AppEnv>
               });
         // A full page may have more behind it; a short page is the end.
         const nextAfter = events.length === limit ? events.at(-1)!.id : null;
+        // Another account's overlapping turn is counted, never named (#5948).
+        const mine = principal
+          ? overlapReader(
+              principal.id,
+              (turn) => deps.turnChat?.(turn) ?? null,
+              (session) => visible(session),
+            )
+          : () => false;
         c.header("Cache-Control", "no-store");
-        return c.json({ events, nextAfter });
+        return c.json({ events: events.map((event) => servedEvent(event, mine)), nextAfter });
       } catch (err) {
         return c.json(
           { error: err instanceof Error ? err.message : "Failed to read governance events" },

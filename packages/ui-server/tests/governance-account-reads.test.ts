@@ -345,24 +345,35 @@ test("an unreadable chat ownership hides only that chat's events, and an unreada
   ).toEqual(["voyage-1", "voyage-2", "voyage-3"]);
 });
 
-/** A chat with no ownership record keeps the admission #5931 gives it (#5940 decides its future). */
-test("a chat with no ownership record keeps its admission: every caller reads its events", async () => {
-  const f = await ownershipFixture(cleanups);
+/**
+ * A chat with no ownership record is the owner's account's in the host's auth mode (#5940, ruling A): under proxy
+ * auth an owner login reads its events, and a proxy user and a delegated agent read them as an unknown chat's.
+ */
+test("a chat with no ownership record is the owner's account's: a proxy user and an agent read its events as an unknown chat's", async () => {
+  const f = await ownershipFixture(cleanups, { authMode: "proxy" });
   seedChats(f);
   f.db.run(
     "INSERT INTO sessions(id,title,created_at,last_active_at,backend_id) VALUES ('aeolus-bag','The bag of winds',1,1,'fake')",
   );
   record(f, "aeolus-bag", "bag-1");
   const { get } = governance(f);
+  expect(
+    await turns(await get(f.home, "/governance/events?session=aeolus-bag")),
+    "HOME_READS_THE_UNOWNED_CHAT",
+  ).toEqual(["bag-1"]);
   for (const [label, caller] of [
     ["PENELOPE", f.penelope],
     ["MENTOR", f.mentor],
-    ["HOME", f.home],
-  ] as const)
+  ] as const) {
     expect(
-      await turns(await get(caller, "/governance/events?session=aeolus-bag")),
-      `${label}_READS_THE_UNOWNED_CHAT`,
-    ).toEqual(["bag-1"]);
+      await said(await get(caller, "/governance/events?session=aeolus-bag")),
+      `${label}_UNOWNED_CHAT_ANSWERED_AS_UNKNOWN`,
+    ).toEqual(await said(await get(caller, `/governance/events?session=${UNKNOWN}`)));
+    expect(
+      await turns(await get(caller, "/governance/events")),
+      `${label}_READS_NONE_OF_THE_UNOWNED_CHAT`,
+    ).not.toContain("bag-1");
+  }
 });
 
 /** One roadblock episode, signed with whose turn it is. */
