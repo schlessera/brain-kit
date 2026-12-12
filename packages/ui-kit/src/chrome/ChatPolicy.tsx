@@ -147,9 +147,9 @@ export interface ChatPolicyPanelProps {
    * An inner view (`PolicyInnerView`) drawn in place of the overview: a host's
    * detail, the rule screen, or the consumer's own. The consumer owns which
    * one is open, and gives each view its own `key`, so moving from one view
-   * to another moves focus to the new view's Back. Opening one moves focus to
-   * its Back; closing it restores the overview's scroll position and returns
-   * focus to the control that opened it.
+   * to another starts the new view at its top with focus on its Back. Opening
+   * one moves focus to its Back; closing it restores the overview's scroll
+   * position and returns focus to the control that opened it.
    */
   view?: ReactNode;
   /** The header's title, a script-only focus stop (`tabIndex=-1`). */
@@ -402,10 +402,15 @@ function useInnerView(
       return;
     }
     if (shown.current === inView) {
-      // One view to another (a host's detail to its rule screen): the Back
-      // that held focus is gone, so focus moves to the new view's.
+      // One view to another (a host's detail to its rule screen, keyed by
+      // the consumer, so its Back is a new node): the new view starts at its
+      // top, and the Back that held focus is gone, so focus moves to the new
+      // view's.
+      if (!inView || back.current === before) return;
+      const box = scroller(overview.current);
+      if (box) box.scrollTop = 0;
       const lost = !document.activeElement || document.activeElement === document.body;
-      if (inView && back.current !== before && lost) back.current?.focus({ preventScroll: true });
+      if (lost) back.current?.focus({ preventScroll: true });
       return;
     }
     shown.current = inView;

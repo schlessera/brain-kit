@@ -599,6 +599,7 @@ export default mergeConfig(
                 ghostTrace,
                 canvasEncodingLoad,
                 dictationMotion,
+                parkPointer,
               },
               // Chromium's own web-test mode retains native encoding without
               // waiting for idle periods that can exceed a functional poll (#940).

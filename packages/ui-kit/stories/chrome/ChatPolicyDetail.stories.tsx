@@ -349,6 +349,21 @@ const SCENES = {
       secondary: { ...ALWAYS, label: "Always…" },
     },
   },
+  /** 3.1 with a long history (no design state): its actions sit below the fold. */
+  "3.1 long": {
+    kind: "detail",
+    status: "12 to review",
+    detail: {
+      source: "Network",
+      label: HARBOR,
+      summary: PROXY_SAW,
+      occurrences: Array.from({ length: 12 }, (_, i) =>
+        review(`Today 09:${String(47 - i * 3).padStart(2, "0")}`, "harbor search"),
+      ),
+      primary: { label: "Accept 12" },
+      secondary: ALWAYS,
+    },
+  },
 } satisfies Record<string, Scene>;
 
 type Code = keyof typeof SCENES;
@@ -641,14 +656,39 @@ async function looksRight(canvasElement: HTMLElement, code: Code) {
       await expect(sw).toHaveAccessibleDescription(/.+/);
     }
   }
-  for (const group of [
+  // Each group with what it measures: its controls and occurrence rows, and
+  // Save on its own (a disabled Save is no control, so it is not measured).
+  const MEASURED = `${CONTROLS}, [data-occurrence]`;
+  const groups: [HTMLElement, string][] = [
     view.querySelector<HTMLElement>("[data-policy-view-strip]")!,
     ...view.querySelectorAll<HTMLElement>(
-      "[data-policy-seen], [data-policy-detail-actions], [data-policy-scopes], [data-policy-switch], [data-policy-rule] > [role='button']",
+      "[data-policy-seen], [data-policy-detail-actions], [data-policy-scopes], [data-policy-switch]",
     ),
-  ]) {
-    group.scrollIntoView({ block: "center" });
-    await expect(smallTargets(group, CONTROLS), "44px reach").toEqual([]);
+  ].map((group) => [group, MEASURED]);
+  if (s.kind === "rule" && !s.save.disabled)
+    groups.push([
+      view.querySelector<HTMLElement>("[data-policy-rule]")!,
+      ":scope > [role='button']",
+    ]);
+  if (s.kind === "detail")
+    await expect(
+      targets(view, "[data-occurrence]"),
+      "every occurrence row is measured",
+    ).toHaveLength(s.detail.occurrences.length);
+  for (const [group, selector] of groups) {
+    // Save is measured inside the whole rule screen, so bring Save itself
+    // into sight, not the screen's middle.
+    (selector.startsWith(":scope")
+      ? group.querySelector<HTMLElement>(selector)!
+      : group
+    ).scrollIntoView({
+      block: "center",
+    });
+    await expect(
+      targets(group, selector).length + targets(group, "[role='switch']").length,
+      "the group has something to measure",
+    ).toBeGreaterThan(0);
+    await expect(smallTargets(group, selector), "44px reach").toEqual([]);
     // A switch is the kit's Toggle, 38×22 painted with a 44×44 reach past it.
     for (const t of targets(group, "[role='switch']"))
       await expect(
@@ -862,20 +902,33 @@ export const RuleSwitches = meta.story({
   },
 });
 
-/** "Always allow…" opens the rule screen, and its Back returns to the host. */
+/** "Always allow…" opens the rule screen at its top, with Back in sight, even from a scrolled detail; its Back returns to the host. */
 export const DetailToRule = meta.story({
-  render: scene("3.1"),
+  render: scene("3.1 long"),
   play: async ({ canvasElement }) => {
     const panel = await openPanel(canvasElement);
     const always = within(viewOf(panel)).getByRole("button", { name: "Always allow…" });
+    // The actions sit at the end of the detail: reach them the way a person
+    // does, scrolled down.
+    const box = scrollerOf(panel);
+    box.scrollTop = box.scrollHeight;
+    await expect(box.scrollTop, "the detail is scrolled").toBeGreaterThan(0);
     await userEvent.click(always);
     const back = await waitFor(() =>
       within(viewOf(panel)).getByRole("button", { name: `Back to ${HARBOR}` }),
     );
     await waitFor(() => expect(back).toHaveFocus());
+    await expect(box.scrollTop, "the rule screen opens at its top").toBe(0);
+    const shown = box.getBoundingClientRect();
+    const at = back.getBoundingClientRect();
+    await expect(
+      at.top >= shown.top - 0.5 && at.bottom <= shown.bottom + 0.5,
+      "its Back is in sight",
+    ).toBe(true);
     await userEvent.click(back);
     await waitFor(() =>
       expect(within(viewOf(panel)).getByRole("button", { name: "Back to Inputs" })).toBeVisible(),
     );
   },
 });
+export const DetailToRuleNarrow = DetailToRule.extend(narrow);
