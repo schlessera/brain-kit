@@ -459,6 +459,39 @@ invalidates a known older allowance/dismissal until a fresh observation arrives;
 it is metadata, not a boolean capability or a new grant. Older clients ignore
 both optional additions. The protocol revision remains 5.
 
+<a id="cut-tool-outputs-in-replayed-history-additive-4652"></a>
+
+### Cut tool outputs in replayed history (additive, #4652)
+
+```
+SessionHistoryMessage.toolCalls[].outputCut?: true
+```
+
+`session_history` bounds each replayed message to 400,000 UTF-8 bytes by
+cutting its long strings, one tighter pass at a time, until it fits
+(`shrinkForReplication`, `packages/ui-server/src/ws/shrink.ts`). A tool call
+whose `output` a pass cut says so with `outputCut: true`:
+
+- **Plain text** keeps its head, ending `…[N chars elided]`, beside the marker.
+- **A JSON output** is withheld: the call carries the marker and no `output`.
+  The host knows no renderer, so it asks the output itself, as recorded and
+  before the cut: an output that parsed as JSON is a typed result. A JSON text
+  cut mid-way parses as nothing, so a typed renderer (the GitHub and Gmail
+  packs, any renderer that parses a payload) never receives one. The app's
+  timeline row, not the renderer, draws the kit's `ToolResultCut` for such a
+  call; `ToolCallView` does not carry the marker.
+- **An output no pass cut** is sent as recorded, with no marker. A history
+  within the bound is sent untouched.
+
+The marker describes the frame only. The provider-facing history is the
+backend's record and keeps its exact bytes: the agent received the whole
+output when the tool ran, and `GET /api/sessions/:id` still returns it uncut.
+A client that cannot read the marker (an older one, or a value other than
+`true`) drops the marker, never the history; an older client sees a withheld
+output as a call with no output. The bound, the `…[N tool calls elided]`
+notice for calls past the array limit, and live `tool_result` frames are
+unchanged. The protocol revision remains 5.
+
 <a id="durable-queue-and-actions-additive"></a>
 
 ### Durable Queue and Actions (additive)

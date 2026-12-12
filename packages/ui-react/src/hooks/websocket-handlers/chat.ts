@@ -78,6 +78,8 @@ function convertHistoryMessage(msg: SessionHistoryMessage): ChatMessage {
       input: tc.input,
       inputJson: JSON.stringify(tc.input, null, 2),
       output: tc.output,
+      // The host cut this output to fit the replay bound (#4652); the row says so.
+      ...(tc.outputCut ? { outputCut: true as const } : {}),
       isError: tc.isError,
       status: "complete",
       ...(tc.policyChange ? { policyChange: tc.policyChange } : {}),
@@ -168,6 +170,15 @@ function isBareAnswersMap(v: unknown): v is Record<string, string> {
   );
 }
 
+/**
+ * A call whose answer the replayed history withheld (#4652): marked
+ * `outputCut`, with no output. A result exists, so the question was answered;
+ * only what was chosen is not here. An errored call stays as it reads today.
+ */
+function answerWithheld(tc: SessionHistoryMessage["toolCalls"][number]): boolean {
+  return tc.outputCut === true && tc.output === undefined && !tc.isError;
+}
+
 function reconstructAskUserExchanges(
   toolCalls: SessionHistoryMessage["toolCalls"],
 ): AskUserExchange[] | undefined {
@@ -188,6 +199,10 @@ function reconstructAskUserExchanges(
     if (!isAskUserTool(tc.name)) continue;
     const questions = (tc.input?.questions as AskUserQuestion[]) ?? [];
     const exchange: AskUserExchange = { requestId: tc.id, questions };
+    if (answerWithheld(tc)) {
+      exchanges.push({ ...exchange, answers: {}, answerWithheld: true });
+      continue;
+    }
     if (tc.output) {
       try {
         const payload = JSON.parse(tc.output) as {
@@ -251,6 +266,7 @@ function reconstructListExchange(tc: SessionHistoryMessage["toolCalls"][number])
     questions: [],
     list: listSpecFromInput(tc.input),
   };
+  if (answerWithheld(tc)) return { ...exchange, answers: {}, answerWithheld: true };
   if (tc.output && !tc.isError) {
     try {
       const payload = JSON.parse(tc.output) as {
@@ -299,7 +315,11 @@ function reconstructFormExchange(tc: SessionHistoryMessage["toolCalls"][number])
   };
   try {
     exchange.form = formSpecFromInput(tc.input);
-    if (tc.output && !tc.isError) {
+    if (answerWithheld(tc)) {
+      exchange.formAnswers = {};
+      exchange.visibleNodes = [];
+      exchange.answerWithheld = true;
+    } else if (tc.output && !tc.isError) {
       const result = askUserFormPayload(exchange.form, JSON.parse(tc.output));
       exchange.formAnswers = result.answers;
       exchange.visibleNodes = result.visibleNodes;
@@ -320,6 +340,7 @@ function rankSpecFromInput(input: Record<string, unknown> | undefined): AskUserR
 function reconstructRankExchange(tc: SessionHistoryMessage["toolCalls"][number]): AskUserExchange {
   const rank = rankSpecFromInput(tc.input);
   const exchange: AskUserExchange = { requestId: tc.id, questions: [], rank };
+  if (answerWithheld(tc)) return { ...exchange, order: [], answerWithheld: true };
   if (tc.output && !tc.isError) {
     try {
       const payload = JSON.parse(tc.output);
