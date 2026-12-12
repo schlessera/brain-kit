@@ -688,3 +688,26 @@ test("switching chats offline clears the former chat's safety evidence", () => {
     client.dispose();
   }
 });
+
+test("#5980: the host scope is offered only with its own hello flag beside the future-rule offer", () => {
+  for (const future of [false, true])
+    for (const host of [undefined, false, true]) {
+      const f = supportedClient("ithaca");
+      try {
+        f.client.frame({
+          ...hello,
+          capabilities: {
+            sessionSafetyHistory: true,
+            sessionSafetyFutureRules: future,
+            ...(host === undefined ? {} : { sessionSafetyHostRules: host }),
+          },
+          safetyCapabilities: { ...SAFETY_READ_CAPABILITIES, review: true },
+        });
+        expect(f.safety.getState().capabilities?.hostRules, "HOST_SCOPE_NEEDS_ITS_OFFER").toBe(
+          future && host === true,
+        );
+      } finally {
+        f.client.dispose();
+      }
+    }
+});

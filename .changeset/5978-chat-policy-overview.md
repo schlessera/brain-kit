@@ -1,0 +1,5 @@
+---
+"@schlessera/brain-ui-kit": minor
+---
+
+New chat policy overview parts for `ChatPolicyPanel`: `PolicyBand`, `PolicyLimitsTip`, `PolicyFilters`, `PolicyHostRow`, `PolicyPlaceholderRow`, `PolicyHostList` and `PolicySpend`, with `policyBandAction` and `policyBandTitle`. The state band names the state and draws at most one action, worded by the state: "Review", "New chat" or "Refresh", and none while recording, reading, offline or normal. "What's limited?" opens the restriction lines on hover, focus and tap, and Escape closes it without closing the panel. The count filters are a total and a toolbar of `aria-pressed` buttons; a zero count is hidden unless it is the active filter. Host rows carry a glyph with its word, a mono label, a meta line and either a chevron or one action (Undo, Check). The spend summary draws turn, chat and today with warn and stop marks, says "warned at" and "stopped at" in words, draws an unknown figure as "—" and "not reported", never `$0`, and takes an "as of" time and a coverage note. `ChatPolicyPanel` gains optional `band`, `filters`, `list` and `spend`; without them it draws exactly as before. `Meter` gains optional `marks`.

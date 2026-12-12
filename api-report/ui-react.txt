@@ -1017,6 +1017,7 @@ signatures (every public export and the types it is made of)
             expiresAt: number;
             expired?: boolean;
             includesFutureRepositories: boolean;
+            coverage?: string;
         };
         policy: TrustPolicy;
         capabilities: TrustCapabilities;
@@ -1046,6 +1047,9 @@ signatures (every public export and the types it is made of)
         kind: "tunnel_authority";
         host: string;
         port: number;
+    } | {
+        kind: "host";
+        host: string;
     } | {
         kind: "github_repository";
         host: "github.com";
@@ -1768,6 +1772,7 @@ signatures (every public export and the types it is made of)
             requestId: string;
             review: {
                 base: null | string;
+                coverage?: string | undefined;
                 diff: string;
                 expiresAt: number;
                 includesFutureRepositories: boolean;
@@ -3281,6 +3286,7 @@ signatures (every public export and the types it is made of)
             requestId: string;
             review: {
                 base: null | string;
+                coverage?: string | undefined;
                 diff: string;
                 expiresAt: number;
                 includesFutureRepositories: boolean;
