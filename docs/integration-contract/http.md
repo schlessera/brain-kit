@@ -2323,8 +2323,8 @@ scoped 503.
 
 | Method and path | Request | Response |
 | --- | --- | --- |
-| `GET /api/sessions/:id/google/inverses` | none | `{ inverses: [{ inverseId, callId, turnId, operation, createdAt, expiresAt, undo: { available, reason } }], truncated, unknown: { count, changes: [{ inverseId, callId, turnId, operation, cause, expired, messageIds, draftIds, unnamedDraft, count, setAside? }] } }` |
-| `POST /api/sessions/:id/google/inverses/undo` | strict JSON `{ inverseId: string }` | `{ ok: true, inverseId, operation, restored }` or `{ ok: false, inverseId, error: { code, reason, message }, partial?: { restored, unchanged }, mayHaveChanged?: <an unknown change> }`, HTTP 200 either way; malformed input is 400 |
+| `GET /api/sessions/:id/google/inverses` | none | `{ inverses: [{ inverseId, callId, turnId, operation, createdAt, expiresAt, undo: { available, reason }, reads? }], truncated, unknown: { count, changes: [{ inverseId, callId, turnId, operation, cause, expired, messageIds, draftIds, unnamedDraft, count, setAside?, reads? }] } }` |
+| `POST /api/sessions/:id/google/inverses/undo` | strict JSON `{ inverseId: string }` | `{ ok: true, inverseId, operation, restored, reads? }` or `{ ok: false, inverseId, error: { code, reason, message }, partial?: { restored, unchanged }, mayHaveChanged?: <an unknown change>, reads? }`, HTTP 200 either way; malformed input is 400 |
 
 `@schlessera/brain-ui-sdk/protocol` names the two responses `GoogleUndoListing`
 and `GoogleUndoResult`, and `@schlessera/brain-ui-react`'s `BrainApi` calls the
@@ -2351,6 +2351,22 @@ or settled, so the row became unknown with its record kept as stored.
 `undo_record_unreadable` (an undo's claim on it), and `at` when, in epoch
 milliseconds; both stay with the row, and a later start keeps them. Such a
 change names only what its unreadable record still shows, often nothing.
+
+Additively since #5774, `reads` names each Google read request an undo
+answered, in order (`GoogleUndoAnsweredRead`): `{ tool, target, answer,
+reason, withheld? }`. `tool` is Google's read tool (`get_message`,
+`get_thread` or `get_draft` for the undo's own reads), `target` the message,
+thread or draft id from the approval's arguments (null when it named none),
+`answer` `allowed_once` (the Undo click chose Allow once) or `declined` (it
+answered nothing, so Google ran no read), `reason` the host's reason token
+(why it was declined, or what withheld it; null for an answer that was sent),
+and `withheld: true` an Allow once chosen that never left. The undo's result
+carries them on either answer whenever Google asked; the used inverse keeps
+them with its undo record (`inverse_json.undo.reads`, at most 100), so the
+listing returns them on its entry and, for an undo whose outcome is unknown,
+on its unknown change. An inverse an undo gave back unused lists none. The
+field is absent when there are none. It holds ids and host tokens only, never
+Google's dialog text.
 
 An undo runs, in order, past the owner check, the inverse's state (only
 `confirmed`, unexpired and unused runs; one call claims it, so of two

@@ -224,6 +224,7 @@ export "." (./src/index.ts)
   type GoogleSettingsAccountRead
   type GoogleSettingsPolicyRead
   type GoogleSettingsRead
+  type GoogleUndoAnsweredRead
   type GoogleUndoEntry
   type GoogleUndoListing
   type GoogleUndoReason
@@ -1093,6 +1094,7 @@ export "./client" (./src/client/index.ts)
   type GoogleTrainingModelRecipient
   type GoogleTrainingRecipient
   type GoogleTrainingWarning
+  type GoogleUndoAnsweredRead
   type GoogleUndoEntry
   type GoogleUndoListing
   type GoogleUndoReason
@@ -2094,6 +2096,7 @@ export "./protocol" (./src/protocol.ts)
   type GoogleSettingsAccountRead
   type GoogleSettingsPolicyRead
   type GoogleSettingsRead
+  type GoogleUndoAnsweredRead
   type GoogleUndoEntry
   type GoogleUndoListing
   type GoogleUndoReason
@@ -3254,6 +3257,7 @@ export "./server" (./src/server/index.ts)
   type GoogleTrainingModelRecipient
   type GoogleTrainingRecipient
   type GoogleTrainingWarning
+  type GoogleUndoAnsweredRead
   type GoogleUndoEntry
   type GoogleUndoListing
   type GoogleUndoReason
@@ -14076,6 +14080,14 @@ signatures (every public export and the types it is made of)
     export type GoogleTrainingRecipient = z.infer<typeof GOOGLE_TRAINING_RECIPIENT_SCHEMA>;
   GoogleTrainingWarning (packages/ui-sdk/src/tool-contracts/google.ts)
     export type GoogleTrainingWarning = z.infer<typeof GOOGLE_TRAINING_WARNING_SCHEMA>;
+  GoogleUndoAnsweredRead (packages/ui-sdk/src/turn-journal.ts)
+    export interface GoogleUndoAnsweredRead {
+        tool: "get_message" | "get_thread" | "get_draft" | "search_threads" | "list_labels";
+        target: string | null;
+        answer: "allowed_once" | "declined";
+        reason: string | null;
+        withheld?: true;
+    }
   GoogleUndoEntry (packages/ui-sdk/src/turn-journal.ts)
     export interface GoogleUndoEntry {
         inverseId: string;
@@ -14088,6 +14100,7 @@ signatures (every public export and the types it is made of)
             available: boolean;
             reason: GoogleUndoReason | null;
         };
+        reads?: GoogleUndoAnsweredRead[];
     }
   GoogleUndoListing (packages/ui-sdk/src/turn-journal.ts)
     export interface GoogleUndoListing {
@@ -14106,9 +14119,11 @@ signatures (every public export and the types it is made of)
         inverseId: string;
         operation: string;
         restored: string[];
+        reads?: GoogleUndoAnsweredRead[];
     } | {
         ok: false;
         inverseId: string;
+        reads?: GoogleUndoAnsweredRead[];
         error: {
             code: string;
             reason: string | null;
@@ -14136,6 +14151,7 @@ signatures (every public export and the types it is made of)
             reason: "write_record_unreadable" | "undo_record_unreadable";
             at: number;
         };
+        reads?: GoogleUndoAnsweredRead[];
     }
   GoogleView (packages/common/src/google/catalog.ts)
     export type GoogleView = (typeof GOOGLE_VIEWS)[number];

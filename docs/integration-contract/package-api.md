@@ -1089,14 +1089,17 @@ additive; nothing existing changes shape.
 - `GoogleJournalCallsProps` gains optional `onUndo(inverseId) =>
   Promise<void>`, and `GoogleJournalCall` optional `undo: GoogleCallUndo`
   (`{ inverseId, available, reason: GoogleUndoReason | null, refusal?,
-  unverified? }`). Without `onUndo` the list draws what it drew before and
+  unverified?, reads? }`). Without `onUndo` the list draws what it drew before and
   says Undo is not available here. With it, a row whose `undo.available` is
   true offers Undo, named "Undo this" and the operation's words; a row without
   a live undo shows `GOOGLE_UNDO_WORDS[reason]`; a `refusal` is drawn under
   its row as worded. `unverified` (#5599) marks a host's word that could not
   be read again: Undo is withheld, the row keeps its reason and refusal, and a
   row last listed live says Undo is held until Brain can check the change
-  again.
+  again. `reads` (additive, #5774; `GoogleUndoAnsweredRead[]`, each
+  `{ tool, target, answer: "allowed_once" | "declined", reason, withheld? }`)
+  draws each Google read request the undo answered under its row, one
+  `GoogleReadAnsweredLine` each, as a change's own reads; none draws nothing.
 - `GoogleUndoControl` (`GoogleUndoControlProps`: `undo`, `operationWords`,
   `onUndo`; `packages/ui-kit/src/google/GoogleUndoControl.tsx`) is that Undo
   line on its own. When its Undo leaves while holding focus (the undo ran, the
@@ -1129,7 +1132,9 @@ additive; nothing existing changes shape.
 `@schlessera/brain-ui-sdk/protocol` exports the routes' shapes:
 `GoogleUndoListing`, `GoogleUndoEntry`, `GoogleUndoUnknownChange`,
 `GoogleUndoResult` and `GoogleUndoReason`
-(`GoogleUndoListing`, `packages/ui-sdk/src/turn-journal.ts`).
+(`GoogleUndoListing`, `packages/ui-sdk/src/turn-journal.ts`), and, additively
+since #5774, `GoogleUndoAnsweredRead`, the optional `reads` of an entry, an
+unknown change and either result.
 `JournalGoogleAction.undoAvailable` stays the literal `false`: availability
 comes from the listing only.
 
@@ -1567,9 +1572,12 @@ character shown as its marker.
   `"answered" | "expired" | "ended" | "revoked" | "unlisted"`.
 - `GoogleReadAnsweredLine` (`GoogleReadAnsweredLineProps`,
   `packages/ui-kit/src/google/GoogleReadAnsweredLine.tsx`): `entries`
-  (`GoogleReadAnsweredEntry[]`, each `{ id, request, choice, withheld? }`,
-  where optional `withheld: { reason }`, additive since #5576, draws an answer
-  that never left as withheld, with its cause), `answeredBy`
+  (`GoogleReadAnsweredEntry[]`, each `{ id, request, choice, withheld?,
+  declined? }`, where optional `withheld: { reason }`, additive since #5576,
+  draws an answer that never left as withheld, with its cause, and optional
+  `declined: { reason }`, additive since #5774, a request Brain answered
+  nothing to, drawn not allowed with its cause; a `request` with no `choices`
+  draws no Choices row), `answeredBy`
   (`GoogleReadAnsweredBy`, `{ kind: "grant", grant: GoogleReadGrantState } |
   { kind: "search" } | { kind: "write" }`, `write` additive, #5517) and
   optional `onEndGrant()`. `GoogleReadGrantState` is
