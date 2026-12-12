@@ -306,9 +306,9 @@ export function PolicyBand({ headingRef, ...p }: PolicyBandProps) {
           position: "relative",
           display: "grid",
           gridTemplateColumns: "auto minmax(0, 1fr) auto",
-          columnGap: 10,
+          columnGap: 8,
           alignItems: "center",
-          padding: "10px 4px 10px 14px",
+          padding: "10px 2px 10px 12px",
           borderRadius: 10,
           background:
             tone === "solid"
@@ -599,8 +599,9 @@ export function PolicyFilters(p: PolicyFiltersProps) {
                   <Mark kind={key} size={13} />
                   <span
                     style={{
-                      color:
-                        key === "review"
+                      color: p.dimmed
+                        ? undefined
+                        : key === "review"
                           ? accent.amber.ink
                           : key === "cleared"
                             ? accent.teal.ink

@@ -303,7 +303,7 @@ export function ChatPolicyPanel(p: ChatPolicyPanelProps) {
         returnFocus={() => (p.returnFocus ? p.returnFocus() : p.anchor.current)}
         onClose={p.onClose}
       >
-        <div style={{ padding: "8px 8px 16px" }}>{body}</div>
+        <div style={{ padding: p.band ? "8px 0 16px" : "8px 8px 16px" }}>{body}</div>
       </Overlay>
     );
   }

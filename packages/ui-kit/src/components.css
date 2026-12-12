@@ -799,7 +799,7 @@ button.bk-policy-row-main,
 }
 .bk-policy-band-action {
   min-height: 34px;
-  padding: 0 12px;
+  padding: 0 10px;
   border: 1px solid transparent;
   border-radius: 8px;
   background: var(--bk-on-fill);
@@ -895,6 +895,8 @@ button.bk-policy-row-main,
   overflow-wrap: anywhere;
 }
 [data-policy-filters][data-dimmed] .bk-policy-cell-count { color: var(--bk-color-ink-dim); }
+[data-policy-filters][data-dimmed] [data-mark],
+.bk-policy-row[data-dimmed] [data-mark] { opacity: 0.45; }
 
 .bk-policy-row { display: flex; align-items: center; border-top: 1px solid var(--bk-color-edge); }
 .bk-policy-row-main {

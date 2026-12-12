@@ -325,8 +325,13 @@ const SCENES = {
     ],
     spend: null,
   },
-  "5.1": { ...RESTRICTED, rows: [HARBOR, TIDES], spend: null },
-  "5.2": { ...RESTRICTED, limits: LIMITS_EXTRA, rows: [HARBOR, TIDES], spend: null },
+  "5.1": { ...RESTRICTED, spend: null },
+  "5.2": {
+    ...RESTRICTED,
+    limits: LIMITS_EXTRA,
+    rows: [HARBOR, TIDES, PHAROS, CELLAR],
+    spend: null,
+  },
   "5.3": {
     state: "normal",
     subtitle: "No untrusted input in this chat",
@@ -567,7 +572,22 @@ async function looksRight(canvasElement: HTMLElement, code: Code) {
     await expect(band.dataset.bandTone, `${code}: unknown never takes normal's tone`).toBe(
       "unknown",
     );
-  await expect(smallTargets(surface), `${code}: every target reaches 44px`).toEqual([]);
+  // Group by group, each scrolled to the middle of the panel's view first:
+  // the measurement applies the coarse pointer's rules after the scroll, and
+  // a reach the scroll box clips at its edge is not a short target.
+  const groups = [
+    ...surface.querySelectorAll<HTMLElement>(
+      "[data-policy-band], [data-policy-filters], [data-policy-row], [data-policy-note], [data-policy-spend]",
+    ),
+    ...[...surface.querySelectorAll<HTMLElement>("[data-policy-more]")].map(
+      (b) => b.parentElement!,
+    ),
+  ];
+  for (const group of groups) {
+    group.scrollIntoView({ block: "center" });
+    await expect(smallTargets(group), `${code}: every target reaches 44px`).toEqual([]);
+  }
+  surface.querySelector<HTMLElement>("[data-policy-band]")!.scrollIntoView({ block: "nearest" });
   await expect(escapes(surface), `${code}: nothing scrolls sideways or clips`).toEqual([]);
   return panel;
 }
@@ -810,7 +830,9 @@ export const TooltipRestricted = meta.story({
       LIMITS.map((l) => l.text),
     );
     await expect(escapes(surfaceOf(canvasElement)), "the tooltip stays inside").toEqual([]);
+    tip.scrollIntoView({ block: "nearest" });
     await expect(smallTargets(tip), "Exact rules reaches 44px").toEqual([]);
+    panel.querySelector<HTMLElement>("[data-policy-band]")!.scrollIntoView({ block: "nearest" });
   },
 });
 export const TooltipRestrictedNarrow = TooltipRestricted.extend(narrow);
