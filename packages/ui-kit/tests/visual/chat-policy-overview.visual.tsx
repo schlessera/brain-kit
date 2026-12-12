@@ -35,6 +35,10 @@ async function runAt(
   const outer = await commands.formViewport(width, 1000);
   try {
     await page.viewport(width, 1000);
+    // The mouse belongs to the page and outlives each file, so an earlier
+    // file can leave it over a row or a link this capture draws, which then
+    // paints its hover state (#6000). A play that clicks moves it itself.
+    await commands.parkPointer();
     await story.run({ globals: { theme } });
     expect(document.documentElement.dataset.theme).toBe(theme);
     expect(getComputedStyle(document.documentElement).colorScheme).toBe(theme);
