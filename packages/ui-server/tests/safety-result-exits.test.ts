@@ -3148,6 +3148,8 @@ test("#5103: the recovery endpoint's refusal passes the sink", async () => {
         recoverSafetyRecording: () => {
           throw new Error(`recovery row refused ${CREDENTIAL} ${"Ω".repeat(400)}`);
         },
+        // The caller is the host's owner (#5945): this test is about the refusal's text.
+        hostOwner: () => true,
       }) as never,
     );
   const response = await app.request("/api/status/safety-recording/recover", {

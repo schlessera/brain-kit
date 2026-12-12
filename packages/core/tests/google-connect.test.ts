@@ -1,4 +1,5 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import * as crypto from "node:crypto";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
@@ -21,6 +22,7 @@ import {
   googleConnectionDigest,
   googleConnectionMarker,
   openGoogleEnvelope,
+  readGoogleDisconnectIntent,
   readGoogleGeneration,
   readGoogleTokenFile,
   sealGoogleEnvelope,
@@ -28,6 +30,10 @@ import {
   writeGoogleDisconnectIntent,
   writeGoogleRevocation,
 } from "@schlessera/brain-common/internal/google-token";
+import {
+  googleLedgerPath,
+  openGoogleLedger,
+} from "@schlessera/brain-common/internal/google-ledger";
 import {
   GOOGLE_CONNECT_LOCK_FILE,
   GOOGLE_PENDING_FILE,
@@ -977,11 +983,15 @@ test("connect clears a kept revocation, so the new grant is not restricted, and 
 test("connect ends a kept disconnect, so Google opens again, and Google stays closed when it cannot remove the record (#5571)", async () => {
   const h = harness();
   expect(await h.run()).toMatchObject({ ok: true });
-  writeGoogleDisconnectIntent(
-    h.home,
-    { connection: null, phase: "ended", cause: null },
-    new Date("2026-07-12T09:30:00Z"),
-  );
+  // A disconnect whose purge finished (#5775).
+  const ended = {
+    connection: null,
+    phase: "ended",
+    cause: null,
+    account: "odysseus@example.com",
+    purges: { cli: "complete" },
+  } as const;
+  writeGoogleDisconnectIntent(h.home, ended, new Date("2026-07-12T09:30:00Z"));
   expect(await h.service.status(), "GOOGLE_DISCONNECT_RESTRICTS_BEFORE").toMatchObject({
     ok: true,
     data: { reason: "disconnected", disconnect: { phase: "ended" } },
@@ -997,20 +1007,233 @@ test("connect ends a kept disconnect, so Google opens again, and Google stays cl
   });
   // A record connect cannot remove: removed only once the new connection is published, it stays and keeps Google closed, and the
   // owner is told what was stored and how to repair it.
-  fs.mkdirSync(join(h.home, GOOGLE_DISCONNECT_FILE));
-  expect(structuredClone(await h.run()), "GOOGLE_CONNECT_REFUSES_A_STUCK_DISCONNECT").toMatchObject(
-    {
-      ok: false,
-      error: {
-        reason: "disconnect_record",
-        message: expect.stringContaining("The new token was stored"),
-      },
+  writeGoogleDisconnectIntent(h.home, ended, new Date("2026-07-12T10:30:00Z"));
+  const spy = failAt(h.home, "removal");
+  dispose.push(() => spy.mockRestore());
+  const stuck = structuredClone(await h.run());
+  spy.mockRestore();
+  expect(stuck, "GOOGLE_CONNECT_REFUSES_A_STUCK_DISCONNECT").toMatchObject({
+    ok: false,
+    error: {
+      reason: "disconnect_record",
+      message: expect.stringContaining("The new token was stored"),
     },
-  );
+  });
   expect(await h.newService().status(), "GOOGLE_STUCK_DISCONNECT_STAYS_CLOSED").toMatchObject({
     ok: true,
     data: { reason: "disconnected" },
   });
+});
+
+/** Every file in the home and its bytes: what a connect that stores nothing leaves exactly as it was. */
+function homeFiles(home: string): [string, string][] {
+  return fs
+    .readdirSync(home)
+    .sort()
+    .map((name): [string, string] => [
+      name,
+      statSync(join(home, name)).isFile()
+        ? readFileSync(join(home, name)).toString("base64")
+        : "(not a file)",
+    ]);
+}
+
+test("connect refuses while the kept disconnect's purge is unfinished, stores nothing and keeps Google closed, and connects once that purge is recorded complete (#5775)", async () => {
+  const h = harness();
+  expect(await h.run(), "UNFINISHED_PURGE_CONNECTED_CONTROL").toMatchObject({ ok: true });
+  // `brain google disconnect` whose ledger step failed: the home's files went, the account's undo records did not.
+  const unfinished = {
+    connection: null,
+    phase: "ended",
+    cause: null,
+    account: "odysseus@example.com",
+    purges: { cli: "unfinished" },
+  } as const;
+  writeGoogleDisconnectIntent(h.home, unfinished, new Date("2026-07-12T09:30:00Z"));
+  const before = homeFiles(h.home),
+    exchanges = h.forms.length;
+  const refused = structuredClone(await h.run());
+  expect(refused, "CONNECT_REFUSES_UNFINISHED_PURGE").toMatchObject({
+    ok: false,
+    operation: "connect",
+    error: {
+      code: "unavailable",
+      reason: "disconnect_unfinished",
+      message: expect.stringContaining("brain google disconnect"),
+    },
+  });
+  expect(h.forms.length, "CONNECT_UNFINISHED_ASKS_GOOGLE_NOTHING").toBe(exchanges);
+  expect(homeFiles(h.home), "CONNECT_UNFINISHED_STORES_NOTHING").toEqual(before);
+  // A remote attempt is refused before it is saved.
+  expect(
+    structuredClone(
+      await h.newService().connect({ write: false, remote: true, credentials: h.credentials }),
+    ),
+    "CONNECT_REMOTE_REFUSES_UNFINISHED_PURGE",
+  ).toMatchObject({ ok: false, error: { reason: "disconnect_unfinished" } });
+  expect(homeFiles(h.home), "CONNECT_REMOTE_UNFINISHED_STORES_NOTHING").toEqual(before);
+  expect(await h.newService().status(), "CONNECT_UNFINISHED_KEEPS_GOOGLE_CLOSED").toMatchObject({
+    ok: true,
+    data: { state: "unavailable", reason: "disconnected" },
+  });
+  // The server's purge unfinished: the refusal says to confirm the disconnect again on the server.
+  writeGoogleDisconnectIntent(
+    h.home,
+    { ...unfinished, purges: { host: "unfinished" } },
+    new Date("2026-07-12T09:30:00Z"),
+  );
+  expect(structuredClone(await h.run()), "CONNECT_REFUSES_UNFINISHED_HOST_PURGE").toMatchObject({
+    ok: false,
+    error: {
+      reason: "disconnect_unfinished",
+      message: expect.stringContaining("POST /api/google/disconnect"),
+    },
+  });
+  // Every purge recorded complete: connect ends the disconnect and Google opens.
+  writeGoogleDisconnectIntent(
+    h.home,
+    { ...unfinished, purges: { cli: "complete" } },
+    new Date("2026-07-12T10:00:00Z"),
+  );
+  expect(await h.run(), "CONNECT_AFTER_COMPLETED_PURGE").toMatchObject({ ok: true });
+  expect(
+    existsSync(join(h.home, GOOGLE_DISCONNECT_FILE)),
+    "CONNECT_AFTER_COMPLETED_PURGE_ENDS_THE_DISCONNECT",
+  ).toBe(false);
+  expect(await h.newService().status(), "CONNECT_AFTER_COMPLETED_PURGE_OPENS").toMatchObject({
+    ok: true,
+    data: { state: "available", disconnect: null },
+  });
+});
+
+test("connect refuses a kept disconnect that predates the record of its purge, or that cannot be read: whether its purge finished is unknown (#5775)", async () => {
+  const h = harness();
+  expect(await h.run(), "UNKNOWN_PURGE_CONNECTED_CONTROL").toMatchObject({ ok: true });
+  const path = join(h.home, GOOGLE_DISCONNECT_FILE);
+  // As a release before #5775 kept it: no account and no purge recorded.
+  writeFileSync(
+    path,
+    JSON.stringify({
+      kind: "google-disconnect-v1",
+      connection: null,
+      phase: "ended",
+      cause: null,
+      at: "2026-07-12T09:30:00.000Z",
+    }),
+    { mode: 0o600 },
+  );
+  const legacy = homeFiles(h.home);
+  expect(structuredClone(await h.run()), "CONNECT_REFUSES_LEGACY_DISCONNECT").toMatchObject({
+    ok: false,
+    error: { code: "unavailable", reason: "disconnect_unfinished" },
+  });
+  expect(homeFiles(h.home), "CONNECT_LEGACY_STORES_NOTHING").toEqual(legacy);
+  writeFileSync(path, "unravelled by night");
+  const unreadable = homeFiles(h.home);
+  expect(structuredClone(await h.run()), "CONNECT_REFUSES_UNREADABLE_DISCONNECT").toMatchObject({
+    ok: false,
+    error: { code: "unavailable", reason: "disconnect_unfinished" },
+  });
+  expect(homeFiles(h.home), "CONNECT_UNREADABLE_STORES_NOTHING").toEqual(unreadable);
+});
+
+test("connect refuses while brain google disconnect's unfinished purge names a ledger a later run without it, or with another, did not empty; a run with that ledger finishes it, and connect proceeds (#5775)", async () => {
+  const h = harness();
+  expect(await h.run(), "LEDGER_PURGE_CONNECTED_CONTROL").toMatchObject({ ok: true });
+  // Ithaca's ledger holds Odysseus's undo record; Scheria's is another ledger, empty.
+  const ithaca = join(h.base, "ledgers", "ithaca.sqlite"),
+    scheria = join(h.base, "ledgers", "scheria.sqlite");
+  const ledger = openGoogleLedger(ithaca);
+  const at = Date.parse("2026-07-12T09:00:00Z");
+  ledger.prepareStandalone({
+    id: "bow",
+    brain_id: "ithaca-brain",
+    account_identity: "odysseus@example.com",
+    operation: "gmail.modify",
+    inverse: { kind: "gmail.modify", changes: [{ message_id: "19a0c3d2e4f50601" }] },
+    precondition: { labels: ["INBOX"] },
+    created_at: at,
+    expires_at: at + 604_800_000,
+  });
+  ledger.close();
+  openGoogleLedger(scheria).close();
+  const inverses = () => {
+    const read = new Database(ithaca, { readonly: true });
+    try {
+      return read.query("SELECT id FROM standalone_inverses").all();
+    } finally {
+      read.close();
+    }
+  };
+  const disconnect = (path?: string) =>
+    createStandaloneGoogle({
+      root: h.root,
+      env: { ...h.env, ...(path ? { BRAIN_GOOGLE_LEDGER: path } : {}) },
+      terminal: null,
+      oauth: { fetch: async () => new Response(null, { status: 200 }) },
+    }).disconnect({ yes: true });
+  const named = googleLedgerPath(ithaca, h.root);
+  // Ithaca's ledger is refused (others can read it): the command's purge is unfinished, for that ledger.
+  chmodSync(ithaca, 0o644);
+  expect(await disconnect(ithaca), "LEDGER_PURGE_FIRST_PARTIAL").toMatchObject({
+    ok: true,
+    data: {
+      status: "partial",
+      stores: [{ store: "google_standalone_inverses", outcome: "failed" }],
+    },
+  });
+  chmodSync(ithaca, 0o600);
+  // A run without a ledger, then one with Scheria's: neither empties Ithaca's, so neither finishes the purge.
+  for (const [path, label] of [
+    [undefined, "NO_LEDGER"],
+    [scheria, "OTHER_LEDGER"],
+  ] as const) {
+    expect(await disconnect(path), `${label}_RETRY_STAYS_PARTIAL`).toMatchObject({
+      ok: true,
+      data: {
+        status: "partial",
+        pendingLedger: {
+          path: named,
+          message: expect.stringContaining(`BRAIN_GOOGLE_LEDGER=${named}`),
+        },
+      },
+    });
+    expect(
+      readGoogleDisconnectIntent(h.home),
+      `${label}_RETRY_LEAVES_THE_PURGE_UNFINISHED`,
+    ).toMatchObject({
+      state: "kept",
+      intent: { account: "odysseus@example.com", purges: { cli: "unfinished" }, ledger: named },
+    });
+    expect(structuredClone(await h.run()), `${label}_RETRY_CONNECT_REFUSES`).toMatchObject({
+      ok: false,
+      error: {
+        code: "unavailable",
+        reason: "disconnect_unfinished",
+        message: expect.stringContaining(`BRAIN_GOOGLE_LEDGER=${named}`),
+      },
+    });
+  }
+  expect(inverses(), "LEDGER_LEFTOVERS_STILL_THERE").toHaveLength(1);
+  // A run with Ithaca's ledger empties it, and only that run finishes the purge: connect proceeds.
+  expect(await disconnect(ithaca), "NAMED_LEDGER_RETRY_COMPLETES").toMatchObject({
+    ok: true,
+    data: {
+      status: "complete",
+      pendingLedger: null,
+      stores: [{ store: "google_standalone_inverses", outcome: "purged" }],
+    },
+  });
+  expect(inverses(), "NAMED_LEDGER_RETRY_PURGES").toEqual([]);
+  expect(readGoogleDisconnectIntent(h.home), "NAMED_LEDGER_RETRY_RECORDS_COMPLETE").toMatchObject({
+    state: "kept",
+    intent: { purges: { cli: "complete" } },
+  });
+  expect(await h.run(), "CONNECT_AFTER_NAMED_LEDGER_PURGE").toMatchObject({ ok: true });
+  expect(
+    existsSync(join(h.home, GOOGLE_DISCONNECT_FILE)),
+    "CONNECT_AFTER_NAMED_LEDGER_PURGE_ENDS_THE_DISCONNECT",
+  ).toBe(false);
 });
 
 /**
@@ -1076,6 +1299,8 @@ for (const step of ["token", "marker", "removal"] as const)
         connection: "22222222222222222222222222222222",
         phase: "ended",
         cause: "token_not_removed",
+        account: "odysseus@example.com",
+        purges: { cli: "complete" },
       },
       new Date("2026-07-12T09:30:00Z"),
     );

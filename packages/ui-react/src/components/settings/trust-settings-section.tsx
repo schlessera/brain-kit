@@ -772,6 +772,12 @@ export function TrustSettingsSection({ active }: { active: boolean }) {
                         Opaque connection scope; this is not verified HTTPS.
                       </p>
                     )}
+                    {rule.selector.kind === "host" && (
+                      <p className="text-xs">
+                        Covers this host on every port: web addresses over https and plain http, and
+                        opaque tunnels. Subdomains and parent domains are not included.
+                      </p>
+                    )}
                     <div className="flex flex-wrap gap-4">
                       <Button
                         label="Edit"
@@ -967,6 +973,7 @@ export function TrustSettingsSection({ active }: { active: boolean }) {
                 Source trust and recipient permission are independent. Review both in these exact
                 bytes before Save. This does not resolve historical events.
               </p>
+              {operation.review.coverage && <p className="text-xs">{operation.review.coverage}</p>}
               <pre
                 tabIndex={0}
                 className="max-h-64 overflow-auto whitespace-pre-wrap break-all text-xs"

@@ -27,7 +27,7 @@ import type { AskUserListSpec } from "@schlessera/brain-ui-sdk/protocol";
 import { useBrainUiRoot } from "../../root-context.js";
 import { useUIStore } from "../../stores/ui-store.js";
 import { formatRelativeTime } from "../../lib/format-time.js";
-import { DISMISSED_NOTE } from "./ask-user-card.js";
+import { DISMISSED_NOTE, WITHHELD_ANSWER_META } from "./ask-user-card.js";
 import type { RecordHead } from "./answer-text.js";
 
 /** "you answered 7 · 3m ago", or without the time when none is known. */
@@ -61,6 +61,7 @@ export function AskUserListExchangeCard({
   requestId,
   list,
   answered,
+  answerWithheld,
   notes,
   cancelled,
   lapsedNote,
@@ -75,6 +76,8 @@ export function AskUserListExchangeCard({
   requestId: string;
   list: AskUserListSpec;
   answered?: Record<string, string>;
+  /** Answered, but the replayed history withheld what (#4652). */
+  answerWithheld?: boolean;
   notes?: Record<string, string>;
   cancelled?: boolean;
   lapsedNote?: string;
@@ -104,6 +107,20 @@ export function AskUserListExchangeCard({
     allowSkip: list.allowSkip,
     notes: list.notes,
   };
+
+  // The record groups items by their answer: with none known, it lists no
+  // item, rather than every one as skipped.
+  if (answered && answerWithheld)
+    return (
+      <KitAskUserListCard
+        {...base}
+        items={[]}
+        state="answered"
+        recordHead={record?.head ?? "Answered"}
+        recordIcon={record?.icon}
+        answerMeta={WITHHELD_ANSWER_META}
+      />
+    );
 
   if (answered) {
     const count = list.items.filter((i) => Object.hasOwn(answered, i.id)).length;

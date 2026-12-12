@@ -54,6 +54,19 @@
  * `brain google disconnect`'s. Like every step, they run after the disconnect
  * is kept in the home, so one a crash or failure leaves unfinished leaves
  * Google closed, across a restart, and the next confirm runs it again.
+ *
+ * The Gmail write receipts in the governance log (#5793,
+ * `google_write_receipts`) go with every chat the owner does not keep: each
+ * names the message and draft ids a write acted on, and a send's digest, and
+ * chat deletion keeps governance records. A kept chat's stay as they are.
+ *
+ * **Completion (#5775).** The kept disconnect names the account its purge is
+ * for, taken from the token before the token is removed, and every later
+ * confirm purges that account, never the one a token read then names
+ * (`GoogleHomeDisconnect.purgeAccount`). Once the last step read back empty,
+ * confirm records the host's purge complete in it (`keepPurged`); until then a
+ * connect refuses `disconnect_unfinished`, so nothing the purge left becomes
+ * live again. A record that cannot say so makes the answer `partial`.
  */
 import type { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
@@ -84,9 +97,10 @@ import type { GovernanceWriterGeneration } from "../governance/writer-fence.js";
 /**
  * What disconnect cannot reach, in every preview and answer: copies a model or voice provider holds, backups, exports,
  * notes' git history and, additively since #5604, as the hosting guide discloses them, the records a chat deletion
- * keeps (other tools' Activity records, which a model may have written from mail, the Gmail write receipts in the
- * governance log and turn journals), a device that is offline until it reconnects, and an Always choice saved on the
- * Google account. A kept chat is in the answer's own `chats.kept`, and a grant left at Google in `revocation`.
+ * keeps (other tools' Activity records, which a model may have written from mail, a kept chat's Gmail write receipts
+ * in the governance log, since #5793 the only ones a disconnect leaves, and turn journals), a device that is offline
+ * until it reconnects, and an Always choice saved on the Google account. A kept chat is in the answer's own
+ * `chats.kept`, and a grant left at Google in `revocation`.
  */
 export const GOOGLE_DISCONNECT_UNREACHABLE = [
   "provider_copies",
@@ -190,8 +204,8 @@ interface GoogleDisconnectResult {
    * local step done. `revocation_failed`: every local step done, but the
    * grant may still stand at Google; `revocation.manualStep` says how to end
    * it. `partial`: a local step did not finish, the disconnect's record in
-   * the Google home (`intent: "failed"`, #5571) included; preview and
-   * confirm again.
+   * the Google home (`intent: "failed"`, #5571) included, and so did the
+   * purge's completion recorded there (#5775); preview and confirm again.
    */
   status: "complete" | "revocation_failed" | "partial";
   account: string | null;
@@ -235,7 +249,7 @@ export type GoogleDisconnectRefusal = "invalid" | "stale" | "busy";
 interface GoogleDisconnectDeps {
   db: Database;
   store: Pick<GoogleDisconnectStore, "purge" | "marked" | "unfinished" | "started">;
-  credential: Pick<GoogleCredential, "status" | "disconnect" | "keepDisconnect">;
+  credential: Pick<GoogleCredential, "status" | "disconnect" | "keepDisconnect" | "keepPurged">;
   tools: Pick<GoogleToolsHost, "fence" | "purge">;
   /** The chat-deletion lifecycle; without one, no chat can be deleted and each is reported. */
   deletion?: Pick<ChatDeletion, "delete" | "resume">;
@@ -326,11 +340,14 @@ export function createGoogleDisconnect(deps: GoogleDisconnectDeps) {
             `Google disconnect began its purge while ${unrecordedWrites} cancelled Gmail write(s) that may have reached Google still ran: whether Gmail made them is unknown, and no audit line of theirs is kept.`,
           );
         const stores: GoogleDisconnectResult["stores"] = [];
+        // The account the kept disconnect names (#5775), never whichever token the home holds by now: a retry purges the
+        // account the first confirm read before it removed the token. Unknown, every account-scoped row goes.
+        const purgeAccount = home.purgeAccount;
         // The account whose confirmations go, as the training gate recorded them; unknown, every confirmation goes.
-        const mailbox = home.account ? parseGoogleMailbox(home.account) : null;
+        const mailbox = purgeAccount ? parseGoogleMailbox(purgeAccount) : null;
         const account = mailbox?.ok ? mailbox.mailbox.address : null;
         // The account as the write path keys its stores (#5128); unknown, every row of each goes.
-        const identity = home.account ? home.account.toLowerCase() : null;
+        const identity = purgeAccount ? purgeAccount.toLowerCase() : null;
         for (const step of steps) {
           let outcome: "purged" | "failed";
           try {
@@ -340,6 +357,14 @@ export function createGoogleDisconnect(deps: GoogleDisconnectDeps) {
           }
           stores.push({ store: step.store, outcome });
         }
+        // The purge's last step read back empty: only now may a connect end the disconnect (#5775).
+        let completion: "kept" | "failed" | null = null;
+        if (stores.every((store) => store.outcome === "purged"))
+          try {
+            completion = deps.credential.keepPurged();
+          } catch {
+            completion = "failed";
+          }
         // A `google_call` line already on its way when the purge began cannot be recalled (#5604 item 23), and needs no
         // wait nor second sweep (#5604 item 43): emptying the audit store raised the fence, so the store refuses it
         // whenever it lands (#5604 review F1).
@@ -410,6 +435,7 @@ export function createGoogleDisconnect(deps: GoogleDisconnectDeps) {
           home.failed.length === 0 &&
           home.intent === "kept" &&
           stores.every((store) => store.outcome === "purged") &&
+          completion === "kept" &&
           failed.length === 0;
         const status: GoogleDisconnectResult["status"] = !local
           ? "partial"
@@ -419,7 +445,8 @@ export function createGoogleDisconnect(deps: GoogleDisconnectDeps) {
         if (status !== "complete")
           tell(
             `Google disconnect ended ${status}: the grant at Google is ${home.revocation.state}, the token file is ${home.token}, ` +
-              `the disconnect is ${home.intent} in the home, ${stores.filter((store) => store.outcome === "failed").length} store(s) and ${failed.length} chat(s) did not finish` +
+              `the disconnect is ${home.intent} in the home, its purge is ${completion === "kept" ? "recorded complete" : "unfinished, so a connect refuses"}, ` +
+              `${stores.filter((store) => store.outcome === "failed").length} store(s) and ${failed.length} chat(s) did not finish` +
               (unreadableMarks > 0
                 ? `, ${unreadableMarks} of them because its Google data mark could not be read (recorded as google_mark_unreadable).`
                 : "."),

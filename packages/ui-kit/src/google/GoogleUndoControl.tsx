@@ -10,6 +10,8 @@ import {
 
 import { Button } from "../primitives/Button.js";
 import { accent, color } from "../tokens.js";
+import type { GoogleReadOperation } from "./GoogleReadApprovalCard.js";
+import { GoogleReadAnsweredLine, type GoogleReadAnsweredEntry } from "./GoogleReadAnsweredLine.js";
 import { RequestScope, useRequestHold } from "./shared.js";
 
 /** Why a recorded change offers no Undo now, as the host lists it (#4217). */
@@ -26,6 +28,24 @@ export type GoogleUndoReason =
   | "snapshot_not_restorable"
   | "nothing_to_undo"
   | "record_unreadable";
+
+/**
+ * One Google read request an undo answered (#5774), as the host lists it:
+ * Google asked to approve a read while the undo ran, and the Undo click
+ * answered. Ids and host tokens only; the undo keeps none of Google's dialog.
+ */
+export interface GoogleUndoAnsweredRead {
+  /** Google's read tool: `get_message`, `get_thread` or `get_draft` for the undo's own reads. */
+  tool: "get_message" | "get_thread" | "get_draft" | "search_threads" | "list_labels";
+  /** The message, thread or draft id the read named, or null. Untrusted. */
+  target: string | null;
+  /** Allow once, or declined: Brain answered nothing, so Google ran no read. */
+  answer: "allowed_once" | "declined";
+  /** The host's reason token: why it was declined, or what withheld it. */
+  reason: string | null;
+  /** Allow once was chosen and never left: Google never received it. */
+  withheld?: boolean;
+}
 
 /** One recorded change's undo, as the host lists it (#4217). */
 export interface GoogleCallUndo {
@@ -44,6 +64,12 @@ export interface GoogleCallUndo {
    * says so in its own words instead.
    */
   unverified?: boolean;
+  /**
+   * The read requests its undo answered (#5774), in order: each an answered
+   * line under the row, in `GoogleReadAnsweredLine`'s look and words, as a
+   * change's own reads. None, or an empty list, draws nothing.
+   */
+  reads?: readonly GoogleUndoAnsweredRead[];
 }
 
 /** What a row without a live Undo says instead, by the host's reason. */
@@ -61,6 +87,59 @@ export const GOOGLE_UNDO_WORDS: Readonly<Record<GoogleUndoReason, string>> = Obj
   nothing_to_undo: "Nothing to undo: Gmail already held this change.",
   record_unreadable: "No undo: its record cannot be read.",
 });
+
+/** What each read tool reads, as the answered line names it. */
+const READ_OPERATION: Record<GoogleUndoAnsweredRead["tool"], GoogleReadOperation> = {
+  get_message: "gmail.message.get",
+  get_thread: "gmail.thread.get",
+  get_draft: "gmail.draft.get",
+  search_threads: "gmail.search",
+  list_labels: "gmail.labels.list",
+};
+/** The argument a read tool names its target by. */
+const TARGET_ARGUMENT: Partial<
+  Record<GoogleUndoAnsweredRead["tool"], "messageId" | "threadId" | "draftId">
+> = { get_message: "messageId", get_thread: "threadId", get_draft: "draftId" };
+
+/**
+ * One answered read as the answered line takes it (#5774): a request with no
+ * Google dialog and no choices, only the id the read named; Allow once as the
+ * choice, withheld when it never left, or declined when Brain answered nothing.
+ */
+function undoReadEntry(read: GoogleUndoAnsweredRead, index: number): GoogleReadAnsweredEntry {
+  const argument = TARGET_ARGUMENT[read.tool];
+  const reason = read.reason ?? "";
+  return {
+    id: `undo-read-${index}`,
+    request: {
+      operation: READ_OPERATION[read.tool],
+      tool: read.tool,
+      arguments: argument && read.target !== null ? { [argument]: read.target } : {},
+      choices: [],
+      sessionGrant: false,
+    },
+    choice: "ALLOW_ONCE",
+    ...(read.answer === "declined"
+      ? { declined: { reason } }
+      : read.withheld
+        ? { withheld: { reason } }
+        : {}),
+  };
+}
+
+/** The undo's own reads answer as a change's do: allowed with the change. */
+const ANSWERED_BY_CHANGE = { kind: "write" } as const;
+
+// Under the row's undo words, stacked as the transcript stacks answered lines; each line keeps its own wrapping.
+const READS: CSSProperties = {
+  display: "flex",
+  flexDirection: "column",
+  gap: 6,
+  marginTop: 8,
+  minWidth: 0,
+  wordBreak: "normal",
+  overflowWrap: "anywhere",
+};
 
 /** What a row the host last listed live says while its word cannot be read again (#5599). */
 const GOOGLE_UNDO_UNVERIFIED = "Undo is held until Brain can check this change again.";
@@ -145,6 +224,9 @@ const REFUSAL: CSSProperties = {
  * While the host's word is `unverified` (#5599), Undo is withheld and the
  * row keeps what it last said: its reason, its refusal, or, for a row last
  * listed live, `GOOGLE_UNDO_UNVERIFIED`.
+ *
+ * The read requests the undo answered (#5774) follow, one answered line
+ * each, in the answered line's look; an undo that answered none draws nothing.
  *
  * When Undo leaves the row while it holds focus (the undo ran, the host
  * withdrew it, or its word went unverified), focus moves to what the row now
@@ -244,6 +326,17 @@ export function GoogleUndoControl({ undo, operationWords, onUndo }: GoogleUndoCo
         <span data-google-undo-refusal="" style={REFUSAL}>
           {undo.refusal}
         </span>
+      ) : null}
+      {undo.reads?.length ? (
+        <div data-google-undo-reads="" style={READS}>
+          {undo.reads.map((read, i) => (
+            <GoogleReadAnsweredLine
+              key={i}
+              entries={[undoReadEntry(read, i)]}
+              answeredBy={ANSWERED_BY_CHANGE}
+            />
+          ))}
+        </div>
       ) : null}
     </>
   );

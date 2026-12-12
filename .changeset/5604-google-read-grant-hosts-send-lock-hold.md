@@ -1,5 +1,0 @@
----
-"@schlessera/brain-ui-server": minor
----
-
-Two hosts on one UI database (#5604). A Google read grant is now unique per host: the same grant on another running host is that host's own row, and neither host's grant replaces the other's id, policy or count. Migration 118 rebuilds `google_read_grants` with the host epoch in its unique key and keeps every row. A read's reservation now also matches the policy count itself, not only through the check before it. A send card now keeps its draft's send lock from the card until its send settles (Google answers, the request times out, or it is refused), not only until the card is answered, so another host's draft save between the answer and the send is still refused with `draft_locked`. A send whose own lock expired or was taken before its request leaves refuses with `card_lock_expired`, and a lock release that fails is reported and retried without changing the call's answer. During the deploy that adds this, the old host declines a read allowed for the session (`grant_storage_failed`) and still releases its send cards' locks when they are answered.

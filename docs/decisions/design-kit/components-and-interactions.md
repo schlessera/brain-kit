@@ -1609,6 +1609,12 @@ The animation is a scoped amendment to D52's static row, recorded
 
 ## 2026-11-29 — D59: the chat policy disc and panel (#5092)
 
+> **2026-12-12 — Superseded in part ([chat policy overview](../chat-policy-overview.md)).**
+> The panel anatomy P1–P6 under "The panel" is replaced by the state band, the
+> restriction tooltip, the count filters, the host list and the spend summary
+> (#5914, #5978). The disc, its states, the shell rules, "Show in chat" and
+> the geometry still bind.
+
 **Source.** The maintainer's rulings on the
 [chat policy indicator epic](https://github.com/schlessera/brain-kit/issues/5092),
 2026-11-29. They amend [D52 §7](sessions-and-drafts.md#7-what-the-kit-gains)
@@ -1697,6 +1703,11 @@ would undo the user's own move. Top to bottom:
 Show in chat closes the panel, expands the message window when the input's
 turn is behind "Show N earlier messages", scrolls to the step (or the turn
 when no step is drawn) and focuses it.
+
+> **2026-12-12 — Superseded for one host's inputs.** "Never offers 'accept
+> all'" below no longer forbids "Accept N" for one host's named inputs, recorded
+> as one decision: [per-host-safety-review.md](../per-host-safety-review.md).
+> The rest of the paragraph still binds.
 
 **No bulk accept.** The ADR's rule binds the panel: there is no session-wide
 clear, range verdict or verdict inherited by later input. The panel speeds up

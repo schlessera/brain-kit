@@ -57,6 +57,30 @@ const UNKNOWN_CHANGE = z.object({
     .optional()
     .catch(undefined),
 });
+/** One read request an undo answered (#5774), as the host names it: ids and host tokens only. */
+const ANSWERED_READ = z.object({
+  tool: z.enum(["get_message", "get_thread", "get_draft", "search_threads", "list_labels"]),
+  target: z.string().nullable(),
+  answer: z.enum(["allowed_once", "declined"]),
+  reason: z.string().nullable(),
+  withheld: z.literal(true).optional(),
+});
+type GoogleUndoReadView = z.infer<typeof ANSWERED_READ>;
+/**
+ * The reads an undo answered (#5774), each this screen can draw: one it cannot read (a tool a newer host added)
+ * is left out, and the rest, the undo and the listing are still read. Absent when none is left.
+ */
+const ANSWERED_READS = z
+  .array(z.unknown())
+  .optional()
+  .catch(undefined)
+  .transform((reads) => {
+    const readable = (reads ?? []).flatMap((read) => {
+      const parsed = ANSWERED_READ.safeParse(read);
+      return parsed.success ? [parsed.data] : [];
+    });
+    return readable.length ? readable : undefined;
+  });
 /** What this screen takes from the host's listing; anything else in it is ignored. */
 const LISTING = z.object({
   inverses: z.array(
@@ -65,13 +89,18 @@ const LISTING = z.object({
       callId: z.string().min(1),
       expiresAt: z.number().optional(),
       undo: z.object({ available: z.boolean(), reason: z.string().nullable() }),
+      reads: ANSWERED_READS,
     }),
   ),
   unknown: z.object({ changes: z.array(UNKNOWN_CHANGE) }),
 });
 const RESULT = z.union([
-  z.object({ ok: z.literal(true) }),
-  z.object({ ok: z.literal(false), error: z.object({ message: z.string().min(1) }) }),
+  z.object({ ok: z.literal(true), reads: ANSWERED_READS }),
+  z.object({
+    ok: z.literal(false),
+    error: z.object({ message: z.string().min(1) }),
+    reads: ANSWERED_READS,
+  }),
 ]);
 type GoogleUndoListingView = z.infer<typeof LISTING>;
 
@@ -147,6 +176,11 @@ interface GoogleUndoView {
   /** Each inverse's last refusal on this screen, by inverse id. */
   refusals: Readonly<Record<string, string>>;
   /**
+   * The reads each inverse's last undo on this screen answered, as its answer named them (#5774), by inverse id:
+   * the listing names them only for a used inverse, and an undo refused before it ran gives its inverse back.
+   */
+  reads: Readonly<Record<string, readonly GoogleUndoReadView[]>>;
+  /**
    * The inverses whose undo this screen has running: its request is in
    * flight, or no listing read since its answer has settled yet.
    */
@@ -158,6 +192,7 @@ const EMPTY: GoogleUndoView = Object.freeze({
   offered: null,
   unverified: false,
   refusals: Object.freeze({}),
+  reads: Object.freeze({}),
   running: Object.freeze([]) as readonly string[],
 });
 
@@ -178,6 +213,8 @@ interface Hold {
   after: number | null;
   /** What its answer said, drawn on its row once the hold is released: null once it ran. */
   refusal: string | null;
+  /** The reads its answer named (#5774), drawn under its row once the hold is released. */
+  reads: readonly GoogleUndoReadView[];
 }
 
 interface ChatUndo {
@@ -302,16 +339,19 @@ function applyRead(
       ? { offered: false, unverified: false }
       : { offered: chat.view.listing === null ? null : true, unverified: true };
   const refusals = { ...chat.view.refusals };
+  const reads = { ...chat.view.reads };
   const released: Hold[] = [];
   for (const [inverseId, hold] of chat.undos) {
     const fresh = hold.after !== null && hold.after <= revision;
     if (!fresh && !(listing && finished(listing, inverseId))) continue;
     if (fresh && hold.refusal !== null) refusals[inverseId] = hold.refusal;
     else delete refusals[inverseId];
+    if (fresh && hold.reads.length) reads[inverseId] = hold.reads;
+    else delete reads[inverseId];
     chat.undos.delete(inverseId);
     released.push(hold);
   }
-  update(chat, { ...patch, refusals, running: [...chat.undos.keys()] });
+  update(chat, { ...patch, refusals, reads, running: [...chat.undos.keys()] });
   for (const hold of released) hold.release();
 }
 
@@ -373,17 +413,25 @@ function readAfterResult(root: BrainUiRoot, sessionId: string) {
   else void readGoogleUndo(root, sessionId);
 }
 
+/** What one undo's answer gives its row: its refusal, and the reads it answered (#5774). */
+interface UndoAnswer {
+  refusal: string | null;
+  reads: readonly GoogleUndoReadView[];
+}
+const lostAnswer = (refusal: string): UndoAnswer => ({ refusal, reads: [] });
+
 /**
  * The undo's refusal for its row, or null once it ran: the host's words for
  * `ok: false`, a 4xx's message (it ran nothing), and for an answer lost,
- * unreadable or not in by its deadline, that it may have run. A request past
- * its deadline is cancelled, so it does not stay open (#5599). Never rejects.
+ * unreadable or not in by its deadline, that it may have run. With it, the
+ * reads the answer named (#5774); an answer not read names none. A request
+ * past its deadline is cancelled, so it does not stay open (#5599). Never rejects.
  */
 async function undoAnswer(
   root: BrainUiRoot,
   sessionId: string,
   inverseId: string,
-): Promise<string | null> {
+): Promise<UndoAnswer> {
   const controller = new AbortController();
   const { answer, stop } = within(
     () => root.api.undoGoogleInverse(sessionId, inverseId, controller.signal),
@@ -393,13 +441,16 @@ async function undoAnswer(
   try {
     const result = await answer;
     // No answer in time: it may have run, and it is never posted again from here.
-    if (result === LATE) return UNDO_ANSWER_LOST;
+    if (result === LATE) return lostAnswer(UNDO_ANSWER_LOST);
     const read = parsed(RESULT, result);
-    return read === null ? UNDO_ANSWER_LOST : read.ok ? null : read.error.message;
+    if (read === null) return lostAnswer(UNDO_ANSWER_LOST);
+    return { refusal: read.ok ? null : read.error.message, reads: read.reads ?? [] };
   } catch (reason) {
-    return reason instanceof ApiRequestError && reason.status >= 400 && reason.status < 500
-      ? reason.message
-      : UNDO_ANSWER_LOST;
+    return lostAnswer(
+      reason instanceof ApiRequestError && reason.status >= 400 && reason.status < 500
+        ? reason.message
+        : UNDO_ANSWER_LOST,
+    );
   } finally {
     stop();
   }
@@ -425,13 +476,14 @@ export function undoGoogleInverse(
   const done = new Promise<void>((resolve) => {
     release = resolve;
   });
-  const hold: Hold = { done, release, after: null, refusal: null };
+  const hold: Hold = { done, release, after: null, refusal: null, reads: [] };
   chat.undos.set(inverseId, hold);
   update(chat, { running: [...chat.undos.keys()] });
-  void undoAnswer(root, sessionId, inverseId).then((refusal) => {
+  void undoAnswer(root, sessionId, inverseId).then(({ refusal, reads }) => {
     // A listing already showed it finished: that word stands.
     if (chat.undos.get(inverseId) !== hold) return;
     hold.refusal = refusal;
+    hold.reads = reads;
     hold.after = readGoogleUndo(root, sessionId, { fresh: true });
   });
   return done;

@@ -5,7 +5,7 @@ import { askUserFormPayload } from "@schlessera/brain-ui-sdk/internal/client";
 import { useBrainUiRoot } from "../../root-context.js";
 import { useUIStore } from "../../stores/ui-store.js";
 import { formatRelativeTime } from "../../lib/format-time.js";
-import { DISMISSED_NOTE } from "./ask-user-card.js";
+import { DISMISSED_NOTE, WITHHELD_ANSWER_META } from "./ask-user-card.js";
 import { formReaskMessage } from "./reask-text.js";
 import type { RecordHead } from "./answer-text.js";
 
@@ -15,6 +15,8 @@ export function AskUserFormExchangeCard(p: {
   requestId: string;
   form: AskUserFormSpec;
   answers?: AskUserFormAnswers;
+  /** Answered, but the replayed history withheld the answers (#4652). */
+  answerWithheld?: boolean;
   cancelled?: boolean;
   lapsedNote?: string;
   /**
@@ -35,6 +37,20 @@ export function AskUserFormExchangeCard(p: {
     question: p.form.prompt,
     nodes: p.form.nodes,
   };
+  // The record summarises each answered node; with no answers known it
+  // summarises none, rather than a rank node's untouched order as chosen.
+  if (p.answers && p.answerWithheld)
+    return (
+      <AskUserFormCard
+        {...base}
+        nodes={[]}
+        state="answered"
+        recordHead={p.record?.head ?? "Answered"}
+        recordIcon={p.record?.icon}
+        answers={{}}
+        answerMeta={WITHHELD_ANSWER_META}
+      />
+    );
   if (p.answers)
     return (
       <AskUserFormCard

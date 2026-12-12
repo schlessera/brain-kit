@@ -11,7 +11,11 @@
  * receipt it leaves undone; ReceiptRunning owns the receipt's Undoing… with
  * the reversible Undo held; ReceiptRefused owns the host's explanation under
  * a receipt; ReceiptStates owns a receipt's muted reasons; Unverified owns
- * the rows that keep their last word while Undo is held (#5599). The focus
+ * the rows that keep their last word while Undo is held (#5599). Reads owns
+ * the answered lines under an undone row, allowed once and not allowed, and
+ * the row beside it whose undo answered none; ReadsWithheld owns a withheld
+ * answer's line under a refusal; ReceiptReads owns the answered lines under
+ * the escalated draft update's receipt (#5774). The focus
  * stories (FocusAfterUndo, FocusAfterDropped) own no baseline. Each story's play
  * runs before its capture, so each baseline is the state the play ends in.
  * Review captures include every scenario at both widths.
@@ -67,6 +71,12 @@ const BASELINES = [
   [stories.ReceiptRefusedNarrow, "google-journal-undo-receipt-refused-phone", 320],
   [stories.ReceiptStatesNarrow, "google-journal-undo-receipt-states-phone", 320],
   [stories.UnverifiedNarrow, "google-journal-undo-unverified-phone", 320],
+  [stories.ReadsNarrow, "google-journal-undo-reads-phone", 320],
+  [stories.Reads, "google-journal-undo-reads-desktop", 680],
+  [stories.ReadsWithheldNarrow, "google-journal-undo-reads-withheld-phone", 320],
+  [stories.ReadsWithheld, "google-journal-undo-reads-withheld-desktop", 680],
+  [stories.ReceiptReadsNarrow, "google-journal-undo-receipt-reads-phone", 320],
+  [stories.ReceiptReads, "google-journal-undo-receipt-reads-desktop", 680],
 ] as const;
 
 describe("baselines", () => {
@@ -91,8 +101,14 @@ describe("review captures", () => {
       "FocusAfterDroppedNarrow",
       "FocusAfterUndo",
       "FocusAfterUndoNarrow",
+      "Reads",
+      "ReadsNarrow",
+      "ReadsWithheld",
+      "ReadsWithheldNarrow",
       "Receipt",
       "ReceiptNarrow",
+      "ReceiptReads",
+      "ReceiptReadsNarrow",
       "ReceiptRefused",
       "ReceiptRefusedNarrow",
       "ReceiptRunning",

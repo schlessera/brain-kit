@@ -540,7 +540,7 @@ Clients must tolerate either mode being absent.
 
 ### Safety recording status and owner recovery (additive, #3810, #3812)
 
-For an owner principal, authenticated `GET /api/status` gains optional
+For the host's owner, authenticated `GET /api/status` gains optional
 `safetyRecording`: `{ latched, since, reason, cause, retained, lastRecovery }`.
 `latched` is true while the brain-wide safety recorder is failed. `since` is
 the Unix-millisecond time of the first latch; `reason` is `recording_failed`
@@ -554,6 +554,15 @@ only this process holds the loss because its durable notice could not commit;
 `trigger` is `boot`, `automatic` or `owner`. Other principals never receive
 the field.
 
+The host's owner is the principal the host's owner rule admits
+([who that is](#activity-reads-reach-the-runs-account-5933)): an owner login
+in every auth mode and the operator under `none` and `tailscale`, never a
+proxy user or a delegated agent login. Since #5945 (additive) the field and
+the recovery route below follow that rule; before, they admitted an owner
+login only, so under `none` and `tailscale` nobody could see the latch or
+recover it. A request whose owner rule cannot be read is answered as one from
+anyone else, and the host logs the failure by its error class.
+
 A brain-wide latch is the exception, not the rule. A failure before delivery
 refuses its one turn; lost evidence after delivery restricts its chat with a
 permanent gap; only an evidence store that cannot take a scoped fact latches
@@ -563,12 +572,13 @@ gap facts are durable and every producer that predates it has ended, failed or
 not
 ([proportionate containment](../decisions/proportionate-containment.md)).
 
-Owner-only `POST /api/status/safety-recording/recover` takes a JSON body
-(ignored), runs the same recovery and answers 200 with `{ recovery,
-safetyRecording }`. It refuses with 409 `{ code: "producers_open", message,
-retryable: true }`, changing nothing, while any safety producer or collection
-is open. Each recovery is recorded with its trigger, actor, time and the cause
-it cleared. Affected chats keep their gaps.
+`POST /api/status/safety-recording/recover`, for the host's owner only, takes
+a JSON body (ignored), runs the same recovery and answers 200 with `{ recovery,
+safetyRecording }`. Any other principal gets `403 { error: "Owner access
+required" }` and nothing runs. It refuses with 409 `{ code: "producers_open",
+message, retryable: true }`, changing nothing, while any safety producer or
+collection is open. Each recovery is recorded with its trigger, actor, time
+and the cause it cleared. Affected chats keep their gaps.
 
 <a id="google-status"></a>
 
@@ -1468,8 +1478,10 @@ login and a system principal never are.
   `digest: null` and `dismissedAt: 0`, and its own `actions`.
   `POST /api/activity/digest/dismiss` dismisses the stored digest only for
   the host's owner, and the caller's own `actions` for anyone.
-- `GET /api/activity/turn-timings/summary` keeps its own rule from before:
-  an owner login only (`requireOwner`).
+- `GET /api/activity/turn-timings/summary` answers the host's owner only
+  (#5945); any other principal gets `403 { error: "Owner access required" }`,
+  as does a request whose owner rule cannot be read, which the host logs by
+  its error class.
 
 <a id="runtime-stats-get-apiactivitystats-additive-in-0370"></a>
 
@@ -2096,7 +2108,12 @@ rules for verified exact web origins and explicitly selected opaque tunnel
 authorities. Repository enforcement stays unavailable pending its independent
 read qualification. A CONNECT authority never asserts HTTPS or a Git path.
 Redirects and concurrent traffic receive independent decisions; scheme, port
-and subdomain cannot borrow another selector's permission.
+and subdomain cannot borrow another selector's permission. Since 0.46.0
+(additive, #5980) a `host` rule is enforced on the same admission for both
+capabilities: it matches a verified web origin over either scheme and a
+verified opaque tunnel whose canonical host equals its own, on any port, and
+never a subdomain, parent domain or longer name
+([ruling](../decisions/host-any-port-trust-rule.md)).
 
 Standing recipient permission bypasses only the taint-network card. Source-only
 trust grants no recipient permission after unrelated input restricts a chat.
@@ -2329,8 +2346,8 @@ scoped 503.
 
 | Method and path | Request | Response |
 | --- | --- | --- |
-| `GET /api/sessions/:id/google/inverses` | none | `{ inverses: [{ inverseId, callId, turnId, operation, createdAt, expiresAt, undo: { available, reason } }], truncated, unknown: { count, changes: [{ inverseId, callId, turnId, operation, cause, expired, messageIds, draftIds, unnamedDraft, count, setAside? }] } }` |
-| `POST /api/sessions/:id/google/inverses/undo` | strict JSON `{ inverseId: string }` | `{ ok: true, inverseId, operation, restored }` or `{ ok: false, inverseId, error: { code, reason, message }, partial?: { restored, unchanged }, mayHaveChanged?: <an unknown change> }`, HTTP 200 either way; malformed input is 400 |
+| `GET /api/sessions/:id/google/inverses` | none | `{ inverses: [{ inverseId, callId, turnId, operation, createdAt, expiresAt, undo: { available, reason }, reads? }], truncated, unknown: { count, changes: [{ inverseId, callId, turnId, operation, cause, expired, messageIds, draftIds, unnamedDraft, count, setAside?, reads? }] } }` |
+| `POST /api/sessions/:id/google/inverses/undo` | strict JSON `{ inverseId: string }` | `{ ok: true, inverseId, operation, restored, reads? }` or `{ ok: false, inverseId, error: { code, reason, message }, partial?: { restored, unchanged }, mayHaveChanged?: <an unknown change>, reads? }`, HTTP 200 either way; malformed input is 400 |
 
 `@schlessera/brain-ui-sdk/protocol` names the two responses `GoogleUndoListing`
 and `GoogleUndoResult`, and `@schlessera/brain-ui-react`'s `BrainApi` calls the
@@ -2357,6 +2374,22 @@ or settled, so the row became unknown with its record kept as stored.
 `undo_record_unreadable` (an undo's claim on it), and `at` when, in epoch
 milliseconds; both stay with the row, and a later start keeps them. Such a
 change names only what its unreadable record still shows, often nothing.
+
+Additively since #5774, `reads` names each Google read request an undo
+answered, in order (`GoogleUndoAnsweredRead`): `{ tool, target, answer,
+reason, withheld? }`. `tool` is Google's read tool (`get_message`,
+`get_thread` or `get_draft` for the undo's own reads), `target` the message,
+thread or draft id from the approval's arguments (null when it named none),
+`answer` `allowed_once` (the Undo click chose Allow once) or `declined` (it
+answered nothing, so Google ran no read), `reason` the host's reason token
+(why it was declined, or what withheld it; null for an answer that was sent),
+and `withheld: true` an Allow once chosen that never left. The undo's result
+carries them on either answer whenever Google asked; the used inverse keeps
+them with its undo record (`inverse_json.undo.reads`, at most 100), so the
+listing returns them on its entry and, for an undo whose outcome is unknown,
+on its unknown change. An inverse an undo gave back unused lists none. The
+field is absent when there are none. It holds ids and host tokens only, never
+Google's dialog text.
 
 An undo runs, in order, past the owner check, the inverse's state (only
 `confirmed`, unexpired and unused runs; one call claims it, so of two
@@ -2472,7 +2505,8 @@ confirm empties, in order:
 `google_home` (the token file and the rest of the home's Google files), then
 `google_read_grants`, `google_read_answers`, `google_read_items`,
 `google_read_item_gaps`, `google_note_prints` (the note rule's record, #5126),
-`google_call_events` and, since #5547, `google_training_confirmations`, then,
+`google_call_events`, since #5793 `google_write_receipts` (the Gmail write
+receipts in the governance log) and, since #5547, `google_training_confirmations`, then,
 since #5128, the Gmail write stores: `google_inverses` (each inverse with its
 snapshot, the undo state it keeps and its `unknown` list),
 `google_session_allowances`, `google_send_locks`, and in the host's Google
@@ -2483,7 +2517,7 @@ since #5604, as the [hosting guide](../hosting/google.md#what-disconnect-cannot-
 discloses them: `activity_records` (Activity's records of other tools, whose
 input a model may have written from mail), `gmail_write_receipts` (the Gmail
 write receipts in the governance log, with the message and draft ids they
-name), `turn_journals`, `offline_devices` (a device that holds a deleted
+name; since #5793 only a kept chat's stay), `turn_journals`, `offline_devices` (a device that holds a deleted
 chat's text until it reconnects) and `google_always_choices` (an **Always**
 approval choice saved on the Google account). Each is a stable value, and the
 list may grow: a client shows a value it has no words for as itself. A kept
@@ -2516,7 +2550,9 @@ Otherwise confirm, in order:
    claim the purge did not remove: offered again if the undo never reached its
    request, `unknown` if it may have). Confirm waits for those calls to end
    (at most 30 seconds). In the same step it keeps the disconnect in the Google home
-   (`disconnect.json`, content-free, #5571): from then on, a restart included,
+   (`disconnect.json`, holding no token, #5571; since #5775 it names the
+   account the purge is for and whether the host's purge completed,
+   [cli](cli.md#google-disconnect-completion-5775)): from then on, a restart included,
    every call refuses `disconnected` and no Google request is sent, until a
    connect completes and removes it: last, once the new token and connection
    marker are in place, so a connect that fails part-way leaves Google
@@ -2556,8 +2592,17 @@ Otherwise confirm, in order:
    what may have changed, included, so the chat's undo list no longer shows
    it), its session allowances and send locks, and its remembered approvals
    and sent-message digests in the host's ledger. They are matched by the
-   address the token named, lower-cased, as the write path keys them; when the
-   account is unknown every row of each goes. Another account's rows stay. The
+   address the kept disconnect names (since #5775: the token's, read before
+   the token was removed, when this disconnect began over none kept; an
+   earlier disconnect's otherwise, whatever token the home holds by now),
+   lower-cased, as the write path keys them, and so are the training
+   confirmations; when the account is unknown every row of each goes. Another
+   account's rows stay. Since #5793 every Gmail write receipt in the
+   governance log (`google_reversible_action`, and `outward_action` with
+   `action` `google_write`, which name the message and draft ids a write acted
+   on and a send's digest) goes with every chat the owner does not keep, the
+   chats a deletion already retired included; a kept chat's stay unchanged,
+   and so does every other tool's outward action. The
    ledger's standalone inverses are `brain google disconnect`'s
    ([cli](cli.md#google-commands-additive-0460-4208)): a standalone write
    refuses the server's home (`host_home`), so each belongs to a standalone
@@ -2611,8 +2656,13 @@ tools' input and output, which a model can write from mail.
 The answer's `status` is `complete`, `revocation_failed` (every local step
 finished, but the grant may still stand at Google) or `partial` (a local step
 did not finish, the disconnect could not be kept in the Google home (`intent`
-is `failed`), or a listed chat's deletion did not; preview and confirm
-again). `complete` needs every listed chat's cleanup finished. `revocation` is `{ state, reason,
+is `failed`), its purge's completion could not be recorded there (since
+#5775), or a listed chat's deletion did not; preview and confirm
+again). Since #5775, once every store in `purges` read back empty, confirm
+records the host's purge complete in the kept disconnect; until it has,
+`brain google connect` refuses `disconnect_unfinished` and stores nothing
+([cli](cli.md#google-disconnect-completion-5775)), so nothing the purge left
+becomes live again. `complete` needs every listed chat's cleanup finished. `revocation` is `{ state, reason,
 manualStep }`, with `state` `revoked`, `already_invalid`, `already_revoked`,
 `no_token` or `failed`; a failure names Google's account connections page in
 `manualStep`. `token` is `removed`, `absent` or `failed`. `intent` is `kept`

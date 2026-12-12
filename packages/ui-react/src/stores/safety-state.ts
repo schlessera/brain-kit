@@ -9,6 +9,11 @@ import type {
   SafetyHistoryProjection,
 } from "@schlessera/brain-ui-sdk/protocol";
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+/** The host's strict DTO plus the scopes its hello offers beside it. */
+type SafetyClientCapabilities = SafetyCapabilities & {
+  /** `server_hello.capabilities.sessionSafetyHostRules`: host-on-any-port rules (#5980). */
+  hostRules?: boolean;
+};
 export interface SafetyState {
   supported: boolean;
   status: "unavailable" | "loading" | "partial" | "ready";
@@ -21,7 +26,7 @@ export interface SafetyState {
   requestId: string | null;
   normal: boolean;
   nextCursor: string | null;
-  capabilities: SafetyCapabilities | null;
+  capabilities: SafetyClientCapabilities | null;
   historyScopeKey: string | null;
   entryCorrelation: boolean;
   refreshTick: number;
@@ -29,7 +34,7 @@ export interface SafetyState {
   disconnected(): void;
   reset(
     supported?: boolean,
-    capabilities?: SafetyCapabilities | null,
+    capabilities?: SafetyClientCapabilities | null,
     entryCorrelation?: boolean,
     historyScopeKey?: string | null,
   ): void;

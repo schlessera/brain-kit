@@ -1903,3 +1903,91 @@ test("a later failure of another kind replaces 'not available here' with the fai
     cleanup();
   }
 });
+
+/* ── The reads an undo answered (#5774) ─────────────────────────────────── */
+
+const HALL = "19a0c3d2e4f50601";
+/** The answered lines under one section's rows, by row: each line's closed words. */
+const readLinesBy = (view: Awaited<ReturnType<typeof journal>>["view"], heading: string) =>
+  [...view.getByRole("heading", { name: heading }).closest("section")!.querySelectorAll("li")].map(
+    (li) =>
+      [...li.querySelectorAll("[data-google-undo-reads] [data-google-answered-toggle]")].map(
+        (el) => el.textContent,
+      ),
+  );
+
+test("the reads an undo answered are drawn under its row, a reversible row's and an escalated draft update's receipt's, as the listing returns them (#5774)", async () => {
+  const { routes } = undoHost([
+    listing([
+      {
+        ...entry("call-1", "inv-1", unavailable("undone")),
+        reads: [
+          { tool: "get_message", target: HALL, answer: "allowed_once", reason: null },
+          { tool: "get_thread", target: HALL, answer: "declined", reason: "not_undo_target" },
+        ],
+      },
+      entry("call-2", "inv-2", unavailable("undone")),
+      {
+        ...entry("call-21", "inv-escalated", unavailable("undone"), "gmail.draft.save"),
+        reads: [
+          {
+            tool: "get_draft",
+            target: draft,
+            answer: "allowed_once",
+            reason: "policy_changed",
+            withheld: true,
+          },
+        ],
+      },
+    ]),
+  ]);
+  const { view } = await journal(
+    {
+      googleActions: [
+        reversible(1, "gmail.modify", "allowed", "gmail.modify"),
+        reversible(2, "gmail.modify", "allowed", "gmail.modify"),
+      ],
+      outwardActions: [outward(21, "approved", draft, "gmail.draft.save")],
+    },
+    routes,
+  );
+  await waitFor(() =>
+    expect(readLinesBy(view, "Reversible Google calls"), "UNDO_READS_JOURNAL_ROW").toEqual([
+      [
+        "Google asked to read an email: allowed with the change",
+        "Google asked to read a thread: not allowed",
+      ],
+      [],
+    ]),
+  );
+  expect(readLinesBy(view, "Outward actions"), "UNDO_READS_JOURNAL_RECEIPT").toEqual([
+    ["Google asked to read a draft: withheld"],
+  ]);
+  expect(
+    view.container.querySelectorAll("[data-google-undo-reads]"),
+    "UNDO_READS_JOURNAL_NONE",
+  ).toHaveLength(2);
+});
+
+test("an undo's own answer draws the reads it answered under its row, though the listing names none (#5774)", async () => {
+  const refused = "Google asked to read something this undo does not restore. Nothing was changed.";
+  const { routes } = undoHost([listing([entry("call-1", "inv-1", LIVE)])], (inverseId) =>
+    Response.json({
+      ok: false,
+      inverseId,
+      error: { code: "policy_denied", reason: "denied", message: refused },
+      reads: [{ tool: "get_thread", target: HALL, answer: "declined", reason: "not_undo_target" }],
+    } satisfies GoogleUndoResult),
+  );
+  const { view } = await journal(
+    { googleActions: [reversible(1, "gmail.modify", "allowed", "gmail.modify")] },
+    routes,
+  );
+  fireEvent.click(await waitFor(() => button(view, "Undo this Gmail label change")));
+  await waitFor(() =>
+    expect(readLinesBy(view, "Reversible Google calls"), "UNDO_READS_FROM_ANSWER").toEqual([
+      ["Google asked to read a thread: not allowed"],
+    ]),
+  );
+  expect(view.container.querySelector("[data-google-undo-refusal]")?.textContent).toBe(refused);
+});

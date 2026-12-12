@@ -1089,14 +1089,17 @@ additive; nothing existing changes shape.
 - `GoogleJournalCallsProps` gains optional `onUndo(inverseId) =>
   Promise<void>`, and `GoogleJournalCall` optional `undo: GoogleCallUndo`
   (`{ inverseId, available, reason: GoogleUndoReason | null, refusal?,
-  unverified? }`). Without `onUndo` the list draws what it drew before and
+  unverified?, reads? }`). Without `onUndo` the list draws what it drew before and
   says Undo is not available here. With it, a row whose `undo.available` is
   true offers Undo, named "Undo this" and the operation's words; a row without
   a live undo shows `GOOGLE_UNDO_WORDS[reason]`; a `refusal` is drawn under
   its row as worded. `unverified` (#5599) marks a host's word that could not
   be read again: Undo is withheld, the row keeps its reason and refusal, and a
   row last listed live says Undo is held until Brain can check the change
-  again.
+  again. `reads` (additive, #5774; `GoogleUndoAnsweredRead[]`, each
+  `{ tool, target, answer: "allowed_once" | "declined", reason, withheld? }`)
+  draws each Google read request the undo answered under its row, one
+  `GoogleReadAnsweredLine` each, as a change's own reads; none draws nothing.
 - `GoogleUndoControl` (`GoogleUndoControlProps`: `undo`, `operationWords`,
   `onUndo`; `packages/ui-kit/src/google/GoogleUndoControl.tsx`) is that Undo
   line on its own. When its Undo leaves while holding focus (the undo ran, the
@@ -1129,7 +1132,9 @@ additive; nothing existing changes shape.
 `@schlessera/brain-ui-sdk/protocol` exports the routes' shapes:
 `GoogleUndoListing`, `GoogleUndoEntry`, `GoogleUndoUnknownChange`,
 `GoogleUndoResult` and `GoogleUndoReason`
-(`GoogleUndoListing`, `packages/ui-sdk/src/turn-journal.ts`).
+(`GoogleUndoListing`, `packages/ui-sdk/src/turn-journal.ts`), and, additively
+since #5774, `GoogleUndoAnsweredRead`, the optional `reads` of an entry, an
+unknown change and either result.
 `JournalGoogleAction.undoAvailable` stays the literal `false`: availability
 comes from the listing only.
 
@@ -1567,9 +1572,12 @@ character shown as its marker.
   `"answered" | "expired" | "ended" | "revoked" | "unlisted"`.
 - `GoogleReadAnsweredLine` (`GoogleReadAnsweredLineProps`,
   `packages/ui-kit/src/google/GoogleReadAnsweredLine.tsx`): `entries`
-  (`GoogleReadAnsweredEntry[]`, each `{ id, request, choice, withheld? }`,
-  where optional `withheld: { reason }`, additive since #5576, draws an answer
-  that never left as withheld, with its cause), `answeredBy`
+  (`GoogleReadAnsweredEntry[]`, each `{ id, request, choice, withheld?,
+  declined? }`, where optional `withheld: { reason }`, additive since #5576,
+  draws an answer that never left as withheld, with its cause, and optional
+  `declined: { reason }`, additive since #5774, a request Brain answered
+  nothing to, drawn not allowed with its cause; a `request` with no `choices`
+  draws no Choices row), `answeredBy`
   (`GoogleReadAnsweredBy`, `{ kind: "grant", grant: GoogleReadGrantState } |
   { kind: "search" } | { kind: "write" }`, `write` additive, #5517) and
   optional `onEndGrant()`. `GoogleReadGrantState` is
@@ -7103,6 +7111,18 @@ The optional `/api/trust-settings` HTTP surface is a policy-publication
 building block. `GET /api/trust-settings` reads the current trust-only revision,
 exact policy hash, `origins`, `repositories`, repository-identity availability,
 and independently advertised runtime enforcement capabilities. The composed host enables origin/recipient enforcement; repository enforcement remains unavailable.
+Since 0.46.0 (additive, #5980) the read's `capabilities` also carry `hostRules`,
+true where origin admission enforces a host-on-any-port rule
+(`{ kind: "host", host }`, [the selector](../supported-inputs.md#prospective-trust-policy-data-additive-3607)).
+Such a rule lists under `origins`; a client that reads no `hostRules: true`
+treats the scope as unavailable. Every operation that creates, edits or removes
+such a rule adds `review.coverage`, the host's words for what it covers: that
+host on any port, web addresses over `https` and plain `http`, and opaque
+tunnels, with no subdomain or parent domain. Other reviews omit the field. The
+commit reports `enforcement: "enforced"` for the selector only where origin
+admission enforces it, and otherwise the existing `partial` stage with
+`policy_saved_runtime_enforcement_unavailable`. Settings › Security names the
+scope in words and lists, edits and removes such rules; it does not create one.
 `POST /api/trust-settings/prepare` accepts strict version-1 JSON with
 `expectedTrustRevision`, `expectedPolicyHash` and exactly one `change`:
 `{action:create|edit,rule}` or `{action:remove,ruleId}`. The host issues the
@@ -8082,3 +8102,46 @@ policy indicator ([D59](../decisions/design-kit/components-and-interactions.md#2
 `pip?`, `ring?` (`pending` or `dashed`), `expanded?`, `controls?` and
 `buttonRef?` (the button element). `DiscButton` stays a function component. Omitting them draws the existing discs
 unchanged. `IconName` gains `policy-recording` and `policy-restricted`.
+
+The panel's overview (additive, #5978,
+[the overview record](../decisions/chat-policy-overview.md)) adds these
+presentational parts, each drawn from plain values with intent reported
+through callbacks:
+
+- `PolicyBand` (`PolicyBandProps`: `state`, `unknown?`
+  (`ChatPolicyUnknown`: `reading`, `offline`, `unavailable`), `count?`,
+  `title?`, `subtitle?`, `reason?`, `limits?`, `onAction?`, `onClose?`,
+  `closeLabel?`, `headingId?`, `headingRef?`). It draws at most one action,
+  worded by `policyBandAction(state, unknown)`: "Review" (review), "New chat"
+  (restricted), "Refresh" (unknown, unavailable), and none otherwise, whatever
+  `onAction` is. `policyBandTitle(state, { count?, unknown? })` is its
+  default title; unknown never reads as normal.
+- `PolicyLimitsTip` (`PolicyLimitsTipProps`: `lines` of `PolicyLimitLine`
+  `{ icon, text }`, `onExactRules?`, `label?`, `heading?`, `onFill?`): "What's
+  limited?" and its tooltip, open on hover, focus and tap; Escape closes it
+  and is not passed on to the panel. The band draws it from `limits`, except
+  in the normal state.
+- `PolicyFilters` (`PolicyFiltersProps`: `total`, `counts` by `PolicyFilter`
+  (`review`, `blocked`, `cleared`, `rules`), `active?`, `onFilter(filter |
+  null)`, `dimmed?`): the total as a label and a toolbar of `aria-pressed`
+  buttons. A zero count is not drawn unless it is `active`; pressing the
+  active filter calls `onFilter(null)`.
+- `PolicyHostRow` (`PolicyHostRowProps`: `state` (`PolicyRowState`:
+  `review`, `arriving`, `blocked`, `cleared`, `rule`, `unconfirmed`),
+  `label`, `meta?`, `onOpen?`, `action?` `{ label, onPress, ariaLabel? }`,
+  `highlighted?`, `dimmed?`), forwarding the ref of its first control;
+  `PolicyPlaceholderRow`; and `PolicyHostList` (`PolicyHostListProps`:
+  `children?`, `label?`, `note?`, `onShowAll?`, `more?` `{ left, step?,
+  onMore }`).
+- `PolicySpend` (`PolicySpendProps`: `figures` of `PolicySpendFigure`
+  `{ label, usd: number | null, warnUsd?, stopUsd?, warned?, stopped? }`,
+  `linkLabel?`, `onLink?`, `asOf?`, `note?`). An unknown `usd` draws "—" and
+  "not reported", never `$0`; past warn or at stop the caption says so.
+
+`ChatPolicyPanelProps` gains optional `band?` (`ChatPolicyBand`:
+`PolicyBandProps` without what the panel supplies), `filters?`, `list?` and
+`spend?`. With `band`, the band replaces the header and carries the close
+control; `filters`, `list` and `spend` draw after it, before the earlier
+slots. Without them the panel draws exactly as before. `MeterProps` gains
+optional `marks?` (positions 0–100 drawn as ticks); without it `Meter` is
+unchanged.

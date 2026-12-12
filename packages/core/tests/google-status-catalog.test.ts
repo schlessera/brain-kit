@@ -234,7 +234,13 @@ describe("a restriction raised while the catalog's token is read (#5604 F1)", ()
       () =>
         writeGoogleDisconnectIntent(
           home,
-          { connection: null, phase: "started", cause: null },
+          {
+            connection: null,
+            phase: "started",
+            cause: null,
+            account: null,
+            purges: { cli: "unfinished" },
+          },
           new Date(),
         ),
     ],
@@ -301,7 +307,13 @@ describe("the catalog check's token", () => {
     const { fake, inspection } = await inspected();
     writeGoogleDisconnectIntent(
       home,
-      { connection: null, phase: "started", cause: null },
+      {
+        connection: null,
+        phase: "started",
+        cause: null,
+        account: null,
+        purges: { cli: "unfinished" },
+      },
       new Date(),
     );
     expect(

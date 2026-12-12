@@ -2768,3 +2768,123 @@ test("#5077: a loss reply is judged by the gap of the turn it was submitted for,
     await f.close();
   }
 });
+
+// #5980: one canonical host on every transport and port.
+const hostRule = (recipientWhileRestricted = false): TrustRule => ({
+  id: "ithaca-host",
+  label: "Ithaca, any port",
+  incomingContent: true,
+  recipientWhileRestricted,
+  selector: { kind: "host", host: "127.0.0.1" },
+});
+const tunnelStatus = (socketPath: string, port: number) =>
+  new Promise<number>((resolve, reject) => {
+    const c = connect(socketPath);
+    c.on("error", reject);
+    c.on("connect", () => c.write(`CONNECT 127.0.0.1:${port} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n`));
+    c.on("data", (b) => {
+      resolve(Number(/^HTTP\/1.1 (\d+)/.exec(b.toString())?.[1]));
+      c.destroy();
+    });
+  });
+const admissions = (f: Awaited<ReturnType<typeof fixture>>, host: string) =>
+  queryGovernanceEvents(f.db, { kinds: ["taint"], limit: 20 })
+    .map((e) => (e.payload as any).occurrence)
+    .filter((o) => (o?.provenance?.origin ?? o?.provenance?.authority)?.host === host)
+    .map((o) => o.admission);
+test("#5980: a host rule trusts input from that host on a port no rule names, and not from another host", async () => {
+  const f = await fixture();
+  const other = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: () => new Response("Ithaca"),
+  });
+  try {
+    f.t.publish([hostRule()]);
+    expect(await get(f.proxy.socketPath, other.url.href)).toBe(200);
+    expect(await tunnelStatus(f.proxy.socketPath, other.port!)).toBe(200);
+    await f.proxy.settled();
+    expect(admissions(f, "127.0.0.1"), "HOST_RULE_TRUSTS_UNNAMED_PORT").toEqual([
+      expect.objectContaining({ trusted: true, ruleId: "ithaca-host" }),
+      expect.objectContaining({ trusted: true, ruleId: "ithaca-host" }),
+    ]);
+    expect(safetyProjection(f.db, "turn-voyage", "voyage").unresolvedCount).toBe(0);
+    // "localhost" reaches the same listener, but it is another host name.
+    expect(await get(f.proxy.socketPath, `http://localhost:${other.port}/`)).toBe(200);
+    await f.proxy.settled();
+    expect(admissions(f, "localhost"), "ANOTHER_HOST_IS_NOT_TRUSTED").toEqual([
+      expect.objectContaining({ trusted: false }),
+    ]);
+    expect(safetyProjection(f.db, "turn-voyage", "voyage").unresolvedCount).toBe(1);
+  } finally {
+    other.stop(true);
+    await f.close();
+  }
+});
+for (const recipient of [true, false])
+  test(`#5980: a restricted chat ${
+    recipient ? "sends" : "does not send"
+  } to the host on any port with recipient permission ${recipient ? "on" : "off"}`, async () => {
+    const f = await fixture();
+    const other = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () => new Response("Ithaca"),
+    });
+    try {
+      f.t.publish([hostRule(recipient)]);
+      await f.taint();
+      expect(await get(f.proxy.socketPath, other.url.href)).toBe(recipient ? 200 : 403);
+      expect(await tunnelStatus(f.proxy.socketPath, other.port!)).toBe(recipient ? 200 : 403);
+      expect(f.asks(), "ONLY_RECIPIENT_PERMISSION_SKIPS_THE_CARD").toBe(recipient ? 0 : 2);
+      if (recipient) {
+        await f.proxy.settled();
+        expect(
+          queryGovernanceEvents(f.db, {
+            kinds: ["egress_connection"],
+            limit: 10,
+          })[0]?.payload,
+        ).toMatchObject({ recipientAdmission: { ruleId: "ithaca-host" } });
+      }
+    } finally {
+      other.stop(true);
+      await f.close();
+    }
+  });
+test("#5980: a host rule matches only the host-verified destination, never a lookalike", () => {
+  const t = trust({
+    ...hostRule(true),
+    selector: { kind: "host", host: "palace.ithaca.example" },
+  });
+  const web = {
+    host: "palace.ithaca.example",
+    port: 8080,
+    method: "GET",
+    protocol: "http:",
+  };
+  const tunnel = {
+    host: "palace.ithaca.example",
+    port: 2222,
+    method: "CONNECT",
+  };
+  for (const destination of [web, { ...web, port: 443, protocol: "https:" }, tunnel])
+    for (const capability of ["incomingContent", "recipientWhileRestricted"] as const)
+      expect(originTrustMatchSnapshot(t.live.read(), destination, capability, "0")?.ruleId).toBe(
+        "ithaca-host",
+      );
+  for (const host of [
+    "west.palace.ithaca.example",
+    "ithaca.example",
+    "oldpalace.ithaca.example",
+    "PALACE.ithaca.example",
+    "palace.ithaca.example.",
+    "192.0.2.7",
+  ]) {
+    expect(
+      originTrustMatchSnapshot(t.live.read(), { ...web, host }, "incomingContent", "0"),
+    ).toBeNull();
+    expect(
+      originTrustMatchSnapshot(t.live.read(), { ...tunnel, host }, "incomingContent", "0"),
+    ).toBeNull();
+  }
+});
