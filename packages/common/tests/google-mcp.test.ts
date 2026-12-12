@@ -1063,11 +1063,12 @@ test("response byte cap refuses declared and streamed oversize without truncatio
       steps: {
         get_message: [
           { data: { ...fixture.message, plaintextBody: "I".repeat(12_000) } },
-          { stream: [" ".repeat(1_800), " ".repeat(1_800)] },
+          { stream: [" ".repeat(2_400), " ".repeat(2_400)] },
         ],
       },
     },
-    { maxResponseBytes: 3_000 },
+    // Above the fake's whole tools/list answer, which discovery reads under the same cap, and below each oversize.
+    { maxResponseBytes: 4_000 },
   );
   for (let i = 0; i < 2; i++)
     expect(await client.execute("gmail.message.get", { messageId: "abc2" })).toMatchObject({
