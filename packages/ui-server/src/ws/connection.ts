@@ -140,6 +140,7 @@ export function createWsHandlers(host: WsHost, principal: Principal) {
                 // "Save rule" for one host (#5985): future rules plus the per-host review.
                 sessionSafetyHostFutureRules:
                   !!hostReview && (host.ownerSafetyReviews?.futureRules(principal) ?? false),
+                sessionSafetyHostRules: host.ownerSafetyReviews?.hostRules(principal) ?? false,
               }
             : {}),
           multiSession: true,

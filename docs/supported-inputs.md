@@ -91,6 +91,7 @@ Selectors are strict tagged objects:
 | --- | --- |
 | `web_origin` | `scheme: http\|https`, canonical `host`, integer `port` 1–65535 (effective default 80/443 explicit) |
 | `tunnel_authority` | canonical `host`, explicit integer `port` 1–65535 |
+| `host` | canonical `host` only (additive, 0.46.0, #5980) |
 | `github_repository` | `host: github.com`, lowercase `owner`, lowercase `repository`, stable `repositoryId` |
 | `github_owner` | `host: github.com`, lowercase `owner`, stable `ownerId` |
 
@@ -105,7 +106,11 @@ labels 1–63 bytes and full name at most 253 bytes; empty labels refuse.
 IPv4 must already be dotted decimal; shorthand/octal/hex and numeric forms
 refuse. IPv6 must already be bracketed compressed lowercase, without zone ID.
 Origin matching is exact scheme/host/effective-port; opaque tunnels are separate
-and never imply HTTPS identity. Redirects require separate proof/matching.
+and never imply HTTPS identity. A `host` rule is the one exception, by its own
+[ruling](decisions/host-any-port-trust-rule.md): it matches a host-verified web
+origin over `http` or `https` and a host-verified opaque tunnel whose canonical
+host equals its own, on any port. It never matches a subdomain, a parent domain,
+a longer name ending in its host or another spelling of an IP literal. Redirects require separate proof/matching.
 GitHub owner tokens are 1–39 ASCII alphanumeric/hyphen bytes, without edge or
 repeated hyphens; repository tokens are 1–100 ASCII alphanumeric/`_.-` bytes,
 excluding `.` and `..`. Stable provider IDs are nonzero decimal strings of

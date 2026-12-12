@@ -2102,7 +2102,12 @@ rules for verified exact web origins and explicitly selected opaque tunnel
 authorities. Repository enforcement stays unavailable pending its independent
 read qualification. A CONNECT authority never asserts HTTPS or a Git path.
 Redirects and concurrent traffic receive independent decisions; scheme, port
-and subdomain cannot borrow another selector's permission.
+and subdomain cannot borrow another selector's permission. Since 0.46.0
+(additive, #5980) a `host` rule is enforced on the same admission for both
+capabilities: it matches a verified web origin over either scheme and a
+verified opaque tunnel whose canonical host equals its own, on any port, and
+never a subdomain, parent domain or longer name
+([ruling](../decisions/host-any-port-trust-rule.md)).
 
 Standing recipient permission bypasses only the taint-network card. Source-only
 trust grants no recipient permission after unrelated input restricts a chat.
