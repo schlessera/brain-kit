@@ -224,6 +224,18 @@ export function deriveChatPolicy(input: {
     state: "restricted" as const,
     newChatGuidance: true,
   };
+  // An input never confirmed as delivered can never be accepted: like a
+  // structural restriction, it outranks any recording, a starting recorder too.
+  const blocked = input.blocked ?? 0;
+  const blockedFacts: ChatPolicyFacts = {
+    ...structural,
+    blocked,
+    reason: `${
+      blocked === 1 ? "One input was" : `${blocked} inputs were`
+    } never confirmed as delivered, so ${
+      blocked === 1 ? "it" : "they"
+    } can't be accepted. This chat stays restricted.`,
+  };
   // A failed recorder is the cause of the gap it leaves, so it is the reason shown.
   if (p.reasons.includes("recording_failed"))
     return {
@@ -239,20 +251,22 @@ export function deriveChatPolicy(input: {
           reason:
             "Earlier inputs were not fully recorded. Accepting known inputs cannot restore normal policy.",
         }
-      : // A recorder that has not acknowledged yet can still start: wait, do not leave.
-        waiting
-        ? {
-            ...base,
-            state: "recording",
-            starting: true,
-            reason:
-              "Waiting for the host to confirm input recording. This chat stays restricted while it starts.",
-          }
-        : {
-            ...structural,
-            structural: true,
-            reason: "The host cannot confirm complete input history. This chat stays restricted.",
-          };
+      : blocked > 0
+        ? blockedFacts
+        : // A recorder that has not acknowledged yet can still start: wait, do not leave.
+          waiting
+          ? {
+              ...base,
+              state: "recording",
+              starting: true,
+              reason:
+                "Waiting for the host to confirm input recording. This chat stays restricted while it starts.",
+            }
+          : {
+              ...structural,
+              structural: true,
+              reason: "The host cannot confirm complete input history. This chat stays restricted.",
+            };
   }
   if (p.reasons.includes("capacity"))
     return {
@@ -261,17 +275,7 @@ export function deriveChatPolicy(input: {
       reason:
         "This chat's input history is too large to track completely. Restrictions remain in effect.",
     };
-  const blocked = input.blocked ?? 0;
-  if (blocked > 0)
-    return {
-      ...structural,
-      blocked,
-      reason: `${
-        blocked === 1 ? "One input was" : `${blocked} inputs were`
-      } never confirmed as delivered, so ${
-        blocked === 1 ? "it" : "they"
-      } can't be accepted. This chat stays restricted.`,
-    };
+  if (blocked > 0) return blockedFacts;
   // Recording is transient; a restriction that accepting cannot lift outranks it.
   if (p.pendingCount > 0 || input.openExposure)
     return {
@@ -643,12 +647,10 @@ export function ChatPolicyControl(p: ChatPolicyControlProps) {
   if (open && handled !== targetKey) {
     setHandled(targetKey);
     setFilter(null);
-    if (targeted.length === 1) setView({ kind: "detail", key: targeted[0]!.key });
-    else {
-      setView(null);
-      const last = Math.max(-1, ...targeted.map((g) => groups.indexOf(g)));
-      if (last >= 0) setShown((n) => Math.max(n, Math.ceil((last + 1) / 20) * 20));
-    }
+    setView(targeted.length === 1 ? { kind: "detail", key: targeted[0]!.key } : null);
+    // The targeted rows are drawn, so Back from a detail finds its row.
+    const last = Math.max(-1, ...targeted.map((g) => groups.indexOf(g)));
+    if (last >= 0) setShown((n) => Math.max(n, Math.ceil((last + 1) / 20) * 20));
   }
   const viewGroup =
     view?.kind === "detail" || view?.kind === "rule"
@@ -678,10 +680,17 @@ export function ChatPolicyControl(p: ChatPolicyControlProps) {
   const page = visibleGroups.slice(0, shown);
   const firstTargeted = targeted.length > 1 ? page.find((g) => targeted.includes(g)) : undefined;
   const highlightNode = useRef<HTMLElement | null>(null);
-  const highlightRef = useCallback((node: HTMLLIElement | null) => {
-    // The first highlighted occurrence keeps the ref; the kit gives it to each.
-    if (node && !highlightNode.current?.isConnected) highlightNode.current = node;
-  }, []);
+  // A new callback for each target, so the kit attaches it afresh: the first
+  // occurrence it gives it to, in drawn order, is the one focused.
+  const highlightRef = useMemo(() => {
+    let assigned = false;
+    return (node: HTMLLIElement | null) => {
+      if (!node || assigned) return;
+      assigned = true;
+      highlightNode.current = node;
+    };
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- a new callback for each target is the point: the kit attaches it afresh.
+  }, [targetKey]);
   // Opened from a mark, focus starts on its input: the occurrence in a
   // detail, or the first highlighted row. Read by the panel once it is placed.
   const focusDetail = view?.kind === "detail" && targeted.length === 1;
@@ -1292,6 +1301,13 @@ function HostDetail(p: {
     if (next.size !== drawn.size || [...next].some((id) => !drawn.has(id))) setDrawn(next);
     if (p.ready) setFixed(true);
   }
+  // An input a step mark opens the detail at is shown, and so is drawn, even
+  // when it arrived after the detail was first drawn.
+  const opened = group.inputs.filter(
+    (i) => p.targets.has(i.entry.occurrence.id) && !drawn.has(i.entry.occurrence.id),
+  );
+  if (fixed && opened.length)
+    setDrawn(new Set([...drawn, ...opened.map((i) => i.entry.occurrence.id)]));
   const reviewer = useDetailReviewer(p.scope, group.key, p.reportForScope);
   const kept = group.inputs.filter((i) => drawn.has(i.entry.occurrence.id));
   const inputs = kept.length ? kept : group.inputs;

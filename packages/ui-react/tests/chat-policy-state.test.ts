@@ -183,3 +183,21 @@ test("#5983: an input never confirmed as delivered can never be accepted, so the
     "every input can be cleared: review",
   ).toBe("review");
 });
+
+test("#5983 review: a blocked input outranks a recorder still starting, so the chat offers New chat", () => {
+  const waiting = projection({
+    unresolvedCount: 1,
+    restriction: "restricted",
+    coverage: {
+      detectorVersion: 1,
+      state: "incomplete",
+      epochs: [{ ...epoch, status: "incomplete", reason: "missing_detector_acknowledgement" }],
+      exclusions: [],
+    },
+  });
+  expect(
+    deriveChatPolicy({ ...ready, projection: waiting, blocked: 1 }),
+    "BLOCKED_OUTRANKS_A_STARTING_RECORDER",
+  ).toMatchObject({ state: "restricted", newChatGuidance: true, blocked: 1 });
+  expect(deriveChatPolicy({ ...ready, projection: waiting }).state).toBe("recording");
+});

@@ -2433,3 +2433,54 @@ test("a rule prepared for one history scope never reaches another (#5142)", asyn
     root.api.safetyHostFuturePrepare = request;
   }
 });
+
+test("review: a step mark's row beyond the first page is drawn, so Back from its detail returns focus to it", () => {
+  const records: Record<string, SafetyRecord> = {};
+  for (let i = 0; i < 25; i++)
+    records[`h_${i}`] = fromHost(`h_${i}`, `isle-${String(i).padStart(2, "0")}.example`, {
+      observedAt: at + i,
+    });
+  evidence({ records, projection: { unresolvedCount: 25 } });
+  const p = mount();
+  act(() => control.openAt(["h_0"]));
+  expect(p.q("[data-policy-detail-label]")!.textContent).toBe("isle-00.example");
+  p.back();
+  expect(document.activeElement, "BACK_FINDS_A_ROW_BEYOND_THE_FIRST_PAGE").toBe(
+    p.rowButton("isle-00.example"),
+  );
+});
+
+test("review: another step mark on the same host moves the highlight and focus to its own input, one that arrived later too", () => {
+  harbor();
+  const p = mount();
+  act(() => control.openAt(["har_old"]));
+  const focused = () => [
+    p.qa("[data-occurrence][data-highlighted]").length,
+    document.activeElement === p.q("[data-occurrence][data-highlighted]"),
+  ];
+  expect(focused()).toEqual([1, true]);
+  const highlightedIndex = () =>
+    p.qa("[data-occurrence]").findIndex((o) => o.hasAttribute("data-highlighted"));
+  expect(highlightedIndex()).toBe(1);
+  act(() => control.openAt(["har_new"]));
+  expect(highlightedIndex()).toBe(0);
+  expect(focused(), "FOCUS_FOLLOWS_THE_NEW_TARGET").toEqual([1, true]);
+  // An input that arrives after the detail was drawn, then its own mark.
+  const state = root.stores.safety.getState();
+  act(() =>
+    root.stores.safety.setState({
+      records: {
+        ...state.records,
+        har_late: fromHost("har_late", HARBOR, { observedAt: at + 20 }),
+      },
+      projection: projection({ unresolvedCount: 3, evidenceRevision: "8" }),
+      revision: "8",
+    }),
+  );
+  expect(p.occurrences()).toHaveLength(2);
+  act(() => control.openAt(["har_late"]));
+  expect(p.occurrences(), "A_TARGETED_INPUT_IS_DRAWN").toHaveLength(3);
+  expect(highlightedIndex()).toBe(0);
+  expect(focused(), "AND_FOCUSED").toEqual([1, true]);
+  expect(p.action("Accept 3"), "AND_ACCEPTED_WITH_THE_REST").not.toBeNull();
+});
