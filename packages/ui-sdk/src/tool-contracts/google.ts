@@ -366,12 +366,16 @@ export type GmailReadPayload = z.infer<typeof GMAIL_READ_PAYLOAD_SCHEMA>;
  * (#6012), never a malformed answer: `output_too_large` (Gmail's MCP server
  * answered over the transport's response cap) or `result_budget` (the result
  * would be over `GMAIL_RESULT_CHARS`); its message says which call can still
- * help, if any.
+ * help, if any. A modify or trash over a per-call limit (`items_per_call`,
+ * #6029) adds `count`, the messages it counted (at least that many when its
+ * message says so), and `limit`, the limit it met.
  */
 export const GOOGLE_ERROR_SCHEMA = z.strictObject({
   code: z.enum(GOOGLE_ERROR_CODES),
   reason: z.string().max(64).nullable(),
   message: z.string().max(500),
+  count: z.number().int().min(0).optional(),
+  limit: z.number().int().min(0).optional(),
 });
 export type GoogleToolError = z.infer<typeof GOOGLE_ERROR_SCHEMA>;
 
@@ -555,6 +559,8 @@ const asks = "The host's policy decides each call and may ask the owner first.";
 /** A write may meet a busy brain (#6027): that refusal alone may be retried, once. */
 const writeRefusals =
   "On an unavailable or policy_denied error, tell the user and stop; only brain_busy may be called again, once.";
+/** The modify and trash limit, counted in messages, before the agent meets its refusal (#6029). */
+const perCall = `At most ${GMAIL_LIMITS.idsPerCall} messages per call; a thread counts as all its messages (message_count in search results).`;
 
 export const GMAIL_SEARCH_CONTRACT = defineToolContract({
   name: GMAIL_TOOL_NAMES.search,
@@ -575,14 +581,14 @@ export const GMAIL_READ_CONTRACT = defineToolContract({
 export const GMAIL_MODIFY_CONTRACT = defineToolContract({
   name: GMAIL_TOOL_NAMES.modify,
   input: GMAIL_MODIFY_INPUT,
-  description: `Archive or unarchive, mark read or unread, star or unstar, or label Gmail messages or threads, by id. ${asks} ${writeRefusals}`,
+  description: `Archive or unarchive, mark read or unread, star or unstar, or label Gmail messages or threads, by id. ${perCall} ${asks} ${writeRefusals}`,
   brief: (name) => `- Archive, mark, star or label Gmail messages with \`${name}\`.`,
 });
 
 export const GMAIL_TRASH_CONTRACT = defineToolContract({
   name: GMAIL_TOOL_NAMES.trash,
   input: GMAIL_TRASH_INPUT,
-  description: `Move Gmail messages or threads to the trash, by id. The owner approves each call. ${writeRefusals}`,
+  description: `Move Gmail messages or threads to the trash, by id. ${perCall} The owner approves each call. ${writeRefusals}`,
   brief: (name) =>
     `- Move Gmail messages to the trash with \`${name}\`; the owner approves each call.`,
 });

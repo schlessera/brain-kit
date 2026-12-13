@@ -74,10 +74,11 @@ is inside the standalone boundary; this CLI has no session taint.
 
 With --json, commands print { ok, operation, data } or { ok: false, operation,
 error: { code, reason, message } }; a modify that stopped part way adds
-partial, and a draft write whose outcome is unknown or whose undo record
-could not be kept adds the draft_id Google returned. Otherwise successes
-print their data and refusals print their message on stderr. Commands
-exit 0 or 1; disconnect exits 1 unless its status is complete.`;
+partial, a draft write whose outcome is unknown or whose undo record could
+not be kept adds the draft_id Google returned, and a modify over the policy's
+google.limits.items_per_call adds count and limit to its error. Otherwise
+successes print their data and refusals print their message on stderr.
+Commands exit 0 or 1; disconnect exits 1 unless its status is complete.`;
 
 /** A test's standalone service factory. */
 export const googleCommandDeps: { create: (root: string) => StandaloneGoogle } = {
