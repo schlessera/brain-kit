@@ -205,6 +205,56 @@ test("a call that may have written anywhere links every later hit to the inputs 
   expect(await c.run("mcp__brain__brain_search", grep, grepResult([]))).toEqual([]);
 });
 
+test("an archived note is tracked at the destination brain_archive reports", async () => {
+  const c = await chat();
+  await c.fetch();
+  const moved = JSON.stringify([
+    {
+      type: "text",
+      text: JSON.stringify({ path: "projects/archive/raft.md", status: "archived", moved: true }),
+    },
+  ]);
+  expect(
+    await c.run("mcp__brain__brain_archive", { path: "projects/active/raft.md" }, moved),
+  ).toEqual([]);
+  expect(
+    await c.run(
+      "mcp__brain__brain_search",
+      { ...grep, include_archived: true },
+      grepResult(["projects/archive/raft.md"]),
+    ),
+    "ARCHIVED_DESTINATION_IS_LINKED",
+  ).toEqual(LINKED);
+});
+
+test("a canonical hit whose text names a document the turn wrote stays clean", async () => {
+  const c = await chat();
+  await c.fetch();
+  await c.write("notes/sirens.md");
+  const naming = JSON.stringify([
+    {
+      type: "text",
+      text: JSON.stringify({
+        results: [],
+        matches: [
+          {
+            path: "context/current-focus.md",
+            line: 4,
+            text: "See notes/sirens.md for the song.",
+            before: ["notes/sirens.md"],
+            after: [],
+          },
+        ],
+        warnings: [],
+      }),
+    },
+  ]);
+  expect(
+    await c.run("mcp__brain__brain_search", grep, naming),
+    "STRUCTURED_TEXT_NAMING_A_WRITTEN_PATH_IS_CLEAN",
+  ).toEqual([]);
+});
+
 test("pi's brain_search text is read the same way", async () => {
   const c = await chat("pi");
   await c.fetch();
@@ -220,5 +270,21 @@ test("pi's brain_search text is read the same way", async () => {
   expect(
     await c.run("brain_search", grep, "projects/active/raft/plan.md:15:Calypso's adze"),
   ).toEqual([]);
+  expect(
+    await c.run(
+      "brain_search",
+      grep,
+      "context/current-focus.md:4:See notes/sirens.md:6: for the song.",
+    ),
+    "PI_TEXT_NAMING_A_WRITTEN_PATH_IS_CLEAN",
+  ).toEqual([]);
+  expect(
+    await c.run(
+      "brain_search",
+      { query: "Calypso", mode: "semantic-grep" },
+      "- notes/sirens.md:6-6 [(intro)]\nCalypso offers the tools.",
+    ),
+    "PI_PASSAGE_IN_A_WRITTEN_NOTE_IS_LINKED",
+  ).toEqual(LINKED);
   expect(await c.run("brain_search", grep, "No matches found.")).toEqual([]);
 });

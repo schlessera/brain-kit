@@ -1041,11 +1041,14 @@ turn wrote it. When each of those has a safe verdict, or there were none, the
 hit raises nothing. Otherwise it raises one occurrence per source among those
 still unresolved, with that source and the `tool_search_output` detector, so
 it is reviewed with them and never reads as clean. A write is attributed to
-the one path its call names (a file tool's path, `brain_update`'s or
-`brain_archive`'s, the path `brain_add` returns); any other call not known to
-be read-only, such as a shell or an unknown tool, counts as a write of every
-document, so the occurrences held then apply to every later hit of the turn.
-A document an earlier turn wrote is canonical.
+the paths its call names: a file tool's path, `brain_update`'s, and
+`brain_archive`'s source with the destination it reports, and the path
+`brain_add` returns. Any other call not known to be read-only, such as a shell
+or an unknown tool, or a `brain_add` or `brain_archive` whose result names no
+path, counts as a write of every document, so the occurrences held then apply
+to every later hit of the turn. A result shows a document by the paths of its
+matches and passages, never by their text. A document an earlier turn wrote
+is canonical.
 
 The host retains an independent durable ledger, decimal uint64 revision,
 once-only provisional-to-SessionKey binding and bounded coverage epochs. Every

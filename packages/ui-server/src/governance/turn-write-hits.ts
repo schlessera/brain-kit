@@ -133,13 +133,48 @@ function jsonObject(text: string): Record<string, unknown> | null {
   }
 }
 
-/** The path `brain_add` reports writing, from its JSON result. */
-function addedPath(output: string): string | null {
+/** The path a writer reports in its JSON result (`brain_add`'s new note, `brain_archive`'s destination). */
+function reportedPath(output: string): string | null {
   for (const text of resultTexts(output)) {
     const path = jsonObject(text)?.path;
     if (typeof path === "string") return path;
   }
   return null;
+}
+
+/** Writers whose result names where they wrote: without it, where they wrote is unknown. */
+const REPORTED_WRITERS = new Set(["brain_add", "brain_archive"]);
+
+/**
+ * Whether a line-mode result shows a hit in `path`. A structured result is
+ * read by its `matches` and `passages` paths alone, never their text. Pi's
+ * text is read by its row prefixes: `path:line:` and `path-line-` rows, and
+ * `- path:start-end [` or `- path [` passage heads. A result in neither form
+ * shows `path` wherever it contains it.
+ */
+function showsPath(texts: readonly string[], path: string): boolean {
+  const escaped = path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const row = new RegExp(
+    `^(?:${escaped}(?::[0-9]+:|-[0-9]+-)|- ${escaped}(?::[0-9]+-[0-9]+)? \\[)`,
+  );
+  return texts.some((text) => {
+    const object = jsonObject(text);
+    if (object && (Array.isArray(object.matches) || Array.isArray(object.passages))) {
+      const hits = [
+        ...(Array.isArray(object.matches) ? object.matches : []),
+        ...(Array.isArray(object.passages) ? object.passages : []),
+      ];
+      return hits.some(
+        (hit) =>
+          !hit ||
+          typeof hit !== "object" ||
+          typeof (hit as { path?: unknown }).path !== "string" ||
+          (hit as { path: string }).path === path,
+      );
+    }
+    if (object) return text.includes(path) || text.includes(JSON.stringify(path).slice(1, -1));
+    return text.split("\n").some((line) => row.test(line));
+  });
 }
 
 /**
@@ -185,17 +220,25 @@ export function createTurnWrites(roots: readonly string[]) {
         key && input && typeof input === "object"
           ? (input as Record<string, unknown>)[key]
           : undefined;
-      const raw =
-        typeof named === "string" ? named : name === "brain_add" ? addedPath(output) : null;
-      const path = raw === null ? null : brainPath(raw, roots);
-      if (path === null) {
+      const reported = REPORTED_WRITERS.has(name) || key ? reportedPath(output) : null;
+      const raws = [typeof named === "string" ? named : null, reported].filter(
+        (raw): raw is string => raw !== null,
+      );
+      const snapshot = held();
+      // Unknown targets: a call naming no path, or a mover (`brain_archive`) or
+      // creator (`brain_add`) whose result did not say where it wrote. A named
+      // path outside the brain writes no document.
+      if (raws.length === 0 || (REPORTED_WRITERS.has(name) && reported === null)) {
         unattributed = true;
-        hold(anywhere, held());
-        return;
+        hold(anywhere, snapshot);
       }
-      let set = written.get(path);
-      if (!set) written.set(path, (set = new Set()));
-      hold(set, held());
+      for (const raw of raws) {
+        const path = brainPath(raw, roots);
+        if (path === null) continue;
+        let set = written.get(path);
+        if (!set) written.set(path, (set = new Set()));
+        hold(set, snapshot);
+      }
     },
     /**
      * The occurrences held when the turn wrote any document a line-mode
@@ -207,10 +250,8 @@ export function createTurnWrites(roots: readonly string[]) {
       const held = new Set<string>();
       if (!showsHits(output)) return [];
       if (unattributed) hold(held, [...anywhere]);
-      for (const [path, ids] of written) {
-        const quoted = JSON.stringify(path).slice(1, -1);
-        if (output.includes(path) || output.includes(quoted)) hold(held, [...ids]);
-      }
+      const texts = resultTexts(output);
+      for (const [path, ids] of written) if (showsPath(texts, path)) hold(held, [...ids]);
       return [...held];
     },
   };
