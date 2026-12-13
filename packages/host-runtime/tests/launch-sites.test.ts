@@ -13,29 +13,6 @@ import ts from "typescript";
 const ROOT = resolve(import.meta.dir, "../../..");
 const sources = [...new Bun.Glob("packages/*/src/**/*.ts").scanSync({ cwd: ROOT })].sort();
 const read = (path: string) => readFileSync(join(ROOT, path), "utf8");
-/** Calls, not declarations or comments. */
-function calls(name: string) {
-  const call = new RegExp(`(?<![\\w.])${name}\\(`);
-  const declaration = new RegExp(`function\\*?\\s+${name}\\(`);
-  return sources.flatMap((path) => {
-    const text = read(path);
-    if (!text.includes(`${name}(`)) return [];
-    const lines = text.split("\n");
-    return lines.flatMap((line, index) =>
-      call.test(line) && !/^\s*(\/\/|\*)/.test(line) && !declaration.test(line)
-        ? [`${path}:${enclosing(lines, index)}`]
-        : [],
-    );
-  });
-}
-/** The nearest enclosing named function of a line. */
-function enclosing(lines: string[], line: number): string {
-  for (let at = line; at >= 0; at--) {
-    const match = /^(?:export )?(?:async )?function\*? ?(\w+)\(/.exec(lines[at]!);
-    if (match) return match[1]!;
-  }
-  return "<module>";
-}
 function body(path: string, name: string): string {
   const text = read(path),
     start = text.search(new RegExp(`^export function\\*? ${name}\\(`, "m"));
@@ -51,7 +28,7 @@ const AGENT_LAUNCHES: ReadonlySet<string> = new Set([
 ]);
 const parse = (path: string, text = read(path)) =>
   ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
-/** The top-level declaration a node lies in, by name, as `enclosing` names a line's. */
+/** The top-level declaration a node lies in, by name. */
 function topLevel(node: ts.Node): string {
   let at = node;
   while (!ts.isSourceFile(at.parent)) at = at.parent;
@@ -112,15 +89,15 @@ function namesAny(text: string, names: ReadonlySet<string>) {
   return false;
 }
 /**
- * The names an agent launch is exported under (#5612 item 85): its own, and
+ * The names a launch function is exported under (#5612 item 85): its own, and
  * each alias a file re-exports one as, a barrel's (`export {
  * launchAgentWorkerAsync as sail } from …`) or an imported alias's (`import
  * { launchAgentWorkerAsync as sail } …; export { sail as voyage }`), followed
  * from file to file until none adds another. A file that imports a launch by
  * such a name reaches it as surely as by its own.
  */
-function launchNames(files: readonly SourceText[]): ReadonlySet<string> {
-  const names = new Set(AGENT_LAUNCHES);
+function launchNames(files: readonly SourceText[], initial = AGENT_LAUNCHES): ReadonlySet<string> {
+  const names = new Set(initial);
   for (let known = 0; known !== names.size;) {
     known = names.size;
     for (const { path, text } of files) {
@@ -142,6 +119,18 @@ function launchNames(files: readonly SourceText[]): ReadonlySet<string> {
     }
   }
   return names;
+}
+/** Count each use, including a reference that passes a function on. A
+ * declaration names its own function without using it. */
+function callers(name: string, files: readonly SourceText[]) {
+  const names = launchNames(files, new Set([name]));
+  return files.flatMap(({ path, text }) =>
+    namesAny(text, names)
+      ? references(parse(path, text), names)
+          .filter((node) => !ts.isFunctionDeclaration(node.parent) || node.parent.name !== node)
+          .map((node) => `${path}:${topLevel(node)}`)
+      : [],
+  );
 }
 /**
  * Every code reference to an agent launch outside the launcher, as
@@ -449,18 +438,33 @@ describe("launch sites (#4301 A6)", () => {
     ]);
   });
   test("workerCommand feeds only the bootstrap; the bootstrap has exactly the classified callers", () => {
-    expect(calls("workerCommand"), "WORKER_COMMAND_CALLERS").toEqual([
+    const files = sources.map((path) => ({ path, text: read(path) }));
+    const fixture = (text: string) => ({ path: "ithaca.ts", text });
+    expect(
+      callers("workerBootstrap", [
+        fixture("function sail() { return workerBoot\\u0073trap(input); }"),
+        fixture("function land() { return workerBootstrap /* route */ (input); }"),
+        fixture(
+          'import { workerBootstrap as start } from "./launcher"; function depart() { return start(input); }',
+        ),
+        fixture(
+          'function wait() { /* workerBootstrap(input) */ return "workerBootstrap(input)"; }',
+        ),
+      ]),
+      "BOOTSTRAP_CALLER_SYNTAX",
+    ).toEqual(["ithaca.ts:sail", "ithaca.ts:land", "ithaca.ts:depart"]);
+    expect(callers("workerCommand", files), "WORKER_COMMAND_CALLERS").toEqual([
       "packages/host-runtime/src/server/worker-launcher.ts:workerBootstrap",
     ]);
-    expect(calls("workerBootstrap"), "WORKER_BOOTSTRAP_CALLERS").toEqual([
+    expect(callers("workerBootstrap", files).sort(), "WORKER_BOOTSTRAP_CALLERS").toEqual([
       // L3: synchronous maintenance on spawnSync, not qualified; it walks (#4301 path O5, #5026).
       "packages/host-runtime/src/server/maintenance-worker.ts:runMaintenanceWorkerSteps",
-      "packages/host-runtime/src/server/worker-launcher.ts:spawnQualifiedSteps",
       "packages/host-runtime/src/server/worker-launcher.ts:launchAgentWorkerSteps",
       "packages/host-runtime/src/server/worker-launcher.ts:probeWorkerHostSteps",
+      "packages/host-runtime/src/server/worker-launcher.ts:spawnQualifiedSteps",
     ]);
     expect(
-      calls("spawnQualifiedSteps")
+      callers("spawnQualifiedSteps", files)
         .map((site) => relative("packages", site))
         .sort(),
       "DIRECT_SPAWN_CALLERS",

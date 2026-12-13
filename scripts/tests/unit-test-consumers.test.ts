@@ -42,14 +42,16 @@ test.each([
   [
     "packages/ui-server/src/brain/application.ts",
     "packages/ui-react/tests/share-draft-runtime.test.ts",
+    "packages/ui-react/tests/overlay-sites.test.ts",
   ],
   [
     "packages/module-jobs/src/types.ts",
     "packages/ui-server/tests/jobs-board-selection-http.test.ts",
+    "packages/ui-server/tests/no-console.test.ts",
   ],
 ])(
   "production unit proof includes the cross-workspace consumer of %s",
-  async (changed, consumer) => {
+  async (changed, consumer, unrelated) => {
     // Unit selection only: browser-closure discovery's synchronous Vitest listing
     // put this case near its deadline on CI (#2465). Still observed for #2465.
     const files = await observePlanning(ROOT, `consumer-${changed.split("/")[1]}`, () => {
@@ -59,11 +61,9 @@ test.each([
       );
     });
     expect(files, `CROSS_WORKSPACE_CONSUMER: ${consumer}`).toContain(consumer);
-    // Falling back to every package test would also include the consumer.
-    expect(
-      rootDiscovery().graph.tests.some((file) => file.startsWith("packages/") && !files.has(file)),
-      "SCOPED_UNIT_SELECTION",
-    ).toBe(true);
+    // A fallback to the entire consumer workspace would also pass the positive check.
+    expect(rootDiscovery().graph.tests, "UNRELATED_UNIT_EXISTS").toContain(unrelated);
+    expect(files, "SCOPED_UNIT_SELECTION").not.toContain(unrelated);
   },
 );
 
