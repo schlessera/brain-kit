@@ -16,9 +16,11 @@
  * The rule reaches only writes into the brain (ruling O1): a file in a
  * directory the host names as shared with the worker, outside the brain, and a
  * read-only search of it may carry a Gmail id. The runtime here runs without
- * the launcher's private mounts, so its scratch directory is shared; any other
- * place outside the brain is checked (review F2). A read-only command RTK
- * rewrites is checked in its rewritten form and still goes on (review F3).
+ * the launcher's private mounts, so its scratch directory is shared (review
+ * F2). Under the turn's sandbox plan a file in the worker's own `/tmp`, outside
+ * every place the launcher mounts there, may carry one too (#6062, ruling
+ * O2); a name outside `/tmp` is checked. A read-only command RTK rewrites is
+ * checked in its rewritten form and still goes on (review F3).
  *
  * Keyless and offline. Odysseus fixtures only.
  */
@@ -60,11 +62,11 @@ async function host(options: { rewrite?: (command: string) => Promise<string> } 
   const root = realpathSync(mkdtempSync(join(tmpdir(), "odysseus-note-native-"))),
     brain = join(root, "brain"),
     scratch = join(root, "scratch"),
-    elsewhere = join(root, "elsewhere"),
-    home = join(root, "home");
+    home = join(root, "home"),
+    // A place in the worker's own /tmp, named as the worker names it whatever the host's TMPDIR (#6062).
+    own = mkdtempSync("/tmp/odysseus-scratch-");
   mkdirSync(join(brain, "notes"), { recursive: true });
   mkdirSync(scratch);
-  mkdirSync(elsewhere);
   mkdirSync(home);
   writeFileSync(join(brain, "notes/voyage.md"), VOYAGE);
   // A scratch link into the brain's notes: a write through it lands in the brain.
@@ -80,6 +82,7 @@ async function host(options: { rewrite?: (command: string) => Promise<string> } 
     await writer.close();
     db.close();
     rmSync(root, { recursive: true, force: true });
+    rmSync(own, { recursive: true, force: true });
   };
   try {
     await writes.safetyBegin({
@@ -153,7 +156,7 @@ async function host(options: { rewrite?: (command: string) => Promise<string> } 
       sharedDirectories: [scratch],
       ...(options.rewrite ? { rewriteRtk: options.rewrite } : {}),
     } as never);
-    return { root, brain, scratch, elsewhere, home, controller, wiring, close };
+    return { root, brain, scratch, own, home, controller, wiring, close };
   } catch (error) {
     await close();
     throw error;
@@ -239,10 +242,19 @@ test("installed Claude: a native write or shell command the note rule refuses ca
       input: { file_path: join(h.scratch, "ids.txt"), content: `${THREAD}\n` },
     },
     {
-      // Outside the brain, in a directory the host does not name as shared with the worker.
+      // The worker's own /tmp, not a directory the host names as shared: beyond the rule under the plan (#6062).
       name: "Write",
-      id: "toolu_elsewhere",
-      input: { file_path: join(h.elsewhere, "ids.txt"), content: `${THREAD}\n` },
+      id: "toolu_own",
+      input: { file_path: join(h.own, "ids.md"), content: `Thread ${THREAD} has the plan.\n` },
+    },
+    {
+      // Outside the worker's /tmp: its working directory, the brain, by another name (#6062).
+      name: "Write",
+      id: "toolu_proc",
+      input: {
+        file_path: "/proc/self/cwd/notes/proc.md",
+        content: `Thread ${THREAD} has the plan.\n`,
+      },
     },
     { name: "Bash", id: "toolu_grep", input: { command: `grep -rn ${THREAD} notes` } },
   ];
@@ -327,9 +339,15 @@ test("installed Claude: a native write or shell command the note rule refuses ca
         : null,
       "NOTE_NATIVE_OUTSIDE_WRITE_WRITTEN",
     ).toBe(`${THREAD}\n`);
-    // Outside the brain, but where the host cannot tell the worker sees what it sees: checked (review F2).
-    expect(answer("toolu_elsewhere"), "NOTE_NATIVE_UNSHARED_OUTSIDE_CHECKED").toContain(ID_REFUSAL);
-    expect(existsSync(join(h.elsewhere, "ids.txt")), "NOTE_NATIVE_UNSHARED_NOT_WRITTEN").toBe(
+    // The worker's own /tmp under the turn's plan: the rule does not reach it (#6062, ruling O2).
+    expect(answer("toolu_own"), "NOTE_NATIVE_OWN_TMP_NOT_REFUSED").not.toContain(ID_REFUSAL);
+    expect(
+      existsSync(join(h.own, "ids.md")) ? readFileSync(join(h.own, "ids.md"), "utf8") : null,
+      "NOTE_NATIVE_OWN_TMP_WRITTEN",
+    ).toBe(`Thread ${THREAD} has the plan.\n`);
+    // Outside its /tmp, a name that leads into the brain through a link the worker did not make: checked.
+    expect(answer("toolu_proc"), "NOTE_NATIVE_OUTSIDE_TMP_CHECKED").toContain(ID_REFUSAL);
+    expect(existsSync(join(h.brain, "notes/proc.md")), "NOTE_NATIVE_OUTSIDE_TMP_NOT_WRITTEN").toBe(
       false,
     );
     expect(answer("toolu_grep"), "NOTE_NATIVE_READ_ONLY_SEARCH_RAN").toContain(

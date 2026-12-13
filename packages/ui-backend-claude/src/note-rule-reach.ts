@@ -1,36 +1,56 @@
 /**
  * Where the Google note rule reaches on Claude's native writers (#6028,
  * ruling O1): only writes into the brain. A note is committed and pushed; a
- * scratch file outside the brain is not, so it may carry a Gmail id.
+ * file the worker keeps for itself is not, so it may carry a Gmail id.
  *
- * The host can tell where a write lands only in its own filesystem, and a
- * worker does not see that filesystem as the host does (review F2): its
- * `/tmp`, and everything under it (scratch, runtime state, a strict worker's
- * aliases of brain areas, its data tree and worktrees), its homes and its
- * masks are its own mounts, and a link it makes in one is invisible to the
- * host. So a write is beyond the rule only where the host's view provably
- * matches the worker's: named under a directory the host names as shared with
- * the worker (`sharedDirectories`, `PermissionWiringOptions`), outside the
- * brain, landing exactly where it is named, so no link below that directory
- * leads through a place the worker may see otherwise, and with no `..` in its
- * name, which the kernel resolves after a link where the host's resolution
- * would not. Everything else counts as inside and is checked, including a
- * link inside the brain that leads out (the brain may hold the worker's own
- * masks), and a target whose landing place cannot be told (a link loop, a
- * component the host cannot read, a path starting `~`).
+ * The host cannot see the worker's filesystem as the worker does (review F2
+ * of #6028): a launched worker's `/tmp` (`TURN_TEMP_ROOT`) is a private tmpfs,
+ * the host mounts the brain and aliases of its content into that view, and a
+ * link the worker makes is invisible to the host. So a write under the turn's
+ * sandbox plan (`WorkerSandbox`, `packages/ui-sdk/src/server/host-types.ts`)
+ * is decided from its name alone, as the worker reads it, without the host's
+ * filesystem (#6062, maintainer ruling O2): it is beyond the rule when it names
+ * a place in the worker's own `/tmp` that is not the brain root, not under it
+ * or above it, and not under or above any place the launcher mounts host
+ * content at there: a strict worker's writable areas (`WORKER_AREA_ROOT`), its
+ * data tree (`WORKER_DATA_ROOT`), its managed worktrees
+ * (`WORKER_WORKTREE_ROOT`) and its shared reference views
+ * (`WORKER_REFERENCE_ROOT`). Outside its `/tmp` a worker sees the host's root
+ * read-only, so nothing there is its own and a name may still lead into the
+ * brain through a link it did not make (`/proc/self/cwd` is its working
+ * directory, the brain); such a write is checked. So is a name that is
+ * relative (it resolves against the brain), holds `..`, starts `~`, holds NUL
+ * or is empty.
  *
- * A launched Claude worker sees the host's root read-only, so every place it
- * can write outside the brain is its own: its host names no shared directory,
- * and every native write it makes is checked as before #6028.
+ * Accepted risks (ruling O2, `docs/decisions/gmail-note-native-reach.md`): a
+ * link the worker makes in its own `/tmp` that leads into the brain, so a
+ * write through it lands there unchecked, and a later shell `cp` or `mv` of
+ * such a file into the brain, which the shell check sees only as command text.
  *
- * Residual: the check runs before the write and is not bound to the file the
- * write opens. A link made in a shared directory between the two (by the
- * worker's own shell, or anything else that writes there) can still lead a
- * checked-outside write into the brain.
+ * A name under a directory the host names as shared with the worker
+ * (`sharedDirectories`, `PermissionWiringOptions`) is decided by the host's own
+ * view, with a plan or without: it is beyond the rule when it lands exactly
+ * where it is named, so no link below that directory leads through a place the
+ * worker may see otherwise, outside the brain, and with no `..` in its name,
+ * which the kernel resolves after a link where the host's resolution would
+ * not. A link inside the brain that leads out counts as inside (the brain may
+ * hold the worker's own masks), as does a target whose landing place cannot be
+ * told (a link loop, a component the host cannot read). A turn with no plan,
+ * whose worker sees the host's view, has only this reach. That check runs
+ * before the write and is not bound to the file the write opens: a link made
+ * in a shared directory between the two can still lead a checked-outside write
+ * into the brain.
  */
 import { lstatSync, readlinkSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { isWithin } from "@schlessera/brain-common/internal/safe-path";
+import {
+  TURN_TEMP_ROOT,
+  WORKER_AREA_ROOT,
+  WORKER_DATA_ROOT,
+  WORKER_REFERENCE_ROOT,
+  WORKER_WORKTREE_ROOT,
+} from "@schlessera/brain-host-runtime/internal";
 
 /** Claude's native writers and the input key naming the file each writes. */
 const NATIVE_WRITERS: Readonly<Record<string, string>> = {
@@ -39,12 +59,23 @@ const NATIVE_WRITERS: Readonly<Record<string, string>> = {
   MultiEdit: "file_path",
   NotebookEdit: "notebook_path",
 };
+/** Where the launcher mounts host content in a worker's `/tmp`: none of it is the worker's own. */
+const WORKER_HOST_MOUNTS: readonly string[] = [
+  WORKER_AREA_ROOT,
+  WORKER_DATA_ROOT,
+  WORKER_WORKTREE_ROOT,
+  WORKER_REFERENCE_ROOT,
+];
 /** The kernel's symlink budget for one lookup. */
 const LINK_HOPS = 40;
 /** Codes that mean the component is not there (yet): the walk goes up a level. Any other is a failure. */
 const MISSING = new Set(["ENOENT", "ENOTDIR"]);
 
 const code = (error: unknown) => (error as NodeJS.ErrnoException).code ?? "";
+
+/** `path` is `root` or below it, `/` included. */
+const under = (root: string, path: string) =>
+  isWithin(root, path, { trailingSeparator: "boundary" });
 
 /**
  * Where a write to `path` lands: its nearest existing ancestor's real path,
@@ -80,31 +111,8 @@ export function landingPath(path: string): string | null {
   }
 }
 
-/**
- * Whether a native writer's call is beyond the note rule: its target is named
- * under one of `shared`, the directories the host names as shared with the
- * worker, lands exactly where it is named, and lands outside the brain at
- * `brainPath`. False for any other tool, a call that names no file, a name
- * holding `..`, and a target or brain whose landing place cannot be told.
- */
-export function nativeWriteOutsideBrain(
-  toolName: string,
-  input: unknown,
-  brainPath: string,
-  shared: readonly string[],
-): boolean {
-  const key = NATIVE_WRITERS[toolName];
-  if (!key || !input || typeof input !== "object") return false;
-  const named = (input as Record<string, unknown>)[key];
-  if (
-    typeof named !== "string" ||
-    !named ||
-    named.includes("\0") ||
-    named.startsWith("~") ||
-    named.split("/").includes("..")
-  )
-    return false;
-  const target = resolve(brainPath, named);
+/** Whether `target`, under a shared directory, lands exactly there and outside the brain, in the host's view. */
+function landsInShared(target: string, brainPath: string, shared: readonly string[]): boolean {
   const brain = landingPath(brainPath);
   const landing = landingPath(target);
   if (brain === null || landing === null || isWithin(brain, landing)) return false;
@@ -120,4 +128,55 @@ export function nativeWriteOutsideBrain(
     }
     return landing === join(real, relative(root, target));
   });
+}
+
+/**
+ * Whether `named`, as a launched worker reads it, is a place in its own `/tmp`:
+ * absolute, below `/tmp`, and neither at, under nor above a brain root or a
+ * place the launcher mounts host content at.
+ */
+function inWorkerOwnTmp(named: string, brains: readonly string[]): boolean {
+  if (!isAbsolute(named)) return false;
+  const path = resolve(named);
+  if (path === TURN_TEMP_ROOT || !under(TURN_TEMP_ROOT, path)) return false;
+  return ![...brains, ...WORKER_HOST_MOUNTS].some((root) => under(root, path) || under(path, root));
+}
+
+/**
+ * Whether a native writer's call is beyond the note rule. A target named under
+ * one of `shared`, the directories the host names as shared with the worker,
+ * is when it lands exactly where it is named and outside the brain at
+ * `brainPath`. Any other target is only under the turn's sandbox `plan`, when
+ * it names a place in the worker's own `/tmp` outside the brain root (the
+ * host's `brainPath` and the plan's `brain`) and outside every place the
+ * launcher mounts host content at there. False for any other tool, a call that
+ * names no file, a name that is relative, holds `..`, starts `~` or holds NUL,
+ * and a target or brain whose landing place cannot be told.
+ */
+export function nativeWriteOutsideBrain(
+  toolName: string,
+  input: unknown,
+  brainPath: string,
+  shared: readonly string[],
+  plan?: { readonly brain?: string },
+): boolean {
+  const key = NATIVE_WRITERS[toolName];
+  if (!key || !input || typeof input !== "object") return false;
+  const named = (input as Record<string, unknown>)[key];
+  if (
+    typeof named !== "string" ||
+    !named ||
+    named.includes("\0") ||
+    named.startsWith("~") ||
+    named.split("/").includes("..")
+  )
+    return false;
+  const target = resolve(brainPath, named);
+  if (shared.some((directory) => isAbsolute(directory) && isWithin(resolve(directory), target)))
+    return landsInShared(target, brainPath, shared);
+  if (!plan) return false;
+  const brains = [brainPath, plan.brain]
+    .filter((root): root is string => typeof root === "string" && isAbsolute(root))
+    .map((root) => resolve(root));
+  return brains.length > 0 && inWorkerOwnTmp(named, brains);
 }
