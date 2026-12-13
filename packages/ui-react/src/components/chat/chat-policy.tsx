@@ -1380,6 +1380,9 @@ function useDetailReviewer(scope: string, groupKey: string, reportForScope: Repo
     });
     reviewer.current = {
       accept(key, ids, host, group) {
+        // One review at a time: the reviewer ignores another while one is in
+        // flight, so its job is not replaced either.
+        if (busy) return;
         job.key = key;
         job.ids = ids;
         job.host = host;
@@ -1469,12 +1472,14 @@ function HostDetail(p: {
   const recording = Boolean(state.projection?.pendingCount);
   const offer = state.capabilities?.hostReview;
 
-  // The review in flight or settled for these inputs: the host's, or one input's.
+  // The review in flight or unsettled for these inputs: the group's, or one
+  // input's. A committed one is done, so it never hides another in flight.
   const named = (id: string) =>
     [p.outcomes[group.key], p.outcomes[id]].find((o) => o && o.ids.includes(id));
-  const current =
-    p.outcomes[group.key] ??
-    inputs.map((i) => p.outcomes[i.entry.occurrence.id]).find((o) => o && o.stage !== "committed");
+  const current = [
+    p.outcomes[group.key],
+    ...inputs.map((i) => p.outcomes[i.entry.occurrence.id]),
+  ].find((o) => o && o.stage !== "committed");
   const busy = current?.stage === "pending";
   const unsettled =
     current &&
@@ -1673,8 +1678,8 @@ function HostDetail(p: {
             ? "accepted"
             : OCCURRENCE[s];
     const { action, destination } = describe(entry, p.toolName(entry));
-    // A group's inputs each name their step: the row already names the source.
-    const step = perInput ? p.stepOf(entry) : undefined;
+    // Every input that is not a host's names its step: the row already names the source.
+    const step = !group.host ? p.stepOf(entry) : undefined;
     // A host's row names the host: each occurrence says its scheme and port.
     // Any other row's input says its whole address, when the host recorded one.
     const where = !group.host

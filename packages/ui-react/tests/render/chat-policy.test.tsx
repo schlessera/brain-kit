@@ -3265,6 +3265,87 @@ test("with the offer, Accept N sends the turn's inputs as one source_turn decisi
   ]);
 });
 
+test("after Accept N, an input that arrives later in the turn is accepted on its own, and no other Accept is offered while it is in flight", async () => {
+  transcript();
+  const first: Record<string, SafetyRecord> = {};
+  for (let i = 0; i < 3; i++) first[`g_${i}`] = gmail(`g_${i}`, "voyage", i);
+  evidence({
+    records: first,
+    projection: { unresolvedCount: 3 },
+    hostReview: true,
+    groupKinds: ["source_turn"],
+  });
+  const p = mount();
+  p.open();
+  p.openRow("Gmail content");
+  p.press(p.action("Accept 3"));
+  await flush();
+  await flush();
+  // The read carries the decision, and two more inputs arrive in the turn.
+  const later: Record<string, SafetyRecord> = { ...first };
+  for (let i = 0; i < 3; i++) later[`verdict_g_${i}`] = verdict(`g_${i}`, "req_turn");
+  later.g_3 = gmail("g_3", "voyage", 3);
+  later.g_4 = gmail("g_4", "voyage", 4);
+  act(() => root.stores.safety.setState({ records: later, revision: "8" }));
+  if (!p.q("[data-policy-panel]")) p.open();
+  if (p.detail()) p.back();
+  p.openRow("Gmail content");
+  let release!: () => void;
+  holdPrepare = new Promise((resolve) => {
+    release = resolve;
+  });
+  const accepts = () => p.qa("[data-occurrence-accept]");
+  expect(accepts(), "EACH_NEW_INPUT_ITS_OWN_ACCEPT").toHaveLength(2);
+  p.press(accepts()[0]!);
+  await flush();
+  expect(p.occurrences(), "ONE_IN_FLIGHT").toContain("accepting");
+  expect(accepts(), "NO_OTHER_ACCEPT_WHILE_ONE_IS_IN_FLIGHT").toHaveLength(0);
+  release();
+  await flush();
+  await flush();
+  expect(
+    requests.filter((r) => r.path.endsWith("/safety/reviews/prepare")),
+    "ONE_INPUT_REQUESTED",
+  ).toHaveLength(1);
+});
+
+test("a group of one input names its step, as the transcript labels it", () => {
+  transcript({
+    voyage: [
+      {
+        id: "tool_g1",
+        name: "Grep",
+        inputJson: "{}",
+        input: { pattern: "suitors*", path: "knowledge/" },
+        output: "knowledge/ithaca.md",
+        status: "complete",
+      },
+    ],
+  });
+  evidence({
+    records: {
+      s1: occurrence("s1", {
+        source: "workspace_read",
+        detector: "tool_search_output",
+        entry: { kind: "tool", toolUseId: "tool_g1" },
+      }),
+    },
+    projection: { unresolvedCount: 1 },
+  });
+  const p = mount();
+  p.open();
+  p.openRow("Search result · files in a workspace");
+  const step = p.q("[data-occurrence-step]");
+  expect(
+    step?.querySelector("[data-occurrence-tool]")?.textContent,
+    "THE_STEP_NAMES_ITS_TOOL",
+  ).toBe("Grep");
+  expect(
+    step?.querySelector("[data-untrusted-text] code")?.textContent,
+    "THE_STEP_NAMES_ITS_ARGUMENT",
+  ).toBe("suitors* knowledge/");
+});
+
 test("the band's Review opens the largest group to review, not the first row", () => {
   transcript();
   const records: Record<string, SafetyRecord> = {
