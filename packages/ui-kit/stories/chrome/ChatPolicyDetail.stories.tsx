@@ -31,7 +31,10 @@ import { escapes, smallTargets, targets } from "../google/_gmail.js";
  * and signals fetched while the raft's sailing notice was drafted. Three
  * states follow the maintainer's rulings rather than the sheet: an accept
  * settles a host's inputs together (3.6, 3.7), and an input that is not a
- * network input is one input labelled by its source (3.9).
+ * network input is one input labelled by its source (3.9). Two have no
+ * design number (#6025): a turn's inputs of one source, each with its step
+ * and its own Accept (3.10), and the same group where the host offers one
+ * Accept for all of it (3.11).
  */
 
 const calls = {
@@ -60,6 +63,32 @@ const HARBOR_FOUR: PolicyOccurrence[] = [
   review("Today 08:27", "http · :80"),
   review("Today 08:40", "http · :80"),
   review("Today 09:02", "http · :80"),
+];
+
+/** A turn's input of one source: its step, as the transcript labels it, and its own Accept. */
+const grouped = (
+  time: string,
+  tool: string,
+  argument: string | undefined,
+  meta?: string,
+): PolicyOccurrence => ({
+  ...review(time, meta ?? ""),
+  meta,
+  step: { tool, argument },
+  accept: { onPress: calls.accept, ariaLabel: `Accept the input from ${time}` },
+});
+
+const WORKSPACE_SEARCHES: PolicyOccurrence[] = [
+  grouped("Today 09:41", "Grep", "suitors* knowledge/", "files in a workspace"),
+  grouped("Today 09:38", "Grep", "loom|shroud journal/", "files in a workspace"),
+  grouped("Today 09:33", "Glob", "**/ithaca-*.md", "files in a workspace"),
+  grouped("Today 09:30", "brain_search", "the bow of Odysseus", "files in a workspace"),
+];
+
+const GMAIL_READS: PolicyOccurrence[] = [
+  grouped("Today 08:41", "Gmail search", "“from:penelope subject:‘the loom’”"),
+  grouped("Today 08:40", "Gmail", "thread · 5 messages"),
+  grouped("Today 08:40", "Gmail", "message"),
 ];
 
 const PROXY_SAW = "The proxy saw these connections but couldn't tell which tool opened them.";
@@ -347,6 +376,32 @@ const SCENES = {
       occurrences: HARBOR_FOUR.slice(0, 3),
       primary: { label: "Accept 4" },
       secondary: { ...ALWAYS, label: "Always…" },
+    },
+  },
+  "3.10": {
+    kind: "detail",
+    status: "4 to review",
+    detail: {
+      source: "Inputs",
+      label: "Search result · files in a workspace",
+      summary:
+        "A matched path is in the workspace. Its external origin wasn't verified. 4 inputs from turn 4, 9:30–9:41 AM.",
+      seenCount: 4,
+      occurrences: WORKSPACE_SEARCHES,
+      primary: { label: "Trusted sources", look: "plain" },
+    },
+  },
+  "3.11": {
+    kind: "detail",
+    status: "3 to review",
+    detail: {
+      source: "Inputs",
+      label: "Gmail content",
+      summary: "Gmail content in this chat. 3 inputs from turn 4, 8:40–8:41 AM.",
+      seenCount: 3,
+      occurrences: GMAIL_READS,
+      primary: { label: "Accept 3" },
+      secondary: { label: "Trusted sources", look: "plain" },
     },
   },
   /** 3.1 with a long history (no design state): its actions sit below the fold. */
@@ -738,6 +793,12 @@ export const FromStepMarkNarrow = FromStepMark.extend(narrow);
 /** 3.9 · Not a network input: one input, labelled by its source. */
 export const NotNetwork = meta.story(state("3.9"));
 export const NotNetworkNarrow = NotNetwork.extend(narrow);
+/** 3.10 · A turn's inputs of one source: each with its step and its own Accept (#6025). */
+export const InputGroup = meta.story(state("3.10"));
+export const InputGroupNarrow = InputGroup.extend(narrow);
+/** 3.11 · The same group where the host offers one Accept for all of it (#6025). */
+export const InputGroupAcceptAll = meta.story(state("3.11"));
+export const InputGroupAcceptAllNarrow = InputGroupAcceptAll.extend(narrow);
 /** 4.1 · The rule screen's defaults. */
 export const RuleDefault = meta.story(state("4.1"));
 export const RuleDefaultNarrow = RuleDefault.extend(narrow);
