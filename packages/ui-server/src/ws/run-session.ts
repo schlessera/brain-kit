@@ -197,6 +197,8 @@ async function runRetainedSession(
       // follow-up from silently dropping onto the default profile/model/billing.
       slot.resumeId = turn.sessionId ?? slot.resumeId;
       slot.profileId = turn.providerId ?? slot.profileId;
+      if (slot.resolvedProvider && slot.resolvedProvider.id !== slot.profileId)
+        slot.resolvedProvider = undefined;
 
       // A live follow-up still being delivered may yet be refused and rejoin
       // the queue ahead of the messages sent after it: let it settle before

@@ -477,6 +477,25 @@ export interface ActivityStore {
    * terminal write); the store just enforces once-ness.
    */
   endSpan(spanId: string, input: EndSpanInput): boolean;
+  /**
+   * Atomically close a span (write-once) and append its output event in one
+   * transaction (#6083).
+   */
+  completeToolSpan(
+    spanId: string,
+    end: EndSpanInput,
+    event: { eventType: string; payload: unknown; ts?: number; cap?: number },
+  ): { ended: boolean; event: SpanEventRow | null };
+  /**
+   * Atomically close the root span, cascade-close any remaining open spans of
+   * the run, and upsert the run's rollup in one transaction (#6083).
+   */
+  finishRun(
+    runId: string,
+    rootSpanId: string,
+    end: EndSpanInput,
+    cascade: { outcome: SpanOutcome; reason: string },
+  ): { ended: boolean; cascaded: number };
   /** Non-terminal field updates (usage enrichment, wait boundary, attrs). */
   patchSpan(
     spanId: string,
@@ -547,6 +566,8 @@ export type ActivityWriteMethod =
   | "writeLifecycle"
   | "startSpan"
   | "endSpan"
+  | "completeToolSpan"
+  | "finishRun"
   | "patchSpan"
   | "appendEvent"
   | "heartbeat"
@@ -565,6 +586,9 @@ export type ActivityWriteMethod =
  * return.
  */
 export type AwaitableActivityStore = Omit<ActivityStore, ActivityWriteMethod> & {
+  /** True when standalone writes commit on an off-loop SQLite write worker (#6083). */
+  readonly offloop?: boolean;
+} & {
   [K in Exclude<ActivityWriteMethod, "writeClientReceipt">]: (
     ...args: Parameters<ActivityStore[K]>
   ) => Awaitable<ReturnType<ActivityStore[K]>>;
@@ -742,6 +766,31 @@ export function createActivityStore(
     );
     logChange(existing.run_id, nextSeq(existing.run_id), spanId);
     return true;
+  }
+
+  function appendEventInTx(
+    spanId: string,
+    eventType: string,
+    payload: unknown,
+    ts?: number,
+    cap?: number,
+  ): SpanEventRow | null {
+    const span = db.query(ACTIVITY_SQL.spanRunById).get(spanId) as { run_id: string } | null;
+    if (!span) return null;
+    const next = db.query(ACTIVITY_SQL.nextEventIndex).get(spanId) as { idx: number };
+    const stored = capPayload(payload, cap);
+    const at = ts ?? Date.now();
+    db.query(ACTIVITY_SQL.insertEvent).run(spanId, next.idx, at, eventType, JSON.stringify(stored));
+    logChange(span.run_id, nextSeq(span.run_id), spanId, next.idx);
+    // Built from the values just written — no read-back needed.
+    return {
+      spanId,
+      eventIndex: next.idx,
+      ts: at,
+      eventType,
+      payload: stored.v,
+      truncated: stored.truncated === true,
+    };
   }
 
   /** Close every open span of the run (children first) and roll it up. */
@@ -1202,6 +1251,35 @@ export function createActivityStore(
       return inWrite(() => endSpanInTx(spanId, input));
     },
 
+    completeToolSpan(spanId, end, event) {
+      return inWrite(() => {
+        const ended = endSpanInTx(spanId, end);
+        const row = appendEventInTx(spanId, event.eventType, event.payload, event.ts, event.cap);
+        return { ended, event: row };
+      });
+    },
+
+    finishRun(runId, rootSpanId, end, cascade) {
+      getPricing(); // construct outside the write lock; rollup reuses it
+      return inWrite(() => {
+        const ended = endSpanInTx(rootSpanId, end);
+        const open = db.query(ACTIVITY_SQL.openSpansByRun).all(runId) as Array<{ span_id: string }>;
+        let cascaded = 0;
+        for (const { span_id } of open) {
+          if (
+            endSpanInTx(span_id, {
+              outcome: cascade.outcome,
+              reason: cascade.reason,
+              endedAt: end.endedAt,
+            })
+          )
+            cascaded++;
+        }
+        rollupRunInTx(runId);
+        return { ended, cascaded };
+      });
+    },
+
     patchSpan(spanId, patch) {
       return inWrite(() => {
         const existing = db.query(ACTIVITY_SQL.spanStateById).get(spanId) as {
@@ -1241,30 +1319,7 @@ export function createActivityStore(
     },
 
     appendEvent(spanId, eventType, payload, ts, cap) {
-      return inWrite(() => {
-        const span = db.query(ACTIVITY_SQL.spanRunById).get(spanId) as { run_id: string } | null;
-        if (!span) return null;
-        const next = db.query(ACTIVITY_SQL.nextEventIndex).get(spanId) as { idx: number };
-        const stored = capPayload(payload, cap);
-        const at = ts ?? Date.now();
-        db.query(ACTIVITY_SQL.insertEvent).run(
-          spanId,
-          next.idx,
-          at,
-          eventType,
-          JSON.stringify(stored),
-        );
-        logChange(span.run_id, nextSeq(span.run_id), spanId, next.idx);
-        // Built from the values just written — no read-back needed.
-        return {
-          spanId,
-          eventIndex: next.idx,
-          ts: at,
-          eventType,
-          payload: stored.v,
-          truncated: stored.truncated === true,
-        };
-      });
+      return inWrite(() => appendEventInTx(spanId, eventType, payload, ts, cap));
     },
 
     heartbeat(spanId, at) {

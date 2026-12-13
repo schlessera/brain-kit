@@ -61,7 +61,12 @@ export async function runSlotTurn(
   const unlinked = await refuseUnlinkedHandoff(host, turn.sessionId, abortController.signal);
   if (unlinked) return { kind: "denied", error: unlinked };
   const timeoutHandle = armTurnTimeout(host, turn, abortController);
-  const resolvedBilling = await resolveRunBilling(host.registry, backend.id, slot.profileId);
+  const resolvedBilling = await resolveRunBilling(
+    host.registry,
+    backend.id,
+    slot.profileId,
+    slot.resolvedProvider,
+  );
   const billing = outputSpeedBilling(resolvedBilling, turn.outputSpeed);
   // The one profile this turn runs (#5550): a dropped pin resolves to the backend's own first profile,
   // which the backend is then told by name, so the run and its billing agree. Its Google training
@@ -209,6 +214,7 @@ async function executeTurn(run: TurnRun): Promise<TurnOutcome> {
     }
     turn.backendStarted = false;
     await held.settleIndex?.();
+    held.indexSettled = true;
     // Every relayed attempt reports before the turn's accounting closes.
     const egressEnd =
       held.providerRelay || held.turnEgress
@@ -218,6 +224,7 @@ async function executeTurn(run: TurnRun): Promise<TurnOutcome> {
     held.turnEgress?.stop();
     // Every egress record commits, or fails the turn, before its outcome (#2850).
     await held.turnEgress?.settled();
+    held.egressSettled = true;
     try {
       if (!held.turnEgress?.recordingFailure()) egressEnd?.();
     } catch {
@@ -228,10 +235,13 @@ async function executeTurn(run: TurnRun): Promise<TurnOutcome> {
     // Final observation is part of this host outcome, after worker writes
     // stop and before its Activity terminal, quarantine or gate release.
     // A worktree generation retires first: no grant can follow that observation.
-    if (held.worktreeGeneration)
+    if (held.worktreeGeneration) {
       await host.referenceWorktrees!.retireGeneration(held.worktreeGeneration.id);
+      held.worktreeGenerationRetired = true;
+    }
     const journalEnd = host.journal ? lifecycle?.timer("closing")("journal_finish") : undefined;
     await host.journal?.finish(turn.turnId, lifecycle?.timer("closing"));
+    held.journalFinished = true;
     journalEnd?.();
     await settleBudgetWrites(run);
     if (stops.budget) throw stops.budget;
@@ -248,13 +258,18 @@ async function executeTurn(run: TurnRun): Promise<TurnOutcome> {
     recorder?.finish(completed.recorder, completed.recorderReason);
   } catch (err) {
     lifecycle?.mark("failureObservedAt");
-    await held.settleIndex?.();
-    const egressEnd = held.turnEgress ? lifecycle?.timer("closing")("egress_settle") : undefined;
-    await held.turnEgress?.settled();
-    try {
-      if (!held.turnEgress?.recordingFailure()) egressEnd?.();
-    } catch {
-      /* A missing timing mark cannot fail cleanup. */
+    if (!held.indexSettled) {
+      await held.settleIndex?.();
+      held.indexSettled = true;
+    }
+    if (!held.egressSettled) {
+      const egressEnd = held.turnEgress ? lifecycle?.timer("closing")("egress_settle") : undefined;
+      await held.turnEgress?.settled();
+      try {
+        if (!held.turnEgress?.recordingFailure()) egressEnd?.();
+      } catch {
+        /* A missing timing mark cannot fail cleanup. */
+      }
     }
     await settleBudgetWrites(run);
     // Read once: the log's withholding and the receipt's class read the same answer.

@@ -754,7 +754,7 @@ test.each(["empty", "receipt", "joined", "failed", "legacy"] as const)(
       ).toMatchObject({ startedAt: settledAt, endedAt: terminal, elapsedMs: 300 });
       expect(
         record.openSubPhases?.filter((s) => s.name === "journal_finish").map((s) => s.elapsedMs),
-      ).toEqual([300, 0]);
+      ).toEqual([300]);
       expect(record).toMatchObject({
         endedAt: terminal,
         recorderSettledAt: terminal,
@@ -993,5 +993,118 @@ test("inventory duration persists as an internal startup span", async () => {
     });
   } finally {
     db.close();
+  }
+});
+
+test("off-loop writeLifecycle coalesces in-flight non-terminal milestones while keeping acceptedAt and terminal durability", async () => {
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { openSqliteWriter } = await import("../src/db/write-worker.js");
+  const { createOffloopActivityStore } = await import("../src/activity/store-writes.js");
+  const root = mkdtempSync(join(tmpdir(), "odysseus-lifecycle-coalesce-"));
+  const db = createUiDb(join(root, "ui.db"));
+  const writer = openSqliteWriter(db);
+  const rawStore = createOffloopActivityStore(db, writer, { writer: "odysseus-server" });
+  let releaseFirst!: () => void;
+  const firstBlocked = new Promise<void>((resolve) => {
+    releaseFirst = resolve;
+  });
+  let writeCount = 0;
+  let onWriteCount = 0;
+  const store = Object.create(rawStore) as typeof rawStore;
+  Object.defineProperty(store, "writeLifecycle", {
+    enumerable: true,
+    value: async (
+      record: import("@schlessera/brain-ui-sdk/protocol").ActivityTurnLifecycle,
+      principalId?: string,
+    ) => {
+      const index = ++writeCount;
+      if (index === 1) await firstBlocked;
+      return rawStore.writeLifecycle(record, principalId);
+    },
+  });
+  try {
+    let now = 1000;
+    const lifecycle = createTurnLifecycle(
+      store,
+      "turn-coalesce",
+      null,
+      now,
+      () => {
+        onWriteCount++;
+      },
+      () => now,
+      "odysseus",
+    );
+    // acceptedAt is submitted immediately for orphan recovery.
+    expect(writeCount, "LIFECYCLE_ACCEPTED_AT_IMMEDIATE").toBe(1);
+    now = 1050;
+    lifecycle.mark("dequeuedAt");
+    now = 1100;
+    lifecycle.mark("governedStartedAt");
+    now = 1200;
+    lifecycle.mark("governedAcquiredAt");
+    now = 1250;
+    lifecycle.mark("budgetStartedAt");
+    now = 1300;
+    lifecycle.mark("budgetAdmittedAt");
+    now = 1350;
+    lifecycle.mark("journalStartedAt");
+    now = 1400;
+    lifecycle.mark("journalBeganAt");
+    now = 1450;
+    lifecycle.mark("backendInvokedAt");
+    now = 1500;
+    lifecycle.firstFrame(null);
+    lifecycle.bindSession("ithaca");
+    lifecycle.linkBackend("turn-coalesce");
+    now = 1550;
+    lifecycle.startupTiming.received();
+    // All 12 intermediate milestones arrived while write #1 was in flight: still only 1 submitted write.
+    expect(writeCount, "LIFECYCLE_INFLIGHT_MILESTONES_COALESCED").toBe(1);
+    releaseFirst();
+    await lifecycle.settled();
+    // Exactly 1 trailing write committed all 12 intermediate milestones.
+    expect(writeCount, "LIFECYCLE_TRAILING_WRITE_COUNT").toBe(2);
+    expect(onWriteCount, "LIFECYCLE_ONWRITE_PER_COMMIT").toBe(2);
+    expect(store.lifecycle("turn-coalesce")).toMatchObject({
+      acceptedAt: 1000,
+      dequeuedAt: 1050,
+      governedStartedAt: 1100,
+      governedAcquiredAt: 1200,
+      budgetStartedAt: 1250,
+      budgetAdmittedAt: 1300,
+      journalStartedAt: 1350,
+      journalBeganAt: 1400,
+      backendInvokedAt: 1450,
+      firstFrameAt: 1500,
+      firstRelayRequestAt: 1550,
+      sessionId: "ithaca",
+      backendRunId: "turn-coalesce",
+      endedAt: null,
+    });
+    // Terminal + trailing host receipts persist cleanly and durably.
+    now = 1800;
+    lifecycle.finish("success");
+    now = 1850;
+    lifecycle.mark("recorderSettledAt");
+    now = 1860;
+    lifecycle.mark("idleEmittedAt");
+    await lifecycle.settled();
+    expect(writeCount, "LIFECYCLE_TERMINAL_COALESCED_COUNT").toBeLessThanOrEqual(4);
+    expect(store.lifecycle("turn-coalesce")).toMatchObject({
+      outcome: "success",
+      endedAt: 1800,
+      recorderSettledAt: 1850,
+      idleEmittedAt: 1860,
+      totalElapsedMs: 800,
+      timeToFirstFrameMs: 500,
+    });
+  } finally {
+    releaseFirst();
+    await writer.close();
+    db.close();
+    rmSync(root, { recursive: true, force: true });
   }
 });

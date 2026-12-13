@@ -1,3 +1,4 @@
+import type { ProviderInfo } from "@schlessera/brain-ui-sdk";
 import type { BillingMode, OutputSpeed, PricingRoute } from "@schlessera/brain-ui-sdk/protocol";
 import type { BackendRegistry } from "../../agent/backend.js";
 
@@ -30,6 +31,7 @@ export async function resolveRunBilling(
   registry: BackendRegistry,
   backendId: string,
   profileId: string | undefined,
+  resolvedProvider?: ProviderInfo,
 ): Promise<
   | {
       profileId: string;
@@ -42,10 +44,14 @@ export async function resolveRunBilling(
   | undefined
 > {
   try {
-    const providers = await registry.listAllProviders({ includeHidden: true });
-    const id = profileId ?? (await registry.runProfile?.(backendId, undefined))?.id;
     const resolved =
-      id === undefined ? undefined : providers.find((provider) => provider.id === id);
+      resolvedProvider && profileId !== undefined && resolvedProvider.id === profileId
+        ? resolvedProvider
+        : await (async () => {
+            const providers = await registry.listAllProviders({ includeHidden: true });
+            const id = profileId ?? (await registry.runProfile?.(backendId, undefined))?.id;
+            return id === undefined ? undefined : providers.find((provider) => provider.id === id);
+          })();
     if (!resolved) return undefined;
     // The class and whether the owner overrides it, from one read of the overrides (#5574 review F4): the listing's class may predate an override changed since.
     const billing: { billingMode?: BillingMode; overridden?: true } = registry.profileBilling

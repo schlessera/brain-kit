@@ -41,6 +41,8 @@ export interface ProviderExposures {
    * that must see this session's latest exposures awaits it.
    */
   settled(): Promise<void>;
+  /** Track a batched write submitted through `governed-turn-writes.admitRecords` so `settled()` waits for it (#6083). */
+  track?(done: Promise<unknown>): void;
 }
 
 /**
@@ -86,5 +88,6 @@ export function createProviderExposures(db: Database, writer?: SqliteWriter): Pr
       return row ? folders(row.masked) : undefined;
     },
     settled: writes.settled,
+    track: writes.record,
   };
 }

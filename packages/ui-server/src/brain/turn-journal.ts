@@ -2350,6 +2350,10 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
     isHeld(): boolean {
       return holds > 0;
     },
+    /** True synchronously when no hold, serialized operation, or tracked unserialized write is in flight (#6083). */
+    isIdle(): boolean {
+      return holds === 0 && pendingOperations.size === 0 && unserialized.size === 0;
+    },
     /** Unresolved object verification from the most recent startup or idle recovery pass. */
     recoveryStatus(): JournalRecoveryStatus {
       return recoveryStatus;

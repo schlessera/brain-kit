@@ -7,6 +7,8 @@ export const ACTIVITY_WRITE_METHODS = [
   "writeLifecycle",
   "startSpan",
   "endSpan",
+  "completeToolSpan",
+  "finishRun",
   "patchSpan",
   "appendEvent",
   "heartbeat",

@@ -1,3 +1,4 @@
+import type { ProviderInfo } from "@schlessera/brain-ui-sdk";
 import type { AgentBackend } from "@schlessera/brain-ui-sdk/server";
 import type { BackendRegistry } from "../agent/backend.js";
 import type { SessionCatalog } from "./session-catalog.js";
@@ -11,7 +12,13 @@ export async function resolveTurnTarget(
   catalog: SessionCatalog,
   sessionId: string | undefined,
   requested: string | undefined,
-): Promise<{ profileId?: string; backend: AgentBackend; droppedPin?: string }> {
+): Promise<{
+  profileId?: string;
+  backend: AgentBackend;
+  droppedPin?: string;
+  /** Enriched provider entry when routing already read the roster (#6083). */
+  provider?: ProviderInfo;
+}> {
   if (sessionId) {
     const backend = await registry.getBackendForSession(catalog.getStoredBackendId(sessionId));
     const stored = catalog.getStoredProviderId(sessionId);
@@ -27,9 +34,12 @@ export async function resolveTurnTarget(
 
   if (requested) {
     const available = await registry.listAllProviders();
-    if (available.some((profile) => profile.id === requested)) {
-      const backend = await registry.getBackendForProfile(requested);
-      if (backend) return { backend, profileId: requested };
+    const matched = available.find((profile) => profile.id === requested);
+    if (matched) {
+      const backend =
+        (matched.backendId ? await registry.getBackendById(matched.backendId) : undefined) ??
+        (await registry.getBackendForProfile(requested));
+      if (backend) return { backend, profileId: requested, provider: matched };
     }
   }
 

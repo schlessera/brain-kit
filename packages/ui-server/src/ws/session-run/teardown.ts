@@ -25,18 +25,21 @@ export async function teardownTurn(run: TurnRun, outcome: TurnOutcome): Promise<
   try {
     const { governedHold, worktreeGeneration } = held;
     const work = current.work;
-    const egressEnd =
-      held.providerRelay || held.turnEgress
-        ? lifecycle?.timer("closing")("egress_settle")
-        : undefined;
-    await held.providerRelay?.stop();
-    held.turnEgress?.stop();
-    // The session's next turn reads these hosts back as contacted (G6).
-    await held.turnEgress?.settled();
-    try {
-      if (!held.turnEgress?.recordingFailure()) egressEnd?.();
-    } catch {
-      /* A missing timing mark cannot fail cleanup. */
+    if (!held.egressSettled) {
+      const egressEnd =
+        held.providerRelay || held.turnEgress
+          ? lifecycle?.timer("closing")("egress_settle")
+          : undefined;
+      await held.providerRelay?.stop();
+      held.turnEgress?.stop();
+      // The session's next turn reads these hosts back as contacted (G6).
+      await held.turnEgress?.settled();
+      held.egressSettled = true;
+      try {
+        if (!held.turnEgress?.recordingFailure()) egressEnd?.();
+      } catch {
+        /* A missing timing mark cannot fail cleanup. */
+      }
     }
     await host.activity?.governanceWrites?.safetyEnd(turn.turnId).catch((error) =>
       host.log.emit({
@@ -86,18 +89,23 @@ export async function teardownTurn(run: TurnRun, outcome: TurnOutcome): Promise<
               : "timeout",
       );
     // No grant after this point: the final observation covers everything granted.
-    if (worktreeGeneration)
+    if (worktreeGeneration && !held.worktreeGenerationRetired) {
       await host.referenceWorktrees!.retireGeneration(worktreeGeneration.id).catch(() => {});
-    const journalEnd = host.journal ? lifecycle?.timer("closing")("journal_finish") : undefined;
-    try {
-      // Observe after backend writers stop, before quarantine and gate release.
-      await host.journal?.finish(turn.turnId, lifecycle?.timer("closing"));
-      journalEnd?.();
-    } catch (error) {
-      host.log.emit({
-        severityText: "ERROR",
-        body: boundedCauseText(`journal final observation failed: ${failureText(error)}`),
-      });
+      held.worktreeGenerationRetired = true;
+    }
+    if (!held.journalFinished) {
+      const journalEnd = host.journal ? lifecycle?.timer("closing")("journal_finish") : undefined;
+      try {
+        // Observe after backend writers stop, before quarantine and gate release.
+        await host.journal?.finish(turn.turnId, lifecycle?.timer("closing"));
+        held.journalFinished = true;
+        journalEnd?.();
+      } catch (error) {
+        host.log.emit({
+          severityText: "ERROR",
+          body: boundedCauseText(`journal final observation failed: ${failureText(error)}`),
+        });
+      }
     }
     if (worktreeGeneration) {
       const generationEnd = lifecycle?.timer("closing")("worktree_generation_close");

@@ -1372,19 +1372,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
       brainPath: config.brainPath,
       execution: hostExecution,
       profile: options.workerProfile ?? "governed",
-      // Admission records commit on the write worker before the turn goes on (#2850).
-      recordPolicy: (turnId, origin, profile, policy) =>
-        governedRecords(
-          "recordPolicy",
-          turnId,
-          origin,
-          profile,
-          policy.hash,
-          policy.source,
-          JSON.stringify(policy.policy),
-          JSON.stringify(policy.errors),
-          Date.now(),
-        ),
+      // Admission records commit atomically on the write worker before the turn goes on (#2850, #6083).
+      admitRecords: (batch) => governedRecords("admitRecords", batch),
       maskPaths: turnMaskPaths,
       index: (lock) => brain.index(requeueWhenBusy({ lock })),
       report: (message) => brainLog.emit({ severityText: "WARN", body: message }),

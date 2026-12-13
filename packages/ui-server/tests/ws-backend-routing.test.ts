@@ -219,4 +219,32 @@ describe("websocket backend routing", () => {
 
     expect(followUps).toEqual(["Live follow-up"]);
   });
+
+  test("resolveRunBilling reuses provider resolved by resolveTurnTarget without repeating listAllProviders (#6083)", async () => {
+    const { resolveRunBilling } = await import("../src/ws/session-run/billing.js");
+    const claude = makeFakeBackend({
+      id: "claude",
+      profiles: [{ id: "claude-sonnet", label: "Sonnet", model: "claude-sonnet-4" }],
+    });
+    setBackendsForTests([claude], "claude");
+    const registry = testRegistry();
+    let listCalls = 0;
+    const origList = registry.listAllProviders.bind(registry);
+    registry.listAllProviders = async (opts) => {
+      listCalls++;
+      return origList(opts);
+    };
+    const target = await resolveTurnTarget(registry, catalog, undefined, "claude-sonnet");
+    expect(listCalls, "ROUTING_LISTS_PROVIDERS_ONCE").toBe(1);
+    expect(target.provider?.id).toBe("claude-sonnet");
+
+    const billing = await resolveRunBilling(
+      registry,
+      target.backend.id,
+      target.profileId,
+      target.provider,
+    );
+    expect(listCalls, "BILLING_REUSES_ROUTED_PROVIDER_WITHOUT_RELIST").toBe(1);
+    expect(billing).toMatchObject({ profileId: "claude-sonnet", model: "claude-sonnet-4" });
+  });
 });

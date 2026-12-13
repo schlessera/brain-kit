@@ -48,7 +48,7 @@ export function exposureWriters(db: Database) {
     narrowMasked(turnId: string, sessionId: string, masked: readonly string[], at: number) {
       // One row per session, narrowed in place: it never widens, and a lost
       // row is no lineage rather than an older, wider one.
-      db.transaction(() => {
+      const run = () => {
         const row = db
           .query("SELECT masked FROM session_masked_lineage WHERE session_id = ?")
           .get(sessionId) as { masked: string } | null;
@@ -56,7 +56,9 @@ export function exposureWriters(db: Database) {
         db.query(
           "UPDATE session_masked_lineage SET turn_id = ?, masked = ?, recorded_at = ? WHERE session_id = ?",
         ).run(turnId, JSON.stringify(maskedInBoth(folders(row.masked), masked)), at, sessionId);
-      })();
+      };
+      if (db.inTransaction) run();
+      else db.transaction(run)();
     },
   };
 }

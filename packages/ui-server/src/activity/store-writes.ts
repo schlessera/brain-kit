@@ -45,6 +45,15 @@ type WorkerProcedures = Pick<ActivityStore, (typeof ACTIVITY_WRITE_METHODS)[numb
   sweepOwnOrphansWithLogs: () => { closed: number; records: LogRecord[] };
 };
 
+/** Only procedures whose transaction can invoke `rollupRunInTx` need pricing table stat checks (#6083). */
+const PRICING_METHODS = new Set<(typeof ACTIVITY_WRITE_METHODS)[number]>([
+  "rollupRun",
+  "finishRun",
+  "cascadeClose",
+  "sweepOwnOrphans",
+  "sweepStale",
+]);
+
 export function setup(db: Database, options: ActivityWriteOptions): WorkerProcedures {
   const records: LogRecord[] = [];
   const log = {
@@ -57,8 +66,9 @@ export function setup(db: Database, options: ActivityWriteOptions): WorkerProced
     Record<(typeof ACTIVITY_WRITE_METHODS)[number], (...args: unknown[]) => unknown>
   > = {};
   for (const name of ACTIVITY_WRITE_METHODS) {
+    const needsPricing = PRICING_METHODS.has(name);
     procedures[name] = (...args: unknown[]) => {
-      pricing?.();
+      if (needsPricing) pricing?.();
       try {
         return Reflect.apply(store[name] as (...values: unknown[]) => unknown, store, args);
       } finally {
@@ -175,6 +185,26 @@ export function createOffloopActivityStore(
       spanId,
       { ...(input as object), endedAt: (input as { endedAt?: number }).endedAt ?? Date.now() },
     ],
+    completeToolSpan: ([spanId, end, event]) => {
+      const now = Date.now();
+      const e = event as { eventType: string; payload: unknown; ts?: number; cap?: number };
+      return [
+        spanId,
+        { ...(end as object), endedAt: (end as { endedAt?: number }).endedAt ?? now },
+        {
+          eventType: e.eventType,
+          payload: transferablePayload(e.payload, e.cap),
+          ts: e.ts ?? now,
+          cap: e.cap,
+        },
+      ];
+    },
+    finishRun: ([runId, rootSpanId, end, cascade]) => [
+      runId,
+      rootSpanId,
+      { ...(end as object), endedAt: (end as { endedAt?: number }).endedAt ?? Date.now() },
+      cascade,
+    ],
     appendEvent: ([spanId, eventType, payload, ts, cap]) => [
       spanId,
       eventType,
@@ -189,6 +219,10 @@ export function createOffloopActivityStore(
     ],
   };
   const store = Object.create(local) as AwaitableActivityStore;
+  Object.defineProperty(store, "offloop", {
+    enumerable: true,
+    value: writer.offloop,
+  });
   for (const name of ACTIVITY_WRITE_METHODS) {
     Object.defineProperty(store, name, {
       enumerable: true,

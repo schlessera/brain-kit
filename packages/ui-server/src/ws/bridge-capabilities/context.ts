@@ -270,16 +270,18 @@ export function createBridgeContext(
     holds: boolean | AuthorityHold = true,
   ): Promise<Awaited<T>> => {
     const deadline = Date.now() + hold.waitMs;
-    let idle = !host.journal;
-    const idled = host.journal?.idle().then(() => {
-      idle = true;
-    });
-    await waitWhile(
-      () => !idle && !signal.aborted && principalIsAuthorized(),
-      () => idled!,
-      signal,
-      deadline,
-    );
+    if (host.journal && !host.journal.isIdle?.()) {
+      let idle = false;
+      const idled = host.journal.idle().then(() => {
+        idle = true;
+      });
+      await waitWhile(
+        () => !idle && !signal.aborted && principalIsAuthorized(),
+        () => idled,
+        signal,
+        deadline,
+      );
+    }
     if (holds) {
       const waited = holds === true ? hold : holds;
       while (waited.active() && (await waitForAuthority(waited, signal, deadline))) {
