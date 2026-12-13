@@ -289,8 +289,8 @@ describe("one listing and one parse per run (#5258)", () => {
 });
 
 test("gates in their own processes run beside the in-process ones and print whole, in list order (#5321)", () => {
-  // Observe real child exits in an isolated runner. At the first in-process gate,
-  // only already-launched children can be awaited. A serial runner reports none.
+  // The runner starts every child and enters load in the same synchronous turn.
+  // Count exit callbacks, so even a fast child cannot race this observation.
   const first = "checks/check-env-access.ts";
   const children = [
     "checks/check-leakage.ts",
@@ -303,12 +303,15 @@ test("gates in their own processes run beside the in-process ones and print whol
       "-e",
       `const { runLints } = await import(${JSON.stringify(join(SCRIPTS, "lint.ts"))});
        const spawn = Bun.spawn, exits = [];
+       let completed = 0;
        Bun.spawn = (...args) => {
          const child = spawn(...args);
+         child.exited.then(() => completed++);
          exits.push(child.exited);
          return child;
        };
        const held = async () => {
+         console.log("at load", exits.length, completed);
          const codes = await Promise.all(exits);
          return { lintGate() {
            console.log("completed", JSON.stringify(codes.sort()));
@@ -327,7 +330,7 @@ test("gates in their own processes run beside the in-process ones and print whol
   ).toEqual([0, 1, 0]);
   expect(run.exitCode, "SPAWNED_FAILURE_FAILS_THE_RUN").toBe(1);
   expect(run.stdout.toString(), "CHILDREN_FINISHED_BEFORE_FIRST_GATE_REPORTED").toBe(
-    `\n== ${first}\ncompleted [0,0,1]\n` +
+    `\n== ${first}\nat load 3 0\ncompleted [0,0,1]\n` +
       children.map((gate, at) => `\n== ${gate}\n${alone[at]!.out}`).join(""),
   );
   expect(run.stderr.toString(), "STDERR_IN_LIST_ORDER").toBe(
