@@ -2397,7 +2397,11 @@ labels and attachment list leave no room for any of the body it has left
 refuses `too_large` / `result_budget` rather than answer a `next_body_offset`
 equal to its `body_offset` (#6039); its message names `view: "structured"`,
 which returns the message without its headers and body, when that read fits.
-A draft read shows its body from the start.
+A draft read shows its body from the start and takes no `body_offset`. One
+whose headers and labels leave no room for any of its body refuses
+`too_large` / `result_budget` the same way rather than answer an empty slice
+that nothing could continue (#6057); its message names `view: "structured"`,
+which returns the draft without its headers and body, when that read fits.
 
 A thread read lists the thread first (`get_thread` with `MINIMAL`: each
 message's id, label ids, sender and Date header, without bodies) and decides

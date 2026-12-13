@@ -238,28 +238,38 @@ export function accountLabels(labels: readonly LabelEntry[]): GmailAccountLabel[
 
 /**
  * The part of a full body after what Brain read, or `null` when the full body
- * does not begin with exactly what the tool result carried. Nothing is ever
- * spliced: a body that changed, came back shorter, or no longer starts with
- * the text Brain saw shows no rest at all.
+ * does not hold exactly what the tool result carried where it carried it: at
+ * its start, or at `offset` for a slice that starts past it (`body_offset`,
+ * #6057), whose rest is what follows the slice. Nothing is ever spliced: a
+ * body that changed, came back shorter, or no longer has the text Brain saw
+ * in that place shows no rest at all.
  */
 export function restOfBody(
   shown: string | null,
   body: GmailMessageBody,
+  offset = 0,
 ): { rest: string; truncated: boolean } | null {
   const seen = shown ?? "";
   const full = body.body_text;
-  if (full === null || full.length <= seen.length || !full.startsWith(seen)) return null;
-  return { rest: full.slice(seen.length), truncated: body.body_truncated };
+  const end = offset + seen.length;
+  if (full === null || full.length <= end || full.slice(offset, end) !== seen) return null;
+  return { rest: full.slice(end), truncated: body.body_truncated };
 }
 
 /**
- * Whether a full body still begins with exactly what Brain read. One that
- * does not shows no rest because the message in Gmail changed (`changed`,
- * #4653), never because Gmail is unavailable. A body with no text begins
- * only with nothing.
+ * Whether a full body still holds exactly what Brain read where Brain read
+ * it: at its start, or at `offset` for a slice (#6057). One that does not
+ * shows no rest because the message in Gmail changed (`changed`, #4653),
+ * never because Gmail is unavailable. A body with no text holds only
+ * nothing. A display body the route cut before the end of what Brain read
+ * cannot tell, so it is never read as changed.
  */
-export function beginsWithRead(shown: string | null, body: GmailMessageBody): boolean {
-  return (body.body_text ?? "").startsWith(shown ?? "");
+export function beginsWithRead(shown: string | null, body: GmailMessageBody, offset = 0): boolean {
+  const seen = shown ?? "";
+  const full = body.body_text ?? "";
+  const end = offset + seen.length;
+  if (body.body_truncated && full.length < end) return true;
+  return full.slice(offset, end) === seen;
 }
 
 /**

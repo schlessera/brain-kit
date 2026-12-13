@@ -409,6 +409,61 @@ describe("restOfBody", () => {
   });
 });
 
+/** Calypso's tally read on from a later point (#6057): characters 20,001 to 36,000. */
+const SLICE = RAFT_FULL.slice(20_000, 36_000);
+/** The full body with one character changed at `at`. */
+const changedAt = (at: number) => `${RAFT_FULL.slice(0, at)}#${RAFT_FULL.slice(at + 1)}`;
+
+describe("restOfBody of a slice that starts past the body's start (#6057)", () => {
+  test.each([
+    ["what follows the slice", raftBody(), { rest: RAFT_FULL.slice(36_000), truncated: false }],
+    [
+      "the display route's own cut is passed on",
+      raftBody({ body_truncated: true }),
+      { rest: RAFT_FULL.slice(36_000), truncated: true },
+    ],
+    ["a different first character of the slice", raftBody({ body_text: changedAt(20_000) }), null],
+    ["a different last character of the slice", raftBody({ body_text: changedAt(35_999) }), null],
+    ["the slice's text moved later", raftBody({ body_text: `x${RAFT_FULL}` }), null],
+    [
+      "a body that ends with the slice: nothing is left to show",
+      raftBody({ body_text: RAFT_FULL.slice(0, 36_000) }),
+      null,
+    ],
+    [
+      "a body that ends inside the slice",
+      raftBody({ body_text: RAFT_FULL.slice(0, 30_000) }),
+      null,
+    ],
+    ["no text body", raftBody({ body_text: null }), null],
+  ] as const)("%s", (_label, body, expected) => {
+    expect(restOfBody(SLICE, body, 20_000)).toEqual(expected);
+  });
+});
+
+describe("beginsWithRead of a slice that starts past the body's start (#6057)", () => {
+  test.each([
+    ["the full body", raftBody(), true],
+    ["a body that ends with the slice", raftBody({ body_text: RAFT_FULL.slice(0, 36_000) }), true],
+    ["a different character in the slice", raftBody({ body_text: changedAt(30_000) }), false],
+    ["a different character before the slice", raftBody({ body_text: changedAt(19_999) }), true],
+    ["the slice's text moved later", raftBody({ body_text: `x${RAFT_FULL}` }), false],
+    [
+      "a body that ends inside the slice",
+      raftBody({ body_text: RAFT_FULL.slice(0, 30_000) }),
+      false,
+    ],
+    [
+      "a display body the route cut inside the slice cannot tell",
+      raftBody({ body_text: RAFT_FULL.slice(0, 30_000), body_truncated: true }),
+      true,
+    ],
+    ["no text body", raftBody({ body_text: null }), false],
+  ] as const)("%s", (_label, body, expected) => {
+    expect(beginsWithRead(SLICE, body, 20_000)).toBe(expected);
+  });
+});
+
 describe("beginsWithRead (#6004)", () => {
   test.each([
     ["the full body after what Brain read", RAFT_SHOWN, raftBody(), true],
