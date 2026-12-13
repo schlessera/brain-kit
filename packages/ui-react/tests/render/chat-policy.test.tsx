@@ -1446,7 +1446,7 @@ test("the reported case: 30 of 34 inputs never confirmed, one host 26 times — 
   expect(p.q("[data-policy-panel]"), "AND_CLOSES_THE_PANEL").toBeNull();
 });
 
-test("one host on any scheme and port is one row; an input without verified provenance is never merged into another row", () => {
+test("one host on any scheme and port is one row; an input without verified provenance is never merged into a host's row", () => {
   evidence({
     records: {
       a: fromHost("a", HARBOR, { observedAt: at + 3 }),
@@ -1472,14 +1472,15 @@ test("one host on any scheme and port is one row; an input without verified prov
   });
   const p = mount();
   p.open();
-  expect(p.labels(), "GROUPED_BY_HOST_ONLY").toEqual([HARBOR, "Web fetch", "Web fetch"]);
+  expect(p.labels(), "GROUPED_BY_HOST").toEqual([HARBOR, "Web fetch"]);
   expect(p.row(HARBOR)!.querySelector("[data-policy-row-meta]")!.textContent).toMatch(
     /^3 times · last /,
   );
+  // Inputs with no verified host group by source, detector and turn (#6025), never into a host.
   expect(
     p.rows().map((r) => r.querySelector("[data-policy-row-meta]")!.textContent!.split(" · ")[0]),
-    "AN_UNVERIFIED_INPUT_IS_ITS_OWN_ROW",
-  ).toEqual(["3 times", "1 input", "1 input"]);
+    "AN_UNVERIFIED_INPUT_IS_NEVER_A_HOSTS",
+  ).toEqual(["3 times", "2 inputs"]);
 });
 
 test("counts cover every input, whatever the filter and the page; one filter at a time", () => {
@@ -2879,4 +2880,263 @@ test("review: Undo on two hosts in a row announces Rule removed each time", asyn
     said.filter((text) => text === "Rule removed"),
     "EACH_REMOVAL_IS_A_CHANGE_THE_REGION_ANNOUNCES",
   ).toHaveLength(2);
+});
+
+// #6025: inputs that are not a host's, grouped by source, detector and turn.
+
+/** A Gmail read recorded in `turnId`, `i` seconds in. */
+const gmail = (id: string, turnId: string, i: number) =>
+  occurrence(id, {
+    source: "google_result",
+    detector: "explicit_untrusted_input",
+    turnId,
+    observedAt: at + i * 1000,
+  });
+/** A transcript of four turns: `voyage` is the fourth. */
+function transcript(calls: Record<string, unknown[]> = {}) {
+  const turns = ["landfall", "cyclops", "aeolus", "voyage"];
+  act(() =>
+    root.stores.chat.setState({
+      activeSessionId: "ithaca",
+      buffers: {
+        ithaca: {
+          messages: turns.map((turnId, i) => ({
+            id: `m${i}`,
+            turnId,
+            role: "assistant",
+            content: "",
+            isStreaming: false,
+            timestamp: at,
+            toolCalls: calls[turnId] ?? [],
+            parts: (calls[turnId] ?? []).map((_, toolIndex) => ({ kind: "tool", toolIndex })),
+          })) as never,
+          isStreaming: false,
+          askUser: null,
+          lastTouched: at,
+        },
+      },
+    }),
+  );
+}
+
+test("23 Gmail inputs in one turn draw one row with count 23; the same inputs over two turns draw two rows", () => {
+  transcript();
+  const records: Record<string, SafetyRecord> = {};
+  for (let i = 0; i < 23; i++) records[`g_${i}`] = gmail(`g_${i}`, "voyage", i * 3);
+  evidence({ records, projection: { unresolvedCount: 23 } });
+  const p = mount();
+  p.open();
+  const meta = (r: HTMLElement) => r.querySelector("[data-policy-row-meta]")!.textContent;
+  expect(p.labels(), "ONE_ROW_FOR_THE_TURN").toEqual(["Gmail content"]);
+  const [count, turn, times, ...rest] = meta(p.rows()[0]!)!.split(" · ");
+  expect([count, turn, rest], "COUNT_AND_TURN").toEqual(["23 inputs", "turn 4", []]);
+  expect(
+    times!.includes("–") && times!.endsWith(timeOfDay(at + 66_000)),
+    `THE_TIMES_IT_SPANS: ${times}`,
+  ).toBe(true);
+  expect(p.q("[data-policy-total]")!.textContent, "COUNTS_COVER_EVERY_INPUT").toBe("23total");
+  p.press(p.q('[data-filter="review"]'));
+  expect(p.q("[data-policy-note]")!.textContent, "A_FILTER_COUNTS_THE_GROUP").toContain(
+    "Showing to review only · 1 row",
+  );
+  cleanup();
+  root.dispose();
+
+  // The same 23 inputs, split over two turns.
+  root = createBrainUiRoot({ storage: null, request: async () => Response.json({}) });
+  root.authLock.state.setState({ phase: "active" } as never);
+  transcript();
+  const split: Record<string, SafetyRecord> = {};
+  for (let i = 0; i < 23; i++)
+    split[`g_${i}`] = gmail(`g_${i}`, i < 10 ? "aeolus" : "voyage", i * 3);
+  evidence({ records: split, projection: { unresolvedCount: 23 } });
+  const q = mount();
+  q.open();
+  expect(q.labels(), "ONE_ROW_PER_TURN").toEqual(["Gmail content", "Gmail content"]);
+  expect(
+    q.rows().map((r) => meta(r)!.split(" · ").slice(0, 2)),
+    "EACH_ROW_ITS_TURN",
+  ).toEqual([
+    ["13 inputs", "turn 4"],
+    ["10 inputs", "turn 3"],
+  ]);
+});
+
+test("one source in one turn by two detectors draws two rows", () => {
+  evidence({
+    records: {
+      a: occurrence("a", { source: "workspace_read", detector: "tool_file_input" }),
+      b: occurrence("b", { source: "workspace_read", detector: "tool_search_output" }),
+      c: occurrence("c", { source: "workspace_read", detector: "tool_file_input" }),
+    },
+    projection: { unresolvedCount: 3 },
+  });
+  const p = mount();
+  p.open();
+  expect(p.labels().sort(), "ONE_ROW_PER_DETECTOR").toEqual([
+    "Search result · files in a workspace",
+    "Workspace read",
+  ]);
+});
+
+/** Every source a search result can carry, in words. */
+const SEARCH_WORDS: Record<string, string> = {
+  web_fetch: "a fetched web page",
+  web_search: "web search results",
+  staged_share: "a shared file",
+  chat_attachment: "a chat attachment",
+  workspace_read: "files in a workspace",
+  mcp_document: "an external tool's document",
+  user_marked: "a path marked untrusted",
+  fetching_command: "a fetching command's output",
+  unclassified_command: "an unclassified command's output",
+  compute_output: "compute output",
+  apify_result: "an Apify result",
+  github_result: "a GitHub result",
+  google_result: "Gmail content",
+  egress_connection: "a network connection",
+  legacy_unknown: "not proven inside the brain",
+};
+
+test("every search-output row and drill-in item names its source in words, never only Local search result", () => {
+  const records: Record<string, SafetyRecord> = {};
+  for (const [i, source] of Object.keys(SEARCH_WORDS).entries())
+    for (const n of [0, 1])
+      records[`s_${source}_${n}`] = occurrence(`s_${source}_${n}`, {
+        source: source as never,
+        detector: "tool_search_output",
+        observedAt: at - i * 1000 - n,
+      });
+  evidence({ records, projection: { unresolvedCount: Object.keys(records).length } });
+  const p = mount();
+  p.open();
+  expect(p.labels().sort(), "EACH_ROW_NAMES_ITS_SOURCE").toEqual(
+    Object.values(SEARCH_WORDS)
+      .map((words) => `Search result · ${words}`)
+      .sort(),
+  );
+  for (const [source, words] of Object.entries(SEARCH_WORDS)) {
+    p.openRow(`Search result · ${words}`);
+    const items = p.qa("[data-occurrence-meta]").map((m) => m.textContent!.split(" · ")[0]);
+    expect(items, `EACH_ITEM_NAMES_ITS_SOURCE: ${source}`).toEqual([words, words]);
+    p.back();
+  }
+  expect(p.view.container.textContent, "NEVER_ONLY_LOCAL_SEARCH_RESULT").not.toContain(
+    "Local search result",
+  );
+});
+
+/** Two searches in one turn: their calls, and an input under each. */
+function searches() {
+  const grep = (id: string, pattern: string, path: string) => ({
+    id,
+    name: "Grep",
+    inputJson: "{}",
+    input: { pattern, path },
+    output: "knowledge/ithaca.md",
+    status: "complete" as const,
+  });
+  transcript({
+    voyage: [
+      grep("tool_g1", "suitors*", "knowledge/"),
+      grep("tool_g2", "`raft` \u202Eevil", "journal/"),
+    ],
+  });
+  evidence({
+    records: {
+      s1: occurrence("s1", {
+        source: "workspace_read",
+        detector: "tool_search_output",
+        entry: { kind: "tool", toolUseId: "tool_g1" },
+        observedAt: at,
+      }),
+      s2: occurrence("s2", {
+        source: "workspace_read",
+        detector: "tool_search_output",
+        entry: { kind: "tool", toolUseId: "tool_g2" },
+        observedAt: at + 1000,
+      }),
+    },
+    projection: { unresolvedCount: 2 },
+  });
+}
+const WORKSPACE_SEARCH = "Search result · files in a workspace";
+
+test("the drill-in shows each input with its step label, as untrusted text, and Show in chat, and accepts one input on its own", async () => {
+  searches();
+  shownInChat.length = 0;
+  const p = mount();
+  p.open();
+  p.openRow(WORKSPACE_SEARCH);
+  const items = p.qa("[data-occurrence]");
+  expect(items, "EVERY_INPUT_OF_THE_GROUP").toHaveLength(2);
+  const step = (item: HTMLElement) => item.querySelector("[data-occurrence-step]");
+  expect(
+    items.map((i) => step(i)?.querySelector("[data-occurrence-tool]")?.textContent),
+    "THE_STEP_NAMES_ITS_TOOL",
+  ).toEqual(["Grep", "Grep"]);
+  // The call's argument is drawn by the kit's untrusted-text component, verbatim.
+  const argument = (item: HTMLElement) =>
+    step(item)?.querySelector("[data-untrusted-text] code")?.textContent;
+  expect(items.map(argument), "THE_ARGUMENT_IS_UNTRUSTED_TEXT").toEqual([
+    "`raft` \u202Eevil journal/",
+    "suitors* knowledge/",
+  ]);
+  expect(
+    items.map((i) => i.querySelector("bdi") !== null),
+    "ISOLATED_FROM_THE_CHROME",
+  ).toEqual([true, true]);
+  // Show in chat, on each.
+  p.press(items[1]!.querySelector('button[aria-label^="Show"]'));
+  expect(shownInChat, "SHOW_IN_CHAT").toEqual(["s1"]);
+  p.open();
+  p.openRow(WORKSPACE_SEARCH);
+  // No Accept for the whole group without the host's group offer.
+  expect(
+    p.actions().map((b) => b.textContent),
+    "NO_ACCEPT_N_WITHOUT_THE_OFFER",
+  ).toEqual(["Trusted sources"]);
+  const accepts = () => p.qa("[data-occurrence-accept]");
+  expect(accepts(), "EACH_INPUT_ITS_OWN_ACCEPT").toHaveLength(2);
+  p.press(accepts()[1]!);
+  await flush();
+  await flush();
+  expect(
+    requests.filter((r) => r.path.endsWith("/safety/reviews/prepare")).map((r) => r.body),
+    "ONE_INPUT_ON_ITS_OWN",
+  ).toEqual([
+    {
+      version: 1,
+      session,
+      occurrenceId: "s1",
+      expectedEvidenceRevision: "7",
+      verdict: "safe",
+    },
+  ]);
+  expect(
+    requests.some((r) => r.path.includes("/safety/reviews/host")),
+    "NEVER_A_HOST_CALL",
+  ).toBe(false);
+  expect(p.detail(), "THE_DETAIL_STAYS_OPEN_FOR_THE_OTHER").not.toBeNull();
+  // Committed before the read carries it: accepted, with no second Accept, and
+  // focus on the other input's Accept.
+  expect(p.occurrences(), "ACCEPTED_ONCE_COMMITTED").toEqual(["review", "accepted"]);
+  expect(accepts(), "NO_SECOND_ACCEPT").toHaveLength(1);
+  expect(document.activeElement, "FOCUS_MOVES_TO_THE_NEXT_ACCEPT").toBe(accepts()[0]!);
+});
+
+test("the band's Review opens the largest group to review, not the first row", () => {
+  transcript();
+  const records: Record<string, SafetyRecord> = {
+    // The most recent row, with one input to review.
+    lone: occurrence("lone", { source: "web_fetch", observedAt: at + 60_000 }),
+  };
+  for (let i = 0; i < 3; i++) records[`g_${i}`] = gmail(`g_${i}`, "voyage", i);
+  evidence({ records, projection: { unresolvedCount: 4 } });
+  const p = mount();
+  p.open();
+  expect(p.labels(), "THE_FIRST_ROW_IS_NOT_THE_LARGEST").toEqual(["Web fetch", "Gmail content"]);
+  p.press(p.q("[data-policy-action]"));
+  expect(p.q("[data-policy-detail-label]")!.textContent, "THE_LARGEST_GROUP").toBe("Gmail content");
+  expect(p.occurrences()).toEqual(["review", "review", "review"]);
 });
