@@ -34,6 +34,7 @@ import { createEffectiveSafety } from "../governance/effective-safety.js";
 import { sessionTaint } from "../governance/session-taint.js";
 import type { GithubOutwardAction } from "../github/host.js";
 import type { GoogleToolsTurn } from "../google/host.js";
+import type { GoogleWriteStanding } from "../google/write-engine.js";
 import type { ProviderExposure } from "../brain/governance-policy.js";
 import { recipientRouting } from "../web-tools/routing.js";
 import { retainTurnSessionBinding } from "./bridge-session-binding.js";
@@ -370,6 +371,19 @@ function applyExternalServices(
         bridge.requestPermission(request),
       toolName,
       isCurrent: () => !signal.aborted && isAuthorized(),
+      // Why the turn is not current (#6027): only its end reads as the turn ending. A journal observation, a scope
+      // pause or a sibling's pending evidence write is a hold the engine waits out, bounded, as other host effects do.
+      standing: (): GoogleWriteStanding =>
+        signal.aborted || turn.cancelled || turn.turnId !== turnId
+          ? "ended"
+          : !ctx.principalIsAuthorized()
+            ? "revoked"
+            : isAuthorized()
+              ? "current"
+              : ctx.hold.active()
+                ? "held"
+                : "unrecorded",
+      hold: ctx.hold,
       safety: () => {
         if (!bridge.admissionSafety) throw new Error("Google admission safety unavailable");
         return bridge.admissionSafety.read();

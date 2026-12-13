@@ -552,6 +552,9 @@ export type GoogleToolCall =
 // enables Google (plan §9), so they stay short; the brief line says the rest.
 const refusals = "On an unavailable or policy_denied error, tell the user and stop.";
 const asks = "The host's policy decides each call and may ask the owner first.";
+/** A write may meet a busy brain (#6027): that refusal alone may be retried, once. */
+const writeRefusals =
+  "On an unavailable or policy_denied error, tell the user and stop; only brain_busy may be called again, once.";
 
 export const GMAIL_SEARCH_CONTRACT = defineToolContract({
   name: GMAIL_TOOL_NAMES.search,
@@ -572,14 +575,14 @@ export const GMAIL_READ_CONTRACT = defineToolContract({
 export const GMAIL_MODIFY_CONTRACT = defineToolContract({
   name: GMAIL_TOOL_NAMES.modify,
   input: GMAIL_MODIFY_INPUT,
-  description: `Archive or unarchive, mark read or unread, star or unstar, or label Gmail messages or threads, by id. ${asks} ${refusals}`,
+  description: `Archive or unarchive, mark read or unread, star or unstar, or label Gmail messages or threads, by id. ${asks} ${writeRefusals}`,
   brief: (name) => `- Archive, mark, star or label Gmail messages with \`${name}\`.`,
 });
 
 export const GMAIL_TRASH_CONTRACT = defineToolContract({
   name: GMAIL_TOOL_NAMES.trash,
   input: GMAIL_TRASH_INPUT,
-  description: `Move Gmail messages or threads to the trash, by id. The owner approves each call. ${refusals}`,
+  description: `Move Gmail messages or threads to the trash, by id. The owner approves each call. ${writeRefusals}`,
   brief: (name) =>
     `- Move Gmail messages to the trash with \`${name}\`; the owner approves each call.`,
 });
@@ -587,14 +590,14 @@ export const GMAIL_TRASH_CONTRACT = defineToolContract({
 export const GMAIL_DRAFT_CONTRACT = defineToolContract({
   name: GMAIL_TOOL_NAMES.draft,
   input: GMAIL_DRAFT_INPUT,
-  description: `Create, reply to or update a plain-text Gmail draft; a reply takes its recipients and subject from the message, and Gmail adds a quote of it below. ${asks} ${refusals}`,
+  description: `Create, reply to or update a plain-text Gmail draft; a reply takes its recipients and subject from the message, and Gmail adds a quote of it below. ${asks} ${writeRefusals}`,
   brief: (name) => `- Write or change a plain-text Gmail draft with \`${name}\`.`,
 });
 
 export const GMAIL_SEND_CONTRACT = defineToolContract({
   name: GMAIL_TOOL_NAMES.send,
   input: GMAIL_SEND_INPUT,
-  description: `Send a plain-text Gmail draft's recipients, subject and body from the account, after the owner approves exactly what goes; the draft stays in Drafts. ${refusals}`,
+  description: `Send a plain-text Gmail draft's recipients, subject and body from the account, after the owner approves exactly what goes; the draft stays in Drafts. ${writeRefusals}`,
   brief: (name) => `- Send a Gmail draft with \`${name}\`; the owner approves exactly what goes.`,
 });
 

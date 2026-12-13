@@ -71,6 +71,8 @@ afterEach(() => {
  * descriptions say that a result comes in pages. Everything else stays byte-identical.
  * #6012's review re-records only that digest again in the same four modes: the read
  * description says consecutive body slices overlap. Everything else stays byte-identical.
+ * #6027 re-records only that digest in the same four modes: the four Gmail write
+ * descriptions say which refusals may be retried. Everything else stays byte-identical.
  * Regenerate it only for a reviewed, intended change to
  * the roster, allowlist or system prompt, and say so in the PR.
  */
