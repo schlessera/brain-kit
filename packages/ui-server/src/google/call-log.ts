@@ -91,7 +91,9 @@ const token = (value: unknown): string =>
 export function googleFailureClass(error: unknown): string {
   try {
     if (!(error instanceof Error)) return typeof error;
-    return typeof error.name === "string" && FAILURE_CLASSES.has(error.name) ? error.name : "unlisted";
+    return typeof error.name === "string" && FAILURE_CLASSES.has(error.name)
+      ? error.name
+      : "unlisted";
   } catch {
     return "unlisted";
   }

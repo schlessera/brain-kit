@@ -405,7 +405,7 @@ test("a read that throws logs its class on the host's line and the call's one fi
     },
   });
   expect(
-    await f.call({ tool: "brain_google_gmail_search", input: { query: QUERY } }),
+    await f.call({ tool: "brain_google_gmail_search", input: { query: QUERY, view: "content" } }),
     "CALL_LOG_READ_THROWN_REFUSED",
   ).toMatchObject({ ok: false, error: { code: "upstream_error" } });
   const lines = f.lines();
@@ -418,7 +418,9 @@ test("a read that throws logs its class on the host's line and the call's one fi
   ]);
   expectNothingRecognisable(lines, "CALL_LOG_READ_THROWN_NAMES_NOTHING");
   for (const line of lines)
-    expect(whole(line).includes("could not be read"), "CALL_LOG_READ_THROWN_NO_MESSAGE").toBe(false);
+    expect(whole(line).includes("could not be read"), "CALL_LOG_READ_THROWN_NO_MESSAGE").toBe(
+      false,
+    );
 });
 
 test("the message body route logs one line per Google refusal it answers, naming neither the chat nor the message (#6013)", async () => {
