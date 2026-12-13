@@ -61,11 +61,13 @@ export async function runSlotTurn(
   const unlinked = await refuseUnlinkedHandoff(host, turn.sessionId, abortController.signal);
   if (unlinked) return { kind: "denied", error: unlinked };
   const timeoutHandle = armTurnTimeout(host, turn, abortController);
+  const resolvedProvider = turn.turnId === slot.firstTurnId ? slot.resolvedProvider : undefined;
+  slot.resolvedProvider = undefined;
   const resolvedBilling = await resolveRunBilling(
     host.registry,
     backend.id,
     slot.profileId,
-    slot.resolvedProvider,
+    resolvedProvider,
   );
   const billing = outputSpeedBilling(resolvedBilling, turn.outputSpeed);
   // The one profile this turn runs (#5550): a dropped pin resolves to the backend's own first profile,

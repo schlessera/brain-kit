@@ -54,11 +54,14 @@ export async function resolveRunBilling(
           })();
     if (!resolved) return undefined;
     // The class and whether the owner overrides it, from one read of the overrides (#5574 review F4): the listing's class may predate an override changed since.
-    const billing: { billingMode?: BillingMode; overridden?: true } = registry.profileBilling
-      ? ((await registry.profileBilling(resolved.id)) ?? {})
-      : resolved.billingMode
-        ? { billingMode: resolved.billingMode }
-        : {};
+    let billing: { billingMode?: BillingMode; overridden?: true };
+    if (registry.profileBilling) {
+      const current = await registry.profileBilling(resolved.id);
+      if (current === undefined) return undefined;
+      billing = current;
+    } else {
+      billing = resolved.billingMode ? { billingMode: resolved.billingMode } : {};
+    }
     return {
       profileId: resolved.id,
       ...(resolved.model ? { model: resolved.model } : {}),

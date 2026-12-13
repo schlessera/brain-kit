@@ -1108,3 +1108,165 @@ test("off-loop writeLifecycle coalesces in-flight non-terminal milestones while 
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("off-loop settled() flushes trailing recorderSettledAt that arrives while finish() is in flight", async () => {
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { openSqliteWriter } = await import("../src/db/write-worker.js");
+  const { createOffloopActivityStore } = await import("../src/activity/store-writes.js");
+  const root = mkdtempSync(join(tmpdir(), "odysseus-lifecycle-settled-trailing-"));
+  const db = createUiDb(join(root, "ui.db"));
+  const writer = openSqliteWriter(db);
+  const rawStore = createOffloopActivityStore(db, writer, { writer: "odysseus-server" });
+  let releaseFinish!: () => void;
+  const finishBlocked = new Promise<void>((resolve) => {
+    releaseFinish = resolve;
+  });
+  let writeCount = 0;
+  const store = Object.create(rawStore) as typeof rawStore;
+  Object.defineProperty(store, "writeLifecycle", {
+    enumerable: true,
+    value: async (
+      record: import("@schlessera/brain-ui-sdk/protocol").ActivityTurnLifecycle,
+      principalId?: string,
+    ) => {
+      const index = ++writeCount;
+      if (index === 2) await finishBlocked;
+      return rawStore.writeLifecycle(record, principalId);
+    },
+  });
+  try {
+    let now = 1000;
+    const lifecycle = createTurnLifecycle(
+      store,
+      "turn-settled-trailing",
+      "ithaca",
+      now,
+      () => {},
+      () => now,
+      "odysseus",
+    );
+    await lifecycle.settled();
+    expect(writeCount).toBe(1);
+    now = 1800;
+    lifecycle.finish("success");
+    expect(writeCount).toBe(2);
+    // Start awaiting settled() while finish() is in flight and pendingDirty is false.
+    const settling = lifecycle.settled();
+    // Trailing recorderSettledAt arrives before finish() completes.
+    now = 1850;
+    lifecycle.mark("recorderSettledAt");
+    releaseFinish();
+    await settling;
+    expect(writeCount, "LIFECYCLE_SETTLED_FLUSHED_TRAILING_WRITE").toBe(3);
+    expect(
+      store.lifecycle("turn-settled-trailing")?.recorderSettledAt,
+      "LIFECYCLE_SETTLED_DURABLE_RECORDER_SETTLED_AT",
+    ).toBe(1850);
+  } finally {
+    releaseFinish();
+    await writer.close();
+    db.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("off-loop runSession flushes recorderSettledAt even when idleEmittedAt is skipped", async () => {
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { openSqliteWriter } = await import("../src/db/write-worker.js");
+  const { createOffloopActivityStore } = await import("../src/activity/store-writes.js");
+  const { createActivityStream } = await import("../src/activity/stream.js");
+  const { WsHost } = await import("../src/ws/host.js");
+  const { runSession } = await import("../src/ws/run-session.js");
+  const { createSessionCatalog } = await import("../src/ws/session-catalog.js");
+  const { createStaticBackendRegistry } = await import("../src/agent/backend.js");
+  const { makeFakeBackend } = await import("./helpers/fake-backend.js");
+  const { testAuthorization } = await import("./helpers/principal.js");
+  const root = mkdtempSync(join(tmpdir(), "odysseus-lifecycle-no-idle-"));
+  const db = createUiDb(join(root, "ui.db"));
+  const writer = openSqliteWriter(db);
+  const store = createOffloopActivityStore(db, writer, { writer: "odysseus-server" });
+  const stream = createActivityStream(store);
+  try {
+    // (a) Failure before session_info: turn.sessionId is null so idleEmittedAt is skipped.
+    const failingBackend = makeFakeBackend({
+      id: "pi",
+      async startTurn() {
+        throw new Error("odysseus backend refused before session_info");
+      },
+    });
+    const hostA = new WsHost({
+      registry: createStaticBackendRegistry([failingBackend], "pi"),
+      catalog: createSessionCatalog(() => db),
+      activity: { store, stream },
+    });
+    try {
+      await runSession(hostA, {
+        authorization: testAuthorization("odysseus"),
+        text: "Sail before session_info",
+        attachments: [],
+      });
+      await writer.idle();
+      const record = store.lifecycles()[0]!;
+      expect(record.endedAt).not.toBeNull();
+      expect(record.idleEmittedAt).toBeNull();
+      expect(
+        record.recorderSettledAt,
+        "OFFLOOP_RECORDER_SETTLED_FLUSHED_WITHOUT_SESSION",
+      ).not.toBeNull();
+    } finally {
+      hostA.close();
+    }
+
+    // (b) Cancelled before backend entry: cancelledBeforeStart is true so idleEmittedAt is skipped.
+    const idleBackend = makeFakeBackend({
+      id: "pi",
+      async startTurn() {
+        throw new Error("must not enter backend");
+      },
+    });
+    db.query(
+      `INSERT INTO sessions (id, title, created_at, last_active_at, provider_id, backend_id)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    ).run("ithaca-cancel", "Ithaca", 1, 2, "pi", "pi");
+    const hostB = new WsHost({
+      registry: createStaticBackendRegistry([idleBackend], "pi"),
+      catalog: createSessionCatalog(() => db),
+      activity: { store, stream },
+      governedTurns: {
+        async begin(_turnId: string, _opts: { signal?: AbortSignal }) {
+          const running = hostB.coordinator.bySession.get("ithaca-cancel");
+          if (running) hostB.coordinator.cancelTurn(running, "cancelled during admission");
+          throw new Error("cancelled during admission");
+        },
+        refresh() {},
+      } as never,
+    });
+    try {
+      await runSession(hostB, {
+        authorization: testAuthorization("odysseus"),
+        sessionId: "ithaca-cancel",
+        text: "Cancel before start",
+        attachments: [],
+      });
+      await writer.idle();
+      const cancelled = store.lifecycles().find((row) => row.sessionId === "ithaca-cancel")!;
+      expect(cancelled.outcome).toBe("cancelled");
+      expect(cancelled.idleEmittedAt).toBeNull();
+      expect(
+        cancelled.recorderSettledAt,
+        "OFFLOOP_RECORDER_SETTLED_FLUSHED_ON_CANCELLED_BEFORE_START",
+      ).not.toBeNull();
+    } finally {
+      hostB.close();
+    }
+  } finally {
+    stream.close();
+    await writer.close();
+    db.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

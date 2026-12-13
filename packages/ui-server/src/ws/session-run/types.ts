@@ -83,7 +83,7 @@ export interface SessionSlot {
   readonly firstTurnId: string;
   /** The resolved profile, re-pinned by session_info between queued turns. */
   profileId: string | undefined;
-  /** Enriched provider entry already fetched by routing for `profileId`, reused by billing (#6083). */
+  /** Enriched provider entry fetched by routing for the slot's first turn; consumed once (#6083). */
   resolvedProvider?: ProviderInfo;
   /** The session the next turn resumes, once one is known. */
   resumeId: string | undefined;

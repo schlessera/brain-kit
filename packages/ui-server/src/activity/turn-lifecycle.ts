@@ -11,7 +11,6 @@ import type { StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
 import { startAdmissionLoad } from "./admission-load.js";
 import { activityBackendMcpInitSchema } from "@schlessera/brain-ui-sdk/internal";
 import { orderedWrites } from "./ordered-writes.js";
-import { untilStable } from "../db/write-worker.js";
 
 /**
  * Starts one named lifecycle step and returns its end (#3355, #4285, #4286).
@@ -204,12 +203,15 @@ export function createTurnLifecycle(
   const INTERMEDIATE_FLUSH_MS = 250;
   const TRAILING_FLUSH_MS = 15;
   let persist: (urgency?: PersistUrgency) => void;
+  let flush: () => void;
   let settled: () => Promise<void>;
   if (store.offloop) {
     let inFlight = false;
     let pendingDirty = false;
     let pendingUrgent = false;
     let microtaskScheduled = false;
+    let microtaskToken = 0;
+    let settling = 0;
     let flushTimer: ReturnType<typeof setTimeout> | undefined;
     let tail: Promise<void> = Promise.resolve();
     const clearTimer = () => {
@@ -237,6 +239,7 @@ export function createTurnLifecycle(
     };
     const submit = () => {
       clearTimer();
+      microtaskToken++;
       microtaskScheduled = false;
       inFlight = true;
       pendingDirty = false;
@@ -250,7 +253,7 @@ export function createTurnLifecycle(
         }
         runOnWrite();
       })().finally(() => {
-        if (pendingDirty && pendingUrgent) {
+        if (pendingDirty && (pendingUrgent || settling > 0)) {
           submit();
         } else {
           inFlight = false;
@@ -266,6 +269,8 @@ export function createTurnLifecycle(
       if (urgency === "immediate") {
         pendingUrgent = true;
         clearTimer();
+        microtaskToken++;
+        microtaskScheduled = false;
         if (!inFlight) submit();
         return;
       }
@@ -273,8 +278,10 @@ export function createTurnLifecycle(
         pendingUrgent = true;
         clearTimer();
         if (!inFlight && !microtaskScheduled) {
+          const token = ++microtaskToken;
           microtaskScheduled = true;
           queueMicrotask(() => {
+            if (token !== microtaskToken) return;
             microtaskScheduled = false;
             if (!pendingDirty) return;
             if (!inFlight) submit();
@@ -288,12 +295,40 @@ export function createTurnLifecycle(
         scheduleTimer(urgency === "trailing" ? TRAILING_FLUSH_MS : INTERMEDIATE_FLUSH_MS);
       }
     };
-    settled = () => {
-      if (pendingDirty) {
-        if (!inFlight) submit();
-        else pendingUrgent = true;
+    flush = () => {
+      if (!pendingDirty) return;
+      pendingUrgent = true;
+      clearTimer();
+      microtaskToken++;
+      microtaskScheduled = false;
+      if (!inFlight) submit();
+    };
+    settled = async () => {
+      settling++;
+      try {
+        while (true) {
+          if (pendingDirty) {
+            pendingUrgent = true;
+            clearTimer();
+            microtaskToken++;
+            microtaskScheduled = false;
+            if (!inFlight) submit();
+          }
+          const current = tail;
+          await current;
+          if (
+            tail === current &&
+            !pendingDirty &&
+            !inFlight &&
+            flushTimer === undefined &&
+            !microtaskScheduled
+          ) {
+            return;
+          }
+        }
+      } finally {
+        settling--;
       }
-      return untilStable(() => tail);
     };
   } else {
     const writes = orderedWrites(store, () => {
@@ -303,6 +338,7 @@ export function createTurnLifecycle(
       writes.store.writeLifecycle(structuredClone(record), principalId);
       writes.after(onWrite);
     };
+    flush = () => {};
     settled = writes.settled;
   }
   persist("immediate");
@@ -469,6 +505,7 @@ export function createTurnLifecycle(
     startAdmission,
     stopAdmission,
     recordHostEvent,
+    flush,
     settled,
     recordCancellation(principalId: string, kind: "turn" | "ask_user" = "turn") {
       recordHostEvent(kind === "turn" ? "turn_cancelled" : "ask_user_cancelled", principalId);
