@@ -3117,7 +3117,9 @@ inverse recorded before the fence stays as it was, for the purge.
   every message in it, and at most the policy's `limits.items_per_call`. Both
   tools' descriptions say so before any call, built from the catalog's
   constant: `At most 25 messages per call; a thread counts as all its
-  messages (message_count in search results).` Either limit refuses
+  messages (message_count in search results).` More than 25 `message_ids`
+  or `thread_ids` are refused earlier by the input schema, as
+  `invalid_input/schema`. Past that, either limit refuses
   `policy_denied/items_per_call`, and the error adds `count`, the messages
   counted, and `limit`, the limit met, both whole numbers
   (`gmailItemsPerCallError`, `packages/common/src/google/decision.ts`). The
