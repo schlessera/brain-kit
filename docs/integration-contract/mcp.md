@@ -2892,12 +2892,13 @@ On Claude's native path the model reads the note rule's own refusal (#6028).
 The runtime runs a call's PreToolUse hooks in parallel and keeps the reason of
 the last deny it receives, and the backend's first deny of a call marks it
 refused at the safety collector, which takes that call's admission view out of
-recording. Every later deny the backend's fenced PreToolUse hooks give the
-same call carries the first such deny's reason (`createPermissionWiring`,
-`packages/ui-backend-claude/src/permission-hooks.ts`), so a sibling hook that
-finishes after the note rule's refusal no longer replaces it with the
-stale-admission text. Every such deny stays a deny. A `canUseTool` deny is not
-covered.
+recording. A later stale-admission deny that the backend's fenced PreToolUse
+hooks give the same call carries the first such deny's reason
+(`createPermissionWiring`, `packages/ui-backend-claude/src/permission-hooks.ts`),
+so a sibling hook that finishes after the note rule's refusal no longer
+replaces it with the stale-admission text. Any other deny keeps its own
+reason, so which reason the runtime keeps never depends on which hook finished
+first. Every such deny stays a deny. A `canUseTool` deny is not covered.
 
 **The source line** (`GOOGLE_NOTE_SOURCE_LINE`), on its own line at the end
 of the note, one or more:
