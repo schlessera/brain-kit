@@ -52,6 +52,7 @@ import type {
 } from "./allowances.js";
 import type { GoogleToolsTurn, GoogleCallAudit } from "./host.js";
 import { GOOGLE_WRITE_READ_HELD, type GoogleWriteReads } from "./read-approvals.js";
+import { GOOGLE_TRAINING_HELD, type GoogleTrainingLive } from "./training.js";
 import type {
   createGoogleStateWrites,
   GoogleDecisionEvent,
@@ -80,12 +81,14 @@ export const GOOGLE_WRITE_SURFACE: unique symbol = Symbol("google write surface"
  * `live`: false once the disconnect fence took the call (#5604 B review F1),
  * whatever ended its turn first, and from then on; read before each write to
  * the Google stores the disconnect empties. Without it, no fence takes the call.
- * The training gate is handed the engine's own reading of the turn (`live`, #6043), which it uses in place of its own
- * once the owner answered: null while the turn may act, or will once a transient hold clears (the engine waits that
- * out after the gate), and otherwise the engine's own refusal, an ended turn's or lost authority's included.
+ * The training gate is handed the engine's own reading of the turn (`live`, #6043), which it uses in place of its own:
+ * null while the turn may act, `held` for a transient hold, and otherwise the engine's own refusal, an ended turn's or
+ * lost authority's included. A hold the gate meets before the owner answered comes back as `GOOGLE_TRAINING_HELD`,
+ * which the engine waits out before it asks the gate again; one met after the owner answered admits, and the engine
+ * waits it out after the gate.
  */
 interface GoogleWriteCallHooks {
-  training?(account: string, live: () => GoogleError | null): Promise<GoogleError | null>;
+  training?(account: string, live: GoogleTrainingLive): Promise<GoogleError | null>;
   dispatched?(sent: boolean): void;
   live?(): boolean;
 }
@@ -771,33 +774,48 @@ export function createGoogleWriteEngine(
     };
     /**
      * One bound for the holds this call waits out, from the first (#6027). The owner's time on a card or the training
-     * warning is never a hold's: the bound starts again after each.
+     * warning is never a hold's: the bound starts again after each. The holds the training gate meets before the owner
+     * answered share one bound, from the first of them, however often it asks again (#6043 review F3).
      */
     let holdDeadline: number | undefined;
     /**
-     * Waits out the turn's transient holds as other host effects do (`retryHeld`, `../brain/authority-hold.ts`,
-     * #6027): bounded, rechecked at least every `AUTHORITY_RECHECK_MS`, and never under the account lock. The lock is
-     * taken again only within what remains of the bound (#6043): another call holding it never keeps this one past the
-     * bound, and past it the lock is not taken at all. Then the turn is read again: an ended turn, lost authority or any
-     * other cause the engine refuses for answers for itself, never `brain_busy`. Null: no hold remains and the lock is
-     * held again, and the caller runs its checks again. Otherwise `brain_busy`: the hold, or the lock, outlasted the bound.
+     * Takes the account lock again by `deadline`, the end of the call's one hold bound (#6043): not at all once it
+     * passed, never waiting past it, and let go at once when it is granted only at or after the deadline, since
+     * `createKeyedLock` grants a waiter whose timer has not run yet (review F1): a late lock never permits a dispatch.
+     * `held` says whether the lock is held after.
      */
-    const waitOut = async (): Promise<GoogleError | null> => {
+    const relockBy = async (deadline: number): Promise<void> => {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) return;
+      let release: () => void;
+      try {
+        release = await lock.acquire(account, { signal: ctx.signal, timeoutMs: remaining });
+      } catch (cause) {
+        // A lock wait the bound or the turn's end stopped: the caller reads the turn again.
+        if (!(cause instanceof LockBusyError) && !ctx.signal.aborted) throw cause;
+        return;
+      }
+      if (Date.now() < deadline) held = release;
+      else release();
+    };
+    /**
+     * Waits out the turn's transient holds as other host effects do (`retryHeld`, `../brain/authority-hold.ts`,
+     * #6027): bounded, rechecked at least every `AUTHORITY_RECHECK_MS`, and never under the account lock. With
+     * `relock`, by default when the caller held the lock, the lock is taken again only within what remains of the bound
+     * (`relockBy`, #6043): another call holding it never keeps this one past the bound, past it the lock is not taken at
+     * all, and a lock granted late is let go. Then the turn is read again: an ended turn, lost authority or any other
+     * cause the engine refuses for answers for itself, never `brain_busy`. Null: no hold remains and the lock is held
+     * again where asked, and the caller runs its checks again. Otherwise `brain_busy`: the hold, or the wait for the
+     * lock, outlasted the bound.
+     */
+    const waitOut = async (relock = held !== undefined): Promise<GoogleError | null> => {
       const hold = ctx.hold;
       if (!hold) return brainBusy;
       holdDeadline ??= Date.now() + hold.waitMs;
-      const relock = held !== undefined;
       held?.();
       held = undefined;
       const cleared = await waitForAuthority(hold, ctx.signal, holdDeadline);
-      const remaining = holdDeadline - Date.now();
-      if (relock && remaining > 0)
-        try {
-          held = await lock.acquire(account, { signal: ctx.signal, timeoutMs: remaining });
-        } catch (cause) {
-          // A lock wait the bound or the turn's end stopped: the turn is read again below.
-          if (!(cause instanceof LockBusyError) && !ctx.signal.aborted) throw cause;
-        }
+      if (relock) await relockBy(holdDeadline);
       const failure = live();
       if (failure && failure !== authorityHeld) return failure;
       return cleared && (!relock || held) ? null : brainBusy;
@@ -1064,6 +1082,8 @@ export function createGoogleWriteEngine(
       }
       const draft = "draft_id" in call.input ? call.input.draft_id : undefined;
       let trained = !callHooks?.training,
+        // Whether the training gate met a hold before the owner answered (#6043 review F3): its waits share one bound.
+        trainingHeld = false,
         decidedSafety: AdmissionSafetySnapshot | undefined,
         freshRouting: Awaited<ReturnType<GoogleToolsTurn["routing"]>> = null;
       // Everything before the card runs under the account lock. A transient hold met there is waited out with the lock
@@ -1086,19 +1106,33 @@ export function createGoogleWriteEngine(
         }
         // The training gate (#5127, #5756): what the call reads and returns reaches the turn's model provider, so it is
         // asked before the first Google request, pre-reads included, and, as a read's, once nothing they cannot change
-        // refuses the call. Its warning never waits under the account lock: the lock is taken again after it. Once the
-        // owner answered, the gate reads the turn as the engine does (#6043): a hold right after the owner's consent
-        // admits, and is waited out just below, and any other cause answers the engine's own refusal.
+        // refuses the call. Its warning never waits under the account lock: the lock is taken again after it. The gate
+        // reads the turn as the engine does (#6043): an ended turn, lost authority or any other cause answers the
+        // engine's own refusal. A hold met before the owner answered (review F3) is waited out here and the gate asked
+        // again; one met after the owner's consent admits.
         if (!trained && callHooks?.training) {
           held?.();
           held = undefined;
+          if (!trainingHeld) holdDeadline = undefined;
           const untrained = await callHooks.training(alias, () => {
             const failure = live();
-            return failure === authorityHeld ? null : failure;
+            return failure === authorityHeld ? "held" : failure;
           });
+          if (untrained === GOOGLE_TRAINING_HELD) {
+            trainingHeld = true;
+            if ((failure = await waitOut(true))) return await refused(failure);
+            continue;
+          }
           if (untrained) return await refused(untrained);
           trained = true;
           holdDeadline = undefined;
+          // A hold met as the gate admits (review F2) starts the bound before the account lock is taken again, so the
+          // wait for that lock counts against it too: the hold is waited out with the lock released, and then
+          // everything since the lock runs again.
+          if (live() === authorityHeld) {
+            if ((failure = await waitOut(true))) return await refused(failure);
+            continue;
+          }
           held = await lock.acquire(account, { signal: ctx.signal });
           step = await settle();
           if (step === "again") continue;
@@ -1188,7 +1222,8 @@ export function createGoogleWriteEngine(
             return await refused(writeError("draft_locked", "draft_locked"));
           sendLocked = prepared.sendLock;
         }
-        held();
+        // Everything before the card ran under the account lock: a wait that took it again answers null only with it held.
+        held!();
         held = undefined;
         let answer: PermissionDecision;
         try {
@@ -1201,8 +1236,14 @@ export function createGoogleWriteEngine(
           });
         } finally {
           // Never hold the account lock while waiting for the card answer. The card's send lock stays held until the
-          // call ends (#5604 item 64): the call's `finally` releases it.
-          held = await lock.acquire(account, { signal: ctx.signal });
+          // call ends (#5604 item 64): the call's `finally` releases it. The owner's time on the card is never a hold's:
+          // the bound starts again here. A hold met as the answer arrives starts it before the lock is taken again, as
+          // after the training gate (#6043 review F2), so a wait for that lock counts against it too.
+          holdDeadline = undefined;
+          if (live() === authorityHeld && ctx.hold) {
+            holdDeadline = Date.now() + ctx.hold.waitMs;
+            await relockBy(holdDeadline);
+          } else held = await lock.acquire(account, { signal: ctx.signal });
         }
         // The card's own send lock must have outlived the card: one another host's start or its expiry took refuses.
         const lockLost = ownLockLost();
@@ -1243,7 +1284,11 @@ export function createGoogleWriteEngine(
             "declined",
           );
         grant = answer.always ? "always" : answer.forSession ? "session" : undefined;
-        holdDeadline = undefined;
+        // A lock the bound or the turn's end kept from this call: the turn's own reason, or `brain_busy`.
+        if (!held) {
+          const failure = live();
+          return await refused(failure && failure !== authorityHeld ? failure : brainBusy);
+        }
         // From the answer until the decision commits, a transient hold is waited out with the account lock released,
         // and then everything after the card runs again, the re-preparation's reads included (#6027). The card's pinned
         // safety still decides each time: a safety change while waiting needs a fresh card, as before.

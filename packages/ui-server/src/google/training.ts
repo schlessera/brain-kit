@@ -32,12 +32,18 @@
  *    (`training_record_unavailable`, #5573). One recorded cleanly while the
  *    turn ended or lost the owner's authority stays: it is the owner's
  *    consent, the call is stopped (`training_unconfirmed`), and the refusal
- *    says the next call uses it (#5573). A Gmail write reads its turn as its
- *    write engine does instead (#6043): a transient hold never stops it here,
- *    since the engine waits that out after the gate, and any other cause
- *    answers the engine's own refusal (`cancelled`, `authority_lost`, ...).
- *    Don't send sends nothing (`training_declined`), and a card that closes
- *    unanswered sends nothing (`training_unconfirmed`).
+ *    says the next call uses it (#5573). Don't send sends nothing
+ *    (`training_declined`), and a card that closes unanswered sends nothing
+ *    (`training_unconfirmed`). A Gmail write reads its turn as its write
+ *    engine does instead (`GoogleTrainingLive`, #6043): wherever the gate
+ *    asks whether the owner still holds the turn (before the warning, after a
+ *    warning that closed unanswered or was withdrawn, after Proceed and after
+ *    recording it), an ended turn, lost authority or any other cause answers
+ *    the engine's own refusal (`cancelled`, `authority_lost`, ...), never
+ *    `training_unconfirmed`. A transient hold met before the owner answered
+ *    answers `GOOGLE_TRAINING_HELD`, which the engine waits out before it
+ *    asks again; one met after Proceed admits, and the engine waits it out
+ *    after the gate.
  * 5. The admission is bound to the recipient's generation
  *    (`GoogleToolsTurn.trainingGeneration`, #5550). When the recipient
  *    changes or is lost, an open warning is withdrawn, a Proceed records
@@ -107,18 +113,35 @@ type GoogleTrainingAdmission =
  */
 export type GoogleTrainingCause = "credential_unclassified" | "retained_google_data";
 
+/**
+ * A Gmail write's own reading of its turn (#6043): null while the turn may act, `held` while a transient hold stops it
+ * and its authority stands (the write waits that out), and otherwise the write's own refusal.
+ */
+export type GoogleTrainingLive = () => GoogleError | "held" | null;
+/**
+ * What the gate answers a write whose turn a transient hold stops before the owner answered its warning (#6043 review
+ * F3): before the warning is raised, or once one closed unanswered or was withdrawn. The write waits the hold out and
+ * asks the gate again; it never answers a call with this.
+ */
+export const GOOGLE_TRAINING_HELD: GoogleError = Object.freeze({
+  code: "unavailable",
+  reason: "held",
+  message:
+    "This turn's changes are held for a moment, so the owner could not answer the training warning yet. Nothing was sent to Google.",
+});
+
 export interface GoogleTrainingGate {
   /**
    * Never throws. A Gmail write is admitted as a read is, before its pre-reads (#5756). `live`: a write's own reading of
-   * its turn (#6043), used in place of the gate's wherever it asks whether the owner still holds the turn: null while
-   * the turn may act, a transient hold the write waits out after the gate included, so the gate never refuses for a
-   * hold; otherwise the write's own refusal, which the gate answers with, an ended turn's or lost authority's included.
+   * its turn (#6043), used in place of the gate's wherever it asks whether the owner still holds the turn, so the
+   * write's own refusal answers, an ended turn's or lost authority's included. A hold answers `GOOGLE_TRAINING_HELD`
+   * until the owner answered, and admits once they did: the write waits it out either way.
    */
   admit(
     turn: GoogleToolsTurn,
     account: string,
     tool: GmailToolName,
-    live?: () => GoogleError | null,
+    live?: GoogleTrainingLive,
   ): Promise<GoogleTrainingAdmission>;
   /**
    * Before a turn's inference (#5547): whether the turn's recipient may receive the Google results its chat already
@@ -314,17 +337,19 @@ export function createGoogleTrainingGate(options: {
     admitted: Admitted,
     account: string,
     toolName: () => string,
-    live?: () => GoogleError | null,
+    live?: GoogleTrainingLive,
   ): Promise<GoogleError | null> {
     const { recipient } = admitted;
     /**
      * Why the owner no longer holds the turn, or null while they do: a write's own reading when it gives one (#6043),
-     * which a transient hold never stops, and otherwise the gate's, whose refusal `stopped` names.
+     * and otherwise the gate's, whose refusal `stopped` names. A transient hold, which only a write reads, answers
+     * `held`: `GOOGLE_TRAINING_HELD` while the owner's answer is still to come, and null once it came.
      */
-    const lapsed = (stopped: GoogleError): GoogleError | null => {
+    const lapsed = (stopped: GoogleError, held: GoogleError | null): GoogleError | null => {
       if (!live) return current(turn) ? null : stopped;
       try {
-        return live();
+        const now = live();
+        return now === "held" ? held : now;
       } catch {
         return stopped;
       }
@@ -340,11 +365,11 @@ export function createGoogleTrainingGate(options: {
       );
       return RECORD_UNAVAILABLE;
     }
-    // Voice never shows the warning and never grants it, and nor does a turn no owner can see now.
-    if (turn.posture !== "interactive" || !turn.requestPermission || !ownerSurface(turn))
-      return unconfirmed(recipient);
-    const before = lapsed(unconfirmed(recipient));
+    // Voice never shows the warning and never grants it, and nor does a turn no owner holds or can see now.
+    if (turn.posture !== "interactive" || !turn.requestPermission) return unconfirmed(recipient);
+    const before = lapsed(unconfirmed(recipient), GOOGLE_TRAINING_HELD);
     if (before) return before;
+    if (!ownerSurface(turn)) return unconfirmed(recipient);
     const input = GOOGLE_TRAINING_WARNING_SCHEMA.parse({ request: "training", recipient, account });
     // The warning holds only while its recipient stands (#5550): it is withdrawn when that stops, and first
     // delivered only while an owner's client can see it. Once delivered, a disconnect leaves it pending (#5573).
@@ -386,9 +411,11 @@ export function createGoogleTrainingGate(options: {
     }
     // The recipient changed while the warning was open: nothing is recorded, whatever the answer.
     if (!stands(turn, admitted)) return RECIPIENT_CHANGED;
-    if (!decision) return unconfirmed(recipient);
-    if (decision.behavior === "deny")
-      return decision.userDenied ? declined(recipient) : unconfirmed(recipient);
+    if (decision?.behavior === "deny" && decision.userDenied) return declined(recipient);
+    // A warning that closed unanswered or was withdrawn (#6043 review F3): for a write, its own reading of the turn says
+    // why first (the turn ended, lost its authority or is held), and only a turn that stands is unconfirmed.
+    if (!decision || decision.behavior === "deny")
+      return lapsed(unconfirmed(recipient), GOOGLE_TRAINING_HELD) ?? unconfirmed(recipient);
     // Only Proceed, from the owner who still holds the turn, records anything.
     if (
       !GOOGLE_TRAINING_ANSWER_SCHEMA.safeParse(decision.updatedInput).success ||
@@ -396,7 +423,7 @@ export function createGoogleTrainingGate(options: {
       decision.always
     )
       return unconfirmed(recipient);
-    const answered = lapsed(unconfirmed(recipient));
+    const answered = lapsed(unconfirmed(recipient), null);
     if (answered) return answered;
     const id = randomUUID();
     let failed = false;
@@ -419,7 +446,7 @@ export function createGoogleTrainingGate(options: {
     }
     const stale = !stands(turn, admitted);
     // Recorded for the recipient that stood: the owner's consent stays, even when this call can no longer use it.
-    if (!failed && !stale) return lapsed(recordedButStopped(recipient));
+    if (!failed && !stale) return lapsed(recordedButStopped(recipient), null);
     // This attempt's row is reconciled by its id (#5573): a write that failed may still have committed, and
     // one whose recipient went stale while it was written must not stay. Only this attempt's row goes, so the
     // refusal can say nothing stays recorded; one whose removal failed is named as recorded only when it reads
@@ -489,7 +516,7 @@ export function createGoogleTrainingGate(options: {
     admitted: Admitted,
     address: string,
     toolName: () => string,
-    live?: () => GoogleError | null,
+    live?: GoogleTrainingLive,
   ): Promise<GoogleError | null> {
     const key = JSON.stringify([admitted.key, address]);
     const before = queues.get(key) ?? Promise.resolve();

@@ -2060,8 +2060,11 @@ reaches Google:
    `training_unconfirmed`, saying the confirmation was recorded, that this
    call was stopped and sent Google nothing, and that the next call uses it
    (#5573). A Gmail write's warning reads the turn as the write does (#6043):
-   a hold never refuses it, and an ended turn or lost authority answers the
-   write's own refusal ([Gmail write refusals](#reversible-gmail-writes-4213)).
+   an ended turn or lost authority answers the write's own refusal, also for
+   a warning that expired unanswered or was withdrawn with the turn, and a
+   hold never refuses it: one met before the owner answered is waited out and
+   the warning asked again, and one met after Proceed is waited out after the
+   gate ([Gmail write refusals](#reversible-gmail-writes-4213)).
 
    An admission holds for the recipient as it stood when it was decided. A
    relay that reports a second, different origin or billing class leaves the
@@ -3364,9 +3367,12 @@ inverse recorded before the fence stays as it was, for the purge.
 - **A hold met later, and what the refusals say** (#6043). After a wait the
   call takes the account's write lock again only within what remains of the
   bound: another call that holds the lock never keeps it waiting past the
-  bound, and past the bound it answers `unavailable/brain_busy` without taking
-  the lock. Its turn is then read again, so authority lost while it waited
-  answers `policy_denied/authority_lost` and a turn that ended
+  bound, past the bound it answers `unavailable/brain_busy` without taking
+  the lock, and a lock granted only once the bound passed is let go at once,
+  so it never lets the write run (`relockBy`,
+  `packages/ui-server/src/google/write-engine.ts`). Its turn is then read
+  again, so authority lost while it waited answers
+  `policy_denied/authority_lost` and a turn that ended
   `policy_denied/cancelled`, never `brain_busy`. A hold met at a request's
   last synchronous check (each per-message call of a modify or trash, and a
   draft save's or send's one request) is waited out there, under the
@@ -3374,11 +3380,21 @@ inverse recorded before the fence stays as it was, for the purge.
   lock-held reads saw, and within the same bound; the request is then checked
   and made again, and nothing is sent while held (`held`,
   `packages/ui-server/src/google/write-engine.ts`). The training gate reads
-  the turn as the write does (`live`,
-  `packages/ui-server/src/google/training.ts`): a hold right after the
-  owner's consent is waited out like the write's other holds, an ended turn
-  or lost authority answers the write's own refusal, and
-  `training_unconfirmed` is never given for a hold. Every cause the engine
+  the turn as the write does (`GoogleTrainingLive`,
+  `packages/ui-server/src/google/training.ts`) wherever it asks whether the
+  owner still holds the turn, after a warning that closed unanswered or was
+  withdrawn included: an ended turn or lost authority answers the write's own
+  refusal, and `training_unconfirmed` is never given for a hold, nor for a
+  warning that closed or was withdrawn because the turn ended or lost its
+  authority. A hold met before the
+  owner answered (before the warning, or one that closed or was withdrawn
+  while held) is waited out with the account's write lock released and the
+  warning asked again; those waits share one bound, from the first of them.
+  A hold met as the gate admits after the owner's consent, or as the owner's
+  answer to the write's own card arrives, starts the bound before the
+  account's write lock is taken again, so a wait for that lock counts against
+  it too: the call answers `unavailable/brain_busy` at the bound, never
+  later. Every cause the engine
   refuses for that a read approval meets in a preparation (an ended turn,
   lost authority, input recording unavailable, a policy change, a principal
   that is not the owner) refuses the write with the engine's own code and
