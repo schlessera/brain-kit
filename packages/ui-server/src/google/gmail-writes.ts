@@ -238,6 +238,8 @@ export function createGmailWriteFactories(options: {
       client: waiting(opened.client),
       account: accountIdentity,
       hiddenLabels: gmailHiddenLabels(policy),
+      // A thread target stops being read at the lower per-call limit, named in the first refusal (#6053).
+      itemsPerCall: policy.limits.items_per_call,
       signal,
     };
     let operation: "gmail.modify" | "gmail.draft.save";
@@ -304,6 +306,7 @@ export function createGmailWriteFactories(options: {
         client: waiting(opened.client),
         account: accountIdentity,
         hiddenLabels: gmailHiddenLabels(policy),
+        itemsPerCall: policy.limits.items_per_call,
         signal,
       },
       call.input,

@@ -797,6 +797,8 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
           client,
           account,
           hiddenLabels: gmailHiddenLabels(policy),
+          // A modify's thread target stops being read at the lower per-call limit (#6053).
+          itemsPerCall: policy.limits.items_per_call,
           signal: new AbortController().signal,
         };
         const prepared =
