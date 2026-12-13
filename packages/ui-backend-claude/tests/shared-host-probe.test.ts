@@ -361,82 +361,164 @@ describe("Claude backend single-turn host-qualification handoff (#4398)", () => 
     ).toBeUndefined();
   });
 
-  test("launch probe refusal records failure, invalidates handoff, starts no payload and recovers on next turn", async () => {
-    const f = fixture();
-    let probeCount = 0;
-    const probeSpy = spyOn(workerHostBoundary, "probe").mockImplementation(() => {
-      probeCount++;
-      // Probe 1 (admission) passes; Probe 2 (launch probe) refuses; Probes 3 & 4 (next turn) pass.
-      if (probeCount === 2) return { ok: false, requirement: "launch probe size unsupported" };
-      return { ok: true };
-    });
-    cleanups.push(() => probeSpy.mockRestore());
-
-    let launchCalls = 0;
-    const launchSpy = spyOn(internal, "launchAgentWorkerAsync").mockImplementation(async () => {
-      launchCalls++;
-      throw new Error("should not launch when launch probe refuses");
-    });
-    cleanups.push(() => launchSpy.mockRestore());
-
-    const recordedFailures: Array<Extract<WorkerHostProbe, { ok: false }>> = [];
-    const qualified = await qualifyWorkerHostForTurnAsync(f.brainA, {
-      turnId: "t-launch-probe-refusal",
-      probeOptions: { restricted: false },
-      recordFailure: (failure) => recordedFailures.push(failure),
-    });
-
-    const frames: ServerMessage[] = [];
-    const backend = createClaudeBackend({
-      brainPath: f.brainA,
-      profiles,
-      queryFn: ((params: { options: { spawnClaudeCodeProcess?: Function } }) => ({
-        [Symbol.asyncIterator]() {
-          return {
-            async next() {
-              const child = params.options.spawnClaudeCodeProcess!({
-                command: "/bin/sh",
-                args: ["-c", "printf never"],
-                env: { CLAUDE_CONFIG_DIR: f.config, HOME: f.home },
-                signal: new AbortController().signal,
-              });
-              await new Promise<void>((_, reject) => child.once("error", reject));
-              return { done: true as const, value: undefined };
-            },
-          };
+  test.skipIf(!native)(
+    "launch probe refusal records failure, invalidates handoff before cleanup, starts no payload and recovers on next turn",
+    async () => {
+      const f = fixture();
+      let probeCount = 0;
+      const origProbeAsync = workerHostBoundary.probeAsync.bind(workerHostBoundary);
+      const probeSpy = spyOn(workerHostBoundary, "probeAsync").mockImplementation(
+        async (brainPath, opts) => {
+          probeCount++;
+          // Probe 1 (turn 1 admission) passes; Probe 2 (turn 1 launch probe) refuses;
+          // Probes 3 & 4 (turn 2 admission + launch probe) run real probes and pass.
+          if (probeCount === 2) return { ok: false, requirement: "launch probe size unsupported" };
+          return origProbeAsync(brainPath, opts);
         },
-      })) as unknown as typeof query,
-      log: () => {},
-    });
+      );
+      cleanups.push(() => probeSpy.mockRestore());
 
-    await backend.startTurn({
-      prompt: "launch probe fails",
-      turnId: "t-launch-probe-refusal",
-      signal: new AbortController().signal,
-      workerHostQualification: qualified.handoff,
-      bridge: {
-        emit: (frame) => frames.push(frame),
-        requestPermission: async () => ({ behavior: "allow" }),
-      },
-    });
+      let launchCalls = 0;
+      const origLaunch = internal.launchAgentWorkerAsync;
+      const launchSpy = spyOn(internal, "launchAgentWorkerAsync").mockImplementation(
+        async (input) => {
+          if (input.command.includes("/bin/sh")) launchCalls++;
+          return origLaunch(input);
+        },
+      );
+      cleanups.push(() => launchSpy.mockRestore());
 
-    expect(launchCalls, "NO_PAYLOAD_LAUNCH_AFTER_LAUNCH_PROBE_REFUSAL").toBe(0);
-    expect(recordedFailures).toEqual([{ ok: false, requirement: "launch probe size unsupported" }]);
-    expect(frames).toContainEqual(
-      expect.objectContaining({
-        type: "error",
-        failure: expect.objectContaining({
-          errorClass: "worker_host_unsupported",
-          message: expect.stringContaining("launch probe size unsupported"),
-        }),
-      }),
-    );
-    // Handoff invalidated.
-    expect(
-      consumeWorkerHostQualification(qualified.handoff, {
+      const recordedFailures: Array<Extract<WorkerHostProbe, { ok: false }>> = [];
+      const qualified1 = await qualifyWorkerHostForTurnAsync(f.brainA, {
+        turnId: "t-launch-probe-refusal-1",
+        probeOptions: { restricted: false },
+        recordFailure: (failure) => recordedFailures.push(failure),
+      });
+
+      let preCleanupObserved = false;
+      let preCleanupRecorded: Array<Extract<WorkerHostProbe, { ok: false }>> = [];
+      let preCleanupResidualReprobe: unknown = "unset";
+      let turn2Output = "";
+      const sandbox = prepareWorkerSandbox(f.brainA, { profile: "governed", areas: [] });
+
+      const backend = createClaudeBackend({
         brainPath: f.brainA,
-        turnId: "t-launch-probe-refusal",
-      }),
-    ).toBeUndefined();
-  });
+        profiles,
+        queryFn: ((params: { options: { spawnClaudeCodeProcess?: Function } }) =>
+          (async function* () {
+            const child = params.options.spawnClaudeCodeProcess!({
+              command: "/bin/sh",
+              args: ["-c", "printf ithaca"],
+              env: { CLAUDE_CONFIG_DIR: f.config, HOME: f.home },
+              signal: new AbortController().signal,
+            });
+            let out = "";
+            child.stdout.on("data", (chunk: Buffer) => {
+              out += chunk.toString();
+            });
+            child.stdin.end();
+            try {
+              const exitCode = await new Promise<number | null>((resolveExit, rejectExit) => {
+                child.once("exit", (code: number | null) => resolveExit(code));
+                child.once("error", rejectExit);
+              });
+              expect(exitCode).toBe(0);
+            } catch (error) {
+              // Strictly AFTER worker-spawn's launch-probe catch and BEFORE turnCleanup:
+              // recordWorkerHostLaunchProbeFailure must ALREADY have recorded the refusal and
+              // deleted the handoff record from host-runtime's WeakMap.
+              preCleanupObserved = true;
+              preCleanupRecorded = [...recordedFailures];
+              preCleanupResidualReprobe = await internal.invalidateWorkerHostOnLaunchFailure(
+                qualified1.handoff,
+              );
+              throw error;
+            }
+            turn2Output = out;
+            yield {
+              type: "result",
+              subtype: "success",
+              session_id: "44444444-4444-4444-8444-444444444444",
+              is_error: false,
+              result: "Ithaca recovered",
+              duration_ms: 1,
+              num_turns: 1,
+            };
+          })()) as unknown as typeof query,
+        log: () => {},
+      });
+
+      // Turn 1: admission passes (probe 1), launch probe refuses (probe 2), no payload launches.
+      const frames1: ServerMessage[] = [];
+      await backend.startTurn({
+        prompt: "launch probe fails",
+        turnId: "t-launch-probe-refusal-1",
+        signal: new AbortController().signal,
+        workerSandbox: sandbox,
+        workerHostQualification: qualified1.handoff,
+        bridge: {
+          emit: (frame) => frames1.push(frame),
+          requestPermission: async () => ({ behavior: "allow" }),
+        },
+      });
+
+      expect(preCleanupObserved, "LAUNCH_PROBE_REFUSAL_OBSERVED_BEFORE_CLEANUP").toBe(true);
+      expect(preCleanupRecorded, "LAUNCH_PROBE_REFUSAL_RECORDED_BEFORE_CLEANUP").toEqual([
+        { ok: false, requirement: "launch probe size unsupported" },
+      ]);
+      // If worker-spawn had NOT invalidated and removed the handoff record on launch-probe refusal,
+      // invalidateWorkerHostOnLaunchFailure would still find it live here and trigger an extra probe.
+      expect(preCleanupResidualReprobe, "HANDOFF_INVALIDATED_BEFORE_TURN_CLEANUP").toBeUndefined();
+      expect(probeCount, "TURN_1_RAN_ADMISSION_AND_REFUSED_LAUNCH_PROBE_ONLY").toBe(2);
+      expect(launchCalls, "NO_PAYLOAD_LAUNCH_AFTER_LAUNCH_PROBE_REFUSAL").toBe(0);
+      expect(recordedFailures).toEqual([
+        { ok: false, requirement: "launch probe size unsupported" },
+      ]);
+      expect(frames1).toContainEqual(
+        expect.objectContaining({
+          type: "error",
+          failure: expect.objectContaining({
+            errorClass: "worker_host_unsupported",
+            message: expect.stringContaining("launch probe size unsupported"),
+          }),
+        }),
+      );
+      expect(
+        consumeWorkerHostQualification(qualified1.handoff, {
+          brainPath: f.brainA,
+          turnId: "t-launch-probe-refusal-1",
+        }),
+      ).toBeUndefined();
+
+      // Turn 2: fresh admission (probe 3) + fresh launch probe (probe 4) both pass and the turn recovers cleanly.
+      const qualified2 = await qualifyWorkerHostForTurnAsync(f.brainA, {
+        turnId: "t-launch-probe-refusal-2",
+        probeOptions: { restricted: false },
+        recordFailure: (failure) => recordedFailures.push(failure),
+      });
+      const frames2: ServerMessage[] = [];
+      await backend.startTurn({
+        prompt: "recovered turn after launch probe refusal",
+        turnId: "t-launch-probe-refusal-2",
+        signal: new AbortController().signal,
+        workerSandbox: sandbox,
+        workerHostQualification: qualified2.handoff,
+        bridge: {
+          emit: (frame) => frames2.push(frame),
+          requestPermission: async () => ({ behavior: "allow" }),
+        },
+      });
+
+      expect(probeCount, "RECOVERY_TURN_RAN_PROBES_3_AND_4").toBe(4);
+      expect(launchCalls, "RECOVERY_TURN_LAUNCHED_REAL_PAYLOAD").toBe(1);
+      expect(turn2Output, "RECOVERY_TURN_PAYLOAD_OUTPUT").toBe("ithaca");
+      expect(recordedFailures, "NO_NEW_FAILURE_ON_RECOVERY_TURN").toHaveLength(1);
+      expect(frames2, "RECOVERY_TURN_SUCCEEDED").toContainEqual(
+        expect.objectContaining({
+          type: "result",
+          outcome: "success",
+        }),
+      );
+    },
+  );
 });

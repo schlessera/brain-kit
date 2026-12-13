@@ -4,6 +4,7 @@ import {
   type ObservationTree,
 } from "./observation-tree.js";
 import { recordingCursors, recordedWindows } from "./observation-recording.js";
+import { instrumentWorkerHostProbes } from "./worker-host-probes.js";
 import {
   appendFileSync,
   existsSync,
@@ -35,7 +36,7 @@ const { startClaudeNativeInference, claudeIthacaCells, CLAUDE_HOST_KEY, CLAUDE_P
 const { createClaudeBackend } = await import(
   join(source!, "packages/ui-backend-claude/src/backend.ts")
 );
-const { workerCommand } = await import(
+const { workerCommand, workerHostBoundary, probeWorkerHost, probeWorkerHostAsync } = await import(
   join(source!, "packages/host-runtime/src/server/worker-launcher.ts")
 );
 const { maintenanceLaunch } = await import(
@@ -541,6 +542,15 @@ const processStart = (pid: number) =>
 /** Whether this process's own environment block, as the kernel shows it, holds the token key. */
 const environHoldsKey = () => readFileSync(`/proc/${process.pid}/environ`).includes(googleKey);
 try {
+  // #4398: observe every real worker-host probe with active turn attribution while
+  // keeping probeAsync on real probeWorkerHostAsync (never degrading to sync).
+  instrumentWorkerHostProbes(
+    workerHostBoundary,
+    { probe: probeWorkerHost, probeAsync: probeWorkerHostAsync },
+    () =>
+      app ? [...app.wsHost.coordinator.running].map((turn: { turnId: string }) => turn.turnId) : [],
+    (probeEvent) => event("worker_host_probe", probeEvent),
+  );
   const treeSizes = process.env.BRAIN_NATIVE_PROOF_TREE
     ? (JSON.parse(process.env.BRAIN_NATIVE_PROOF_TREE) as ObservationTree)
     : undefined;

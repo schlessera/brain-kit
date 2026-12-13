@@ -77,6 +77,7 @@ function makeSpawningClaudeBackend(
     sessionId?: string;
     onOutput?: (text: string) => void;
     onRequest?: (req: StartTurnRequest) => StartTurnRequest | void;
+    onSpawnError?: (error: unknown) => Promise<void> | void;
     sandbox?: hostRuntime.WorkerSandbox;
   } = {},
 ) {
@@ -99,10 +100,16 @@ function makeSpawningClaudeBackend(
         out += chunk.toString();
       });
       child.stdin.end();
-      const code = await new Promise<number | null>((resolveExit, rejectExit) => {
-        child.once("exit", (exitCode: number | null) => resolveExit(exitCode));
-        child.once("error", rejectExit);
-      });
+      let code: number | null;
+      try {
+        code = await new Promise<number | null>((resolveExit, rejectExit) => {
+          child.once("exit", (exitCode: number | null) => resolveExit(exitCode));
+          child.once("error", rejectExit);
+        });
+      } catch (error) {
+        await opts.onSpawnError?.(error);
+        throw error;
+      }
       expect(code).toBe(0);
       opts.onOutput?.(out);
       yield {
@@ -508,6 +515,92 @@ describe("hosted Claude single-turn shared worker-host probe (#4398)", () => {
     ).toBeUndefined();
   });
 
+  test("throw during announceTurnStart tears down the turn, invalidates the minted handoff and removes its abort listener", async () => {
+    const f = fixtureWithDb();
+    let backendStarts = 0;
+    let mintedHandoff: WorkerHostQualificationHandoff | undefined;
+    let mintedTurnId: string | undefined;
+    let addedAbortListeners = 0;
+    let removedAbortListeners = 0;
+
+    const probeSpy = spyOn(workerHostBoundary, "probe").mockImplementation(() => ({ ok: true }));
+    cleanups.push(() => probeSpy.mockRestore());
+
+    const origRequireForTurn = workerHostModule.requireWorkerHostRecordedForTurn;
+    const requireSpy = spyOn(
+      workerHostModule,
+      "requireWorkerHostRecordedForTurn",
+    ).mockImplementation(async (brainPath, mode, runtime, turn) => {
+      if (turn.signal) {
+        const origAdd = turn.signal.addEventListener.bind(turn.signal);
+        const origRemove = turn.signal.removeEventListener.bind(turn.signal);
+        turn.signal.addEventListener = ((...args: Parameters<AbortSignal["addEventListener"]>) => {
+          if (args[0] === "abort") addedAbortListeners++;
+          return origAdd(...args);
+        }) as AbortSignal["addEventListener"];
+        turn.signal.removeEventListener = ((
+          ...args: Parameters<AbortSignal["removeEventListener"]>
+        ) => {
+          if (args[0] === "abort") removedAbortListeners++;
+          return origRemove(...args);
+        }) as AbortSignal["removeEventListener"];
+      }
+      const result = await origRequireForTurn(brainPath, mode, runtime, turn);
+      mintedHandoff = result.handoff;
+      mintedTurnId = turn.turnId;
+      return result;
+    });
+    cleanups.push(() => requireSpy.mockRestore());
+
+    const backend = makeSpawningClaudeBackend(f.files);
+    backend.startTurn = async () => {
+      backendStarts++;
+    };
+
+    const host = new WsHost({
+      brainPath: f.files.brain,
+      registry: createStaticBackendRegistry([backend], backend.id),
+      catalog: f.catalog,
+      activity: { store: f.store, stream: { pump() {} } as never, runtime: f.runtime },
+    });
+    cleanups.push(() => host.close());
+
+    const settled: string[] = [];
+    await expect(
+      runSession(host, {
+        authorization: f.authorization,
+        text: "announceTurnStart throws",
+        attachments: [],
+        work: {
+          posture: "interactive",
+          started: () => {
+            throw new Error("work.started exploded in announceTurnStart");
+          },
+          observe: () => {},
+          settle: (outcome) => {
+            settled.push(outcome);
+          },
+        },
+      }),
+    ).rejects.toThrow("work.started exploded in announceTurnStart");
+
+    expect(backendStarts, "ANNOUNCE_THROW_NEVER_STARTS_BACKEND").toBe(0);
+    expect(mintedHandoff, "ADMISSION_MINTED_HANDOFF_BEFORE_ANNOUNCE_THROW").toBeDefined();
+    expect(
+      consumeWorkerHostQualification(mintedHandoff, {
+        brainPath: f.files.brain,
+        turnId: mintedTurnId,
+      }),
+      "ANNOUNCE_THROW_INVALIDATED_HANDOFF",
+    ).toBeUndefined();
+    expect(addedAbortListeners, "HANDOFF_REGISTERED_ABORT_LISTENER").toBeGreaterThan(0);
+    expect(removedAbortListeners, "ANNOUNCE_THROW_REMOVED_ABORT_LISTENER").toBe(
+      addedAbortListeners,
+    );
+    expect(settled, "ANNOUNCE_THROW_SETTLED_WORK_VIA_TEARDOWN").toContain("error");
+    expect(host.coordinator.running.size, "ANNOUNCE_THROW_RELEASED_SLOT").toBe(0);
+  });
+
   test.skipIf(!native)(
     "refused admission probe retains original worker_host_unsupported status/cause and recovers automatically on the next turn without latching",
     async () => {
@@ -603,6 +696,11 @@ describe("hosted Claude single-turn shared worker-host probe (#4398)", () => {
     cleanups.push(() => probeSpy.mockRestore());
 
     let handoffSeen: WorkerHostQualificationHandoff | undefined;
+    let mintedTurnId: string | undefined;
+    let preTeardownObserved = false;
+    let preTeardownProbeCount = 0;
+    let preTeardownStatus: ReturnType<typeof f.runtime.snapshot>["workerHost"];
+    let preTeardownResidualReprobe: unknown = "unset";
     const origLaunch = hostRuntime.launchAgentWorkerAsync;
     const launchSpy = spyOn(hostRuntime, "launchAgentWorkerAsync").mockImplementation(
       async (input) => {
@@ -622,7 +720,18 @@ describe("hosted Claude single-turn shared worker-host probe (#4398)", () => {
       sandbox,
       onRequest: (req) => {
         handoffSeen = req.workerHostQualification;
+        mintedTurnId = req.turnId;
         return req;
+      },
+      onSpawnError: async () => {
+        // Strictly AFTER worker-spawn's catch ran and BEFORE turnCleanup/teardownTurn run:
+        // handoff invalidation + immediate re-probe must ALREADY have completed and deleted
+        // the live record from host-runtime's WeakMap.
+        preTeardownObserved = true;
+        preTeardownProbeCount = probeCalls.length;
+        preTeardownStatus = f.runtime.snapshot().workerHost;
+        preTeardownResidualReprobe =
+          await hostRuntime.invalidateWorkerHostOnLaunchFailure(handoffSeen);
       },
     });
     const host = new WsHost({
@@ -642,6 +751,19 @@ describe("hosted Claude single-turn shared worker-host probe (#4398)", () => {
       attachments: [],
     });
 
+    expect(preTeardownObserved, "SPAWN_ERROR_HOOK_RAN_BEFORE_TEARDOWN").toBe(true);
+    expect(preTeardownProbeCount, "IMMEDIATE_REPROBE_RAN_BEFORE_TEARDOWN").toBe(3);
+    expect(preTeardownStatus?.ordinary, "RUNTIME_STATUS_UPDATED_BEFORE_TEARDOWN").toMatchObject({
+      available: false,
+      trigger: "turn",
+      requirement: "reprobe observed host degradation",
+    });
+    // If worker-spawn had NOT invalidated and removed the handoff record before rethrowing,
+    // invalidateWorkerHostOnLaunchFailure would still find it live here and return a probe result.
+    expect(
+      preTeardownResidualReprobe,
+      "HANDOFF_INVALIDATED_BEFORE_TEARDOWN_ON_HOSTED_LAUNCH_FAILURE",
+    ).toBeUndefined();
     expect(payloadLaunchCalls, "NO_BLIND_PAYLOAD_RETRY_ON_HOSTED_TURN").toBe(1);
     expect(probeCalls, "ADMISSION_LAUNCH_AND_REPROBE_RUN").toHaveLength(3);
     expect(
@@ -658,12 +780,13 @@ describe("hosted Claude single-turn shared worker-host probe (#4398)", () => {
         message: expect.stringContaining("pre-payload launch failure"),
       }),
     );
+    expect(mintedTurnId, "CAPTURED_REAL_MINTED_TURN_ID").toBeTruthy();
     expect(
       consumeWorkerHostQualification(handoffSeen, {
         brainPath: f.files.brain,
-        turnId: "any-turn",
+        turnId: mintedTurnId,
       }),
-      "HANDOFF_INVALIDATED_AFTER_HOSTED_LAUNCH_FAILURE",
+      "HANDOFF_UNCONSUMABLE_WITH_MINTED_TURN_ID",
     ).toBeUndefined();
 
     // Unrelated Session 2 on recovered host: automatically recovers through next real probe (no latching!).

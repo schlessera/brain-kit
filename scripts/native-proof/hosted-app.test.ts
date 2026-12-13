@@ -22,6 +22,10 @@ import {
   type ObservationTree,
 } from "./observation-tree.js";
 import { backendStartupSamples, requireAdmissionSteps } from "./lifecycle-timing.js";
+import {
+  requireTurnWorkerHostProbeCounts,
+  summarizeTurnWorkerHostProbes,
+} from "./worker-host-probes.js";
 import { observationWindowTrace, type RecordedTrace } from "./observation-recording.js";
 import { observationMatrixRequest } from "./observation-hold.js";
 import { afterAll, expect, test } from "bun:test";
@@ -1907,6 +1911,20 @@ print(json.dumps(result))`;
           workspaceMode,
           stateBoundaryMode: liveStatus.runtime.workerHost.governed?.stateBoundary?.mode ?? "walk",
         };
+        const workerHostProbes = summarizeTurnWorkerHostProbes(
+          BACKEND === "claude" ? "claude" : "pi",
+          eventLog.read("observation-timing-worker-host-probes"),
+          {
+            scenarios: {
+              firstAfterStart: firstAfterStart?.turnId,
+              idleChanges: idleChanges?.turnId,
+              retentionBacklog: retentionBacklog?.turnId,
+              ...(coldCache?.available ? { coldCache: coldCache.sample?.turnId } : {}),
+            },
+            harbourTurnIds: harbour,
+            warmTurnIds: harbour.slice(-5),
+          },
+        );
         const result = {
           ...(tree
             ? {
@@ -1938,6 +1956,7 @@ print(json.dumps(result))`;
           tools: timeline?.tools ?? null,
           admission,
           backendStartup,
+          workerHostProbes,
           journal: {
             begin: { medianMs: median(total("beginMs")), p95Ms: p95(total("beginMs")) },
             finish: { medianMs: median(total("finishMs")), p95Ms: p95(total("finishMs")) },
@@ -1980,6 +1999,7 @@ print(json.dumps(result))`;
           ...Object.fromEntries(warm.map((row, i) => [`warm-${i}`, row])),
         }))
           requireAdmissionSteps(row, name);
+        requireTurnWorkerHostProbeCounts(workerHostProbes);
         if (timeline) {
           for (const [tool, cell] of Object.entries(timeline.tools)) {
             expect(

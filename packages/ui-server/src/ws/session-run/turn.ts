@@ -179,7 +179,12 @@ export async function runSlotTurn(
     workerHost.handoff?.invalidate();
     throw error;
   }
-  announceTurnStart(slot, current, run.startedAt);
+  try {
+    announceTurnStart(slot, current, run.startedAt);
+  } catch (error) {
+    await teardownTurn(run, UNCLASSIFIED_OUTCOME);
+    throw error;
+  }
   return {
     kind: "ran",
     outcome: await executeTurn(run),
