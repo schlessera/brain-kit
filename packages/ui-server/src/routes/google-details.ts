@@ -43,6 +43,8 @@ const STATUS: Partial<Record<GoogleErrorCode, 400 | 403 | 404 | 429 | 502 | 503>
   not_found: 404,
   rate_limited: 429,
   upstream_error: 502,
+  // Gmail's answer was larger than the transport accepts (#6012): Gmail's side, as upstream_error is.
+  too_large: 502,
   unavailable: 503,
   transport_incompatible: 503,
 };
@@ -95,7 +97,7 @@ function refuse(c: Context<AppEnv>, error: Pick<GoogleError, "code" | "reason" |
 
 /**
  * The display-only Gmail detail route (#4207), internal, for the chat's Gmail
- * components: a message's full text body beyond the model's 32 KiB cap.
+ * components: a message's full text body beyond what the model's result held.
  * Owner-authenticated and read-only, and never provider context: a response
  * is not added to the conversation, not journaled as turn input, not routed
  * and does not taint the session.

@@ -44,6 +44,7 @@ import {
   GOOGLE_NOTE_BODY_SCHEMA,
   GOOGLE_NOTE_LIMITS,
   GOOGLE_PERMISSION_INPUT_SCHEMA,
+  type GmailReadPayload,
   type GoogleToolCall,
 } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { createUiDb } from "../src/db/client.js";
@@ -59,17 +60,24 @@ import {
   bodyPrints,
   idPrint,
   judgeNoteWrite,
+  notePrintsOf,
   noteWords,
   noteWriteTexts,
   type NoteRecord,
 } from "../src/google/note-rule.js";
 import {
   HALL,
+  HALL_BOW,
+  HALL_FEAST,
   HALL_REPLY,
+  MISSING,
   SWINE,
   createIthacaMcp,
   ithacaMail,
+  pagedHall,
 } from "./fixtures/google-host-fixture.js";
+import type { Step } from "../../common/tests/support/google-mcp.js";
+import type { McpMessage } from "@schlessera/brain-common/internal/google-mcp";
 
 const ROOT = resolve(import.meta.dir, "../../..");
 const cleanups: (() => void | Promise<void>)[] = [];
@@ -901,8 +909,11 @@ const RELEASE_REFUSED = {
 };
 const RECORDED_AT = Date.parse("2026-07-12T09:05:00Z");
 
-/** The Gmail tools with the note rule's record on a file-backed write worker, as app.ts builds them. */
-function host(options: { path?: string } = {}, mode: HostMode = {}) {
+/**
+ * The Gmail tools with the note rule's record on a file-backed write worker, as app.ts builds them. `mail` replaces
+ * Google's answers for the items it names.
+ */
+function host(options: { path?: string; mail?: Record<string, Step> } = {}, mode: HostMode = {}) {
   const home = googleHome();
   const path = options.path ?? join(home, "ui.db");
   const db = createUiDb(path),
@@ -919,7 +930,12 @@ function host(options: { path?: string } = {}, mode: HostMode = {}) {
   const mail = ithacaMail();
   const thread = mail[`get_thread ${HALL}`]!.data as { messages: { plaintextBody?: string }[] };
   thread.messages[1]!.plaintextBody = LETTER;
-  const fake = createIthacaMcp({ [`get_thread ${HALL}`]: { data: thread } });
+  // A thread read takes each message's body from its own read (#6012).
+  const fake = createIthacaMcp({
+    [`get_thread ${HALL}`]: { data: thread },
+    [`get_message ${HALL_REPLY}`]: { data: thread.messages[1] },
+    ...options.mail,
+  });
   cleanups.push(() => {
     void fake.stop();
   });
@@ -2806,4 +2822,134 @@ describe("the note card is withdrawn when the owner's last client has left (#561
     expect(answer ?? "", "NOTE_CARD_WITHDRAWN_SAYS_UNATTENDED").toContain("no screen of theirs");
     expect(answer ?? "", "NOTE_CARD_WITHDRAWN_GUIDES").toContain(GOOGLE_NOTE_GUIDANCE);
   });
+});
+
+// #6012 review F3 and F4: what a thread's pages and a body's slices give the rule.
+describe("a thread's pages and a body's slices (#6012)", () => {
+  test("a thread page's record walks each of its id fields on its own: an id only in message_refusals is kept too", () => {
+    // The host lists every message, refused ones included; the record does not lean on that.
+    const page: GmailReadPayload = {
+      kind: "thread",
+      view: "structured",
+      thread_id: HALL,
+      message_count: 3,
+      messages: [],
+      messages_listed: [{ message_id: HALL_BOW }],
+      message_refusals: [
+        {
+          message_id: HALL_FEAST,
+          error: {
+            code: "too_large",
+            reason: "output_too_large",
+            message: "The feast is too long.",
+          },
+        },
+      ],
+      next_cursor: null,
+    };
+    expect([...notePrintsOf(page).ids].sort(), "NOTE_PRINTS_EVERY_PAGE_ID_FIELD").toEqual(
+      [idPrint(HALL), idPrint(HALL_BOW), idPrint(HALL_FEAST)].sort(),
+    );
+  });
+
+  test("a quotation copied across the cut between two body slices is still a copy: the next slice repeats the end of the one before", async () => {
+    // Every word distinct, so any 40 in a row are one run and nowhere else.
+    const body = Array.from({ length: 12_000 }, (_, n) => `w${n}`).join(" ");
+    const reply = ithacaMail()[`get_message ${HALL_REPLY}`]!.data as McpMessage;
+    const h = host({
+      mail: { [`get_message ${HALL_REPLY}`]: { data: { ...reply, plaintextBody: body } } },
+    });
+    const slice = async (offset: number) => {
+      const result = await h.call("ogygia", "brain_google_gmail_read", {
+        target: "message",
+        id: HALL_REPLY,
+        view: "content",
+        body_offset: offset,
+      });
+      expect(result, `NOTE_SLICE_READ ${offset}`).toMatchObject({ ok: true });
+      return (
+        result as unknown as {
+          result: {
+            message: {
+              untrusted: {
+                body_text: string;
+                body_offset: number;
+                next_body_offset: number | null;
+              };
+            };
+          };
+        }
+      ).result.message.untrusted;
+    };
+    const first = await slice(0);
+    const cut = first.body_offset + first.body_text.length;
+    expect(first.next_body_offset, "NOTE_SLICE_GOES_ON").not.toBeNull();
+    await slice(first.next_body_offset!);
+    // Twenty words before the cut and twenty after it: in neither slice alone unless they overlap.
+    const words = body.split(" ");
+    const at = body.slice(0, cut).split(" ").length - 1;
+    const run = words.slice(at - 20, at + 20).join(" ");
+    const start = body.indexOf(run);
+    expect(start < cut && start + run.length > cut, "NOTE_RUN_STRADDLES_THE_CUT").toBe(true);
+    expect(cut - start, "NOTE_RUN_BEFORE_THE_CUT_WITHIN_THE_OVERLAP").toBeLessThanOrEqual(2_000);
+    expect(
+      judgeNoteWrite([`Notes from the hall. ${run}. More later.`], h.notes.load("ogygia")),
+      "NOTE_COPY_ACROSS_SLICE_CUT",
+    ).toEqual({ kind: "copy", words: 40 });
+  });
+
+  for (const [name, id] of [
+    ["only listed", HALL_BOW],
+    ["refused, not shown", HALL_FEAST],
+  ] as const)
+    test(`every message id a thread page returns is kept: one ${name} refuses outside a source line`, async () => {
+      const h = host({ mail: pagedHall() });
+      const result = await h.call("ogygia", "brain_google_gmail_read", READ_HALL);
+      expect(result, "NOTE_PAGED_THREAD_READ").toMatchObject({
+        ok: true,
+        result: {
+          kind: "thread",
+          messages: [{ message_id: HALL }],
+          message_refusals: [{ message_id: HALL_FEAST, error: { code: "too_large" } }],
+          messages_listed: [
+            { message_id: HALL },
+            { message_id: HALL_FEAST },
+            { message_id: HALL_BOW },
+          ],
+        },
+      });
+      const guard = createGoogleNoteGuard({ store: h.notes, principal: () => "owner" });
+      const cards: PermissionRequest[] = [];
+      const write = (content: string) =>
+        guard.check(
+          noteTurn("ogygia", {
+            decide: async (request) => {
+              cards.push(request);
+              return ALLOW;
+            },
+          }),
+          {
+            toolUseId: "toolu_raft",
+            toolName: "Write",
+            input: { file_path: "notes/hall.md", content },
+          },
+        );
+      expect(
+        (await write(`Message ${id} has the details.`)) ?? "",
+        `NOTE_PAGE_ID_REFUSED ${name}`,
+      ).toContain(GOOGLE_NOTE_GUIDANCE);
+      expect(cards, `NOTE_PAGE_ID_NO_CARD ${name}`).toHaveLength(0);
+      // In the source line it is the owner's citation.
+      expect(
+        await write(
+          `The bow is strung.\n\nSource: Gmail, Penelope, 2026-07-12, "The bow", thread ${HALL}, message ${id}`,
+        ),
+        `NOTE_PAGE_ID_IN_SOURCE_LINE ${name}`,
+      ).toBeNull();
+      // An id no result returned writes as before.
+      expect(
+        await write(`Message ${MISSING} has the details.`),
+        "NOTE_UNRETURNED_ID_WRITES",
+      ).toBeNull();
+    });
 });

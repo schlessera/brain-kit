@@ -796,13 +796,23 @@ around.
 
 **Results.** Structured payloads in `tool-contracts/google.ts`. Content-view
 strings are marked `untrusted`. Messages carry from, to, cc, date, subject,
-snippet, a text body (HTML converted to text; at most 32 KiB per message and
-128 KiB per thread, with `body_truncated` and lengths), label ids and names, and
-attachment metadata. The tested bodies showed no truncation by Google and
-included quoted history (§8), so these caps are brain-kit's own. Search returns at most 25
-threads per page with a page token. Full bodies beyond the model's cap are available to the owner through a
-display-only detail route that never enters the provider history, as the GitHub
-detail route does.
+snippet, a text body (HTML converted to text, with `body_truncated`, lengths
+and offsets), label ids and names, and attachment metadata. The tested bodies
+showed no truncation by Google and included quoted history (§8), so the caps
+are brain-kit's own. Every read and search result, JSON-encoded with its
+envelope, holds at most 40,000 characters (`GMAIL_RESULT_CHARS`, #6012), the
+`brain_read_base` budget that keeps a result under the Claude Agent SDK's
+tool-result persistence threshold. Within it a text body holds at most 24,000
+characters JSON-escaped, and a message read from `next_body_offset` reads the
+rest; consecutive slices overlap by `GMAIL_BODY_OVERLAP_CHARS` (2,000 UTF-16
+code units), so the note rule still matches a quotation across the cut. A
+thread comes in pages: a light listing decides visibility and names
+every message, and each page reads whole messages while they fit, with a host
+cursor for the next. Search returns at most 25 threads per page, fewer when
+they do not fit, with a host cursor. An answer over the transport's response
+cap refuses `too_large`, never as a malformed answer. Full bodies beyond the
+model's cap are available to the owner through a display-only detail route
+that never enters the provider history, as the GitHub detail route does.
 
 **Cards.** The `google` card is an email or event preview, not JSON: the
 connected account, which is always the sender, every recipient with its

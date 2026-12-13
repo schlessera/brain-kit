@@ -52,7 +52,7 @@ const searchReadFailures: [string, () => Step, GoogleError["code"], string, bool
   [
     "oversized",
     () => ({ stream: ["Ithaca".repeat(3_000)] }),
-    "transport_incompatible",
+    "too_large",
     "output_too_large",
     false,
   ],
@@ -138,6 +138,7 @@ test.each(searchReadFailures)(
       { maxResponseBytes: 16_384, timeoutMs: 200 },
     );
     const messages: Record<string, string> = {
+      too_large: "Gmail's MCP server answered with more than this host accepts in one response.",
       transport_incompatible: "The Google transport returned an incompatible shape.",
       upstream_error: "Google did not complete the request.",
       forbidden: "Google refused access.",
@@ -1071,11 +1072,87 @@ test("response byte cap refuses declared and streamed oversize without truncatio
     { maxResponseBytes: 4_000 },
   );
   for (let i = 0; i < 2; i++)
-    expect(await client.execute("gmail.message.get", { messageId: "abc2" })).toMatchObject({
+    expect(
+      await client.execute("gmail.message.get", { messageId: "abc2" }),
+      "GMAIL_TOO_LARGE_IS_A_SIZE_LIMIT",
+    ).toMatchObject({
       ok: false,
-      error: { code: "transport_incompatible", reason: "output_too_large" },
+      error: { code: "too_large", reason: "output_too_large" },
     });
   expect(fake.calls.length).toBe(2);
+});
+
+test("an answer in a shape the codec refuses stays transport_incompatible, never a size limit", async () => {
+  const { client } = setup({
+    steps: {
+      get_message: [
+        { stream: ['{"jsonrpc":"2.0","id":2,"result":'] },
+        { data: { id: "abc2", labelIds: "INBOX" } },
+      ],
+    },
+  });
+  expect(
+    await client.execute("gmail.message.get", { messageId: "abc2" }),
+    "GMAIL_MALFORMED_JSON_STAYS_INCOMPATIBLE",
+  ).toMatchObject({ ok: false, error: { code: "transport_incompatible", reason: "invalid_json" } });
+  expect(
+    await client.execute("gmail.message.get", { messageId: "abc2" }),
+    "GMAIL_MALFORMED_SHAPE_STAYS_INCOMPATIBLE",
+  ).toMatchObject({
+    ok: false,
+    error: { code: "transport_incompatible", reason: "unexpected_shape" },
+  });
+});
+
+test("a read that belongs to another call names that call on Google's approval request", async () => {
+  const asked: McpApproval[] = [];
+  const { client } = setup(
+    { steps: { get_message: [{ result: prompt() }] } },
+    {
+      approve: (request) => {
+        asked.push(request);
+        return "ALLOW_ONCE";
+      },
+    },
+  );
+  expect(
+    await client.execute(
+      "gmail.message.get",
+      { messageId: "abc2", messageFormat: "FULL_CONTENT" },
+      undefined,
+      undefined,
+      undefined,
+      "gmail.thread.get",
+    ),
+  ).toMatchObject({ ok: true });
+  // #6012 review F1: the request is for the read Google is asked about, what it applies an Always answer to, and
+  // names the call it belongs to beside it.
+  expect(
+    asked.map((request) => [request.operation, request.tool]),
+    "GMAIL_OWNED_READ_APPROVAL_IS_FOR_ITS_OWN_READ",
+  ).toEqual([["gmail.message.get", "get_message"]]);
+  expect(
+    asked.map((request) => request.owner),
+    "GMAIL_OWNED_READ_APPROVAL_NAMES_ITS_CALL",
+  ).toEqual(["gmail.thread.get"]);
+  // A read of its own names no other call.
+  asked.length = 0;
+  const own = setup(
+    { steps: { get_message: [{ result: prompt() }] } },
+    {
+      approve: (request) => {
+        asked.push(request);
+        return "ALLOW_ONCE";
+      },
+    },
+  );
+  expect(await own.client.execute("gmail.message.get", { messageId: "abc2" })).toMatchObject({
+    ok: true,
+  });
+  expect(asked, "GMAIL_UNOWNED_READ_HAS_NO_OWNER").toEqual([
+    expect.not.objectContaining({ owner: expect.anything() }),
+  ]);
+  expect(asked[0]!.operation).toBe("gmail.message.get");
 });
 
 test("reads retry transient failures once and writes never replay", async () => {

@@ -590,6 +590,11 @@ export function createGoogleReadApprovals(options: {
       reason: null,
     };
     audit.push(entry);
+    // The call the request belongs to (#6012 review F1): a thread page's message read is its thread read's, a
+    // search page's later hit read its search's. What answers that call (its session grant, its search) answers
+    // the request, and the card names the call it raises for; the card's words, its item and the answered record
+    // name `request.operation`, what Google applies the answer to.
+    const belongsTo = request.owner ?? request.operation;
     const decline = (reason: string) => {
       entry.reason = reason;
       return null;
@@ -721,7 +726,7 @@ export function createGoogleReadApprovals(options: {
       };
       let answeredBy: GoogleReadAnswered["answeredBy"] | undefined;
       if (approval.choices.includes("ALLOW_ONCE")) {
-        if (request.operation === "gmail.search" && request.tool === "get_thread")
+        if (belongsTo === "gmail.search" && request.tool === "get_thread")
           answeredBy = { kind: "search" };
         // Only where the answer can be recorded: otherwise the read goes to the owner's card, as before #5517.
         else if (storage && c && answeredByWrite(write, request, credential)) {
@@ -729,7 +734,7 @@ export function createGoogleReadApprovals(options: {
           byWrite = true;
         } else if (storage && c) {
           // The store skips a grant this host withdrew.
-          const grant = await storage.store.reserve(c, request.operation);
+          const grant = await storage.store.reserve(c, belongsTo);
           if (grant) {
             answeredBy = { kind: "grant", id: grant.id };
             grantExpiresAt = grant.expires_at;
@@ -836,13 +841,9 @@ export function createGoogleReadApprovals(options: {
         ...(turn.sourceToolUseId ? { sourceToolUseId: turn.sourceToolUseId } : {}),
         toolName:
           turn.toolName?.(
-            request.operation === "gmail.search"
-              ? "brain_google_gmail_search"
-              : "brain_google_gmail_read",
+            belongsTo === "gmail.search" ? "brain_google_gmail_search" : "brain_google_gmail_read",
           ) ??
-          (request.operation === "gmail.search"
-            ? "brain_google_gmail_search"
-            : "brain_google_gmail_read"),
+          (belongsTo === "gmail.search" ? "brain_google_gmail_search" : "brain_google_gmail_read"),
         input: approval,
         description: "Allow Google to complete this mail read?",
       });
@@ -891,7 +892,9 @@ export function createGoogleReadApprovals(options: {
           // A grant this read cannot stand behind is withdrawn in the store before its end, so no reader of the
           // store lists or uses it when the end fails too (#5433). After a restart its old epoch keeps it out.
           try {
-            await storage!.store.grant({ ...c!, now: options.now() }, request.operation, grantId);
+            // Kept for the call the request belongs to, the key `reserve` looks it up under: the session choice on
+            // a thread page's message read answers that thread read's other page reads, as its listing's would.
+            await storage!.store.grant({ ...c!, now: options.now() }, belongsTo, grantId);
           } catch {
             storage!.store.withdraw(grantId);
             try {

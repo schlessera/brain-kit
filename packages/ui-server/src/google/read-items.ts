@@ -156,10 +156,11 @@ function named(message: McpMessage | undefined): GoogleReadNamedItem {
 /**
  * Each thread and message a successful result returned, named from what the
  * call received. Only ids the result itself carries: a search names its
- * threads, a thread read the thread and its messages, a message or draft read
- * its message. The label list names nothing. A result longer than a chat's
- * bound keeps the thread and its first messages, and says how many it cut, so
- * storage marks the gap in the transaction that keeps the rest (round 3 F4).
+ * threads, a thread read the thread and every message id its page returned
+ * (carried, refused or listed), a message or draft read its message. The
+ * label list names nothing. A result longer than a chat's bound keeps the
+ * thread and its first messages, and says how many it cut, so storage marks
+ * the gap in the transaction that keeps the rest (round 3 F4).
  */
 export function itemsOf(
   result: GmailSearchPayload | GmailReadPayload,
@@ -174,10 +175,18 @@ export function itemsOf(
     case "search":
       for (const hit of result.threads) thread(hit.thread_id);
       break;
-    case "thread":
+    case "thread": {
       thread(result.thread_id);
-      for (const item of result.messages) message(item.message_id);
+      // A page returns more ids than the messages it carries (#6012 review F4): its refused messages, then every
+      // message the thread lists. Each is named once, the page's own first.
+      const ids = new Set([
+        ...result.messages.map((item) => item.message_id),
+        ...(result.message_refusals ?? []).map((entry) => entry.message_id),
+        ...(result.messages_listed ?? []).map((entry) => entry.message_id),
+      ]);
+      for (const id of ids) message(id);
       break;
+    }
     case "message":
       message(result.message.message_id);
       break;
