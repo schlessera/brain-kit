@@ -68,6 +68,12 @@ describe("TRACKS", () => {
     [5963, "Reliability"],
     [5964, "Reliability"],
     [5965, "Reliability"],
+    // #4201's sub-epics (2026-12-13), under its Answer quality track.
+    [6016, "Answer quality"],
+    [6017, "Answer quality"],
+    [6018, "Answer quality"],
+    [6019, "Answer quality"],
+    [6020, "Answer quality"],
   ];
 
   test.each(expected)("#%d is on the %s track", (number, track) => {

@@ -101,7 +101,12 @@ export const TRACKS: Record<string, { epics: number[]; also: number[]; repo: str
   ],
   "Answer quality": [
     {
-      epics: [363, 364, 365, 838, 918, 1603, 3103, 3120, 3150, 3157, 3640, 3791, 4201, 4220],
+      epics: [
+        363, 364, 365, 838, 918, 1603, 3103, 3120, 3150, 3157, 3640, 3791, 4201, 4220,
+        // #4201's sub-epics (the 100 sub-issue limit): reads, writes, read approvals,
+        // data boundaries, operator setup.
+        6016, 6017, 6018, 6019, 6020,
+      ],
       also: [50],
       repo: "schlessera/brain-kit",
     },
