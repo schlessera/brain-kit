@@ -3,6 +3,7 @@ import { fakeMcp, prompt } from "../../common/tests/support/google-mcp.ts";
 import { googleFixture, googlePolicy, fakeTokenFetch } from "./support/google.ts";
 import type { McpApproval } from "@schlessera/brain-common/internal/google-mcp";
 import { createGoogleTokenReader } from "@schlessera/brain-common/internal/google-token";
+import { printedGoogleJson } from "../src/lib/google/standalone.ts";
 const dispose: (() => unknown)[] = [];
 afterEach(() => {
   for (const close of dispose.splice(0).reverse()) close();
@@ -273,8 +274,14 @@ test("Google search thread approvals are auto-answered once and printed; no pers
   expect(
     await service.read("gmail.search", { query: "from:penelope", view: "structured" }),
   ).toMatchObject({ ok: true, data: { kind: "search", next_cursor: null } });
-  expect(seen.map((request) => request.tool)).toEqual(["search_threads"]);
-  expect(lines).toEqual(["Google approval: gmail.search get_thread — answered Allow once."]);
+  // The hit's read asks as a thread read the search owns (#6039), and the search answers it, off the terminal.
+  expect(
+    seen.map((request) => request.tool),
+    "STANDALONE_SEARCH_HIT_READ_NOT_ASKED",
+  ).toEqual(["search_threads"]);
+  expect(lines, "STANDALONE_SEARCH_HIT_READ_ANSWERED_LINE").toEqual([
+    "Google approval: gmail.search get_thread — answered Allow once.",
+  ]);
   expect(
     h.fake.requests
       .filter((request) => request.params.inputResponses)
@@ -465,9 +472,12 @@ test("standalone reads a thread's first page, refuses a cursor it cannot keep, a
   });
   expect(h.fake.requests.length, "STANDALONE_THREAD_CURSOR_SENDS_NOTHING").toBe(sent);
   const last = letters[2]!;
+  // A body longer than one result's body cap (#6039 item 4): it takes a continuation to reach its end.
+  expect(last.plaintextBody.length, "STANDALONE_BODY_FIXTURE_OVER_THE_CUT").toBeGreaterThan(24_000);
   let text = "";
   let offset: number | null = 0;
-  for (let reads = 0; offset !== null; reads++) {
+  let reads = 0;
+  for (; offset !== null; reads++) {
     expect(reads, "STANDALONE_BODY_OFFSET_ENDS").toBeLessThan(5);
     const read = await service.read("gmail.message.get", {
       target: "message",
@@ -475,6 +485,11 @@ test("standalone reads a thread's first page, refuses a cursor it cannot keep, a
       body_offset: offset,
     });
     expect(read, "STANDALONE_BODY_OFFSET_READ").toMatchObject({ ok: true });
+    // Each response within the budget, as the CLI prints it (the envelope, pretty, its escapes and line end).
+    expect(
+      printedGoogleJson(read).length + 1,
+      "STANDALONE_BODY_OFFSET_READ_WITHIN_BUDGET",
+    ).toBeLessThanOrEqual(40_000);
     const untrusted = (
       read as {
         data: { message: { untrusted: { body_text: string; next_body_offset: number | null } } };
@@ -482,8 +497,12 @@ test("standalone reads a thread's first page, refuses a cursor it cannot keep, a
     ).data.message.untrusted;
     // Consecutive slices overlap (#6012 review F3): this one's text up to where the next starts.
     const next = untrusted.next_body_offset;
+    // The first slice is cut, and says where the rest starts.
+    if (reads === 0)
+      expect(next !== null && next > 0, "STANDALONE_BODY_FIRST_SLICE_CONTINUES").toBe(true);
     text += next === null ? untrusted.body_text : untrusted.body_text.slice(0, next - offset);
     offset = next;
   }
+  expect(reads, "STANDALONE_BODY_TAKES_SEVERAL_READS").toBeGreaterThanOrEqual(2);
   expect(text, "STANDALONE_BODY_OFFSET_REACHES_END").toBe(last.plaintextBody);
 });

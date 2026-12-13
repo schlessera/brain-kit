@@ -598,7 +598,7 @@ export function createGoogleReadApprovals(options: {
     };
     audit.push(entry);
     // The call the request belongs to (#6012 review F1): a thread page's message read is its thread read's, a
-    // search page's later hit read its search's. What answers that call (its session grant, its search) answers
+    // search's hit read its search's (#6039). What answers that call (its session grant, its search) answers
     // the request, and the card names the call it raises for; the card's words, its item and the answered record
     // name `request.operation`, what Google applies the answer to.
     const belongsTo = request.owner ?? request.operation;
@@ -750,7 +750,14 @@ export function createGoogleReadApprovals(options: {
       };
       let answeredBy: GoogleReadAnswered["answeredBy"] | undefined;
       if (approval.choices.includes("ALLOW_ONCE")) {
-        if (belongsTo === "gmail.search" && request.tool === "get_thread")
+        // The search rule: a search's own hit read, which asks as the thread read Google applies the answer to and
+        // names the search it belongs to (#6039), is answered by that search, which already ran. Its answered record
+        // names the thread read.
+        if (
+          request.owner === "gmail.search" &&
+          request.operation === "gmail.thread.get" &&
+          request.tool === "get_thread"
+        )
           answeredBy = { kind: "search" };
         // Only where the answer can be recorded: otherwise the read goes to the owner's card, as before #5517.
         else if (storage && c && answeredByWrite(write, request, credential)) {

@@ -909,7 +909,7 @@ test("search cancellation stops further thread reads and an unreadable hit is om
   });
 });
 
-test("a search reads only hits that do not list their whole thread, under the search's own operation", async () => {
+test("a search reads only hits that do not list their whole thread, each as a thread read the search owns", async () => {
   const listed = (id: string, labelIds?: string[]) => ({ id, ...(labelIds ? { labelIds } : {}) });
   const whole = {
     id: "abc1",
@@ -946,7 +946,7 @@ test("a search reads only hits that do not list their whole thread, under the se
     ],
     resultCountEstimate: "9",
   };
-  const asked: Pick<McpApproval, "operation" | "tool">[] = [];
+  const asked: Pick<McpApproval, "operation" | "owner" | "tool">[] = [];
   const { client, fake } = setup(
     {
       steps: {
@@ -955,8 +955,8 @@ test("a search reads only hits that do not list their whole thread, under the se
       },
     },
     {
-      approve({ operation, tool }) {
-        asked.push({ operation, tool });
+      approve({ operation, owner, tool }) {
+        asked.push({ operation, ...(owner === undefined ? {} : { owner }), tool });
         return "ALLOW_ONCE";
       },
     },
@@ -987,22 +987,27 @@ test("a search reads only hits that do not list their whole thread, under the se
     "abc8",
     "abc9",
   ]);
-  expect(asked).toEqual([
+  // #6039 item 5: a hit's read asks as the thread read Google applies an answer to, and names the search it belongs to,
+  // as a later page's hit reads do (#6012): its card's Always choices name thread reads, and the search answers it.
+  expect(asked, "GMAIL_SEARCH_HIT_READ_ASKS_AS_A_THREAD_READ_THE_SEARCH_OWNS").toEqual([
     { operation: "gmail.search", tool: "search_threads" },
-    { operation: "gmail.search", tool: "get_thread" },
+    { operation: "gmail.thread.get", owner: "gmail.search", tool: "get_thread" },
   ]);
-  // A thread read the caller asks for keeps its own operation.
+  // A thread read the caller asks for keeps its own operation, and belongs to no other call.
   const own = setup(
     { steps: { get_thread: [{ result: prompt() }] } },
     {
-      approve({ operation, tool }) {
-        asked.push({ operation, tool });
+      approve({ operation, owner, tool }) {
+        asked.push({ operation, ...(owner === undefined ? {} : { owner }), tool });
         return "ALLOW_ONCE";
       },
     },
   );
   expect((await own.client.execute("gmail.thread.get", { threadId: "abc3" })).ok).toBe(true);
-  expect(asked.at(-1)).toEqual({ operation: "gmail.thread.get", tool: "get_thread" });
+  expect(asked.at(-1), "GMAIL_OWN_THREAD_READ_HAS_NO_OWNER").toEqual({
+    operation: "gmail.thread.get",
+    tool: "get_thread",
+  });
 });
 
 test("a get cannot return another item even when its schema is valid", async () => {
