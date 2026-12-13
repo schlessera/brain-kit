@@ -1047,7 +1047,8 @@ the paths its call names: a file tool's path, `brain_update`'s, and
 it wrote, even when empty. Any other call not known to be read-only, such as a shell
 or an unknown tool, or a `brain_add` or `brain_archive` whose result names no
 path, counts as a write of every document, so the occurrences held then apply
-to every later hit of the turn. A result shows a document by the paths of its
+to every later hit of the turn; so does any call that may write from its
+start until its result says what it wrote. A result shows a document by the paths of its
 matches and passages, never by their text. A document an earlier turn wrote
 is canonical.
 

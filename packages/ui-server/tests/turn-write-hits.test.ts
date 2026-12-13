@@ -60,6 +60,7 @@ async function chat(backendId: "claude" | "pi" = "claude") {
       .map(({ source, detector }) => ({ source, detector }));
   };
   return {
+    collector,
     run,
     /** A web page the model read: one input to review. */
     fetch: () =>
@@ -237,6 +238,29 @@ test("an archived note is tracked at the destination brain_archive reports", asy
     ),
     "ARCHIVED_DESTINATION_IS_LINKED",
   ).toEqual(LINKED);
+});
+
+test("a write still in flight counts as writing every document until its result", async () => {
+  const c = await chat();
+  await c.fetch();
+  // The write has begun and not reported when a concurrent grep's result is recorded.
+  c.collector.admitting?.("write_late", "Write");
+  await c.collector.begin("write_late", "Write", {
+    file_path: `${brain}/notes/sirens.md`,
+    content: "Calypso.\n",
+  });
+  expect(
+    await c.run("mcp__brain__brain_search", grep, grepResult(["projects/active/raft/plan.md"])),
+    "IN_FLIGHT_WRITE_LINKS_A_CONCURRENT_HIT",
+  ).toEqual(LINKED);
+  await c.collector.result("write_late", "Write", "", true);
+  expect(
+    await c.run("mcp__brain__brain_search", grep, grepResult(["projects/active/raft/plan.md"])),
+    "A_REPORTED_WRITE_NARROWS_TO_ITS_PATH",
+  ).toEqual([]);
+  expect(await c.run("mcp__brain__brain_search", grep, grepResult(["notes/sirens.md"]))).toEqual(
+    LINKED,
+  );
 });
 
 test("the host's application result names what it wrote, and only that is linked", async () => {

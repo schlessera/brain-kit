@@ -133,14 +133,15 @@ export function createSafetyCollector(
   const turnWrites = createTurnWrites(brainAliases);
   /** Stands in for the held inputs of a write whose scope could not be read. */
   const UNREAD_SCOPE = "\u0000unread";
-  const observeTurnWrite = (tool: string, input: unknown, output: string) =>
-    turnWrites.observe(tool, input, output, () => {
-      try {
-        return scopeOccurrenceIds(db, options.turnId, options.sessionId());
-      } catch {
-        return [UNREAD_SCOPE];
-      }
-    });
+  const heldNow = () => {
+    try {
+      return scopeOccurrenceIds(db, options.turnId, options.sessionId());
+    } catch {
+      return [UNREAD_SCOPE];
+    }
+  };
+  const observeTurnWrite = (id: string, tool: string, input: unknown, output: string) =>
+    turnWrites.observe(id, tool, input, output, heldNow);
   /** One input per source of the still-unresolved inputs held when the shown documents were written. */
   const turnWriteSignals = (output: string): IngestionSignal[] => {
     const held = turnWrites.heldFor(output);
@@ -602,6 +603,8 @@ export function createSafetyCollector(
       const current = operations.get(toolUseId);
       if (current) current.generation = Symbol();
       const finishBegin = trackPending(toolUseId, "begin");
+      // A call that may write counts as writing anything until its result (#6026).
+      turnWrites.begin(toolUseId, tool, heldNow);
       return serial(toolUseId, async () => {
         assertLive();
         // Refused: the runtime never runs it, and refusing again is no failure.
@@ -943,7 +946,7 @@ export function createSafetyCollector(
                 }
                 if (last && stored.discharged === true) op.owed = false;
               }
-              observeTurnWrite(tool, op.inputs.at(-1), output);
+              observeTurnWrite(toolUseId, tool, op.inputs.at(-1), output);
               op.done = true;
               op.outputHash = outputHash;
               if (conflicting) throw new Error("Conflicting safety result delivery");
