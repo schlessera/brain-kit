@@ -42,3 +42,16 @@ export { SHOW_BLOCK_DESCRIPTION, SHOW_BLOCK_INPUT_SCHEMA };
 
 /** The exact MCP-prefixed tool name Claude sees in the stream. */
 export const SHOW_BLOCK_TOOL_NAME = BRIDGE_TOOL_POSTURE.visibleName(SHARED_TOOL_NAME, "claude");
+
+/**
+ * The runtime variable that makes a drawn block count as the turn's visible
+ * output (#6030). The Claude runtime asks the model to continue ("Your
+ * previous response had no visible output") when a turn's closing response
+ * has no text, unless the turn's last successful tool result answers an MCP
+ * tool this variable names. A turn that wrote its answer, then ended on
+ * `show_block`, was otherwise asked again and wrote the answer twice. A
+ * refused call still counts as no output. The variable reaches no request.
+ */
+export const SHOW_BLOCK_RUNTIME_ENV = Object.freeze({
+  CLAUDE_CODE_TERMINAL_MCP_TOOLS: SHOW_BLOCK_TOOL_NAME,
+});
