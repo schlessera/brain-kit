@@ -53,6 +53,9 @@ import {
 } from "./helpers/google-write-fixture.js";
 import { prompt, type Step } from "../../common/tests/support/google-mcp.js";
 import { seedServingDb } from "./helpers/serving-seed.js";
+import * as writeWorker from "../src/db/write-worker.js";
+import { occurrence } from "../src/governance/occurrence.js";
+import * as probe from "./fixtures/pending-safety-writer.js";
 
 const SESSION = "sess-ithaca-google-write";
 /**
@@ -187,6 +190,8 @@ interface Options {
   onMcp?: (app: App, name: string) => void;
   /** No training confirmation for the backend's provider and the account (#5127, #5756): the first Google call warns. */
   untrained?: boolean;
+  /** Runs as each card is about to be answered, before its answer is sent (#6027). */
+  beforeAnswer?: (app: App, frame: Record<string, unknown>) => void | Promise<void>;
 }
 async function hosted(backendId: "pi" | "claude", options: Options = {}) {
   await mkdir(resolve("tmp"), { recursive: true });
@@ -417,6 +422,7 @@ async function hosted(backendId: "pi" | "claude", options: Options = {}) {
       if (frame.type !== "tool_approval_request" || answered.has(frame.toolUseId)) continue;
       answered.add(frame.toolUseId);
       cards.push(frame);
+      await options.beforeAnswer?.(app, frame);
       const ending = options.answer ?? "allow";
       if (ending === "voice-grant") {
         send({
@@ -448,6 +454,10 @@ async function hosted(backendId: "pi" | "claude", options: Options = {}) {
           type: ending === "decline" ? "tool_denial" : "tool_approval",
           ...(ending === "always" ? { always: true } : {}),
           ...(ending === "decline" ? { message: "Keep it in the inbox" } : {}),
+          // A Google read card (#4207) is answered by its choice: Allow once.
+          ...(ending === "allow" && (frame.input as { request?: unknown }).request === "read"
+            ? { updatedInput: { choice: "ALLOW_ONCE" } }
+            : {}),
           ...(ending === "edit"
             ? {
                 updatedInput: {
@@ -1463,4 +1473,573 @@ describe("the real app names allowance voids in its brain log (#5604 item 72)", 
       ],
     ]);
   });
+});
+
+// #6027: a transient hold met after the owner answered a Gmail write card. Each hold begins as the card's allowing
+// answer settles, before the engine's next check, and clears HOLD_MS later. A journal observation or a scope pause is
+// waited out and the approved write goes once it clears; a sibling's evidence write moves the safety the card was
+// approved under, so it needs a fresh card; lost authority says so. Only a turn that really ended says it ended.
+describe("a hold met after a Gmail write card's answer (#6027)", () => {
+  /** How long the test keeps a hold before clearing it; not a product timing. */
+  const HOLD_MS = 300;
+  type Writer = ReturnType<typeof writeWorker.openSqliteWriter>;
+  type Arm = "journal" | "scope" | "evidence" | "revoked" | "ended";
+  /** The app's writers as it opens them: a sibling's evidence write is held pending on its main one. */
+  const captureWriters = () => {
+    const writers: Writer[] = [];
+    const open = writeWorker.openSqliteWriter;
+    const spy = spyOn(writeWorker, "openSqliteWriter").mockImplementation((...args) => {
+      const writer = open(...args);
+      writers.push(writer);
+      return writer;
+    });
+    cleanups.push(() => spy.mockRestore());
+    return writers;
+  };
+  /** Begins `arm` as a Google card's allowing answer settles, before the engine resumes; a hold clears HOLD_MS later. */
+  function atAnswer(arm: Arm, writers: Writer[] = []) {
+    const state = { started: 0, cleared: 0, reasons: [] as string[] };
+    let active = false,
+      release!: () => void;
+    const clearedHold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let channel: ReturnType<Writer["channel"]> | undefined;
+    const spies: Array<{ mockRestore(): void }> = [];
+    cleanups.push(() => {
+      for (const spy of spies.splice(0)) spy.mockRestore();
+    });
+    const clear = (after?: () => void) =>
+      setTimeout(() => {
+        active = false;
+        state.cleared = performance.now();
+        after?.();
+        release();
+      }, HOLD_MS);
+    const prepare = (app: App) => {
+      const host = app.wsHost;
+      if (arm === "scope") {
+        const scope = host.scope!,
+          paused = scope.isPaused.bind(scope);
+        spies.push(spyOn(scope, "isPaused").mockImplementation((id) => active || paused(id)));
+      }
+      if (arm === "journal") {
+        const journal = host.journal!,
+          isHeld = journal.isHeld.bind(journal),
+          idle = journal.idle.bind(journal);
+        spies.push(spyOn(journal, "isHeld").mockImplementation(() => active || isHeld()));
+        spies.push(
+          spyOn(journal, "idle").mockImplementation(() =>
+            active ? clearedHold.then(() => idle()) : idle(),
+          ),
+        );
+      }
+      if (arm === "revoked") {
+        const authorized = host.isPrincipalAuthorized.bind(host);
+        spies.push(
+          spyOn(host, "isPrincipalAuthorized").mockImplementation(
+            (id) => !active && authorized(id),
+          ),
+        );
+      }
+      if (arm === "evidence") channel = writers[0]!.channel(probe, undefined);
+      const start = (turnId: string) => {
+        state.started = performance.now();
+        if (arm === "ended") return void app.cancelActiveTurns();
+        active = true;
+        if (arm === "revoked") return;
+        if (arm !== "evidence") return void clear();
+        // A sibling connection's evidence write in this turn's scope, reserved now and held on the app's writer.
+        const writes = host.activity!.governanceWrites!,
+          db = host.activity!.governanceDb!;
+        const own = db.query("SELECT id FROM safety_collections WHERE turn_id=?").get(turnId) as {
+          id: string;
+        };
+        const entered = new Int32Array(new SharedArrayBuffer(4)),
+          unblock = new Int32Array(new SharedArrayBuffer(4));
+        const held = channel!.call("hold", entered, unblock, watchdogMs(15_000));
+        const evidence = writes.firstTaint({
+          kind: "taint",
+          turnId,
+          sessionId: SESSION,
+          actor: "interactive",
+          model: null,
+          profile: "governed",
+          payload: {
+            source: "egress_connection",
+            tool: null,
+            detail: null,
+            occurrence: occurrence(own.id, "proxy_input", "ithaca-connection", "open"),
+          },
+        });
+        state.reasons = writes.safety(turnId, SESSION).reasons;
+        cleanups.push(() => Promise.all([held, evidence]).then(() => {}));
+        clear(() => {
+          Atomics.store(unblock, 0, 1);
+          Atomics.notify(unblock, 0);
+        });
+      };
+      const settle = host.coordinator.settleApproval.bind(host.coordinator);
+      spies.push(
+        spyOn(host.coordinator, "settleApproval").mockImplementation(
+          (toolUseId, claimed, decision, response) => {
+            const settled = settle(toolUseId, claimed, decision, response);
+            if (settled && decision.behavior === "allow" && toolUseId.startsWith("google-"))
+              if (!state.started) start(claimed.turnId);
+            return settled;
+          },
+        ),
+      );
+    };
+    return {
+      state,
+      prepare,
+      /** The evidence arm's probe channel is ready before the turn begins. */
+      ready: async () => {
+        await channel?.ready;
+      },
+    };
+  }
+  const archive = async (arm: Arm, writers?: Writer[]) => {
+    const at = atAnswer(arm, writers);
+    let writtenAt = 0;
+    const f = await hosted("pi", {
+      concrete: true,
+      mcp: archiveMail(),
+      prepare: at.prepare,
+      onMcp: (_app, name) => {
+        if (name === "update_message_labels") writtenAt = performance.now();
+      },
+      script: async (bridge) => {
+        await at.ready();
+        return bridge.google!(ARCHIVE_HALL);
+      },
+    });
+    expect(at.state.started, `${arm.toUpperCase()}_BEGAN_AT_THE_ANSWER`).toBeGreaterThan(0);
+    expect(f.cards, `${arm.toUpperCase()}_ONE_CARD`).toHaveLength(1);
+    return { f, at, writtenAt };
+  };
+
+  for (const arm of ["journal", "scope"] as const)
+    test(`a ${arm === "journal" ? "journal observation" : "scope pause"} met after the answer is waited out, and the approved archive goes once it clears`, async () => {
+      const { f, at, writtenAt } = await archive(arm);
+      expect(f.result, `HELD_${arm.toUpperCase()}_ANSWER_DISPATCHES`).toMatchObject({
+        ok: true,
+        admission: "card",
+        result: ARCHIVED,
+      });
+      expect(writesOf(f), `HELD_${arm.toUpperCase()}_WRITE_ONCE`).toHaveLength(1);
+      expect(writtenAt, `HELD_${arm.toUpperCase()}_NOTHING_SENT_WHILE_HELD`).toBeGreaterThanOrEqual(
+        at.state.cleared,
+      );
+    }, 60_000);
+
+  test("a sibling's evidence write pending at the answer is waited out, and the safety it moved needs a fresh card, never the turn's end", async () => {
+    const { f, at } = await archive("evidence", captureWriters());
+    expect(at.state.reasons, "EVIDENCE_PENDING_AT_THE_ANSWER").toContain("recording_pending");
+    expect(f.result, "EVIDENCE_HELD_ANSWER_NEEDS_A_FRESH_CARD").toMatchObject({
+      ok: false,
+      error: { code: "policy_denied", reason: "safety_changed" },
+    });
+    expect(JSON.stringify(f.result), "EVIDENCE_NEVER_TURN_ENDED").not.toContain("turn ended");
+    expect(writesOf(f), "EVIDENCE_NOTHING_SENT").toHaveLength(0);
+  }, 60_000);
+
+  test("authority lost after the answer refuses authority_lost, and says not to call again, never that the turn ended", async () => {
+    const { f } = await archive("revoked");
+    expect(f.result, "REVOKED_AFTER_ANSWER_AUTHORITY_LOST").toMatchObject({
+      ok: false,
+      error: {
+        code: "policy_denied",
+        reason: "authority_lost",
+        message:
+          "Your sign-in or authority changed before this change ran; nothing was changed. Do not call again until the owner signs in again.",
+      },
+    });
+    expect(writesOf(f), "REVOKED_NOTHING_SENT").toHaveLength(0);
+  }, 60_000);
+
+  test("a turn that really ended after the answer still refuses cancelled, saying the turn ended", async () => {
+    const { f } = await archive("ended");
+    expect(f.result, "ENDED_AFTER_ANSWER_CANCELLED").toMatchObject({
+      ok: false,
+      error: {
+        code: "policy_denied",
+        reason: "cancelled",
+        message:
+          "The turn ended before dispatch; nothing was changed. Call again in a current turn.",
+      },
+    });
+    expect(writesOf(f), "ENDED_NOTHING_SENT").toHaveLength(0);
+  }, 60_000);
+
+  test("a hold that begins among the re-preparation's reads stops that preparation, is waited out, and the re-preparation runs again", async () => {
+    let active = false,
+      cleared = 0,
+      writtenAt = 0,
+      messageReads = 0,
+      release!: () => void;
+    const clearedHold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const names: string[] = [];
+    const f = await hosted("pi", {
+      concrete: true,
+      mcp: archiveMail(),
+      prepare: (app) => {
+        const journal = app.wsHost.journal!,
+          isHeld = journal.isHeld.bind(journal),
+          idle = journal.idle.bind(journal);
+        const spies = [
+          spyOn(journal, "isHeld").mockImplementation(() => active || isHeld()),
+          spyOn(journal, "idle").mockImplementation(() =>
+            active ? clearedHold.then(() => idle()) : idle(),
+          ),
+        ];
+        cleanups.push(() => {
+          for (const spy of spies) spy.mockRestore();
+        });
+      },
+      // Two messages, so two reads in each preparation: the re-preparation's first read reaches Google, and a journal
+      // observation begins before its second read's check (`admitGoogleWriteRead`), as the live session's log shows.
+      onMcp: (_app, name) => {
+        names.push(name);
+        if (name === "update_message_labels") writtenAt = performance.now();
+        if (name === "get_message" && ++messageReads === 3) {
+          active = true;
+          setTimeout(() => {
+            active = false;
+            cleared = performance.now();
+            release();
+          }, HOLD_MS);
+        }
+      },
+      script: (bridge) =>
+        bridge.google!({
+          tool: "brain_google_gmail_modify",
+          input: { message_ids: [HALL, SWINE], remove_label_ids: ["INBOX"] },
+        }),
+    });
+    // The live session's log line: the re-preparation's read check stopped it as the turn's end.
+    expect(
+      f.observability.logs
+        .records()
+        .filter((record) => record.body.includes("Google write failed"))
+        .map((record) => record.body),
+      "REPREPARATION_HOLD_NO_PREPARATION_FAILURE",
+    ).toEqual([]);
+    expect(f.result, "REPREPARATION_HOLD_WAITED_OUT").toMatchObject({
+      ok: true,
+      admission: "card",
+      result: { message_ids: [HALL, SWINE], remove_label_ids: ["INBOX"] },
+    });
+    // Two reads first, one before the hold stopped the re-preparation, then the whole re-preparation again.
+    expect(messageReads, "REPREPARATION_RUNS_AGAIN").toBe(5);
+    expect(
+      names.filter((name) => name === "update_message_labels").length,
+      "REPREPARATION_WRITES",
+    ).toBeGreaterThan(0);
+    expect(writtenAt, "REPREPARATION_NOTHING_SENT_WHILE_HELD").toBeGreaterThanOrEqual(cleared);
+  }, 60_000);
+
+  test("the card's answer itself leaves no scope pause, journal hold or pending evidence at the engine's next checks", async () => {
+    const seen = { paused: [] as boolean[], held: [] as boolean[], recorded: [] as boolean[] };
+    let answered = false,
+      sent = false;
+    const f = await hosted("pi", {
+      concrete: true,
+      reversible: "allow",
+      mcp: archiveMail(),
+      // A tainted turn, as in the live session: a content read first, so the archive asks.
+      script: async (bridge) => {
+        await bridge.google!({
+          tool: "brain_google_gmail_read",
+          input: { target: "message", id: HALL_REPLY, view: "content" },
+        });
+        return bridge.google!(ARCHIVE_HALL);
+      },
+      onMcp: (_app, name) => {
+        if (name === "update_message_labels") sent = true;
+      },
+      prepare: (app) => {
+        const host = app.wsHost,
+          scope = host.scope!,
+          journal = host.journal!,
+          writes = host.activity!.governanceWrites!;
+        const paused = scope.isPaused.bind(scope),
+          isHeld = journal.isHeld.bind(journal),
+          available = writes.recordingAvailable.bind(writes),
+          settle = host.coordinator.settleApproval.bind(host.coordinator);
+        const watching = () => answered && !sent;
+        const spies = [
+          spyOn(scope, "isPaused").mockImplementation((id) => {
+            const value = paused(id);
+            if (watching()) seen.paused.push(value);
+            return value;
+          }),
+          spyOn(journal, "isHeld").mockImplementation(() => {
+            const value = isHeld();
+            if (watching()) seen.held.push(value);
+            return value;
+          }),
+          spyOn(writes, "recordingAvailable").mockImplementation((...args) => {
+            const value = available(...args);
+            if (watching()) seen.recorded.push(value);
+            return value;
+          }),
+          spyOn(host.coordinator, "settleApproval").mockImplementation((...args) => {
+            const settled = settle(...args);
+            if (settled && args[0].startsWith("google-")) answered = true;
+            return settled;
+          }),
+        ];
+        cleanups.push(() => {
+          for (const spy of spies) spy.mockRestore();
+        });
+      },
+    });
+    expect(f.cards[0], "ANSWER_TAINTED_CARD").toMatchObject({ input: { tainted: true } });
+    expect(f.result, "ANSWER_DISPATCHES").toMatchObject({ ok: true, admission: "card" });
+    expect(seen.paused.length, "ANSWER_CHECKS_RAN").toBeGreaterThan(0);
+    expect(seen.paused.includes(true), "ANSWER_LEAVES_NO_SCOPE_PAUSE").toBe(false);
+    expect(seen.held.includes(true), "ANSWER_LEAVES_NO_JOURNAL_HOLD").toBe(false);
+    expect(seen.recorded.includes(false), "ANSWER_LEAVES_NO_PENDING_EVIDENCE").toBe(false);
+  }, 60_000);
+
+  test("a sibling refused for size leaves the other call's card answerable; its end holds the journal, and that is waited out", async () => {
+    let app!: App,
+      sibling: GoogleToolResult | undefined,
+      heldBySiblingEnd: boolean | undefined,
+      siblingEnded!: () => void;
+    const ended = new Promise<void>((resolve) => {
+      siblingEnded = resolve;
+    });
+    const f = await hosted("pi", {
+      concrete: true,
+      mcp: archiveMail(),
+      googlePolicy: "  limits: { items_per_call: 1 }\n",
+      prepare: (a) => {
+        app = a;
+      },
+      // As in the live session's first turn: the card is answered once its sibling has been refused and has ended.
+      beforeAnswer: () => ended,
+      script: async (bridge) => {
+        const archived = bridge.google!(ARCHIVE_HALL);
+        sibling = await bridge.google!({
+          tool: "brain_google_gmail_modify",
+          input: { message_ids: [HALL, SWINE], remove_label_ids: ["INBOX"] },
+        });
+        // The backend reports the refused sibling's end. A Google tool is not proven read-only (`toolObservation`),
+        // so its end starts a journal observation, which holds every turn's host effects while it runs.
+        bridge.emit({
+          type: "tool_use_start",
+          toolUseId: "toolu_sibling",
+          toolName: "brain_google_gmail_modify",
+        });
+        bridge.emit({
+          type: "tool_result",
+          toolUseId: "toolu_sibling",
+          output: JSON.stringify(sibling),
+          isError: true,
+        });
+        heldBySiblingEnd = app.wsHost.journal!.isHeld();
+        siblingEnded();
+        return archived;
+      },
+    });
+    expect(sibling, "SIBLING_REFUSED_FOR_SIZE").toMatchObject({
+      ok: false,
+      error: { code: "policy_denied", reason: "items_per_call" },
+    });
+    expect(heldBySiblingEnd, "SIBLING_END_HOLDS_THE_JOURNAL").toBe(true);
+    expect(f.cards, "SIBLING_ONE_CARD").toHaveLength(1);
+    expect(f.result, "SIBLING_REFUSAL_LEAVES_THE_CARD_ANSWERABLE").toMatchObject({
+      ok: true,
+      admission: "card",
+      result: ARCHIVED,
+    });
+    expect(writesOf(f), "SIBLING_ARCHIVE_ONCE").toHaveLength(1);
+  }, 60_000);
+});
+
+// #6027 review F1: a write's preparation reads `get_message`, and Google asks to approve that read (`input_required`).
+// A hold that begins once the read's request reached Google, before the approval's first check, stops the read there:
+// the approval declines it and stops the preparation as held, so the engine waits the hold out with the account lock
+// released and prepares again. A turn that really ended, or whose principal lost authority, refuses as it does at the
+// engine's own checks: neither is waited out.
+describe("a hold met at a Gmail write preparation's read approval (#6027)", () => {
+  /** How long the test keeps a hold before clearing it; not a product timing. */
+  const HOLD_MS = 300;
+  type Arm = "journal" | "ended" | "revoked";
+  const hallMessage = (
+    ithacaMail()[`get_thread ${HALL}`]!.data as { messages: Record<string, unknown>[] }
+  ).messages[0]!;
+  /**
+   * Archives the hall message with Google asking approval of every `get_message`: the first preparation's on the
+   * owner's read card, the re-preparation's answered by the write itself. `arm` begins as the `at`-th `get_message`
+   * reaches Google, after its request passed the write's own read checks: 1, the first preparation's, before any card;
+   * 3, the re-preparation's, after the write card's answer. A journal observation clears HOLD_MS later.
+   */
+  async function preparationRead(arm: Arm, at: 1 | 3) {
+    const state = { started: 0, cleared: 0, writtenAt: 0, reads: 0, cardsWhileHeld: 0 };
+    let active = false,
+      release!: () => void;
+    const clearedHold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    // Google asks (`input_required`) on each read's first request and answers the one that carries the approval; a read
+    // whose approval was declined sends no second request.
+    const asked: Step = { result: prompt() },
+      answered: Step = { data: hallMessage };
+    const f = await hosted("pi", {
+      concrete: true,
+      mcp: archiveMail({
+        [`get_message ${HALL}`]:
+          at === 1
+            ? [asked, asked, answered, asked, answered]
+            : [asked, answered, asked, asked, answered],
+      }),
+      prepare: (app) => {
+        const host = app.wsHost,
+          spies: Array<{ mockRestore(): void }> = [];
+        if (arm === "journal") {
+          const journal = host.journal!,
+            isHeld = journal.isHeld.bind(journal),
+            idle = journal.idle.bind(journal);
+          spies.push(spyOn(journal, "isHeld").mockImplementation(() => active || isHeld()));
+          spies.push(
+            spyOn(journal, "idle").mockImplementation(() =>
+              active ? clearedHold.then(() => idle()) : idle(),
+            ),
+          );
+        }
+        if (arm === "revoked") {
+          const authorized = host.isPrincipalAuthorized.bind(host);
+          spies.push(
+            spyOn(host, "isPrincipalAuthorized").mockImplementation(
+              (id) => !active && authorized(id),
+            ),
+          );
+        }
+        cleanups.push(() => {
+          for (const spy of spies) spy.mockRestore();
+        });
+      },
+      beforeAnswer: () => {
+        if (active) state.cardsWhileHeld++;
+      },
+      onMcp: (app, name) => {
+        if (name === "update_message_labels") state.writtenAt = performance.now();
+        if (name !== "get_message" || ++state.reads !== at) return;
+        state.started = performance.now();
+        if (arm === "ended") return void app.cancelActiveTurns();
+        active = true;
+        if (arm === "journal")
+          setTimeout(() => {
+            active = false;
+            state.cleared = performance.now();
+            release();
+          }, HOLD_MS);
+      },
+      script: (bridge) => bridge.google!(ARCHIVE_HALL),
+    });
+    expect(state.started, `${arm.toUpperCase()}_${at}_BEGAN_AT_THE_READ`).toBeGreaterThan(0);
+    // Which of the hall message's requests carried an approval's answer.
+    const answers = f.fake
+      .callsOf("get_message")
+      .map((request) => request.params.inputResponses !== undefined);
+    return { f, state, answers };
+  }
+
+  test("an approved archive whose re-preparation read Google asks to approve meets a journal observation there, waits it out, and goes once it clears", async () => {
+    const { f, state, answers } = await preparationRead("journal", 3);
+    expect(f.result, "HELD_READ_APPROVAL_AFTER_CARD_DISPATCHES").toMatchObject({
+      ok: true,
+      admission: "card",
+      result: ARCHIVED,
+    });
+    // The first preparation's read, asked and answered on the owner's card; the re-preparation's, asked while held and
+    // declined, so never answered; then the re-preparation again, its read asked and answered by the write.
+    expect(answers, "HELD_READ_APPROVAL_AFTER_CARD_READS").toEqual([
+      false,
+      true,
+      false,
+      false,
+      true,
+    ]);
+    expect(
+      f.cards.map((card) => (card.input as { request?: string }).request ?? "write"),
+      "HELD_READ_APPROVAL_AFTER_CARD_CARDS",
+    ).toEqual(["read", "write"]);
+    expect(writesOf(f), "HELD_READ_APPROVAL_AFTER_CARD_WRITE_ONCE").toHaveLength(1);
+    expect(
+      state.writtenAt,
+      "HELD_READ_APPROVAL_AFTER_CARD_NOTHING_SENT_WHILE_HELD",
+    ).toBeGreaterThanOrEqual(state.cleared);
+    expect(
+      f.observability.logs
+        .records()
+        .filter((record) => record.body.includes("Google write failed"))
+        .map((record) => record.body),
+      "HELD_READ_APPROVAL_AFTER_CARD_NO_PREPARATION_FAILURE",
+    ).toEqual([]);
+  }, 60_000);
+
+  test("an archive whose first preparation read Google asks to approve meets a journal observation there, before any card, waits it out, and goes once it clears", async () => {
+    const { f, state, answers } = await preparationRead("journal", 1);
+    expect(f.result, "HELD_READ_APPROVAL_BEFORE_CARD_DISPATCHES").toMatchObject({
+      ok: true,
+      admission: "card",
+      result: ARCHIVED,
+    });
+    // The first preparation's read, asked while held and declined with no card; the preparation again, its read asked
+    // and answered on the owner's card; then the re-preparation's, answered by the write.
+    expect(answers, "HELD_READ_APPROVAL_BEFORE_CARD_READS").toEqual([
+      false,
+      false,
+      true,
+      false,
+      true,
+    ]);
+    expect(
+      f.cards.map((card) => (card.input as { request?: string }).request ?? "write"),
+      "HELD_READ_APPROVAL_BEFORE_CARD_CARDS",
+    ).toEqual(["read", "write"]);
+    expect(state.cardsWhileHeld, "HELD_READ_APPROVAL_BEFORE_CARD_NO_CARD_WHILE_HELD").toBe(0);
+    expect(writesOf(f), "HELD_READ_APPROVAL_BEFORE_CARD_WRITE_ONCE").toHaveLength(1);
+    expect(
+      state.writtenAt,
+      "HELD_READ_APPROVAL_BEFORE_CARD_NOTHING_SENT_WHILE_HELD",
+    ).toBeGreaterThanOrEqual(state.cleared);
+  }, 60_000);
+
+  test("a turn that really ended at the re-preparation's read approval still refuses cancelled, saying the turn ended", async () => {
+    const { f, answers } = await preparationRead("ended", 3);
+    expect(f.result, "ENDED_AT_READ_APPROVAL_CANCELLED").toMatchObject({
+      ok: false,
+      error: {
+        code: "policy_denied",
+        reason: "cancelled",
+        message:
+          "The turn ended before dispatch; nothing was changed. Call again in a current turn.",
+      },
+    });
+    expect(answers.slice(2), "ENDED_AT_READ_APPROVAL_NOT_ANSWERED").toEqual([false]);
+    expect(writesOf(f), "ENDED_AT_READ_APPROVAL_NOTHING_SENT").toHaveLength(0);
+  }, 60_000);
+
+  test("authority lost at the re-preparation's read approval refuses authority_lost, never waited out and never that the turn ended", async () => {
+    const { f, answers } = await preparationRead("revoked", 3);
+    expect(f.result, "REVOKED_AT_READ_APPROVAL_AUTHORITY_LOST").toMatchObject({
+      ok: false,
+      error: {
+        code: "policy_denied",
+        reason: "authority_lost",
+        message:
+          "Your sign-in or authority changed before this change ran; nothing was changed. Do not call again until the owner signs in again.",
+      },
+    });
+    expect(answers.slice(2), "REVOKED_AT_READ_APPROVAL_NOT_ANSWERED").toEqual([false]);
+    expect(writesOf(f), "REVOKED_AT_READ_APPROVAL_NOTHING_SENT").toHaveLength(0);
+  }, 60_000);
 });
