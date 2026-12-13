@@ -116,6 +116,11 @@ describe("names and inputs", () => {
       expect(contract.description.length, `GOOGLE_DESCRIPTION_SHORT ${contract.name}`).toBeLessThan(
         400,
       );
+      // A write names the one refusal it may retry before it meets one (#6027); a read never meets it.
+      expect(
+        contract.description.includes("only brain_busy may be called again, once."),
+        `GOOGLE_DESCRIPTION_RETRY ${contract.name}`,
+      ).toBe((c.GMAIL_WRITE_TOOL_NAMES as readonly string[]).includes(contract.name));
     }
   });
 

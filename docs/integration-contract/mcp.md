@@ -3249,6 +3249,34 @@ inverse recorded before the fence stays as it was, for the purge.
   whose request was cancelled, with every one after it, unchanged, and says
   no further changes were made. A cancellation once a request may have left
   stays `outcome_unknown/cancelled`.
+- **A hold is not the turn's end** (#6027). A journal observation, a scope
+  pause or a sibling's evidence write still pending stops a turn's host
+  effects for a while without ending the turn. From a write's first check
+  until its decision commits, the engine waits such a hold out as other host
+  effects do (`retryHeld`, `packages/ui-server/src/brain/authority-hold.ts`):
+  one bound from the first hold it meets (`AUTHORITY_HOLD_WAIT_MS`), rechecked,
+  and never under the account's write lock, which it takes again before it
+  runs everything since that lock again, its preparation's reads included.
+  The card's own safety still decides: a change to it while waiting refuses
+  `policy_denied/safety_changed`, so a sibling's evidence write that commits
+  meanwhile needs a fresh card. Only a turn that really ended answers
+  `policy_denied/cancelled`. A turn whose principal lost its sign-in or
+  authority answers `policy_denied/authority_lost`, saying not to call again
+  until the owner signs in again (`authorityLost`,
+  `packages/ui-server/src/google/write-engine.ts`). A hold that outlasts the
+  bound, or that is met where the call cannot wait (a request's synchronous
+  last check, or once the decision committed), answers
+  `unavailable/brain_busy`, saying the call may be made again once
+  (`brainBusy`, `packages/ui-server/src/google/write-engine.ts`); a modify or
+  trash it stops after a changed message lists that message and says no
+  further changes were made. The four write tools' descriptions say that only
+  `brain_busy` may be called again, once. The same holds where Google asks to
+  approve one of the preparation's reads: a read the approval declines because
+  the turn is not current stops its preparation for the engine's reading of
+  why (`liveness`, `packages/ui-server/src/google/read-approvals.ts`), so a
+  hold is waited out and the read asked again, and an ended turn or lost
+  authority answers `policy_denied/cancelled` or `policy_denied/authority_lost`,
+  never the read's denial.
 - **One request per admitted write** (#4657). Each write request the engine
   admits leaves once (a modify or trash makes one per message); when Google
   asks to confirm it, one answer follows. The transport never sends a write

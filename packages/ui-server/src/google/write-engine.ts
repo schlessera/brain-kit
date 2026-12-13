@@ -42,6 +42,7 @@ import {
   type McpWriteConfirmation,
 } from "@schlessera/brain-common/internal/google-mcp";
 import { GooglePreparationError } from "@schlessera/brain-common/internal/google-operations";
+import { waitForAuthority, type AuthorityHold } from "../brain/authority-hold.js";
 import type {
   createGoogleAllowances,
   GoogleAllowanceContext,
@@ -96,6 +97,8 @@ export function googleWriteOutcomeUnknown(operation: string, reason: string): Go
 }
 
 type State = ReturnType<typeof createGoogleStateWrites>;
+/** Why a turn cannot apply a Google change now (`GoogleWriteTurn.standing`, #6027). */
+export type GoogleWriteStanding = "current" | "ended" | "revoked" | "held" | "unrecorded";
 type Operation = GoogleMailApproval["operation"];
 type WriteCall = Extract<GoogleToolCall, { tool: GoogleWriteSuccess["tool"] }>;
 export interface GoogleWriteTurn {
@@ -105,6 +108,16 @@ export interface GoogleWriteTurn {
   requestPermission(request: PermissionRequest): Promise<PermissionDecision>;
   toolName(name: string): string;
   isCurrent(): boolean;
+  /**
+   * Why the turn is not current, read only once `isCurrent` is false (#6027): `ended` (its signal aborted, it was
+   * cancelled or its slot moved on), `revoked` (its principal, authorization or identity is no longer current),
+   * `held` (a transient hold stops it: a journal observation, a scope pause or a sibling's pending evidence write,
+   * `hold`), `unrecorded` (its input recording is unavailable) or `current` again. Without it, any reason reads as
+   * the turn's end.
+   */
+  standing?(): GoogleWriteStanding;
+  /** The turn's transient holds (`hold`, `BridgeContext`): what a call waits out, bounded, instead of refusing (#6027). */
+  hold?: AuthorityHold;
   safety(): AdmissionSafetySnapshot;
   /** Synchronous exposure read at the final dispatch boundary. */
   routingNow(): GoogleDecisionFacts["routing"];
@@ -275,6 +288,50 @@ const cancelledAfterChanges = error(
   "cancelled",
   "The turn ended before dispatch; no further changes were made. Call again in a current turn.",
 );
+/**
+ * The turn's principal lost its authority (#6027): its sign-in, authorization or identity is no longer current. The
+ * host's own refusal of a turn it may not act for, like `not_owner`; the turn itself may still be running.
+ */
+const authorityLost = error(
+  "authority_lost",
+  "Your sign-in or authority changed before this change ran; nothing was changed. Do not call again until the owner signs in again.",
+);
+const authorityLostAfterChanges = error(
+  "authority_lost",
+  "Your sign-in or authority changed before this change finished; no further changes were made. Do not call again until the owner signs in again.",
+);
+/**
+ * A transient hold (a journal observation, a scope pause or a sibling's pending evidence write) that outlasted the
+ * call's bounded wait, or that stopped it where it cannot wait, at a request's last check (#6027): the host's own state
+ * was busy, as `recording_unavailable` and `state_unavailable` are, and the call may simply be made again.
+ */
+const brainBusy = error(
+  "brain_busy",
+  "The brain was busy recording changes, so this change did not run; nothing was changed. You may call again once.",
+  "unavailable",
+);
+const brainBusyAfterChanges = error(
+  "brain_busy",
+  "The brain was busy recording changes, so this change stopped; no further changes were made. You may call again once for the rest.",
+  "unavailable",
+);
+/**
+ * Internal only: a transient hold stops the turn and its authority stands (#6027). The engine waits it out, bounded,
+ * wherever it can and answers `brain_busy` wherever it cannot; it never reaches a caller.
+ */
+const authorityHeld = error(
+  "authority_held",
+  "This turn's changes are held by a journal observation, a scope pause or a pending evidence write.",
+);
+/** What a failure of a modify or trash that changed some messages answers with (#5563, #6027). */
+const afterChanges = (failure: GoogleError, changed: number): GoogleError =>
+  changed === 0
+    ? failure
+    : failure.reason === "brain_busy"
+      ? brainBusyAfterChanges
+      : failure.reason === "authority_lost"
+        ? authorityLostAfterChanges
+        : failure;
 /**
  * The transport's own cancellation (`cancelled`, `packages/common/src/google/mcp/request.ts`) of a request
  * that never left: the turn ended before dispatch, not Google's failure, so it answers as the engine's (#5521).
@@ -638,7 +695,15 @@ export function createGoogleWriteEngine(
     };
     const live = (): GoogleError | null => {
       try {
-        if (ctx.signal.aborted || !ctx.isCurrent()) return cancelled;
+        if (ctx.signal.aborted) return cancelled;
+        // Only a turn that really ended says so (#6027): lost authority and a transient hold answer for themselves.
+        if (!ctx.isCurrent()) {
+          const standing = ctx.standing?.() ?? "ended";
+          if (standing === "ended") return cancelled;
+          if (standing === "revoked") return authorityLost;
+          if (standing === "held") return authorityHeld;
+          if (standing !== "current") return recordingUnavailable;
+        }
         if (principal(turn.principalId) !== "owner")
           return error("not_owner", "The Google tools serve the brain's owner only.");
         if (
@@ -660,6 +725,50 @@ export function createGoogleWriteEngine(
       } catch {
         return stale;
       }
+    };
+    /** The live checks where the call cannot wait (#6027): a hold there answers `brain_busy`. */
+    const liveNow = (): GoogleError | null => {
+      const failure = live();
+      return failure === authorityHeld ? brainBusy : failure;
+    };
+    /**
+     * One bound for the holds this call waits out, from the first (#6027). The owner's time on a card or the training
+     * warning is never a hold's: the bound starts again after each.
+     */
+    let holdDeadline: number | undefined;
+    /**
+     * Waits out the turn's transient holds as other host effects do (`retryHeld`, `../brain/authority-hold.ts`,
+     * #6027): bounded, rechecked at least every `AUTHORITY_RECHECK_MS`, and never under the account lock, which is
+     * taken again before it returns. Null: no hold remains, or the turn's authority is gone, and the caller runs its
+     * checks again. Otherwise the refusal: the turn ended, or the hold outlasted the bound.
+     */
+    const waitOut = async (): Promise<GoogleError | null> => {
+      const hold = ctx.hold;
+      if (!hold) return brainBusy;
+      holdDeadline ??= Date.now() + hold.waitMs;
+      const relock = held !== undefined;
+      held?.();
+      held = undefined;
+      let cleared: boolean;
+      try {
+        cleared = await waitForAuthority(hold, ctx.signal, holdDeadline);
+      } finally {
+        if (relock) held = await lock.acquire(account, { signal: ctx.signal });
+      }
+      if (ctx.signal.aborted) return cancelled;
+      return cleared ? null : brainBusy;
+    };
+    /** `live()`, with a hold waited out: `again` when the caller must run everything since its last lock again. */
+    const settle = async (): Promise<GoogleError | null | "again"> => {
+      const failure = live();
+      if (failure !== authorityHeld) return failure;
+      return (await waitOut()) ?? "again";
+    };
+    /** A preparation the live check stopped for a hold: cleared so the preparation can run again (#6027). */
+    const preparationHeld = (): boolean => {
+      if (reads?.stopped !== authorityHeld) return false;
+      reads.stopped = null;
+      return true;
     };
     const facts = (routing: GoogleDecisionFacts["routing"]): GoogleDecisionFacts => ({
       ...prepared?.facts,
@@ -782,8 +891,11 @@ export function createGoogleWriteEngine(
       }
     };
     // A call the fence took keeps its refusal unrecorded; the host answers it (#5604 B item 19).
-    const refused = async (failure: GoogleError, verdict: "declined" | "refused" = "refused") =>
-      refuse(fenced() || (await record(verdict)) ? failure : recordingUnavailable);
+    const refused = async (failure: GoogleError, verdict: "declined" | "refused" = "refused") => {
+      // The internal hold never reaches a caller (#6027).
+      const answer = failure === authorityHeld ? brainBusy : failure;
+      return refuse(fenced() || (await record(verdict)) ? answer : recordingUnavailable);
+    };
     /** After the admission committed but before any dispatch: record the refusal and drop the inverse nothing can need. */
     const withdraw = async (failure: GoogleError) => {
       if (committedInverse) {
@@ -871,6 +983,15 @@ export function createGoogleWriteEngine(
         if (unread && reads.phase === "prepare") decision = unread;
         return unread?.error ?? null;
       };
+      // The turn's liveness alone, for a read approval that declines one of the preparation's reads for it (#6027): a
+      // hold stops the preparation so that it is waited out, as `preparationHeld` expects; an ended turn or lost
+      // authority refuses for that, never as Google's denial of the read.
+      reads.liveness = () => {
+        const failure = live();
+        return failure === authorityHeld || failure === authorityLost || failure === cancelled
+          ? failure
+          : null;
+      };
     }
     try {
       // Invalidation runs even on a refused call; a later restoration never revives a grant.
@@ -883,8 +1004,11 @@ export function createGoogleWriteEngine(
       decision = decide("recipient_unproven");
       if (decision.outcome === "refused" && decision.step <= 2)
         return await refused(decision.error);
-      let failure = live();
-      if (failure) return await refused(failure);
+      let failure: GoogleError | null, step: GoogleError | null | "again";
+      // Before the account's lock, a transient hold is waited out where it is met (#6027).
+      do step = await settle();
+      while (step === "again");
+      if (step) return await refused(step);
       releaseAlias = await aliasLock.acquire(alias, { signal: ctx.signal });
       const identity = await options.resolveAccount(alias);
       if (!identity.ok) return await refused(identity.error);
@@ -898,56 +1022,88 @@ export function createGoogleWriteEngine(
       } catch (cause) {
         storageFailure("session_allowances", "reconcile", cause);
       }
-      failure = live();
-      if (failure) return await refused(failure);
       const draft = "draft_id" in call.input ? call.input.draft_id : undefined;
-      if (draft && options.isDraftLocked(account, draft, hostEpoch, now()))
-        return await refused(writeError("draft_locked", "draft_locked"));
-      // Policy denials, posture and routing the pre-reads cannot change refuse before the first Google request.
-      const early = await turn.routing("google");
-      failure = live();
-      if (failure) return await refused(failure);
-      const unread = beforePreReads(early ?? "allowed");
-      if (unread) {
-        decision = unread;
-        return await refused(unread.error);
-      }
-      // The training gate (#5127, #5756): what the call reads and returns reaches the turn's model provider, so it is
-      // asked before the first Google request, pre-reads included, and, as a read's, once nothing they cannot change
-      // refuses the call. Its warning never waits under the account lock: the lock is taken again after it.
-      if (callHooks?.training) {
-        held();
-        held = undefined;
-        const untrained = await callHooks.training(alias);
-        if (untrained) return await refused(untrained);
-        held = await lock.acquire(account, { signal: ctx.signal });
-        failure = live();
-        if (failure) return await refused(failure);
+      let trained = !callHooks?.training,
+        decidedSafety: AdmissionSafetySnapshot | undefined,
+        freshRouting: Awaited<ReturnType<GoogleToolsTurn["routing"]>> = null;
+      // Everything before the card runs under the account lock. A transient hold met there is waited out with the lock
+      // released, and then all of it runs again under the lock taken again, the preparation's reads included (#6027).
+      for (;;) {
+        step = await settle();
+        if (step === "again") continue;
+        if (step) return await refused(step);
         if (draft && options.isDraftLocked(account, draft, hostEpoch, now()))
           return await refused(writeError("draft_locked", "draft_locked"));
+        // Policy denials, posture and routing the pre-reads cannot change refuse before the first Google request.
+        const early = await turn.routing("google");
+        step = await settle();
+        if (step === "again") continue;
+        if (step) return await refused(step);
+        const unread = beforePreReads(early ?? "allowed");
+        if (unread) {
+          decision = unread;
+          return await refused(unread.error);
+        }
+        // The training gate (#5127, #5756): what the call reads and returns reaches the turn's model provider, so it is
+        // asked before the first Google request, pre-reads included, and, as a read's, once nothing they cannot change
+        // refuses the call. Its warning never waits under the account lock: the lock is taken again after it.
+        if (!trained && callHooks?.training) {
+          held?.();
+          held = undefined;
+          const untrained = await callHooks.training(alias);
+          if (untrained) return await refused(untrained);
+          trained = true;
+          holdDeadline = undefined;
+          held = await lock.acquire(account, { signal: ctx.signal });
+          step = await settle();
+          if (step === "again") continue;
+          if (step) return await refused(step);
+          if (draft && options.isDraftLocked(account, draft, hostEpoch, now()))
+            return await refused(writeError("draft_locked", "draft_locked"));
+        }
+        try {
+          prepared = await prepare();
+        } catch (cause) {
+          if (!preparationHeld()) throw cause;
+          if ((failure = await waitOut())) return await refused(failure);
+          continue;
+        }
+        const routed = await turn.routing("google");
+        step = await settle();
+        if (step === "again") continue;
+        if (step) return await refused(step);
+        decidedSafety = ctx.safety();
+        decision = decide(routed ?? "allowed");
+        if (decision.outcome === "refused") return await refused(decision.error);
+        // A card's re-preparation reads from Google again: routing that refuses those reads refuses before the card.
+        const rereads =
+          decision.outcome === "needs_card" ? beforePreReads(routed ?? "allowed") : null;
+        if (rereads) return await refused(rereads.error);
+        card = GOOGLE_MAIL_APPROVAL_SCHEMA.parse({
+          ...prepared.card,
+          operation,
+          effect: decision.effect,
+          tainted: decision.tainted,
+          entities: decision.entities,
+          offers:
+            decision.outcome === "needs_card"
+              ? decision.offers
+              : { allow_always: false, allow_for_session: false },
+        });
+        if (decision.outcome === "needs_card") {
+          admission = "card";
+          break;
+        }
+        admission = decision.admission;
+        // Fresh routing and safety under the account lock, immediately before recording.
+        const safetyBeforeRouting = ctx.safety();
+        freshRouting = await turn.routing("google");
+        step = await settle();
+        if (step === "again") continue;
+        if (step) return await refused(step);
+        if (!sameSafetyAdmission(safetyBeforeRouting, ctx.safety())) return await refused(stale);
+        break;
       }
-      prepared = await prepare();
-      const routed = await turn.routing("google");
-      failure = live();
-      if (failure) return await refused(failure);
-      const decidedSafety = ctx.safety();
-      decision = decide(routed ?? "allowed");
-      if (decision.outcome === "refused") return await refused(decision.error);
-      // A card's re-preparation reads from Google again: routing that refuses those reads refuses before the card.
-      const rereads =
-        decision.outcome === "needs_card" ? beforePreReads(routed ?? "allowed") : null;
-      if (rereads) return await refused(rereads.error);
-      card = GOOGLE_MAIL_APPROVAL_SCHEMA.parse({
-        ...prepared.card,
-        operation,
-        effect: decision.effect,
-        tainted: decision.tainted,
-        entities: decision.entities,
-        offers:
-          decision.outcome === "needs_card"
-            ? decision.offers
-            : { allow_always: false, allow_for_session: false },
-      });
       if (decision.outcome === "needs_card") {
         pinned = decidedSafety;
         // The approval frame must reach the owner byte for byte; replication shrinks oversized frames.
@@ -1034,46 +1190,66 @@ export function createGoogleWriteEngine(
             "declined",
           );
         grant = answer.always ? "always" : answer.forSession ? "session" : undefined;
-        failure = live();
-        if (failure) return await refused(failure);
-        // An older save/delete card must still respect another send's lock. A send's own card holds its draft's
-        // lock still (#5604 item 64), checked above.
-        if (draft && !sendLocked && options.isDraftLocked(account, draft, hostEpoch, now()))
-          return await refused(writeError("draft_locked", "draft_locked"));
-        // The connection may have lost the write scope, or changed, while the card was open: read it again before any further read.
-        const rescoped = await options.resolveAccount(alias);
-        if (!rescoped.ok) return await refused(rescoped.error);
-        if (rescoped.value !== account)
-          return await refused(
-            error(
-              "account_changed",
-              "The Google account changed; call again for a fresh decision.",
-              "unavailable",
-            ),
-          );
-        // The re-preparation's reads are Google requests too, on routing as it reads now.
-        const again = await turn.routing("google");
-        failure = live();
-        if (failure) return await refused(failure);
-        const reread = beforePreReads(again ?? "allowed");
-        if (reread) return await refused(reread.error);
-        phase("reprepare");
-        const refreshed = await prepare();
-        if (preparedKey(refreshed) !== preparedKey(prepared))
-          return await refused(
-            error(
-              "prepared_changed",
-              "The prepared change no longer matches the approved card; call again.",
-            ),
-          );
-        prepared = refreshed;
-      } else admission = decision.admission;
-      // Fresh routing and safety under the account lock, immediately before recording.
-      const safetyBeforeRouting = ctx.safety();
-      const freshRouting = await turn.routing("google");
-      failure = live();
-      if (failure) return await refused(failure);
-      if (!sameSafetyAdmission(safetyBeforeRouting, ctx.safety())) return await refused(stale);
+        holdDeadline = undefined;
+        // From the answer until the decision commits, a transient hold is waited out with the account lock released,
+        // and then everything after the card runs again, the re-preparation's reads included (#6027). The card's pinned
+        // safety still decides each time: a safety change while waiting needs a fresh card, as before.
+        for (;;) {
+          // The card's own send lock must have outlived the card and every wait since.
+          const lockLost = ownLockLost();
+          if (lockLost) return await refused(lockLost);
+          step = await settle();
+          if (step === "again") continue;
+          if (step) return await refused(step);
+          // An older save/delete card must still respect another send's lock. A send's own card holds its draft's
+          // lock still (#5604 item 64), checked above.
+          if (draft && !sendLocked && options.isDraftLocked(account, draft, hostEpoch, now()))
+            return await refused(writeError("draft_locked", "draft_locked"));
+          // The connection may have lost the write scope, or changed, while the card was open: read it again before any further read.
+          const rescoped = await options.resolveAccount(alias);
+          if (!rescoped.ok) return await refused(rescoped.error);
+          if (rescoped.value !== account)
+            return await refused(
+              error(
+                "account_changed",
+                "The Google account changed; call again for a fresh decision.",
+                "unavailable",
+              ),
+            );
+          // The re-preparation's reads are Google requests too, on routing as it reads now.
+          const again = await turn.routing("google");
+          step = await settle();
+          if (step === "again") continue;
+          if (step) return await refused(step);
+          const reread = beforePreReads(again ?? "allowed");
+          if (reread) return await refused(reread.error);
+          phase("reprepare");
+          let refreshed: PreparedGoogleWrite;
+          try {
+            refreshed = await prepare();
+          } catch (cause) {
+            if (!preparationHeld()) throw cause;
+            if ((failure = await waitOut())) return await refused(failure);
+            continue;
+          }
+          if (preparedKey(refreshed) !== preparedKey(prepared))
+            return await refused(
+              error(
+                "prepared_changed",
+                "The prepared change no longer matches the approved card; call again.",
+              ),
+            );
+          prepared = refreshed;
+          // Fresh routing and safety under the account lock, immediately before recording.
+          const safetyBeforeRouting = ctx.safety();
+          freshRouting = await turn.routing("google");
+          step = await settle();
+          if (step === "again") continue;
+          if (step) return await refused(step);
+          if (!sameSafetyAdmission(safetyBeforeRouting, ctx.safety())) return await refused(stale);
+          break;
+        }
+      }
       if (admission !== "card") {
         decision = decide(freshRouting ?? "allowed");
         if (decision.outcome !== "admitted")
@@ -1103,8 +1279,9 @@ export function createGoogleWriteEngine(
         return refuse(recordingUnavailable);
       }
       committedInverse = inverseId;
-      // Persist only a checked, unedited screen answer, after the decision committed.
-      failure = live();
+      // Persist only a checked, unedited screen answer, after the decision committed. From here the prepared inverse
+      // stands for what the lock-held reads saw, so a hold is no longer waited out without the lock: it refuses (#6027).
+      failure = liveNow();
       if (failure) return await withdraw(failure);
       if (admission === "session_allowance") {
         try {
@@ -1130,7 +1307,7 @@ export function createGoogleWriteEngine(
             "unavailable",
           ),
         );
-      failure = live();
+      failure = liveNow();
       if (failure) return await withdraw(failure);
       try {
         if (grant === "always")
@@ -1213,7 +1390,8 @@ export function createGoogleWriteEngine(
             "admission_closed",
             "This Google change's admission closed when its call ended; nothing was changed.",
           );
-        let failure = live();
+        // Synchronous at each request: a hold here cannot be waited out (#6027).
+        let failure = liveNow();
         if (!failure && !sameSafetyAdmission(dispatchSafety, ctx.safety())) failure = stale;
         if (!failure && admission !== "card") {
           const now = decide(ctx.routingNow());
@@ -1338,7 +1516,7 @@ export function createGoogleWriteEngine(
             ? partial.result.changed_message_ids.length > 0
               ? cancelledAfterChanges
               : cancelled
-            : outcome.error;
+            : afterChanges(outcome.error, partial.result.changed_message_ids.length);
         return {
           ok: false,
           tool: call.tool,
@@ -1465,7 +1643,9 @@ export function createGoogleWriteEngine(
         ctx.signal.aborted
           ? cancelled
           : cause instanceof GooglePreparationError
-            ? cause.error
+            ? cause.error === authorityHeld
+              ? brainBusy
+              : cause.error
             : error(
                 "state_unavailable",
                 "Google write preparation or state failed; nothing was changed.",

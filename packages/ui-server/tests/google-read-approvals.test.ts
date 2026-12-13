@@ -3991,6 +3991,264 @@ test("a read a preparation started leaves only while that preparation is open: o
   ).toBeNull();
 });
 
+// #6027 review F1: a write's preparation read Google asks to approve, declined at one of the approval's checks because
+// its turn is no longer current. The read is declined as before, for the same reason; the preparation is stopped with
+// the engine's own reading of why (`liveness`), as the read's own check would have stopped it, so the engine waits a
+// hold out and prepares again rather than failing on Google's denial. A read that belongs to no write is unchanged.
+/** The engine's refusal for a transient hold, as its `liveness` reads one; internal to the engine. */
+const HELD: GoogleError = {
+  code: "policy_denied",
+  reason: "authority_held",
+  message: "Ithaca's scribes are recording the voyage; the change waits for them.",
+};
+/**
+ * Each check of the approval that declines for the turn's liveness: `arrange` makes the turn stop being current
+ * (`flip`) just before it, and `reason` is the read's decline there. `withheld`: the owner's allowing card answer was
+ * already accepted, so the audit keeps it as one that never left. `request`: the check is the answer's final admission,
+ * when its request is about to leave.
+ */
+const LIVENESS_CHECKS: Array<{
+  at: string;
+  reason: string;
+  withheld?: true;
+  request?: true;
+  arrange(h: ReturnType<typeof harness>, flip: () => void): void | Promise<void>;
+}> = [
+  { at: "the approval's entry", reason: "no_card", arrange: (_h, flip) => flip() },
+  {
+    at: "the check after the grant context",
+    reason: "stale_authority",
+    arrange: (h, flip) => statusFlips(h, 2, flip),
+  },
+  {
+    at: "the check before a grant's answer is recorded",
+    reason: "stale_authority",
+    arrange: async (h, flip) => {
+      await grantSession(h);
+      reserveFlips(h, flip);
+    },
+  },
+  {
+    at: "the credential check after a grant's answer is recorded",
+    reason: "stale_authority",
+    arrange: async (h, flip) => {
+      await grantSession(h);
+      statusFlips(h, 3, flip);
+    },
+  },
+  {
+    at: "the credential check after a grant's answer is selected",
+    reason: "stale_authority",
+    arrange: async (h, flip) => {
+      await grantSession(h);
+      h.state.onSelect = flip;
+    },
+  },
+  {
+    at: "the check before the card",
+    reason: "no_card",
+    arrange: (h, flip) => reserveFlips(h, flip),
+  },
+  {
+    at: "the check after the card's answer",
+    reason: "stale_authority",
+    withheld: true,
+    arrange: (h, flip) =>
+      h.decide(async () => {
+        flip();
+        return { behavior: "allow", updatedInput: { choice: "ALLOW_ONCE" } };
+      }),
+  },
+  {
+    at: "the credential check after the card's answer",
+    reason: "credential_changed",
+    withheld: true,
+    arrange: (h, flip) => statusFlips(h, 3, flip),
+  },
+  {
+    at: "the credential check after a session grant is written",
+    reason: "stale_authority",
+    withheld: true,
+    arrange: (h, flip) => {
+      h.decide(SESSION_CHOICE);
+      statusFlips(h, 4, flip);
+    },
+  },
+  {
+    at: "the answer's final admission at its request",
+    reason: "stale_authority",
+    withheld: true,
+    request: true,
+    arrange: () => {},
+  },
+];
+/** The turn stops being current as the approval's `n`-th credential status read starts. */
+function statusFlips(h: ReturnType<typeof harness>, n: number, flip: () => void) {
+  let reads = 0;
+  h.state.onStatus = () => {
+    if (++reads === n) flip();
+  };
+}
+/** The turn stops being current while the approval reserves a session grant's answer. */
+function reserveFlips(h: ReturnType<typeof harness>, flip: () => void) {
+  const reserve = h.store.reserve;
+  h.store.reserve = async (...args) => {
+    const grant = await reserve(...args);
+    flip();
+    return grant;
+  };
+}
+/**
+ * The approval of one read, asked directly as the host's client asks it, for a write call's first preparation unless
+ * `write` is false. The engine's checks pass; its `liveness` reads `HELD` while the turn is not current, or `cause`.
+ */
+async function livenessDecline(
+  check: (typeof LIVENESS_CHECKS)[number],
+  options: { write?: boolean; cause?: GoogleError | null } = {},
+) {
+  const h = harness();
+  const approvals = createGoogleReadApprovals({
+    credential: {
+      status: async () => {
+        h.state.onStatus?.();
+        return structuredClone(h.state.status);
+      },
+    },
+    principal: () => (h.state.owner ? "owner" : "none"),
+    storage: {
+      store: h.store,
+      brainId: "ithaca",
+      hostEpoch: h.state.epoch,
+      policyHash: () => h.state.hash,
+      answered: (answer) => {
+        h.events.push(answer);
+      },
+    },
+    now: () => h.state.now,
+  });
+  const write = options.write === false ? undefined : googleWriteReads();
+  if (write) {
+    write.beforeRead = async () => null;
+    write.atRequest = () => null;
+    write.liveness = () =>
+      h.state.current ? null : options.cause === undefined ? HELD : options.cause;
+  }
+  await check.arrange(h, () => {
+    h.state.current = false;
+  });
+  const continuation = googleReadContinuation(),
+    audit: GoogleReadApprovalAuditEntry[] = [];
+  let answer = await approvals.approve(
+    THREAD_DIALOG,
+    h.turn(),
+    audit as never,
+    new AbortController().signal,
+    write,
+    continuation,
+  );
+  if (check.request) {
+    h.state.current = false;
+    if (continuation.request(null)) answer = null;
+  }
+  return { h, write, audit, answer };
+}
+type GoogleReadApprovalAuditEntry = Record<string, unknown>;
+
+for (const check of LIVENESS_CHECKS)
+  test(`a write's preparation read declined for its held turn at ${check.at} stops the preparation as held, declined as before (#6027)`, async () => {
+    const { write, audit, answer } = await livenessDecline(check);
+    expect(answer, `LIVENESS_DECLINED ${check.at}`).toBeNull();
+    expect(audit, `LIVENESS_DECLINE_REASON ${check.at}`).toEqual([
+      expect.objectContaining({
+        reason: check.reason,
+        choice: null,
+        ...(check.withheld ? { withheld: true } : {}),
+      }),
+    ]);
+    expect(write!.stopped, `LIVENESS_HELD_STOPS_PREPARATION ${check.at}`).toBe(HELD);
+  });
+
+for (const check of LIVENESS_CHECKS)
+  test(`a read that belongs to no write, declined for its turn at ${check.at}, is declined exactly as before (#6027)`, async () => {
+    // A withheld answer names its own card, whose id is new on each run.
+    const entries = (audit: GoogleReadApprovalAuditEntry[]) =>
+      audit.map(({ toolUseId, ...entry }) => ({ ...entry, card: typeof toolUseId }));
+    const write = await livenessDecline(check);
+    const alone = await livenessDecline(check, { write: false });
+    expect(alone.answer, `LIVENESS_NO_WRITE_DECLINED ${check.at}`).toBeNull();
+    expect(entries(alone.audit), `LIVENESS_NO_WRITE_SAME_DECLINE ${check.at}`).toEqual(
+      entries(write.audit),
+    );
+  });
+
+test("a write's preparation read declined for a turn whose engine names no liveness cause leaves the preparation unstopped, declined as before (#6027)", async () => {
+  for (const check of LIVENESS_CHECKS) {
+    const { write, audit } = await livenessDecline(check, { cause: null });
+    expect(audit, `LIVENESS_UNCLASSIFIED_DECLINE ${check.at}`).toEqual([
+      expect.objectContaining({ reason: check.reason, choice: null }),
+    ]);
+    expect(write!.stopped, `LIVENESS_UNCLASSIFIED_UNSTOPPED ${check.at}`).toBeNull();
+  }
+});
+
+test("a read of a write's execution, a draft's read-back, declined for its turn never stops anything (#6027)", async () => {
+  const check = LIVENESS_CHECKS[0]!;
+  const h = harness();
+  const approvals = createGoogleReadApprovals({
+    credential: { status: async () => structuredClone(h.state.status) },
+    principal: () => "owner",
+    now: () => h.state.now,
+  });
+  const write = googleWriteReads();
+  write.phase = "execute";
+  let asked = 0;
+  write.liveness = () => {
+    asked++;
+    return HELD;
+  };
+  h.state.current = false;
+  const audit: GoogleReadApprovalAuditEntry[] = [];
+  expect(
+    await approvals.approve(
+      THREAD_DIALOG,
+      h.turn(),
+      audit as never,
+      new AbortController().signal,
+      write,
+    ),
+    "LIVENESS_EXECUTION_DECLINED",
+  ).toBeNull();
+  expect(audit, "LIVENESS_EXECUTION_DECLINE").toEqual([
+    expect.objectContaining({ reason: check.reason }),
+  ]);
+  expect([write.stopped, asked], "LIVENESS_EXECUTION_NOT_STOPPED").toEqual([null, 0]);
+});
+
+test("a write's preparation already stopped keeps its first refusal when a later read of it is declined for its held turn (#6027)", async () => {
+  const h = harness();
+  const approvals = createGoogleReadApprovals({
+    credential: { status: async () => structuredClone(h.state.status) },
+    principal: () => "owner",
+    now: () => h.state.now,
+  });
+  const write = googleWriteReads();
+  write.stopped = WRITE_STOP;
+  write.liveness = () => HELD;
+  h.state.current = false;
+  const audit: GoogleReadApprovalAuditEntry[] = [];
+  await approvals.approve(
+    THREAD_DIALOG,
+    h.turn(),
+    audit as never,
+    new AbortController().signal,
+    write,
+  );
+  expect(audit, "LIVENESS_STOPPED_DECLINE").toEqual([
+    expect.objectContaining({ reason: "no_card" }),
+  ]);
+  expect(write.stopped, "LIVENESS_FIRST_REFUSAL_KEPT").toBe(WRITE_STOP);
+});
+
 // ── #6012 review F1 and F4: a thread page's message reads are asked about as the message reads they are, and
 // every id a page returns names its mail on a later card. ──
 

@@ -235,6 +235,13 @@ export interface GoogleWriteReads {
    * reading of it has moved since. Null lets the request go.
    */
   atRequest?: () => GoogleError | null;
+  /**
+   * Why the call's turn may not act now, as the engine classes it (#6027), read synchronously wherever the approval
+   * declines one of the preparation's reads for the turn's liveness: the engine's own refusal for a transient hold,
+   * which it waits out before it prepares again, or for a turn that ended or whose principal lost authority. Null when
+   * none of these is why.
+   */
+  liveness?: () => GoogleError | null;
   /** The check's first refusal: every later read of the call's preparations refuses with it. */
   stopped: GoogleError | null;
 }
@@ -605,7 +612,24 @@ export function createGoogleReadApprovals(options: {
       entry.reason = withheldReason(cause);
       entry.withheld = true;
     };
-    if (!turn || !current(turn, signal)) return decline("no_card");
+    /**
+     * The turn's liveness, at every check below that declines for it (#6027). A write's preparation read declined for it
+     * stops that preparation with the engine's reading of why (`liveness`), as the read's own check would have: the
+     * engine waits a transient hold out and prepares again, and refuses for a turn that ended or lost its authority,
+     * rather than for Google's denial of the read. The read is declined as before, for the same reason.
+     */
+    const live = (asked: GoogleReadApprovalTurn): boolean => {
+      if (current(asked, signal)) return true;
+      if (write && preparing(write.phase) && !write.stopped)
+        try {
+          const cause = write.liveness?.() ?? null;
+          if (cause) write.stopped = cause;
+        } catch {
+          /* Unclassified: the read is declined as before. */
+        }
+      return false;
+    };
+    if (!turn || !live(turn)) return decline("no_card");
     const approval = payload(request, false);
     if (!approval) return decline("invalid_payload");
     // The owner's allowing card answer, held from the moment the host accepts it (#5604 item 55): an exit after that
@@ -633,7 +657,7 @@ export function createGoogleReadApprovals(options: {
         grantsUnknown = true;
         report("Google read grant storage failed; this read offers no session grant.");
       }
-      if (!current(turn, signal)) return decline("stale_authority");
+      if (!live(turn)) return decline("stale_authority");
       // The host's current policy is compared even without a grant context: a card raised
       // for a turn whose policy was already edited still refuses a further edit while it waits.
       const hostHash = () => storage?.policyHash() ?? null;
@@ -654,7 +678,7 @@ export function createGoogleReadApprovals(options: {
         (grantGeneration === undefined ||
           (!!storage && !!c && storage.store.policyGeneration(c.brainId) === grantGeneration)) &&
         (!byWrite || answeredByWrite(write, request, credential)) &&
-        current(turn, signal) &&
+        live(turn) &&
         (turn.policyHash?.() ?? null) === baseline.policyHash &&
         hostHash() === baseline.hostHash &&
         turn.sessionId() === baseline.sessionId &&

@@ -11,7 +11,7 @@ import { afterEach, expect, mock, test } from "bun:test";
 import { createUiDb } from "../src/db/client.js";
 import { createGoogleStateWrites, isDraftSendLocked } from "../src/google/state-writes.js";
 import { createGoogleToolsHost, type GoogleToolsTurn } from "../src/google/host.js";
-import type { PreparedGoogleWrite } from "../src/google/write-engine.js";
+import type { GoogleWriteStanding, PreparedGoogleWrite } from "../src/google/write-engine.js";
 import type { GoogleToolCall } from "@schlessera/brain-ui-sdk/tool-contracts";
 import type { PermissionDecision, PermissionRequest } from "@schlessera/brain-ui-sdk/server";
 import {
@@ -2018,4 +2018,297 @@ test("google engine: a cleanup retry that runs after the turn ended and then the
     ["google_reversible_action allowed"],
     ["prepared"],
   ]);
+});
+
+// #6027: the engine's wait for a transient hold after the card, as the bridge's Google write surface names it
+// (`standing`, `hold`, `packages/ui-server/src/ws/bridge.ts`). The hold here is the test's: `held` stops the turn while
+// its authority stands; `release` clears it and settles the hold, as the journal's `idle()` does.
+function holdable(f: ReturnType<typeof fixture>, waitMs = watchdogMs(10_000)) {
+  const state = { held: false, authorized: true, waits: 0 };
+  let wake: (() => void) | undefined;
+  const write = f.turn.write!;
+  const current = write.isCurrent;
+  write.isCurrent = () => state.authorized && !state.held && current();
+  write.standing = (): GoogleWriteStanding =>
+    write.signal.aborted
+      ? "ended"
+      : !state.authorized
+        ? "revoked"
+        : state.held
+          ? "held"
+          : current()
+            ? "current"
+            : "unrecorded";
+  write.hold = {
+    waitMs,
+    active: () => !write.signal.aborted && state.authorized && state.held,
+    settled: () => {
+      state.waits++;
+      return new Promise<void>((resolve) => {
+        wake = resolve;
+      });
+    },
+  };
+  return {
+    state,
+    release() {
+      state.held = false;
+      wake?.();
+    },
+    /** Resolves once the call waits on the hold. */
+    async waiting() {
+      const until = Date.now() + watchdogMs(5_000);
+      while (state.waits === 0) {
+        if (Date.now() > until) throw new Error("The call never waited on its hold");
+        await Bun.sleep(5);
+      }
+    },
+  };
+}
+const heldDecisions = (f: ReturnType<typeof fixture>) =>
+  (
+    f.db
+      .query(
+        "SELECT json_extract(payload,'$.decision') AS decision FROM governance_events WHERE kind='google_reversible_action' ORDER BY id",
+      )
+      .all() as { decision: string }[]
+  ).map((row) => row.decision);
+
+test("google a hold met as the card's answer arrives is waited out with the account lock released, then everything after the card runs again and the write goes once (#6027)", async () => {
+  const f = fixture();
+  const h = holdable(f);
+  let answers = 0;
+  f.answer(async () => {
+    if (answers++ === 0) h.state.held = true;
+    return { behavior: "allow" };
+  });
+  const first = f.call();
+  await h.waiting();
+  // While it waits, another chat's write on the same account takes the account lock and goes.
+  const other = {
+    ...f.turn,
+    turnId: "turn-aeaea",
+    sessionId: () => "aeaea",
+    write: { ...f.turn.write!, isCurrent: () => true, standing: undefined, hold: undefined },
+  };
+  const second = await Promise.race([
+    f.call(GOOGLE_MODIFY, other),
+    Bun.sleep(watchdogMs(3_000)).then(() => "blocked" as const),
+  ]);
+  expect(second, "GOOGLE_HOLD_WAIT_RELEASES_THE_ACCOUNT_LOCK").toMatchObject({ ok: true });
+  expect(f.dispatched(), "GOOGLE_HOLD_NOTHING_SENT_WHILE_HELD").toBe(1);
+  h.release();
+  expect(await first, "GOOGLE_HOLD_ANSWER_DISPATCHES").toMatchObject({
+    ok: true,
+    admission: "card",
+  });
+  expect(f.dispatched(), "GOOGLE_HOLD_WRITE_ONCE").toBe(2);
+  // Each call's first preparation and its re-preparation; the held call re-prepares after its wait.
+  expect(f.prepares(), "GOOGLE_HOLD_REPREPARES_AFTER_THE_WAIT").toBe(4);
+});
+
+test("google authority lost while a hold is waited out, just before the decision would commit, refuses authority_lost and commits nothing (#6027)", async () => {
+  const f = fixture();
+  const h = holdable(f);
+  // The fourth routing read is the last before the decision commits (early, decided, re-preparation, fresh).
+  let reads = 0;
+  const routing = f.turn.routing;
+  (f.turn as { routing: typeof routing }).routing = async (recipient) => {
+    if (++reads === 4) h.state.held = true;
+    return routing(recipient);
+  };
+  const call = f.call();
+  await h.waiting();
+  h.state.authorized = false;
+  h.release();
+  expect(await call, "GOOGLE_HOLD_AUTHORITY_LOST").toMatchObject({
+    ok: false,
+    error: {
+      code: "policy_denied",
+      reason: "authority_lost",
+      message:
+        "Your sign-in or authority changed before this change ran; nothing was changed. Do not call again until the owner signs in again.",
+    },
+  });
+  expect(heldDecisions(f), "GOOGLE_HOLD_RECHECKED_BEFORE_COMMIT").toEqual(["refused"]);
+  expect(f.dispatched()).toBe(0);
+});
+
+test("google a safety change while a hold is waited out needs a fresh card (#6027)", async () => {
+  const f = fixture();
+  const h = holdable(f);
+  f.answer(async () => {
+    h.state.held = true;
+    return { behavior: "allow" };
+  });
+  const call = f.call();
+  await h.waiting();
+  f.change("evidenceRevision");
+  h.release();
+  expect(await call, "GOOGLE_HOLD_PINNED_SAFETY_STILL_DECIDES").toMatchObject({
+    ok: false,
+    error: { code: "policy_denied", reason: "safety_changed" },
+  });
+  expect(f.dispatched()).toBe(0);
+});
+
+test("google a hold that outlasts its bound refuses brain_busy, says the call may be made again once, and never that the turn ended (#6027)", async () => {
+  const f = fixture();
+  const h = holdable(f, 150);
+  f.answer(async () => {
+    h.state.held = true;
+    return { behavior: "allow" };
+  });
+  const result = await f.call();
+  expect(result, "GOOGLE_HOLD_TIMEOUT_BRAIN_BUSY").toMatchObject({
+    ok: false,
+    error: {
+      code: "unavailable",
+      reason: "brain_busy",
+      message:
+        "The brain was busy recording changes, so this change did not run; nothing was changed. You may call again once.",
+    },
+  });
+  expect(JSON.stringify(result), "GOOGLE_HOLD_TIMEOUT_NOT_TURN_ENDED").not.toContain("turn ended");
+  expect(heldDecisions(f), "GOOGLE_HOLD_TIMEOUT_RECORDED_REFUSED").toEqual(["refused"]);
+  expect(f.dispatched()).toBe(0);
+});
+
+test("google a turn that ends while a hold is waited out refuses cancelled at once (#6027)", async () => {
+  const f = fixture();
+  const h = holdable(f);
+  f.answer(async () => {
+    h.state.held = true;
+    return { behavior: "allow" };
+  });
+  const call = f.call();
+  await h.waiting();
+  const ended = Date.now();
+  f.controller.abort();
+  expect(await call, "GOOGLE_HOLD_TURN_END_CANCELLED").toMatchObject({
+    ok: false,
+    error: {
+      code: "policy_denied",
+      reason: "cancelled",
+      message: "The turn ended before dispatch; nothing was changed. Call again in a current turn.",
+    },
+  });
+  // The wait ends with the turn, not with its bound.
+  expect(Date.now() - ended, "GOOGLE_HOLD_TURN_END_ENDS_THE_WAIT").toBeLessThan(watchdogMs(5_000));
+  expect(f.dispatched()).toBe(0);
+});
+
+test("google a hold met where the call cannot wait, at a request's last check, refuses brain_busy (#6027)", async () => {
+  const f = fixture("allow");
+  const h = holdable(f);
+  f.prepare(async (call) => {
+    const p = googleModifyPrepared(call, () => {
+      throw new Error("must not dispatch");
+    });
+    const execute = p.execute;
+    p.execute = async (check, hooks) => {
+      h.state.held = true;
+      return execute(check, hooks);
+    };
+    return p;
+  });
+  expect(await f.call(), "GOOGLE_HOLD_AT_DISPATCH_BRAIN_BUSY").toMatchObject({
+    ok: false,
+    error: { code: "unavailable", reason: "brain_busy" },
+  });
+  expect(heldDecisions(f), "GOOGLE_HOLD_AT_DISPATCH_WITHDRAWN").toEqual(["allowed", "refused"]);
+});
+
+test("google a hold met between a modify's calls stops it there, lists what changed and says no further changes were made (#6027)", async () => {
+  const f = fixture("allow");
+  const h = holdable(f);
+  const ids = ["19a0c3d2e4f50601", "19a0c3d2e4f50602"];
+  const pair: GoogleToolCall = {
+    tool: "brain_google_gmail_modify",
+    input: { message_ids: ids, remove_label_ids: ["INBOX"] },
+  };
+  let sent = 0;
+  f.prepare(async (call) => {
+    const p = googleModifyPrepared(call);
+    p.facts = { items: 2, target_label_ids: ["INBOX"] };
+    p.dispatches = 2;
+    // The first message's call goes; a journal observation begins before the second's last check.
+    p.execute = async (final) => {
+      const first = final();
+      if (first) return { ok: false, error: first, notDispatched: true };
+      sent++;
+      h.state.held = true;
+      const second = final();
+      if (!second) throw new Error("The second call must not pass its check while held");
+      return {
+        ok: false,
+        error: second,
+        partial: {
+          result: {
+            changed_message_ids: [ids[0]!],
+            unchanged_message_ids: [ids[1]!],
+            unknown_message_ids: [],
+          },
+        },
+      };
+    };
+    return p;
+  });
+  expect(await f.call(pair), "GOOGLE_HOLD_BETWEEN_CALLS_BRAIN_BUSY_AFTER_CHANGES").toMatchObject({
+    ok: false,
+    error: {
+      code: "unavailable",
+      reason: "brain_busy",
+      message:
+        "The brain was busy recording changes, so this change stopped; no further changes were made. You may call again once for the rest.",
+    },
+    partial: { changed_message_ids: [ids[0]], unchanged_message_ids: [ids[1]] },
+  });
+  expect(sent).toBe(1);
+});
+
+test("google a hold met before any card, as a sibling's end starts one, is waited out too, and a card-less write then goes once (#6027)", async () => {
+  const f = fixture("allow");
+  const h = holdable(f);
+  // Held from the call's first check, before the account and its first preparation.
+  h.state.held = true;
+  const call = f.call();
+  await Promise.race([h.waiting(), call]);
+  expect(h.state.waits, "GOOGLE_HOLD_BEFORE_CARD_WAITS").toBeGreaterThan(0);
+  expect([f.prepares(), f.dispatched()], "GOOGLE_HOLD_BEFORE_CARD_NOTHING_WHILE_HELD").toEqual([
+    0, 0,
+  ]);
+  h.release();
+  expect(await call, "GOOGLE_HOLD_BEFORE_CARD_DISPATCHES").toMatchObject({
+    ok: true,
+    admission: "policy",
+  });
+  expect([f.prepares(), f.dispatched()], "GOOGLE_HOLD_BEFORE_CARD_ONCE").toEqual([1, 1]);
+});
+
+test("google the owner's time on the card is never a hold's: a hold after a slow answer gets its own bound (#6027)", async () => {
+  const f = fixture();
+  // A short bound, used up while the owner reads the card: a hold before the card, after the training gate, as its
+  // first preparation ends, then one after the card.
+  const h = holdable(f, 400);
+  let prepared = 0;
+  f.prepare(async (call) => {
+    if (prepared++ === 0) {
+      h.state.held = true;
+      setTimeout(() => h.release(), 50);
+    }
+    return googleModifyPrepared(call, () => {});
+  });
+  f.answer(async () => {
+    await Bun.sleep(600);
+    h.state.held = true;
+    setTimeout(() => h.release(), 100);
+    return { behavior: "allow" };
+  });
+  expect(await f.call(), "GOOGLE_HOLD_BOUND_STARTS_AGAIN_AFTER_THE_CARD").toMatchObject({
+    ok: true,
+    admission: "card",
+  });
+  // The held first preparation, the one after its wait, and the re-preparation after the card's.
+  expect([prepared, h.state.waits > 1], "GOOGLE_HOLD_BOTH_WAITED").toEqual([3, true]);
 });
