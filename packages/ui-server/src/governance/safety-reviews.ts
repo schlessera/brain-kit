@@ -5,6 +5,7 @@ import { z } from "zod";
 import {
   safetyReviewBodySchema as bodySchema,
   safetyHostReviewBodySchema as hostBodySchema,
+  safetyGroupReviewBodySchema as groupBodySchema,
 } from "@schlessera/brain-ui-sdk/internal/safety";
 import { canonicalTrustHost } from "@schlessera/brain-common/internal/taint-trust";
 import { isUsablePrincipal, resolvePrincipal, type Principal } from "../db/principals.js";
@@ -21,6 +22,10 @@ import {
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
 export type SafetyReviewBody = z.infer<typeof bodySchema>;
 export type SafetyHostReviewBody = z.infer<typeof hostBodySchema>;
+export type SafetyGroupReviewBody = z.infer<typeof groupBodySchema>;
+/** A request accepted as one decision: one host (#5979) or one
+ * (source, detector, turn) group (#6023). */
+type GroupedBody = SafetyHostReviewBody | SafetyGroupReviewBody;
 /** Stamped by the host after authority checks, never read from a browser body. */
 export type SafetyReviewAuthority = Pick<
   Principal,
@@ -75,7 +80,7 @@ function reviewer(actor: SafetyReviewer): void {
   )
     throw new SafetyUnavailable("Invalid host reviewer");
 }
-function fingerprint(body: SafetyReviewBody | SafetyHostReviewBody, actor: SafetyReviewer): string {
+function fingerprint(body: SafetyReviewBody | GroupedBody, actor: SafetyReviewer): string {
   // Schema parsing pins object/key order; semantically identical JSON retries
   // do not depend on the caller's property insertion order.
   return new Bun.CryptoHasher("sha256")
@@ -433,9 +438,10 @@ export function commitSafetyReview(
     .immediate();
 }
 
-// ---- One host's named inputs as one decision (#5979) ----
+// ---- One group's named inputs as one decision (#5979, #6023) ----
 // The individual review above stays one input per request. This request names
-// one host and the exact inputs the owner was shown for it; its commit records
+// one group, either one host (#5979) or one (source, detector, turn) group
+// (#6023), and the exact inputs the owner was shown for it; its commit records
 // one decision covering all of them, or nothing. Every decision row it writes
 // carries this request's ID; no input it does not name is ever covered.
 
@@ -451,20 +457,24 @@ export interface SafetyHostReviewReceipt {
   projection: SafetyProjection | null;
   reason: string | null;
 }
+export type SafetyGroupReviewReceipt = Omit<SafetyHostReviewReceipt, "host"> & {
+  group: SafetyGroupReviewBody["group"];
+};
+type GroupedReceipt = SafetyHostReviewReceipt | SafetyGroupReviewReceipt;
 function hostReceipt(
-  body: SafetyHostReviewBody,
+  body: GroupedBody,
   requestId: string | null,
   operationId: string | null,
   reason: string | null,
   projection: SafetyProjection | null,
   committed = false,
-): SafetyHostReviewReceipt {
+): GroupedReceipt {
   return {
     version: 1,
     requestId,
     operationId,
     session: body.session,
-    host: body.host,
+    ...("host" in body ? { host: body.host } : { group: body.group }),
     occurrenceIds: body.occurrenceIds,
     stage: committed ? "verdict_committed" : reason ? "refused" : "prepared",
     verdict: committed ? "committed" : "unresolved",
@@ -503,12 +513,23 @@ export function verifiedInputHost(db: Database, occurrenceId: string): string | 
     return null;
   }
 }
+/** The (source, detector, turn) an input's safety read reports, from the host's
+ * own record: a missing source reads as `legacy_unknown` there too. */
+function inputGroup(db: Database, occurrenceId: string): string | null {
+  const r = db
+    .query(`SELECT COALESCE(r.source,'legacy_unknown') source,r.detector,c.turn_id
+    FROM safety_records r JOIN safety_collections c ON c.id=r.collection_id
+    WHERE r.id=? AND r.kind='occurrence'`)
+    .get(occurrenceId) as { source: string; detector: string | null; turn_id: string } | null;
+  return r && JSON.stringify([r.source, r.detector, r.turn_id]);
+}
 /** Every named input must qualify, or the whole request is refused. */
 export function hostEligible(
   db: Database,
-  body: SafetyHostReviewBody,
+  body: GroupedBody,
   actor: SafetyReviewer,
 ): string | null {
+  let group: string | null = null;
   for (const occurrenceId of body.occurrenceIds) {
     const problem = eligible(
       db,
@@ -522,6 +543,14 @@ export function hostEligible(
       actor,
     );
     if (problem) return problem;
+    if (!("host" in body)) {
+      // The host derives the group from its records; the request names none.
+      const own = inputGroup(db, occurrenceId);
+      if (own === null) return "unavailable";
+      group ??= own;
+      if (own !== group) return "group_mismatch";
+      continue;
+    }
     const host = verifiedInputHost(db, occurrenceId);
     if (host === null) return "provenance_unavailable";
     if (host !== body.host) return "host_mismatch";
@@ -575,7 +604,24 @@ export function prepareHostSafetyReview(
   actor: SafetyReviewer,
   now: () => number = Date.now,
 ): SafetyHostReviewReceipt {
-  const body = hostBodySchema.parse(value);
+  return prepareGrouped(db, hostBodySchema.parse(value), actor, now) as SafetyHostReviewReceipt;
+}
+/** One (source, detector, turn) group's named inputs as one decision (#6023). */
+export function prepareGroupSafetyReview(
+  db: Database,
+  value: SafetyGroupReviewBody,
+  actor: SafetyReviewer,
+  now: () => number = Date.now,
+): SafetyGroupReviewReceipt {
+  return prepareGrouped(db, groupBodySchema.parse(value), actor, now) as SafetyGroupReviewReceipt;
+}
+/** `body` is already parsed by the exported caller. */
+function prepareGrouped(
+  db: Database,
+  body: GroupedBody,
+  actor: SafetyReviewer,
+  now: () => number,
+): GroupedReceipt {
   reviewer(actor);
   return db
     .transaction(() => {
@@ -653,6 +699,46 @@ export function commitHostSafetyReview(
   now: () => number = Date.now,
 ): SafetyHostReviewReceipt {
   const body = hostBodySchema.parse(value);
+  return commitGrouped(
+    db,
+    requestId,
+    body,
+    actor,
+    locallyPending,
+    locallyFailed,
+    now,
+  ) as SafetyHostReviewReceipt;
+}
+/** Commits a (source, detector, turn) group's handle (#6023), all or nothing. */
+export function commitGroupSafetyReview(
+  db: Database,
+  requestId: string,
+  value: SafetyGroupReviewBody,
+  actor: SafetyReviewer,
+  locallyPending: boolean,
+  locallyFailed: boolean = false,
+  now: () => number = Date.now,
+): SafetyGroupReviewReceipt {
+  const body = groupBodySchema.parse(value);
+  return commitGrouped(
+    db,
+    requestId,
+    body,
+    actor,
+    locallyPending,
+    locallyFailed,
+    now,
+  ) as SafetyGroupReviewReceipt;
+}
+function commitGrouped(
+  db: Database,
+  requestId: string,
+  body: GroupedBody,
+  actor: SafetyReviewer,
+  locallyPending: boolean,
+  locallyFailed: boolean,
+  now: () => number,
+): GroupedReceipt {
   id.parse(requestId);
   reviewer(actor);
   return db
@@ -666,7 +752,8 @@ export function commitHostSafetyReview(
         .get(requestId) as RequestRow | null;
       if (!row || row.principal_id !== actor.principalId || row.channel !== actor.channel)
         return hostReceipt(body, requestId, null, "unavailable", null);
-      // An individual handle never hashes equal to a host body, nor the reverse.
+      // An individual handle never hashes equal to a host or group body, nor
+      // any of them to another.
       if (row.body_hash !== fingerprint(body, actor))
         return hostReceipt(body, requestId, row.operation_id, "request_conflict", null);
       // A handle a "Save rule" bound (#5985) commits only after that rule's
@@ -701,7 +788,7 @@ export function commitHostSafetyReview(
       if (row.terminal_at !== null) {
         if (clock(now) >= row.terminal_at + RECEIPT_MS)
           return hostReceipt(body, requestId, row.operation_id, "request_expired", null);
-        return JSON.parse(row.receipt) as SafetyHostReviewReceipt;
+        return JSON.parse(row.receipt) as GroupedReceipt;
       }
       let projection = safetyProjection(db, null, body.session.sessionId);
       if (projection.restriction === "normal") clearNormalAllowances(db, body.session);

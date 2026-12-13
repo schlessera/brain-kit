@@ -13,6 +13,15 @@ export { loadVecSupport, openDatabase } from "./lib/db.js";
 export { indexAll } from "./lib/indexer.js";
 export { ingest, prepareIngest } from "./lib/ingestion.js";
 export { hybridSearch } from "./lib/search-engine.js";
+// brain_search's grep and semantic-grep modes (#6026).
+export { LINE_SEARCH_MODES, lineSearch, LineSearchInputError } from "./lib/line-search.js";
+export type {
+  GrepMatch,
+  LineSearchMode,
+  LineSearchOptions,
+  LineSearchResponse,
+  Passage,
+} from "./lib/line-search.js";
 export { relevanceOnArchive } from "./lib/archiver.js";
 export type { ArchiveResult } from "./lib/archiver.js";
 export { coverageNote, emptyContextCoverage, estimateTokens } from "./lib/context-assembler.js";

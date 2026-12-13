@@ -19,6 +19,10 @@ import {
   commitSafetyReview,
   prepareHostSafetyReview,
   commitHostSafetyReview,
+  prepareGroupSafetyReview,
+  commitGroupSafetyReview,
+  type SafetyGroupReviewBody,
+  type SafetyGroupReviewReceipt,
   type SafetyHostReviewBody,
   type SafetyHostReviewReceipt,
   type SafetyReviewBody,
@@ -143,6 +147,15 @@ export function setup(db: Database) {
       pending: boolean,
       failed: boolean = false,
     ) => commitHostSafetyReview(db, id, body, actor, pending, failed),
+    safetyPrepareGroupReview: (body: SafetyGroupReviewBody, actor: SafetyReviewer) =>
+      prepareGroupSafetyReview(db, body, actor),
+    safetyCommitGroupReview: (
+      id: string,
+      body: SafetyGroupReviewBody,
+      actor: SafetyReviewer,
+      pending: boolean,
+      failed: boolean = false,
+    ) => commitGroupSafetyReview(db, id, body, actor, pending, failed),
     // A row whose writer's generation a purge fenced is refused here, in the procedure that would insert it (#5604
     // review F1): it is dropped, never written behind the purge.
     record: (
@@ -291,6 +304,16 @@ export interface GovernanceWrites {
     body: SafetyHostReviewBody,
     actor: SafetyReviewer,
   ): Promise<SafetyHostReviewReceipt>;
+  /** One (source, detector, turn) group's named inputs as one decision (#6023). */
+  safetyPrepareGroupReview(
+    body: SafetyGroupReviewBody,
+    actor: SafetyReviewer,
+  ): Promise<SafetyGroupReviewReceipt>;
+  safetyCommitGroupReview(
+    id: string,
+    body: SafetyGroupReviewBody,
+    actor: SafetyReviewer,
+  ): Promise<SafetyGroupReviewReceipt>;
   /** Refuses with `SafetyRecordingUnavailable` when the collection cannot commit; nothing is latched. */
   safetyBegin(input: SafetyCollectionInput): Promise<string>;
   safetyReady(turnId: string, backendId: string, version: number): Promise<void>;
@@ -525,6 +548,10 @@ export function createGovernanceWrites(
       return (args[0] as SafetyHostReviewBody).session.sessionId;
     if (name === "safetyCommitHostReview")
       return (args[1] as SafetyHostReviewBody).session.sessionId;
+    if (name === "safetyPrepareGroupReview")
+      return (args[0] as SafetyGroupReviewBody).session.sessionId;
+    if (name === "safetyCommitGroupReview")
+      return (args[1] as SafetyGroupReviewBody).session.sessionId;
     if (name === "bind") return args[1] as string;
     if (
       name === "safetyReady" ||
@@ -774,6 +801,20 @@ export function createGovernanceWrites(
         if (!(error instanceof ChatRetiredError)) throw error;
       }
       return call("safetyCommitHostReview", id, body, actor, pending, shared.failed);
+    },
+    safetyPrepareGroupReview: (body, actor) => call("safetyPrepareGroupReview", body, actor),
+    safetyCommitGroupReview(id, body, actor) {
+      let pending = true;
+      try {
+        pending = snapshot(
+          () =>
+            pendingInScope(null, body.session.sessionId).length > 0 ||
+            lostInScope(null, body.session.sessionId),
+        );
+      } catch (error) {
+        if (!(error instanceof ChatRetiredError)) throw error;
+      }
+      return call("safetyCommitGroupReview", id, body, actor, pending, shared.failed);
     },
     async safetyBegin(input) {
       const paused = brainFailed();

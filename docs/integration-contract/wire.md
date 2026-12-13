@@ -4519,6 +4519,38 @@ history, and there is still no session-wide clear, no review spanning hosts and
 no verdict inherited by later input
 ([decision](../decisions/per-host-safety-review.md)).
 
+### Source-turn group review: one decision for one source's inputs in one turn (#6023)
+
+Additive. A host that accepts it lists `"source_turn"` in
+`server_hello.safetyHostReview.groupKinds`, an optional array of group kinds
+beside `maxInputs`. A client ignores a kind it does not know, and a malformed
+list is dropped without dropping the per-host offer. An older client ignores
+the field; an older host never sends it, and a client sends the call only to a
+host whose offer lists the kind, under the same `maxInputs`.
+
+The owner POSTs `/api/sessions/:id/safety/reviews/group/prepare`, then
+`/api/sessions/:id/safety/reviews/group/:requestId/commit`, each with
+`SafetyGroupReviewBody`: `{ version: 1, session, group: "source_turn",
+occurrenceIds, expectedEvidenceRevision, verdict: "safe" }`. The body names no
+source, detector or turn, and any extra field is refused whole as
+`invalid_request`. The host server derives each named input's group from its
+own record: the `source` (a missing one reads as `legacy_unknown`, as in the
+safety read), the `detector` and the `turnId` the safety read reports for that
+input. Named inputs that do not all share one source, one detector and one turn
+refuse the whole request with reason `group_mismatch`, and nothing is recorded.
+
+Every other rule is the per-host review's: the input bounds, the eligibility
+of each named input, all-or-nothing at prepare and inside the commit's FULL
+transaction, one `safe_decision` per named input under the request's
+`requestId`, no unnamed or later input covered, the codes and statuses, replay
+and `request_conflict`. `SafetyGroupReviewReceipt` is the per-host receipt with
+`group: "source_turn"` in place of `host`, and `SafetyGroupReviewResponse`
+wraps it as the per-host response does. Group, per-host and individual handles
+never commit through each other's routes. Nothing here enters provider history;
+there is still no session-wide clear, no group across turns or by source alone,
+and no verdict inherited by later input
+([decision](../decisions/source-turn-safety-review.md)).
+
 ### Per-host "Save rule" (#5985)
 
 Additive. When `capabilities.sessionSafetyHostFutureRules` is true (sent only

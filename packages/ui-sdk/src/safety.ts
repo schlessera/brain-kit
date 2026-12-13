@@ -278,10 +278,13 @@ export type SafetyReviewBody = z.infer<typeof safetyReviewBodySchema>;
 export type SafetyReviewReceipt = z.infer<typeof safetyReviewReceiptSchema>;
 export type SafetyReviewResponse = z.infer<typeof safetyReviewResponseSchema>;
 
-/** Offered in `server_hello.safetyHostReview` to an owner who may review. */
+/** Offered in `server_hello.safetyHostReview` to an owner who may review.
+ * `groupKinds` lists the further group kinds the host accepts as one decision
+ * (#6023); a client ignores a kind it does not know, and absent means none. */
 export const safetyHostReviewOfferSchema = z.looseObject({
   version: z.literal(1),
   maxInputs: z.number().int().min(1).max(SAFETY_HOST_REVIEW_MAX_INPUTS),
+  groupKinds: z.array(z.string().max(64)).max(16).optional().catch(undefined),
 });
 const hostInputs = z
   .array(id)
@@ -315,21 +318,59 @@ const hostReviewResultSchema = z.strictObject({
   receipt: safetyHostReviewReceiptSchema,
   currentProjection: safetyProjectionSchema.nullable(),
 });
+const groupedRefusalCode = z.enum([
+  "unauthorized",
+  "unavailable",
+  "stale_revision",
+  "not_finalized",
+  "request_conflict",
+  "request_expired",
+  "retired",
+  "capacity",
+  "recording_failed",
+  "resync_required",
+]);
 export const safetyHostReviewResponseSchema = z.union([
   hostReviewResultSchema,
   hostReviewResultSchema.extend({
-    code: z.enum([
-      "unauthorized",
-      "unavailable",
-      "stale_revision",
-      "not_finalized",
-      "request_conflict",
-      "request_expired",
-      "retired",
-      "capacity",
-      "recording_failed",
-      "resync_required",
-    ]),
+    code: groupedRefusalCode,
+    reason: text(512),
+    retryable: z.literal(false),
+  }),
+]);
+/** One (source, detector, turn) group's named inputs, accepted as one decision
+ * or not at all (#6023). The body names the group kind only: the host derives
+ * each input's source, detector and turn from its own record and refuses the
+ * whole request unless all of them share one. */
+export const safetyGroupReviewBodySchema = z.strictObject({
+  version: z.literal(1),
+  session: safetySessionKeySchema,
+  group: z.literal("source_turn"),
+  occurrenceIds: hostInputs,
+  expectedEvidenceRevision: revision,
+  verdict: z.literal("safe"),
+});
+export const safetyGroupReviewReceiptSchema = z.strictObject({
+  version: z.literal(1),
+  requestId: id.nullable(),
+  operationId: id.nullable(),
+  session: safetySessionKeySchema,
+  group: z.literal("source_turn"),
+  occurrenceIds: hostInputs,
+  stage: z.enum(["prepared", "verdict_committed", "refused"]),
+  verdict: z.enum(["unresolved", "committed"]),
+  projection: safetyProjectionSchema.nullable(),
+  reason: text(512).nullable(),
+});
+const groupReviewResultSchema = z.strictObject({
+  version: z.literal(1),
+  receipt: safetyGroupReviewReceiptSchema,
+  currentProjection: safetyProjectionSchema.nullable(),
+});
+export const safetyGroupReviewResponseSchema = z.union([
+  groupReviewResultSchema,
+  groupReviewResultSchema.extend({
+    code: groupedRefusalCode,
     reason: text(512),
     retryable: z.literal(false),
   }),
@@ -338,6 +379,9 @@ export type SafetyHostReviewOffer = z.infer<typeof safetyHostReviewOfferSchema>;
 export type SafetyHostReviewBody = z.infer<typeof safetyHostReviewBodySchema>;
 export type SafetyHostReviewReceipt = z.infer<typeof safetyHostReviewReceiptSchema>;
 export type SafetyHostReviewResponse = z.infer<typeof safetyHostReviewResponseSchema>;
+export type SafetyGroupReviewBody = z.infer<typeof safetyGroupReviewBodySchema>;
+export type SafetyGroupReviewReceipt = z.infer<typeof safetyGroupReviewReceiptSchema>;
+export type SafetyGroupReviewResponse = z.infer<typeof safetyGroupReviewResponseSchema>;
 
 export const clientSafetyReadSchema = z.strictObject({
   type: z.literal("safety_read"),

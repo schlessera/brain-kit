@@ -95,7 +95,7 @@ function generatedFromColumn(db: Database): string {
 
 export { isIsoDate };
 
-interface FilterResult {
+export interface FilterResult {
   where: string;
   params: any[];
 }
@@ -131,9 +131,10 @@ function assertSearchOptions(opts: SearchOptions): void {
 }
 
 /**
- * Build SQL WHERE clause fragments from search options.
+ * Build SQL WHERE clause fragments from search options. The fragments name
+ * the documents table `d`.
  */
-function buildFilters(opts: SearchOptions): FilterResult {
+export function buildFilters(opts: SearchOptions): FilterResult {
   const clauses: string[] = [];
   const params: any[] = [];
 
@@ -679,7 +680,7 @@ function makeSnippet(content: string, targetLength = 200): string {
 
 /** Bound even a third-party provider that ignores cancellation. Race only the
  * embedding request, so a late completion cannot query a caller-closed DB. */
-async function embedSearchQuery(
+export async function embedSearchQuery(
   embeddings: EmbeddingProvider,
   query: string,
   timeoutMs: number,
@@ -897,6 +898,52 @@ export function weightedRankFusion(
 }
 
 /**
+ * Why the vector lane cannot run on `db` with `deps`, as the warning a
+ * search returns, or null when it can. `hybrid` words the warning as a
+ * degraded lane ("results are FTS-only"); `vector` as a mode that returns
+ * nothing.
+ */
+export function vectorLaneUnavailable(
+  db: Database,
+  deps: Pick<SearchDeps, "embeddings" | "withheldEmbeddings">,
+  mode: "vector" | "hybrid",
+): string | null {
+  const degraded = mode === "hybrid" ? "; results are FTS-only" : "";
+  const embeddings = deps.embeddings;
+  if (!hasVecSupport(db)) {
+    return `vector search unavailable: sqlite-vec extension not loaded${degraded}`;
+  }
+  if (!embeddings && deps.withheldEmbeddings) {
+    return `vector search unavailable: ${providerUnavailableNotice(
+      {
+        ...deps.withheldEmbeddings,
+        capability: "embeddings",
+        degradedTo: mode === "hybrid" ? "keyword_search" : null,
+      },
+      mode === "hybrid" ? "results are FTS-only" : undefined,
+    )}`;
+  }
+  if (!embeddings) {
+    return `vector search unavailable: no embedding provider configured${degraded}`;
+  }
+  if (!embeddingIdentityMatches(getMeta(db, "embedding_model"), embeddings.id)) {
+    // Stored vectors were produced by a different model than the one that
+    // would embed this query — ranking across mixed vector spaces is
+    // silently wrong, so skip instead. The next index run wipes the stale
+    // vectors; the next --embeddings run rebuilds them.
+    return (
+      `vector search skipped: stored vectors were produced by ` +
+      `'${getMeta(db, "embedding_model") ?? "unknown"}' but the current model is ` +
+      `'${embeddings.id}' — run 'brain index --embeddings' to rebuild them${degraded}`
+    );
+  }
+  if (!vecStoreHasRows(db)) {
+    return `vector search unavailable: no stored vectors — run 'brain index --embeddings'${degraded}`;
+  }
+  return null;
+}
+
+/**
  * Hybrid search combining FTS5 and vector search with Reciprocal Rank Fusion.
  * The response carries `warnings` when a requested mode is degraded or
  * unavailable (no embedding provider, sqlite-vec not loaded, model-mismatched
@@ -958,36 +1005,10 @@ export async function hybridSearch(
   if (mode === "vector" || mode === "hybrid") {
     const degraded = mode === "hybrid" ? "; results are FTS-only" : "";
     const embeddings = deps.embeddings;
-    if (!hasVecSupport(db)) {
-      warnings.push(`vector search unavailable: sqlite-vec extension not loaded${degraded}`);
-    } else if (!embeddings && deps.withheldEmbeddings) {
-      warnings.push(
-        `vector search unavailable: ${providerUnavailableNotice(
-          {
-            ...deps.withheldEmbeddings,
-            capability: "embeddings",
-            degradedTo: mode === "hybrid" ? "keyword_search" : null,
-          },
-          mode === "hybrid" ? "results are FTS-only" : undefined,
-        )}`,
-      );
-    } else if (!embeddings) {
-      warnings.push(`vector search unavailable: no embedding provider configured${degraded}`);
-    } else if (!embeddingIdentityMatches(getMeta(db, "embedding_model"), embeddings.id)) {
-      // Stored vectors were produced by a different model than the one that
-      // would embed this query — ranking across mixed vector spaces is
-      // silently wrong, so skip instead. The next index run wipes the stale
-      // vectors; the next --embeddings run rebuilds them.
-      warnings.push(
-        `vector search skipped: stored vectors were produced by ` +
-          `'${getMeta(db, "embedding_model") ?? "unknown"}' but the current model is ` +
-          `'${embeddings.id}' — run 'brain index --embeddings' to rebuild them${degraded}`,
-      );
-    } else if (!vecStoreHasRows(db)) {
-      warnings.push(
-        `vector search unavailable: no stored vectors — run 'brain index --embeddings'${degraded}`,
-      );
-    } else {
+    const unavailable = vectorLaneUnavailable(db, deps, mode);
+    if (unavailable !== null) {
+      warnings.push(unavailable);
+    } else if (embeddings) {
       try {
         vecResults = await vectorSearch(db, query, laneOpts, embeddings, queryTimeoutMs);
       } catch (e) {

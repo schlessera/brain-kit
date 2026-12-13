@@ -30,7 +30,11 @@ export function parseSearchResults(output: string): SearchResults | null {
       !record(value) ||
       !Array.isArray(value.results) ||
       !Array.isArray(value.warnings) ||
-      !value.warnings.every((w) => typeof w === "string")
+      !value.warnings.every((w) => typeof w === "string") ||
+      // grep and semantic-grep (#6026) answer in `matches` or `passages` beside
+      // an empty `results`; they render as the raw output, never as no results.
+      "matches" in value ||
+      "passages" in value
     )
       return null;
     if (

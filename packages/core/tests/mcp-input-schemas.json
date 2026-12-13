@@ -611,8 +611,14 @@
         "enum": [
           "fts",
           "vector",
-          "hybrid"
+          "hybrid",
+          "grep",
+          "semantic-grep"
         ]
+      },
+      "regex": {
+        "default": false,
+        "type": "boolean"
       },
       "rerank": {
         "type": "string",

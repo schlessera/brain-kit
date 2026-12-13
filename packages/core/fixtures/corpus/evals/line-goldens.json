@@ -1,0 +1,61 @@
+{
+  "grep": {
+    "literal-calypso": [
+      "context/current-focus.md:19:   [[projects/active/raft/]]. Construction must wait for Calypso's tools.",
+      "context/current-focus.md:25:   with Calypso is on the calendar; logging range-of-motion after each session.",
+      "context/reading-list.md:26: - Review the knee-rehab loading exercises with Calypso.",
+      "health/checkup-log.md:14: - Appointment with Calypso; no new symptom.",
+      "health/knee-injury.md:14: Slipped on the rocks below Calypso's cave in February. Initial symptom was pain",
+      "health/knee-injury.md:19: - Appointment with Calypso every three weeks.",
+      "journal/2026-06-15.md:13: flats. At dusk I rehearsed the star bearings Calypso described. The Bear was",
+      "journal/2026-07-01.md:13: The plan is square on paper; I still need permission, timber and Calypso's adze.",
+      "me/basics/FACTS.md:29: - **Navigation:** Calypso's star bearings and a night-sailing study guide",
+      "me/basics/long-bio.md:16: holds the estate on Ithaca, Telemachus seeks news in Sparta, and Calypso has kept",
+      "me/basics/long-bio.md:21: notes preserve Calypso's advice. Derived from [[FACTS]] after its June 1 update,",
+      "me/identity.md:17: survived Thrinacia. Odysseus is alone on Ogygia, where Calypso has kept him for",
+      "projects/active/raft/overview.md:15: Calypso's tools. The plan anticipates twenty trees, a deck and a sail.",
+      "projects/active/raft/plan.md:15: bulwarks, ballast and a mast. Calypso's adze and auger are needed before",
+      "projects/active/raft/status.md:15: Checked the pine deck frame joinery on paper. Tools are still with Calypso;",
+      "projects/active/raft/status.md:24: Calypso offers the tools.",
+      "projects/active/sail-repairs/materials.md:22: claim that Calypso has cut the raft's sail yet.",
+      "projects/active/sail-repairs/status.md:14: First batch of six practice spars spliced and sealed below Calypso's cave.",
+      "studies/navigation/overview.md:14: A self-directed navigation course from Calypso's instructions.",
+      "studies/star-bearings.md:9: summary: \"Calypso's navigation guide — orientation, bearings and case dimensions\"",
+      "studies/star-bearings.md:10: aliases: [\"my bearings\", \"the Calypso guide\", \"the bearingbook\"]",
+      "studies/star-bearings.md:15: Calypso's star guide for the seventeen-day passage. Case dimensions: 30 × 12 ×"
+    ],
+    "regex-tools": [
+      "context/current-focus.md:19:   [[projects/active/raft/]]. Construction must wait for Calypso's tools.",
+      "journal/2026-07-01.md:13: The plan is square on paper; I still need permission, timber and Calypso's adze.",
+      "projects/active/raft/overview.md:15: Calypso's tools. The plan anticipates twenty trees, a deck and a sail.",
+      "projects/active/raft/plan.md:15: bulwarks, ballast and a mast. Calypso's adze and auger are needed before"
+    ],
+    "type-filter": [
+      "projects/active/raft/overview.md:9: summary: \"At-a-glance planning state of the Ogygia raft\"",
+      "projects/active/raft/plan.md:9: summary: \"Timber, pine deck frame joinery and lashings for departure from Ogygia\"",
+      "projects/active/raft/status.md:9: summary: \"Latest planning check and next action for leaving Ogygia\"",
+      "projects/active/raft/status.md:22: The July 29 deadline is the end of the seventeen-day passage from Ogygia,"
+    ],
+    "archived-included": [
+      "projects/active/sail-repairs/materials.md:14: - Cedar blanks: 8 remaining, for practice spars",
+      "projects/active/sail-repairs/status.md:14: First batch of six practice spars spliced and sealed below Calypso's cave.",
+      "projects/archive/one-old-build.md:9: summary: \"Completed practice spar on Ogygia — archived for the lashing reference\"",
+      "projects/archive/one-old-build.md:14: A practice spar lashed on Ogygia in 2025. No vessel left the island."
+    ],
+    "case-sensitive": []
+  },
+  "semantic-grep": {
+    "staged-bearings-focus-status": [
+      "studies/star-bearings.md:13-29 [Course notes]",
+      "context/current-focus.md:13-35 [Current Focus (as of 2026-07-05)]",
+      "projects/active/raft/status.md:13-24 [Next action]",
+      "_index.md:12-24 [Map]",
+      "context/reading-list.md:13-26 [Queued]",
+      "health/checkup-log.md:12-25 [2026-03-04 — cough]",
+      "health/knee-injury.md:12-24 [Recovery]",
+      "health/sleep-tracking.md:12-19 [Idea]",
+      "journal/2026-06-15.md:12-16 [(intro)]",
+      "journal/2026-07-01.md:12-16 [(intro)]"
+    ]
+  }
+}

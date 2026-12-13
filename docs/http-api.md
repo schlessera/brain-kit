@@ -10,7 +10,7 @@ compatibility guarantee. Authentication requirements are a separate property.
 A public liveness probe can be supported; an authenticated settings route can
 be internal.
 
-The inventory includes the additive Queue intake, poke, scheduled-task, session-draft, composer-file, session-recovery, attachment-read, interactive HTML preview, saved-audio transcription, human-started hygiene-review, governance-event, roadblock-report, reference-grant, session network-grant, Apify-state, Apify-policy, retained-journal/user-revert, untrusted-mark, chat-deletion, individual, per-host and combined (single-input and per-host) future-source safety-review, safety-recording recovery, GitHub detail-page, Gmail message-body, Google read-grant, Google approval and chat-allowance management, Gmail undo, Google training-confirmation, Google disconnect, Google settings, live-persona and markup-upload, human trust Settings, sync policy-review and storage-events routes (whose `/api/settings/voice` also carries the live-service default) mounted by `createApp`: 234 unique declared
+The inventory includes the additive Queue intake, poke, scheduled-task, session-draft, composer-file, session-recovery, attachment-read, interactive HTML preview, saved-audio transcription, human-started hygiene-review, governance-event, roadblock-report, reference-grant, session network-grant, Apify-state, Apify-policy, retained-journal/user-revert, untrusted-mark, chat-deletion, individual, per-host, source-turn group and combined (single-input and per-host) future-source safety-review, safety-recording recovery, GitHub detail-page, Gmail message-body, Google read-grant, Google approval and chat-allowance management, Gmail undo, Google training-confirmation, Google disconnect, Google settings, live-persona and markup-upload, human trust Settings, sync policy-review and storage-events routes (whose `/api/settings/voice` also carries the live-service default) mounted by `createApp`: 236 unique declared
 method/path pairs, plus the conditional SPA fallback. It describes the current
 implementation, including limitations, rather than a proposed redesign.
 Unknown response fields must be tolerated. There is no HTTP API revision
@@ -176,6 +176,8 @@ client code has a gap. Source owners are listed after the table.
 | POST | `/api/sessions/:id/safety/reviews/:requestId/commit` | S | Commit or read back one individual safe verdict | Live owner rechecked on the acquired FULL transaction and final response; immutable receipt plus fresh aggregate, no bulk clear or standing rule (#3603). |
 | POST | `/api/sessions/:id/safety/reviews/host/prepare` | S | Prepare one host's named finalized inputs as one decision | Live password-mode human owner, exact Origin and bounded JSON; at most 100 distinct inputs, each with host-verified provenance for the named host; host-issued body/brain/principal/generation-bound handle (#5979). |
 | POST | `/api/sessions/:id/safety/reviews/host/:requestId/commit` | S | Commit or read back one per-host decision | Live owner rechecked on the acquired FULL transaction and final response; every named input or none, one request ID on every covered input; never an unnamed or later input (#5979). |
+| POST | `/api/sessions/:id/safety/reviews/group/prepare` | S | Prepare one (source, detector, turn) group's named finalized inputs as one decision | Live password-mode human owner, exact Origin and bounded JSON; at most 100 distinct inputs, which the host's own records must place in one source, one detector and one turn; host-issued body/brain/principal/generation-bound handle (#6023). |
+| POST | `/api/sessions/:id/safety/reviews/group/:requestId/commit` | S | Commit or read back one source-turn group decision | Live owner rechecked on the acquired FULL transaction and final response; every named input or none, one request ID on every covered input; never an unnamed or later input (#6023). |
 | POST | `/api/sessions/:id/safety/reviews/future/prepare` | S | Prepare one selected verdict and optional future source rule | Live password-mode human owner, exact Origin and bounded JSON; host-attested origin/tunnel and exact evidence revision; no publication or verdict yet (#3611). |
 | POST | `/api/sessions/:id/safety/reviews/future/commit` | S | Publish the reviewed rule then commit its original selected verdict | Same live owner/session authority; exact review ID and reviewed-bytes hash; durable publication proof precedes verdict; retries never republish (#3611). |
 | POST | `/api/sessions/:id/safety/reviews/future/status` | S | Read retained combined completion and current rule presence | Same live owner, exact Origin and bounded JSON session/occurrence; read-only, redacted uncommitted verdict handles, JSON null for unretained receipts (#3611). |
@@ -267,7 +269,7 @@ Authentication factories live in [auth.ts](../packages/ui-server/src/middleware/
 [passkeys.ts](../packages/ui-server/src/middleware/passkeys.ts) and
 [principals.ts](../packages/ui-server/src/middleware/principals.ts).
 [app.ts](../packages/ui-server/src/app.ts) owns prefixing and middleware order.
-All 234 declared endpoints are mounted regardless of backend, renderer or
+All 236 declared endpoints are mounted regardless of backend, renderer or
 speech-provider availability: unavailable capabilities return the responses
 below rather than removing their handlers. Only static serving is conditional.
 
@@ -2778,6 +2780,44 @@ are the refusal codes. The receipt is the individual one with `host` and
 through this route, nor a per-host handle through the individual one
 (`request_conflict`). The call is offered in `server_hello.safetyHostReview`
 ([wire contract](integration-contract/wire.md#per-host-review-one-decision-for-one-hosts-inputs-5979)).
+
+### Source-turn group safety review (#6023)
+
+`POST /api/sessions/:id/safety/reviews/group/prepare` prepares one decision for
+the inputs of one source, recorded by one detector, in one turn.
+`POST /api/sessions/:id/safety/reviews/group/:requestId/commit` commits or
+reads back that host-issued handle. Both accept only this strict JSON body:
+
+```json
+{
+  "version": 1,
+  "session": {
+    "sessionId": "ithaca",
+    "historyOwnerId": "voyage",
+    "historyGeneration": "1"
+  },
+  "group": "source_turn",
+  "occurrenceIds": ["harbour-ledger", "harbour-manifest"],
+  "expectedEvidenceRevision": "12",
+  "verdict": "safe"
+}
+```
+
+The body names no source, detector or turn: the host derives each named input's
+group from its own record, the `source`, `detector` and `turnId` the safety
+read reports, and refuses the whole request with reason `group_mismatch` unless
+all of them share one. Every other rule is the per-host review's above: 1 to
+100 distinct inputs, each of that session and generation, finalized,
+unresolved and not trusted at admission; one failing input refuses the whole
+request at prepare and again inside the commit's FULL transaction, with
+nothing recorded; the commit records one `safe_decision` per named input under
+the request's ID and never covers an unnamed or later input; the same
+authority, Origin, JSON, replay, conflict and status codes. The receipt is the
+per-host one with `group: "source_turn"` in place of `host`. A group handle
+never commits through the per-host or individual route, nor theirs through
+this one (`request_conflict`). The call is offered when
+`server_hello.safetyHostReview.groupKinds` lists `"source_turn"`
+([wire contract](integration-contract/wire.md#source-turn-group-review-one-decision-for-one-sources-inputs-in-one-turn-6023)).
 
 ### Per-host "Save rule" (#5985)
 

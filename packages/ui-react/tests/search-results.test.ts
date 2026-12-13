@@ -2,6 +2,29 @@ import { describe, expect, test } from "bun:test";
 import { openableSearchPath, parseSearchResults } from "../src/lib/search-results.js";
 
 describe("existing search result formats", () => {
+  test("grep and semantic-grep answers are not read as documents, so their hits stay visible (#6026)", () => {
+    const match = { path: "notes/sirens.md", line: 6, text: "Calypso", before: [], after: [] };
+    const passage = {
+      path: "notes/sirens.md",
+      heading: "(intro)",
+      start_line: 6,
+      end_line: 9,
+      score: 0.5,
+      content: "Calypso offers the tools.",
+    };
+    expect(
+      parseSearchResults(JSON.stringify({ results: [], matches: [match], warnings: [] })),
+    ).toBeNull();
+    expect(
+      parseSearchResults(JSON.stringify({ results: [], passages: [passage], warnings: [] })),
+    ).toBeNull();
+    expect(parseSearchResults("notes/sirens.md-5-\nnotes/sirens.md:6:Calypso")).toBeNull();
+    expect(
+      parseSearchResults("- notes/sirens.md:6-9 [(intro)]\nCalypso offers the tools."),
+    ).toBeNull();
+    expect(parseSearchResults("No matches found.")).toBeNull();
+  });
+
   test("core JSON retains all hits, finite scores, warnings and nullable snippets", () => {
     const results = [
       { path: "knowledge/scylla.md", title: "Scylla", score: -2, snippet: null },

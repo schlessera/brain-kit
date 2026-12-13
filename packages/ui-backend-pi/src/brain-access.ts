@@ -24,8 +24,11 @@ import {
   hybridSearch,
   indexAll,
   ingest,
+  lineSearch,
   loadVecSupport,
   openDatabase,
+  type LineSearchOptions,
+  type LineSearchResponse,
 } from "@schlessera/brain/internal";
 import {
   listIndexDocuments,
@@ -62,6 +65,8 @@ export interface BrainAccess {
   /** Resolve a repo-relative path, refusing anything that escapes the repo. */
   resolveInRepo(relPath: string): string | null;
   search(opts: SearchOptions): Promise<SearchResponse>;
+  /** Grep or semantic grep over the documents the index covers (#6026). */
+  lineSearch(opts: LineSearchOptions): Promise<LineSearchResponse>;
   /**
    * A token-limited, retrieval-focused context block for a query (markdown).
    * `options.include`/`exclude` scope every lane (#3644); with a scope and a
@@ -246,6 +251,17 @@ export function createBrainAccess(brainPath: string): BrainAccess {
         );
         if (setup.warning) response.warnings.unshift(setup.warning);
         return response;
+      } finally {
+        db.close();
+      }
+    },
+
+    async lineSearch(opts: LineSearchOptions): Promise<LineSearchResponse> {
+      const c = await ensureContext();
+      const db = openRead(c.dbPath);
+      try {
+        if (opts.mode === "semantic-grep") await loadVecSupport(db);
+        return await lineSearch(db, opts, { root: c.root, embeddings });
       } finally {
         db.close();
       }
