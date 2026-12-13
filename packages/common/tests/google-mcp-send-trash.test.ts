@@ -56,7 +56,13 @@ function setup(
     onInvalidToken: () => true,
     ...options,
   });
-  const ctx = { client, account: ACCOUNT, hiddenLabels, signal: new AbortController().signal };
+  const ctx = {
+    client,
+    account: ACCOUNT,
+    hiddenLabels,
+    itemsPerCall: GMAIL_LIMITS.idsPerCall,
+    signal: new AbortController().signal,
+  };
   const writes = () =>
     fake.requests.filter((request) => WRITES.includes(request.params.name ?? ""));
   return { fake, mailbox, client, ctx, writes };
@@ -713,6 +719,39 @@ test("a trash refuses a hidden target or a target in a hidden thread as missing,
     (await prepareGmailTrash(s.ctx, { thread_ids: [HALL] })).payload,
     "TRASH_THREAD_RESOLVED",
   ).toEqual({ message_ids: [HALL] });
+  expect(s.writes()).toHaveLength(0);
+});
+
+test("a trash under a policy limit below 25 stops reading threads at it and names the policy's limit first (#6053)", async () => {
+  const s = setup();
+  // The hall's thread holds 3 messages and the loom's 24: 27 together, past both limits.
+  const grow = (thread: string, base: number, more: number) => {
+    for (let i = 0; i < more; i++) {
+      const id = `19a0c3d2e4f5${(base + i).toString(16)}`;
+      s.mailbox.messages.set(id, { id, threadId: thread, labelIds: ["INBOX"] });
+    }
+  };
+  grow(HALL, 0x0a00, 2);
+  grow(LOOM, 0x0b00, 23);
+  await expect(
+    prepareGmailTrash({ ...s.ctx, itemsPerCall: 2 }, { thread_ids: [HALL, LOOM] }),
+    "TRASH_POLICY_LIMIT_FIRST",
+  ).rejects.toMatchObject({
+    error: {
+      code: "policy_denied",
+      reason: "items_per_call",
+      message:
+        "This trash covers at least 3 messages in its threads; the policy's google.limits.items_per_call allows at most 2 per call. Split it. Nothing was changed.",
+      count: 3,
+      limit: 2,
+    },
+  });
+  expect(
+    ["get_thread", "get_message"].map(
+      (name) => s.fake.requests.filter((request) => request.params.name === name).length,
+    ),
+    "TRASH_POLICY_LIMIT_STOPS_READS",
+  ).toEqual([1, 0]);
   expect(s.writes()).toHaveLength(0);
 });
 
