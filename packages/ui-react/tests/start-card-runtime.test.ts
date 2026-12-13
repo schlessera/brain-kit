@@ -170,8 +170,12 @@ async function start(ids: Id[], hostDefault?: Id) {
             .json()
             .catch(() => ({}))) as Record<string, unknown>)
         : null;
+    // Recorded as the request arrives, before the app can save it (#6048): a test that waits for the saved
+    // setting then finds its write here, rather than racing the response back to this handler.
+    const write = body ? { status: 0, body } : null;
+    if (write) writes.push(write);
     const response = await current.fetch(request, bun as never);
-    if (body) writes.push({ status: response?.status ?? 0, body });
+    if (write) write.status = response?.status ?? 0;
     return response;
   };
   for (let attempt = 0; ; attempt++) {
