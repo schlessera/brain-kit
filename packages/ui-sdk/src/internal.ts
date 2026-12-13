@@ -146,6 +146,7 @@ export type {
   WorkerDataTree,
   WorkerEgress,
   WorkerHome,
+  WorkerHostQualificationHandoff,
   WorkerInferenceRecipient,
   WorkerLifecycleControl,
   WorkerMount,

@@ -295,6 +295,8 @@ interface ClaudeSdkTurnOptions {
   /** Host-only resolved inventory; an absent or failed proof keeps project stdio. */
   brainBridgeInventory?: "core-only" | "module-tools" | "unavailable";
   identity?: import("@schlessera/brain-host-runtime/internal").WorkerNoteFacts["identity"];
+  /** Private single-turn handoff held strictly for launch-failure invalidation/re-probe (#4398). */
+  hostQualification?: import("@schlessera/brain-host-runtime/internal").WorkerHostQualificationHandoff;
   backend: ClaudeBackendOptions;
   /** One resolved environment selects both host observation storage and native runtime state. */
   turnEnvironment?: Record<string, string | undefined>;
@@ -1010,6 +1012,7 @@ function assembleClaudeSdkTurn(
       reservation: bridgeReservation?.runtime,
       startupTiming: req.startupTiming,
       reportCleanup: (notice) => req.bridge.activity?.({ kind: "worker_cleanup", ...notice }),
+      ...(options.hostQualification ? { hostQualification: options.hostQualification } : {}),
     },
     req.workerLock,
     req.workerStarted,

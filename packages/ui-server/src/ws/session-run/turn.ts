@@ -53,118 +53,132 @@ export async function runSlotTurn(
   // admission, as one accepted during billing does.
   const abortController = new AbortController();
   turn.abortController = abortController;
-  const workerHost = await admitWorkerHost(host, backend, work, turn.outputSpeed);
-  if (workerHost.kind === "denied") return { kind: "denied", error: workerHost.error };
-  // A handoff destination whose link, and what it inherited with it, no write has recorded yet: the write is retried,
-  // and the turn refused while it still fails (#5612 item 16). The wait is bounded and ends with the turn (part A2's
-  // review F4). Every other chat passes.
-  const unlinked = await refuseUnlinkedHandoff(host, turn.sessionId, abortController.signal);
-  if (unlinked) return { kind: "denied", error: unlinked };
-  const timeoutHandle = armTurnTimeout(host, turn, abortController);
-  const resolvedBilling = await resolveRunBilling(host.registry, backend.id, slot.profileId);
-  const billing = outputSpeedBilling(resolvedBilling, turn.outputSpeed);
-  // The one profile this turn runs (#5550): a dropped pin resolves to the backend's own first profile,
-  // which the backend is then told by name, so the run and its billing agree. Its Google training
-  // recipient is named from what the turn's relay reports instead (`trainingRecipient`, backend-entry.ts).
-  const profileId = resolvedBilling?.profileId ?? slot.profileId;
-  const failureRecording = await host.failureReplay.begin(
-    backend,
-    slot.resumeId,
-    turn.turnId,
-    abortController.signal,
-    work?.posture === "voice" ? "voice" : "interactive",
-  );
-  // Revocation can land while routing or billing is in flight. This is the
-  // final await boundary before startTurn, so an invalid principal never
-  // reaches the backend while an already-running turn remains untouched.
-  // Expiry is authoritative, not advisory: the sweep that turns an expired
-  // principal into a revocation runs on a timer, and a follow-up dequeued
-  // inside that window would otherwise start — reviewer measured one
-  // starting 12ms past expiry — and then survive, because a started turn is
-  // deliberately never aborted. Enforce it at the same boundary that
-  // enforces revocation, so the timer only has to close the socket.
-  host.expireAuthorizationContexts();
-  if (!turn.authorization.valid) {
-    lifecycle?.stopAdmission();
-    host.budgets?.end(turn.turnId);
-    releaseRevokedRequest(turn);
-    const failureEnd = lifecycle?.timer("closing", {}, { lateEnd: true })("failure_recording");
-    await failureRecording.finish(undefined, () => failureEnd?.());
-    clearTimeout(timeoutHandle);
-    // A cancellation accepted while billing was in flight is already a
-    // decision someone made; losing it because the turn's own principal
-    // was revoked a moment later would erase the actor, not the turn. Drain
-    // the buffer before leaving.
-    recordPendingCancellations(host, turn, billing, lifecycle);
-    return { kind: "revoked" };
-  }
-  // A handoff's first turn holds its source's Google data before its own mark commits (part A2's review F1).
-  const inherits =
-    !slot.resumeId && turn.turnId === slot.firstTurnId
-      ? slot.initial.handoffHooks?.sourceSessionId
-      : undefined;
-  const recorder = createRunRecorder(
-    host,
-    turn,
-    lifecycle,
-    billing,
-    abortController,
-    work,
-    inherits ? [inherits] : undefined,
-  );
-  const mainModel = billing?.model ?? null;
-  if (mainModel) recorder?.setMainModel(mainModel);
-  turn.recorder = recorder;
-  for (const principalId of turn.pendingCancellationPrincipalIds)
-    recorder?.recordCancellation(principalId);
-  turn.pendingCancellationPrincipalIds.length = 0;
-  // A follow-up the backend refused had its source recorded when it was
-  // first handed over (#1063).
-  turn.retryRequest = {
-    type: "chat_message",
-    text: current.text,
-    attachments: current.attachments,
-    ...(current.files?.length
-      ? { files: current.files.map((file) => ({ kind: "file" as const, path: file.path })) }
-      : {}),
-    ...(current.attachmentFiles?.length
-      ? {
-          attachmentRefs: current.attachmentFiles.map((file) => ({
-            kind: "attachment" as const,
-            fileId: file.fileId,
-          })),
-        }
-      : {}),
-    ...(slot.profileId ? { providerId: slot.profileId } : {}),
-    ...(current.client ? { client: current.client } : {}),
-    ...(current.source ? { source: current.source } : {}),
-    ...(current.thinkingLevel !== undefined ? { thinkingLevel: current.thinkingLevel } : {}),
-    ...(current.requestId ? { requestId: current.requestId } : {}),
-  };
-  turn.isManualRetry = slot.initial.isRetry === true && turn.turnId === slot.firstTurnId;
-  const run: TurnRun = {
-    slot,
-    host,
-    turn,
-    backend,
-    current,
+  const workerHost = await admitWorkerHost(host, backend, work, turn.outputSpeed, {
     turnId: turn.turnId,
-    lifecycle,
-    abortController,
-    timeoutHandle,
-    billing,
-    failureRecording,
-    recorder,
-    workerIdentity: workerHost.identity,
-    origin: work?.posture === "voice" ? "voice" : "interactive",
-    profileId,
-    resumeId: slot.resumeId,
-    startedAt: Date.now(),
-    mainModel,
-    stops: {},
-    budgetWrites: new Set(),
-    held: { referenceViews: null, referenceTurn: false, enteredBackend: false },
-  };
+    signal: abortController.signal,
+  });
+  if (workerHost.kind === "denied") return { kind: "denied", error: workerHost.error };
+  let run: TurnRun;
+  try {
+    // A handoff destination whose link, and what it inherited with it, no write has recorded yet: the write is retried,
+    // and the turn refused while it still fails (#5612 item 16). The wait is bounded and ends with the turn (part A2's
+    // review F4). Every other chat passes.
+    const unlinked = await refuseUnlinkedHandoff(host, turn.sessionId, abortController.signal);
+    if (unlinked) {
+      workerHost.handoff?.invalidate();
+      return { kind: "denied", error: unlinked };
+    }
+    const timeoutHandle = armTurnTimeout(host, turn, abortController);
+    const resolvedBilling = await resolveRunBilling(host.registry, backend.id, slot.profileId);
+    const billing = outputSpeedBilling(resolvedBilling, turn.outputSpeed);
+    // The one profile this turn runs (#5550): a dropped pin resolves to the backend's own first profile,
+    // which the backend is then told by name, so the run and its billing agree. Its Google training
+    // recipient is named from what the turn's relay reports instead (`trainingRecipient`, backend-entry.ts).
+    const profileId = resolvedBilling?.profileId ?? slot.profileId;
+    const failureRecording = await host.failureReplay.begin(
+      backend,
+      slot.resumeId,
+      turn.turnId,
+      abortController.signal,
+      work?.posture === "voice" ? "voice" : "interactive",
+    );
+    // Revocation can land while routing or billing is in flight. This is the
+    // final await boundary before startTurn, so an invalid principal never
+    // reaches the backend while an already-running turn remains untouched.
+    // Expiry is authoritative, not advisory: the sweep that turns an expired
+    // principal into a revocation runs on a timer, and a follow-up dequeued
+    // inside that window would otherwise start — reviewer measured one
+    // starting 12ms past expiry — and then survive, because a started turn is
+    // deliberately never aborted. Enforce it at the same boundary that
+    // enforces revocation, so the timer only has to close the socket.
+    host.expireAuthorizationContexts();
+    if (!turn.authorization.valid) {
+      workerHost.handoff?.invalidate();
+      lifecycle?.stopAdmission();
+      host.budgets?.end(turn.turnId);
+      releaseRevokedRequest(turn);
+      const failureEnd = lifecycle?.timer("closing", {}, { lateEnd: true })("failure_recording");
+      await failureRecording.finish(undefined, () => failureEnd?.());
+      clearTimeout(timeoutHandle);
+      // A cancellation accepted while billing was in flight is already a
+      // decision someone made; losing it because the turn's own principal
+      // was revoked a moment later would erase the actor, not the turn. Drain
+      // the buffer before leaving.
+      recordPendingCancellations(host, turn, billing, lifecycle);
+      return { kind: "revoked" };
+    }
+    // A handoff's first turn holds its source's Google data before its own mark commits (part A2's review F1).
+    const inherits =
+      !slot.resumeId && turn.turnId === slot.firstTurnId
+        ? slot.initial.handoffHooks?.sourceSessionId
+        : undefined;
+    const recorder = createRunRecorder(
+      host,
+      turn,
+      lifecycle,
+      billing,
+      abortController,
+      work,
+      inherits ? [inherits] : undefined,
+    );
+    const mainModel = billing?.model ?? null;
+    if (mainModel) recorder?.setMainModel(mainModel);
+    turn.recorder = recorder;
+    for (const principalId of turn.pendingCancellationPrincipalIds)
+      recorder?.recordCancellation(principalId);
+    turn.pendingCancellationPrincipalIds.length = 0;
+    // A follow-up the backend refused had its source recorded when it was
+    // first handed over (#1063).
+    turn.retryRequest = {
+      type: "chat_message",
+      text: current.text,
+      attachments: current.attachments,
+      ...(current.files?.length
+        ? { files: current.files.map((file) => ({ kind: "file" as const, path: file.path })) }
+        : {}),
+      ...(current.attachmentFiles?.length
+        ? {
+            attachmentRefs: current.attachmentFiles.map((file) => ({
+              kind: "attachment" as const,
+              fileId: file.fileId,
+            })),
+          }
+        : {}),
+      ...(slot.profileId ? { providerId: slot.profileId } : {}),
+      ...(current.client ? { client: current.client } : {}),
+      ...(current.source ? { source: current.source } : {}),
+      ...(current.thinkingLevel !== undefined ? { thinkingLevel: current.thinkingLevel } : {}),
+      ...(current.requestId ? { requestId: current.requestId } : {}),
+    };
+    turn.isManualRetry = slot.initial.isRetry === true && turn.turnId === slot.firstTurnId;
+    run = {
+      slot,
+      host,
+      turn,
+      backend,
+      current,
+      turnId: turn.turnId,
+      lifecycle,
+      abortController,
+      timeoutHandle,
+      billing,
+      failureRecording,
+      recorder,
+      workerIdentity: workerHost.identity,
+      ...(workerHost.handoff ? { workerHostQualification: workerHost.handoff } : {}),
+      origin: work?.posture === "voice" ? "voice" : "interactive",
+      profileId,
+      resumeId: slot.resumeId,
+      startedAt: Date.now(),
+      mainModel,
+      stops: {},
+      budgetWrites: new Set(),
+      held: { referenceViews: null, referenceTurn: false, enteredBackend: false },
+    };
+  } catch (error) {
+    workerHost.handoff?.invalidate();
+    throw error;
+  }
   announceTurnStart(slot, current, run.startedAt);
   return {
     kind: "ran",

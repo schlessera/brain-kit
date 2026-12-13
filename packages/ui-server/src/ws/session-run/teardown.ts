@@ -197,6 +197,7 @@ export async function teardownTurn(run: TurnRun, outcome: TurnOutcome): Promise<
       lifecycle?.mark("recorderSettledAt");
     }
   } finally {
+    run.workerHostQualification?.invalidate();
     host.journal?.evidence?.(turn.turnId);
   }
 }

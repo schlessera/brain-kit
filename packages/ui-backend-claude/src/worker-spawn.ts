@@ -12,6 +12,8 @@ import { existsSync, statSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { workerExecHelpers } from "@schlessera/brain-host-runtime";
 import {
+  invalidateWorkerHostOnLaunchFailure,
+  invalidateWorkerHostQualification,
   prepareRecoveredWorkerFiles,
   createTurnTempPromoter,
   launchAgentWorkerAsync,
@@ -19,6 +21,7 @@ import {
   type PreparedWorkerOutput,
   mergeLimitReports,
   mib,
+  recordWorkerHostLaunchProbeFailure,
   requireWorkerHostAsync,
   resolveTurnTempLimits,
   resolveWorkerStateLimits,
@@ -27,6 +30,7 @@ import {
   WORKER_STATE,
   type LaunchedWorker,
   type TurnTempPromotionRecord,
+  type WorkerHostQualificationHandoff,
   type WorkerLimitReport,
   type WorkerLimitsPlan,
   type WorkerSandbox,
@@ -223,6 +227,12 @@ export function createWorkerSpawn(
     reportCleanup?: (
       notice: import("@schlessera/brain-host-runtime/internal").CleanupNotice,
     ) => void;
+    /**
+     * Private single-turn qualification handoff (#4398). Never skips or
+     * satisfies the launch probe; passed here strictly so launch failures
+     * invalidate the handoff and trigger an immediate real re-probe.
+     */
+    hostQualification?: WorkerHostQualificationHandoff;
   } = {},
   outputLock?: KeyedLock,
   workerStarted?: import("@schlessera/brain-ui-sdk/server").StartTurnRequest["workerStarted"],
@@ -276,16 +286,23 @@ export function createWorkerSpawn(
     preparation: AbortSignal,
     preparedOutput?: PreparedWorkerOutput,
   ) {
-    const probed = startupTiming?.start("worker_host_probe");
-    // The real launcher, with this worker's allowance, before anything is
-    // restored, admitted or copied. Awaited, so the event loop keeps
-    // answering while a loaded host starts the probe worker (#2790).
-    await requireWorkerHostAsync(brainPath, {
+    const launchProbeOptions = {
       restricted: Boolean(restricted),
       stateBytes: stateLimits.allowanceBytes,
       turnTempBytes: turnTempLimits.allowanceBytes,
       ...(sandbox?.profile && sandbox.profile !== "restricted" ? { profile: sandbox.profile } : {}),
-    });
+    };
+    const probed = startupTiming?.start("worker_host_probe");
+    // The real launcher, with this worker's allowance, before anything is
+    // restored, admitted or copied. Awaited, so the event loop keeps
+    // answering while a loaded host starts the probe worker (#2790).
+    // Never satisfied by the admission/turn-runner handoff (#4398).
+    try {
+      await requireWorkerHostAsync(brainPath, launchProbeOptions);
+    } catch (error) {
+      recordWorkerHostLaunchProbeFailure(stateOptions.hostQualification, error);
+      throw error;
+    }
     probed?.();
     immediateSignal.throwIfAborted();
     preparation.throwIfAborted();
@@ -383,6 +400,16 @@ export function createWorkerSpawn(
           error,
         );
       else reportStrandedWorkerCleanup("claude", state, error);
+      // A launch failure invalidates the single-turn handoff and records an
+      // immediate real re-probe without retrying the payload (#4398).
+      await invalidateWorkerHostOnLaunchFailure(stateOptions.hostQualification, {
+        ...launchProbeOptions,
+        signal: immediateSignal.aborted
+          ? immediateSignal
+          : preparation.aborted
+            ? preparation
+            : signal,
+      });
       throw error;
     }
     launched?.();
@@ -677,6 +704,7 @@ export function createWorkerSpawn(
               signal,
             });
           } catch (error) {
+            invalidateWorkerHostQualification(stateOptions.hostQualification);
             record(error);
             throw error;
           }

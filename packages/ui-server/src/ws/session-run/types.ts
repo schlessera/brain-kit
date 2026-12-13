@@ -9,7 +9,11 @@ import type {
   ThinkingLevel,
 } from "@schlessera/brain-ui-sdk/protocol";
 import type { AgentBackend } from "@schlessera/brain-ui-sdk/server";
-import type { ProviderRelay, WorkerNoteFacts } from "@schlessera/brain-host-runtime/internal";
+import type {
+  ProviderRelay,
+  WorkerHostQualificationHandoff,
+  WorkerNoteFacts,
+} from "@schlessera/brain-host-runtime/internal";
 import type { createTurnLifecycle } from "../../activity/turn-lifecycle.js";
 import type { TurnRecorder } from "../../activity/recorder.js";
 import type { prepareTurnEgress } from "../../brain/turn-egress.js";
@@ -147,6 +151,8 @@ export interface TurnRun {
   readonly failureRecording: FailureRecording;
   readonly recorder: TurnRecorder | undefined;
   readonly workerIdentity: WorkerNoteFacts["identity"] | undefined;
+  /** Private single-turn host-qualification handoff for Claude (#4398); always invalidated on teardown. */
+  readonly workerHostQualification?: WorkerHostQualificationHandoff;
   readonly origin: "voice" | "interactive";
   /**
    * The profile this turn runs, resolved once as it started (#5550): the

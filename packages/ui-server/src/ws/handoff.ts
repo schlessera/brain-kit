@@ -47,7 +47,11 @@ import type { WSContext } from "./clients.js";
 import type { ConnectionState } from "./dispatch.js";
 import type { WsHost } from "./host.js";
 import { handleChatMessage, resolveRunBilling } from "./run-session.js";
-import { requireWorkerHostRecorded } from "../agent/worker-host.js";
+import type { WorkerHostQualificationHandoff } from "@schlessera/brain-host-runtime/internal";
+import {
+  requireWorkerHostRecorded,
+  requireWorkerHostRecordedForTurn,
+} from "../agent/worker-host.js";
 import { handoffProvenance, refuseUnlinkedHandoff, writeHandoffLink } from "./handoff-links.js";
 import { mayActOnSession, mayActOnTurn } from "./session-recovery.js";
 import type { HandoffLink } from "./turns.js";
@@ -462,6 +466,7 @@ export async function prepareHandoff(
     abort.abort();
   }, HANDOFF_PREPARATION_TIMEOUT_MS);
   let recorder: TurnRecorder | undefined;
+  let workerHostQualification: WorkerHostQualificationHandoff | undefined;
   /** What the run's Activity records in place of the reason its client is told, when that is the backend's own text. */
   let recordedReason: string | undefined;
   let outcome: "success" | "error" | "cancelled" | "timeout" = "error";
@@ -473,12 +478,27 @@ export async function prepareHandoff(
         message: `${backend.id} can't draft a summary on this server.`,
       });
     }
-    await requireWorkerHostRecorded(
-      host.brainPath ?? process.cwd(),
-      "ordinary",
-      host.activity?.runtime,
-      { identitySentinelDirectory: host.identitySentinelDirectory },
-    );
+    const runId = crypto.randomUUID();
+    if (backend.id === "claude") {
+      const qualified = await requireWorkerHostRecordedForTurn(
+        host.brainPath ?? process.cwd(),
+        "ordinary",
+        host.activity?.runtime,
+        {
+          turnId: runId,
+          signal: abort.signal,
+          state: { identitySentinelDirectory: host.identitySentinelDirectory },
+        },
+      );
+      workerHostQualification = qualified.handoff;
+    } else {
+      await requireWorkerHostRecorded(
+        host.brainPath ?? process.cwd(),
+        "ordinary",
+        host.activity?.runtime,
+        { identitySentinelDirectory: host.identitySentinelDirectory },
+      );
+    }
     // A source that is a destination whose link no write recorded holds Google data no mark says yet (#5612 part
     // A2's review F2): the link is retried, and the summary refused while it still is not recorded.
     const unlinked = await refuseUnlinkedHandoff(host, msg.sourceSessionId, abort.signal);
@@ -494,7 +514,6 @@ export async function prepareHandoff(
           "and the server can't show that this chat kept them hidden from every turn. Start a new conversation instead; this one is kept unchanged.",
       });
     }
-    const runId = crypto.randomUUID();
     // The summary run is not on a turn's inference relay, so no model provider can be named for the Google results
     // the chat holds (#5547): the host's one check refuses it before its history is read, and records why.
     const googleRefused = async () =>
@@ -617,6 +636,8 @@ export async function prepareHandoff(
         ...(profileId ? { profileId } : {}),
         signal: abort.signal,
         bridge,
+        turnId: runId,
+        ...(workerHostQualification ? { workerHostQualification } : {}),
         autonomous: {
           origin: "autonomous",
           persistence: "none",
@@ -671,6 +692,7 @@ export async function prepareHandoff(
       message: err instanceof Error ? err.message : "The summary couldn't be drafted.",
     });
   } finally {
+    workerHostQualification?.invalidate();
     clearTimeout(timer);
     recorder?.finish(outcome, recordedReason ?? failureReason);
     releaseAuthorization();

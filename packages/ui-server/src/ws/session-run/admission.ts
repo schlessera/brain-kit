@@ -1,7 +1,14 @@
 import type { AgentBackend } from "@schlessera/brain-ui-sdk/server";
 import { BackendRequestError, FastOutputUnavailableError } from "@schlessera/brain-ui-sdk/server";
-import type { WorkerNoteFacts } from "@schlessera/brain-host-runtime/internal";
-import { requireWorkerHostRecorded } from "../../agent/worker-host.js";
+import type {
+  WorkerHostProbe,
+  WorkerHostQualificationHandoff,
+  WorkerNoteFacts,
+} from "@schlessera/brain-host-runtime/internal";
+import {
+  requireWorkerHostRecorded,
+  requireWorkerHostRecordedForTurn,
+} from "../../agent/worker-host.js";
 import { createTurnRecorder, type TurnRecorder } from "../../activity/recorder.js";
 import { restrictFailedCheckouts } from "../../brain/checkout-restrictions.js";
 import { BudgetExceeded, BudgetUnavailable } from "../../brain/turn-budgets.js";
@@ -16,7 +23,11 @@ import { hostStopOf, stopTurnForHost } from "../host-stop.js";
 import { handoffInherits } from "../handoff-links.js";
 
 type WorkerHostAdmission =
-  | { readonly kind: "admitted"; readonly identity: WorkerNoteFacts["identity"] | undefined }
+  | {
+      readonly kind: "admitted";
+      readonly identity: WorkerNoteFacts["identity"] | undefined;
+      readonly handoff?: WorkerHostQualificationHandoff;
+    }
   | { readonly kind: "denied"; readonly error: unknown };
 
 /**
@@ -28,14 +39,32 @@ export async function admitWorkerHost(
   backend: AgentBackend,
   work: HostWork | undefined,
   outputSpeed?: import("@schlessera/brain-ui-sdk/protocol").OutputSpeed | null,
+  turn?: { readonly turnId: string; readonly signal?: AbortSignal },
 ): Promise<WorkerHostAdmission> {
+  let handoff: WorkerHostQualificationHandoff | undefined;
   try {
-    const workerHost = await requireWorkerHostRecorded(
-      host.brainPath ?? process.cwd(),
-      "ordinary",
-      host.activity?.runtime,
-      { identitySentinelDirectory: host.identitySentinelDirectory },
-    );
+    const brainPath = host.brainPath ?? process.cwd();
+    const state = { identitySentinelDirectory: host.identitySentinelDirectory };
+    let workerHost: Extract<WorkerHostProbe, { ok: true }>;
+    // Only hosted Claude turns carry a single-turn handoff for the matching
+    // default turn-runner check (#4398); Pi retains its unchanged path.
+    if (backend.id === "claude" && turn) {
+      const qualified = await requireWorkerHostRecordedForTurn(
+        brainPath,
+        "ordinary",
+        host.activity?.runtime,
+        { turnId: turn.turnId, ...(turn.signal ? { signal: turn.signal } : {}), state },
+      );
+      workerHost = qualified.probe;
+      handoff = qualified.handoff;
+    } else {
+      workerHost = await requireWorkerHostRecorded(
+        brainPath,
+        "ordinary",
+        host.activity?.runtime,
+        state,
+      );
+    }
     const identity: WorkerNoteFacts["identity"] | undefined =
       workerHost?.identity === "separate_uid" && workerHost.workerUid !== undefined
         ? { kind: "separate_uid", workerUid: workerHost.workerUid }
@@ -51,8 +80,9 @@ export async function admitWorkerHost(
     // the mode is refused here, before any runtime starts.
     if (outputSpeed === "fast" && !backend.capabilities.fastOutput)
       throw new FastOutputUnavailableError(`the ${backend.id} backend has no fast output mode`);
-    return { kind: "admitted", identity };
+    return { kind: "admitted", identity, ...(handoff ? { handoff } : {}) };
   } catch (error) {
+    handoff?.invalidate();
     return { kind: "denied", error };
   }
 }

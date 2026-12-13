@@ -9,11 +9,13 @@
  * the client say what the newest real probe found.
  */
 import {
+  qualifyWorkerHostForTurnAsync,
   requireWorkerHost,
   requireWorkerHostAsync,
   WorkerHostError,
   workerLimitsStatus,
   type WorkerHostProbe,
+  type WorkerHostQualificationHandoff,
 } from "@schlessera/brain-host-runtime/internal";
 
 import type { RuntimeStatus, WorkerHostMode } from "../activity/runtime-status.js";
@@ -69,12 +71,13 @@ export async function probeWorkerHostRecordedAsync(
   stateBytes?: number,
   turnTempBytes?: number,
   state?: WorkerProbeState,
+  profile?: "governed" | "strict",
 ): Promise<WorkerHostProbe> {
   let probe: WorkerHostProbe;
   try {
     probe = await requireWorkerHostAsync(
       brainPath,
-      probeOptions(brainPath, mode, stateBytes, turnTempBytes, state),
+      probeOptions(brainPath, mode, stateBytes, turnTempBytes, state, profile),
     );
   } catch (error) {
     probe = refusal(error);
@@ -88,6 +91,7 @@ function probeOptions(
   stateBytes?: number,
   turnTempBytes?: number,
   state?: WorkerProbeState,
+  profile?: "governed" | "strict",
 ) {
   const directory = workerIdentitySentinelDirectory(brainPath, state);
   return {
@@ -95,12 +99,13 @@ function probeOptions(
     ...(directory ? { identitySentinelDirectory: directory } : {}),
     ...(stateBytes !== undefined ? { stateBytes } : {}),
     ...(turnTempBytes !== undefined ? { turnTempBytes } : {}),
+    ...(profile !== undefined && mode !== "restricted" ? { profile } : {}),
   };
 }
 
 // requireWorkerHost refuses only with WorkerHostError; anything else is
 // still a refusal, named by its message.
-const refusal = (error: unknown): WorkerHostProbe => ({
+const refusal = (error: unknown): Extract<WorkerHostProbe, { ok: false }> => ({
   ok: false,
   requirement:
     error instanceof WorkerHostError
@@ -143,6 +148,69 @@ export async function requireWorkerHostRecorded(
   );
   if (!probe.ok) throw new WorkerHostError(probe.requirement);
   return probe;
+}
+
+export interface WorkerHostTurnQualification {
+  readonly probe: Extract<WorkerHostProbe, { ok: true }>;
+  readonly handoff: WorkerHostQualificationHandoff | undefined;
+}
+
+/**
+ * A turn's own gate that also issues a private, single-turn handoff (#4398):
+ * runs the real probe, records its outcome on `runtime`, and mints an opaque
+ * handle that only Claude's matching default turn-runner check may consume
+ * once. A refusal records the failure, throws the same `WorkerHostError`, and
+ * issues no handoff.
+ */
+export async function requireWorkerHostRecordedForTurn(
+  brainPath: string,
+  mode: WorkerHostMode,
+  runtime: Recorder,
+  turn: {
+    turnId: string;
+    signal?: AbortSignal;
+    state?: WorkerProbeState;
+    ttlMs?: number;
+    now?: () => number;
+  },
+): Promise<WorkerHostTurnQualification> {
+  let options: ReturnType<typeof probeOptions>;
+  try {
+    options = probeOptions(brainPath, mode, undefined, undefined, turn.state);
+  } catch (error) {
+    const probe = refusal(error);
+    recorded(probe, mode, runtime, "turn");
+    throw new WorkerHostError(probe.requirement);
+  }
+  try {
+    const qualified = await qualifyWorkerHostForTurnAsync(brainPath, {
+      turnId: turn.turnId,
+      probeOptions: options,
+      ...(turn.signal ? { signal: turn.signal } : {}),
+      ...(turn.ttlMs !== undefined ? { ttlMs: turn.ttlMs } : {}),
+      ...(turn.now ? { now: turn.now } : {}),
+      reprobe: (launchOptions) =>
+        probeWorkerHostRecordedAsync(
+          brainPath,
+          mode,
+          runtime,
+          "turn",
+          launchOptions?.stateBytes,
+          launchOptions?.turnTempBytes,
+          turn.state,
+          launchOptions?.profile,
+        ),
+      recordFailure: (probe) => {
+        recorded(probe, mode, runtime, "turn");
+      },
+    });
+    recorded(qualified.probe, mode, runtime, "turn");
+    return qualified;
+  } catch (error) {
+    const probe = refusal(error);
+    recorded(probe, mode, runtime, "turn");
+    throw new WorkerHostError(probe.requirement);
+  }
 }
 
 /**

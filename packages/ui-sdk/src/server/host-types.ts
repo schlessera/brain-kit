@@ -388,6 +388,18 @@ export interface WorkerEgress {
   managedReference(target: URL, signal: AbortSignal): EgressOperationHandle;
 }
 
+/**
+ * Opaque, unforgeable single-turn worker-host qualification handoff issued by
+ * an admitting host after a real probe passes (#4398). Validated strictly
+ * against private module state in `@schlessera/brain-host-runtime/internal`;
+ * plain objects and unscoped flags never qualify. Never serialized to workers
+ * or model providers.
+ */
+export interface WorkerHostQualificationHandoff {
+  /** Invalidate this handoff permanently and release any listeners or retained state. */
+  invalidate(): void;
+}
+
 /** The lifecycle controls of a launched worker that a turn's parent holds (`LaunchedWorker`). */
 export interface WorkerLifecycleControl {
   exited: Promise<number>;
