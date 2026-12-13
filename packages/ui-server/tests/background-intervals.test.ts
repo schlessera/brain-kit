@@ -34,13 +34,12 @@ function enclosingScope(node: ts.Node): ts.Node {
   return node.getSourceFile();
 }
 
-/** Each `setInterval(...)` call: its handle name (null when it has none) and the scope that must unref it. */
-function intervalHandles(
-  file: string,
-  text: string,
-): { line: number; handle: string | null; scope: string }[] {
+function intervalHandles(file: string, text: string) {
+  // Keep spaced, generic and escaped spellings on the AST path.
+  if (!text.includes("setInterval") && !text.includes("\\u")) return [];
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.ESNext, true);
-  const found: { line: number; handle: string | null; scope: string }[] = [];
+  const found: { line: number; handle: string | null; scope: ts.Node }[] = [];
+  const releases = new Map<ts.Node, Set<string>>();
   const visit = (node: ts.Node) => {
     if (ts.isCallExpression(node) && isIntervalCall(node)) {
       let outer: ts.Node = node;
@@ -58,19 +57,37 @@ function intervalHandles(
       found.push({
         line: source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1,
         handle,
-        scope: enclosingScope(node).getText(source),
+        scope: enclosingScope(node),
       });
+    }
+    if (
+      ts.isCallExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      node.expression.name.text === "unref"
+    ) {
+      const scope = enclosingScope(node);
+      const handles = releases.get(scope) ?? new Set<string>();
+      handles.add(node.expression.expression.getText(source));
+      releases.set(scope, handles);
     }
     ts.forEachChild(node, visit);
   };
   visit(source);
-  return found;
+  return found.map(({ line, handle, scope }) => ({
+    line,
+    handle,
+    released: handle !== null && releases.get(scope)?.has(handle),
+  }));
 }
 
 /** `file:line` of each interval that is not unref'd. */
-function referencedIntervals(file: string, text: string, exempt: boolean): string[] {
-  return intervalHandles(file, text)
-    .filter(({ handle, scope }) => (handle === null ? !exempt : !scope.includes(`${handle}.unref`)))
+function referencedIntervals(
+  file: string,
+  handles: ReturnType<typeof intervalHandles>,
+  exempt: boolean,
+): string[] {
+  return handles
+    .filter(({ handle, released }) => (handle === null ? !exempt : !released))
     .map(({ line, handle }) => `${file}:${line} (${handle ?? "unnamed handle"})`);
 }
 
@@ -88,19 +105,25 @@ describe("background intervals", () => {
       const injected = timers.setInterval(() => {}, 100);
       const owned = globalThis.setInterval(() => {}, 100);
       owned.unref();
+      const spaced = setInterval /* comment */ (() => {}, 100);
+      // spaced.unref();
+      function other() { spaced.unref(); }
     `;
-    expect(referencedIntervals("f.ts", fixture, false)).toEqual([
+    const handles = intervalHandles("f.ts", fixture);
+    expect(referencedIntervals("f.ts", handles, false)).toEqual([
       "f.ts:2 (kept)",
       "f.ts:4 (poll)",
       "f.ts:7 (unnamed handle)",
       "f.ts:9 (timer)",
       "f.ts:10 (injected)",
+      "f.ts:13 (spaced)",
     ]);
-    expect(referencedIntervals("f.ts", fixture, true)).toEqual([
+    expect(referencedIntervals("f.ts", handles, true)).toEqual([
       "f.ts:2 (kept)",
       "f.ts:4 (poll)",
       "f.ts:9 (timer)",
       "f.ts:10 (injected)",
+      "f.ts:13 (spaced)",
     ]);
   });
 
@@ -110,10 +133,10 @@ describe("background intervals", () => {
     for (const path of new Bun.Glob("**/*.ts").scanSync(SRC)) {
       const file = join(SRC, path),
         text = readFileSync(file, "utf8");
-      if (!text.includes("setInterval(")) continue;
       const name = relative(SRC, file);
-      intervals += intervalHandles(name, text).length;
-      offenders.push(...referencedIntervals(name, text, name in EXEMPT));
+      const handles = intervalHandles(name, text);
+      intervals += handles.length;
+      offenders.push(...referencedIntervals(name, handles, name in EXEMPT));
     }
     // A scan that finds nothing proves nothing.
     expect(intervals).toBeGreaterThan(10);
