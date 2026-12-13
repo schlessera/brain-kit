@@ -166,7 +166,7 @@ function reportedPaths(output: string): { paths: string[]; authoritative: boolea
 }
 
 /** Writers whose result names where they wrote: without it, where they wrote is unknown. */
-const REPORTED_WRITERS = new Set(["brain_add", "brain_archive"]);
+const REPORTED_WRITERS = new Set(["brain_add", "brain_archive", "apply_staged_changes"]);
 
 /**
  * Whether a line-mode result shows a hit in `path`. A structured result is
@@ -243,16 +243,21 @@ export function createTurnWrites(roots: readonly string[]) {
         key && input && typeof input === "object"
           ? (input as Record<string, unknown>)[key]
           : undefined;
-      const reported = reportedPaths(output);
+      // Only a known writer's own contract narrows what it wrote: another
+      // tool's output proves nothing about its effects, whatever it prints.
+      const known = key !== undefined || REPORTED_WRITERS.has(name);
+      const reported = known ? reportedPaths(output) : { paths: [], authoritative: false };
       const raws = [...(typeof named === "string" ? [named] : []), ...reported.paths];
       const snapshot = held();
-      // Unknown targets: a call naming no path, or a mover (`brain_archive`) or
-      // creator (`brain_add`) whose result did not say where it wrote. A host
-      // result's `changes` list is complete, even when empty. A named path
-      // outside the brain writes no document.
+      // Unknown targets: any other tool, a call naming no path, or a mover
+      // (`brain_archive`), creator (`brain_add`) or staged apply whose result
+      // did not say where it wrote. A host result's `changes` list is
+      // complete, even when empty. A named path outside the brain writes no
+      // document.
       if (
-        !reported.authoritative &&
-        (raws.length === 0 || (REPORTED_WRITERS.has(name) && reported.paths.length === 0))
+        !known ||
+        (!reported.authoritative &&
+          (raws.length === 0 || (REPORTED_WRITERS.has(name) && reported.paths.length === 0)))
       ) {
         unattributed = true;
         hold(anywhere, snapshot);

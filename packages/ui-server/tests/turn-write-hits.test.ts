@@ -202,6 +202,18 @@ test("a call that may have written anywhere links every later hit to the inputs 
     await c.run("mcp__brain__brain_search", grep, grepResult(["projects/active/raft/plan.md"])),
     "UNATTRIBUTED_WRITE_LINKS_A_HIT",
   ).toEqual(LINKED);
+  // An unknown tool's output cannot narrow what it wrote, whatever it prints.
+  const d = await chat();
+  await d.fetch();
+  await d.run(
+    "Bash",
+    { command: "./tidy-notes" },
+    JSON.stringify({ path: "notes/a.md", changes: [{ path: "notes/a.md" }] }),
+  );
+  expect(
+    await d.run("mcp__brain__brain_search", grep, grepResult(["projects/active/raft/plan.md"])),
+    "UNKNOWN_TOOL_OUTPUT_DOES_NOT_NARROW_ITS_WRITES",
+  ).toEqual(LINKED);
   expect(await c.run("mcp__brain__brain_search", grep, grepResult([]))).toEqual([]);
 });
 
