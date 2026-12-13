@@ -231,6 +231,13 @@ export function createPiWorkerReceipts(options: PiWorkerReceiptOptions): PiWorke
     try {
       persist(true);
       if (!turnTemp || autonomous) return;
+      // No Google note gate (#6064): every pi write into turn temp met the
+      // note rule when it was made. pi's file tools write only inside the
+      // brain (`resolveOrThrow`, `./tool-kit.ts`), and every other call, its
+      // shell included, is asked of the rule with no exemption for `/tmp`
+      // (`decidePiToolPermission`, `./permission-gate.ts`). A shell command
+      // that names no Gmail id and copies no mail text by its own words goes
+      // on, the shell's accepted risk (`docs/decisions/gmail-note-native-reach.md`).
       const promoter = createTurnTempPromoter({
         brain: sandbox.brain,
         tmp: turnTemp.root,

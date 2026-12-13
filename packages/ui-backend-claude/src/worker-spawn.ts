@@ -247,6 +247,8 @@ export function createWorkerSpawn(
   let liveWorker: LaunchedWorker | undefined;
   let liveTurnTemp: WorkerStateHandle | undefined;
   let liveConfigurationRoot: string | undefined;
+  /** The places below `/tmp` the running worker mounts something of the host's at (#6064); none while none runs. */
+  let liveTmpMounts: readonly string[] | undefined;
   let liveFileObserver: import("@schlessera/brain-host-runtime/internal").LaunchedWorker["observeFile"];
   let observation: StateRoomObservation | undefined;
   /**
@@ -397,6 +399,8 @@ export function createWorkerSpawn(
     const turnTemp = worker.turnTemp;
     liveTurnTemp = turnTemp;
     liveConfigurationRoot = worker.configurationRoot;
+    const tmpMounts = worker.tmpMounts;
+    liveTmpMounts = tmpMounts;
     liveFileObserver = worker.observeFile;
     let killed = false,
       exitCode: number | null = null,
@@ -539,6 +543,7 @@ export function createWorkerSpawn(
         checks.delete(check);
         if (liveWorker === worker) liveWorker = undefined;
         if (liveTurnTemp === turnTemp) liveTurnTemp = undefined;
+        if (liveTmpMounts === tmpMounts) liveTmpMounts = undefined;
         // Awaited: a separate-UID worker's last handle closes its broker off
         // the event loop, and the reservation is released only once that
         // cleanup is confirmed. A refusal keeps it charged (#2854) and fails
@@ -613,6 +618,12 @@ export function createWorkerSpawn(
     /** A server-side path to the running worker's `/tmp`, while one runs (#1703). */
     turnTempRoot: (): string | undefined => liveTurnTemp?.root,
     configurationRoot: (): string | undefined => liveConfigurationRoot,
+    /**
+     * Where the running worker mounts something of the host's below `/tmp`
+     * (`LaunchedWorker.tmpMounts`), read by the Google note rule's reach
+     * (#6064); undefined while no worker runs or its launch could not say.
+     */
+    tmpMounts: (): readonly string[] | undefined => liveTmpMounts,
     // An opaque wrapper may alter PATH/identity below the observed process.
     rewriteRtk: (command: string) =>
       config.wrapper ? Promise.resolve(command) : rewriteWorkerRtk(liveWorker, command),
