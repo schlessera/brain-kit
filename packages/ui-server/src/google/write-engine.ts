@@ -66,7 +66,8 @@ export const GOOGLE_UNDO_LOCK_WAIT_MS = 30_000;
 /**
  * How long one call may wait out holds with the account's write lock held, from its first such wait, at a request's
  * last check or at the one check of a write that makes no request (#6043, #6061): well below
- * {@link GOOGLE_UNDO_LOCK_WAIT_MS}, so a hold this call waits out never makes the owner's Undo answer busy. Past it the
+ * {@link GOOGLE_UNDO_LOCK_WAIT_MS}. It bounds this call's hold waits, not its whole time under the lock: an Undo that
+ * queued while the call was already working, or behind other writes, can still answer busy. Past it the
  * call refuses `brain_busy`, as past its hold bound (`AUTHORITY_HOLD_WAIT_MS`, `../brain/authority-hold.ts`).
  */
 export const GOOGLE_HELD_UNDER_LOCK_MS = 20_000;

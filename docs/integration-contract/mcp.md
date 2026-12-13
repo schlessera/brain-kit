@@ -3490,8 +3490,10 @@ inverse recorded before the fence stays as it was, for the purge.
   call's waits under the account's write lock, at a request's last check or
   at that one check, end 20 seconds after its first such wait
   (`GOOGLE_HELD_UNDER_LOCK_MS`), below the 30 seconds the owner's Undo waits
-  for that lock (`GOOGLE_UNDO_LOCK_WAIT_MS`), so a hold a write waits out
-  never makes an Undo answer `unavailable/account_busy`; past either bound
+  for that lock (`GOOGLE_UNDO_LOCK_WAIT_MS`). This bounds the call's hold
+  waits only, not how long the call holds the lock: an Undo that queued while
+  the write was already working, or behind other writes, can still answer
+  `unavailable/account_busy`. Past either bound
   the call answers `unavailable/brain_busy`. A wait for the account's write
   lock that meets no hold has no bound of its own: the turn's signal ends it,
   answering `policy_denied/cancelled`, and the host's hard turn timeout
