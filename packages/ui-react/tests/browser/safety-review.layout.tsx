@@ -812,8 +812,8 @@ test("open delivery, pruning, recorder loss and explicit unavailable evidence re
   );
   await openPanel();
   // The open delivery is drawn with the turn's other fetches (#6025): its row
-  // counts it as arriving, and its drill-in draws it arriving, with no Accept.
-  // While it is recorded, nothing in the group can be accepted.
+  // counts it as arriving, and its drill-in draws it arriving, with no Accept,
+  // and says why.
   const arriving = rows().find((r) =>
     r.querySelector("[data-policy-row-meta]")?.textContent?.includes("arriving"),
   )!;
@@ -824,11 +824,11 @@ test("open delivery, pruning, recorder loss and explicit unavailable evidence re
   const open = section().querySelector<HTMLElement>('[data-occurrence="arriving"]');
   expect(open, "THE_OPEN_DELIVERY_IS_DRAWN_ARRIVING").not.toBeNull();
   expect(open!.querySelector("[data-occurrence-accept]"), "NO_ACCEPT_WHILE_ARRIVING").toBeNull();
-  expect(section().textContent, "OPEN_DELIVERY_EXPLAINS_REFUSAL").toContain("Still being recorded");
+  expect(section().textContent, "OPEN_DELIVERY_EXPLAINS_REFUSAL").toContain("Still arriving");
   expect(
-    section().querySelector("[data-occurrence-accept]"),
-    "NO_INPUT_ACCEPT_WHILE_RECORDING",
-  ).toBeNull();
+    section().querySelectorAll('[data-occurrence="review"] [data-occurrence-accept]').length,
+    "THE_DELIVERED_INPUT_KEEPS_ITS_ACCEPT",
+  ).toBe(1);
   expect(section().textContent).toContain("WebFetch");
   expect(enabled(action("Accept")), "OPEN_DELIVERY_OFFERS_NO_GRANT").toBe(false);
   flushSync(() => ui!.stores.safety.getState().refresh());
@@ -837,7 +837,7 @@ test("open delivery, pruning, recorder loss and explicit unavailable evidence re
     "never confirmed",
   );
   expect(action("New chat")).toBeNull();
-  await expect.poll(() => section().textContent).toContain("Still being recorded");
+  await expect.poll(() => section().textContent).toContain("Still arriving");
   const live = ui!.stores.safety.getState().projection!;
   flushSync(() =>
     ui!.stores.safety.setState({
@@ -846,7 +846,7 @@ test("open delivery, pruning, recorder loss and explicit unavailable evidence re
   );
   expect(section().textContent).toContain("Recording failed. This chat stays restricted");
   expect(enabled(action("New chat")), "RECORDER_LOSS_OFFERS_NEW_CHAT").toBe(true);
-  expect(section().textContent).not.toContain("Still being recorded");
+  expect(section().textContent).not.toContain("Still arriving");
   flushSync(() => ui!.stores.safety.setState({ projection: live }));
   await closePanel();
   await patch({ action: "prune" });

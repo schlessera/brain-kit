@@ -1579,7 +1579,13 @@ function HostDetail(p: {
     primary = { label: "Accept", disabled: true, onPress: () => {} };
     secondary = link;
   } else if (review.length && perInput) {
-    // No accept of the whole group: each input's row has its own.
+    // No accept of the whole group: each input's row has its own. One still
+    // arriving has none, and the detail says why.
+    if (arriving.length)
+      reason = {
+        kind: "arriving",
+        text: "Still arriving. You can accept it when delivery finishes.",
+      };
     secondary = link;
   } else if (review.length) {
     const { source } = describe(single!.entry, null);

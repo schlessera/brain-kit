@@ -3125,6 +3125,32 @@ test("the drill-in shows each input with its step label, as untrusted text, and 
   expect(document.activeElement, "FOCUS_MOVES_TO_THE_NEXT_ACCEPT").toBe(accepts()[0]!);
 });
 
+test("a group with an input still arriving says why that input has no Accept, and the delivered one keeps its own", () => {
+  transcript();
+  evidence({
+    records: {
+      g_open: { ...gmail("g_open", "voyage", 2), exposure: "open" } as SafetyRecord,
+      g_done: gmail("g_done", "voyage", 1),
+    },
+    projection: { unresolvedCount: 2 },
+  });
+  const p = mount();
+  p.open();
+  p.openRow("Gmail content");
+  expect(p.occurrences(), "ONE_ARRIVING_ONE_TO_REVIEW").toEqual(["arriving", "review"]);
+  expect(p.detail()!.textContent, "THE_ARRIVING_INPUT_SAYS_WHY").toContain(
+    "Still arriving. You can accept it when delivery finishes.",
+  );
+  expect(
+    p.qa('[data-occurrence="arriving"] [data-occurrence-accept]'),
+    "NO_ACCEPT_WHILE_ARRIVING",
+  ).toHaveLength(0);
+  expect(
+    p.qa('[data-occurrence="review"] [data-occurrence-accept]'),
+    "THE_DELIVERED_INPUT_KEEPS_ITS_ACCEPT",
+  ).toHaveLength(1);
+});
+
 test("the band's Review opens the largest group to review, not the first row", () => {
   transcript();
   const records: Record<string, SafetyRecord> = {
