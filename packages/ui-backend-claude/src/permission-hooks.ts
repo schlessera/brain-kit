@@ -41,6 +41,7 @@ import {
 
 import { BRAIN_UPDATE_TOOL, lockKeyForTool, MUTATING_TOOL_MATCHER } from "./tool-policy.js";
 import { nativeWriteOutsideBrain } from "./note-rule-reach.js";
+import { STALE_SAFETY_ADMISSION } from "@schlessera/brain-ui-sdk/internal";
 import type { TurnLockBinding } from "./turn-lock.js";
 import { createAgentHook, createRtkHook } from "./input-rewrite-hooks.js";
 import type { BackendLogFn } from "./options.js";
@@ -1506,8 +1507,11 @@ export function createPermissionWiring(
   // first deny refuses the call at the collector, which takes the call's own
   // admission view out of recording: a sibling hook finishing after it would
   // read that refusal as a safety change and answer the stale-admission text,
-  // hiding why the call was refused. Every later deny of the call repeats the
-  // first one's reason instead. Only the text changes; every deny stays a deny.
+  // hiding why the call was refused. Only that misdiagnosis is replaced: a
+  // later stale-admission deny of an already refused call carries the first
+  // deny's reason. Any other deny keeps its own reason, so which reason the
+  // runtime keeps never depends on which hook finished first. Only the text
+  // changes; every deny stays a deny.
   const refusals = new Map<string, string>();
   // Claude runs matching hooks in parallel. Every hook, including a read
   // observation or rewrite that finishes last, must fence its own final wait.
@@ -1535,7 +1539,7 @@ export function createPermissionWiring(
               args[0].tool_use_id,
               output.hookSpecificOutput.permissionDecisionReason ?? "Blocked by hook",
             );
-          else
+          else if (output.hookSpecificOutput.permissionDecisionReason === STALE_SAFETY_ADMISSION)
             output = {
               ...output,
               hookSpecificOutput: { ...output.hookSpecificOutput, permissionDecisionReason: first },
