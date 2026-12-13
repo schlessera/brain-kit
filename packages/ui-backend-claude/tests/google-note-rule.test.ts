@@ -44,16 +44,22 @@ function hook(
     ) => Promise<{ behavior: "allow"; updatedInput?: Record<string, unknown> }>;
     brainPath?: string;
     shared?: string[];
+    /** The turn's sandbox plan; null for a worker whose view is the host's own. */
+    plan?: Record<string, unknown> | null;
   } = {},
 ) {
   const asked: { toolUseId: string; toolName: string; input: unknown }[] = [];
   const locks: string[] = [];
+  const plan =
+    options.plan === undefined
+      ? // A governed typed turn, where the native writers write the brain directly.
+        { profile: "governed", areas: [], maskPaths: [] }
+      : options.plan;
   const wiring: PermissionWiringOptions = {
     req: {
       prompt: "Save the voyage plan",
       signal: new AbortController().signal,
-      // A governed typed turn, where the native writers write the brain directly.
-      workerSandbox: { profile: "governed", areas: [], maskPaths: [] },
+      ...(plan ? { workerSandbox: plan } : {}),
       bridge: {
         emit: () => {},
         requestPermission: options.decide ?? (async () => ({ behavior: "allow" })),
@@ -410,7 +416,8 @@ describe("a routed application names its tool call (review F6)", () => {
 });
 
 // #6028, ruling O1: the rule keeps mail out of notes, so it reaches only a native write that lands in the brain.
-// Review F2: the host resolves in its own view, so only a directory it names as shared with the worker is beyond it.
+// Review F2: the host resolves in its own view, so a name under a directory it names as shared with the worker is
+// decided by where it lands there, with a sandbox plan or without. Without one, nothing else is beyond the rule (#6062).
 describe("the rule reaches only native writes into the brain (#6028)", () => {
   const roots: string[] = [];
   afterEach(() => {
@@ -451,7 +458,6 @@ describe("the rule reaches only native writes into the brain (#6028)", () => {
       ["Write", { file_path: join(scratch, "notes-link/plan.md"), content: "x" }, true],
       ["Write", { file_path: join(scratch, "notes-link/drafts/new/plan.md"), content: "x" }, true],
       ["Write", { file_path: join(scratch, "plan-link.md"), content: "x" }, true],
-      ["Write", { file_path: join(root, "brain-link/notes/plan.md"), content: "x" }, true],
       [
         "Edit",
         { file_path: join(scratch, "notes-link/voyage.md"), old_string: "a", new_string: "x" },
@@ -472,9 +478,16 @@ describe("the rule reaches only native writes into the brain (#6028)", () => {
       ],
       ["NotebookEdit", { notebook_path: join(scratch, "v.ipynb"), new_source: "x" }, false],
     ];
+    // A governed turn's sandbox plan, the only one whose native writes run (`toolAvailabilityRefusal`): a name under
+    // the shared directory is still decided by where it lands there (#6062).
     for (const [tool, input, inside] of cases) {
       const label = `${tool} ${String(input.file_path ?? input.notebook_path).replace(root, "<root>")}`;
-      const h = hook({ rule: async () => REFUSAL, brainPath: brain, shared: [scratch] });
+      const h = hook({
+        rule: async () => REFUSAL,
+        brainPath: brain,
+        shared: [scratch],
+        plan: { profile: "governed", brain, areas: [], maskPaths: [] },
+      });
       const output = await h.call(tool, input);
       expect(h.asked.length, `CLAUDE_NOTE_RULE_REACH_ASKED ${label}`).toBe(inside ? 1 : 0);
       expect(
@@ -484,7 +497,9 @@ describe("the rule reaches only native writes into the brain (#6028)", () => {
     }
   });
 
-  test("anywhere the worker may see otherwise is asked about: its own /tmp, a directory not named as shared, a link through one, `..` (review F2)", async () => {
+  // With no plan the gate runs no Write, Edit or NotebookEdit at all (`toolAvailabilityRefusal`), so the reach is
+  // asked of `nativeWriteOutsideBrain` itself.
+  test("with no sandbox plan, anywhere the worker may see otherwise is checked: its own /tmp, a directory not named as shared, a link through one, `..` (review F2)", () => {
     const { root, brain, scratch, elsewhere } = places();
     const cases: [string, string[]][] = [
       // The worker's private /tmp: dangling on the host, and a link the worker made there is invisible to it.
@@ -494,6 +509,8 @@ describe("the rule reaches only native writes into the brain (#6028)", () => {
       ["/tmp/brain-worker-areas/notes/plan.md", [scratch]],
       // Outside the brain, but not a directory the host names as shared.
       [join(elsewhere, "ids.txt"), [scratch]],
+      // A brain reached through a link of its own, outside every shared directory.
+      [join(root, "brain-link/notes/plan.md"), [scratch]],
       // Lands in the shared directory, through a place the worker may see otherwise.
       [join(scratch, "hop/ids.txt"), [scratch]],
       // A link inside the brain that leads out: the brain may hold the worker's own masks.
@@ -506,16 +523,18 @@ describe("the rule reaches only native writes into the brain (#6028)", () => {
       // A host that names no shared directory, as every launched worker's host does.
       [join(scratch, "ids.txt"), []],
     ];
-    const answers: Record<string, string | undefined> = {};
+    const beyond: Record<string, boolean> = {};
     for (const [path, shared] of cases) {
       const label = `${path.replaceAll(root, "<root>")} shared ${shared.map((dir) => dir.replace(root, "<root>")).join(",") || "none"}`;
-      const h = hook({ rule: async () => REFUSAL, brainPath: brain, shared });
-      const output = await h.call("Write", { file_path: path, content: "19a0c3d2e4f50601" });
-      answers[label] =
-        h.asked.length === 1 ? decision(output).permissionDecisionReason : "not asked";
+      beyond[label] = nativeWriteOutsideBrain(
+        "Write",
+        { file_path: path, content: "19a0c3d2e4f50601" },
+        brain,
+        shared,
+      );
     }
-    expect(answers, "CLAUDE_NOTE_RULE_REACH_UNSHARED_REFUSED").toEqual(
-      Object.fromEntries(Object.keys(answers).map((label) => [label, REFUSAL])),
+    expect(beyond, "CLAUDE_NOTE_REACH_NO_PLAN_UNSHARED_CHECKED").toEqual(
+      Object.fromEntries(Object.keys(beyond).map((label) => [label, false])),
     );
   });
 
@@ -554,5 +573,258 @@ describe("the rule reaches only native writes into the brain (#6028)", () => {
       nativeWriteOutsideBrain("Write", { file_path: join(scratch, "ids.txt") }, brain, [scratch]),
       "CLAUDE_NOTE_REACH_SHARED_OUTSIDE",
     ).toBe(true);
+  });
+});
+
+// #6062, maintainer ruling O2: a launched worker's /tmp is a private tmpfs of its own, so a native write there is
+// beyond the rule. The host cannot see the worker's mounts (#6028 review F2), so it decides from the name and the
+// turn's sandbox plan alone, and still checks the brain, every place the launcher mounts host content at in that
+// /tmp, anything outside it, and any name it cannot place.
+describe("a launched worker's own /tmp is beyond the rule (#6062, ruling O2)", () => {
+  const BRAIN = "/srv/odysseus-brain";
+  const THREAD = "19a0c3d2e4f50601";
+  /** A governed turn's plan, the only one whose native writes run (`toolAvailabilityRefusal`). */
+  const PLAN = { profile: "governed", brain: BRAIN, areas: [], maskPaths: [] };
+  type Call = readonly [tool: string, input: Record<string, unknown>];
+  const write = (file_path: unknown): Call => [
+    "Write",
+    { file_path, content: `Thread ${THREAD} has the plan.` },
+  ];
+  /** What each call met at the gate: the rule's refusal when the hook asked the rule, else "not asked". */
+  async function answers(
+    calls: readonly Call[],
+    options: { brainPath?: string; plan?: Record<string, unknown> } = {},
+  ) {
+    const seen: Record<string, string> = {};
+    for (const [tool, input] of calls) {
+      const h = hook({
+        rule: async () => REFUSAL,
+        brainPath: options.brainPath ?? BRAIN,
+        plan: options.plan ?? PLAN,
+      });
+      const output = await h.call(tool, input);
+      seen[`${tool} ${JSON.stringify(input.file_path ?? input.notebook_path)}`] =
+        h.asked.length === 1
+          ? (decision(output).permissionDecisionReason ?? "asked, let go")
+          : "not asked";
+    }
+    return seen;
+  }
+  const every = (seen: Record<string, string>, answer: string) =>
+    Object.fromEntries(Object.keys(seen).map((label) => [label, answer]));
+
+  test("a native write into the worker's own /tmp holding a Gmail id is not asked about", async () => {
+    const seen = await answers([
+      write("/tmp/odysseus-scratch.md"),
+      write("/tmp/brain-worker-scratch/ids.md"),
+      write("/tmp/brain-worker-home/.local/state/ids.md"),
+      write("/tmp/./odysseus-drafts//plan.md"),
+      [
+        "Edit",
+        {
+          file_path: "/tmp/odysseus-scratch.md",
+          old_string: "plan",
+          new_string: `thread ${THREAD}`,
+        },
+      ],
+      [
+        "MultiEdit",
+        {
+          file_path: "/tmp/odysseus-drafts/plan.md",
+          edits: [{ old_string: "plan", new_string: `thread ${THREAD}` }],
+        },
+      ],
+      ["NotebookEdit", { notebook_path: "/tmp/voyage.ipynb", new_source: `thread ${THREAD}` }],
+    ]);
+    expect(seen, "CLAUDE_NOTE_REACH_OWN_TMP_NOT_ASKED").toEqual(every(seen, "not asked"));
+  });
+
+  test("the brain root is checked, by the host's name for it and by the plan's, and so is every place above it", async () => {
+    const seen = {
+      ...(await answers([write(`${BRAIN}/notes/plan.md`)])),
+      // A brain under /tmp, as the plan names it.
+      ...(await answers([write("/tmp/ithaca/brain/notes/plan.md"), write("/tmp/ithaca")], {
+        plan: { ...PLAN, brain: "/tmp/ithaca/brain" },
+      })),
+      // As the host names it, with a plan that names none.
+      ...(await answers([write("/tmp/ithaca/brain/.brain/scratch/ids.md")], {
+        brainPath: "/tmp/ithaca/brain",
+        plan: { profile: "governed", areas: [], maskPaths: [] },
+      })),
+    };
+    expect(seen, "CLAUDE_NOTE_REACH_BRAIN_ROOT_CHECKED").toEqual(every(seen, REFUSAL));
+  });
+
+  test("a writable area's alias is checked, the whole alias root with it", async () => {
+    const seen = await answers([
+      write("/tmp/brain-worker-areas/scratch/ids.md"),
+      write("/tmp/brain-worker-areas/workspaces/voyage/plan.md"),
+      write("/tmp/brain-worker-areas"),
+    ]);
+    expect(seen, "CLAUDE_NOTE_REACH_AREA_ALIAS_CHECKED").toEqual(every(seen, REFUSAL));
+    // A strict turn mounts its areas there; its gate runs no native write, but its plan reads the same.
+    const strict = {
+      ...PLAN,
+      profile: "strict",
+      areas: [
+        {
+          name: "scratch",
+          rel: ".brain/scratch",
+          mount: { writable: true, path: `${BRAIN}/.brain/scratch` },
+        },
+      ],
+    };
+    expect(
+      nativeWriteOutsideBrain(
+        "MultiEdit",
+        { file_path: "/tmp/brain-worker-areas/scratch/ids.md" },
+        BRAIN,
+        [],
+        strict,
+      ),
+      "CLAUDE_NOTE_REACH_STRICT_AREA_ALIAS_CHECKED",
+    ).toBe(false);
+  });
+
+  test("a managed worktree is checked", async () => {
+    const seen = await answers(
+      [write("/tmp/brain-worktrees/ithaca-ledger/README.md"), write("/tmp/brain-worktrees")],
+      { plan: { ...PLAN, worktrees: { source: "/srv/odysseus-pool/generation-1" } } },
+    );
+    expect(seen, "CLAUDE_NOTE_REACH_WORKTREE_CHECKED").toEqual(every(seen, REFUSAL));
+  });
+
+  test("the data tree is checked", async () => {
+    const seen = await answers(
+      [
+        write("/tmp/brain-worker-data/notes/plan.md"),
+        write("/tmp/brain-worker-data/.brain-index/plan.md"),
+      ],
+      {
+        plan: {
+          ...PLAN,
+          dataTree: { root: "/srv/odysseus-data/turn-1", index: "/srv/odysseus-data/turn-1-index" },
+        },
+      },
+    );
+    expect(seen, "CLAUDE_NOTE_REACH_DATA_TREE_CHECKED").toEqual(every(seen, REFUSAL));
+  });
+
+  test("a shared reference view is checked", async () => {
+    const seen = await answers([write("/tmp/brain-reference/public/odyssey/README.md")], {
+      plan: { ...PLAN, references: { public: "/srv/odysseus-pool/public-view" } },
+    });
+    expect(seen, "CLAUDE_NOTE_REACH_REFERENCE_CHECKED").toEqual(every(seen, REFUSAL));
+  });
+
+  test("the runtime's state directory, whose memory notes outlive the turn, is checked (D46)", async () => {
+    const seen = await answers(
+      [
+        write("/tmp/brain-worker-state/projects/odysseus/memory/suitors.md"),
+        write("/tmp/brain-worker-state/settings.json"),
+      ],
+      { plan: PLAN },
+    );
+    expect(seen, "CLAUDE_NOTE_REACH_WORKER_STATE_CHECKED").toEqual(every(seen, REFUSAL));
+  });
+
+  test("a runtime path the plan restores is checked, at its own name and at its real path, with every place above and below it (review F2)", async () => {
+    // The launcher binds each one read-only at both names (`bindBack`, `temporaryRuntimeMounts`): a host link
+    // inside it may lead into the brain, so a write there is not the worker's own.
+    const real = realpathSync(mkdtempSync("/tmp/odysseus-runtime-"));
+    const repoTmp = join(import.meta.dir, "../../../tmp");
+    mkdirSync(repoTmp, { recursive: true });
+    const outside = mkdtempSync(join(repoTmp, "odysseus-runtime-alias-"));
+    const alias = join(outside, "claude");
+    symlinkSync(real, alias);
+    try {
+      const plan = { ...PLAN, readPaths: ["/tmp/odysseus-install/bin/claude", alias] };
+      const seen = await answers(
+        [
+          write("/tmp/odysseus-install/bin/claude"),
+          write("/tmp/odysseus-install/bin/claude/notes-link/plan.md"),
+          write("/tmp/odysseus-install"),
+          write(`${real}/notes-link/plan.md`),
+          write(real),
+        ],
+        { plan },
+      );
+      expect(seen, "CLAUDE_NOTE_REACH_RUNTIME_MOUNT_CHECKED").toEqual(every(seen, REFUSAL));
+      expect(
+        await answers([write("/tmp/odysseus-scratch.md"), write("/tmp/odysseus-installer.md")], {
+          plan,
+        }),
+        "CLAUDE_NOTE_REACH_RUNTIME_MOUNT_LEAVES_OWN_TMP",
+      ).toEqual({
+        'Write "/tmp/odysseus-scratch.md"': "not asked",
+        'Write "/tmp/odysseus-installer.md"': "not asked",
+      });
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+      rmSync(real, { recursive: true, force: true });
+    }
+  });
+
+  test("a name holding `..` is checked, even one that reads as the worker's own", async () => {
+    const seen = await answers([
+      write("/tmp/odysseus-scratch/../odysseus-ids.md"),
+      write("/tmp/brain-worker-scratch/notes-link/../plan.md"),
+      write(`/tmp/..${BRAIN}/notes/plan.md`),
+    ]);
+    expect(seen, "CLAUDE_NOTE_REACH_DOTDOT_CHECKED").toEqual(every(seen, REFUSAL));
+  });
+
+  test("a name starting `~` is checked", async () => {
+    const seen = await answers([write("~/ids.md"), write("~odysseus/ids.md"), write("~")]);
+    expect(seen, "CLAUDE_NOTE_REACH_TILDE_CHECKED").toEqual(every(seen, REFUSAL));
+  });
+
+  test("a relative name resolves against the brain and is checked", async () => {
+    const seen = await answers([
+      write("notes/plan.md"),
+      write("./ids.md"),
+      write("tmp/ids.md"),
+      write("ids.md"),
+    ]);
+    expect(seen, "CLAUDE_NOTE_REACH_RELATIVE_CHECKED").toEqual(every(seen, REFUSAL));
+  });
+
+  test("a name that cannot be placed is checked", async () => {
+    const seen = await answers([write(""), write("/tmp/ids\u0000.md"), write(42)]);
+    expect(seen, "CLAUDE_NOTE_REACH_UNPLACEABLE_CHECKED").toEqual(every(seen, REFUSAL));
+  });
+
+  test("outside its /tmp the worker sees the host's root, where nothing is its own and a name may lead into the brain: checked", async () => {
+    const seen = await answers([
+      // Its working directory is the brain.
+      write("/proc/self/cwd/notes/plan.md"),
+      write(`/proc/1/root${BRAIN}/notes/plan.md`),
+      write("/home/odysseus/ids.md"),
+      write("/var/tmp/ids.md"),
+      write("/dev/shm/ids.md"),
+      write("/tmp"),
+    ]);
+    expect(seen, "CLAUDE_NOTE_REACH_OUTSIDE_TMP_CHECKED").toEqual(every(seen, REFUSAL));
+  });
+
+  test("the plan is what frees the worker's /tmp: without one only a shared directory is beyond the rule", () => {
+    expect(
+      nativeWriteOutsideBrain("Write", { file_path: "/tmp/odysseus-scratch.md" }, BRAIN, [], PLAN),
+      "CLAUDE_NOTE_REACH_PLAN_OWN_TMP",
+    ).toBe(true);
+    expect(
+      nativeWriteOutsideBrain("Write", { file_path: "/tmp/odysseus-scratch.md" }, BRAIN, []),
+      "CLAUDE_NOTE_REACH_NO_PLAN_CHECKED",
+    ).toBe(false);
+    expect(
+      nativeWriteOutsideBrain(
+        "Bash",
+        { command: "printf x > /tmp/odysseus-scratch.md" },
+        BRAIN,
+        [],
+        PLAN,
+      ),
+      "CLAUDE_NOTE_REACH_PLAN_ONLY_NATIVE_WRITERS",
+    ).toBe(false);
   });
 });

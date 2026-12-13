@@ -651,3 +651,138 @@ describe("turn temp (#1655, #1703)", () => {
       }),
   );
 });
+
+describe("a host's gate on promotion (#6062 review F1)", () => {
+  const THREAD = "19a0c3d2e4f50601";
+  const ANSWER =
+    "[ids](/tmp/brain-worker-scratch/ids.md) [voyage](/tmp/brain-worker-scratch/report.pdf)";
+  /** Turn temp holding a file with the thread's id and a clean one. */
+  function seed(f: ReturnType<typeof createFixture>) {
+    mkdirSync(inTmp(f.tmp, "brain-worker-scratch"));
+    writeFileSync(inTmp(f.tmp, "brain-worker-scratch/ids.md"), `Thread ${THREAD} has the plan.\n`);
+    writeFileSync(inTmp(f.tmp, "brain-worker-scratch/report.pdf"), "Odysseus: the voyage report.");
+  }
+  /** The seeded turn temp, and a gate that refuses the thread's id. */
+  function gated(
+    f: ReturnType<typeof createFixture>,
+    extra: Partial<TurnTempPromoterOptions> = {},
+  ) {
+    seed(f);
+    const seen: { source: string; destination: string; content: string }[] = [];
+    const p = promoter(f, {
+      gate: {
+        reason: "google_note_rule",
+        async check(file) {
+          const content = file.content.toString("utf8");
+          seen.push({ source: file.source, destination: file.destination, content });
+          return !content.includes(THREAD);
+        },
+      },
+      ...extra,
+    });
+    return { p, seen };
+  }
+  const outcome = (records: readonly { kind: string; source: string; reason?: string }[]) =>
+    records.map((r) => [r.source.split("/").pop(), r.kind === "promotion" ? "promoted" : r.reason]);
+
+  test("a file the gate refuses stays in turn temp, refused as its reason; the other is copied", () =>
+    withFixture(async (f) => {
+      const { p, seen } = gated(f);
+      await p.check(ANSWER);
+      expect(p.rewrite(ANSWER), "PROMOTION_GATE_KEEPS_REFUSED_LINK").toBe(
+        `[ids](/tmp/brain-worker-scratch/ids.md) [voyage](.brain/scratch/turns/${TURN}/report.pdf)`,
+      );
+      expect(outcome(p.records), "PROMOTION_GATE_REFUSES_ONLY_THAT_FILE").toEqual([
+        ["ids.md", "google_note_rule"],
+        ["report.pdf", "promoted"],
+      ]);
+      expect(p.records[0], "PROMOTION_GATE_REFUSAL_SHAPE").toEqual({
+        kind: "promotion_refused",
+        source: "/tmp/brain-worker-scratch/ids.md",
+        originalLink: "/tmp/brain-worker-scratch/ids.md",
+        reason: "google_note_rule",
+        bytes: 38,
+        limitBytes: null,
+      });
+      expect(tree(promotedDir(f.brain)), "PROMOTION_GATE_NOTHING_REFUSED_WRITTEN").toEqual([
+        "report.pdf",
+      ]);
+      // Each file is shown once, with its bytes and the destination it would take.
+      expect(seen, "PROMOTION_GATE_SEES_BYTES_AND_DESTINATION").toEqual([
+        {
+          source: "/tmp/brain-worker-scratch/ids.md",
+          destination: `.brain/scratch/turns/${TURN}/ids.md`,
+          content: `Thread ${THREAD} has the plan.\n`,
+        },
+        {
+          source: "/tmp/brain-worker-scratch/report.pdf",
+          destination: `.brain/scratch/turns/${TURN}/report.pdf`,
+          content: "Odysseus: the voyage report.",
+        },
+      ]);
+      await p.check(ANSWER);
+      expect(seen, "PROMOTION_GATE_ASKS_ONCE").toHaveLength(2);
+    }));
+
+  test("a gate that fails refuses that file only", () =>
+    withFixture(async (f) => {
+      seed(f);
+      const failing = promoter(f, {
+        gate: {
+          reason: "google_note_rule",
+          async check(file) {
+            if (file.source.endsWith("ids.md")) throw new Error("the record could not be read");
+            return true;
+          },
+        },
+      });
+      await failing.check(ANSWER);
+      failing.rewrite(ANSWER);
+      expect(outcome(failing.records), "PROMOTION_GATE_ERROR_REFUSES").toEqual([
+        ["ids.md", "google_note_rule"],
+        ["report.pdf", "promoted"],
+      ]);
+      expect(tree(promotedDir(f.brain))).toEqual(["report.pdf"]);
+    }));
+
+  test("with a gate, a file it was never asked about is not copied", () =>
+    withFixture((f) => {
+      const { p, seen } = gated(f);
+      expect(p.rewrite(ANSWER), "PROMOTION_GATE_UNCHECKED_KEEPS_LINKS").toBe(ANSWER);
+      expect(outcome(p.records), "PROMOTION_GATE_UNCHECKED_REFUSED").toEqual([
+        ["ids.md", "google_note_rule"],
+        ["report.pdf", "google_note_rule"],
+      ]);
+      expect(seen).toEqual([]);
+      expect(tree(promotedDir(f.brain))).toEqual([]);
+    }));
+
+  test("a file whose bytes changed after the gate cleared them is not copied, and no partial copy stays", () =>
+    withFixture(async (f) => {
+      const source = inTmp(f.tmp, "brain-worker-scratch/report.pdf");
+      const { p } = gated(f, {
+        beforeCopy: (path) => {
+          if (path.endsWith("report.pdf")) writeFileSync(source, `Thread ${THREAD}: the voyage.`);
+        },
+      });
+      await p.check(ANSWER);
+      p.rewrite(ANSWER);
+      expect(outcome(p.records), "PROMOTION_GATE_BINDS_BYTES").toEqual([
+        ["ids.md", "google_note_rule"],
+        ["report.pdf", "google_note_rule"],
+      ]);
+      expect(tree(promotedDir(f.brain)), "PROMOTION_GATE_NO_PARTIAL_COPY").toEqual([]);
+    }));
+
+  test("a file past a byte bound is refused by that bound, not put to the gate", () =>
+    withFixture(async (f) => {
+      const { p, seen } = gated(f, { limits: { fileBytes: 32 } });
+      await p.check(ANSWER);
+      p.rewrite(ANSWER);
+      expect(
+        p.records.map((r) => (r.kind === "promotion" ? "promoted" : [r.reason, r.limitBytes])),
+        "PROMOTION_GATE_BOUNDS_FIRST",
+      ).toEqual([["file_too_large", 32], "promoted"]);
+      expect(seen.map((file) => file.source.split("/").pop())).toEqual(["report.pdf"]);
+    }));
+});

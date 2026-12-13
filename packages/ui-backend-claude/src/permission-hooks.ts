@@ -88,10 +88,10 @@ export interface PermissionWiringOptions {
    * Directories outside the brain this turn's worker sees as the same host
    * directories at the same paths: a shared bind, with no mount of the
    * worker's own at or under any part of one. A native write named under one
-   * and landing there is beyond the Google note rule (#6028,
-   * `nativeWriteOutsideBrain`). None by default, and a launched worker's host
-   * names none: every place such a worker can write outside the brain is its
-   * own (review F2).
+   * is beyond the Google note rule when it lands there, as the host sees it
+   * (#6028, `nativeWriteOutsideBrain`). None by default, and a launched
+   * worker's host names none: what frees its native writes is its own `/tmp`
+   * under the turn's sandbox plan (#6062, ruling O2).
    */
   sharedDirectories?: readonly string[];
 }
@@ -415,15 +415,25 @@ export function createPermissionContext(
   /**
    * The host's Google note rule (#5126) on a write this backend runs itself.
    * It reaches only writes into the brain (#6028, ruling O1): a native
-   * writer whose target lands outside the brain, in a directory the worker
-   * shares with the host, is not asked about (review F2).
+   * writer whose target lands outside the brain in a directory the worker
+   * shares with the host (review F2), or that, under the turn's sandbox plan,
+   * names a place in the worker's own `/tmp` outside the brain and every
+   * place the launcher mounts there (#6062, ruling O2), is not asked about.
+   * A file the answer links there is asked about before it is copied into
+   * the brain (`turnPromotion`, `./worker-spawn.ts`).
    */
   const googleNoteRule = async (write: {
     toolUseId: string;
     toolName: string;
     input: unknown;
   }): Promise<string | null> =>
-    nativeWriteOutsideBrain(write.toolName, write.input, brainPath, options.sharedDirectories ?? [])
+    nativeWriteOutsideBrain(
+      write.toolName,
+      write.input,
+      brainPath,
+      options.sharedDirectories ?? [],
+      req.workerSandbox,
+    )
       ? null
       : ((await req.bridge.googleNoteRule?.(write)) ?? null);
 

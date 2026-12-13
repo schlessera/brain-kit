@@ -2372,8 +2372,10 @@ destination the answer wrote for the same file, each as `{ originalLink,
 rewrittenLink }`. `promotion_refused` carries `{ source, originalLink, reason,
 bytes, limitBytes }`, with `reason` a `TurnTempPromotionRefusal`
 (`file_too_large`, `turn_too_large`, `not_regular_file`, `symlink`,
-`multiple_links`, `missing`, `io_error` or `scratch_unavailable`); the answer
-keeps the link as written. The host stores both as the governance events of the
+`multiple_links`, `missing`, `io_error`, `scratch_unavailable` or, additive
+(#6062), `google_note_rule`: the host's Gmail note rule refused the file's
+bytes in the brain, or could not check them); the answer keeps the link as
+written. The host stores both as the governance events of the
 same names ([http-api.md](../http-api.md), "Governance event kinds"), without
 `aliases`, and shows no marker in the chat. For each `promotion` it sends the
 turn's clients the rewritten links

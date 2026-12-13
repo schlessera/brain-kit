@@ -98,6 +98,28 @@ export const WORKER_REFERENCE_ROOT = "/tmp/brain-reference";
  * byte-identical from turn to turn.
  */
 export const WORKER_DATA_ROOT = "/tmp/brain-worker-data";
+/**
+ * Where a worker's private runtime-state tmpfs is mounted inside its sandbox
+ * (#1625). Only that worker's mount namespace holds it.
+ */
+export const WORKER_STATE = "/tmp/brain-worker-state";
+/**
+ * The fixed places below a worker's `/tmp` where the launcher mounts something
+ * other than its turn temp: its runtime state, a strict worker's writable area
+ * aliases, its data tree, its managed worktrees and its reference views. No
+ * runtime path may sit at, under or above one (`validateRuntimePlacement`,
+ * `packages/host-runtime/src/server/worker-launcher.ts`), and the Gmail note
+ * rule never reads a name there as the worker's own (`nativeWriteOutsideBrain`,
+ * `packages/ui-backend-claude/src/note-rule-reach.ts`, #6062). A new fixed
+ * mount below `/tmp` goes here.
+ */
+export const WORKER_TMP_MOUNT_ROOTS: readonly string[] = Object.freeze([
+  WORKER_STATE,
+  WORKER_AREA_ROOT,
+  WORKER_DATA_ROOT,
+  WORKER_WORKTREE_ROOT,
+  WORKER_REFERENCE_ROOT,
+]);
 
 /**
  * Unlinks the scanned alias below `dir` only if it is still the regular file

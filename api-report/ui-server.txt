@@ -1088,6 +1088,7 @@ signatures (every public export and the types it is made of)
                 originalLink: z.ZodString;
                 reason: z.ZodEnum<{
                     file_too_large: "file_too_large";
+                    google_note_rule: "google_note_rule";
                     io_error: "io_error";
                     missing: "missing";
                     multiple_links: "multiple_links";

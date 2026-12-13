@@ -19836,7 +19836,7 @@ signatures (every public export and the types it is made of)
   TurnTempInput (packages/ui-sdk/src/tool-contracts/bridge.ts)
     export type TurnTempInput = z.infer<typeof TURN_TEMP_INPUT_SCHEMA>;
   TurnTempPromotionRefusal (packages/ui-sdk/src/server/backend.ts)
-    export type TurnTempPromotionRefusal = "file_too_large" | "turn_too_large" | "not_regular_file" | "symlink" | "multiple_links" | "missing" | "io_error" | "scratch_unavailable";
+    export type TurnTempPromotionRefusal = "file_too_large" | "turn_too_large" | "not_regular_file" | "symlink" | "multiple_links" | "missing" | "io_error" | "scratch_unavailable" | "google_note_rule";
   TurnTempPurgeRecord (packages/ui-sdk/src/server/bridge-tools/turn-temp.ts)
     export type TurnTempPurgeRecord = Extract<BackendActivityEvent, {
         kind: "turn_temp_purge";
