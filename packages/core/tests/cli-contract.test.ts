@@ -1614,6 +1614,101 @@ describe("google", () => {
     }
   });
 
+  // #6039 item 2: the CLI prints its result pretty and escapes the terminal controls JSON leaves raw, so a body of
+  // line separators, within the model's budget, printed six times as long. What it prints is held to the budget.
+  test("google CLI message reads print within the result budget, and continue where the printed body stopped", async () => {
+    googlePolicy(brain);
+    await writeGoogleTokenFile(home, GOOGLE_TEST_RECORD, GOOGLE_TEST_KEY);
+    const body = "\u2028".repeat(24_000);
+    const fake = fakeMcp({
+      respond: (name, args) =>
+        name === "get_message" && args.messageId === "abc2"
+          ? {
+              data: {
+                id: "abc2",
+                threadId: "abc1",
+                labelIds: ["INBOX"],
+                sender: "Penelope <penelope@example.com>",
+                subject: "The loom",
+                plaintextBody: body,
+              },
+            }
+          : undefined,
+    });
+    const saved = googleCommandDeps.create;
+    googleCommandDeps.create = (root) =>
+      createStandaloneGoogle({
+        terminal: null,
+        root,
+        env: {
+          BRAIN_GOOGLE_HOME: home,
+          BRAIN_GOOGLE_TOKEN_KEY: GOOGLE_TEST_KEY,
+          BRAIN_GOOGLE_ROOT_UID: ROOT_UID,
+        },
+        fetch: fake.fetch,
+        tokenFetch: fakeTokenFetch,
+      });
+    const read = (offset: number, json = true) =>
+      runCliInProcess(brain, [
+        "google",
+        "gmail",
+        "read",
+        "message",
+        "abc2",
+        "--body-offset",
+        String(offset),
+        ...(json ? ["--json"] : []),
+      ]);
+    try {
+      let text = "";
+      let offset: number | null = 0;
+      let reads = 0;
+      while (offset !== null) {
+        const result = await read(offset);
+        expect(result.code, "GOOGLE_CLI_PRINTED_READ_OK").toBe(0);
+        expect(result.stdout.length, "GOOGLE_CLI_PRINTED_WITHIN_BUDGET").toBeLessThanOrEqual(
+          40_000,
+        );
+        // Printed as JSON escapes, never as raw separators.
+        expect(result.stdout.includes("\u2028"), "GOOGLE_CLI_PRINTED_ESCAPED").toBe(false);
+        const untrusted = (
+          JSON.parse(result.stdout) as {
+            data: {
+              message: {
+                untrusted: {
+                  body_text: string;
+                  body_offset: number;
+                  next_body_offset: number | null;
+                };
+              };
+            };
+          }
+        ).data.message.untrusted;
+        expect(untrusted.body_offset, "GOOGLE_CLI_PRINTED_STARTS_WHERE_ASKED").toBe(offset);
+        expect(untrusted.body_text.length, "GOOGLE_CLI_PRINTED_SHOWS_SOME_BODY").toBeGreaterThan(0);
+        // The next slice starts inside what this one printed, so nothing is skipped.
+        const next = untrusted.next_body_offset;
+        if (next !== null)
+          expect(
+            next > offset && next <= offset + untrusted.body_text.length,
+            "GOOGLE_CLI_PRINTED_CONTINUES_IN_WHAT_IT_PRINTED",
+          ).toBe(true);
+        text += next === null ? untrusted.body_text : untrusted.body_text.slice(0, next - offset);
+        offset = next;
+        expect(++reads, "GOOGLE_CLI_PRINTED_READS_END").toBeLessThanOrEqual(20);
+      }
+      expect(text, "GOOGLE_CLI_PRINTED_REACHES_THE_END").toBe(body);
+      const human = await read(0, false);
+      expect(
+        [human.code, human.stdout.length <= 40_000],
+        "GOOGLE_CLI_HUMAN_PRINTED_WITHIN_BUDGET",
+      ).toEqual([0, true]);
+    } finally {
+      googleCommandDeps.create = saved;
+      fake.stop();
+    }
+  });
+
   test("google status selects the host home and reports an unsafe standalone home", async () => {
     expect(
       JSON.parse((await google(["status"], { BRAIN_UI_GOOGLE_HOME: home })).stdout).data,

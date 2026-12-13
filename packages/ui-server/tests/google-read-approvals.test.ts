@@ -1432,8 +1432,9 @@ test("google search owns its hit approvals but a model thread read still raises 
   expect(h.cards, "GOOGLE_SEARCH_ONLY_ONE_CARD").toHaveLength(1);
   expect(h.cards[0]!.input.operation).toBe("gmail.search");
   expect(h.events, "GOOGLE_SEARCH_ONE_ANSWERED").toHaveLength(1);
+  // The hit's read asks as the thread read Google applies the answer to (#6039 item 5); its search answers it.
   expect(h.events[0], "GOOGLE_SEARCH_EVENT").toMatchObject({
-    operation: "gmail.search",
+    operation: "gmail.thread.get",
     tool: "get_thread",
     answeredBy: { kind: "search" },
     choice: "ALLOW_ONCE",
@@ -2279,8 +2280,59 @@ test("a search never answers its hit's dialog that offers no ALLOW_ONCE (#5407 C
     "GOOGLE_NO_ALLOW_ONCE_SEARCH_HIT_CARD [#5407 C1 search]",
   ).toEqual([
     ["gmail.search", "search_threads", CHOICES, true],
-    ["gmail.search", "get_thread", NO_ALLOW_ONCE, false],
+    ["gmail.thread.get", "get_thread", NO_ALLOW_ONCE, false],
   ]);
+});
+
+// #6039 item 5: a search's own hit read asks as the thread read Google applies an answer to, and names the search it
+// belongs to. A card raised for it names thread reads, so its Always choice reads as one for threads (the kit draws
+// `ALLOW_TOOL_ALWAYS` from the card's operation: `knownChoiceLabel`, packages/ui-kit/src/google/GoogleReadApprovalCard.tsx),
+// as Google applies it; the search still answers its Allow once, with no card.
+test("a search's hit read asks as a thread read: its card's Always choice names thread reads, and the search answers its Allow once (#6039)", async () => {
+  let offered = NO_ALLOW_ONCE;
+  const h = harness({
+    incompleteSearch: true,
+    dialog: (tool) => (tool === "get_thread" ? prompt(offered) : undefined),
+  });
+  h.decide(async (card) => ({
+    behavior: "allow",
+    updatedInput: { choice: card.input.tool === "get_thread" ? "ALLOW_TOOL_ALWAYS" : "ALLOW_ONCE" },
+  }));
+  expect(await h.search(), "GOOGLE_SEARCH_HIT_CARD_SEARCH_RETURNS").toMatchObject({
+    ok: true,
+    result: { kind: "search", threads: [{ thread_id: HALL }] },
+  });
+  const hit = h.cards.at(-1)!;
+  expect(
+    [hit.toolName, hit.input.operation, hit.input.tool, (hit.input as GoogleReadApproval).choices],
+    "GOOGLE_SEARCH_HIT_CARD_ALWAYS_NAMES_THREAD_READS",
+  ).toEqual(["brain_google_gmail_search", "gmail.thread.get", "get_thread", NO_ALLOW_ONCE]);
+  expect(h.answers().at(-1)?.inputResponses, "GOOGLE_SEARCH_HIT_CARD_ALWAYS_CHOICE_SENT").toEqual({
+    approval_choice: { action: "accept", content: { approval_choice: "ALLOW_TOOL_ALWAYS" } },
+  });
+  // Google offers Allow once for the hit's read: the search answers it, as before.
+  offered = CHOICES;
+  h.resetPrompts();
+  const cards = h.cards.length;
+  expect(await h.search(), "GOOGLE_SEARCH_HIT_ALLOW_ONCE_SEARCH_RETURNS").toMatchObject({
+    ok: true,
+    result: { kind: "search", threads: [{ thread_id: HALL }] },
+  });
+  expect(
+    h.cards.slice(cards).map((card) => card.input.tool),
+    "GOOGLE_SEARCH_HIT_ALLOW_ONCE_NO_CARD",
+  ).toEqual(["search_threads"]);
+  expect(h.audits.at(-1)?.approvals, "GOOGLE_SEARCH_HIT_ALLOW_ONCE_ANSWERED_BY_SEARCH").toEqual([
+    { tool: "search_threads", answeredBy: "card", choice: "ALLOW_ONCE", reason: null },
+    { tool: "get_thread", answeredBy: "search", choice: "ALLOW_ONCE", reason: null },
+  ]);
+  expect(h.events.at(-1), "GOOGLE_SEARCH_HIT_ALLOW_ONCE_RECORD").toMatchObject({
+    operation: "gmail.thread.get",
+    tool: "get_thread",
+    choice: "ALLOW_ONCE",
+    answeredBy: { kind: "search" },
+    approval: { operation: "gmail.thread.get", tool: "get_thread" },
+  });
 });
 
 for (const path of ["grant", "search hit"] as const)
@@ -2333,7 +2385,8 @@ for (const path of ["grant", "search hit"] as const)
     ).toEqual([
       expect.objectContaining({
         sessionId: "session-ithaca",
-        operation: path === "grant" ? "gmail.thread.get" : "gmail.search",
+        // A search's hit read asks as a thread read too (#6039 item 5).
+        operation: "gmail.thread.get",
         tool: "get_thread",
         choice: "ALLOW_ONCE",
         answeredBy,

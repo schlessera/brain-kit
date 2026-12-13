@@ -34,9 +34,10 @@ import {
 /**
  * One of Google's approval requests: the locally described call, the server's machine
  * choices in form order, and the dialog Google asks the host to render. A search's own
- * thread reads carry `operation: "gmail.search"` with `tool: "get_thread"`, because they
- * belong to that search. The dialog text can quote mail, so it is untrusted: a host shows
- * it to the owner inert and never to a model.
+ * thread reads carry `operation: "gmail.thread.get"` with `owner: "gmail.search"` (#6039),
+ * because Google applies an answer to thread reads and they belong to that search. The
+ * dialog text can quote mail, so it is untrusted: a host shows it to the owner inert and
+ * never to a model.
  */
 export interface McpApproval {
   /**
@@ -46,10 +47,10 @@ export interface McpApproval {
   operation: McpReadOperation;
   /**
    * The call this request belongs to, when that is another operation (#6012 review F1): a
-   * thread page's message reads belong to their thread read, a search page's later hit
-   * reads to their search. What answers that call (a session grant, its search) answers
-   * this request too; what the card says, and what Google applies the answer to, stay
-   * `operation`'s.
+   * thread page's message reads belong to their thread read, a search's hit reads, on its
+   * first page (#6039) or a later one, to their search. What answers that call (a session
+   * grant, its search) answers this request too; what the card says, and what Google
+   * applies the answer to, stay `operation`'s.
    */
   owner?: McpReadOperation;
   tool: McpReadTool;
@@ -153,9 +154,9 @@ export interface GoogleMcpClient {
    * Search omits target-dependent read failures while labels are hidden; this local policy is never sent to Google.
    * `hooks.admit` refusing answers its own error, and that request was never sent. `owner` names the call this read
    * belongs to when that is another operation (#6012): a thread page's message reads belong to its thread read, and
-   * a search page's later hit reads to its search. Google's approval request carries it as `owner` beside the
-   * operation actually called (review F1), so what answers that call can answer the request, while the card and
-   * Google's Always choices name what Google is asked to do.
+   * a search's hit reads, on its first page (#6039) or a later one, to its search. Google's approval request carries
+   * it as `owner` beside the operation actually called (review F1), so what answers that call can answer the
+   * request, while the card and Google's Always choices name what Google is asked to do.
    */
   execute<O extends McpReadOperation>(
     operation: O,
@@ -566,8 +567,9 @@ export function createGoogleMcpClient(options: GoogleMcpOptions): GoogleMcpClien
   ): Promise<McpSearchPage> {
     // The search view lists at most five messages per thread, so a hit establishes its
     // thread's labels only when it lists the whole thread. Every other hit is read before it
-    // is exposed, retaining only the fields from that read. The read belongs to this search,
-    // so its approval request names the search's operation (#4553).
+    // is exposed, retaining only the fields from that read. The read belongs to this search
+    // (#4553): its approval request is for the thread read Google applies an answer to, and
+    // names the search as its owner (#6039), as a later page's hit reads do (#6012).
     if (!(await discover(signal)).has("get_thread")) throw incompatible("catalog_mismatch");
     const page = await call("gmail.search", "search_threads", args, signal, hooks);
     if (page.threads.length > Number(args.pageSize)) throw incompatible("search_page_size");
@@ -583,7 +585,9 @@ export function createGoogleMcpClient(options: GoogleMcpOptions): GoogleMcpClien
           messageFormat: "MINIMAL",
         });
         if (!parsed.success) throw incompatible("thread_id");
-        threads.push(await call("gmail.search", "get_thread", parsed.data, signal, hooks));
+        threads.push(
+          await call("gmail.thread.get", "get_thread", parsed.data, signal, hooks, "gmail.search"),
+        );
       } catch (error) {
         // Cancellation ends the search even when its last hit could not be read.
         if (hiddenLabels.length > 0 && signal.aborted) throw cancelled();

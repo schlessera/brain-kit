@@ -2,6 +2,7 @@ import { googleApprovals, googleWrites } from "../../lib/google/approvals.js";
 import { GOOGLE_VIEWS, type GoogleView } from "@schlessera/brain-common/internal/google-operations";
 import {
   createStandaloneGoogle,
+  printedGoogleJson,
   type GoogleEnvelope,
   type GoogleReadCommand,
   type StandaloneGoogle,
@@ -126,8 +127,8 @@ function limitOf(flags: Record<string, string | boolean>): number | undefined {
 
 // JSON already escapes C0 controls. Escape the remaining terminal controls as
 // JSON escapes too, preserving the original values when a consumer parses them.
-const safeJson = (value: unknown) =>
-  JSON.stringify(value, null, 2).replace(/[\u0080-\u009f\p{Cf}\u2028\u2029]/gu, inert);
+// A read's result is fitted to the budget as this prints it (#6039).
+const safeJson = printedGoogleJson;
 
 function human(envelope: GoogleEnvelope): void {
   if (!envelope.ok) {
