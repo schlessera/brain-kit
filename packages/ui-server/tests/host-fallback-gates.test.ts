@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import {
   createHostBoundary,
   type BrainExecution,
@@ -516,7 +516,7 @@ for (const method of ["run", "launch"] as const) {
     });
     // Both native flock and the subprocess fallback retain an open descriptor
     // while contending. Only this fixture uses this private lock file.
-    const lockPath = join(directory, "credentials.lock");
+    const lockPath = resolve(directory, "credentials.lock");
     const lockHandles = () =>
       readdirSync("/proc/self/fd").filter((fd) => {
         try {
