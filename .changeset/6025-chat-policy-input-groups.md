@@ -13,7 +13,10 @@ words ("Search result · files in a workspace", "… · not proven inside the
 brain"), never only "Local search result". A group's drill-in lists every
 input with the step that read it, as the transcript labels it (the tool and
 its main argument, such as the search pattern and path or the Gmail call),
-"Show in chat" and its own Accept. In the kit, `PolicyOccurrence` gains
+"Show in chat" and its own Accept. Where the host's offer lists the
+`source_turn` group kind (#6023) and takes that many inputs, the drill-in also
+draws "Accept N", sent as one decision naming exactly the inputs shown and
+announced once; without the offer each input is accepted on its own. In the kit, `PolicyOccurrence` gains
 `step` (the tool, and its argument drawn verbatim as `UntrustedText` code)
 and `accept` (an Accept beside Show), with stories and baselines for both
 drill-in states.

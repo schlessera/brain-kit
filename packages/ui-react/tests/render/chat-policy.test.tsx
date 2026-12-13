@@ -212,6 +212,29 @@ beforeEach(() => {
           },
         });
       if (path.endsWith("/safety/reviews/host/prepare")) return hostReceipt("prepared");
+      // One source's inputs from one turn as one decision (#6023).
+      if (
+        path.endsWith("/safety/reviews/group/prepare") ||
+        path.endsWith("/group/req_turn/commit")
+      ) {
+        const stage = path.endsWith("/prepare") ? "prepared" : "verdict_committed";
+        return Response.json({
+          version: 1,
+          currentProjection: null,
+          receipt: {
+            version: 1,
+            requestId: "req_turn",
+            operationId: stage === "prepared" ? null : "op_turn",
+            session,
+            group: body.group,
+            occurrenceIds: body.occurrenceIds,
+            stage,
+            verdict: stage === "prepared" ? "unresolved" : "committed",
+            projection: null,
+            reason: null,
+          },
+        });
+      }
       if (path.endsWith("/safety/reviews/future/host/status"))
         return Response.json(
           typeof hostRuleStatus === "function" ? hostRuleStatus(body.host) : hostRuleStatus,
@@ -374,6 +397,9 @@ function evidence(
     originRules?: boolean;
     recipientRules?: boolean;
     hostReview?: boolean;
+    /** The offer's group kinds and its largest review (#6023). */
+    groupKinds?: readonly string[];
+    maxInputs?: number;
     hostRules?: boolean;
     domainRules?: boolean;
     hostFutureRules?: boolean;
@@ -406,7 +432,13 @@ function evidence(
         review: patch.review ?? true,
         originRules: patch.originRules ?? false,
         recipientRules: patch.recipientRules ?? false,
-        hostReview: patch.hostReview ? { version: 1, maxInputs: 100 } : null,
+        hostReview: patch.hostReview
+          ? {
+              version: 1,
+              maxInputs: patch.maxInputs ?? 100,
+              ...(patch.groupKinds ? { groupKinds: [...patch.groupKinds] } : {}),
+            }
+          : null,
         hostRules: patch.hostRules ?? false,
         domainRules: patch.domainRules ?? false,
         hostFutureRules: patch.hostFutureRules ?? false,
@@ -3149,6 +3181,88 @@ test("a group with an input still arriving says why that input has no Accept, an
     p.qa('[data-occurrence="review"] [data-occurrence-accept]'),
     "THE_DELIVERED_INPUT_KEEPS_ITS_ACCEPT",
   ).toHaveLength(1);
+});
+
+test("Accept N for a turn's inputs of one source only where the host's offer lists the group kind and takes that many", () => {
+  transcript();
+  const records: Record<string, SafetyRecord> = {};
+  for (let i = 0; i < 3; i++) records[`g_${i}`] = gmail(`g_${i}`, "voyage", i);
+  for (const [offer, why] of [
+    [{}, "NO_ACCEPT_N_WITHOUT_A_HOST_OFFER"],
+    [{ hostReview: true }, "NO_ACCEPT_N_FOR_A_HOST_ONLY_OFFER"],
+    [{ hostReview: true, groupKinds: ["later_kind"] }, "NO_ACCEPT_N_FOR_AN_UNKNOWN_KIND"],
+    [{ hostReview: true, groupKinds: ["source_turn"], maxInputs: 2 }, "NO_ACCEPT_N_PAST_THE_OFFER"],
+  ] as const) {
+    evidence({ records, projection: { unresolvedCount: 3 }, ...offer });
+    const p = mount();
+    p.open();
+    p.openRow("Gmail content");
+    expect(
+      p.actions().map((b) => b.textContent),
+      why,
+    ).toEqual(["Trusted sources"]);
+    expect(p.qa("[data-occurrence-accept]"), `${why}_EACH_INPUT_KEEPS_ITS_ACCEPT`).toHaveLength(3);
+    cleanup();
+  }
+  expect(
+    requests.some((r) => r.path.includes("/safety/reviews/group")),
+    "NEVER_A_GROUP_CALL",
+  ).toBe(false);
+});
+
+test("with the offer, Accept N sends the turn's inputs as one source_turn decision and the live region says so once", async () => {
+  transcript();
+  const records: Record<string, SafetyRecord> = {};
+  for (let i = 0; i < 3; i++) records[`g_${i}`] = gmail(`g_${i}`, "voyage", i);
+  evidence({
+    records,
+    projection: { unresolvedCount: 3 },
+    hostReview: true,
+    groupKinds: ["source_turn"],
+  });
+  const p = mount();
+  p.open();
+  const live = () => p.q("[data-chat-policy-live]")!.textContent;
+  const said: string[] = [];
+  const observer = new MutationObserver(() => {
+    if (said.at(-1) !== live()) said.push(live()!);
+  });
+  observer.observe(p.q("[data-chat-policy-live]")!, {
+    childList: true,
+    characterData: true,
+    subtree: true,
+  });
+  p.openRow("Gmail content");
+  const accept = p.action("Accept 3");
+  expect(accept, "ACCEPT_N_WITH_THE_OFFER").not.toBeNull();
+  expect(accept!.getAttribute("aria-label")).toBe("Accept 3 Gmail content inputs from turn 4");
+  expect(p.qa("[data-occurrence-accept]"), "EACH_INPUT_KEEPS_ITS_ACCEPT").toHaveLength(3);
+  p.press(accept);
+  await flush();
+  await flush();
+  observer.disconnect();
+  const sent = requests.filter((r) => r.path.includes("/safety/reviews/"));
+  expect(
+    sent.map((r) => r.path),
+    "ONE_DECISION_PREPARED_AND_COMMITTED",
+  ).toEqual([
+    "/api/sessions/ithaca/safety/reviews/group/prepare",
+    "/api/sessions/ithaca/safety/reviews/group/req_turn/commit",
+  ]);
+  const body = sent[0]!.body as Record<string, unknown> & { occurrenceIds: string[] };
+  expect(body, "THE_INPUTS_SHOWN_AS_ONE_SOURCE_TURN_GROUP").toEqual({
+    version: 1,
+    session,
+    group: "source_turn",
+    occurrenceIds: body.occurrenceIds,
+    expectedEvidenceRevision: "7",
+    verdict: "safe",
+  });
+  expect([...body.occurrenceIds].sort(), "EXACTLY_THE_INPUTS_SHOWN").toEqual(["g_0", "g_1", "g_2"]);
+  expect(sent[1]!.body, "THE_COMMIT_SENDS_THE_SAME_BODY").toEqual(body);
+  expect(said, "ANNOUNCES_THE_ACCEPT_ONCE").toEqual([
+    "Accepted 3 Gmail content inputs from turn 4",
+  ]);
 });
 
 test("the band's Review opens the largest group to review, not the first row", () => {

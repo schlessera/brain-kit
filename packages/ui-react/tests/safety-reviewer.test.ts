@@ -724,6 +724,83 @@ test("#5983: one host's accept names exactly the inputs shown, as one decision, 
   }
 });
 
+test("#6025: one turn's inputs of one source are one source_turn decision, sent only when the offer lists the kind", async () => {
+  const f = await fixture(true);
+  try {
+    const offer = (groupKinds?: string[]) =>
+      f.safety.setState({
+        capabilities: {
+          ...f.safety.getState().capabilities!,
+          hostReview: { version: 1, maxInputs: 100, ...(groupKinds ? { groupKinds } : {}) },
+        },
+      });
+    await f.reviewer.markGroupSafe([f.a.id, f.b.id]);
+    offer();
+    await f.reviewer.markGroupSafe([f.a.id, f.b.id]);
+    offer(["later_kind"]);
+    await f.reviewer.markGroupSafe([f.a.id, f.b.id]);
+    expect(f.requests, "NO_KIND_NOTHING_SENT").toEqual([]);
+    expect(f.progress, "NO_KIND_NO_REVIEW_STARTED").toEqual([]);
+    offer(["source_turn"]);
+    const bodies: { occurrenceIds: string[]; group: string; host?: string }[] = [];
+    f.setTransport(async (url, init) => {
+      if (url.includes("/reviews/group/")) bodies.push(JSON.parse(String(init.body)));
+      return fetch(url, init);
+    });
+    await f.reviewer.markGroupSafe([f.a.id, f.b.id]);
+    expect(f.progress.at(-1)?.stage, "GROUP_DECISION_COMMITTED").toBe("committed");
+    expect(
+      bodies.map((b) => [b.group, b.host, b.occurrenceIds]),
+      "ONE_PREPARE_ONE_COMMIT_NAMING_THE_SHOWN_INPUTS",
+    ).toEqual([
+      ["source_turn", undefined, [f.a.id, f.b.id]],
+      ["source_turn", undefined, [f.a.id, f.b.id]],
+    ]);
+    const current = await f.host.history.read(f.host.principal, {
+      sessionId: "ithaca",
+    });
+    expect(
+      current.records
+        .filter((r) => r.kind === "safe_decision")
+        .map((r) => r.occurrenceId)
+        .sort(),
+      "ONLY_THE_NAMED_INPUTS_ARE_ACCEPTED",
+    ).toEqual([f.a.id, f.b.id].sort());
+    expect(current.projection.unresolvedCount, "C_STAYS_TO_REVIEW").toBe(1);
+  } finally {
+    await f.close();
+  }
+});
+
+test("#6025: a group receipt for other inputs than were sent is refused and never committed", async () => {
+  const f = await fixture(true);
+  try {
+    f.safety.setState({
+      capabilities: {
+        ...f.safety.getState().capabilities!,
+        hostReview: { version: 1, maxInputs: 100, groupKinds: ["source_turn"] },
+      },
+    });
+    f.setTransport(async (url, init) => {
+      const res = await fetch(url, init);
+      if (!url.includes("/reviews/group/prepare")) return res;
+      const value = await res.json();
+      return Response.json({
+        ...value,
+        receipt: { ...value.receipt, occurrenceIds: [f.a.id] },
+      });
+    });
+    await f.reviewer.markGroupSafe([f.a.id, f.b.id]);
+    expect(f.progress.at(-1)?.stage, "A_DIFFERENT_RECEIPT_IS_REFUSED").toBe("refused");
+    expect(
+      f.requests.some((u) => u.includes("/commit")),
+      "NEVER_COMMITTED",
+    ).toBe(false);
+  } finally {
+    await f.close();
+  }
+});
+
 test("#5987: one host's Save rule commits the reviewed rule and one decision over exactly the named inputs, once", async () => {
   const f = await fixture(true);
   try {

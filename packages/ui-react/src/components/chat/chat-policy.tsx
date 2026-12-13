@@ -550,6 +550,8 @@ type ReviewOutcome = SafetyReviewProgress & {
   ids: readonly string[];
   /** The host of a per-host accept; null for one input's review. */
   host: string | null;
+  /** A turn's inputs of one source accepted as one decision (#6023): the group in words. */
+  group?: string;
 };
 type Outcomes = Readonly<Record<string, ReviewOutcome>>;
 type Report = (targetScope: string, key: string, value: ReviewOutcome | null) => void;
@@ -614,6 +616,9 @@ export function ChatPolicyControl(p: ChatPolicyControlProps) {
       // A committed per-host accept is said once, in the chat it was made in.
       if (value?.stage === "committed" && value.host && targetScope === scopeNow.current)
         say(`Accepted ${value.ids.length} from ${value.host}`);
+      // A turn's inputs of one source, likewise (#6023).
+      if (value?.stage === "committed" && value.group && targetScope === scopeNow.current)
+        say(`Accepted ${value.ids.length} ${value.group}`);
       // A rule saved from the panel, likewise (#5987).
       if (
         value?.stage === "committed" &&
@@ -1348,7 +1353,8 @@ function inputSummary(group: PolicyGroup, toolName: string | null | undefined, t
 function useDetailReviewer(scope: string, groupKey: string, reportForScope: Report) {
   const root = useBrainUiRoot();
   const reviewer = useRef<{
-    accept(key: string, ids: readonly string[], host: string | null): void;
+    /** `group` names a turn's inputs of one source, accepted as one decision (#6023). */
+    accept(key: string, ids: readonly string[], host: string | null, group?: string): void;
   } | null>(null);
   // A live verdict can settle the inputs before the commit response arrives.
   // The reviewer outlives the detail until its review settles, reporting only
@@ -1360,6 +1366,7 @@ function useDetailReviewer(scope: string, groupKey: string, reportForScope: Repo
       key: "",
       ids: [] as readonly string[],
       host: null as string | null,
+      group: undefined as string | undefined,
     };
     const r = createSafetyReviewer(root, (value) => {
       busy = value.stage === "pending";
@@ -1367,15 +1374,21 @@ function useDetailReviewer(scope: string, groupKey: string, reportForScope: Repo
         ...value,
         ids: job.ids,
         host: job.host,
+        ...(job.group ? { group: job.group } : {}),
       });
       if (unmounted && !busy) r.dispose();
     });
     reviewer.current = {
-      accept(key, ids, host) {
+      accept(key, ids, host, group) {
         job.key = key;
         job.ids = ids;
         job.host = host;
-        void (host ? r.markHostSafe(host, ids) : r.markSafe(ids[0]!));
+        job.group = group;
+        void (host
+          ? r.markHostSafe(host, ids)
+          : group
+            ? r.markGroupSafe(ids)
+            : r.markSafe(ids[0]!));
       },
     };
     return () => {
@@ -1472,8 +1485,15 @@ function HostDetail(p: {
   const blocked = inputs.filter((i) => i.state === "blocked");
   const reviewIds = review.map((i) => i.entry.occurrence.id);
   const perHost = !!group.host && !!offer && review.length > 0 && review.length <= offer.maxInputs;
-  // A turn's inputs of one source: each is accepted on its own, from its own row.
+  // A turn's inputs of one source: each is accepted on its own, from its own row,
+  // and, where the host takes them as one decision, together (#6023).
   const perInput = !group.host && inputs.length > 1;
+  const perGroup =
+    perInput &&
+    !!offer?.groupKinds?.includes("source_turn") &&
+    review.length > 1 &&
+    review.length <= offer.maxInputs;
+  const groupWords = `${sourceOf(inputs[0]!.entry)} inputs${p.turn ? ` from turn ${p.turn}` : ""}`;
   // One input at a time: the highlighted one when it can be accepted, else the most recent.
   const single = review.find((i) => p.targets.has(i.entry.occurrence.id)) ?? review[0];
   const first = inputs[0]!.entry;
@@ -1481,6 +1501,9 @@ function HostDetail(p: {
     if (perHost) {
       p.onCommit(group.key, group.key, reviewIds);
       reviewer.current?.accept(group.key, reviewIds, group.host);
+    } else if (perGroup) {
+      p.onCommit(group.key, group.key, reviewIds);
+      reviewer.current?.accept(group.key, reviewIds, null, groupWords);
     } else if (single) {
       const id = single.entry.occurrence.id;
       p.onCommit(group.key, id, [id]);
@@ -1579,12 +1602,19 @@ function HostDetail(p: {
     primary = { label: "Accept", disabled: true, onPress: () => {} };
     secondary = link;
   } else if (review.length && perInput) {
-    // No accept of the whole group: each input's row has its own. One still
+    // Each input's row has its own Accept; where the host takes the turn's
+    // inputs as one decision, the group has one too (#6023). One still
     // arriving has none, and the detail says why.
     if (arriving.length)
       reason = {
         kind: "arriving",
         text: "Still arriving. You can accept it when delivery finishes.",
+      };
+    if (perGroup)
+      primary = {
+        label: `Accept ${review.length}`,
+        ariaLabel: `Accept ${review.length} ${groupWords}`,
+        onPress: accept,
       };
     secondary = link;
   } else if (review.length) {
