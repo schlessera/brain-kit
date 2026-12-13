@@ -227,6 +227,43 @@ test("an archived note is tracked at the destination brain_archive reports", asy
   ).toEqual(LINKED);
 });
 
+test("the host's application result names what it wrote, and only that is linked", async () => {
+  const c = await chat();
+  await c.fetch();
+  const applied = (ok: boolean, changes: string[], outcome?: Record<string, unknown>) =>
+    JSON.stringify([
+      {
+        type: "text",
+        text: JSON.stringify({
+          ok,
+          message: ok ? "Applied." : "Refused.",
+          changes: changes.map((path) => ({ path, contentHash: ok ? "0".repeat(64) : null })),
+          ...(outcome ? { outcome } : {}),
+        }),
+      },
+    ]);
+  await c.run(
+    "mcp__brain-ui__brain_add",
+    { content: "Calypso offers the tools." },
+    applied(true, ["notes/calypso-offer.md"], { path: "notes/calypso-offer.md" }),
+  );
+  await c.run(
+    "mcp__brain-ui__brain_archive",
+    { path: "projects/active/raft.md", expectedBaseHash: "0".repeat(64) },
+    applied(true, ["projects/active/raft.md", "projects/archive/raft.md"]),
+  );
+  await c.run("mcp__brain-ui__brain_add", { content: "Refused." }, applied(false, []));
+  for (const path of ["notes/calypso-offer.md", "projects/archive/raft.md"])
+    expect(
+      await c.run("mcp__brain__brain_search", grep, grepResult([path])),
+      `HOST_WRITE_OF_${path}_IS_LINKED`,
+    ).toEqual(LINKED);
+  expect(
+    await c.run("mcp__brain__brain_search", grep, grepResult(["projects/active/raft/plan.md"])),
+    "HOST_WRITES_LEAVE_OTHER_HITS_CLEAN",
+  ).toEqual([]);
+});
+
 test("a canonical hit whose text names a document the turn wrote stays clean", async () => {
   const c = await chat();
   await c.fetch();

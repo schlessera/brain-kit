@@ -1043,7 +1043,8 @@ still unresolved, with that source and the `tool_search_output` detector, so
 it is reviewed with them and never reads as clean. A write is attributed to
 the paths its call names: a file tool's path, `brain_update`'s, and
 `brain_archive`'s source with the destination it reports, and the path
-`brain_add` returns. Any other call not known to be read-only, such as a shell
+`brain_add` returns; a host application result's `changes` list every path
+it wrote, even when empty. Any other call not known to be read-only, such as a shell
 or an unknown tool, or a `brain_add` or `brain_archive` whose result names no
 path, counts as a write of every document, so the occurrences held then apply
 to every later hit of the turn. A result shows a document by the paths of its

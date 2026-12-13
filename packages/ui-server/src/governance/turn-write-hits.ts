@@ -133,13 +133,36 @@ function jsonObject(text: string): Record<string, unknown> | null {
   }
 }
 
-/** The path a writer reports in its JSON result (`brain_add`'s new note, `brain_archive`'s destination). */
-function reportedPath(output: string): string | null {
+/**
+ * What a writer's JSON result says it wrote. The host's application result
+ * (`BrainApplicationResult`) lists every committed effect in `changes`, which
+ * is then the whole answer (`authoritative`, possibly empty); core's own
+ * result names one `path` (`brain_add`'s new note, `brain_archive`'s
+ * destination), as does the host's `outcome.path`.
+ */
+function reportedPaths(output: string): { paths: string[]; authoritative: boolean } {
+  const paths: string[] = [];
+  let authoritative = false;
   for (const text of resultTexts(output)) {
-    const path = jsonObject(text)?.path;
-    if (typeof path === "string") return path;
+    const object = jsonObject(text);
+    if (!object) continue;
+    if (Array.isArray(object.changes)) {
+      authoritative = true;
+      for (const change of object.changes) {
+        const path =
+          change && typeof change === "object" ? (change as { path?: unknown }).path : null;
+        if (typeof path === "string") paths.push(path);
+        else authoritative = false;
+      }
+    }
+    const outcome = object.outcome;
+    for (const path of [
+      object.path,
+      outcome && typeof outcome === "object" ? (outcome as { path?: unknown }).path : null,
+    ])
+      if (typeof path === "string") paths.push(path);
   }
-  return null;
+  return { paths, authoritative };
 }
 
 /** Writers whose result names where they wrote: without it, where they wrote is unknown. */
@@ -220,15 +243,17 @@ export function createTurnWrites(roots: readonly string[]) {
         key && input && typeof input === "object"
           ? (input as Record<string, unknown>)[key]
           : undefined;
-      const reported = REPORTED_WRITERS.has(name) || key ? reportedPath(output) : null;
-      const raws = [typeof named === "string" ? named : null, reported].filter(
-        (raw): raw is string => raw !== null,
-      );
+      const reported = reportedPaths(output);
+      const raws = [...(typeof named === "string" ? [named] : []), ...reported.paths];
       const snapshot = held();
       // Unknown targets: a call naming no path, or a mover (`brain_archive`) or
-      // creator (`brain_add`) whose result did not say where it wrote. A named
-      // path outside the brain writes no document.
-      if (raws.length === 0 || (REPORTED_WRITERS.has(name) && reported === null)) {
+      // creator (`brain_add`) whose result did not say where it wrote. A host
+      // result's `changes` list is complete, even when empty. A named path
+      // outside the brain writes no document.
+      if (
+        !reported.authoritative &&
+        (raws.length === 0 || (REPORTED_WRITERS.has(name) && reported.paths.length === 0))
+      ) {
         unattributed = true;
         hold(anywhere, snapshot);
       }
