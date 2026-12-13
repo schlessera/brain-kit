@@ -56,9 +56,9 @@ import {
   denyWorkerCommand,
   requestPolicyPermission,
 } from "@schlessera/brain-host-runtime";
+import { classifyOutwardCall } from "@schlessera/brain-ui-sdk/internal";
 import { safetyAdmissionRefusal, toolAdmissionSafety } from "@schlessera/brain-ui-sdk/server";
 import {
-  prepareOutwardPlan,
   commitOutwardPlan,
   observeOutwardPlan,
   OUTWARD_VOICE_REFUSAL,
@@ -68,6 +68,7 @@ import type { TurnContext } from "./turn-context.js";
 import { PI_BRAIN_UPDATE_TOOL_NAME } from "./tools.js";
 import {
   pendingPiAdmission,
+  preparePiOutwardPlan,
   rememberPiAdmission,
   revalidatePiAdmission,
 } from "./tool-admission.js";
@@ -81,64 +82,93 @@ interface PermissionGateOptions {
   confirmPatterns: readonly RegExp[];
 }
 
+/** Tools that require an interactive typed grant surface (visual + interactive mutations). */
+const INTERACTIVE_GRANT_SURFACE_TOOLS: ReadonlySet<string> = new Set([
+  "ask_user_list",
+  "ask_user_rank",
+  "ask_user_form",
+  "request_image_mask",
+  "request_image_markup",
+  // Apify (#3162) and GitHub writes (#3798) stay inside interactive typed turns: voice and no-grant turns keep their memberships.
+  "propose_policy_change",
+  "inbox_add",
+  "resolve_action",
+  "complete_share",
+  ...Object.values(APIFY_TOOL_NAMES),
+  GITHUB_TOOL_NAMES.create,
+  GITHUB_TOOL_NAMES.comment,
+]);
+
+/** Bridge method required by each registered bridge tool. */
+const PI_TOOL_BRIDGE_HANDLERS: Readonly<Record<string, string>> = {
+  ask_user: "askUser",
+  ask_user_list: "askUserList",
+  ask_user_rank: "askUserRank",
+  ask_user_form: "askUserForm",
+  request_image_mask: "requestMask",
+  request_image_markup: "requestImageMarkup",
+  get_current_location: "getLocation",
+  query_activity: "queryActivity",
+  propose_policy_change: "proposePolicyChange",
+  inbox_list: "inboxList",
+  inbox_get: "inboxGet",
+  inbox_add: "inboxAdd",
+  resolve_action: "resolveAction",
+  complete_share: "completeShare",
+  brain_read_base: "readBrainBase",
+  reference_source: "referenceAccess",
+  reference_worktree: "referenceAccess",
+  reference_read: "referenceAccess",
+  brain_compute_health: "compute",
+  brain_compute_plan: "compute",
+  brain_compute_run: "compute",
+  brain_compute_status: "compute",
+  brain_compute_cancel: "compute",
+  brain_compute_collect: "compute",
+  ...Object.fromEntries(Object.values(APIFY_TOOL_NAMES).map((name) => [name, "apify"])),
+  read_attachment: "readAttachment",
+  ...Object.fromEntries(WEB_TOOL_NAME_LIST.map((name) => [name, "webAccess"])),
+  ...Object.fromEntries(GITHUB_TOOL_NAME_LIST.map((name) => [name, "github"])),
+  // Gmail (#4207): the host decides posture per call (ruling 6), so no membership here beyond its handler.
+  ...Object.fromEntries(GOOGLE_TOOL_NAMES.map((name) => [name, "google"])),
+};
+
+const ROUTED_APPLICATION_TOOL_NAMES: ReadonlySet<string> = new Set([
+  "brain_add",
+  "brain_update",
+  "brain_archive",
+  "write_file",
+  "edit_file",
+  "apply_staged_changes",
+]);
+
+const EMPTY_COMPILED_COMMAND_POLICY = compileWorkerCommandPolicy(undefined);
+const compiledCommandPolicies = new WeakMap<
+  NonNullable<TurnContext["commandPolicy"]>,
+  ReturnType<typeof compileWorkerCommandPolicy>
+>();
+
+function compiledCommandPolicy(turn: TurnContext) {
+  if (turn.autonomous || !turn.commandPolicy) return EMPTY_COMPILED_COMMAND_POLICY;
+  let compiled = compiledCommandPolicies.get(turn.commandPolicy);
+  if (!compiled) {
+    compiled = compileWorkerCommandPolicy(turn.commandPolicy);
+    compiledCommandPolicies.set(turn.commandPolicy, compiled);
+  }
+  return compiled;
+}
+
 /** Registered bridge tools refuse before remembered grants or permission cards. */
 export function piToolAvailabilityRefusal(turn: TurnContext, name: string): string | undefined {
   if (turn.autonomous) return undefined;
-  const visual = [
-    "ask_user_list",
-    "ask_user_rank",
-    "ask_user_form",
-    "request_image_mask",
-    "request_image_markup",
-  ];
-  // Apify (#3162) and GitHub writes (#3798) stay inside interactive typed turns: voice and no-grant turns keep their memberships.
-  const interactive = [
-    "propose_policy_change",
-    "inbox_add",
-    "resolve_action",
-    "complete_share",
-    ...Object.values(APIFY_TOOL_NAMES),
-    GITHUB_TOOL_NAMES.create,
-    GITHUB_TOOL_NAMES.comment,
-  ];
   if (
-    [...visual, ...interactive].includes(name) &&
+    INTERACTIVE_GRANT_SURFACE_TOOLS.has(name) &&
     (turn.noGrantSurface || turn.posture === "voice")
   )
     return `Tool "${name}" requires an interactive typed grant surface.`;
-  const handlers: Record<string, string> = {
-    ask_user: "askUser",
-    ask_user_list: "askUserList",
-    ask_user_rank: "askUserRank",
-    ask_user_form: "askUserForm",
-    request_image_mask: "requestMask",
-    request_image_markup: "requestImageMarkup",
-    get_current_location: "getLocation",
-    query_activity: "queryActivity",
-    propose_policy_change: "proposePolicyChange",
-    inbox_list: "inboxList",
-    inbox_get: "inboxGet",
-    inbox_add: "inboxAdd",
-    resolve_action: "resolveAction",
-    complete_share: "completeShare",
-    brain_read_base: "readBrainBase",
-    reference_source: "referenceAccess",
-    reference_worktree: "referenceAccess",
-    reference_read: "referenceAccess",
-    brain_compute_health: "compute",
-    brain_compute_plan: "compute",
-    brain_compute_run: "compute",
-    brain_compute_status: "compute",
-    brain_compute_cancel: "compute",
-    brain_compute_collect: "compute",
-    ...Object.fromEntries(Object.values(APIFY_TOOL_NAMES).map((name) => [name, "apify"])),
-    read_attachment: "readAttachment",
-    ...Object.fromEntries(WEB_TOOL_NAME_LIST.map((name) => [name, "webAccess"])),
-    ...Object.fromEntries(GITHUB_TOOL_NAME_LIST.map((name) => [name, "github"])),
-    // Gmail (#4207): the host decides posture per call (ruling 6), so no membership here beyond its handler.
-    ...Object.fromEntries(GOOGLE_TOOL_NAMES.map((name) => [name, "google"])),
-  };
-  const handler = handlers[name];
+  const handler = Object.hasOwn(PI_TOOL_BRIDGE_HANDLERS, name)
+    ? PI_TOOL_BRIDGE_HANDLERS[name]
+    : undefined;
   if (
     handler &&
     typeof (turn.bridge as unknown as Record<string, unknown> | null)?.[handler] !== "function"
@@ -199,12 +229,8 @@ export function createPermissionGate(options: PermissionGateOptions): InlineExte
           const validate = () => {
             turn.signal?.throwIfAborted();
             const visible =
-              prepareOutwardPlan({
-                toolName: event.toolName,
-                shellToolName: "bash",
-                input: event.input,
-                autonomous: !!turn.autonomous,
-              }).classification.actions.length > 0;
+              !turn.autonomous &&
+              classifyOutwardCall(event.toolName, "bash", event.input).actions.length > 0;
             return (
               safetyAdmissionRefusal(turn.bridge?.admissionSafety) ??
               (visible
@@ -247,17 +273,7 @@ export function createPermissionGate(options: PermissionGateOptions): InlineExte
         if (unavailable) return { block: true, reason: unavailable };
         // The server route rechecks the exact operation, live principal,
         // membership and approval. Avoid a second runtime approval card.
-        if (
-          turn.bridge?.applyBrain &&
-          [
-            "brain_add",
-            "brain_update",
-            "brain_archive",
-            "write_file",
-            "edit_file",
-            "apply_staged_changes",
-          ].includes(event.toolName)
-        ) {
+        if (turn.bridge?.applyBrain && ROUTED_APPLICATION_TOOL_NAMES.has(event.toolName)) {
           const safety = turn.bridge.admissionSafety,
             before = safety?.read();
           await turn.bridge.inputSafety?.begin(event.toolCallId, event.toolName, event.input ?? {});
@@ -321,32 +337,34 @@ async function decidePiToolPermissionUnchecked(
   const { turn, allowedTools } = options;
   const unavailable = piToolAvailabilityRefusal(turn, toolName);
   if (unavailable) return { behavior: "deny", message: unavailable };
-  const policy = compileWorkerCommandPolicy(turn.autonomous ? undefined : turn.commandPolicy);
+  const policy = compiledCommandPolicy(turn);
   const safety = toolAdmissionSafety(turn.bridge, toolUseId, toolName);
   const outward = (value: unknown) =>
-    prepareOutwardPlan({
+    preparePiOutwardPlan(turn, {
       toolName,
-      shellToolName: "bash",
       input: value,
       allow: turn.commandPolicy?.outwardAllow,
       taint: turn.commandPolicy?.taint,
       safety,
       autonomous: Boolean(turn.autonomous),
       voice: turn.posture === "voice",
-      configurationRoot: turn.configurationRoot,
-      maintenance: turn.maintenance,
     });
-  const observe = (
+  const observePlan = (
+    plan: ReturnType<typeof outward>,
     value: unknown,
     decision: Parameters<typeof observeOutwardPlan>[1]["decision"],
   ) =>
-    observeOutwardPlan(outward(value), {
+    observeOutwardPlan(plan, {
       bridge: turn.bridge,
       toolName,
       input: value,
       toolUseId,
       decision,
     });
+  const observe = (
+    value: unknown,
+    decision: Parameters<typeof observeOutwardPlan>[1]["decision"],
+  ) => observePlan(outward(value), value, decision);
   const denied = denyWorkerCommand(policy, {
     bridge: turn.bridge,
     toolName,
@@ -356,9 +374,8 @@ async function decidePiToolPermissionUnchecked(
   });
   if (denied) {
     observeOutwardPlan(
-      prepareOutwardPlan({
+      preparePiOutwardPlan(turn, {
         toolName,
-        shellToolName: "bash",
         input,
         taint: turn.commandPolicy?.taint,
         autonomous: Boolean(turn.autonomous),
@@ -391,14 +408,15 @@ async function decidePiToolPermissionUnchecked(
     ...(outwardPlan.pattern ? [outwardPlan.pattern] : []),
   ];
   if (outwardPlan.voiceRefusal) {
-    observe(input, "refused");
+    observePlan(outwardPlan, input, "refused");
     return { behavior: "deny", message: OUTWARD_VOICE_REFUSAL };
   }
   let effective = input;
   // Per-use confirmation precedes any rememberable tool grant, including bash
   // omitted from an operator's allowlist. Neither card can answer the other.
-  const commandAllowed = new Set(allowedTools);
-  commandAllowed.add("bash");
+  const commandAllowed = allowedTools.has("bash")
+    ? allowedTools
+    : new Set([...allowedTools, "bash"]);
   const perUse = decideToolPermission({
     toolName,
     shellToolName: "bash",
@@ -444,6 +462,7 @@ async function decidePiToolPermissionUnchecked(
     }
     if (approval.kind === "command" && outwardPlan.needsApproval) outwardApproved = true;
     if (decision.updatedInput !== undefined) {
+      const editedOutward = outward(decision.updatedInput);
       const refusal =
         denyWorkerCommand(policy, {
           bridge: turn.bridge,
@@ -458,15 +477,13 @@ async function decidePiToolPermissionUnchecked(
           updateToolName: PI_BRAIN_UPDATE_TOOL_NAME,
           confirmPatterns: [
             ...confirmPatterns,
-            ...(outward(decision.updatedInput).pattern
-              ? [outward(decision.updatedInput).pattern!]
-              : []),
+            ...(editedOutward.pattern ? [editedOutward.pattern] : []),
           ],
           originalInput: original,
           editedInput: decision.updatedInput,
         });
       if (refusal) {
-        observe(decision.updatedInput, "refused");
+        observePlan(editedOutward, decision.updatedInput, "refused");
         return { behavior: "deny", message: refusal };
       }
       effective = decision.updatedInput;
