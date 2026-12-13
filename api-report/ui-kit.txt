@@ -2084,6 +2084,7 @@ signatures (every public export and the types it is made of)
     export interface GmailRefusedMessage {
         messageId: string;
         from?: string | null;
+        cause?: "too_large" | "no_room";
     }
   GmailResultList (packages/ui-kit/src/google/GmailResultList.tsx)
     export function GmailResultList(p: GmailResultListProps): import("react").JSX.Element;

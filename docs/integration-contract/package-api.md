@@ -735,10 +735,12 @@ payload contract changes here.
   counts as cut, whatever `bodyLength` says.
 - A page of a thread and a body slice (additive, 0.46.0, #6040):
   `GmailThreadProps` takes optional `listed` (how many messages the thread
-  lists, or `null`) and `refused` (`GmailRefusedMessage[]`: `messageId` and an
-  optional untrusted `from`). When `listed` is more than the page's messages,
-  the head reads "3 of 12 messages"; each refused message is its own line under
-  the messages, "— A message from Penelope was too large to read.", naming its
+  lists, or `null`) and `refused` (`GmailRefusedMessage[]`: `messageId`, an
+  optional untrusted `from` and an optional `cause`, `too_large` or `no_room`).
+  When `listed` is more than the page's messages, the head reads "3 of 12
+  messages"; each refused message is its own line under the messages, "— A
+  message from Penelope was too large to read.", or "… did not fit in this
+  read." for `no_room` (a `result_budget` refusal, readable alone), naming its
   sender in the content view only, and never opens. `GmailContentMessage`'s
   `untrusted.bodyOffset` (optional) is where `body` starts in the whole body: a
   slice past the start names the characters Brain read ("Brain read characters
