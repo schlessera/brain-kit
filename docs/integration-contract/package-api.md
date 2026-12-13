@@ -1995,6 +1995,13 @@ that backend. A test (`packages/ui-sdk/tests/backend-toolkit.test.ts`) fails
 when a name on the SDK's `/internal` is imported by both backends, or by one
 backend alone without the SDK, the host server or the host runtime sharing it.
 
+**Additive (0.46.0, #6028): the stale-admission refusal text.**
+`STALE_SAFETY_ADMISSION` (`packages/ui-sdk/src/server/admission-safety.ts`),
+the reason a tool call gets when safety or authority changed before its
+admission, is on `@schlessera/brain-ui-sdk/server`, because both shipped
+backends now compare against it. Its `/internal` copy stays for the host
+server and host runtime.
+
 **Additive (0.45.0, #5256): cache-free frontmatter parsing for modules.**
 `@schlessera/brain/module` exports `parseFrontmatter` with
 `FrontmatterParseOptions` and `ParsedFrontmatter`, the parser every package

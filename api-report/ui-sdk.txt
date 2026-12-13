@@ -3599,6 +3599,7 @@ export "./server" (./src/server/index.ts)
   SPAN_OP_EXECUTE_TOOL
   SPAN_OP_INVOKE_AGENT
   SPAN_TOOL_NAME_PREFIX
+  STALE_SAFETY_ADMISSION
   STANDARD_PERSONA_ID
   STANDARD_PERSONA_REVISION
   STORAGE_PRESSURE_CRITICAL_FORECAST_DAYS
@@ -17961,6 +17962,8 @@ signatures (every public export and the types it is made of)
     const SPAN_OP_INVOKE_AGENT: "invoke_agent";
   SPAN_TOOL_NAME_PREFIX (packages/ui-sdk/src/protocol.ts)
     const SPAN_TOOL_NAME_PREFIX: "execute_tool ";
+  STALE_SAFETY_ADMISSION (packages/ui-sdk/src/server/admission-safety.ts)
+    const STALE_SAFETY_ADMISSION: "Safety or authority changed before admission. Nothing ran; a fresh attempt needs a fresh decision.";
   STALE_SOCKET_CLOSE_CODE (packages/ui-sdk/src/client/ws-client.ts)
     const STALE_SOCKET_CLOSE_CODE: 4000;
   STANDARD_PERSONA_ID (packages/ui-sdk/src/protocol.ts)

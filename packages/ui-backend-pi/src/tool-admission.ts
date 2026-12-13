@@ -1,5 +1,5 @@
 /** Host-only per-use provenance retained across rewrite and lock waits. */
-import { STALE_SAFETY_ADMISSION } from "@schlessera/brain-ui-sdk/internal";
+import { STALE_SAFETY_ADMISSION } from "@schlessera/brain-ui-sdk/server";
 import {
   type AdmissionSafety,
   type AdmissionSafetySnapshot,

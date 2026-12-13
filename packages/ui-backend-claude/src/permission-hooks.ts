@@ -41,7 +41,7 @@ import {
 
 import { BRAIN_UPDATE_TOOL, lockKeyForTool, MUTATING_TOOL_MATCHER } from "./tool-policy.js";
 import { nativeWriteOutsideBrain } from "./note-rule-reach.js";
-import { STALE_SAFETY_ADMISSION } from "@schlessera/brain-ui-sdk/internal";
+import { STALE_SAFETY_ADMISSION } from "@schlessera/brain-ui-sdk/server";
 import type { TurnLockBinding } from "./turn-lock.js";
 import { createAgentHook, createRtkHook } from "./input-rewrite-hooks.js";
 import type { BackendLogFn } from "./options.js";

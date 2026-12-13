@@ -286,6 +286,7 @@ export { sessionReplay, sessionReplayLocation } from "./session-replay.js";
 export { projectConversationGuidance } from "./interaction-guidance.js";
 export {
   safetyAdmissionRefusal,
+  STALE_SAFETY_ADMISSION,
   toolAdmissionSafety,
   type AdmissionSafety,
   type AdmissionSafetySnapshot,
