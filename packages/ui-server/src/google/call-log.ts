@@ -1,0 +1,131 @@
+/**
+ * The host log line of a refused or failed Google call (#6013): one per host Gmail tool call or display-route
+ * request that does not return a result, written to the same `brain` logger the credential's availability lines go
+ * to (`tell`, `./credential.ts`).
+ *
+ * The line is built from a fixed record and nothing else: the tool, the catalog operation, the refusal's code and
+ * machine reason, Google's HTTP status when the transport's reason names one, and a byte count when one is known.
+ * A refusal's message, and anything else the call carried (an id, a subject, an address, a snippet, a body, a query,
+ * a cursor, the account), has no field to travel in. Each field is checked again as it is written, so a value cast
+ * past its type is dropped or written as `unlisted`, never copied.
+ */
+import type { Logger } from "@opentelemetry/api-logs";
+import {
+  GOOGLE_ERROR_CODES,
+  GOOGLE_OPERATIONS,
+  type GoogleError,
+  type GoogleErrorCode,
+  type GoogleOperation,
+} from "@schlessera/brain-common/internal/google-operations";
+import { GMAIL_TOOL_NAMES, type GmailToolName } from "@schlessera/brain-ui-sdk/tool-contracts";
+
+/** Where the line goes: the host's `brain` logger. */
+export type GoogleCallLogger = Pick<Logger, "emit">;
+
+/** The tool a line names: a Gmail tool, or the owner's message body display route, which is no model tool. */
+type GoogleCallLogTool = GmailToolName | "gmail_message_body";
+
+/** Everything a line may hold. */
+interface GoogleCallLine {
+  tool: GoogleCallLogTool;
+  /** The catalog operation, or null when the call's input named none. */
+  operation: GoogleOperation | null;
+  code: GoogleErrorCode;
+  /** The refusal's machine reason (`output_too_large`, `http_403`), never its message. */
+  reason: string | null;
+  /** Google's HTTP status; without it, the one the transport's reason names (`http_403`), if any. */
+  httpStatus?: number;
+  /** The byte count of a size refusal, when one is known. */
+  bytes?: number;
+}
+
+/** Refusals that are the policy, the owner or the input deciding (INFO); any other code is a failure (WARN). */
+const INFO_CODES: ReadonlySet<GoogleErrorCode> = new Set([
+  "policy_denied",
+  "approval_declined",
+  "approval_denied",
+  "not_found",
+  "invalid_input",
+]);
+const TOOLS: ReadonlySet<string> = new Set([
+  ...Object.values(GMAIL_TOOL_NAMES),
+  "gmail_message_body",
+]);
+const OPERATIONS: ReadonlySet<string> = new Set(GOOGLE_OPERATIONS);
+const CODES: ReadonlySet<string> = new Set(GOOGLE_ERROR_CODES);
+/** A machine reason or an error's class name: one identifier, never a sentence, an address or a query. */
+const TOKEN = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
+const HTTP_REASON = /^http_([1-5][0-9]{2})$/;
+
+const token = (value: unknown): string =>
+  typeof value === "string" && TOKEN.test(value) ? value : "unlisted";
+const counted = (value: unknown, min: number, max: number): number | undefined =>
+  Number.isSafeInteger(value) && (value as number) >= min && (value as number) <= max
+    ? (value as number)
+    : undefined;
+
+/** The severity a code logs at: INFO for a refusal the policy, the owner or the input decided, WARN otherwise. */
+export function googleCallSeverity(code: GoogleErrorCode): "INFO" | "WARN" {
+  return INFO_CODES.has(code) ? "INFO" : "WARN";
+}
+
+/**
+ * The code and reason of a failure a Google write threw (#6013 D3): the code and reason of the `GoogleError` it
+ * carries (`GooglePreparationError.error`, the transport's `Failure.detail`); otherwise `upstream_error`, with the
+ * error's class name as its reason. Its message is never read. Never throws.
+ */
+export function googleFailureFields(cause: unknown): Pick<GoogleCallLine, "code" | "reason"> {
+  try {
+    for (const key of ["error", "detail"] as const) {
+      const carried =
+        cause !== null && typeof cause === "object"
+          ? (cause as Record<string, unknown>)[key]
+          : undefined;
+      if (carried === null || typeof carried !== "object") continue;
+      const { code, reason } = carried as Partial<GoogleError>;
+      if (typeof code === "string" && CODES.has(code))
+        return { code, reason: typeof reason === "string" ? reason : null };
+    }
+    return { code: "upstream_error", reason: cause instanceof Error ? cause.name : "unknown" };
+  } catch {
+    return { code: "upstream_error", reason: "unknown" };
+  }
+}
+
+/**
+ * Writes the call's one line: `failed` for a failure a write threw (`Google write failed`), otherwise `Google call
+ * refused`. A logger that throws, or a record that cannot be read, changes nothing: the call's answer stands.
+ */
+export function logGoogleCall(
+  log: GoogleCallLogger | undefined,
+  line: GoogleCallLine,
+  kind: "refused" | "failed" = "refused",
+): void {
+  if (!log) return;
+  try {
+    const tool = typeof line.tool === "string" && TOOLS.has(line.tool) ? line.tool : "unlisted";
+    const operation =
+      typeof line.operation === "string" && OPERATIONS.has(line.operation) ? line.operation : null;
+    const code: GoogleErrorCode =
+      typeof line.code === "string" && CODES.has(line.code) ? line.code : "upstream_error";
+    const reason = line.reason === null ? null : token(line.reason);
+    const httpStatus =
+      counted(line.httpStatus, 100, 599) ??
+      (reason ? counted(Number(HTTP_REASON.exec(reason)?.[1]), 100, 599) : undefined);
+    const bytes = counted(line.bytes, 0, Number.MAX_SAFE_INTEGER);
+    log.emit({
+      severityText: googleCallSeverity(code),
+      body: `${kind === "failed" ? "Google write failed" : "Google call refused"}: ${tool} ${code}${reason ? `/${reason}` : ""}`,
+      attributes: {
+        "google.tool": tool,
+        ...(operation ? { "google.operation": operation } : {}),
+        "google.code": code,
+        ...(reason ? { "google.reason": reason } : {}),
+        ...(httpStatus !== undefined ? { "google.http_status": httpStatus } : {}),
+        ...(bytes !== undefined ? { "google.bytes": bytes } : {}),
+      },
+    });
+  } catch {
+    /* A failing log never changes the answer. */
+  }
+}

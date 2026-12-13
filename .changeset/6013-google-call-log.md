@@ -1,0 +1,5 @@
+---
+"@schlessera/brain-ui-server": patch
+---
+
+A host Gmail tool call that ends in a refusal or a failure writes one line to the server log (#6013), beside the credential's availability lines: `Google call refused: <tool> <code>/<reason>`, with the tool, the catalog operation, the code, the reason and, where the transport's reason names one (`http_403`), Google's HTTP status as `google.*` attributes. A refusal the policy, the owner or the input decided (`policy_denied`, `approval_declined`, `approval_denied`, `not_found`, `invalid_input`) logs at INFO; every other code, the size limit `too_large` included, at WARN. A Gmail write whose preparation or state throws writes its call's one line as `Google write failed: <tool> <code>/<reason>`, with the code and reason of the refusal it carries, or `upstream_error` and the error's class name. The message body display route writes the same line for each Google refusal it answers. No line carries a refusal's message, an id, a subject, an address, a snippet, a body, a query, a cursor or the account.

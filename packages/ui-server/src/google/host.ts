@@ -232,6 +232,7 @@ import {
 import type { RecipientRoutingRefusal } from "../web-tools/routing.js";
 import type { GovernanceWriterGeneration } from "../governance/writer-fence.js";
 import type { GoogleCredential } from "./credential.js";
+import { logGoogleCall, type GoogleCallLogger } from "./call-log.js";
 
 // Who a principal is to the Google tools lives apart, so the write worker's chat deletion can ask it too (#5553).
 export { googlePrincipalKind } from "./authority.js";
@@ -393,6 +394,11 @@ interface GoogleToolsHostOptions {
     generation: GovernanceWriterGeneration,
   ) => Promise<void> | void;
   report?: (message: string) => void;
+  /**
+   * The host's `brain` logger (#6013): each call that returns a refusal writes one line of its tool, operation, code
+   * and reason (`logGoogleCall`, `./call-log.ts`), never what the call or Google's answer named.
+   */
+  log?: GoogleCallLogger;
   now?: () => number;
   /** How long a search cursor stands. Default {@link GOOGLE_CURSOR_TTL_MS}. */
   cursorTtlMs?: number;
@@ -875,6 +881,8 @@ type GoogleCallContext = {
   cause?: GoogleTrainingCause;
   /** How many of this call's requests the transport let leave (#5573). */
   sent?: number;
+  /** The call's write engine already wrote its log line (#6013): `call` writes none of its own. */
+  logged?: true;
   /** A write call's own reads (#5517). */
   write?: GoogleWriteReads;
   /** A write call's pre-read returned mail (#5756): its chat is marked whatever the write itself does. */
@@ -937,6 +945,14 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         options.principal,
         (message) => report(() => message),
         now,
+        // A write that threw writes its own line (#6013), and its call writes no second one.
+        {
+          emit: (record) => {
+            const scope = approvalScope.getStore();
+            if (scope) scope.logged = true;
+            options.log?.emit(record);
+          },
+        },
       )
     : undefined;
   // The owner's undo (#4217) opens the account's client exactly as the writes do, and holds their account lock.
@@ -1917,6 +1933,25 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
     }
   }
 
+  /**
+   * The call's answer, with its one host log line (#6013) when it is a refusal, unless its write engine already wrote
+   * the call's line.
+   */
+  const settled = (
+    answer: GoogleToolResult,
+    operation: GoogleOperation | null,
+    scope?: GoogleCallContext,
+  ): GoogleToolResult => {
+    if (!answer.ok && !scope?.logged)
+      logGoogleCall(options.log, {
+        tool: answer.tool,
+        operation,
+        code: answer.error.code,
+        reason: answer.error.reason,
+      });
+    return answer;
+  };
+
   return {
     close: () => {
       write?.close();
@@ -1934,7 +1969,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
           GMAIL_TOOL_NAMES.send,
         ].some((tool) => tool === call.tool)
       )
-        return refusal(call.tool, WRITES_UNAVAILABLE);
+        return settled(refusal(call.tool, WRITES_UNAVAILABLE), null);
       // Counted before anything is awaited: a fence raised from here on cancels this call and waits for it.
       const flight = enter();
       try {
@@ -1996,7 +2031,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
               ? googleWriteOutcomeUnknown(operation() ?? "", "cancelled")
               : DISCONNECTED,
           );
-          if (!flight.reached || withheld.ok) return withheld;
+          if (!flight.reached || withheld.ok) return settled(withheld, operation(), callScope);
           if (flight.accounted === "count")
             report(
               () =>
@@ -2018,7 +2053,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
               ...(approvalAudit.length ? { approvals: approvalsNow(approvalAudit) } : {}),
             }));
           }
-          return withheld;
+          return settled(withheld, operation(), callScope);
         };
         // A call the fence refused or took records no audit line of its own.
         if (!live(flight) || !result) return await disconnected();
@@ -2028,7 +2063,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
           result.error.code === "transport_incompatible" &&
           result.error.reason === "writes_unavailable"
         )
-          return result;
+          return settled(result, operation(), callScope);
         // After each await on the way to the model, the admission is checked again (#5573): a recipient that
         // changed withholds the answer. A result becomes the training refusal. A refusal that carries Gmail ids keeps
         // its own error and drops them, whatever its reason (#5756 review F1); one that says what may have happened
@@ -2145,7 +2180,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         // line's correction, the same call's id marked `withheld`. A refusal that carries Gmail ids drops them and
         // keeps its line, which names none and still says how the call ended (#5756 review F1); one that carries
         // none returns nothing to withhold.
-        if (!answer.ok && !carriesIds(answer)) return answer;
+        if (!answer.ok && !carriesIds(answer)) return settled(answer, operation(), callScope);
         const final = released(answer);
         if (final !== answer) {
           await takeBack("a changed training recipient");
@@ -2166,7 +2201,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
           // Fenced while it was taken back or its correction written: the fence's answer, and nothing more.
           if (!live(flight)) return await disconnected();
         }
-        return final;
+        return settled(final, operation(), callScope);
       } finally {
         flight.end();
       }
@@ -2476,8 +2511,8 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
   }
 }
 
-/** The audit line's `tool` for the owner's display route, which is no model tool. */
-const GOOGLE_MESSAGE_BODY_ROUTE = "gmail_message_body";
+/** The audit and log lines' `tool` for the owner's display route, which is no model tool. */
+export const GOOGLE_MESSAGE_BODY_ROUTE = "gmail_message_body";
 /** The audit line's `tool` for the owner's undo (#4217), which is no model tool either. */
 const GOOGLE_UNDO_ROUTE = "gmail_undo";
 

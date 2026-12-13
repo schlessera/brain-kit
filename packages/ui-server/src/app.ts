@@ -1941,6 +1941,8 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
           (pending) => pending.request.kind === "google",
         ),
       report: (message) => brainLog.emit({ severityText: "WARN", body: message }),
+      // One line per refused or failed call (#6013), beside the credential's availability lines.
+      log: brainLog,
     });
     disposal.own("google-tools", () => {
       googleTools.close?.();
@@ -2692,6 +2694,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
           );
         },
         settled: () => host.historySettled(),
+        log: brainLog,
       }),
     );
     app.route(

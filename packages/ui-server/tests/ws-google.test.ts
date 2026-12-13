@@ -39,7 +39,10 @@ import { createApp } from "../src/app.js";
 import { testServerConfig } from "./helpers/test-config";
 import { until } from "../../../tests/helpers/until";
 import { createStaticBackendRegistry } from "../src/agent/backend.js";
-import { createRecordingObservability } from "../src/observability/index.js";
+import {
+  createRecordingObservability,
+  type RecordingObservability,
+} from "../src/observability/index.js";
 import { createWsHandlers } from "../src/ws/connection.js";
 import { resendPendingInteractive } from "../src/ws/resend.js";
 import type { WSContext } from "../src/ws/clients.js";
@@ -794,6 +797,7 @@ for (const backendId of ["pi", "claude"] as const)
 for (const backendId of ["pi", "claude"] as const)
   test(`a ${backendId} principal other than the owner is refused before anything is sent`, async () => {
     const results: Result[] = [];
+    let logged: unknown[] = [];
     const outcome = await hostedTurn(
       backendId,
       async (call) => {
@@ -802,7 +806,16 @@ for (const backendId of ["pi", "claude"] as const)
         );
         results.push(await call("brain_google_gmail_read", { target: "labels" }));
       },
-      { principal: "agent" },
+      {
+        principal: "agent",
+        // Each refused call's one host log line, through the app's own logger (#6013).
+        inspect: (app) => {
+          logged = (app.observability as RecordingObservability).logs
+            .records()
+            .filter((line) => line.attributes["google.code"] !== undefined)
+            .map((line) => [line.severity, line.body, line.attributes["google.operation"]]);
+        },
+      },
     );
     for (const result of results)
       expect(result, `GMAIL_APP_NOT_OWNER ${result.tool}`).toMatchObject({
@@ -816,6 +829,18 @@ for (const backendId of ["pi", "claude"] as const)
     ).toEqual([
       ["refused", "not_owner"],
       ["refused", "not_owner"],
+    ]);
+    expect(logged, "GMAIL_APP_NOT_OWNER_LOGGED").toEqual([
+      [
+        "INFO",
+        "Google call refused: brain_google_gmail_search policy_denied/not_owner",
+        "gmail.search",
+      ],
+      [
+        "INFO",
+        "Google call refused: brain_google_gmail_read policy_denied/not_owner",
+        "gmail.labels.list",
+      ],
     ]);
   }, 60_000);
 
