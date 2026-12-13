@@ -414,8 +414,13 @@ for (const width of [320, 1280])
         (await openRow("Network input")).textContent,
         "INPUT_WITH_NO_STEP_IS_LISTED",
       ).toContain("could not identify which tool opened it");
-      const search = (await openRow("Workspace read")).textContent;
-      expect(search, "REVIEW_NAMES_LINKED_SEARCH").toContain("Local search (Grep)");
+      const searchDetail = await openRow("Workspace read"),
+        search = searchDetail.textContent;
+      // The input names its step as the transcript labels it (#6025).
+      expect(
+        searchDetail.querySelector("[data-occurrence-tool]")?.textContent,
+        "REVIEW_NAMES_LINKED_SEARCH",
+      ).toBe("Grep");
       expect(search).toContain("The host did not record a verified origin");
       expect(
         panel()!.querySelectorAll("[data-chat-policy-live]"),
@@ -598,7 +603,7 @@ for (const width of [320, 1280])
       if (hostSaw) {
         expect(search, "HOST_UNKNOWN_NAMES_NO_ACTION").not.toMatch(/(Local search|Bash|Grep)/);
         expect(search, "HOST_UNKNOWN_RENDERS_UNKNOWN").toContain(unknown);
-      } else expect(search, "NO_HOST_FLAG_KEEPS_THE_LABEL").toContain("Local search (Grep)");
+      } else expect(search, "NO_HOST_FLAG_KEEPS_THE_LABEL").toContain("Grep");
       if (hostSaw === "turn")
         expect(fetch, "TURN_WIDE_COVERS_EVERY_INPUT").toContain(
           "Unknown. The host could not verify",
@@ -620,7 +625,7 @@ for (const width of [320, 1280])
       );
       expect(only).toHaveLength(1);
       expect(only[0], "EXPANDED_VIEW_USES_THE_SAME_ATTRIBUTION").toContain(
-        hostSaw ? unknown : "Local search (Grep)",
+        hostSaw ? unknown : "Grep",
       );
       expect(ui!.stores.safety.getState().projection?.unresolvedCount).toBe(3);
     });
