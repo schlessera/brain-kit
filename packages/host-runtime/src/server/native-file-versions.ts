@@ -65,8 +65,15 @@ export class NativeFileVersions {
   private storage?: NativeObservationStorage;
   private incomplete = false;
   private storageFailed = false;
-  /** Saves land in call order, so the newest record is the last one written. */
+  /** Saves land in call order; concurrent mutations coalesce into one durable commit. */
   private saving: Promise<void> = Promise.resolve();
+  private draining = false;
+  /** Pending batch waiting for its snapshot to be captured and persisted. */
+  private pendingBatch: {
+    promise: Promise<void>;
+    resolve: () => void;
+    reject: (error: Error) => void;
+  } | null = null;
   /** Restore before the first tool; a legacy/missing record cannot establish never-read authority. */
   static async restore(storage: NativeObservationStorage): Promise<NativeFileVersions> {
     const versions = new NativeFileVersions();
@@ -88,35 +95,70 @@ export class NativeFileVersions {
     this.storage = storage;
     return this.persist();
   }
-  /**
-   * The in-memory change is immediate; the returned promise settles once it
-   * is durable. Callers await it before the tool it guards proceeds, and the
-   * fsync waits off the event loop (#2416).
-   */
-  private persist(): Promise<void> {
-    if (!this.storage) return Promise.resolve();
-    const storage = this.storage,
-      observed = new Map(this.observed);
+  private snapshot() {
+    const observed = new Map(this.observed);
     // A crash after bytes are supplied but before completion must not forget the read.
     for (const pending of this.pendingReads.values())
       observed.set(pending.key, { status: "unavailable" });
     for (const key of this.pendingWrites) observed.set(key, { status: "unavailable" });
-    const record = { incomplete: this.incomplete, observed: [...observed] };
-    const saved = this.saving
-      .then(() => saveNativeObservations(storage, record))
-      .then(
-        () => {
-          this.storageFailed = false;
-        },
-        () => {
-          this.storageFailed = true;
-          throw new Error(
-            "The host could not retain native file observations. Retry when host observation storage is available.",
-          );
-        },
-      );
-    this.saving = saved.catch(() => undefined);
-    return saved;
+    return { incomplete: this.incomplete, observed: [...observed] };
+  }
+  /**
+   * The in-memory change is immediate; the returned promise settles once a
+   * durable commit containing it has landed. Callers await it before the tool
+   * it guards proceeds, and the fsync waits off the event loop (#2416).
+   * Mutations arriving before the next snapshot is captured coalesce into one
+   * commit so parallel tool calls share one atomic fsync pair.
+   */
+  private persist(): Promise<void> {
+    if (!this.storage) return Promise.resolve();
+    if (!this.pendingBatch) {
+      let resolve!: () => void;
+      let reject!: (error: Error) => void;
+      const promise = new Promise<void>((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      // Prevent unhandled rejections if a caller stops observing while another awaits.
+      promise.catch(() => undefined);
+      this.pendingBatch = { promise, resolve, reject };
+    }
+    const batchPromise = this.pendingBatch.promise;
+    if (!this.draining) {
+      this.draining = true;
+      const drain = async () => {
+        try {
+          while (this.pendingBatch) {
+            // Clear before capturing snapshot so any mutation arriving while this
+            // save is in flight joins a fresh follow-up batch.
+            const current = this.pendingBatch;
+            this.pendingBatch = null;
+            const storage = this.storage;
+            if (!storage) {
+              current.resolve();
+              continue;
+            }
+            const record = this.snapshot();
+            try {
+              await saveNativeObservations(storage, record);
+              this.storageFailed = false;
+              current.resolve();
+            } catch {
+              this.storageFailed = true;
+              current.reject(
+                new Error(
+                  "The host could not retain native file observations. Retry when host observation storage is available.",
+                ),
+              );
+            }
+          }
+        } finally {
+          this.draining = false;
+        }
+      };
+      this.saving = this.saving.then(drain);
+    }
+    return batchPromise;
   }
   /** Settles once every save started so far has; never rejects. A turn awaits it before it settles. */
   settled(): Promise<void> {

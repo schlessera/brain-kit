@@ -13,6 +13,7 @@ import {
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { parseProcStat, procChildren, readProcStat } from "./proc-identity.js";
+import { createNativeFifos } from "./worker-fifo.js";
 import {
   runWorkerStepsSync,
   workerStepRun,
@@ -130,11 +131,13 @@ export function* createWorkerStatusPipeSteps() {
     gateReader: number | undefined,
     gateWriter: number | undefined;
   try {
-    const mkfifo = Bun.which("mkfifo");
-    if (!mkfifo) throw new Error("mkfifo is required for worker status");
-    const result = yield* workerStepRun([mkfifo, "-m", "600", path, gate]);
-    if (result.exitCode !== 0)
-      throw new Error(`Worker status pipe creation failed: ${result.stderr}`);
+    if (!createNativeFifos([path, gate], 0o600, "Worker status pipe creation failed")) {
+      const mkfifo = Bun.which("mkfifo");
+      if (!mkfifo) throw new Error("mkfifo is required for worker status");
+      const result = yield* workerStepRun([mkfifo, "-m", "600", path, gate]);
+      if (result.exitCode !== 0)
+        throw new Error(`Worker status pipe creation failed: ${result.stderr}`);
+    }
     hold = openSync(path, constants.O_RDWR);
     reader = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
     writer = openSync(path, constants.O_WRONLY);

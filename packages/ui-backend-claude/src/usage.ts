@@ -16,12 +16,14 @@ export class CompletedResponseUsage {
     { id: string; model: string; usage: ModelUsage; tool: boolean }
   >();
   private receipt(atToolBoundary: boolean) {
-    return Object.keys(this.models).length
-      ? {
-          usage: sumModelUsage(Object.assign(Object.create(null), structuredClone(this.models))),
-          atToolBoundary,
-        }
-      : undefined;
+    const keys = Object.keys(this.models);
+    if (!keys.length) return undefined;
+    const perModel: Record<string, ModelUsage> = Object.create(null);
+    for (const model of keys) perModel[model] = { ...this.models[model]! };
+    return {
+      usage: sumModelUsage(perModel),
+      atToolBoundary,
+    };
   }
   snapshot(): TurnUsage | undefined {
     return this.receipt(false)?.usage;
@@ -29,6 +31,7 @@ export class CompletedResponseUsage {
   observe(
     event: StreamEvent,
     channel = "root",
+    emitStartReceipt = true,
   ): { usage: TurnUsage; atToolBoundary: boolean } | undefined {
     if (event.type === "message_start") {
       const m = event.message,
@@ -44,7 +47,7 @@ export class CompletedResponseUsage {
           cacheCreationTokens: u.cache_creation_input_tokens ?? 0,
         },
       });
-      return this.receipt(false);
+      return emitStartReceipt ? this.receipt(false) : undefined;
     }
     const current = this.current.get(channel);
     if (event.type === "message_delta" && current) {

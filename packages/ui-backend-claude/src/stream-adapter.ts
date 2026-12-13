@@ -120,7 +120,7 @@ export class StreamAdapter {
         } else {
           // Child inference is counted once in the turn's cumulative receipt;
           // its text still never enters the main chat stream.
-          const receipt = this.completedUsage.observe(event, parentToolUseId ?? "root");
+          const receipt = this.completedUsage.observe(event, parentToolUseId ?? "root", false);
           if (event.type === "message_stop" && receipt) {
             this.report({ kind: "usage", ...receipt });
             if (!this.options.freshRuntimeUsage)

@@ -204,6 +204,36 @@ export function relayCapacity(maxRequests: number, maxBufferedBytes: number) {
   };
 }
 
+const EMPTY_BUFFER = Buffer.alloc(0);
+
+/**
+ * Longest suffix of `rest` (strictly shorter than `needle`) that matches a
+ * prefix of `needle`, scanned by `needle[0]` without per-byte subarray slices.
+ */
+function tailPrefixLength(rest: Buffer, needle: Buffer): number {
+  const maxKeep = Math.min(rest.byteLength, needle.byteLength - 1);
+  if (maxKeep <= 0) return 0;
+  const firstByte = needle[0]!;
+  const restLen = rest.byteLength;
+  const searchStart = restLen - maxKeep;
+  for (
+    let pos = rest.indexOf(firstByte, searchStart);
+    pos !== -1;
+    pos = rest.indexOf(firstByte, pos + 1)
+  ) {
+    const keep = restLen - pos;
+    let matched = true;
+    for (let i = 1; i < keep; i++) {
+      if (rest[pos + i] !== needle[i]) {
+        matched = false;
+        break;
+      }
+    }
+    if (matched) return keep;
+  }
+  return 0;
+}
+
 /**
  * Replace every occurrence of `secret` in a byte stream with `[redacted]`,
  * including one split across chunks. Only a chunk's tail that could still
@@ -213,23 +243,34 @@ export function relayCapacity(maxRequests: number, maxBufferedBytes: number) {
 export function keyScrubber(secret: string): (chunk: Uint8Array, final: boolean) => Uint8Array {
   const needle = Buffer.from(secret),
     redacted = Buffer.from("[redacted]");
-  let carry = Buffer.alloc(0);
+  let carry = EMPTY_BUFFER;
   return (chunk, final) => {
-    const data = carry.byteLength
+    const hadCarry = carry.byteLength > 0;
+    const data = hadCarry
       ? Buffer.concat([carry, chunk])
       : Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+    let found = needle.byteLength > 0 ? data.indexOf(needle) : -1;
+    if (found === -1) {
+      const keep = final ? 0 : tailPrefixLength(data, needle);
+      carry = keep > 0 ? Buffer.from(data.subarray(data.byteLength - keep)) : EMPTY_BUFFER;
+      if (keep === 0) {
+        // Fast path: no carry, no secret match, no prefix tail — return chunk directly.
+        if (!hadCarry) return chunk;
+        return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+      }
+      const outLen = data.byteLength - keep;
+      return new Uint8Array(data.buffer, data.byteOffset, outLen);
+    }
     const parts: Buffer[] = [];
     let start = 0;
-    for (let found = data.indexOf(needle); found !== -1; found = data.indexOf(needle, start)) {
+    for (; found !== -1; found = data.indexOf(needle, start)) {
       parts.push(data.subarray(start, found), redacted);
       start = found + needle.byteLength;
     }
     const rest = data.subarray(start);
-    let keep = final ? 0 : Math.min(rest.byteLength, needle.byteLength - 1);
-    while (keep > 0 && !needle.subarray(0, keep).equals(rest.subarray(rest.byteLength - keep)))
-      keep--;
+    const keep = final ? 0 : tailPrefixLength(rest, needle);
     parts.push(rest.subarray(0, rest.byteLength - keep));
-    carry = Buffer.from(rest.subarray(rest.byteLength - keep));
+    carry = keep > 0 ? Buffer.from(rest.subarray(rest.byteLength - keep)) : EMPTY_BUFFER;
     return new Uint8Array(Buffer.concat(parts));
   };
 }
