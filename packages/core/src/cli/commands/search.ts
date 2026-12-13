@@ -1,14 +1,22 @@
 import { SEARCH_SORTS, type SearchOptions } from "../../lib/types.js";
 import { hybridSearch, isIsoDate } from "../../lib/search-engine.js";
 import { loadVecSupport } from "../../lib/db.js";
+import {
+  isLineSearchMode,
+  LINE_SEARCH_MODES,
+  lineSearch,
+  LineSearchInputError,
+  type LineSearchMode,
+} from "../../lib/line-search.js";
 import { rerankSetup } from "../../lib/registry.js";
-import type { CoreCommand } from "../types.js";
+import type { CliContext, CoreCommand } from "../types.js";
 import { enumFlag, positiveIntegerFlag, stringFlag } from "../flags.js";
 import { emit, openReadonlyDb, parseArgs, today, UsageError } from "../io.js";
 
-const SEARCH_MODES = ["fts", "vector", "hybrid"] as const satisfies ReadonlyArray<
-  SearchOptions["mode"]
->;
+const SEARCH_MODES = [
+  ...(["fts", "vector", "hybrid"] as const satisfies ReadonlyArray<SearchOptions["mode"]>),
+  ...LINE_SEARCH_MODES,
+] as const;
 
 const DATE_FLAGS = ["updated-since", "updated-before", "deadline-from", "deadline-to"] as const;
 
@@ -18,7 +26,10 @@ const HELP = `brain search <query> — hybrid FTS5 + vector search
   --tag <tag>             Filter by tag
   --relevance <level>     Filter by relevance (primary|secondary|historical)
   --status <status>       Filter by status (active|archived|draft)
-  --mode <mode>           Search mode: fts|vector|hybrid (default: hybrid)
+  --mode <mode>           Search mode: fts|vector|hybrid (default: hybrid), or
+                          grep (matching lines) or semantic-grep (nearest
+                          passages), over canonical brain data only
+  --regex                 grep: the query is a JavaScript regular expression
   --rerank <mode>         none|heuristic|jev (default: heuristic; configured
                           provider when reranker.enabled is true and available).
                           jev requires opt-in and orders by relevance judgment;
@@ -38,12 +49,13 @@ const HELP = `brain search <query> — hybrid FTS5 + vector search
                           newest first, deadline is earliest first, undated last
   --upcoming              Same as --deadline-from <today> --sort deadline
 
---json envelope: { "results": SearchResult[], "warnings": string[] }`;
+--json envelope: { "results": SearchResult[], "warnings": string[] }; grep adds
+"matches" and semantic-grep "passages", with "results" empty`;
 
 export const searchCommand: CoreCommand = {
   summary: "Hybrid search across the knowledge base",
   flags: {
-    boolean: ["assets-only", "chunks", "include-archived", "rerank-dry-run", "upcoming"],
+    boolean: ["assets-only", "chunks", "include-archived", "regex", "rerank-dry-run", "upcoming"],
     value: [
       "deadline-from",
       "deadline-to",
@@ -81,6 +93,19 @@ export const searchCommand: CoreCommand = {
     const tag = stringFlag(flags, "tag");
     const relevance = stringFlag(flags, "relevance");
     const status = stringFlag(flags, "status");
+
+    if (flags.regex === true && mode !== "grep") {
+      throw new UsageError("--regex applies to --mode grep only");
+    }
+    if (isLineSearchMode(mode)) {
+      return runLineSearch(cli, mode, query, flags, {
+        type,
+        tag,
+        relevance,
+        status,
+        limit,
+      });
+    }
 
     let setup;
     try {
@@ -168,3 +193,79 @@ export const searchCommand: CoreCommand = {
     }
   },
 };
+
+/**
+ * `--mode grep|semantic-grep` (#6026): lines or passages from the documents
+ * the index covers. The ranking flags (`--rerank`, `--sort`, `--chunks`) do
+ * not apply; the filters do.
+ */
+async function runLineSearch(
+  cli: CliContext,
+  mode: LineSearchMode,
+  query: string | undefined,
+  flags: Record<string, string | boolean>,
+  filters: { type?: string; tag?: string; relevance?: string; status?: string; limit: number },
+): Promise<void> {
+  if (!query) throw new UsageError(`--mode ${mode} needs a query`);
+  const db = openReadonlyDb(cli.brain);
+  try {
+    if (mode === "semantic-grep") await loadVecSupport(db);
+    let response;
+    try {
+      response = await lineSearch(
+        db,
+        {
+          query,
+          mode,
+          regex: flags.regex === true,
+          ...filters,
+          includeArchived: filters.status === "archived" || flags["include-archived"] === true,
+          assetsOnly: flags["assets-only"] === true,
+          updatedSince: stringFlag(flags, "updated-since"),
+          updatedBefore: stringFlag(flags, "updated-before"),
+          deadlineFrom:
+            stringFlag(flags, "deadline-from") ?? (flags.upcoming ? today() : undefined),
+          deadlineTo: stringFlag(flags, "deadline-to"),
+        },
+        {
+          root: cli.brain.root,
+          embeddings: cli.embeddings,
+          ...(cli.withheld?.embeddings ? { withheldEmbeddings: cli.withheld.embeddings } : {}),
+        },
+      );
+    } catch (e) {
+      if (e instanceof LineSearchInputError) throw new UsageError(e.message);
+      throw e;
+    }
+    const { warnings } = response;
+    if (response.mode === "grep") {
+      const { matches } = response;
+      emit(cli.json, { results: [], matches, warnings }, () => {
+        for (const warning of warnings) console.log(`Warning: ${warning}`);
+        if (matches.length === 0) console.log("No matches found.");
+        matches.forEach((m, i) => {
+          if (i > 0) console.log("--");
+          m.before.forEach((text, j) =>
+            console.log(`${m.path}-${m.line - m.before.length + j}-${text}`),
+          );
+          console.log(`${m.path}:${m.line}:${m.text}`);
+          m.after.forEach((text, j) => console.log(`${m.path}-${m.line + 1 + j}-${text}`));
+        });
+      });
+      return;
+    }
+    const { passages } = response;
+    emit(cli.json, { results: [], passages, warnings }, () => {
+      for (const warning of warnings) console.log(`Warning: ${warning}`);
+      if (passages.length === 0) console.log("No passages found.");
+      for (const p of passages) {
+        const lines = p.start_line === null ? "" : `:${p.start_line}-${p.end_line}`;
+        console.log(`  ${p.path}${lines} [${p.heading}] score ${p.score.toFixed(4)}`);
+        console.log(`    ${p.content.replace(/\s+/g, " ").slice(0, 200)}`);
+        console.log();
+      }
+    });
+  } finally {
+    db.close();
+  }
+}

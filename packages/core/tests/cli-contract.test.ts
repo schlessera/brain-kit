@@ -256,7 +256,7 @@ describe("malformed flag values", () => {
     [
       "search --mode bogus",
       ["search", "raft", "--mode", "bogus"],
-      '--mode must be one of fts, vector, hybrid, got "bogus"',
+      '--mode must be one of fts, vector, hybrid, grep, semantic-grep, got "bogus"',
     ],
     ["a bare search --type", ["search", "raft", "--type"], "--type needs a value"],
     [

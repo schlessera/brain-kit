@@ -204,14 +204,20 @@ the hybrid lane with hand-staged vectors, both directly and through
 `brain eval --mode hybrid` with a deterministic provider in the temp brain's
 config; it guards fusion mechanics only.
 
+`evals/line-goldens.json` pins the answers of `brain search --mode grep` and
+`--mode semantic-grep` (#6026): for each grep query in
+`packages/core/tests/line-search.test.ts`, every match as `path:line: text`,
+and for a staged-vector semantic-grep query, every passage as
+`path:start-end [heading]`. Rewrite it the same way, with that test file.
+
 **These goldens make regressions visible; they do not measure quality.** A
 25-document fixture says nothing about how well search serves a real brain.
 Measure that with `brain eval` on your own brain (see `docs/evaluating-search.md`).
 
 ## Full inventory
 
-29 files: 25 markdown + `brain.config.ts` + 3 binary assets. `evals/retrieval.jsonl`
-and `evals/expected-ranks.json` are on disk too, but `evals/` is excluded from the
+29 files: 25 markdown + `brain.config.ts` + 3 binary assets. `evals/retrieval.jsonl`,
+`evals/expected-ranks.json` and `evals/line-goldens.json` are on disk too, but `evals/` is excluded from the
 index by default, so nothing that counts corpus files counts them.
 
 | Path | type | Roles |

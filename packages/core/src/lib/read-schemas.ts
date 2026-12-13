@@ -57,3 +57,10 @@ export const MAX_LIST_LIMIT = 100;
  * `--limit` through it.
  */
 export const listLimitSchema = z.number().int().min(1).max(MAX_LIST_LIMIT);
+
+/** Lines of context `grep` search returns on each side of a matching line (#6026). */
+export const GREP_CONTEXT_LINES = 2;
+/** The longest line `grep` search returns, in UTF-16 code units; a longer one is cut around the match. */
+export const GREP_LINE_CHARS = 240;
+/** The longest passage text `semantic-grep` search returns; its line range points at the rest. */
+export const PASSAGE_CHARS = 1200;

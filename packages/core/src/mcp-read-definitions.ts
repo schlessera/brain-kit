@@ -3,6 +3,7 @@ import { z } from "zod";
 import { isIsoDate } from "./lib/iso-date.js";
 import { SEARCH_SORTS } from "./lib/types.js";
 import {
+  GREP_CONTEXT_LINES,
   contextCoverageSchema,
   contextScopeListSchema,
   DEFAULT_LIST_LIMIT,
@@ -31,6 +32,25 @@ const searchResultSchema = z.object({
   score: z.number().nullish(),
   snippet: z.string().nullish(),
   supersededBy: z.string().optional(),
+});
+
+/** One `grep` line (#6026). */
+const grepMatchSchema = z.object({
+  path: z.string(),
+  line: z.number().int(),
+  text: z.string(),
+  before: z.array(z.string()),
+  after: z.array(z.string()),
+});
+
+/** One `semantic-grep` passage (#6026); its lines are null when the index cannot place it. */
+const passageSchema = z.object({
+  path: z.string(),
+  heading: z.string(),
+  start_line: z.number().int().nullable(),
+  end_line: z.number().int().nullable(),
+  score: z.number(),
+  content: z.string(),
 });
 
 const listedDocumentSchema = z.object({
@@ -66,7 +86,11 @@ export function brainReadDefinitions(typeList = "configured document types") {
   return {
     brain_search: {
       _meta: { "anthropic/alwaysLoad": true },
-      description: `Search the brain knowledge base using hybrid FTS5 + vector search. Returns documents matching a query with optional filters for type, tag, relevance, and search mode. \`limit\` defaults to 10 and returns at most ${MAX_SEARCH_LIMIT} results; a larger value is capped.`,
+      description:
+        `Search the brain knowledge base using hybrid FTS5 + vector search. Returns documents matching a query with optional filters for type, tag, relevance, and search mode. ` +
+        `Mode grep returns matching lines instead (path, line number and up to ${GREP_CONTEXT_LINES} lines of context on each side) for a literal query, or a JavaScript regular expression with \`regex\`; mode semantic-grep returns the passages nearest the query in meaning, with their line ranges, and needs embeddings as vector does. ` +
+        `Both search canonical brain data only, the documents the index covers, never workspaces/ or the scratch area: prefer them to grepping the brain's files, since native grep also reaches workspaces, whose content then needs review. In them \`limit\` counts lines or passages, and rerank and sort do not apply. ` +
+        `\`limit\` defaults to 10 and returns at most ${MAX_SEARCH_LIMIT} results; a larger value is capped.`,
       inputSchema: {
         query: z.string().describe("Search query"),
         type: z.string().optional().describe(`Filter by document type (${typeList})`),
@@ -76,9 +100,15 @@ export function brainReadDefinitions(typeList = "configured document types") {
           .optional()
           .describe("Filter by relevance (primary, secondary, historical)"),
         mode: z
-          .enum(["fts", "vector", "hybrid"])
+          .enum(["fts", "vector", "hybrid", "grep", "semantic-grep"])
           .default("hybrid")
-          .describe("Search mode: fts, vector, or hybrid"),
+          .describe(
+            "Search mode: fts, vector or hybrid rank documents; grep returns matching lines and semantic-grep the nearest passages, from canonical brain data only",
+          ),
+        regex: z
+          .boolean()
+          .default(false)
+          .describe("grep mode: the query is a JavaScript regular expression, not a literal"),
         rerank: z
           .enum(["none", "heuristic", "jev"])
           .optional()
@@ -118,6 +148,8 @@ export function brainReadDefinitions(typeList = "configured document types") {
       },
       outputSchema: {
         results: z.array(searchResultSchema),
+        matches: z.array(grepMatchSchema).optional(),
+        passages: z.array(passageSchema).optional(),
         warnings: z.array(z.string()),
       },
       annotations: { readOnlyHint: true },
