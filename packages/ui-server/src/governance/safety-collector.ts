@@ -144,7 +144,7 @@ export function createSafetyCollector(
     turnWrites.observe(id, tool, input, output, heldNow);
   /** One input per source of the still-unresolved inputs held when the shown documents were written. */
   const turnWriteSignals = (output: string): IngestionSignal[] => {
-    const held = turnWrites.heldFor(output);
+    const held = turnWrites.heldFor(output, heldNow);
     const sources = new Set<string>();
     if (held.includes(UNREAD_SCOPE)) sources.add("legacy_unknown");
     try {
@@ -604,7 +604,7 @@ export function createSafetyCollector(
       if (current) current.generation = Symbol();
       const finishBegin = trackPending(toolUseId, "begin");
       // A call that may write counts as writing anything until its result (#6026).
-      turnWrites.begin(toolUseId, tool, heldNow);
+      turnWrites.begin(toolUseId, tool);
       return serial(toolUseId, async () => {
         assertLive();
         // Refused: the runtime never runs it, and refusing again is no failure.

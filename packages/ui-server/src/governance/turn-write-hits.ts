@@ -226,8 +226,8 @@ export function createTurnWrites(roots: readonly string[]) {
   /** Held occurrences at each call that may have written any path. */
   const anywhere = new Set<string>();
   let unattributed = false;
-  /** Calls that may write and have begun without a result yet: any document, as of their start. */
-  const inflight = new Map<string, readonly string[]>();
+  /** Calls that may write and have begun without a result yet: any document, holding whatever the chat holds. */
+  const inflight = new Set<string>();
   const hold = (into: Set<string>, held: readonly string[]) => {
     for (const id of held) into.add(id);
   };
@@ -239,12 +239,12 @@ export function createTurnWrites(roots: readonly string[]) {
      */
     /**
      * Note a call that may write as it begins: until its result says what it
-     * wrote, it may have written any document, holding what the chat held
-     * then. A result recorded meanwhile (a concurrent search) sees it so.
+     * wrote, it may have written any document, holding everything the chat
+     * holds by then, its own input included. A result recorded meanwhile (a
+     * concurrent search) sees it so.
      */
-    begin(id: string, tool: string, held: () => readonly string[]): void {
-      if (READ_ONLY.has(bare(tool)) || inflight.has(id)) return;
-      inflight.set(id, held());
+    begin(id: string, tool: string): void {
+      if (!READ_ONLY.has(bare(tool))) inflight.add(id);
     },
     observe(
       id: string,
@@ -294,11 +294,11 @@ export function createTurnWrites(roots: readonly string[]) {
      * unattributed write's. Empty when the result shows no document this
      * turn wrote.
      */
-    heldFor(output: string): string[] {
+    heldFor(output: string, heldNow: () => readonly string[]): string[] {
       const held = new Set<string>();
       if (!showsHits(output)) return [];
       if (unattributed) hold(held, [...anywhere]);
-      for (const ids of inflight.values()) hold(held, ids);
+      if (inflight.size) hold(held, heldNow());
       const texts = resultTexts(output);
       for (const [path, ids] of written) if (showsPath(texts, path)) hold(held, [...ids]);
       return [...held];

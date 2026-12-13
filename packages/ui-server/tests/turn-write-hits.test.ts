@@ -242,13 +242,14 @@ test("an archived note is tracked at the destination brain_archive reports", asy
 
 test("a write still in flight counts as writing every document until its result", async () => {
   const c = await chat();
-  await c.fetch();
+  // No input yet when the write begins: the one arriving during it still counts.
   // The write has begun and not reported when a concurrent grep's result is recorded.
   c.collector.admitting?.("write_late", "Write");
   await c.collector.begin("write_late", "Write", {
     file_path: `${brain}/notes/sirens.md`,
     content: "Calypso.\n",
   });
+  await c.fetch();
   expect(
     await c.run("mcp__brain__brain_search", grep, grepResult(["projects/active/raft/plan.md"])),
     "IN_FLIGHT_WRITE_LINKS_A_CONCURRENT_HIT",
