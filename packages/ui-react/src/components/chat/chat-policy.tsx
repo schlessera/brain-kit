@@ -1524,10 +1524,10 @@ function HostDetail(p: {
     reviewer.current?.accept(id, [id], null);
   };
   const detailNode = useRef<HTMLDivElement>(null);
-  // Once that accept settles, focus moves to the next input's Accept, or to
-  // Back when none is left.
+  // Once that accept settles and the read it asks for is back, focus moves to
+  // the next input's Accept, or to Back when none is left.
   useLayoutEffect(() => {
-    if (!refocus.current || busy) return;
+    if (!refocus.current || busy || !readable) return;
     refocus.current = false;
     const view = detailNode.current?.closest("[data-policy-view]");
     (

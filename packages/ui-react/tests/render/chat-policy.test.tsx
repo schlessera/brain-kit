@@ -3346,6 +3346,31 @@ test("a group of one input names its step, as the transcript labels it", () => {
   ).toBe("suitors* knowledge/");
 });
 
+test("focus waits for the read an input's accept asks for, then moves to the next input's Accept", async () => {
+  searches();
+  // As the safety client does: a refresh starts a read, which is loading until it completes.
+  const off = root.stores.safety.subscribe((s, old) => {
+    if (s.refreshTick !== old.refreshTick) root.stores.safety.setState({ status: "loading" });
+  });
+  try {
+    const p = mount();
+    p.open();
+    p.openRow(WORKSPACE_SEARCH);
+    const accepts = () => p.qa("[data-occurrence-accept]");
+    p.press(accepts()[1]!);
+    await flush();
+    await flush();
+    expect(root.stores.safety.getState().status, "THE_ACCEPT_ASKED_FOR_A_READ").toBe("loading");
+    act(() => root.stores.safety.setState({ status: "ready" }));
+    expect(accepts(), "THE_OTHER_INPUT_KEEPS_ITS_ACCEPT").toHaveLength(1);
+    expect(document.activeElement, "FOCUS_MOVES_TO_THE_NEXT_ACCEPT_AFTER_THE_READ").toBe(
+      accepts()[0]!,
+    );
+  } finally {
+    off();
+  }
+});
+
 test("the band's Review opens the largest group to review, not the first row", () => {
   transcript();
   const records: Record<string, SafetyRecord> = {
