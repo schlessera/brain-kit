@@ -387,6 +387,153 @@ export const NotConnected = meta.story({
 });
 export const NotConnectedNarrow = NotConnected.extend({ ...narrow });
 
+/**
+ * Google was never set up on this host (#6014): no Google home, so no token
+ * and no connect. The card names the five steps in order, says once where the
+ * token key lives, and links the set-up guide. The host passed Disconnect, an
+ * endpoint and the policy controls; none is drawn.
+ */
+export const NotSetUp = meta.story({
+  ...desktop,
+  args: {
+    account: fx.notSetUp(),
+    endpoints: fx.unchecked(),
+    setupGuide: fx.SETUP_GUIDE,
+    children: (
+      <GooglePolicyControls
+        policy={fx.defaultPolicy()}
+        checkSendTo={fx.checkSendTo}
+        checkHiddenLabel={fx.checkHiddenLabel}
+        onPropose={unanswered()}
+      />
+    ),
+  },
+  play: async (context) => {
+    await holdsTogether(context, { controls: 1 });
+    const root = drawn(context.canvasElement);
+    await expect(controlNames(root), "NOT_SET_UP_ONLY_THE_GUIDE").toEqual([
+      "Google set-up guide, opens in a new tab",
+    ]);
+    await expect(section(context.canvasElement).getByText("Not set up")).toBeTruthy();
+    await expect(
+      [...root.querySelectorAll("[data-google-setup-steps] > li")].map((li) => li.textContent),
+      "NOT_SET_UP_STEPS_IN_ORDER",
+    ).toEqual([
+      "Set BRAIN_UI_GOOGLE_HOME and BRAIN_UI_GOOGLE_TOKEN_KEY in the server's environment.",
+      "Create that home before the server starts: a directory of its own, mode 0700, owned by the user the server runs as.",
+      "Restart the server.",
+      "Connect your account from the host's shell: brain google connect <address>.",
+      "Turn Google on in your policy: add a google block to context/policies/governance.md.",
+    ]);
+    await expect(root.querySelector("[data-google-setup-guide]")).toHaveAttribute(
+      "href",
+      fx.SETUP_GUIDE,
+    );
+    await expect(
+      root.querySelector(
+        "[data-google-account-email], [data-google-scopes], [data-google-endpoints], [data-google-policy]",
+      ),
+      "NOT_SET_UP_NOTHING_ELSE",
+    ).toBeNull();
+  },
+});
+export const NotSetUpNarrow = NotSetUp.extend({ ...narrow });
+
+/**
+ * Connected, under a policy with no `google` block (#6014): the account card
+ * stays, says Google is off and how to turn it on, and each scope says only
+ * that it was granted. The policy controls stay where they are, held, with
+ * the reason above them.
+ */
+export const OffInPolicy = meta.story({
+  ...desktop,
+  args: {
+    account: fx.connectedOff(),
+    enabled: false,
+    endpoints: [],
+    children: (
+      <GooglePolicyControls
+        policy={fx.defaultPolicy()}
+        editable={false}
+        readOnlyReason={fx.POLICY_OFF_REASON}
+        checkSendTo={fx.checkSendTo}
+        checkHiddenLabel={fx.checkHiddenLabel}
+        onPropose={unanswered()}
+      />
+    ),
+  },
+  play: async (context) => {
+    // Disconnect, seven mode segments, the per-operation toggle, two fields and two Adds.
+    await holdsTogether(context, { controls: 13 });
+    const root = drawn(context.canvasElement);
+    await expect(root.querySelector("[data-google-account-connected]")!.textContent).toBe(
+      "Connected Mon 6 Jul",
+    );
+    await expect(root.querySelector("[data-google-account-email]")!.textContent).toBe(fx.ODYSSEUS);
+    const off = root.querySelector<HTMLElement>("[data-google-policy-off]");
+    await expect(off, "OFF_SAYS_SO").not.toBeNull();
+    await expect(off!.textContent).toContain("Google is off in your policy.");
+    await expect(off!.textContent, "OFF_NAMES_THE_HOSTED_ROUTE").toContain(
+      "sync the brain, and approve the incoming policy change.",
+    );
+    await expect(root.textContent, "OFF_NO_ALLOWS_NO_CHANGES").not.toContain("allows no changes");
+    await expect(root.textContent, "OFF_NO_DOESNT_USE_IT").not.toContain("doesn't use it");
+    await expect(
+      [...root.querySelectorAll("[data-google-scope-status]")].map((s) => s.textContent),
+      "OFF_SCOPES_SAY_GRANTED",
+    ).toEqual(["Granted", "Granted", "Granted", "Granted"]);
+    await expect(
+      root.querySelector("[data-google-policy-readonly]")!.textContent,
+      "OFF_ONE_REASON_ABOVE_THE_CONTROLS",
+    ).toBe(fx.POLICY_OFF_REASON);
+    await expect(
+      [...root.querySelectorAll("[data-google-policy] [role='radio']")].every(
+        (radio) => radio.getAttribute("aria-disabled") === "true",
+      ),
+      "OFF_CONTROLS_HELD",
+    ).toBe(true);
+  },
+});
+export const OffInPolicyNarrow = OffInPolicy.extend({ ...narrow });
+
+/**
+ * The policy just turned Gmail on (#6014): the host started the endpoint
+ * check by itself, so the endpoint is not checked yet and Check again holds
+ * as Checking… until the check settles. The policy controls are live.
+ */
+export const JustEnabled = meta.story({
+  ...desktop,
+  args: {
+    endpoints: fx.unchecked(),
+    checking: true,
+    children: (
+      <GooglePolicyControls
+        policy={fx.policy()}
+        checkSendTo={fx.checkSendTo}
+        checkHiddenLabel={fx.checkHiddenLabel}
+        onPropose={unanswered()}
+      />
+    ),
+  },
+  play: async (context) => {
+    await holdsTogether(context, { controls: 14 });
+    const root = drawn(context.canvasElement);
+    await expect(root.querySelector("[data-google-endpoint-state]")!.textContent).toBe(
+      "Not checked yet",
+    );
+    const checking = section(context.canvasElement).getByRole("button", { name: "Checking…" });
+    await expect(checking, "JUST_ENABLED_CHECK_RUNS").toHaveAttribute("aria-disabled", "true");
+    await expect(root.querySelector("[data-google-policy-off]"), "JUST_ENABLED_NOT_OFF").toBeNull();
+    await expect(
+      [...root.querySelectorAll("[data-google-policy] [role='radio']")].some(
+        (radio) => radio.getAttribute("aria-disabled") === "true",
+      ),
+      "JUST_ENABLED_CONTROLS_LIVE",
+    ).toBe(false);
+  },
+});
+export const JustEnabledNarrow = JustEnabled.extend({ ...narrow });
+
 /** The endpoint didn't answer, and a check is on its way: Checking…, pressed once. */
 export const EndpointDown = meta.story({
   ...desktop,

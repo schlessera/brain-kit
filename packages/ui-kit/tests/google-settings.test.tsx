@@ -2454,6 +2454,195 @@ describe("GoogleSettingsSection", () => {
     }
   });
 
+  test("not set up: the five steps, the token key's rule and the guide; no account, Disconnect, endpoint or control (#6014)", async () => {
+    const onOpenDisconnect = mock(() => {});
+    const onCheckEndpoints = mock(() => {});
+    // The host offers everything it could: Disconnect, a check, an endpoint and the policy controls.
+    await render(
+      <GoogleSettingsSection
+        state="ready"
+        account={fx.notSetUp()}
+        endpoints={fx.unchecked()}
+        setupGuide={fx.SETUP_GUIDE}
+        onOpenDisconnect={onOpenDisconnect}
+        onCheckEndpoints={onCheckEndpoints}
+      >
+        <GooglePolicyControls {...policyProps()} />
+      </GoogleSettingsSection>,
+    );
+    const section = $("[data-google-settings]");
+    expect(
+      $("[data-google-settings] h2").nextElementSibling?.textContent,
+      "SECTION_NOT_SET_UP_CHIP",
+    ).toBe("Not set up");
+    expect(controlNames(section), "SECTION_NOT_SET_UP_NO_DISCONNECT").toEqual([
+      "Google set-up guide, opens in a new tab",
+    ]);
+    expect(
+      [
+        $$("[data-google-account-email], [data-google-scopes], [data-google-write]", section)
+          .length,
+        $$("[data-google-endpoints]", section).length,
+        $$("[data-google-policy]", section).length,
+      ],
+      "SECTION_NOT_SET_UP_NOTHING_ELSE",
+    ).toEqual([0, 0, 0]);
+    const steps = $$("[data-google-setup-steps] > li").map((li) => li.textContent);
+    expect(steps, "SECTION_NOT_SET_UP_STEPS").toEqual([
+      "Set BRAIN_UI_GOOGLE_HOME and BRAIN_UI_GOOGLE_TOKEN_KEY in the server's environment.",
+      "Create that home before the server starts: a directory of its own, mode 0700, owned by the user the server runs as.",
+      "Restart the server.",
+      "Connect your account from the host's shell: brain google connect <address>.",
+      "Turn Google on in your policy: add a google block to context/policies/governance.md.",
+    ]);
+    expect($("[data-google-setup-key]").textContent, "SECTION_NOT_SET_UP_KEY").toBe(
+      "The token key lives only in the server's environment. If you lose it, you connect the account again.",
+    );
+    const guide = $<HTMLAnchorElement>("[data-google-setup-guide]");
+    expect(
+      [guide.getAttribute("href"), guide.getAttribute("target"), guide.getAttribute("rel")],
+      "SECTION_NOT_SET_UP_GUIDE",
+    ).toEqual([fx.SETUP_GUIDE, "_blank", "noopener noreferrer"]);
+    // Without a guide the card draws no link, and still nothing to press.
+    await render(<GoogleSettingsSection state="ready" account={fx.notSetUp()} endpoints={[]} />);
+    expect(controlNames($("[data-google-settings]"))).toEqual([]);
+  });
+
+  test("only a host with no home and nothing in it is not set up; every other unavailable reason keeps its account card (#6014)", async () => {
+    for (const [label, account] of [
+      [
+        "overlap",
+        {
+          ...fx.notConnected(),
+          reason: "home_overlaps_database",
+          detail: "BRAIN_UI_GOOGLE_HOME is inside the UI database's directory.",
+        },
+      ],
+      [
+        "missing",
+        {
+          ...fx.notConnected(),
+          reason: "home_missing",
+          detail: "BRAIN_UI_GOOGLE_HOME does not exist.",
+        },
+      ],
+      [
+        "key",
+        {
+          ...fx.notConnected(),
+          reason: "token_key_unset",
+          detail: "BRAIN_UI_GOOGLE_TOKEN_KEY is not set.",
+        },
+      ],
+      ["revoked", { ...fx.notSetUp(), revocation: fx.restricted().revocation }],
+      [
+        "kept disconnect",
+        { ...fx.notSetUp(), disconnect: { phase: "ended", cause: null, at: fx.SAT_11 } },
+      ],
+    ] as const) {
+      await render(
+        <GoogleSettingsSection
+          state="ready"
+          account={account}
+          endpoints={fx.unchecked()}
+          onOpenDisconnect={() => {}}
+        />,
+      );
+      expect(
+        [$$("[data-google-setup-steps]").length, $$("[data-google-account-card]").length],
+        `SECTION_NOT_SET_UP_ONLY_HOME_UNSET ${label}`,
+      ).toEqual([0, 1]);
+    }
+  });
+
+  test("off in the policy: the account stays, says Google is off and how to turn it on, scopes say only what was granted, and the held controls keep their place (#6014)", async () => {
+    const p = policyProps({ editable: false, readOnlyReason: fx.POLICY_OFF_REASON });
+    await render(
+      <GoogleSettingsSection
+        state="ready"
+        account={fx.connectedOff()}
+        enabled={false}
+        endpoints={[]}
+        onOpenDisconnect={() => {}}
+      >
+        <GooglePolicyControls {...p} />
+      </GoogleSettingsSection>,
+    );
+    const section = $("[data-google-settings]");
+    expect($("[data-google-account-email]").textContent, "SECTION_OFF_ACCOUNT_STAYS").toBe(
+      fx.ODYSSEUS,
+    );
+    expect(
+      $$("[data-google-policy-off]").map((notice) => notice.textContent),
+      "SECTION_OFF_COPY",
+    ).toEqual([
+      "Google is off in your policy. Brain doesn't use this account until your policy turns it on.To turn it on, commit a google block with enabled: true to context/policies/governance.md in your brain's repository, sync the brain, and approve the incoming policy change.",
+    ]);
+    expect(
+      [
+        section.textContent?.includes("allows no changes"),
+        section.textContent?.includes("doesn't use it"),
+      ],
+      "SECTION_OFF_NO_OLD_COPY",
+    ).toEqual([false, false]);
+    expect($$("[data-google-write]"), "SECTION_OFF_NO_WRITE_LINE").toHaveLength(0);
+    expect(
+      $$("[data-google-scope]").map(
+        (li) =>
+          `${li.getAttribute("data-google-scope")} ${$("[data-google-scope-status]", li).textContent}`,
+      ),
+      "SECTION_OFF_SCOPES_PLAIN",
+    ).toEqual(["granted Granted", "granted Granted", "granted Granted", "granted Granted"]);
+    // The controls stay where they are, held, with one reason above them, and propose nothing.
+    expect(
+      [$$("[data-google-policy]", section).length, $("[data-google-policy-readonly]").textContent],
+      "SECTION_OFF_CONTROLS_STAY",
+    ).toEqual([1, fx.POLICY_OFF_REASON]);
+    await click(named("Deny", group("read")));
+    expect(calls(p.onPropose), "SECTION_OFF_CONTROLS_PROPOSE_NOTHING").toHaveLength(0);
+    expect(named(`Disconnect ${fx.ODYSSEUS}…`), "SECTION_OFF_DISCONNECT_STAYS").toBeTruthy();
+    // On again, the same grant reads as before: a policy that allows no changes still says so.
+    await render(
+      <GoogleSettingsSection state="ready" account={fx.broader()} enabled endpoints={[]} />,
+    );
+    expect(
+      [$$("[data-google-policy-off]").length, $("[data-google-write]").textContent],
+      "SECTION_ON_ALLOWS_NO_CHANGES_STAYS",
+    ).toEqual([
+      0,
+      "Write permission granted. Your policy allows no changes, so Brain doesn't use it.",
+    ]);
+  });
+
+  test("just enabled: the host's own check runs, so the endpoint reads not checked yet beside a held Checking…; nothing says off (#6014)", async () => {
+    const onCheckEndpoints = mock(() => {});
+    await render(
+      <GoogleSettingsSection
+        state="ready"
+        account={fx.connected()}
+        endpoints={fx.unchecked()}
+        checking
+        onCheckEndpoints={onCheckEndpoints}
+      >
+        <GooglePolicyControls {...policyProps()} />
+      </GoogleSettingsSection>,
+    );
+    expect($("[data-google-endpoint-state]").textContent, "SECTION_JUST_ENABLED_UNCHECKED").toBe(
+      "Not checked yet",
+    );
+    const checking = named("Checking…");
+    expect(checking.getAttribute("aria-disabled"), "SECTION_JUST_ENABLED_CHECK_HELD").toBe("true");
+    await click(checking);
+    expect(calls(onCheckEndpoints), "SECTION_JUST_ENABLED_ASKS_NOTHING").toHaveLength(0);
+    expect(
+      [
+        $$("[data-google-policy-off]").length,
+        radios(group("read")).some((radio) => radio.getAttribute("aria-disabled") === "true"),
+      ],
+      "SECTION_JUST_ENABLED_LIVE",
+    ).toEqual([0, false]);
+  });
+
   test("the section composes the remembered approvals list unchanged: its Revoke reaches the container", async () => {
     const onRevoke = hostRequest<[string]>();
     await render(

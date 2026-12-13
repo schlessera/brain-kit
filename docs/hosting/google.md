@@ -116,6 +116,7 @@ restricted until you connect again ([Revocation](#revocation-and-an-expired-gran
 
 In a container, the home must be on a persistent volume mounted where the
 server sees it, or a recreated container loses the token.
+[Containers](#containers) works through one such setup.
 
 The server checks the home on first use and on every use after that, never at
 boot. A home that fails a check, a missing key or one shorter than 32
@@ -157,6 +158,47 @@ Encryption protects a copied file, not a running host: anyone who can read the
 token file and the key can act within the granted scopes. Keep the key out of
 the home and out of any backup of the home.
 
+### Containers
+
+A worked example. The server runs in a container as uid 1000, with one
+persistent volume mounted at `/srv/brain`: the brain is `/srv/brain/brain`,
+the UI database `DB_PATH=/srv/brain/data/ui.db`, and the container sets the
+server user's `HOME` to `/srv/brain/data/home`. On the host, the volume's
+directory is `VOLUME` below.
+
+1. **Choose the home.** The standalone default, `~/.local/share/brain/google`,
+   is inside `HOME`, and `HOME` here is inside the database directory, so the
+   server refuses it (`home_overlaps_database`). Pick a directory of its own on
+   the same volume, beside the brain, the database directory and `HOME` and
+   inside none of them: `/srv/brain/google`. `/srv/brain` itself must be owned
+   by root or uid 1000 and writable by no one else.
+2. **Create it before the server starts**, from the host, owned by the uid and
+   gid the server runs as in the container (`id` inside the container prints
+   them):
+
+   ```sh
+   sudo install -d -m 0700 -o 1000 -g 1000 VOLUME/google
+   ```
+
+   Connect never creates the home, and a home created after the server
+   started is refused until a restart.
+3. **Set** `BRAIN_UI_GOOGLE_HOME=/srv/brain/google` and
+   `BRAIN_UI_GOOGLE_TOKEN_KEY` in the container's environment, and recreate
+   the container.
+4. **Bring in the client JSON** that connect reads: owned by uid 1000, mode
+   0600, somewhere workers never see, outside the brain and `HOME`. The
+   volume's root works:
+
+   ```sh
+   sudo install -m 0600 -o 1000 -g 1000 client.json VOLUME/client.json
+   ```
+
+5. **Connect** from a shell inside the container, as uid 1000, with
+   `--credentials /srv/brain/client.json` ([Connect](#connect)). Connect keeps
+   the client inside the home, in the token file, so remove
+   `/srv/brain/client.json` once it has finished: a later reconnect needs no
+   `--credentials`.
+
 ## The policy
 
 Google is off until the brain's governance policy turns it on. Add a top-level
@@ -188,7 +230,21 @@ turn reads reaches the model provider. The
 mode, override and limit.
 
 Write the block by hand the first time: Settings cannot turn Google on or name
-the account. After that, **Settings › Accounts › Google** changes the three
+the account. Until the policy turns Google on, **Settings › Accounts ›
+Google** says Google is off in your policy and holds its policy controls. On
+a hosted brain the policy file is protected, so the first block arrives
+through the brain's repository and the sync's policy review:
+
+1. Commit the block to `context/policies/governance.md` in the brain's
+   repository, and push it to the remote the host syncs with.
+2. In the app, run **Sync the brain**. The pull brings in a change to the
+   policy, so the sync publishes nothing and stops on an **Incoming policy
+   change** with its exact diff.
+3. Read the diff and choose **Approve and write**. The host writes the policy
+   as it arrived, and the next turn reads it.
+4. Sync again: this time the sync completes.
+
+After that, **Settings › Accounts › Google** changes the three
 class modes, the per-operation overrides, `send_to` and `hidden_labels`.
 Each change opens the policy-change review with the exact diff, and only
 **Approve and write** writes the file (`createGooglePolicyEdits`,
@@ -208,6 +264,10 @@ export BRAIN_UI_GOOGLE_HOME=/var/lib/brain-google
 read -rs BRAIN_UI_GOOGLE_TOKEN_KEY && export BRAIN_UI_GOOGLE_TOKEN_KEY
 brain google connect odysseus@example.com --credentials ./client.json --remote --write
 ```
+
+Give the address, as above, until the policy names the account: without one,
+connect takes the policy's `google.account`, and refuses `no_account` while
+the policy names none, as it does when you connect before writing the policy.
 
 It prints an authorization URL. Open it in a browser on any machine, sign in as
 the account and consent. The browser then fails to load an
@@ -265,7 +325,11 @@ the cards, which is why the home and the key are host-only.
 **Check it.** **Settings › Accounts › Google** shows the connected account,
 every scope the grant holds against what the policy needs, and whether the
 grant allows Gmail writes, from the server's own check, without contacting
-Google. `brain google status --json` reports the home, the token, the account,
+Google. On a host with no `BRAIN_UI_GOOGLE_HOME` it lists the set-up steps
+instead. When the section's read finds a service the policy turned on since
+the owner last read it, or the account newly available after a connect, the
+server starts the endpoint check by itself, once; **Check again** runs it on
+demand. `brain google status --json` reports the home, the token, the account,
 the granted scopes and the write scope from the shell, also without contacting
 Google. For the server's home it says `hostCheck: "not_checked"`: only the
 server checks its worker masks, so the server's own status is the one to trust.
