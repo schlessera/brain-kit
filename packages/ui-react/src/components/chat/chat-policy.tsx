@@ -43,10 +43,14 @@ import { safetyEvidence, type SafetyEvidence } from "../../lib/safety-evidence.j
 import { createSafetyReviewer, type SafetyReviewProgress } from "../../lib/safety-reviewer.js";
 import { RESTRICTION_EFFECTS } from "../files/untrusted-marks.js";
 import { turnToolIndex } from "./turn-tool-index.js";
+import { getToolLabel } from "./tool-views.js";
+import { registerBuiltinRenderers } from "./renderers/index.js";
+import type { ToolCall } from "../../stores/chat-store.js";
 import { RuleScreen, useHostRules, type HostRule } from "./chat-policy-rules.js";
 import {
   dayAndTime,
   groupMeta,
+  timeRange,
   inFilter,
   latestReceipt,
   policyCounts,
@@ -61,9 +65,10 @@ import {
  * (`docs/decisions/chat-policy-overview.md`, #5983). The disc prints the
  * chat's policy state at every width; the panel is the one place its inputs
  * are reviewed. One host's inputs are accepted as one decision, all or
- * nothing (`docs/decisions/per-host-safety-review.md`); every other input,
- * and every input of a host that does not offer that call, is reviewed one at
- * a time. Every review goes through `createSafetyReviewer`.
+ * nothing (`docs/decisions/per-host-safety-review.md`). Every other input is
+ * drawn with the others of its source and detector in its turn (#6025), and
+ * is reviewed one at a time, as is every input of a host that does not offer
+ * that call. Every review goes through `createSafetyReviewer`.
  */
 
 const formatAuthority = ({ host, port }: { host: string; port: number }) =>
@@ -85,6 +90,28 @@ const SOURCES: Record<SafetyEvidence["occurrence"]["source"], string> = {
   google_result: "Gmail content",
   egress_connection: "Network input",
   legacy_unknown: "Input with an unknown source",
+};
+
+/**
+ * Why a search result needs review, in words: the source of the matches it
+ * returned (#6025). Never only "Local search result".
+ */
+const SEARCH_SOURCES: Record<SafetyEvidence["occurrence"]["source"], string> = {
+  web_fetch: "a fetched web page",
+  web_search: "web search results",
+  staged_share: "a shared file",
+  chat_attachment: "a chat attachment",
+  workspace_read: "files in a workspace",
+  mcp_document: "an external tool's document",
+  user_marked: "a path marked untrusted",
+  fetching_command: "a fetching command's output",
+  unclassified_command: "an unclassified command's output",
+  compute_output: "compute output",
+  apify_result: "an Apify result",
+  github_result: "a GitHub result",
+  google_result: "Gmail content",
+  egress_connection: "a network connection",
+  legacy_unknown: "not proven inside the brain",
 };
 
 /** An input waiting for review: delivered, not accepted, not trusted at admission. */
@@ -523,6 +550,8 @@ type ReviewOutcome = SafetyReviewProgress & {
   ids: readonly string[];
   /** The host of a per-host accept; null for one input's review. */
   host: string | null;
+  /** A turn's inputs of one source accepted as one decision (#6023): the group in words. */
+  group?: string;
 };
 type Outcomes = Readonly<Record<string, ReviewOutcome>>;
 type Report = (targetScope: string, key: string, value: ReviewOutcome | null) => void;
@@ -587,6 +616,9 @@ export function ChatPolicyControl(p: ChatPolicyControlProps) {
       // A committed per-host accept is said once, in the chat it was made in.
       if (value?.stage === "committed" && value.host && targetScope === scopeNow.current)
         say(`Accepted ${value.ids.length} from ${value.host}`);
+      // A turn's inputs of one source, likewise (#6023).
+      if (value?.stage === "committed" && value.group && targetScope === scopeNow.current)
+        say(`Accepted ${value.ids.length} ${value.group}`);
       // A rule saved from the panel, likewise (#5987).
       if (
         value?.stage === "committed" &&
@@ -630,22 +662,62 @@ export function ChatPolicyControl(p: ChatPolicyControlProps) {
     return () => clearTimeout(timer);
   }, [title]);
 
-  const index = turnToolIndex(useChatStore((s) => activeChat(s).messages));
+  const messages = useChatStore((s) => activeChat(s).messages);
+  const index = turnToolIndex(messages);
   const attribution = projection?.attributionUnknown,
     attributionLoaded = !!projection;
-  const toolName = (entry: SafetyEvidence) =>
+  // The drawn step that carries the mark is the input's call, as the step
+  // popover reads it (#4513): none when the host could not attribute it.
+  const callOf = (entry: SafetyEvidence): ToolCall | null | undefined =>
     unknownAttribution(attribution, entry)
       ? null
       : !attributionLoaded && entry.occurrence.entry
         ? undefined
-        : // The drawn step that carries the mark names the action, as the step popover did (#4513).
-          (() => {
+        : (() => {
             const turn = index.get(entry.occurrence.turnId),
               id = entry.occurrence.entry?.toolUseId;
             return id
-              ? (turn?.firstStep.get(id) ?? turn?.calls.find((tool) => tool.id === id))?.name
+              ? (turn?.firstStep.get(id) ?? turn?.calls.find((tool) => tool.id === id))
               : undefined;
           })();
+  const toolName = (entry: SafetyEvidence) => {
+    const call = callOf(entry);
+    return call === null ? null : call?.name;
+  };
+  // A step's label as the transcript draws it (#6025): the renderer's name for
+  // the tool and its summary of the call, plus the path a search ran in.
+  registerBuiltinRenderers(root.renderers);
+  const backendId = useChatStore(
+    (s) => (s.activeSessionId ? s.backendIds[s.activeSessionId] : undefined) ?? "claude",
+  );
+  const stepOf = (entry: SafetyEvidence): PolicyOccurrence["step"] => {
+    const call = callOf(entry);
+    if (!call) return undefined;
+    try {
+      const renderer = root.renderers.resolve(call, backendId);
+      const tool =
+        typeof renderer?.label === "function"
+          ? renderer.label(call)
+          : (renderer?.label ?? getToolLabel(call.name));
+      const path = typeof call.input?.path === "string" ? call.input.path : null;
+      const argument = [renderer?.summary?.(call) ?? null, path].filter(Boolean).join(" ");
+      return { tool, argument: argument || undefined };
+    } catch {
+      // A renderer that fails here fails in the chat too, where its boundary says so.
+      return { tool: getToolLabel(call.name) };
+    }
+  };
+  // Each turn's number in the transcript, for the rows of inputs per turn.
+  const turnNumbers = useMemo(() => {
+    const numbers = new Map<string, number>();
+    for (const m of messages) {
+      const turn = m.turnId ?? m.streamTurnId;
+      if (turn && !numbers.has(turn)) numbers.set(turn, numbers.size + 1);
+    }
+    return numbers;
+  }, [messages]);
+  const turnOf = (g: PolicyGroup) =>
+    g.host ? undefined : turnNumbers.get(g.inputs[0]!.entry.occurrence.turnId);
 
   const groups = useMemo(() => policyGroups(entries, openEpochs), [entries, openEpochs]);
   const { total, counts } = policyCounts(groups);
@@ -875,7 +947,11 @@ export function ChatPolicyControl(p: ChatPolicyControlProps) {
           ? "reading"
           : "unavailable";
   const dimmed = facts.state === "unknown";
-  const firstToReview = groups.find((g) => g.counts.review > 0);
+  // The band's Review opens the largest group to review; the first such row on a tie.
+  const firstToReview = groups.reduce<PolicyGroup | undefined>(
+    (best, g) => (g.counts.review > (best?.counts.review ?? 0) ? g : best),
+    undefined,
+  );
   const [gmail, setGmail] = useState(0);
   const limits: PolicyLimitLine[] = [
     ...LIMIT_LINES,
@@ -942,7 +1018,9 @@ export function ChatPolicyControl(p: ChatPolicyControlProps) {
   const rowOf = (
     g: PolicyGroup,
   ): Pick<Parameters<typeof PolicyHostRow>[0], "state" | "meta" | "action"> => {
-    const meta = unsettled(g) ? `${groupMeta(g)} · result unknown` : groupMeta(g);
+    const meta = unsettled(g)
+      ? `${groupMeta(g, turnOf(g))} · result unknown`
+      : groupMeta(g, turnOf(g));
     const rule = ruleOf(g);
     const settledRow = g.counts.review === 0 && g.counts.arriving === 0;
     if (rule?.state === "unconfirmed")
@@ -1076,6 +1154,8 @@ export function ChatPolicyControl(p: ChatPolicyControlProps) {
         targets={targets}
         highlightRef={highlightRef}
         toolName={toolName}
+        stepOf={stepOf}
+        turn={turnOf(viewGroup)}
         attribution={(entry) => unknownAttribution(attribution, entry)}
         canShow={p.canShow}
         onShow={show}
@@ -1217,9 +1297,12 @@ export function ChatPolicyControl(p: ChatPolicyControlProps) {
   );
 }
 
+/** A row's source in words; a search result says where its matches came from (#6025). */
 function sourceOf(entry: SafetyEvidence) {
   const r = entry.occurrence;
-  return r.detector === "tool_search_output" ? "Local search result" : SOURCES[r.source];
+  return r.detector === "tool_search_output"
+    ? `Search result · ${SEARCH_SOURCES[r.source]}`
+    : SOURCES[r.source];
 }
 
 function describe(entry: SafetyEvidence, toolName: string | null | undefined) {
@@ -1238,28 +1321,40 @@ function describe(entry: SafetyEvidence, toolName: string | null | undefined) {
   return { destination, source: sourceOf(entry), action };
 }
 
-/** What one input is, for a row that is a single input: its source, in a sentence. */
-function inputSummary(entry: SafetyEvidence, toolName: string | null | undefined) {
-  const r = entry.occurrence;
-  if (r.source === "egress_connection" && toolName === undefined)
-    return "The proxy saw this connection. It could not identify which tool opened it.";
-  if (r.detector === "tool_search_output")
-    return r.source === "workspace_read"
-      ? "A matched path is in the workspace. Its external origin wasn't verified."
-      : r.source === "user_marked"
-        ? "A matched path is marked untrusted."
+/**
+ * What a row of inputs that is not a host's is: its source, in a sentence,
+ * and, for several, the turn and the times they span.
+ */
+function inputSummary(group: PolicyGroup, toolName: string | null | undefined, turn?: number) {
+  const r = group.inputs[0]!.entry.occurrence,
+    many = group.inputs.length > 1;
+  const what =
+    r.source === "egress_connection" && toolName === undefined
+      ? many
+        ? "The proxy saw these connections. It could not identify which tool opened them."
+        : "The proxy saw this connection. It could not identify which tool opened it."
+      : r.detector === "tool_search_output"
+        ? r.source === "workspace_read"
+          ? "A matched path is in the workspace. Its external origin wasn't verified."
+          : r.source === "user_marked"
+            ? "A matched path is marked untrusted."
+            : r.source === "legacy_unknown"
+              ? "The host could not prove that every returned match is inside the brain."
+              : `The matches came from ${SEARCH_SOURCES[r.source]}.`
         : r.source === "legacy_unknown"
-          ? "The host could not identify the source of every returned match."
-          : `Source · ${SOURCES[r.source]}`;
-  if (r.source === "legacy_unknown") return "The host couldn't identify the source of this input.";
-  return `${SOURCES[r.source]} in this chat.`;
+          ? `The host couldn't identify the source of ${many ? "these inputs" : "this input"}.`
+          : `${SOURCES[r.source]} in this chat.`;
+  if (!many) return what;
+  const from = turn ? ` from turn ${turn}` : "";
+  return `${what} ${group.inputs.length} inputs${from}, ${timeRange(group.first, group.last)}.`;
 }
 
 /** The reviewer a detail sends through, outliving the detail while a review is in flight. */
 function useDetailReviewer(scope: string, groupKey: string, reportForScope: Report) {
   const root = useBrainUiRoot();
   const reviewer = useRef<{
-    accept(key: string, ids: readonly string[], host: string | null): void;
+    /** `group` names a turn's inputs of one source, accepted as one decision (#6023). */
+    accept(key: string, ids: readonly string[], host: string | null, group?: string): void;
   } | null>(null);
   // A live verdict can settle the inputs before the commit response arrives.
   // The reviewer outlives the detail until its review settles, reporting only
@@ -1271,6 +1366,7 @@ function useDetailReviewer(scope: string, groupKey: string, reportForScope: Repo
       key: "",
       ids: [] as readonly string[],
       host: null as string | null,
+      group: undefined as string | undefined,
     };
     const r = createSafetyReviewer(root, (value) => {
       busy = value.stage === "pending";
@@ -1278,15 +1374,24 @@ function useDetailReviewer(scope: string, groupKey: string, reportForScope: Repo
         ...value,
         ids: job.ids,
         host: job.host,
+        ...(job.group ? { group: job.group } : {}),
       });
       if (unmounted && !busy) r.dispose();
     });
     reviewer.current = {
-      accept(key, ids, host) {
+      accept(key, ids, host, group) {
+        // One review at a time: the reviewer ignores another while one is in
+        // flight, so its job is not replaced either.
+        if (busy) return;
         job.key = key;
         job.ids = ids;
         job.host = host;
-        void (host ? r.markHostSafe(host, ids) : r.markSafe(ids[0]!));
+        job.group = group;
+        void (host
+          ? r.markHostSafe(host, ids)
+          : group
+            ? r.markGroupSafe(ids)
+            : r.markSafe(ids[0]!));
       },
     };
     return () => {
@@ -1306,10 +1411,11 @@ const OCCURRENCE: Record<PolicyInput["state"], PolicyOccurrenceState> = {
 };
 
 /**
- * One row's detail: a host's occurrences and its one "Accept N", or one
- * input and its own Accept. The inputs drawn are the inputs accepted: an
- * input that arrives after the detail was drawn is not in it, and stays to
- * review (#5983).
+ * One row's detail: a host's occurrences and its one "Accept N", one input
+ * and its own Accept, or a turn's inputs of one source, each with its step and
+ * its own Accept (#6025). The inputs drawn are the inputs accepted: an input
+ * that arrives after the detail was drawn is not in it, and stays to review
+ * (#5983).
  */
 function HostDetail(p: {
   scope: string;
@@ -1319,6 +1425,10 @@ function HostDetail(p: {
   targets: ReadonlySet<string>;
   highlightRef: (node: HTMLLIElement | null) => void;
   toolName(entry: SafetyEvidence): string | null | undefined;
+  /** The input's step, as the transcript labels it. */
+  stepOf(entry: SafetyEvidence): PolicyOccurrence["step"];
+  /** The group's turn number in the transcript, for a row of inputs that is not a host's. */
+  turn?: number;
   attribution(entry: SafetyEvidence): "id" | "turn" | undefined;
   canShow(turnId: string): boolean;
   onShow(entry: SafetyEvidence): void;
@@ -1362,12 +1472,14 @@ function HostDetail(p: {
   const recording = Boolean(state.projection?.pendingCount);
   const offer = state.capabilities?.hostReview;
 
-  // The review in flight or settled for these inputs: the host's, or one input's.
+  // The review in flight or unsettled for these inputs: the group's, or one
+  // input's. A committed one is done, so it never hides another in flight.
   const named = (id: string) =>
     [p.outcomes[group.key], p.outcomes[id]].find((o) => o && o.ids.includes(id));
-  const current =
-    p.outcomes[group.key] ??
-    inputs.map((i) => p.outcomes[i.entry.occurrence.id]).find((o) => o && o.stage !== "committed");
+  const current = [
+    p.outcomes[group.key],
+    ...inputs.map((i) => p.outcomes[i.entry.occurrence.id]),
+  ].find((o) => o && o.stage !== "committed");
   const busy = current?.stage === "pending";
   const unsettled =
     current &&
@@ -1378,6 +1490,15 @@ function HostDetail(p: {
   const blocked = inputs.filter((i) => i.state === "blocked");
   const reviewIds = review.map((i) => i.entry.occurrence.id);
   const perHost = !!group.host && !!offer && review.length > 0 && review.length <= offer.maxInputs;
+  // A turn's inputs of one source: each is accepted on its own, from its own row,
+  // and, where the host takes them as one decision, together (#6023).
+  const perInput = !group.host && inputs.length > 1;
+  const perGroup =
+    perInput &&
+    !!offer?.groupKinds?.includes("source_turn") &&
+    review.length > 1 &&
+    review.length <= offer.maxInputs;
+  const groupWords = `${sourceOf(inputs[0]!.entry)} inputs${p.turn ? ` from turn ${p.turn}` : ""}`;
   // One input at a time: the highlighted one when it can be accepted, else the most recent.
   const single = review.find((i) => p.targets.has(i.entry.occurrence.id)) ?? review[0];
   const first = inputs[0]!.entry;
@@ -1385,12 +1506,35 @@ function HostDetail(p: {
     if (perHost) {
       p.onCommit(group.key, group.key, reviewIds);
       reviewer.current?.accept(group.key, reviewIds, group.host);
+    } else if (perGroup) {
+      p.onCommit(group.key, group.key, reviewIds);
+      reviewer.current?.accept(group.key, reviewIds, null, groupWords);
     } else if (single) {
       const id = single.entry.occurrence.id;
       p.onCommit(group.key, id, [id]);
       reviewer.current?.accept(id, [id], null);
     }
   };
+  // One input of a group, from its row. The detail stays open while others
+  // are left to review; the last one closes it, as an accept of the row does.
+  const refocus = useRef(false);
+  const acceptOne = (id: string) => {
+    if (review.every((i) => i.entry.occurrence.id === id)) p.onCommit(group.key, id, [id]);
+    else refocus.current = true;
+    reviewer.current?.accept(id, [id], null);
+  };
+  const detailNode = useRef<HTMLDivElement>(null);
+  // Once that accept settles and the read it asks for is back, focus moves to
+  // the next input's Accept, or to Back when none is left.
+  useLayoutEffect(() => {
+    if (!refocus.current || busy || !readable) return;
+    refocus.current = false;
+    const view = detailNode.current?.closest("[data-policy-view]");
+    (
+      view?.querySelector<HTMLElement>("[data-occurrence-accept]:not([disabled])") ??
+      view?.querySelector<HTMLElement>("[data-policy-back]")
+    )?.focus({ preventScroll: false });
+  });
   const refresh = () => {
     if (current) {
       const key = p.outcomes[group.key] === current ? group.key : current.ids[0]!;
@@ -1422,6 +1566,10 @@ function HostDetail(p: {
   let reason: PolicyDetailReason | undefined,
     primary: PolicyDetailAction | undefined,
     secondary: PolicyDetailAction | undefined;
+  // An input of a group can be accepted from its row exactly when the
+  // detail would offer an Accept that is not disabled.
+  const acceptsOne =
+    perInput && !busy && !unsettled && readable && owner && !recordingFailed && !recording;
   if (busy) primary = { label: "Accepting…", disabled: true, onPress: () => {} };
   else if (unsettled) {
     reason = {
@@ -1457,6 +1605,22 @@ function HostDetail(p: {
       text: "Still being recorded. You can accept when recording finishes.",
     };
     primary = { label: "Accept", disabled: true, onPress: () => {} };
+    secondary = link;
+  } else if (review.length && perInput) {
+    // Each input's row has its own Accept; where the host takes the turn's
+    // inputs as one decision, the group has one too (#6023). One still
+    // arriving has none, and the detail says why.
+    if (arriving.length)
+      reason = {
+        kind: "arriving",
+        text: "Still arriving. You can accept it when delivery finishes.",
+      };
+    if (perGroup)
+      primary = {
+        label: `Accept ${review.length}`,
+        ariaLabel: `Accept ${review.length} ${groupWords}`,
+        onPress: accept,
+      };
     secondary = link;
   } else if (review.length) {
     const { source } = describe(single!.entry, null);
@@ -1502,17 +1666,29 @@ function HostDetail(p: {
   const occurrences: PolicyOccurrence[] = inputs.map(({ entry, state: s }) => {
     const r = entry.occurrence,
       o = named(r.id);
+    // An input of a group accepted on its own is accepted once its decision is
+    // committed, before the read that carries it arrives.
+    const committed = perInput && s === "review" && o?.stage === "committed";
     const shown: PolicyOccurrenceState =
       o?.stage === "pending"
         ? "accepting"
         : o && (o.stage === "unknown" || o.stage === "partial")
           ? "unknown"
-          : OCCURRENCE[s];
+          : committed
+            ? "accepted"
+            : OCCURRENCE[s];
     const { action, destination } = describe(entry, p.toolName(entry));
+    // Every input that is not a host's names its step: the row already names the source.
+    const step = !group.host ? p.stepOf(entry) : undefined;
     // A host's row names the host: each occurrence says its scheme and port.
     // Any other row's input says its whole address, when the host recorded one.
     const where = !group.host
-      ? (destination ?? sourceOf(entry))
+      ? (destination ??
+        (!perInput
+          ? sourceOf(entry)
+          : r.detector === "tool_search_output"
+            ? SEARCH_SOURCES[r.source]
+            : null))
       : r.provenance?.kind === "web_origin"
         ? `${r.provenance.origin.scheme} · :${r.provenance.origin.port}`
         : r.provenance?.kind === "tunnel_authority"
@@ -1527,19 +1703,28 @@ function HostDetail(p: {
             ? "arriving"
             : s === "blocked"
               ? "not confirmed"
-              : s === "cleared"
+              : s === "cleared" || committed
                 ? entry.exposure === "not_delivered"
                   ? "refused before delivery"
                   : r.admission?.trusted
                     ? "trusted at admission"
                     : "accepted by you"
                 : null;
+    const tool = step ? null : action;
     return {
       id: r.id,
       state: shown,
       time: dayAndTime(r.observedAt),
-      meta: [where, action, words].filter(Boolean).join(" · ") || undefined,
+      meta: [where, tool, words].filter(Boolean).join(" · ") || undefined,
+      step,
       onShow: p.canShow(r.turnId) ? () => p.onShow(entry) : undefined,
+      accept:
+        perInput && acceptsOne && s === "review" && !committed
+          ? {
+              onPress: () => acceptOne(r.id),
+              ariaLabel: `Accept the input from ${dayAndTime(r.observedAt)}`,
+            }
+          : undefined,
       highlighted: p.targets.has(r.id),
     };
   });
@@ -1600,15 +1785,18 @@ function HostDetail(p: {
   return (
     <PolicyInnerView backLabel="Inputs" onBack={p.onBack} status={status} statusTone={tone}>
       {p.live}
+      <div ref={detailNode} style={{ display: "contents" }} />
       <PolicyHostDetail
-        source={group.host ? (egressOnly ? "Network" : sourceOf(first)) : "Input"}
+        source={
+          group.host ? (egressOnly ? "Network" : sourceOf(first)) : perInput ? "Inputs" : "Input"
+        }
         label={group.host ?? sourceOf(first)}
         summary={
           group.host
             ? egressOnly
               ? "The proxy saw these connections but couldn't tell which tool opened them."
               : "Inputs from this host in this chat."
-            : inputSummary(first, p.toolName(first))
+            : inputSummary(group, p.toolName(first), p.turn)
         }
         facts={facts}
         seenCount={inputs.length > 1 ? inputs.length : undefined}

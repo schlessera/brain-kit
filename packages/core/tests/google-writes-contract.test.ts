@@ -394,6 +394,47 @@ test("google standalone write refuses without standalone.reversible allow before
   expect([s.fake.requests.length, existsSync(s.ledger)]).toEqual([0, false]);
 });
 
+test("google standalone modify over the policy's items_per_call names the messages and the limit, in --json and on stderr, before any request (#6029)", async () => {
+  const s = await standalone(`${ALLOW}  limits: { items_per_call: 2 }\n`);
+  const message =
+    "This modify covers 3 messages; the policy's google.limits.items_per_call allows at most 2 per call. Split it. Nothing was changed.";
+  expect(
+    await s.run("modify", HALL, LOOM, SWINE, "--remove", "INBOX"),
+    "CLI_LIMIT_NAMES_COUNT",
+  ).toEqual({
+    code: 1,
+    json: {
+      ok: false,
+      operation: "gmail.modify",
+      error: { code: "policy_denied", reason: "items_per_call", message, count: 3, limit: 2 },
+    },
+  });
+  const human = await runCliInProcess(s.brain, [
+    "google",
+    "gmail",
+    "modify",
+    HALL,
+    LOOM,
+    SWINE,
+    "--remove",
+    "INBOX",
+    "--human",
+  ]);
+  expect([human.code, human.stderr], "CLI_LIMIT_HUMAN").toEqual([
+    1,
+    `Refused (policy_denied: items_per_call): ${message}\n`,
+  ]);
+  // A trash is irreversible, so it refuses at the decision's step 5 before its ids are counted.
+  expect(
+    await s.run("trash", HALL, LOOM, SWINE),
+    "CLI_TRASH_IRREVERSIBLE_BEFORE_LIMIT",
+  ).toMatchObject({ code: 1, json: { error: { reason: "standalone_irreversible" } } });
+  expect([s.fake.requests.length, existsSync(s.ledger)], "CLI_LIMIT_NOTHING_SENT").toEqual([
+    0,
+    false,
+  ]);
+});
+
 test("google standalone modify that stops at a failed call keeps only the earned inverse and reports the rest", async () => {
   const s = await standalone();
   s.mailbox.script(`update_message_labels ${LOOM}`, { status: 403 });

@@ -7,6 +7,21 @@ import { join } from "node:path";
 import { createUiDb } from "../src/db/client.js";
 import { createTurnJournal } from "../src/brain/turn-journal.js";
 import { toolObservation } from "../src/brain/tool-observation.js";
+import { GMAIL_TOOL_NAMES } from "@schlessera/brain-ui-sdk/tool-contracts";
+
+/**
+ * #6042: the six Gmail tools by the name pi reports for them, which is the
+ * contract's name. Pi runs each in the host's handler and reports `host_bridge`;
+ * Claude reports no evidence for any call (#2875), under `mcp__brain-ui__<name>`.
+ */
+const GMAIL_TOOLS = [
+  "brain_google_gmail_search",
+  "brain_google_gmail_read",
+  "brain_google_gmail_modify",
+  "brain_google_gmail_trash",
+  "brain_google_gmail_draft",
+  "brain_google_gmail_send",
+] as const;
 
 /** #2834: what each tool class's proven execution path lets a result skip. */
 test("only a proven read skips its result's observation; unknown, bash and writers never do", () => {
@@ -23,6 +38,8 @@ test("only a proven read skips its result's observation; unknown, bash and write
     ["show_block", "host_bridge", "read"],
     ["ask_user", "host_bridge", "read"],
     ["get_current_location", "host_bridge", "read"],
+    // #6042: Gmail runs in the host's handler and writes only Google and host-private state.
+    ...GMAIL_TOOLS.map((name) => [name, "host_bridge", "read"] as [string, "host_bridge", "read"]),
     // Host handlers that write: observed, but their effects end with the result.
     ["inbox_add", "host_bridge", "write"],
     ["write_file", "host_bridge", "write"],
@@ -50,6 +67,8 @@ test("only a proven read skips its result's observation; unknown, bash and write
     ["bash", undefined, "unproven"],
     ["Read", undefined, "unproven"],
     ["mcp__brain-ui__query_activity", undefined, "unproven"],
+    ["brain_google_gmail_send", undefined, "unproven"],
+    ["brain_google_gmail_search", "worker_read", "unproven"],
     [null, "host_bridge", "unproven"],
     // #2875: Claude calls have no proven path, so even reported evidence proves nothing for a Claude name.
     ["Read", "worker_read", "unproven"],
@@ -60,6 +79,8 @@ test("only a proven read skips its result's observation; unknown, bash and write
     ["mcp__brain-ui__query_activity", "host_bridge", "unproven"],
     ["mcp__brain__brain_search", "host_bridge", "unproven"],
     ["mcp__brain__brain_read", "worker_read", "unproven"],
+    ["mcp__brain-ui__brain_google_gmail_search", undefined, "unproven"],
+    ["mcp__brain-ui__brain_google_gmail_send", "host_bridge", "unproven"],
   ];
   for (const [name, path, expected] of cases)
     expect([name, path, toolObservation(name, path)], "TOOL_OBSERVATION_CLASS").toEqual([
@@ -281,6 +302,63 @@ test("writers and host handlers are observed after their result without holding 
     expect(t.observations - before, "UNKNOWN_RESULT_OBSERVED").toBe(1);
     await t.journal.finish("voyage");
     expect(t.versions("voyage", "notes/loom.md")).toEqual(["Athena weaves.\n"]);
+  } finally {
+    await t.close();
+  }
+});
+
+test("a Gmail tool's end proven on the host bridge takes no hold, starts no observation and leaves the turn unmarked (#6042)", async () => {
+  expect([...GMAIL_TOOLS].sort(), "GMAIL_ROSTER_IS_THE_CONTRACTS").toEqual(
+    Object.values(GMAIL_TOOL_NAMES).sort(),
+  );
+  const t = fixture();
+  try {
+    await t.begin("voyage");
+    // One Gmail-heavy turn: every tool, one after another.
+    for (const name of GMAIL_TOOLS) {
+      const before = t.observations;
+      t.journal.toolStarted("voyage", name, name, true);
+      t.journal.toolExecuted("voyage", name, "host_bridge");
+      // `held` counts its hold synchronously, before it queues the capture.
+      const ended = t.journal.toolEnded("voyage", name);
+      expect([name, t.journal.isHeld()], "GMAIL_END_TAKES_NO_HOLD").toEqual([name, false]);
+      await ended;
+      expect([name, t.observations - before], "GMAIL_END_STARTS_NO_OBSERVATION").toEqual([name, 0]);
+    }
+    // No Gmail call left the turn lasting: a proven read after them still skips its observation.
+    const before = t.observations;
+    await t.call("voyage", "read-1", "read_file", "worker_read");
+    expect(t.observations - before, "GMAIL_CALLS_LEAVE_THE_TURN_UNMARKED").toBe(0);
+    await t.journal.finish("voyage");
+    expect(t.journal.summary("voyage").state).toBe("complete");
+  } finally {
+    await t.close();
+  }
+});
+
+test("a tool on no list, a Gmail name without host evidence and Claude's Gmail names still start an observation (#6042)", async () => {
+  const t = fixture();
+  try {
+    const cases = [
+      ["UNLISTED_HOST_TOOL", "odysseus_custom", "host_bridge"],
+      // A pi worker with extensions loaded reports no evidence: the name alone proves nothing.
+      ["GMAIL_NAME_WITHOUT_EVIDENCE", "brain_google_gmail_send", undefined],
+      // Claude never reports evidence (#2875), and evidence reported for its name proves nothing.
+      ["CLAUDE_GMAIL_CALL", "mcp__brain-ui__brain_google_gmail_search", undefined],
+      ["CLAUDE_GMAIL_FORGED_EVIDENCE", "mcp__brain-ui__brain_google_gmail_send", "host_bridge"],
+    ] as const;
+    // Each in a turn of its own: an unproven call marks its turn, and a marked turn has every later result observed.
+    for (const [label, name, path] of cases) {
+      await t.begin(label);
+      const before = t.observations;
+      t.journal.toolStarted(label, "call-1", name, true);
+      if (path) t.journal.toolExecuted(label, "call-1", path);
+      const ended = t.journal.toolEnded(label, "call-1");
+      expect(t.journal.isHeld(), `${label}_TAKES_A_HOLD`).toBe(true);
+      await ended;
+      expect(t.observations - before, `${label}_IS_OBSERVED`).toBe(1);
+      await t.journal.finish(label);
+    }
   } finally {
     await t.close();
   }

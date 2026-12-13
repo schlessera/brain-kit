@@ -8222,3 +8222,12 @@ the overview; the consumer keys each view. Opening one moves focus to its
 Back; closing it restores the overview's scroll position and returns focus to
 the control that opened it. Escape and an outside press still close the
 panel. Without `view` the panel draws exactly as before.
+
+A group's drill-in (additive, #6025,
+[the input-groups record](../decisions/chat-policy-input-groups.md)):
+`PolicyOccurrence` gains optional `step?` `{ tool, argument? }` and
+`accept?` `{ onPress, ariaLabel?, disabled? }`. `step` draws the tool's name
+and, under it or beside it, the argument verbatim as one line of
+`UntrustedText` code, cut at 200 characters. `accept` draws an Accept beside
+Show, named "Accept {time}" unless `ariaLabel` is given. Without them an
+occurrence draws exactly as before.

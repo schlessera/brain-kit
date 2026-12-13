@@ -249,7 +249,7 @@ const message = defaultMessage;
 const discIn = (root: ParentNode = host!) =>
   root.querySelector<HTMLButtonElement>('button[aria-controls="chat-policy-panel"]')!;
 const panel = () => document.querySelector<HTMLElement>("[data-policy-panel]");
-/** The overview's rows (#5983): one per host, one for every other input. */
+/** The overview's rows: one per host (#5983), one per source, detector and turn for every other input (#6025). */
 const rows = () =>
   [...(panel()?.querySelectorAll<HTMLElement>("[data-policy-row]") ?? [])].filter(
     (r) => r.dataset.policyRow !== "placeholder",
@@ -276,6 +276,12 @@ const SOURCE_LABELS: Record<string, string> = {
   staged_share: "Shared input",
   chat_attachment: "Chat attachment",
 };
+/** Where a search result's matches came from, in words (#6025). */
+const SEARCH_WORDS: Record<string, string> = {
+  workspace_read: "files in a workspace",
+  staged_share: "a shared file",
+  chat_attachment: "a chat attachment",
+};
 /** The row an input is drawn in: its host, or its source. */
 function labelFor(id: string, root: BrainUiRoot = ui!) {
   const r = root.stores.safety.getState().records[id];
@@ -283,7 +289,9 @@ function labelFor(id: string, root: BrainUiRoot = ui!) {
   const evidence = { occurrence: r, exposure: r.exposure, decision: null };
   return (
     inputHost(evidence) ??
-    (r.detector === "tool_search_output" ? "Local search result" : SOURCE_LABELS[r.source]!)
+    (r.detector === "tool_search_output"
+      ? `Search result · ${SEARCH_WORDS[r.source]!}`
+      : SOURCE_LABELS[r.source]!)
   );
 }
 async function back() {
@@ -406,8 +414,13 @@ for (const width of [320, 1280])
         (await openRow("Network input")).textContent,
         "INPUT_WITH_NO_STEP_IS_LISTED",
       ).toContain("could not identify which tool opened it");
-      const search = (await openRow("Workspace read")).textContent;
-      expect(search, "REVIEW_NAMES_LINKED_SEARCH").toContain("Local search (Grep)");
+      const searchDetail = await openRow("Workspace read"),
+        search = searchDetail.textContent;
+      // The input names its step as the transcript labels it (#6025).
+      expect(
+        searchDetail.querySelector("[data-occurrence-tool]")?.textContent,
+        "REVIEW_NAMES_LINKED_SEARCH",
+      ).toBe("Grep");
       expect(search).toContain("The host did not record a verified origin");
       expect(
         panel()!.querySelectorAll("[data-chat-policy-live]"),
@@ -590,7 +603,7 @@ for (const width of [320, 1280])
       if (hostSaw) {
         expect(search, "HOST_UNKNOWN_NAMES_NO_ACTION").not.toMatch(/(Local search|Bash|Grep)/);
         expect(search, "HOST_UNKNOWN_RENDERS_UNKNOWN").toContain(unknown);
-      } else expect(search, "NO_HOST_FLAG_KEEPS_THE_LABEL").toContain("Local search (Grep)");
+      } else expect(search, "NO_HOST_FLAG_KEEPS_THE_LABEL").toContain("Grep");
       if (hostSaw === "turn")
         expect(fetch, "TURN_WIDE_COVERS_EVERY_INPUT").toContain(
           "Unknown. The host could not verify",
@@ -612,7 +625,7 @@ for (const width of [320, 1280])
       );
       expect(only).toHaveLength(1);
       expect(only[0], "EXPANDED_VIEW_USES_THE_SAME_ATTRIBUTION").toContain(
-        hostSaw ? unknown : "Local search (Grep)",
+        hostSaw ? unknown : "Grep",
       );
       expect(ui!.stores.safety.getState().projection?.unresolvedCount).toBe(3);
     });
@@ -803,12 +816,24 @@ test("open delivery, pruning, recorder loss and explicit unavailable evidence re
     "Chat policy: recording input, 4 inputs to review",
   );
   await openPanel();
-  const arriving = rows().find((r) => r.dataset.policyRow === "arriving")!;
+  // The open delivery is drawn with the turn's other fetches (#6025): its row
+  // counts it as arriving, and its drill-in draws it arriving, with no Accept,
+  // and says why.
+  const arriving = rows().find((r) =>
+    r.querySelector("[data-policy-row-meta]")?.textContent?.includes("arriving"),
+  )!;
   expect(arriving, "OPEN_DELIVERY_IS_ARRIVING").toBeTruthy();
   await userEvent.click(arriving.querySelector<HTMLElement>("button")!);
   await expect.poll(detail).not.toBeNull();
   const section = () => detail()!;
+  const open = section().querySelector<HTMLElement>('[data-occurrence="arriving"]');
+  expect(open, "THE_OPEN_DELIVERY_IS_DRAWN_ARRIVING").not.toBeNull();
+  expect(open!.querySelector("[data-occurrence-accept]"), "NO_ACCEPT_WHILE_ARRIVING").toBeNull();
   expect(section().textContent, "OPEN_DELIVERY_EXPLAINS_REFUSAL").toContain("Still arriving");
+  expect(
+    section().querySelectorAll('[data-occurrence="review"] [data-occurrence-accept]').length,
+    "THE_DELIVERED_INPUT_KEEPS_ITS_ACCEPT",
+  ).toBe(1);
   expect(section().textContent).toContain("WebFetch");
   expect(enabled(action("Accept")), "OPEN_DELIVERY_OFFERS_NO_GRANT").toBe(false);
   flushSync(() => ui!.stores.safety.getState().refresh());
@@ -1420,13 +1445,11 @@ test("a workspace search names the known source and a live recorder can still ac
     "STARTING_RECORDER_OFFERS_NO_NEW_CHAT",
   ).toBeNull();
   expect(panel()!.textContent).not.toContain("Earlier inputs were not fully recorded");
-  const detailText = async () => (await openRow("Local search result")).textContent ?? "";
+  const detailText = async (label = `Search result · ${SEARCH_WORDS.workspace_read}`) =>
+    (await openRow(label)).textContent ?? "";
   expect(await detailText()).toContain("A matched path is in the workspace");
   expect(await detailText()).not.toContain("could not identify the source of every returned match");
-  for (const [source, label] of [
-    ["staged_share", "Shared input"],
-    ["chat_attachment", "Chat attachment"],
-  ] as const) {
+  for (const source of ["staged_share", "chat_attachment"] as const) {
     flushSync(() =>
       ui!.stores.safety.setState({
         records: {
@@ -1435,8 +1458,9 @@ test("a workspace search names the known source and a live recorder can still ac
         },
       }),
     );
-    expect(await detailText()).toContain(`Source · ${label}`);
-    expect(await detailText()).not.toContain("could not identify the source");
+    const label = `Search result · ${SEARCH_WORDS[source]!}`;
+    expect(await detailText(label)).toContain(`The matches came from ${SEARCH_WORDS[source]}.`);
+    expect(await detailText(label)).not.toContain("could not identify the source");
   }
 });
 

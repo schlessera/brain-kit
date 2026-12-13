@@ -4,7 +4,15 @@
  */
 import { expect, test } from "bun:test";
 import type { SafetyRecord } from "@schlessera/brain-ui-sdk/protocol";
-import { inputHost, inputState } from "../src/components/chat/chat-policy-groups.js";
+import {
+  groupKey,
+  groupMeta,
+  inputHost,
+  inputState,
+  policyGroups,
+  timeOfDay,
+  timeRange,
+} from "../src/components/chat/chat-policy-groups.js";
 import type { SafetyEvidence } from "../src/lib/safety-evidence.js";
 
 type Occurrence = Extract<SafetyRecord, { kind: "occurrence" }>;
@@ -91,4 +99,40 @@ test("an input is to review, arriving, blocked or cleared", () => {
       open,
     ),
   ).toBe("cleared");
+});
+
+test("an input with no host groups by its source, detector and turn, and nothing else (#6025)", () => {
+  const base = input({ source: "google_result", detector: "explicit_untrusted_input" });
+  expect(groupKey(base)).toBe("inputs:google_result:explicit_untrusted_input:voyage");
+  expect(groupKey(input({ source: "google_result", detector: null })), "NO_DETECTOR").toBe(
+    "inputs:google_result::voyage",
+  );
+  const other = (patch: Partial<Occurrence>) =>
+    groupKey(input({ source: "google_result", detector: "explicit_untrusted_input", ...patch }));
+  expect(other({ turnId: "aeolus" }), "ANOTHER_TURN").not.toBe(groupKey(base));
+  expect(other({ source: "workspace_read" }), "ANOTHER_SOURCE").not.toBe(groupKey(base));
+  expect(other({ detector: "tool_file_input" }), "ANOTHER_DETECTOR").not.toBe(groupKey(base));
+  expect(other({ id: "occ_2", observedAt: 9 }), "ANOTHER_INPUT_SAME_GROUP").toBe(groupKey(base));
+  expect(groupKey(input({ provenance: web("harbor.ithaca.example") })), "A_HOST_IS_ITS_KEY").toBe(
+    "host:harbor.ithaca.example",
+  );
+});
+
+test("a row of inputs says how many, its turn and the times it spans", () => {
+  const at = Date.UTC(2026, 6, 12, 8, 40);
+  const [group] = policyGroups(
+    [0, 1, 2].map((i) =>
+      input({ id: `g_${i}`, source: "google_result", observedAt: at + i * 30_000 }),
+    ),
+    new Set(["epoch_1"]),
+  );
+  expect(group!.inputs.length).toBe(3);
+  expect(groupMeta(group!, 4)).toBe(`3 inputs · turn 4 · ${timeRange(at, at + 60_000)}`);
+  expect(groupMeta(group!), "NO_TURN_IN_THE_TRANSCRIPT").toBe(
+    `3 inputs · ${timeRange(at, at + 60_000)}`,
+  );
+  expect(timeRange(at, at + 20_000), "ONE_MINUTE_IS_ONE_TIME").toBe(timeOfDay(at));
+  const range = timeRange(at, at + 60_000);
+  expect(range.split("–")).toHaveLength(2);
+  expect(range.endsWith(timeOfDay(at + 60_000)), "ENDS_AT_THE_LAST").toBe(true);
 });

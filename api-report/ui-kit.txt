@@ -3931,8 +3931,17 @@ signatures (every public export and the types it is made of)
         state: PolicyOccurrenceState;
         time: string;
         meta?: string;
+        step?: {
+            tool: string;
+            argument?: string;
+        };
         repeat?: number;
         onShow?: () => void;
+        accept?: {
+            onPress: () => void;
+            ariaLabel?: string;
+            disabled?: boolean;
+        };
         highlighted?: boolean;
     }
   PolicyOccurrenceState (packages/ui-kit/src/chrome/ChatPolicyDetail.tsx)

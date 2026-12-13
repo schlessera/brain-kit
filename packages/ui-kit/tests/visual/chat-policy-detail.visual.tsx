@@ -1,7 +1,8 @@
 /// <reference types="@vitest/browser/matchers" />
 /**
  * #5982: the chat policy panel's inner views, one baseline per numbered state
- * of the design file (3.1–3.9, 4.1–4.5, 5.6), as the desktop popover and as
+ * of the design file (3.1–3.9, 4.1–4.5, 5.6), and the drill-in into a turn's
+ * inputs of one source (3.10, 3.11; #6025), as the desktop popover and as
  * the 320px bottom sheet, in dark and on paper. Each story's play opens the
  * panel straight into the state's view before the capture. The capture is the
  * panel itself: the popover, or the sheet's surface.
@@ -62,6 +63,8 @@ const STATES = [
   ["3-7", "ResultUnknown"],
   ["3-8", "FromStepMark"],
   ["3-9", "NotNetwork"],
+  ["3-10", "InputGroup"],
+  ["3-11", "InputGroupAcceptAll"],
   ["4-1", "RuleDefault"],
   ["4-2", "RuleFromBlocked"],
   ["4-3", "RuleBroadSending"],
@@ -72,8 +75,8 @@ const STATES = [
 
 const all = stories as unknown as Record<string, Runnable>;
 
-test("all 15 states, each at both widths", () => {
-  expect(STATES).toHaveLength(15);
+test("all 17 states, each at both widths", () => {
+  expect(STATES).toHaveLength(17);
   for (const [, name] of STATES) {
     expect(typeof all[name]?.run, name).toBe("function");
     expect(typeof all[`${name}Narrow`]?.run, `${name}Narrow`).toBe("function");

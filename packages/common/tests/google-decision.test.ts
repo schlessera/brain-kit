@@ -955,6 +955,67 @@ describe("limits", () => {
       ),
     ).toMatchObject({ cause: "items_per_call" });
   });
+
+  test("an items_per_call refusal names the messages it counted and the policy's limit, in its message and as fields (#6029)", () => {
+    const limited = (count: number, limit: number, message: string) => ({
+      cause: "items_per_call" as const,
+      code: "policy_denied" as const,
+      reason: "items_per_call",
+      message,
+      count,
+      limit,
+    });
+    expect(
+      refusal(decideGoogleCall(allow({ items_per_call: 2 }), archive([M1, M2, M3]), facts())),
+      "POLICY_LIMIT_NAMES_COUNT modify",
+    ).toEqual(
+      limited(
+        3,
+        2,
+        "This modify covers 3 messages; the policy's google.limits.items_per_call allows at most 2 per call. Split it. Nothing was changed.",
+      ),
+    );
+    expect(
+      refusal(
+        decideGoogleCall(
+          allow({ items_per_call: 2 }),
+          { operation: "gmail.trash", input: { message_ids: [M1, M2, M3] } },
+          facts(),
+        ),
+      ),
+      "POLICY_LIMIT_NAMES_COUNT trash",
+    ).toEqual(
+      limited(
+        3,
+        2,
+        "This trash covers 3 messages; the policy's google.limits.items_per_call allows at most 2 per call. Split it. Nothing was changed.",
+      ),
+    );
+    // A thread target counts every message the pre-reads found in its threads.
+    const threads: GoogleDecisionCall = {
+      operation: "gmail.modify",
+      input: { thread_ids: [THREAD], remove_label_ids: ["INBOX"] },
+    };
+    expect(
+      refusal(decideGoogleCall(allow({ items_per_call: 3 }), threads, facts({ items: 4 }))),
+      "POLICY_LIMIT_NAMES_THREAD_MESSAGES",
+    ).toEqual(
+      limited(
+        4,
+        3,
+        "This modify covers 4 messages in its threads; the policy's google.limits.items_per_call allows at most 3 per call. Split it. Nothing was changed.",
+      ),
+    );
+    // Before the pre-reads a thread counts as its own id, the fewest messages it can cover; no split fits a limit of none.
+    const early = decideGoogleCallBeforePreReads(allow({ items_per_call: 0 }), threads, facts());
+    expect(early && refusal(early), "POLICY_LIMIT_FLOOR_BEFORE_PRE_READS").toEqual(
+      limited(
+        1,
+        0,
+        "This modify covers at least 1 message in its threads; the policy's google.limits.items_per_call allows none. Nothing was changed.",
+      ),
+    );
+  });
 });
 
 // ------------------------------------------------------------------ standing admission

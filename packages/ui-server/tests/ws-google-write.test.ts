@@ -1829,8 +1829,8 @@ describe("a hold met after a Gmail write card's answer (#6027)", () => {
           tool: "brain_google_gmail_modify",
           input: { message_ids: [HALL, SWINE], remove_label_ids: ["INBOX"] },
         });
-        // The backend reports the refused sibling's end. A Google tool is not proven read-only (`toolObservation`),
-        // so its end starts a journal observation, which holds every turn's host effects while it runs.
+        // The backend reports the refused sibling's end with no execution evidence, as Claude or a pi worker with extensions
+        // does, so it is unproven (`toolObservation`, #6042) and starts a journal observation, which holds every turn's host effects.
         bridge.emit({
           type: "tool_use_start",
           toolUseId: "toolu_sibling",

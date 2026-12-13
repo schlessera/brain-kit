@@ -350,6 +350,7 @@ const REFUSALS: Record<
     message: () =>
       "The host could not count the messages this call acts on, so nothing was changed.",
   },
+  // Step 7 says the messages it counted and the policy's limit (`gmailItemsPerCallError`, #6029).
   items_per_call: {
     code: "policy_denied",
     message: () =>
@@ -475,10 +476,40 @@ const READ_FIRST_ROUTING: Record<"card" | "admitted", Record<RoutingCause, strin
 const NO_RECIPIENT_ALLOWED =
   "No send is allowed: the policy's google.gmail.max_recipients is 0. The draft was not sent.";
 
+/**
+ * A modify or trash over a per-call limit (#6029): the policy's
+ * `limits.items_per_call` (`policy`) or the catalog's
+ * `GMAIL_LIMITS.idsPerCall`. It names the messages counted, a thread target
+ * counting every message in its threads, and the limit, in its message and as
+ * `count` and `limit`, so the model can split the call without guessing. A
+ * count taken before every thread was read (`floor`) is the fewest messages
+ * the call covers, and the message says "at least". A limit of none cannot be
+ * split under, so its message does not suggest it.
+ */
+export function gmailItemsPerCallError(
+  operation: "gmail.modify" | "gmail.trash",
+  count: number,
+  limit: number,
+  counted: { threads: boolean; floor: boolean; policy: boolean },
+): GoogleError {
+  const messages = `${counted.floor ? "at least " : ""}${count} message${count === 1 ? "" : "s"}${counted.threads ? " in its threads" : ""}`;
+  const allowed = counted.policy
+    ? `the policy's google.limits.items_per_call allows ${limit === 0 ? "none" : `at most ${limit} per call`}`
+    : `at most ${limit} per call`;
+  return {
+    code: "policy_denied",
+    reason: "items_per_call",
+    message: `This ${operation === "gmail.trash" ? "trash" : "modify"} covers ${messages}; ${allowed}.${limit === 0 ? "" : " Split it."} Nothing was changed.`,
+    count,
+    limit,
+  };
+}
+
 function refused(
   cause: GoogleRefusalCause,
   detail: GoogleDecisionDetail,
   message = REFUSALS[cause].message(detail),
+  measured: Pick<GoogleError, "count" | "limit"> = {},
 ): GoogleDecision {
   // A hidden target reads as a plain miss: no reason names why.
   const reason = cause === "hidden_label" ? null : cause;
@@ -487,7 +518,7 @@ function refused(
     outcome: "refused",
     step: STEP[cause],
     cause,
-    error: { code: REFUSALS[cause].code, reason, message },
+    error: { code: REFUSALS[cause].code, reason, message, ...measured },
   };
 }
 
@@ -795,7 +826,19 @@ function decide(
   const items = detail.items;
   if (ID_OPERATIONS.has(operation)) {
     if (items === null) return refused("item_count_unknown", detail);
-    if (items > policy.limits.items_per_call) return refused("items_per_call", detail);
+    if (items > policy.limits.items_per_call) {
+      const threads = (input as Pick<GmailModifyInput, "thread_ids">).thread_ids !== undefined;
+      const over = gmailItemsPerCallError(
+        operation as "gmail.modify" | "gmail.trash",
+        items,
+        policy.limits.items_per_call,
+        { threads, floor: threads && beforePreReads, policy: true },
+      );
+      return refused("items_per_call", detail, over.message, {
+        count: over.count,
+        limit: over.limit,
+      });
+    }
   }
   const used = facts.turn_reversible_items;
   const withinTurn =

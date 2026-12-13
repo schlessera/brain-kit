@@ -3,6 +3,7 @@ import { Button } from "../primitives/Button.js";
 import { Icon, type IconName } from "../primitives/Icon.js";
 import { TextButton } from "../primitives/TextButton.js";
 import { Toggle } from "../primitives/Toggle.js";
+import { UntrustedText } from "../evidence/UntrustedText.js";
 import { accent, color, font, token } from "../tokens.js";
 import { Mark, type PolicyMarkKind } from "./ChatPolicyOverview.js";
 
@@ -125,10 +126,19 @@ export interface PolicyOccurrence {
   time: string;
   /** One line under the time: "http · :80", "web fetch", "not confirmed". */
   meta?: string;
+  /**
+   * The step that brought it in, from the transcript: the tool's name, and its
+   * main argument as the call sent it ("Grep", "brain_* in knowledge/"). The
+   * argument may carry words the chat read from a stranger, so it is drawn as
+   * untrusted text, verbatim as code.
+   */
+  step?: { tool: string; argument?: string };
   /** How many times it repeated: drawn as "×18". */
   repeat?: number;
   /** Shows the step in the chat. */
   onShow?: () => void;
+  /** Accepts this input on its own, beside Show. */
+  accept?: { onPress: () => void; ariaLabel?: string; disabled?: boolean };
   /** Opened from a step mark. */
   highlighted?: boolean;
 }
@@ -254,6 +264,49 @@ function actionButton(a: PolicyDetailAction, describedBy: string | undefined, pr
 }
 
 /**
+ * A code span that holds `text` verbatim: its fence is longer than any
+ * backtick run in it. A line that opens with three or more backticks is a
+ * block fence, so such a span opens after a no-break space.
+ */
+function codeSpan(text: string): string {
+  const longest = Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length));
+  const fence = "`".repeat(longest + 1);
+  const pad = text.startsWith("`") || text.endsWith("`") ? " " : "";
+  return `${fence.length >= 3 ? "\u00a0" : ""}${fence}${pad}${text}${pad}${fence}`;
+}
+
+/** An occurrence's step: the tool, then its argument as untrusted text on one line. */
+function OccurrenceStep(p: { tool: string; argument?: string }) {
+  // One line, cut before it is fenced: a newline would start a new block, and
+  // a cut fence would let the rest read as markup.
+  const line = Array.from(p.argument?.replace(/\s+/g, " ").trim() ?? "");
+  const argument = line.length > 200 ? `${line.slice(0, 200).join("")}…` : line.join("");
+  return (
+    <div
+      data-occurrence-step=""
+      style={{
+        display: "flex",
+        flexWrap: "wrap",
+        alignItems: "baseline",
+        columnGap: 6,
+        minWidth: 0,
+        font: `400 11px/1.4 ${font.body}`,
+        color: color.inkDim,
+      }}
+    >
+      <span data-occurrence-tool="" style={{ font: mono(11), color: color.inkDim }}>
+        {p.tool}
+      </span>
+      {argument ? (
+        <span style={{ display: "block", minWidth: 0, flex: "1 1 10em" }}>
+          <UntrustedText text={codeSpan(argument)} source="this chat" frame="none" />
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
+/**
  * A host's detail: its source, label and what it is, facts only when given,
  * the occurrences seen, a reason when the actions need one, and up to two
  * actions whose labels, presence and disabled state the consumer sets.
@@ -343,7 +396,7 @@ export function PolicyHostDetail(p: PolicyHostDetailProps) {
               className="bk-policy-occurrence"
             >
               <Mark kind={OCCURRENCE_MARK[o.state]} />
-              <span style={{ display: "block", minWidth: 0 }}>
+              <div style={{ minWidth: 0 }}>
                 <span className="bk-sr-only">{OCCURRENCE_WORDS[o.state]}: </span>
                 <span
                   data-occurrence-time=""
@@ -369,7 +422,8 @@ export function PolicyHostDetail(p: PolicyHostDetailProps) {
                     {o.meta}
                   </span>
                 ) : null}
-              </span>
+                {o.step ? <OccurrenceStep {...o.step} /> : null}
+              </div>
               <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
                 {o.repeat !== undefined ? (
                   <span data-occurrence-repeat="" style={{ font: mono(11), color: color.inkMute }}>
@@ -384,6 +438,15 @@ export function PolicyHostDetail(p: PolicyHostDetailProps) {
                     iconEnd="next"
                     ariaLabel={`Show ${o.time} in chat`}
                     onClick={o.onShow}
+                  />
+                ) : null}
+                {o.accept ? (
+                  <TextButton
+                    label="Accept"
+                    data-occurrence-accept=""
+                    ariaLabel={o.accept.ariaLabel ?? `Accept ${o.time}`}
+                    disabled={o.accept.disabled}
+                    onClick={o.accept.onPress}
                   />
                 ) : null}
               </span>

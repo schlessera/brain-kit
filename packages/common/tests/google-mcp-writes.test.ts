@@ -1189,6 +1189,36 @@ test("a modify refuses system labels it cannot reverse, and a hidden or missing 
   expect(s.writes()).toHaveLength(0);
 });
 
+test("a modify whose threads pass 25 messages names the messages it counted and the limit, and reads no further thread (#6029)", async () => {
+  const s = setup();
+  // The hall's thread holds 26 messages: its own and 25 more. The loom's holds one.
+  for (let i = 0; i < 25; i++) {
+    const id = `19a0c3d2e4f5${(0x1000 + i).toString(16)}`;
+    s.mailbox.messages.set(id, { id, threadId: HALL, labelIds: ["INBOX"] });
+  }
+  const over = (covers: string, count: number) => ({
+    code: "policy_denied",
+    reason: "items_per_call",
+    message: `This modify covers ${covers} messages in its threads; at most 25 per call. Split it. Nothing was changed.`,
+    count,
+    limit: 25,
+  });
+  const archive = (threads: string[]) =>
+    prepareGmailModify(s.ctx, { thread_ids: threads, remove_label_ids: ["INBOX"] }).then(
+      () => null,
+      (error: { error?: unknown }) => error.error,
+    );
+  // Every thread read: the count is exact.
+  expect(await archive([LOOM, HALL]), "MODIFY_LIMIT_NAMES_COUNT").toEqual(over("27", 27));
+  // Refused at the first thread past the limit: the threads after it are not read, so the count is a floor.
+  const threadReads = () =>
+    s.fake.requests.filter((request) => request.params.name === "get_thread").length;
+  const before = threadReads();
+  expect(await archive([HALL, LOOM]), "MODIFY_LIMIT_FLOOR").toEqual(over("at least 26", 26));
+  expect(threadReads() - before, "MODIFY_LIMIT_STOPS_READS").toBe(1);
+  expect(s.writes()).toHaveLength(0);
+});
+
 // ------------------------------------------------------------------ drafts
 
 test("a reply's card shows the host-composed fields exactly and, apart, the original Google quotes; create_draft carries only the host-composed fields", async () => {

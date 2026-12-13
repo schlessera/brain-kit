@@ -3720,6 +3720,52 @@ test("host send under an empty send_to, and a modify whose own ids exceed items_
   );
 });
 
+test("host modify over a per-call limit names the messages it counted and the limit, in a result the renderers accept (#6029)", async () => {
+  /** Adds messages to the hall's thread, which holds one of its own. */
+  const grow = (f: ReturnType<typeof fixture>, more: number) => {
+    for (let i = 0; i < more; i++) {
+      const id = `19a0c3d2e4f5${(0x1000 + i).toString(16)}`;
+      f.mailbox.messages.set(id, { id, threadId: HALL, labelIds: ["INBOX"] });
+    }
+  };
+  const archiveHall: GoogleToolCall = {
+    tool: "brain_google_gmail_modify",
+    input: { thread_ids: [HALL], remove_label_ids: ["INBOX"] },
+  };
+  const refusedWith = (message: string, count: number, limit: number) => ({
+    ok: false as const,
+    tool: "brain_google_gmail_modify" as const,
+    error: { code: "policy_denied" as const, reason: "items_per_call", message, count, limit },
+  });
+  // The policy's limit, once the pre-reads resolved the thread to its three messages.
+  const policy = fixture("allow", { limits: { items_per_call: 2 } });
+  grow(policy, 2);
+  const limited = await policy.call(archiveHall);
+  expect(limited, "HOST_POLICY_LIMIT_NAMES_COUNT").toEqual(
+    refusedWith(
+      "This modify covers 3 messages in its threads; the policy's google.limits.items_per_call allows at most 2 per call. Split it. Nothing was changed.",
+      3,
+      2,
+    ),
+  );
+  expect(valid(limited), "HOST_POLICY_LIMIT_RESULT_VALID").toBe(true);
+  // The catalog's limit, met while the thread is read: 26 messages.
+  const catalog = fixture("allow");
+  grow(catalog, 25);
+  const over = await catalog.call(archiveHall);
+  expect(over, "HOST_CATALOG_LIMIT_NAMES_COUNT").toEqual(
+    refusedWith(
+      "This modify covers 26 messages in its threads; at most 25 per call. Split it. Nothing was changed.",
+      26,
+      25,
+    ),
+  );
+  expect(valid(over), "HOST_CATALOG_LIMIT_RESULT_VALID").toBe(true);
+  expect([policy.writes().length, catalog.writes().length], "HOST_LIMIT_NOTHING_WRITTEN").toEqual([
+    0, 0,
+  ]);
+});
+
 test("host modify whose input alone makes it irreversible is refused on that class before any Google request (#5519)", async () => {
   const f = fixture("allow", {
     policy: (p) => ({ ...p, modes: { ...p.modes, irreversible: "deny" } }),

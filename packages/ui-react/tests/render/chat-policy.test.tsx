@@ -212,6 +212,29 @@ beforeEach(() => {
           },
         });
       if (path.endsWith("/safety/reviews/host/prepare")) return hostReceipt("prepared");
+      // One source's inputs from one turn as one decision (#6023).
+      if (
+        path.endsWith("/safety/reviews/group/prepare") ||
+        path.endsWith("/group/req_turn/commit")
+      ) {
+        const stage = path.endsWith("/prepare") ? "prepared" : "verdict_committed";
+        return Response.json({
+          version: 1,
+          currentProjection: null,
+          receipt: {
+            version: 1,
+            requestId: "req_turn",
+            operationId: stage === "prepared" ? null : "op_turn",
+            session,
+            group: body.group,
+            occurrenceIds: body.occurrenceIds,
+            stage,
+            verdict: stage === "prepared" ? "unresolved" : "committed",
+            projection: null,
+            reason: null,
+          },
+        });
+      }
       if (path.endsWith("/safety/reviews/future/host/status"))
         return Response.json(
           typeof hostRuleStatus === "function" ? hostRuleStatus(body.host) : hostRuleStatus,
@@ -374,6 +397,9 @@ function evidence(
     originRules?: boolean;
     recipientRules?: boolean;
     hostReview?: boolean;
+    /** The offer's group kinds and its largest review (#6023). */
+    groupKinds?: readonly string[];
+    maxInputs?: number;
     hostRules?: boolean;
     domainRules?: boolean;
     hostFutureRules?: boolean;
@@ -406,7 +432,13 @@ function evidence(
         review: patch.review ?? true,
         originRules: patch.originRules ?? false,
         recipientRules: patch.recipientRules ?? false,
-        hostReview: patch.hostReview ? { version: 1, maxInputs: 100 } : null,
+        hostReview: patch.hostReview
+          ? {
+              version: 1,
+              maxInputs: patch.maxInputs ?? 100,
+              ...(patch.groupKinds ? { groupKinds: [...patch.groupKinds] } : {}),
+            }
+          : null,
         hostRules: patch.hostRules ?? false,
         domainRules: patch.domainRules ?? false,
         hostFutureRules: patch.hostFutureRules ?? false,
@@ -1446,7 +1478,7 @@ test("the reported case: 30 of 34 inputs never confirmed, one host 26 times — 
   expect(p.q("[data-policy-panel]"), "AND_CLOSES_THE_PANEL").toBeNull();
 });
 
-test("one host on any scheme and port is one row; an input without verified provenance is never merged into another row", () => {
+test("one host on any scheme and port is one row; an input without verified provenance is never merged into a host's row", () => {
   evidence({
     records: {
       a: fromHost("a", HARBOR, { observedAt: at + 3 }),
@@ -1472,14 +1504,15 @@ test("one host on any scheme and port is one row; an input without verified prov
   });
   const p = mount();
   p.open();
-  expect(p.labels(), "GROUPED_BY_HOST_ONLY").toEqual([HARBOR, "Web fetch", "Web fetch"]);
+  expect(p.labels(), "GROUPED_BY_HOST").toEqual([HARBOR, "Web fetch"]);
   expect(p.row(HARBOR)!.querySelector("[data-policy-row-meta]")!.textContent).toMatch(
     /^3 times · last /,
   );
+  // Inputs with no verified host group by source, detector and turn (#6025), never into a host.
   expect(
     p.rows().map((r) => r.querySelector("[data-policy-row-meta]")!.textContent!.split(" · ")[0]),
-    "AN_UNVERIFIED_INPUT_IS_ITS_OWN_ROW",
-  ).toEqual(["3 times", "1 input", "1 input"]);
+    "AN_UNVERIFIED_INPUT_IS_NEVER_A_HOSTS",
+  ).toEqual(["3 times", "2 inputs"]);
 });
 
 test("counts cover every input, whatever the filter and the page; one filter at a time", () => {
@@ -2879,4 +2912,477 @@ test("review: Undo on two hosts in a row announces Rule removed each time", asyn
     said.filter((text) => text === "Rule removed"),
     "EACH_REMOVAL_IS_A_CHANGE_THE_REGION_ANNOUNCES",
   ).toHaveLength(2);
+});
+
+// #6025: inputs that are not a host's, grouped by source, detector and turn.
+
+/** A Gmail read recorded in `turnId`, `i` seconds in. */
+const gmail = (id: string, turnId: string, i: number) =>
+  occurrence(id, {
+    source: "google_result",
+    detector: "explicit_untrusted_input",
+    turnId,
+    observedAt: at + i * 1000,
+  });
+/** A transcript of four turns: `voyage` is the fourth. */
+function transcript(calls: Record<string, unknown[]> = {}) {
+  const turns = ["landfall", "cyclops", "aeolus", "voyage"];
+  act(() =>
+    root.stores.chat.setState({
+      activeSessionId: "ithaca",
+      buffers: {
+        ithaca: {
+          messages: turns.map((turnId, i) => ({
+            id: `m${i}`,
+            turnId,
+            role: "assistant",
+            content: "",
+            isStreaming: false,
+            timestamp: at,
+            toolCalls: calls[turnId] ?? [],
+            parts: (calls[turnId] ?? []).map((_, toolIndex) => ({ kind: "tool", toolIndex })),
+          })) as never,
+          isStreaming: false,
+          askUser: null,
+          lastTouched: at,
+        },
+      },
+    }),
+  );
+}
+
+test("23 Gmail inputs in one turn draw one row with count 23; the same inputs over two turns draw two rows", () => {
+  transcript();
+  const records: Record<string, SafetyRecord> = {};
+  for (let i = 0; i < 23; i++) records[`g_${i}`] = gmail(`g_${i}`, "voyage", i * 3);
+  evidence({ records, projection: { unresolvedCount: 23 } });
+  const p = mount();
+  p.open();
+  const meta = (r: HTMLElement) => r.querySelector("[data-policy-row-meta]")!.textContent;
+  expect(p.labels(), "ONE_ROW_FOR_THE_TURN").toEqual(["Gmail content"]);
+  const [count, turn, times, ...rest] = meta(p.rows()[0]!)!.split(" · ");
+  expect([count, turn, rest], "COUNT_AND_TURN").toEqual(["23 inputs", "turn 4", []]);
+  expect(
+    times!.includes("–") && times!.endsWith(timeOfDay(at + 66_000)),
+    `THE_TIMES_IT_SPANS: ${times}`,
+  ).toBe(true);
+  expect(p.q("[data-policy-total]")!.textContent, "COUNTS_COVER_EVERY_INPUT").toBe("23total");
+  p.press(p.q('[data-filter="review"]'));
+  expect(p.q("[data-policy-note]")!.textContent, "A_FILTER_COUNTS_THE_GROUP").toContain(
+    "Showing to review only · 1 row",
+  );
+  cleanup();
+  root.dispose();
+
+  // The same 23 inputs, split over two turns.
+  root = createBrainUiRoot({ storage: null, request: async () => Response.json({}) });
+  root.authLock.state.setState({ phase: "active" } as never);
+  transcript();
+  const split: Record<string, SafetyRecord> = {};
+  for (let i = 0; i < 23; i++)
+    split[`g_${i}`] = gmail(`g_${i}`, i < 10 ? "aeolus" : "voyage", i * 3);
+  evidence({ records: split, projection: { unresolvedCount: 23 } });
+  const q = mount();
+  q.open();
+  expect(q.labels(), "ONE_ROW_PER_TURN").toEqual(["Gmail content", "Gmail content"]);
+  expect(
+    q.rows().map((r) => meta(r)!.split(" · ").slice(0, 2)),
+    "EACH_ROW_ITS_TURN",
+  ).toEqual([
+    ["13 inputs", "turn 4"],
+    ["10 inputs", "turn 3"],
+  ]);
+});
+
+test("one source in one turn by two detectors draws two rows", () => {
+  evidence({
+    records: {
+      a: occurrence("a", { source: "workspace_read", detector: "tool_file_input" }),
+      b: occurrence("b", { source: "workspace_read", detector: "tool_search_output" }),
+      c: occurrence("c", { source: "workspace_read", detector: "tool_file_input" }),
+    },
+    projection: { unresolvedCount: 3 },
+  });
+  const p = mount();
+  p.open();
+  expect(p.labels().sort(), "ONE_ROW_PER_DETECTOR").toEqual([
+    "Search result · files in a workspace",
+    "Workspace read",
+  ]);
+});
+
+/** Every source a search result can carry, in words. */
+const SEARCH_WORDS: Record<string, string> = {
+  web_fetch: "a fetched web page",
+  web_search: "web search results",
+  staged_share: "a shared file",
+  chat_attachment: "a chat attachment",
+  workspace_read: "files in a workspace",
+  mcp_document: "an external tool's document",
+  user_marked: "a path marked untrusted",
+  fetching_command: "a fetching command's output",
+  unclassified_command: "an unclassified command's output",
+  compute_output: "compute output",
+  apify_result: "an Apify result",
+  github_result: "a GitHub result",
+  google_result: "Gmail content",
+  egress_connection: "a network connection",
+  legacy_unknown: "not proven inside the brain",
+};
+
+test("every search-output row and drill-in item names its source in words, never only Local search result", () => {
+  const records: Record<string, SafetyRecord> = {};
+  for (const [i, source] of Object.keys(SEARCH_WORDS).entries())
+    for (const n of [0, 1])
+      records[`s_${source}_${n}`] = occurrence(`s_${source}_${n}`, {
+        source: source as never,
+        detector: "tool_search_output",
+        observedAt: at - i * 1000 - n,
+      });
+  evidence({ records, projection: { unresolvedCount: Object.keys(records).length } });
+  const p = mount();
+  p.open();
+  expect(p.labels().sort(), "EACH_ROW_NAMES_ITS_SOURCE").toEqual(
+    Object.values(SEARCH_WORDS)
+      .map((words) => `Search result · ${words}`)
+      .sort(),
+  );
+  for (const [source, words] of Object.entries(SEARCH_WORDS)) {
+    p.openRow(`Search result · ${words}`);
+    const items = p.qa("[data-occurrence-meta]").map((m) => m.textContent!.split(" · ")[0]);
+    expect(items, `EACH_ITEM_NAMES_ITS_SOURCE: ${source}`).toEqual([words, words]);
+    p.back();
+  }
+  expect(p.view.container.textContent, "NEVER_ONLY_LOCAL_SEARCH_RESULT").not.toContain(
+    "Local search result",
+  );
+});
+
+/** Two searches in one turn: their calls, and an input under each. */
+function searches() {
+  const grep = (id: string, pattern: string, path: string) => ({
+    id,
+    name: "Grep",
+    inputJson: "{}",
+    input: { pattern, path },
+    output: "knowledge/ithaca.md",
+    status: "complete" as const,
+  });
+  transcript({
+    voyage: [
+      grep("tool_g1", "suitors*", "knowledge/"),
+      grep("tool_g2", "`raft` \u202Eevil", "journal/"),
+    ],
+  });
+  evidence({
+    records: {
+      s1: occurrence("s1", {
+        source: "workspace_read",
+        detector: "tool_search_output",
+        entry: { kind: "tool", toolUseId: "tool_g1" },
+        observedAt: at,
+      }),
+      s2: occurrence("s2", {
+        source: "workspace_read",
+        detector: "tool_search_output",
+        entry: { kind: "tool", toolUseId: "tool_g2" },
+        observedAt: at + 1000,
+      }),
+    },
+    projection: { unresolvedCount: 2 },
+  });
+}
+const WORKSPACE_SEARCH = "Search result · files in a workspace";
+
+test("the drill-in shows each input with its step label, as untrusted text, and Show in chat, and accepts one input on its own", async () => {
+  searches();
+  shownInChat.length = 0;
+  const p = mount();
+  p.open();
+  p.openRow(WORKSPACE_SEARCH);
+  const items = p.qa("[data-occurrence]");
+  expect(items, "EVERY_INPUT_OF_THE_GROUP").toHaveLength(2);
+  const step = (item: HTMLElement) => item.querySelector("[data-occurrence-step]");
+  expect(
+    items.map((i) => step(i)?.querySelector("[data-occurrence-tool]")?.textContent),
+    "THE_STEP_NAMES_ITS_TOOL",
+  ).toEqual(["Grep", "Grep"]);
+  // The call's argument is drawn by the kit's untrusted-text component, verbatim.
+  const argument = (item: HTMLElement) =>
+    step(item)?.querySelector("[data-untrusted-text] code")?.textContent;
+  expect(items.map(argument), "THE_ARGUMENT_IS_UNTRUSTED_TEXT").toEqual([
+    "`raft` \u202Eevil journal/",
+    "suitors* knowledge/",
+  ]);
+  expect(
+    items.map((i) => i.querySelector("bdi") !== null),
+    "ISOLATED_FROM_THE_CHROME",
+  ).toEqual([true, true]);
+  // Show in chat, on each.
+  p.press(items[1]!.querySelector('button[aria-label^="Show"]'));
+  expect(shownInChat, "SHOW_IN_CHAT").toEqual(["s1"]);
+  p.open();
+  p.openRow(WORKSPACE_SEARCH);
+  // No Accept for the whole group without the host's group offer.
+  expect(
+    p.actions().map((b) => b.textContent),
+    "NO_ACCEPT_N_WITHOUT_THE_OFFER",
+  ).toEqual(["Trusted sources"]);
+  const accepts = () => p.qa("[data-occurrence-accept]");
+  expect(accepts(), "EACH_INPUT_ITS_OWN_ACCEPT").toHaveLength(2);
+  p.press(accepts()[1]!);
+  await flush();
+  await flush();
+  expect(
+    requests.filter((r) => r.path.endsWith("/safety/reviews/prepare")).map((r) => r.body),
+    "ONE_INPUT_ON_ITS_OWN",
+  ).toEqual([
+    {
+      version: 1,
+      session,
+      occurrenceId: "s1",
+      expectedEvidenceRevision: "7",
+      verdict: "safe",
+    },
+  ]);
+  expect(
+    requests.some((r) => r.path.includes("/safety/reviews/host")),
+    "NEVER_A_HOST_CALL",
+  ).toBe(false);
+  expect(p.detail(), "THE_DETAIL_STAYS_OPEN_FOR_THE_OTHER").not.toBeNull();
+  // Committed before the read carries it: accepted, with no second Accept, and
+  // focus on the other input's Accept.
+  expect(p.occurrences(), "ACCEPTED_ONCE_COMMITTED").toEqual(["review", "accepted"]);
+  expect(accepts(), "NO_SECOND_ACCEPT").toHaveLength(1);
+  expect(document.activeElement, "FOCUS_MOVES_TO_THE_NEXT_ACCEPT").toBe(accepts()[0]!);
+});
+
+test("a group with an input still arriving says why that input has no Accept, and the delivered one keeps its own", () => {
+  transcript();
+  evidence({
+    records: {
+      g_open: { ...gmail("g_open", "voyage", 2), exposure: "open" } as SafetyRecord,
+      g_done: gmail("g_done", "voyage", 1),
+    },
+    projection: { unresolvedCount: 2 },
+  });
+  const p = mount();
+  p.open();
+  p.openRow("Gmail content");
+  expect(p.occurrences(), "ONE_ARRIVING_ONE_TO_REVIEW").toEqual(["arriving", "review"]);
+  expect(p.detail()!.textContent, "THE_ARRIVING_INPUT_SAYS_WHY").toContain(
+    "Still arriving. You can accept it when delivery finishes.",
+  );
+  expect(
+    p.qa('[data-occurrence="arriving"] [data-occurrence-accept]'),
+    "NO_ACCEPT_WHILE_ARRIVING",
+  ).toHaveLength(0);
+  expect(
+    p.qa('[data-occurrence="review"] [data-occurrence-accept]'),
+    "THE_DELIVERED_INPUT_KEEPS_ITS_ACCEPT",
+  ).toHaveLength(1);
+});
+
+test("Accept N for a turn's inputs of one source only where the host's offer lists the group kind and takes that many", () => {
+  transcript();
+  const records: Record<string, SafetyRecord> = {};
+  for (let i = 0; i < 3; i++) records[`g_${i}`] = gmail(`g_${i}`, "voyage", i);
+  for (const [offer, why] of [
+    [{}, "NO_ACCEPT_N_WITHOUT_A_HOST_OFFER"],
+    [{ hostReview: true }, "NO_ACCEPT_N_FOR_A_HOST_ONLY_OFFER"],
+    [{ hostReview: true, groupKinds: ["later_kind"] }, "NO_ACCEPT_N_FOR_AN_UNKNOWN_KIND"],
+    [{ hostReview: true, groupKinds: ["source_turn"], maxInputs: 2 }, "NO_ACCEPT_N_PAST_THE_OFFER"],
+  ] as const) {
+    evidence({ records, projection: { unresolvedCount: 3 }, ...offer });
+    const p = mount();
+    p.open();
+    p.openRow("Gmail content");
+    expect(
+      p.actions().map((b) => b.textContent),
+      why,
+    ).toEqual(["Trusted sources"]);
+    expect(p.qa("[data-occurrence-accept]"), `${why}_EACH_INPUT_KEEPS_ITS_ACCEPT`).toHaveLength(3);
+    cleanup();
+  }
+  expect(
+    requests.some((r) => r.path.includes("/safety/reviews/group")),
+    "NEVER_A_GROUP_CALL",
+  ).toBe(false);
+});
+
+test("with the offer, Accept N sends the turn's inputs as one source_turn decision and the live region says so once", async () => {
+  transcript();
+  const records: Record<string, SafetyRecord> = {};
+  for (let i = 0; i < 3; i++) records[`g_${i}`] = gmail(`g_${i}`, "voyage", i);
+  evidence({
+    records,
+    projection: { unresolvedCount: 3 },
+    hostReview: true,
+    groupKinds: ["source_turn"],
+  });
+  const p = mount();
+  p.open();
+  const live = () => p.q("[data-chat-policy-live]")!.textContent;
+  const said: string[] = [];
+  const observer = new MutationObserver(() => {
+    if (said.at(-1) !== live()) said.push(live()!);
+  });
+  observer.observe(p.q("[data-chat-policy-live]")!, {
+    childList: true,
+    characterData: true,
+    subtree: true,
+  });
+  p.openRow("Gmail content");
+  const accept = p.action("Accept 3");
+  expect(accept, "ACCEPT_N_WITH_THE_OFFER").not.toBeNull();
+  expect(accept!.getAttribute("aria-label")).toBe("Accept 3 Gmail content inputs from turn 4");
+  expect(p.qa("[data-occurrence-accept]"), "EACH_INPUT_KEEPS_ITS_ACCEPT").toHaveLength(3);
+  p.press(accept);
+  await flush();
+  await flush();
+  observer.disconnect();
+  const sent = requests.filter((r) => r.path.includes("/safety/reviews/"));
+  expect(
+    sent.map((r) => r.path),
+    "ONE_DECISION_PREPARED_AND_COMMITTED",
+  ).toEqual([
+    "/api/sessions/ithaca/safety/reviews/group/prepare",
+    "/api/sessions/ithaca/safety/reviews/group/req_turn/commit",
+  ]);
+  const body = sent[0]!.body as Record<string, unknown> & { occurrenceIds: string[] };
+  expect(body, "THE_INPUTS_SHOWN_AS_ONE_SOURCE_TURN_GROUP").toEqual({
+    version: 1,
+    session,
+    group: "source_turn",
+    occurrenceIds: body.occurrenceIds,
+    expectedEvidenceRevision: "7",
+    verdict: "safe",
+  });
+  expect([...body.occurrenceIds].sort(), "EXACTLY_THE_INPUTS_SHOWN").toEqual(["g_0", "g_1", "g_2"]);
+  expect(sent[1]!.body, "THE_COMMIT_SENDS_THE_SAME_BODY").toEqual(body);
+  expect(said, "ANNOUNCES_THE_ACCEPT_ONCE").toEqual([
+    "Accepted 3 Gmail content inputs from turn 4",
+  ]);
+});
+
+test("after Accept N, an input that arrives later in the turn is accepted on its own, and no other Accept is offered while it is in flight", async () => {
+  transcript();
+  const first: Record<string, SafetyRecord> = {};
+  for (let i = 0; i < 3; i++) first[`g_${i}`] = gmail(`g_${i}`, "voyage", i);
+  evidence({
+    records: first,
+    projection: { unresolvedCount: 3 },
+    hostReview: true,
+    groupKinds: ["source_turn"],
+  });
+  const p = mount();
+  p.open();
+  p.openRow("Gmail content");
+  p.press(p.action("Accept 3"));
+  await flush();
+  await flush();
+  // The read carries the decision, and two more inputs arrive in the turn.
+  const later: Record<string, SafetyRecord> = { ...first };
+  for (let i = 0; i < 3; i++) later[`verdict_g_${i}`] = verdict(`g_${i}`, "req_turn");
+  later.g_3 = gmail("g_3", "voyage", 3);
+  later.g_4 = gmail("g_4", "voyage", 4);
+  act(() => root.stores.safety.setState({ records: later, revision: "8" }));
+  if (!p.q("[data-policy-panel]")) p.open();
+  if (p.detail()) p.back();
+  p.openRow("Gmail content");
+  let release!: () => void;
+  holdPrepare = new Promise((resolve) => {
+    release = resolve;
+  });
+  const accepts = () => p.qa("[data-occurrence-accept]");
+  expect(accepts(), "EACH_NEW_INPUT_ITS_OWN_ACCEPT").toHaveLength(2);
+  p.press(accepts()[0]!);
+  await flush();
+  expect(p.occurrences(), "ONE_IN_FLIGHT").toContain("accepting");
+  expect(accepts(), "NO_OTHER_ACCEPT_WHILE_ONE_IS_IN_FLIGHT").toHaveLength(0);
+  release();
+  await flush();
+  await flush();
+  expect(
+    requests.filter((r) => r.path.endsWith("/safety/reviews/prepare")),
+    "ONE_INPUT_REQUESTED",
+  ).toHaveLength(1);
+});
+
+test("a group of one input names its step, as the transcript labels it", () => {
+  transcript({
+    voyage: [
+      {
+        id: "tool_g1",
+        name: "Grep",
+        inputJson: "{}",
+        input: { pattern: "suitors*", path: "knowledge/" },
+        output: "knowledge/ithaca.md",
+        status: "complete",
+      },
+    ],
+  });
+  evidence({
+    records: {
+      s1: occurrence("s1", {
+        source: "workspace_read",
+        detector: "tool_search_output",
+        entry: { kind: "tool", toolUseId: "tool_g1" },
+      }),
+    },
+    projection: { unresolvedCount: 1 },
+  });
+  const p = mount();
+  p.open();
+  p.openRow("Search result · files in a workspace");
+  const step = p.q("[data-occurrence-step]");
+  expect(
+    step?.querySelector("[data-occurrence-tool]")?.textContent,
+    "THE_STEP_NAMES_ITS_TOOL",
+  ).toBe("Grep");
+  expect(
+    step?.querySelector("[data-untrusted-text] code")?.textContent,
+    "THE_STEP_NAMES_ITS_ARGUMENT",
+  ).toBe("suitors* knowledge/");
+});
+
+test("focus waits for the read an input's accept asks for, then moves to the next input's Accept", async () => {
+  searches();
+  // As the safety client does: a refresh starts a read, which is loading until it completes.
+  const off = root.stores.safety.subscribe((s, old) => {
+    if (s.refreshTick !== old.refreshTick) root.stores.safety.setState({ status: "loading" });
+  });
+  try {
+    const p = mount();
+    p.open();
+    p.openRow(WORKSPACE_SEARCH);
+    const accepts = () => p.qa("[data-occurrence-accept]");
+    p.press(accepts()[1]!);
+    await flush();
+    await flush();
+    expect(root.stores.safety.getState().status, "THE_ACCEPT_ASKED_FOR_A_READ").toBe("loading");
+    act(() => root.stores.safety.setState({ status: "ready" }));
+    expect(accepts(), "THE_OTHER_INPUT_KEEPS_ITS_ACCEPT").toHaveLength(1);
+    expect(document.activeElement, "FOCUS_MOVES_TO_THE_NEXT_ACCEPT_AFTER_THE_READ").toBe(
+      accepts()[0]!,
+    );
+  } finally {
+    off();
+  }
+});
+
+test("the band's Review opens the largest group to review, not the first row", () => {
+  transcript();
+  const records: Record<string, SafetyRecord> = {
+    // The most recent row, with one input to review.
+    lone: occurrence("lone", { source: "web_fetch", observedAt: at + 60_000 }),
+  };
+  for (let i = 0; i < 3; i++) records[`g_${i}`] = gmail(`g_${i}`, "voyage", i);
+  evidence({ records, projection: { unresolvedCount: 4 } });
+  const p = mount();
+  p.open();
+  expect(p.labels(), "THE_FIRST_ROW_IS_NOT_THE_LARGEST").toEqual(["Web fetch", "Gmail content"]);
+  p.press(p.q("[data-policy-action]"));
+  expect(p.q("[data-policy-detail-label]")!.textContent, "THE_LARGEST_GROUP").toBe("Gmail content");
+  expect(p.occurrences()).toEqual(["review", "review", "review"]);
 });

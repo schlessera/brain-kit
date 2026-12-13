@@ -1936,7 +1936,9 @@ success, which adds `operation`, `effect`, `admission` and an optional
 modify that stopped at a failed call adds `partial` to its tool error, and a
 draft save whose outcome is unknown after Google answered with the draft's id,
 or one Google confirmed whose undo record could not be kept (#5577), adds
-`draft_id` ([#4213](#reversible-gmail-writes-4213)).
+`draft_id` ([#4213](#reversible-gmail-writes-4213)). A modify or trash over a
+per-call limit adds `count` and `limit` to its error
+([#6029](#reversible-gmail-writes-4213)).
 `code` is one of the catalog's `GOOGLE_ERROR_CODES`: `invalid_input`,
 `unavailable`, `policy_denied`, `approval_declined`, `approval_denied`, `not_found`, `forbidden`,
 `rate_limited`, `upstream_error`, `already_sent`, `draft_not_displayable`, `draft_locked`,
@@ -3164,6 +3166,26 @@ inverse recorded before the fence stays as it was, for the purge.
   fails, the modify stops before its next call with
   `unavailable/state_unavailable` and the same `partial`. Once a message has
   changed, a refusal says no further changes were made (#5563).
+- **The per-call limit, stated and named (#6029).** A modify or a trash
+  covers at most 25 messages (`GMAIL_LIMITS.idsPerCall`), a thread counting
+  every message in it, and at most the policy's `limits.items_per_call`. Both
+  tools' descriptions say so before any call, built from the catalog's
+  constant: `At most 25 messages per call; a thread counts as all its
+  messages (message_count in search results).` More than 25 `message_ids`
+  or `thread_ids` are refused earlier by the input schema, as
+  `invalid_input/schema`. Past that, either limit refuses
+  `policy_denied/items_per_call`, and the error adds `count`, the messages
+  counted, and `limit`, the limit met, both whole numbers
+  (`gmailItemsPerCallError`, `packages/common/src/google/decision.ts`). The
+  catalog's limit says `This modify covers 26 messages in its threads; at
+  most 25 per call. Split it. Nothing was changed.`; the policy's says `This
+  trash covers 3 messages; the policy's google.limits.items_per_call allows at
+  most 2 per call. Split it. Nothing was changed.`, or `allows none.` with no
+  split under a limit of 0. A thread target is counted as it is read: the
+  catalog's limit refuses at the first thread that passes it, before the rest
+  are read, and before the pre-reads the policy's counts each thread as one
+  message. Such a count is the fewest messages the call covers, which the
+  message gives as `at least 26 messages`.
 - **Inverse lifetime and settlement (#5577).** No write is stored as
   resolved while its outcome is not. Host start, before writes are ready and
   before it prunes, settles as `unknown` every write a stopped host left: a
@@ -3453,7 +3475,8 @@ exists; inputs and results follow Google's public reference.
   as a draft alone in its thread moving to another thread of its own, sends
   exactly what was shown.
 - **Trash** takes the message ids (a thread resolved to its messages, at most
-  25 and at most `limits.items_per_call`), pre-reads each like a modify, with
+  25 and at most `limits.items_per_call`, refused over either as a modify is,
+  [#6029](#reversible-gmail-writes-4213)), pre-reads each like a modify, with
   the same hidden-label and hidden-thread refusals, and makes one
   `trash_message` call per message. A target that is a draft's message, by
   id or in a thread, refuses `policy_denied/draft_message` before any call,

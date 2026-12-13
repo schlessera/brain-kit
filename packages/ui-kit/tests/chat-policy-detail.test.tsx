@@ -88,6 +88,85 @@ describe("host detail", () => {
     expect(actions[0]!.getAttribute("aria-describedby")).toBe(reason.getAttribute("id"));
   });
 
+  test("an occurrence's step draws its tool, and its argument verbatim as untrusted code on one line (#6025)", () => {
+    const host = mount(
+      <PolicyHostDetail
+        {...DETAIL}
+        occurrences={[
+          {
+            id: "a",
+            state: "review",
+            time: "Today 08:27",
+            step: { tool: "Grep", argument: "``raft`` *suitors*\n[map](https://ogygia.example)" },
+          },
+          { id: "b", state: "review", time: "Today 08:28", step: { tool: "Gmail" } },
+          { id: "c", state: "review", time: "Today 08:29" },
+        ]}
+      />,
+    );
+    const [a, b, c] = [...host.querySelectorAll("[data-occurrence]")];
+    expect(a!.querySelector("[data-occurrence-tool]")?.textContent).toBe("Grep");
+    const untrusted = a!.querySelector("[data-occurrence-step] [data-untrusted-text]")!;
+    // One code span, whatever backticks, emphasis, links or newlines it holds.
+    expect([...untrusted.querySelectorAll("code")].map((code) => code.textContent)).toEqual([
+      "``raft`` *suitors* [map](https://ogygia.example)",
+    ]);
+    expect(untrusted.querySelector("em, a, button"), "nothing is markup").toBeNull();
+    expect(b!.querySelector("[data-occurrence-tool]")?.textContent).toBe("Gmail");
+    expect(b!.querySelector("[data-untrusted-text]"), "no argument, no field").toBeNull();
+    expect(c!.querySelector("[data-occurrence-step]"), "no step, no line").toBeNull();
+  });
+
+  test("a long argument is cut before it is fenced, so the rest never reads as markup", () => {
+    const host = mount(
+      <PolicyHostDetail
+        {...DETAIL}
+        occurrences={[
+          {
+            id: "a",
+            state: "review",
+            time: "Today 08:27",
+            step: { tool: "Grep", argument: `${"a".repeat(199)}\`*b*\`` },
+          },
+        ]}
+      />,
+    );
+    const code = [...host.querySelectorAll("[data-untrusted-text] code")];
+    expect(code.map((c) => c.textContent)).toEqual([`${"a".repeat(199)}\`…`]);
+  });
+
+  test("an occurrence's Accept is drawn only when given, named, and disabled when asked", () => {
+    const bare = mount(<PolicyHostDetail {...DETAIL} />);
+    expect(bare.querySelector("[data-occurrence-accept]")).toBeNull();
+    const host = mount(
+      <PolicyHostDetail
+        {...DETAIL}
+        occurrences={[
+          {
+            id: "a",
+            state: "review",
+            time: "Today 08:27",
+            onShow: noop,
+            accept: { onPress: noop, ariaLabel: "Accept the input from Today 08:27" },
+          },
+          {
+            id: "b",
+            state: "review",
+            time: "Today 08:28",
+            accept: { onPress: noop, disabled: true },
+          },
+        ]}
+      />,
+    );
+    const [a, b] = [...host.querySelectorAll("[data-occurrence-accept]")];
+    expect(a?.textContent).toBe("Accept");
+    expect(a?.getAttribute("aria-label")).toBe("Accept the input from Today 08:27");
+    expect(b?.getAttribute("aria-label"), "named by its time by default").toBe(
+      "Accept Today 08:28",
+    );
+    expect(b?.hasAttribute("disabled")).toBe(true);
+  });
+
   test("the strip names Back's destination and carries the state in words", () => {
     const host = mount(
       <PolicyInnerView backLabel="Inputs" onBack={noop} status="4 to review">
