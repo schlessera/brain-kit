@@ -9,7 +9,8 @@
  *
  * AST-based: each `setInterval(...)` call, bare or through an object such as
  * an injected `timers.setInterval(...)`, must have its handle's `.unref` call
- * in the same enclosing function. A call whose handle has no name (a timer
+ * in the next statement of the same block, optionally guarded by a check
+ * for timer support. A call whose handle has no name (a timer
  * factory that returns it) is exempt only with the reason its caller unrefs.
  */
 import { describe, expect, test } from "bun:test";
@@ -28,25 +29,38 @@ const isIntervalCall = (node: ts.CallExpression) =>
     ? node.expression.text === "setInterval"
     : ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === "setInterval";
 
-/** The function (or file) whose body must unref a handle created inside it. */
-function enclosingScope(node: ts.Node): ts.Node {
-  for (let at = node.parent; at; at = at.parent) if (ts.isFunctionLike(at)) return at;
-  return node.getSourceFile();
+/** Pair one creation with its own release. A later assignment or another
+ * branch can reuse the same handle spelling, even for a property. */
+function releasesNext(creation: ts.Node, handle: string, source: ts.SourceFile): boolean {
+  const owner = creation.parent;
+  const statement =
+    ts.isVariableDeclarationList(owner) && owner.declarations.length === 1 ? owner.parent : owner;
+  if (!ts.isVariableStatement(statement) && !ts.isExpressionStatement(statement)) return false;
+  const block = statement.parent;
+  if (!ts.isBlock(block) && !ts.isSourceFile(block)) return false;
+  const next = block.statements[block.statements.indexOf(statement) + 1];
+  if (!next) return false;
+  let release: ts.Statement = next;
+  if (ts.isIfStatement(next)) {
+    // Numeric timer handles have no unref method.
+    const guard = next.expression.getText(source);
+    if (guard !== `typeof ${handle} === "object" && "unref" in ${handle}`) return false;
+    release = next.thenStatement;
+  }
+  if (!ts.isExpressionStatement(release) || !ts.isCallExpression(release.expression)) return false;
+  const method = release.expression.expression;
+  return (
+    ts.isPropertyAccessExpression(method) &&
+    method.name.text === "unref" &&
+    method.expression.getText(source) === handle
+  );
 }
 
 function intervalHandles(file: string, text: string) {
   // Keep spaced, generic and escaped spellings on the AST path.
   if (!text.includes("setInterval") && !text.includes("\\u")) return [];
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.ESNext, true);
-  // Bind this file alone. Sibling blocks can each own a different `timer`.
-  const options = { noResolve: true, noLib: true, types: [] };
-  const host = ts.createCompilerHost(options);
-  host.getSourceFile = (name) => (name === file ? source : undefined);
-  const checker = ts.createProgram([file], options, host).getTypeChecker();
-  const identity = (node: ts.Node) =>
-    ts.isIdentifier(node) ? (checker.getSymbolAtLocation(node) ?? node.text) : node.getText(source);
-  const found: { line: number; handle: ts.Node | null; scope: ts.Node }[] = [];
-  const releases = new Map<ts.Node, Set<ts.Symbol | string>>();
+  const found: { line: number; handle: string | null; released: boolean; factory: boolean }[] = [];
   const visit = (node: ts.Node) => {
     if (ts.isCallExpression(node) && isIntervalCall(node)) {
       let outer: ts.Node = node;
@@ -55,36 +69,27 @@ function intervalHandles(file: string, text: string) {
       const parent = outer.parent;
       const handle =
         ts.isVariableDeclaration(parent) && parent.initializer === outer
-          ? parent.name
+          ? parent.name.getText(source)
           : ts.isBinaryExpression(parent) &&
               parent.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
               parent.right === outer
-            ? parent.left
+            ? parent.left.getText(source)
             : null;
       found.push({
         line: source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1,
         handle,
-        scope: enclosingScope(node),
+        released: handle !== null && releasesNext(parent, handle, source),
+        factory:
+          ts.isArrowFunction(parent) &&
+          parent.body === outer &&
+          ts.isPropertyAssignment(parent.parent) &&
+          parent.parent.name.getText(source) === "setInterval",
       });
-    }
-    if (
-      ts.isCallExpression(node) &&
-      ts.isPropertyAccessExpression(node.expression) &&
-      node.expression.name.text === "unref"
-    ) {
-      const scope = enclosingScope(node);
-      const handles = releases.get(scope) ?? new Set<ts.Symbol | string>();
-      handles.add(identity(node.expression.expression));
-      releases.set(scope, handles);
     }
     ts.forEachChild(node, visit);
   };
   visit(source);
-  return found.map(({ line, handle, scope }) => ({
-    line,
-    handle: handle?.getText(source) ?? null,
-    released: handle !== null && releases.get(scope)?.has(identity(handle)),
-  }));
+  return found;
 }
 
 /** `file:line` of each interval that is not unref'd. */
@@ -94,7 +99,7 @@ function referencedIntervals(
   exempt: boolean,
 ): string[] {
   return handles
-    .filter(({ handle, released }) => (handle === null ? !exempt : !released))
+    .filter(({ released, factory }) => !released && !(exempt && factory))
     .map(({ line, handle }) => `${file}:${line} (${handle ?? "unnamed handle"})`);
 }
 
@@ -106,7 +111,7 @@ describe("background intervals", () => {
       poll = setInterval(() => {}, 100) as ReturnType<typeof setInterval>;
       const released = setInterval(() => {}, 100);
       released.unref?.();
-      const factory = () => setInterval(() => {}, 100);
+      const timers = { setInterval: () => setInterval(() => {}, 100) };
       function watch() { const timer = setInterval(() => {}, 100); timer.unref?.(); }
       function poll() { const timer = setInterval(() => {}, 100); }
       const injected = timers.setInterval(() => {}, 100);
@@ -117,6 +122,12 @@ describe("background intervals", () => {
       function other() { spaced.unref(); }
       if (ready) { const timer = setInterval(tick, 100); timer.unref(); }
       else { const timer = setInterval(tick, 100); /* timer.unref(); */ }
+      poll = setInterval(tick, 100); poll.unref();
+      poll = setInterval(tick, 100); // poll.unref();
+      if (ready) { const state = {}; state.timer = setInterval(tick, 100); state.timer.unref(); }
+      else { const state = {}; state.timer = setInterval(tick, 100); /* state.timer.unref(); */ }
+      poll = setInterval(tick, 100), poll = setInterval(tick, 100); poll.unref();
+      setInterval(tick, 100);
     `;
     const handles = intervalHandles("f.ts", fixture);
     expect(referencedIntervals("f.ts", handles, false)).toEqual([
@@ -127,6 +138,11 @@ describe("background intervals", () => {
       "f.ts:10 (injected)",
       "f.ts:13 (spaced)",
       "f.ts:17 (timer)",
+      "f.ts:19 (poll)",
+      "f.ts:21 (state.timer)",
+      "f.ts:22 (poll)",
+      "f.ts:22 (poll)",
+      "f.ts:23 (unnamed handle)",
     ]);
     expect(referencedIntervals("f.ts", handles, true)).toEqual([
       "f.ts:2 (kept)",
@@ -135,6 +151,11 @@ describe("background intervals", () => {
       "f.ts:10 (injected)",
       "f.ts:13 (spaced)",
       "f.ts:17 (timer)",
+      "f.ts:19 (poll)",
+      "f.ts:21 (state.timer)",
+      "f.ts:22 (poll)",
+      "f.ts:22 (poll)",
+      "f.ts:23 (unnamed handle)",
     ]);
   });
 
