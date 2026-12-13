@@ -1,4 +1,4 @@
-import { afterEach, expect, spyOn, test } from "bun:test";
+import { afterAll, afterEach, expect, spyOn, test } from "bun:test";
 import {
   chmodSync,
   mkdirSync,
@@ -25,11 +25,18 @@ import { observePlanning } from "../../tests/helpers/planning-observer";
 
 const ROOT = resolve(import.meta.dir, "../..");
 
-/** Immutable repository import graph shared across read-only ROOT assertions in this file. */
-let cachedRootGraph: ReturnType<typeof discoverUnitImports> | undefined;
-function rootUnitGraph() {
-  return (cachedRootGraph ??= discoverUnitImports(ROOT));
+/** Only the read-only checkout shares discovery. Edited fixtures always plan from disk. */
+let checkout: { view: TreeView; graph: ReturnType<typeof discoverUnitImports> } | undefined;
+function rootDiscovery() {
+  if (!checkout) {
+    const view = new TreeView(ROOT);
+    checkout = { view, graph: discoverUnitImports(ROOT, undefined, view) };
+  }
+  return checkout;
 }
+afterAll(() => {
+  checkout = undefined;
+});
 
 test.each([
   [
@@ -45,10 +52,18 @@ test.each([
   async (changed, consumer) => {
     // Unit selection only: browser-closure discovery's synchronous Vitest listing
     // put this case near its deadline on CI (#2465). Still observed for #2465.
-    const files = await observePlanning(ROOT, `consumer-${changed.split("/")[1]}`, () =>
-      unitFiles(planUnitChecks([changed], workspaces(ROOT), ROOT), ROOT),
-    );
+    const files = await observePlanning(ROOT, `consumer-${changed.split("/")[1]}`, () => {
+      const { graph, view } = rootDiscovery();
+      return new Set(
+        unitFiles(planUnitChecks([changed], workspaces(ROOT), ROOT, graph, view), ROOT),
+      );
+    });
     expect(files, `CROSS_WORKSPACE_CONSUMER: ${consumer}`).toContain(consumer);
+    // Falling back to every package test would also include the consumer.
+    expect(
+      rootDiscovery().graph.tests.some((file) => file.startsWith("packages/") && !files.has(file)),
+      "SCOPED_UNIT_SELECTION",
+    ).toBe(true);
   },
 );
 
@@ -181,6 +196,12 @@ test("unit planning is full planning without the browser categories", () => {
   });
   expect(withoutBrowser(unit), "UNIT_PLANNING_MATCHES_FULL_PLANNING").toEqual(withoutBrowser(full));
   expect(unitFiles(unit, f.root)).toContain(consumer);
+  const view = new TreeView(f.root);
+  const graph = discoverUnitImports(f.root, undefined, view);
+  expect(
+    planUnitChecks([changed], workspaces(f.root), f.root, graph, view),
+    "SHARED_DISCOVERY_MATCHES_FRESH_PLANNING",
+  ).toEqual(unit);
 });
 
 test.each(["exports", "main", "nested scope", "helper imports"])(
@@ -560,7 +581,7 @@ test("the whole cross-workspace source class retains every independently discove
   // Overlap Vitest browser-inventory discovery in its child process with the
   // in-process repository graph discovery, both read-only on ROOT.
   const browserPromise = browserInventory(ROOT);
-  const graph = rootUnitGraph();
+  const { graph, view } = rootDiscovery();
   const browser = await browserPromise;
   const records = auditUnitConsumers(
     ROOT,
@@ -594,7 +615,6 @@ test("the whole cross-workspace source class retains every independently discove
   ])
     expect(pairs, `CURRENT_SOURCE_PAIR: ${pair}`).toContain(pair);
   const packages = workspaces(ROOT),
-    view = new TreeView(ROOT),
     inventories = new Map<string, Set<string>>();
   for (const record of records) {
     // A missing runnable owner is a census failure, never a passing unit case.
@@ -819,7 +839,7 @@ test("repository scripts/unit-proof-inputs.json has zero declaration errors and 
     readFileSync(join(ROOT, UNIT_PROOF_INPUTS_PATH), "utf8"),
   ) as UnitInputDeclaration[];
   expect(manifest.length).toBeGreaterThan(0);
-  const graph = rootUnitGraph();
+  const { graph } = rootDiscovery();
   expect(graph.declarationErrors, "REPO_UNIT_DECLARATION_ERRORS").toEqual([]);
   for (const entry of manifest) {
     expect(
