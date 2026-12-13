@@ -12,7 +12,7 @@
  * returns the indexed chunks nearest the query, each with its source lines.
  */
 import type { Database } from "bun:sqlite";
-import { readFileSync } from "fs";
+import * as fs from "fs";
 import { join } from "path";
 
 import { CHUNKER_VERSION, lineIndex } from "./chunker.js";
@@ -99,6 +99,8 @@ interface LineSearchDeps extends Pick<
 > {
   /** The brain root the index describes: `grep` reads files and `semantic-grep` places lines under it. */
   root: string;
+  /** How long a `regex` grep may run; {@link GREP_REGEX_TIMEOUT_MS} when omitted. */
+  regexTimeoutMs?: number;
 }
 
 export type LineSearchResponse =
@@ -123,28 +125,116 @@ export async function lineSearch(
     throw new LineSearchInputError("regex applies to mode grep only");
   if (!Number.isSafeInteger(opts.limit) || opts.limit < 1)
     throw new LineSearchInputError("limit must be a whole number of 1 or more");
-  if (opts.mode === "grep") return { mode: "grep", ...grep(db, opts, deps.root) };
+  if (opts.mode === "grep")
+    return {
+      mode: "grep",
+      ...(await grep(db, opts, deps.root, deps.regexTimeoutMs ?? GREP_REGEX_TIMEOUT_MS)),
+    };
   return { mode: "semantic-grep", ...(await passages(db, opts, deps)) };
 }
 
-/** A function returning the first match's offset and length in a line, or null. */
-function matcher(query: string, regex: boolean): (line: string) => [number, number] | null {
-  if (!regex) {
-    return (line) => {
-      const at = line.indexOf(query);
-      return at === -1 ? null : [at, query.length];
-    };
-  }
-  let pattern: RegExp;
+/** How long a `regex` grep may run before it is stopped and refused. */
+const GREP_REGEX_TIMEOUT_MS = 5_000;
+
+/** One matching line as a scan finds it: the file's index, the line from 1, the match's offset and length. */
+type ScanHit = [file: number, line: number, at: number, length: number];
+
+/**
+ * A regular file's text, or null when it is not one or cannot be read. It is
+ * opened non-blocking and checked on the open descriptor, so a special file
+ * (a FIFO) swapped in at the path is never waited on. Self-contained: its
+ * source also runs in a worker, with `fs` passed in.
+ */
+function readRegularFile(fs: typeof import("fs"), file: string): string | null {
+  let fd: number | undefined;
   try {
-    pattern = new RegExp(query);
-  } catch (e) {
-    throw new LineSearchInputError(`invalid regular expression: ${(e as Error).message}`);
+    fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+    return fs.fstatSync(fd).isFile() ? fs.readFileSync(fd, "utf8") : null;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
   }
-  return (line) => {
-    const found = pattern.exec(line);
-    return found ? [found.index, found[0].length] : null;
-  };
+}
+
+/**
+ * Scan files for the first `limit + 1` matching lines, in file then line
+ * order. Self-contained apart from `read` (its source also runs in a
+ * worker), so it builds its own matcher. `unread` lists the files that could
+ * not be read.
+ */
+function scanFiles(
+  input: { files: string[]; query: string; regex: boolean; limit: number },
+  read: (file: string) => string | null,
+): { hits: ScanHit[]; unread: number[] } {
+  const pattern = input.regex ? new RegExp(input.query) : null;
+  const hits: ScanHit[] = [];
+  const unread: number[] = [];
+  for (let file = 0; file < input.files.length; file++) {
+    const text = read(input.files[file]!);
+    if (text === null) {
+      unread.push(file);
+      continue;
+    }
+    const lines = text.split("\n");
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i]!.replace(/\r$/, "");
+      let at: number;
+      let length: number;
+      if (pattern) {
+        const found = pattern.exec(line);
+        if (!found) continue;
+        at = found.index;
+        length = found[0].length;
+      } else {
+        at = line.indexOf(input.query);
+        if (at === -1) continue;
+        length = input.query.length;
+      }
+      hits.push([file, i + 1, at, length]);
+      if (hits.length > input.limit) return { hits, unread };
+    }
+  }
+  return { hits, unread };
+}
+
+/**
+ * {@link scanFiles} for a regular expression, in a worker stopped after
+ * `timeoutMs`: a backtracking pattern cannot be interrupted on the thread
+ * that runs it, so it never runs on the caller's.
+ */
+async function scanInWorker(
+  input: Parameters<typeof scanFiles>[0],
+  timeoutMs: number,
+): Promise<ReturnType<typeof scanFiles>> {
+  const source =
+    `import * as fs from "node:fs";\n` +
+    `const readRegularFile = ${readRegularFile.toString()};\n` +
+    `const scanFiles = ${scanFiles.toString()};\n` +
+    `self.onmessage = (event) => { postMessage(scanFiles(event.data, (file) => readRegularFile(fs, file))); };`;
+  const url = URL.createObjectURL(new Blob([source], { type: "application/javascript" }));
+  const worker = new Worker(url);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await new Promise((resolve, reject) => {
+      timer = setTimeout(
+        () =>
+          reject(
+            new LineSearchInputError(
+              `the regular expression ran longer than ${timeoutMs} ms over the brain's documents and was stopped; simplify it`,
+            ),
+          ),
+        timeoutMs,
+      );
+      worker.onmessage = (event) => resolve(event.data as ReturnType<typeof scanFiles>);
+      worker.onerror = (event) => reject(new Error(`grep failed: ${event.message}`));
+      worker.postMessage(input);
+    });
+  } finally {
+    clearTimeout(timer);
+    worker.terminate();
+    URL.revokeObjectURL(url);
+  }
 }
 
 /** `text` sliced at code-unit offsets, moved inward so no surrogate pair is split. */
@@ -183,56 +273,81 @@ function indexedDocuments(db: Database, opts: LineSearchOptions): string[] {
 }
 
 /**
- * An indexed document's text from its indexed path under `root`, or null
- * when that path does not hold a regular file reached without a link: a
- * document reached through a symlink is not read, so the search never
- * leaves the indexed location.
+ * The file an indexed document is at under `root`, or null when its indexed
+ * path does not hold a regular file reached without a link: a document
+ * reached through a symlink is not read, so the search never leaves the
+ * indexed location, and a special file (a FIFO) is never opened.
  */
-function readIndexed(root: string, canonicalRoot: string, path: string): string | null {
+function indexedFile(root: string, canonicalRoot: string, path: string): string | null {
   const resolved = safeResolve(root, path);
   if (!resolved || resolved !== join(canonicalRoot, path)) return null;
   try {
-    return readFileSync(resolved, "utf8");
+    return fs.statSync(resolved).isFile() ? resolved : null;
   } catch {
     return null;
   }
 }
 
-function grep(
+/** An indexed document's text (see {@link indexedFile}), or null. */
+function readIndexed(root: string, canonicalRoot: string, path: string): string | null {
+  const file = indexedFile(root, canonicalRoot, path);
+  return file === null ? null : readRegularFile(fs, file);
+}
+
+async function grep(
   db: Database,
   opts: LineSearchOptions,
   root: string,
-): { matches: GrepMatch[]; warnings: string[] } {
-  const find = matcher(opts.query, opts.regex === true);
-  const warnings: string[] = [];
-  const matches: GrepMatch[] = [];
-  const canonicalRoot = safeResolve(root, ".");
-  if (!canonicalRoot) throw new Error("the brain root does not exist");
-  let unread = 0;
-  let more = false;
-  documents: for (const path of indexedDocuments(db, opts)) {
-    const text = readIndexed(root, canonicalRoot, path);
-    if (text === null) {
-      unread++;
-      continue;
-    }
-    const lines = text.split("\n").map((line) => line.replace(/\r$/, ""));
-    for (let i = 0; i < lines.length; i++) {
-      const found = find(lines[i]!);
-      if (!found) continue;
-      if (matches.length === opts.limit) {
-        more = true;
-        break documents;
-      }
-      matches.push({
-        path,
-        line: i + 1,
-        text: clipLine(lines[i]!, found[0], found[1]),
-        before: lines.slice(Math.max(0, i - GREP_CONTEXT_LINES), i).map((l) => clipLine(l)),
-        after: lines.slice(i + 1, i + 1 + GREP_CONTEXT_LINES).map((l) => clipLine(l)),
-      });
+  timeoutMs: number,
+): Promise<{ matches: GrepMatch[]; warnings: string[] }> {
+  const regex = opts.regex === true;
+  if (regex) {
+    try {
+      new RegExp(opts.query);
+    } catch (e) {
+      throw new LineSearchInputError(`invalid regular expression: ${(e as Error).message}`);
     }
   }
+  const canonicalRoot = safeResolve(root, ".");
+  if (!canonicalRoot) throw new Error("the brain root does not exist");
+  const paths: string[] = [];
+  const files: string[] = [];
+  let unread = 0;
+  for (const path of indexedDocuments(db, opts)) {
+    const file = indexedFile(root, canonicalRoot, path);
+    if (file === null) unread++;
+    else {
+      paths.push(path);
+      files.push(file);
+    }
+  }
+  const input = { files, query: opts.query, regex, limit: opts.limit };
+  const scan = regex
+    ? await scanInWorker(input, timeoutMs)
+    : scanFiles(input, (file) => readRegularFile(fs, file));
+  unread += scan.unread.length;
+  const more = scan.hits.length > opts.limit;
+  const matches: GrepMatch[] = [];
+  const lines = new Map<number, string[]>();
+  for (const [file, line, at, length] of scan.hits.slice(0, opts.limit)) {
+    let text = lines.get(file);
+    if (!text) {
+      text =
+        readRegularFile(fs, files[file]!)
+          ?.split("\n")
+          .map((l) => l.replace(/\r$/, "")) ?? [];
+      lines.set(file, text);
+    }
+    const i = line - 1;
+    matches.push({
+      path: paths[file]!,
+      line,
+      text: clipLine(text[i] ?? "", at, length),
+      before: text.slice(Math.max(0, i - GREP_CONTEXT_LINES), i).map((l) => clipLine(l)),
+      after: text.slice(i + 1, i + 1 + GREP_CONTEXT_LINES).map((l) => clipLine(l)),
+    });
+  }
+  const warnings: string[] = [];
   if (unread > 0)
     warnings.push(
       `grep skipped ${unread} indexed document(s) that could not be read at their indexed path`,

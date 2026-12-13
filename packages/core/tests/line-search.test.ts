@@ -12,11 +12,16 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { Database } from "bun:sqlite";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { dirname, join, resolve } from "path";
 
 import { openDatabase } from "../src/lib/db";
-import { lineSearch, type GrepMatch, type Passage } from "../src/lib/line-search";
+import {
+  lineSearch,
+  LineSearchInputError,
+  type GrepMatch,
+  type Passage,
+} from "../src/lib/line-search";
 import type { EmbeddingProvider } from "../src/lib/seams";
 import { cleanup, makeTempBrain, runCli } from "./cli-harness";
 import { embedTempBrain, loadVec, vecAvailable } from "./vec-fixture";
@@ -169,6 +174,52 @@ describe("grep mode", () => {
       const run = await runCli(root, ["search", ...args, "--json"]);
       expect({ args, code: run.code, stdout: run.stdout }).toEqual({ args, code: 1, stdout: "" });
       expect(run.stderr).toContain(message);
+    }
+  });
+
+  test("a backtracking regex is stopped at its deadline and refused, never left running", async () => {
+    const path = join(root, "notes/quick-note-water.md");
+    const before = readFileSync(path, "utf-8");
+    const db = openDatabase(join(root, ".brain-index", "brain.db"));
+    try {
+      // The engine bounds each line's backtracking, but twenty such lines run for seconds.
+      writeFileSync(path, `${before.trimEnd()}\n${`${"a".repeat(34)}!\n`.repeat(20)}`);
+      const run = lineSearch(
+        db,
+        { query: "^(a+)+$", mode: "grep", regex: true, limit: 1 },
+        { root, regexTimeoutMs: 300 },
+      );
+      await expect(run).rejects.toBeInstanceOf(LineSearchInputError);
+      await expect(run).rejects.toThrow("ran longer than 300 ms");
+      // The same pattern over lines it cannot backtrack on still answers.
+      const ok = await lineSearch(
+        db,
+        { query: "^(a+)+$", mode: "grep", regex: true, limit: 1, type: "project" },
+        { root, regexTimeoutMs: 5_000 },
+      );
+      expect(ok.mode === "grep" && ok.matches).toEqual([]);
+    } finally {
+      db.close();
+      writeFileSync(path, before);
+    }
+  });
+
+  test("an indexed path that now holds a FIFO is skipped, never waited on", async () => {
+    const path = join(root, "notes/loose-idea.md");
+    const before = readFileSync(path, "utf-8");
+    rmSync(path);
+    expect(Bun.spawnSync(["mkfifo", path]).exitCode).toBe(0);
+    try {
+      for (const regex of [false, true]) {
+        const args = regex ? ["Calypso", "--regex"] : ["Calypso"];
+        const { warnings } = await grep([...args, "--limit", "50"]);
+        expect(warnings).toEqual([
+          "grep skipped 1 indexed document(s) that could not be read at their indexed path",
+        ]);
+      }
+    } finally {
+      rmSync(path);
+      writeFileSync(path, before);
     }
   });
 

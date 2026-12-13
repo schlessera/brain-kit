@@ -384,8 +384,8 @@ that apply and the warnings are those of `brain_search`'s
 `--limit` keeps its default of 20 and has no upper bound. `--status`,
 `--include-archived`, `--type`, `--tag`, `--relevance` and the date flags
 filter; `--rerank`, `--sort` and `--chunks` do not apply. A query is required.
-`--regex` with another mode, an invalid regular expression and
-`--assets-only` are usage errors (exit `1`, a message on stderr, nothing on
+`--regex` with another mode, an invalid regular expression, a regular
+expression stopped after running 5 seconds and `--assets-only` are usage errors (exit `1`, a message on stderr, nothing on
 stdout). Without `--json`, a match prints as `path:line:text` with its context
 as `path-line-text` and `--` between matches, and a passage as
 `path:start-end [heading] score` with the start of its text.

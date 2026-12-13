@@ -148,7 +148,10 @@ including the turn's applied changes.
 - **`grep`**: a literal, case-sensitive match of `query` in each line of each
   document's file at its indexed path, frontmatter included; with
   `regex: true`, a JavaScript regular expression (an invalid one is a tool
-  error). A document reached through a symlink is not read. Documents are read
+  error). A regular expression runs in a worker and is stopped after 5
+  seconds, which is a tool error naming the bound. A document reached through
+  a symlink, or whose indexed path no longer holds a regular file, is not
+  read. Documents are read
   in path order and lines in file order, and the search stops at `limit`. The
   result is `{ results: [], matches, warnings }`, each match
   `{ path, line, text, before, after }`: `line` is the line's number in the
