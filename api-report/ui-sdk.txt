@@ -12415,6 +12415,8 @@ signatures (every public export and the types it is made of)
         }, z.core.$strict>, z.ZodObject<{
             kind: z.ZodLiteral<"search">;
         }, z.core.$strict>, z.ZodObject<{
+            kind: z.ZodLiteral<"thread">;
+        }, z.core.$strict>, z.ZodObject<{
             kind: z.ZodLiteral<"write">;
         }, z.core.$strict>], "kind">;
         approval: z.ZodObject<{

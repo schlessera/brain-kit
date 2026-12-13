@@ -577,9 +577,11 @@ at Google, so `brain google disconnect` still revokes the grant then.
 Google's approval requests and display choices appear on the controlling
 terminal; without one the CLI declines, without retry. Prompts are serialized
 and decline after five minutes without an answer. Message lines are preserved
-and untrusted terminal controls are escaped. A search's own thread reads are
-answered Allow once and each prints an answered line on the controlling
-terminal only. Without a terminal, these automatic answers print nothing.
+and untrusted terminal controls are escaped. A search's own thread reads, and
+a thread read's page reads of the messages its own listing returned once you
+allowed it (#6038), are answered Allow once and each prints an answered line
+on the controlling terminal only; a thread read asks you once, for its
+listing. Without a terminal, these automatic answers print nothing.
 Standalone has no session taint or remembered grants. Search returns one page
 with `next_cursor: null`; `--cursor` refuses because host cursors belong to a
 conversation in server memory. Narrow the query or change `--limit`. A result

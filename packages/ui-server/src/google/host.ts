@@ -171,11 +171,15 @@ import {
   createGoogleReadApprovals,
   googleCredentialKey,
   googleReadContinuation,
+  googleThreadReads,
   googleWriteReads,
+  noteThreadListing,
+  settleThreadReads,
   type GoogleReadApprovalAudit,
   type GoogleReadApprovalStorage,
   type GoogleReadApprovalTurn,
   type GoogleReadContinuation,
+  type GoogleThreadReads,
   type GoogleWriteReads,
 } from "./read-approvals.js";
 import type { GoogleTrainingCause, GoogleTrainingGate } from "./training.js";
@@ -885,6 +889,8 @@ type GoogleCallContext = {
   logged?: true;
   /** A write call's own reads (#5517). */
   write?: GoogleWriteReads;
+  /** A thread read call's own listing (#6038): it answers the page's message reads of the messages it returned. */
+  thread?: GoogleThreadReads;
   /** A write call's pre-read returned mail (#5756): its chat is marked whatever the write itself does. */
   fetched?: boolean;
   /** A write call covered and marked its chat (#5756): what its answer returns is recorded for the note rule. */
@@ -1305,6 +1311,8 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         // after its write was sent, is no pre-read: the write itself reached Google.
         if (answer.ok && scope && (started === "prepare" || started === "reprepare"))
           scope.fetched = true;
+        // A thread read's own listing returned (#6038): it answers the page's reads of the messages it lists.
+        noteThreadListing(scope?.thread, operation, owner, answer);
         const seen = approvalScope.getStore()?.seen;
         if (answer.ok && seen) {
           try {
@@ -1534,7 +1542,8 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
             onInvalidToken: (signal) =>
               options.credential.onInvalidToken(signal, account, admitted),
             admitRequest,
-            // Google's read approval (#4207): the owner's card, a session grant, or the search the read belongs to.
+            // Google's read approval (#4207): the owner's card, a session grant, or the search or thread read
+            // (#6038) the read belongs to.
             approve: (request, signal) => {
               const scope = approvalScope.getStore();
               if (scope?.undo)
@@ -1546,6 +1555,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
                 signal,
                 scope?.write,
                 readScope.getStore(),
+                scope?.thread,
               );
             },
           }),
@@ -1989,6 +1999,8 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
           audit: approvalAudit,
           seen: mailSeen(),
           flight,
+          // A read's own thread listing answers its page's message reads (#6038), until the call settles.
+          ...(call.tool === GMAIL_TOOL_NAMES.read ? { thread: googleThreadReads() } : {}),
         };
         // Every line of this call carries this id, so a correction is told apart from another call (#5573).
         const callId = randomUUID();
@@ -2003,9 +2015,14 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
           if (!(await admitted(flight))) flight.withheld = true;
           else {
             parsed = parseGoogleToolCall(tool, call.input);
-            result = await approvalScope.run(callScope, () =>
-              run(turn, tool, parsed!, writeAudit, flight),
-            );
+            try {
+              result = await approvalScope.run(callScope, () =>
+                run(turn, tool, parsed!, writeAudit, flight),
+              );
+            } finally {
+              // The call's reads are over: its listing answers no read after it (#6038).
+              settleThreadReads(callScope.thread);
+            }
           }
         } catch (error) {
           report(() => `Gmail tool ${String(tool)} failed: ${googleFailureClass(error)}`);

@@ -42,12 +42,14 @@ import type { GoogleAvailabilityStatus } from "../../../ui-server/src/google/cre
 import { createGoogleToolsHost, type GoogleToolsTurn } from "../../../ui-server/src/google/host.js";
 import {
   createGoogleReadApprovals,
+  googleThreadReads,
   type GoogleReadApprovalStorage,
 } from "../../../ui-server/src/google/read-approvals.js";
 import { createGoogleReadGrants } from "../../../ui-server/src/google/read-grants.js";
 import { createGoogleReadGrantRoutes } from "../../../ui-server/src/routes/google-read-grants.js";
 import {
   HALL,
+  HALL_REPLY,
   TRAINING_CONFIRMED,
   ithacaMail,
 } from "../../../ui-server/tests/fixtures/google-host-fixture.js";
@@ -363,6 +365,39 @@ describe("answered Google reads in the open chat (#5215)", () => {
       expect(line!.querySelector("[data-google-answered-why]")!.textContent, "WRITE_LINE_WHY").toBe(
         "Brain answered Allow once for you: these reads belong to a change you allowed.",
       );
+    } finally {
+      page.done();
+    }
+  });
+
+  test("a thread page's read its listing answered (#6038) is the thread read's line: its own words, and no end", async () => {
+    const { root } = pageRoot(() => Response.json({ grants: LIVE }));
+    const page = openChat(root);
+    try {
+      page.say("t1", "Reading the loom thread.");
+      const listed = record("p1", "t1", AT + 1, "The loom, again", { kind: "thread" });
+      page.answered({
+        ...listed,
+        operation: "gmail.message.get",
+        tool: "get_message",
+        approval: {
+          ...listed.approval,
+          operation: "gmail.message.get",
+          tool: "get_message",
+          arguments: { messageId: "19a1c0de0f2b4a11", messageFormat: "full" },
+          message: "Read the message **The loom, again** · Penelope · 12 Jul",
+        },
+      });
+      await act(flushPromises);
+      const [line] = page.lines();
+      expect(line!.dataset.answeredBy, "THREAD_LINE_NAMES_THE_THREAD_READ").toBe("thread");
+      expect(
+        line!.querySelector("[data-google-answered-summary]")!.textContent,
+        "THREAD_LINE_WORDS",
+      ).toBe(
+        "Google asked to read an email: allowed with the thread read · Read the message The loom, again · Penelope · 12 Jul",
+      );
+      expect(line!.querySelectorAll("[data-bk-button]"), "THREAD_LINE_NO_END").toHaveLength(0);
     } finally {
       page.done();
     }
@@ -5383,10 +5418,31 @@ function googleHost(
       tool: "brain_google_gmail_read",
       input: { target: "thread", id: HALL, view: "structured" },
     });
+  // A page read the host still asks the owner about (#6038): one of a message its call's listing did not return.
+  const askPage = (turnId: string, messageId: string) =>
+    contexts.approve(
+      {
+        operation: "gmail.message.get",
+        owner: "gmail.thread.get",
+        tool: "get_message",
+        arguments: { messageId, messageFormat: "FULL_CONTENT" },
+        choices: CHOICES,
+        labels: LABELS,
+        message: "Penelope waits at the loom",
+        question: "Loom",
+      },
+      turn(turnId),
+      [],
+      new AbortController().signal,
+      undefined,
+      undefined,
+      googleThreadReads(),
+    );
   return {
     app,
     read,
     readAsked,
+    askPage,
     cards,
     grants,
     close: async () => {
@@ -5404,11 +5460,16 @@ describe("a thread page's message read card against the host (#6012 review F1)",
     );
     try {
       expect(await host.readAsked("t1"), "PAGE_READ_CARD_READ").toMatchObject({ ok: true });
+      const asked = () =>
+        host.cards
+          .map((card) => GOOGLE_READ_APPROVAL_SCHEMA.parse(card.input))
+          .filter((card) => card.tool === "get_message");
+      // The page's reads of the messages its listing returned are answered under the listing (#6038).
+      expect(asked(), "PAGE_READ_NO_CARD_UNDER_ITS_LISTING").toHaveLength(0);
+      expect(await host.askPage("t1", HALL_REPLY), "PAGE_READ_CARD_ANSWERED").toBe("ALLOW_ONCE");
       // The card as the page parses it off the frame.
-      const page = host.cards
-        .map((card) => GOOGLE_READ_APPROVAL_SCHEMA.parse(card.input))
-        .filter((card) => card.tool === "get_message");
-      expect(page, "PAGE_READ_CARD_RAISED").toHaveLength(2);
+      const page = asked();
+      expect(page, "PAGE_READ_CARD_RAISED").toHaveLength(1);
       const view = render(<GoogleReadApprovalCard request={page[0]!} onAnswer={() => {}} />);
       expect(
         view.queryByRole("button", { name: "Always allow reading any email, Google account" }),

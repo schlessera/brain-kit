@@ -9,6 +9,7 @@ import {
   type GoogleError,
 } from "@schlessera/brain-common/internal/google-operations";
 import {
+  GOOGLE_READ_ANSWERED_SCHEMA,
   GOOGLE_READ_APPROVAL_LIMITS,
   GOOGLE_READ_APPROVAL_SCHEMA,
   type GoogleReadApproval,
@@ -42,12 +43,17 @@ import {
   createGoogleReadApprovals,
   GOOGLE_WRITE_READ_HELD,
   googleReadContinuation,
+  googleThreadReads,
   googleWriteReads,
+  noteThreadListing,
+  settleThreadReads,
+  type GoogleThreadReads,
 } from "../src/google/read-approvals.js";
 import { createGoogleReadGrantRoutes } from "../src/routes/google-read-grants.js";
 import { itemsOf, mailSeen } from "../src/google/read-items.js";
 import { createGoogleDisconnectStore } from "../src/google/disconnect-store.js";
 import { createGoogleHostLease } from "../src/google/host-lease.js";
+import { GOVERNANCE_EVENT_SCHEMAS } from "../src/governance/events.js";
 import {
   HALL,
   HALL_BOW,
@@ -143,6 +149,8 @@ function harness(
     // Google asks about a thread read's own page reads too, as it does on an account that never always-allowed
     // reading a message (#6012 review F1).
     pageCards: false,
+    // Google does not ask about a thread read's listing, as on an account that always allows reading threads (#6038).
+    listingAlways: false,
     status: {
       state: "available",
       reason: null,
@@ -210,14 +218,22 @@ function harness(
   // A page read's own approval request names the thread read (`GMAIL_OWNED_READ_APPROVAL_NAMES_ITS_CALL`,
   // packages/common/tests/google-mcp.test.ts).
   const fetchThrough: McpFetch = (url, init) => {
-    if (threadReads.getStore() && !state.pageCards) {
+    if (threadReads.getStore() && (!state.pageCards || state.listingAlways)) {
       const { params } = JSON.parse(String(init.body)) as {
-        params: { name?: string; arguments?: { messageId?: string }; requestState?: string };
+        params: {
+          name?: string;
+          arguments?: { messageId?: string; threadId?: string };
+          requestState?: string;
+        };
       };
-      if (params.name === "get_message" && params.requestState === undefined) {
-        const key = `get_message:${params.arguments?.messageId}`;
-        counts.set(key, (counts.get(key) ?? 0) | 1);
-      }
+      const asked =
+        !state.pageCards && params.name === "get_message"
+          ? `get_message:${params.arguments?.messageId}`
+          : state.listingAlways && params.name === "get_thread"
+            ? `get_thread:${params.arguments?.threadId}`
+            : null;
+      if (asked && params.requestState === undefined)
+        counts.set(asked, (counts.get(asked) ?? 0) | 1);
     }
     return fake.fetch(url, init);
   };
@@ -4371,80 +4387,363 @@ test("a write's preparation already stopped keeps its first refusal when a later
 // ── #6012 review F1 and F4: a thread page's message reads are asked about as the message reads they are, and
 // every id a page returns names its mail on a later card. ──
 
-test("a thread page's message read raises a card for reading that email, naming it, under the thread read's call", async () => {
-  const h = harness();
-  // The chat's first read records what its result named.
-  expect(await h.read(), "GMAIL_PAGE_FIRST_READ").toMatchObject({ ok: true });
-  expect(h.cards).toHaveLength(1);
-  h.state.pageCards = true;
-  h.resetPrompts();
-  expect(await h.read(), "GMAIL_PAGE_READ_WITH_CARDS").toMatchObject({ ok: true });
-  const raised = h.cards.slice(1);
-  const cards = raised.map((card) => card.input as GoogleReadApproval);
-  expect(
-    cards.map((card) => [
-      card.operation,
-      card.tool,
-      card.arguments.threadId ?? card.arguments.messageId,
-    ]),
-    "GMAIL_PAGE_READ_CARD_OPERATION",
-  ).toEqual([
-    ["gmail.thread.get", "get_thread", HALL],
-    ["gmail.message.get", "get_message", HALL],
-    ["gmail.message.get", "get_message", HALL_REPLY],
-  ]);
-  expect(
-    raised.map((card) => card.toolName),
-    "GMAIL_PAGE_READ_CARD_UNDER_THE_READ_CALL",
-  ).toEqual(raised.map(() => "brain_google_gmail_read"));
-  expect(cards[2]!.item, "GMAIL_PAGE_READ_CARD_NAMES_THE_MESSAGE").toMatchObject({
-    known: true,
-    subject: "Suitors at the hall",
-    sender: "Telemachus",
+/**
+ * The approval itself, asked directly for a thread page's message reads (#6038), as the host's client asks it: each
+ * read is `get_message` as `gmail.message.get`, owned by `gmail.thread.get`, with the call's own listing in `thread`.
+ * `storage: false` is a host with no session storage, which can record no answer.
+ */
+function pageApproval(h: ReturnType<typeof harness>, options: { storage?: boolean } = {}) {
+  const approvals = createGoogleReadApprovals({
+    credential: { status: async () => structuredClone(h.state.status) },
+    principal: () => (h.state.owner ? "owner" : "none"),
+    ...(options.storage === false
+      ? {}
+      : {
+          storage: {
+            store: h.store,
+            brainId: "ithaca",
+            hostEpoch: h.state.epoch,
+            policyHash: () => h.state.hash,
+            answered: (answer: GoogleReadAnswered) => {
+              h.events.push(answer);
+            },
+          },
+        }),
+    now: () => h.state.now,
   });
-  for (const card of cards)
-    expect(GOOGLE_READ_APPROVAL_SCHEMA.safeParse(card).success, "GMAIL_PAGE_READ_CARD_VALID").toBe(
-      true,
-    );
+  const audit: GoogleReadApprovalAuditEntry[] = [];
+  const page = (messageId: string, overrides: Record<string, unknown> = {}) => ({
+    operation: "gmail.message.get" as const,
+    owner: "gmail.thread.get" as const,
+    tool: "get_message" as const,
+    arguments: { messageId, messageFormat: "FULL_CONTENT" },
+    choices: CHOICES,
+    labels: LABELS,
+    ...overrides,
+  });
+  return {
+    audit,
+    page,
+    ask: (request: ReturnType<typeof page>, thread: GoogleThreadReads | undefined) =>
+      approvals.approve(
+        request as never,
+        h.turn(),
+        audit as never,
+        new AbortController().signal,
+        undefined,
+        undefined,
+        thread,
+      ),
+  };
+}
+
+/** A thread's listing as the host's client hands it back: the messages it lists, by id. */
+const listing = (...ids: string[]) => ({
+  ok: true as const,
+  value: { id: HALL, messages: ids.map((id) => ({ id, threadId: HALL })) },
 });
 
-test("a session grant for thread reads answers a page's message reads, each recorded as the message read it is", async () => {
-  const h = harness();
+/** The hall thread with a third message (#6038): one page of three emails, each short enough to show whole. */
+const hallOfThree = (mail: Record<string, Step>) => {
+  const hall = mail[`get_thread ${HALL}`]!.data as { messages: McpMessage[] };
+  const bow: McpMessage = {
+    ...(mail[`get_message ${HALL}`]!.data as McpMessage),
+    id: HALL_BOW,
+    subject: "The bow",
+    plaintextBody: "The bow of Eurytus waits in the storeroom.",
+  };
+  mail[`get_thread ${HALL}`] = {
+    data: { id: HALL, messages: [...hall.messages, bow], messageCount: 3 },
+  };
+  mail[`get_message ${HALL_BOW}`] = { data: bow };
+};
+const PAGE = [HALL, HALL_REPLY, HALL_BOW];
+
+test("a thread page of three emails with no session grant raises one card, its listing's, which answers each page read (#6038)", async () => {
+  const h = harness({ edit: hallOfThree });
+  h.state.pageCards = true;
+  const result = await h.read();
+  expect(result, "THREAD_PAGE_READ").toMatchObject({
+    ok: true,
+    result: { messages: PAGE.map((id) => ({ message_id: id })) },
+  });
+  expect(
+    h.cards.map((card) => {
+      const input = card.input as GoogleReadApproval;
+      return [input.operation, input.tool];
+    }),
+    "THREAD_PAGE_ONE_CARD",
+  ).toEqual([["gmail.thread.get", "get_thread"]]);
+  expect(
+    h.events.map((event) => [
+      event.operation,
+      event.tool,
+      event.approval.arguments.messageId,
+      event.answeredBy,
+    ]),
+    "THREAD_PAGE_ANSWERED_BY_THREAD",
+  ).toEqual(PAGE.map((id) => ["gmail.message.get", "get_message", id, { kind: "thread" }]));
+  for (const event of h.events)
+    expect(GOOGLE_READ_ANSWERED_SCHEMA.safeParse(event).success, "THREAD_RECORD_VALID").toBe(true);
+  // Google received Allow once for the listing and for each page read.
+  expect(
+    h
+      .answers()
+      .map((answer) => [
+        (answer.arguments as Record<string, unknown>).threadId ??
+          (answer.arguments as Record<string, unknown>).messageId,
+        (answer.inputResponses as { approval_choice: { content: { approval_choice: string } } })
+          .approval_choice.content.approval_choice,
+      ]),
+    "THREAD_PAGE_ALLOW_ONCE_SENT",
+  ).toEqual([HALL, ...PAGE].map((id) => [id, "ALLOW_ONCE"]));
+  expect(
+    h.audits.map((line) =>
+      line.approvals?.map((entry) => [entry.tool, entry.answeredBy, entry.choice]),
+    ),
+    "THREAD_PAGE_AUDIT",
+  ).toEqual([
+    [
+      ["get_thread", "card", "ALLOW_ONCE"],
+      ...PAGE.map(() => ["get_message", "thread", "ALLOW_ONCE"]),
+    ],
+  ]);
+  // The line the governance store records takes the new kind.
+  expect(
+    GOVERNANCE_EVENT_SCHEMAS.google_call.payload.safeParse(h.audits[0]).success,
+    "THREAD_AUDIT_LINE_RECORDABLE",
+  ).toBe(true);
+});
+
+test("a listing a session grant or Google's Always approved answers its page reads too, and a page read never uses the grant (#6038)", async () => {
+  const h = harness({ edit: hallOfThree });
   h.state.pageCards = true;
   h.decide(async () => ({
     behavior: "allow",
     updatedInput: { choice: "ALLOW_ONCE" },
     forSession: true,
   }));
-  expect(await h.read(), "GMAIL_PAGE_GRANT_READ").toMatchObject({ ok: true });
+  expect(await h.read(), "THREAD_GRANT_FIRST_READ").toMatchObject({ ok: true });
+  h.resetPrompts();
+  expect(await h.read(), "THREAD_GRANT_SECOND_READ").toMatchObject({ ok: true });
+  expect(h.cards, "THREAD_GRANT_ONE_CARD_IN_ALL").toHaveLength(1);
   expect(
-    h.cards.map((card) => (card.input as GoogleReadApproval).operation),
-    "GMAIL_PAGE_GRANT_ONE_CARD",
-  ).toEqual(["gmail.thread.get"]);
-  expect(
-    h.events.map((event) => [event.operation, event.tool, event.answeredBy.kind]),
-    "GMAIL_PAGE_READ_ANSWERED_BY_GRANT",
+    h.events.map((event): string[] => [event.operation, event.answeredBy.kind]),
+    "THREAD_GRANT_LISTING_BY_GRANT_PAGES_BY_THREAD",
   ).toEqual([
-    ["gmail.message.get", "get_message", "grant"],
-    ["gmail.message.get", "get_message", "grant"],
+    ...PAGE.map(() => ["gmail.message.get", "thread"]),
+    ["gmail.thread.get", "grant"],
+    ...PAGE.map(() => ["gmail.message.get", "thread"]),
   ]);
-  // A session choice on a page read's own card is kept for the thread reads it belongs to, so it answers the rest.
-  const g = harness();
-  g.state.pageCards = true;
-  g.decide(async (request) =>
-    (request.input as GoogleReadApproval).tool === "get_message"
-      ? { behavior: "allow", updatedInput: { choice: "ALLOW_ONCE" }, forSession: true }
+  // The grant counts the listing it answered, not the page's reads.
+  expect(
+    h.rows().map((row) => row.answered_count),
+    "THREAD_GRANT_COUNTS_THE_LISTING",
+  ).toEqual([1]);
+  // Google's Always for reading threads: the listing is never asked about, and still answers its page.
+  const always = harness({ edit: hallOfThree });
+  always.state.pageCards = true;
+  always.state.listingAlways = true;
+  expect(await always.read(), "THREAD_ALWAYS_READ").toMatchObject({ ok: true });
+  expect(always.cards, "THREAD_ALWAYS_NO_CARD").toHaveLength(0);
+  expect(
+    always.events.map((event): string[] => [event.operation, event.answeredBy.kind]),
+    "THREAD_ALWAYS_PAGES_BY_THREAD",
+  ).toEqual(PAGE.map(() => ["gmail.message.get", "thread"]));
+});
+
+test("a declined, refused or withheld listing answers no page read: nothing more reaches Google (#6038)", async () => {
+  const cases: [
+    string,
+    (h: ReturnType<typeof harness>) => void,
+    Partial<GoogleToolsTurn>,
+    number,
+  ][] = [
+    [
+      "declined",
+      (h) => h.decide(async () => ({ behavior: "deny", message: "Not now", userDenied: true })),
+      {},
+      1,
+    ],
+    // A turn that can show no card refuses the listing without one.
+    ["refused", () => {}, { posture: "voice" }, 0],
+    [
+      "withheld",
+      (h) =>
+        h.decide(async () => {
+          h.state.current = false;
+          return { behavior: "allow", updatedInput: { choice: "ALLOW_ONCE" } };
+        }),
+      {},
+      1,
+    ],
+  ];
+  for (const [name, arrange, turn, raised] of cases) {
+    const h = harness({ edit: hallOfThree });
+    h.state.pageCards = true;
+    arrange(h);
+    expect(await h.read(turn), `THREAD_${name.toUpperCase()}_LISTING_REFUSES`).toMatchObject({
+      ok: false,
+    });
+    expect(h.cards, `THREAD_${name.toUpperCase()}_LISTING_CARDS`).toHaveLength(raised);
+    expect(
+      h.fake.calls.filter((call) => call === "get_message"),
+      `THREAD_${name.toUpperCase()}_LISTING_NO_PAGE_READ`,
+    ).toEqual([]);
+    expect(h.events, `THREAD_${name.toUpperCase()}_LISTING_ANSWERS_NOTHING`).toEqual([]);
+  }
+});
+
+test("a listing the owner declined answers no page read of its call, though Google was asked about it (#6038)", async () => {
+  const h = harness();
+  h.decide(async (card) =>
+    (card.input as GoogleReadApproval).tool === "get_thread"
+      ? { behavior: "deny", message: "Not now", userDenied: true }
       : { behavior: "allow", updatedInput: { choice: "ALLOW_ONCE" } },
   );
-  expect(await g.read(), "GMAIL_PAGE_SESSION_CHOICE_READ").toMatchObject({ ok: true });
+  const p = pageApproval(h);
+  const thread = googleThreadReads();
+  // The call's listing, asked about and declined: Google returns it nothing, so it lists nothing.
+  expect(
+    await p.ask(
+      { ...THREAD_DIALOG, arguments: { threadId: HALL, messageFormat: "MINIMAL" } } as never,
+      thread,
+    ),
+    "THREAD_LISTING_DECLINED",
+  ).toBe("DENY_ONCE");
+  noteThreadListing(thread, "gmail.thread.get", undefined, { ok: false });
+  expect(await p.ask(p.page(HALL), thread), "THREAD_DECLINED_LISTING_PAGE_READ").toBe("ALLOW_ONCE");
+  expect(
+    h.cards.map((card) => (card.input as GoogleReadApproval).operation),
+    "THREAD_DECLINED_LISTING_PAGE_READ_ASKS",
+  ).toEqual(["gmail.thread.get", "gmail.message.get"]);
+  expect(h.events, "THREAD_DECLINED_LISTING_ANSWERS_NOTHING").toEqual([]);
+});
+
+test("only a thread read's own listing that returned keeps ids, and none once its call settled (#6038)", () => {
+  const reads = googleThreadReads();
+  noteThreadListing(reads, "gmail.thread.get", undefined, { ok: false });
+  expect([...reads.listed], "THREAD_FAILED_LISTING_KEEPS_NOTHING").toEqual([]);
+  noteThreadListing(reads, "gmail.thread.get", "gmail.search", listing(HALL_REPLY));
+  expect([...reads.listed], "THREAD_SEARCH_HIT_READ_IS_NO_LISTING").toEqual([]);
+  noteThreadListing(reads, "gmail.message.get", undefined, listing(HALL_REPLY));
+  expect([...reads.listed], "THREAD_MESSAGE_READ_IS_NO_LISTING").toEqual([]);
+  noteThreadListing(reads, "gmail.thread.get", undefined, listing(HALL, HALL_REPLY));
+  expect([...reads.listed], "THREAD_LISTING_KEPT").toEqual([HALL, HALL_REPLY]);
+  settleThreadReads(reads);
+  noteThreadListing(reads, "gmail.thread.get", undefined, listing(HALL_BOW));
+  expect([reads.open, [...reads.listed]], "THREAD_SETTLED_KEEPS_NOTHING").toEqual([false, []]);
+});
+
+test("a page read its call's listing did not return raises its own card, naming its email, under the thread read's call (#6038, #6012 review F1)", async () => {
+  const h = harness();
+  // The chat's first read records what its result named.
+  expect(await h.read(), "GMAIL_PAGE_FIRST_READ").toMatchObject({ ok: true });
+  expect(h.cards).toHaveLength(1);
+  const p = pageApproval(h);
+  // This call's listing returned the hall's first message only.
+  const thread = googleThreadReads();
+  noteThreadListing(thread, "gmail.thread.get", undefined, listing(HALL));
+  expect(await p.ask(p.page(HALL), thread), "THREAD_LISTED_ID_ANSWERED").toBe("ALLOW_ONCE");
+  expect(h.cards, "THREAD_LISTED_ID_NO_CARD").toHaveLength(1);
+  expect(await p.ask(p.page(HALL_REPLY), thread), "THREAD_UNLISTED_ID_ANSWERED_ON_ITS_CARD").toBe(
+    "ALLOW_ONCE",
+  );
+  const raised = h.cards.slice(1);
+  expect(raised, "THREAD_UNLISTED_ID_ASKS").toHaveLength(1);
+  const card = raised[0]!.input as GoogleReadApproval;
+  expect(
+    [card.operation, card.tool, card.arguments.messageId],
+    "GMAIL_PAGE_READ_CARD_OPERATION",
+  ).toEqual(["gmail.message.get", "get_message", HALL_REPLY]);
+  expect(raised[0]!.toolName, "GMAIL_PAGE_READ_CARD_UNDER_THE_READ_CALL").toBe(
+    "brain_google_gmail_read",
+  );
+  expect(card.item, "GMAIL_PAGE_READ_CARD_NAMES_THE_MESSAGE").toMatchObject({
+    known: true,
+    subject: "Suitors at the hall",
+    sender: "Telemachus",
+  });
+  expect(GOOGLE_READ_APPROVAL_SCHEMA.safeParse(card).success, "GMAIL_PAGE_READ_CARD_VALID").toBe(
+    true,
+  );
+  expect(
+    p.audit.map((entry) => [entry.tool, entry.answeredBy]),
+    "THREAD_UNLISTED_ID_AUDIT",
+  ).toEqual([
+    ["get_message", "thread"],
+    ["get_message", "card"],
+  ]);
+});
+
+test("the thread rule answers only a thread page's message read, in its own call, while that call is open and its answer can be recorded (#6038)", async () => {
+  const h = harness();
+  const p = pageApproval(h);
+  const thread = googleThreadReads();
+  noteThreadListing(thread, "gmail.thread.get", undefined, listing(HALL));
+  const asks: [string, ReturnType<typeof p.page>, GoogleThreadReads | undefined][] = [
+    // The model's own message read of the same email: no owner.
+    ["THREAD_RULE_NEEDS_THE_OWNER", p.page(HALL, { owner: undefined }), thread],
+    ["THREAD_RULE_NOT_A_SEARCH_READ", p.page(HALL, { owner: "gmail.search" }), thread],
+    [
+      "THREAD_RULE_ONLY_MESSAGE_READS",
+      p.page(HALL, {
+        operation: "gmail.thread.get",
+        tool: "get_thread",
+        arguments: { threadId: HALL, messageId: HALL },
+      }),
+      thread,
+    ],
+    ["THREAD_RULE_ONLY_GET_MESSAGE", p.page(HALL, { tool: "get_thread" }), thread],
+    // A read of another call, whose own listing is not this one.
+    ["THREAD_RULE_OTHER_CALL_ASKS", p.page(HALL), googleThreadReads()],
+    ["THREAD_RULE_NO_LISTING_ASKS", p.page(HALL), undefined],
+  ];
+  for (const [label, request, reads] of asks) {
+    const before = h.cards.length;
+    await p.ask(request, reads);
+    expect(h.cards.length - before, label).toBe(1);
+  }
+  // Google offers no Allow once: there is nothing to answer for the owner, who is asked.
+  const before = h.cards.length;
+  await p.ask(
+    p.page(HALL, { choices: ["ALLOW_TOOL_ALWAYS", "DENY_ONCE"], labels: undefined }),
+    thread,
+  );
+  expect(h.cards.length - before, "THREAD_RULE_NEEDS_ALLOW_ONCE").toBe(1);
+  // The call settled: its listing answers nothing after it.
+  settleThreadReads(thread);
+  await p.ask(p.page(HALL), thread);
+  expect(h.cards.length - before, "THREAD_RULE_SETTLED_CALL_ASKS").toBe(2);
+  expect(h.events, "THREAD_RULE_ANSWERED_NOTHING").toEqual([]);
+  // A host that can record no answer asks the owner, as it did before the rule.
+  const bare = pageApproval(h, { storage: false });
+  const open = googleThreadReads();
+  noteThreadListing(open, "gmail.thread.get", undefined, listing(HALL));
+  await bare.ask(bare.page(HALL), open);
+  expect(h.cards.length - before, "THREAD_RULE_UNRECORDABLE_ASKS").toBe(3);
+});
+
+test("a session choice on a page read's own card is kept for the thread reads it belongs to, and answers the rest (#6012 review F1)", async () => {
+  const g = harness();
+  g.decide(async () => ({
+    behavior: "allow",
+    updatedInput: { choice: "ALLOW_ONCE" },
+    forSession: true,
+  }));
+  const p = pageApproval(g);
+  // The call's listing returned neither: each read asks, as one outside it does.
+  const thread = googleThreadReads();
+  expect(await p.ask(p.page(HALL), thread), "GMAIL_PAGE_SESSION_CHOICE_READ").toBe("ALLOW_ONCE");
   expect(
     g.cards.map((card) => (card.input as GoogleReadApproval).operation),
     "GMAIL_PAGE_SESSION_CHOICE_CARDS",
-  ).toEqual(["gmail.thread.get", "gmail.message.get"]);
+  ).toEqual(["gmail.message.get"]);
   expect(
     g.db.query("SELECT operation FROM google_read_grants").all(),
     "GMAIL_PAGE_SESSION_CHOICE_KEPT_FOR_THREAD_READS",
   ).toEqual([{ operation: "gmail.thread.get" }]);
+  expect(await p.ask(p.page(HALL_REPLY), thread)).toBe("ALLOW_ONCE");
   expect(
     g.events.map((event) => [event.operation, event.answeredBy.kind]),
     "GMAIL_PAGE_SESSION_CHOICE_ANSWERS_THE_REST",

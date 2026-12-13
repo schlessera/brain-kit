@@ -896,7 +896,8 @@ const GOOGLE_READ: [story: unknown, name: string, width: 320 | 760 | 1280, heigh
 // withheld before it left (#5576), alone, in a change's run and in a grant's
 // run beside End grant (#5604, whose outcome wraps at 320px); the grouped
 // line for a search's reads (the design for records that carry an explicit
-// call identity: ui-react draws one line per record until they do); and the
+// call identity: ui-react draws one line per record until they do) and for a
+// thread page's reads its listing answered (#6038); and the
 // grant list live, near its limit, with an ended row, unconfirmed after a
 // failed check, and empty. These catch a line that grew a second row, a list
 // row that lost its meter or a quote rule that went missing; inertness and the
@@ -913,6 +914,9 @@ const GOOGLE_READ_ANSWERED: [
   [gReadAnswered.SingleAnsweredOpenNarrow, "google-read-answered-line-open-phone", 320, 440],
   [gReadAnswered.SearchGrouped, "google-read-answered-search-grouped", 760, 840],
   [gReadAnswered.SearchGroupedNarrow, "google-read-answered-search-grouped-phone", 320, 980],
+  // A thread page's own message reads, answered by its listing (#6038): the grouped line, opened.
+  [gReadAnswered.ThreadPage, "google-read-answered-thread-page", 760, 840],
+  [gReadAnswered.ThreadPageNarrow, "google-read-answered-thread-page-phone", 320, 980],
   [gReadAnswered.ChangeReads, "google-read-answered-change-reads", 760, 640],
   [gReadAnswered.ChangeReadsNarrow, "google-read-answered-change-reads-phone", 320, 760],
   [gReadAnswered.LongDialog, "google-read-answered-long", 760, 520],

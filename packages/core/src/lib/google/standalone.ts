@@ -92,6 +92,7 @@ import {
   googleApproval,
   googleDisconnectConfirm,
   googleTerminal,
+  googleThreadListing,
   inert,
   type GoogleDisconnectConfirm,
   type GoogleDisconnectPlan,
@@ -1415,14 +1416,22 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
       // Every request runs with a token of the connection this read was admitted under, a search's hit reads
       // included: a reconnect since refuses the read `connection_changed`, before any request to Google (#5340).
       const admitted = sameConnection(connectionOf(record));
-      const transport = createGoogleMcpClient({
-        account: policy.account!,
-        server: "gmail",
-        fetch: options.fetch,
-        accessToken: (signal) => session.accessToken(signal, undefined, undefined, admitted),
-        onInvalidToken: (signal) => session.onInvalidToken(signal, undefined, admitted),
-        approve: googleApproval(options.terminal === undefined ? googleTerminal : options.terminal),
-      });
+      // This read's own thread listing answers its page's message reads of the messages it returned (#6038).
+      const listed = new Set<string>();
+      const transport = googleThreadListing(
+        createGoogleMcpClient({
+          account: policy.account!,
+          server: "gmail",
+          fetch: options.fetch,
+          accessToken: (signal) => session.accessToken(signal, undefined, undefined, admitted),
+          onInvalidToken: (signal) => session.onInvalidToken(signal, undefined, admitted),
+          approve: googleApproval(
+            options.terminal === undefined ? googleTerminal : options.terminal,
+            listed,
+          ),
+        }),
+        listed,
+      );
       // Each result is held to the budget as the CLI prints it, its line's end included (#6039): pretty, with its
       // escapes, in its envelope. A body is then cut shorter, and continues from where the printed one stopped.
       const reads = createGmailReads(

@@ -3,7 +3,14 @@ import { closeSync, openSync, writeSync } from "node:fs";
 import { ReadStream, WriteStream } from "node:tty";
 import type { Readable, Writable } from "node:stream";
 import { createInterface } from "node:readline/promises";
-import type { McpApproval } from "@schlessera/brain-common/internal/google-mcp";
+import type {
+  GoogleMcpClient,
+  McpApproval,
+  McpInput,
+  McpReadHooks,
+  McpReadOperation,
+  McpThread,
+} from "@schlessera/brain-common/internal/google-mcp";
 
 export interface GoogleTerminal {
   choose(request: McpApproval, signal: AbortSignal): Promise<string | null>;
@@ -171,7 +178,33 @@ function createGoogleDisconnectConfirm(
 }
 export const googleDisconnectConfirm = createGoogleDisconnectConfirm();
 
-export function googleApproval(terminal: GoogleTerminal | null) {
+/**
+ * A read's client that keeps the ids of the messages its own thread listing returned (#6038): a `gmail.thread.get` the
+ * read asks for itself (no `owner`; a search's hit read is the search's). Google returns a listing only once it is
+ * approved, so a declined or refused listing adds nothing.
+ */
+export function googleThreadListing(client: GoogleMcpClient, listed: Set<string>): GoogleMcpClient {
+  return {
+    start: (signal) => client.start(signal),
+    write: (tool, input, signal, hooks) => client.write(tool, input, signal, hooks),
+    async execute<O extends McpReadOperation>(
+      operation: O,
+      input: McpInput<O>,
+      signal?: AbortSignal,
+      hiddenLabels?: readonly string[],
+      hooks?: McpReadHooks,
+      owner?: McpReadOperation,
+    ) {
+      const answer = await client.execute(operation, input, signal, hiddenLabels, hooks, owner);
+      if (answer.ok && operation === "gmail.thread.get" && owner === undefined)
+        for (const message of (answer.value as McpThread).messages) listed.add(message.id);
+      return answer;
+    },
+  };
+}
+
+/** `listed`: the ids the read's own thread listing returned ({@link googleThreadListing}), when the read keeps them. */
+export function googleApproval(terminal: GoogleTerminal | null, listed?: ReadonlySet<string>) {
   return async (request: McpApproval, signal: AbortSignal): Promise<string | null> => {
     // A search's own hit read: the thread read Google applies the answer to, owned by the search (#6039).
     if (
@@ -181,6 +214,19 @@ export function googleApproval(terminal: GoogleTerminal | null) {
       request.choices.includes("ALLOW_ONCE")
     ) {
       terminal?.answered("Google approval: gmail.search get_thread — answered Allow once.");
+      return "ALLOW_ONCE";
+    }
+    // A thread page's message read of a message its read's own listing returned, which the owner approved (#6038).
+    const messageId = request.arguments.messageId;
+    if (
+      request.owner === "gmail.thread.get" &&
+      request.operation === "gmail.message.get" &&
+      request.tool === "get_message" &&
+      typeof messageId === "string" &&
+      listed?.has(messageId) === true &&
+      request.choices.includes("ALLOW_ONCE")
+    ) {
+      terminal?.answered("Google approval: gmail.thread.get get_message — answered Allow once.");
       return "ALLOW_ONCE";
     }
     return terminal?.choose(request, signal) ?? null;

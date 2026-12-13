@@ -382,8 +382,8 @@ function useGrantState(
 /**
  * The lines a turn's records are drawn as, in the order of each line's first
  * record. Records that name the same causing call share a line when they are
- * for the same tool and were answered by the same grant, by the search or by
- * the call's own write (#5517): the kit's grouped line holds one tool and one
+ * for the same tool and were answered by the same grant, by the search, by the
+ * thread read or by the call's own write (#5517): the kit's grouped line holds one tool and one
  * answerer. Nothing but that id puts two records on one line; a record that
  * names no call is a line of its own.
  */

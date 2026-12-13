@@ -2464,6 +2464,8 @@ signatures (every public export and the types it is made of)
     } | {
         kind: "search";
     } | {
+        kind: "thread";
+    } | {
         kind: "write";
     };
   GoogleReadAnsweredEntry (packages/ui-kit/src/google/GoogleReadAnsweredLine.tsx)

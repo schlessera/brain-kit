@@ -4,6 +4,7 @@ import { googleFixture, googlePolicy, fakeTokenFetch } from "./support/google.ts
 import type { McpApproval } from "@schlessera/brain-common/internal/google-mcp";
 import { createGoogleTokenReader } from "@schlessera/brain-common/internal/google-token";
 import { printedGoogleJson } from "../src/lib/google/standalone.ts";
+import { googleApproval } from "../src/lib/google/approval.ts";
 const dispose: (() => unknown)[] = [];
 afterEach(() => {
   for (const close of dispose.splice(0).reverse()) close();
@@ -358,6 +359,112 @@ test("explicit thread approval reaches the terminal and is never auto-answered",
   });
   expect(seen.map((request) => request.operation)).toEqual(["gmail.thread.get"]);
   expect(lines).toEqual([]);
+});
+
+test("a standalone thread read asks the terminal once, for its listing, which answers its page's message reads (#6038)", async () => {
+  const letters = [1, 2, 3].map((n) => ({
+    id: `abc${n}0`,
+    threadId: "abc1",
+    labelIds: ["INBOX"],
+    sender: "penelope@example.com",
+    date: "2026-07-12T09:30:00Z",
+    plaintextBody: `Letter ${n}: the loom waits.`,
+  }));
+  // Google asks before every mail read: the first request of each prompts, its answer's request returns the mail.
+  const asked = new Set<string>();
+  const h = await harness({
+    respond: (name, args) => {
+      if (name !== "get_thread" && name !== "get_message") return undefined;
+      const key = `${name}:${args.threadId ?? args.messageId}`;
+      if (!asked.has(key)) {
+        asked.add(key);
+        return { result: prompt() };
+      }
+      return name === "get_thread"
+        ? {
+            data: {
+              id: "abc1",
+              messageCount: 3,
+              messages: letters.map(({ plaintextBody: _body, ...listed }) => listed),
+            },
+          }
+        : name === "get_message"
+          ? { data: letters.find((letter) => letter.id === args.messageId) }
+          : undefined;
+    },
+  });
+  const seen: McpApproval[] = [],
+    lines: string[] = [];
+  const service = h.service({
+    fetch: h.fake.fetch,
+    tokenFetch: fakeTokenFetch,
+    terminal: {
+      answered: (line) => lines.push(line),
+      async choose(request) {
+        seen.push(request);
+        return "ALLOW_ONCE";
+      },
+    },
+  });
+  expect(
+    await service.read("gmail.thread.get", { target: "thread", id: "abc1" }),
+    "STANDALONE_THREAD_PAGE_READ",
+  ).toMatchObject({
+    ok: true,
+    data: { kind: "thread", messages: letters.map((letter) => ({ message_id: letter.id })) },
+  });
+  expect(
+    seen.map((request) => [request.operation, request.tool]),
+    "STANDALONE_THREAD_PAGE_ASKS_ONCE",
+  ).toEqual([["gmail.thread.get", "get_thread"]]);
+  expect(lines, "STANDALONE_THREAD_PAGE_ANSWERED_LINES").toEqual(
+    letters.map(() => "Google approval: gmail.thread.get get_message — answered Allow once."),
+  );
+  expect(
+    h.fake.requests
+      .filter((request) => request.params.inputResponses)
+      .map((request) => request.params.arguments?.threadId ?? request.params.arguments?.messageId),
+    "STANDALONE_THREAD_PAGE_ALLOW_ONCE_SENT",
+  ).toEqual(["abc1", ...letters.map((letter) => letter.id)]);
+  // A message read of the same email in a later command has no listing of its own: it asks.
+  asked.clear();
+  expect(await service.read("gmail.message.get", { target: "message", id: "abc10" })).toMatchObject(
+    { ok: true },
+  );
+  expect(seen.length, "STANDALONE_LATER_MESSAGE_READ_ASKS").toBe(2);
+});
+
+test("a standalone page read its read's listing did not return, or one with no listing at all, still reaches the terminal (#6038)", async () => {
+  const lines: string[] = [];
+  const terminal = {
+    answered: (line: string) => lines.push(line),
+    choose: async () => "DENY_ONCE",
+  };
+  const page = (messageId: string): McpApproval => ({
+    operation: "gmail.message.get",
+    owner: "gmail.thread.get",
+    tool: "get_message",
+    arguments: { messageId, messageFormat: "FULL_CONTENT" },
+    choices: ["ALLOW_ONCE", "DENY_ONCE"],
+  });
+  const signal = new AbortController().signal;
+  const listed = new Set(["abc10"]);
+  expect(
+    await googleApproval(terminal, listed)(page("abc20"), signal),
+    "STANDALONE_UNLISTED_PAGE_READ_ASKS",
+  ).toBe("DENY_ONCE");
+  expect(await googleApproval(terminal)(page("abc10"), signal), "STANDALONE_NO_LISTING_ASKS").toBe(
+    "DENY_ONCE",
+  );
+  expect(
+    await googleApproval(terminal, listed)({ ...page("abc10"), owner: undefined }, signal),
+    "STANDALONE_UNOWNED_MESSAGE_READ_ASKS",
+  ).toBe("DENY_ONCE");
+  expect(lines, "STANDALONE_NOTHING_ANSWERED").toEqual([]);
+  expect(
+    await googleApproval(terminal, listed)(page("abc10"), signal),
+    "STANDALONE_LISTED_PAGE_READ_ANSWERED",
+  ).toBe("ALLOW_ONCE");
 });
 
 test("automatic search approvals without a terminal emit no answered lines", async () => {
