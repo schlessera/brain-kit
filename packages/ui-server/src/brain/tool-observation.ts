@@ -21,6 +21,12 @@ type ToolObservation = "read" | "write" | "unproven";
  * Host bridge handlers that read only host-private state (the UI database,
  * Activity, a Git object) or ask the client, and write nothing in the brain
  * root. None of them reads the index, so no index barrier flushes before them.
+ *
+ * The six Gmail tools (#6042), writes included, change only Google and
+ * host-private state outside the brain root, all in the host's handler; what
+ * outlasts a result there is a host-state retry. The per-tool argument is in
+ * docs/decisions/gmail-tool-observation.md. Claude's `mcp__brain-ui__` names
+ * for them are not listed: Claude reports no evidence (#2875).
  */
 const HOST_READS: ReadonlySet<string> = new Set([
   "brain_read_base",
@@ -33,6 +39,12 @@ const HOST_READS: ReadonlySet<string> = new Set([
   "ask_user_rank",
   "ask_user_form",
   "get_current_location",
+  "brain_google_gmail_search",
+  "brain_google_gmail_read",
+  "brain_google_gmail_modify",
+  "brain_google_gmail_trash",
+  "brain_google_gmail_draft",
+  "brain_google_gmail_send",
 ]);
 
 /**
