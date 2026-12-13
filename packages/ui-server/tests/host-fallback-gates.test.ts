@@ -1,6 +1,14 @@
 /** Actual legacy host children still owe their declared writer admission. */
-import { expect, spyOn, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { expect, test } from "bun:test";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readlinkSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -506,17 +514,21 @@ for (const method of ["run", "launch"] as const) {
       history: () => history,
       workerHost: () => ({ ok: false, requirement: "fictional earlier host" }),
     });
-    const nativeSpawn = Bun.spawnSync;
-    let credentialWait = false;
-    const observing = spyOn(Bun, "spawnSync").mockImplementation(((
-      argv: string[],
-      options: Parameters<typeof Bun.spawnSync>[1],
-    ) => {
-      const result = nativeSpawn(argv, options);
-      if (argv[0]?.endsWith("/flock") && result.exitCode === 1) credentialWait = true;
-      return result;
-    }) as typeof Bun.spawnSync);
+    // Both native flock and the subprocess fallback retain an open descriptor
+    // while contending. Only this fixture uses this private lock file.
+    const lockPath = join(directory, "credentials.lock");
+    const lockHandles = () =>
+      readdirSync("/proc/self/fd").filter((fd) => {
+        try {
+          return readlinkSync(`/proc/self/fd/${fd}`) === lockPath;
+        } catch (error) {
+          // A descriptor (including readdir's own) may already have closed.
+          if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+          throw error;
+        }
+      }).length;
     try {
+      expect(lockHandles(), "ONLY_THE_INITIAL_HOLDER").toBe(1);
       const command = { ...f.command("shared"), credentials: true };
       const running = selected[method](command);
       let settled = false;
@@ -530,10 +542,9 @@ for (const method of ["run", "launch"] as const) {
           return error;
         },
       );
-      await until(() => credentialWait, "ACTUAL_HOST_CREDENTIAL_EXCLUSION_BLOCKED", 5000).catch(
-        () => {},
-      );
-      expect(credentialWait, "ACTUAL_HOST_CREDENTIAL_EXCLUSION_BLOCKED").toBe(true);
+      await until(() => settled || lockHandles() === 2, "ACTUAL_HOST_CREDENTIAL_EXCLUSION_BLOCKED");
+      expect(settled, "HOST_WAITS_FOR_CREDENTIAL_RELEASE").toBe(false);
+      expect(lockHandles(), "ACTUAL_HOST_CREDENTIAL_EXCLUSION_BLOCKED").toBe(2);
       expect(f.gate.holders(), "WRITER_ADMITTED_BEFORE_HOST_CREDENTIAL_WAIT").toHaveLength(1);
       expect(existsSync(f.ready)).toBe(false);
       history = true;
@@ -554,8 +565,8 @@ for (const method of ["run", "launch"] as const) {
       );
       expect(existsSync(f.ready)).toBe(false);
       expect(f.gate.holders()).toEqual([]);
+      expect(lockHandles(), "CREDENTIAL_HANDLES_RELEASED").toBe(0);
     } finally {
-      observing.mockRestore();
       held.release();
       await f.close();
     }
