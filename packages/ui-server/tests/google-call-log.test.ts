@@ -75,7 +75,12 @@ afterEach(() => {
 });
 
 function fixture(
-  options: { factories?: (base: GoogleWriteFactories) => GoogleWriteFactories } = {},
+  options: {
+    factories?: (base: GoogleWriteFactories) => GoogleWriteFactories;
+    sessionId?: () => string;
+    /** Wire the host's free-text `report` to the same logger, as the app does. */
+    report?: boolean;
+  } = {},
 ) {
   const db = createUiDb(":memory:");
   cleanup.push(() => db.close());
@@ -111,7 +116,7 @@ function fixture(
   const turn: GoogleToolsTurn = {
     turnId: "turn-ithaca",
     principalId: "odysseus",
-    sessionId: () => "ithaca",
+    sessionId: options.sessionId ?? (() => "ithaca"),
     posture: "interactive",
     policy: () => policy,
     routing: async () => null,
@@ -144,6 +149,12 @@ function fixture(
     training: TRAINING_CONFIRMED,
     fetch: fake.fetch,
     log: observability.logger("brain"),
+    ...(options.report
+      ? {
+          report: (message: string) =>
+            observability.logger("brain").emit({ severityText: "WARN", body: message }),
+        }
+      : {}),
     principal: () => "owner",
     untrusted: async () => {},
     credential: {
@@ -374,6 +385,35 @@ test("a write whose preparation throws logs the write engine's one line, with th
   ]);
   expectNothingRecognisable(failed, "CALL_LOG_THROWN_NAMES_NOTHING");
   expect(whole(failed[0]!).includes("could not be read"), "CALL_LOG_THROWN_NO_MESSAGE").toBe(false);
+});
+
+test("a read that throws logs its class on the host's line and the call's one fixed line, never the thrown message (#6013)", async () => {
+  // Read once by the call, which guards it; thrown by the search itself, inside the read's own failure path.
+  let reads = 0;
+  const f = fixture({
+    report: true,
+    sessionId: () => {
+      if (reads++ === 0) return "ithaca";
+      throw new TypeError(
+        `The suitors from penelope@example.com could not be read for ${HALL} (${SNIPPET})`,
+      );
+    },
+  });
+  expect(
+    await f.call({ tool: "brain_google_gmail_search", input: { query: QUERY } }),
+    "CALL_LOG_READ_THROWN_REFUSED",
+  ).toMatchObject({ ok: false, error: { code: "upstream_error" } });
+  const lines = f.lines();
+  expect(
+    lines.map((line) => line.body),
+    "CALL_LOG_READ_THROWN_LINES",
+  ).toEqual([
+    "Gmail tool brain_google_gmail_search failed: TypeError",
+    "Google call refused: brain_google_gmail_search upstream_error",
+  ]);
+  expectNothingRecognisable(lines, "CALL_LOG_READ_THROWN_NAMES_NOTHING");
+  for (const line of lines)
+    expect(whole(line).includes("could not be read"), "CALL_LOG_READ_THROWN_NO_MESSAGE").toBe(false);
 });
 
 test("the message body route logs one line per Google refusal it answers, naming neither the chat nor the message (#6013)", async () => {

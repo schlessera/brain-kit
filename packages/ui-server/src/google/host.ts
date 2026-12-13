@@ -932,6 +932,8 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
     itemGaps,
   });
   const shown = (error: unknown) => (error instanceof Error ? error.message : String(error));
+  // A failure thrown on a Google call's path may carry what Google answered (an id, a subject, an address), so its line names only its class (#6013 scope 3).
+  const failureClass = (error: unknown) => (error instanceof Error ? error.name : typeof error);
   // Write factories reach Google through this host's client, so their pre-reads share its read approvals.
   const write = options.writes
     ? createGoogleWriteEngine(
@@ -1905,7 +1907,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         ? { ok: true, tool, result: result as GmailSearchPayload }
         : { ok: true, tool, result: result as GmailReadPayload };
     } catch (error) {
-      report(() => `Gmail tool ${tool} failed: ${shown(error)}`);
+      report(() => `Gmail tool ${tool} failed: ${failureClass(error)}`);
       return refusal(tool, {
         code: "upstream_error",
         reason: null,
@@ -2007,7 +2009,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
             );
           }
         } catch (error) {
-          report(() => `Gmail tool ${String(tool)} failed: ${shown(error)}`);
+          report(() => `Gmail tool ${String(tool)} failed: ${failureClass(error)}`);
           result = refusal(isGmailToolName(tool) ? tool : GMAIL_TOOL_NAMES.search, {
             code: "upstream_error",
             reason: null,
@@ -2373,7 +2375,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
                     ),
                   );
                 } catch (error) {
-                  report(() => `Gmail undo failed: ${shown(error)}`);
+                  report(() => `Gmail undo failed: ${failureClass(error)}`);
                   // The reads Google asked it to approve are still the owner's to see (#5774).
                   const answered = undoAnsweredReads(reads);
                   result = {
@@ -2502,7 +2504,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         };
       return { ok: true, body: messageBodyOf(message.value) };
     } catch (error) {
-      report(() => `Gmail message body failed: ${shown(error)}`);
+      report(() => `Gmail message body failed: ${failureClass(error)}`);
       return {
         ok: false,
         error: { code: "upstream_error", reason: null, message: "The Gmail read failed." },
