@@ -11,11 +11,17 @@
  */
 import { existsSync, lstatSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import ts from "typescript";
+import type ts from "typescript";
 import { git, gitResult } from "./git";
+
+// The formatter, oxlint, workflow and invisible-character gates only list files.
+// Load the compiler on the first scan or parse in this process.
+let loaded: typeof ts | undefined;
+const compiler = (): typeof ts => (loaded ??= require("typescript"));
 
 /** The script kind a gate parses `file` with when it does not force one. */
 function scriptKind(file: string): ts.ScriptKind {
+  const ts = compiler();
   return /\.[cm]?tsx$|\.jsx$/.test(file)
     ? ts.ScriptKind.TSX
     : /\.[cm]?jsx?$/.test(file)
@@ -113,6 +119,7 @@ export function hasImportDeclarationHead(text: string): boolean {
  * `ImportDeclaration` in the file.
  */
 export function leadingImportsEnd(text: string): number {
+  const ts = compiler();
   const scanner = ts.createScanner(ts.ScriptTarget.ESNext, true, ts.LanguageVariant.Standard, text);
   let pos = 0;
   let tok = scanner.scan();
@@ -172,6 +179,7 @@ export function parse(
   const key = `${kind}\u0000${file}`,
     hit = cache?.sources.get(key);
   if (hit?.text === text) return hit.source;
+  const ts = compiler();
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.ESNext, true, kind);
   if (!cache) return source;
   const kept = cache.kept - (hit?.text.length ?? 0);
@@ -198,7 +206,16 @@ export function parseShallow(
 ): ts.SourceFile {
   const hit = cache?.sources.get(`${kind}\u0000${file}`);
   if (hit?.text === text) return hit.source;
-  return ts.createSourceFile(file, text, ts.ScriptTarget.ESNext, false, kind);
+  const ts = compiler();
+  // Shallow lint visitors only walk syntax. Preserve the source and offsets
+  // for diagnostics without constructing JSDoc nodes for the comments.
+  return ts.createSourceFile(
+    file,
+    text,
+    { languageVersion: ts.ScriptTarget.ESNext, jsDocParsingMode: ts.JSDocParsingMode.ParseNone },
+    false,
+    kind,
+  );
 }
 
 /**
