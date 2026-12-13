@@ -1001,6 +1001,14 @@ const GOOGLE_SETTINGS: [story: unknown, name: string, width: 320 | 760 | 1280, h
     1700,
   ],
   [gDisconnect.UnrecordedWritesNarrow, "google-disconnect-unrecorded-writes-phone", 320, 700],
+  // #6014: Google not set up on the host, off in the policy, and a service the
+  // policy just turned on while the host's own endpoint check runs.
+  [gSettings.NotSetUp, "google-settings-not-set-up", 760, 640],
+  [gSettings.NotSetUpNarrow, "google-settings-not-set-up-phone", 320, 900],
+  [gSettings.OffInPolicy, "google-settings-off", 760, 1500],
+  [gSettings.OffInPolicyNarrow, "google-settings-off-phone", 320, 2400],
+  [gSettings.JustEnabled, "google-settings-just-enabled", 760, 1700],
+  [gSettings.JustEnabledNarrow, "google-settings-just-enabled-phone", 320, 2800],
 ];
 // Brain's training warning (#5127), on the same matrix: the pending card for a
 // known provider on a subscription and an unknown gateway with a long address,

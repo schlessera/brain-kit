@@ -2793,7 +2793,7 @@ is 401, any other principal is 403, and a failure is a scoped 503
 | `POST /api/google/policy` | strict JSON `{ edit, baseHash }` | `{ turn_id, request_id, review }`, the pending review |
 | `POST /api/google/policy/:turnId/:requestId` | strict JSON `{ approve: boolean }` | the review's `PolicyChangeReview` |
 
-- **The status read never contacts Google.** `account` is the host's
+- **The status read never contacts Google itself.** `account` is the host's
   credential check (`GoogleCredential.status`, which reaches no network) for
   the policy's account: `{ state, reason, detail, email, connectedAt,
   scopes, write, policyWrites, revocation, disconnect }`. `scopes` lists every
@@ -2816,6 +2816,16 @@ is 401, any other principal is 403, and a failure is a scoped 503
   override). `voice` is `{ account, providers }`: the policy's account as the
   voice check looks it up, and the live voice providers this host offers that
   a confirmation can name.
+- **A status read starts the endpoint check by itself** (additive, #6014),
+  once per change it sees since the Google owner's last read: a service the
+  policy in force turned on, or the account becoming available (a connect).
+  The first read in a process counts each turned-on endpoint no check has
+  answered there yet. It starts the check under the reader's authority, as
+  **Check again** would, never while a check runs, and does not wait for it:
+  the answer is what the host knew before it, with `checking: true`. A read
+  that sees no change starts nothing, a running check that lists an endpoint
+  settles that endpoint's change, and a check that fails or refuses is not
+  repeated until the next change.
 - **The endpoint check** lists each turned-on endpoint's tool catalog once
   (`tools/list`, compared with the allow-list as `brain google status
   --catalog` compares it, `checkGoogleMcpCatalog`,
