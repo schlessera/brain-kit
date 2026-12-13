@@ -107,7 +107,7 @@ function readSummary(result: GmailReadResult | null): string | null {
  * query comes from the call's input). The pre-rename `mcp__brain_ui__`
  * spelling is left to the generic renderer: it predates the Gmail tools, so
  * no Gmail call was ever recorded under it, and the detail route accepts only
- * these two names (`READ_TOOL`, `packages/ui-server/src/routes/google-details.ts:32`),
+ * these two names (`READ_TOOL`, `packages/ui-server/src/routes/google-details.ts`),
  * so a card under it would offer a rest the route always refuses.
  */
 const everySpelling = (

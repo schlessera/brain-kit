@@ -264,14 +264,24 @@ describe("a thread page and a body slice (#6040)", () => {
   test("a content page counts the thread's listing and names each refused message's sender from it", () => {
     expect(threadPaging(thread("content")), "GMAIL_PAGING_CONTENT").toEqual({
       listed: 4,
-      refused: [{ messageId: CHART, from: HERMES }],
+      refused: [{ messageId: CHART, from: HERMES, cause: "too_large" }],
     });
+  });
+
+  test("a message refused only for want of room in this read is told apart from one too large to read", () => {
+    const page = pagedThreadRead("content");
+    (page as any).result.message_refusals[0].error.reason = "result_budget";
+    const mapped = read(page);
+    if (mapped.kind !== "thread") throw new Error("not a thread");
+    expect(threadPaging(mapped).refused, "GMAIL_PAGING_NO_ROOM").toEqual([
+      { messageId: CHART, from: HERMES, cause: "no_room" },
+    ]);
   });
 
   test("a structured page names no sender, the listing having none", () => {
     expect(threadPaging(thread("structured")), "GMAIL_PAGING_STRUCTURED_NO_SENDER").toEqual({
       listed: 4,
-      refused: [{ messageId: CHART }],
+      refused: [{ messageId: CHART, cause: "too_large" }],
     });
   });
 

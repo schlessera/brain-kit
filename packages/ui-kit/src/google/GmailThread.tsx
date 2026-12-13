@@ -32,6 +32,8 @@ export interface GmailRefusedMessage {
   messageId: string;
   /** Its From header as the thread lists it, in the content view. Untrusted; the structured view never draws it. */
   from?: string | null;
+  /** `no_room`: it did not fit in what was left of this read (`result_budget`), though it may be read alone; otherwise too large to read. */
+  cause?: "too_large" | "no_room";
 }
 
 /**
@@ -106,16 +108,18 @@ function RefusedLines({
     <>
       {refused.map((message) => {
         const name = named ? senderLabel(message.from ?? null) : null;
+        const ending =
+          message.cause === "no_room" ? " did not fit in this read." : " was too large to read.";
         return (
           <p key={message.messageId} style={NOTE} data-gmail-refused="">
             {name ? (
               <>
                 {"— A message from "}
                 <Field text={name} style={{ color: color.inkDim }} />
-                {" was too large to read."}
+                {ending}
               </>
             ) : (
-              "— A message was too large to read."
+              `— A message${ending}`
             )}
           </p>
         );

@@ -202,11 +202,13 @@ export function threadPaging(page: ThreadPage): {
     page.messages_listed ?? null;
   const fromOf = (id: string): string | null =>
     listed?.find((item) => item.message_id === id)?.untrusted?.from ?? null;
-  const refused = (page.message_refusals ?? []).map((item) =>
-    page.view === "content"
-      ? { messageId: item.message_id, from: fromOf(item.message_id) }
-      : { messageId: item.message_id },
-  );
+  const refused = (page.message_refusals ?? []).map((item): GmailRefusedMessage => {
+    // A message refused only for want of room in this read may still be read alone.
+    const cause = item.error?.reason === "result_budget" ? "no_room" : "too_large";
+    return page.view === "content"
+      ? { messageId: item.message_id, from: fromOf(item.message_id), cause }
+      : { messageId: item.message_id, cause };
+  });
   return { listed: listed === null ? null : listed.length, refused };
 }
 

@@ -89,6 +89,32 @@ describe("a message of the page too large to read (#6040 D1)", () => {
     expect(text(doc), "no word of the refused message's own").not.toContain("swineherd");
   });
 
+  test("a message that only lacked room in this read says so, not that it is too large", () => {
+    const doc = draw(
+      <GmailThread
+        view="content"
+        {...spartaRefusedPage}
+        refused={spartaRefusedPage.refused.map((message) => ({
+          ...message,
+          cause: "no_room" as const,
+        }))}
+      />,
+    );
+    expect(refusedLines(doc), "GMAIL_THREAD_NO_ROOM_LINE").toEqual([
+      "— A message from Odysseus did not fit in this read.",
+    ]);
+    const structured = draw(
+      <GmailThread
+        view="structured"
+        messages={[]}
+        refused={[{ messageId: "19a1c0de0f2b4a99", cause: "no_room" }]}
+      />,
+    );
+    expect(refusedLines(structured), "GMAIL_THREAD_NO_ROOM_UNNAMED").toEqual([
+      "— A message did not fit in this read.",
+    ]);
+  });
+
   test("each refused message is its own line, in order; a sender's hidden characters show as markers", () => {
     const doc = draw(
       <GmailThread
