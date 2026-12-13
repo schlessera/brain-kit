@@ -160,6 +160,15 @@ function runtimeMounts(requested: unknown): string[] {
 }
 
 /**
+ * Resolves a turn's immutable `readPaths` into the host mount points the
+ * launcher binds read-only (`runtimeMounts`), so callers can cache them once
+ * per turn instead of running `realpathSync` on every native write.
+ */
+export function resolvePlanReadPaths(readPaths: readonly string[] | undefined): readonly string[] {
+  return Array.isArray(readPaths) ? readPaths.flatMap(runtimeMounts) : [];
+}
+
+/**
  * Whether `named`, as a launched worker reads it, is a place in its own `/tmp`:
  * absolute, below `/tmp`, and neither at, under nor above a brain root, a fixed
  * mount (`WORKER_TMP_MOUNT_ROOTS`) or a runtime path the launcher binds there.
@@ -189,7 +198,12 @@ export function nativeWriteOutsideBrain(
   input: unknown,
   brainPath: string,
   shared: readonly string[],
-  plan?: { readonly brain?: string; readonly readPaths?: readonly string[] },
+  plan?: {
+    readonly brain?: string;
+    readonly readPaths?: readonly string[];
+    /** Lazy per-turn resolver for `readPaths` mounts (`resolvePlanReadPaths`). */
+    readonly resolvedReadPaths?: () => readonly string[];
+  },
 ): boolean {
   const key = NATIVE_WRITERS[toolName];
   if (!key || !input || typeof input !== "object") return false;
@@ -205,12 +219,15 @@ export function nativeWriteOutsideBrain(
   const target = resolve(brainPath, named);
   if (shared.some((directory) => isAbsolute(directory) && isWithin(resolve(directory), target)))
     return landsInShared(target, brainPath, shared);
-  if (!plan) return false;
+  if (!plan || !isAbsolute(named)) return false;
+  const resolvedNamed = resolve(named);
+  if (resolvedNamed === TURN_TEMP_ROOT || !under(TURN_TEMP_ROOT, resolvedNamed)) return false;
   const brains = [brainPath, plan.brain]
     .filter((root): root is string => typeof root === "string" && isAbsolute(root))
     .map((root) => resolve(root));
-  const runtime = Array.isArray(plan.readPaths) ? plan.readPaths.flatMap(runtimeMounts) : [];
-  return brains.length > 0 && inWorkerOwnTmp(named, [...brains, ...runtime]);
+  if (brains.length === 0) return false;
+  const runtime = plan.resolvedReadPaths?.() ?? resolvePlanReadPaths(plan.readPaths);
+  return inWorkerOwnTmp(named, [...brains, ...runtime]);
 }
 
 /** The host's Google note rule, as the bridge offers it (`BackendBridge.googleNoteRule`). */

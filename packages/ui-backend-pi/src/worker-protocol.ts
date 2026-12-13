@@ -32,11 +32,18 @@ export class SessionTooLargeError extends BackendRequestError {
 }
 
 /** Use the exact UTF-8 wire size, including framing, before launching a worker. */
-export function checkSessionSize(init: unknown): StateRoomObservation {
-  const size = Buffer.byteLength(JSON.stringify(init) + "\n");
+export function checkSessionSize(init: unknown): {
+  json: string;
+  observation: StateRoomObservation;
+} {
+  const json = JSON.stringify(init);
+  const size = Buffer.byteLength(json) + 1;
   const usedBytes = size + sessionReserveBytes(size);
   if (usedBytes > PI_PIPE_MAX_BYTES) throw new SessionTooLargeError();
-  return { usedBytes, allowanceBytes: PI_PIPE_MAX_BYTES, observedAt: Date.now() };
+  return {
+    json,
+    observation: { usedBytes, allowanceBytes: PI_PIPE_MAX_BYTES, observedAt: Date.now() },
+  };
 }
 const input = z.record(z.string(), z.unknown());
 const id = z.number().int().positive();
@@ -321,17 +328,22 @@ export function safetyResultInput(
   };
 }
 
-/** Writes one frame and returns its size on the pipe. */
-export function sendPipe(pipe: Pick<Writable, "write">, value: unknown): number {
-  const line = JSON.stringify(value) + "\n",
-    bytes = Buffer.byteLength(line);
+/** Writes one pre-serialized NDJSON frame line and returns its size on the pipe. */
+export function sendPipeLine(pipe: Pick<Writable, "write">, line: string, type?: string): number {
+  const bytes = Buffer.byteLength(line);
   if (bytes > PI_PIPE_MAX_BYTES) {
-    const type = (value as { type?: string } | null)?.type;
     if (type === "snapshot" || type === "transcript_append") throw new SessionTooLargeError();
     throw new Error("Pi worker protocol payload exceeds its bound.");
   }
   pipe.write(line);
   return bytes;
+}
+
+/** Writes one frame and returns its size on the pipe. */
+export function sendPipe(pipe: Pick<Writable, "write">, value: unknown): number {
+  const line = JSON.stringify(value) + "\n";
+  const type = (value as { type?: string } | null)?.type;
+  return sendPipeLine(pipe, line, type);
 }
 
 /**

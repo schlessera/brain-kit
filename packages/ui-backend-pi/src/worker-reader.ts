@@ -118,7 +118,10 @@ export async function readPiWorkerProtocol(reader: PiWorkerReader): Promise<void
   // of the protocol's four phases, and none once initialization is complete.
   const startupPhases = new Set<string>();
   // The size a whole snapshot frame of the transcript held would have: the bound appends must keep (#4856).
-  let transcriptBytes = 0;
+  // Seeded from any pre-loaded resumed transcript so resumed first-frame appends stay bounded (#6081).
+  let transcriptBytes = receipts?.latestEntries?.length
+    ? snapshotFrameBytes(receipts.latestEntries)
+    : 0;
   /** Binds the owned prompt to the first transcript entry, among those a frame added, that delivered it. */
   const acknowledgePrompt = (added: readonly Record<string, unknown>[]) => {
     if (!state.ownedPrompt) return;

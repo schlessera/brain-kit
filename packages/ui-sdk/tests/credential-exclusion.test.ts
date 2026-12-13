@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync, chmodSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -92,3 +92,18 @@ for (const unsafe of ["directory-permissions", "lock-symlink", "lock-permissions
       reason: "unavailable",
     });
   });
+
+test("Linux host credential exclusion uses in-process flock(2) without spawning flock", async () => {
+  const scope = domain();
+  const spawnSync = spyOn(Bun, "spawnSync");
+  try {
+    const first = await acquireHostCredentialExclusion({ domain: scope });
+    holds.push(first);
+    await expect(acquireHostCredentialExclusion({ domain: scope })).rejects.toMatchObject({
+      reason: "busy",
+    });
+    expect(spawnSync.mock.calls, "NATIVE_FLOCK_ZERO_SPAWNS").toHaveLength(0);
+  } finally {
+    spawnSync.mockRestore();
+  }
+});

@@ -119,15 +119,6 @@ export function createSessionResources(options: {
             ...options.pinnedSettings,
           })
         : SettingsManager.create(brainPath, agentDir);
-    if (options.requireInstalledPackages) {
-      await new DefaultPackageManager({ cwd: brainPath, agentDir, settingsManager }).resolve(
-        async (source) => {
-          throw new Error(
-            `Pi worker requires prepared package resources: ${source}. Install or update them before starting a turn.`,
-          );
-        },
-      );
-    }
     const subagentTool =
       loadExtensions && hasPackage(settingsManager, "pi-subagents") ? "subagent" : false;
     const brief =
@@ -175,6 +166,9 @@ export function createSessionResources(options: {
       agentDir,
       settingsManager,
       noExtensions: !loadExtensions,
+      // Headless workers never use TUI themes or slash prompt templates.
+      noThemes: true,
+      noPromptTemplates: true,
       extensionFactories: options.managedToolSafety
         ? []
         : [
@@ -187,6 +181,28 @@ export function createSessionResources(options: {
       agentsFilesOverride: withCwdContextFiles,
       ...(append ? { appendSystemPromptOverride: (base: string[]) => [...base, append] } : {}),
     });
+    if (options.requireInstalledPackages) {
+      const refuseMissingPackage = async (source: string): Promise<never> => {
+        throw new Error(
+          `Pi worker requires prepared package resources: ${source}. Install or update them before starting a turn.`,
+        );
+      };
+      // Hook the loader's own package manager so reload() runs resolve() once
+      // while refusing unprepared packages identically; fail closed to an
+      // explicit pre-check if the internal field ever changes upstream.
+      const internalLoader = loader as unknown as {
+        packageManager?: { resolve?: DefaultPackageManager["resolve"] };
+      };
+      const pm = internalLoader.packageManager;
+      if (pm && typeof pm.resolve === "function") {
+        const resolvePackages = pm.resolve.bind(pm);
+        pm.resolve = (onMissing) => resolvePackages(onMissing ?? refuseMissingPackage);
+      } else {
+        await new DefaultPackageManager({ cwd: brainPath, agentDir, settingsManager }).resolve(
+          refuseMissingPackage,
+        );
+      }
+    }
     await loader.reload();
     return { loader, settingsManager };
   }

@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { runWorkerStepsSync, workerStepRun } from "./worker-steps.js";
+import { createNativeFifos } from "./worker-fifo.js";
 
 /**
  * Reads a worker's FIFO end with Bun's own file stream, which polls the
@@ -120,10 +121,12 @@ export function* createWorkerPipesSteps() {
   };
   try {
     const paths = ["stdin", "stdout", "stderr"].map((name) => join(root, name));
-    const mkfifo = Bun.which("mkfifo");
-    if (!mkfifo) throw new Error("mkfifo is required for pipe-only worker stdio");
-    const result = yield* workerStepRun([mkfifo, "-m", "600", ...paths]);
-    if (result.exitCode !== 0) throw new Error(`mkfifo failed: ${result.stderr}`);
+    if (!createNativeFifos(paths, 0o600, "mkfifo failed")) {
+      const mkfifo = Bun.which("mkfifo");
+      if (!mkfifo) throw new Error("mkfifo is required for pipe-only worker stdio");
+      const result = yield* workerStepRun([mkfifo, "-m", "600", ...paths]);
+      if (result.exitCode !== 0) throw new Error(`mkfifo failed: ${result.stderr}`);
+    }
     const channel = (path: string): [number, number] => {
       const hold = openSync(path, constants.O_RDWR);
       owned.add(hold);

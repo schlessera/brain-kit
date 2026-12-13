@@ -11,6 +11,11 @@ import {
 } from "@schlessera/brain-ui-sdk/server";
 import { modelToolUseId } from "./tool-use-id.js";
 
+const BRAIN_APPLICATION_SCHEMAS = brainApplicationInput.options.map((schema) => ({
+  operation: schema.shape.operation.value,
+  inputSchema: (schema as z.ZodObject).omit({ operation: true }),
+}));
+
 /** Register full strict objects: the SDK's raw-shape helper strips extra keys. */
 export function registerBrainApplicationTools(
   server: ReturnType<typeof createSdkMcpServer>["instance"],
@@ -18,18 +23,17 @@ export function registerBrainApplicationTools(
   stableRoster = false,
   observe?: (name: string, description: string, schema: z.ZodObject) => void,
 ): void {
-  for (const schema of brainApplicationInput.options) {
-    const operation = schema.shape.operation.value;
+  for (const { operation, inputSchema } of BRAIN_APPLICATION_SCHEMAS) {
     observe?.(
       BRAIN_APPLICATION_TOOLS[operation],
       BRAIN_APPLICATION_DESCRIPTIONS[operation],
-      (schema as z.ZodObject).omit({ operation: true }),
+      inputSchema,
     );
     server.registerTool(
       BRAIN_APPLICATION_TOOLS[operation],
       {
         description: BRAIN_APPLICATION_DESCRIPTIONS[operation],
-        inputSchema: (schema as z.ZodObject).omit({ operation: true }),
+        inputSchema,
         _meta: { "anthropic/alwaysLoad": true },
       },
       async (input, extra) => {

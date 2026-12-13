@@ -57,6 +57,29 @@ export type AskUserHandler = (
 /** MCP server name; its tools surface to Claude as `mcp__brain-ui__*`. */
 const MCP_SERVER_NAME = "brain-ui";
 
+/**
+ * Memoizes static Zod -> draft-7 JSON Schema conversions by schema/raw-shape
+ * object identity so `observeTools` produces byte-identical schemas across
+ * turns without re-converting ~40+ static schemas per turn.
+ */
+const observedJsonSchemaCache = new WeakMap<object, unknown>();
+
+function toObservedJsonSchema(schema: z.ZodObject): unknown {
+  const cached = observedJsonSchemaCache.get(schema);
+  if (cached !== undefined) return cached;
+  const converted = z.toJSONSchema(schema, { target: "draft-7", io: "input" });
+  observedJsonSchemaCache.set(schema, converted);
+  return converted;
+}
+
+function toObservedShapeJsonSchema(shape: z.ZodRawShape): unknown {
+  const cached = observedJsonSchemaCache.get(shape);
+  if (cached !== undefined) return cached;
+  const converted = z.toJSONSchema(z.object(shape), { target: "draft-7", io: "input" });
+  observedJsonSchemaCache.set(shape, converted);
+  return converted;
+}
+
 export function createAskUserTool(handler: AskUserHandler) {
   return tool(
     SHARED_TOOL_NAME,
@@ -188,7 +211,7 @@ export function createBrainUiMcpServer(handlers: {
       roster.push({
         name,
         description,
-        schema: z.toJSONSchema(schema, { target: "draft-7", io: "input" }),
+        schema: toObservedJsonSchema(schema),
       });
     } catch {
       rosterComplete = false;
@@ -196,8 +219,19 @@ export function createBrainUiMcpServer(handlers: {
   };
   // Use the same schemas/order handed to MCP; its installed converter uses
   // draft-7 input semantics. Conversion failure leaves coverage unknown.
-  for (const definition of tools)
-    observe(definition.name, definition.description, z.object(definition.inputSchema));
+  if (handlers.observeTools) {
+    for (const definition of tools) {
+      try {
+        roster.push({
+          name: definition.name,
+          description: definition.description,
+          schema: toObservedShapeJsonSchema(definition.inputSchema),
+        });
+      } catch {
+        rosterComplete = false;
+      }
+    }
+  }
   const server = createSdkMcpServer({
     name: MCP_SERVER_NAME,
     version: "0.1.0",
