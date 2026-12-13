@@ -18,6 +18,10 @@ afterEach(() => {
   for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
+// Both fixtures use only primitives. Keep the compiler focused on the projects
+// under test without loading the DOM or ambient packages.
+const fixtureTypes = { lib: ["ES5"], types: [] };
+
 // Composite build configs (#5255): a fixture workspace of two packages where
 // "telemachus" references "ithaca" but lists it before it, as publish order
 // does for core and its optional render-puppeteer peer.
@@ -44,6 +48,7 @@ function compositeWorkspace(): {
       join(root, "packages", pkg, "tsconfig.build.json"),
       JSON.stringify({
         compilerOptions: {
+          ...fixtureTypes,
           target: "ES2022",
           module: "ESNext",
           moduleResolution: "bundler",
@@ -113,9 +118,13 @@ describe("composite build configs (#5255)", () => {
       existsSync(join(root, "packages/ithaca/tsconfig.build.tsbuildinfo")),
       "BUILD_INFO_WRITTEN",
     ).toBe(true);
+    const output = join(root, "packages/ithaca/dist/index.js");
+    const emitted = readFileSync(output, "utf8");
+    expect(emitted).toContain('export const island = "Ithaca"');
+    writeFileSync(output, 'export const island = "Troy";\n');
     const second = await run(["ithaca"], 1);
     expect(second.code, second.out).toBe(0);
-    expect(existsSync(join(root, "packages/ithaca/dist/index.js")), "REBUILD_EMITTED").toBe(true);
+    expect(readFileSync(output, "utf8"), "REBUILD_REPAIRS_STALE_JS").toBe(emitted);
   });
 
   test("a serial build rebuilds a later-listed reference whose dist is gone but whose build info survived", async () => {
@@ -166,10 +175,9 @@ describe("composite build configs (#5255)", () => {
 
   test("an unchanged repeat reuses both projects, and a rebuilt reference rebuilds its dependent (#5257)", async () => {
     const { root, run } = compositeWorkspace();
-    expect(built((await run(["telemachus", "ithaca"], 1)).out), "FIRST_BUILD").toEqual([
-      "ithaca",
-      "telemachus",
-    ]);
+    const first = await run(["telemachus", "ithaca"], 1);
+    expect(first.code, first.out).toBe(0);
+    expect(built(first.out), "FIRST_BUILD").toEqual(["ithaca", "telemachus"]);
     const repeat = await run(["telemachus", "ithaca"], 1);
     expect(repeat.code, repeat.out).toBe(0);
     expect([built(repeat.out), reusedPackages(repeat.out)], "UNCHANGED_REPEAT_REUSES").toEqual([
@@ -200,8 +208,11 @@ describe("composite build configs (#5255)", () => {
       join(root, "packages/ithaca/src/index.ts"),
       'export const island = "Ithaca";\nexport const harbour = "Phorcys";\n',
     );
-    expect(built((await run(["ithaca"], 1)).out), "REFERENCE_ALONE").toEqual(["ithaca"]);
+    const reference = await run(["ithaca"], 1);
+    expect(reference.code, reference.out).toBe(0);
+    expect(built(reference.out), "REFERENCE_ALONE").toEqual(["ithaca"]);
     const next = await run(["telemachus", "ithaca"], 1);
+    expect(next.code, next.out).toBe(0);
     expect(
       [built(next.out), reusedPackages(next.out)],
       "CHANGED_DECLARATIONS_REBUILD_THE_DEPENDENT",
@@ -219,7 +230,9 @@ describe("composite build configs (#5255)", () => {
       join(root, "packages/ithaca/src/index.ts"),
       'export const island: number = "Ithaca";\n',
     );
-    expect((await run(["ithaca"], 1)).code, "TYPE_ERROR_FAILS").not.toBe(0);
+    const failed = await run(["ithaca"], 1);
+    expect(failed.code, failed.out).not.toBe(0);
+    expect(failed.out, "TYPE_ERROR_FAILS").toContain("TS2322");
     expect(
       existsSync(join(root, "packages/ithaca/tsconfig.build.fingerprint.json")),
       "FAILED_BUILD_FORGETS_FINGERPRINT",
@@ -259,6 +272,7 @@ describe("build-execution and typecheck ergonomics (#5157)", () => {
       join(root, "packages/odysseus/tsconfig.build.json"),
       JSON.stringify({
         compilerOptions: {
+          ...fixtureTypes,
           target: "ES2022",
           module: "ESNext",
           moduleResolution: "bundler",
