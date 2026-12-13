@@ -1,5 +1,13 @@
 import { afterEach, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  readFileSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
@@ -148,27 +156,37 @@ test.each([
 ] as const)("%s changes the input fingerprint", (_label, change) => {
   const { root, outer } = workspace();
   const before = inputFingerprint(root, "ithaca", root);
+  expect(before).not.toBeNull();
   change(root, outer);
-  expect(inputFingerprint(root, "ithaca", root)).not.toBe(before);
+  const after = inputFingerprint(root, "ithaca", root);
+  expect(after).not.toBeNull();
+  expect(after).not.toBe(before);
 });
 
 test("a referenced package's JavaScript is not an input; only its declarations and manifest are", () => {
   const { root } = workspace();
   const before = inputFingerprint(root, "ithaca", root);
+  expect(before).not.toBeNull();
   write(root, "packages/raft/dist/index.js", "export const name = 'body only';\n");
   expect(inputFingerprint(root, "ithaca", root)).toBe(before);
 });
 
 test("the Tailwind CLI is an input of the stylesheet packages only", () => {
   const { root } = workspace();
-  const kit = inputFingerprint(root, "ui-kit", root),
-    ithaca = inputFingerprint(root, "ithaca", root);
-  write(root, "node_modules/@tailwindcss/cli/dist/index.mjs", "// patched\n");
-  expect(inputFingerprint(root, "ui-kit", root), "TAILWIND_CLI").not.toBe(kit);
-  expect(inputFingerprint(root, "ithaca", root)).toBe(ithaca);
-  write(root, "node_modules/.bin/tailwindcss", "#!/bin/sh\nexit 0\n");
-  const patched = inputFingerprint(root, "ui-kit", root);
-  expect(patched, "TAILWIND_LAUNCHER").not.toBe(kit);
+  const ithaca = inputFingerprint(root, "ithaca", root);
+  expect(ithaca).not.toBeNull();
+  for (const [file, contents] of [
+    ["node_modules/@tailwindcss/cli/dist/index.mjs", "// patched\n"],
+    ["node_modules/.bin/tailwindcss", "#!/bin/sh\nexit 0\n"],
+  ] as const) {
+    const before = inputFingerprint(root, "ui-kit", root);
+    expect(before, file).not.toBeNull();
+    write(root, file, contents);
+    const after = inputFingerprint(root, "ui-kit", root);
+    expect(after, file).not.toBeNull();
+    expect(after, file).not.toBe(before);
+    expect(inputFingerprint(root, "ithaca", root), file).toBe(ithaca);
+  }
 });
 
 test.each([
@@ -191,8 +209,11 @@ test.each([
     const { root } = workspace();
     recordFingerprint(root, "ithaca", inputFingerprint(root, "ithaca", root));
     const before = outputFingerprint(root, "ithaca");
+    expect(before).not.toBeNull();
     change(root);
-    expect(outputFingerprint(root, "ithaca")).not.toBe(before);
+    const after = outputFingerprint(root, "ithaca");
+    expect(after).not.toBeNull();
+    expect(after).not.toBe(before);
     expect(isFresh(root, "ithaca", inputFingerprint(root, "ithaca", root))).toBe(false);
   },
 );
@@ -224,6 +245,11 @@ test.each([
     "inputs",
   ],
   [
+    "SYMLINK_IN_OUTPUTS",
+    (root: string) => symlinkSync("index.js", join(root, "packages/ithaca/dist/alias.js")),
+    "outputs",
+  ],
+  [
     "NO_DIST",
     (root: string) => rmSync(join(root, "packages/ithaca/dist"), { recursive: true }),
     "outputs",
@@ -231,6 +257,7 @@ test.each([
 ] as const)("%s yields no fingerprint, so the package rebuilds", (_label, change, side) => {
   const { root } = workspace();
   recordFingerprint(root, "ithaca", inputFingerprint(root, "ithaca", root));
+  expect(isFresh(root, "ithaca", inputFingerprint(root, "ithaca", root))).toBe(true);
   change(root);
   expect(
     side === "inputs" ? inputFingerprint(root, "ithaca", root) : outputFingerprint(root, "ithaca"),
@@ -252,11 +279,10 @@ test.each([
   const { root } = workspace();
   recordFingerprint(root, "ithaca", inputFingerprint(root, "ithaca", root));
   const path = join(root, "packages/ithaca", FINGERPRINT_FILE);
-  write(
-    root,
-    `packages/ithaca/${FINGERPRINT_FILE}`,
-    typeof change === "string" ? change : change(require("node:fs").readFileSync(path, "utf8")),
-  );
+  const original = readFileSync(path, "utf8");
+  const damaged = typeof change === "string" ? change : change(original);
+  expect(damaged).not.toBe(original);
+  writeFileSync(path, damaged);
   expect(isFresh(root, "ithaca", inputFingerprint(root, "ithaca", root))).toBe(false);
 });
 
@@ -264,14 +290,15 @@ test("per-run fingerprint memo matches unmemoized hashes and invalidates rebuilt
   const { root } = workspace();
   const memo = createFingerprintMemo();
   for (const dir of ["oar", "raft", "ithaca", "ui-kit"]) {
-    expect(inputFingerprint(root, dir, root, memo), `MEMO_MATCHES_${dir}`).toBe(
-      inputFingerprint(root, dir, root),
-    );
+    const fresh = inputFingerprint(root, dir, root);
+    expect(fresh, dir).not.toBeNull();
+    expect(inputFingerprint(root, dir, root, memo), `MEMO_MATCHES_${dir}`).toBe(fresh);
   }
   const before = inputFingerprint(root, "ithaca", root, memo);
   write(root, "packages/raft/dist/index.d.ts", "export declare const name: number;\n");
   memo.invalidate("raft");
   const after = inputFingerprint(root, "ithaca", root, memo);
+  expect(after).not.toBeNull();
   expect(after, "INVALIDATED_REFERENCE_HASHES_FRESH").toBe(inputFingerprint(root, "ithaca", root));
   expect(after, "INVALIDATED_REFERENCE_CHANGES_HASH").not.toBe(before);
 });

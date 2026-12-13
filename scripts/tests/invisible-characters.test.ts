@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join, resolve } from "path";
+import { runLoadedModules } from "../../tests/helpers/loaded-modules";
 import { git } from "../../packages/core/tests/git-fixture";
 
 import { scanRepo, scanText } from "../checks/check-invisibles";
@@ -41,18 +42,16 @@ describe("scanText", () => {
     expect(findings[0]!.column).toBe(4);
   });
 
-  test("escaping a character satisfies the check while preserving its value", () => {
+  test("an escaped NUL in source passes the check", () => {
     // What the fix looks like: the source spells the escape, the runtime string
     // still contains the character.
     const escapedSource = 'const k = "x\\u0000y";\n';
     expect(scanText("a.ts", escapedSource)).toEqual([]);
-    // ...and the escape is the same character, so nothing downstream moves.
-    expect(JSON.parse('"x\\u0000y"')).toBe(["x", NUL, "y"].join(""));
   });
 });
 
 describe("repository", () => {
-  test("scans tracked and untracked text while excluding binary, deleted and ignored files (#4674)", () => {
+  test("scans tracked and untracked text while excluding binary, deleted and ignored files (#4674)", async () => {
     const root = mkdtempSync(join(tmpdir(), "invisibles-gate-"));
     try {
       git(root, "init", "--quiet");
@@ -70,17 +69,21 @@ describe("repository", () => {
         { file: "nested/dirty.ts", line: 2, column: 2, name: "NUL", codepoint: 0 },
         { file: "untracked.ts", line: 1, column: 1, name: "NUL", codepoint: 0 },
       ]);
-      const child = Bun.spawnSync({
-        cmd: [process.execPath, resolve(import.meta.dir, "../checks/check-invisibles.ts"), root],
-        stdout: "pipe",
-        stderr: "pipe",
+      const child = await runLoadedModules(["scripts/checks/check-invisibles.ts", root], {
+        cwd: resolve(import.meta.dir, "../.."),
+        env: { PATH: process.env.PATH ?? "" },
       });
-      expect(child.exitCode).toBe(1);
-      expect(child.stderr.toString()).toContain("nested/dirty.ts:2:2: NUL");
-      expect(child.stderr.toString()).toContain(
-        "write it as " + String.fromCharCode(92) + "u0000 instead",
-      );
-      writeFileSync(join(root, "nested/dirty.ts"), "clean\n");
+      expect(child.code, child.stderr).toBe(1);
+      expect(child.stderr).toContain("nested/dirty.ts:2:2: NUL");
+      expect(child.modules).toContain("scripts/lib/source.ts");
+      expect(
+        child.modules.filter((path) => path.includes("node_modules/typescript/")),
+        "LISTING_FILES_NEEDS_NO_COMPILER",
+      ).toEqual([]);
+      const hint = child.stderr.match(/write it as (\S+) instead/)?.[1];
+      expect(hint).toBe("\\u0000");
+      expect(JSON.parse(`"x${hint}y"`)).toBe(`x${NUL}y`);
+      writeFileSync(join(root, "nested/dirty.ts"), `clean\nx${hint}y\n`);
       writeFileSync(join(root, "untracked.ts"), "clean\n");
       expect(scanRepo(root)).toEqual([]);
     } finally {

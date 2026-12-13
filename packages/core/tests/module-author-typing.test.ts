@@ -11,23 +11,22 @@
  * (`unknown` is not assignable to the parsed type).
  *
  * The runtime half round-trips a config block through the real loader and the
- * same context shapes audit.ts / registry.ts construct, so the assertion is
- * not purely structural.
+ * command registry and auditor. The stdio client in module-mcp-tools.test.ts
+ * covers the tool context.
  */
-import { afterAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
-import { tmpdir } from "os";
-import { join } from "path";
+import { describe, expect, test } from "bun:test";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { z } from "zod";
-
-import { brainConfigSchema } from "../src/lib/config";
-import { loadModules } from "../src/lib/module-loader";
-import { buildTaxonomy } from "../src/lib/taxonomy";
+import { tempDirs } from "../../../tests/helpers/temp";
+import { buildRegistry } from "../src/cli/registry";
+import { auditWithModules } from "../src/lib/auditor";
+import { initContext } from "../src/lib/context";
+import { openDatabase } from "../src/lib/db";
 import { defineModule, defineModuleTool } from "../src/index";
 import type { CommandModule, HygieneContext, ModuleContribution, ToolContext } from "../src/index";
 import type { AuditIssue } from "../src/lib/types";
 import type { QueryCode } from "../src/queries/index";
-import { bindContentIndexQueries } from "../src/queries/bound";
 
 /**
  * Compile-time identity assertion: passing a value forces the argument type to
@@ -47,9 +46,6 @@ const configSchema = z
 
 type FixtureConfig = z.infer<typeof configSchema>;
 
-// What the fixture's command and hygiene check observed at runtime.
-const seen: { command?: FixtureConfig; hygiene?: FixtureConfig; tool?: FixtureConfig } = {};
-
 const fixtureTool = defineModuleTool({
   description: "Echo the fixture's parsed config and input.",
   inputSchema: z.strictObject({ message: z.string(), count: z.number().default(1) }),
@@ -67,7 +63,6 @@ const fixtureTool = defineModuleTool({
     expectType<string>(ctx.config.dir);
     expectType<number>(ctx.config.limit);
     expectType<AbortSignal>(ctx.signal);
-    seen.tool = ctx.config;
     return { message: input.message, count: input.count };
   },
 });
@@ -76,16 +71,15 @@ const fixtureCommand: CommandModule<FixtureConfig> = {
   summary: "fixture",
   async run(_args, ctx) {
     // The point of G7: no cast, no re-parse — the generic delivers the type.
-    const config = expectType<FixtureConfig>(ctx.config);
+    expectType<FixtureConfig>(ctx.config);
     expectType<string>(ctx.config.dir);
     expectType<number>(ctx.config.limit);
-    seen.command = config;
     return 0;
   },
 };
 
 function fixtureHygiene(ctx: HygieneContext<FixtureConfig>): AuditIssue[] {
-  const config = expectType<FixtureConfig>(ctx.config);
+  expectType<FixtureConfig>(ctx.config);
   expectType<string>(ctx.config.dir);
   // The index is reached through root-bound query results, not a database.
   const found = ctx.queries.findIndexDocuments({ type: "opportunity", excludeStatus: "archived" });
@@ -95,7 +89,6 @@ function fixtureHygiene(ctx: HygieneContext<FixtureConfig>): AuditIssue[] {
   void ctx.db;
   // @ts-expect-error core binds the root: callers cannot pass brainPath
   void ctx.queries.listIndexDocuments({ brainPath: "/elsewhere" });
-  seen.hygiene = config;
   return [];
 }
 
@@ -124,81 +117,69 @@ const manifest = defineModule({
 });
 
 // A typed contribution still belongs in the heterogeneous loader's list.
-expectType<ModuleContribution>(manifest.setup(configSchema.parse({})));
+expectType<(config: FixtureConfig) => ModuleContribution>(manifest.setup);
 
-const temps: string[] = [];
-afterAll(() => {
-  for (const dir of temps) rmSync(dir, { recursive: true, force: true });
-});
+const tempDir = tempDirs();
 
-describe("module author typing (G7)", () => {
-  test("ctx.config round-trips through the loader into command and hygiene contexts", async () => {
-    // A real on-disk module (types are erased across the dynamic import; the
-    // compile-time teeth live in the inline fixture above).
-    const root = mkdtempSync(join(tmpdir(), "module-typing-"));
-    temps.push(root);
-    mkdirSync(join(root, "local", "fixture"), { recursive: true });
-    // The temp dir sits outside the repo, so it cannot resolve zod; the
-    // contract only requires `{ parse(input): C }`, and a hand-rolled schema
-    // keeps the round-trip meaningful (the loader must store parse's OUTPUT).
-    writeFileSync(
-      join(root, "local", "fixture", "module.ts"),
-      `export default {
+async function loadFixture() {
+  const root = tempDir("module-typing-");
+  mkdirSync(join(root, "fixture"));
+  writeFileSync(
+    join(root, "brain.config.json"),
+    JSON.stringify({ modules: { "./fixture": { dir: "notes" } } }),
+  );
+  writeFileSync(
+    join(root, "fixture/module.ts"),
+    `import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+export default {
   name: "fixture",
   configSchema: {
-    parse(input) {
-      const block = input ?? {};
-      return { dir: block.dir ?? "fixtures", limit: block.limit ?? 5 };
-    },
+    parse({ dir = "fixtures", limit = 5 }) { return { dir, limit }; },
   },
-  setup: () => ({}),
+  setup: () => ({
+    commands: {
+      fixture: async () => ({
+        summary: "Record the voyage settings",
+        async run(_args, ctx) {
+          writeFileSync(join(ctx.root, "voyage.json"), JSON.stringify(ctx.config));
+          return 0;
+        },
+      }),
+    },
+    hygieneChecks: [({ config }) => [{
+      category: "voyage", severity: "info", path: config.dir, message: "Limit " + config.limit,
+    }]],
+  }),
 };`,
-    );
+  );
+  return initContext({ root });
+}
 
-    const parsed = brainConfigSchema.parse({
-      modules: { "./local/fixture": { dir: "notes" } },
+describe("module author typing (G7)", () => {
+  test("a registered command receives the user's directory and the schema default", async () => {
+    const brain = await loadFixture();
+    expect(brain.modules.map((mod) => mod.config)).toEqual([{ dir: "notes", limit: 5 }]);
+    const registry = buildRegistry(brain);
+    expect(registry.errors).toEqual([]);
+    const command = registry.commands.get("fixture")!;
+    expect(await command.run([], { brain, json: false })).toBe(0);
+    expect(JSON.parse(readFileSync(join(brain.root, "voyage.json"), "utf8"))).toEqual({
+      dir: "notes",
+      limit: 5,
     });
-    const loaded = await loadModules(parsed, root);
-    expect(loaded).toHaveLength(1);
-    // The loader stored the PARSED block: defaults applied, user value kept.
-    expect(loaded[0]!.config).toEqual({ dir: "notes", limit: 5 });
   });
 
-  test("the inline fixture sees the parsed config in run() and the hygiene check", async () => {
-    const config = configSchema.parse({ dir: "notes" });
-    const contribution = manifest.setup(config);
-
-    // Same context shape cli/registry.ts constructs for a module command.
-    const command = await contribution.commands!.fixture!();
-    await ("default" in command ? command.default : command).run([], {
-      root: "/tmp/brain",
-      json: false,
-      config,
-      taxonomy: buildTaxonomy({}),
-    });
-    expect(seen.command).toEqual({ dir: "notes", limit: 5 });
-
-    const imported = await contribution.tools!.echo!();
-    const tool = "default" in imported ? imported.default : imported;
-    const result = await tool.run(
-      { message: "fixture", count: 2 },
-      {
-        root: "/tmp/brain",
-        config,
-        taxonomy: buildTaxonomy({}),
-        signal: new AbortController().signal,
-      },
-    );
-    expect(result).toEqual({ message: "fixture", count: 2 });
-    expect(seen.tool).toEqual({ dir: "notes", limit: 5 });
-
-    // Same context shape auditWithModules constructs for hygiene checks.
-    const issues = await contribution.hygieneChecks![0]!({
-      queries: bindContentIndexQueries("/tmp/brain"),
-      root: "/tmp/brain",
-      config,
-    });
-    expect(issues).toEqual([]);
-    expect(seen.hygiene).toEqual({ dir: "notes", limit: 5 });
+  test("the auditor passes the parsed config to the module's hygiene check", async () => {
+    const brain = await loadFixture();
+    const db = openDatabase(":memory:");
+    try {
+      const issues = await auditWithModules(db, brain, { now: new Date("2026-07-12T12:00:00Z") });
+      expect(issues.filter((issue) => issue.category === "voyage")).toEqual([
+        { category: "voyage", severity: "info", path: "notes", message: "Limit 5" },
+      ]);
+    } finally {
+      db.close();
+    }
   });
 });
