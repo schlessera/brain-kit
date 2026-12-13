@@ -59,7 +59,10 @@ function references(
   imports(file);
   const found: ts.Node[] = [];
   const visit = (node: ts.Node): void => {
-    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node) || ts.isTypeNode(node)) return;
+    // A class's extends expression runs at definition time, even though
+    // TypeScript also classifies its syntax as a TypeNode.
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node) || ts.isPartOfTypeNode(node))
+      return;
     if (
       (ts.isIdentifier(node) && watched.has(node.text)) ||
       (ts.isElementAccessExpression(node) &&
@@ -444,6 +447,8 @@ describe("launch sites (#4301 A6)", () => {
       callers("workerBootstrap", [
         fixture("function sail() { return workerBoot\\u0073trap(input); }"),
         fixture("function land() { return workerBootstrap /* route */ (input); }"),
+        fixture("class Voyage extends baseFor(workerBootstrap(input)) {}"),
+        fixture("interface Chart extends workerBootstrap {}"),
         fixture(
           'import { workerBootstrap as start } from "./launcher"; function depart() { return start(input); }',
         ),
@@ -452,7 +457,7 @@ describe("launch sites (#4301 A6)", () => {
         ),
       ]),
       "BOOTSTRAP_CALLER_SYNTAX",
-    ).toEqual(["ithaca.ts:sail", "ithaca.ts:land", "ithaca.ts:depart"]);
+    ).toEqual(["ithaca.ts:sail", "ithaca.ts:land", "ithaca.ts:Voyage", "ithaca.ts:depart"]);
     expect(callers("workerCommand", files), "WORKER_COMMAND_CALLERS").toEqual([
       "packages/host-runtime/src/server/worker-launcher.ts:workerBootstrap",
     ]);
@@ -577,6 +582,7 @@ describe("launch sites (#4301 A6)", () => {
     expect(
       {
         plain: added("return launchAgentWorkerAsync(input);"),
+        heritage: added("class Voyage extends baseFor(launchAgentWorkerAsync(input)) {}"),
         spaced: added("return launchAgentWorkerAsync (input);"),
         broken: added("return launchAgentWorkerAsync\n    (input);"),
         aliased: added("return sail(input);", "launchAgentWorkerAsync as sail"),
@@ -587,6 +593,7 @@ describe("launch sites (#4301 A6)", () => {
       "UNCLASSIFIED_CALLERS_FOUND_HOWEVER_WRITTEN",
     ).toEqual({
       plain: [`${ithaca}:sailHome`],
+      heritage: [`${ithaca}:sailHome`],
       spaced: [`${ithaca}:sailHome`],
       broken: [`${ithaca}:sailHome`],
       aliased: [`${ithaca}:sailHome`],
@@ -646,10 +653,13 @@ describe("launch sites (#4301 A6)", () => {
       path: harbour,
       text: 'export { launchAgentWorkerAsync as sailAway } from "@schlessera/brain-host-runtime/internal";\n',
     };
-    // Also prove a new caller is found among all real callers, with the
-    // re-export after its consumer in the input.
+    // Add a direct caller without changing which names the checkout
+    // exports. Fixture aliases such as sailAway stay local to the controls.
     expect(
-      agentLaunchCallers([...files, caller("sailAway", "./ithaca-harbour.js"), barrel]),
+      agentLaunchCallers([
+        ...files,
+        caller("launchAgentWorkerAsync", "@schlessera/brain-host-runtime/internal"),
+      ]),
       "NEW_CALLER_AMONG_REAL_LAUNCH_SITES",
     ).toEqual([...CLASSIFIED_AGENT_LAUNCH_CALLERS, `${ithaca}:sailHome`].sort());
     expect(
