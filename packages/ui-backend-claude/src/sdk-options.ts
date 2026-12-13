@@ -64,7 +64,7 @@ import { SHOW_BLOCK_TOOL_NAME } from "./show-block-tool.js";
 import type { BackendLogFn, ClaudeBackendOptions } from "./options.js";
 import type { InferenceProfile } from "./profiles.js";
 import { createPermissionWiring } from "./permission-hooks.js";
-import { CLAUDE_INFERENCE_ENV, createWorkerSpawn } from "./worker-spawn.js";
+import { CLAUDE_INFERENCE_ENV, createWorkerSpawn, turnPromotion } from "./worker-spawn.js";
 import {
   launchLimits,
   mergeLimitReports,
@@ -1001,22 +1001,9 @@ function assembleClaudeSdkTurn(
     sandbox,
     limits,
     // Files the answer links in turn temp are promoted into scratch and the
-    // saved answer links the copies (#1655); a turn that saves nothing has no answer to keep.
-    req.autonomous
-      ? undefined
-      : {
-          turnId: req.turnId,
-          report: (records) => {
-            for (const record of records) {
-              try {
-                req.bridge.activity?.(record);
-              } catch {
-                /* Observability must not fail the observed turn. */
-              }
-            }
-          },
-          log: (level, message) => log(level, message),
-        },
+    // saved answer links the copies (#1655), each checked by the note rule first
+    // (#6062); a turn that saves nothing has no answer to keep.
+    turnPromotion(req, (level, message) => log(level, message)),
     {
       limits: stateLimits,
       turnTempLimits: bridgeReservation?.runtimeTemp ?? turnTempLimits,

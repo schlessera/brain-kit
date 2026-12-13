@@ -19,6 +19,10 @@
  * only a regular file with one link is read, with its byte bounds counted
  * while it is copied. The destination is opened the same way below
  * `.brain/scratch/turns/<turnId>/`.
+ *
+ * A copy puts the worker's bytes into the brain. A host may require each file
+ * to pass its own check first (`TurnTempPromotionGate`, #6062 review F1); with
+ * one, a file is copied only when the check cleared exactly the bytes copied.
  */
 import {
   hasIdentityReadRoot,
@@ -38,7 +42,7 @@ import {
   writeSync,
 } from "node:fs";
 import { join, posix } from "node:path";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type {
   BackendActivityEvent,
   TurnTempPromotionRefusal,
@@ -85,6 +89,29 @@ export type TurnTempPromotionRecord = Extract<
   { kind: "promotion" | "promotion_refused" }
 >;
 
+/** A linked file about to be copied into the brain, as a promotion gate sees it (#6062 review F1). */
+export interface TurnTempPromotionCandidate {
+  /** The linked path as the worker saw it. */
+  readonly source: string;
+  /**
+   * Brain-relative, below `.brain/scratch/turns/<turnId>/`: the name the copy
+   * takes, before a name another file of the turn took is numbered.
+   */
+  readonly destination: string;
+  /** The bytes the copy would hold. */
+  readonly content: Buffer;
+}
+
+/**
+ * A host's check on each linked file before it is copied into the brain
+ * (#6062 review F1). `check` resolves true to let the file be copied. Any other
+ * answer, a rejection included, leaves it in turn temp, refused as `reason`.
+ */
+export interface TurnTempPromotionGate {
+  readonly reason: TurnTempPromotionRefusal;
+  check(file: TurnTempPromotionCandidate): Promise<boolean>;
+}
+
 export interface TurnTempPromoterOptions {
   /** The brain the worker ran in. */
   brain: string;
@@ -102,6 +129,12 @@ export interface TurnTempPromoterOptions {
   /** Whether `.brain/scratch/` was usable for this turn; when it was not, nothing is promoted. */
   scratchWritable: boolean;
   limits?: { fileBytes?: number; turnBytes?: number; files?: number };
+  /**
+   * The host's check on each linked file. With one, `check` runs over an
+   * answer's text before `rewrite` copies what it links: a file the gate did
+   * not clear, or whose bytes changed since, stays in turn temp.
+   */
+  gate?: TurnTempPromotionGate;
   /** Test seam: runs once a source's size has been checked, before it is copied. */
   beforeCopy?: (source: string) => void;
 }
@@ -116,11 +149,25 @@ class Refused extends Error {
   }
 }
 
+/** The name the copy of `source` takes in the turn's directory: its `n`th, once earlier ones are taken. */
+function promotedName(source: string, n = 1): string {
+  const raw = posix.basename(source);
+  const dot = raw.lastIndexOf(".");
+  const clean = (value: string) =>
+    value.replace(/[^A-Za-z0-9_.-]+/g, "-").replace(/^[.-]+|-+$/g, "");
+  const extension = dot > 0 ? clean(raw.slice(dot + 1)).slice(0, 8) : "";
+  const stem = (clean(dot > 0 ? raw.slice(0, dot) : raw) || "file").slice(0, 100);
+  return `${stem}${n === 1 ? "" : `-${n}`}${extension ? `.${extension}` : ""}`;
+}
+
+const digest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+
 /**
  * Promotes the files an answer links in turn temp. `rewrite` copies each
  * linked file once, whatever the number of links to it, and returns the text
  * with those links pointing at the copies; `records` is what happened to each
- * linked file, in order.
+ * linked file, in order. With a gate, `check` asks it about each file a text
+ * links before `rewrite` may copy it.
  */
 export function createTurnTempPromoter(options: TurnTempPromoterOptions) {
   const brain = realpathSync(options.brain);
@@ -138,6 +185,12 @@ export function createTurnTempPromoter(options: TurnTempPromoterOptions) {
   let total = 0,
     promoted = 0;
   const recoveryRefusals = new Map<string, Refused>();
+  /** Each linked file the gate cleared, with the digest of the bytes it was shown. */
+  const cleared = new Map<string, string>();
+  /** Linked files already put to the gate, cleared or not. */
+  const asked = new Set<string>();
+  let checkedFiles = 0,
+    checkedBytes = 0;
 
   /** The host directory and segments a worker path is stored under, or null when it is not turn temp. */
   function locate(path: string): { base: string; segments: string[] } | null {
@@ -246,14 +299,8 @@ export function createTurnTempPromoter(options: TurnTempPromoterOptions) {
 
   /** A name the reader's file links accept, unique in this turn's directory. */
   function destinationName(dir: number, source: string): { fd: number; name: string } {
-    const raw = posix.basename(source);
-    const dot = raw.lastIndexOf(".");
-    const clean = (value: string) =>
-      value.replace(/[^A-Za-z0-9_.-]+/g, "-").replace(/^[.-]+|-+$/g, "");
-    const extension = dot > 0 ? clean(raw.slice(dot + 1)).slice(0, 8) : "";
-    const stem = (clean(dot > 0 ? raw.slice(0, dot) : raw) || "file").slice(0, 100);
     for (let n = 1; n <= 100; n++) {
-      const name = `${stem}${n === 1 ? "" : `-${n}`}${extension ? `.${extension}` : ""}`;
+      const name = promotedName(source, n);
       if (used.has(name)) continue;
       try {
         const fd = openSync(
@@ -268,6 +315,43 @@ export function createTurnTempPromoter(options: TurnTempPromoterOptions) {
       }
     }
     throw new Refused("io_error");
+  }
+
+  /**
+   * The whole linked file, read the way `promote` reads it, or null when it
+   * cannot be read within `max` bytes: `promote` then refuses it for its own
+   * reason, or as not cleared.
+   */
+  function readWhole(base: string, segments: string[], max: number): Buffer | null {
+    let source: number;
+    try {
+      source = openSource(base, segments);
+    } catch {
+      if (!hasIdentityReadRoot(base.endsWith("/.") ? base.slice(0, -2) : base)) return null;
+      try {
+        return recoveredWorkerFile(join(base, ...segments), max) ?? null;
+      } catch {
+        return null;
+      }
+    }
+    try {
+      if (fstatSync(source).size > max) return null;
+      const chunks: Buffer[] = [];
+      let length = 0;
+      for (;;) {
+        const chunk = Buffer.allocUnsafe(COPY_CHUNK);
+        const read = readSync(source, chunk, 0, chunk.length, null);
+        if (read === 0) break;
+        length += read;
+        if (length > max) return null;
+        chunks.push(chunk.subarray(0, read));
+      }
+      return Buffer.concat(chunks, length);
+    } catch {
+      return null;
+    } finally {
+      closeSync(source);
+    }
   }
 
   /** Copies the linked file, counting both bounds as it reads. Returns the destination, brain-relative. */
@@ -298,6 +382,11 @@ export function createTurnTempPromoter(options: TurnTempPromoterOptions) {
       const size = recovered?.length ?? fstatSync(source!).size;
       if (size > fileMax) throw new Refused("file_too_large", size, fileMax);
       if (total + size > turnMax) throw new Refused("turn_too_large", size, turnMax);
+      // Only a file the gate cleared is copied, and only the bytes it was shown (#6062 review F1).
+      const gate = options.gate;
+      const approved = gate ? cleared.get(path) : undefined;
+      if (gate && approved === undefined) throw new Refused(gate.reason, size);
+      const hash = gate ? createHash("sha256") : undefined;
       options.beforeCopy?.(path);
       dir = openDestination();
       out = destinationName(dir, path);
@@ -313,6 +402,7 @@ export function createTurnTempPromoter(options: TurnTempPromoterOptions) {
           throw new Refused("io_error", copied);
         }
         if (read === 0) break;
+        hash?.update(buffer.subarray(0, read));
         copied += read;
         if (copied > fileMax) throw new Refused("file_too_large", copied, fileMax);
         if (total + copied > turnMax) throw new Refused("turn_too_large", copied, turnMax);
@@ -324,6 +414,7 @@ export function createTurnTempPromoter(options: TurnTempPromoterOptions) {
           }
         }
       }
+      if (gate && hash!.digest("hex") !== approved) throw new Refused(gate.reason, copied);
       complete = true;
       total += copied;
       promoted++;
@@ -427,6 +518,46 @@ export function createTurnTempPromoter(options: TurnTempPromoterOptions) {
           // must not suppress other unrelated linked-file results.
           recoveryRefusals.set(path, new Refused("io_error"));
         }
+      }
+    },
+    /**
+     * Asks the gate about each file `text` links that it has not been asked
+     * about, once, with the bytes a copy would hold (#6062 review F1). Never
+     * throws: a file it cannot read, or one the gate rejects or fails on,
+     * stays uncleared, and `rewrite` leaves it in turn temp. At most the
+     * turn's file count and byte bound are read.
+     */
+    async check(text: string): Promise<void> {
+      const gate = options.gate;
+      if (!gate || !options.scratchWritable) return;
+      const paths = new Map<string, { base: string; segments: string[] }>();
+      rewriteLinkDestinations(text, (original) => {
+        if (original.length <= LINK_MAX_CHARS) {
+          const target = linkTarget(original, options.scratch),
+            located = target && locate(target.path);
+          if (target && located && !asked.has(target.path)) paths.set(target.path, located);
+        }
+        return original;
+      });
+      for (const [path, { base, segments }] of paths) {
+        asked.add(path);
+        if (recoveryRefusals.has(path) || checkedFiles >= filesMax) continue;
+        const content = readWhole(base, segments, Math.min(fileMax, turnMax - checkedBytes));
+        if (content === null) continue;
+        checkedFiles++;
+        checkedBytes += content.length;
+        let clear = false;
+        try {
+          clear =
+            (await gate.check({
+              source: path,
+              destination: `${PROMOTED_SCRATCH_DIR}/${turnId}/${promotedName(path)}`,
+              content,
+            })) === true;
+        } catch {
+          clear = false;
+        }
+        if (clear) cleared.set(path, digest(content));
       }
     },
     rewrite(text: string): string {

@@ -28,6 +28,8 @@
  * in a directory the worker shares with the host, or that names a place in a
  * launched worker's own `/tmp` outside the brain (#6062, ruling O2)
  * (`nativeWriteOutsideBrain`, `packages/ui-backend-claude/src/note-rule-reach.ts`).
+ * A file such a worker's answer links there is checked as a native write
+ * before it is copied into the brain (`promotionNoteGate`, same file).
  *
  * 1. **Never in a note, whatever anyone allows:** raw message headers (two or
  *    more distinct transport or MIME header lines, `RAW_HEADERS`), Gmail's

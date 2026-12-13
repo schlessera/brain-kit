@@ -159,7 +159,12 @@ export {
   turnTempSpace,
   TURN_TEMP_ROOT,
 } from "./server/worker-turn-temp.js";
-export type { TurnTempAccess, TurnTempPromotionRecord } from "./server/worker-turn-temp.js";
+export type {
+  TurnTempAccess,
+  TurnTempPromotionCandidate,
+  TurnTempPromotionGate,
+  TurnTempPromotionRecord,
+} from "./server/worker-turn-temp.js";
 export {
   DEFAULT_TURN_TEMP_BYTES,
   WORKER_STATE_BYTES_ENV,
@@ -245,6 +250,7 @@ export {
   WORKER_AREA_ROOT,
   WORKER_DATA_ROOT,
   WORKER_REFERENCE_ROOT,
+  WORKER_TMP_MOUNT_ROOTS,
   WORKER_WORKTREE_ROOT,
 } from "./server/worker-sandbox.js";
 export { parseNativeBrainDelta } from "./server/native-brain-delta.js";

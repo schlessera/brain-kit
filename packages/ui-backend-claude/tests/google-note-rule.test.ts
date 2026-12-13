@@ -728,6 +728,43 @@ describe("a launched worker's own /tmp is beyond the rule (#6062, ruling O2)", (
     expect(seen, "CLAUDE_NOTE_REACH_WORKER_STATE_CHECKED").toEqual(every(seen, REFUSAL));
   });
 
+  test("a runtime path the plan restores is checked, at its own name and at its real path, with every place above and below it (review F2)", async () => {
+    // The launcher binds each one read-only at both names (`bindBack`, `temporaryRuntimeMounts`): a host link
+    // inside it may lead into the brain, so a write there is not the worker's own.
+    const real = realpathSync(mkdtempSync("/tmp/odysseus-runtime-"));
+    const repoTmp = join(import.meta.dir, "../../../tmp");
+    mkdirSync(repoTmp, { recursive: true });
+    const outside = mkdtempSync(join(repoTmp, "odysseus-runtime-alias-"));
+    const alias = join(outside, "claude");
+    symlinkSync(real, alias);
+    try {
+      const plan = { ...PLAN, readPaths: ["/tmp/odysseus-install/bin/claude", alias] };
+      const seen = await answers(
+        [
+          write("/tmp/odysseus-install/bin/claude"),
+          write("/tmp/odysseus-install/bin/claude/notes-link/plan.md"),
+          write("/tmp/odysseus-install"),
+          write(`${real}/notes-link/plan.md`),
+          write(real),
+        ],
+        { plan },
+      );
+      expect(seen, "CLAUDE_NOTE_REACH_RUNTIME_MOUNT_CHECKED").toEqual(every(seen, REFUSAL));
+      expect(
+        await answers([write("/tmp/odysseus-scratch.md"), write("/tmp/odysseus-installer.md")], {
+          plan,
+        }),
+        "CLAUDE_NOTE_REACH_RUNTIME_MOUNT_LEAVES_OWN_TMP",
+      ).toEqual({
+        'Write "/tmp/odysseus-scratch.md"': "not asked",
+        'Write "/tmp/odysseus-installer.md"': "not asked",
+      });
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+      rmSync(real, { recursive: true, force: true });
+    }
+  });
+
   test("a name holding `..` is checked, even one that reads as the worker's own", async () => {
     const seen = await answers([
       write("/tmp/odysseus-scratch/../odysseus-ids.md"),

@@ -73,6 +73,8 @@ import {
   WORKER_DATA_ROOT,
   WORKER_WORKTREE_ROOT,
   WORKER_REFERENCE_ROOT,
+  WORKER_STATE,
+  WORKER_TMP_MOUNT_ROOTS,
   type WorkerArea,
   type WorkerAreaName,
   type WorkerHome,
@@ -128,11 +130,8 @@ import {
 
 /** Concrete first-party worker boundary; not an optional exec wrapper. */
 export const WORKER_SCRATCH = "/tmp/brain-worker-scratch";
-/**
- * Where a worker's private runtime-state tmpfs is mounted inside its sandbox
- * (#1625). Only that worker's mount namespace holds it.
- */
-export const WORKER_STATE = "/tmp/brain-worker-state";
+// Runtime state lives with the other fixed mounts below `/tmp` (`WORKER_TMP_MOUNT_ROOTS`).
+export { WORKER_STATE };
 const TMPFS_MAGIC = 0x01021994;
 /**
  * Fallback start gate for direct argv consumers and synchronous host probes:
@@ -1130,12 +1129,8 @@ export function workerCommand(
     "/proc",
     "/dev",
     scratch,
-    WORKER_STATE,
+    ...WORKER_TMP_MOUNT_ROOTS,
     ...(emptyHome ? [WORKER_EMPTY_HOME] : []),
-    WORKER_AREA_ROOT,
-    WORKER_DATA_ROOT,
-    WORKER_WORKTREE_ROOT,
-    WORKER_REFERENCE_ROOT,
     WORKER_XDG_HOME,
     WORKER_INFERENCE_DIR,
     WORKER_EGRESS_DIR,

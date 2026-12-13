@@ -87,6 +87,8 @@ export "./internal" (./src/internal.ts)
   type StateLedger
   TURN_TEMP_ROOT
   type TurnTempAccess
+  type TurnTempPromotionCandidate
+  type TurnTempPromotionGate
   type TurnTempPromotionRecord
   UNMANAGED_TURN_STORAGE
   type UnqualifiedLaunch
@@ -101,6 +103,7 @@ export "./internal" (./src/internal.ts)
   WORKER_SCRATCH
   WORKER_STATE
   WORKER_STATE_BYTES_ENV
+  WORKER_TMP_MOUNT_ROOTS
   WORKER_WORKTREE_ROOT
   WORKER_XDG_DIRS
   type WorkerDataTree

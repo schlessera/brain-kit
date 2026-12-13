@@ -885,7 +885,11 @@ export type BackendActivityEvent =
       limitBytes: number;
     };
 
-/** Why a linked turn-temp file was not promoted (#1655). */
+/**
+ * Why a linked turn-temp file was not promoted (#1655). `google_note_rule`: the
+ * host's Gmail note rule refused the file's bytes in the brain, or could not
+ * check them (additive, #6062).
+ */
 export type TurnTempPromotionRefusal =
   | "file_too_large"
   | "turn_too_large"
@@ -894,7 +898,8 @@ export type TurnTempPromotionRefusal =
   | "multiple_links"
   | "missing"
   | "io_error"
-  | "scratch_unavailable";
+  | "scratch_unavailable"
+  | "google_note_rule";
 
 // The subscription auth actions are part of the wire (`TurnFailure.authAction`,
 // #575), so they live beside it; the server entry keeps exporting them, from

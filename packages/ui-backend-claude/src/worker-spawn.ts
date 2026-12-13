@@ -55,6 +55,7 @@ import {
   workerStateSaveFailure,
   workerStateSaveReason,
 } from "./worker-state.js";
+import { promotionNoteGate, type GoogleNoteRule } from "./note-rule-reach.js";
 
 /** Promotion of what an answer links in turn temp (#1655), for a turn that keeps its transcript. */
 export interface WorkerPromotion {
@@ -63,6 +64,42 @@ export interface WorkerPromotion {
   /** What happened to each linked file; called once per worker, after it exited. */
   report(records: TurnTempPromotionRecord[]): void;
   log(level: "warn", message: string): void;
+  /**
+   * The host's Google note rule, asked about each linked file before it is
+   * copied into the brain (#6062 review F1, `promotionNoteGate`). Absent where
+   * no Google host runs.
+   */
+  noteRule?: GoogleNoteRule;
+}
+
+/**
+ * The promotion of a turn that keeps its answer: its files are reported to
+ * the turn's bridge, and the bridge's note rule checks each before it is
+ * copied. None for an autonomous turn, which saves no answer (#1655).
+ */
+export function turnPromotion(
+  req: Pick<
+    import("@schlessera/brain-ui-sdk/server").StartTurnRequest,
+    "autonomous" | "turnId" | "bridge"
+  >,
+  log: (level: "warn", message: string) => void,
+): WorkerPromotion | undefined {
+  if (req.autonomous) return undefined;
+  const rule = req.bridge.googleNoteRule;
+  return {
+    turnId: req.turnId,
+    report: (records) => {
+      for (const record of records) {
+        try {
+          req.bridge.activity?.(record);
+        } catch {
+          /* Observability must not fail the observed turn. */
+        }
+      }
+    },
+    log,
+    ...(rule ? { noteRule: (write) => rule.call(req.bridge, write) } : {}),
+  };
 }
 
 /** What the runtime prints when a write to its full tmpfs fails. */
@@ -436,6 +473,8 @@ export function createWorkerSpawn(
         // children, so only the server touches the private tmpfs mounts now,
         // through the descriptors it holds. Runtime state is never turn temp,
         // though it is mounted below /tmp. Never for the restricted envelope.
+        // The note rule checks each linked file before it enters the brain (#6062 review F1).
+        const gate = promotion && promotionNoteGate(promotion.noteRule, promotion.log);
         const promoter =
           turnTemp && promotion && sandbox && !restricted
             ? createTurnTempPromoter({
@@ -447,6 +486,7 @@ export function createWorkerSpawn(
                 scratchWritable: sandbox.areas.some(
                   (area) => area.name === "scratch" && area.mount.writable,
                 ),
+                ...(gate ? { gate } : {}),
               })
             : undefined;
         let persistenceAttempted = false;
@@ -459,6 +499,17 @@ export function createWorkerSpawn(
               signal,
             );
           if (recovered) signal.throwIfAborted();
+          // Every file the new answer links meets the gate before any is copied. The check
+          // never fails the copy-out: a file it did not clear stays in turn temp.
+          if (promoter && gate)
+            try {
+              await state.prepareCopyOut?.(handle.root, (text) => promoter.check(text));
+            } catch (error) {
+              promotion!.log(
+                "warn",
+                `The linked files of this turn's answer could not all be checked against the Gmail note rule (${error instanceof Error ? error.name : typeof error}); those not checked stay in turn temp.`,
+              );
+            }
           persistenceAttempted = true;
           await state.persist(handle.root, promoter?.rewrite, persistMemory);
         } catch (error) {

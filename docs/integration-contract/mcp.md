@@ -2885,20 +2885,32 @@ a line break anywhere. Any other shell command is checked as before. Claude's
 `Write`, `Edit`, `MultiEdit` and `NotebookEdit` are not checked in two cases
 (`nativeWriteOutsideBrain`, `packages/ui-backend-claude/src/note-rule-reach.ts`).
 Under the turn's sandbox plan, a target in the worker's own `/tmp`, a private
-tmpfs the host cannot see into, is decided from its name alone: it is not
-checked when the name is absolute, below `/tmp`, holds no `..`, and is
-neither at, under nor above the brain root or a place the launcher mounts
-host content at in `/tmp` (a strict worker's writable areas, its data tree,
-its managed worktrees and its reference views) or the runtime's state
+tmpfs the host cannot see into, is decided from its name and the plan: it is
+not checked when the name is absolute, below `/tmp`, holds no `..`, and is
+neither at, under nor above the brain root, a fixed place the launcher
+mounts something other than turn temp at in `/tmp` (`WORKER_TMP_MOUNT_ROOTS`,
+`packages/host-runtime/src/server/worker-sandbox.ts`: the runtime's state
 directory, whose memory notes the host keeps past the turn and loads into
-later chats. A name outside `/tmp` is
+later chats, a strict worker's writable areas, its data tree, its managed
+worktrees and its reference views), nor a runtime path the plan restores
+(`readPaths`), which the launcher binds read-only at its own name and at its
+real path in the host's view, either of which may sit in `/tmp`. A runtime
+path the launcher derives from the worker's command when the plan names none
+is not known to this check. A name outside `/tmp` is
 checked: there the worker sees the host's root read-only, nothing is its own,
 and a name such as `/proc/self/cwd/…` leads into the brain. A target named
 under a directory the host names as shared with the worker is decided by the
 host's own view, with a plan or without: it is not checked when it lands
 exactly there and outside the brain, with no `..` in its name. The backend
 names no shared directory for the workers it launches, and a turn with no
-plan has only that case. Two risks are accepted
+plan has only that case. What is free stays in turn temp: a file the answer
+links there is copied into the brain (`.brain/scratch/turns/<turnId>/`) once
+the worker exits only after the rule, asked about it as a `Write` of its
+bytes to that destination, lets it, with a card where a native write would
+raise one (`promotionNoteGate`, `note-rule-reach.ts`). A file the rule
+refuses, or one it cannot check, stays in turn temp and is recorded as a
+`promotion_refused` governance event with reason `google_note_rule`; the
+turn's other files are copied. Two risks are accepted
 ([decision](../decisions/gmail-note-native-reach.md)): a link the worker makes
 in its own `/tmp` that leads into the brain, and a later shell `cp` or `mv` of
 such a file into the brain, which the shell check sees only as command text.

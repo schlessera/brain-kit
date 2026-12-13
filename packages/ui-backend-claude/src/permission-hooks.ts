@@ -418,8 +418,9 @@ export function createPermissionContext(
    * writer whose target lands outside the brain in a directory the worker
    * shares with the host (review F2), or that, under the turn's sandbox plan,
    * names a place in the worker's own `/tmp` outside the brain and every
-   * place the launcher mounts host content at there (#6062, ruling O2), is
-   * not asked about.
+   * place the launcher mounts there (#6062, ruling O2), is not asked about.
+   * A file the answer links there is asked about before it is copied into
+   * the brain (`turnPromotion`, `./worker-spawn.ts`).
    */
   const googleNoteRule = async (write: {
     toolUseId: string;
