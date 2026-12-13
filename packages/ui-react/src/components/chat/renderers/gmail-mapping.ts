@@ -262,13 +262,15 @@ export function restOfBody(
  * shows no rest because the message in Gmail changed (`changed`, #4653),
  * never because Gmail is unavailable. A body with no text holds only
  * nothing. A display body the route cut before the end of what Brain read
- * cannot tell, so it is never read as changed.
+ * is changed only where the part it holds differs; otherwise it cannot tell.
  */
 export function beginsWithRead(shown: string | null, body: GmailMessageBody, offset = 0): boolean {
   const seen = shown ?? "";
   const full = body.body_text ?? "";
   const end = offset + seen.length;
-  if (body.body_truncated && full.length < end) return true;
+  // A display body the route cut short is compared only as far as it goes: a
+  // difference there is a change; agreement there cannot tell.
+  if (body.body_truncated && full.length < end) return seen.startsWith(full.slice(offset));
   return full.slice(offset, end) === seen;
 }
 

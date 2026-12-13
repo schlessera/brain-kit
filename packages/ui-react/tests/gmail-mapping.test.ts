@@ -458,6 +458,16 @@ describe("beginsWithRead of a slice that starts past the body's start (#6057)", 
       raftBody({ body_text: RAFT_FULL.slice(0, 30_000), body_truncated: true }),
       true,
     ],
+    [
+      "a display body the route cut inside the slice that already differs there has changed",
+      raftBody({ body_text: changedAt(25_000).slice(0, 30_000), body_truncated: true }),
+      false,
+    ],
+    [
+      "a display body the route cut before the slice cannot tell",
+      raftBody({ body_text: RAFT_FULL.slice(0, 10_000), body_truncated: true }),
+      true,
+    ],
     ["no text body", raftBody({ body_text: null }), false],
   ] as const)("%s", (_label, body, expected) => {
     expect(beginsWithRead(SLICE, body, 20_000)).toBe(expected);
