@@ -53,6 +53,12 @@ import {
  *   asks to approve that read and the chat holds no session grant to answer
  *   with (`needs-grant`, #5542), the section says how to give one, in the
  *   read card's own words, and never that Gmail failed or didn't answer.
+ * - **A slice** (#6040): a long body goes on in later message reads, each
+ *   from where the last one said it continues (#6012). A slice that does not
+ *   start at the body's start (`bodyOffset`) names the characters Brain
+ *   read — "Brain read characters 22,001 to 46,000 of 49,152." — whether
+ *   the body goes on after it or not, and its rest counts from where it
+ *   ends.
  * - **Focus**: a control that removes itself — "Show whole message", the
  *   rest's "Show the rest", "Try again" — would drop focus to the page. It
  *   moves to the message body instead (a labelled group, `tabIndex -1`), so
@@ -166,6 +172,11 @@ export interface GmailContentMessage extends GmailStructuredMessage {
     bodyTruncated: boolean;
     /** The whole body's length in characters. `null` (or no more than `body`'s length) when the payload did not say. */
     bodyLength: number | null;
+    /**
+     * Where `body` starts in the whole body, in characters (UTF-16 code units), when a read went on from a later
+     * point (#6040). Absent or 0 for a body read from its start.
+     */
+    bodyOffset?: number;
     attachments: readonly GmailAttachment[];
   };
   /** The rest of a cut body, when the host offers it. */
@@ -285,8 +296,17 @@ function Attachments({ items }: { items: readonly GmailAttachment[] }) {
  */
 const GMAIL_GRANT_NOTE = `The rest of this message shows once this chat holds a session grant for ${GRANT_WORDS["gmail.message.get"]}. Choose "Allow for this session" on a Google read card for an email in this chat, then try again.`;
 
-/** What Brain read of a cut body; `total` is `null` when the payload gave no usable length. It never changes when the reader loads the rest. */
-function readLine(shown: number, total: number | null) {
+/**
+ * What Brain read of a cut body or of a slice that starts past the body's start (`offset`, #6040); `total` is
+ * `null` when the payload gave no usable length. It never changes when the reader loads the rest.
+ */
+function readLine(shown: number, total: number | null, offset: number) {
+  if (offset > 0 && shown > 0) {
+    const range = `characters ${count(offset + 1)} to ${count(offset + shown)}`;
+    return total === null
+      ? `Brain read ${range} of this message.`
+      : `Brain read ${range} of ${count(total)}.`;
+  }
   if (total === null)
     return shown === 0
       ? "Brain read none of this message."
@@ -302,7 +322,12 @@ export function MessageBody({ message }: { message: GmailContentMessage }) {
   const raw = u.body ?? "";
   // The payload's flag decides whether the body was cut; its length only says by how much, when it can.
   const cut = u.bodyTruncated;
-  const total = u.bodyLength !== null && u.bodyLength > raw.length ? u.bodyLength : null;
+  // A slice from past the body's start (#6040) is part of the body even where it reaches the end.
+  const offset = Math.max(0, u.bodyOffset ?? 0);
+  const partial = cut || offset > 0;
+  const end = offset + raw.length;
+  const total =
+    u.bodyLength !== null && (cut ? u.bodyLength > end : u.bodyLength >= end) ? u.bodyLength : null;
   const detail = message.detail;
   const split = cut ? null : splitQuotedTail(raw);
   const [quotedOpen, setQuotedOpen] = useState(false);
@@ -358,7 +383,7 @@ export function MessageBody({ message }: { message: GmailContentMessage }) {
         if (event.target !== pressed.current) pressed.current = null;
       }}
     >
-      {raw === "" && !cut ? (
+      {raw === "" && !partial ? (
         <p style={{ margin: 0, font: `400 12px/1.5 ${font.body}`, ...MUTED_ITALIC }}>
           — This message has no text body.
         </p>
@@ -371,7 +396,7 @@ export function MessageBody({ message }: { message: GmailContentMessage }) {
             {...MAIL_SOURCE}
             frame="none"
             {...(clamp ? { lines: 6, linesNarrow: 4 } : {})}
-            expandLabel={cut ? "Show what Brain read" : "Show whole message"}
+            expandLabel={partial ? "Show what Brain read" : "Show whole message"}
           />
           {split ? (
             <>
@@ -417,49 +442,45 @@ export function MessageBody({ message }: { message: GmailContentMessage }) {
           ) : null}
         </div>
       ) : null}
-      {cut ? (
-        <>
-          <div style={META} data-brain-read="">
-            {readLine(raw.length, total)}
-          </div>
-          {detail ? (
-            <DetailSection
-              state={detail.state}
-              source="Gmail"
-              noun="the rest of this message"
-              object="message"
-              idleLabel={
-                total === null
-                  ? "Show the rest"
-                  : `Show the rest · ${plural(total - raw.length, "character")}`
-              }
-              pronoun="this"
-              reach
-              attribute="data-gmail-detail"
-              errorStatus={detail.errorStatus}
-              failure={detail.failure}
-              lead="The rest"
-              account="Google"
-              grantNote={GMAIL_GRANT_NOTE}
-              resetAt={detail.resetAt}
-              resetIn={detail.resetIn}
-              onLoad={detail.onLoad}
-              onRetry={detail.onRetry}
-            >
-              {detail.state === "loaded" && detail.rest ? (
-                <div className="bk-gm-body" data-gmail-rest="">
-                  <UntrustedText
-                    text={spoken(detail.rest)}
-                    {...MAIL_SOURCE}
-                    frame="none"
-                    truncated={detail.restTruncated}
-                    truncatedNote="Cut at this view's limit of 1,048,576 characters."
-                  />
-                </div>
-              ) : undefined}
-            </DetailSection>
-          ) : null}
-        </>
+      {partial ? (
+        <div style={META} data-brain-read="">
+          {readLine(raw.length, total, offset)}
+        </div>
+      ) : null}
+      {cut && detail ? (
+        <DetailSection
+          state={detail.state}
+          source="Gmail"
+          noun="the rest of this message"
+          object="message"
+          idleLabel={
+            total === null ? "Show the rest" : `Show the rest · ${plural(total - end, "character")}`
+          }
+          pronoun="this"
+          reach
+          attribute="data-gmail-detail"
+          errorStatus={detail.errorStatus}
+          failure={detail.failure}
+          lead="The rest"
+          account="Google"
+          grantNote={GMAIL_GRANT_NOTE}
+          resetAt={detail.resetAt}
+          resetIn={detail.resetIn}
+          onLoad={detail.onLoad}
+          onRetry={detail.onRetry}
+        >
+          {detail.state === "loaded" && detail.rest ? (
+            <div className="bk-gm-body" data-gmail-rest="">
+              <UntrustedText
+                text={spoken(detail.rest)}
+                {...MAIL_SOURCE}
+                frame="none"
+                truncated={detail.restTruncated}
+                truncatedNote="Cut at this view's limit of 1,048,576 characters."
+              />
+            </div>
+          ) : undefined}
+        </DetailSection>
       ) : null}
       <Attachments items={u.attachments} />
     </div>

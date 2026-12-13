@@ -19,6 +19,7 @@ import type {
   GmailDetailFailure,
   GmailDetailState,
   GmailDraft,
+  GmailRefusedMessage,
   GmailStructuredMessage,
   GmailStructuredThread,
 } from "@schlessera/brain-ui-kit";
@@ -48,6 +49,7 @@ export type GmailReadResult =
 type StructuredHit = Extract<GmailSearchPayload, { view: "structured" }>["threads"][number];
 type ContentHit = Extract<GmailSearchPayload, { view: "content" }>["threads"][number];
 type LabelEntry = Extract<GmailReadPayload, { kind: "labels" }>["labels"][number];
+type ThreadPage = Extract<GmailReadPayload, { kind: "thread" }>;
 
 interface DateOptions {
   /** A search row shows the day only; a message shows the time too. */
@@ -148,12 +150,18 @@ export function structuredMessage(
  * One message with its untrusted text. `body_length` counts characters as
  * JavaScript does (UTF-16 code units), which is how the host counts and cuts
  * it, so the kit's "Brain read the first n of m characters" holds.
+ *
+ * A body slice (#6040): a body the result says goes on (`next_body_offset`)
+ * is cut, whatever `body_truncated` says, and a slice that starts past the
+ * body's start (`body_offset`) tells the kit where, so its line names the
+ * characters Brain read. A body read from its start carries no offset.
  */
 export function contentMessage(
   message: GmailContentMessagePayload,
   dateFor: DateFor,
 ): GmailContentMessage {
   const u = message.untrusted;
+  const offset = u.body_offset ?? 0;
   return {
     ...structuredMessage(message, dateFor),
     untrusted: {
@@ -164,8 +172,9 @@ export function contentMessage(
       subject: u.subject,
       snippet: u.snippet,
       body: u.body_text,
-      bodyTruncated: u.body_truncated,
+      bodyTruncated: u.body_truncated || typeof u.next_body_offset === "number",
       bodyLength: u.body_length,
+      ...(offset > 0 ? { bodyOffset: offset } : {}),
       attachments: u.attachments.map((a) => ({
         filename: a.filename,
         mimeType: a.mime_type,
@@ -173,6 +182,32 @@ export function contentMessage(
       })),
     },
   };
+}
+
+/**
+ * What a thread page says about the rest of its thread (#6040), in the kit's
+ * terms: how many messages the thread lists (`messages_listed`), and each
+ * message of the page too large to read (`message_refusals`), in the
+ * result's order, with its From header as the listing gives it in the
+ * content view. A result recorded before pages lists none (`listed: null`):
+ * its page is the whole thread. A message the thread only lists is counted,
+ * never drawn: the display route serves only messages a result carried.
+ */
+export function threadPaging(page: ThreadPage): {
+  listed: number | null;
+  refused: GmailRefusedMessage[];
+} {
+  // The structured listing carries ids only; the content one adds each sender.
+  const listed: readonly { message_id: string; untrusted?: { from: string | null } }[] | null =
+    page.messages_listed ?? null;
+  const fromOf = (id: string): string | null =>
+    listed?.find((item) => item.message_id === id)?.untrusted?.from ?? null;
+  const refused = (page.message_refusals ?? []).map((item) =>
+    page.view === "content"
+      ? { messageId: item.message_id, from: fromOf(item.message_id) }
+      : { messageId: item.message_id },
+  );
+  return { listed: listed === null ? null : listed.length, refused };
 }
 
 /**

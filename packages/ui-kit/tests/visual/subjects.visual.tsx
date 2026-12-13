@@ -760,6 +760,14 @@ const GMAIL: [story: unknown, name: string, width: 320 | 760 | 1280, height: num
   // #5542: the rest waits on this chat's session grant for reading emails, at both widths.
   [gmMessage.TruncatedNeedsGrant, "gmail-detail-needs-grant", 760, 640],
   [gmMessage.TruncatedNeedsGrantNarrow, "gmail-detail-needs-grant-phone", 320, 900],
+  // #6040: a page that holds part of its thread, a message of it too large to
+  // read as its own line, and a body slice that starts past the body's start.
+  [gmThread.PartialPage, "gmail-thread-partial", 760, 560],
+  [gmThread.PartialPageNarrow, "gmail-thread-partial-phone", 320, 760],
+  [gmThread.RefusedMessage, "gmail-thread-refused", 760, 520],
+  [gmThread.RefusedMessageNarrow, "gmail-thread-refused-phone", 320, 760],
+  [gmMessage.SliceLater, "gmail-message-slice", 760, 520],
+  [gmMessage.SliceLaterNarrow, "gmail-message-slice-phone", 320, 760],
 ];
 
 // Gmail drafts, an account's labels and the rest of a cut body by what was

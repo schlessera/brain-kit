@@ -201,6 +201,7 @@ export "." (./src/index.ts)
   type GmailLabelsProps
   GmailMessage
   type GmailMessageProps
+  type GmailRefusedMessage
   GmailResultList
   type GmailResultListProps
   type GmailSizeBucket
@@ -2000,6 +2001,7 @@ signatures (every public export and the types it is made of)
             body: string | null;
             bodyTruncated: boolean;
             bodyLength: number | null;
+            bodyOffset?: number;
             attachments: readonly GmailAttachment[];
         };
         detail?: GmailBodyDetail;
@@ -2078,6 +2080,11 @@ signatures (every public export and the types it is made of)
         draft: GmailDraft;
         message: GmailStructuredMessage | null;
     };
+  GmailRefusedMessage (packages/ui-kit/src/google/GmailThread.tsx)
+    export interface GmailRefusedMessage {
+        messageId: string;
+        from?: string | null;
+    }
   GmailResultList (packages/ui-kit/src/google/GmailResultList.tsx)
     export function GmailResultList(p: GmailResultListProps): import("react").JSX.Element;
   GmailResultListProps (packages/ui-kit/src/google/GmailResultList.tsx)
@@ -2114,12 +2121,15 @@ signatures (every public export and the types it is made of)
     export function GmailThread(p: GmailThreadProps): import("react").JSX.Element;
   GmailThreadProps (packages/ui-kit/src/google/GmailThread.tsx)
     export type GmailThreadProps = {
+        listed?: number | null;
+        refused?: readonly GmailRefusedMessage[];
+    } & ({
         view: "content";
         messages: readonly GmailContentMessage[];
     } | {
         view: "structured";
         messages: readonly GmailStructuredMessage[];
-    };
+    });
   GoogleAccountView (packages/ui-kit/src/google/google-settings.ts)
     export interface GoogleAccountView {
         state: "available" | "unavailable";

@@ -22,9 +22,17 @@ import {
   UnreadDot,
   When,
   accessibleName,
+  count,
   mergeLabels,
   plural,
 } from "./shared.js";
+
+/** A message of the page Brain could not read because it was too large (#6040). */
+export interface GmailRefusedMessage {
+  messageId: string;
+  /** Its From header as the thread lists it, in the content view. Untrusted; the structured view never draws it. */
+  from?: string | null;
+}
 
 /**
  * `GmailThread` — the messages of one Gmail thread, oldest first and newest
@@ -41,16 +49,80 @@ import {
  *
  * In the structured view the thread is its messages' dates, labels and
  * counts under the one G1 line, as a structured search result is.
+ *
+ * **A page** (#6040): a read returns one page of a long thread (#6012).
+ *
+ * - When the thread lists more messages than the page shows, the count says
+ *   so: "3 of 12 messages", in the head of either view.
+ * - A message of the page too large to read is its own line under the
+ *   messages, never a row that opens: "— A message from Penelope was too
+ *   large to read." The sender is the listing's From header, an untrusted
+ *   field; the structured view names none (G1).
+ * - A page that holds the whole thread with nothing refused draws as a
+ *   thread always has.
  */
-export type GmailThreadProps =
+export type GmailThreadProps = {
+  /** How many messages the thread lists, when the result says. More than the page shows: the page is part of the thread. */
+  listed?: number | null;
+  /** The page's messages too large to read, in the thread's order. */
+  refused?: readonly GmailRefusedMessage[];
+} & (
   | { view: "content"; messages: readonly GmailContentMessage[] }
-  | { view: "structured"; messages: readonly GmailStructuredMessage[] };
+  | { view: "structured"; messages: readonly GmailStructuredMessage[] }
+);
 
 /** Earlier messages shown before the rest fold, once there are four or more. */
 const KEEP_EARLIER = 2;
 const FOLD_FROM = 4;
 
 const H3 = { margin: 0, font: `650 13.5px/1.35 ${font.body}`, color: color.ink } as const;
+
+/** A line under the messages: what Gmail returned none of, or a message too large to read. */
+const NOTE = {
+  margin: 0,
+  padding: "10px 14px",
+  borderTop: `1px solid ${color.line}`,
+  font: `400 12px/1.5 ${font.body}`,
+  color: color.inkMute,
+  minWidth: 0,
+} as const;
+
+/** "3 messages", or "3 of 12 messages" when the thread lists more than the page shows (#6040). */
+function pageCount(shown: number, listed: number | null | undefined): string {
+  return typeof listed === "number" && listed > shown
+    ? `${count(shown)} of ${plural(listed, "message")}`
+    : plural(shown, "message");
+}
+
+/** Each message of the page too large to read, as its own line; the content view names its sender. */
+function RefusedLines({
+  refused,
+  named,
+}: {
+  refused: readonly GmailRefusedMessage[];
+  named: boolean;
+}) {
+  return (
+    <>
+      {refused.map((message) => {
+        const name = named ? senderLabel(message.from ?? null) : null;
+        return (
+          <p key={message.messageId} style={NOTE} data-gmail-refused="">
+            {name ? (
+              <>
+                {"— A message from "}
+                <Field text={name} style={{ color: color.inkDim }} />
+                {" was too large to read."}
+              </>
+            ) : (
+              "— A message was too large to read."
+            )}
+          </p>
+        );
+      })}
+    </>
+  );
+}
 
 function MessageItem({
   message,
@@ -147,6 +219,8 @@ export function GmailThread(p: GmailThreadProps) {
   const n = p.messages.length;
   const labels = mergeLabels(p.messages.map((m) => m.labels));
   const starred = p.messages.some((m) => m.starred);
+  const refused = p.refused ?? [];
+  const shownCount = pageCount(n, p.listed);
 
   if (p.view === "structured") {
     return (
@@ -156,7 +230,7 @@ export function GmailThread(p: GmailThreadProps) {
             <header
               style={{ padding: "12px 14px", display: "flex", flexDirection: "column", gap: 3 }}
             >
-              <h3 style={H3}>{`Thread · ${plural(n, "message")}`}</h3>
+              <h3 style={H3}>{`Thread · ${shownCount}`}</h3>
               <span style={{ ...META, color: color.inkDim }} data-gmail-view-line="">
                 {STRUCTURED_LINE}
               </span>
@@ -166,6 +240,7 @@ export function GmailThread(p: GmailThreadProps) {
                 <StructuredRow key={m.messageId} item={m} attachments={m.attachmentCount} />
               ))}
             </ul>
+            <RefusedLines refused={refused} named={false} />
           </section>
         </Surface>
       </div>
@@ -206,7 +281,9 @@ export function GmailThread(p: GmailThreadProps) {
                 minWidth: 0,
               }}
             >
-              <span style={META}>{plural(n, "message")}</span>
+              <span style={META} data-gmail-thread-count="">
+                {shownCount}
+              </span>
               <GmailLabels labels={labels} />
               <Flags flags={{ starred }} />
             </div>
@@ -215,17 +292,11 @@ export function GmailThread(p: GmailThreadProps) {
             </span>
           </header>
           {n === 0 ? (
-            <p
-              style={{
-                margin: 0,
-                padding: "10px 14px 14px",
-                borderTop: `1px solid ${color.line}`,
-                font: `400 12px/1.5 ${font.body}`,
-                color: color.inkMute,
-              }}
-            >
-              — Gmail returned no messages for this thread.
-            </p>
+            refused.length > 0 ? null : (
+              <p style={{ ...NOTE, paddingBottom: 14 }}>
+                — Gmail returned no messages for this thread.
+              </p>
+            )
           ) : (
             <ol className="bk-gm-list" aria-label="Messages, oldest first">
               {folded > 0 ? (
@@ -266,6 +337,7 @@ export function GmailThread(p: GmailThreadProps) {
               ))}
             </ol>
           )}
+          <RefusedLines refused={refused} named />
         </section>
       </Surface>
     </div>

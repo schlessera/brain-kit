@@ -279,6 +279,72 @@ export const messageRead = (view: "structured" | "content") =>
     message: view === "structured" ? raftStructured[2] : raftMessages[2],
   });
 
+// ------------------------------------------- pages and body slices (#6040)
+
+/** Hermes's chart of the sea to Scheria: a message too large for the host to read. */
+export const CHART = "19a1c4d09b7e6a05";
+
+/**
+ * The raft thread as one page of it (#6012): the thread lists four messages,
+ * the page shows Hermes's order and Calypso's answer, Hermes's chart was too
+ * large to read, and Calypso's tally starts the next page.
+ */
+export const pagedThreadRead = (view: "structured" | "content") => {
+  const listed: [string, string, string][] = [
+    [THREAD, HERMES, "Sun, 5 Jul 2026 09:30:00 +0200"],
+    ["19a1c3a77d0e5b02", CALYPSO, "Mon, 6 Jul 2026 20:15:00 +0200"],
+    [CHART, HERMES, "Wed, 8 Jul 2026 11:00:00 +0200"],
+    [RAFT, CALYPSO, "Sat, 11 Jul 2026 18:02:00 +0200"],
+  ];
+  return envelope("read", {
+    kind: "thread",
+    view,
+    thread_id: THREAD,
+    message_count: listed.length,
+    messages: view === "structured" ? raftStructured.slice(0, 2) : raftMessages.slice(0, 2),
+    messages_listed: listed.map(([message_id, from, date]) =>
+      view === "structured" ? { message_id } : { message_id, untrusted: { from, date } },
+    ),
+    message_refusals: [
+      {
+        message_id: CHART,
+        error: {
+          code: "too_large",
+          reason: "output_too_large",
+          message:
+            "This message is larger than the host can read. The thread's other messages stay readable.",
+        },
+      },
+    ],
+    next_cursor: CURSOR,
+  });
+};
+
+/**
+ * Calypso's tally read on from a later point (#6012): characters 20,001 to
+ * 36,000, the body going on after them, or the last slice, from 30,769 to
+ * its end.
+ */
+export const sliceRead = (slice: "later" | "last") => {
+  const message = raftMessages[2]!;
+  const [offset, end, next] =
+    slice === "later" ? [20_000, 36_000, 34_000] : [30_768, RAFT_FULL.length, null];
+  return envelope("read", {
+    kind: "message",
+    view: "content",
+    message: {
+      ...message,
+      untrusted: {
+        ...message.untrusted,
+        body_text: RAFT_FULL.slice(offset, end),
+        body_truncated: next !== null,
+        body_offset: offset,
+        next_body_offset: next,
+      },
+    },
+  });
+};
+
 type AccountLabel = {
   id: string;
   name: string | null;

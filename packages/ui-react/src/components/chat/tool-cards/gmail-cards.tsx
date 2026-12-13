@@ -20,6 +20,7 @@ import {
   type GmailDetailFailure,
   type GmailDetailState,
   type GmailDraft,
+  type GmailRefusedMessage,
 } from "@schlessera/brain-ui-kit";
 import {
   GMAIL_TOOL_NAMES,
@@ -46,6 +47,7 @@ import {
   restOfBody,
   structuredMessage,
   structuredThread,
+  threadPaging,
   type DateFor,
 } from "../renderers/gmail-mapping.js";
 
@@ -157,7 +159,9 @@ type BodyLoader = ReturnType<typeof createBodyLoader>;
  * The on-demand rest of each cut message in one card, keyed by message id.
  * Nothing is fetched until the reader presses Load; a retry repeats the
  * request. With no chat to scope the request to, a cut body offers no rest
- * at all. Unmounting the card cancels what is in flight.
+ * at all. Neither does a slice that starts past the body's start (#6040):
+ * the rest is checked against the body's start (`restOfBody`), which such a
+ * slice does not hold. Unmounting the card cancels what is in flight.
  *
  * The details belong to the root whose loader loaded them. A new root closes
  * the old loader, which drops its answers, so the card starts again from
@@ -187,7 +191,8 @@ function useBodyDetails(): (message: GmailContentMessagePayload) => GmailBodyDet
   const details = held.root === root ? held.details : {};
 
   return (message) => {
-    if (!message.untrusted.body_truncated || !sessionId) return undefined;
+    const u = message.untrusted;
+    if (!u.body_truncated || (u.body_offset ?? 0) > 0 || !sessionId) return undefined;
     const detail = details[message.message_id] ?? { state: "idle" };
     const load = () =>
       void loader.current?.load(message, (signal) =>
@@ -205,9 +210,24 @@ function withDetail(
   return { ...contentMessage(message, withTime), ...(detail ? { detail } : {}) };
 }
 
-function ContentThread({ messages }: { messages: readonly GmailContentMessagePayload[] }) {
+function ContentThread({
+  messages,
+  listed,
+  refused,
+}: {
+  messages: readonly GmailContentMessagePayload[];
+  listed: number | null;
+  refused: readonly GmailRefusedMessage[];
+}) {
   const detailFor = useBodyDetails();
-  return <GmailThread view="content" messages={messages.map((m) => withDetail(m, detailFor))} />;
+  return (
+    <GmailThread
+      view="content"
+      messages={messages.map((m) => withDetail(m, detailFor))}
+      listed={listed}
+      refused={refused}
+    />
+  );
 }
 
 function ContentMessage({ message }: { message: GmailContentMessagePayload }) {
@@ -293,13 +313,15 @@ export function GmailReadCard({ result }: { result: GoogleToolResult }) {
   const read = result.result;
   switch (read.kind) {
     case "thread":
+      // A page of the thread (#6040): how many it lists, and each message too large to read.
       return read.view === "structured" ? (
         <GmailThread
           view="structured"
           messages={read.messages.map((m) => structuredMessage(m, withTime))}
+          {...threadPaging(read)}
         />
       ) : (
-        <ContentThread messages={read.messages} />
+        <ContentThread messages={read.messages} {...threadPaging(read)} />
       );
     case "message":
       return read.view === "structured" ? (

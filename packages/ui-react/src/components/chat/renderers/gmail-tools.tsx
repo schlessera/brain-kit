@@ -84,12 +84,17 @@ function ReadOutput({ tool }: { tool: ToolCallView }) {
   return result ? <GmailReadCard result={result} /> : <Fallback tool={tool} />;
 }
 
-/** "thread · 5 messages", "message", "draft", "12 labels": what was read, never a word a sender wrote. */
+/**
+ * "thread · 5 messages", "message", "draft", "12 labels": what was read, never a word a sender wrote. A thread
+ * counts every message it lists (#6040), not only those of the page; a result recorded before pages counts its own.
+ */
 function readSummary(result: GmailReadResult | null): string | null {
   if (!result?.ok || result.tool !== GMAIL_TOOL_NAMES.read) return null;
   const read = result.result;
-  if (read.kind === "thread")
-    return `thread · ${read.messages.length} ${read.messages.length === 1 ? "message" : "messages"}`;
+  if (read.kind === "thread") {
+    const n = read.messages_listed?.length ?? read.messages.length;
+    return `thread · ${n} ${n === 1 ? "message" : "messages"}`;
+  }
   if (read.kind === "labels")
     return `${read.labels.length} ${read.labels.length === 1 ? "label" : "labels"}`;
   return read.kind;

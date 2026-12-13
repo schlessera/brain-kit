@@ -2,13 +2,16 @@ import preview from "#.storybook/preview";
 import { expect, waitFor } from "storybook/test";
 
 import {
+  loomFirstPage,
   loomMessages,
   midQuoteMessage,
   spartaMessages,
+  spartaRefusedPage,
   structuredMessages,
 } from "../../fixtures/gmail.js";
 import { GmailThread } from "../../src/google/GmailThread.js";
 import { STRUCTURED_LINE } from "../../src/google/shared.js";
+import { drawnText } from "../../tests/_drawn-text.js";
 import { stage } from "../_stage.js";
 import { containment, desktop, holdsTogether, narrow, widthOf } from "./_gmail.js";
 
@@ -17,6 +20,10 @@ import { containment, desktop, holdsTogether, narrow, widthOf } from "./_gmail.j
  * newest message open, earlier ones as one-line rows that open in place,
  * and with four or more earlier messages all but the last two folded into
  * one row. A body's trailing quoted history folds behind "Show quoted text".
+ *
+ * A page of a long thread (#6040): the head counts the page's messages out
+ * of the thread's, and a message of the page too large to read is its own
+ * line under the messages.
  */
 const meta = preview.meta({
   title: "Gmail/GmailThread",
@@ -27,6 +34,11 @@ const meta = preview.meta({
 
 const toggles = (root: HTMLElement) => [
   ...root.querySelectorAll<HTMLButtonElement>("[data-gmail-thread-message] > button"),
+];
+
+/** Each line for a message of the page too large to read, in order. */
+const refusedLines = (root: HTMLElement) => [
+  ...root.querySelectorAll<HTMLElement>("[data-gmail-refused]"),
 ];
 
 /** Two messages: the earlier one a row, the newest open. */
@@ -207,3 +219,83 @@ export const Structured = meta.story({
   },
 });
 export const StructuredNarrow = Structured.extend({ ...narrow });
+
+// ------------------------------------------------------------ pages (#6040)
+
+/**
+ * A page that holds part of its thread: the head counts it, "3 of 5
+ * messages", and the rows are the page's own, its last one open.
+ */
+export const PartialPage = meta.story({
+  args: { view: "content", ...loomFirstPage },
+  ...desktop,
+  play: async ({ canvasElement, parameters }) => {
+    await holdsTogether(canvasElement, widthOf(parameters));
+    const count = canvasElement.querySelector<HTMLElement>("[data-gmail-thread-count]");
+    await expect(count?.textContent, "GMAIL_THREAD_PAGE_COUNT").toBe("3 of 5 messages");
+    await expect(count).toBeVisible();
+    await expect(toggles(canvasElement).map((b) => b.getAttribute("aria-expanded"))).toEqual([
+      "false",
+      "false",
+      "true",
+    ]);
+    await expect(refusedLines(canvasElement), "nothing was refused").toEqual([]);
+  },
+});
+export const PartialPageNarrow = PartialPage.extend({ ...narrow });
+
+/**
+ * A message of the page too large to read: its own line under the messages,
+ * its sender in an untrusted field, never a row that opens. The head counts
+ * only the message the page shows.
+ */
+export const RefusedMessage = meta.story({
+  args: { view: "content", ...spartaRefusedPage },
+  ...desktop,
+  play: async ({ canvas, canvasElement, parameters }) => {
+    await holdsTogether(canvasElement, widthOf(parameters));
+    const lines = refusedLines(canvasElement);
+    await expect(
+      lines.map((line) => drawnText(line)),
+      "GMAIL_THREAD_REFUSED_LINE",
+    ).toEqual(["— A message from Odysseus was too large to read."]);
+    await expect(lines[0]).toBeVisible();
+    await expect(lines[0]!.querySelector("button"), "the line opens nothing").toBeNull();
+    const where = containment(lines[0]!, ["Odysseus"]);
+    await expect(where.unguarded, "the sender is a header anyone can write").toEqual([]);
+    await expect(where.guarded).toEqual(["Odysseus"]);
+    await expect(
+      canvasElement.querySelector("[data-gmail-thread-count]")?.textContent,
+      "the head counts what the page shows",
+    ).toBe("1 of 2 messages");
+    await expect(toggles(canvasElement), "one message opens").toHaveLength(1);
+    const list = canvas.getByRole("list", { name: "Messages, oldest first" });
+    await expect(
+      lines[0]!.getBoundingClientRect().top,
+      "the line follows the messages",
+    ).toBeGreaterThanOrEqual(list.getBoundingClientRect().bottom);
+  },
+});
+export const RefusedMessageNarrow = RefusedMessage.extend({ ...narrow });
+
+/** A page in the structured view: "Thread · 3 of 5 messages", and a refused message's line naming no sender (G1). */
+export const StructuredPage = meta.story({
+  args: {
+    view: "structured",
+    messages: structuredMessages.slice(0, 3),
+    listed: structuredMessages.length,
+    refused: [{ messageId: structuredMessages[3]!.messageId }],
+  },
+  ...desktop,
+  play: async ({ canvas, canvasElement, parameters }) => {
+    await holdsTogether(canvasElement, widthOf(parameters), { controls: 0 });
+    await expect(canvas.getByRole("heading", { name: "Thread · 3 of 5 messages" })).toBeVisible();
+    await expect(
+      refusedLines(canvasElement).map((line) => drawnText(line)),
+      "GMAIL_THREAD_REFUSED_LINE_STRUCTURED",
+    ).toEqual(["— A message was too large to read."]);
+    const text = canvasElement.textContent ?? "";
+    for (const word of ["Penelope", "Odysseus", "@"]) await expect(text).not.toContain(word);
+  },
+});
+export const StructuredPageNarrow = StructuredPage.extend({ ...narrow });

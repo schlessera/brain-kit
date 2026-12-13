@@ -494,6 +494,36 @@ export const unbrokenMessage: GmailContentMessage = {
 /** Structured views of a thread and a message: dates, labels, counts. */
 export const structuredMessages: GmailStructuredMessage[] = loomMessages.map(({ untrusted: _untrusted, detail: _detail, ...structured }) => structured);
 
+// ------------------------------------------- thread pages and body slices (#6040)
+// A thread read comes in pages and a cut body goes on in later message reads
+// (#6012): what the kit draws of a page that holds part of a thread, a
+// message on it too large to read, and a slice that starts past the body's start.
+
+/** The loom thread's first page: three of its five messages. */
+export const loomFirstPage = { messages: loomMessages.slice(0, 3), listed: loomMessages.length };
+
+/** The Sparta thread with Odysseus's answer too large to read: Telemachus's message shows, and his father's is a line. */
+export const spartaRefusedPage = {
+  messages: spartaMessages.slice(0, 1),
+  listed: spartaMessages.length,
+  refused: [{ messageId: spartaMessages[1]!.messageId, from: spartaMessages[1]!.untrusted.from }],
+};
+
+/** The whole herds account, of which a message read returns 24,000 characters at a time, each slice going back 2,000 into the one before. */
+const herdsWhole = tally(49_152);
+
+/** The herds account read on from the first slice's `next_body_offset`: characters 22,001 to 46,000, the body going on after them. */
+export const herdsLaterSlice: GmailContentMessage = {
+  ...herdsMessage,
+  untrusted: { ...herdsMessage.untrusted, body: herdsWhole.slice(22_000, 46_000), bodyTruncated: true, bodyLength: herdsWhole.length, bodyOffset: 22_000 },
+};
+
+/** Its last slice: characters 44,001 to 49,152, which reach the body's end. */
+export const herdsLastSlice: GmailContentMessage = {
+  ...herdsMessage,
+  untrusted: { ...herdsMessage.untrusted, body: herdsWhole.slice(44_000), bodyTruncated: false, bodyLength: herdsWhole.length, bodyOffset: 44_000 },
+};
+
 // ------------------------------------------------------- drafts (#4653)
 // Odysseus's own drafts, saved and not sent: the From is always his account.
 

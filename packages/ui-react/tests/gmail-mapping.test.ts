@@ -25,9 +25,12 @@ import {
   restOfBody,
   structuredMessage,
   structuredThread,
+  threadPaging,
 } from "../src/components/chat/renderers/gmail-mapping.js";
 import {
+  CHART,
   DRAFT_ID,
+  HERMES,
   HIDDEN_ON_A_THREAD,
   HOSTILE_LINE,
   RAFT_FULL,
@@ -40,10 +43,12 @@ import {
   hostileMessageRead,
   labelsRead,
   messageRead,
+  pagedThreadRead,
   raftBody,
   raftMessages,
   refusal,
   searchPage,
+  sliceRead,
   structuredDraftRead,
   threadRead,
 } from "./gmail-fixtures.js";
@@ -72,6 +77,10 @@ describe("recorded payloads", () => {
       ["read", draftWithoutMessage("content")],
       ["read", cutDraftRead()],
       ["read", hostileMessageRead()],
+      ["read", pagedThreadRead("structured")],
+      ["read", pagedThreadRead("content")],
+      ["read", sliceRead("later")],
+      ["read", sliceRead("last")],
       [
         "read",
         refusal("read", "not_found", null, "No such Gmail thread, message or draft was found."),
@@ -230,6 +239,85 @@ describe("structured items carry nothing a sender wrote", () => {
       sizeBucket: null,
       date: null,
     });
+  });
+});
+
+describe("a thread page and a body slice (#6040)", () => {
+  const dateFor = (iso: string | null) => (iso ? { short: iso, full: iso, iso } : null);
+  /** A read result's payload, for the pure pieces that take one. */
+  const read = (result: ReturnType<typeof pagedThreadRead>) => {
+    if (!result.ok || result.tool !== GMAIL_TOOL_NAMES.read) throw new Error("not a read");
+    return result.result;
+  };
+  const thread = (view: "structured" | "content") => {
+    const page = read(pagedThreadRead(view));
+    if (page.kind !== "thread") throw new Error("not a thread");
+    return page;
+  };
+  const message = (result: ReturnType<typeof sliceRead>) => {
+    const page = read(result);
+    if (page.kind !== "message" || page.view !== "content")
+      throw new Error("not a content message");
+    return page.message;
+  };
+
+  test("a content page counts the thread's listing and names each refused message's sender from it", () => {
+    expect(threadPaging(thread("content")), "GMAIL_PAGING_CONTENT").toEqual({
+      listed: 4,
+      refused: [{ messageId: CHART, from: HERMES }],
+    });
+  });
+
+  test("a structured page names no sender, the listing having none", () => {
+    expect(threadPaging(thread("structured")), "GMAIL_PAGING_STRUCTURED_NO_SENDER").toEqual({
+      listed: 4,
+      refused: [{ messageId: CHART }],
+    });
+  });
+
+  test("a thread recorded before pages lists nothing: its page is the whole thread", () => {
+    const recorded = read(threadRead("content"));
+    if (recorded.kind !== "thread") throw new Error("not a thread");
+    expect(threadPaging(recorded), "GMAIL_PAGING_RECORDED").toEqual({ listed: null, refused: [] });
+  });
+
+  test("a slice past the body's start carries its offset; one from the start carries none", () => {
+    const later = contentMessage(message(sliceRead("later")), dateFor).untrusted;
+    expect([later.bodyOffset, later.bodyTruncated], "GMAIL_SLICE_OFFSET_MAPPED").toEqual([
+      20_000,
+      true,
+    ]);
+    const last = contentMessage(message(sliceRead("last")), dateFor).untrusted;
+    expect([last.bodyOffset, last.bodyTruncated], "GMAIL_LAST_SLICE_OFFSET_MAPPED").toEqual([
+      30_768,
+      false,
+    ]);
+    for (const body_offset of [undefined, 0]) {
+      const first = {
+        ...raftMessages[2]!,
+        untrusted: { ...raftMessages[2]!.untrusted, body_offset },
+      };
+      expect(
+        "bodyOffset" in contentMessage(first, dateFor).untrusted,
+        "GMAIL_FIRST_SLICE_NO_OFFSET",
+      ).toBe(false);
+    }
+  });
+
+  test("a body the result says goes on is cut, whatever body_truncated says", () => {
+    const goesOn = {
+      ...raftMessages[2]!,
+      untrusted: { ...raftMessages[2]!.untrusted, body_truncated: false, next_body_offset: 30_768 },
+    };
+    expect(
+      contentMessage(goesOn, dateFor).untrusted.bodyTruncated,
+      "GMAIL_NEXT_OFFSET_IS_CUT",
+    ).toBe(true);
+    const ends = {
+      ...raftMessages[0]!,
+      untrusted: { ...raftMessages[0]!.untrusted, next_body_offset: null },
+    };
+    expect(contentMessage(ends, dateFor).untrusted.bodyTruncated).toBe(false);
   });
 });
 

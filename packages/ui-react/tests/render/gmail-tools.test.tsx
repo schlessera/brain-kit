@@ -73,10 +73,12 @@ import {
   hostileMessageRead,
   labelsRead,
   messageRead,
+  pagedThreadRead,
   raftBody,
   raftMessages,
   refusal,
   searchPage,
+  sliceRead,
   structuredDraftRead,
   threadRead,
 } from "../gmail-fixtures.js";
@@ -480,6 +482,83 @@ describe("thread, both views", () => {
       "the sender's <img> is text, not an image",
     ).toBeNull();
     expect(text(view)).toContain('<img src="https://tracker.example/pixel.gif"');
+  });
+});
+
+describe("a thread page and a body slice (#6040)", () => {
+  const refusedLines = (view: RenderResult) =>
+    [...view.container.querySelectorAll("[data-gmail-refused]")].map((line) => drawnText(line));
+
+  test("the row's summary counts every message the thread lists, in either view (D3)", () => {
+    const { name, renderer: r } = renderer("read");
+    for (const view of ["content", "structured"] as const)
+      expect(
+        r.summary?.(call(name, pagedThreadRead(view))),
+        `GMAIL_SUMMARY_COUNTS_LISTED ${view}`,
+      ).toBe("thread · 4 messages");
+  });
+
+  test("content: the page counts the thread's messages and a message too large to read is its own line", () => {
+    const { view } = output("read", pagedThreadRead("content"));
+    const thread = view.container.querySelector("[data-gmail-thread='content']")!;
+    expect(
+      thread.querySelector("[data-gmail-thread-count]")?.textContent,
+      "GMAIL_PAGE_COUNT_DRAWN",
+    ).toBe("2 of 4 messages");
+    expect(refusedLines(view), "GMAIL_PAGE_REFUSED_DRAWN").toEqual([
+      "— A message from Hermes was too large to read.",
+    ]);
+    // A message the thread only lists is counted, never drawn as a row that opens (D4).
+    expect(
+      thread.querySelectorAll("[data-gmail-thread-message]"),
+      "GMAIL_PAGE_ONLY_ITS_MESSAGES_OPEN",
+    ).toHaveLength(2);
+    expect(text(view), "the refused message's error is the model's, not the owner's").not.toContain(
+      "larger than the host can read",
+    );
+    expect(detailCalls(), "drawing the page asks for nothing").toEqual([]);
+  });
+
+  test("structured: the heading counts the thread's messages and the refused line names no sender", () => {
+    const { view } = output("read", pagedThreadRead("structured"));
+    expect(
+      view.container.querySelector("[data-gmail-thread='structured'] h3")?.textContent,
+      "GMAIL_PAGE_COUNT_DRAWN_STRUCTURED",
+    ).toBe("Thread · 2 of 4 messages");
+    expect(refusedLines(view), "GMAIL_PAGE_REFUSED_DRAWN_STRUCTURED").toEqual([
+      "— A message was too large to read.",
+    ]);
+    for (const word of ["Hermes", "Calypso"]) expect(text(view), word).not.toContain(word);
+  });
+
+  test("a thread recorded before pages counts its own messages and draws no page line", () => {
+    const { name, renderer: r } = renderer("read");
+    expect(r.summary?.(call(name, threadRead("content")))).toBe("thread · 3 messages");
+    const { view } = output("read", threadRead("content"));
+    expect(view.container.querySelector("[data-gmail-thread-count]")?.textContent).toBe(
+      "3 messages",
+    );
+    expect(refusedLines(view)).toEqual([]);
+  });
+
+  test("a later slice names the characters Brain read and offers no rest", () => {
+    const { view } = output("read", sliceRead("later"));
+    expect(
+      view.container.querySelector("[data-brain-read]")?.textContent,
+      "GMAIL_SLICE_LINE_DRAWN",
+    ).toBe("Brain read characters 20,001 to 36,000 of 39,077.");
+    expect(detailState(view), "GMAIL_SLICE_NO_REST").toEqual([]);
+    expect(view.queryByRole("button", { name: /^Show the rest/ })).toBeNull();
+    expect(detailCalls()).toEqual([]);
+  });
+
+  test("the last slice names the characters Brain read, to the body's end", () => {
+    const { view } = output("read", sliceRead("last"));
+    expect(
+      view.container.querySelector("[data-brain-read]")?.textContent,
+      "GMAIL_LAST_SLICE_LINE_DRAWN",
+    ).toBe("Brain read characters 30,769 to 39,077 of 39,077.");
+    expect(detailState(view)).toEqual([]);
   });
 });
 

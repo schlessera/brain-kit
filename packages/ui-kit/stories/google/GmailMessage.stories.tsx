@@ -6,6 +6,8 @@ import {
   clampedMessage,
   cutDraft,
   DRAFT_ID,
+  herdsLastSlice,
+  herdsLaterSlice,
   herdsMessage,
   herdsRest,
   hiddenCharsMessage,
@@ -577,6 +579,51 @@ export const TruncatedNoneReadLengthUnknown = meta.story({
 export const TruncatedNoneReadLengthUnknownNarrow = TruncatedNoneReadLengthUnknown.extend({
   ...narrow,
 });
+
+// ------------------------------------------------------ body slices (#6040)
+
+/**
+ * A later slice of a long body, read on from where the first one said the
+ * body continues, the body going on after it: the line names the
+ * characters Brain read. The chat offers no rest for a slice like this, so
+ * none is drawn.
+ */
+export const SliceLater = meta.story({
+  args: { view: "content", message: herdsLaterSlice },
+  ...desktop,
+  play: async ({ canvas, canvasElement, parameters }) => {
+    await holdsTogether(canvasElement, widthOf(parameters));
+    const line = canvas.getByText("Brain read characters 22,001 to 46,000 of 49,152.");
+    await expect(line, "GMAIL_BODY_SLICE_LINE").toBeVisible();
+    await expect(
+      canvas.getByRole("button", { name: "Show what Brain read" }),
+      "a slice never claims to be the whole message",
+    ).toBeVisible();
+    await expect(canvasElement.querySelector("[data-gmail-detail]")).toBeNull();
+    const body = canvasElement.querySelector("[data-gmail-body]")!.getBoundingClientRect();
+    await expect(line.getBoundingClientRect().top, "the line follows the body").toBeGreaterThan(
+      body.top,
+    );
+  },
+});
+export const SliceLaterNarrow = SliceLater.extend({ ...narrow });
+
+/** The last slice: it reaches the body's end, and the line still says where it started. */
+export const SliceLast = meta.story({
+  args: { view: "content", message: herdsLastSlice },
+  ...desktop,
+  play: async ({ canvas, canvasElement, parameters }) => {
+    await holdsTogether(canvasElement, widthOf(parameters));
+    await expect(
+      canvas.getByText("Brain read characters 44,001 to 49,152 of 49,152."),
+      "GMAIL_BODY_LAST_SLICE_LINE",
+    ).toBeVisible();
+    await expect(canvas.getByRole("button", { name: "Show what Brain read" })).toBeVisible();
+    await expect(canvas.queryByRole("button", { name: /whole message/ })).toBeNull();
+    await expect(canvas.queryByText(/no text body/)).toBeNull();
+  },
+});
+export const SliceLastNarrow = SliceLast.extend({ ...narrow });
 
 /**
  * The longest unbroken strings the payload carries: a 2,250-character label

@@ -555,7 +555,11 @@ export {
   type GmailResultListProps,
   type GmailStructuredThread,
 } from "./google/GmailResultList.js";
-export { GmailThread, type GmailThreadProps } from "./google/GmailThread.js";
+export {
+  GmailThread,
+  type GmailRefusedMessage,
+  type GmailThreadProps,
+} from "./google/GmailThread.js";
 export {
   GmailMessage,
   type GmailAttachment,
