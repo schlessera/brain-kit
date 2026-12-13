@@ -73,10 +73,28 @@ interface Flow {
 const words = (error: unknown, fallback: string) =>
   error instanceof Error && error.message ? error.message : fallback;
 
+/** The hosting guide's Google page, which the not-set-up card links (#6014). */
+const GOOGLE_SETUP_GUIDE_URL =
+  "https://github.com/schlessera/brain-kit/blob/main/docs/hosting/google.md";
+
+/** Why the policy controls are held while the policy turns Google off (#6014). */
+const POLICY_OFF_REASON = "Google is off in your policy, so these can't be changed until it's on.";
+const POLICY_INVALID_REASON =
+  "The policy file doesn't validate, so Settings can't propose a change. Repair the policy file first.";
+
+/** No Google home on this host, so no token, no connect and no kept record: the kit's not-set-up card (#6014). */
+const notSetUp = (account: GoogleSettingsAccountRead) =>
+  !account.revocation &&
+  !account.disconnect &&
+  account.email === null &&
+  account.state === "unavailable" &&
+  account.reason === "home_unset";
+
 /** The account's state as the phone row names it, in the section's own words. */
 function rowValue(account: GoogleSettingsAccountRead): string {
   if (account.revocation) return "Restricted";
   if (account.state === "available") return "Connected";
+  if (notSetUp(account)) return "Not set up";
   if (account.reason === "token_missing") return "Not connected";
   if (account.reason === "disconnected") return "Disconnected";
   return "Unavailable";
@@ -170,11 +188,19 @@ function checkWords(
  *   the policy; it never reaches Google. 401, 403 and 404 hide the section
  *   (not this owner's, or a server without it); anything else that fails is
  *   the section's failed state, with Try again.
+ * - **Not set up, and off in the policy** (#6014). A host with no Google home
+ *   draws the kit's not-set-up card, which links the hosting guide; the kit
+ *   then draws none of the rest. While a valid policy turns Google off, the
+ *   kit says so on the account card, and the policy controls stay in place,
+ *   held, with that reason: Settings never writes the first `google` block.
  * - **A check this screen did not start.** While the status says an endpoint
  *   check runs that this screen did not ask for, the section reads the
  *   status again on a bounded backoff (`checkingPollDelay`), only while it
  *   is mounted, until the check has settled; then Check again comes back
- *   (#5599 item 26). Check again itself holds until its request settles,
+ *   (#5599 item 26). The host starts one by itself when the owner's read
+ *   finds a service newly turned on, or the account newly available (#6014),
+ *   so a just-enabled endpoint is checked without a press. Check again
+ *   itself holds until its request settles,
  *   and its announcement says what it found against the endpoints shown when
  *   it was pressed (`checkWords`): first how many tools an answered endpoint
  *   no longer offers or changed, or how many endpoints lack one; else nothing changed,
@@ -663,6 +689,9 @@ export function GoogleSection({
 
   const now = clock;
   const account = read?.account ?? null;
+  // Off in the policy (#6014): a valid policy with no `google` block, or one whose `enabled` is not true. A policy
+  // file that doesn't validate is its own state: the policy in force may still turn Google on.
+  const off = read ? read.policy.valid && !read.policy.enabled : false;
   // The kit's restricted state, which draws no children (`GoogleSettingsSection`).
   const restricted = Boolean(account?.revocation);
   const voice = read?.voice.account
@@ -692,6 +721,8 @@ export function GoogleSection({
       <GoogleSettingsSection
         state={read ? "ready" : failed ? "failed" : "loading"}
         account={account && accountView(account, now)}
+        enabled={!off}
+        setupGuide={GOOGLE_SETUP_GUIDE_URL}
         endpoints={read ? endpointViews(read.endpoints, now) : []}
         {...(account?.state === "available" ? { onCheckEndpoints: checkEndpoints } : {})}
         checking={checking || (read?.checking === true && !failed)}
@@ -727,13 +758,13 @@ export function GoogleSection({
           <>
             <GooglePolicyControls
               policy={policyView(read.policy)}
-              editable={read.policy.valid}
-              {...(read.policy.valid
-                ? {}
-                : {
-                    readOnlyReason:
-                      "The policy file doesn't validate, so Settings can't propose a change. Repair the policy file first.",
-                  })}
+              // Held, in place, while Google is off: Settings never writes the first `google` block (#6014).
+              editable={read.policy.valid && !off}
+              {...(!read.policy.valid
+                ? { readOnlyReason: POLICY_INVALID_REASON }
+                : off
+                  ? { readOnlyReason: POLICY_OFF_REASON }
+                  : {})}
               pending={edit?.field ?? null}
               review={reviewOf(edit)}
               checkSendTo={checkSendTo}

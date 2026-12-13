@@ -12,8 +12,11 @@
  * is read and immediately before any network work or write starts, and again
  * before the answer (review F3).
  *
- * - `GET /google/status` reads what the section draws. It never contacts
- *   Google: the credential's own check reaches no network.
+ * - `GET /google/status` reads what the section draws. Its answer never waits
+ *   on Google: the credential's own check reaches no network. When it sees a
+ *   service the policy turned on since the owner's last read, or the account
+ *   newly available, it starts the endpoint check under the reader's
+ *   authority, once per change, and answers `checking` (#6014).
  * - `POST /google/endpoints/check`, strict JSON `{}`, lists each turned-on
  *   endpoint's tool catalog once. One check runs at a time per host: a
  *   request while one runs joins it and gets its answer. While the
@@ -58,7 +61,7 @@ interface GoogleSettingsRoutesDeps {
   /** The brain whose governance policy holds the `google` block. */
   brainPath: string;
   credential: Pick<GoogleCredential, "status">;
-  endpoints: Pick<GoogleEndpointCheck, "views" | "checking" | "check">;
+  endpoints: Pick<GoogleEndpointCheck, "views" | "checking" | "check" | "observe">;
   /** Policy edits through the existing review; absent, the policy routes answer 404. */
   edits?: Pick<GooglePolicyEdits, "propose" | "decide">;
   /** The live voice providers this host offers. */
@@ -94,6 +97,8 @@ export function createGoogleSettingsRoutes(deps: GoogleSettingsRoutesDeps): Hono
         credential: deps.credential,
         endpoints: deps.endpoints,
         voiceProviders: deps.voiceProviders,
+        // A check this read starts asks again before each request, as the owner's Check again does.
+        authorized: () => deps.authorized(principal.id),
       });
     } catch (error) {
       return refused(c, error);
