@@ -38,8 +38,15 @@ function intervalHandles(file: string, text: string) {
   // Keep spaced, generic and escaped spellings on the AST path.
   if (!text.includes("setInterval") && !text.includes("\\u")) return [];
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.ESNext, true);
-  const found: { line: number; handle: string | null; scope: ts.Node }[] = [];
-  const releases = new Map<ts.Node, Set<string>>();
+  // Bind this file alone. Sibling blocks can each own a different `timer`.
+  const options = { noResolve: true, noLib: true, types: [] };
+  const host = ts.createCompilerHost(options);
+  host.getSourceFile = (name) => (name === file ? source : undefined);
+  const checker = ts.createProgram([file], options, host).getTypeChecker();
+  const identity = (node: ts.Node) =>
+    ts.isIdentifier(node) ? (checker.getSymbolAtLocation(node) ?? node.text) : node.getText(source);
+  const found: { line: number; handle: ts.Node | null; scope: ts.Node }[] = [];
+  const releases = new Map<ts.Node, Set<ts.Symbol | string>>();
   const visit = (node: ts.Node) => {
     if (ts.isCallExpression(node) && isIntervalCall(node)) {
       let outer: ts.Node = node;
@@ -48,11 +55,11 @@ function intervalHandles(file: string, text: string) {
       const parent = outer.parent;
       const handle =
         ts.isVariableDeclaration(parent) && parent.initializer === outer
-          ? parent.name.getText(source)
+          ? parent.name
           : ts.isBinaryExpression(parent) &&
               parent.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
               parent.right === outer
-            ? parent.left.getText(source)
+            ? parent.left
             : null;
       found.push({
         line: source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1,
@@ -66,8 +73,8 @@ function intervalHandles(file: string, text: string) {
       node.expression.name.text === "unref"
     ) {
       const scope = enclosingScope(node);
-      const handles = releases.get(scope) ?? new Set<string>();
-      handles.add(node.expression.expression.getText(source));
+      const handles = releases.get(scope) ?? new Set<ts.Symbol | string>();
+      handles.add(identity(node.expression.expression));
       releases.set(scope, handles);
     }
     ts.forEachChild(node, visit);
@@ -75,8 +82,8 @@ function intervalHandles(file: string, text: string) {
   visit(source);
   return found.map(({ line, handle, scope }) => ({
     line,
-    handle,
-    released: handle !== null && releases.get(scope)?.has(handle),
+    handle: handle?.getText(source) ?? null,
+    released: handle !== null && releases.get(scope)?.has(identity(handle)),
   }));
 }
 
@@ -108,6 +115,8 @@ describe("background intervals", () => {
       const spaced = setInterval /* comment */ (() => {}, 100);
       // spaced.unref();
       function other() { spaced.unref(); }
+      if (ready) { const timer = setInterval(tick, 100); timer.unref(); }
+      else { const timer = setInterval(tick, 100); /* timer.unref(); */ }
     `;
     const handles = intervalHandles("f.ts", fixture);
     expect(referencedIntervals("f.ts", handles, false)).toEqual([
@@ -117,6 +126,7 @@ describe("background intervals", () => {
       "f.ts:9 (timer)",
       "f.ts:10 (injected)",
       "f.ts:13 (spaced)",
+      "f.ts:17 (timer)",
     ]);
     expect(referencedIntervals("f.ts", handles, true)).toEqual([
       "f.ts:2 (kept)",
@@ -124,6 +134,7 @@ describe("background intervals", () => {
       "f.ts:9 (timer)",
       "f.ts:10 (injected)",
       "f.ts:13 (spaced)",
+      "f.ts:17 (timer)",
     ]);
   });
 

@@ -96,9 +96,21 @@ function references(
   return found;
 }
 type SourceText = { path: string; text: string };
-/** Whether `text` names one of `names`: only such a file can reference one. */
-const namesAny = (text: string, names: ReadonlySet<string>) =>
-  [...names].some((name) => text.includes(name));
+/** Keep escaped identifiers and computed member strings on the parser path. */
+function namesAny(text: string, names: ReadonlySet<string>) {
+  for (const name of names) if (text.includes(name)) return true;
+  if (!text.includes("\\")) return false;
+  // Normalize possible spellings for discovery only. TypeScript decides
+  // whether the original text contains a reference. Leave braced escapes
+  // (variable length and possibly outside the BMP) entirely to the parser.
+  if (text.includes("\\u{")) return true;
+  const joined = text.replace(
+    /\\(?:u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|\r\n|[\r\n\u2028\u2029])?/g,
+    (_, unicode, hex) => (unicode || hex ? String.fromCharCode(parseInt(unicode ?? hex, 16)) : ""),
+  );
+  for (const name of names) if (joined.includes(name)) return true;
+  return false;
+}
 /**
  * The names an agent launch is exported under (#5612 item 85): its own, and
  * each alias a file re-exports one as, a barrel's (`export {
@@ -541,6 +553,23 @@ describe("launch sites (#4301 A6)", () => {
           text: `import { ${imported} } from "@schlessera/brain-host-runtime/internal";\nimport * as runtime from "@schlessera/brain-host-runtime/internal";\nexport async function sailHome(input: never) {\n  ${body}\n}\n`,
         },
       ]);
+    // No named import to give the scanner the unescaped spelling.
+    for (const expression of [
+      String.raw`runtime.launchAgentW\u006frkerAsync`,
+      String.raw`runtime["launchAgentW\x6frkerAsync"]`,
+      String.raw`runtime.launchAgentW\u{6f}rkerAsync`,
+      String.raw`runtime["launchAgentW\orkerAsync"]`,
+    ]) {
+      expect(
+        agentLaunchCallers([
+          {
+            path: ithaca,
+            text: `import * as runtime from "@schlessera/brain-host-runtime/internal";\nexport function sailHome(input: never) { return ${expression}(input); }`,
+          },
+        ]),
+        "ESCAPED_NAMESPACE_CALLER",
+      ).toEqual([`${ithaca}:sailHome`]);
+    }
     expect(
       {
         plain: added("return launchAgentWorkerAsync(input);"),
