@@ -3,11 +3,11 @@ import type { SafetyEvidence } from "../../lib/safety-evidence.js";
 import type { TurnBudgetReceipt } from "@schlessera/brain-ui-sdk/protocol";
 
 /**
- * The chat policy panel's rows (#5983): one row per host, and one row for
- * every other input. The safety read carries a verified provenance and a
- * source, nothing else that could group (`SafetyHistory.records`), and only
- * hosts are grouped (the epic's ruling 4, #5986). Pure: the panel draws what
- * this returns.
+ * The chat policy panel's rows: one row per host (#5983), and one row per
+ * source, detector and turn for every other input (#6025, superseding the
+ * epic's ruling 4 on #5986). The safety read carries each of those, and
+ * nothing else that could group (`SafetyHistory.records`). Pure: the panel
+ * draws what this returns.
  */
 
 /** An input's state on its row and in its host's detail. */
@@ -19,9 +19,9 @@ export interface PolicyInput {
 }
 
 export interface PolicyGroup {
-  /** `host:<host>` for a host, `input:<id>` for an input of its own. */
+  /** `host:<host>` for a host, `inputs:<source>:<detector>:<turn>` for any other inputs. */
   key: string;
-  /** The canonical host, for a host's row; null for an input of its own. */
+  /** The canonical host, for a host's row; null for any other inputs. */
   host: string | null;
   /** Its inputs, most recent first. */
   inputs: PolicyInput[];
@@ -30,6 +30,20 @@ export interface PolicyGroup {
   counts: Record<PolicyInputState, number>;
   /** When its most recent input was observed. */
   last: number;
+  /** When its earliest input was observed. */
+  first: number;
+}
+
+/**
+ * The row an input is drawn on: its host's, or, for an input with no host,
+ * the one of its source and detector in its turn. Ids are `[A-Za-z0-9_-]`, so
+ * the parts cannot run into each other.
+ */
+export function groupKey(entry: SafetyEvidence): string {
+  const host = inputHost(entry);
+  if (host) return `host:${host}`;
+  const r = entry.occurrence;
+  return `inputs:${r.source}:${r.detector ?? ""}:${r.turnId}`;
 }
 
 /**
@@ -92,21 +106,22 @@ export function policyGroups(
 ): PolicyGroup[] {
   const groups = new Map<string, PolicyGroup>();
   for (const entry of entries) {
-    const host = inputHost(entry);
-    const key = host ? `host:${host}` : `input:${entry.occurrence.id}`;
+    const key = groupKey(entry);
     const group = groups.get(key) ?? {
       key,
-      host,
+      host: inputHost(entry),
       inputs: [],
       state: "cleared" as const,
       counts: { review: 0, arriving: 0, blocked: 0, cleared: 0 },
       last: 0,
+      first: entry.occurrence.observedAt,
     };
     const state = inputState(entry, openEpochs);
     group.inputs.push({ entry, state });
     group.counts[state]++;
     if (RANK[state] < RANK[group.state]) group.state = state;
     group.last = Math.max(group.last, entry.occurrence.observedAt);
+    group.first = Math.min(group.first, entry.occurrence.observedAt);
     groups.set(key, group);
   }
   for (const group of groups.values())
@@ -169,10 +184,28 @@ const CLEARED = (group: PolicyGroup) => {
         : "accepted by you";
 };
 
-/** A row's meta line: counts and the last time in words. A mixed row counts both. */
-export function groupMeta(group: PolicyGroup): string {
+/** From the first time to the last, in words: "8:40–8:41 AM", or "8:40 AM" within one minute. */
+export function timeRange(first: number, last: number): string {
+  const a = timeOfDay(first),
+    b = timeOfDay(last);
+  if (a === b) return a;
+  // "8:40 AM–8:41 AM" reads as "8:40–8:41 AM": a shared day-period is said once.
+  const period = /\s\S+$/u.exec(b)?.[0];
+  return period && /\d/u.test(b.slice(0, -period.length)) && a.endsWith(period)
+    ? `${a.slice(0, -period.length)}–${b}`
+    : `${a}–${b}`;
+}
+
+/**
+ * A row's meta line: counts and the last time in words. A mixed row counts
+ * both. A row of inputs that are not a host's names its turn, when the
+ * transcript has it, and the times it spans.
+ */
+export function groupMeta(group: PolicyGroup, turn?: number): string {
   const states = (Object.keys(RANK) as PolicyInputState[]).filter((s) => group.counts[s] > 0);
-  const last = `last ${timeOfDay(group.last)}`;
+  const last = group.host
+    ? `last ${timeOfDay(group.last)}`
+    : [...(turn ? [`turn ${turn}`] : []), timeRange(group.first, group.last)].join(" · ");
   if (states.length > 1)
     return [
       ...states.map(
@@ -191,9 +224,8 @@ export function groupMeta(group: PolicyGroup): string {
         : group.state === "cleared"
           ? CLEARED(group)
           : null;
-  return [count, ...(group.state === "arriving" ? [] : [last]), ...(tail ? [tail] : [])].join(
-    " · ",
-  );
+  const when = group.state !== "arriving" ? [last] : !group.host && turn ? [`turn ${turn}`] : [];
+  return [count, ...when, ...(tail ? [tail] : [])].join(" · ");
 }
 
 /** The latest turn budget receipt in a chat: the spend summary's only source (Q4). */
