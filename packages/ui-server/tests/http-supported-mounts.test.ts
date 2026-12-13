@@ -49,6 +49,8 @@ const safetyHostReviewBody = {
   host: "ithaca.invalid",
   occurrenceIds: ["missing-occurrence"],
 };
+const { host: _host, ...safetyGroupReviewScope } = safetyHostReviewBody;
+const safetyGroupReviewBody = { ...safetyGroupReviewScope, group: "source_turn" };
 const unavailableSafetyReview: NonNullable<Check["verify"]> = async (response, t) => {
   expect(response.headers.get("cache-control")).toBe("no-store");
   expect(t.app.db.query("SELECT COUNT(*) n FROM safety_review_requests").get()).toEqual({ n: 0 });
@@ -741,6 +743,20 @@ const checks: Record<string, Check> = {
   "POST /api/sessions/:id/safety/reviews/host/:requestId/commit": {
     path: "/api/sessions/fixture-session/safety/reviews/host/missing-request/commit",
     init: json("POST", safetyHostReviewBody),
+    status: 404,
+    body: { code: "unavailable", reason: "unavailable", retryable: false },
+    verify: unavailableSafetyReview,
+  },
+  "POST /api/sessions/:id/safety/reviews/group/prepare": {
+    path: "/api/sessions/fixture-session/safety/reviews/group/prepare",
+    init: json("POST", safetyGroupReviewBody),
+    status: 404,
+    body: { code: "unavailable", reason: "unavailable", retryable: false },
+    verify: unavailableSafetyReview,
+  },
+  "POST /api/sessions/:id/safety/reviews/group/:requestId/commit": {
+    path: "/api/sessions/fixture-session/safety/reviews/group/missing-request/commit",
+    init: json("POST", safetyGroupReviewBody),
     status: 404,
     body: { code: "unavailable", reason: "unavailable", retryable: false },
     verify: unavailableSafetyReview,

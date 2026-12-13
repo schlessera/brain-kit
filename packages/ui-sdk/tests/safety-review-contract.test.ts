@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test";
+import { z } from "zod";
 import {
+  safetyGroupReviewBodySchema,
+  safetyGroupReviewResponseSchema,
   safetyHostFuturePrepareSchema,
   safetyHostFutureResultSchema,
   safetyHostReviewBodySchema,
@@ -146,6 +149,90 @@ test("per-host review names one host and at most the maximum of distinct inputs 
   expect(
     dropped.ok && "safetyHostReview" in dropped.message && dropped.message.safetyHostReview,
   ).toBeFalsy();
+});
+
+test("a (source, detector, turn) group names only its kind and its distinct inputs (#6023)", () => {
+  const { occurrenceId: _one, ...rest } = body;
+  const group = {
+    ...rest,
+    group: "source_turn" as const,
+    occurrenceIds: ["harbour-a", "harbour-b"],
+  };
+  expect(safetyGroupReviewBodySchema.parse(group)).toEqual(group);
+  const ids = (n: number) => Array.from({ length: n }, (_, i) => `harbour-${i}`);
+  for (const value of [
+    { ...group, occurrenceIds: [] },
+    { ...group, occurrenceIds: ids(SAFETY_HOST_REVIEW_MAX_INPUTS + 1) },
+    { ...group, occurrenceIds: ["harbour-a", "harbour-a"] },
+    { ...group, group: "source" },
+    { ...group, group: undefined },
+    // The host derives the group: no request field may name it.
+    { ...group, source: "workspace_read" },
+    { ...group, turnId: "voyage" },
+    { ...group, detector: "tool_file_input" },
+    { ...group, host: "ithaca.invalid" },
+  ])
+    expect(
+      safetyGroupReviewBodySchema.safeParse(value).success,
+      "GROUP_REVIEW_CONTRACT_IS_STRICT_AND_BOUNDED",
+    ).toBe(false);
+  expect(
+    safetyGroupReviewResponseSchema.safeParse({
+      version: 1,
+      receipt: {
+        version: 1,
+        requestId: "review",
+        operationId: "operation",
+        session: group.session,
+        group: "source_turn",
+        occurrenceIds: group.occurrenceIds,
+        stage: "refused",
+        verdict: "unresolved",
+        projection: null,
+        reason: "group_mismatch",
+      },
+      currentProjection: null,
+      code: "unavailable",
+      reason: "group_mismatch",
+      retryable: false,
+    }).success,
+  ).toBe(true);
+});
+
+test("the group kind is offered additively on the per-host offer (#6023)", () => {
+  const hello = { type: "server_hello", protocolRev: 5 } as const;
+  const offer = { version: 1, maxInputs: 100, groupKinds: ["source_turn"] };
+  // A 0.45-era client's offer schema, verbatim: the new field never breaks it.
+  const older = z.looseObject({
+    version: z.literal(1),
+    maxInputs: z.number().int().min(1).max(100),
+  });
+  expect(older.safeParse(offer).success, "GROUP_REVIEW_OFFER_OLDER_CLIENT_ACCEPTS").toBe(true);
+  expect(parseServerMessage(JSON.stringify({ ...hello, safetyHostReview: offer }))).toMatchObject({
+    ok: true,
+    message: { safetyHostReview: offer },
+  });
+  // An older host sends no kinds; an unknown or malformed list never costs
+  // the per-host offer itself.
+  for (const [groupKinds, kept] of [
+    [undefined, undefined],
+    [
+      ["source_turn", "later_kind"],
+      ["source_turn", "later_kind"],
+    ],
+    ["source_turn", undefined],
+  ] as const) {
+    const parsed = parseServerMessage(
+      JSON.stringify({ ...hello, safetyHostReview: { version: 1, maxInputs: 100, groupKinds } }),
+    );
+    expect(parsed).toMatchObject({ ok: true, message: { safetyHostReview: { maxInputs: 100 } } });
+    expect(
+      parsed.ok && "safetyHostReview" in parsed.message && parsed.message.safetyHostReview
+        ? parsed.message.safetyHostReview.groupKinds
+        : null,
+      "GROUP_REVIEW_OFFER_KINDS_NEVER_DROP_THE_OFFER",
+    ).toEqual(kept && [...kept]);
+  }
 });
 
 test("per-host Save rule binds a rule source and accepts zero to the maximum of inputs (#5985)", () => {

@@ -258,6 +258,9 @@ interface ReExportedProtocol {
   safetyHostReviewBodySchema: P.SafetyHostReviewBody;
   safetyHostReviewReceiptSchema: P.SafetyHostReviewReceipt;
   safetyHostReviewResponseSchema: P.SafetyHostReviewResponse;
+  safetyGroupReviewBodySchema: P.SafetyGroupReviewBody;
+  safetyGroupReviewReceiptSchema: P.SafetyGroupReviewReceipt;
+  safetyGroupReviewResponseSchema: P.SafetyGroupReviewResponse;
   safetyHostFuturePrepareSchema: P.SafetyHostFuturePrepare;
   safetyHostFuturePreparedSchema: P.SafetyHostFuturePrepared;
   safetyHostFutureResultSchema: P.SafetyHostFutureResult;

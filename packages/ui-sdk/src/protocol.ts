@@ -12,6 +12,9 @@ export type {
   SafetyHostReviewBody,
   SafetyHostReviewReceipt,
   SafetyHostReviewResponse,
+  SafetyGroupReviewBody,
+  SafetyGroupReviewReceipt,
+  SafetyGroupReviewResponse,
   SafetyHostFuturePrepare,
   SafetyHostFuturePrepared,
   SafetyHostFutureResult,
@@ -1178,7 +1181,9 @@ export interface ServerHello {
   /**
    * Per-host review (#5979): present only when this principal may accept one
    * host's named inputs as a single decision, with the most inputs one request
-   * may name. Absent means review one input at a time.
+   * may name. Absent means review one input at a time. Its `groupKinds`
+   * lists further groups the host accepts as one decision: `"source_turn"`
+   * (#6023) is one source's inputs from one detector in one turn.
    */
   safetyHostReview?: SafetyHostReviewOffer;
   /**
