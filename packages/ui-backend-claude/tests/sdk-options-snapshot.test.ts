@@ -73,6 +73,8 @@ afterEach(() => {
  * description says consecutive body slices overlap. Everything else stays byte-identical.
  * #6027 re-records only that digest in the same four modes: the four Gmail write
  * descriptions say which refusals may be retried. Everything else stays byte-identical.
+ * #6029 re-records only that digest in the same four modes: the modify and trash
+ * descriptions state the per-call message limit. Everything else stays byte-identical.
  * Regenerate it only for a reviewed, intended change to
  * the roster, allowlist or system prompt, and say so in the PR.
  */

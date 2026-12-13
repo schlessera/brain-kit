@@ -13,7 +13,8 @@ Its [shared scope and versioning policy](../integration-contract.md) apply to ev
 exit `0` or `1`; `disconnect` exits `1` unless its `data.status` is `complete`. A Gmail write's refusal may add `partial` (a modify that
 stopped part way) or `draft_id` (a draft write whose outcome is unknown, or
 whose undo record could not be kept)
-([below](#gmail-write-command-availability-4213-4214)). Without `--json`,
+([below](#gmail-write-command-availability-4213-4214)), and a modify over the
+policy's `limits.items_per_call` adds `count` and `limit` to its `error` (#6029). Without `--json`,
 successes print the data and refusals print the message on stderr. OAuth URLs go to stderr; automatic answered-approval
 lines go only to the controlling terminal and print nothing without one.
 Human and JSON output escape C1 controls, Unicode formatting characters and
@@ -1975,6 +1976,16 @@ ledger lists no writes and is not created. `BRAIN_GOOGLE_LEDGER` unset refuses
 `gmail send` retain their command grammar and operation names. `gmail draft
 delete` left with draft deletion's removal from the v1 catalog (#4214): it is
 a usage error, exit 1, with nothing on stdout, before any storage.
+
+`gmail modify` over the policy's `google.limits.items_per_call` refuses
+`policy_denied/items_per_call` with the host tool's message and fields
+([MCP](mcp.md#reversible-gmail-writes-4213), #6029), before any credential,
+ledger or request: `This modify covers 3 messages; the policy's
+google.limits.items_per_call allows at most 2 per call. Split it. Nothing was
+changed.`, with `error.count` 3 and `error.limit` 2. Without `--json` the
+message prints on stderr. Both commands take message ids only, so more than 25
+refuse as `invalid_input/schema`; at most 25, `gmail trash` refuses
+`policy_denied/standalone_irreversible` before its ids are counted.
 
 `gmail modify <message-id…> [--add LABELS] [--remove LABELS]` and `gmail draft
 create --to … --subject … --body …` (#4213) run card-less, only where the

@@ -281,11 +281,17 @@ export const GOOGLE_ERROR_CODES = [
 ] as const;
 export type GoogleErrorCode = (typeof GOOGLE_ERROR_CODES)[number];
 
-/** One refusal: a code, a short machine reason, and a message for the model. */
+/**
+ * One refusal: a code, a short machine reason, and a message for the model. A
+ * modify or trash over a per-call limit (`items_per_call`, #6029) also carries
+ * the messages it counted and the limit it met.
+ */
 export interface GoogleError {
   code: GoogleErrorCode;
   reason: string | null;
   message: string;
+  count?: number;
+  limit?: number;
 }
 
 // ------------------------------------------------------------------ fields

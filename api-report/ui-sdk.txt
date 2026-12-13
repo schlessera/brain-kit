@@ -11955,6 +11955,8 @@ signatures (every public export and the types it is made of)
                 unavailable: "unavailable";
                 upstream_error: "upstream_error";
             }>;
+            count: z.ZodOptional<z.ZodNumber>;
+            limit: z.ZodOptional<z.ZodNumber>;
             message: z.ZodString;
             reason: z.ZodNullable<z.ZodString>;
         }, z.core.$strict>;
@@ -11981,6 +11983,8 @@ signatures (every public export and the types it is made of)
             unavailable: "unavailable";
             upstream_error: "upstream_error";
         }>;
+        count: z.ZodOptional<z.ZodNumber>;
+        limit: z.ZodOptional<z.ZodNumber>;
         message: z.ZodString;
         reason: z.ZodNullable<z.ZodString>;
     }, z.core.$strict>;
@@ -12601,6 +12605,8 @@ signatures (every public export and the types it is made of)
                     unavailable: "unavailable";
                     upstream_error: "upstream_error";
                 }>;
+                count: z.ZodOptional<z.ZodNumber>;
+                limit: z.ZodOptional<z.ZodNumber>;
                 message: z.ZodString;
                 reason: z.ZodNullable<z.ZodString>;
             }, z.core.$strict>;
@@ -12626,6 +12632,8 @@ signatures (every public export and the types it is made of)
                     unavailable: "unavailable";
                     upstream_error: "upstream_error";
                 }>;
+                count: z.ZodOptional<z.ZodNumber>;
+                limit: z.ZodOptional<z.ZodNumber>;
                 message: z.ZodString;
                 reason: z.ZodNullable<z.ZodString>;
             }, z.core.$strict>;
@@ -12737,6 +12745,8 @@ signatures (every public export and the types it is made of)
                     unavailable: "unavailable";
                     upstream_error: "upstream_error";
                 }>;
+                count: z.ZodOptional<z.ZodNumber>;
+                limit: z.ZodOptional<z.ZodNumber>;
                 message: z.ZodString;
                 reason: z.ZodNullable<z.ZodString>;
             }, z.core.$strict>;
@@ -12767,6 +12777,8 @@ signatures (every public export and the types it is made of)
                     unavailable: "unavailable";
                     upstream_error: "upstream_error";
                 }>;
+                count: z.ZodOptional<z.ZodNumber>;
+                limit: z.ZodOptional<z.ZodNumber>;
                 message: z.ZodString;
                 reason: z.ZodNullable<z.ZodString>;
             }, z.core.$strict>;
@@ -13285,6 +13297,8 @@ signatures (every public export and the types it is made of)
                     unavailable: "unavailable";
                     upstream_error: "upstream_error";
                 }>;
+                count: z.ZodOptional<z.ZodNumber>;
+                limit: z.ZodOptional<z.ZodNumber>;
                 message: z.ZodString;
                 reason: z.ZodNullable<z.ZodString>;
             }, z.core.$strict>;
@@ -13433,6 +13447,8 @@ signatures (every public export and the types it is made of)
                     unavailable: "unavailable";
                     upstream_error: "upstream_error";
                 }>;
+                count: z.ZodOptional<z.ZodNumber>;
+                limit: z.ZodOptional<z.ZodNumber>;
                 message: z.ZodString;
                 reason: z.ZodNullable<z.ZodString>;
             }, z.core.$strict>;
@@ -13483,6 +13499,8 @@ signatures (every public export and the types it is made of)
                     unavailable: "unavailable";
                     upstream_error: "upstream_error";
                 }>;
+                count: z.ZodOptional<z.ZodNumber>;
+                limit: z.ZodOptional<z.ZodNumber>;
                 message: z.ZodString;
                 reason: z.ZodNullable<z.ZodString>;
             }, z.core.$strict>;
@@ -13531,6 +13549,8 @@ signatures (every public export and the types it is made of)
                     unavailable: "unavailable";
                     upstream_error: "upstream_error";
                 }>;
+                count: z.ZodOptional<z.ZodNumber>;
+                limit: z.ZodOptional<z.ZodNumber>;
                 message: z.ZodString;
                 reason: z.ZodNullable<z.ZodString>;
             }, z.core.$strict>;
@@ -13561,6 +13581,8 @@ signatures (every public export and the types it is made of)
                     unavailable: "unavailable";
                     upstream_error: "upstream_error";
                 }>;
+                count: z.ZodOptional<z.ZodNumber>;
+                limit: z.ZodOptional<z.ZodNumber>;
                 message: z.ZodString;
                 reason: z.ZodNullable<z.ZodString>;
             }, z.core.$strict>;

@@ -29,7 +29,7 @@ import {
   type GoogleError,
 } from "../catalog.js";
 import type { GoogleCallFacts } from "../classify.js";
-import { GOOGLE_NOT_FOUND_MESSAGE } from "../decision.js";
+import { GOOGLE_NOT_FOUND_MESSAGE, gmailItemsPerCallError } from "../decision.js";
 import {
   GMAIL_REVERSIBLE_SYSTEM_LABELS,
   gmailLabelKind,
@@ -434,15 +434,18 @@ export async function prepareGmailModify(
   const threadLabels = new Map<string, string[]>();
   if (input.thread_ids) {
     ids = [];
-    for (const id of input.thread_ids) {
+    for (const [index, id] of input.thread_ids.entries()) {
       const { thread, labels } = await read.thread(id);
       threadLabels.set(id, labels);
       ids = sorted([...ids, ...thread.messages.map((message) => message.id)]);
+      // Refused at the first thread past the limit: the rest are not read, so the count is then a floor.
       if (ids.length > GMAIL_LIMITS.idsPerCall)
-        fail(
-          "policy_denied",
-          "items_per_call",
-          "A modify can change at most 25 messages; split it. Nothing was changed.",
+        throw new GooglePreparationError(
+          gmailItemsPerCallError("gmail.modify", ids.length, GMAIL_LIMITS.idsPerCall, {
+            threads: true,
+            floor: index < input.thread_ids.length - 1,
+            policy: false,
+          }),
         );
     }
   }
@@ -1213,15 +1216,18 @@ export async function prepareGmailTrash(
   const threadLabels = new Map<string, string[]>();
   if (input.thread_ids) {
     ids = [];
-    for (const id of input.thread_ids) {
+    for (const [index, id] of input.thread_ids.entries()) {
       const { thread, labels } = await read.thread(id);
       threadLabels.set(id, labels);
       ids = sorted([...ids, ...thread.messages.map((message) => message.id)]);
+      // Refused at the first thread past the limit: the rest are not read, so the count is then a floor.
       if (ids.length > GMAIL_LIMITS.idsPerCall)
-        fail(
-          "policy_denied",
-          "items_per_call",
-          "A trash can move at most 25 messages; split it. Nothing was changed.",
+        throw new GooglePreparationError(
+          gmailItemsPerCallError("gmail.trash", ids.length, GMAIL_LIMITS.idsPerCall, {
+            threads: true,
+            floor: index < input.thread_ids.length - 1,
+            policy: false,
+          }),
         );
     }
   }

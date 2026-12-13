@@ -697,7 +697,17 @@ test("a trash refuses a hidden target or a target in a hidden thread as missing,
   await expect(
     prepareGmailTrash(s.ctx, { thread_ids: [HALL] }),
     "TRASH_THREAD_LIMIT",
-  ).rejects.toMatchObject({ error: { code: "policy_denied", reason: "items_per_call" } });
+  ).rejects.toMatchObject({
+    // The refusal names the messages it counted and the limit (#6029).
+    error: {
+      code: "policy_denied",
+      reason: "items_per_call",
+      message:
+        "This trash covers 26 messages in its threads; at most 25 per call. Split it. Nothing was changed.",
+      count: 26,
+      limit: 25,
+    },
+  });
   s = setup();
   expect(
     (await prepareGmailTrash(s.ctx, { thread_ids: [HALL] })).payload,

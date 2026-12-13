@@ -7,6 +7,7 @@
 import { describe, expect, test } from "bun:test";
 import { z } from "zod";
 import {
+  GMAIL_LIMITS,
   contentGmailDraft,
   contentGmailMessageResult,
   contentGmailSearch,
@@ -122,6 +123,37 @@ describe("names and inputs", () => {
         `GOOGLE_DESCRIPTION_RETRY ${contract.name}`,
       ).toBe((c.GMAIL_WRITE_TOOL_NAMES as readonly string[]).includes(contract.name));
     }
+  });
+
+  test("the modify and trash descriptions state the per-call limit, counted in messages, from the catalog's constant (#6029)", () => {
+    // Built from the constant here: a description that writes the number out stops matching once the limit moves.
+    const sentence = `At most ${GMAIL_LIMITS.idsPerCall} messages per call; a thread counts as all its messages (message_count in search results).`;
+    for (const name of ["brain_google_gmail_modify", "brain_google_gmail_trash"]) {
+      const contract = (c.GOOGLE_TOOL_CONTRACTS ?? []).find(
+        (candidate: { name: string }) => candidate.name === name,
+      );
+      expect(contract?.description, `GOOGLE_DESCRIPTION_LIMIT ${name}`).toContain(sentence);
+    }
+  });
+
+  test("a refusal may carry the messages it counted and the limit, as whole numbers, in the envelope the renderers parse (#6029)", () => {
+    const error = {
+      code: "policy_denied",
+      reason: "items_per_call",
+      message:
+        "This modify covers 26 messages in its threads; at most 25 per call. Split it. Nothing was changed.",
+      count: 26,
+      limit: 25,
+    };
+    const envelope = (value: unknown) =>
+      c.GOOGLE_RESULT_SCHEMAS?.brain_google_gmail_modify?.safeParse({
+        ok: false,
+        tool: "brain_google_gmail_modify",
+        error: value,
+      }).success;
+    expect(envelope(error), "GOOGLE_ERROR_CARRIES_COUNT_AND_LIMIT").toBe(true);
+    expect(envelope({ ...error, count: 2.5 }), "GOOGLE_ERROR_COUNT_WHOLE").toBe(false);
+    expect(envelope({ ...error, limit: -1 }), "GOOGLE_ERROR_LIMIT_NOT_NEGATIVE").toBe(false);
   });
 
   test("every input schema is the catalog's strict schema and names no account, credential or endpoint", () => {
