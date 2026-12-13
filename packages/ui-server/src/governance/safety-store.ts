@@ -1946,6 +1946,41 @@ export function safetyScopeTurns(
   if (turnId !== null) turns.add(turnId);
   return turns;
 }
+/**
+ * Every recorded occurrence in a turn's safety scope, resolved or not: the
+ * inputs the turn holds at a moment, such as when it writes a document (#6026).
+ */
+export function scopeOccurrenceIds(
+  db: Database,
+  turnId: string | null,
+  sessionId: string | null,
+): string[] {
+  return readSnapshot(db, () => {
+    const { scope, args } = safetyScope(db, turnId, sessionId);
+    return db
+      .query<{ id: string }, (string | null)[]>(
+        `SELECT r.id FROM safety_records r JOIN safety_collections c ON c.id=r.collection_id
+   WHERE ${scope} AND r.kind='occurrence'`,
+      )
+      .all(...args)
+      .map((row) => row.id);
+  });
+}
+/** The occurrences among `ids` that are still unresolved, with their sources (#6026). */
+export function unresolvedOccurrenceSources(
+  db: Database,
+  ids: readonly string[],
+): { id: string; source: string | null }[] {
+  if (!ids.length) return [];
+  return readSnapshot(db, () =>
+    db
+      .query<{ id: string; source: string | null }, [string]>(
+        `SELECT r.id, r.source FROM safety_records r
+   WHERE r.id IN (SELECT value FROM json_each(?)) AND ${unresolvedOccurrence}`,
+      )
+      .all(JSON.stringify(ids)),
+  );
+}
 /** Sorted set of unresolved untrusted-input classes (committed + pending `taint` writes in scope, #4966). */
 export function unresolvedTaintClasses(
   db: Database,

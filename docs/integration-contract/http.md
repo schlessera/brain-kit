@@ -1033,6 +1033,25 @@ captures are not FULL write-worker/restart or namespace proof.
 Search paths and explicit marks remain independent signals when the same line
 also indicates truncation or contains ordinary excerpt words such as omitted.
 
+**Turn-written search hits (additive, 0.46.0, #6026).** A `brain_search`
+result in mode `grep` or `semantic-grep` shows canonical brain data only and
+raises no occurrence for it, with one exception: a hit in a document the same
+turn wrote carries the review state of the occurrences the chat held when the
+turn wrote it. When each of those has a safe verdict, or there were none, the
+hit raises nothing. Otherwise it raises one occurrence per source among those
+still unresolved, with that source and the `tool_search_output` detector, so
+it is reviewed with them and never reads as clean. A write is attributed to
+the paths its call names: a file tool's path, `brain_update`'s, and
+`brain_archive`'s source with the destination it reports, and the path
+`brain_add` returns; a host application result's `changes` list every path
+it wrote, even when empty. Any other call not known to be read-only, such as a shell
+or an unknown tool, or a `brain_add` or `brain_archive` whose result names no
+path, counts as a write of every document, so the occurrences held then apply
+to every later hit of the turn; so does any call that may write from its
+start until its result says what it wrote. A result shows a document by the paths of its
+matches and passages, never by their text. A document an earlier turn wrote
+is canonical.
+
 The host retains an independent durable ledger, decimal uint64 revision,
 once-only provisional-to-SessionKey binding and bounded coverage epochs. Every
 pre-upgrade session is incomplete, including those with no old taint row; an
