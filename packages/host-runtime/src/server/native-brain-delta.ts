@@ -63,12 +63,24 @@ function invalid(message: string): never {
   throw new NativeBrainDeltaError(message);
 }
 
+const CRC32C_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let crc = i;
+    for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ (crc & 1 ? 0x82f63b78 : 0);
+    table[i] = crc >>> 0;
+  }
+  return table;
+})();
+
 function crc32c(bytes: Uint8Array): number {
   let crc = 0;
-  for (let index = 0; index < bytes.length; index++) {
-    crc ^= index >= 6 && index < 10 ? 0 : bytes[index]!;
-    for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ (crc & 1 ? 0x82f63b78 : 0);
-  }
+  const len = bytes.length;
+  const head = Math.min(6, len);
+  for (let i = 0; i < head; i++) crc = (crc >>> 8) ^ CRC32C_TABLE[(crc ^ bytes[i]!) & 0xff]!;
+  const zeroEnd = Math.min(10, len);
+  for (let i = head; i < zeroEnd; i++) crc = (crc >>> 8) ^ CRC32C_TABLE[crc & 0xff]!;
+  for (let i = zeroEnd; i < len; i++) crc = (crc >>> 8) ^ CRC32C_TABLE[(crc ^ bytes[i]!) & 0xff]!;
   return crc >>> 0;
 }
 

@@ -62,6 +62,7 @@ import {
 } from "../src/server/worker-steps";
 import { createWorkerPipes, createWorkerPipesSteps } from "../src/server/worker-pipes";
 import { mkfifoShim, mkfifoSpawns } from "./helpers/mkfifo-shim.js";
+import * as workerFifo from "../src/server/worker-fifo.js";
 import { identityControl, identityControlSpawns } from "./helpers/identity-control-fixture.js";
 
 const ROOT = resolve(import.meta.dir, "../../..");
@@ -593,10 +594,11 @@ test("a worker's FIFOs are created by an awaited mkfifo with the event loop free
   }
 });
 
-test("the asynchronous probe, launch and maintenance forms run no synchronous mkfifo, and the synchronous forms still do", async () => {
+test("the default native FIFO path spawns zero mkfifo subprocesses, and the binary fallback preserves async vs sync behavior", async () => {
   const f = fixture();
   const maintenance = createFixtureMaintenanceHost(f.brain);
   const views = [
+    createFixtureWorkerStartupView(f.brain),
     createFixtureWorkerStartupView(f.brain),
     createFixtureWorkerStartupView(f.brain),
     createFixtureWorkerStartupView(f.brain),
@@ -632,41 +634,57 @@ test("the asynchronous probe, launch and maintenance forms run no synchronous mk
     tempDomain: { statePath: join(f.root, "maintenance-state.db") },
   };
   try {
-    const awaited = {
-      probe: await runs(() => probeWorkerHostAsync(f.brain)),
-      maintenanceRun: await runs(() => prepareWorkerSandboxAsync(f.brain, { maintenance })),
-      agentLaunch: await runs(async () =>
-        agent(await launchAgentWorkerAsync(agentLaunch(views[0]!))),
-      ),
-      maintenanceLaunch: await runs(async () =>
-        expect((await runMaintenanceWorker(maintenanceLaunch)).stdout).toBe("ithaca"),
-      ),
-    };
-    const blocking = {
-      probe: await runs(async () => probeWorkerHost(f.brain)),
-      maintenanceRun: await runs(async () => prepareWorkerSandbox(f.brain, { maintenance })),
-      agentLaunch: await runs(() => agent(launchAgentWorker(agentLaunch(views[1]!)))),
-      maintenanceLaunch: await runs(async () => {
-        const worker = launchMaintenanceWorker(maintenanceLaunch);
-        const output = new Response(worker.stdout).text();
-        await worker.input("");
-        expect(await output).toBe("ithaca");
-        expect(await worker.exited).toBe(0);
-      }),
-    };
-    // An agent launch creates its stdio and, without the identity helper, its status channel.
-    for (const [form, { sync, async }] of Object.entries(awaited))
-      expect({ form, sync, awaited: async > 0 }, "ASYNC_FORM_AWAITS_MKFIFO").toEqual({
-        form,
-        sync: 0,
-        awaited: true,
-      });
-    for (const [form, { sync, async }] of Object.entries(blocking))
-      expect({ form, blocked: sync > 0, async }, "SYNC_FORM_KEEPS_MKFIFO").toEqual({
-        form,
-        blocked: true,
-        async: 0,
-      });
+    // Default Linux path: native mkfifo(2) creates FIFOs without spawning mkfifo.
+    expect(
+      await runs(() => probeWorkerHostAsync(f.brain)),
+      "NATIVE_PROBE_ZERO_MKFIFO_SPAWNS",
+    ).toEqual({ sync: 0, async: 0 });
+    expect(
+      await runs(async () => agent(await launchAgentWorkerAsync(agentLaunch(views[3]!)))),
+      "NATIVE_LAUNCH_ZERO_MKFIFO_SPAWNS",
+    ).toEqual({ sync: 0, async: 0 });
+
+    // Binary fallback path (when native FFI is unavailable): async forms await mkfifo, sync forms keep sync mkfifo.
+    const fallback = spyOn(workerFifo, "createNativeFifos").mockReturnValue(false);
+    try {
+      const awaited = {
+        probe: await runs(() => probeWorkerHostAsync(f.brain)),
+        maintenanceRun: await runs(() => prepareWorkerSandboxAsync(f.brain, { maintenance })),
+        agentLaunch: await runs(async () =>
+          agent(await launchAgentWorkerAsync(agentLaunch(views[0]!))),
+        ),
+        maintenanceLaunch: await runs(async () =>
+          expect((await runMaintenanceWorker(maintenanceLaunch)).stdout).toBe("ithaca"),
+        ),
+      };
+      const blocking = {
+        probe: await runs(async () => probeWorkerHost(f.brain)),
+        maintenanceRun: await runs(async () => prepareWorkerSandbox(f.brain, { maintenance })),
+        agentLaunch: await runs(() => agent(launchAgentWorker(agentLaunch(views[1]!)))),
+        maintenanceLaunch: await runs(async () => {
+          const worker = launchMaintenanceWorker(maintenanceLaunch);
+          const output = new Response(worker.stdout).text();
+          await worker.input("");
+          expect(await output).toBe("ithaca");
+          expect(await worker.exited).toBe(0);
+        }),
+      };
+      // An agent launch creates its stdio and, without the identity helper, its status channel.
+      for (const [form, { sync, async }] of Object.entries(awaited))
+        expect({ form, sync, awaited: async > 0 }, "ASYNC_FORM_AWAITS_MKFIFO").toEqual({
+          form,
+          sync: 0,
+          awaited: true,
+        });
+      for (const [form, { sync, async }] of Object.entries(blocking))
+        expect({ form, blocked: sync > 0, async }, "SYNC_FORM_KEEPS_MKFIFO").toEqual({
+          form,
+          blocked: true,
+          async: 0,
+        });
+    } finally {
+      fallback.mockRestore();
+    }
   } finally {
     for (const view of views) view.cleanup();
     maintenance.cleanup();

@@ -195,12 +195,16 @@ function fileHandleOf(uri: string): string | undefined {
 }
 
 /** Every Files handle a Gemini request body names in a `fileData` part, or null when the body is not JSON. */
-function namedFileHandles(body: Uint8Array): string[] | null {
+function namedFileHandles(body: Uint8Array, preParsed?: unknown): string[] | null {
   let parsed: unknown;
-  try {
-    parsed = JSON.parse(new TextDecoder().decode(body));
-  } catch {
-    return null;
+  if (preParsed !== undefined) {
+    parsed = preParsed;
+  } else {
+    try {
+      parsed = JSON.parse(new TextDecoder().decode(body));
+    } catch {
+      return null;
+    }
   }
   const found: string[] = [];
   const visit = (value: unknown, depth: number): void => {
@@ -760,9 +764,10 @@ export function startProviderRelay(options: ProviderRelayOptions = {}): Provider
     for (const [name, value] of request.headers)
       if (!PROVIDER_REQUEST_STRIPPED.has(name.toLowerCase())) headers.set(name, value);
     for (const [name, value] of Object.entries(PLACEMENT[family](secret))) headers.set(name, value);
-    const { model, streaming } = files
-      ? { model: null, streaming: false }
+    const facts = files
+      ? { model: null, streaming: false, parsed: undefined, text: undefined }
       : await requestFacts(family, path, headers.get("content-type"), body);
+    const { model, streaming } = facts;
     // Streamed answers carry usage in events this relay does not read: refuse
     // them rather than count their spend as unknown (#1673).
     if (streaming) {
@@ -773,7 +778,7 @@ export function startProviderRelay(options: ProviderRelayOptions = {}): Provider
     if (
       family === "gemini" &&
       !files &&
-      (namedFileHandles(body) ?? []).some((name) => !owns(key, origin, name))
+      (namedFileHandles(body, facts.parsed) ?? []).some((name) => !owns(key, origin, name))
     ) {
       operation?.finish("denied", "file_not_owned");
       return refuse(
@@ -786,7 +791,9 @@ export function startProviderRelay(options: ProviderRelayOptions = {}): Provider
       family === "gemini" &&
       !files &&
       /"inlineData"|"inline_data"/.test(
-        new TextDecoder().decode(body.subarray(0, Math.min(body.byteLength, 8 * 1024 * 1024))),
+        facts.text !== undefined && body.byteLength <= 8 * 1024 * 1024
+          ? facts.text
+          : new TextDecoder().decode(body.subarray(0, Math.min(body.byteLength, 8 * 1024 * 1024))),
       );
     if (signal.aborted) {
       const cause = captureEgressFailure(signal, operation);
@@ -1400,7 +1407,7 @@ async function requestFacts(
   path: string,
   contentType: string | null,
   body: Uint8Array,
-): Promise<{ model: string | null; streaming: boolean }> {
+): Promise<{ model: string | null; streaming: boolean; parsed?: unknown; text?: string }> {
   const valid = (value: unknown): string | null =>
     typeof value === "string" && /^[A-Za-z0-9._:/-]{1,128}$/.test(value) ? value : null;
   const fromPath = family === "gemini" ? /^\/v1beta\/models\/([^:]+):/.exec(path)?.[1] : undefined;
@@ -1414,13 +1421,16 @@ async function requestFacts(
         streaming: form.get("stream") === "true",
       };
     }
-    const parsed = JSON.parse(new TextDecoder().decode(body)) as {
+    const text = new TextDecoder().decode(body);
+    const parsed = JSON.parse(text) as {
       model?: unknown;
       stream?: unknown;
     };
     return {
       model: fromPath ? valid(fromPath) : valid(parsed.model),
       streaming: parsed.stream === true,
+      parsed,
+      text,
     };
   } catch {
     return { model: fromPath ? valid(fromPath) : null, streaming: false };
