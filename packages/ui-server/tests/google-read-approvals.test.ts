@@ -40,6 +40,7 @@ import {
   admitGoogleWriteRead,
   admitGoogleWriteRequest,
   createGoogleReadApprovals,
+  GOOGLE_WRITE_READ_HELD,
   googleReadContinuation,
   googleWriteReads,
 } from "../src/google/read-approvals.js";
@@ -4045,14 +4046,17 @@ test("a read a preparation started leaves only while that preparation is open: o
 });
 
 // #6027 review F1: a write's preparation read Google asks to approve, declined at one of the approval's checks because
-// its turn is no longer current. The read is declined as before, for the same reason; the preparation is stopped with
-// the engine's own reading of why (`liveness`), as the read's own check would have stopped it, so the engine waits a
-// hold out and prepares again rather than failing on Google's denial. A read that belongs to no write is unchanged.
-/** The engine's refusal for a transient hold, as its `liveness` reads one; internal to the engine. */
-const HELD: GoogleError = {
+// its turn is no longer current. The preparation is stopped with the engine's own reading of why (`liveness`), as the
+// read's own check would have stopped it, so the engine waits a hold out and prepares again rather than failing on
+// Google's denial. A read declined only because of a hold records `held` (#6043); for any other cause it is declined for
+// the same reason as before. A read that belongs to no write is unchanged.
+/** The engine's reading of a transient hold for its reads (#6043): what the read records as `held`. */
+const HELD = GOOGLE_WRITE_READ_HELD;
+/** The engine's refusal for a turn that ended, as its `liveness` reads one. */
+const ENDED: GoogleError = {
   code: "policy_denied",
-  reason: "authority_held",
-  message: "Ithaca's scribes are recording the voyage; the change waits for them.",
+  reason: "cancelled",
+  message: "The voyage home ended before the change was made.",
 };
 /**
  * Each check of the approval that declines for the turn's liveness: `arrange` makes the turn stop being current
@@ -4208,12 +4212,12 @@ async function livenessDecline(
 type GoogleReadApprovalAuditEntry = Record<string, unknown>;
 
 for (const check of LIVENESS_CHECKS)
-  test(`a write's preparation read declined for its held turn at ${check.at} stops the preparation as held, declined as before (#6027)`, async () => {
+  test(`a write's preparation read declined for its held turn at ${check.at} stops the preparation as held and records it held (#6027, #6043)`, async () => {
     const { write, audit, answer } = await livenessDecline(check);
     expect(answer, `LIVENESS_DECLINED ${check.at}`).toBeNull();
-    expect(audit, `LIVENESS_DECLINE_REASON ${check.at}`).toEqual([
+    expect(audit, `LIVENESS_DECLINE_REASON_HELD ${check.at}`).toEqual([
       expect.objectContaining({
-        reason: check.reason,
+        reason: "held",
         choice: null,
         ...(check.withheld ? { withheld: true } : {}),
       }),
@@ -4222,11 +4226,24 @@ for (const check of LIVENESS_CHECKS)
   });
 
 for (const check of LIVENESS_CHECKS)
+  test(`a write's preparation read declined for its ended turn at ${check.at} stops the preparation with the engine's reason, declined as before (#6027, #6043)`, async () => {
+    const { write, audit } = await livenessDecline(check, { cause: ENDED });
+    expect(audit, `LIVENESS_ENDED_DECLINE_REASON ${check.at}`).toEqual([
+      expect.objectContaining({
+        reason: check.reason,
+        choice: null,
+        ...(check.withheld ? { withheld: true } : {}),
+      }),
+    ]);
+    expect(write!.stopped, `LIVENESS_ENDED_STOPS_PREPARATION ${check.at}`).toBe(ENDED);
+  });
+
+for (const check of LIVENESS_CHECKS)
   test(`a read that belongs to no write, declined for its turn at ${check.at}, is declined exactly as before (#6027)`, async () => {
     // A withheld answer names its own card, whose id is new on each run.
     const entries = (audit: GoogleReadApprovalAuditEntry[]) =>
       audit.map(({ toolUseId, ...entry }) => ({ ...entry, card: typeof toolUseId }));
-    const write = await livenessDecline(check);
+    const write = await livenessDecline(check, { cause: ENDED });
     const alone = await livenessDecline(check, { write: false });
     expect(alone.answer, `LIVENESS_NO_WRITE_DECLINED ${check.at}`).toBeNull();
     expect(entries(alone.audit), `LIVENESS_NO_WRITE_SAME_DECLINE ${check.at}`).toEqual(
@@ -4242,6 +4259,55 @@ test("a write's preparation read declined for a turn whose engine names no liven
     ]);
     expect(write!.stopped, `LIVENESS_UNCLASSIFIED_UNSTOPPED ${check.at}`).toBeNull();
   }
+});
+
+test("a write's preparation read declined for a policy change while its card was open stops the preparation with the engine's own refusal, never Google's denial (#6043)", async () => {
+  const POLICY_CHANGED: GoogleError = {
+    code: "policy_denied",
+    reason: "policy_changed",
+    message: "Ithaca's council changed the rules of the voyage.",
+  };
+  const h = harness();
+  const approvals = createGoogleReadApprovals({
+    credential: { status: async () => structuredClone(h.state.status) },
+    principal: () => "owner",
+    storage: {
+      store: h.store,
+      brainId: "ithaca",
+      hostEpoch: h.state.epoch,
+      policyHash: () => h.state.hash,
+      answered: (answer) => {
+        h.events.push(answer);
+      },
+    },
+    now: () => h.state.now,
+  });
+  const write = googleWriteReads();
+  write.beforeRead = async () => null;
+  write.atRequest = () => null;
+  // The engine reads the policy the turn was admitted under as changed, as the approval does once its card is answered.
+  write.liveness = () => (h.state.hash === "ithaca-policy" ? null : POLICY_CHANGED);
+  h.decide(async () => {
+    h.state.hash = "ithaca-policy-revised";
+    return { behavior: "allow", updatedInput: { choice: "ALLOW_ONCE" } };
+  });
+  const audit: GoogleReadApprovalAuditEntry[] = [];
+  expect(
+    await approvals.approve(
+      THREAD_DIALOG,
+      h.turn(),
+      audit as never,
+      new AbortController().signal,
+      write,
+      googleReadContinuation(),
+    ),
+    "POLICY_AT_APPROVAL_DECLINED",
+  ).toBeNull();
+  // Declined for the same reason as before; the preparation answers the engine's refusal.
+  expect(audit, "POLICY_AT_APPROVAL_DECLINE_REASON").toEqual([
+    expect.objectContaining({ reason: "stale_authority", choice: null, withheld: true }),
+  ]);
+  expect(write.stopped, "POLICY_AT_APPROVAL_STOPS_PREPARATION").toBe(POLICY_CHANGED);
 });
 
 test("a read of a write's execution, a draft's read-back, declined for its turn never stops anything (#6027)", async () => {

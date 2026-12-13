@@ -37,7 +37,11 @@ import {
   type GoogleToolCall,
   type GoogleToolResult,
 } from "@schlessera/brain-ui-sdk/tool-contracts";
-import type { PermissionDecision, PermissionRequest } from "@schlessera/brain-ui-sdk/server";
+import {
+  STALE_SAFETY_ADMISSION,
+  type PermissionDecision,
+  type PermissionRequest,
+} from "@schlessera/brain-ui-sdk/server";
 import { createUiDb } from "../src/db/client.js";
 import { createPrincipal } from "../src/db/principals.js";
 import { createGoogleAllowances } from "../src/google/allowances.js";
@@ -211,6 +215,18 @@ function fixture(mode: "ask" | "allow" = "ask", options: FixtureOptions = {}) {
   let authorityEpoch = GOOGLE_SAFETY.authorityEpoch;
   const audits: GoogleCallAudit[] = [],
     answered: GoogleReadAnswered[] = [];
+  // Why the turn is not current, as the bridge's Google write surface names it (#6027, #6043): `held` while a transient
+  // hold stops it and its authority stands, until a test releases it; `unrecorded` while its input recording is
+  // unavailable. `waits` counts the engine's waits on the hold.
+  const turnHold = {
+    held: false,
+    unrecorded: false,
+    revoked: false,
+    waits: 0,
+    wake: undefined as (() => void) | undefined,
+  };
+  let owner = true;
+  const live = () => current && !turnHold.held && !turnHold.unrecorded && !turnHold.revoked;
   const turn: GoogleToolsTurn = {
     turnId: "turn-ithaca",
     principalId: "odysseus",
@@ -222,7 +238,7 @@ function fixture(mode: "ask" | "allow" = "ask", options: FixtureOptions = {}) {
     routing: async () => routing(),
     tainted: () => false,
     signal: controller.signal,
-    isCurrent: () => current,
+    isCurrent: live,
     ...(options.approvals
       ? {
           policyHash: () => "ithaca-policy",
@@ -235,7 +251,27 @@ function fixture(mode: "ask" | "allow" = "ask", options: FixtureOptions = {}) {
     write: {
       signal: controller.signal,
       toolName: (name) => name,
-      isCurrent: () => current,
+      isCurrent: live,
+      standing: () =>
+        controller.signal.aborted || !current
+          ? "ended"
+          : turnHold.revoked
+            ? "revoked"
+            : turnHold.held
+              ? "held"
+              : turnHold.unrecorded
+                ? "unrecorded"
+                : "current",
+      hold: {
+        waitMs: watchdogMs(10_000),
+        active: () => !controller.signal.aborted && current && !turnHold.revoked && turnHold.held,
+        settled: () => {
+          turnHold.waits++;
+          return new Promise<void>((resolve) => {
+            turnHold.wake = resolve;
+          });
+        },
+      },
       safety: () => ({ ...GOOGLE_SAFETY, authorityEpoch, policyHash: JSON.stringify(policy) }),
       routingNow: () => routingNow,
       record: (...args) => state.commitGoogleDecision(...args),
@@ -279,7 +315,7 @@ function fixture(mode: "ask" | "allow" = "ask", options: FixtureOptions = {}) {
     report: (message) => {
       reports.push(message);
     },
-    principal: () => "owner",
+    principal: () => (owner ? "owner" : "none"),
     untrusted: async () => {},
     audit: (_scope, event) => {
       audits.push(event);
@@ -394,6 +430,28 @@ function fixture(mode: "ask" | "allow" = "ask", options: FixtureOptions = {}) {
     },
     end: () => {
       current = false;
+    },
+    /** A transient hold stops the turn, its authority standing, until `releaseTurn` (#6043). */
+    holdTurn: () => {
+      turnHold.held = true;
+    },
+    releaseTurn: () => {
+      turnHold.held = false;
+      turnHold.wake?.();
+    },
+    /** How often the engine has waited on the turn's hold. */
+    turnWaits: () => turnHold.waits,
+    /** The turn's input recording is unavailable from now on (#6043). */
+    unrecord: () => {
+      turnHold.unrecorded = true;
+    },
+    /** The turn's principal lost its sign-in or authority from now on (#6043 review F3). */
+    revoke: () => {
+      turnHold.revoked = true;
+    },
+    /** The turn's principal is no longer the brain's owner from now on (#6043). */
+    disown: () => {
+      owner = false;
     },
     abort: () => controller.abort(),
     beforeToken: (next: () => void | Promise<unknown>) => {
@@ -5705,3 +5763,398 @@ for (const fenced of [true, false])
       `FENCED_CARD_MARKS ${fenced}`,
     ).toEqual(fenced ? [] : [card]);
   });
+
+// ------------------------------------------------------------------ #6043: Gmail write hold hardening
+
+/** Archives the hall message: one read, one call. */
+const ARCHIVE_HALL: GoogleToolCall = {
+  tool: "brain_google_gmail_modify",
+  input: { message_ids: [HALL], remove_label_ids: ["INBOX"] },
+};
+/**
+ * `waiting` once the write waits on its turn's hold, or the write's answer if it settles first (as it must not).
+ * The bound is a watchdog: it only stops a wait that would hang.
+ */
+async function waitedOrAnswered(
+  f: ReturnType<typeof fixture>,
+  call: Promise<GoogleToolResult>,
+): Promise<GoogleToolResult | "waiting"> {
+  let answer: GoogleToolResult | undefined;
+  void call.then(
+    (result) => {
+      answer = result;
+    },
+    () => {},
+  );
+  await until(() => answer !== undefined || f.turnWaits() > 0, "the write waits or answers");
+  return f.turnWaits() > 0 ? "waiting" : answer!;
+}
+/** Every read approval entry of every audit line, in order. */
+const approvalEntries = (f: ReturnType<typeof fixture>) =>
+  f.audits.flatMap((line) => line.approvals ?? []);
+
+test("host write whose turn is held right after the owner's training consent waits the hold out and goes once it clears, never training_unconfirmed (#6043)", async () => {
+  let f: ReturnType<typeof fixture> | undefined;
+  const warnings: PermissionRequest[] = [];
+  f = fixture("allow", {
+    training: (db) => {
+      const store = createGoogleTrainingConfirmations(db);
+      return createGoogleTrainingGate({
+        store: {
+          find: (...args) => store.find(...args),
+          withdraw: (...args) => store.withdraw(...args),
+          // A journal observation begins as the owner's consent is recorded.
+          confirm: async (input) => {
+            await store.confirm(input);
+            f!.holdTurn();
+          },
+        },
+        brainId: "brain",
+        principal: () => "owner",
+        now: () => Date.parse("2026-07-12T09:00:00Z"),
+      });
+    },
+    turn: {
+      trainingRecipient: () => RECIPIENT,
+      trainingGeneration: () => 1,
+      connectedPrincipals: () => ["odysseus"],
+      requestPermission: async (request) => {
+        warnings.push(request);
+        return { behavior: "allow", updatedInput: { choice: "PROCEED" } };
+      },
+    },
+  });
+  const call = f.call(ARCHIVE_HALL);
+  expect(await waitedOrAnswered(f, call), "TRAINING_CONSENT_HOLD_WAITED").toBe("waiting");
+  expect(f.fake.requests, "TRAINING_CONSENT_HOLD_NOTHING_SENT_WHILE_HELD").toEqual([]);
+  f.releaseTurn();
+  expect(await call, "TRAINING_CONSENT_HOLD_WRITE_GOES").toMatchObject({
+    ok: true,
+    admission: "policy",
+  });
+  expect(
+    [warnings.length, f.writes().length],
+    "TRAINING_CONSENT_HOLD_ONE_WARNING_ONE_WRITE",
+  ).toEqual([1, 1]);
+});
+
+test("host card-less modify whose second call meets a hold at its last check waits it out, sends nothing while held, and sends it once the hold clears (#6043)", async () => {
+  let f: ReturnType<typeof fixture> | undefined,
+    calls = 0;
+  f = fixture("allow", {
+    onCall: (name) => {
+      // A journal observation begins as the first message's call reaches Google, before the second's last check.
+      if (name === "update_message_labels" && ++calls === 1) f!.holdTurn();
+    },
+  });
+  const call = f.call(ARCHIVE_TWO);
+  expect(await waitedOrAnswered(f, call), "LAST_CHECK_HOLD_WAITED").toBe("waiting");
+  expect(f.writes().length, "LAST_CHECK_HOLD_NOTHING_SENT_WHILE_HELD").toBe(1);
+  f.releaseTurn();
+  expect(await call, "LAST_CHECK_HOLD_BOTH_CHANGED").toMatchObject({
+    ok: true,
+    result: { message_ids: [HALL, SWINE] },
+  });
+  expect(f.writes().length, "LAST_CHECK_HOLD_SECOND_CALL_ONCE").toBe(2);
+});
+
+test("host write whose first preparation a hold stops after the owner answered its read card prepares again without asking the owner again (#6043)", async () => {
+  let f: ReturnType<typeof fixture> | undefined,
+    reads = 0;
+  f = fixture("ask", {
+    approvals: true,
+    onCall: (name) => {
+      // The owner's answer reached Google with the read's second request; a journal observation begins there.
+      if (name === "get_message" && ++reads === 2) f!.holdTurn();
+    },
+  });
+  const call = f.call(ARCHIVE_HALL);
+  expect(await waitedOrAnswered(f, call), "RESTARTED_PREPARATION_WAITED").toBe("waiting");
+  f.releaseTurn();
+  expect(await call, "RESTARTED_PREPARATION_WRITE_GOES").toMatchObject({
+    ok: true,
+    admission: "card",
+  });
+  const cards = readTools(f.readCards());
+  expect(cards.length, "RESTARTED_PREPARATION_NO_CARD_TWICE").toBe(new Set(cards).size);
+  expect(f.writes().length, "RESTARTED_PREPARATION_WRITE_ONCE").toBe(1);
+});
+
+test("host write read whose allowed answer a hold stops at its request is recorded withheld as held, never an internal reason, and is not asked again (#6043)", async () => {
+  let answered = false,
+    held = false;
+  const f = fixture("ask", { approvals: true });
+  f.answer(async (card) => {
+    if ((card.input as { request?: string }).request !== "read") return { behavior: "allow" };
+    answered = true;
+    return { behavior: "allow", updatedInput: { choice: "ALLOW_ONCE" } };
+  });
+  // A journal observation begins while the request carrying the owner's answer waits for its token.
+  f.beforeToken(() => {
+    if (answered && !held) {
+      held = true;
+      f.holdTurn();
+    }
+  });
+  const call = f.call(ARCHIVE_HALL);
+  expect(await waitedOrAnswered(f, call), "HELD_AT_REQUEST_WAITED").toBe("waiting");
+  f.releaseTurn();
+  expect(await call, "HELD_AT_REQUEST_WRITE_GOES").toMatchObject({ ok: true, admission: "card" });
+  const first = f.readCards()[0]!.toolUseId;
+  expect(approvalEntries(f)[0], "HELD_AT_REQUEST_AUDIT_HELD").toEqual({
+    tool: "get_message",
+    answeredBy: "card",
+    choice: null,
+    reason: "held",
+    withheld: true,
+    toolUseId: first,
+  });
+  expect(JSON.stringify(f.audits), "HELD_AT_REQUEST_NO_INTERNAL_REASON").not.toContain(
+    "authority_held",
+  );
+  expect(
+    readTools(f.readCards()).filter((card) => card.startsWith("get_message")),
+    "HELD_AT_REQUEST_ASKED_ONCE",
+  ).toEqual([`get_message ${HALL}`]);
+});
+
+test("host write read Google asks to approve while its turn is held is declined as held, and asked again once the hold clears (#6043)", async () => {
+  let f: ReturnType<typeof fixture> | undefined,
+    reads = 0;
+  f = fixture("ask", {
+    approvals: true,
+    onCall: (name) => {
+      // A journal observation begins as the read reaches Google, before its approval's first check.
+      if (name === "get_message" && ++reads === 1) f!.holdTurn();
+    },
+  });
+  const call = f.call(ARCHIVE_HALL);
+  expect(await waitedOrAnswered(f, call), "HELD_AT_APPROVAL_WAITED").toBe("waiting");
+  f.releaseTurn();
+  expect(await call, "HELD_AT_APPROVAL_WRITE_GOES").toMatchObject({ ok: true });
+  expect(approvalEntries(f)[0], "HELD_AT_APPROVAL_AUDIT_HELD").toEqual({
+    tool: "get_message",
+    answeredBy: "none",
+    choice: null,
+    reason: "held",
+  });
+});
+
+/** Liveness causes a write's preparation read meets at Google's approval, other than a hold (#6043 item 8). */
+const LIVENESS_AT_APPROVAL: Array<
+  [
+    string,
+    (f: ReturnType<typeof fixture>) => void,
+    Pick<GoogleError, "code" | "reason" | "message">,
+  ]
+> = [
+  [
+    "recording unavailable",
+    (f) => f.unrecord(),
+    {
+      code: "unavailable",
+      reason: "recording_unavailable",
+      message: "The decision could not be recorded, so nothing was changed.",
+    },
+  ],
+  [
+    "a principal not the owner",
+    (f) => f.disown(),
+    {
+      code: "policy_denied",
+      reason: "not_owner",
+      message: "The Google tools serve the brain's owner only.",
+    },
+  ],
+];
+for (const [cause, stop, refusal] of LIVENESS_AT_APPROVAL)
+  test(`host write whose preparation read meets ${cause} at Google's approval refuses ${refusal.reason}, never Google's denial (#6043)`, async () => {
+    let f: ReturnType<typeof fixture> | undefined,
+      reads = 0;
+    f = fixture("ask", {
+      approvals: true,
+      onCall: (name) => {
+        if (name === "get_message" && ++reads === 1) stop(f!);
+      },
+    });
+    const result = await f.call(ARCHIVE_HALL);
+    expect(result, `LIVENESS_AT_APPROVAL_ENGINE_REFUSAL ${refusal.reason}`).toEqual({
+      ok: false,
+      tool: "brain_google_gmail_modify",
+      error: refusal,
+    });
+    expect(
+      [f.writes().length, f.writeCards().length],
+      `LIVENESS_AT_APPROVAL_NOTHING_SENT ${refusal.reason}`,
+    ).toEqual([0, 0]);
+  });
+
+// #6043 review F3: a training warning that closes unanswered or is withdrawn is classified by the write's own reading
+// of its turn, which the gate consults after the owner's (missing) answer.
+
+/** A card-less write under the real training gate, whose warning `warn` answers; `warnings` lists those shown. */
+function trainingWarned(
+  warn: (f: ReturnType<typeof fixture>, warning: PermissionRequest) => Promise<PermissionDecision>,
+) {
+  let f: ReturnType<typeof fixture> | undefined;
+  const warnings: PermissionRequest[] = [];
+  f = fixture("allow", {
+    training: (db) =>
+      createGoogleTrainingGate({
+        store: createGoogleTrainingConfirmations(db),
+        brainId: "brain",
+        principal: () => "owner",
+        now: () => Date.parse("2026-07-12T09:00:00Z"),
+      }),
+    turn: {
+      trainingRecipient: () => RECIPIENT,
+      trainingGeneration: () => 1,
+      connectedPrincipals: () => ["odysseus"],
+      requestPermission: async (request) => {
+        warnings.push(request);
+        return warn(f!, request);
+      },
+    },
+  });
+  return { f, warnings };
+}
+/** The permission gate's withdrawal of an open card, and a card that closes with no answer. */
+const WARNING_CLOSED: Record<"withdrawn" | "unanswered", () => Promise<PermissionDecision>> = {
+  withdrawn: async () => ({ behavior: "deny", message: STALE_SAFETY_ADMISSION }),
+  unanswered: async () => {
+    throw new Error("The warning closed unanswered.");
+  },
+};
+const WARNING_STOPPED: Array<
+  [
+    string,
+    (f: ReturnType<typeof fixture>) => void,
+    keyof typeof WARNING_CLOSED,
+    Pick<GoogleError, "code" | "reason" | "message">,
+  ]
+> = [
+  [
+    "the turn ended",
+    (f) => f.end(),
+    "withdrawn",
+    {
+      code: "policy_denied",
+      reason: "cancelled",
+      message: "The turn ended before dispatch; nothing was changed. Call again in a current turn.",
+    },
+  ],
+  [
+    "the turn ended",
+    (f) => f.end(),
+    "unanswered",
+    {
+      code: "policy_denied",
+      reason: "cancelled",
+      message: "The turn ended before dispatch; nothing was changed. Call again in a current turn.",
+    },
+  ],
+  [
+    "the principal lost its authority",
+    (f) => f.revoke(),
+    "withdrawn",
+    {
+      code: "policy_denied",
+      reason: "authority_lost",
+      message:
+        "Your sign-in or authority changed before this change ran; nothing was changed. Do not call again until the owner signs in again.",
+    },
+  ],
+];
+for (const [cause, stop, closed, refusal] of WARNING_STOPPED)
+  test(`host write whose training warning is ${closed} because ${cause} refuses ${refusal.reason}, never training_unconfirmed (#6043 review F3)`, async () => {
+    const { f, warnings } = trainingWarned(async (f) => {
+      stop(f);
+      return WARNING_CLOSED[closed]();
+    });
+    const result = await f.call(ARCHIVE_HALL);
+    expect(result, `TRAINING_WARNING_STOPPED ${closed} ${refusal.reason}`).toEqual({
+      ok: false,
+      tool: "brain_google_gmail_modify",
+      error: refusal,
+    });
+    expect(
+      [warnings.length, f.fake.requests.length],
+      `TRAINING_WARNING_STOPPED_NOTHING_SENT ${closed} ${refusal.reason}`,
+    ).toEqual([1, 0]);
+  });
+
+test("host write whose training warning closes unanswered while its turn stands still refuses training_unconfirmed (#6043 review F3)", async () => {
+  const { f } = trainingWarned(WARNING_CLOSED.unanswered);
+  expect(await f.call(ARCHIVE_HALL), "TRAINING_WARNING_UNANSWERED_UNCONFIRMED").toMatchObject({
+    ok: false,
+    error: { code: "policy_denied", reason: "training_unconfirmed" },
+  });
+  expect(f.fake.requests, "TRAINING_WARNING_UNANSWERED_NOTHING_SENT").toEqual([]);
+});
+
+test("host write whose training warning a hold withdraws waits the hold out, asks again, and goes once the owner proceeds (#6043 review F3)", async () => {
+  let asked = 0;
+  const { f, warnings } = trainingWarned(async (f) => {
+    if (asked++ > 0) return { behavior: "allow", updatedInput: { choice: "PROCEED" } };
+    f.holdTurn();
+    return WARNING_CLOSED.withdrawn();
+  });
+  const call = f.call(ARCHIVE_HALL);
+  expect(await waitedOrAnswered(f, call), "TRAINING_WITHDRAWN_HOLD_WAITED").toBe("waiting");
+  expect(
+    [warnings.length, f.fake.requests.length],
+    "TRAINING_WITHDRAWN_HOLD_NOTHING_SENT_WHILE_HELD",
+  ).toEqual([1, 0]);
+  f.releaseTurn();
+  expect(await call, "TRAINING_WITHDRAWN_HOLD_WRITE_GOES").toMatchObject({
+    ok: true,
+    admission: "policy",
+  });
+  expect(
+    [warnings.length, f.writes().length],
+    "TRAINING_WITHDRAWN_HOLD_ASKED_AGAIN_ONE_WRITE",
+  ).toEqual([2, 1]);
+});
+
+test("host write whose turn a hold stops as the training gate would ask raises no warning while held, and asks once the hold clears (#6043 review F3)", async () => {
+  let generations = 0,
+    f: ReturnType<typeof fixture> | undefined;
+  const warnings: PermissionRequest[] = [];
+  let shownWhileHeld = 0,
+    held = false;
+  f = fixture("allow", {
+    training: (db) =>
+      createGoogleTrainingGate({
+        store: createGoogleTrainingConfirmations(db),
+        brainId: "brain",
+        principal: () => "owner",
+        now: () => Date.parse("2026-07-12T09:00:00Z"),
+      }),
+    turn: {
+      trainingRecipient: () => RECIPIENT,
+      // The gate reads the recipient's generation first as it admits: a hold begins there, after the write's own check.
+      trainingGeneration: () => {
+        if (generations++ === 0) {
+          held = true;
+          f!.holdTurn();
+        }
+        return 1;
+      },
+      connectedPrincipals: () => ["odysseus"],
+      requestPermission: async (request) => {
+        warnings.push(request);
+        if (held) shownWhileHeld++;
+        return { behavior: "allow", updatedInput: { choice: "PROCEED" } };
+      },
+    },
+  });
+  const call = f.call(ARCHIVE_HALL);
+  expect(await waitedOrAnswered(f, call), "TRAINING_HELD_BEFORE_WARNING_WAITED").toBe("waiting");
+  held = false;
+  f.releaseTurn();
+  expect(await call, "TRAINING_HELD_BEFORE_WARNING_WRITE_GOES").toMatchObject({ ok: true });
+  expect(
+    [shownWhileHeld, warnings.length, f.writes().length],
+    "TRAINING_HELD_BEFORE_WARNING_NONE_WHILE_HELD",
+  ).toEqual([0, 1, 1]);
+});

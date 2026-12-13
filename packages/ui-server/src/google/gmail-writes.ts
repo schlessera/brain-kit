@@ -23,6 +23,8 @@ import {
   prepareGmailTrash,
   type GmailDraftProvenance,
   type GmailWriteHooks,
+  type GoogleMcpClient,
+  type McpWriteHooks,
 } from "@schlessera/brain-common/internal/google-mcp";
 import { storedRecord, type GoogleLedger } from "@schlessera/brain-common/internal/google-ledger";
 import {
@@ -71,12 +73,19 @@ const replay = (state: "pending" | "sent"): GoogleError =>
           "Exactly this input may already have been sent. Check Gmail's Sent folder, or edit the draft to send new input. This input will not be sent again.",
       };
 
-/** The engine's hooks as the client's, declining what the engine does not admit when it gives none. */
+type EngineHooks = NonNullable<Parameters<PreparedGoogleWrite["execute"]>[1]>;
+/** The engine's wait for a hold met at a request's last check (`held`, #6043), by the client hooks made for its call. */
+const holdWaits = new WeakMap<McpWriteHooks, EngineHooks["held"]>();
+
+/**
+ * The engine's hooks as the client's, declining what the engine does not admit when it gives none. A hold met at a
+ * request's last check is the engine's to wait out (#6043): the account's client (`waiting`) asks it through these hooks.
+ */
 function clientHooks(
   finalAdmission: () => GoogleError | null,
   hooks: Parameters<PreparedGoogleWrite["execute"]>[1],
 ): GmailWriteHooks {
-  return {
+  const made: GmailWriteHooks = {
     admit: finalAdmission,
     check: () => (hooks ? hooks.check() : NOT_ADMITTED),
     // Without the engine there is no inverse to record a change in, so a modify stops before its next call.
@@ -89,6 +98,34 @@ function clientHooks(
     unanswered: (request) => hooks?.unanswered(request),
     unsent: (failure) => hooks?.unsent(failure),
   };
+  if (hooks) holdWaits.set(made, hooks.held);
+  return made;
+}
+
+/**
+ * The account's client as a write's preparation holds it (#6043). A write request its last synchronous check
+ * (`admit`) refused, with nothing sent, asks the engine's hooks it was made with (`clientHooks`) whether a transient
+ * hold refused it: the engine waits that out under the account lock and the call's one bound, and the request is then
+ * made again, checked again before it leaves, so nothing is sent while held. Each per-message call of a modify or trash
+ * waits so, and a single-call write's one request. Any other answer, a confirmation's included, and every read are the
+ * client's own.
+ */
+function waiting(client: GoogleMcpClient): GoogleMcpClient {
+  const write: GoogleMcpClient["write"] = async (tool, input, signal, hooks) => {
+    const held = holdWaits.get(hooks);
+    if (!held) return client.write(tool, input, signal, hooks);
+    for (;;) {
+      const last: { refusal: GoogleError | null } = { refusal: null };
+      const answer = await client.write(tool, input, signal, {
+        ...hooks,
+        admit: (credential) => (last.refusal = hooks.admit(credential)),
+      });
+      if (answer.ok || answer.dispatched || answer.error !== last.refusal) return answer;
+      const failure = await held(answer.error);
+      if (failure) return { ok: false, error: failure, dispatched: false };
+    }
+  };
+  return Object.create(client, { write: { value: write } }) as GoogleMcpClient;
 }
 
 /** A prepared change the card schema and its byte bound accept, or a refusal before any card. */
@@ -198,7 +235,7 @@ export function createGmailWriteFactories(options: {
     if (!opened.ok) throw new GooglePreparationError(opened.error);
     const signal = turn.write?.signal ?? turn.signal ?? new AbortController().signal;
     const ctx = {
-      client: opened.client,
+      client: waiting(opened.client),
       account: accountIdentity,
       hiddenLabels: gmailHiddenLabels(policy),
       signal,
@@ -264,7 +301,7 @@ export function createGmailWriteFactories(options: {
     const signal = turn.write?.signal ?? turn.signal ?? new AbortController().signal;
     const prepared = await prepareGmailTrash(
       {
-        client: opened.client,
+        client: waiting(opened.client),
         account: accountIdentity,
         hiddenLabels: gmailHiddenLabels(policy),
         signal,
@@ -304,7 +341,7 @@ export function createGmailWriteFactories(options: {
     const signal = turn.write?.signal ?? turn.signal ?? new AbortController().signal;
     const prepared = await prepareGmailSend(
       {
-        client: opened.client,
+        client: waiting(opened.client),
         account: accountIdentity,
         hiddenLabels: gmailHiddenLabels(policy),
         signal,
