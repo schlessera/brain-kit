@@ -622,6 +622,38 @@ describe("content projections add the untrusted text, apart", () => {
     expect([shown?.length, shown?.endsWith("a")]).toEqual([cap - 1, true]);
   });
 
+  // #6039 item 3: a supplied offset is any whole number; the host's own never part a pair, a model's may.
+  test("a body offset inside a surrogate pair starts at the pair, and the result says so", () => {
+    const body = "\u{1F3DB} The hall of Ithaca waits.";
+    const from = (offset: number) =>
+      contentGmailMessageResult(messageRecord({ plaintextBody: body }), {}, { offset })?.message
+        .untrusted;
+    const split = from(1)!;
+    expect(
+      [split.body_offset, split.body_text?.codePointAt(0), split.body_text],
+      "GMAIL_BODY_OFFSET_IN_A_PAIR_STARTS_AT_THE_PAIR",
+    ).toEqual([0, 0x1f3db, body]);
+    expect(
+      [...split.body_text!].every((char) => !/^[\ud800-\udfff]$/u.test(char)),
+      "GMAIL_BODY_OFFSET_NO_LONE_SURROGATE",
+    ).toBe(true);
+    // An offset at the pair's start, or just after it, stays where it was asked.
+    expect(
+      [from(0)!.body_offset, from(2)!.body_offset, from(2)!.body_text],
+      "GMAIL_BODY_OFFSET_OUTSIDE_A_PAIR_UNCHANGED",
+    ).toEqual([0, 2, body.slice(2)]);
+    // A lone low surrogate is not a pair's second half: the offset stays, and the text starts with it.
+    const lone = contentGmailMessageResult(
+      messageRecord({ plaintextBody: `a\udc00b` }),
+      {},
+      { offset: 1 },
+    )?.message.untrusted;
+    expect(
+      [lone?.body_offset, lone?.body_text],
+      "GMAIL_BODY_OFFSET_LONE_LOW_SURROGATE_UNCHANGED",
+    ).toEqual([1, "\udc00b"]);
+  });
+
   test("a body window starts at its offset and counts what JSON escapes, to the body's end", () => {
     // A quote escapes to two characters: the window holds half as many.
     const body = '"'.repeat(30_000);

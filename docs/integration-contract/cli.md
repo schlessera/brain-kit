@@ -229,7 +229,13 @@ or visible-only page.
 Search returns one page, `next_cursor: null`; supplied cursors refuse with
 `invalid_input` / `cursor` because host cursors require a server conversation.
 Since #6012 every read and search result is held to the host's result budget
-([pages and the result budget](mcp.md#gmail-pages-and-the-result-budget-6012)).
+([pages and the result budget](mcp.md#gmail-pages-and-the-result-budget-6012)),
+measured as the CLI prints it (#6039): the `--json` envelope, pretty-printed
+with two-space indentation, with C1 controls, format characters and line and
+paragraph separators spelled as JSON escapes, and its line end. So stdout
+stays within 40,000 characters, and a body that prints longer than it encodes
+is cut shorter than a host result's; its `next_body_offset` continues from
+where the printed body stopped, reaching back into its end as any slice's does.
 A search page that left hits out of it prints one stderr line counting them.
 `gmail read thread <id>` returns the thread's first page, with
 `messages_listed` naming every message and `next_cursor: null`; `--cursor`

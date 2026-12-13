@@ -92,6 +92,7 @@ import {
   googleApproval,
   googleDisconnectConfirm,
   googleTerminal,
+  inert,
   type GoogleDisconnectConfirm,
   type GoogleDisconnectPlan,
   type GoogleTerminal,
@@ -126,6 +127,14 @@ export type GoogleEnvelope =
        */
       draft_id?: string;
     };
+
+/**
+ * What `brain google` prints for a value (#6039): pretty JSON, with the terminal controls JSON leaves raw (C1
+ * controls, format characters, line and paragraph separators) spelled as JSON escapes, so a consumer that parses it
+ * gets the original values. A read's result is fitted to the budget as this prints its envelope.
+ */
+export const printedGoogleJson = (value: unknown): string =>
+  JSON.stringify(value, null, 2).replace(/[\u0080-\u009f\p{Cf}\u2028\u2029]/gu, inert);
 
 interface GoogleStatus {
   state: "available" | "unavailable";
@@ -1414,7 +1423,13 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
         onInvalidToken: (signal) => session.onInvalidToken(signal, undefined, admitted),
         approve: googleApproval(options.terminal === undefined ? googleTerminal : options.terminal),
       });
-      const reads = createGmailReads();
+      // Each result is held to the budget as the CLI prints it, its line's end included (#6039): pretty, with its
+      // escapes, in its envelope. A body is then cut shorter, and continues from where the printed one stopped.
+      const reads = createGmailReads(
+        undefined,
+        undefined,
+        (_tool, result) => printedGoogleJson({ ok: true, operation, data: result }).length + 1,
+      );
       const names =
         decideGoogleCall(
           policy,

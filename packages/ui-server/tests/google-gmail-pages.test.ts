@@ -13,6 +13,8 @@ import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:
 import { join } from "node:path";
 import { GOOGLE_GENERATION_FILE } from "@schlessera/brain-common/internal/google-token";
 import {
+  contentGmailMessageResult,
+  gmailResultChars,
   resolveGooglePolicy,
   type GooglePolicy,
 } from "@schlessera/brain-common/internal/google-operations";
@@ -538,6 +540,139 @@ test("a page message that carries a hidden label when it is read hides the threa
     await h.read({ target: "thread", id: VOYAGE }, h.turn({ policy: POLICY(["Label_12"]) })),
     "GMAIL_HIDDEN_ON_THE_PAGE_READ",
   ).toMatchObject({ ok: false, error: { code: "not_found", reason: null } });
+});
+
+// #6039 item 1: a page message too large to read has labels the page never saw. While anything is hidden they are read
+// alone (`MINIMAL`) before the page names it: a hidden one hides the thread, as it does when the read succeeds.
+test("a page message too large to read is named only once its labels are read, and a hidden label hides the thread", async () => {
+  const mail = voyage(VOYAGE, 2, 1_000);
+  const huge = { ...mail.messages[0]!, plaintextBody: "The suitors feast. ".repeat(500_000) };
+  mail.messages[0] = huge;
+  // The listing is clean: the message gained the hidden label after it.
+  let labels: Step = { data: { id: huge.id, threadId: VOYAGE, labelIds: ["INBOX", "Label_12"] } };
+  const google = gmail([mail], (name, args) =>
+    name === "get_message" && args.messageId === huge.id && args.messageFormat === "MINIMAL"
+      ? labels
+      : undefined,
+  );
+  const h = harness(google);
+  const hidden = h.turn({ policy: POLICY(["Label_12"]) });
+  const reads = () =>
+    google.requests
+      .filter((r) => r.name === "get_message" && r.args.messageId === huge.id)
+      .map((r) => r.args.messageFormat);
+  expect(
+    await h.read({ target: "thread", id: VOYAGE }, hidden),
+    "GMAIL_TOO_LARGE_HIDDEN_LABEL_HIDES_THE_THREAD",
+  ).toMatchObject({ ok: false, error: { code: "not_found", reason: null } });
+  expect(reads(), "GMAIL_TOO_LARGE_LABELS_READ_ALONE").toEqual(["FULL_CONTENT", "MINIMAL"]);
+  // Its labels cannot be read, or it shows none: a miss, as a failed read whose labels cannot be shown is.
+  for (const [label, step] of [
+    ["UNREADABLE", { status: 403 }],
+    ["NO_LABELS", { data: { id: huge.id, threadId: VOYAGE } }],
+  ] as const) {
+    labels = step;
+    expect(
+      await h.read({ target: "thread", id: VOYAGE }, hidden),
+      `GMAIL_TOO_LARGE_LABELS_${label}_HIDE_THE_THREAD`,
+    ).toMatchObject({ ok: false, error: { code: "not_found", reason: null } });
+  }
+  // Labels it still shows clean: the page names it as its own refusal, and shows the other message.
+  labels = { data: { id: huge.id, threadId: VOYAGE, labelIds: ["INBOX"] } };
+  const clean = await h.read({ target: "thread", id: VOYAGE }, hidden);
+  expect(clean, "GMAIL_TOO_LARGE_CLEAN_PAGE_READS").toMatchObject({ ok: true });
+  expect(
+    page(clean).message_refusals?.map((r) => [r.message_id, r.error.code, r.error.reason]),
+    "GMAIL_TOO_LARGE_CLEAN_LABELS_NAMED",
+  ).toEqual([[huge.id, "too_large", "output_too_large"]]);
+  expect(
+    page(clean).messages.map((m) => m.message_id),
+    "GMAIL_TOO_LARGE_CLEAN_SHOWS_THE_OTHER",
+  ).toEqual([mail.messages[1]!.id]);
+  // Nothing hidden: nothing to establish, and no read of its labels.
+  const before = reads().length;
+  expect(
+    await h.read({ target: "thread", id: VOYAGE }),
+    "GMAIL_TOO_LARGE_UNHIDDEN_READS",
+  ).toMatchObject({ ok: true });
+  expect(reads().slice(before), "GMAIL_TOO_LARGE_UNHIDDEN_NO_LABEL_READ").toEqual(["FULL_CONTENT"]);
+});
+
+// #6039 item 6: a message read whose headers, labels and attachment list leave no room for one character of its body
+// refuses as a size limit and names the narrower read that still returns the message. It never answers an offset it
+// did not move past, which a model would pass back for the same answer.
+test("a message read with no room for any of its body refuses too_large, and never answers an offset that stands still", async () => {
+  const base = voyage(VOYAGE, 1, 1_000).messages[0]!;
+  // Each body character escapes to six: a result with less than six characters to spare shows none of it.
+  const body = "\u0001".repeat(1_000);
+  const record = (attachments: number, subject: number): McpMessage => ({
+    ...base,
+    subject: "a".repeat(subject),
+    plaintextBody: body,
+    attachments: Array.from({ length: attachments }, (_, i) => ({
+      id: `shroud-${i}`,
+      filename: "a".repeat(255),
+    })),
+  });
+  // The result with an empty body, as the host measures it (`gmailResultChars`): the room left is the budget less it.
+  const bare = (attachments: number, subject: number) =>
+    gmailResultChars("brain_google_gmail_read", {
+      kind: "message",
+      ...contentGmailMessageResult(record(attachments, subject), {}, { chars: 0 }),
+    });
+  // As many whole attachments as leave a subject of at least six characters, then the subject that fills the rest.
+  let attachments = 0;
+  while (bare(attachments + 1, 6) <= BUDGET - 2) attachments++;
+  const subject = BUDGET - 2 - bare(attachments, 0);
+  const full = record(attachments, subject);
+  expect([subject >= 6, bare(attachments, subject)], "GMAIL_NO_ROOM_FIXTURE_LEAVES_TWO").toEqual([
+    true,
+    BUDGET - 2,
+  ]);
+  const roomy = { ...record(attachments, subject - 6), id: id(HARBOR, 0), threadId: HARBOR };
+  const h = harness(
+    gmail([
+      { thread: VOYAGE, messages: [full] },
+      { thread: HARBOR, messages: [roomy] },
+    ]),
+  );
+  const result = await h.read({ target: "message", id: full.id });
+  const shown = (result as { result?: { message?: { untrusted?: Record<string, unknown> } } })
+    .result?.message?.untrusted;
+  expect(
+    shown !== undefined && shown.next_body_offset === shown.body_offset,
+    "GMAIL_NO_ROOM_NEVER_STANDS_STILL",
+  ).toBe(false);
+  expect(result, "GMAIL_NO_ROOM_REFUSES_TOO_LARGE").toMatchObject({
+    ok: false,
+    error: { code: "too_large", reason: "result_budget" },
+  });
+  const message = (result as { error: { message: string } }).error.message;
+  expect(message, "GMAIL_NO_ROOM_SAYS_THE_HEADERS_FILL_IT").toContain("headers");
+  expect(message, "GMAIL_NO_ROOM_NAMES_THE_NARROWER_READ").toContain("view structured");
+  // The narrower read it names returns the message.
+  const structured = await h.read({ target: "message", id: full.id, view: "structured" });
+  expect(structured, "GMAIL_NO_ROOM_STRUCTURED_READS").toMatchObject({
+    ok: true,
+    result: { kind: "message", view: "structured" },
+  });
+  expect(chars(structured), "GMAIL_NO_ROOM_STRUCTURED_WITHIN_BUDGET").toBeLessThanOrEqual(BUDGET);
+  // Room for one body character: it shows, and the read says where the body goes on, past where it started.
+  const one = await h.read({ target: "message", id: roomy.id });
+  const some = (
+    one as unknown as {
+      result: {
+        message: {
+          untrusted: { body_text: string; body_offset: number; next_body_offset: number };
+        };
+      };
+    }
+  ).result.message.untrusted;
+  expect(
+    [some.body_text, some.body_offset, some.next_body_offset],
+    "GMAIL_SOME_ROOM_ADVANCES",
+  ).toEqual(["\u0001", 0, 1]);
+  expect(chars(one), "GMAIL_SOME_ROOM_WITHIN_BUDGET").toBeLessThanOrEqual(BUDGET);
 });
 
 test("a thread cursor whose message the thread no longer lists refuses, and says to read the thread again", async () => {

@@ -14,7 +14,8 @@ import { GMAIL_MESSAGE_ID_PATTERN } from "@schlessera/brain-common/internal/goog
 
 import type { AppEnv } from "../app-env.js";
 import type { Principal } from "../db/principals.js";
-import type { GoogleToolsHost } from "../google/host.js";
+import { GOOGLE_MESSAGE_BODY_ROUTE, type GoogleToolsHost } from "../google/host.js";
+import { logGoogleCall, type GoogleCallLogger } from "../google/call-log.js";
 
 interface GoogleDetailRouteDeps {
   tools: Pick<GoogleToolsHost, "messageBody">;
@@ -32,6 +33,11 @@ interface GoogleDetailRouteDeps {
   history: (sessionId: string) => Promise<SessionHistoryMessage[]>;
   /** Settles once catalog writes submitted before it have committed. */
   settled?: () => Promise<void>;
+  /**
+   * The host's `brain` logger (#6013): each Google refusal the route answers writes one line of its code and reason
+   * (`logGoogleCall`, `../google/call-log.ts`), never the session or message it named.
+   */
+  log?: GoogleCallLogger;
 }
 
 const SESSION_ID = /^[A-Za-z0-9._:-]{1,256}$/;
@@ -88,13 +94,6 @@ function googleSessionMessages(messages: readonly SessionHistoryMessage[]): Set<
   return ids;
 }
 
-function refuse(c: Context<AppEnv>, error: Pick<GoogleError, "code" | "reason" | "message">) {
-  return c.json(
-    { error: { code: error.code, reason: error.reason, message: error.message } },
-    STATUS[error.code] ?? 502,
-  );
-}
-
 /**
  * The display-only Gmail detail route (#4207), internal, for the chat's Gmail
  * components: a message's full text body beyond what the model's result held.
@@ -112,6 +111,19 @@ function refuse(c: Context<AppEnv>, error: Pick<GoogleError, "code" | "reason" |
  *   answer and the route refuses `approval_denied` (`no_session_grant`).
  */
 export function createGoogleDetailRoutes(deps: GoogleDetailRouteDeps): Hono<AppEnv> {
+  /** The route's Google refusal, with its one host log line (#6013). */
+  const refuse = (c: Context<AppEnv>, error: Pick<GoogleError, "code" | "reason" | "message">) => {
+    logGoogleCall(deps.log, {
+      tool: GOOGLE_MESSAGE_BODY_ROUTE,
+      operation: "gmail.message.get",
+      code: error.code,
+      reason: error.reason,
+    });
+    return c.json(
+      { error: { code: error.code, reason: error.reason, message: error.message } },
+      STATUS[error.code] ?? 502,
+    );
+  };
   return new Hono<AppEnv>().get("/sessions/:id/google/gmail/messages/:message/body", async (c) => {
     c.header("Cache-Control", "private, no-store");
     const sessionId = c.req.param("id"),

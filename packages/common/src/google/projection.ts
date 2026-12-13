@@ -321,7 +321,10 @@ export interface GmailUntrustedMessage {
   body_truncated: boolean;
   /** The body's full length in UTF-16 code units, or null without a body. */
   body_length: number | null;
-  /** Where `body_text` starts in the body, in UTF-16 code units (#6012): 0 unless a message read asked for more. */
+  /**
+   * Where `body_text` starts in the body, in UTF-16 code units (#6012): 0 unless a message read asked for more, and
+   * the start of the pair when it asked for an offset inside a surrogate pair (#6039).
+   */
   body_offset: number;
   /**
    * Where the body continues, to pass back as a message read's `body_offset`; null once `body_text` reaches its end.
@@ -778,8 +781,9 @@ function untrustedAttachments(value: unknown): GmailUntrustedAttachment[] {
 
 /**
  * The part of a message's text body a result shows (#6012): from `offset`, in
- * UTF-16 code units (default 0), at most `chars` characters once JSON-escaped,
- * never above `GMAIL_LIMITS.messageBodyChars`.
+ * UTF-16 code units (default 0; one inside a surrogate pair starts at the pair,
+ * #6039), at most `chars` characters once JSON-escaped, never above
+ * `GMAIL_LIMITS.messageBodyChars`.
  */
 export interface GmailBodyWindow {
   offset?: number;
@@ -808,7 +812,14 @@ function nextBodyOffset(body: string, offset: number, end: number): number | nul
 
 function untrustedMessage(record: McpMessage, window: GmailBodyWindow): GmailUntrustedMessage {
   const body = typeof record.plaintextBody === "string" ? record.plaintextBody : null;
-  const offset = Math.max(0, window.offset ?? 0);
+  let offset = Math.max(0, window.offset ?? 0);
+  // An offset between the two halves of a surrogate pair starts at the pair (#6039): no slice begins with half a
+  // character. `body_offset` says where it started.
+  if (body !== null && offset > 0) {
+    const high = body.charCodeAt(offset - 1),
+      low = body.charCodeAt(offset);
+    if (high >= 0xd800 && high <= 0xdbff && low >= 0xdc00 && low <= 0xdfff) offset--;
+  }
   const chars = Math.max(
     0,
     Math.min(window.chars ?? GMAIL_LIMITS.messageBodyChars, GMAIL_LIMITS.messageBodyChars),

@@ -2384,14 +2384,20 @@ list take the room. `body_offset` says where `body_text` starts, in UTF-16
 code units; `next_body_offset` where it continues, or null at its end;
 `body_truncated` whether it continues; `body_length` the whole body's length.
 A message read with `body_offset` returns the body from there, so repeated
-reads reach its end. Consecutive slices overlap: `next_body_offset` is up to
+reads reach its end. An offset between the two halves of a surrogate pair
+starts at the pair, and `body_offset` says so: it is the offset the slice
+starts at, one unit before the one asked for (#6039). Consecutive slices overlap: `next_body_offset` is up to
 2,000 UTF-16 code units before the end of `body_text`
 (`GMAIL_BODY_OVERLAP_CHARS`; half the slice when the slice is shorter than
 twice that, so every read advances), never inside a surrogate pair, so the
 next slice repeats the end of this one and the note rule, which fingerprints
 each slice alone, still catches a quotation copied across the cut whose words
-before it span at most that many characters. A draft read shows its body from
-the start.
+before it span at most that many characters. A message read whose headers,
+labels and attachment list leave no room for any of the body it has left
+refuses `too_large` / `result_budget` rather than answer a `next_body_offset`
+equal to its `body_offset` (#6039); its message names `view: "structured"`,
+which returns the message without its headers and body, when that read fits.
+A draft read shows its body from the start.
 
 A thread read lists the thread first (`get_thread` with `MINIMAL`: each
 message's id, label ids, sender and Date header, without bodies) and decides
@@ -2411,7 +2417,10 @@ appears in `message_refusals` as `{ message_id, error }` with `too_large` /
 `too_large` / `result_budget` (a message read returns it alone); any other
 failed read fails the page. While any label is hidden, a message read for a
 page that now carries a hidden label, or no label ids, answers `not_found`
-for the whole thread. `messages_listed` names every message of the thread,
+for the whole thread. A message over the cap has its labels read alone first
+(`get_message` with `MINIMAL`, which belongs to the thread read as the page's
+other reads do, #6039), with the same outcome, and a failure of that read
+refuses the page as any other failed read does. `messages_listed` names every message of the thread,
 in Gmail's order, on every page: `{ message_id }` in `structured`; `content`
 adds `untrusted: { from, date }`, the sender and Date header, each cut at 80
 characters JSON-escaped. A sender-written date is not a structured value, so
@@ -2517,9 +2526,13 @@ to the session, principal, brain, account identity and operation. It lasts at
 most 24 hours, never past the host process, and answers at most 100 later
 requests; a policy-hash change, a credential or account change and the loss of
 the principal's authority void it. It survives taint and answers voice reads.
-A search's own `get_thread` requests are answered `ALLOW_ONCE` without a card,
-because the search already ran; a model's `gmail.thread.get` still needs its
-own card or grant. A Gmail write's own reads are answered the same way
+A search's own `get_thread` requests, on its first page as on a later one,
+are requests for `gmail.thread.get`, the read Google applies an answer to,
+and name the search they belong to (#6039). They are answered `ALLOW_ONCE`
+without a card, because the search already ran, and recorded as thread reads;
+where Google offers no Allow once, the card raised for one names a thread
+read, its Always choices included. A model's `gmail.thread.get` still needs
+its own card or grant. A Gmail write's own reads are answered the same way
 (#5517): its first preparation's reads need the owner's card or a grant, and
 afterwards the host answers `ALLOW_ONCE` for the write, in its re-preparation
 after the card, and since #6043 in a first preparation that a transient hold

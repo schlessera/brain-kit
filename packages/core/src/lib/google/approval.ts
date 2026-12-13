@@ -173,8 +173,10 @@ export const googleDisconnectConfirm = createGoogleDisconnectConfirm();
 
 export function googleApproval(terminal: GoogleTerminal | null) {
   return async (request: McpApproval, signal: AbortSignal): Promise<string | null> => {
+    // A search's own hit read: the thread read Google applies the answer to, owned by the search (#6039).
     if (
-      request.operation === "gmail.search" &&
+      request.owner === "gmail.search" &&
+      request.operation === "gmail.thread.get" &&
       request.tool === "get_thread" &&
       request.choices.includes("ALLOW_ONCE")
     ) {

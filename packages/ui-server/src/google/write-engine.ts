@@ -45,6 +45,7 @@ import {
 } from "@schlessera/brain-common/internal/google-mcp";
 import { GooglePreparationError } from "@schlessera/brain-common/internal/google-operations";
 import { waitForAuthority, type AuthorityHold } from "../brain/authority-hold.js";
+import { googleFailureFields, logGoogleCall, type GoogleCallLogger } from "./call-log.js";
 import type {
   createGoogleAllowances,
   GoogleAllowanceContext,
@@ -509,6 +510,8 @@ export function createGoogleWriteEngine(
   principal: (id: string) => GoogleDecisionFacts["principal"],
   report: (message: string) => void,
   now: () => number,
+  /** Where a write that threw writes its one line (#6013): its tool, operation, code and reason, never its message. */
+  log?: GoogleCallLogger,
 ) {
   const hostEpoch = options.hostEpoch,
     lock = createKeyedLock(),
@@ -1741,7 +1744,8 @@ export function createGoogleWriteEngine(
       }
       return result;
     } catch (cause) {
-      report(`Google write failed: ${String(cause)}`);
+      // The fixed line only (#6013): a thrown message can name an id, a subject or an address.
+      logGoogleCall(log, { tool: call.tool, operation, ...googleFailureFields(cause) }, "failed");
       if (dispatched) {
         if (inverseId) {
           const id = inverseId;

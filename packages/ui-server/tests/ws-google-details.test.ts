@@ -27,7 +27,10 @@ import { createApp } from "../src/app.js";
 import { testServerConfig } from "./helpers/test-config";
 import { until } from "../../../tests/helpers/until";
 import { createStaticBackendRegistry } from "../src/agent/backend.js";
-import { createRecordingObservability } from "../src/observability/index.js";
+import {
+  createRecordingObservability,
+  type RecordingObservability,
+} from "../src/observability/index.js";
 import { createWsHandlers } from "../src/ws/connection.js";
 import type { WSContext } from "../src/ws/clients.js";
 import { makeFakeBackend } from "./helpers/fake-backend.js";
@@ -319,6 +322,18 @@ test("the owner reads a returned message's full body; detail reads leave the ses
       await answered(get(`/sessions/${read}/google/gmail/messages/Penelope/body`, owner)),
       "GMAIL_DETAIL_APP_ID",
     ).toEqual([400, "private, no-store"]);
+    // Each refusal the route answered wrote one host log line, through the app's own logger (#6013).
+    expect(
+      (app.observability as RecordingObservability).logs
+        .records()
+        .filter((line) => line.attributes["google.tool"] === "gmail_message_body")
+        .map((line) => [line.severity, line.body]),
+      "GMAIL_DETAIL_APP_REFUSALS_LOGGED",
+    ).toEqual([
+      ["INFO", "Google call refused: gmail_message_body not_found/not_in_session"],
+      ["WARN", "Google call refused: gmail_message_body forbidden/not_owner"],
+      ["INFO", "Google call refused: gmail_message_body invalid_input/message"],
+    ]);
     // Hidden since the turn read it: the current policy decides, and it reads as a miss.
     await policy(["Label_12"]);
     const hidden = await get(path, owner);
