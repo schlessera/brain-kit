@@ -75,6 +75,8 @@ afterEach(() => {
  * descriptions say which refusals may be retried. Everything else stays byte-identical.
  * #6028/#6034 re-record only the Gmail bullet in the same four modes' retained append:
  * the note rule up front, in its refusals' words. Everything else stays byte-identical.
+ * #6028's review re-records only that bullet's shell reach in the same four modes: it
+ * names no file outside the brain. Everything else stays byte-identical.
  * Regenerate it only for a reviewed, intended change to
  * the roster, allowlist or system prompt, and say so in the PR.
  */

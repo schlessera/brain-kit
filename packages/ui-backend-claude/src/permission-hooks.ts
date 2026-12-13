@@ -83,6 +83,16 @@ export interface PermissionWiringOptions {
   maintenance?: import("@schlessera/brain-host-runtime/internal").MaintenanceHost;
   fileVersions?: NativeFileVersions;
   observeFile?: (path: string) => ObservedWorkerFile | undefined;
+  /**
+   * Directories outside the brain this turn's worker sees as the same host
+   * directories at the same paths: a shared bind, with no mount of the
+   * worker's own at or under any part of one. A native write named under one
+   * and landing there is beyond the Google note rule (#6028,
+   * `nativeWriteOutsideBrain`). None by default, and a launched worker's host
+   * names none: every place such a worker can write outside the brain is its
+   * own (review F2).
+   */
+  sharedDirectories?: readonly string[];
 }
 
 /**
@@ -404,14 +414,15 @@ export function createPermissionContext(
   /**
    * The host's Google note rule (#5126) on a write this backend runs itself.
    * It reaches only writes into the brain (#6028, ruling O1): a native
-   * writer whose target lands outside the brain is not asked about.
+   * writer whose target lands outside the brain, in a directory the worker
+   * shares with the host, is not asked about (review F2).
    */
   const googleNoteRule = async (write: {
     toolUseId: string;
     toolName: string;
     input: unknown;
   }): Promise<string | null> =>
-    nativeWriteOutsideBrain(write.toolName, write.input, brainPath)
+    nativeWriteOutsideBrain(write.toolName, write.input, brainPath, options.sharedDirectories ?? [])
       ? null
       : ((await req.bridge.googleNoteRule?.(write)) ?? null);
 

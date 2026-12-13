@@ -43,6 +43,7 @@ function hook(
       request: PermissionRequest,
     ) => Promise<{ behavior: "allow"; updatedInput?: Record<string, unknown> }>;
     brainPath?: string;
+    shared?: string[];
   } = {},
 ) {
   const asked: { toolUseId: string; toolName: string; input: unknown }[] = [];
@@ -86,6 +87,7 @@ function hook(
     childEnv: {},
     log: () => {},
     observeFile: () => undefined,
+    ...(options.shared ? { sharedDirectories: options.shared } : {}),
   };
   const { nativeRefusal } = createNativeFileGuards(wiring);
   const run = mutatingHookFor(createPermissionContext(wiring, nativeRefusal));
@@ -408,19 +410,22 @@ describe("a routed application names its tool call (review F6)", () => {
 });
 
 // #6028, ruling O1: the rule keeps mail out of notes, so it reaches only a native write that lands in the brain.
+// Review F2: the host resolves in its own view, so only a directory it names as shared with the worker is beyond it.
 describe("the rule reaches only native writes into the brain (#6028)", () => {
   const roots: string[] = [];
   afterEach(() => {
     for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
   });
-  /** A brain beside a scratch directory, with the links the cases below write through. */
+  /** A brain beside a scratch directory the worker shares and one it does not, with the links the cases below write through. */
   function places() {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "odysseus-note-reach-")));
     roots.push(root);
     const brain = join(root, "brain"),
-      scratch = join(root, "scratch");
+      scratch = join(root, "scratch"),
+      elsewhere = join(root, "elsewhere");
     mkdirSync(join(brain, "notes"), { recursive: true });
-    mkdirSync(scratch);
+    mkdirSync(join(scratch, "inner"), { recursive: true });
+    mkdirSync(elsewhere);
     writeFileSync(join(brain, "notes/voyage.md"), "# Voyage\n");
     // From outside into the brain: a directory link, and a dangling link to a note not written yet.
     symlinkSync(join(brain, "notes"), join(scratch, "notes-link"));
@@ -429,15 +434,17 @@ describe("the rule reaches only native writes into the brain (#6028)", () => {
     symlinkSync(scratch, join(brain, "scratch-link"));
     // A brain reached through a link of its own.
     symlinkSync(brain, join(root, "brain-link"));
-    return { root, brain, scratch };
+    // From the shared directory through one the worker may see otherwise, and back.
+    symlinkSync(join(scratch, "inner"), join(elsewhere, "back"));
+    symlinkSync(join(elsewhere, "back"), join(scratch, "hop"));
+    return { root, brain, scratch, elsewhere };
   }
 
-  test("a write that lands outside the brain is not asked about; one that lands inside, through .. or a link, is", async () => {
+  test("a write that lands in a shared directory outside the brain is not asked about; one that lands inside, through .. or a link, is", async () => {
     const { root, brain, scratch } = places();
     const cases: [string, Record<string, unknown>, boolean][] = [
       ["Write", { file_path: join(scratch, "ids.txt"), content: "19a0c3d2e4f50601" }, false],
-      ["Write", { file_path: "/tmp/../" + join(scratch, "ids.txt").slice(1), content: "x" }, false],
-      ["Write", { file_path: join(brain, "scratch-link/ids.txt"), content: "x" }, false],
+      ["Write", { file_path: join(scratch, "drafts/new/ids.txt"), content: "x" }, false],
       ["Write", { file_path: join(brain, "notes/plan.md"), content: "19a0c3d2e4f50601" }, true],
       ["Write", { file_path: "notes/plan.md", content: "x" }, true],
       ["Write", { file_path: join(scratch, "../brain/notes/plan.md"), content: "x" }, true],
@@ -467,7 +474,7 @@ describe("the rule reaches only native writes into the brain (#6028)", () => {
     ];
     for (const [tool, input, inside] of cases) {
       const label = `${tool} ${String(input.file_path ?? input.notebook_path).replace(root, "<root>")}`;
-      const h = hook({ rule: async () => REFUSAL, brainPath: brain });
+      const h = hook({ rule: async () => REFUSAL, brainPath: brain, shared: [scratch] });
       const output = await h.call(tool, input);
       expect(h.asked.length, `CLAUDE_NOTE_RULE_REACH_ASKED ${label}`).toBe(inside ? 1 : 0);
       expect(
@@ -475,6 +482,41 @@ describe("the rule reaches only native writes into the brain (#6028)", () => {
         `CLAUDE_NOTE_RULE_REACH_ANSWER ${label}`,
       ).toBe(inside ? REFUSAL : undefined);
     }
+  });
+
+  test("anywhere the worker may see otherwise is asked about: its own /tmp, a directory not named as shared, a link through one, `..` (review F2)", async () => {
+    const { root, brain, scratch, elsewhere } = places();
+    const cases: [string, string[]][] = [
+      // The worker's private /tmp: dangling on the host, and a link the worker made there is invisible to it.
+      ["/tmp/brain-worker-scratch/ids.txt", [scratch]],
+      ["/tmp/brain-worker-scratch/notes/plan.md", [scratch]],
+      // A strict worker's alias of a brain area.
+      ["/tmp/brain-worker-areas/notes/plan.md", [scratch]],
+      // Outside the brain, but not a directory the host names as shared.
+      [join(elsewhere, "ids.txt"), [scratch]],
+      // Lands in the shared directory, through a place the worker may see otherwise.
+      [join(scratch, "hop/ids.txt"), [scratch]],
+      // A link inside the brain that leads out: the brain may hold the worker's own masks.
+      [join(brain, "scratch-link/ids.txt"), [scratch]],
+      // Physically through the link, `..` leaves the brain's notes for the brain itself.
+      [`${scratch}/notes-link/../ids.txt`, [scratch]],
+      ["/tmp/../" + join(scratch, "ids.txt").slice(1), [scratch]],
+      // A shared directory that does not exist names nothing.
+      [join(elsewhere, "ids.txt"), [join(root, "missing")]],
+      // A host that names no shared directory, as every launched worker's host does.
+      [join(scratch, "ids.txt"), []],
+    ];
+    const answers: Record<string, string | undefined> = {};
+    for (const [path, shared] of cases) {
+      const label = `${path.replaceAll(root, "<root>")} shared ${shared.map((dir) => dir.replace(root, "<root>")).join(",") || "none"}`;
+      const h = hook({ rule: async () => REFUSAL, brainPath: brain, shared });
+      const output = await h.call("Write", { file_path: path, content: "19a0c3d2e4f50601" });
+      answers[label] =
+        h.asked.length === 1 ? decision(output).permissionDecisionReason : "not asked";
+    }
+    expect(answers, "CLAUDE_NOTE_RULE_REACH_UNSHARED_REFUSED").toEqual(
+      Object.fromEntries(Object.keys(answers).map((label) => [label, REFUSAL])),
+    );
   });
 
   test("where a write lands is its nearest existing ancestor's real path; what cannot be told counts as inside", () => {
@@ -486,20 +528,31 @@ describe("the rule reaches only native writes into the brain (#6028)", () => {
     expect(landingPath(join(scratch, "plan-link.md")), "CLAUDE_NOTE_LANDING_DANGLING_LINK").toBe(
       join(brain, "notes/plan.md"),
     );
-    symlinkSync(join(root, "loop-b"), join(root, "loop-a"));
-    symlinkSync(join(root, "loop-a"), join(root, "loop-b"));
-    expect(landingPath(join(root, "loop-a/x.md")), "CLAUDE_NOTE_LANDING_LOOP_UNKNOWN").toBeNull();
+    symlinkSync(join(root, "loop-b"), join(scratch, "loop-a"));
+    symlinkSync(join(scratch, "loop-a"), join(root, "loop-b"));
     expect(
-      nativeWriteOutsideBrain("Write", { file_path: join(root, "loop-a/x.md") }, brain),
+      landingPath(join(scratch, "loop-a/x.md")),
+      "CLAUDE_NOTE_LANDING_LOOP_UNKNOWN",
+    ).toBeNull();
+    expect(
+      nativeWriteOutsideBrain("Write", { file_path: join(scratch, "loop-a/x.md") }, brain, [
+        scratch,
+      ]),
       "CLAUDE_NOTE_REACH_UNKNOWN_IS_INSIDE",
     ).toBe(false);
     expect(
-      nativeWriteOutsideBrain("Write", { file_path: "~/ids.txt" }, brain),
+      nativeWriteOutsideBrain("Write", { file_path: "~/ids.txt" }, brain, [scratch]),
       "CLAUDE_NOTE_REACH_HOME_IS_INSIDE",
     ).toBe(false);
     expect(
-      nativeWriteOutsideBrain("Bash", { command: `echo x > ${join(scratch, "x")}` }, brain),
+      nativeWriteOutsideBrain("Bash", { command: `echo x > ${join(scratch, "x")}` }, brain, [
+        scratch,
+      ]),
       "CLAUDE_NOTE_REACH_ONLY_NATIVE_WRITERS",
     ).toBe(false);
+    expect(
+      nativeWriteOutsideBrain("Write", { file_path: join(scratch, "ids.txt") }, brain, [scratch]),
+      "CLAUDE_NOTE_REACH_SHARED_OUTSIDE",
+    ).toBe(true);
   });
 });

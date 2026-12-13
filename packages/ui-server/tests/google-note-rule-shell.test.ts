@@ -5,6 +5,11 @@
  * (`readOnlyShell`) may carry a Gmail id or mail text; any other is checked as
  * before, and its refusal says how far the rule reaches over the shell.
  *
+ * The recognizer refuses whatever it cannot model exactly (review F1): a
+ * backslash before a line break anywhere, which Bash removes even inside
+ * double quotes. It reads the forms the host's RTK rewrite gives the
+ * read-only commands as read-only, and no other `rtk` subcommand (review F3).
+ *
  * Odysseus fixtures only.
  */
 import { describe, expect, test } from "bun:test";
@@ -35,8 +40,51 @@ describe("a read-only shell command", () => {
       `grep -rn ${THREAD} notes\ngrep -rn ${THREAD} journal`,
       `rtk grep -rn ${THREAD} notes`,
       `grep -rn foo\\ bar notes`,
+      // A backslash before an ordinary character stays inside double quotes, as in Bash: rg reads a pattern.
+      `rg "\\--pre=sh" notes`,
     ])
       expect(readOnlyShell(command), `NOTE_SHELL_READ_ONLY ${command}`).toBe(true);
+  });
+
+  test("the forms RTK's rewrite gives the read-only commands are read-only (review F3)", () => {
+    // What RTK 0.51's `rtk hook claude` answers for each, as the host's rewrite runs it.
+    for (const command of [
+      `rtk grep -rn ${THREAD} notes`,
+      `rtk rg -n ${THREAD} notes`,
+      `rtk read drafts/${THREAD}.md`,
+      `rtk read -n drafts/${THREAD}.md`,
+      `rtk read drafts/${THREAD}.md --head-lines 5`,
+      `rtk read drafts/${THREAD}.md --tail-lines 20`,
+      `rtk read drafts/a.md drafts/b.md`,
+      "rtk ls -la notes",
+      "rtk wc -l notes/voyage.md",
+      `rtk find notes -name "*.md"`,
+      `rtk read drafts/${THREAD}.md && rtk grep ${THREAD} notes`,
+      `cat drafts/${THREAD}.md | rtk grep ${THREAD}`,
+    ])
+      expect(readOnlyShell(command), `NOTE_SHELL_RTK_READ_ONLY ${command}`).toBe(true);
+    for (const command of [
+      // Forms the rewrite does not produce, and every other subcommand.
+      `rtk cat drafts/${THREAD}.md`,
+      `rtk head -n 5 drafts/${THREAD}.md`,
+      `rtk tail -n 5 drafts/${THREAD}.md`,
+      `rtk proxy cat drafts/${THREAD}.md`,
+      "rtk git status",
+      `rtk -v read drafts/${THREAD}.md`,
+      `read drafts/${THREAD}.md`,
+      // `rtk read` takes only the options its help lists, all of which read.
+      `rtk read drafts/${THREAD}.md --output notes/copy.md`,
+      `rtk read -x drafts/${THREAD}.md`,
+      // Screened as the command each runs: `rtk grep` may run ripgrep.
+      `rtk grep --pre=sh ${THREAD} notes`,
+      `rtk rg --pre sh ${THREAD} notes`,
+      `rtk grep -rn ${THREAD} notes/*.md`,
+      "rtk find notes -delete",
+      "rtk find notes -name *.md",
+    ])
+      expect(readOnlyShell(command), `NOTE_SHELL_RTK_MAY_WRITE ${JSON.stringify(command)}`).toBe(
+        false,
+      );
   });
 
   test("anything the host cannot show is read-only may write into the brain", () => {
@@ -73,8 +121,27 @@ describe("a read-only shell command", () => {
       `grep -rn '${THREAD} notes`,
       `grep -rn ${THREAD} notes # > notes/found.md`,
       `cat <<'EOF' > notes/voyage.md\n${THREAD}\nEOF`,
+      `rg $'--pre=sh' ${THREAD} notes`,
+      `rg $"--pre=sh" ${THREAD} notes`,
     ])
       expect(readOnlyShell(command), `NOTE_SHELL_MAY_WRITE ${JSON.stringify(command)}`).toBe(false);
+  });
+
+  test("a backslash before a line break, quoted or not, is not read-only (review F1)", () => {
+    for (const command of [
+      // Bash removes the pair inside double quotes, so the word it runs is `--pre=sh`.
+      `rg "--pr\\\ne=sh" ${THREAD} notes`,
+      `find notes "-dele\\\nte"`,
+      `rtk grep "--pr\\\ne=sh" ${THREAD} notes`,
+      // Unquoted, and inside single quotes, where Bash keeps it: refused alike.
+      `grep -rn ${THREAD} \\\nnotes`,
+      `rg --pr\\\ne=sh ${THREAD} notes`,
+      `grep -rn '${THREAD}\\\n' notes`,
+    ])
+      expect(
+        readOnlyShell(command),
+        `NOTE_SHELL_CONTINUATION_MAY_WRITE ${JSON.stringify(command)}`,
+      ).toBe(false);
   });
 
   test("a read-only command writes nothing the rule reads, on either backend", () => {

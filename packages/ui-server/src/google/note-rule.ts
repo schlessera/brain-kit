@@ -24,7 +24,8 @@
  * shell command's text, and every value and key a module tool is given.
  * The rule reaches only writes into the brain (#6028, ruling O1): a shell
  * command that cannot write (`readOnlyShell`) is not checked, nor, on
- * Claude's native path, a native write that lands outside the brain
+ * Claude's native path, a native write that provably lands outside the brain
+ * in a directory the worker shares with the host
  * (`nativeWriteOutsideBrain`, `packages/ui-backend-claude/src/note-rule-reach.ts`).
  *
  * 1. **Never in a note, whatever anyone allows:** raw message headers (two or
@@ -632,6 +633,24 @@ const WRITING_OPTIONS: Readonly<Record<string, RegExp>> = {
 /** Commands whose options include one of those: a word a glob made could be one, so they take no unquoted glob. */
 const NO_GLOB = new Set(Object.keys(WRITING_OPTIONS));
 const READ_ONLY: ReadonlySet<string> = new Set(GOOGLE_NOTE_READ_ONLY_COMMANDS);
+/**
+ * The forms the host's RTK rewrite gives the read-only commands (`rtkRewriteCommand`,
+ * `packages/ui-sdk/src/server/rtk.ts`; RTK 0.51, review F3), each to the command whose
+ * screening its arguments get: `rtk grep`, `rtk rg`, `rtk ls`, `rtk wc` and `rtk find`
+ * pass theirs on, `rtk grep` possibly to ripgrep, so it is screened as `rg`; `rtk read`
+ * is `cat`, `head` and `tail`. Every other `rtk` subcommand may write.
+ */
+const RTK_READ_ONLY: ReadonlyMap<string, string> = new Map([
+  ["grep", "rg"],
+  ["rg", "rg"],
+  ["ls", "ls"],
+  ["wc", "wc"],
+  ["find", "find"],
+  ["read", "read"],
+]);
+/** The options `rtk read --help` lists, each of which only reads; any other option word may not. */
+const RTK_READ_OPTION =
+  /^(?:-[nlmh]|--(?:line-numbers|level|max-lines|head-lines|tail-lines|ultra-compact|skip-env|help)(?:=.*)?)$/;
 
 interface ShellWord {
   text: string;
@@ -643,9 +662,16 @@ interface ShellWord {
  * The simple commands of `command`, each as its words after quote removal,
  * split at pipes, `;`, `&&`, `||` and line breaks. Null for anything else the
  * shell would read: a redirection, a variable, a command substitution, a
- * subshell or group, a background job, a comment, an unclosed quote.
+ * subshell or group, a background job, a comment, an unclosed quote, and a
+ * backslash before a line break anywhere, quoted or not (review F1): Bash
+ * removes the pair even inside double quotes, so a word could run as other
+ * than it is read. Quote removal follows Bash's exactly for what is left:
+ * single quotes keep everything, a backslash in double quotes drops only
+ * before `"`, `\`, `$` and a backtick, and `$'...'` and `$"..."` are refused with
+ * every `$`. Whatever it does not model is not read-only.
  */
 function shellCommands(command: string): ShellWord[][] | null {
+  if (command.includes("\\\n")) return null;
   const commands: ShellWord[][] = [];
   let words: ShellWord[] = [],
     word: ShellWord | null = null;
@@ -678,7 +704,7 @@ function shellCommands(command: string): ShellWord[][] | null {
         if (next === "$" || next === "`") return null;
         if (next === "\\" && end + 1 < command.length) {
           const escaped = command[++end]!;
-          inner += '"\\$`\n'.includes(escaped) ? escaped : `\\${escaped}`;
+          inner += '"\\$`'.includes(escaped) ? escaped : `\\${escaped}`;
         } else inner += next;
       }
       if (end >= command.length) return null;
@@ -686,8 +712,7 @@ function shellCommands(command: string): ShellWord[][] | null {
       at = end;
     } else if (char === "\\") {
       if (at + 1 >= command.length) return null;
-      const escaped = command[++at]!;
-      if (escaped !== "\n") add(escaped);
+      add(command[++at]!);
     } else if (char === "\n" || char === ";") split();
     else if (char === "|") {
       if (command[at + 1] === "&") return null;
@@ -707,11 +732,11 @@ function shellCommands(command: string): ShellWord[][] | null {
 
 /**
  * Whether a shell command cannot write anything (#6028, ruling O1): one or
- * more simple commands, each a command of `GOOGLE_NOTE_READ_ONLY_COMMANDS`,
- * bare or under `rtk` (the host's rewrite of it), joined only by pipes, `;`,
- * `&&`, `||` or line breaks, with none of the options that run a program or
- * write a file, and nothing else the shell reads (`shellCommands`). Anything
- * it cannot show this of may write into the brain.
+ * more simple commands, each a command of `GOOGLE_NOTE_READ_ONLY_COMMANDS`, or
+ * the form the host's RTK rewrite gives one (`RTK_READ_ONLY`, review F3),
+ * joined only by pipes, `;`, `&&`, `||` or line breaks, with none of the
+ * options that run a program or write a file, and nothing else the shell reads
+ * (`shellCommands`). Anything it cannot show this of may write into the brain.
  */
 export function readOnlyShell(command: string): boolean {
   const commands = shellCommands(command);
@@ -719,14 +744,22 @@ export function readOnlyShell(command: string): boolean {
     commands !== null &&
     commands.length > 0 &&
     commands.every((words) => {
-      const at = words[0]?.text === "rtk" ? 1 : 0;
-      const name = words[at];
-      if (!name || name.glob || !READ_ONLY.has(name.text)) return false;
-      const args = words.slice(at + 1);
-      const writing = WRITING_OPTIONS[name.text];
+      const rtk = words[0]?.text === "rtk";
+      const name = words[rtk ? 1 : 0];
+      if (!name || name.glob) return false;
+      const runs = rtk
+        ? RTK_READ_ONLY.get(name.text)
+        : READ_ONLY.has(name.text)
+          ? name.text
+          : undefined;
+      if (!runs) return false;
+      const args = words.slice(rtk ? 2 : 1);
+      if (runs === "read")
+        return args.every((word) => !word.text.startsWith("-") || RTK_READ_OPTION.test(word.text));
+      const writing = WRITING_OPTIONS[runs];
       return (
         !(writing && args.some((word) => writing.test(word.text))) &&
-        !(NO_GLOB.has(name.text) && args.some((word) => word.glob))
+        !(NO_GLOB.has(runs) && args.some((word) => word.glob))
       );
     })
   );

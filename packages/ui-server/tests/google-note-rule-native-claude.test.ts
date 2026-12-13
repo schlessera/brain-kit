@@ -13,8 +13,12 @@
  * sibling hook that finishes after that deny answers with the deny's own
  * reason instead of reading the call's refusal as a safety change.
  *
- * The rule reaches only writes into the brain (ruling O1): a file outside it
- * and a read-only search of it may carry a Gmail id.
+ * The rule reaches only writes into the brain (ruling O1): a file in a
+ * directory the host names as shared with the worker, outside the brain, and a
+ * read-only search of it may carry a Gmail id. The runtime here runs without
+ * the launcher's private mounts, so its scratch directory is shared; any other
+ * place outside the brain is checked (review F2). A read-only command RTK
+ * rewrites is checked in its rewritten form and still goes on (review F3).
  *
  * Keyless and offline. Odysseus fixtures only.
  */
@@ -52,13 +56,15 @@ const ID_REFUSAL = "This write carries a Gmail id from this chat outside a sourc
 const VOYAGE = `# Voyage\n\nShip provisioned.\n\nSource: Gmail, Penelope, 2026-07-12, "Voyage", thread ${THREAD}\n`;
 
 /** A chat that read the thread, on a host with the real collector, admission view and note guard, and Claude's wiring over them. */
-async function host() {
+async function host(options: { rewrite?: (command: string) => Promise<string> } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "odysseus-note-native-"))),
     brain = join(root, "brain"),
     scratch = join(root, "scratch"),
+    elsewhere = join(root, "elsewhere"),
     home = join(root, "home");
   mkdirSync(join(brain, "notes"), { recursive: true });
   mkdirSync(scratch);
+  mkdirSync(elsewhere);
   mkdirSync(home);
   writeFileSync(join(brain, "notes/voyage.md"), VOYAGE);
   // A scratch link into the brain's notes: a write through it lands in the brain.
@@ -143,8 +149,11 @@ async function host() {
       turnLock: { acquireForTool: async () => ({ ok: true }), releaseForTool() {} },
       childEnv: { PATH: "/usr/bin:/bin" },
       log() {},
+      // This runtime runs without the launcher's private mounts: its scratch directory is the host's.
+      sharedDirectories: [scratch],
+      ...(options.rewrite ? { rewriteRtk: options.rewrite } : {}),
     } as never);
-    return { root, brain, scratch, home, controller, wiring, close };
+    return { root, brain, scratch, elsewhere, home, controller, wiring, close };
   } catch (error) {
     await close();
     throw error;
@@ -229,6 +238,12 @@ test("installed Claude: a native write or shell command the note rule refuses ca
       id: "toolu_scratch",
       input: { file_path: join(h.scratch, "ids.txt"), content: `${THREAD}\n` },
     },
+    {
+      // Outside the brain, in a directory the host does not name as shared with the worker.
+      name: "Write",
+      id: "toolu_elsewhere",
+      input: { file_path: join(h.elsewhere, "ids.txt"), content: `${THREAD}\n` },
+    },
     { name: "Bash", id: "toolu_grep", input: { command: `grep -rn ${THREAD} notes` } },
   ];
   const bodies: { messages?: { content?: unknown }[] }[] = [];
@@ -312,6 +327,11 @@ test("installed Claude: a native write or shell command the note rule refuses ca
         : null,
       "NOTE_NATIVE_OUTSIDE_WRITE_WRITTEN",
     ).toBe(`${THREAD}\n`);
+    // Outside the brain, but where the host cannot tell the worker sees what it sees: checked (review F2).
+    expect(answer("toolu_elsewhere"), "NOTE_NATIVE_UNSHARED_OUTSIDE_CHECKED").toContain(ID_REFUSAL);
+    expect(existsSync(join(h.elsewhere, "ids.txt")), "NOTE_NATIVE_UNSHARED_NOT_WRITTEN").toBe(
+      false,
+    );
     expect(answer("toolu_grep"), "NOTE_NATIVE_READ_ONLY_SEARCH_RAN").toContain(
       `notes/voyage.md:5:Source: Gmail, Penelope, 2026-07-12, "Voyage", thread ${THREAD}`,
     );
@@ -380,6 +400,63 @@ test("every hook of a call the note rule refuses answers with the rule's words, 
           reasons.map(() => expect.stringContaining(ID_REFUSAL)),
         );
       }
+  } finally {
+    await h.close();
+  }
+}, 60000);
+
+test("a read-only command RTK rewrites is checked as it will run, and its rtk form still goes on (review F3)", async () => {
+  // What RTK 0.51's `rtk hook claude` answers for each, and one form no rewrite gives: the rewrite is what runs.
+  const rewrites: Record<string, string> = {
+    [`cat drafts/${THREAD}.md`]: `rtk read drafts/${THREAD}.md`,
+    [`cat -n drafts/${THREAD}.md`]: `rtk read -n drafts/${THREAD}.md`,
+    [`head -n 5 drafts/${THREAD}.md`]: `rtk read drafts/${THREAD}.md --head-lines 5`,
+    [`tail -n 5 drafts/${THREAD}.md`]: `rtk read drafts/${THREAD}.md --tail-lines 5`,
+    [`grep -rn ${THREAD} notes`]: `rtk grep -rn ${THREAD} notes`,
+    [`ls drafts/${THREAD}`]: `rtk proxy ls drafts/${THREAD}`,
+  };
+  const h = await host({ rewrite: async (command) => rewrites[command] ?? command });
+  try {
+    const hooks = h.wiring
+      .hooks!.PreToolUse!.filter(
+        (group) => group.matcher === undefined || new RegExp(group.matcher).test("Bash"),
+      )
+      .flatMap((group) => group.hooks);
+    for (const [at, [command, rewritten]] of Object.entries(rewrites).entries()) {
+      const id = `toolu_rtk_${at}`;
+      const outputs = await Promise.all(
+        hooks.map((hook) =>
+          hook(
+            {
+              hook_event_name: "PreToolUse",
+              tool_name: "Bash",
+              tool_input: { command },
+              tool_use_id: id,
+            } as never,
+            id,
+            { signal: new AbortController().signal },
+          ),
+        ),
+      );
+      const ran = outputs
+        .map(
+          (output) =>
+            (output as { hookSpecificOutput?: { updatedInput?: { command?: string } } })
+              .hookSpecificOutput?.updatedInput?.command,
+        )
+        .filter(Boolean);
+      const reasons = outputs.map(denial).filter((reason) => reason !== null);
+      if (rewritten.startsWith("rtk proxy ")) {
+        // Read-only as written, but not as rewritten: the rewrite is what the rule checks.
+        expect(reasons.length, `NOTE_RTK_REWRITE_DENIED ${command}`).toBeGreaterThan(0);
+        expect(reasons, `NOTE_RTK_REWRITE_CHECKED ${command}`).toEqual(
+          reasons.map(() => expect.stringContaining(ID_REFUSAL)),
+        );
+        continue;
+      }
+      expect(reasons, `NOTE_RTK_READ_GOES_ON ${command}`).toEqual([]);
+      expect(ran, `NOTE_RTK_REWRITTEN ${command}`).toEqual([rewritten]);
+    }
   } finally {
     await h.close();
   }

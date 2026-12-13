@@ -96,7 +96,7 @@ test("the brief states the note rule up front, in the words its refusals use", (
     );
     expect(text, `GOOGLE_BRIEF_SHELL_REACH ${label}`).toContain(GOOGLE_NOTE_SHELL_GUIDANCE);
     expect(text, `GOOGLE_BRIEF_SHELL_REACH_WORDS ${label}`).toContain(
-      "A shell command that may write into the brain cannot carry a Gmail id or mail text; a file outside the brain or a read-only command can (only grep, rg, cat, head, tail, ls, wc or find, without redirection, variables or substitution).",
+      "A shell command that may write into the brain cannot carry a Gmail id or mail text; a read-only command can (only grep, rg, cat, head, tail, ls, wc or find, without redirection, variables or substitution).",
     );
   }
   // A session without the Gmail roster pays nothing for it.

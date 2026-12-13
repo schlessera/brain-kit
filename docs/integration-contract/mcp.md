@@ -2853,25 +2853,28 @@ it.
 
 **Only writes into the brain** (additive, #6028; maintainer ruling O1). The
 rule keeps mail out of notes, so it reaches only a write that may land in the
-brain. A shell command of either backend is not checked when the host can show
-it writes nothing (`readOnlyShell`,
+brain. A shell command of either backend is not checked when a narrow
+recognizer reads it as read-only (`readOnlyShell`,
 `packages/ui-server/src/google/note-rule.ts`): one or more commands of
 `GOOGLE_NOTE_READ_ONLY_COMMANDS` (`grep`, `rg`, `cat`, `head`, `tail`, `ls`,
-`wc`, `find`), bare or under `rtk`, joined only by pipes, `;`, `&&`, `||` or
-line breaks, with no redirection, variable, command substitution, subshell,
-group, background job or comment, no `find` action that runs a program or
-writes a file (`-exec`, `-execdir`, `-ok`, `-okdir`, `-delete`, `-fprint`,
-`-fprint0`, `-fprintf`, `-fls`), no `rg` preprocessor (`--pre`,
-`--pre-glob`, `--hostname-bin`), and no unquoted glob after `find` or `rg`.
-Any other shell command is checked as before. Claude's `Write`, `Edit`,
-`MultiEdit` and `NotebookEdit` are not checked when their target lands outside
-the brain (`nativeWriteOutsideBrain`,
-`packages/ui-backend-claude/src/note-rule-reach.ts`): the nearest existing
-ancestor's real path with the rest re-appended and a dangling link followed,
-so `..` and a link from outside into the brain land inside; a target whose
-landing place cannot be told (a link loop, an unreadable component, a path
-starting `~`) is checked. The MCP `edit_file` route, pi's file tools, brain
-writes and module tools are checked as before.
+`wc`, `find`), or the forms the host's RTK rewrite gives them (`rtk grep`,
+`rtk rg`, `rtk read`, `rtk ls`, `rtk wc`, `rtk find`), joined only by pipes,
+`;`, `&&`, `||` or line breaks, with no `find` action that runs a program or
+writes a file, no `rg` preprocessor, no option of `rtk read` beyond those its
+help lists, and no unquoted glob after `find` or `rg` (`rtk grep` is screened
+as `rg`). It refuses whatever it cannot model, as may write: a redirection, a
+variable or `$`-quote, a command substitution, a subshell, group, background
+job or comment, any other command or `rtk` subcommand, and a backslash before
+a line break anywhere. Any other shell command is checked as before. Claude's
+`Write`, `Edit`, `MultiEdit` and `NotebookEdit` are not checked only where
+the host's view of the target provably matches the worker's
+(`nativeWriteOutsideBrain`, `packages/ui-backend-claude/src/note-rule-reach.ts`):
+named under a directory the host names as shared with the worker, with no
+`..`, landing exactly there and outside the brain. A worker's own mounts (its
+`/tmp`, homes and masks) are not shared, and the backend names no shared
+directory for the workers it launches, so every native write of theirs is
+checked as before, as are the MCP `edit_file` route, pi's file tools, brain
+writes and module tools.
 
 A refusal is the call's denial on a backend's own write, and on the
 application route a result `{ ok: false, code: "google_note_rule", message,
@@ -2887,11 +2890,12 @@ On Claude's native path the model reads the note rule's own refusal (#6028).
 The runtime runs a call's PreToolUse hooks in parallel and keeps the reason of
 the last deny it receives, and the backend's first deny of a call marks it
 refused at the safety collector, which takes that call's admission view out of
-recording. Every later deny the backend gives the same call carries the first
-deny's reason (`createPermissionWiring`,
+recording. Every later deny the backend's fenced PreToolUse hooks give the
+same call carries the first such deny's reason (`createPermissionWiring`,
 `packages/ui-backend-claude/src/permission-hooks.ts`), so a sibling hook that
 finishes after the note rule's refusal no longer replaces it with the
-stale-admission text. Every such deny stays a deny.
+stale-admission text. Every such deny stays a deny. A `canUseTool` deny is not
+covered.
 
 **The source line** (`GOOGLE_NOTE_SOURCE_LINE`), on its own line at the end
 of the note, one or more:
