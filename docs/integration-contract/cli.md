@@ -227,13 +227,24 @@ omitted or no labels are hidden; `--json` stdout stays identical to the empty
 or visible-only page.
 Search returns one page, `next_cursor: null`; supplied cursors refuse with
 `invalid_input` / `cursor` because host cursors require a server conversation.
+Since #6012 every read and search result is held to the host's result budget
+([pages and the result budget](mcp.md#gmail-pages-and-the-result-budget-6012)).
+A search page that left hits out of it prints one stderr line counting them.
+`gmail read thread <id>` returns the thread's first page, with
+`messages_listed` naming every message and `next_cursor: null`; `--cursor`
+refuses `invalid_input` / `cursor` as search's does, and the other messages
+are read with `gmail read message`. `gmail read message <id> --body-offset N`
+returns its body from UTF-16 offset `N`, the `next_body_offset` of an earlier
+read; `--cursor` is taken only by a thread read and `--body-offset` only by a
+message read, and anything else is a usage error.
 Google approvals use the controlling terminal; without one a request ends as
 `approval_denied`, without retry. A search's own thread requests are answered
 Allow once and reported only on the controlling terminal. Prompts preserve
 message lines, escape untrusted controls, run one at a time and decline after
 five minutes without an answer. Policy refusals use `policy_denied`;
 missing credentials use `unavailable`; unreadable MCP shapes use
-`transport_incompatible`. Standalone has no session taint.
+`transport_incompatible`, and an answer over the response cap `too_large`.
+Standalone has no session taint.
 
 `disconnect` (since 0.46.0, #5124) revokes the stored grant at Google's OAuth
 revocation endpoint, then removes the token file and every other Google file

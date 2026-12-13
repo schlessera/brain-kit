@@ -787,6 +787,14 @@ const AFTER_REQUEST: Array<{
     reason: "invalid_json",
   },
   {
+    // A size limit on a read (#6012); on a write that Google answered, it may have run.
+    what: "an answer over the response cap",
+    step: { data: { padding: "Ithaca ".repeat(3_000) } },
+    options: { maxResponseBytes: 16_384 },
+    code: "outcome_unknown",
+    reason: "output_too_large",
+  },
+  {
     what: "a 401 whose credential holds a fresh token",
     step: { status: 401 },
     options: { onInvalidToken: () => false },

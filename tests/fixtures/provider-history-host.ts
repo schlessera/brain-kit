@@ -17,6 +17,7 @@ import { createGoogleHistoryAdmission, createGoogleTrainingGate } from "../../pa
 import { createGoogleDisconnectStore, googleChatAccounts } from "../../packages/ui-server/src/google/disconnect-store.js";
 import type { GoogleAvailabilityStatus } from "../../packages/ui-server/src/google/credential.js";
 import { fakeMcp, prompt } from "../../packages/common/tests/support/google-mcp.js";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { ithacaMail } from "../../packages/ui-server/tests/fixtures/google-host-fixture.js";
 
 /** A governance policy enabling Gmail for the fixture account (#5268): the turn freezes it, and the host decides each read under it. */
@@ -35,6 +36,9 @@ const AVAILABLE: GoogleAvailabilityStatus = { state: "available", reason: null, 
  * returned result marks its chat as the hosted app does, and the real
  * retained-history admission checks every model request of a marked chat.
  */
+/** The requests a thread read sends while it runs (#6012): its page's message reads are told apart by it. */
+const threadReads = new AsyncLocalStorage<true>();
+
 function gmailTools(db: ReturnType<typeof createUiDb>, brainPath: string, record: boolean, retained: boolean) {
   const mail = ithacaMail();
   delete (mail.search_threads!.data as { nextPageToken?: string }).nextPageToken;
@@ -46,19 +50,37 @@ function gmailTools(db: ReturnType<typeof createUiDb>, brainPath: string, record
     const n = counts.get(key) ?? 0; counts.set(key, n + 1);
     return n % 2 === 0 ? { result: prompt() } : response;
   } });
+  // A thread read lists its thread and then reads each message of its page (#6012). Google asks about every
+  // get_message; here a thread read's own page reads are answered without a dialog, as on an account that always
+  // allows reading a message, so a thread read raises the one card its listing asks for.
+  const fetchThrough = (url: string, init: RequestInit) => {
+    if (threadReads.getStore()) {
+      const { params } = JSON.parse(String(init.body)) as { params: { name?: string; arguments?: { messageId?: string }; requestState?: string } };
+      if (params.name === "get_message" && params.requestState === undefined) {
+        const key = `get_message:${params.arguments?.messageId}`;
+        counts.set(key, (counts.get(key) ?? 0) | 1);
+      }
+    }
+    return fake.fetch(url, init);
+  };
   const kind = (id: string) => googlePrincipalKind(resolvePrincipal(db, id), "password", Date.now());
   const reports: string[] = [];
   // The real training gate (#5127) on the host's database: the first read of each turn's provider asks on its warning card.
   const confirmations = createGoogleTrainingConfirmations(db);
   const training = createGoogleTrainingGate({ store: confirmations, brainId: brainPath, principal: kind, now: Date.now, report: message => { reports.push(message); } });
   const tools = createGoogleToolsHost({ training, credential: { status: async () => structuredClone(AVAILABLE), accessToken: async () => "loom", onInvalidToken: async () => false },
-    fetch: fake.fetch, principal: kind, untrusted: async () => {}, report: message => { reports.push(message); },
+    fetch: fetchThrough, principal: kind, untrusted: async () => {}, report: message => { reports.push(message); },
     ...(retained ? { marked: async (turn: { sessionId(): string | null }, account: string) => {
       const sessionId = turn.sessionId();
       if (!sessionId) throw new Error("The chat has no session to mark yet.");
       await createGoogleDisconnectStore(db).mark(sessionId, account, Date.now());
     } } : {}),
     ...(record ? { readApprovals: { store: createGoogleReadGrants(db), brainId: brainPath, hostEpoch: "ithaca-history", policyHash: () => "ithaca-history-policy", answered() {} } } : {}) });
+  const call = tools.call.bind(tools);
+  tools.call = (turn, request) =>
+    request.tool === "brain_google_gmail_read" && (request.input as { target?: string }).target === "thread"
+      ? threadReads.run(true, () => call(turn, request))
+      : call(turn, request);
   // The one check before a model receives a marked chat's history, as the hosted app builds it (#5547).
   const history = retained ? createGoogleHistoryAdmission({ gate: training, accounts: sessionId => googleChatAccounts(db, sessionId),
     report: message => { reports.push(message); } }) : undefined;

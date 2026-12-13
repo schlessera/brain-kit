@@ -26,13 +26,26 @@
  * **Content** results add, under one `untrusted` key per item, the text a
  * third party wrote: from, to, cc, bcc, reply-to, subject, date header,
  * snippet, the text body and attachment metadata, bounded and truncated as
- * plan §9 says. A content result taints the session (`google_result`) before
- * it returns; that is the host's job, not this module's.
+ * plan §9 says: each text is cut so that, JSON-escaped, it stays within its
+ * limit ({@link gmailEscapedEnd}). A content result taints the session
+ * (`google_result`) before it returns; that is the host's job, not this
+ * module's.
+ *
+ * A thread is read in pages (#6012): a page frame ({@link gmailThreadPage})
+ * lists every message of the thread and holds the messages of one page, which
+ * `createGmailReads` (`./mcp/reads.ts`) fills within the result budget.
  *
  * Neither projection enforces `hidden_labels`: the host filters records
  * before projecting them.
  */
-import { GMAIL_LIMITS } from "./catalog.js";
+import {
+  GMAIL_BODY_OVERLAP_CHARS,
+  GMAIL_LIMITS,
+  GMAIL_TOOL_NAMES,
+  type GmailToolName,
+  type GoogleError,
+  type GoogleView,
+} from "./catalog.js";
 import {
   gmailLabelKind,
   isGmailDraftId,
@@ -304,9 +317,17 @@ export interface GmailUntrustedMessage {
   date: string | null;
   snippet: string | null;
   body_text: string | null;
+  /** Whether the body goes on after `body_text`. */
   body_truncated: boolean;
   /** The body's full length in UTF-16 code units, or null without a body. */
   body_length: number | null;
+  /** Where `body_text` starts in the body, in UTF-16 code units (#6012): 0 unless a message read asked for more. */
+  body_offset: number;
+  /**
+   * Where the body continues, to pass back as a message read's `body_offset`; null once `body_text` reaches its end.
+   * It is up to `GMAIL_BODY_OVERLAP_CHARS` before `body_text`'s end, so the next slice repeats the last part of this one.
+   */
+  next_body_offset: number | null;
   attachments: GmailUntrustedAttachment[];
 }
 
@@ -323,16 +344,37 @@ export interface GmailContentMessageResult {
   message: GmailContentMessage;
 }
 
-export interface GmailStructuredThread {
-  view: "structured";
+/** One message of a thread as its pages list it (#6012): its id, and in the content view its sender and Date header. */
+export interface GmailListedMessage {
+  message_id: string;
+  untrusted?: { from: string | null; date: string | null };
+}
+
+/** A message of a page that could not be shown, in place of the page failing (#6012). */
+export interface GmailMessageRefusal {
+  message_id: string;
+  error: GoogleError;
+}
+
+/**
+ * One page of a thread (#6012): every message of the thread in `messages_listed`,
+ * in Gmail's order, and the messages of this page in `messages` and, for one
+ * that could not be shown, `message_refusals`. `next_cursor` reads the next
+ * page; null on the last one.
+ */
+interface GmailThreadPageFields {
   thread_id: string;
   message_count: number;
+  messages_listed: GmailListedMessage[];
+  message_refusals: GmailMessageRefusal[];
+  next_cursor: string | null;
+}
+export interface GmailStructuredThread extends GmailThreadPageFields {
+  view: "structured";
   messages: GmailStructuredMessage[];
 }
-export interface GmailContentThread {
+export interface GmailContentThread extends GmailThreadPageFields {
   view: "content";
-  thread_id: string;
-  message_count: number;
   messages: GmailContentMessage[];
 }
 
@@ -401,6 +443,8 @@ export interface GmailStructuredLabelEntry {
 export interface GmailStructuredLabelList {
   view: "structured";
   labels: GmailStructuredLabelEntry[];
+  /** How many labels did not fit the result budget (#6012), present only when some did not. */
+  labels_omitted?: number;
 }
 
 export interface GmailProjectionContext {
@@ -470,21 +514,80 @@ export function structuredGmailMessageResult(
   return message ? { view: "structured", message } : null;
 }
 
+/**
+ * The messages a thread's pages list (#6012), from its listing: each message
+ * whose id is a Gmail message id, in Gmail's order. The content view adds its
+ * sender and Date header, cut to `GMAIL_LIMITS.listedHeaderChars`.
+ */
+export function gmailListedMessages(record: McpThread, view: GoogleView): GmailListedMessage[] {
+  return (list(record?.messages) ?? []).flatMap((value) => {
+    const message = value as McpMessage;
+    if (!isGmailMessageId(message?.id)) return [];
+    if (view === "structured") return [{ message_id: message.id }];
+    return [
+      {
+        message_id: message.id,
+        untrusted: {
+          from: bounded(message.sender, GMAIL_LIMITS.listedHeaderChars),
+          date: bounded(message.date, GMAIL_LIMITS.listedHeaderChars),
+        },
+      },
+    ];
+  });
+}
+
+/**
+ * One page holding every message `record` carries, each body in its own
+ * window from its start: for a record whose messages fit one page. A read
+ * fills its pages within the budget instead (`createGmailReads`).
+ */
 export function structuredGmailThread(
   record: McpThread,
   context: GmailProjectionContext = {},
 ): GmailStructuredThread | null {
-  if (!isGmailThreadId(record?.id)) return null;
-  const messages = (list(record.messages) ?? []).flatMap((message) => {
+  const page = gmailThreadPage(record, "structured");
+  if (!page) return null;
+  page.messages = (list(record.messages) ?? []).flatMap((message) => {
     const projected = structuredGmailMessage(message as McpMessage, context);
     return projected ? [projected] : [];
   });
+  return page;
+}
+
+/** As {@link structuredGmailThread}, with each message's untrusted text. */
+export function contentGmailThread(
+  record: McpThread,
+  context: GmailProjectionContext = {},
+): GmailContentThread | null {
+  const page = gmailThreadPage(record, "content");
+  if (!page) return null;
+  page.messages = (list(record.messages) ?? []).flatMap((message) => {
+    const projected = contentGmailMessage(message as McpMessage, context);
+    return projected ? [projected] : [];
+  });
+  return page;
+}
+
+/**
+ * A thread page with no messages yet, from the thread's listing (#6012): its
+ * id, count and every listed message. `createGmailReads` adds the page's
+ * messages and its cursor. Null when the listing's id is not a thread id.
+ */
+export function gmailThreadPage<V extends GoogleView>(
+  record: McpThread,
+  view: V,
+): (V extends "structured" ? GmailStructuredThread : GmailContentThread) | null {
+  if (!isGmailThreadId(record?.id)) return null;
+  const listed = gmailListedMessages(record, view);
   return {
-    view: "structured",
+    view,
     thread_id: record.id,
-    message_count: count(record.messageCount) ?? messages.length,
-    messages,
-  };
+    message_count: count(record.messageCount) ?? listed.length,
+    messages: [],
+    message_refusals: [],
+    messages_listed: listed,
+    next_cursor: null,
+  } as unknown as V extends "structured" ? GmailStructuredThread : GmailContentThread;
 }
 
 export function structuredGmailDraft(
@@ -613,16 +716,54 @@ export function structuredGmailLabels(records: readonly McpLabel[]): GmailStruct
 
 // ----------------------------------------------------------------- content
 
-function truncate(text: string, max: number): string {
-  if (text.length <= max) return text;
-  let cut = Math.max(0, max);
-  const code = text.charCodeAt(cut - 1);
-  if (code >= 0xd800 && code <= 0xdbff) cut--;
-  return text.slice(0, cut);
+/**
+ * How many UTF-16 code units the character at `at` takes and how many
+ * characters JSON escapes it to: `"`, `\` and the short control escapes two, any
+ * other C0 control and an unpaired surrogate six (`\u001f`, `\ud800`), a
+ * surrogate pair two for its two code units, anything else one.
+ */
+function escapeStep(text: string, at: number): [units: number, chars: number] {
+  const code = text.charCodeAt(at);
+  if (code === 0x22 || code === 0x5c) return [1, 2];
+  if (code < 0x20)
+    return [1, code === 8 || code === 9 || code === 10 || code === 12 || code === 13 ? 2 : 6];
+  if (code >= 0xd800 && code <= 0xdbff) {
+    const low = text.charCodeAt(at + 1);
+    return low >= 0xdc00 && low <= 0xdfff ? [2, 2] : [1, 6];
+  }
+  return code >= 0xdc00 && code <= 0xdfff ? [1, 6] : [1, 1];
+}
+
+/** A text's length once JSON-escaped, without its quotes: `JSON.stringify(text).length - 2`. */
+export function gmailEscapedLength(text: string): number {
+  let chars = 0;
+  for (let at = 0; at < text.length;) {
+    const [units, cost] = escapeStep(text, at);
+    chars += cost;
+    at += units;
+  }
+  return chars;
+}
+
+/**
+ * Where the longest part of `text` from `start` ends whose JSON-escaped length
+ * is at most `max`, in UTF-16 code units: never inside a surrogate pair, and
+ * `start` itself when nothing fits or `start` is past the end.
+ */
+export function gmailEscapedEnd(text: string, start: number, max: number): number {
+  let used = 0,
+    at = Math.max(0, start);
+  while (at < text.length) {
+    const [units, cost] = escapeStep(text, at);
+    if (used + cost > max) break;
+    used += cost;
+    at += units;
+  }
+  return Math.max(at, start);
 }
 
 const bounded = (value: unknown, max: number): string | null =>
-  typeof value === "string" ? truncate(value, max) : null;
+  typeof value === "string" ? value.slice(0, gmailEscapedEnd(value, 0, max)) : null;
 
 function untrustedAttachments(value: unknown): GmailUntrustedAttachment[] {
   return (list(value) ?? []).map((item) => {
@@ -635,10 +776,45 @@ function untrustedAttachments(value: unknown): GmailUntrustedAttachment[] {
   });
 }
 
-function untrustedMessage(record: McpMessage, bodyBudget: number): GmailUntrustedMessage {
+/**
+ * The part of a message's text body a result shows (#6012): from `offset`, in
+ * UTF-16 code units (default 0), at most `chars` characters once JSON-escaped,
+ * never above `GMAIL_LIMITS.messageBodyChars`.
+ */
+export interface GmailBodyWindow {
+  offset?: number;
+  chars?: number;
+}
+
+/**
+ * Where a cut body's next slice starts (#6012 review F3), or null once this
+ * slice reaches the body's end: {@link GMAIL_BODY_OVERLAP_CHARS} before this
+ * slice's `end`, or half the slice back when it is shorter than twice that,
+ * so every slice advances; never between the two halves of a surrogate pair
+ * (one unit further back, or forward when that would reach the slice's own
+ * start). A slice that showed nothing has nothing to overlap and continues at
+ * `end`.
+ */
+function nextBodyOffset(body: string, offset: number, end: number): number | null {
+  if (end >= body.length) return null;
+  if (end <= offset) return end;
+  let next = Math.max(end - GMAIL_BODY_OVERLAP_CHARS, offset + Math.ceil((end - offset) / 2));
+  const high = body.charCodeAt(next - 1),
+    low = body.charCodeAt(next);
+  if (high >= 0xd800 && high <= 0xdbff && low >= 0xdc00 && low <= 0xdfff)
+    next = next - 1 > offset ? next - 1 : next + 1;
+  return next;
+}
+
+function untrustedMessage(record: McpMessage, window: GmailBodyWindow): GmailUntrustedMessage {
   const body = typeof record.plaintextBody === "string" ? record.plaintextBody : null;
-  const shown =
-    body === null ? null : truncate(body, Math.min(bodyBudget, GMAIL_LIMITS.messageBodyChars));
+  const offset = Math.max(0, window.offset ?? 0);
+  const chars = Math.max(
+    0,
+    Math.min(window.chars ?? GMAIL_LIMITS.messageBodyChars, GMAIL_LIMITS.messageBodyChars),
+  );
+  const end = body === null ? offset : gmailEscapedEnd(body, offset, chars);
+  const shown = body === null ? null : body.slice(offset, end);
   return {
     from: bounded(record.sender, GMAIL_LIMITS.headerChars),
     to: bounded(record.toRecipients?.join(", "), GMAIL_LIMITS.headerChars),
@@ -649,64 +825,47 @@ function untrustedMessage(record: McpMessage, bodyBudget: number): GmailUntruste
     date: bounded(record.date, GMAIL_LIMITS.headerChars),
     snippet: bounded(record.snippet, GMAIL_LIMITS.snippetChars),
     body_text: shown,
-    body_truncated: body !== null && shown!.length < body.length,
+    body_truncated: body !== null && end < body.length,
     body_length: body === null ? null : body.length,
+    body_offset: offset,
+    next_body_offset: body === null ? null : nextBodyOffset(body, offset, end),
     attachments: untrustedAttachments(record.attachments),
   };
 }
 
-/** One message with its untrusted text; the body is capped at 32 KiB characters. */
+/**
+ * One message with its untrusted text; the body window (#6012) defaults to
+ * its start and `GMAIL_LIMITS.messageBodyChars`.
+ */
 export function contentGmailMessage(
   record: McpMessage,
   context: GmailProjectionContext = {},
+  window: GmailBodyWindow = {},
 ): GmailContentMessage | null {
   const structured = structuredGmailMessage(record, context);
-  return structured
-    ? { ...structured, untrusted: untrustedMessage(record, GMAIL_LIMITS.messageBodyChars) }
-    : null;
+  return structured ? { ...structured, untrusted: untrustedMessage(record, window) } : null;
 }
 
 export function contentGmailMessageResult(
   record: McpMessage,
   context: GmailProjectionContext = {},
+  window: GmailBodyWindow = {},
 ): GmailContentMessageResult | null {
-  const message = contentGmailMessage(record, context);
+  const message = contentGmailMessage(record, context, window);
   return message ? { view: "content", message } : null;
-}
-
-/** A thread with its untrusted text; bodies share a 128 KiB-character budget, in thread order. */
-export function contentGmailThread(
-  record: McpThread,
-  context: GmailProjectionContext = {},
-): GmailContentThread | null {
-  if (!isGmailThreadId(record?.id)) return null;
-  let budget: number = GMAIL_LIMITS.threadBodyChars;
-  const messages = (list(record.messages) ?? []).flatMap((value) => {
-    const message = value as McpMessage;
-    const structured = structuredGmailMessage(message, context);
-    if (!structured) return [];
-    const untrusted = untrustedMessage(message, budget);
-    budget = Math.max(0, budget - (untrusted.body_text?.length ?? 0));
-    return [{ ...structured, untrusted }];
-  });
-  return {
-    view: "content",
-    thread_id: record.id,
-    message_count: count(record.messageCount) ?? messages.length,
-    messages,
-  };
 }
 
 export function contentGmailDraft(
   record: McpDraft,
   context: GmailProjectionContext = {},
+  window: GmailBodyWindow = {},
 ): GmailContentDraft | null {
   if (!isGmailDraftId(record?.id)) return null;
   return {
     view: "content",
     draft_id: record.id,
     message: record.messageId
-      ? contentGmailMessage({ ...record, id: record.messageId }, context)
+      ? contentGmailMessage({ ...record, id: record.messageId }, context, window)
       : null,
   };
 }
@@ -753,4 +912,21 @@ export function contentGmailSearch(
     next_cursor: isGoogleHostCursor(context.cursor) ? context.cursor : null,
     result_size_estimate: decimalCount(page?.resultCountEstimate),
   };
+}
+
+// ------------------------------------------------------------------ budget
+
+/** The longest host cursor (`GOOGLE_HOST_CURSOR_PATTERN`): what a page reserves for its `next_cursor` before it is minted. */
+export const GMAIL_CURSOR_RESERVE = `gc_${"A".repeat(64)}`;
+
+/**
+ * The length of a successful result as the model receives it (#6012): the
+ * envelope `{ ok, tool, result }` JSON-encoded, the measure
+ * `GMAIL_RESULT_CHARS` bounds.
+ */
+export function gmailResultChars(
+  tool: typeof GMAIL_TOOL_NAMES.read | typeof GMAIL_TOOL_NAMES.search | GmailToolName,
+  result: unknown,
+): number {
+  return JSON.stringify({ ok: true, tool, result }).length;
 }

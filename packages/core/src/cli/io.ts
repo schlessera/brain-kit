@@ -194,6 +194,7 @@ export const VALUE_FLAGS = new Set([
   "bcc",
   "subject",
   "body",
+  "body-offset",
 ]);
 
 const KNOWN_FLAGS = new Set<string>([...BOOLEAN_FLAGS, ...VALUE_FLAGS]);

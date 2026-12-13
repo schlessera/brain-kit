@@ -1,25 +1,51 @@
-/** Shared Gmail visibility and projections for host tools and the standalone CLI. */
+/**
+ * Shared Gmail visibility, paging and projections for host tools and the
+ * standalone CLI.
+ *
+ * Every result is held to `GMAIL_RESULT_CHARS` (#6012), JSON-encoded with its
+ * envelope. A thread is read in pages: its listing (`get_thread`, `MINIMAL`:
+ * each message's id, label ids, sender and Date header, without bodies)
+ * decides its visibility and lists every message, then the page's messages
+ * are read one at a time (`get_message`, `FULL_CONTENT`) for as long as whole
+ * messages fit. A message's body that does not fit is cut, and its rest is
+ * read by a message read from `next_body_offset`, which reaches back
+ * `GMAIL_BODY_OVERLAP_CHARS` into the slice before, so consecutive slices
+ * overlap (review F3).
+ */
 import type { GoogleMcpClient } from "./client.js";
-import type { McpLabel, McpSearchPage } from "./codecs.js";
+import type { McpLabel, McpMessage, McpSearchPage } from "./codecs.js";
 import { isTargetIndependentFailure } from "./request.js";
 import {
   contentGmailSearch,
   structuredGmailSearch,
   contentGmailDraft,
+  contentGmailMessage,
   contentGmailMessageResult,
-  contentGmailThread,
   decideGoogleCall,
   gmailLabelDirectory,
+  gmailResultChars,
   gmailThreadLabelIds,
+  gmailThreadPage,
   isGmailThreadId,
+  isGoogleHostCursor,
   structuredGmailDraft,
   structuredGmailLabels,
+  structuredGmailMessage,
   structuredGmailMessageResult,
-  structuredGmailThread,
+  GMAIL_CURSOR_RESERVE,
+  GMAIL_LIMITS,
+  GMAIL_RESULT_CHARS,
+  GMAIL_TOOL_NAMES,
   GOOGLE_NOT_FOUND_MESSAGE,
+  type GmailBodyWindow,
+  type GmailContentSearch,
+  type GmailContentThread,
   type GmailLabelDirectory,
+  type GmailMessageRefusal,
   type GmailReadInput,
   type GmailSearchInput,
+  type GmailStructuredSearch,
+  type GmailStructuredThread,
   type GoogleDecision,
   type GoogleDecisionFacts,
   type GoogleError,
@@ -32,9 +58,102 @@ type Projected<F extends (...args: never[]) => unknown, K extends string> = {
 } & NonNullable<ReturnType<F>>;
 export type GmailReadResult =
   | Projected<typeof structuredGmailLabels, "labels">
-  | Projected<typeof structuredGmailThread | typeof contentGmailThread, "thread">
+  | ({ kind: "thread" } & (GmailStructuredThread | GmailContentThread))
   | Projected<typeof structuredGmailMessageResult | typeof contentGmailMessageResult, "message">
   | Projected<typeof structuredGmailDraft | typeof contentGmailDraft, "draft">;
+export type GmailSearchResult = { kind: "search" } & (GmailStructuredSearch | GmailContentSearch);
+
+/**
+ * How a thread read pages (#6012). The calling surface owns the cursor: it
+ * resolves one to the message its page starts at (`from`) and mints one for
+ * the next page's first message (`cursor`); a surface that keeps none returns
+ * null, and the page then has no `next_cursor`.
+ */
+export interface GmailReadPaging {
+  from?: string;
+  cursor?: (next: string) => string | null;
+}
+
+/** A size limit (#6012), with the call that can still help, if any. */
+const tooLarge = (reason: "output_too_large" | "result_budget", message: string): GoogleError => ({
+  code: "too_large",
+  reason,
+  message,
+});
+/** One message over the transport's response cap: as a message read's refusal, or a thread page's entry. */
+const GMAIL_MESSAGE_TOO_LARGE = tooLarge(
+  "output_too_large",
+  "This message is larger than Gmail's MCP server can return through this host, in either view: reading it again fails the same way. Its thread's other messages stay readable.",
+);
+/** A thread's listing over the transport's response cap: no page of it can be read. */
+const GMAIL_THREAD_TOO_LARGE = tooLarge(
+  "output_too_large",
+  "This thread's list of messages is larger than Gmail's MCP server can return through this host, in either view, so it cannot be read in pages. Read its messages one at a time with target message, by the ids an earlier page of it gave in messages_listed.",
+);
+/** A search page over the transport's response cap. */
+export const GMAIL_SEARCH_TOO_LARGE = tooLarge(
+  "output_too_large",
+  "This search page is larger than Gmail's MCP server can return through this host. Search again with a smaller limit.",
+);
+/** A message that does not fit a thread page beside the thread's listing: read alone, it may. */
+const ENTRY_OVER_BUDGET = tooLarge(
+  "result_budget",
+  "This message does not fit a thread page beside the list of the thread's messages. Read it alone with target message and this message_id.",
+);
+/** A message or draft whose labels and attachment list alone fill a result. */
+const MESSAGE_OVER_BUDGET = tooLarge(
+  "result_budget",
+  "This message's labels and attachment list are more than one result can hold, even without its body, so it cannot be read through this host.",
+);
+/** A thread whose listing alone fills a page. */
+const THREAD_OVER_BUDGET = tooLarge(
+  "result_budget",
+  "This thread lists more messages than one result can hold. Read its messages one at a time with target message.",
+);
+/** A search hit too large for a result on its own. */
+const HIT_OVER_BUDGET = tooLarge(
+  "result_budget",
+  "A thread this search matched carries more labels than one result can hold. Search again with a query that leaves it out.",
+);
+/** A thread cursor whose message the thread no longer lists. */
+const GMAIL_THREAD_CURSOR_STALE: GoogleError = {
+  code: "invalid_input",
+  reason: "cursor",
+  message:
+    "The thread no longer holds the message that cursor continues from. Read the thread again without the cursor.",
+};
+
+/** A transport size refusal with the message its target needs; any other failure as it came. */
+const sized = (failure: GoogleError, limit: GoogleError): GoogleError =>
+  failure.code === "too_large" ? { ...limit } : failure;
+
+/**
+ * The longest body window whose result fits `budget` (#6012), or null when
+ * none does, not even an empty one. `build` projects the whole result with at
+ * most that many body characters; a body's escaped length adds exactly that
+ * much, give or take the few characters its flags and offsets change by.
+ */
+function fitted<T>(
+  tool: typeof GMAIL_TOOL_NAMES.read,
+  build: (chars: number) => T,
+  budget: number,
+  cap: number = GMAIL_LIMITS.messageBodyChars,
+): T | null {
+  const bare = gmailResultChars(tool, build(0));
+  if (bare > budget) return null;
+  let chars = Math.min(cap, budget - bare);
+  for (;;) {
+    const result = build(chars);
+    const over = gmailResultChars(tool, result) - budget;
+    if (over <= 0) return result;
+    chars = Math.max(0, chars - over);
+  }
+}
+
+/** A result that fits the budget as it is, or null. */
+const within = <T>(tool: typeof GMAIL_TOOL_NAMES.read, result: T): T | null =>
+  gmailResultChars(tool, result) <= GMAIL_RESULT_CHARS ? result : null;
+
 const SHAPE: GoogleError = {
   code: "transport_incompatible",
   reason: "unexpected_shape",
@@ -135,6 +254,116 @@ export function createGmailReads(now: () => number = Date.now, labelTtl = 5 * 60
     return decideGoogleCall(policy, { operation, input }, { ...facts, target_label_ids: labels });
   }
 
+  /**
+   * One page of a thread (#6012): its listing decides visibility and lists every
+   * message, then its messages from `from` are read one at a time while whole
+   * messages fit the result budget. The first always shows, its body cut to the
+   * room the listing leaves; one too large for Gmail's server, or for any page,
+   * shows as its own refusal instead. Any other failed read fails the page.
+   */
+  async function threadPage(
+    transport: GoogleMcpClient,
+    policy: GooglePolicy,
+    input: GmailReadInput,
+    decide: (labels: string[]) => GoogleError | null,
+    names: boolean,
+    paging: GmailReadPaging,
+    signal?: AbortSignal,
+  ): Promise<GmailReadResult | GoogleError> {
+    const hidden = gmailHiddenLabels(policy);
+    const id = input.id!;
+    const [listing, labels] = await Promise.all([
+      transport.execute("gmail.thread.get", { threadId: id, messageFormat: "MINIMAL" }, signal),
+      labelsOf(transport, names, signal),
+    ]);
+    if (!listing.ok) return gmailFetchFailure(policy, sized(listing.error, GMAIL_THREAD_TOO_LARGE));
+    if (listing.value.id !== id) return gmailMismatch(policy);
+    // Exactly as a whole thread decided before it was read in pages: on every message's labels, before any body.
+    const established =
+      listing.value.messages.length > 0 ? gmailThreadLabelIds(listing.value) : null;
+    if (hidden.length > 0 && established === null) return NOT_FOUND;
+    const refused = decide(
+      established ?? [
+        ...new Set(listing.value.messages.flatMap((message) => message.labelIds ?? [])),
+      ],
+    );
+    if (refused) return refused;
+    const page = gmailThreadPage(listing.value, input.view);
+    if (!page) return SHAPE;
+    const context = named(labels, hidden);
+    const listed = page.messages_listed.map((entry) => entry.message_id);
+    const start = paging.from === undefined ? 0 : listed.indexOf(paging.from);
+    if (start < 0) return { ...GMAIL_THREAD_CURSOR_STALE };
+    const result = { kind: "thread" as const, ...page, next_cursor: GMAIL_CURSOR_RESERVE };
+    const messages = result.messages as unknown[];
+    const refusals: GmailMessageRefusal[] = result.message_refusals;
+    const tool = GMAIL_TOOL_NAMES.read;
+    if (gmailResultChars(tool, result) > GMAIL_RESULT_CHARS) return { ...THREAD_OVER_BUDGET };
+    let next = start;
+    for (; next < listed.length; next++) {
+      const messageId = listed[next]!;
+      const first = messages.length + refusals.length === 0;
+      // The read belongs to this thread read: Google's approval request carries it as its owner, beside the
+      // message read Google is asked about (review F1).
+      const read = await transport.execute(
+        "gmail.message.get",
+        { messageId, messageFormat: "FULL_CONTENT" },
+        signal,
+        undefined,
+        undefined,
+        "gmail.thread.get",
+      );
+      let entry: { message: unknown } | { refusal: GmailMessageRefusal };
+      if (!read.ok) {
+        if (read.error.code !== "too_large") return gmailFetchFailure(policy, read.error);
+        entry = { refusal: { message_id: messageId, error: { ...GMAIL_MESSAGE_TOO_LARGE } } };
+      } else {
+        const message: McpMessage = read.value;
+        if (message.id !== messageId || (message.threadId !== undefined && message.threadId !== id))
+          return gmailMismatch(policy);
+        // Read after the listing: a hidden label it gained since, or labels it no longer shows, hide the thread too.
+        if (
+          hidden.length > 0 &&
+          (!Array.isArray(message.labelIds) ||
+            message.labelIds.some((label) => hidden.includes(label)))
+        )
+          return NOT_FOUND;
+        const project = (window: GmailBodyWindow) =>
+          input.view === "structured"
+            ? structuredGmailMessage(message, context)
+            : contentGmailMessage(message, context, window);
+        if (!first) entry = { message: project({}) };
+        else {
+          // The page's first message takes the room the listing leaves, its body cut to it.
+          const shown = fitted(
+            tool,
+            (chars) => ({ ...result, messages: [project({ chars })] }),
+            GMAIL_RESULT_CHARS,
+          );
+          entry = shown
+            ? { message: shown.messages[0] }
+            : { refusal: { message_id: messageId, error: { ...ENTRY_OVER_BUDGET } } };
+        }
+        if ("message" in entry && entry.message === null) return SHAPE;
+      }
+      if ("message" in entry) messages.push(entry.message);
+      else refusals.push(entry.refusal);
+      if (gmailResultChars(tool, result) > GMAIL_RESULT_CHARS) {
+        // Not even one entry fits beside the listing.
+        if (first) return { ...THREAD_OVER_BUDGET };
+        // Whole messages only: this one starts the next page.
+        if ("message" in entry) messages.pop();
+        else refusals.pop();
+        break;
+      }
+    }
+    const cursor = next < listed.length ? (paging.cursor?.(listed[next]!) ?? null) : null;
+    return {
+      ...result,
+      next_cursor: isGoogleHostCursor(cursor) ? cursor : null,
+    } as GmailReadResult;
+  }
+
   async function read(
     transport: GoogleMcpClient,
     policy: GooglePolicy,
@@ -143,19 +372,28 @@ export function createGmailReads(now: () => number = Date.now, labelTtl = 5 * 60
     operation: GoogleOperation,
     names: boolean,
     signal?: AbortSignal,
+    paging: GmailReadPaging = {},
   ): Promise<GmailReadResult | GoogleError> {
     const hidden = gmailHiddenLabels(policy);
+    const tool = GMAIL_TOOL_NAMES.read;
     if (input.target === "labels") {
       const list = await transport.execute("gmail.labels.list", {}, signal);
       if (!list.ok) return list.error;
       labelCache.set(transport, { at: now(), labels: list.value.labels });
       // The label list is the owner's configuration (ruling 5): structured, whatever the view; hidden labels are not in it.
-      return {
-        kind: "labels",
-        ...structuredGmailLabels(
-          list.value.labels.filter((label) => !hidden.includes(label.labelId)),
-        ),
-      };
+      const all = structuredGmailLabels(
+        list.value.labels.filter((label) => !hidden.includes(label.labelId)),
+      );
+      // As many labels as fit the result budget, in Gmail's order (#6012); the rest are counted.
+      let kept = all.labels.length;
+      const result = (count: number) => ({
+        kind: "labels" as const,
+        ...all,
+        labels: all.labels.slice(0, count),
+        ...(count < all.labels.length ? { labels_omitted: all.labels.length - count } : {}),
+      });
+      while (kept > 0 && !within(tool, result(kept))) kept--;
+      return result(kept);
     }
     const decide = (labels: string[]) => {
       const decision = finalDecision(policy, operation, input, facts, labels);
@@ -171,32 +409,8 @@ export function createGmailReads(now: () => number = Date.now, labelTtl = 5 * 60
     };
     const id = input.id!;
     const structured = input.view === "structured";
-    if (input.target === "thread") {
-      const [thread, labels] = await Promise.all([
-        transport.execute(
-          "gmail.thread.get",
-          { threadId: id, messageFormat: "FULL_CONTENT" },
-          signal,
-        ),
-        labelsOf(transport, names, signal),
-      ]);
-      if (!thread.ok) return gmailFetchFailure(policy, thread.error);
-      if (thread.value.id !== id) return gmailMismatch(policy);
-      const established =
-        thread.value.messages.length > 0 ? gmailThreadLabelIds(thread.value) : null;
-      if (hidden.length > 0 && established === null) return NOT_FOUND;
-      const refused = decide(
-        established ?? [
-          ...new Set(thread.value.messages.flatMap((message) => message.labelIds ?? [])),
-        ],
-      );
-      if (refused) return refused;
-      const context = named(labels, hidden);
-      const projected = structured
-        ? structuredGmailThread(thread.value, context)
-        : contentGmailThread(thread.value, context);
-      return projected ? ({ kind: "thread", ...projected } as GmailReadResult) : SHAPE;
-    }
+    if (input.target === "thread")
+      return threadPage(transport, policy, input, decide, names, paging, signal);
     if (input.target === "message") {
       const [message, labels] = await Promise.all([
         transport.execute(
@@ -206,7 +420,8 @@ export function createGmailReads(now: () => number = Date.now, labelTtl = 5 * 60
         ),
         labelsOf(transport, names, signal),
       ]);
-      if (!message.ok) return gmailFetchFailure(policy, message.error);
+      if (!message.ok)
+        return gmailFetchFailure(policy, sized(message.error, GMAIL_MESSAGE_TOO_LARGE));
       if (message.value.id !== id) return gmailMismatch(policy);
       const targets = await targetLabels(
         transport,
@@ -219,16 +434,30 @@ export function createGmailReads(now: () => number = Date.now, labelTtl = 5 * 60
       const refused = decide(targets);
       if (refused) return refused;
       const context = named(labels, hidden);
-      const projected = structured
-        ? structuredGmailMessageResult(message.value, context)
-        : contentGmailMessageResult(message.value, context);
-      return projected ? ({ kind: "message", ...projected } as GmailReadResult) : SHAPE;
+      if (structured) {
+        const projected = structuredGmailMessageResult(message.value, context);
+        if (!projected) return SHAPE;
+        return (
+          within(tool, { kind: "message" as const, ...projected }) ?? { ...MESSAGE_OVER_BUDGET }
+        );
+      }
+      const offset = input.body_offset ?? 0;
+      const build = (chars: number) => {
+        const projected = contentGmailMessageResult(message.value, context, { offset, chars });
+        return projected ? { kind: "message" as const, ...projected } : null;
+      };
+      if (!build(0)) return SHAPE;
+      return (
+        (fitted(tool, build, GMAIL_RESULT_CHARS) as GmailReadResult | null) ?? {
+          ...MESSAGE_OVER_BUDGET,
+        }
+      );
     }
     const [draft, labels] = await Promise.all([
       transport.execute("gmail.draft.get", { draftId: id, messageFormat: "FULL_CONTENT" }, signal),
       labelsOf(transport, names, signal),
     ]);
-    if (!draft.ok) return gmailFetchFailure(policy, draft.error);
+    if (!draft.ok) return gmailFetchFailure(policy, sized(draft.error, GMAIL_MESSAGE_TOO_LARGE));
     const record = draft.value;
     if (record.id !== id) return gmailMismatch(policy);
     // A draft with no message has no labels to establish: with anything hidden, it is not shown.
@@ -246,20 +475,38 @@ export function createGmailReads(now: () => number = Date.now, labelTtl = 5 * 60
     const refused = decide(targets);
     if (refused) return refused;
     const context = named(labels, hidden);
-    const projected = structured
-      ? structuredGmailDraft(record, context)
-      : contentGmailDraft(record, context);
-    return projected ? ({ kind: "draft", ...projected } as GmailReadResult) : SHAPE;
+    if (structured) {
+      const projected = structuredGmailDraft(record, context);
+      if (!projected) return SHAPE;
+      return within(tool, { kind: "draft" as const, ...projected }) ?? { ...MESSAGE_OVER_BUDGET };
+    }
+    const build = (chars: number) => {
+      const projected = contentGmailDraft(record, context, { chars });
+      return projected ? { kind: "draft" as const, ...projected } : null;
+    };
+    if (!build(0)) return SHAPE;
+    return (
+      (fitted(tool, build, GMAIL_RESULT_CHARS) as GmailReadResult | null) ?? {
+        ...MESSAGE_OVER_BUDGET,
+      }
+    );
   }
 
-  /** Search visibility and projection; cursor ownership stays with the calling surface. */
+  /**
+   * Search visibility and projection; cursor ownership stays with the calling
+   * surface. A page holds as many of its hits as fit the result budget
+   * (#6012): `next` gets the thread ids of the hits left out, in order, and
+   * mints the cursor that continues with them, then with Google's next page;
+   * null when this surface keeps none, or nothing is left. A hit too large for
+   * any page refuses the page.
+   */
   function searchResult(
     policy: GooglePolicy,
     input: GmailSearchInput,
     page: McpSearchPage,
     labels: McpLabel[] | null,
-    cursor: string | null,
-  ) {
+    next: (pending: readonly string[]) => string | null,
+  ): GmailSearchResult | GoogleError {
     const hidden = gmailHiddenLabels(policy);
     // Enforced on results, never on the query (plan §5): a hit whose thread carries a hidden label is absent.
     // A hit whose thread is incomplete or carries a message without label ids has unknown labels: absent too.
@@ -272,14 +519,30 @@ export function createGmailReads(now: () => number = Date.now, labelTtl = 5 * 60
               return ids !== null && !ids.some((label) => hidden.includes(label));
             }),
           };
-    const context = { ...named(labels, hidden), cursor };
+    const context = { ...named(labels, hidden), cursor: null };
     // Google's counts include hidden threads, on this page or another, so no page carries one while anything is hidden.
-    return {
+    const projected = {
       kind: "search" as const,
       ...(input.view === "structured"
         ? structuredGmailSearch(filtered, context)
         : contentGmailSearch(filtered, context)),
     };
+    const threads = projected.threads as { thread_id: string }[];
+    const tool = GMAIL_TOOL_NAMES.search;
+    const first = (count: number) => ({
+      ...projected,
+      threads: threads.slice(0, count),
+      next_cursor: GMAIL_CURSOR_RESERVE,
+    });
+    let kept = threads.length;
+    while (kept > 0 && gmailResultChars(tool, first(kept)) > GMAIL_RESULT_CHARS) kept--;
+    if (kept === 0 && threads.length > 0) return { ...HIT_OVER_BUDGET };
+    const cursor = next(threads.slice(kept).map((hit) => hit.thread_id));
+    return {
+      ...projected,
+      threads: threads.slice(0, kept),
+      next_cursor: isGoogleHostCursor(cursor) ? cursor : null,
+    } as GmailSearchResult;
   }
   return { read, labelsOf, targetLabels, finalDecision, searchResult };
 }
