@@ -1,6 +1,5 @@
 /** Host-only per-use provenance retained across rewrite and lock waits. */
 import {
-  bashCommand,
   classifyOutwardCall,
   type VisibleOutwardAction,
   type WorkerOutwardRule,
@@ -179,7 +178,12 @@ export function preparePiOutwardPlan(
   const needsApproval = classification.actions.some(
     (action, index) => action.historyRewrite || !rules[index],
   );
-  const command = bashCommand(options.input);
+  const command =
+    options.input &&
+    typeof options.input === "object" &&
+    typeof (options.input as { command?: unknown }).command === "string"
+      ? (options.input as { command: string }).command
+      : null;
   const reason = classification.actions
     .map(
       (action) =>

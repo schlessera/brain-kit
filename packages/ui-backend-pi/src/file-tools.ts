@@ -4,7 +4,6 @@
  * reads the shared per-roster state from its `BrainToolKit`; `createBrainTools`
  * in tools.ts decides the roster order.
  */
-import { spawn } from "bun";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync, mkdirSync } from "fs";
 import { dirname } from "path";
@@ -98,7 +97,7 @@ export function grepTool(kit: BrainToolKit): ToolDefinition {
       signal?.addEventListener("abort", onAbort, { once: true });
       try {
         signal?.throwIfAborted();
-        const proc = spawn(argv, spawnOptions);
+        const proc = Bun.spawn(argv, spawnOptions);
         stop = () => killWrapped(proc, exec);
         if (signal?.aborted) stop();
         const stderrPresent = (async () => {
@@ -335,7 +334,7 @@ export function bashTool(kit: BrainToolKit): ToolDefinition {
           signal?.addEventListener("abort", onAbort, { once: true });
           try {
             signal?.throwIfAborted();
-            const proc = spawn(argv, spawnOptions);
+            const proc = Bun.spawn(argv, spawnOptions);
             stop = () => killWrapped(proc, exec);
             if (signal?.aborted) onAbort();
             const [stdout, stderr, code] = await Promise.all([

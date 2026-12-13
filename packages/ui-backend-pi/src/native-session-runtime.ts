@@ -72,23 +72,26 @@ export function createSessionRuntime(options: {
       options.observeManager(sm);
       // Native discovery owns models/auth/cache paths and per-request auth.
       // Select from the SAME configured runtime that performs inference.
-      // With a declared model, ModelRuntime.create already composes all built-in
-      // and models.json providers without scanning every provider's availability;
-      // without one, findInitialModel needs the offline availability snapshot.
+      // With a declared model, refresh only that provider offline so OAuth and
+      // subscription snapshot metadata (isUsingSubscription, hasConfiguredAuth)
+      // stays accurate without scanning all ~40 built-in providers.
       const [loaded, modelRuntime] = await runParallel(
         load(toolkit, env),
-        ModelRuntime.create(
-          declaredModel
-            ? {
-                ...options.modelRuntimeOptions,
-                refreshOnCreate: false,
-                allowModelNetwork: false,
-              }
-            : {
-                allowModelNetwork: false,
-                ...options.modelRuntimeOptions,
-              },
-        ),
+        (async () => {
+          const runtime = await ModelRuntime.create({
+            ...options.modelRuntimeOptions,
+            refreshOnCreate: false,
+            allowModelNetwork: false,
+          });
+          if (options.modelRuntimeOptions.refreshOnCreate !== false) {
+            await runtime.refresh(
+              declaredModel
+                ? { allowNetwork: false, providers: [declaredModel.provider] }
+                : { allowNetwork: false },
+            );
+          }
+          return runtime;
+        })(),
       );
       const model = declaredModel
         ? modelRuntime.getModel(declaredModel.provider, declaredModel.id)
