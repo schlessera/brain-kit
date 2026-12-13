@@ -44,6 +44,17 @@ import { CAPS, Command, useRequestHold } from "./shared.js";
  *   names the setting to fix, and its reason code. The chip says
  *   "Disconnected" when that reason is the owner's disconnect
  *   (`disconnected`), "Unavailable" for every other one.
+ * - **Not set up** (#6014) when the host has no Google home
+ *   (`home_unset`) and so no token and no connect: the card names the steps
+ *   that set Google up (the two settings, the home, a restart, connect, the
+ *   policy), says once that the token key lives only in the server's
+ *   environment, and links the set-up guide (`setupGuide`). Nothing else is
+ *   drawn: no account, no scopes, no Disconnect, no endpoints and no
+ *   `children`.
+ * - **Off in the policy** (#6014) when `enabled` is false: the policy has no
+ *   `google` block, or its `enabled` is not true. The account card stays, and
+ *   in place of what the policy allows it says Google is off and how to turn
+ *   it on; each scope says only whether it was granted.
  * - **Not connected** only when the host found no token. Restricted and
  *   unavailable are drawn first, so an address the host can't read (a
  *   revoked account whose token doesn't open) is never called not connected.
@@ -62,6 +73,14 @@ export interface GoogleSettingsSectionProps {
   state: "ready" | "loading" | "failed";
   /** Ready only. */
   account?: GoogleAccountView | null;
+  /**
+   * Whether the policy turns Google on (#6014). False when it has no `google`
+   * block or its `enabled` is not true: the account card says Google is off
+   * and how to turn it on. Absent reads as true.
+   */
+  enabled?: boolean;
+  /** The set-up guide's address, linked from the not-set-up card. Absent: no link. */
+  setupGuide?: string;
   endpoints?: readonly GoogleEndpointView[];
   /**
    * Check the endpoints again. Absent: no control. Check again holds from
@@ -115,6 +134,7 @@ type Status = { label: string; tone: "teal" | "red" | "gold" | "neutral" };
 function statusOf(account: GoogleAccountView): Status {
   if (account.revocation) return { label: "Restricted", tone: "red" };
   if (account.state === "available") return { label: "Connected", tone: "teal" };
+  if (notSetUp(account)) return { label: "Not set up", tone: "neutral" };
   if (account.reason === "token_missing") return { label: "Not connected", tone: "neutral" };
   // The owner's disconnect closed Google on this host: said as such, not as a fault (#5599 item 44).
   if (account.reason === "disconnected") return { label: "Disconnected", tone: "gold" };
@@ -194,9 +214,16 @@ export function GoogleSettingsSection(p: GoogleSettingsSectionProps) {
         </div>
       ) : null}
 
-      {p.state === "ready" ? (
+      {p.state === "ready" && account && notSetUp(account) ? (
+        // Nothing to disconnect, check or change yet: only the steps that set Google up.
+        <NotSetUpCard setupGuide={p.setupGuide} />
+      ) : p.state === "ready" ? (
         <>
-          <AccountCard account={account} onOpenDisconnect={p.onOpenDisconnect} />
+          <AccountCard
+            account={account}
+            off={p.enabled === false}
+            onOpenDisconnect={p.onOpenDisconnect}
+          />
           <Endpoints
             level={((p.headingLevel ?? 2) + 1) as 3 | 4 | 5}
             endpoints={p.endpoints ?? []}
@@ -214,11 +241,96 @@ export function GoogleSettingsSection(p: GoogleSettingsSectionProps) {
 const notConnected = (account: GoogleAccountView): boolean =>
   !account.revocation && account.state === "unavailable" && account.reason === "token_missing";
 
+/**
+ * No Google home on this host (#6014), so no token, no connect and no kept
+ * record: Google was never set up here. A revocation, an address or a kept
+ * disconnect is drawn as itself.
+ */
+function notSetUp(account: GoogleAccountView): boolean {
+  return (
+    !account.revocation &&
+    !account.disconnect &&
+    account.email === null &&
+    account.state === "unavailable" &&
+    account.reason === "home_unset"
+  );
+}
+
+const steps: CSSProperties = {
+  margin: 0,
+  paddingInlineStart: 20,
+  display: "flex",
+  flexDirection: "column",
+  gap: 6,
+  font: `400 12.5px/1.55 ${font.body}`,
+  color: color.ink,
+  overflowWrap: "anywhere",
+};
+
+/**
+ * Google not set up on this host: the five steps in the order they are done,
+ * the token key's one rule, and the set-up guide. No control but the link.
+ */
+function NotSetUpCard({ setupGuide }: { setupGuide?: string }) {
+  return (
+    <Surface emphasis="hairline" pad={13}>
+      <div
+        style={{ display: "flex", flexDirection: "column", gap: 10, minWidth: 0 }}
+        data-google-account-card="not_set_up"
+      >
+        <p style={{ ...text, fontWeight: 600 }}>Google isn't set up on this host.</p>
+        <ol style={steps} data-google-setup-steps="">
+          <li>
+            Set <Command>BRAIN_UI_GOOGLE_HOME</Command> and{" "}
+            <Command>BRAIN_UI_GOOGLE_TOKEN_KEY</Command> in the server's environment.
+          </li>
+          <li>
+            Create that home before the server starts: a directory of its own, mode 0700, owned by
+            the user the server runs as.
+          </li>
+          <li>Restart the server.</li>
+          <li>
+            Connect your account from the host's shell:{" "}
+            <Command>{"brain google connect <address>"}</Command>.
+          </li>
+          <li>
+            Turn Google on in your policy: add a <Command>google</Command> block to{" "}
+            <Command>context/policies/governance.md</Command>.
+          </li>
+        </ol>
+        <p style={note} data-google-setup-key="">
+          The token key lives only in the server's environment. If you lose it, you connect the
+          account again.
+        </p>
+        {setupGuide ? (
+          <div>
+            <a
+              className="bk-text-btn"
+              href={setupGuide}
+              target="_blank"
+              rel="noopener noreferrer"
+              referrerPolicy="no-referrer"
+              aria-label="Google set-up guide, opens in a new tab"
+              data-google-setup-guide=""
+            >
+              Google set-up guide
+              <span aria-hidden="true"> ↗</span>
+            </a>
+          </div>
+        ) : null}
+      </div>
+    </Surface>
+  );
+}
+
 function AccountCard({
   account,
+  off,
   onOpenDisconnect,
 }: {
   account: GoogleAccountView | null;
+  /** The policy turns Google off: the card says so instead of what the policy allows. */
+  off: boolean;
   onOpenDisconnect?: () => void;
 }) {
   if (!account || notConnected(account)) {
@@ -350,10 +462,12 @@ function AccountCard({
           <DisconnectRecord record={account.disconnect} canFinish={Boolean(onOpenDisconnect)} />
         ) : null}
 
-        {!restricted && account.scopes ? <Scopes scopes={account.scopes} /> : null}
-        {!restricted ? (
+        {!restricted && account.scopes ? <Scopes scopes={account.scopes} off={off} /> : null}
+        {restricted ? null : off ? (
+          <PolicyOff />
+        ) : (
           <WriteLine write={account.write} policyWrites={account.policyWrites} />
-        ) : null}
+        )}
 
         {onOpenDisconnect && !restricted ? (
           <div>
@@ -436,7 +550,18 @@ function DisconnectRecord({
   );
 }
 
-function scopeStatus(scope: GoogleScopeView): { words: string; color: string; weight: number } {
+/**
+ * A scope's status. While the policy turns Google off (`off`) nothing is
+ * needed or unused, so a scope says only whether it was granted (#6014).
+ */
+function scopeStatus(
+  scope: GoogleScopeView,
+  off: boolean,
+): { words: string; color: string; weight: number } {
+  if (off)
+    return scope.granted
+      ? { words: "Granted", color: color.inkDim, weight: 500 }
+      : { words: "Not granted", color: color.inkMute, weight: 400 };
   if (!scope.granted)
     return scope.needed
       ? { words: "Not granted · your policy needs it", color: accent.red.ink, weight: 600 }
@@ -446,7 +571,44 @@ function scopeStatus(scope: GoogleScopeView): { words: string; color: string; we
     : { words: "Granted · your policy doesn't use it", color: color.inkMute, weight: 400 };
 }
 
-function Scopes({ scopes }: { scopes: readonly GoogleScopeView[] }) {
+/** A scope's row as a test or a style finds it: what the grant holds against what the policy needs, or, off, the grant alone. */
+function scopeKind(scope: GoogleScopeView, off: boolean): string {
+  if (off) return scope.granted ? "granted" : "absent";
+  if (scope.granted) return scope.needed ? "granted" : "broader";
+  return scope.needed ? "missing" : "absent";
+}
+
+/**
+ * Google is off in the policy (#6014): Brain doesn't use the account, and
+ * how to turn it on, by the hosted route. Settings cannot write the first
+ * `google` block, so this offers no control.
+ */
+function PolicyOff() {
+  return (
+    <div
+      style={{ ...text, display: "flex", gap: 7, alignItems: "flex-start", color: color.inkDim }}
+      data-google-policy-off=""
+    >
+      <span aria-hidden="true" style={{ flex: "none", display: "inline-flex", paddingTop: 3 }}>
+        <Icon icon="policy" size={12} color={color.inkDim} />
+      </span>
+      <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
+        <p style={{ ...text, color: "inherit" }}>
+          <span style={{ fontWeight: 600 }}>Google is off in your policy. </span>
+          Brain doesn't use this account until your policy turns it on.
+        </p>
+        <p style={note}>
+          To turn it on, commit a <Command>google</Command> block with{" "}
+          <Command>enabled: true</Command> to <Command>context/policies/governance.md</Command> in
+          your brain's repository, sync the brain, and approve the incoming policy change.
+        </p>
+        {/* #6015: Settings' own way to turn Gmail on goes here, under the words. */}
+      </div>
+    </div>
+  );
+}
+
+function Scopes({ scopes, off }: { scopes: readonly GoogleScopeView[]; off: boolean }) {
   const id = useId();
   return (
     <div
@@ -470,7 +632,7 @@ function Scopes({ scopes }: { scopes: readonly GoogleScopeView[] }) {
       >
         {scopes.map((scope) => {
           const words = scopeWords(scope.scope);
-          const status = scopeStatus(scope);
+          const status = scopeStatus(scope, off);
           return (
             <li
               key={scope.scope}
@@ -482,15 +644,7 @@ function Scopes({ scopes }: { scopes: readonly GoogleScopeView[] }) {
                 rowGap: 1,
                 minWidth: 0,
               }}
-              data-google-scope={
-                scope.granted
-                  ? scope.needed
-                    ? "granted"
-                    : "broader"
-                  : scope.needed
-                    ? "missing"
-                    : "absent"
-              }
+              data-google-scope={scopeKind(scope, off)}
             >
               <span
                 style={{

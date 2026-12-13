@@ -552,6 +552,157 @@ describe("the section's read", () => {
     ).toBeNull();
   });
 
+  test("the status route through not set up, off in the policy and on: the panel says which, and offers only what applies (#6014)", async () => {
+    const off = (over: Partial<GoogleSettingsRead["policy"]> = {}) => ({
+      ...status().policy,
+      enabled: false,
+      account: null,
+      services: [],
+      ...over,
+    });
+    const controls = (s: ReturnType<typeof mount>) =>
+      [
+        ...s.view.container.querySelectorAll<HTMLElement>(
+          "[data-google-settings] :is(button, [role='button'], [role='radio'], [role='switch'], input, a[href])",
+        ),
+      ].map((el) => el.getAttribute("aria-label") ?? el.textContent?.trim());
+
+    // Not set up: no `BRAIN_UI_GOOGLE_*` setting, no `google` block.
+    const NOT_SET_UP: GoogleSettingsRead = {
+      ...status({
+        state: "unavailable",
+        reason: "home_unset",
+        detail: "BRAIN_UI_GOOGLE_HOME is not set.",
+        email: null,
+        connectedAt: null,
+        scopes: null,
+        write: null,
+        policyWrites: false,
+      }),
+      endpoints: [],
+      policy: off(),
+      voice: { account: null, providers: [] },
+    };
+    answer("GET /api/google/status", () => ({ body: NOT_SET_UP }));
+    let s = mount();
+    await flush();
+    expect(
+      s.view.container
+        .querySelector("[data-google-account-card]")
+        ?.getAttribute("data-google-account-card"),
+      "GOOGLE_SECTION_NOT_SET_UP",
+    ).toBe("not_set_up");
+    expect(controls(s), "GOOGLE_SECTION_NOT_SET_UP_ONLY_THE_GUIDE").toEqual([
+      "Google set-up guide, opens in a new tab",
+    ]);
+    expect(
+      s.view.container.querySelector("[data-google-setup-guide]")?.getAttribute("href") ?? null,
+      "GOOGLE_SECTION_NOT_SET_UP_GUIDE",
+    ).toBe("https://github.com/schlessera/brain-kit/blob/main/docs/hosting/google.md");
+    expect(
+      s.view.container.querySelector(
+        "[data-google-policy], [data-google-approvals-section], [data-google-training-confirmations]",
+      ),
+      "GOOGLE_SECTION_NOT_SET_UP_NO_CONTROLS",
+    ).toBeNull();
+    cleanup();
+    answer("GET /api/google/status", () => ({ body: NOT_SET_UP }));
+    s = mount("row");
+    await flush();
+    expect(s.view.container.textContent, "GOOGLE_ROW_NOT_SET_UP").toContain("Not set up");
+    cleanup();
+
+    // Connected, and the policy has no `google` block: `brain google status` says `not_enabled`.
+    answer("GET /api/google/status", () => ({
+      body: {
+        ...status({
+          scopes: [
+            { scope: READ, granted: true, needed: false },
+            { scope: "openid", granted: true, needed: false },
+            { scope: "email", granted: true, needed: false },
+            { scope: WRITE, granted: true, needed: false },
+          ],
+          policyWrites: false,
+        }),
+        endpoints: [],
+        policy: off(),
+        voice: { account: null, providers: ["gpt-live"] },
+      },
+    }));
+    s = mount();
+    await flush();
+    expect(s.$("[data-google-account-email]").textContent, "GOOGLE_SECTION_OFF_ACCOUNT").toBe(
+      ODYSSEUS,
+    );
+    expect(
+      s.view.container.querySelector("[data-google-policy-off]")?.textContent ?? null,
+      "GOOGLE_SECTION_OFF",
+    ).toContain("Google is off in your policy.");
+    const text = s.view.container.textContent ?? "";
+    expect(
+      [text.includes("allows no changes"), text.includes("doesn't use it")],
+      "GOOGLE_SECTION_OFF_NO_OLD_COPY",
+    ).toEqual([false, false]);
+    expect(
+      [
+        s.view.container.querySelector("[data-google-policy-readonly]")?.textContent ?? null,
+        [...s.view.container.querySelectorAll("[data-google-policy] [role='radio']")].every(
+          (radio) => radio.getAttribute("aria-disabled") === "true",
+        ),
+      ],
+      "GOOGLE_SECTION_OFF_CONTROLS_HELD",
+    ).toEqual(["Google is off in your policy, so these can't be changed until it's on.", true]);
+    const before = sent.length;
+    await s.click(
+      [
+        ...s.view.container.querySelectorAll<HTMLElement>(
+          "[data-google-class='read'] [role='radio']",
+        ),
+      ].find((radio) => radio.getAttribute("aria-checked") === "false")!,
+    );
+    expect(after(before), "GOOGLE_SECTION_OFF_PROPOSES_NOTHING").toEqual([]);
+    expect(s.named(`Disconnect ${ODYSSEUS}…`), "GOOGLE_SECTION_OFF_DISCONNECT_STAYS").toBeTruthy();
+    cleanup();
+
+    // The policy turned Gmail on: the host's read started the endpoint check by itself, and the screen reads again
+    // until it settles, with no press.
+    answer("GET /api/google/status", () => ({ body: { ...status(), checking: true } }));
+    answer("GET /api/google/status", () => ({
+      body: {
+        ...status(),
+        endpoints: [
+          {
+            ...status().endpoints[0]!,
+            state: "answered",
+            missingTools: [],
+            incompatibleTools: [],
+            checkedAt: new Date(NOW).toISOString(),
+          },
+        ],
+      },
+    }));
+    s = mount();
+    await flush();
+    expect(
+      [
+        s.$("[data-google-endpoint-state]").textContent,
+        s.named("Checking…").getAttribute("aria-disabled"),
+        s.view.container.querySelector("[data-google-policy-off]"),
+        s.view.container.querySelector("[data-google-policy-readonly]"),
+      ],
+      "GOOGLE_SECTION_JUST_ENABLED",
+    ).toEqual(["Not checked yet", "true", null, null]);
+    const pressed = sent.length;
+    await act(async () => {
+      await new Promise((done) => setTimeout(done, FIRST_REREAD_MS + 300));
+    });
+    await flush();
+    expect(
+      [after(pressed), s.$("[data-google-endpoint-state]").textContent],
+      "GOOGLE_SECTION_JUST_ENABLED_SETTLES",
+    ).toEqual([[["GET", "/api/google/status"]], "Answering · checked 18:30"]);
+  });
+
   test("Check again lists the endpoints once and draws the answer", async () => {
     const check = held();
     answer("POST /api/google/endpoints/check", check.answer);

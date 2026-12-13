@@ -23,7 +23,10 @@
  *   flight, as it does a call, and host shutdown aborts it too. A check sends
  *   a request only while some caller it answers is still the Google owner
  *   (review F3). A check the fence, shutdown or lost authority stopped
- *   records nothing.
+ *   records nothing. The owner's status read also starts one by itself, once
+ *   per change it sees (a service turned on, the account becoming available,
+ *   #6014), under that owner's authority: no hook that answers no owner
+ *   starts one.
  * - **Editing** adds no policy writer, as Settings › Apify does not
  *   (`createApifyPolicyEdits`, `../apify/settings.ts`): a control names the
  *   complete new value of one key (`GOOGLE_POLICY_EDIT_SCHEMA`), this module
@@ -252,6 +255,13 @@ type EndpointSeen = {
 /**
  * The host's endpoint check, and what its last run found for each endpoint.
  * One run at a time: `check` while a run is in flight returns that run.
+ *
+ * It also runs by itself, once per change the Google owner's status read sees
+ * (`observe`, #6014): a service the policy turns on that the last read saw
+ * off, and the account becoming available. Each change owes the services it
+ * names one check, which `check` pays when it starts a run that lists them, so
+ * a check the owner asked for pays it too. A run that fails or refuses pays it
+ * all the same: nothing is retried until the next change.
  */
 export function createGoogleEndpointCheck(options: GoogleEndpointCheckOptions) {
   const now = options.now ?? Date.now;
@@ -259,7 +269,12 @@ export function createGoogleEndpointCheck(options: GoogleEndpointCheckOptions) {
   let running: {
     answer: Promise<GoogleEndpointRead[] | GoogleEndpointCheckRefusal>;
     callers: Array<() => boolean>;
+    services: ReadonlySet<McpServer>;
   } | null = null;
+  /** What the owner's last status read saw: the services the policy turned on, and whether the account was available. */
+  let seen: { services: ReadonlySet<McpServer>; available: boolean } | null = null;
+  /** The services a change owes a check that has not started yet. */
+  const owed = new Set<McpServer>();
 
   /** Each endpoint the policy turns on, as its last check found it. */
   function views(policy: Pick<GooglePolicy, "enabled" | "services">): GoogleEndpointRead[] {
@@ -349,29 +364,68 @@ export function createGoogleEndpointCheck(options: GoogleEndpointCheckOptions) {
     return views(policy);
   }
 
+  /**
+   * Runs a check, or joins the one in flight; its answer either way.
+   * `authorized` is the caller's live owner check: the check sends a
+   * request only while some caller it answers passes its own.
+   */
+  function check(
+    policy: Pick<GooglePolicy, "enabled" | "services" | "account">,
+    authorized: () => boolean,
+  ): Promise<GoogleEndpointRead[] | GoogleEndpointCheckRefusal> {
+    if (running) {
+      running.callers.push(authorized);
+      return running.answer;
+    }
+    const callers = [authorized];
+    const services = new Set(servicesOf(policy));
+    // This run lists them: what a change owed them is paid, however the run ends.
+    for (const service of services) owed.delete(service);
+    const answer = run(policy, () => callers.some((caller) => caller())).finally(() => {
+      running = null;
+    });
+    running = { answer, callers, services };
+    return answer;
+  }
+
   return {
     views,
     /** Whether a check is in flight. */
     checking: () => running !== null,
+    check,
     /**
-     * Runs a check, or joins the one in flight; its answer either way.
-     * `authorized` is the caller's live owner check: the check sends a
-     * request only while some caller it answers passes its own.
+     * The Google owner's status read (#6014): what the policy in force turns
+     * on, and whether the account is available. A change since the owner's last
+     * read owes the services it names a check: each service turned on that the
+     * last read saw off, or, once the account became available, every service
+     * turned on. The first read in this process owes each turned-on service no
+     * run has answered here yet, since nothing told this process of an earlier
+     * change. A service turned off owes nothing, and one the running check lists
+     * is paid by it. While the account is available and no check runs, what is
+     * owed starts one, under `authorized`, the reader's live owner check, as if
+     * the owner had pressed Check again; it is not awaited, and the read answers
+     * `checking`. Nothing is owed by a read that saw no change, so reading again
+     * while a check runs or after it settled starts nothing.
      */
-    check(
+    observe(
       policy: Pick<GooglePolicy, "enabled" | "services" | "account">,
+      available: boolean,
       authorized: () => boolean,
-    ): Promise<GoogleEndpointRead[] | GoogleEndpointCheckRefusal> {
-      if (running) {
-        running.callers.push(authorized);
-        return running.answer;
-      }
-      const callers = [authorized];
-      const answer = run(policy, () => callers.some((caller) => caller())).finally(() => {
-        running = null;
-      });
-      running = { answer, callers };
-      return answer;
+    ): void {
+      const services = servicesOf(policy);
+      const before = seen;
+      const changed =
+        before === null
+          ? services.filter((service) => !last.has(service))
+          : available && !before.available
+            ? services
+            : services.filter((service) => !before.services.has(service));
+      seen = { services: new Set(services), available };
+      for (const service of changed) if (!running?.services.has(service)) owed.add(service);
+      for (const service of owed) if (!seen.services.has(service)) owed.delete(service);
+      if (!available || running || owed.size === 0) return;
+      // A refusal or a failure is the run's own answer, kept or not as `run` decides; nothing waits on it here.
+      void check(policy, authorized).catch(() => undefined);
     },
   };
 }
@@ -382,21 +436,33 @@ export type GoogleEndpointCheck = ReturnType<typeof createGoogleEndpointCheck>;
 interface GoogleSettingsReadOptions {
   brainPath: string;
   credential: Pick<GoogleCredential, "status">;
-  endpoints: Pick<GoogleEndpointCheck, "views" | "checking">;
+  endpoints: Pick<GoogleEndpointCheck, "views" | "checking" | "observe">;
   /** The live voice providers this host offers. */
   voiceProviders: () => readonly string[];
+  /**
+   * The reader's live Google-owner check. Present, the read tells the
+   * endpoint check what it saw (`observe`, #6014), which may start a check
+   * under it; the answer itself never waits on Google.
+   */
+  authorized?: () => boolean;
 }
 
 /** The policy in force, as the host's tools and the voice check read it. */
 export const googlePolicyInForce = (brainPath: string): GooglePolicy =>
   governancePolicyReaderFor(brainPath).load().policy.google;
 
-/** What the section draws. Never a request to Google. */
+/**
+ * What the section draws. The read itself never sends Google a request: a
+ * change it sees may start the endpoint check (`observe`), which the answer
+ * reports as `checking` and does not wait for.
+ */
 export async function readGoogleSettings(
   options: GoogleSettingsReadOptions,
 ): Promise<GoogleSettingsRead> {
   const policy = googlePolicyInForce(options.brainPath);
   const status = await options.credential.status(googlePolicyAccount(policy) ?? undefined);
+  if (options.authorized)
+    options.endpoints.observe(policy, status.state === "available", options.authorized);
   return {
     account: googleSettingsAccount(status, policy),
     endpoints: options.endpoints.views(policy),

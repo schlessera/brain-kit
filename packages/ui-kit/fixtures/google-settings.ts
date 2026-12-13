@@ -133,6 +133,30 @@ export const notConnected = (): GoogleAccountView => ({
   revocation: null,
 });
 
+/** No Google home on this host (#6014): never set up, so no token, no connect and no kept record. */
+export const notSetUp = (): GoogleAccountView => ({
+  ...notConnected(),
+  reason: "home_unset",
+  detail: "BRAIN_UI_GOOGLE_HOME is not set.",
+});
+
+/**
+ * Connected, under a policy with no `google` block (#6014): Google is off, so
+ * the policy needs no scope and lets Brain change nothing, and every scope the
+ * grant holds is one the policy doesn't use.
+ */
+export const connectedOff = (): GoogleAccountView => ({
+  ...connected(),
+  scopes: fullScopes().map((scope) => ({ ...scope, needed: false })),
+  policyWrites: false,
+});
+
+/** The set-up guide the not-set-up card links (#6014), as ui-react passes it. */
+export const SETUP_GUIDE = "https://github.com/schlessera/brain-kit/blob/main/docs/hosting/google.md";
+
+/** The reason the policy controls give while Google is off in the policy (#6014), as ui-react words it. */
+export const POLICY_OFF_REASON = "Google is off in your policy, so these can't be changed until it's on.";
+
 export const GMAIL_ENDPOINT = "https://gmailmcp.googleapis.com/mcp/v1";
 
 export const answering = (): GoogleEndpointView[] => [{ service: "gmail", url: GMAIL_ENDPOINT, state: "answering", checkedAt: CHECKED_1802 }];
