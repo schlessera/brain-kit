@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, jest, test } from "bun:test";
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -230,8 +230,10 @@ describe("shared geo request admission and cache", () => {
   test("a rate floor that could not be persisted keeps admission closed until it passes, then reopens (#5252)", async () => {
     const floorMs = 600;
     let requests = 0;
+    let dispatchedAt = 0;
     const { root, io } = await setup(
       async () => {
+        dispatchedAt = Date.now();
         requests++;
         return Response.json({ places: ["Ithaca"] });
       },
@@ -243,19 +245,30 @@ describe("shared geo request admission and cache", () => {
     const persist = instrumented.writeAtomic.bind(io);
     let writes = 0;
     instrumented.writeAtomic = async (path, value) => {
-      if (++writes === 2) throw new Error("Fixture post-dispatch state failure");
+      if (++writes === 2) {
+        jest.advanceTimersByTime(25);
+        throw new Error("Fixture post-dispatch state failure");
+      }
+      // The first write can take longer than the old test's 50 ms margin.
+      jest.advanceTimersByTime(125);
       await persist(path, value);
     };
-    const failedAt = performance.now();
-    expect((await ask(io)).error, "UNPERSISTED_FLOOR_REPORTED").toMatchObject({
-      code: "cache_unavailable",
-      message:
-        "Geo rate state could not be persisted; admission stays closed until the rate floor passes.",
-    });
-    expect(await admissionFree(root), "UNPERSISTED_FLOOR_HOLDS_ADMISSION").toBe(false);
-    await Bun.sleep(Math.max(0, floorMs + 50 - (performance.now() - failedAt)));
-    expect(await admissionFree(root), "UNPERSISTED_FLOOR_RELEASES_ADMISSION").toBe(true);
-    expect(requests).toBe(1);
+    jest.useFakeTimers({ now: new Date("2026-07-12T12:00:00Z") });
+    try {
+      expect((await ask(io)).error, "UNPERSISTED_FLOOR_REPORTED").toMatchObject({
+        code: "cache_unavailable",
+        message:
+          "Geo rate state could not be persisted; admission stays closed until the rate floor passes.",
+      });
+      expect(requests).toBe(1);
+      // Probe the real lock on both sides of the floor, measured from dispatch.
+      jest.advanceTimersByTime(dispatchedAt + floorMs - 1 - Date.now());
+      expect(await admissionFree(root), "UNPERSISTED_FLOOR_HOLDS_ADMISSION").toBe(false);
+      jest.advanceTimersByTime(1);
+      expect(await admissionFree(root), "UNPERSISTED_FLOOR_RELEASES_ADMISSION").toBe(true);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   test("invalid or library-only User-Agent refuses before dispatch", async () => {
