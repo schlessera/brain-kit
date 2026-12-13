@@ -77,3 +77,18 @@ test("boot attachment reconciliation settling after the app is handed over leave
     await t?.close();
   }
 });
+
+// Turn hosts take the broker without booting an app; their outside-boundary
+// manifests must see no fixture write (#6044 regressed them once).
+test("the native broker fixture alone leaves its brain unchanged", async () => {
+  const brain = mkdtempSync(join(tmpdir(), "odysseus-fixture-broker-"));
+  writeFileSync(join(brain, "raft.txt"), "Odysseus fixture input");
+  try {
+    const before = copiedInputStamps(brain);
+    const native = createNativeAppFixture(brain);
+    await native.close();
+    expect(copiedInputStamps(brain), "NATIVE_BROKER_FIXTURE_WROTE_BRAIN").toEqual(before);
+  } finally {
+    rmSync(brain, { recursive: true, force: true });
+  }
+});
