@@ -43,15 +43,26 @@ export { SHOW_BLOCK_DESCRIPTION, SHOW_BLOCK_INPUT_SCHEMA };
 /** The exact MCP-prefixed tool name Claude sees in the stream. */
 export const SHOW_BLOCK_TOOL_NAME = BRIDGE_TOOL_POSTURE.visibleName(SHARED_TOOL_NAME, "claude");
 
+/** The runtime variable naming the MCP tools whose result is a turn's visible output. */
+export const TERMINAL_MCP_TOOLS_ENV = "CLAUDE_CODE_TERMINAL_MCP_TOOLS";
+
 /**
- * The runtime variable that makes a drawn block count as the turn's visible
- * output (#6030). The Claude runtime asks the model to continue ("Your
- * previous response had no visible output") when a turn's closing response
- * has no text, unless the turn's last successful tool result answers an MCP
- * tool this variable names. A turn that wrote its answer, then ended on
- * `show_block`, was otherwise asked again and wrote the answer twice. A
- * refused call still counts as no output. The variable reaches no request.
+ * Adds `show_block` to the runtime's terminal MCP tools (#6030), keeping any
+ * names the turn's environment already holds. The Claude runtime asks the
+ * model to continue ("Your previous response had no visible output") when a
+ * turn's closing response has no text, unless a successful result of a tool
+ * this variable names is in the current turn since the last ordinary user
+ * message. A turn that wrote its answer, then ended on `show_block`, was
+ * otherwise asked again and wrote the answer twice. A turn whose only
+ * `show_block` call was refused still counts as no output. The runtime also
+ * reads a named tool's `text` input for its background classifier;
+ * `show_block` has none. The variable reaches no model request.
  */
-export const SHOW_BLOCK_RUNTIME_ENV = Object.freeze({
-  CLAUDE_CODE_TERMINAL_MCP_TOOLS: SHOW_BLOCK_TOOL_NAME,
-});
+export function withShowBlockTerminal(env: Record<string, string | undefined>): void {
+  const names = (env[TERMINAL_MCP_TOOLS_ENV] ?? "")
+    .split(",")
+    .map((name) => name.trim())
+    .filter(Boolean);
+  if (!names.includes(SHOW_BLOCK_TOOL_NAME)) names.push(SHOW_BLOCK_TOOL_NAME);
+  env[TERMINAL_MCP_TOOLS_ENV] = names.join(",");
+}

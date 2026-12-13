@@ -60,7 +60,7 @@ import { GET_LOCATION_TOOL_NAME } from "./location-tool.js";
 import { MASK_TOOL_NAME } from "./mask-tool.js";
 import { MARKUP_TOOL_NAME } from "./markup-tool.js";
 import { userMessage } from "./turn-input.js";
-import { SHOW_BLOCK_RUNTIME_ENV, SHOW_BLOCK_TOOL_NAME } from "./show-block-tool.js";
+import { SHOW_BLOCK_TOOL_NAME, withShowBlockTerminal } from "./show-block-tool.js";
 import type { BackendLogFn, ClaudeBackendOptions } from "./options.js";
 import type { InferenceProfile } from "./profiles.js";
 import { createPermissionWiring } from "./permission-hooks.js";
@@ -1084,7 +1084,7 @@ function assembleClaudeSdkTurn(
     }
   }
   // A drawn block counts as the turn's visible output (#6030).
-  Object.assign(childEnv, SHOW_BLOCK_RUNTIME_ENV);
+  withShowBlockTerminal(childEnv);
   sdkOptions.env = childEnv;
   applyTurnSettings(sdkOptions, envelope, subscriptionOnly, inferenceEnv);
   // The session's speed, fixed by the host for its whole life (#4310), as a

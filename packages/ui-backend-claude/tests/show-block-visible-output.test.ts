@@ -1,7 +1,7 @@
 /**
  * #6030: a turn that writes its answer and then ends on `show_block` gets no
  * "no visible output" continuation from the installed runtime, so the owner
- * reads the answer once (`SHOW_BLOCK_RUNTIME_ENV`).
+ * reads the answer once (`withShowBlockTerminal`).
  *
  * Real CLI and SDK, production turn options and worker, a scripted loopback
  * model, offline (`captureOffline`). Turn 0 of each scenario: text, then one
@@ -16,11 +16,17 @@ import {
   identical,
   main,
   messages,
+  providerTools,
+  system,
   type Exchange,
   type HistoryCapture,
 } from "../../../tests/helpers/provider-history.js";
 import { MEASURED_RUNTIME } from "../src/measured-runtime.js";
-import { SHOW_BLOCK_TOOL_NAME } from "../src/show-block-tool.js";
+import {
+  SHOW_BLOCK_TOOL_NAME,
+  TERMINAL_MCP_TOOLS_ENV,
+  withShowBlockTerminal,
+} from "../src/show-block-tool.js";
 
 /** The runtime's own continuation prompt, as it sends it. */
 const CONTINUATION =
@@ -42,8 +48,10 @@ const turn = (capture: VisibleOutputCapture, index: number): Exchange[] =>
   main(capture).filter((exchange) => exchange.turn === index);
 
 /**
- * `after` repeats every message of `before` byte for byte up to and including
- * the last call's result block; only content after that block may differ.
+ * `after` sends `before`'s system prompt and tools, and repeats every message
+ * of `before` byte for byte up to and including the last call's result block;
+ * only content after that block may differ (the runtime appends the resumed
+ * prompt to the result's message, as it appends its continuation prompt today).
  */
 function keepsThroughResult(before: Exchange, after: Exchange, label: string): void {
   const sent = messages(before),
@@ -54,7 +62,14 @@ function keepsThroughResult(before: Exchange, after: Exchange, label: string): v
       message.content.some((part: any) => part.tool_use_id === "toolu_ithaca_last"),
   );
   expect(at, `${label}: the result is in the earlier request`).toBeGreaterThan(0);
+  identical(system(before), system(after), `${label}: system`);
+  providerTools(before, after, `${label}: tools`);
   identical(sent.slice(0, at), next.slice(0, at), `${label}: messages before the result`);
+  identical(
+    { ...sent[at], content: undefined },
+    { ...next[at], content: undefined },
+    `${label}: the result message's other fields`,
+  );
   identical(
     sent[at].content,
     next[at].content.slice(0, sent[at].content.length),
@@ -134,4 +149,21 @@ test("provider history keeps everything through the block's result into the resu
   }
   const [, end, again] = turn(captures.read!, 0);
   keepsThroughResult(end!, again!, "CONTROL_CONTINUATION_KEEPS_THROUGH_RESULT");
+});
+
+test("show_block joins the terminal tools a turn's environment already names", () => {
+  const env: Record<string, string | undefined> = {
+    [TERMINAL_MCP_TOOLS_ENV]: "mcp__ithaca__loom, mcp__ithaca__watch",
+  };
+  withShowBlockTerminal(env);
+  expect(env[TERMINAL_MCP_TOOLS_ENV], "TERMINAL_TOOLS_KEPT").toBe(
+    `mcp__ithaca__loom,mcp__ithaca__watch,${SHOW_BLOCK_TOOL_NAME}`,
+  );
+  withShowBlockTerminal(env);
+  expect(env[TERMINAL_MCP_TOOLS_ENV], "TERMINAL_TOOLS_ONCE").toBe(
+    `mcp__ithaca__loom,mcp__ithaca__watch,${SHOW_BLOCK_TOOL_NAME}`,
+  );
+  const fresh: Record<string, string | undefined> = {};
+  withShowBlockTerminal(fresh);
+  expect(fresh[TERMINAL_MCP_TOOLS_ENV], "TERMINAL_TOOLS_FRESH").toBe(SHOW_BLOCK_TOOL_NAME);
 });
