@@ -14,6 +14,7 @@ import {
   checkpointGrepMatches,
   resolveGrepDirectory,
   resolveGrepNote,
+  resolveHostGrepFile,
   viewFromCheckpoint,
   type GrepCheckpoint,
 } from "../activity/checkpoint-grep.js";
@@ -797,6 +798,15 @@ export function createSafetyCollector(
                 typeof op.grepInput?.path === "string" &&
                 resolveGrepDirectory(op.grepInput.path, viewResolver, effectiveCwd),
               );
+              // Without a worker view, the host itself proves a named file (#6024).
+              const hostFile =
+                tool === "Grep" &&
+                options.backendId === "claude" &&
+                singleCall &&
+                !viewResolver &&
+                op.grepInput
+                  ? resolveHostGrepFile(op.grepInput, brainAliases, effectiveCwd)
+                  : undefined;
               const verified =
                 resolvedNote !== undefined &&
                 outputComplete !== false &&
@@ -825,6 +835,7 @@ export function createSafetyCollector(
                         }
                       : {}),
                     unverifiedNote: Boolean(resolvedNote),
+                    ...(hostFile ? { singleFile: hostFile } : {}),
                   });
               for (const signal of signals) {
                 const item = observed(toolUseId, signal.detector, op.id);
