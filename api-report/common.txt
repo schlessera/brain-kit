@@ -65,6 +65,7 @@ export "./internal/google-ledger" (./src/google/ledger.ts)
 
 export "./internal/google-mcp" (./src/google/mcp/index.ts)
   GMAIL_CONFIRMATION_NOT_SHOWN
+  GMAIL_SEARCH_TOO_LARGE
   GMAIL_UNDO_CONFIRMATION_DECLINED
   GOOGLE_MCP_ENDPOINTS
   type GmailDraftProvenance
@@ -72,7 +73,9 @@ export "./internal/google-mcp" (./src/google/mcp/index.ts)
   type GmailModifyPartial
   type GmailPreparedSend
   type GmailPreparedUndo
+  type GmailReadPaging
   type GmailReadResult
+  type GmailSearchResult
   type GmailUndoChange
   type GmailUndoOutcome
   type GmailUndoTarget
@@ -107,6 +110,7 @@ export "./internal/google-mcp" (./src/google/mcp/index.ts)
   gmailFetchFailure
   gmailHiddenLabels
   gmailMismatch
+  gmailSearchHitOmitted
   gmailUndoCall
   gmailWriteConfirmation
   mcpAllowedTools
@@ -117,6 +121,8 @@ export "./internal/google-mcp" (./src/google/mcp/index.ts)
   prepareGmailUndo
 
 export "./internal/google-operations" (./src/google/index.ts)
+  GMAIL_BODY_OVERLAP_CHARS
+  GMAIL_CURSOR_RESERVE
   GMAIL_DRAFT_ACTIONS
   GMAIL_DRAFT_ID_PATTERN
   GMAIL_DRAFT_INPUT
@@ -128,6 +134,7 @@ export "./internal/google-operations" (./src/google/index.ts)
   GMAIL_OPERATIONS
   GMAIL_READ_INPUT
   GMAIL_READ_TARGETS
+  GMAIL_RESULT_CHARS
   GMAIL_REVERSIBLE_SYSTEM_LABELS
   GMAIL_SEARCH_INPUT
   GMAIL_SEND_INPUT
@@ -165,6 +172,7 @@ export "./internal/google-operations" (./src/google/index.ts)
   GOOGLE_SESSION_ALLOWANCE_LIMITS
   GOOGLE_TOOL_NAMES
   GOOGLE_VIEWS
+  type GmailBodyWindow
   type GmailCallFacts
   type GmailContentDraft
   type GmailContentMessage
@@ -178,6 +186,8 @@ export "./internal/google-operations" (./src/google/index.ts)
   type GmailLabelDirectory
   type GmailLabelKind
   type GmailLabelType
+  type GmailListedMessage
+  type GmailMessageRefusal
   type GmailModifyInput
   type GmailOperation
   type GmailProjectionContext
@@ -257,11 +267,16 @@ export "./internal/google-operations" (./src/google/index.ts)
   effectiveGoogleMode
   escalateGoogleEffect
   escapeGmailLabelName
+  gmailEscapedEnd
+  gmailEscapedLength
   gmailLabelDirectory
   gmailLabelKind
+  gmailListedMessages
   gmailModifyActions
+  gmailResultChars
   gmailSizeBucket
   gmailThreadLabelIds
+  gmailThreadPage
   googleAccountsMatch
   googleOperationOf
   holdsAddress

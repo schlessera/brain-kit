@@ -39,7 +39,19 @@ import {
  * it to the owner inert and never to a model.
  */
 export interface McpApproval {
+  /**
+   * The operation this request is for: what Google applies an answer to, and what a card
+   * names, its Always choices included.
+   */
   operation: McpReadOperation;
+  /**
+   * The call this request belongs to, when that is another operation (#6012 review F1): a
+   * thread page's message reads belong to their thread read, a search page's later hit
+   * reads to their search. What answers that call (a session grant, its search) answers
+   * this request too; what the card says, and what Google applies the answer to, stay
+   * `operation`'s.
+   */
+  owner?: McpReadOperation;
   tool: McpReadTool;
   arguments: Readonly<Record<string, unknown>>;
   choices: readonly string[];
@@ -139,7 +151,11 @@ export interface GoogleMcpClient {
   start(signal?: AbortSignal): Promise<McpResult<{ missing: string[] }>>;
   /**
    * Search omits target-dependent read failures while labels are hidden; this local policy is never sent to Google.
-   * `hooks.admit` refusing answers its own error, and that request was never sent.
+   * `hooks.admit` refusing answers its own error, and that request was never sent. `owner` names the call this read
+   * belongs to when that is another operation (#6012): a thread page's message reads belong to its thread read, and
+   * a search page's later hit reads to its search. Google's approval request carries it as `owner` beside the
+   * operation actually called (review F1), so what answers that call can answer the request, while the card and
+   * Google's Always choices name what Google is asked to do.
    */
   execute<O extends McpReadOperation>(
     operation: O,
@@ -147,6 +163,7 @@ export interface GoogleMcpClient {
     signal?: AbortSignal,
     hiddenLabels?: readonly string[],
     hooks?: McpReadHooks,
+    owner?: McpReadOperation,
   ): Promise<McpResult<McpValue<O>>>;
   /** One write tool call, never retried, under the account's write limit. */
   write<T extends McpWriteTool>(
@@ -210,6 +227,22 @@ async function result<T>(work: () => Promise<T>): Promise<McpResult<T>> {
       ).detail,
     };
   }
+}
+
+/**
+ * Whether a failed read of one search hit's thread leaves that hit out rather than failing the page (#4553): a denied
+ * approval or a tool error always; with hidden labels, any failure that may be the hit's own. Account, endpoint and
+ * local-call failures fail the page.
+ */
+export function gmailSearchHitOmitted(
+  failure: GoogleError,
+  hiddenLabels: readonly string[],
+): boolean {
+  return (
+    failure.code === "approval_denied" ||
+    (failure.code === "upstream_error" && failure.reason === "tool_error") ||
+    (hiddenLabels.length > 0 && !isTargetIndependentFailure(failure))
+  );
 }
 
 /**
@@ -334,6 +367,7 @@ export function createGoogleMcpClient(options: GoogleMcpOptions): GoogleMcpClien
     args: Record<string, unknown>,
     signal: AbortSignal,
     hooks?: McpReadHooks,
+    owner?: McpReadOperation,
   ): Promise<z.output<(typeof outputs)[T]>> {
     const headers = (await discover(signal)).get(tool);
     if (!headers) throw incompatible("catalog_mismatch");
@@ -354,6 +388,7 @@ export function createGoogleMcpClient(options: GoogleMcpOptions): GoogleMcpClien
             options.approve(
               {
                 operation,
+                ...(owner === undefined ? {} : { owner }),
                 tool,
                 arguments: { ...args },
                 choices: [...choices],
@@ -555,12 +590,8 @@ export function createGoogleMcpClient(options: GoogleMcpOptions): GoogleMcpClien
         // With hidden labels, a target-dependent failure leaves only this hit's visibility
         // unknown. Omit it; account, endpoint and local-call failures still fail the page.
         // With nothing hidden, keep the existing omission of denied/tool-error hits only.
-        const unreadable =
-          error instanceof Failure &&
-          (error.detail.code === "approval_denied" ||
-            (error.detail.code === "upstream_error" && error.detail.reason === "tool_error") ||
-            (hiddenLabels.length > 0 && !isTargetIndependentFailure(error.detail)));
-        if (!unreadable) throw error;
+        if (!(error instanceof Failure) || !gmailSearchHitOmitted(error.detail, hiddenLabels))
+          throw error;
         if (hiddenLabels.length > 0)
           omitted.push({ code: error.detail.code, reason: error.detail.reason });
       }
@@ -584,6 +615,7 @@ export function createGoogleMcpClient(options: GoogleMcpOptions): GoogleMcpClien
       signal = new AbortController().signal,
       hiddenLabels: readonly string[] = [],
       hooks?: McpReadHooks,
+      owner?: McpReadOperation,
     ) {
       const omitted: McpOmission[] = [];
       const outcome = await result(() =>
@@ -591,7 +623,9 @@ export function createGoogleMcpClient(options: GoogleMcpOptions): GoogleMcpClien
           if (
             options.server !== "gmail" ||
             typeof operation !== "string" ||
-            !Object.hasOwn(operations, operation)
+            !Object.hasOwn(operations, operation) ||
+            (owner !== undefined &&
+              (typeof owner !== "string" || !Object.hasOwn(operations, owner)))
           )
             throw new Failure("invalid_input", "unlisted_operation");
           const tool = operations[operation];
@@ -600,7 +634,7 @@ export function createGoogleMcpClient(options: GoogleMcpOptions): GoogleMcpClien
           const value =
             tool === "search_threads"
               ? await search(args.data, signal, hiddenLabels, omitted, hooks)
-              : await call(operation, tool, args.data, signal, hooks);
+              : await call(operation, tool, args.data, signal, hooks, owner);
           return value as McpValue<O>;
         }),
       );

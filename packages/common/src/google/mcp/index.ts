@@ -1,6 +1,7 @@
 export {
   checkGoogleMcpCatalog,
   createGoogleMcpClient,
+  gmailSearchHitOmitted,
   type GoogleMcpCatalogCheck,
   type GoogleMcpClient,
   type GoogleMcpOptions,
@@ -21,7 +22,10 @@ export {
   gmailFetchFailure,
   gmailHiddenLabels,
   gmailMismatch,
+  GMAIL_SEARCH_TOO_LARGE,
+  type GmailReadPaging,
   type GmailReadResult,
+  type GmailSearchResult,
 } from "./reads.js";
 export {
   GMAIL_CONFIRMATION_NOT_SHOWN,

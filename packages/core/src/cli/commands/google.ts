@@ -21,7 +21,9 @@ const USAGE = `brain google <command> [--json]
                                                    Connect a Desktop OAuth client
   disconnect [--yes]                               Revoke the grant at Google and empty the home
   gmail search <query…> [--view V] [--limit N]
-  gmail read thread|message|draft <id> [--view V]
+  gmail read thread <id> [--view V] [--cursor C]
+  gmail read message <id> [--view V] [--body-offset N]
+  gmail read draft <id> [--view V]
   gmail labels
   gmail modify <message-id…> [--add LABELS] [--remove LABELS]
   gmail draft create|update|reply [id] [--to ADDR,…] [--cc ADDR,…]
@@ -53,7 +55,10 @@ modify scope, which every Gmail write needs, and a write on a connection
 without it refuses. Reads use the governance policy and structured or content
 views (default content). Google approvals use the controlling terminal and
 decline without one. Search returns one page; --cursor refuses because host
-cursors require a server conversation.
+cursors require a server conversation. A thread read returns its first page,
+which lists every message id (messages_listed); --cursor refuses for the same
+reason, so read the rest with read message. A message body cut to fit one
+result continues with --body-offset set to the result's next_body_offset.
 
 Disconnect revokes the grant at Google, then deletes the home's Google files,
 even when Google cannot be reached, and the account's undo records in
@@ -150,6 +155,7 @@ export const googleCommand: CoreCommand = {
       "auth-url",
       "bcc",
       "body",
+      "body-offset",
       "cc",
       "credentials",
       "cursor",
@@ -296,15 +302,34 @@ export const googleCommand: CoreCommand = {
             ...(cursor !== undefined ? { cursor } : {}),
           };
         } else if (verb === "read") {
-          only(flags, ["view"], "gmail read");
           const [target, id, ...extra] = words;
           if (!target || !(target in READ_TARGETS) || id === undefined || extra.length)
             throw new UsageError(
-              "Usage: brain google gmail read thread|message|draft <id> [--view structured|content]",
+              "Usage: brain google gmail read thread|message|draft <id> [--view structured|content] [--cursor C] [--body-offset N]",
             );
+          // A thread pages with --cursor, a message's body with --body-offset (#6012).
+          only(
+            flags,
+            [
+              "view",
+              ...(target === "thread" ? ["cursor"] : []),
+              ...(target === "message" ? ["body-offset"] : []),
+            ],
+            `gmail read ${target}`,
+          );
           const view = viewOf(flags);
+          const cursor = text(flags, "cursor");
+          const offset = text(flags, "body-offset");
+          if (offset !== undefined && !/^\d{1,15}$/u.test(offset))
+            throw new UsageError("--body-offset needs a whole number.");
           operation = READ_TARGETS[target as keyof typeof READ_TARGETS];
-          input = { target, id, ...(view ? { view } : {}) };
+          input = {
+            target,
+            id,
+            ...(view ? { view } : {}),
+            ...(cursor !== undefined ? { cursor } : {}),
+            ...(offset !== undefined ? { body_offset: Number(offset) } : {}),
+          };
         } else if (verb === "labels") {
           only(flags, [], "gmail labels");
           if (words.length) throw new UsageError("brain google gmail labels takes no arguments.");

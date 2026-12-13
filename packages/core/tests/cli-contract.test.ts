@@ -1524,6 +1524,55 @@ describe("google", () => {
         expect(JSON.parse(result.stdout)).toMatchObject({ ok: true, operation, data: { kind } });
         expect(Object.keys(JSON.parse(result.stdout)).sort()).toEqual(["data", "ok", "operation"]);
       }
+      // A message body continues at --body-offset; a thread's --cursor refuses, as search's does (#6012).
+      const offset = await runCliInProcess(brain, [
+        "google",
+        "gmail",
+        "read",
+        "message",
+        "abc2",
+        "--body-offset",
+        "4",
+        "--json",
+      ]);
+      expect(
+        [offset.code, offset.stdout ? JSON.parse(offset.stdout) : null],
+        "GOOGLE_CLI_BODY_OFFSET",
+      ).toMatchObject([
+        0,
+        { ok: true, data: { kind: "message", message: { untrusted: { body_offset: 4 } } } },
+      ]);
+      const cursor = await runCliInProcess(brain, [
+        "google",
+        "gmail",
+        "read",
+        "thread",
+        "abc1",
+        "--cursor",
+        "gc_AAAAAAAAAAAAAAAAAAAAAAAA",
+        "--json",
+      ]);
+      expect(
+        [cursor.code, cursor.stdout ? JSON.parse(cursor.stdout) : null],
+        "GOOGLE_CLI_THREAD_CURSOR_REFUSED",
+      ).toMatchObject([
+        1,
+        {
+          ok: false,
+          operation: "gmail.thread.get",
+          error: { code: "invalid_input", reason: "cursor" },
+        },
+      ]);
+      const misplaced = await runCliInProcess(brain, [
+        "google",
+        "gmail",
+        "read",
+        "thread",
+        "abc1",
+        "--body-offset",
+        "4",
+      ]);
+      expect(misplaced.code, "GOOGLE_CLI_BODY_OFFSET_ONLY_FOR_MESSAGES").not.toBe(0);
       googlePolicy(brain, "  modes:\n    read: deny\n");
       const count = fake.requests.length;
       const denied = await runCliInProcess(brain, ["google", "gmail", "labels", "--json"]);

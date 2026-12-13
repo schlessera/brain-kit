@@ -136,7 +136,7 @@ describe("names and inputs", () => {
       "GOOGLE_INPUT_FIELDS",
     ).toEqual({
       brain_google_gmail_search: ["cursor", "limit", "query", "view"],
-      brain_google_gmail_read: ["id", "target", "view"],
+      brain_google_gmail_read: ["body_offset", "cursor", "id", "target", "view"],
       brain_google_gmail_modify: ["add_label_ids", "message_ids", "remove_label_ids", "thread_ids"],
       brain_google_gmail_trash: ["message_ids", "thread_ids"],
       brain_google_gmail_draft: [

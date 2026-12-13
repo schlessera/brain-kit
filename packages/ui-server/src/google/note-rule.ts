@@ -225,7 +225,10 @@ export interface GoogleNotePrints {
   bodies: { key: string; windows: Buffer }[];
 }
 
-/** The rule's record of one successful result: every Gmail id it returned, and in the content view each message body it carried. */
+/**
+ * The rule's record of one successful result: every Gmail id it returned (a thread page's listed and refused
+ * messages included), and in the content view each message body it carried, each `body_offset` slice of it alone.
+ */
 export function notePrintsOf(result: GmailSearchPayload | GmailReadPayload): GoogleNotePrints {
   const ids = new Set<string>();
   const bodies = new Map<string, Buffer>();
@@ -249,6 +252,10 @@ export function notePrintsOf(result: GmailSearchPayload | GmailReadPayload): Goo
     case "thread":
       add(result.thread_id);
       for (const item of result.messages) message(item);
+      // A page returns more ids than the messages it carries (#6012 review F4): every message the thread lists, and
+      // each one it refused; the model got each, so each is kept.
+      for (const entry of result.messages_listed ?? []) add(entry.message_id);
+      for (const entry of result.message_refusals ?? []) add(entry.message_id);
       break;
     case "message":
       message(result.message);

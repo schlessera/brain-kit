@@ -280,9 +280,11 @@ const HOST_STATUS = /^host_http_(\d+)$/;
  * and an `unavailable` whose reason the kit has no words for.
  *
  * - `"none"`: nothing answered (`host_no_answer`).
- * - `"gmail"`: Gmail's answer, passed on by the host: `upstream_error`, and
+ * - `"gmail"`: Gmail's answer, passed on by the host: `upstream_error`,
  *   Gmail's own 403 (`forbidden` with `http_403`, from the Workspace
- *   transport). The transport keeps none of Gmail's statuses, so none is said.
+ *   transport), and a message larger than Gmail's MCP server can return
+ *   through the host (`too_large`, #6012). The transport keeps none of
+ *   Gmail's statuses, so none is said.
  * - `"host"`: what Brain's server said itself: a status with no typed error
  *   (`host_http_<status>`), an answer that is not this message's body
  *   (`host_malformed`), and its own typed refusals.
@@ -310,6 +312,8 @@ export function detailFailure(
     }
     case "forbidden":
       return { by: reason === "http_403" ? "gmail" : "host", status: "forbidden" };
+    case "too_large":
+      return { by: "gmail" };
     case "invalid_input":
       return { by: "host", status: "invalid_input" };
     default:

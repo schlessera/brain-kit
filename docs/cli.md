@@ -420,7 +420,7 @@ draft write is on its way is not held off.
 | `google approvals` / `revoke <approval-id>` | Lists this brain's remembered Google approvals in `BRAIN_GOOGLE_LEDGER`, reading the ledger read-only and listing nothing when its file does not exist, or revokes one by id; neither opens the credential home, and both refuse when `BRAIN_GOOGLE_LEDGER` is unset |
 | `google writes` | Lists the standalone writes `BRAIN_GOOGLE_LEDGER` keeps for this brain: each one's state, and why and when one whose record could not be read was set aside, an unreadable row, one with an empty id or account included, listed as unreadable; reads only the ledger, read-only, lists nothing when the ledger's file does not exist, and refuses when `BRAIN_GOOGLE_LEDGER` is unset |
 | `google gmail search <query…>` | One page of threads; accepts `--view structured\|content` and `--limit` (default 10, maximum 25) |
-| `google gmail read thread\|message\|draft <id>` | Reads one target; accepts `--view structured\|content` |
+| `google gmail read thread\|message\|draft <id>` | Reads one target; accepts `--view structured\|content`. A thread returns its first page, listing every message id (`messages_listed`); `read message <id> --body-offset N` continues a cut body from its `next_body_offset` |
 | `google gmail labels` | Structured labels, with hidden labels omitted |
 | `google gmail modify <message-id…> [--add LABELS] [--remove LABELS]` | Changes INBOX, UNREAD, STARRED or user labels by id, one message at a time; a run that stops at a failed message says which changed |
 | `google gmail draft create --to ADDRESS --subject TEXT --body TEXT` | Creates a plain-text draft and prints its id and fingerprint |
@@ -582,7 +582,11 @@ answered Allow once and each prints an answered line on the controlling
 terminal only. Without a terminal, these automatic answers print nothing.
 Standalone has no session taint or remembered grants. Search returns one page
 with `next_cursor: null`; `--cursor` refuses because host cursors belong to a
-conversation in server memory. Narrow the query or change `--limit`.
+conversation in server memory. Narrow the query or change `--limit`. A result
+holds at most 40,000 characters as the host tools' do: a search page that
+leaves hits out says how many on stderr, a thread read returns its first page
+and refuses `--cursor` the same way, and a message's cut body continues with
+`--body-offset`.
 
 **Standalone boundary.** A local agent with shell access runs as you and can
 read your token store and its key. Policy applies only to calls through

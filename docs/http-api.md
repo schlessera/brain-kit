@@ -1664,7 +1664,7 @@ preview frame; the new-tab link is not subject to framing rules.
 One internal route lets the chat's Gmail components show the whole text body
 of a message a
 [host Gmail tool](integration-contract/mcp.md#host-gmail-tools-additive-0460-4207)
-read returned, beyond the 32,768 characters the model is given, without putting it in the
+read returned, beyond what the model's result held (at most 24,000 characters since #6012), without putting it in the
 model's context. Its raw path and payload carry no compatibility guarantee;
 its authority and disclosure rules are security properties pinned by
 `packages/ui-server/tests/ws-google-details.test.ts` and
@@ -1725,8 +1725,9 @@ codes: 503 `unavailable` or `transport_incompatible`, 429 `rate_limited`, 403
 Google asked and the chat holds no grant that can answer; reason `approval`:
 an answer the host could not stand behind, such as a credential that changed
 while it was prepared or grants it could not read, or Google refusing after it: `createGoogleToolsHost`,
-`packages/ui-server/src/google/host.ts`), 404 `not_found` and 502
-`upstream_error`. A revoked or expired login gets the guard's 401.
+`packages/ui-server/src/google/host.ts`), 404 `not_found`, and 502
+`upstream_error` or `too_large` (#6012: Gmail's MCP server answered over the
+transport's response cap). A revoked or expired login gets the guard's 401.
 
 **Display data only.** A response is never added to the session's provider
 conversation, not journaled as turn input, and records no taint. A read the

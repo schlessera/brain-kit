@@ -34,6 +34,7 @@ import {
 } from "@schlessera/brain-common/internal/google-operations";
 import {
   createGmailReads,
+  GMAIL_SEARCH_TOO_LARGE,
   createGoogleMcpClient,
   gmailHiddenLabels,
   GMAIL_CONFIRMATION_NOT_SHOWN,
@@ -1445,7 +1446,12 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
           ),
           reads.labelsOf(transport, names),
         ]);
-        if (!page.ok) return { ok: false, operation, error: page.error };
+        if (!page.ok)
+          return {
+            ok: false,
+            operation,
+            error: page.error.code === "too_large" ? { ...GMAIL_SEARCH_TOO_LARGE } : page.error,
+          };
         if (page.omitted?.length) {
           const causes = page.omitted
             .map(({ code, reason }) => (reason ? `${code}/${reason}` : code))
@@ -1458,14 +1464,36 @@ export function createStandaloneGoogle(options: StandaloneGoogleOptions): Standa
             /* An owner diagnostic cannot change the search answer. */
           }
         }
-        return {
-          ok: true,
-          operation,
-          data: reads.searchResult(policy, search, page.value, labels, null),
-        };
+        // A page holds as many hits as fit one result (#6012); standalone keeps no cursor for the rest.
+        const data = reads.searchResult(policy, search, page.value, labels, (left) => {
+          if (left.length)
+            try {
+              stderr(
+                `Gmail search left out ${left.length} hit${left.length === 1 ? "" : "s"} that did not fit one result; narrow the query or lower --limit.`,
+              );
+            } catch {
+              /* An owner diagnostic cannot change the search answer. */
+            }
+          return null;
+        });
+        return "kind" in data
+          ? { ok: true, operation, data }
+          : { ok: false, operation, error: data };
       }
       if (parsed.call.tool !== "brain_google_gmail_read")
         return refusal(operation, "unlisted_operation", "This is not a Gmail read.");
+      // A thread comes in pages (#6012); standalone keeps no cursor, as it keeps none for search.
+      if (parsed.call.input.cursor !== undefined)
+        return {
+          ok: false,
+          operation,
+          error: {
+            code: "invalid_input",
+            reason: "cursor",
+            message:
+              "Standalone thread reads have no persistent cursor. Read the thread's other messages with read message, by the ids in messages_listed.",
+          },
+        };
       const result = await reads.read(transport, policy, parsed.call.input, FACTS, derived, names);
       return "kind" in result
         ? { ok: true, operation, data: result }

@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import {
   GMAIL_LIMITS,
+  GMAIL_READ_INPUT,
+  GMAIL_RESULT_CHARS,
   GMAIL_OPERATIONS,
   GMAIL_SYSTEM_LABELS,
   GMAIL_TOOL_NAMES,
@@ -95,6 +97,7 @@ describe("Google catalog", () => {
         "recording_unavailable",
         "transport_incompatible",
         "outcome_unknown",
+        "too_large",
       ]),
     );
   });
@@ -105,8 +108,26 @@ describe("Google catalog", () => {
       GMAIL_LIMITS.searchMax,
       GMAIL_LIMITS.labelNameChars,
       GMAIL_LIMITS.messageBodyChars,
-      GMAIL_LIMITS.threadBodyChars,
-    ]).toEqual([25, 25, 225, 32_768, 131_072]);
+      GMAIL_RESULT_CHARS,
+    ]).toEqual([25, 25, 225, 24_000, 40_000]);
+    // No thread body cap: a thread page is bounded by the result budget (#6012).
+    expect(Object.keys(GMAIL_LIMITS), "GMAIL_NO_THREAD_BODY_CAP").not.toContain("threadBodyChars");
+  });
+
+  test("a thread read takes a cursor and a message read a body offset, and no other target either", () => {
+    const parse = (input: Record<string, unknown>) => GMAIL_READ_INPUT.safeParse(input).success;
+    expect(
+      [
+        parse({ target: "thread", id: "19a0c3d2e4f50601", cursor: "gc_AAAAAAAAAAAAAAAAAAAAAAAA" }),
+        parse({ target: "message", id: "19a0c3d2e4f50601", body_offset: 24_000 }),
+        parse({ target: "message", id: "19a0c3d2e4f50601", cursor: "gc_AAAAAAAAAAAAAAAAAAAAAAAA" }),
+        parse({ target: "thread", id: "19a0c3d2e4f50601", body_offset: 0 }),
+        parse({ target: "draft", id: "r-1234567890123456789", body_offset: 0 }),
+        parse({ target: "message", id: "19a0c3d2e4f50601", body_offset: -1 }),
+        parse({ target: "message", id: "19a0c3d2e4f50601", body_offset: 1.5 }),
+      ],
+      "GMAIL_READ_PAGING_INPUTS",
+    ).toEqual([true, true, false, false, false, false, false]);
   });
 });
 
