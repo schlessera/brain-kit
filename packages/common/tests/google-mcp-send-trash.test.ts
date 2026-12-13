@@ -755,6 +755,21 @@ test("a trash under a policy limit below 25 stops reading threads at it and name
   expect(s.writes()).toHaveLength(0);
 });
 
+test("a trash covering exactly the policy's limit below 25 prepares (#6053)", async () => {
+  const s = setup();
+  // The hall's thread holds 3 messages, the policy allows 3.
+  for (let i = 0; i < 2; i++) {
+    const id = `19a0c3d2e4f5${(0x0a00 + i).toString(16)}`;
+    s.mailbox.messages.set(id, { id, threadId: HALL, labelIds: ["INBOX"] });
+  }
+  const prepared = await prepareGmailTrash({ ...s.ctx, itemsPerCall: 3 }, { thread_ids: [HALL] });
+  expect(
+    (prepared.payload as { message_ids: string[] }).message_ids,
+    "TRASH_POLICY_LIMIT_EQUAL_PREPARES",
+  ).toHaveLength(3);
+  expect(s.writes()).toHaveLength(0);
+});
+
 test("a trash refuses a draft's message, by id or in a thread, before any call, and a hidden draft still reads as missing", async () => {
   let s = setup();
   const draftMessage = s.mailbox.drafts.get(hallDraft(s))!.messageId!;
