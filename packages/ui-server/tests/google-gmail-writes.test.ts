@@ -28,6 +28,7 @@ import {
 } from "@schlessera/brain-common/internal/google-mcp";
 import {
   GMAIL_LIMITS,
+  gmailItemsPerCallError,
   type GoogleError,
   type GooglePolicy,
   type GoogleRoutingVerdict,
@@ -50,6 +51,7 @@ import { initializeGoogleWrites } from "../src/google/startup.js";
 import { createGoogleHostLease } from "../src/google/host-lease.js";
 import {
   createGoogleToolsHost,
+  refusal,
   type GoogleCallAudit,
   type GoogleToolsTurn,
 } from "../src/google/host.js";
@@ -3821,6 +3823,96 @@ test("host modify over a per-call limit names the messages it counted and the li
   expect(valid(over), "HOST_CATALOG_LIMIT_RESULT_VALID").toBe(true);
   expect([policy.writes().length, catalog.writes().length], "HOST_LIMIT_NOTHING_WRITTEN").toEqual([
     0, 0,
+  ]);
+});
+
+test("host modify and trash under a policy limit below 25 name the policy's limit first and stop reading at it (#6053)", async () => {
+  // The policy allows 10. The hall's thread holds 12 messages and the loom's 18: 30 together, past 25 too.
+  const limited = (mode: "ask" | "allow") => {
+    const f = fixture(mode, { limits: { items_per_call: 10 } });
+    for (const [thread, base, more] of [
+      [HALL, 0x1000, 11],
+      [LOOM, 0x2000, 17],
+    ] as const)
+      for (let i = 0; i < more; i++) {
+        const id = `19a0c3d2e4f5${(base + i).toString(16)}`;
+        f.mailbox.messages.set(id, { id, threadId: thread, labelIds: ["INBOX"] });
+      }
+    return f;
+  };
+  const reads = (f: ReturnType<typeof fixture>) =>
+    ["get_thread", "get_message"].map(
+      (name) => f.fake.requests.filter((request) => request.params.name === name).length,
+    );
+  const refusedWith = (tool: "brain_google_gmail_modify" | "brain_google_gmail_trash") => ({
+    ok: false as const,
+    tool,
+    error: {
+      code: "policy_denied" as const,
+      reason: "items_per_call",
+      message: `This ${tool === "brain_google_gmail_trash" ? "trash" : "modify"} covers at least 12 messages in its threads; the policy's google.limits.items_per_call allows at most 10 per call. Split it. Nothing was changed.`,
+      count: 12,
+      limit: 10,
+    },
+  });
+  const modify = limited("allow");
+  const archived = await modify.call({
+    tool: "brain_google_gmail_modify",
+    input: { thread_ids: [HALL, LOOM], remove_label_ids: ["INBOX"] },
+  });
+  expect(archived, "HOST_MODIFY_POLICY_LIMIT_FIRST").toEqual(
+    refusedWith("brain_google_gmail_modify"),
+  );
+  expect(valid(archived), "HOST_MODIFY_POLICY_LIMIT_RESULT_VALID").toBe(true);
+  expect(reads(modify), "HOST_MODIFY_POLICY_LIMIT_STOPS_READS").toEqual([1, 0]);
+  const trash = limited("ask");
+  const binned = await trash.call({
+    tool: "brain_google_gmail_trash",
+    input: { thread_ids: [HALL, LOOM] },
+  });
+  expect(binned, "HOST_TRASH_POLICY_LIMIT_FIRST").toEqual(refusedWith("brain_google_gmail_trash"));
+  expect(reads(trash), "HOST_TRASH_POLICY_LIMIT_STOPS_READS").toEqual([1, 0]);
+  expect(
+    [modify.writes().length, trash.writes().length, modify.cards.length, trash.cards.length],
+    "HOST_POLICY_LIMIT_NOTHING_WRITTEN",
+  ).toEqual([0, 0, 0, 0]);
+});
+
+test("a host refusal keeps a per-call limit's count and limit, and only as whole numbers (#6053)", () => {
+  const over = gmailItemsPerCallError("gmail.trash", 3, 2, {
+    threads: false,
+    floor: false,
+    policy: true,
+  });
+  const kept = refusal("brain_google_gmail_trash", over);
+  expect(kept, "REFUSAL_KEEPS_COUNT_AND_LIMIT").toEqual({
+    ok: false,
+    tool: "brain_google_gmail_trash",
+    error: {
+      code: "policy_denied",
+      reason: "items_per_call",
+      message: over.message,
+      count: 3,
+      limit: 2,
+    },
+  });
+  expect(valid(kept), "REFUSAL_KEEPS_COUNT_AND_LIMIT_VALID").toBe(true);
+  // A refusal without them adds neither, and a value the result schema would refuse is dropped.
+  const plain = {
+    code: "policy_denied" as const,
+    reason: "plain",
+    message: "Nothing was changed.",
+  };
+  const fields = (result: GoogleToolResult) => (result.ok ? null : Object.keys(result.error));
+  expect(fields(refusal("brain_google_gmail_modify", plain)), "REFUSAL_ADDS_NO_COUNT").toEqual([
+    "code",
+    "reason",
+    "message",
+  ]);
+  const malformed = refusal("brain_google_gmail_modify", { ...plain, count: 2.5, limit: -1 });
+  expect([fields(malformed), valid(malformed)], "REFUSAL_DROPS_MALFORMED_COUNT").toEqual([
+    ["code", "reason", "message"],
+    true,
   ]);
 });
 
