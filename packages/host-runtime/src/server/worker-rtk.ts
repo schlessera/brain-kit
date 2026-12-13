@@ -1,6 +1,16 @@
 /** Optional installed RTK evidence belongs to one kernel-observed live worker. */
 import { isWithin } from "@schlessera/brain-common/internal/safe-path";
-import { accessSync, constants, readFileSync, realpathSync, statSync } from "node:fs";
+import {
+  accessSync,
+  closeSync,
+  constants,
+  fstatSync,
+  openSync,
+  readFileSync,
+  readSync,
+  realpathSync,
+  statSync,
+} from "node:fs";
 import { parseProcStat, type ProcStat } from "./proc-identity.js";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { rewriteInstalledRtk } from "@schlessera/brain-ui-sdk/internal";
@@ -45,67 +55,95 @@ export function registerWorkerRtk(worker: LaunchedWorker, pid: number, input: Wo
 export function within(root: string, path: string): boolean {
   return isWithin(root, path, { trailingSeparator: "boundary" });
 }
+function readExactAt(fd: number, position: number, length: number): Buffer | null {
+  const out = Buffer.allocUnsafe(length);
+  let filled = 0;
+  while (filled < length) {
+    const n = readSync(fd, out, filled, length - filled, position + filled);
+    if (n <= 0) return null;
+    filled += n;
+  }
+  return out;
+}
+
 /** ELF64 native static executables, including dependency-free static PIE. */
 export function isStaticNativeElf(path: string): boolean {
-  const bytes = readFileSync(path);
-  if (
-    bytes.length < 64 ||
-    bytes.toString("hex", 0, 4) !== "7f454c46" ||
-    bytes[4] !== 2 ||
-    bytes[5] !== 1
-  )
-    return false;
-  const machine = process.arch === "x64" ? 62 : process.arch === "arm64" ? 183 : undefined;
-  const type = bytes.readUInt16LE(16);
-  if (!machine || bytes.readUInt16LE(18) !== machine || ![2, 3].includes(type)) return false;
-  const offset = Number(bytes.readBigUInt64LE(32)),
-    size = bytes.readUInt16LE(54),
-    count = bytes.readUInt16LE(56);
-  if (
-    !Number.isSafeInteger(offset) ||
-    size !== 56 ||
-    count === 0 ||
-    count > 256 ||
-    offset + size * count > bytes.length
-  )
-    return false;
-  let dynamic = false,
-    pie = false;
-  for (let i = 0; i < count; i++) {
-    const at = offset + size * i,
-      kind = bytes.readUInt32LE(at);
-    if (kind === 3) return false; // PT_INTERP: an opaque loader is not proven available.
-    if (kind !== 2) continue; // PT_DYNAMIC is allowed only for known static PIE.
-    if (dynamic || type !== 3) return false;
-    dynamic = true;
-    const begin = Number(bytes.readBigUInt64LE(at + 8)),
-      length = Number(bytes.readBigUInt64LE(at + 32));
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, "r");
+    const info = fstatSync(fd);
+    if (!info.isFile() || info.size < 64) return false;
+    const header = readExactAt(fd, 0, 64);
     if (
-      !Number.isSafeInteger(begin) ||
-      !Number.isSafeInteger(length) ||
-      !length ||
-      length % 16 ||
-      length > 65536 ||
-      begin + length > bytes.length
+      !header ||
+      header[0] !== 0x7f ||
+      header[1] !== 0x45 ||
+      header[2] !== 0x4c ||
+      header[3] !== 0x46 ||
+      header[4] !== 2 ||
+      header[5] !== 1
     )
       return false;
-    let terminated = false;
-    for (let entry = begin; entry < begin + length; entry += 16) {
-      const tag = bytes.readBigUInt64LE(entry),
-        value = bytes.readBigUInt64LE(entry + 8);
-      if (tag === 0n) {
-        terminated = true;
-        break;
-      }
-      // DT_NEEDED/RPATH/RUNPATH/AUDIT/DEPAUDIT/AUXILIARY/FILTER imply
-      // external loader inputs, even if the file omits PT_INTERP.
-      if ([1n, 15n, 29n, 0x6ffffefbn, 0x6ffffefcn, 0x7ffffffdn, 0x7fffffffn].includes(tag))
+    const machine = process.arch === "x64" ? 62 : process.arch === "arm64" ? 183 : undefined;
+    const type = header.readUInt16LE(16);
+    if (!machine || header.readUInt16LE(18) !== machine || ![2, 3].includes(type)) return false;
+    const offset = Number(header.readBigUInt64LE(32)),
+      size = header.readUInt16LE(54),
+      count = header.readUInt16LE(56);
+    if (
+      !Number.isSafeInteger(offset) ||
+      size !== 56 ||
+      count === 0 ||
+      count > 256 ||
+      offset + size * count > info.size
+    )
+      return false;
+    const phdrs = readExactAt(fd, offset, size * count);
+    if (!phdrs) return false;
+    let dynamic = false,
+      pie = false;
+    for (let i = 0; i < count; i++) {
+      const at = size * i,
+        kind = phdrs.readUInt32LE(at);
+      if (kind === 3) return false; // PT_INTERP: an opaque loader is not proven available.
+      if (kind !== 2) continue; // PT_DYNAMIC is allowed only for known static PIE.
+      if (dynamic || type !== 3) return false;
+      dynamic = true;
+      const begin = Number(phdrs.readBigUInt64LE(at + 8)),
+        length = Number(phdrs.readBigUInt64LE(at + 32));
+      if (
+        !Number.isSafeInteger(begin) ||
+        !Number.isSafeInteger(length) ||
+        !length ||
+        length % 16 ||
+        length > 65536 ||
+        begin + length > info.size
+      )
         return false;
-      if (tag === 0x6ffffffbn && value & 0x08000000n) pie = true; // DF_1_PIE
+      const dyn = readExactAt(fd, begin, length);
+      if (!dyn) return false;
+      let terminated = false;
+      for (let entry = 0; entry < length; entry += 16) {
+        const tag = dyn.readBigUInt64LE(entry),
+          value = dyn.readBigUInt64LE(entry + 8);
+        if (tag === 0n) {
+          terminated = true;
+          break;
+        }
+        // DT_NEEDED/RPATH/RUNPATH/AUDIT/DEPAUDIT/AUXILIARY/FILTER imply
+        // external loader inputs, even if the file omits PT_INTERP.
+        if ([1n, 15n, 29n, 0x6ffffefbn, 0x6ffffefcn, 0x7ffffffdn, 0x7fffffffn].includes(tag))
+          return false;
+        if (tag === 0x6ffffffbn && value & 0x08000000n) pie = true; // DF_1_PIE
+      }
+      if (!terminated) return false;
     }
-    if (!terminated) return false;
+    return type === 2 ? !dynamic : dynamic && pie;
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
   }
-  return type === 2 ? !dynamic : dynamic && pie;
 }
 /** No repository executable, script or opaque loader ever runs on the server. */
 export async function rewriteWorkerRtk(

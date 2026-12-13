@@ -6,7 +6,7 @@
  * native file versions and receipts through `PiWorkerRpcContext`.
  */
 import { randomUUID } from "node:crypto";
-import { safeResolve } from "@schlessera/brain/internal";
+import { safeResolveInRepo } from "./brain-access.js";
 import {
   admitToolDispatch,
   BRAIN_APPLICATION_TOOLS,
@@ -26,7 +26,11 @@ import type {
 } from "@schlessera/brain-host-runtime/internal";
 
 import type { SessionCaps } from "./backend-options.js";
-import { createPiBridgeTools, REQUEST_IMAGE_MASK_INPUT_SCHEMA } from "./bridge-tools.js";
+import {
+  createRequestImageMaskTool,
+  type createPiBridgeTools,
+  REQUEST_IMAGE_MASK_INPUT_SCHEMA,
+} from "./bridge-tools.js";
 import { decidePiToolPermission } from "./permission-gate.js";
 import { pendingPiAdmission, revalidatePiAdmission, forgetPiAdmission } from "./tool-admission.js";
 import { workspaceWriteRefusal } from "@schlessera/brain-host-runtime";
@@ -123,7 +127,7 @@ async function lock(
   // The worker locks the canonical contained target, including an internal
   // symlink or a missing leaf below an existing parent. Validate identically.
   const target =
-    fileTool && typeof input.path === "string" ? safeResolve(brainPath, input.path) : null;
+    fileTool && typeof input.path === "string" ? safeResolveInRepo(brainPath, input.path) : null;
   const key =
     msg.toolName === "bash"
       ? bashLockKey(input.command)
@@ -345,15 +349,7 @@ async function bridgeCall(
   bridge: BackendBridge,
   session: PiWorkerRpcContext,
 ): Promise<unknown> {
-  const {
-    grants,
-    bridgeTools,
-    executed,
-    live,
-    brainPath,
-    turn: turnContext,
-    capabilities,
-  } = session;
+  const { grants, bridgeTools, executed, live, brainPath, turn: turnContext } = session;
   const { applications, persist } = session.receipts;
   const grant = grants.get(msg.toolCallId);
   grants.delete(msg.toolCallId);
@@ -388,9 +384,7 @@ async function bridgeCall(
         },
       },
     };
-    const selected = createPiBridgeTools({ brainPath, turn: context, capabilities }).find(
-      (t) => t.name === msg.toolName,
-    )!;
+    const selected = createRequestImageMaskTool({ brainPath, turn: context });
     const work = selected.execute(
       msg.toolCallId,
       msg.input,

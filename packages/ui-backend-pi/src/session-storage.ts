@@ -123,20 +123,35 @@ export function appendPiSession(
   }
 }
 
-export function readPiSession(path: string): import("@earendil-works/pi-coding-agent").FileEntry[] {
+/**
+ * Reads a persisted Pi transcript and, when it is newline-terminated on disk,
+ * returns its exact byte size so a resumed turn can append directly without
+ * truncating and rewriting the file (#6081).
+ */
+export function readPiSessionWithBytes(path: string): {
+  entries: import("@earendil-works/pi-coding-agent").FileEntry[];
+  bytes: number | undefined;
+} {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
     const stat = fstatSync(fd);
     if (!stat.isFile() || stat.nlink !== 1)
       throw new BackendRequestError("Pi transcript must be an unaliased regular file");
-    return readFileSync(fd, "utf8")
+    const raw = readFileSync(fd, "utf8");
+    const entries = raw
       .trim()
       .split("\n")
       .filter(Boolean)
       .map((line) => JSON.parse(line));
+    const bytes = stat.size > 0 && raw.endsWith("\n") ? stat.size : undefined;
+    return { entries, bytes };
   } finally {
     closeSync(fd);
   }
+}
+
+export function readPiSession(path: string): import("@earendil-works/pi-coding-agent").FileEntry[] {
+  return readPiSessionWithBytes(path).entries;
 }
 
 /** Only the server-selected native credential file; never a worker path. */
