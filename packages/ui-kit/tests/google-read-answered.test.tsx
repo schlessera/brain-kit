@@ -22,6 +22,7 @@ import {
   searchGrantNearLimit,
   searchHits,
   threadGrant,
+  threadPageReads,
 } from "../fixtures/google-read-answered.js";
 import { accent } from "../src/tokens.js";
 import {
@@ -42,6 +43,7 @@ const endControls = (doc: Document) => [
   ...doc.querySelectorAll("[data-google-read-answered] [data-bk-button]"),
 ];
 const summary = (doc: Document) => doc.querySelector("[data-google-answered-summary]")?.textContent;
+const LIVE_GRANT = { kind: "grant", grant: "live" } as const;
 
 describe("the answered record's shape fits the kit's", () => {
   test("compile-time proof (tsc, not this runner): a host record maps onto an entry without a cast", () => {
@@ -137,6 +139,44 @@ describe("the answered line", () => {
     );
     expect(summary(readBack)).toBe(
       "Google asked to read a draft: allowed with the change · Read the draft Leaving for Sparta",
+    );
+  });
+
+  test("a thread page's own reads (#6038) are one line that names the thread read, with no control, whatever the consumer passes", () => {
+    const doc = draw(
+      <GoogleReadAnsweredLine
+        entries={threadPageReads}
+        answeredBy={{ kind: "thread" }}
+        onEndGrant={() => {}}
+      />,
+    );
+    expect(summary(doc), "THREAD_LINE_NAMES_THE_THREAD_READ").toBe(
+      "Google asked to read 3 emails: allowed with the thread read",
+    );
+    const line = doc.querySelector("[data-google-read-answered]")!;
+    expect(
+      [line.getAttribute("data-answered-by"), line.getAttribute("data-entries")],
+      "THREAD_LINE_KIND",
+    ).toEqual(["thread", "3"]);
+    expect(endControls(doc), "THREAD_NO_END_CONTROL").toHaveLength(0);
+    expect(doc.querySelector("[data-google-grant-ended]")).toBeNull();
+    // A host record of the kind maps onto the kit's without a cast (tsc), and draws its line.
+    const record = {
+      id: "answered-page-1",
+      approval: { ...threadPageReads[0]!.request, request: "read" },
+      choice: "ALLOW_ONCE",
+      answeredBy: { kind: "thread" },
+    } as unknown as GoogleReadAnswered;
+    const mapped = draw(
+      <GoogleReadAnsweredLine
+        entries={[{ id: record.id, request: record.approval, choice: record.choice }]}
+        answeredBy={
+          record.answeredBy.kind === "grant" ? LIVE_GRANT : { kind: record.answeredBy.kind }
+        }
+      />,
+    );
+    expect(summary(mapped), "THREAD_RECORD_DRAWS_ITS_LINE").toBe(
+      "Google asked to read an email: allowed with the thread read · Read the message The loom, again · Penelope · 12 Jul",
     );
   });
 

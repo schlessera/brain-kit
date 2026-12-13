@@ -959,9 +959,11 @@ export const GOOGLE_READ_ANSWERED_SCHEMA = z.strictObject({
   tool: GOOGLE_READ_APPROVAL_SCHEMA.shape.tool,
   choice: z.literal("ALLOW_ONCE"),
   // `write`: a write's re-preparation repeating a read it already had answered, or its draft's read-back (#5517).
+  // `thread` (additive, #6038): a thread page's message read of a message its call's own approved listing returned.
   answeredBy: z.discriminatedUnion("kind", [
     z.strictObject({ kind: z.literal("grant"), id: z.string().min(1).max(200) }),
     z.strictObject({ kind: z.literal("search") }),
+    z.strictObject({ kind: z.literal("thread") }),
     z.strictObject({ kind: z.literal("write") }),
   ]),
   approval: GOOGLE_READ_APPROVAL_SCHEMA,

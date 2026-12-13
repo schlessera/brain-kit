@@ -51,6 +51,21 @@ export const changeReads: GoogleReadAnsweredEntry[] = [
 export const draftReadBack: GoogleReadAnsweredEntry = { id: "answered-change-draft", choice: "ALLOW_ONCE", request: { ...draftRead, sessionGrant: false } };
 
 /**
+ * A thread page's own message reads (#6038): the loom thread listed, its listing allowed on the owner's card, then
+ * each of its three messages read, answered by that listing.
+ */
+const pageRead = (id: string, messageId: string, subject: string, from: string): GoogleReadAnsweredEntry => ({
+  id,
+  choice: "ALLOW_ONCE",
+  request: { ...messageRead, sessionGrant: false, arguments: { messageId, messageFormat: "full" }, message: `Read the message **${subject}** · ${from} · 12 Jul` },
+});
+export const threadPageReads: GoogleReadAnsweredEntry[] = [
+  pageRead("answered-page-1", "19a1c0de0f2b4a11", "The loom, again", "Penelope"),
+  pageRead("answered-page-2", "19a1c0de0f2b4a12", "Re: The loom, again", "Eurycleia"),
+  pageRead("answered-page-3", "19a1c0de0f2b4a13", "Re: The loom, again", "Telemachus"),
+];
+
+/**
  * A thread read the session grant chose Allow once for, whose answer never
  * left (#5576): the chat's routing turned away while the request carrying it
  * waited for its token, so Google never received it.

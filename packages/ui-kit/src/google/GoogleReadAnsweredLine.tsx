@@ -25,15 +25,16 @@ import { CAPS, Field, META } from "./shared.js";
  * Google asks before every mail read. While the owner's "Allow for this
  * session" grant holds, the host answers Google's requests for that
  * operation with Allow once, and once a search has run it answers that
- * search's own thread reads the same way. A change does too, for the reads it
+ * search's own thread reads the same way. A thread read's listing answers
+ * its page's reads of the emails it listed (#6038). A change does too, for the reads it
  * repeats after its card and for its draft's read-back (#5517). Google's elicitation guide still
  * wants every request shown, so each one the host answered is a line here.
  * Presentational only: no store, no fetch, no grouping.
  *
  * - **One line per request, or one for a run of them** from one call
  *   ("Google asked to read 3 threads: allowed for this session"). The line
- *   says what answered: the session grant, or the search or change the reads
- *   belong to.
+ *   says what answered: the session grant, or the search, thread read or
+ *   change the reads belong to.
  *   Pass a run only when the records name the same call; a consumer that
  *   cannot tell passes one entry per line.
  * - **Its details are Google's dialog as the payload carries it**, inert as
@@ -41,8 +42,9 @@ import { CAPS, Field, META } from "./shared.js";
  *   or an image stays text, every hidden character drawn as its marker,
  *   three lines then "Show all"), its question, the choices it offered and
  *   the one Brain sent.
- * - **A grant's line ends that grant**: one press, one call. A search's or a
- *   change's own reads have no grant to end, so their line has no control.
+ * - **A grant's line ends that grant**: one press, one call. A search's, a
+ *   thread read's or a change's own reads have no grant to end, so their line
+ *   has no control.
  * - **An answer that never left is withheld** (#5576): Brain chose Allow
  *   once, then the request that carried it was stopped before it reached
  *   Google. The line says "withheld" where it would say what answered, in red,
@@ -92,17 +94,24 @@ export interface GoogleReadAnsweredEntry {
  */
 export type GoogleReadGrantState = "live" | "ending" | "ended" | "unknown";
 
-/** What answered the requests: the session's grant for the operation, or the search or change they belong to. */
+/**
+ * What answered the requests: the session's grant for the operation, or the search, thread read (#6038) or change
+ * they belong to.
+ */
 export type GoogleReadAnsweredBy =
   | { kind: "grant"; grant: GoogleReadGrantState }
   | { kind: "search" }
+  | { kind: "thread" }
   | { kind: "write" };
 
 export interface GoogleReadAnsweredLineProps {
   /** The answered requests, oldest first: one, or a run that names one call, all for one tool. */
   entries: readonly GoogleReadAnsweredEntry[];
   answeredBy: GoogleReadAnsweredBy;
-  /** Ends the grant that answered. Offered only for a live grant; a search's or a change's reads have none. */
+  /**
+   * Ends the grant that answered. Offered only for a live grant; a search's, a thread read's or a change's reads have
+   * none.
+   */
   onEndGrant?: () => void;
 }
 
@@ -148,6 +157,7 @@ export const GRANT_WORDS: Record<GoogleReadOperation, string> = {
 const ANSWERED_BY = {
   grant: "allowed for this session",
   search: "allowed with the search",
+  thread: "allowed with the thread read",
   write: "allowed with the change",
 } as const;
 
@@ -158,12 +168,14 @@ function why(answeredBy: GoogleReadAnsweredBy, verb: "answered" | "chose", words
       return `Brain ${verb} Allow once for you: this chat holds a session grant for ${words}.`;
     case "search":
       return `Brain ${verb} Allow once for you: these reads belong to a search you allowed.`;
+    case "thread":
+      return `Brain ${verb} Allow once for you: these reads belong to a thread read you allowed.`;
     case "write":
       return `Brain ${verb} Allow once for you: these reads belong to a change you allowed.`;
   }
 }
 
-const ICON = { grant: "repeat", search: "search", write: "edit" } as const;
+const ICON = { grant: "repeat", search: "search", thread: "thread", write: "edit" } as const;
 
 /** What the details say when answers never left (#5576): one, all of several, or some of them. */
 function withheldNote(held: number, count: number): string {

@@ -2532,7 +2532,18 @@ and name the search they belong to (#6039). They are answered `ALLOW_ONCE`
 without a card, because the search already ran, and recorded as thread reads;
 where Google offers no Allow once, the card raised for one names a thread
 read, its Always choices included. A model's `gmail.thread.get` still needs
-its own card or grant. A Gmail write's own reads are answered the same way
+its own card or grant. Additively since #6038, a thread read's page reads
+(`get_message`, requests for `gmail.message.get` that name the thread read
+they belong to) are answered `ALLOW_ONCE` without a card, and recorded as
+the message reads they are, when the same call's own listing (`get_thread`,
+`MINIMAL`) returned that message: a listing returns only once the owner
+approved it, on its card, under a session grant or by Google's Always. A
+read of a message the listing did not return, a read in another call, a read
+after the call ended, and every read after a listing that was declined,
+refused or withheld still go to the owner; so does a page read the host
+cannot record (no session storage). A page read so answered never uses the
+session grant, which counts the listing it answered.
+A Gmail write's own reads are answered the same way
 (#5517): its first preparation's reads need the owner's card or a grant, and
 afterwards the host answers `ALLOW_ONCE` for the write, in its re-preparation
 after the card, and since #6043 in a first preparation that a transient hold
@@ -2596,7 +2607,8 @@ recipient may not receive (#5547, step 4) records a `google_call` line too,
 though no Google call was made: `tool` `google_retained_history`, `operation`
 and `view` null, outcome `refused`, the refusal's code and reason, and `cause`
 `retained_google_data`. Optional `approvals` entries carry only `tool`, `answeredBy` (`card`,
-`grant`, `search`, `write`, `undo` or `none`; `undo`, additively since #4217, is
+`grant`, `search`, `thread`, `write`, `undo` or `none`; `thread`, additively since #6038,
+is a thread read's page read its call's own listing answered; `undo`, additively since #4217, is
 a precondition read of the owner's undo's own target, or, since #5599, a draft
 update's undo's read-back of its own draft, approved by the Undo click
 and recorded as sent only once that answer was sent), `choice` (the value sent or null), a
@@ -2635,7 +2647,7 @@ recorded so in the call's audit and its item is still marked withheld, but
 not sent again: a chat the owner keeps replays it withheld, and the mark
 finds no row of a chat the purge emptied or deleted, so it recreates none.
 Since #5612, a turn's
-allowing answer (`card`, `grant`, `search` or `write`) is recorded as it is
+allowing answer (`card`, `grant`, `search`, `thread` or `write`) is recorded as it is
 sent: its request's last check, after the wait for its token, first checks
 again what the answer was decided under (the turn still current and its
 owner's, its policy and chat unchanged, a grant still unexpired, and the

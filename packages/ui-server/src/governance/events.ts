@@ -556,7 +556,8 @@ export const GOVERNANCE_EVENT_SCHEMAS = {
         .array(
           z.strictObject({
             tool: z.string().min(1).max(64),
-            answeredBy: z.enum(["card", "grant", "search", "write", "undo", "none"]),
+            // `thread` (additive, #6038): a thread page's message read its call's own listing answered.
+            answeredBy: z.enum(["card", "grant", "search", "thread", "write", "undo", "none"]),
             choice: z.string().max(128).nullable(),
             reason: z.string().max(64).nullable(),
             // The chosen answer never left (#5576): `choice` is null and `reason` says why.

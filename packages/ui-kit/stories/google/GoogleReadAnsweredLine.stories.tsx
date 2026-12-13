@@ -10,6 +10,7 @@ import {
   changeReadsPartlyWithheld,
   grantReadsPartlyWithheld,
   searchHits,
+  threadPageReads,
 } from "../../fixtures/google-read-answered.js";
 import {
   GoogleReadAnsweredLine,
@@ -25,7 +26,7 @@ import { containment, desktop, holdsTogether, narrow, widthOf } from "./_gmail.j
  * session-grant amendment of ruling 8): the read card's quieter sibling.
  * One line per request, or one for a run of them from one call; it says what
  * answered, opens to Google's dialog, inert, and ends the grant that answered.
- * A search's own reads have no grant to end.
+ * A search's or a thread read's own reads have no grant to end.
  */
 /** A live session grant answered: the line offers its end. */
 const LIVE = { kind: "grant", grant: "live" } as const;
@@ -152,6 +153,57 @@ export const SearchGrouped = meta.story({
   },
 });
 export const SearchGroupedNarrow = SearchGrouped.extend({ ...narrow });
+
+/**
+ * A thread page's own message reads (#6038), grouped: the thread read's listing was allowed, and it answered each read
+ * of an email it listed. One line that names the thread read, one entry per read, and no grant to end.
+ */
+export const ThreadPage = meta.story({
+  args: { entries: threadPageReads, answeredBy: { kind: "thread" } },
+  ...desktop,
+  play: async ({ canvas, canvasElement, parameters, userEvent }) => {
+    const width = widthOf(parameters);
+    await holdsTogether(canvasElement, width, { controls: 1 });
+    await expect(summary(canvasElement).textContent, "THREAD_LINE_NAMES_THE_THREAD_READ").toBe(
+      "Google asked to read 3 emails: allowed with the thread read",
+    );
+    await expect(
+      canvasElement.querySelector("[data-google-read-answered]")!.getAttribute("data-answered-by"),
+      "THREAD_LINE_KIND",
+    ).toBe("thread");
+    // Half a line of slack: two lines measure a hair under twice the line height.
+    await expect(summaryLines(canvasElement), "THREAD_LINE_ONE_ROW").toBeLessThan(1.5);
+    // At 320px "Google asked to …" gives way, and what answered still shows whole.
+    await outcomeShown(canvasElement, width, "THREAD");
+    await expect(
+      endControl(canvasElement),
+      "THREAD_NO_END_CONTROL: a thread read's own reads have no grant to end",
+    ).toBeNull();
+    await userEvent.click(canvas.getByRole("button", { name: /^Google asked to read 3 emails/ }));
+    const entries = [
+      ...canvasElement.querySelectorAll<HTMLElement>("[data-google-answered-entry]"),
+    ];
+    await expect(
+      entries.map((li) => li.dataset.googleAnsweredEntry),
+      "THREAD_ONE_ENTRY_EACH",
+    ).toEqual(["answered-page-1", "answered-page-2", "answered-page-3"]);
+    await expect(
+      entries.map(
+        (li) => li.querySelector("[data-google-message] [data-untrusted-text]")!.textContent,
+      ),
+    ).toEqual([
+      "Read the message The loom, again · Penelope · 12 Jul",
+      "Read the message Re: The loom, again · Eurycleia · 12 Jul",
+      "Read the message Re: The loom, again · Telemachus · 12 Jul",
+    ]);
+    await expect(
+      canvasElement.querySelector("[data-google-answered-why]")!.textContent,
+      "THREAD_WHY",
+    ).toBe("Brain answered Allow once for you: these reads belong to a thread read you allowed.");
+    await holdsTogether(canvasElement, width, { controls: 1 });
+  },
+});
+export const ThreadPageNarrow = ThreadPage.extend({ ...narrow });
 
 /** A change's own reads (#5517), the ones its re-preparation repeated after its card: one line that names the change, and no grant to end. */
 export const ChangeReads = meta.story({

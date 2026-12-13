@@ -40,10 +40,14 @@ export type GoogleReadApprovalTurn = Pick<
   | "toolName"
 >;
 
-/** `undo`: the owner's Undo click approved a precondition read of that undo's own target, or a draft update's undo's read-back of its own draft (#4217, #5599, `answerUndoRead` in `./undo.ts`). */
+/**
+ * `undo`: the owner's Undo click approved a precondition read of that undo's own target, or a draft update's undo's
+ * read-back of its own draft (#4217, #5599, `answerUndoRead` in `./undo.ts`). `thread`: a thread page's message read
+ * of a message its call's own listing returned (#6038, {@link GoogleThreadReads}).
+ */
 export interface GoogleReadApprovalAudit {
   tool: string;
-  answeredBy: "card" | "grant" | "search" | "write" | "undo" | "none";
+  answeredBy: "card" | "grant" | "search" | "thread" | "write" | "undo" | "none";
   choice: string | null;
   reason: string | null;
   /**
@@ -407,6 +411,66 @@ function answeredByWrite(
     write.written.get(draftId) === credential
   );
 }
+
+/**
+ * One thread read call's own listing (#6038): the host keeps it with the call and closes it once the call settles.
+ * A thread read lists its thread (`get_thread`, `MINIMAL`), then reads its page's messages one at a time
+ * (`get_message`), and Google asks approval for each of those reads. The listing's answer, the owner's card, a session
+ * grant or Google's own Always, answers the page's reads of the messages it returned, in the same call
+ * ({@link answeredByThread}). Only a listing that returned is kept: Google returns one only once it is approved, so a
+ * declined, refused or withheld listing lists nothing, and every read after it still asks.
+ */
+export interface GoogleThreadReads {
+  /** The ids of the messages the call's listing returned. */
+  readonly listed: Set<string>;
+  /** False once the call settled: nothing is added, and nothing is answered. */
+  open: boolean;
+}
+export const googleThreadReads = (): GoogleThreadReads => ({ listed: new Set(), open: true });
+
+/**
+ * A read of the call returned (#6038): a thread listing's messages join the call's listed ids. A listing is a
+ * `gmail.thread.get` the call asks for itself; one another call owns (a search's hit read, `owner` `gmail.search`) is
+ * not, and an answer that did not return carries no ids.
+ */
+export function noteThreadListing(
+  reads: GoogleThreadReads | undefined,
+  operation: string,
+  owner: string | undefined,
+  answer: { ok: true; value: unknown } | { ok: false },
+): void {
+  if (!reads?.open || !answer.ok || operation !== "gmail.thread.get" || owner !== undefined) return;
+  const messages = (answer.value as { messages?: unknown }).messages;
+  if (!Array.isArray(messages)) return;
+  for (const message of messages) {
+    const id = (message as { id?: unknown } | null)?.id;
+    if (typeof id === "string") reads.listed.add(id);
+  }
+}
+
+/** The call settled (#6038): its listing answers no read after it. */
+export function settleThreadReads(reads: GoogleThreadReads | undefined): void {
+  if (!reads) return;
+  reads.open = false;
+  reads.listed.clear();
+}
+
+/**
+ * The thread rule (#6038), as the search rule matches a search's hit read: a thread page's message read (`get_message`
+ * as `gmail.message.get`, owned by `gmail.thread.get`) of a message its call's own listing returned. The owner names
+ * the call from the host's own read, never from model input.
+ */
+function answeredByThread(thread: GoogleThreadReads | undefined, request: McpApproval): boolean {
+  const messageId = request.arguments.messageId;
+  return (
+    !!thread?.open &&
+    request.owner === "gmail.thread.get" &&
+    request.operation === "gmail.message.get" &&
+    request.tool === "get_message" &&
+    typeof messageId === "string" &&
+    thread.listed.has(messageId)
+  );
+}
 export interface GoogleReadApprovalStorage {
   store: GoogleReadGrants;
   brainId: string;
@@ -600,7 +664,8 @@ export function createGoogleReadApprovals(options: {
 
   /**
    * `write`: the call's own reads when the call is a write (#5517). `continuation`: the read's requests (#5576), told of
-   * each allowing answer, so one whose request never leaves is recorded withheld.
+   * each allowing answer, so one whose request never leaves is recorded withheld. `thread`: the call's own thread
+   * listing when the call is a thread read (#6038).
    */
   async function approve(
     request: McpApproval,
@@ -609,6 +674,7 @@ export function createGoogleReadApprovals(options: {
     signal: AbortSignal,
     write?: GoogleWriteReads,
     continuation?: GoogleReadContinuation,
+    thread?: GoogleThreadReads,
   ): Promise<string | null> {
     const entry: GoogleReadApprovalAudit = {
       tool: request.tool,
@@ -618,9 +684,9 @@ export function createGoogleReadApprovals(options: {
     };
     audit.push(entry);
     // The call the request belongs to (#6012 review F1): a thread page's message read is its thread read's, a
-    // search's hit read its search's (#6039). What answers that call (its session grant, its search) answers
-    // the request, and the card names the call it raises for; the card's words, its item and the answered record
-    // name `request.operation`, what Google applies the answer to.
+    // search's hit read its search's (#6039). What answers that call (its session grant, its search, its own
+    // listing, #6038) answers the request, and the card names the call it raises for; the card's words, its item and
+    // the answered record name `request.operation`, what Google applies the answer to.
     const belongsTo = request.owner ?? request.operation;
     /**
      * The write engine's reading of why its turn may not act now (#6027, #6043), wherever the approval declines or
@@ -704,7 +770,8 @@ export function createGoogleReadApprovals(options: {
       };
       let grantExpiresAt: number | undefined,
         grantGeneration: number | undefined,
-        byWrite = false;
+        byWrite = false,
+        byThread = false;
       // Re-checked after every wait: the turn's authority, policy and chat, a grant's own policy and lifetime, and a write's phase.
       // A reserved grant also holds only while no host has seen the brain's policy change since (#5604 item 47), read
       // synchronously, so at the final admission nothing is awaited between that read and the request; a count that
@@ -717,6 +784,7 @@ export function createGoogleReadApprovals(options: {
           (grantGeneration === undefined ||
             (!!storage && !!c && storage.store.policyGeneration(c.brainId) === grantGeneration)) &&
           (!byWrite || answeredByWrite(write, request, credential)) &&
+          (!byThread || answeredByThread(thread, request)) &&
           live(turn) &&
           (turn.policyHash?.() ?? null) === baseline.policyHash &&
           hostHash() === baseline.hostHash &&
@@ -804,6 +872,13 @@ export function createGoogleReadApprovals(options: {
           request.tool === "get_thread"
         )
           answeredBy = { kind: "search" };
+        // The thread rule (#6038): a thread page's message read of a message its call's own listing returned is
+        // answered by that listing, which the owner approved. Its answered record names the message read. Only where
+        // the answer can be recorded: otherwise the read goes to the owner's card, as before.
+        else if (storage && c && answeredByThread(thread, request)) {
+          answeredBy = { kind: "thread" };
+          byThread = true;
+        }
         // Only where the answer can be recorded: otherwise the read goes to the owner's card, as before #5517.
         else if (storage && c && answeredByWrite(write, request, credential)) {
           answeredBy = { kind: "write" };

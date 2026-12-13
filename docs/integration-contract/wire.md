@@ -5001,7 +5001,7 @@ invalid and is not marked.
 `google_read_answered` is a server frame with `sessionId`, `turnId` and
 `answer: GoogleReadAnswered`. The answer has `id`, `sessionId`, `turnId`, `at`
 (epoch milliseconds), `operation`, `tool`, `choice: "ALLOW_ONCE"`,
-`answeredBy: { kind: "grant", id } | { kind: "search" } | { kind: "write" }`,
+`answeredBy: { kind: "grant", id } | { kind: "search" } | { kind: "thread" } | { kind: "write" }`,
 `approval` (the bounded read payload) and, additive (#5343), an optional
 `sourceToolUseId`: the id of the tool call whose read Google asked about, as
 the read card's `sourceToolUseId` above names it. The host sets it from the
@@ -5021,7 +5021,13 @@ call runs again, a read that repeats one its first preparation had answered Allo
 (the same operation, tool and arguments, under the same credential), and,
 after its dispatch, the read-back of the draft its own request created or
 updated, under the credential the draft was written with. A client whose schema lacks `write` drops that record and draws no
-line for it. Each automatic answer commits one session-owned
+line for it. `thread` (additive, #6038) answers a thread read's page read
+(`operation` `gmail.message.get`, `tool` `get_message`) of a message the same
+call's own listing returned, a listing the owner approved on its card, under
+a session grant or by Google's Always
+([the rule](mcp.md#host-gmail-tools-additive-0460-4207)); the answered line
+says the read was allowed with the thread read, and a client whose schema
+lacks `thread` drops that record. Each automatic answer commits one session-owned
 record before dispatch and emits it once live. A reload replays the same ids;
 clients deduplicate by `answer.id`. These are selected answers, not Google
 acceptance receipts. Additively since #5576, an answer whose request never
