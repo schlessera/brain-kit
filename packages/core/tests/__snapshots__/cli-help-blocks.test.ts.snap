@@ -872,7 +872,10 @@ Exits 2 when a file could not be removed (it is listed in failed); the report is
   --tag <tag>             Filter by tag
   --relevance <level>     Filter by relevance (primary|secondary|historical)
   --status <status>       Filter by status (active|archived|draft)
-  --mode <mode>           Search mode: fts|vector|hybrid (default: hybrid)
+  --mode <mode>           Search mode: fts|vector|hybrid (default: hybrid), or
+                          grep (matching lines) or semantic-grep (nearest
+                          passages), over canonical brain data only
+  --regex                 grep: the query is a JavaScript regular expression
   --rerank <mode>         none|heuristic|jev (default: heuristic; configured
                           provider when reranker.enabled is true and available).
                           jev requires opt-in and orders by relevance judgment;
@@ -892,7 +895,8 @@ Exits 2 when a file could not be removed (it is listed in failed); the report is
                           newest first, deadline is earliest first, undated last
   --upcoming              Same as --deadline-from <today> --sort deadline
 
---json envelope: { "results": SearchResult[], "warnings": string[] }
+--json envelope: { "results": SearchResult[], "warnings": string[] }; grep adds
+"matches" and semantic-grep "passages", with "results" empty
 "
 ,
   },

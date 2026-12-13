@@ -145,13 +145,20 @@ export "./internal" (./src/internal.ts)
   GOVERNANCE_POLICY_PATH
   type GovernancePolicyCheck
   type GovernancePolicyInput
+  type GrepMatch
   type HygieneCandidate
   type HygieneFinding
   type HygieneLogEntry
   type IngestInput
   type IngestOutcome
+  LINE_SEARCH_MODES
+  LineSearchInputError
+  type LineSearchMode
+  type LineSearchOptions
+  type LineSearchResponse
   MAX_SCOPE_ENTRIES
   MAX_SCOPE_ENTRY_LENGTH
+  type Passage
   READ_MANY_DESCRIPTION
   READ_MANY_MAX_PATH_CHARS
   READ_MANY_MAX_REQUESTS
@@ -188,6 +195,7 @@ export "./internal" (./src/internal.ts)
   ingest
   initContext
   isIsoDate
+  lineSearch
   loadVecSupport
   openDatabase
   parseGovernancePolicy

@@ -22,6 +22,13 @@ import {
   type DocumentPageInput,
 } from "../document-page.js";
 import { DEFAULT_LIST_LIMIT, listLimitSchema, MAX_LIST_LIMIT } from "../read-schemas.js";
+import {
+  isLineSearchMode,
+  lineSearch,
+  type GrepMatch,
+  type LineSearchMode,
+  type Passage,
+} from "../line-search.js";
 import { rerankSetup } from "../registry.js";
 import { safeResolve } from "../safe-path.js";
 import { filterSearch, hybridSearch } from "../search-engine.js";
@@ -39,7 +46,9 @@ export interface ReadDeps {
 
 interface SearchInput {
   query: string;
-  mode: NonNullable<SearchOptions["mode"]>;
+  mode: NonNullable<SearchOptions["mode"]> | LineSearchMode;
+  /** `grep` only: the query is a regular expression. */
+  regex?: boolean;
   /** A reranker name; omitted selects the configured one, as `rerankSetup` decides. */
   rerank?: string;
   type?: string;
@@ -74,15 +83,57 @@ export type SearchedDocument = Pick<
   | "supersededBy"
 > & { deadline: string | null };
 
-/** Hybrid search. `warnings` holds the reranker selection's warning first, then the search's own. */
+/**
+ * Hybrid search. `warnings` holds the reranker selection's warning first, then the search's own.
+ * The line modes (`grep`, `semantic-grep`, #6026) return no documents: their
+ * lines or passages come as `matches` or `passages`, and the ranking inputs
+ * (`rerank`, `sort`) do not apply to them.
+ */
 export async function searchDocuments(
   deps: ReadDeps,
   input: SearchInput,
-): Promise<{ results: SearchedDocument[]; warnings: string[] }> {
+): Promise<{
+  results: SearchedDocument[];
+  warnings: string[];
+  matches?: GrepMatch[];
+  passages?: Passage[];
+}> {
+  if (isLineSearchMode(input.mode)) {
+    const found = await lineSearch(
+      deps.db,
+      {
+        query: input.query,
+        mode: input.mode,
+        regex: input.regex,
+        type: input.type,
+        tag: input.tag,
+        relevance: input.relevance,
+        includeArchived: input.includeArchived,
+        assetsOnly: input.assetsOnly,
+        limit: input.limit,
+        updatedSince: input.updatedSince,
+        updatedBefore: input.updatedBefore,
+        deadlineFrom:
+          input.deadlineFrom ??
+          (input.upcoming ? new Date().toISOString().slice(0, 10) : undefined),
+        deadlineTo: input.deadlineTo,
+      },
+      {
+        root: deps.brain.root,
+        embeddings: deps.embeddings,
+        ...(deps.withheldEmbeddings ? { withheldEmbeddings: deps.withheldEmbeddings } : {}),
+      },
+    );
+    return found.mode === "grep"
+      ? { results: [], matches: found.matches, warnings: found.warnings }
+      : { results: [], passages: found.passages, warnings: found.warnings };
+  }
+  if (input.regex) throw new Error("regex applies to mode grep only");
+  const mode = input.mode;
   const setup = rerankSetup(deps.brain.config?.reranker, input.rerank);
   const opts: SearchOptions = {
     query: input.query,
-    mode: input.mode,
+    mode,
     rerank: setup.rerank,
     type: input.type,
     tag: input.tag,

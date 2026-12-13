@@ -70,6 +70,63 @@ describe("brain_search wrapper (keyless FTS)", () => {
   });
 });
 
+// #6026: grep and semantic grep through pi's brain_search, over canonical data only.
+describe("brain_search line modes", () => {
+  let lined: TempBrain;
+
+  beforeAll(async () => {
+    // The same words outside canonical data, present before the index runs.
+    const outside =
+      "---\ntitle: Suitors\ntype: note\n---\n\nSuitorsmarker feeds the sourdough starter.\n";
+    lined = await makeIndexedBrain({
+      "notes/cooking.md":
+        "---\ntitle: Sourdough starter\ntype: note\ntags: [cooking]\n---\n\n# Sourdough starter\n\nFeed the sourdough starter daily with flour and water.\n",
+      "workspaces/ithaca/suitors.md": outside,
+      ".brain/scratch/suitors.md": outside,
+    });
+  });
+
+  afterAll(() => lined.cleanup());
+
+  function linedTools(): Record<string, ToolDefinition> {
+    const list = createBrainTools({
+      brain: createBrainAccess(lined.root),
+      turn: createTurnContext(),
+      lock: toolLockFromKeyed(createKeyedLock()),
+    });
+    return Object.fromEntries(list.map((t) => [t.name, t]));
+  }
+
+  const search = async (params: Record<string, unknown>) =>
+    resultText(await linedTools().brain_search.execute("g", params, undefined, undefined, CTX));
+
+  test("grep returns path:line rows from indexed documents, never a workspace or scratch file", async () => {
+    const lines = readFileSync(join(lined.root, "notes/cooking.md"), "utf-8").split("\n");
+    const at = lines.findIndex((line) => line.includes("sourdough starter daily"));
+    expect(await search({ query: "sourdough starter", mode: "grep" })).toContain(
+      `notes/cooking.md:${at + 1}:${lines[at]}`,
+    );
+    expect(await search({ query: "Suitorsmarker", mode: "grep" })).toBe("No matches found.");
+  });
+
+  test("regex applies to grep only, and an invalid one is refused", async () => {
+    expect(
+      await search({ query: "sourdough (starter|loaf)", mode: "grep", regex: true }),
+    ).toContain("notes/cooking.md:");
+    for (const params of [
+      { query: "(", mode: "grep", regex: true },
+      { query: "sourdough", regex: true },
+    ])
+      await expect(search(params)).rejects.toThrow(/regular expression|grep only/);
+  });
+
+  test("semantic-grep without embeddings degrades with vector's warning", async () => {
+    const text = await search({ query: "sourdough", mode: "semantic-grep" });
+    expect(text).toContain("> vector search unavailable:");
+    expect(text).toContain("No passages found.");
+  });
+});
+
 describe("brain_context wrapper", () => {
   test("assembles a retrieval context block for a query", async () => {
     const res = await tools().brain_context.execute(

@@ -105,7 +105,9 @@ export function serverInstructions(profileName?: string): string {
     `This brain is the source of truth for facts about ${owner}: identity, current focus, ` +
     `projects, notes and their history. Check it before answering from memory, and prefer ` +
     `these tools to grepping its files. Use brain_search to find documents on a topic and ` +
-    `brain_context for a briefing on one within a token budget. Use brain_read to read one ` +
+    `brain_context for a briefing on one within a token budget. For an exact or regex match, ` +
+    `use brain_search with mode grep: it searches canonical brain data only, while native grep ` +
+    `over the brain also reaches workspaces, whose content needs review. Use brain_read to read one ` +
     `document and brain_graph to follow its wiki-links. Record new information with brain_add ` +
     `and change a document with brain_update. Never edit brain.db: it is a disposable index ` +
     `rebuilt from the markdown files. The brain_apify_* tools reach Apify's paid remote ` +
@@ -180,10 +182,11 @@ function registerReadTools(server: McpServer, t: CoreTools): void {
   const definitions = brainReadDefinitions(t.typeList);
   server.registerTool("brain_search", definitions.brain_search, async (params) => {
     try {
-      if (params.mode !== "fts") await t.ensureVec();
-      const { results, warnings } = await searchDocuments(t, {
+      if (params.mode !== "fts" && params.mode !== "grep") await t.ensureVec();
+      const { results, warnings, ...lines } = await searchDocuments(t, {
         query: params.query,
         mode: params.mode,
+        regex: params.regex,
         rerank: params.rerank,
         type: params.type,
         tag: params.tag,
@@ -202,6 +205,8 @@ function registerReadTools(server: McpServer, t: CoreTools): void {
       const stale = t.stale();
       return structuredResult({
         results,
+        // `matches` or `passages`, from the line modes only (#6026).
+        ...lines,
         warnings: [
           ...(t.configWarning ? [t.configWarning] : []),
           ...warnings,

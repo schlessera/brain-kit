@@ -13,6 +13,9 @@ import {
   coverageNote,
   emptyContextCoverage,
   isIsoDate,
+  LINE_SEARCH_MODES,
+  LineSearchInputError,
+  type LineSearchMode,
   MAX_SCOPE_ENTRIES,
   MAX_SCOPE_ENTRY_LENGTH,
   READ_MANY_DESCRIPTION,
@@ -50,6 +53,8 @@ interface BrainSearchParams {
   sort?: SearchOptions["sort"];
   upcoming?: boolean;
   overview?: boolean;
+  mode?: "hybrid" | LineSearchMode;
+  regex?: boolean;
 }
 
 /** The longest summary one overview search result shows, in code points. */
@@ -174,7 +179,12 @@ export function brainSearchTool(kit: BrainToolKit): ToolDefinition {
       "dates into the date filters yourself (YYYY-MM-DD, inclusive) and pick a sort; " +
       "upcoming is a shortcut for deadline_from today, sort deadline. " +
       "Pass overview to also see each result's status, updated date (from frontmatter, not file or project activity), " +
-      "deadline and summary, so you can choose what to read.",
+      "deadline and summary, so you can choose what to read. " +
+      "Mode grep returns matching lines (path:line with two lines of context each side) for a literal query, " +
+      "or a JavaScript regular expression with regex; mode semantic-grep returns the passages nearest the query in meaning, " +
+      "with their line ranges. Both search canonical brain data only, never workspaces/ or the scratch area: prefer them " +
+      "to grep over the brain, which also reaches workspaces, whose content then needs review. " +
+      "In them limit counts lines or passages, and sort and overview do not apply.",
     parameters: Type.Object({
       query: Type.String({ description: "Natural-language or keyword query." }),
       type: Type.Optional(Type.String({ description: "Filter by document type." })),
@@ -216,6 +226,20 @@ export function brainSearchTool(kit: BrainToolKit): ToolDefinition {
           description: "Also show status, updated, deadline and summary for every result.",
         }),
       ),
+      mode: Type.Optional(
+        Type.Union(
+          ["hybrid", ...LINE_SEARCH_MODES].map((m) => Type.Literal(m)),
+          {
+            description:
+              "hybrid (default) ranks documents; grep returns matching lines and semantic-grep the nearest passages, from canonical brain data only.",
+          },
+        ),
+      ),
+      regex: Type.Optional(
+        Type.Boolean({
+          description: "grep mode: the query is a JavaScript regular expression, not a literal.",
+        }),
+      ),
     }),
     async execute(_id: string, params: BrainSearchParams) {
       // Core also refuses a bad date or sort; checking the dates here names the
@@ -231,6 +255,9 @@ export function brainSearchTool(kit: BrainToolKit): ToolDefinition {
           throw new Error(`${key} must be a date written YYYY-MM-DD, got ${JSON.stringify(value)}`);
         }
       }
+      if (params.mode === "grep" || params.mode === "semantic-grep")
+        return lineSearchResult(kit, params, params.mode);
+      if (params.regex) throw new Error("regex applies to mode grep only");
       const { results, warnings } = await brain.search({
         query: params.query,
         type: params.type,
@@ -271,6 +298,53 @@ export function brainSearchTool(kit: BrainToolKit): ToolDefinition {
       return textResult(clip(lines.join("\n")), { count: results.length });
     },
   } satisfies ToolDefinition;
+}
+
+/** `brain_search` in a line mode (#6026): lines or passages as text, within the output budget. */
+async function lineSearchResult(
+  kit: BrainToolKit,
+  params: BrainSearchParams,
+  mode: LineSearchMode,
+) {
+  let response;
+  try {
+    response = await kit.brain.lineSearch({
+      query: params.query,
+      mode,
+      regex: params.regex === true,
+      type: params.type,
+      tag: params.tag,
+      limit: params.limit ?? 10,
+      updatedSince: params.updated_since,
+      updatedBefore: params.updated_before,
+      deadlineFrom:
+        params.deadline_from ??
+        (params.upcoming ? new Date().toISOString().slice(0, 10) : undefined),
+      deadlineTo: params.deadline_to,
+    });
+  } catch (e) {
+    if (e instanceof LineSearchInputError) throw new Error(e.message);
+    throw e;
+  }
+  const lines = response.warnings.map((w) => `> ${w}`);
+  if (response.mode === "grep") {
+    if (response.matches.length === 0) lines.push("No matches found.");
+    response.matches.forEach((m, i) => {
+      if (i > 0) lines.push("--");
+      m.before.forEach((text, j) =>
+        lines.push(`${m.path}-${m.line - m.before.length + j}-${text}`),
+      );
+      lines.push(`${m.path}:${m.line}:${m.text}`);
+      m.after.forEach((text, j) => lines.push(`${m.path}-${m.line + 1 + j}-${text}`));
+    });
+    return textResult(clip(lines.join("\n")), { count: response.matches.length });
+  }
+  if (response.passages.length === 0) lines.push("No passages found.");
+  for (const p of response.passages) {
+    const range = p.start_line === null ? "" : `:${p.start_line}-${p.end_line}`;
+    lines.push(`- ${p.path}${range} [${p.heading}]`, p.content, "");
+  }
+  return textResult(clip(lines.join("\n").trimEnd()), { count: response.passages.length });
 }
 
 /** One of `brain_context`'s path scope lists, bounded as core bounds it. */

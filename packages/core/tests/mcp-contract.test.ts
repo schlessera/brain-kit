@@ -344,6 +344,59 @@ describe("brain_search", () => {
   });
 });
 
+// #6026: the line modes answer with lines or passages beside an empty results list.
+describe("brain_search line modes", () => {
+  test("grep returns { results: [], matches, warnings } with line-level matches", async () => {
+    const res = await client.callTool({
+      name: "brain_search",
+      arguments: { query: "Calypso's (adze|tools)", mode: "grep", regex: true },
+    });
+    expect(res.isError).toBeFalsy();
+    const sc = res.structuredContent as Record<string, unknown>;
+    expect(Object.keys(sc).sort()).toEqual(["matches", "results", "warnings"]);
+    expect(sc.results).toEqual([]);
+    const lines = readFileSync(join(root, "projects/active/raft/plan.md"), "utf-8").split("\n");
+    const at = lines.findIndex((line) => line.includes("Calypso's adze"));
+    expect(sc.matches).toContainEqual({
+      path: "projects/active/raft/plan.md",
+      line: at + 1,
+      text: lines[at],
+      before: lines.slice(at - 2, at),
+      after: lines.slice(at + 1, at + 3),
+    });
+    expect(JSON.parse((res.content as Array<{ text: string }>)[0]!.text)).toEqual(sc);
+  });
+
+  test("semantic-grep without embeddings returns no passages and vector's warning", async () => {
+    const call = (mode: string) =>
+      client.callTool({ name: "brain_search", arguments: { query: "raft timber", mode } });
+    const passages = (await call("semantic-grep")).structuredContent as Record<string, unknown>;
+    const vector = (await call("vector")).structuredContent as Record<string, unknown>;
+    expect(passages).toEqual({ results: [], passages: [], warnings: vector.warnings });
+  });
+
+  test("an invalid regex, regex outside grep and assets_only are tool errors", async () => {
+    for (const args of [
+      { query: "(", mode: "grep", regex: true },
+      { query: "raft", mode: "fts", regex: true },
+      { query: "raft", mode: "grep", assets_only: true },
+    ]) {
+      const res = await client.callTool({ name: "brain_search", arguments: args });
+      expect({ args, isError: res.isError }).toEqual({ args, isError: true });
+    }
+  });
+
+  test("the description and instructions say grep searches canonical data only, and native grep reaches workspaces", async () => {
+    const { tools } = await client.listTools();
+    const description = tools.find((t) => t.name === "brain_search")!.description!;
+    expect(description).toContain("canonical brain data only");
+    expect(description).toContain("native grep also reaches workspaces");
+    const instructions = client.getInstructions()!;
+    expect(instructions).toContain("brain_search with mode grep");
+    expect(instructions).toContain("native grep over the brain also reaches workspaces");
+  });
+});
+
 // The MCP spec asks a tool with structured content to repeat it as JSON text.
 // That copy is compact: two-space indents cost tokens on every call.
 describe("text copy of structured results", () => {

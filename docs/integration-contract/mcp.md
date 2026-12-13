@@ -70,7 +70,7 @@ Tool names and input schemas are stable:
 
 | Tool | Annotations | structuredContent |
 |------|-------------|-------------------|
-| `brain_search` | readOnly | `{ results, warnings }` — each result is `{ path, title, type, relevance, status, summary, updated, deadline, tags, score, snippet, supersededBy? }`; every field after `type` may be `null`. `status`, `summary`, `updated` and `deadline` are additive in 0.38.0. `supersededBy`, the path of the document that `supersedes` this one, is present only when one does (additive in 0.38.0) |
+| `brain_search` | readOnly | `{ results, warnings }` — each result is `{ path, title, type, relevance, status, summary, updated, deadline, tags, score, snippet, supersededBy? }`; every field after `type` may be `null`. `status`, `summary`, `updated` and `deadline` are additive in 0.38.0. `supersededBy`, the path of the document that `supersedes` this one, is present only when one does (additive in 0.38.0). Mode `grep` adds `matches` and mode `semantic-grep` adds `passages`, with `results` empty (additive in 0.46.0; see [Grep and semantic grep](#grep-and-semantic-grep-additive-0460-6026)) |
 | `brain_context` | readOnly | `{ context, warnings }`, plus `coverage` when the call has a path scope (additive in 0.45.0; see [Scoped context](#scoped-context-additive-0450-3644)) |
 | `brain_read` | readOnly | none — the first `content` block is the file text, verbatim; with `section`, that section; over `max_tokens`, the frontmatter and an outline of headings with estimated token counts. `max_tokens` is the threshold that switches to the outline, not a cap on the output: a large frontmatter or very many headings give an outline larger than it |
 | `brain_list` | readOnly | `{ documents, warnings }`; with `path_prefix`, `overview` or `cursor`, one bounded page `{ documents, next_cursor, total, truncated?, warnings }` (see [paged inventory](#brain_list-paged-inventory-additive-0450-3643), additive in 0.45.0) |
@@ -98,7 +98,11 @@ and `brain_update` for writing, and say that `brain.db` is never edited
 (`serverInstructions`, `packages/core/src/mcp-server.ts`). Since 0.45.0
 they add one sentence: the `brain_apify_*` tools reach Apify's paid remote
 extractors under the governance policy, are not web search, and discovering or
-inspecting an Actor never runs it. Tool descriptions are descriptive in the
+inspecting an Actor never runs it. Since 0.46.0 they point to `brain_search`
+with mode `grep` for an exact or regex match, which searches canonical brain
+data only, and say that native grep over the brain also reaches workspaces,
+whose content needs review (#6026). `brain_search`'s description says the
+same. Tool descriptions are descriptive in the
 same way. The read tools' descriptions state their defaults and the server
 caps: `brain_search` `limit` at 50 and `brain_graph` `depth` at 5, and
 `brain_list`'s accepted `limit` range of 1 to 100.
@@ -111,7 +115,7 @@ applies one:
 
 | Tool | Inputs |
 |------|--------|
-| `brain_search` | `query`, `type?`, `tag?`, `relevance?`, `mode?` (`fts`\|`vector`\|`hybrid`, default `hybrid`), `rerank?` (`none`\|`heuristic`\|`jev`; omitted → the configured provider when `reranker.enabled` is true and available, otherwise local heuristic. An explicit `jev` cannot enable judgment while off; it warns and falls back. 0.39.0 added `jev` and dropped the schema default of `heuristic`), `include_archived?` (default `false`), `assets_only?` (default `false`), `limit?` (default `10`), `updated_since?`, `updated_before?`, `deadline_from?`, `deadline_to?` (`YYYY-MM-DD`, inclusive), `sort?` (`score`\|`updated`\|`deadline`, default `score`), `upcoming?` (default `false`) — the six date inputs added in 0.38.0, additively; an invalid date is a tool error |
+| `brain_search` | `query`, `type?`, `tag?`, `relevance?`, `mode?` (`fts`\|`vector`\|`hybrid`\|`grep`\|`semantic-grep`, default `hybrid`; the last two additive in 0.46.0), `regex?` (default `false`; `grep` only, additive in 0.46.0), `rerank?` (`none`\|`heuristic`\|`jev`; omitted → the configured provider when `reranker.enabled` is true and available, otherwise local heuristic. An explicit `jev` cannot enable judgment while off; it warns and falls back. 0.39.0 added `jev` and dropped the schema default of `heuristic`), `include_archived?` (default `false`), `assets_only?` (default `false`), `limit?` (default `10`), `updated_since?`, `updated_before?`, `deadline_from?`, `deadline_to?` (`YYYY-MM-DD`, inclusive), `sort?` (`score`\|`updated`\|`deadline`, default `score`), `upcoming?` (default `false`) — the six date inputs added in 0.38.0, additively; an invalid date is a tool error |
 | `brain_context` | `query`, `max_tokens?` (default `4000`), `include_identity?` (default `true`), `include_current_focus?` (default `true`), `include?`, `exclude?` (each at most 64 paths of 1 to 512 characters; additive in 0.45.0, see [Scoped context](#scoped-context-additive-0450-3644)) |
 | `brain_read` | `path`, `section?` (a heading's visible text, compared under Unicode canonical caseless matching (full case folding); the body is parsed as GFM, and only top-level ATX and setext headings count, never one inside code, HTML, a table, a list or a blockquote; the section runs to the next heading of the same or higher level; of two equal headings the first is returned; an unknown one is an error naming the document's headings), `max_tokens?` (positive safe integer; the threshold for the outline, not an output cap; no default, so the whole file comes back unless it is given). Both additive in 0.38.0 |
 | `brain_list` | `type?`, `tag?`, `status?`, `relevance?`, `limit?` (integer `1`–`100`, default `20`; the schema says `"type": "integer", "minimum": 1, "maximum": 100`. A fraction, `0`, a negative or a value over `100` is rejected as invalid input, a tool result with `isError: true` and no `structuredContent`, the convention every schema violation follows. **Breaking in 0.41.0 (#1351):** the schema was a plain `number` and the server clamped the value into 1–100, so `0` listed 1 and `500` listed 100), `path_prefix?`, `overview?` (boolean), `cursor?` (the three additive in 0.45.0, #3643) |
@@ -124,6 +128,55 @@ applies one:
 Read tools append an index-staleness warning when markdown files are newer
 than their `indexed_at`; `brain_read_many` carries it, once, in its envelope's
 `warnings` instead of a second content block.
+
+<a id="grep-and-semantic-grep-additive-0460-6026"></a>
+
+### Grep and semantic grep (additive, 0.46.0, #6026)
+
+`brain_search` takes two more `mode` values, which answer with lines or
+passages instead of ranked documents. Both read exactly the documents the
+index covers: its markdown rows, under the same `exclude` rules as every other
+mode, so `workspaces/`, the scratch area and the other excluded folders are
+never searched, and archived documents only with `include_archived`. `type`,
+`tag`, `relevance` and the date inputs filter them as they filter documents;
+`rerank` and `sort` do not apply, `upcoming` applies its deadline filter only,
+and `assets_only` is a tool error. `limit` counts lines or passages, under the
+same cap of 50. In a hosted turn with a data tree both read that tree,
+including the turn's applied changes.
+
+- **`grep`**: a literal, case-sensitive match of `query` in each line of each
+  document's file at its indexed path, frontmatter included; with
+  `regex: true`, a JavaScript regular expression (an invalid one is a tool
+  error). A regular expression runs in a worker and is stopped after 5
+  seconds, which is a tool error naming the bound. A document reached through
+  a symlink, or whose indexed path no longer holds a regular file, is not
+  read. Documents are read
+  in path order and lines in file order, and the search stops at `limit`. The
+  result is `{ results: [], matches, warnings }`, each match
+  `{ path, line, text, before, after }`: `line` is the line's number in the
+  file from 1, `text` the line, and `before` and `after` up to two lines on
+  each side. A line longer than 240 UTF-16 code units is cut to 240 around the
+  match, with `…` at each cut end. `warnings` says when the search stopped at
+  `limit` with more lines matching, and how many indexed documents could not
+  be read.
+- **`semantic-grep`**: the indexed chunks nearest the query embedding, best
+  first, under the same vector rules and filters as `vector`. The result is
+  `{ results: [], passages, warnings }`, each passage
+  `{ path, heading, start_line, end_line, score, content }`: `heading` as
+  `brain search --chunks` names it, `start_line` and `end_line` the chunk's
+  first and last line in the file from 1, `score` `1 / (1 + distance)`, and
+  `content` the chunk's text, cut to 1,200 UTF-16 code units with a trailing
+  `…`. The lines are `null` when the index records none for the chunk and its
+  text does not occur exactly once in the indexed body, or when the file no
+  longer ends with that body. Without a usable vector lane it degrades as
+  `vector` does: no passages, and the same warning.
+
+`regex: true` with any other mode is a tool error. Pi's `brain_search` takes
+`mode` (`hybrid`, the default, `grep` or `semantic-grep`) and `regex` with the
+same meaning and returns the same lines as text: `path:line:text` for a match,
+`path-line-text` for its context and `--` between matches, or one
+`- path:start-end [heading]` entry and its content per passage, within its
+30,000-byte output.
 
 <a id="brain_list-paged-inventory-additive-0450-3643"></a>
 
