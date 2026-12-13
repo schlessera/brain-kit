@@ -102,8 +102,7 @@ inspecting an Actor never runs it. Since 0.46.0 they point to `brain_search`
 with mode `grep` for an exact or regex match, which searches canonical brain
 data only, and say that native grep over the brain also reaches workspaces,
 whose content needs review (#6026). `brain_search`'s description says the
-same. Both reach a provider as part of a session's fixed prefix, so a session
-started before the release keeps the earlier wording. Tool descriptions are descriptive in the
+same. Tool descriptions are descriptive in the
 same way. The read tools' descriptions state their defaults and the server
 caps: `brain_search` `limit` at 50 and `brain_graph` `depth` at 5, and
 `brain_list`'s accepted `limit` range of 1 to 100.
