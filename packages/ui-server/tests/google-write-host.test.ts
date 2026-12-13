@@ -7,13 +7,18 @@ import { resolve } from "node:path";
 import { openGoogleLedger } from "@schlessera/brain-common/internal/google-ledger";
 import { createGoogleAllowances } from "../src/google/allowances.js";
 import { watchdogMs } from "../../../scripts/test-deadlines.js";
-import { afterEach, expect, mock, test } from "bun:test";
+import { afterEach, expect, mock, setSystemTime, test } from "bun:test";
 import { createUiDb } from "../src/db/client.js";
 import { createGoogleStateWrites, isDraftSendLocked } from "../src/google/state-writes.js";
 import { createGoogleToolsHost, type GoogleToolsTurn } from "../src/google/host.js";
 import type { GoogleWriteStanding, PreparedGoogleWrite } from "../src/google/write-engine.js";
 import type { GoogleToolCall } from "@schlessera/brain-ui-sdk/tool-contracts";
-import type { PermissionDecision, PermissionRequest } from "@schlessera/brain-ui-sdk/server";
+import {
+  STALE_SAFETY_ADMISSION,
+  type PermissionDecision,
+  type PermissionRequest,
+} from "@schlessera/brain-ui-sdk/server";
+import { AUTHORITY_RECHECK_MS } from "../src/brain/authority-hold.js";
 import {
   GOOGLE_CARD,
   GOOGLE_MODIFY,
@@ -2152,14 +2157,31 @@ test("google a safety change while a hold is waited out needs a fresh card (#602
   expect(f.dispatched()).toBe(0);
 });
 
-test("google a hold that outlasts its bound refuses brain_busy, says the call may be made again once, and never that the turn ended (#6027)", async () => {
+test("google a hold that outlasts its bound keeps the call waiting until the bound passes, then refuses brain_busy, says the call may be made again once, and never that the turn ended (#6027, #6043)", async () => {
+  // The bound is a product timing, so the wall clock the wait reads is the test's (#6043 item 3): held at `start`
+  // throughout, the bound ends at `start + BOUND` and at no other time.
+  const BOUND = 60_000,
+    start = Date.now();
+  setSystemTime(start);
+  cleanup.push(() => setSystemTime());
   const f = fixture();
-  const h = holdable(f, 150);
+  const h = holdable(f, BOUND);
   f.answer(async () => {
     h.state.held = true;
     return { behavior: "allow" };
   });
-  const result = await f.call();
+  let settled: unknown;
+  const call = f.call().then((result) => (settled = result));
+  await Promise.race([h.waiting(), call]);
+  // A moment before the bound passes, after several of the wait's rechecks: still waiting, nothing recorded or sent.
+  setSystemTime(start + BOUND - 1);
+  await Bun.sleep(AUTHORITY_RECHECK_MS * 4);
+  expect(
+    [settled, heldDecisions(f), f.dispatched()],
+    "GOOGLE_HOLD_TIMEOUT_STILL_WAITING_BEFORE_THE_BOUND",
+  ).toEqual([undefined, [], 0]);
+  setSystemTime(start + BOUND);
+  const result = await call;
   expect(result, "GOOGLE_HOLD_TIMEOUT_BRAIN_BUSY").toMatchObject({
     ok: false,
     error: {
@@ -2311,4 +2333,196 @@ test("google the owner's time on the card is never a hold's: a hold after a slow
   });
   // The held first preparation, the one after its wait, and the re-preparation after the card's.
   expect([prepared, h.state.waits > 1], "GOOGLE_HOLD_BOTH_WAITED").toEqual([3, true]);
+});
+
+// #6043 item 1: after a wait, the account lock is taken again only within what remains of the bound. Another chat's
+// write on the same account takes the lock while the held call waits and keeps it, in its own first preparation, until
+// the test lets it go: the held call must settle without it.
+function lockedByAnotherCall(f: ReturnType<typeof fixture>) {
+  const entered = deferred<void>(),
+    holding = deferred<void>();
+  let blocked = false;
+  f.prepare(async (call) => {
+    if (!blocked) {
+      blocked = true;
+      entered.resolve();
+      await holding.promise;
+    }
+    return googleModifyPrepared(call, () => {});
+  });
+  const other = {
+    ...f.turn,
+    turnId: "turn-aeaea",
+    sessionId: () => "aeaea",
+    write: { ...f.turn.write!, isCurrent: () => true, standing: undefined, hold: undefined },
+  };
+  const call = f.call(GOOGLE_MODIFY, other);
+  return {
+    /** Resolves once the other call holds the account lock. */
+    entered: entered.promise,
+    release: () => holding.resolve(),
+    call,
+  };
+}
+
+test("google a hold that outlasts its bound while another call holds the account lock refuses brain_busy at the bound, without waiting for that lock (#6043)", async () => {
+  const f = fixture();
+  const h = holdable(f, 1_000);
+  let answers = 0;
+  f.answer(async () => {
+    if (answers++ === 0) h.state.held = true;
+    return { behavior: "allow" };
+  });
+  const first = f.call();
+  await h.waiting();
+  const other = lockedByAnotherCall(f);
+  await other.entered;
+  // The hold never clears; the other call keeps the lock until the held call has answered.
+  const settled = await Promise.race([
+    first,
+    Bun.sleep(watchdogMs(10_000)).then(() => "waited for the lock" as const),
+  ]);
+  other.release();
+  expect(settled, "GOOGLE_HOLD_EXPIRED_LOCK_BRAIN_BUSY").toMatchObject({
+    ok: false,
+    error: { code: "unavailable", reason: "brain_busy" },
+  });
+  expect(await other.call, "GOOGLE_HOLD_EXPIRED_LOCK_OTHER_CALL_GOES").toMatchObject({ ok: true });
+});
+
+test("google a hold that clears while another call holds the account lock settles within the bound, and authority lost while it waits for that lock answers authority_lost (#6043)", async () => {
+  const f = fixture();
+  const h = holdable(f, 1_000);
+  let answers = 0;
+  f.answer(async () => {
+    if (answers++ === 0) h.state.held = true;
+    return { behavior: "allow" };
+  });
+  const first = f.call();
+  await h.waiting();
+  const other = lockedByAnotherCall(f);
+  await other.entered;
+  // The hold clears with the lock still taken, and the principal's authority goes while the call waits for it.
+  h.release();
+  h.state.authorized = false;
+  const settled = await Promise.race([
+    first,
+    Bun.sleep(watchdogMs(10_000)).then(() => "waited for the lock" as const),
+  ]);
+  other.release();
+  expect(settled, "GOOGLE_HOLD_RELOCK_AUTHORITY_LOST").toMatchObject({
+    ok: false,
+    error: {
+      code: "policy_denied",
+      reason: "authority_lost",
+      message:
+        "Your sign-in or authority changed before this change ran; nothing was changed. Do not call again until the owner signs in again.",
+    },
+  });
+  expect(heldDecisions(f).slice(0, 1), "GOOGLE_HOLD_RELOCK_NOTHING_COMMITTED").toEqual(["refused"]);
+  expect(await other.call, "GOOGLE_HOLD_RELOCK_OTHER_CALL_GOES").toMatchObject({ ok: true });
+});
+
+// #6043 item 7: refusals that said what did not happen.
+test("google a write card the host withdrew because the chat's safety changed refuses withdrawn, never that the owner declined it (#6043)", async () => {
+  const f = fixture();
+  f.answer(async () => ({ behavior: "deny", message: STALE_SAFETY_ADMISSION }));
+  expect(await f.call(), "GOOGLE_WITHDRAWN_CARD").toEqual({
+    ok: false,
+    tool: "brain_google_gmail_modify",
+    error: {
+      code: "policy_denied",
+      reason: "withdrawn",
+      message:
+        "This chat's safety changed before the owner answered this change's card, so the card was withdrawn; nothing was changed.",
+    },
+  });
+  expect(heldDecisions(f), "GOOGLE_WITHDRAWN_CARD_RECORDED_REFUSED").toEqual(["refused"]);
+  // The owner's own denial still says it was declined.
+  f.answer(async () => ({ behavior: "deny", message: "Not now." }));
+  expect(await f.call(), "GOOGLE_OWNER_DECLINED_CARD").toMatchObject({
+    ok: false,
+    error: {
+      code: "approval_declined",
+      reason: "declined",
+      message: "This Google change was declined; nothing was changed.",
+    },
+  });
+  expect(f.dispatched()).toBe(0);
+});
+
+test("google a write card withdrawn because its turn ended answers the turn's end, not a withdrawal (#6043)", async () => {
+  const f = fixture();
+  f.answer(async () => {
+    f.controller.abort();
+    return { behavior: "deny", message: STALE_SAFETY_ADMISSION };
+  });
+  expect(await f.call(), "GOOGLE_WITHDRAWN_CARD_TURN_ENDED").toMatchObject({
+    ok: false,
+    error: { code: "policy_denied", reason: "cancelled" },
+  });
+});
+
+/** A two-message modify whose second call's final admission meets `stop` after the first message changed. */
+async function stoppedAfterFirstChange(f: ReturnType<typeof fixture>, stop: () => void) {
+  const ids = ["19a0c3d2e4f50601", "19a0c3d2e4f50602"];
+  const pair: GoogleToolCall = {
+    tool: "brain_google_gmail_modify",
+    input: { message_ids: ids, remove_label_ids: ["INBOX"] },
+  };
+  f.prepare(async (call) => {
+    const p = googleModifyPrepared(call);
+    p.facts = { items: 2, target_label_ids: ["INBOX"] };
+    p.dispatches = 2;
+    // The factory passes the engine's own refusal on as it is: the engine says what changed.
+    p.execute = async (final) => {
+      const first = final();
+      if (first) return { ok: false, error: first, notDispatched: true };
+      stop();
+      const second = final();
+      if (!second) throw new Error("The second call must not pass its check");
+      return {
+        ok: false,
+        error: second,
+        partial: {
+          result: {
+            changed_message_ids: [ids[0]!],
+            unchanged_message_ids: [ids[1]!],
+            unknown_message_ids: [],
+          },
+        },
+      };
+    };
+    return p;
+  });
+  return { result: await f.call(pair), ids };
+}
+
+test("google a modify whose turn ends at its second call's final admission lists what changed and says no further changes were made (#6043)", async () => {
+  const f = fixture("allow");
+  const { result, ids } = await stoppedAfterFirstChange(f, () => f.change("authority"));
+  expect(result, "GOOGLE_CANCELLED_AFTER_CHANGES").toMatchObject({
+    ok: false,
+    error: {
+      code: "policy_denied",
+      reason: "cancelled",
+      message:
+        "The turn ended before dispatch; no further changes were made. Call again in a current turn.",
+    },
+    partial: { changed_message_ids: [ids[0]], unchanged_message_ids: [ids[1]] },
+  });
+});
+
+test("google a modify stopped for any other reason after its first change never says nothing was changed (#6043)", async () => {
+  const f = fixture("allow");
+  const { result } = await stoppedAfterFirstChange(f, () => f.change("evidenceRevision"));
+  expect(result, "GOOGLE_STALE_AFTER_CHANGES").toMatchObject({
+    ok: false,
+    error: {
+      code: "policy_denied",
+      reason: "safety_changed",
+      message:
+        "Safety changed before dispatch. No further changes were made; call again for a fresh decision.",
+    },
+  });
 });

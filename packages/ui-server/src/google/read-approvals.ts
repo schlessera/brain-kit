@@ -198,9 +198,10 @@ interface GoogleReadAnswerHeld {
  * answered as any read is, on the owner's card or under a session grant. The
  * host then answers Allow once for the write, without a card:
  *
- * - in the re-preparation after the card, a read that repeats one the first
- *   preparation had answered Allow once: the same operation, tool and
- *   arguments, under the same credential;
+ * - in the re-preparation after the card, and in a first preparation a
+ *   transient hold stopped and the engine runs again (#6043), a read that
+ *   repeats one the first preparation had answered Allow once: the same
+ *   operation, tool and arguments, under the same credential;
  * - after dispatch, the read-back of a draft this call's own write created or
  *   updated under the same credential, whose content the call's card or
  *   admission covered.
@@ -218,7 +219,10 @@ export interface GoogleWriteReads {
   phase: "prepare" | "reprepare" | "execute" | "settled";
   /** The credential the call's first read approval was asked under. */
   credential: string | null;
-  /** The reads the first preparation had answered Allow once ({@link writeReadKey}). */
+  /**
+   * The reads the first preparation had answered Allow once ({@link writeReadKey}), the owner's card answers included
+   * from the moment the host accepts them, so one a hold kept from leaving is not asked again either (#6043).
+   */
   readonly answered: Set<string>;
   /** The drafts this call's own write created or updated, by id, each with the credential ({@link googleCredentialKey}) that wrote it. */
   readonly written: Map<string, string>;
@@ -236,10 +240,11 @@ export interface GoogleWriteReads {
    */
   atRequest?: () => GoogleError | null;
   /**
-   * Why the call's turn may not act now, as the engine classes it (#6027), read synchronously wherever the approval
-   * declines one of the preparation's reads for the turn's liveness: the engine's own refusal for a transient hold,
-   * which it waits out before it prepares again, or for a turn that ended or whose principal lost authority. Null when
-   * none of these is why.
+   * Why the call's turn may not act now, as the engine classes it (#6027, #6043), read synchronously wherever the
+   * approval declines or withholds one of the preparation's reads: {@link GOOGLE_WRITE_READ_HELD} for a transient hold,
+   * which the engine waits out before it prepares again, or the engine's own refusal for anything else (a turn that
+   * ended, lost authority, recording unavailable, a policy change, a principal not the owner). Null when the engine
+   * names no cause.
    */
   liveness?: () => GoogleError | null;
   /** The check's first refusal: every later read of the call's preparations refuses with it. */
@@ -252,6 +257,18 @@ export const googleWriteReads = (): GoogleWriteReads => ({
   written: new Map(),
   stopped: null,
 });
+
+/**
+ * A write's preparation read stopped only because a transient hold stops its turn (#6043): the write engine's public
+ * reading of a hold for the call's reads, so what the read records (its audit entry's `reason`, a withheld answer's mark)
+ * says `held`. The engine waits the hold out and prepares again; the engine's own reason for a hold never leaves it.
+ */
+export const GOOGLE_WRITE_READ_HELD: GoogleError = {
+  code: "unavailable",
+  reason: "held",
+  message:
+    "The brain was busy recording changes, so this read waits and is asked again once that ends.",
+};
 
 /** A read the write engine could not check: refused, never sent. */
 const READ_UNCHECKED: GoogleError = {
@@ -368,7 +385,10 @@ function writeReadKey(request: McpApproval): string {
 /**
  * Whether this call's own write answers the read (#5517), under the credential
  * the read is asked under: a repeat under the credential the call's first
- * approval was asked under, a draft's read-back under the one that wrote it.
+ * approval was asked under, a draft's read-back under the one that wrote it. A
+ * repeat is answered in the re-preparation after the card, and in a first
+ * preparation that a transient hold stopped and the engine runs again (#6043):
+ * an answer the owner already gave within the call is never asked again.
  */
 function answeredByWrite(
   write: GoogleWriteReads | undefined,
@@ -376,7 +396,7 @@ function answeredByWrite(
   credential: string,
 ): boolean {
   if (!write) return false;
-  if (write.phase === "reprepare")
+  if (preparing(write.phase))
     return write.credential === credential && write.answered.has(writeReadKey(request));
   if (write.phase !== "execute") return false;
   const draftId = request.arguments.draftId;
@@ -602,8 +622,30 @@ export function createGoogleReadApprovals(options: {
     // the request, and the card names the call it raises for; the card's words, its item and the answered record
     // name `request.operation`, what Google applies the answer to.
     const belongsTo = request.owner ?? request.operation;
+    /**
+     * The write engine's reading of why its turn may not act now (#6027, #6043), wherever the approval declines or
+     * withholds one of a write's preparation reads: kept as the preparation's stop, as the read's own check would have
+     * stopped it, so the engine waits a transient hold out and prepares again, and refuses with its own code and reason
+     * for anything else (an ended turn, lost authority, recording unavailable, a policy change, a principal not the
+     * owner), never as Google's denial of the read. A preparation already stopped keeps its first refusal.
+     */
+    const engineStop = (): GoogleError | null => {
+      if (!write || !preparing(write.phase) || write.stopped) return null;
+      try {
+        return (write.stopped = write.liveness?.() ?? null);
+      } catch {
+        // Unclassified: the read is declined as before.
+        return null;
+      }
+    };
+    /**
+     * Whether the last liveness check below failed only because a transient hold stops the write's turn (#6043): its
+     * decline or withheld answer then records `held`, never a reason that reads as lost authority.
+     */
+    let onHold = false;
     const decline = (reason: string) => {
-      entry.reason = reason;
+      engineStop();
+      entry.reason = onHold ? GOOGLE_WRITE_READ_HELD.reason : reason;
       return null;
     };
     /** The chosen answer never left (#5576): the audit says nothing was sent, and why. */
@@ -613,20 +655,14 @@ export function createGoogleReadApprovals(options: {
       entry.withheld = true;
     };
     /**
-     * The turn's liveness, at every check below that declines for it (#6027). A write's preparation read declined for it
-     * stops that preparation with the engine's reading of why (`liveness`), as the read's own check would have: the
-     * engine waits a transient hold out and prepares again, and refuses for a turn that ended or lost its authority,
-     * rather than for Google's denial of the read. The read is declined as before, for the same reason.
+     * The turn's liveness, at every check below that declines for it (#6027): a write's preparation read declined for
+     * it stops that preparation with the engine's reading of why (`engineStop`). The read is declined for the same
+     * reason as before, or as held when a hold alone is why (#6043).
      */
     const live = (asked: GoogleReadApprovalTurn): boolean => {
+      onHold = false;
       if (current(asked, signal)) return true;
-      if (write && preparing(write.phase) && !write.stopped)
-        try {
-          const cause = write.liveness?.() ?? null;
-          if (cause) write.stopped = cause;
-        } catch {
-          /* Unclassified: the read is declined as before. */
-        }
+      onHold = engineStop() === GOOGLE_WRITE_READ_HELD;
       return false;
     };
     if (!turn || !live(turn)) return decline("no_card");
@@ -673,20 +709,25 @@ export function createGoogleReadApprovals(options: {
       // A reserved grant also holds only while no host has seen the brain's policy change since (#5604 item 47), read
       // synchronously, so at the final admission nothing is awaited between that read and the request; a count that
       // cannot be read throws, and the answer is withheld.
-      const stable = () =>
-        (grantExpiresAt === undefined || options.now() < grantExpiresAt) &&
-        (grantGeneration === undefined ||
-          (!!storage && !!c && storage.store.policyGeneration(c.brainId) === grantGeneration)) &&
-        (!byWrite || answeredByWrite(write, request, credential)) &&
-        live(turn) &&
-        (turn.policyHash?.() ?? null) === baseline.policyHash &&
-        hostHash() === baseline.hostHash &&
-        turn.sessionId() === baseline.sessionId &&
-        (!c ||
-          (!!storage &&
-            storage.policyHash() === c.policyHash &&
-            turn.policyHash?.() === c.policyHash &&
-            turn.sessionId() === c.sessionId));
+      const stable = () => {
+        // Only its own liveness check says whether a hold alone is why it fails (#6043).
+        onHold = false;
+        return (
+          (grantExpiresAt === undefined || options.now() < grantExpiresAt) &&
+          (grantGeneration === undefined ||
+            (!!storage && !!c && storage.store.policyGeneration(c.brainId) === grantGeneration)) &&
+          (!byWrite || answeredByWrite(write, request, credential)) &&
+          live(turn) &&
+          (turn.policyHash?.() ?? null) === baseline.policyHash &&
+          hostHash() === baseline.hostHash &&
+          turn.sessionId() === baseline.sessionId &&
+          (!c ||
+            (!!storage &&
+              storage.policyHash() === c.policyHash &&
+              turn.policyHash?.() === c.policyHash &&
+              turn.sessionId() === c.sessionId))
+        );
+      };
       /**
        * A chosen answer, pending from here until its request leaves (#5604 item 55). It is recorded in the audit as
        * that request leaves, after its final admission: `stable()` as it reads then (#5612 item 15). It is withheld,
@@ -713,10 +754,13 @@ export function createGoogleReadApprovals(options: {
         };
         continuation?.served({
           // After the token wait: a reconnect meanwhile gave the request a token from another connection (#5612 item 45).
+          // Withheld as held when a hold alone stops it (#6043).
           check: () =>
             stable() && generation !== null && connectionGeneration(before) === generation
               ? null
-              : ANSWER_STALE,
+              : onHold
+                ? GOOGLE_WRITE_READ_HELD
+                : ANSWER_STALE,
           sent,
           withhold,
         });
@@ -725,6 +769,7 @@ export function createGoogleReadApprovals(options: {
             if (!continuation) sent();
           },
           refuse: (cause) => {
+            engineStop();
             if (continuation) continuation.refused(cause);
             else
               try {
@@ -885,6 +930,10 @@ export function createGoogleReadApprovals(options: {
         )
           accepted = offered.data.choice;
       }
+      // The owner's Allow once for a write's first preparation is the call's from the moment it is accepted (#6043): a
+      // preparation a hold stops and the engine runs again repeats this read without asking the owner again.
+      if (accepted === "ALLOW_ONCE" && write?.phase === "prepare")
+        write.answered.add(writeReadKey(request));
       // A withheld one is told to the card too (#5604 item 9), so its line says it never left, as the audit does;
       // once the fence took the read's call, nothing more of it is sent to the chat (#5604 item 15). The audit entry
       // names the card it marks before the card is told (#5604 item 67), so a resume replays the mark from the line.
@@ -895,8 +944,9 @@ export function createGoogleReadApprovals(options: {
           // A throw is the continuation's to swallow: the audit is already marked (`unsent`).
           turn.cardAnswerWithheld?.(toolUseId, { reason: withheldReason(cause) });
         });
+      // A hold alone withholds it as held (#6043).
       const refuse = (reason: string, cause = refusedAs(reason)) =>
-        held ? held.refuse(cause) : decline(reason);
+        held ? held.refuse(onHold ? GOOGLE_WRITE_READ_HELD : cause) : decline(reason);
       if (!stable()) return refuse("stale_authority");
       if (!(await credentialsCurrent())) return refuse("credential_changed");
       if (decision.behavior !== "deny") {
@@ -945,8 +995,6 @@ export function createGoogleReadApprovals(options: {
           if (late) return refuse(stopReason(late), late);
         }
       }
-      if (choice === "ALLOW_ONCE" && write?.phase === "prepare")
-        write.answered.add(writeReadKey(request));
       // An allowing card answer is recorded as its request leaves, and one that never leaves as withheld (#5576,
       // #5612 item 15). A denial is sent unchecked, so nothing reports its request: the audit keeps the denial chosen.
       if (choice === "DENY_ONCE") {

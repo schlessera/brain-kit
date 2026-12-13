@@ -1720,9 +1720,10 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         audit,
         reads,
         {
-          // The training gate (#5127, #5756), as a read's: for the policy's account, before any Google request.
-          training: async (account) => {
-            const training = await options.training.admit(turn, account, tool);
+          // The training gate (#5127, #5756), as a read's: for the policy's account, before any Google request. It reads
+          // the turn as the write engine does (`live`, #6043).
+          training: async (account, live) => {
+            const training = await options.training.admit(turn, account, tool, live);
             if (!training.ok) {
               // The cause reaches only the audit line (#5573 review Q7), never the result.
               if (scope && training.cause) scope.cause = training.cause;
