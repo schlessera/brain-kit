@@ -9,7 +9,10 @@
  * that replaces the input, or a rewrite hook's `updatedInput`, is checked
  * again before it is allowed. `MultiEdit` is in the hook's matcher (review C3).
  */
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { PermissionRequest } from "@schlessera/brain-ui-sdk/server";
 
 import {
@@ -22,6 +25,7 @@ import {
 import { MUTATING_TOOL_MATCHER } from "../src/tool-policy.js";
 import { registerBrainApplicationTools } from "../src/brain-application-tools.js";
 import { TOOL_USE_ID_META_KEY } from "../src/tool-use-id.js";
+import { landingPath, nativeWriteOutsideBrain } from "../src/note-rule-reach.js";
 
 const REFUSAL =
   "This write repeats 64 words of a mail from this chat word for word. Nothing was written.";
@@ -38,6 +42,7 @@ function hook(
     decide?: (
       request: PermissionRequest,
     ) => Promise<{ behavior: "allow"; updatedInput?: Record<string, unknown> }>;
+    brainPath?: string;
   } = {},
 ) {
   const asked: { toolUseId: string; toolName: string; input: unknown }[] = [];
@@ -70,7 +75,7 @@ function hook(
     } as never,
     allowedTools: ["Read", "Write", "Edit", "NotebookEdit", "Bash"],
     confirmPatterns: options.confirmPatterns ?? [],
-    brainPath: "/srv/odysseus-brain",
+    brainPath: options.brainPath ?? "/srv/odysseus-brain",
     turnLock: {
       acquireForTool: async (id: string) => {
         locks.push(id);
@@ -399,5 +404,102 @@ describe("a routed application names its tool call (review F6)", () => {
         "toolu_capture",
       ],
     ]);
+  });
+});
+
+// #6028, ruling O1: the rule keeps mail out of notes, so it reaches only a native write that lands in the brain.
+describe("the rule reaches only native writes into the brain (#6028)", () => {
+  const roots: string[] = [];
+  afterEach(() => {
+    for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+  });
+  /** A brain beside a scratch directory, with the links the cases below write through. */
+  function places() {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "odysseus-note-reach-")));
+    roots.push(root);
+    const brain = join(root, "brain"),
+      scratch = join(root, "scratch");
+    mkdirSync(join(brain, "notes"), { recursive: true });
+    mkdirSync(scratch);
+    writeFileSync(join(brain, "notes/voyage.md"), "# Voyage\n");
+    // From outside into the brain: a directory link, and a dangling link to a note not written yet.
+    symlinkSync(join(brain, "notes"), join(scratch, "notes-link"));
+    symlinkSync(join(brain, "notes/plan.md"), join(scratch, "plan-link.md"));
+    // From inside the brain out of it.
+    symlinkSync(scratch, join(brain, "scratch-link"));
+    // A brain reached through a link of its own.
+    symlinkSync(brain, join(root, "brain-link"));
+    return { root, brain, scratch };
+  }
+
+  test("a write that lands outside the brain is not asked about; one that lands inside, through .. or a link, is", async () => {
+    const { root, brain, scratch } = places();
+    const cases: [string, Record<string, unknown>, boolean][] = [
+      ["Write", { file_path: join(scratch, "ids.txt"), content: "19a0c3d2e4f50601" }, false],
+      ["Write", { file_path: "/tmp/../" + join(scratch, "ids.txt").slice(1), content: "x" }, false],
+      ["Write", { file_path: join(brain, "scratch-link/ids.txt"), content: "x" }, false],
+      ["Write", { file_path: join(brain, "notes/plan.md"), content: "19a0c3d2e4f50601" }, true],
+      ["Write", { file_path: "notes/plan.md", content: "x" }, true],
+      ["Write", { file_path: join(scratch, "../brain/notes/plan.md"), content: "x" }, true],
+      ["Write", { file_path: join(scratch, "notes-link/plan.md"), content: "x" }, true],
+      ["Write", { file_path: join(scratch, "notes-link/drafts/new/plan.md"), content: "x" }, true],
+      ["Write", { file_path: join(scratch, "plan-link.md"), content: "x" }, true],
+      ["Write", { file_path: join(root, "brain-link/notes/plan.md"), content: "x" }, true],
+      [
+        "Edit",
+        { file_path: join(scratch, "notes-link/voyage.md"), old_string: "a", new_string: "x" },
+        true,
+      ],
+      [
+        "MultiEdit",
+        {
+          file_path: join(scratch, "../brain/notes/voyage.md"),
+          edits: [{ old_string: "a", new_string: "x" }],
+        },
+        true,
+      ],
+      [
+        "NotebookEdit",
+        { notebook_path: join(scratch, "notes-link/v.ipynb"), new_source: "x" },
+        true,
+      ],
+      ["NotebookEdit", { notebook_path: join(scratch, "v.ipynb"), new_source: "x" }, false],
+    ];
+    for (const [tool, input, inside] of cases) {
+      const label = `${tool} ${String(input.file_path ?? input.notebook_path).replace(root, "<root>")}`;
+      const h = hook({ rule: async () => REFUSAL, brainPath: brain });
+      const output = await h.call(tool, input);
+      expect(h.asked.length, `CLAUDE_NOTE_RULE_REACH_ASKED ${label}`).toBe(inside ? 1 : 0);
+      expect(
+        decision(output).permissionDecisionReason,
+        `CLAUDE_NOTE_RULE_REACH_ANSWER ${label}`,
+      ).toBe(inside ? REFUSAL : undefined);
+    }
+  });
+
+  test("where a write lands is its nearest existing ancestor's real path; what cannot be told counts as inside", () => {
+    const { root, brain, scratch } = places();
+    expect(
+      landingPath(join(scratch, "notes-link/a/b.md")),
+      "CLAUDE_NOTE_LANDING_THROUGH_LINK",
+    ).toBe(join(brain, "notes/a/b.md"));
+    expect(landingPath(join(scratch, "plan-link.md")), "CLAUDE_NOTE_LANDING_DANGLING_LINK").toBe(
+      join(brain, "notes/plan.md"),
+    );
+    symlinkSync(join(root, "loop-b"), join(root, "loop-a"));
+    symlinkSync(join(root, "loop-a"), join(root, "loop-b"));
+    expect(landingPath(join(root, "loop-a/x.md")), "CLAUDE_NOTE_LANDING_LOOP_UNKNOWN").toBeNull();
+    expect(
+      nativeWriteOutsideBrain("Write", { file_path: join(root, "loop-a/x.md") }, brain),
+      "CLAUDE_NOTE_REACH_UNKNOWN_IS_INSIDE",
+    ).toBe(false);
+    expect(
+      nativeWriteOutsideBrain("Write", { file_path: "~/ids.txt" }, brain),
+      "CLAUDE_NOTE_REACH_HOME_IS_INSIDE",
+    ).toBe(false);
+    expect(
+      nativeWriteOutsideBrain("Bash", { command: `echo x > ${join(scratch, "x")}` }, brain),
+      "CLAUDE_NOTE_REACH_ONLY_NATIVE_WRITERS",
+    ).toBe(false);
   });
 });

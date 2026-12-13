@@ -7,6 +7,11 @@ import {
   ASK_USER_FORM_CONTRACT,
   BRIDGE_TOOL_CONTRACTS,
   GET_CURRENT_LOCATION_CONTRACT,
+  GOOGLE_NOTE_GUIDANCE,
+  GOOGLE_NOTE_METADATA,
+  GOOGLE_NOTE_NOTHING_WRITTEN,
+  GOOGLE_NOTE_RUN_WORDS,
+  GOOGLE_NOTE_SHELL_GUIDANCE,
   QUERY_ACTIVITY_CONTRACT,
   TURN_TEMP_CONTRACT,
   REQUEST_IMAGE_MARKUP_CONTRACT,
@@ -349,6 +354,13 @@ export interface GoogleToolsBrief {
  * credential, a structured read keeps the session untainted, and a refusal
  * is reported, not worked around. Fixed text for a session's fixed roster,
  * so the system prompt does not move whatever the brain's policy says.
+ *
+ * The note rule is stated before the first write (#6034), in the words its
+ * refusals use (`GOOGLE_NOTE_GUIDANCE`, `GOOGLE_NOTE_METADATA`,
+ * `GOOGLE_NOTE_SHELL_GUIDANCE`, `GOOGLE_NOTE_NOTHING_WRITTEN`): the source
+ * line and where ids and web links go, the copy threshold and its card, what
+ * never enters a note, the rule's reach over the shell (#6028), and that its
+ * refusal is final for that input.
  */
 function googleToolsLine(tools: GoogleToolsBrief): string {
   return `- **Gmail goes through the host tools.** This worker holds no Google
@@ -357,11 +369,13 @@ function googleToolsLine(tools: GoogleToolsBrief): string {
   view structured when ids, labels and dates are enough to act on, which keeps
   this session untainted, and content only to read what was written.
   A read may wait for the owner's approval. Change mail only with \`${tools.modify}\`,
-  \`${tools.trash}\`, \`${tools.draft}\` and \`${tools.send}\`. Save facts, a summary
-  and short quotes from mail into notes; copy a whole mail only when the owner
-  asks for it and approves its card. To name the mail, end the note with
-  \`Source: Gmail, <sender's display name>, <YYYY-MM-DD>, "<subject>", thread <threadId>, message <message id>\`;
-  Gmail ids go only in that line.
+  \`${tools.trash}\`, \`${tools.draft}\` and \`${tools.send}\`.
+  ${GOOGLE_NOTE_GUIDANCE}
+  Copying ${GOOGLE_NOTE_RUN_WORDS} words or more needs the owner's note card, which only a file
+  write tool can raise. Raw message headers and ${GOOGLE_NOTE_METADATA}
+  never enter a note. ${GOOGLE_NOTE_SHELL_GUIDANCE}
+  A refusal that says "${GOOGLE_NOTE_NOTHING_WRITTEN}" and repeats these rules is final for that
+  input: change the input, do not repeat the call.
   If these tools answer unavailable, policy_denied or approval_denied, report
   what they said and stop.`;
 }

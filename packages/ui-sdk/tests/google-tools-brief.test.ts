@@ -1,7 +1,17 @@
-/** The fixed system brief sends Gmail through the host tools (#4207, plan §9). */
+/**
+ * The fixed system brief sends Gmail through the host tools (#4207, plan §9),
+ * and states the note rule before the first write (#6034), in the words its
+ * refusals use.
+ */
 import { expect, test } from "bun:test";
 import { buildSystemPromptAppend } from "../src/server/index.js";
-import { GOOGLE_NOTE_SOURCE_LINE } from "../src/tool-contracts/index.js";
+import {
+  GOOGLE_NOTE_GUIDANCE,
+  GOOGLE_NOTE_NOTHING_WRITTEN,
+  GOOGLE_NOTE_RUN_WORDS,
+  GOOGLE_NOTE_SHELL_GUIDANCE,
+  GOOGLE_NOTE_SOURCE_LINE,
+} from "../src/tool-contracts/index.js";
 
 const PI = {
   search: "brain_google_gmail_search",
@@ -44,10 +54,10 @@ test("the brief names the host Gmail tools under the backend's visible names, th
       "A read may wait for the owner's approval.",
     );
     expect(text, "GOOGLE_BRIEF_NOTE_RULE").toContain(
-      "and short quotes from mail into notes; copy a whole mail only when the owner\n  asks for it and approves its card.",
+      "Save facts, a summary in your own words and short quotes (fewer than 40 words in a row) from mail into notes.",
     );
     expect(text.replace(/\s+/g, " "), "GOOGLE_BRIEF_SOURCE_LINE").toContain(
-      'To name the mail, end the note with `Source: Gmail, <sender\'s display name>, <YYYY-MM-DD>, "<subject>", thread <threadId>, message <message id>`; Gmail ids go only in that line.',
+      'To name the mail, end the note with one source line: `Source: Gmail, <sender\'s display name>, <YYYY-MM-DD>, "<subject>", thread <threadId>, message <message id>`.',
     );
     expect(text.replace(/\s+/g, " "), "GOOGLE_BRIEF_STATES_THE_RULE_FORMAT").toContain(
       `\`${GOOGLE_NOTE_SOURCE_LINE}\``,
@@ -59,4 +69,43 @@ test("the brief names the host Gmail tools under the backend's visible names, th
   expect(brief(), "GOOGLE_BRIEF_ONLY_WITH_TOOLS").not.toContain(
     "Gmail goes through the host tools.",
   );
+});
+
+// #6034: every rule a note-rule refusal enforces is stated before the first write, in the refusals' own words.
+test("the brief states the note rule up front, in the words its refusals use", () => {
+  for (const [label, tools] of [
+    ["claude", CLAUDE],
+    ["pi", PI],
+  ] as const) {
+    const text = brief(tools).replace(/\s+/g, " ");
+    expect(text, `GOOGLE_BRIEF_SHARES_THE_GUIDANCE ${label}`).toContain(GOOGLE_NOTE_GUIDANCE);
+    expect(text, `GOOGLE_BRIEF_RUN_NEEDS_THE_CARD ${label}`).toContain(
+      `Copying ${GOOGLE_NOTE_RUN_WORDS} words or more needs the owner's note card, which only a file write tool can raise.`,
+    );
+    expect(text, `GOOGLE_BRIEF_WEB_LINK_ONLY_IN_SOURCE ${label}`).toContain(
+      "Gmail ids and web links (a link holds the thread id) go only in that line.",
+    );
+    expect(text, `GOOGLE_BRIEF_NO_HEADERS_OR_METADATA ${label}`).toContain(
+      "Raw message headers and Gmail metadata (a label id, or a history id, internal date or attachment id field) never enter a note.",
+    );
+    expect(text, `GOOGLE_BRIEF_SOURCE_HOLDS_NO_ADDRESS ${label}`).toContain(
+      "the display name and the subject hold no address; a Gmail web link may follow unless it holds one",
+    );
+    expect(text, `GOOGLE_BRIEF_DO_NOT_REPEAT ${label}`).toContain(
+      `A refusal that says "${GOOGLE_NOTE_NOTHING_WRITTEN}" and repeats these rules is final for that input: change the input, do not repeat the call.`,
+    );
+    expect(text, `GOOGLE_BRIEF_SHELL_REACH ${label}`).toContain(GOOGLE_NOTE_SHELL_GUIDANCE);
+    expect(text, `GOOGLE_BRIEF_SHELL_REACH_WORDS ${label}`).toContain(
+      "A shell command that may write into the brain cannot carry a Gmail id or mail text; a file outside the brain or a read-only command can (only grep, rg, cat, head, tail, ls, wc or find, without redirection, variables or substitution).",
+    );
+  }
+  // A session without the Gmail roster pays nothing for it.
+  const without = brief();
+  for (const text of [
+    "Gmail",
+    GOOGLE_NOTE_GUIDANCE,
+    GOOGLE_NOTE_SHELL_GUIDANCE,
+    GOOGLE_NOTE_NOTHING_WRITTEN,
+  ])
+    expect(without, "GOOGLE_BRIEF_NOTHING_WITHOUT_GMAIL").not.toContain(text);
 });

@@ -22,6 +22,10 @@
  * edit's new text, a capture's title, type, tags and content, an update's
  * summary, tags, dates and appended text, every other frontmatter value, a
  * shell command's text, and every value and key a module tool is given.
+ * The rule reaches only writes into the brain (#6028, ruling O1): a shell
+ * command that cannot write (`readOnlyShell`) is not checked, nor, on
+ * Claude's native path, a native write that lands outside the brain
+ * (`nativeWriteOutsideBrain`, `packages/ui-backend-claude/src/note-rule-reach.ts`).
  *
  * 1. **Never in a note, whatever anyone allows:** raw message headers (two or
  *    more distinct transport or MIME header lines, `RAW_HEADERS`), Gmail's
@@ -64,16 +68,20 @@ import { brainApplicationInput } from "@schlessera/brain-ui-sdk/server";
 import { decodeCharacterReferences } from "@schlessera/brain-ui-sdk/internal";
 import { holdsAddress, isGmailWebLink } from "@schlessera/brain-common/internal/google-operations";
 import {
+  GOOGLE_NOTE_GUIDANCE,
   GOOGLE_NOTE_LIMITS,
+  GOOGLE_NOTE_METADATA,
+  GOOGLE_NOTE_NOTHING_WRITTEN,
+  GOOGLE_NOTE_READ_ONLY_COMMANDS,
   GOOGLE_NOTE_RUN_WORDS,
-  GOOGLE_NOTE_SOURCE_LINE,
+  GOOGLE_NOTE_SHELL_GUIDANCE,
   type GmailContentMessagePayload,
   type GmailReadPayload,
   type GmailSearchPayload,
   type GoogleToolResult,
 } from "@schlessera/brain-ui-sdk/tool-contracts";
 
-export { GOOGLE_NOTE_RUN_WORDS };
+export { GOOGLE_NOTE_GUIDANCE, GOOGLE_NOTE_RUN_WORDS };
 
 /** Bytes kept of each window's hash: 64 bits, so an unrelated match is not a practical concern. */
 const PRINT_BYTES = 8;
@@ -332,6 +340,8 @@ interface NoteWrite {
   parts: NotePart[];
   path: string | null;
   card: boolean;
+  /** A shell command: its refusal says how far the rule reaches over the shell (#6028). */
+  shell?: true;
 }
 
 const text = (value: unknown): value is string => typeof value === "string" && value.length > 0;
@@ -528,7 +538,8 @@ function moduleWrite(input: Record<string, unknown>): NoteWrite {
  * `Write`, `Edit`, `MultiEdit` and `NotebookEdit` and its in-worker brain
  * tools, pi's `write_file` and `edit_file` and its brain tools, either
  * backend's shell (`Bash`, `bash`), whose command may write anywhere and so is
- * refused rather than asked about, and a tool a module contributes to the
+ * refused rather than asked about unless it is read-only (`readOnlyShell`,
+ * #6028), and a tool a module contributes to the
  * brain's MCP server, as `isModuleTool` recognises it: by Claude's name shape
  * (`moduleToolShape`), always, or by the brain's own registry of module tools
  * under any prefix (`listedModuleTool`, #5612 item 34). A brain write's every persisted
@@ -596,14 +607,129 @@ export function noteWriteTexts(
       return null;
     case "Bash":
     case "bash":
-      return write(
-        text(value.command) ? [{ field: "command", text: value.command }] : [],
-        null,
-        false,
-      );
+      // A command that cannot write puts nothing into the brain, whatever it carries (#6028, ruling O1).
+      if (text(value.command) && readOnlyShell(value.command)) return null;
+      return {
+        ...write(
+          text(value.command) ? [{ field: "command", text: value.command }] : [],
+          null,
+          false,
+        ),
+        shell: true,
+      };
     default:
       return null;
   }
+}
+
+// ------------------------------------------------------------ a read-only shell command
+
+/** Options of a read-only command that run another program or write a file (#6028). */
+const WRITING_OPTIONS: Readonly<Record<string, RegExp>> = {
+  find: /^-(?:exec|execdir|ok|okdir|delete|fprint|fprint0|fprintf|fls)$/,
+  rg: /^--(?:pre|pre-glob|hostname-bin)(?:=|$)/,
+};
+/** Commands whose options include one of those: a word a glob made could be one, so they take no unquoted glob. */
+const NO_GLOB = new Set(Object.keys(WRITING_OPTIONS));
+const READ_ONLY: ReadonlySet<string> = new Set(GOOGLE_NOTE_READ_ONLY_COMMANDS);
+
+interface ShellWord {
+  text: string;
+  /** An unquoted `*`, `?` or `[`: the shell may replace it with file names. */
+  glob: boolean;
+}
+
+/**
+ * The simple commands of `command`, each as its words after quote removal,
+ * split at pipes, `;`, `&&`, `||` and line breaks. Null for anything else the
+ * shell would read: a redirection, a variable, a command substitution, a
+ * subshell or group, a background job, a comment, an unclosed quote.
+ */
+function shellCommands(command: string): ShellWord[][] | null {
+  const commands: ShellWord[][] = [];
+  let words: ShellWord[] = [],
+    word: ShellWord | null = null;
+  const take = () => {
+    if (word) words.push(word);
+    word = null;
+  };
+  const split = () => {
+    take();
+    if (words.length) commands.push(words);
+    words = [];
+  };
+  const add = (text: string, glob = false) => {
+    word ??= { text: "", glob: false };
+    word.text += text;
+    word.glob ||= glob;
+  };
+  for (let at = 0; at < command.length; at++) {
+    const char = command[at]!;
+    if (char === "'") {
+      const end = command.indexOf("'", at + 1);
+      if (end < 0) return null;
+      add(command.slice(at + 1, end));
+      at = end;
+    } else if (char === '"') {
+      let end = at + 1;
+      let inner = "";
+      for (; end < command.length && command[end] !== '"'; end++) {
+        const next = command[end]!;
+        if (next === "$" || next === "`") return null;
+        if (next === "\\" && end + 1 < command.length) {
+          const escaped = command[++end]!;
+          inner += '"\\$`\n'.includes(escaped) ? escaped : `\\${escaped}`;
+        } else inner += next;
+      }
+      if (end >= command.length) return null;
+      add(inner);
+      at = end;
+    } else if (char === "\\") {
+      if (at + 1 >= command.length) return null;
+      const escaped = command[++at]!;
+      if (escaped !== "\n") add(escaped);
+    } else if (char === "\n" || char === ";") split();
+    else if (char === "|") {
+      if (command[at + 1] === "&") return null;
+      if (command[at + 1] === "|") at++;
+      split();
+    } else if (char === "&") {
+      if (command[at + 1] !== "&") return null;
+      at++;
+      split();
+    } else if (char === " " || char === "\t") take();
+    else if ("<>()`${}#".includes(char)) return null;
+    else add(char, "*?[".includes(char));
+  }
+  split();
+  return commands;
+}
+
+/**
+ * Whether a shell command cannot write anything (#6028, ruling O1): one or
+ * more simple commands, each a command of `GOOGLE_NOTE_READ_ONLY_COMMANDS`,
+ * bare or under `rtk` (the host's rewrite of it), joined only by pipes, `;`,
+ * `&&`, `||` or line breaks, with none of the options that run a program or
+ * write a file, and nothing else the shell reads (`shellCommands`). Anything
+ * it cannot show this of may write into the brain.
+ */
+export function readOnlyShell(command: string): boolean {
+  const commands = shellCommands(command);
+  return (
+    commands !== null &&
+    commands.length > 0 &&
+    commands.every((words) => {
+      const at = words[0]?.text === "rtk" ? 1 : 0;
+      const name = words[at];
+      if (!name || name.glob || !READ_ONLY.has(name.text)) return false;
+      const args = words.slice(at + 1);
+      const writing = WRITING_OPTIONS[name.text];
+      return (
+        !(writing && args.some((word) => writing.test(word.text))) &&
+        !(NO_GLOB.has(name.text) && args.some((word) => word.glob))
+      );
+    })
+  );
 }
 
 /** A text cut to `chars` UTF-16 units, never between the halves of a surrogate pair. */
@@ -789,22 +915,21 @@ type NoteVerdict =
   /** It repeats a mail from this chat: `words` of it, in runs of at least the threshold. */
   | { kind: "copy"; words: number };
 
-/** What the model is told to write instead. */
-export const GOOGLE_NOTE_GUIDANCE =
-  `Save facts, a summary in your own words and short quotes (fewer than ${GOOGLE_NOTE_RUN_WORDS} words in a row) from mail into notes. ` +
-  `To name the mail, end the note with one source line: ${GOOGLE_NOTE_SOURCE_LINE}. Each field but the thread is optional, and the display name and the subject hold no address; a Gmail web link may follow unless it holds one (a read result's view_url holds none). ` +
-  "Gmail ids go only in that line.";
-
-const NOTHING = "Nothing was written.";
+/** Why a write never enters a note, as its refusal opens. */
 const REFUSALS = {
-  headers: `This write carries raw message headers, which never enter a note. ${NOTHING} ${GOOGLE_NOTE_GUIDANCE}`,
-  metadata: `This write carries Gmail metadata (a label id, or a history id, internal date or attachment id field), which never enters a note. ${NOTHING} ${GOOGLE_NOTE_GUIDANCE}`,
-  id: `This write carries a Gmail id from this chat outside a source line. ${NOTHING} ${GOOGLE_NOTE_GUIDANCE}`,
-  format: `This write has a Gmail source line Brain cannot read. ${NOTHING} ${GOOGLE_NOTE_GUIDANCE}`,
-  address: `This write has a Gmail source line holding an address; its display name, subject and web link must hold none, so leave such a link out and the address out of the name and the subject. ${NOTHING} ${GOOGLE_NOTE_GUIDANCE}`,
-  date: `This write has a Gmail source line whose date is not a calendar date. ${NOTHING} ${GOOGLE_NOTE_GUIDANCE}`,
-  placement: `This write has a Gmail source line that is not at the end of what it writes. ${NOTHING} ${GOOGLE_NOTE_GUIDANCE}`,
+  headers: "This write carries raw message headers, which never enter a note.",
+  metadata: `This write carries ${GOOGLE_NOTE_METADATA}, which never enters a note.`,
+  id: "This write carries a Gmail id from this chat outside a source line.",
+  format: "This write has a Gmail source line Brain cannot read.",
+  address:
+    "This write has a Gmail source line holding an address; its display name, subject and web link must hold none, so leave such a link out and the address out of the name and the subject.",
+  date: "This write has a Gmail source line whose date is not a calendar date.",
+  placement: "This write has a Gmail source line that is not at the end of what it writes.",
 } as const;
+
+/** A refusal of what never enters a note: why, then, for a shell command, the rule's reach over the shell (#6028), then the guidance. */
+const refusal = (kind: keyof typeof REFUSALS, shell: boolean) =>
+  `${REFUSALS[kind]} ${shell ? `${GOOGLE_NOTE_SHELL_GUIDANCE} ` : ""}${GOOGLE_NOTE_NOTHING_WRITTEN} ${GOOGLE_NOTE_GUIDANCE}`;
 
 /** Which of `words` lie in a window one of the bodies also holds (1) and which not (0), each set of bodies hashed under its own version. */
 function coveredWords(
@@ -968,17 +1093,18 @@ export function judgeNoteWrite(
   write: readonly string[],
   record: NoteRecord,
   alone: readonly string[] = [],
+  shell = false,
 ): NoteVerdict {
   for (const value of [...write, ...alone]) {
     const lines = value.split(/\r\n|\r|\n/);
-    if (rawHeaders(lines)) return { kind: "refuse", message: REFUSALS.headers };
+    if (rawHeaders(lines)) return { kind: "refuse", message: refusal("headers", shell) };
     if (METADATA_FIELD.test(value) || USER_LABEL_ID.test(value))
-      return { kind: "refuse", message: REFUSALS.metadata };
+      return { kind: "refuse", message: refusal("metadata", shell) };
     const sources = sourceLines(lines);
-    if (sources.problem) return { kind: "refuse", message: REFUSALS[sources.problem] };
+    if (sources.problem) return { kind: "refuse", message: refusal(sources.problem, shell) };
     const outside = lines.filter((_line, index) => !sources.lines.has(index)).join("\n");
     for (const token of outside.match(ID_TOKEN) ?? []) {
-      if (record.ids.has(idPrint(token))) return { kind: "refuse", message: REFUSALS.id };
+      if (record.ids.has(idPrint(token))) return { kind: "refuse", message: refusal("id", shell) };
     }
   }
   const copied = [write, ...alone.map((value) => [value])].reduce(

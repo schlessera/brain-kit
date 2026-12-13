@@ -1,0 +1,7 @@
+---
+"@schlessera/brain-backend-claude": patch
+"@schlessera/brain-ui-server": patch
+"@schlessera/brain-ui-sdk": patch
+---
+
+The Gmail note rule reaches only writes into the brain, a refused native write carries the rule's own words, and the system brief states the rule before the first write (#6028, #6034). A shell command the host can show is read-only (`grep`, `rg`, `cat`, `head`, `tail`, `ls`, `wc` or `find`, joined only by pipes and lists, with no redirection, variable, command substitution or writing option) may carry a Gmail id or mail text; any other shell command is checked, and its refusal says how far the rule reaches over the shell. Claude's `Write`, `Edit`, `MultiEdit` and `NotebookEdit` are checked only when their target lands in the brain, with `..` and links followed. On Claude's native path, every deny of one call carries the reason of its first deny, so a call the note rule refused reads the rule's words, never the stale-admission text. The Gmail line of the system brief states the guidance every refusal ends with (shared as `GOOGLE_NOTE_GUIDANCE`), that copying 40 words or more needs the owner's note card, which only a file write tool can raise, that a Gmail web link goes only in the source line, that raw headers and Gmail metadata never enter a note, the rule's reach over the shell, and that a refusal that says "Nothing was written." and repeats these rules is final for that input.

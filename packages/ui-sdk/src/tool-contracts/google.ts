@@ -1110,6 +1110,45 @@ export const GOOGLE_NOTE_SOURCE_LINE =
   'Source: Gmail, <sender\'s display name>, <YYYY-MM-DD>, "<subject>", thread <threadId>, message <message id>';
 
 /**
+ * What the note rule tells the model to write instead (#5126), the one text
+ * every note-rule refusal ends with and the fixed system brief states up
+ * front (#6034), so the two never drift apart.
+ */
+export const GOOGLE_NOTE_GUIDANCE =
+  `Save facts, a summary in your own words and short quotes (fewer than ${GOOGLE_NOTE_RUN_WORDS} words in a row) from mail into notes. ` +
+  `To name the mail, end the note with one source line: \`${GOOGLE_NOTE_SOURCE_LINE}\`. Each field but the thread is optional, and the display name and the subject hold no address; a Gmail web link may follow unless it holds one (a read result's view_url holds none). ` +
+  "Gmail ids and web links (a link holds the thread id) go only in that line.";
+
+/** How every note-rule refusal says that it wrote nothing (#5126); the brief names it (#6034). */
+export const GOOGLE_NOTE_NOTHING_WRITTEN = "Nothing was written.";
+
+/** Gmail's metadata as the note rule refuses it, in its refusal and in the brief (#6034). */
+export const GOOGLE_NOTE_METADATA =
+  "Gmail metadata (a label id, or a history id, internal date or attachment id field)";
+
+/**
+ * The commands a shell call may run and still carry a Gmail id or mail text
+ * (#6028, ruling O1): each one reads and writes nothing, so it cannot put
+ * mail into the brain. The host recognises a command built only of them
+ * (`readOnlyShell`, `packages/ui-server/src/google/note-rule.ts`).
+ */
+export const GOOGLE_NOTE_READ_ONLY_COMMANDS = Object.freeze([
+  "grep",
+  "rg",
+  "cat",
+  "head",
+  "tail",
+  "ls",
+  "wc",
+  "find",
+] as const);
+
+/** The note rule's reach over the shell (#6028, ruling O1), in a shell refusal and in the brief (#6034). */
+export const GOOGLE_NOTE_SHELL_GUIDANCE =
+  "A shell command that may write into the brain cannot carry a Gmail id or mail text; " +
+  `a file outside the brain or a read-only command can (only ${GOOGLE_NOTE_READ_ONLY_COMMANDS.slice(0, -1).join(", ")} or ${GOOGLE_NOTE_READ_ONLY_COMMANDS.at(-1)}, without redirection, variables or substitution).`;
+
+/**
  * Bounds of the note card's own fields. The preview holds up to 32,768
  * characters, more than one mail body as the model sees one
  * (`GMAIL_LIMITS.messageBodyChars`), in at most 64 named fields; a longer

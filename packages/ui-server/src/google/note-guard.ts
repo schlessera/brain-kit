@@ -46,6 +46,8 @@ import {
   GOOGLE_NOTE_BODY_ANSWER_SCHEMA,
   GOOGLE_NOTE_BODY_SCHEMA,
   GOOGLE_NOTE_LIMITS,
+  GOOGLE_NOTE_NOTHING_WRITTEN,
+  GOOGLE_NOTE_SHELL_GUIDANCE,
 } from "@schlessera/brain-ui-sdk/tool-contracts";
 import type { GooglePrincipalKind } from "@schlessera/brain-common/internal/google-operations";
 import {
@@ -88,7 +90,7 @@ interface GoogleNoteStore {
   markGap(chat: string, cause: GoogleNoteGapCause): Promise<void>;
 }
 
-const NOTHING = "Nothing was written.";
+const NOTHING = GOOGLE_NOTE_NOTHING_WRITTEN;
 const UNREADABLE = `The host could not read this chat's record of its Gmail results, so it cannot tell whether this write copies a mail. ${NOTHING} Try again.`;
 /** Why the card was raised, as the refusal tells the model. */
 const COPIED = (words: number) =>
@@ -105,7 +107,7 @@ const REFUSED = {
   unattended: (lead: string) =>
     `${lead} Only the owner can allow that, on a card, and no screen of theirs can show one now. ${NOTHING} ${GOOGLE_NOTE_GUIDANCE}`,
   shell: (lead: string) =>
-    `${lead} A shell command cannot carry it; to keep the text, write the note with a file write tool, where the owner can allow it. ${NOTHING} ${GOOGLE_NOTE_GUIDANCE}`,
+    `${lead} ${GOOGLE_NOTE_SHELL_GUIDANCE} To keep the text, write the note with a file write tool, where the owner can allow it. ${NOTHING} ${GOOGLE_NOTE_GUIDANCE}`,
 };
 const GAP_WORDS: Record<GoogleNoteGapCause, string> = {
   predates_record: "the chat held Google results before the record began",
@@ -257,7 +259,7 @@ export function createGoogleNoteGuard(options: {
     for (const cause of causes) await gap(chat, cause, state.gaps.includes(cause));
     const unknown = causes.size > 0;
     const full = causes.has("record_full");
-    const verdict = judgeNoteWrite(what.texts, record, what.alone);
+    const verdict = judgeNoteWrite(what.texts, record, what.alone, what.shell === true);
     if (verdict.kind === "refuse") return verdict.message;
     const added = noteWords(what.parts.map((part) => part.text).join("\n")).length;
     const ask =

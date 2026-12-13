@@ -669,6 +669,7 @@ describe("what a write is checked for", () => {
         parts: [part("command", "echo")],
         path: null,
         card: false,
+        shell: true,
       });
     }
     const application = (value: Record<string, unknown>) =>
@@ -1604,13 +1605,13 @@ describe("the gate on a write", () => {
         "claude shell",
         noteTurn("ogygia"),
         { toolName: "Bash", input: { command: `cat > notes/voyage.md <<'EOF'\n${LETTER}\nEOF` } },
-        "A shell command cannot carry it",
+        "A shell command that may write into the brain cannot carry",
       ],
       [
         "pi shell",
         noteTurn("ogygia"),
         { toolName: "bash", input: { command: `printf '%s' "${LETTER}" > notes/voyage.md` } },
-        "A shell command cannot carry it",
+        "A shell command that may write into the brain cannot carry",
       ],
     ];
     for (const [name, turn, write, words] of cases) {
