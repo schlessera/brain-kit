@@ -27,7 +27,7 @@ import {
 } from "../src/permission-hooks.js";
 import { createClaudeSdkTurn } from "../src/sdk-options.js";
 import { toolAvailabilityRefusal } from "../src/tool-availability.js";
-import { MUTATING_TOOLS } from "../src/tool-policy.js";
+import { MUTATING_TOOLS, lockKeyForTool } from "../src/tool-policy.js";
 import { createTurnLockBinding } from "../src/turn-lock.js";
 
 const BRAIN = "/srv/odysseus-brain";
@@ -77,6 +77,18 @@ describe("every native-write list names every native writer (#6064)", () => {
       "NotebookEdit",
       "Write",
     ]);
+  });
+
+  test("each takes the same per-file lock", () => {
+    for (const name of WRITERS)
+      expect(
+        lockKeyForTool(
+          name,
+          { file_path: "notes/voyage.md", notebook_path: "notes/voyage.md" },
+          BRAIN,
+        ),
+        `CLAUDE_NATIVE_WRITE_LOCK ${name}`,
+      ).toBe(`path:${BRAIN}/notes/voyage.md`);
   });
 
   test("a strict or voice turn refuses each by availability and by authority", () => {

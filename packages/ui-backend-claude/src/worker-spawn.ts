@@ -465,6 +465,9 @@ export function createWorkerSpawn(
     checks.add(check);
     const done = worker.exited
       .then(async (code) => {
+        // An exited worker has no /tmp of its own: the note check sees /tmp again
+        // before recovery, promotion and persistence run (#6064).
+        if (liveTmpMounts === tmpMounts) liveTmpMounts = undefined;
         await drained;
         exitCode = code;
         signal.removeEventListener("abort", abort);
