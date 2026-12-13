@@ -390,6 +390,9 @@ export "." (./src/index.ts)
   type SafetyFutureCommit
   type SafetyFuturePrepare
   type SafetyFuturePrepared
+  type SafetyGroupReviewBody
+  type SafetyGroupReviewReceipt
+  type SafetyGroupReviewResponse
   type SafetyHistoryProjection
   type SafetyHostFuturePrepare
   type SafetyHostFuturePrepared
@@ -1356,6 +1359,9 @@ export "./client" (./src/client/index.ts)
   type SafetyFutureCommit
   type SafetyFuturePrepare
   type SafetyFuturePrepared
+  type SafetyGroupReviewBody
+  type SafetyGroupReviewReceipt
+  type SafetyGroupReviewResponse
   type SafetyHistoryProjection
   type SafetyHostFuturePrepare
   type SafetyHostFuturePrepared
@@ -1859,6 +1865,9 @@ export "./internal/safety" (./src/safety.ts)
   type SafetyFuturePrepared
   type SafetyFutureResult
   type SafetyFutureStatus
+  type SafetyGroupReviewBody
+  type SafetyGroupReviewReceipt
+  type SafetyGroupReviewResponse
   type SafetyHistoryProjection
   type SafetyHostFuturePrepare
   type SafetyHostFuturePrepared
@@ -1893,6 +1902,9 @@ export "./internal/safety" (./src/safety.ts)
   safetyFuturePreparedSchema
   safetyFutureResultSchema
   safetyFutureStatusSchema
+  safetyGroupReviewBodySchema
+  safetyGroupReviewReceiptSchema
+  safetyGroupReviewResponseSchema
   safetyHostFuturePrepareSchema
   safetyHostFuturePreparedSchema
   safetyHostFutureResultSchema
@@ -2300,6 +2312,9 @@ export "./protocol" (./src/protocol.ts)
   type SafetyFutureCommit
   type SafetyFuturePrepare
   type SafetyFuturePrepared
+  type SafetyGroupReviewBody
+  type SafetyGroupReviewReceipt
+  type SafetyGroupReviewResponse
   type SafetyHistoryProjection
   type SafetyHostFuturePrepare
   type SafetyHostFuturePrepared
@@ -2656,6 +2671,9 @@ export "./schemas" (./src/schemas.ts)
   safetyFuturePreparedSchema
   safetyFutureResultSchema
   safetyFutureStatusSchema
+  safetyGroupReviewBodySchema
+  safetyGroupReviewReceiptSchema
+  safetyGroupReviewResponseSchema
   safetyHostFuturePrepareSchema
   safetyHostFuturePreparedSchema
   safetyHostFutureResultSchema
@@ -3590,6 +3608,9 @@ export "./server" (./src/server/index.ts)
   type SafetyFutureCommit
   type SafetyFuturePrepare
   type SafetyFuturePrepared
+  type SafetyGroupReviewBody
+  type SafetyGroupReviewReceipt
+  type SafetyGroupReviewResponse
   type SafetyHistoryProjection
   type SafetyHostFuturePrepare
   type SafetyHostFuturePrepared
@@ -10822,11 +10843,13 @@ signatures (every public export and the types it is made of)
             }, z.core.$strict>>;
             bcc: z.ZodNullable<z.ZodString>;
             body_length: z.ZodNullable<z.ZodNumber>;
+            body_offset: z.ZodOptional<z.ZodNumber>;
             body_text: z.ZodNullable<z.ZodString>;
             body_truncated: z.ZodBoolean;
             cc: z.ZodNullable<z.ZodString>;
             date: z.ZodNullable<z.ZodString>;
             from: z.ZodNullable<z.ZodString>;
+            next_body_offset: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
             reply_to: z.ZodNullable<z.ZodString>;
             snippet: z.ZodNullable<z.ZodString>;
             subject: z.ZodNullable<z.ZodString>;
@@ -10969,15 +10992,15 @@ signatures (every public export and the types it is made of)
         idsPerCall: 25;
         labelChangesPerCall: 10;
         labelNameChars: 225;
+        listedHeaderChars: 80;
         mailboxChars: 320;
-        messageBodyChars: 32768;
+        messageBodyChars: number;
         queryChars: 500;
         recipientsPerField: 50;
         searchDefault: 10;
         searchMax: 25;
         snippetChars: 500;
         subjectChars: 500;
-        threadBodyChars: 131072;
     }>;
   GMAIL_MESSAGE_BODY_SCHEMA (packages/ui-sdk/src/tool-contracts/google.ts)
     const GMAIL_MESSAGE_BODY_SCHEMA: z.ZodObject<{
@@ -11008,6 +11031,8 @@ signatures (every public export and the types it is made of)
     }, z.core.$strict>;
   GMAIL_READ_CONTRACT (packages/ui-sdk/src/tool-contracts/google.ts)
     const GMAIL_READ_CONTRACT: ToolContract<"brain_google_gmail_read", z.ZodObject<{
+        body_offset: z.ZodOptional<z.ZodNumber>;
+        cursor: z.ZodOptional<z.ZodString>;
         id: z.ZodOptional<z.ZodString>;
         target: z.ZodEnum<{
             draft: "draft";
@@ -11022,6 +11047,8 @@ signatures (every public export and the types it is made of)
     }, z.core.$strict>>;
   GMAIL_READ_INPUT (packages/common/src/google/catalog.ts)
     const GMAIL_READ_INPUT: z.ZodObject<{
+        body_offset: z.ZodOptional<z.ZodNumber>;
+        cursor: z.ZodOptional<z.ZodString>;
         id: z.ZodOptional<z.ZodString>;
         target: z.ZodEnum<{
             draft: "draft";
@@ -11038,6 +11065,31 @@ signatures (every public export and the types it is made of)
     const GMAIL_READ_PAYLOAD_SCHEMA: z.ZodUnion<readonly [z.ZodObject<{
         kind: z.ZodLiteral<"thread">;
         message_count: z.ZodNumber;
+        message_refusals: z.ZodOptional<z.ZodArray<z.ZodObject<{
+            error: z.ZodObject<{
+                code: z.ZodEnum<{
+                    already_sent: "already_sent";
+                    approval_declined: "approval_declined";
+                    approval_denied: "approval_denied";
+                    draft_locked: "draft_locked";
+                    draft_not_displayable: "draft_not_displayable";
+                    forbidden: "forbidden";
+                    invalid_input: "invalid_input";
+                    not_found: "not_found";
+                    outcome_unknown: "outcome_unknown";
+                    policy_denied: "policy_denied";
+                    rate_limited: "rate_limited";
+                    recording_unavailable: "recording_unavailable";
+                    too_large: "too_large";
+                    transport_incompatible: "transport_incompatible";
+                    unavailable: "unavailable";
+                    upstream_error: "upstream_error";
+                }>;
+                message: z.ZodString;
+                reason: z.ZodNullable<z.ZodString>;
+            }, z.core.$strict>;
+            message_id: z.ZodString;
+        }, z.core.$strict>>>;
         messages: z.ZodArray<z.ZodObject<{
             attachment_count: z.ZodNullable<z.ZodNumber>;
             has_attachment: z.ZodNullable<z.ZodBoolean>;
@@ -11087,11 +11139,40 @@ signatures (every public export and the types it is made of)
             unread: z.ZodNullable<z.ZodBoolean>;
             view_url: z.ZodOptional<z.ZodString & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>>;
         }, z.core.$strict>>;
+        messages_listed: z.ZodOptional<z.ZodArray<z.ZodObject<{
+            message_id: z.ZodString;
+        }, z.core.$strict>>>;
+        next_cursor: z.ZodOptional<z.ZodNullable<z.ZodString>>;
         thread_id: z.ZodString;
         view: z.ZodLiteral<"structured">;
     }, z.core.$strict>, z.ZodObject<{
         kind: z.ZodLiteral<"thread">;
         message_count: z.ZodNumber;
+        message_refusals: z.ZodOptional<z.ZodArray<z.ZodObject<{
+            error: z.ZodObject<{
+                code: z.ZodEnum<{
+                    already_sent: "already_sent";
+                    approval_declined: "approval_declined";
+                    approval_denied: "approval_denied";
+                    draft_locked: "draft_locked";
+                    draft_not_displayable: "draft_not_displayable";
+                    forbidden: "forbidden";
+                    invalid_input: "invalid_input";
+                    not_found: "not_found";
+                    outcome_unknown: "outcome_unknown";
+                    policy_denied: "policy_denied";
+                    rate_limited: "rate_limited";
+                    recording_unavailable: "recording_unavailable";
+                    too_large: "too_large";
+                    transport_incompatible: "transport_incompatible";
+                    unavailable: "unavailable";
+                    upstream_error: "upstream_error";
+                }>;
+                message: z.ZodString;
+                reason: z.ZodNullable<z.ZodString>;
+            }, z.core.$strict>;
+            message_id: z.ZodString;
+        }, z.core.$strict>>>;
         messages: z.ZodArray<z.ZodObject<{
             attachment_count: z.ZodNullable<z.ZodNumber>;
             has_attachment: z.ZodNullable<z.ZodBoolean>;
@@ -11147,11 +11228,13 @@ signatures (every public export and the types it is made of)
                 }, z.core.$strict>>;
                 bcc: z.ZodNullable<z.ZodString>;
                 body_length: z.ZodNullable<z.ZodNumber>;
+                body_offset: z.ZodOptional<z.ZodNumber>;
                 body_text: z.ZodNullable<z.ZodString>;
                 body_truncated: z.ZodBoolean;
                 cc: z.ZodNullable<z.ZodString>;
                 date: z.ZodNullable<z.ZodString>;
                 from: z.ZodNullable<z.ZodString>;
+                next_body_offset: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
                 reply_to: z.ZodNullable<z.ZodString>;
                 snippet: z.ZodNullable<z.ZodString>;
                 subject: z.ZodNullable<z.ZodString>;
@@ -11159,6 +11242,10 @@ signatures (every public export and the types it is made of)
             }, z.core.$strict>;
             view_url: z.ZodOptional<z.ZodString & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>>;
         }, z.core.$strict>>;
+        messages_listed: z.ZodOptional<z.ZodArray<z.ZodObject<{
+            message_id: z.ZodString;
+        }, z.core.$strict>>>;
+        next_cursor: z.ZodOptional<z.ZodNullable<z.ZodString>>;
         thread_id: z.ZodString;
         view: z.ZodLiteral<"content">;
     }, z.core.$strict>, z.ZodObject<{
@@ -11270,11 +11357,13 @@ signatures (every public export and the types it is made of)
                 }, z.core.$strict>>;
                 bcc: z.ZodNullable<z.ZodString>;
                 body_length: z.ZodNullable<z.ZodNumber>;
+                body_offset: z.ZodOptional<z.ZodNumber>;
                 body_text: z.ZodNullable<z.ZodString>;
                 body_truncated: z.ZodBoolean;
                 cc: z.ZodNullable<z.ZodString>;
                 date: z.ZodNullable<z.ZodString>;
                 from: z.ZodNullable<z.ZodString>;
+                next_body_offset: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
                 reply_to: z.ZodNullable<z.ZodString>;
                 snippet: z.ZodNullable<z.ZodString>;
                 subject: z.ZodNullable<z.ZodString>;
@@ -11394,11 +11483,13 @@ signatures (every public export and the types it is made of)
                 }, z.core.$strict>>;
                 bcc: z.ZodNullable<z.ZodString>;
                 body_length: z.ZodNullable<z.ZodNumber>;
+                body_offset: z.ZodOptional<z.ZodNumber>;
                 body_text: z.ZodNullable<z.ZodString>;
                 body_truncated: z.ZodBoolean;
                 cc: z.ZodNullable<z.ZodString>;
                 date: z.ZodNullable<z.ZodString>;
                 from: z.ZodNullable<z.ZodString>;
+                next_body_offset: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
                 reply_to: z.ZodNullable<z.ZodString>;
                 snippet: z.ZodNullable<z.ZodString>;
                 subject: z.ZodNullable<z.ZodString>;
@@ -11450,6 +11541,7 @@ signatures (every public export and the types it is made of)
                 user: "user";
             }>;
         }, z.core.$strict>>;
+        labels_omitted: z.ZodOptional<z.ZodNumber>;
         view: z.ZodLiteral<"structured">;
     }, z.core.$strict>]>;
   GMAIL_READ_TARGETS (packages/common/src/google/catalog.ts)
@@ -11779,11 +11871,13 @@ signatures (every public export and the types it is made of)
         }, z.core.$strict>>;
         bcc: z.ZodNullable<z.ZodString>;
         body_length: z.ZodNullable<z.ZodNumber>;
+        body_offset: z.ZodOptional<z.ZodNumber>;
         body_text: z.ZodNullable<z.ZodString>;
         body_truncated: z.ZodBoolean;
         cc: z.ZodNullable<z.ZodString>;
         date: z.ZodNullable<z.ZodString>;
         from: z.ZodNullable<z.ZodString>;
+        next_body_offset: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
         reply_to: z.ZodNullable<z.ZodString>;
         snippet: z.ZodNullable<z.ZodString>;
         subject: z.ZodNullable<z.ZodString>;
@@ -11856,6 +11950,7 @@ signatures (every public export and the types it is made of)
                 policy_denied: "policy_denied";
                 rate_limited: "rate_limited";
                 recording_unavailable: "recording_unavailable";
+                too_large: "too_large";
                 transport_incompatible: "transport_incompatible";
                 unavailable: "unavailable";
                 upstream_error: "upstream_error";
@@ -11865,7 +11960,7 @@ signatures (every public export and the types it is made of)
         }, z.core.$strict>;
     }, z.core.$strict>;
   GOOGLE_ERROR_CODES (packages/common/src/google/catalog.ts)
-    const GOOGLE_ERROR_CODES: readonly ["invalid_input", "unavailable", "policy_denied", "approval_declined", "not_found", "forbidden", "rate_limited", "upstream_error", "already_sent", "draft_not_displayable", "draft_locked", "recording_unavailable", "transport_incompatible", "outcome_unknown", "approval_denied"];
+    const GOOGLE_ERROR_CODES: readonly ["invalid_input", "unavailable", "policy_denied", "approval_declined", "not_found", "forbidden", "rate_limited", "upstream_error", "already_sent", "draft_not_displayable", "draft_locked", "recording_unavailable", "transport_incompatible", "outcome_unknown", "approval_denied", "too_large"];
   GOOGLE_ERROR_SCHEMA (packages/ui-sdk/src/tool-contracts/google.ts)
     const GOOGLE_ERROR_SCHEMA: z.ZodObject<{
         code: z.ZodEnum<{
@@ -11881,6 +11976,7 @@ signatures (every public export and the types it is made of)
             policy_denied: "policy_denied";
             rate_limited: "rate_limited";
             recording_unavailable: "recording_unavailable";
+            too_large: "too_large";
             transport_incompatible: "transport_incompatible";
             unavailable: "unavailable";
             upstream_error: "upstream_error";
@@ -12500,6 +12596,7 @@ signatures (every public export and the types it is made of)
                     policy_denied: "policy_denied";
                     rate_limited: "rate_limited";
                     recording_unavailable: "recording_unavailable";
+                    too_large: "too_large";
                     transport_incompatible: "transport_incompatible";
                     unavailable: "unavailable";
                     upstream_error: "upstream_error";
@@ -12524,6 +12621,7 @@ signatures (every public export and the types it is made of)
                     policy_denied: "policy_denied";
                     rate_limited: "rate_limited";
                     recording_unavailable: "recording_unavailable";
+                    too_large: "too_large";
                     transport_incompatible: "transport_incompatible";
                     unavailable: "unavailable";
                     upstream_error: "upstream_error";
@@ -12634,6 +12732,7 @@ signatures (every public export and the types it is made of)
                     policy_denied: "policy_denied";
                     rate_limited: "rate_limited";
                     recording_unavailable: "recording_unavailable";
+                    too_large: "too_large";
                     transport_incompatible: "transport_incompatible";
                     unavailable: "unavailable";
                     upstream_error: "upstream_error";
@@ -12663,6 +12762,7 @@ signatures (every public export and the types it is made of)
                     policy_denied: "policy_denied";
                     rate_limited: "rate_limited";
                     recording_unavailable: "recording_unavailable";
+                    too_large: "too_large";
                     transport_incompatible: "transport_incompatible";
                     unavailable: "unavailable";
                     upstream_error: "upstream_error";
@@ -12685,6 +12785,31 @@ signatures (every public export and the types it is made of)
             result: z.ZodUnion<readonly [z.ZodObject<{
                 kind: z.ZodLiteral<"thread">;
                 message_count: z.ZodNumber;
+                message_refusals: z.ZodOptional<z.ZodArray<z.ZodObject<{
+                    error: z.ZodObject<{
+                        code: z.ZodEnum<{
+                            already_sent: "already_sent";
+                            approval_declined: "approval_declined";
+                            approval_denied: "approval_denied";
+                            draft_locked: "draft_locked";
+                            draft_not_displayable: "draft_not_displayable";
+                            forbidden: "forbidden";
+                            invalid_input: "invalid_input";
+                            not_found: "not_found";
+                            outcome_unknown: "outcome_unknown";
+                            policy_denied: "policy_denied";
+                            rate_limited: "rate_limited";
+                            recording_unavailable: "recording_unavailable";
+                            too_large: "too_large";
+                            transport_incompatible: "transport_incompatible";
+                            unavailable: "unavailable";
+                            upstream_error: "upstream_error";
+                        }>;
+                        message: z.ZodString;
+                        reason: z.ZodNullable<z.ZodString>;
+                    }, z.core.$strict>;
+                    message_id: z.ZodString;
+                }, z.core.$strict>>>;
                 messages: z.ZodArray<z.ZodObject<{
                     attachment_count: z.ZodNullable<z.ZodNumber>;
                     has_attachment: z.ZodNullable<z.ZodBoolean>;
@@ -12734,11 +12859,40 @@ signatures (every public export and the types it is made of)
                     unread: z.ZodNullable<z.ZodBoolean>;
                     view_url: z.ZodOptional<z.ZodString & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>>;
                 }, z.core.$strict>>;
+                messages_listed: z.ZodOptional<z.ZodArray<z.ZodObject<{
+                    message_id: z.ZodString;
+                }, z.core.$strict>>>;
+                next_cursor: z.ZodOptional<z.ZodNullable<z.ZodString>>;
                 thread_id: z.ZodString;
                 view: z.ZodLiteral<"structured">;
             }, z.core.$strict>, z.ZodObject<{
                 kind: z.ZodLiteral<"thread">;
                 message_count: z.ZodNumber;
+                message_refusals: z.ZodOptional<z.ZodArray<z.ZodObject<{
+                    error: z.ZodObject<{
+                        code: z.ZodEnum<{
+                            already_sent: "already_sent";
+                            approval_declined: "approval_declined";
+                            approval_denied: "approval_denied";
+                            draft_locked: "draft_locked";
+                            draft_not_displayable: "draft_not_displayable";
+                            forbidden: "forbidden";
+                            invalid_input: "invalid_input";
+                            not_found: "not_found";
+                            outcome_unknown: "outcome_unknown";
+                            policy_denied: "policy_denied";
+                            rate_limited: "rate_limited";
+                            recording_unavailable: "recording_unavailable";
+                            too_large: "too_large";
+                            transport_incompatible: "transport_incompatible";
+                            unavailable: "unavailable";
+                            upstream_error: "upstream_error";
+                        }>;
+                        message: z.ZodString;
+                        reason: z.ZodNullable<z.ZodString>;
+                    }, z.core.$strict>;
+                    message_id: z.ZodString;
+                }, z.core.$strict>>>;
                 messages: z.ZodArray<z.ZodObject<{
                     attachment_count: z.ZodNullable<z.ZodNumber>;
                     has_attachment: z.ZodNullable<z.ZodBoolean>;
@@ -12794,11 +12948,13 @@ signatures (every public export and the types it is made of)
                         }, z.core.$strict>>;
                         bcc: z.ZodNullable<z.ZodString>;
                         body_length: z.ZodNullable<z.ZodNumber>;
+                        body_offset: z.ZodOptional<z.ZodNumber>;
                         body_text: z.ZodNullable<z.ZodString>;
                         body_truncated: z.ZodBoolean;
                         cc: z.ZodNullable<z.ZodString>;
                         date: z.ZodNullable<z.ZodString>;
                         from: z.ZodNullable<z.ZodString>;
+                        next_body_offset: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
                         reply_to: z.ZodNullable<z.ZodString>;
                         snippet: z.ZodNullable<z.ZodString>;
                         subject: z.ZodNullable<z.ZodString>;
@@ -12806,6 +12962,10 @@ signatures (every public export and the types it is made of)
                     }, z.core.$strict>;
                     view_url: z.ZodOptional<z.ZodString & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>>;
                 }, z.core.$strict>>;
+                messages_listed: z.ZodOptional<z.ZodArray<z.ZodObject<{
+                    message_id: z.ZodString;
+                }, z.core.$strict>>>;
+                next_cursor: z.ZodOptional<z.ZodNullable<z.ZodString>>;
                 thread_id: z.ZodString;
                 view: z.ZodLiteral<"content">;
             }, z.core.$strict>, z.ZodObject<{
@@ -12917,11 +13077,13 @@ signatures (every public export and the types it is made of)
                         }, z.core.$strict>>;
                         bcc: z.ZodNullable<z.ZodString>;
                         body_length: z.ZodNullable<z.ZodNumber>;
+                        body_offset: z.ZodOptional<z.ZodNumber>;
                         body_text: z.ZodNullable<z.ZodString>;
                         body_truncated: z.ZodBoolean;
                         cc: z.ZodNullable<z.ZodString>;
                         date: z.ZodNullable<z.ZodString>;
                         from: z.ZodNullable<z.ZodString>;
+                        next_body_offset: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
                         reply_to: z.ZodNullable<z.ZodString>;
                         snippet: z.ZodNullable<z.ZodString>;
                         subject: z.ZodNullable<z.ZodString>;
@@ -13041,11 +13203,13 @@ signatures (every public export and the types it is made of)
                         }, z.core.$strict>>;
                         bcc: z.ZodNullable<z.ZodString>;
                         body_length: z.ZodNullable<z.ZodNumber>;
+                        body_offset: z.ZodOptional<z.ZodNumber>;
                         body_text: z.ZodNullable<z.ZodString>;
                         body_truncated: z.ZodBoolean;
                         cc: z.ZodNullable<z.ZodString>;
                         date: z.ZodNullable<z.ZodString>;
                         from: z.ZodNullable<z.ZodString>;
+                        next_body_offset: z.ZodOptional<z.ZodNullable<z.ZodNumber>>;
                         reply_to: z.ZodNullable<z.ZodString>;
                         snippet: z.ZodNullable<z.ZodString>;
                         subject: z.ZodNullable<z.ZodString>;
@@ -13097,6 +13261,7 @@ signatures (every public export and the types it is made of)
                         user: "user";
                     }>;
                 }, z.core.$strict>>;
+                labels_omitted: z.ZodOptional<z.ZodNumber>;
                 view: z.ZodLiteral<"structured">;
             }, z.core.$strict>]>;
             tool: z.ZodLiteral<"brain_google_gmail_read">;
@@ -13115,6 +13280,7 @@ signatures (every public export and the types it is made of)
                     policy_denied: "policy_denied";
                     rate_limited: "rate_limited";
                     recording_unavailable: "recording_unavailable";
+                    too_large: "too_large";
                     transport_incompatible: "transport_incompatible";
                     unavailable: "unavailable";
                     upstream_error: "upstream_error";
@@ -13262,6 +13428,7 @@ signatures (every public export and the types it is made of)
                     policy_denied: "policy_denied";
                     rate_limited: "rate_limited";
                     recording_unavailable: "recording_unavailable";
+                    too_large: "too_large";
                     transport_incompatible: "transport_incompatible";
                     unavailable: "unavailable";
                     upstream_error: "upstream_error";
@@ -13311,6 +13478,7 @@ signatures (every public export and the types it is made of)
                     policy_denied: "policy_denied";
                     rate_limited: "rate_limited";
                     recording_unavailable: "recording_unavailable";
+                    too_large: "too_large";
                     transport_incompatible: "transport_incompatible";
                     unavailable: "unavailable";
                     upstream_error: "upstream_error";
@@ -13358,6 +13526,7 @@ signatures (every public export and the types it is made of)
                     policy_denied: "policy_denied";
                     rate_limited: "rate_limited";
                     recording_unavailable: "recording_unavailable";
+                    too_large: "too_large";
                     transport_incompatible: "transport_incompatible";
                     unavailable: "unavailable";
                     upstream_error: "upstream_error";
@@ -13387,6 +13556,7 @@ signatures (every public export and the types it is made of)
                     policy_denied: "policy_denied";
                     rate_limited: "rate_limited";
                     recording_unavailable: "recording_unavailable";
+                    too_large: "too_large";
                     transport_incompatible: "transport_incompatible";
                     unavailable: "unavailable";
                     upstream_error: "upstream_error";
@@ -13415,6 +13585,8 @@ signatures (every public export and the types it is made of)
             structured: "structured";
         }>>;
     }, z.core.$strict>>, ToolContract<"brain_google_gmail_read", z.ZodObject<{
+        body_offset: z.ZodOptional<z.ZodNumber>;
+        cursor: z.ZodOptional<z.ZodString>;
         id: z.ZodOptional<z.ZodString>;
         target: z.ZodEnum<{
             draft: "draft";
@@ -17786,6 +17958,12 @@ signatures (every public export and the types it is made of)
     export type SafetyFutureResult = z.infer<typeof safetyFutureResultSchema>;
   SafetyFutureStatus (packages/ui-sdk/src/safety.ts)
     export type SafetyFutureStatus = z.infer<typeof safetyFutureStatusSchema>;
+  SafetyGroupReviewBody (packages/ui-sdk/src/safety.ts)
+    export type SafetyGroupReviewBody = z.infer<typeof safetyGroupReviewBodySchema>;
+  SafetyGroupReviewReceipt (packages/ui-sdk/src/safety.ts)
+    export type SafetyGroupReviewReceipt = z.infer<typeof safetyGroupReviewReceiptSchema>;
+  SafetyGroupReviewResponse (packages/ui-sdk/src/safety.ts)
+    export type SafetyGroupReviewResponse = z.infer<typeof safetyGroupReviewResponseSchema>;
   SafetyHistoryProjection (packages/ui-sdk/src/safety.ts)
     export type SafetyHistoryProjection = z.infer<typeof safetyProjectionSchema>;
   SafetyHostFuturePrepare (packages/ui-sdk/src/safety.ts)
@@ -20960,6 +21138,357 @@ signatures (every public export and the types it is made of)
     }, z.core.$strict>;
   safetyFutureStatusSchema (packages/ui-sdk/src/schemas.ts)
     const safetyFutureStatusSchema: z.ZodType<SafetyFutureStatus>;
+  safetyGroupReviewBodySchema (packages/ui-sdk/src/safety.ts)
+    const safetyGroupReviewBodySchema: z.ZodObject<{
+        expectedEvidenceRevision: z.ZodString;
+        group: z.ZodLiteral<"source_turn">;
+        occurrenceIds: z.ZodArray<z.ZodString>;
+        session: z.ZodObject<{
+            historyGeneration: z.ZodString;
+            historyOwnerId: z.ZodString;
+            sessionId: z.ZodString;
+        }, z.core.$strict>;
+        verdict: z.ZodLiteral<"safe">;
+        version: z.ZodLiteral<1>;
+    }, z.core.$strict>;
+  safetyGroupReviewBodySchema (packages/ui-sdk/src/schemas.ts)
+    const safetyGroupReviewBodySchema: z.ZodType<SafetyGroupReviewBody>;
+  safetyGroupReviewReceiptSchema (packages/ui-sdk/src/safety.ts)
+    const safetyGroupReviewReceiptSchema: z.ZodObject<{
+        group: z.ZodLiteral<"source_turn">;
+        occurrenceIds: z.ZodArray<z.ZodString>;
+        operationId: z.ZodNullable<z.ZodString>;
+        projection: z.ZodNullable<z.ZodObject<{
+            attributionUnknown: z.ZodOptional<z.ZodArray<z.ZodObject<{
+                bindingId: z.ZodString;
+                toolUseIds: z.ZodNullable<z.ZodArray<z.ZodString>>;
+            }, z.core.$strict>>>;
+            coverage: z.ZodObject<{
+                detectorVersion: z.ZodLiteral<1>;
+                epochs: z.ZodArray<z.ZodObject<{
+                    acknowledged: z.ZodArray<z.ZodString>;
+                    backendId: z.ZodString;
+                    endSequence: z.ZodNullable<z.ZodString>;
+                    id: z.ZodString;
+                    mandatory: z.ZodArray<z.ZodString>;
+                    reason: z.ZodNullable<z.ZodString>;
+                    startSequence: z.ZodString;
+                    status: z.ZodEnum<{
+                        complete: "complete";
+                        incomplete: "incomplete";
+                        unknown: "unknown";
+                    }>;
+                }, z.core.$strict>>;
+                exclusions: z.ZodArray<z.ZodString>;
+                state: z.ZodEnum<{
+                    complete: "complete";
+                    incomplete: "incomplete";
+                    unknown: "unknown";
+                }>;
+            }, z.core.$strict>;
+            earliestUnresolvedId: z.ZodNullable<z.ZodString>;
+            evidenceRevision: z.ZodString;
+            pendingCount: z.ZodNumber;
+            reasons: z.ZodArray<z.ZodEnum<{
+                capacity: "capacity";
+                coverage_unknown: "coverage_unknown";
+                recording_failed: "recording_failed";
+                recording_pending: "recording_pending";
+                unresolved: "unresolved";
+            }>>;
+            restriction: z.ZodEnum<{
+                normal: "normal";
+                restricted: "restricted";
+            }>;
+            session: z.ZodNullable<z.ZodObject<{
+                historyGeneration: z.ZodString;
+                historyOwnerId: z.ZodString;
+                sessionId: z.ZodString;
+            }, z.core.$strict>>;
+            unresolvedCount: z.ZodNumber;
+        }, z.core.$strict>>;
+        reason: z.ZodNullable<z.ZodString>;
+        requestId: z.ZodNullable<z.ZodString>;
+        session: z.ZodObject<{
+            historyGeneration: z.ZodString;
+            historyOwnerId: z.ZodString;
+            sessionId: z.ZodString;
+        }, z.core.$strict>;
+        stage: z.ZodEnum<{
+            prepared: "prepared";
+            refused: "refused";
+            verdict_committed: "verdict_committed";
+        }>;
+        verdict: z.ZodEnum<{
+            committed: "committed";
+            unresolved: "unresolved";
+        }>;
+        version: z.ZodLiteral<1>;
+    }, z.core.$strict>;
+  safetyGroupReviewReceiptSchema (packages/ui-sdk/src/schemas.ts)
+    const safetyGroupReviewReceiptSchema: z.ZodType<SafetyGroupReviewReceipt>;
+  safetyGroupReviewResponseSchema (packages/ui-sdk/src/safety.ts)
+    const safetyGroupReviewResponseSchema: z.ZodUnion<readonly [z.ZodObject<{
+        currentProjection: z.ZodNullable<z.ZodObject<{
+            attributionUnknown: z.ZodOptional<z.ZodArray<z.ZodObject<{
+                bindingId: z.ZodString;
+                toolUseIds: z.ZodNullable<z.ZodArray<z.ZodString>>;
+            }, z.core.$strict>>>;
+            coverage: z.ZodObject<{
+                detectorVersion: z.ZodLiteral<1>;
+                epochs: z.ZodArray<z.ZodObject<{
+                    acknowledged: z.ZodArray<z.ZodString>;
+                    backendId: z.ZodString;
+                    endSequence: z.ZodNullable<z.ZodString>;
+                    id: z.ZodString;
+                    mandatory: z.ZodArray<z.ZodString>;
+                    reason: z.ZodNullable<z.ZodString>;
+                    startSequence: z.ZodString;
+                    status: z.ZodEnum<{
+                        complete: "complete";
+                        incomplete: "incomplete";
+                        unknown: "unknown";
+                    }>;
+                }, z.core.$strict>>;
+                exclusions: z.ZodArray<z.ZodString>;
+                state: z.ZodEnum<{
+                    complete: "complete";
+                    incomplete: "incomplete";
+                    unknown: "unknown";
+                }>;
+            }, z.core.$strict>;
+            earliestUnresolvedId: z.ZodNullable<z.ZodString>;
+            evidenceRevision: z.ZodString;
+            pendingCount: z.ZodNumber;
+            reasons: z.ZodArray<z.ZodEnum<{
+                capacity: "capacity";
+                coverage_unknown: "coverage_unknown";
+                recording_failed: "recording_failed";
+                recording_pending: "recording_pending";
+                unresolved: "unresolved";
+            }>>;
+            restriction: z.ZodEnum<{
+                normal: "normal";
+                restricted: "restricted";
+            }>;
+            session: z.ZodNullable<z.ZodObject<{
+                historyGeneration: z.ZodString;
+                historyOwnerId: z.ZodString;
+                sessionId: z.ZodString;
+            }, z.core.$strict>>;
+            unresolvedCount: z.ZodNumber;
+        }, z.core.$strict>>;
+        receipt: z.ZodObject<{
+            group: z.ZodLiteral<"source_turn">;
+            occurrenceIds: z.ZodArray<z.ZodString>;
+            operationId: z.ZodNullable<z.ZodString>;
+            projection: z.ZodNullable<z.ZodObject<{
+                attributionUnknown: z.ZodOptional<z.ZodArray<z.ZodObject<{
+                    bindingId: z.ZodString;
+                    toolUseIds: z.ZodNullable<z.ZodArray<z.ZodString>>;
+                }, z.core.$strict>>>;
+                coverage: z.ZodObject<{
+                    detectorVersion: z.ZodLiteral<1>;
+                    epochs: z.ZodArray<z.ZodObject<{
+                        acknowledged: z.ZodArray<z.ZodString>;
+                        backendId: z.ZodString;
+                        endSequence: z.ZodNullable<z.ZodString>;
+                        id: z.ZodString;
+                        mandatory: z.ZodArray<z.ZodString>;
+                        reason: z.ZodNullable<z.ZodString>;
+                        startSequence: z.ZodString;
+                        status: z.ZodEnum<{
+                            complete: "complete";
+                            incomplete: "incomplete";
+                            unknown: "unknown";
+                        }>;
+                    }, z.core.$strict>>;
+                    exclusions: z.ZodArray<z.ZodString>;
+                    state: z.ZodEnum<{
+                        complete: "complete";
+                        incomplete: "incomplete";
+                        unknown: "unknown";
+                    }>;
+                }, z.core.$strict>;
+                earliestUnresolvedId: z.ZodNullable<z.ZodString>;
+                evidenceRevision: z.ZodString;
+                pendingCount: z.ZodNumber;
+                reasons: z.ZodArray<z.ZodEnum<{
+                    capacity: "capacity";
+                    coverage_unknown: "coverage_unknown";
+                    recording_failed: "recording_failed";
+                    recording_pending: "recording_pending";
+                    unresolved: "unresolved";
+                }>>;
+                restriction: z.ZodEnum<{
+                    normal: "normal";
+                    restricted: "restricted";
+                }>;
+                session: z.ZodNullable<z.ZodObject<{
+                    historyGeneration: z.ZodString;
+                    historyOwnerId: z.ZodString;
+                    sessionId: z.ZodString;
+                }, z.core.$strict>>;
+                unresolvedCount: z.ZodNumber;
+            }, z.core.$strict>>;
+            reason: z.ZodNullable<z.ZodString>;
+            requestId: z.ZodNullable<z.ZodString>;
+            session: z.ZodObject<{
+                historyGeneration: z.ZodString;
+                historyOwnerId: z.ZodString;
+                sessionId: z.ZodString;
+            }, z.core.$strict>;
+            stage: z.ZodEnum<{
+                prepared: "prepared";
+                refused: "refused";
+                verdict_committed: "verdict_committed";
+            }>;
+            verdict: z.ZodEnum<{
+                committed: "committed";
+                unresolved: "unresolved";
+            }>;
+            version: z.ZodLiteral<1>;
+        }, z.core.$strict>;
+        version: z.ZodLiteral<1>;
+    }, z.core.$strict>, z.ZodObject<{
+        code: z.ZodEnum<{
+            capacity: "capacity";
+            not_finalized: "not_finalized";
+            recording_failed: "recording_failed";
+            request_conflict: "request_conflict";
+            request_expired: "request_expired";
+            resync_required: "resync_required";
+            retired: "retired";
+            stale_revision: "stale_revision";
+            unauthorized: "unauthorized";
+            unavailable: "unavailable";
+        }>;
+        currentProjection: z.ZodNullable<z.ZodObject<{
+            attributionUnknown: z.ZodOptional<z.ZodArray<z.ZodObject<{
+                bindingId: z.ZodString;
+                toolUseIds: z.ZodNullable<z.ZodArray<z.ZodString>>;
+            }, z.core.$strict>>>;
+            coverage: z.ZodObject<{
+                detectorVersion: z.ZodLiteral<1>;
+                epochs: z.ZodArray<z.ZodObject<{
+                    acknowledged: z.ZodArray<z.ZodString>;
+                    backendId: z.ZodString;
+                    endSequence: z.ZodNullable<z.ZodString>;
+                    id: z.ZodString;
+                    mandatory: z.ZodArray<z.ZodString>;
+                    reason: z.ZodNullable<z.ZodString>;
+                    startSequence: z.ZodString;
+                    status: z.ZodEnum<{
+                        complete: "complete";
+                        incomplete: "incomplete";
+                        unknown: "unknown";
+                    }>;
+                }, z.core.$strict>>;
+                exclusions: z.ZodArray<z.ZodString>;
+                state: z.ZodEnum<{
+                    complete: "complete";
+                    incomplete: "incomplete";
+                    unknown: "unknown";
+                }>;
+            }, z.core.$strict>;
+            earliestUnresolvedId: z.ZodNullable<z.ZodString>;
+            evidenceRevision: z.ZodString;
+            pendingCount: z.ZodNumber;
+            reasons: z.ZodArray<z.ZodEnum<{
+                capacity: "capacity";
+                coverage_unknown: "coverage_unknown";
+                recording_failed: "recording_failed";
+                recording_pending: "recording_pending";
+                unresolved: "unresolved";
+            }>>;
+            restriction: z.ZodEnum<{
+                normal: "normal";
+                restricted: "restricted";
+            }>;
+            session: z.ZodNullable<z.ZodObject<{
+                historyGeneration: z.ZodString;
+                historyOwnerId: z.ZodString;
+                sessionId: z.ZodString;
+            }, z.core.$strict>>;
+            unresolvedCount: z.ZodNumber;
+        }, z.core.$strict>>;
+        reason: z.ZodString;
+        receipt: z.ZodObject<{
+            group: z.ZodLiteral<"source_turn">;
+            occurrenceIds: z.ZodArray<z.ZodString>;
+            operationId: z.ZodNullable<z.ZodString>;
+            projection: z.ZodNullable<z.ZodObject<{
+                attributionUnknown: z.ZodOptional<z.ZodArray<z.ZodObject<{
+                    bindingId: z.ZodString;
+                    toolUseIds: z.ZodNullable<z.ZodArray<z.ZodString>>;
+                }, z.core.$strict>>>;
+                coverage: z.ZodObject<{
+                    detectorVersion: z.ZodLiteral<1>;
+                    epochs: z.ZodArray<z.ZodObject<{
+                        acknowledged: z.ZodArray<z.ZodString>;
+                        backendId: z.ZodString;
+                        endSequence: z.ZodNullable<z.ZodString>;
+                        id: z.ZodString;
+                        mandatory: z.ZodArray<z.ZodString>;
+                        reason: z.ZodNullable<z.ZodString>;
+                        startSequence: z.ZodString;
+                        status: z.ZodEnum<{
+                            complete: "complete";
+                            incomplete: "incomplete";
+                            unknown: "unknown";
+                        }>;
+                    }, z.core.$strict>>;
+                    exclusions: z.ZodArray<z.ZodString>;
+                    state: z.ZodEnum<{
+                        complete: "complete";
+                        incomplete: "incomplete";
+                        unknown: "unknown";
+                    }>;
+                }, z.core.$strict>;
+                earliestUnresolvedId: z.ZodNullable<z.ZodString>;
+                evidenceRevision: z.ZodString;
+                pendingCount: z.ZodNumber;
+                reasons: z.ZodArray<z.ZodEnum<{
+                    capacity: "capacity";
+                    coverage_unknown: "coverage_unknown";
+                    recording_failed: "recording_failed";
+                    recording_pending: "recording_pending";
+                    unresolved: "unresolved";
+                }>>;
+                restriction: z.ZodEnum<{
+                    normal: "normal";
+                    restricted: "restricted";
+                }>;
+                session: z.ZodNullable<z.ZodObject<{
+                    historyGeneration: z.ZodString;
+                    historyOwnerId: z.ZodString;
+                    sessionId: z.ZodString;
+                }, z.core.$strict>>;
+                unresolvedCount: z.ZodNumber;
+            }, z.core.$strict>>;
+            reason: z.ZodNullable<z.ZodString>;
+            requestId: z.ZodNullable<z.ZodString>;
+            session: z.ZodObject<{
+                historyGeneration: z.ZodString;
+                historyOwnerId: z.ZodString;
+                sessionId: z.ZodString;
+            }, z.core.$strict>;
+            stage: z.ZodEnum<{
+                prepared: "prepared";
+                refused: "refused";
+                verdict_committed: "verdict_committed";
+            }>;
+            verdict: z.ZodEnum<{
+                committed: "committed";
+                unresolved: "unresolved";
+            }>;
+            version: z.ZodLiteral<1>;
+        }, z.core.$strict>;
+        retryable: z.ZodLiteral<false>;
+        version: z.ZodLiteral<1>;
+    }, z.core.$strict>]>;
+  safetyGroupReviewResponseSchema (packages/ui-sdk/src/schemas.ts)
+    const safetyGroupReviewResponseSchema: z.ZodType<SafetyGroupReviewResponse>;
   safetyHostFuturePrepareSchema (packages/ui-sdk/src/safety.ts)
     const safetyHostFuturePrepareSchema: z.ZodObject<{
         expectedEvidenceRevision: z.ZodString;
@@ -21334,6 +21863,7 @@ signatures (every public export and the types it is made of)
     const safetyHostReviewBodySchema: z.ZodType<SafetyHostReviewBody>;
   safetyHostReviewOfferSchema (packages/ui-sdk/src/safety.ts)
     const safetyHostReviewOfferSchema: z.ZodObject<{
+        groupKinds: z.ZodCatch<z.ZodOptional<z.ZodArray<z.ZodString>>>;
         maxInputs: z.ZodNumber;
         version: z.ZodLiteral<1>;
     }, z.core.$loose>;

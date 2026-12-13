@@ -343,6 +343,14 @@ function search(request: StartTurnRequest, brain: string, query: string): string
   return (parsed.results ?? []).map((result) => result.path);
 }
 
+/** The `path:line` of every grep match an in-worker `brain search --mode grep` returns (#6026). */
+function grep(request: StartTurnRequest, brain: string, query: string): string[] {
+  const run = inWorker(request, brain, [...CLI, "search", query, "--mode", "grep", "--json"]);
+  expect(run.code, `IN_WORKER_GREP_RAN: ${run.stderr}`).toBe(0);
+  const parsed = JSON.parse(run.stdout) as { matches?: { path: string; line: number }[] };
+  return (parsed.matches ?? []).map((match) => `${match.path}:${match.line}`);
+}
+
 async function apply(bridge: BackendBridge, input: Record<string, unknown>) {
   const result = await bridge.applyBrain!(input as never);
   return result;
@@ -437,6 +445,14 @@ test("a strict turn's own applications reach its in-worker search and reads, whi
       search(request, brain, "Eaglerevisitmarker"),
       "IN_WORKER_SEARCH_FINDS_THE_APPLIED_EDIT",
     ).toContain("notes/quick-note-eagle.md");
+    // Grep mode reads the turn's tree: the applied note, and the edited line where the edit put it.
+    expect(grep(request, brain, "Circemarker"), "IN_WORKER_GREP_FINDS_THE_APPLIED_NOTE").toEqual([
+      `notes/circe.md:${circe.split("\n").findIndex((line) => line.includes("Circemarker")) + 1}`,
+    ]);
+    expect(
+      grep(request, brain, "Eaglerevisitmarker"),
+      "IN_WORKER_GREP_FINDS_THE_APPLIED_EDIT",
+    ).toEqual([`notes/quick-note-eagle.md:${eagle.trimEnd().split("\n").length + 1}`]);
     expect(request.workerSandbox?.dataTree, "STRICT_TURN_HAS_A_DATA_TREE").toBeDefined();
     const read = inWorker(request, brain, [...CLI, "read", "notes/circe.md"]);
     expect(read.stdout, `IN_WORKER_READ_RETURNS_THE_APPLIED_BYTES: ${read.stderr}`).toContain(

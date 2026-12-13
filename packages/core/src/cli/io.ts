@@ -82,6 +82,7 @@ export const BOOLEAN_FLAGS = new Set([
   "remote",
   "yes",
   "catalog",
+  "regex",
 ]);
 
 /** Flags that take a value. Used together with BOOLEAN_FLAGS to reject typos. */
@@ -194,6 +195,7 @@ export const VALUE_FLAGS = new Set([
   "bcc",
   "subject",
   "body",
+  "body-offset",
 ]);
 
 const KNOWN_FLAGS = new Set<string>([...BOOLEAN_FLAGS, ...VALUE_FLAGS]);

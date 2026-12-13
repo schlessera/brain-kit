@@ -9,10 +9,15 @@ import {
 import { TrustSettingsError } from "../brain/trust-settings.js";
 import { Hono } from "hono";
 import {
+  safetyGroupReviewBodySchema,
   safetyHostReviewBodySchema,
   safetyReviewBodySchema,
   safetyFutureStatusSchema,
 } from "@schlessera/brain-ui-sdk/schemas";
+import type {
+  SafetyGroupReviewBody,
+  SafetyHostReviewBody,
+} from "@schlessera/brain-ui-sdk/protocol";
 import type { AppEnv } from "../app-env.js";
 import { OwnerSafetyReviews, OwnerSafetyUnavailable } from "../governance/owner-safety-reviews.js";
 import { readJsonBody } from "../middleware/body-limit.js";
@@ -203,53 +208,74 @@ export function createOwnerSafetyReviewRoutes(
           );
         }
       });
-  // One host's named inputs as one decision (#5979). Same fences and refusal
-  // codes as the individual review; an input it does not name is never covered.
-  for (const action of ["prepare", "commit"] as const)
-    app.post(
-      action === "prepare" ? `${prefix}/host/prepare` : `${prefix}/host/:requestId/commit`,
-      async (c) => {
-        try {
-          const value = await readJsonBody(c, 16384);
-          if (value instanceof Response)
-            return c.json({ code: "capacity", reason: "request_too_large", retryable: false }, 413);
-          const parsed = safetyHostReviewBodySchema.safeParse(value),
-            requestId = action === "prepare" ? null : c.req.param("requestId");
-          if (
-            !parsed.success ||
-            parsed.data.session.sessionId !== c.req.param("id") ||
-            (requestId !== null && !/^[A-Za-z0-9_-]{1,128}$/.test(requestId ?? "")) ||
-            c.req.url.length > 8192 ||
-            new URL(c.req.url).search
-          )
+  // One host's (#5979) or one (source, detector, turn) group's (#6023) named
+  // inputs as one decision. Same fences and refusal codes as the individual
+  // review; an input it does not name is never covered.
+  for (const kind of ["host", "group"] as const)
+    for (const action of ["prepare", "commit"] as const)
+      app.post(
+        action === "prepare" ? `${prefix}/${kind}/prepare` : `${prefix}/${kind}/:requestId/commit`,
+        async (c) => {
+          try {
+            const value = await readJsonBody(c, 16384);
+            if (value instanceof Response)
+              return c.json(
+                { code: "capacity", reason: "request_too_large", retryable: false },
+                413,
+              );
+            const parsed = (
+                kind === "host" ? safetyHostReviewBodySchema : safetyGroupReviewBodySchema
+              ).safeParse(value),
+              requestId = action === "prepare" ? null : c.req.param("requestId");
+            if (
+              !parsed.success ||
+              parsed.data.session.sessionId !== c.req.param("id") ||
+              (requestId !== null && !/^[A-Za-z0-9_-]{1,128}$/.test(requestId ?? "")) ||
+              c.req.url.length > 8192 ||
+              new URL(c.req.url).search
+            )
+              return c.json(
+                { code: "unavailable", reason: "invalid_request", retryable: false },
+                400,
+              );
+            const principal = c.get("principal")!;
+            const response =
+              kind === "host"
+                ? await reviews.hostReview(
+                    principal,
+                    parsed.data as SafetyHostReviewBody,
+                    requestId!,
+                  )
+                : await reviews.groupReview(
+                    principal,
+                    parsed.data as SafetyGroupReviewBody,
+                    requestId!,
+                  );
+            // No await separates this live identity/aggregate read from delivery.
+            response.currentProjection = reviews.delivery(principal, parsed.data);
+            if (Buffer.byteLength(JSON.stringify(response)) > 262144)
+              throw new OwnerSafetyUnavailable("capacity");
+            const reason = response.receipt.reason;
+            if (!reason) return c.json(response);
+            const [code, status] = refusals[reason as keyof typeof refusals] ?? [
+              "unavailable",
+              409,
+            ];
+            return c.json({ ...response, code, reason, retryable: false }, status);
+          } catch (error) {
+            if (error instanceof SyntaxError)
+              return c.json(
+                { code: "unavailable", reason: "invalid_request", retryable: false },
+                400,
+              );
+            const code = error instanceof OwnerSafetyUnavailable ? error.code : "unavailable";
             return c.json(
-              { code: "unavailable", reason: "invalid_request", retryable: false },
-              400,
+              { code, reason: code, retryable: false },
+              code === "unauthorized" ? 403 : code === "capacity" ? 503 : 404,
             );
-          const principal = c.get("principal")!;
-          const response = await reviews.hostReview(principal, parsed.data, requestId!);
-          // No await separates this live identity/aggregate read from delivery.
-          response.currentProjection = reviews.delivery(principal, parsed.data);
-          if (Buffer.byteLength(JSON.stringify(response)) > 262144)
-            throw new OwnerSafetyUnavailable("capacity");
-          const reason = response.receipt.reason;
-          if (!reason) return c.json(response);
-          const [code, status] = refusals[reason as keyof typeof refusals] ?? ["unavailable", 409];
-          return c.json({ ...response, code, reason, retryable: false }, status);
-        } catch (error) {
-          if (error instanceof SyntaxError)
-            return c.json(
-              { code: "unavailable", reason: "invalid_request", retryable: false },
-              400,
-            );
-          const code = error instanceof OwnerSafetyUnavailable ? error.code : "unavailable";
-          return c.json(
-            { code, reason: code, retryable: false },
-            code === "unauthorized" ? 403 : code === "capacity" ? 503 : 404,
-          );
-        }
-      },
-    );
+          }
+        },
+      );
   for (const action of ["prepare", "commit"] as const) {
     app.post(
       action === "prepare" ? `${prefix}/prepare` : `${prefix}/:requestId/commit`,

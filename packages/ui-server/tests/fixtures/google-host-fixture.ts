@@ -27,7 +27,9 @@ export function ithacaMail(): Record<string, Step> {
   return {
     search_threads: { data: { threads: [hall, yard], nextPageToken: "09876543210987654321" } },
     [`get_thread ${HALL}`]: { data: hall }, [`get_thread ${SWINE}`]: { data: yard },
-    [`get_message ${HALL_REPLY}`]: { data: reply },
+    // A thread read lists the thread, then reads its page's messages one at a time (#6012).
+    [`get_message ${HALL}`]: { data: first }, [`get_message ${HALL_REPLY}`]: { data: reply },
+    [`get_message ${SWINE}`]: { data: swine },
     [`get_draft ${DRAFT}`]: { data: { ...reply, id: DRAFT, messageId: HALL_REPLY } },
     list_labels: { data: { labels: [{ labelId: "INBOX", name: "INBOX", labelType: "SYSTEM" },
       { labelId: "Label_12", name: "Ithaca/Household", labelType: "USER" }] } },
@@ -53,6 +55,29 @@ export function ithacaPolicy(options: { hidden?: string[]; extra?: string } = {}
     ...(options.hidden ? ["  gmail:", `    hidden_labels: [${options.hidden.join(", ")}]`] : []),
     ...(options.extra ? [options.extra] : []),
   ].join("\n");
+}
+
+/** Two more messages of the hall thread, for a thread longer than one content page (#6012 review F4). */
+export const HALL_FEAST = "19a0c3d2e4f50603";
+export const HALL_BOW = "19a0c3d2e4f50604";
+/**
+ * The hall thread grown past one content page (#6012): its listing has no bodies; the first message's long letter
+ * fills the page, the feast's answer is over the transport's response cap (a refusal on the page), and the bow's
+ * letter waits for the next page, so the first page only lists it.
+ */
+export function pagedHall(): Record<string, Step> {
+  const first = ithacaMail()[`get_message ${HALL}`]!.data as McpMessage;
+  const letter = "The suitors feast in the hall while the loom waits for Penelope. ".repeat(500);
+  const opening: McpMessage = { ...first, plaintextBody: letter };
+  const feast: McpMessage = { ...first, id: HALL_FEAST, subject: "The feast", internalDate: "1783846800000",
+    plaintextBody: "The suitors feast. ".repeat(500_000) };
+  const bow: McpMessage = { ...first, id: HALL_BOW, subject: "The bow", internalDate: "1783850400000", plaintextBody: letter };
+  const listed = [opening, feast, bow].map(({ plaintextBody: _body, ...message }) => message);
+  return {
+    [`get_thread ${HALL}`]: { data: { id: HALL, messages: listed, messageCount: 3 } },
+    [`get_message ${HALL}`]: { data: opening }, [`get_message ${HALL_FEAST}`]: { data: feast },
+    [`get_message ${HALL_BOW}`]: { data: bow },
+  };
 }
 
 /** A full text body beyond the model's cap. */

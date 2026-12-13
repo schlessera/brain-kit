@@ -5,6 +5,8 @@ import {
   SAFETY_HOST_REVIEW_MAX_INPUTS,
   SAFETY_READ_CAPABILITIES,
   type SafetyCapabilities,
+  type SafetyGroupReviewBody,
+  type SafetyGroupReviewResponse,
   type SafetyHostReviewBody,
   type SafetyHostReviewOffer,
   type SafetyHostReviewResponse,
@@ -12,6 +14,7 @@ import {
   type SafetyReviewResponse,
 } from "@schlessera/brain-ui-sdk/protocol";
 import {
+  safetyGroupReviewResponseSchema,
   safetyHostReviewResponseSchema,
   safetyProjectionSchema,
   safetyReviewResponseSchema,
@@ -98,10 +101,11 @@ export class OwnerSafetyReviews {
       },
     };
   }
-  /** Per-host review (#5979), offered on the same terms as individual review. */
+  /** Per-host review (#5979), offered on the same terms as individual review,
+   * with the (source, detector, turn) group of #6023 under the same ceiling. */
   hostReviewOffer(principal: Principal): SafetyHostReviewOffer | null {
     return this.authorized(principal)
-      ? { version: 1, maxInputs: SAFETY_HOST_REVIEW_MAX_INPUTS }
+      ? { version: 1, maxInputs: SAFETY_HOST_REVIEW_MAX_INPUTS, groupKinds: ["source_turn"] }
       : null;
   }
   private current(principal: Principal, body: Pick<SafetyReviewBody, "session">) {
@@ -150,6 +154,34 @@ export class OwnerSafetyReviews {
     body: SafetyHostReviewBody,
     requestId: string | null,
   ): Promise<SafetyHostReviewResponse> {
+    return safetyHostReviewResponseSchema.parse(
+      await this.grouped(principal, body, (actor) =>
+        requestId === null
+          ? this.writes.safetyPrepareHostReview(body, actor)
+          : this.writes.safetyCommitHostReview(requestId, body, actor),
+      ),
+    );
+  }
+  /** One (source, detector, turn) group's named inputs as one decision
+   * (#6023), on exactly the terms of `hostReview`. */
+  async groupReview(
+    principal: Principal,
+    body: SafetyGroupReviewBody,
+    requestId: string | null,
+  ): Promise<SafetyGroupReviewResponse> {
+    return safetyGroupReviewResponseSchema.parse(
+      await this.grouped(principal, body, (actor) =>
+        requestId === null
+          ? this.writes.safetyPrepareGroupReview(body, actor)
+          : this.writes.safetyCommitGroupReview(requestId, body, actor),
+      ),
+    );
+  }
+  private async grouped(
+    principal: Principal,
+    body: Pick<SafetyReviewBody, "session">,
+    run: (actor: SafetyReviewer) => Promise<unknown>,
+  ) {
     this.delivery(principal, body);
     const count = this.pending.get(principal.id) ?? 0;
     if (count >= 32 || [...this.pending.values()].reduce((a, b) => a + b, 0) >= 256)
@@ -161,12 +193,9 @@ export class OwnerSafetyReviews {
         channel: "owner_history",
         authority: epoch(principal, this.brainKey),
       };
-      const receipt =
-        requestId === null
-          ? await this.writes.safetyPrepareHostReview(body, actor)
-          : await this.writes.safetyCommitHostReview(requestId, body, actor);
+      const receipt = await run(actor);
       const currentProjection = this.delivery(principal, body);
-      return safetyHostReviewResponseSchema.parse({ version: 1, receipt, currentProjection });
+      return { version: 1, receipt, currentProjection };
     } finally {
       const left = this.pending.get(principal.id)! - 1;
       if (left) this.pending.set(principal.id, left);

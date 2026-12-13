@@ -405,3 +405,85 @@ test("standalone refuses a parsed operation different from its caller before tra
   }
   expect([refreshes, h.fake.requests.length]).toEqual([0, 0]);
 });
+
+test("standalone reads a thread's first page, refuses a cursor it cannot keep, and continues a body at next_body_offset (#6012)", async () => {
+  const line = "The ship holds its course for Pylos.\n";
+  const letters = [1, 2, 3].map((n) => ({
+    id: `abc${n}0`,
+    threadId: "abc1",
+    labelIds: ["INBOX"],
+    sender: "penelope@example.com",
+    date: "2026-07-12T09:30:00Z",
+    plaintextBody: `Letter ${n}.\n${line.repeat(1_000)}The end of letter ${n}.`,
+  }));
+  const h = await harness({
+    respond: (name, args) =>
+      name === "get_thread"
+        ? {
+            data: {
+              id: "abc1",
+              messageCount: 3,
+              messages: letters.map(({ plaintextBody: _body, ...listed }) => listed),
+            },
+          }
+        : name === "get_message"
+          ? { data: letters.find((letter) => letter.id === args.messageId) }
+          : undefined,
+  });
+  const service = h.service({ fetch: h.fake.fetch, tokenFetch: fakeTokenFetch });
+  const page = await service.read("gmail.thread.get", { target: "thread", id: "abc1" });
+  expect(page, "STANDALONE_THREAD_FIRST_PAGE").toMatchObject({
+    ok: true,
+    data: {
+      kind: "thread",
+      next_cursor: null,
+      messages_listed: letters.map((letter) => ({ message_id: letter.id })),
+      messages: [{ message_id: "abc10" }],
+    },
+  });
+  expect(
+    JSON.stringify({
+      ok: true,
+      tool: "brain_google_gmail_read",
+      result: page.ok ? page.data : null,
+    }).length,
+    "STANDALONE_THREAD_PAGE_WITHIN_BUDGET",
+  ).toBeLessThanOrEqual(40_000);
+  const sent = h.fake.requests.length;
+  const cursor = await service.read("gmail.thread.get", {
+    target: "thread",
+    id: "abc1",
+    cursor: "gc_AAAAAAAAAAAAAAAAAAAAAAAA",
+  });
+  expect(cursor, "STANDALONE_THREAD_CURSOR_REFUSED").toMatchObject({
+    ok: false,
+    error: {
+      code: "invalid_input",
+      reason: "cursor",
+      message: expect.stringContaining("read message"),
+    },
+  });
+  expect(h.fake.requests.length, "STANDALONE_THREAD_CURSOR_SENDS_NOTHING").toBe(sent);
+  const last = letters[2]!;
+  let text = "";
+  let offset: number | null = 0;
+  for (let reads = 0; offset !== null; reads++) {
+    expect(reads, "STANDALONE_BODY_OFFSET_ENDS").toBeLessThan(5);
+    const read = await service.read("gmail.message.get", {
+      target: "message",
+      id: last.id,
+      body_offset: offset,
+    });
+    expect(read, "STANDALONE_BODY_OFFSET_READ").toMatchObject({ ok: true });
+    const untrusted = (
+      read as {
+        data: { message: { untrusted: { body_text: string; next_body_offset: number | null } } };
+      }
+    ).data.message.untrusted;
+    // Consecutive slices overlap (#6012 review F3): this one's text up to where the next starts.
+    const next = untrusted.next_body_offset;
+    text += next === null ? untrusted.body_text : untrusted.body_text.slice(0, next - offset);
+    offset = next;
+  }
+  expect(text, "STANDALONE_BODY_OFFSET_REACHES_END").toBe(last.plaintextBody);
+});

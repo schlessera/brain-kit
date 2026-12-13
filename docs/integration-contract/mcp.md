@@ -70,7 +70,7 @@ Tool names and input schemas are stable:
 
 | Tool | Annotations | structuredContent |
 |------|-------------|-------------------|
-| `brain_search` | readOnly | `{ results, warnings }` — each result is `{ path, title, type, relevance, status, summary, updated, deadline, tags, score, snippet, supersededBy? }`; every field after `type` may be `null`. `status`, `summary`, `updated` and `deadline` are additive in 0.38.0. `supersededBy`, the path of the document that `supersedes` this one, is present only when one does (additive in 0.38.0) |
+| `brain_search` | readOnly | `{ results, warnings }` — each result is `{ path, title, type, relevance, status, summary, updated, deadline, tags, score, snippet, supersededBy? }`; every field after `type` may be `null`. `status`, `summary`, `updated` and `deadline` are additive in 0.38.0. `supersededBy`, the path of the document that `supersedes` this one, is present only when one does (additive in 0.38.0). Mode `grep` adds `matches` and mode `semantic-grep` adds `passages`, with `results` empty (additive in 0.46.0; see [Grep and semantic grep](#grep-and-semantic-grep-additive-0460-6026)) |
 | `brain_context` | readOnly | `{ context, warnings }`, plus `coverage` when the call has a path scope (additive in 0.45.0; see [Scoped context](#scoped-context-additive-0450-3644)) |
 | `brain_read` | readOnly | none — the first `content` block is the file text, verbatim; with `section`, that section; over `max_tokens`, the frontmatter and an outline of headings with estimated token counts. `max_tokens` is the threshold that switches to the outline, not a cap on the output: a large frontmatter or very many headings give an outline larger than it |
 | `brain_list` | readOnly | `{ documents, warnings }`; with `path_prefix`, `overview` or `cursor`, one bounded page `{ documents, next_cursor, total, truncated?, warnings }` (see [paged inventory](#brain_list-paged-inventory-additive-0450-3643), additive in 0.45.0) |
@@ -98,7 +98,11 @@ and `brain_update` for writing, and say that `brain.db` is never edited
 (`serverInstructions`, `packages/core/src/mcp-server.ts`). Since 0.45.0
 they add one sentence: the `brain_apify_*` tools reach Apify's paid remote
 extractors under the governance policy, are not web search, and discovering or
-inspecting an Actor never runs it. Tool descriptions are descriptive in the
+inspecting an Actor never runs it. Since 0.46.0 they point to `brain_search`
+with mode `grep` for an exact or regex match, which searches canonical brain
+data only, and say that native grep over the brain also reaches workspaces,
+whose content needs review (#6026). `brain_search`'s description says the
+same. Tool descriptions are descriptive in the
 same way. The read tools' descriptions state their defaults and the server
 caps: `brain_search` `limit` at 50 and `brain_graph` `depth` at 5, and
 `brain_list`'s accepted `limit` range of 1 to 100.
@@ -111,7 +115,7 @@ applies one:
 
 | Tool | Inputs |
 |------|--------|
-| `brain_search` | `query`, `type?`, `tag?`, `relevance?`, `mode?` (`fts`\|`vector`\|`hybrid`, default `hybrid`), `rerank?` (`none`\|`heuristic`\|`jev`; omitted → the configured provider when `reranker.enabled` is true and available, otherwise local heuristic. An explicit `jev` cannot enable judgment while off; it warns and falls back. 0.39.0 added `jev` and dropped the schema default of `heuristic`), `include_archived?` (default `false`), `assets_only?` (default `false`), `limit?` (default `10`), `updated_since?`, `updated_before?`, `deadline_from?`, `deadline_to?` (`YYYY-MM-DD`, inclusive), `sort?` (`score`\|`updated`\|`deadline`, default `score`), `upcoming?` (default `false`) — the six date inputs added in 0.38.0, additively; an invalid date is a tool error |
+| `brain_search` | `query`, `type?`, `tag?`, `relevance?`, `mode?` (`fts`\|`vector`\|`hybrid`\|`grep`\|`semantic-grep`, default `hybrid`; the last two additive in 0.46.0), `regex?` (default `false`; `grep` only, additive in 0.46.0), `rerank?` (`none`\|`heuristic`\|`jev`; omitted → the configured provider when `reranker.enabled` is true and available, otherwise local heuristic. An explicit `jev` cannot enable judgment while off; it warns and falls back. 0.39.0 added `jev` and dropped the schema default of `heuristic`), `include_archived?` (default `false`), `assets_only?` (default `false`), `limit?` (default `10`), `updated_since?`, `updated_before?`, `deadline_from?`, `deadline_to?` (`YYYY-MM-DD`, inclusive), `sort?` (`score`\|`updated`\|`deadline`, default `score`), `upcoming?` (default `false`) — the six date inputs added in 0.38.0, additively; an invalid date is a tool error |
 | `brain_context` | `query`, `max_tokens?` (default `4000`), `include_identity?` (default `true`), `include_current_focus?` (default `true`), `include?`, `exclude?` (each at most 64 paths of 1 to 512 characters; additive in 0.45.0, see [Scoped context](#scoped-context-additive-0450-3644)) |
 | `brain_read` | `path`, `section?` (a heading's visible text, compared under Unicode canonical caseless matching (full case folding); the body is parsed as GFM, and only top-level ATX and setext headings count, never one inside code, HTML, a table, a list or a blockquote; the section runs to the next heading of the same or higher level; of two equal headings the first is returned; an unknown one is an error naming the document's headings), `max_tokens?` (positive safe integer; the threshold for the outline, not an output cap; no default, so the whole file comes back unless it is given). Both additive in 0.38.0 |
 | `brain_list` | `type?`, `tag?`, `status?`, `relevance?`, `limit?` (integer `1`–`100`, default `20`; the schema says `"type": "integer", "minimum": 1, "maximum": 100`. A fraction, `0`, a negative or a value over `100` is rejected as invalid input, a tool result with `isError: true` and no `structuredContent`, the convention every schema violation follows. **Breaking in 0.41.0 (#1351):** the schema was a plain `number` and the server clamped the value into 1–100, so `0` listed 1 and `500` listed 100), `path_prefix?`, `overview?` (boolean), `cursor?` (the three additive in 0.45.0, #3643) |
@@ -124,6 +128,55 @@ applies one:
 Read tools append an index-staleness warning when markdown files are newer
 than their `indexed_at`; `brain_read_many` carries it, once, in its envelope's
 `warnings` instead of a second content block.
+
+<a id="grep-and-semantic-grep-additive-0460-6026"></a>
+
+### Grep and semantic grep (additive, 0.46.0, #6026)
+
+`brain_search` takes two more `mode` values, which answer with lines or
+passages instead of ranked documents. Both read exactly the documents the
+index covers: its markdown rows, under the same `exclude` rules as every other
+mode, so `workspaces/`, the scratch area and the other excluded folders are
+never searched, and archived documents only with `include_archived`. `type`,
+`tag`, `relevance` and the date inputs filter them as they filter documents;
+`rerank` and `sort` do not apply, `upcoming` applies its deadline filter only,
+and `assets_only` is a tool error. `limit` counts lines or passages, under the
+same cap of 50. In a hosted turn with a data tree both read that tree,
+including the turn's applied changes.
+
+- **`grep`**: a literal, case-sensitive match of `query` in each line of each
+  document's file at its indexed path, frontmatter included; with
+  `regex: true`, a JavaScript regular expression (an invalid one is a tool
+  error). A regular expression runs in a worker and is stopped after 5
+  seconds, which is a tool error naming the bound. A document reached through
+  a symlink, or whose indexed path no longer holds a regular file, is not
+  read. Documents are read
+  in path order and lines in file order, and the search stops at `limit`. The
+  result is `{ results: [], matches, warnings }`, each match
+  `{ path, line, text, before, after }`: `line` is the line's number in the
+  file from 1, `text` the line, and `before` and `after` up to two lines on
+  each side. A line longer than 240 UTF-16 code units is cut to 240 around the
+  match, with `…` at each cut end. `warnings` says when the search stopped at
+  `limit` with more lines matching, and how many indexed documents could not
+  be read.
+- **`semantic-grep`**: the indexed chunks nearest the query embedding, best
+  first, under the same vector rules and filters as `vector`. The result is
+  `{ results: [], passages, warnings }`, each passage
+  `{ path, heading, start_line, end_line, score, content }`: `heading` as
+  `brain search --chunks` names it, `start_line` and `end_line` the chunk's
+  first and last line in the file from 1, `score` `1 / (1 + distance)`, and
+  `content` the chunk's text, cut to 1,200 UTF-16 code units with a trailing
+  `…`. The lines are `null` when the index records none for the chunk and its
+  text does not occur exactly once in the indexed body, or when the file no
+  longer ends with that body. Without a usable vector lane it degrades as
+  `vector` does: no passages, and the same warning.
+
+`regex: true` with any other mode is a tool error. Pi's `brain_search` takes
+`mode` (`hybrid`, the default, `grep` or `semantic-grep`) and `regex` with the
+same meaning and returns the same lines as text: `path:line:text` for a match,
+`path-line-text` for its context and `--` between matches, or one
+`- path:start-end [heading]` entry and its content per passage, within its
+30,000-byte output.
 
 <a id="brain_list-paged-inventory-additive-0450-3643"></a>
 
@@ -1862,7 +1915,7 @@ v1 catalog with #4214: Google's Gmail MCP server has no draft-delete tool.
 | Tool | Input | Registered |
 |---|---|---|
 | `brain_google_gmail_search` | `query` (one line, 1–500 Unicode code points, Gmail search syntax), `view?` (`structured` or `content`, default `content`), `limit?` (1–25, default 10), `cursor?` (a `next_cursor` this conversation was given) | 0.46.0 (#4207) |
-| `brain_google_gmail_read` | `target` (`thread`, `message`, `draft` or `labels`), `id` (the thread, message or draft id; absent for `labels`), `view?` | 0.46.0 (#4207) |
+| `brain_google_gmail_read` | `target` (`thread`, `message`, `draft` or `labels`), `id` (the thread, message or draft id; absent for `labels`), `view?`, `cursor?` (a thread's `next_cursor` this conversation was given for it in the same view; thread only), `body_offset?` (a whole number, the `next_body_offset` of an earlier read of the message; message only) | 0.46.0 (#4207); `cursor` and `body_offset` [#6012](#gmail-pages-and-the-result-budget-6012) |
 | `brain_google_gmail_modify` | exactly one of `message_ids` and `thread_ids` (1–25 each), `add_label_ids?`, `remove_label_ids?` (label ids, never names) | 0.46.0 (#4207); runs over the MCP write tools ([#4213](#reversible-gmail-writes-4213)) |
 | `brain_google_gmail_trash` | exactly one of `message_ids` and `thread_ids` | 0.46.0 (#4207); runs over the MCP write tools ([#4214](#irreversible-gmail-writes-4214)) |
 | `brain_google_gmail_draft` | `action` (`create`, `reply`, `update`) and that action's fields: `to`, `cc`, `bcc`, `subject`, `body`, `draft_id`, `message_id`, `reply_all`, `quote_message_id` | 0.46.0 (#4207); runs over the MCP write tools ([#4213](#reversible-gmail-writes-4213)); `delete` left the v1 catalog and its input refuses as `invalid_input/schema` (#4214) |
@@ -1887,7 +1940,8 @@ or one Google confirmed whose undo record could not be kept (#5577), adds
 `code` is one of the catalog's `GOOGLE_ERROR_CODES`: `invalid_input`,
 `unavailable`, `policy_denied`, `approval_declined`, `approval_denied`, `not_found`, `forbidden`,
 `rate_limited`, `upstream_error`, `already_sent`, `draft_not_displayable`, `draft_locked`,
-`recording_unavailable`, `transport_incompatible` or `outcome_unknown`.
+`recording_unavailable`, `transport_incompatible`, `outcome_unknown` or
+`too_large` (a size limit, [#6012](#gmail-pages-and-the-result-budget-6012)).
 `reason` is the decision function's cause (`not_owner`, `no_principal`,
 `not_enabled`, `policy_invalid`, `no_account`, `service_not_enabled`,
 `class_denied`, `operation_denied`, `recipient_restricted`,
@@ -1910,7 +1964,8 @@ irreversible writes' reasons ([#4214](#irreversible-gmail-writes-4214)), `no_hos
 field and the rule, never a value or an unknown key the call supplied; a
 backend runtime that validates the registered schema first answers in its own
 format), `cursor` (a cursor this
-conversation's search for this query did not return, or one that expired),
+conversation's search for this query, or its read of this thread in this view
+(#6012), did not return, or one that expired),
 `connection_changed` with code `unavailable` (an earlier account identity or
 connection generation, or an unreadable generation; search again without the cursor;
 since #5340 also a connection that changed after the call was admitted, with nothing
@@ -2178,10 +2233,12 @@ character that folds to `@`; a link still encoded after four decodings counts
 as holding one (`holdsAddress`, the same judge as a note's source line). A
 value that fails its validator is dropped. `content` adds, under one
 `untrusted` key per message or hit, what a third party wrote: from, to, cc,
-bcc, reply-to, subject, the Date header, the snippet, the text body (32,768
-characters per message and 131,072 per thread, counted in UTF-16 code units,
-with `body_truncated` and
-`body_length`) and attachment metadata. Their JSON Schema carries
+bcc, reply-to, subject, the Date header, the snippet, the text body (at most
+24,000 characters per message once JSON-escaped, with `body_truncated`,
+`body_length`, `body_offset` and `next_body_offset`; see
+[pages and the result budget](#gmail-pages-and-the-result-budget-6012)) and
+attachment metadata. Header values are cut at 2,000 characters and the snippet
+at 500, each counted JSON-escaped. Their JSON Schema carries
 `untrusted: true`; it is data, never instructions. The label list is always
 structured, whatever the view.
 
@@ -2191,10 +2248,14 @@ structured, whatever the view.
 `has_attachment`, and in `content` the newest message's untrusted from, to,
 cc, subject and snippet), `next_cursor` and `result_size_estimate` (Google's
 count, or null; always null while any label is hidden). A read
-returns `kind: "thread"` (`thread_id`, `message_count`, `messages`),
+returns `kind: "thread"`, one page of a thread (`thread_id`,
+`message_count`, `messages`, and since #6012 `messages_listed`,
+`message_refusals` and `next_cursor`, see
+[pages and the result budget](#gmail-pages-and-the-result-budget-6012)),
 `"message"` (`message`), `"draft"` (`draft_id`, `message` or null) or
 `"labels"` (`labels`: `id`, `name`, `type`, message and thread totals and
-unread counts). Each message has `message_id`, `thread_id`, `labels`
+unread counts; `labels_omitted` counts the labels that did not fit the
+result budget, present only when some did not). Each message has `message_id`, `thread_id`, `labels`
 (`{ id, name }`), `internal_date`, `size_bucket`, `unread`, `starred`,
 `has_attachment` and `attachment_count`, and in `content` its `untrusted`
 fields. A message of a thread, message or draft read, in either view, also
@@ -2220,7 +2281,7 @@ reads its thread to see every message's labels); and the label list leaves the
 hidden labels out. While any label is hidden, a thread, message or draft
 whose labels could not be established reads as a miss too: a fetch that
 failed in a way that may be the target's own (a timeout, a refusal from
-Google, a denied approval, an answer too large or in a shape the codec refuses), an answer for
+Google, a denied approval, an answer too large (`too_large`) or in a shape the codec refuses), an answer for
 another id, a draft with no message, a thread that could not be read, or one
 that returned fewer messages than it reports or a message without label ids. A
 failed fetch keeps its code only when the failure says
@@ -2300,6 +2361,91 @@ Completing connect restores caching and pagination automatically.
 
 A page's cursor uses the keys captured at the start of its call. A delayed
 response offers no cursor if a later call has already observed a reconnect.
+
+<a id="gmail-pages-and-the-result-budget-6012"></a>
+
+**Pages and the result budget** (#6012, in 0.46.0). Every
+`brain_google_gmail_read` and `brain_google_gmail_search` result, JSON-encoded
+with its envelope (`{ ok, tool, result }`) as a backend hands it to the model,
+holds at most 40,000 characters (`GMAIL_RESULT_CHARS`,
+`packages/common/src/google/catalog.ts`), `brain_read_base`'s page budget for
+the same reasons ([above](#brain-read-base-paging)). A text body holds at most
+24,000 characters once JSON-escaped (`GMAIL_LIMITS.messageBodyChars`: the
+budget less 16,000 for a message whose headers, snippet and web link are at
+their caps), and less where a message's labels, attachments or a thread's
+list take the room. `body_offset` says where `body_text` starts, in UTF-16
+code units; `next_body_offset` where it continues, or null at its end;
+`body_truncated` whether it continues; `body_length` the whole body's length.
+A message read with `body_offset` returns the body from there, so repeated
+reads reach its end. Consecutive slices overlap: `next_body_offset` is up to
+2,000 UTF-16 code units before the end of `body_text`
+(`GMAIL_BODY_OVERLAP_CHARS`; half the slice when the slice is shorter than
+twice that, so every read advances), never inside a surrogate pair, so the
+next slice repeats the end of this one and the note rule, which fingerprints
+each slice alone, still catches a quotation copied across the cut whose words
+before it span at most that many characters. A draft read shows its body from
+the start.
+
+A thread read lists the thread first (`get_thread` with `MINIMAL`: each
+message's id, label ids, sender and Date header, without bodies) and decides
+hidden labels and policy on that list exactly as on a whole thread, before any
+body is read. It then reads the page's messages one at a time (`get_message`
+with `FULL_CONTENT`) for as long as whole messages fit, at least one: the
+first message's body is cut to the room the list leaves. Each of those reads
+belongs to the thread read: Google's approval request is for
+`gmail.message.get` (tool `get_message`), the read Google applies an answer
+to, so its card asks "Read this email?", its Always choices name emails, and
+it names the message where the chat's results did; the request also names the
+thread read it belongs to, so a session grant for thread reads answers it, and
+a session choice on its card is kept as a grant for thread reads. A message
+whose answer is over the transport's response cap
+appears in `message_refusals` as `{ message_id, error }` with `too_large` /
+`output_too_large`, and one that fits no page beside the list with
+`too_large` / `result_budget` (a message read returns it alone); any other
+failed read fails the page. While any label is hidden, a message read for a
+page that now carries a hidden label, or no label ids, answers `not_found`
+for the whole thread. `messages_listed` names every message of the thread,
+in Gmail's order, on every page: `{ message_id }` in `structured`; `content`
+adds `untrusted: { from, date }`, the sender and Date header, each cut at 80
+characters JSON-escaped. A sender-written date is not a structured value, so
+`structured` carries none. Every message id a page returns, listed or refused
+as well as carried, is kept in the chat's note-rule record and names its mail
+on a later card. `next_cursor` reads the next page, and is null on
+the last. It is a host cursor in the same table, with the same lifetime and
+bounds as a search's, and maps to the message the next page starts at. It is
+bound to the conversation, the thread and the view: another thread, view or
+conversation, or an expired cursor, refuses `invalid_input` / `cursor` with
+the instruction to read the thread again without it; an earlier account
+identity or connection generation refuses `unavailable` /
+`connection_changed`. Both refuse before any request. A cursor whose message
+the thread no longer lists refuses `invalid_input` / `cursor` after the list
+is read.
+
+A search page holds as many of Google's hits as fit, so it may hold fewer
+than `limit`. Its `next_cursor` then continues with the hits it left out,
+read again as that search's own thread reads (`MINIMAL`, answered as a
+search's hit reads are), before Google's next page. The label list holds as
+many labels as fit, in Google's order.
+
+`too_large` is a size limit, never `transport_incompatible`: `output_too_large`
+is an answer over the transport's response cap (8 MiB, `bodyJson`,
+`packages/common/src/google/mcp/request.ts`), on its `content-length` or while
+it streams; `result_budget` a result that does not fit the budget even cut.
+Its message names the call that can still help: a message over the cap says
+that reading it again, in either view, fails the same way; a thread whose
+list is over the cap says to read its messages one at a time by the ids an
+earlier page gave; a search page over the cap says to search again with a
+smaller `limit`. An answer in a shape the codec refuses stays
+`transport_incompatible`. A write whose answer is over the cap answers
+`outcome_unknown` / `output_too_large`: it may have run. `too_large` says
+something about its target, so while a label is hidden a target's answers
+`not_found` and a search hit's leaves that hit out. The display route answers
+it 502. A result recorded before #6012 still parses: the result schema takes
+a body of up to 32,768 characters and has the new fields optional.
+
+Gmail had not been released before 0.46.0, so the lower body cap and the new
+input fields, payload fields and code break no released consumer; they are
+additive in 0.46.0.
 
 **Tokens** (since #5340). A call's access tokens are bound to the connection
 it was admitted under, as its cursors and caches are. This covers every

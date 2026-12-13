@@ -161,13 +161,53 @@ export const GOOGLE_OPERATION_SPECS: Readonly<Record<GoogleOperation, GoogleOper
   });
 
 /**
+ * The most characters one `brain_google_gmail_read` or
+ * `brain_google_gmail_search` result holds, JSON-encoded with its envelope
+ * (`{ ok, tool, result }`), as the model receives it (#6012). It is
+ * `brain_read_base`'s page budget (`BRAIN_READ_BASE_PAGE_CHARS`,
+ * `packages/ui-sdk/src/server/brain-read-base.ts`): under the Claude Agent
+ * SDK's 50,000-character tool-result persistence threshold and inside its
+ * uncounted MCP pass-through size, so a result is never spilled to a file.
+ */
+export const GMAIL_RESULT_CHARS = 40_000;
+
+/**
+ * How far a cut body's next slice reaches back into the slice before it, in
+ * UTF-16 code units (#6012 review F3): a result's `next_body_offset` is this
+ * many units before the end of its `body_text` (one more where that would part
+ * a surrogate pair), so consecutive slices overlap, and a run of words copied
+ * across the cut lies whole inside the next slice when its words before the
+ * cut span at most this many characters. The note rule (`notePrintsOf`,
+ * `packages/ui-server/src/google/note-rule.ts`) fingerprints each delivered
+ * slice alone, so that run is still caught.
+ *
+ * Residual: a run whose words before the cut span more than this is not
+ * matched across it. A slice shorter than twice this (a body of escapes, or
+ * little room beside a message's other fields) overlaps the next by half its
+ * own length instead, so every read advances by at least half a slice.
+ */
+export const GMAIL_BODY_OVERLAP_CHARS = 2_000;
+
+/**
+ * What a message read's result holds besides its text body, at most: the
+ * envelope, ids, dates, flags and keys (under 1,000 characters), Gmail's web
+ * link (`GMAIL_WEB_LINK_MAX`, 2,024), six header values at
+ * `GMAIL_LIMITS.headerChars` (12,000) and the snippet (500), all JSON-escaped:
+ * 15,524, rounded up. Labels and attachments are not in it: a message that
+ * carries many takes their room from its body.
+ */
+const GMAIL_MESSAGE_FRAME_CHARS = 16_000;
+
+/**
  * The bounds every Gmail input and result is held to. The text limits on what
  * a tool call writes (a query, a mailbox, a subject, a draft body) count
  * Unicode code points, the unit zod's string `.max` counts: an emoji such as
  * U+1F600 is one code point but two UTF-16 code units. The read budgets cut a
- * read result in UTF-16 code units instead, never inside a surrogate pair. A
- * text within N code units is also within N code points, so a result schema
- * that counts code points accepts every cut.
+ * read result's text so that it is at most N characters once JSON-escaped
+ * (`"` and `\` count two, a control or an unpaired surrogate six), never
+ * inside a surrogate pair. A text within N escaped characters is also within
+ * N code units and N code points, so a result schema that counts code points
+ * accepts every cut.
  */
 export const GMAIL_LIMITS = Object.freeze({
   /** Message or thread ids per modify or trash call (plan §4); policy `items_per_call` may be lower. */
@@ -192,13 +232,18 @@ export const GMAIL_LIMITS = Object.freeze({
   subjectChars: 500,
   /** A draft's plain-text body, Unicode code points: in the tool input and on the approval card. */
   draftBodyChars: 32_768,
-  /** A read's text body: per message and per thread, cut in UTF-16 code units (plan §9). */
-  messageBodyChars: 32_768,
-  threadBodyChars: 131_072,
-  /** Content-view header values, snippets and attachment names, which a read cuts in UTF-16 code units. */
+  /**
+   * A read's text body per message, JSON-escaped (plan §9, #6012): what
+   * {@link GMAIL_RESULT_CHARS} leaves beside a message with every header at its
+   * cap. A thread page has no body cap of its own; the result budget bounds it.
+   */
+  messageBodyChars: GMAIL_RESULT_CHARS - GMAIL_MESSAGE_FRAME_CHARS,
+  /** Content-view header values, snippets and attachment names, JSON-escaped. */
   headerChars: 2_000,
   snippetChars: 500,
   attachmentNameChars: 255,
+  /** The sender and Date header each entry of a thread page's `messages_listed` carries in the content view, JSON-escaped. */
+  listedHeaderChars: 80,
   /** Gmail's own cap on a label name, Unicode code points. */
   labelNameChars: 225,
 });
@@ -211,7 +256,10 @@ export const GMAIL_LIMITS = Object.freeze({
  * never retried. `approval_declined`, `forbidden`, `rate_limited` and
  * `upstream_error` follow the host GitHub tools for a declined or edited
  * card and the transport's HTTP 403, 429 and 5xx answers (plan §8). `approval_denied` is
- * Google's own approval request, denied or left unanswered (plan §6, §8).
+ * Google's own approval request, denied or left unanswered (plan §6, §8). `too_large` is
+ * a size limit (#6012): an answer over the transport's response cap
+ * (`output_too_large`), or a result over {@link GMAIL_RESULT_CHARS}
+ * (`result_budget`); its message names the next call, where one exists.
  */
 export const GOOGLE_ERROR_CODES = [
   "invalid_input",
@@ -229,6 +277,7 @@ export const GOOGLE_ERROR_CODES = [
   "transport_incompatible",
   "outcome_unknown",
   "approval_denied",
+  "too_large",
 ] as const;
 export type GoogleErrorCode = (typeof GOOGLE_ERROR_CODES)[number];
 
@@ -392,6 +441,17 @@ export const GMAIL_READ_INPUT = z
       .optional()
       .describe("The thread, message or draft id; omitted for labels."),
     view: view.describe("As for search. The label list is always structured."),
+    cursor: hostCursor
+      .optional()
+      .describe("For a thread: the next_cursor of its previous page, in the same view."),
+    body_offset: z
+      .number()
+      .int()
+      .min(0)
+      .optional()
+      .describe(
+        "For a message: where its text body continues, the next_body_offset of an earlier read of it.",
+      ),
   })
   .superRefine((input, context) => {
     if (input.target === "labels") {
@@ -404,6 +464,18 @@ export const GMAIL_READ_INPUT = z
         path: ["id"],
       });
     }
+    if (input.cursor !== undefined && input.target !== "thread")
+      context.addIssue({
+        code: "custom",
+        message: "only a thread takes a cursor",
+        path: ["cursor"],
+      });
+    if (input.body_offset !== undefined && input.target !== "message")
+      context.addIssue({
+        code: "custom",
+        message: "only a message takes a body_offset",
+        path: ["body_offset"],
+      });
   });
 
 export const GMAIL_MODIFY_INPUT = z

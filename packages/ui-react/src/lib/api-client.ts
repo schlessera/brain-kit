@@ -18,6 +18,7 @@ import {
   safetyHostFuturePreparedSchema,
   safetyHostFutureResultSchema,
   safetyHostFutureScopeResultSchema,
+  safetyGroupReviewResponseSchema,
   safetyHostReviewResponseSchema,
   safetyReviewResponseSchema,
 } from "@schlessera/brain-ui-sdk/schemas";
@@ -25,6 +26,7 @@ import type {
   SafetyHostFuturePrepare,
   SafetyHostFutureStatus,
   SafetyHostFutureScope,
+  SafetyGroupReviewBody,
   SafetyHostReviewBody,
   SafetyHostReviewOffer,
   SafetyReviewBody,
@@ -521,6 +523,37 @@ export function createBrainApi(
     return parsed.data;
   }
 
+  /** One (source, detector, turn) group's named inputs as one decision
+   * (#6023). Sent only to a host whose offer lists the group's kind, and never
+   * with more inputs than it offered to take. */
+  async function safetyGroupReview(
+    offer: SafetyHostReviewOffer | null | undefined,
+    body: SafetyGroupReviewBody,
+    requestId: string | null,
+    signal: AbortSignal,
+  ) {
+    if (!offer?.groupKinds?.includes(body.group))
+      throw new ApiRequestError("Group review unavailable", 0);
+    if (body.occurrenceIds.length > offer.maxInputs)
+      throw new ApiRequestError("Too many inputs for one review", 0);
+    const path = `/sessions/${encodeURIComponent(body.session.sessionId)}/safety/reviews/group/${requestId === null ? "prepare" : `${encodeURIComponent(requestId)}/commit`}`;
+    const res = await request(`${getBase()}${path}`, {
+      method: "POST",
+      cache: "no-store",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal,
+    });
+    const value = await res.json(),
+      parsed = safetyGroupReviewResponseSchema.safeParse(value);
+    if (!parsed.success)
+      throw new ApiRequestError(
+        typeof value?.reason === "string" ? value.reason : "Safety review unavailable",
+        res.status,
+      );
+    return parsed.data;
+  }
+
   /** "Save rule" for one host (#5985), sent only to a host that advertised
    * `sessionSafetyHostFutureRules`. */
   function hostFuture(offered: boolean, path: string, body: unknown, signal: AbortSignal) {
@@ -597,6 +630,17 @@ export function createBrainApi(
       body: SafetyHostReviewBody,
       signal: AbortSignal,
     ) => safetyHostReview(offer, body, requestId, signal),
+    safetyGroupPrepare: (
+      offer: SafetyHostReviewOffer | null | undefined,
+      body: SafetyGroupReviewBody,
+      signal: AbortSignal,
+    ) => safetyGroupReview(offer, body, null, signal),
+    safetyGroupCommit: (
+      offer: SafetyHostReviewOffer | null | undefined,
+      requestId: string,
+      body: SafetyGroupReviewBody,
+      signal: AbortSignal,
+    ) => safetyGroupReview(offer, body, requestId, signal),
     safetyFutureStatus: async (
       body: {
         version: 1;

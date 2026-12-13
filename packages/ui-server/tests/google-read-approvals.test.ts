@@ -1,5 +1,6 @@
 /** Offline read approval relay, using the real MCP client and session database. */
 import { afterEach, expect, spyOn, test } from "bun:test";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -30,7 +31,7 @@ import {
 import { createUiDb } from "../src/db/client.js";
 import { createPrincipal } from "../src/db/principals.js";
 import type { GoogleAvailabilityStatus } from "../src/google/credential.js";
-import type { McpMessage } from "@schlessera/brain-common/internal/google-mcp";
+import type { McpFetch, McpMessage } from "@schlessera/brain-common/internal/google-mcp";
 import type { Step } from "../../common/tests/support/google-mcp.js";
 import { identical } from "../../../tests/helpers/provider-history.js";
 import { Hono } from "hono";
@@ -43,14 +44,18 @@ import {
   googleWriteReads,
 } from "../src/google/read-approvals.js";
 import { createGoogleReadGrantRoutes } from "../src/routes/google-read-grants.js";
+import { itemsOf, mailSeen } from "../src/google/read-items.js";
 import { createGoogleDisconnectStore } from "../src/google/disconnect-store.js";
 import { createGoogleHostLease } from "../src/google/host-lease.js";
 import {
   HALL,
+  HALL_BOW,
+  HALL_FEAST,
   HALL_REPLY,
   SWINE,
   TRAINING_CONFIRMED,
   ithacaMail,
+  pagedHall,
 } from "./fixtures/google-host-fixture.js";
 
 const dispose: Array<() => void | Promise<void>> = [];
@@ -83,6 +88,20 @@ const LABELS = [
 type Dialog = ReturnType<typeof prompt>;
 /** `dialog` is Google's dialog for every call, or one per tool, where `undefined` gives the default dialog. */
 /** `path` keeps the session database in a file, so a test can reopen it as a restarted host would. */
+/** The requests a thread read sends while it runs (#6012): its page's message reads are told apart by it. */
+const threadReads = new AsyncLocalStorage<true>();
+function paged(
+  host: ReturnType<typeof createGoogleToolsHost>,
+): ReturnType<typeof createGoogleToolsHost> {
+  const call = host.call.bind(host);
+  host.call = (turn, request) =>
+    request.tool === "brain_google_gmail_read" &&
+    (request.input as { target?: string }).target === "thread"
+      ? threadReads.run(true, () => call(turn, request))
+      : call(turn, request);
+  return host;
+}
+
 function harness(
   options: {
     dialog?: Dialog | ((tool: string) => Dialog | undefined);
@@ -120,6 +139,9 @@ function harness(
     answeredFails: false,
     // Runs as each request asks for its token (#5576): it may throw as a failed token does, or cancel the call.
     onToken: undefined as (() => void) | undefined,
+    // Google asks about a thread read's own page reads too, as it does on an account that never always-allowed
+    // reading a message (#6012 review F1).
+    pageCards: false,
     status: {
       state: "available",
       reason: null,
@@ -181,50 +203,69 @@ function harness(
     },
   });
   dispose.push(() => fake.stop());
+  // Google asks about every get_message (plan §8, SQ8). A thread read lists its thread and then reads each message
+  // of its page (#6012); here a thread read's own page reads are answered without a dialog, as on an account that
+  // always allows reading a message, so a thread read raises the one card its listing asks for, as before paging.
+  // A page read's own approval request names the thread read (`GMAIL_OWNED_READ_APPROVAL_NAMES_ITS_CALL`,
+  // packages/common/tests/google-mcp.test.ts).
+  const fetchThrough: McpFetch = (url, init) => {
+    if (threadReads.getStore() && !state.pageCards) {
+      const { params } = JSON.parse(String(init.body)) as {
+        params: { name?: string; arguments?: { messageId?: string }; requestState?: string };
+      };
+      if (params.name === "get_message" && params.requestState === undefined) {
+        const key = `get_message:${params.arguments?.messageId}`;
+        counts.set(key, (counts.get(key) ?? 0) | 1);
+      }
+    }
+    return fake.fetch(url, init);
+  };
   const status = async () => {
     state.onStatus?.();
     return structuredClone(state.status);
   };
   const host = () =>
-    createGoogleToolsHost({
-      training: TRAINING_CONFIRMED,
-      credential: {
-        status,
-        accessToken: async () => {
-          state.onToken?.();
-          return "loom";
+    paged(
+      createGoogleToolsHost({
+        training: TRAINING_CONFIRMED,
+        credential: {
+          status,
+          accessToken: async () => {
+            state.onToken?.();
+            return "loom";
+          },
+          onInvalidToken: async () => false,
         },
-        onInvalidToken: async () => false,
-      },
-      fetch: fake.fetch,
-      principal: () => (state.owner ? "owner" : "none"),
-      now: () => state.now,
-      audit: (scope, event) => {
-        audits.push(event);
-        auditChats.push(scope.sessionId);
-      },
-      report: (message) => {
-        reports.push(message);
-      },
-      untrusted: async () => {
-        if (state.taintFails) throw new Error("The taint ledger is full.");
-      },
-      // Without the record (#5268): a host with no chat state to keep names in, so nothing can name a later read's mail.
-      readApprovals:
-        options.record === false
-          ? undefined
-          : {
-              store,
-              brainId: "ithaca",
-              hostEpoch: state.epoch,
-              policyHash: () => state.hash,
-              answered: (answer) => {
-                deliveries.push(answer);
-                if (state.answeredFails) throw new Error("The herald lost the way to the hall");
-                events.push(answer);
+        fetch: fetchThrough,
+        principal: () => (state.owner ? "owner" : "none"),
+        now: () => state.now,
+        audit: (scope, event) => {
+          audits.push(event);
+          auditChats.push(scope.sessionId);
+        },
+        report: (message) => {
+          reports.push(message);
+        },
+        untrusted: async () => {
+          if (state.taintFails) throw new Error("The taint ledger is full.");
+        },
+        // Without the record (#5268): a host with no chat state to keep names in, so nothing can name a later read's mail.
+        readApprovals:
+          options.record === false
+            ? undefined
+            : {
+                store,
+                brainId: "ithaca",
+                hostEpoch: state.epoch,
+                policyHash: () => state.hash,
+                answered: (answer) => {
+                  deliveries.push(answer);
+                  if (state.answeredFails) throw new Error("The herald lost the way to the hall");
+                  events.push(answer);
+                },
               },
-            },
-    });
+      }),
+    );
   let tools = host();
   const turn = (overrides: Partial<GoogleToolsTurn> = {}): GoogleToolsTurn => {
     const hash = state.hash;
@@ -323,7 +364,8 @@ for (const choice of CHOICES)
         request: "read",
         operation: "gmail.thread.get",
         tool: "get_thread",
-        arguments: { threadId: HALL, messageFormat: "FULL_CONTENT" },
+        // The thread's listing, without bodies (#6012).
+        arguments: { threadId: HALL, messageFormat: "MINIMAL" },
         choices: CHOICES,
         labels: LABELS,
         message: "Penelope waits at the loom",
@@ -3574,6 +3616,9 @@ test("naming an item sends nothing to Google: the fake MCP server sees exactly t
       "search_threads",
       "get_thread",
       "get_thread",
+      // The thread read's page reads each of its two messages (#6012).
+      "get_message",
+      "get_message",
       "get_message",
       "get_message",
     ]),
@@ -3762,11 +3807,14 @@ test("one result over the per-chat bound records a durable gap with the records 
         internalDate: String(1783843200000 + i * 1000),
       }));
       thread.messageCount = many.length;
-      mail[`get_message ${many.at(-1)}`] = { data: thread.messages.at(-1)! };
+      for (const message of thread.messages) mail[`get_message ${message.id}`] = { data: message };
     },
   });
-  expect(await h.read(), "the thread read returns all its messages").toMatchObject({ ok: true });
-  // 1001 records, the thread and its 1000 messages: the thread and the first 999 messages are kept.
+  // A thread comes in pages (#6012), and each page names every message of the thread (review F4): 1001 records, the
+  // thread and its 1000 messages, of which the thread and the first 999 messages are kept.
+  expect(await h.read(), "the thread read returns a page naming all its messages").toMatchObject({
+    ok: true,
+  });
   expect(
     h.db.query("SELECT COUNT(*) AS n FROM google_read_items").get(),
     "the bound holds",
@@ -3941,4 +3989,209 @@ test("a read a preparation started leaves only while that preparation is open: o
     admitGoogleWriteRequest(readBack, "execute"),
     "WRITE_REQUEST_EXECUTION_READ_UNCHECKED",
   ).toBeNull();
+});
+
+// ── #6012 review F1 and F4: a thread page's message reads are asked about as the message reads they are, and
+// every id a page returns names its mail on a later card. ──
+
+test("a thread page's message read raises a card for reading that email, naming it, under the thread read's call", async () => {
+  const h = harness();
+  // The chat's first read records what its result named.
+  expect(await h.read(), "GMAIL_PAGE_FIRST_READ").toMatchObject({ ok: true });
+  expect(h.cards).toHaveLength(1);
+  h.state.pageCards = true;
+  h.resetPrompts();
+  expect(await h.read(), "GMAIL_PAGE_READ_WITH_CARDS").toMatchObject({ ok: true });
+  const raised = h.cards.slice(1);
+  const cards = raised.map((card) => card.input as GoogleReadApproval);
+  expect(
+    cards.map((card) => [
+      card.operation,
+      card.tool,
+      card.arguments.threadId ?? card.arguments.messageId,
+    ]),
+    "GMAIL_PAGE_READ_CARD_OPERATION",
+  ).toEqual([
+    ["gmail.thread.get", "get_thread", HALL],
+    ["gmail.message.get", "get_message", HALL],
+    ["gmail.message.get", "get_message", HALL_REPLY],
+  ]);
+  expect(
+    raised.map((card) => card.toolName),
+    "GMAIL_PAGE_READ_CARD_UNDER_THE_READ_CALL",
+  ).toEqual(raised.map(() => "brain_google_gmail_read"));
+  expect(cards[2]!.item, "GMAIL_PAGE_READ_CARD_NAMES_THE_MESSAGE").toMatchObject({
+    known: true,
+    subject: "Suitors at the hall",
+    sender: "Telemachus",
+  });
+  for (const card of cards)
+    expect(GOOGLE_READ_APPROVAL_SCHEMA.safeParse(card).success, "GMAIL_PAGE_READ_CARD_VALID").toBe(
+      true,
+    );
+});
+
+test("a session grant for thread reads answers a page's message reads, each recorded as the message read it is", async () => {
+  const h = harness();
+  h.state.pageCards = true;
+  h.decide(async () => ({
+    behavior: "allow",
+    updatedInput: { choice: "ALLOW_ONCE" },
+    forSession: true,
+  }));
+  expect(await h.read(), "GMAIL_PAGE_GRANT_READ").toMatchObject({ ok: true });
+  expect(
+    h.cards.map((card) => (card.input as GoogleReadApproval).operation),
+    "GMAIL_PAGE_GRANT_ONE_CARD",
+  ).toEqual(["gmail.thread.get"]);
+  expect(
+    h.events.map((event) => [event.operation, event.tool, event.answeredBy.kind]),
+    "GMAIL_PAGE_READ_ANSWERED_BY_GRANT",
+  ).toEqual([
+    ["gmail.message.get", "get_message", "grant"],
+    ["gmail.message.get", "get_message", "grant"],
+  ]);
+  // A session choice on a page read's own card is kept for the thread reads it belongs to, so it answers the rest.
+  const g = harness();
+  g.state.pageCards = true;
+  g.decide(async (request) =>
+    (request.input as GoogleReadApproval).tool === "get_message"
+      ? { behavior: "allow", updatedInput: { choice: "ALLOW_ONCE" }, forSession: true }
+      : { behavior: "allow", updatedInput: { choice: "ALLOW_ONCE" } },
+  );
+  expect(await g.read(), "GMAIL_PAGE_SESSION_CHOICE_READ").toMatchObject({ ok: true });
+  expect(
+    g.cards.map((card) => (card.input as GoogleReadApproval).operation),
+    "GMAIL_PAGE_SESSION_CHOICE_CARDS",
+  ).toEqual(["gmail.thread.get", "gmail.message.get"]);
+  expect(
+    g.db.query("SELECT operation FROM google_read_grants").all(),
+    "GMAIL_PAGE_SESSION_CHOICE_KEPT_FOR_THREAD_READS",
+  ).toEqual([{ operation: "gmail.thread.get" }]);
+  expect(
+    g.events.map((event) => [event.operation, event.answeredBy.kind]),
+    "GMAIL_PAGE_SESSION_CHOICE_ANSWERS_THE_REST",
+  ).toEqual([["gmail.message.get", "grant"]]);
+});
+
+test("a search page's later hit reads are still answered by their search, recorded as the thread reads they are", async () => {
+  // Six hits whose text escapes long: a content page holds four, and its cursor reads the other two again.
+  const hostile = (n: number) => `${n}"\u0001`.repeat(2_000);
+  const threads = Array.from({ length: 6 }, (_, i) => {
+    const id = `19a0c3d2e4f5${(0x1000 + i).toString(16)}`;
+    return {
+      id,
+      messageCount: 1,
+      messages: [
+        {
+          id,
+          threadId: id,
+          labelIds: ["INBOX"],
+          sender: hostile(i),
+          toRecipients: [hostile(i)],
+          ccRecipients: [hostile(i)],
+          subject: hostile(i),
+          snippet: hostile(i),
+          internalDate: "1783843200000",
+        },
+      ],
+    };
+  });
+  const h = harness({
+    edit: (mail) => {
+      mail.search_threads = { data: { threads, resultCountEstimate: "6" } };
+      for (const thread of threads) mail[`get_thread ${thread.id}`] = { data: thread };
+    },
+  });
+  const search = (cursor?: string) =>
+    h.tools.call(h.turn(), {
+      tool: "brain_google_gmail_search",
+      input: { query: "from:penelope", view: "content", limit: 25, ...(cursor ? { cursor } : {}) },
+    });
+  const first = await search();
+  expect(first, "GMAIL_SEARCH_CUT_PAGE").toMatchObject({ ok: true });
+  const cursor = (first as unknown as { result: { next_cursor: string | null } }).result
+    .next_cursor;
+  expect(typeof cursor, "GMAIL_SEARCH_CUT_PAGE_HAS_CURSOR").toBe("string");
+  expect(await search(cursor!), "GMAIL_SEARCH_CONTINUED").toMatchObject({ ok: true });
+  expect(h.cards, "GMAIL_SEARCH_CONTINUATION_NO_CARD").toHaveLength(1);
+  expect(
+    h.events.map((event) => [event.operation, event.tool, event.answeredBy.kind]),
+    "GMAIL_SEARCH_CONTINUATION_ANSWERED_BY_SEARCH",
+  ).toEqual([
+    ["gmail.thread.get", "get_thread", "search"],
+    ["gmail.thread.get", "get_thread", "search"],
+  ]);
+});
+
+test("every message id a thread page returns names its mail on a later card: one only listed and one refused, not shown", async () => {
+  const h = harness({ edit: (mail) => Object.assign(mail, pagedHall()) });
+  const result = await h.tools.call(h.turn(), {
+    tool: "brain_google_gmail_read",
+    input: { target: "thread", id: HALL, view: "content" },
+  });
+  expect(result, "GMAIL_PAGED_HALL_READ").toMatchObject({
+    ok: true,
+    result: {
+      kind: "thread",
+      messages: [{ message_id: HALL }],
+      message_refusals: [{ message_id: HALL_FEAST }],
+      messages_listed: [{ message_id: HALL }, { message_id: HALL_FEAST }, { message_id: HALL_BOW }],
+    },
+  });
+  // One only listed, one refused rather than shown: each is named from what the call received, as a later card shows it.
+  expect(
+    [HALL_BOW, HALL_FEAST].map((id) => h.store.item(h.state.session, "message", id)),
+    "GMAIL_LISTED_AND_REFUSED_IDS_RECORDED",
+  ).toMatchObject([
+    { known: true, subject: "The bow" },
+    { known: true, subject: "The feast" },
+  ]);
+});
+
+test("a thread page's records walk each of its id fields on its own, each id once", () => {
+  const refusal = {
+    code: "too_large" as const,
+    reason: "output_too_large",
+    message: "The feast is too long.",
+  };
+  // The host lists every message, refused ones included; the records do not lean on that.
+  const alone = itemsOf(
+    {
+      kind: "thread",
+      view: "structured",
+      thread_id: HALL,
+      message_count: 3,
+      messages: [],
+      messages_listed: [{ message_id: HALL_BOW }],
+      message_refusals: [{ message_id: HALL_FEAST, error: refusal }],
+      next_cursor: null,
+    },
+    mailSeen(),
+  );
+  expect(
+    alone.records.map((record) => [record.kind, record.id]),
+    "GMAIL_ITEMS_EVERY_PAGE_ID_FIELD",
+  ).toEqual([
+    ["thread", HALL],
+    ["message", HALL_FEAST],
+    ["message", HALL_BOW],
+  ]);
+  const listed = itemsOf(
+    {
+      kind: "thread",
+      view: "structured",
+      thread_id: HALL,
+      message_count: 3,
+      messages: [],
+      messages_listed: [{ message_id: HALL }, { message_id: HALL_FEAST }, { message_id: HALL_BOW }],
+      message_refusals: [{ message_id: HALL_FEAST, error: refusal }],
+      next_cursor: null,
+    },
+    mailSeen(),
+  );
+  expect(
+    listed.records.map((record) => record.id),
+    "GMAIL_ITEMS_EACH_ID_ONCE",
+  ).toEqual([HALL, HALL_FEAST, HALL, HALL_BOW]);
 });
