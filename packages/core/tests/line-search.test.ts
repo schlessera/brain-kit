@@ -12,7 +12,7 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { Database } from "bun:sqlite";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "fs";
 import { dirname, join, resolve } from "path";
 
 import { openDatabase } from "../src/lib/db";
@@ -201,6 +201,34 @@ describe("grep mode", () => {
       expect(ok.mode === "grep" && ok.matches).toEqual([]);
     } finally {
       db.close();
+      writeFileSync(path, before);
+    }
+  });
+
+  test("a note swapped for a link into workspaces/ after its path was checked is not read", async () => {
+    const path = join(root, "notes/loose-idea.md");
+    const before = readFileSync(path, "utf-8");
+    const db = openDatabase(join(root, ".brain-index", "brain.db"));
+    try {
+      // The paths are checked before the regex worker starts; the swap lands before it reads.
+      const run = lineSearch(
+        db,
+        { query: MARKER, mode: "grep", regex: true, limit: 50 },
+        { root, regexTimeoutMs: 5_000 },
+      );
+      rmSync(path);
+      symlinkSync(join(root, "workspaces/ithaca/notes/suitors.md"), path);
+      const found = await run;
+      expect(found).toEqual({
+        mode: "grep",
+        matches: [],
+        warnings: [
+          "grep skipped 1 indexed document(s) that could not be read at their indexed path",
+        ],
+      });
+    } finally {
+      db.close();
+      rmSync(path, { force: true });
       writeFileSync(path, before);
     }
   });

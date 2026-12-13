@@ -140,16 +140,28 @@ const GREP_REGEX_TIMEOUT_MS = 5_000;
 type ScanHit = [file: number, line: number, at: number, length: number];
 
 /**
- * A regular file's text, or null when it is not one or cannot be read. It is
- * opened non-blocking and checked on the open descriptor, so a special file
- * (a FIFO) swapped in at the path is never waited on. Self-contained: its
- * source also runs in a worker, with `fs` passed in.
+ * A regular file's text, or null when it is not one, cannot be read, or the
+ * descriptor opened is not the file at `file` (a canonical path). It is
+ * opened non-blocking, without following a final link, and checked on the
+ * open descriptor: its type, and where it really is (`/proc/self/fd`, where
+ * the platform has it), so neither a special file (a FIFO) nor a link or a
+ * directory swapped in on the way since the path was resolved can make it
+ * read something else under this path. Self-contained: its source also runs
+ * in a worker, with `fs` passed in.
  */
 function readRegularFile(fs: typeof import("fs"), file: string): string | null {
   let fd: number | undefined;
   try {
-    fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
-    return fs.fstatSync(fd).isFile() ? fs.readFileSync(fd, "utf8") : null;
+    const { O_RDONLY, O_NONBLOCK, O_NOFOLLOW } = fs.constants;
+    fd = fs.openSync(file, O_RDONLY | O_NONBLOCK | (O_NOFOLLOW ?? 0));
+    if (!fs.fstatSync(fd).isFile()) return null;
+    let where: string;
+    try {
+      where = fs.realpathSync(`/proc/self/fd/${fd}`);
+    } catch {
+      where = fs.realpathSync(file);
+    }
+    return where === file ? fs.readFileSync(fd, "utf8") : null;
   } catch {
     return null;
   } finally {
