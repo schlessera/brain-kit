@@ -1,6 +1,6 @@
 import { isWithin } from "@schlessera/brain-common/internal/safe-path";
-import { lstatSync, readFileSync, realpathSync } from "node:fs";
-import { isAbsolute, join } from "node:path";
+import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { isAbsolute, join, resolve } from "node:path";
 import type { WorkerStableView, WorkerViewResolver } from "./worker-view.js";
 
 /** The read-only checkpoint mounted at the brain path for this strict worker. */
@@ -68,6 +68,33 @@ export function resolveGrepNote(
   )
     return;
   return { note, hostPath: resolved.hostPath };
+}
+
+/**
+ * Qualify a single-file content `Grep` on the host, for a chat without a
+ * worker view (#6024): the named path, absolute or relative to the call's
+ * reported `cwd`, must resolve to a regular file whose real path lies inside
+ * one of the brain's roots. Returns that real path; the caller attributes the
+ * output to it, so its area and mark still decide what it raises.
+ */
+export function resolveHostGrepFile(
+  input: unknown,
+  brainRoots: readonly string[],
+  cwd?: string,
+): string | undefined {
+  if (!input || typeof input !== "object") return;
+  const { path, output_mode } = input as Record<string, unknown>;
+  if (output_mode !== "content" || typeof path !== "string" || !path || path.includes("\0")) return;
+  if (!isAbsolute(path) && !cwd?.startsWith("/")) return;
+  try {
+    const real = realpathSync(isAbsolute(path) ? path : resolve(cwd!, path));
+    if (!statSync(real).isFile()) return;
+    return brainRoots.some((root) => isWithin(root, real, { includeRoot: false }))
+      ? real
+      : undefined;
+  } catch {
+    return;
+  }
 }
 
 /** Installed Claude Grep returns content with numbered match/context lines
