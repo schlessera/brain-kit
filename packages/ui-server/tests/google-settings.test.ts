@@ -235,6 +235,8 @@ function settings(
     now: () => NOW,
     timeoutMs: 5_000,
   });
+  // A check a read started by itself (#6014) settles before the tools host and the fake stop: none outlives its test.
+  cleanups.push(() => until(() => !endpoints.checking(), "the endpoint check to settle"));
   const written = writer();
   const edits = options.edits ?? written.edits;
   const windows = written.windows;
@@ -268,6 +270,8 @@ function settings(
     tools,
     windows,
     post,
+    /** The host's endpoint check behind the routes: whether a check runs, without a read that could start one. */
+    endpoints,
     as(id: string | null) {
       principal = id === null ? null : { id };
     },
@@ -328,7 +332,23 @@ describe("the status read", () => {
 
   test("draws the account, its scopes against the policy, the endpoints, the policy and the voice binding, and never reaches Google", async () => {
     const s = settings();
+    // The first read in this process owes the unchecked endpoint its check, which it starts and does not wait for
+    // (#6014); the answer is what the host knew before it.
     const read = await s.read();
+    expect(read.checking, "GOOGLE_STATUS_FIRST_READ_STARTS_CHECK").toBe(true);
+    await until(() => !s.endpoints.checking(), "the check the first read started");
+    const sent = {
+      requests: s.fake.requests.length,
+      tokens: s.cred.asked.tokens,
+      invalid: s.cred.asked.invalid,
+    };
+    expect(sent, "the check lists the catalog once").toEqual({
+      requests: 1,
+      tokens: 1,
+      invalid: 0,
+    });
+    // A read that sees no change sends Google nothing.
+    expect((await s.read()).checking, "GOOGLE_STATUS_SAME_READ_STARTS_NOTHING").toBe(false);
     expect(
       {
         requests: s.fake.requests.length,
@@ -336,7 +356,7 @@ describe("the status read", () => {
         invalid: s.cred.asked.invalid,
       },
       "GOOGLE_STATUS_NEVER_REACHES_GOOGLE",
-    ).toEqual({ requests: 0, tokens: 0, invalid: 0 });
+    ).toEqual(sent);
     expect(read.account, "GOOGLE_STATUS_ACCOUNT").toEqual({
       state: "available",
       reason: null,
@@ -365,7 +385,6 @@ describe("the status read", () => {
         checkedAt: null,
       },
     ]);
-    expect(read.checking).toBe(false);
     expect(read.policy, "GOOGLE_STATUS_POLICY").toMatchObject({
       path: "context/policies/governance.md",
       hash: sha(POLICY),
@@ -391,7 +410,10 @@ describe("the status read", () => {
       account: ODYSSEUS,
       providers: ["gemini-live", "gpt-live"],
     });
-    expect(s.cred.asked.status, "the probe is asked for the policy's account").toEqual([ODYSSEUS]);
+    expect(
+      [...new Set(s.cred.asked.status)],
+      "the probe, the read's and the check's, is asked for the policy's account",
+    ).toEqual([ODYSSEUS]);
   });
 
   test("a read-only grant under a policy that changes mail misses the write scope; a policy that changes nothing needs none", async () => {
@@ -687,9 +709,7 @@ describe("the endpoint check", () => {
   test("a policy that names an endpoint twice gets one row and one request for it (review F4)", async () => {
     writeFileSync(path, POLICY.replace("services: [gmail]", "services: [gmail, gmail]"));
     const s = settings();
-    const read = await s.read();
-    expect(read.policy.valid, "the duplicate is a valid policy").toBe(true);
-    expect(read.endpoints, "GOOGLE_STATUS_ONE_ROW_PER_ENDPOINT").toHaveLength(1);
+    // Checked first, so the read finds the endpoint answered and owes it no check of its own (#6014).
     const answer = (await (await s.check()).json()) as GoogleEndpointCheckRead;
     expect(answer.endpoints, "GOOGLE_CHECK_ONE_ROW_PER_ENDPOINT").toHaveLength(1);
     expect(
@@ -697,6 +717,10 @@ describe("the endpoint check", () => {
       "GOOGLE_CHECK_ONE_REQUEST_PER_ENDPOINT",
     ).toEqual(["tools/list"]);
     expect(s.cred.asked.tokens).toBe(1);
+    const read = await s.read();
+    expect(read.policy.valid, "the duplicate is a valid policy").toBe(true);
+    expect(read.endpoints, "GOOGLE_STATUS_ONE_ROW_PER_ENDPOINT").toHaveLength(1);
+    expect(read.checking).toBe(false);
   });
 
   test("every answer is private and never stored, a refused media type included (review F9)", async () => {
@@ -713,6 +737,133 @@ describe("the endpoint check", () => {
       );
     }
     expect(s.fake.requests).toHaveLength(0);
+  });
+});
+
+describe("the endpoint check runs by itself after a change the owner's read sees (#6014)", () => {
+  const OFF = POLICY.replace("  enabled: true\n", "  enabled: false\n");
+  const methods = (s: ReturnType<typeof settings>) => s.fake.requests.map((r) => r.method);
+  const settled = (s: ReturnType<typeof settings>) =>
+    until(() => !s.endpoints.checking(), "the check the read started");
+
+  test("a policy change that turns Gmail on: the next read checks it once, with no press", async () => {
+    writeFileSync(path, OFF);
+    const s = settings();
+    const off = await s.read();
+    expect(
+      [off.endpoints, off.checking, methods(s)],
+      "GOOGLE_AUTO_CHECK_NOTHING_WHILE_OFF",
+    ).toEqual([[], false, []]);
+    // The owner approves the incoming policy change that turns Gmail on: the policy in force changes.
+    writeFileSync(path, POLICY);
+    const on = await s.read();
+    expect(on.checking, "GOOGLE_AUTO_CHECK_ON_ENABLE").toBe(true);
+    expect(on.endpoints[0]!.state, "the answer is what the host knew before the check").toBe(
+      "unchecked",
+    );
+    await settled(s);
+    expect((await s.read()).endpoints[0]!.state, "GOOGLE_AUTO_CHECK_ANSWERED").toBe("answered");
+    // Read again, as the screen does while it shows a check: no change, so nothing more.
+    expect((await s.read()).checking, "GOOGLE_AUTO_CHECK_NOT_AGAIN").toBe(false);
+    expect(methods(s), "GOOGLE_AUTO_CHECK_ONCE").toEqual(["tools/list"]);
+  });
+
+  test("a connect: once the account becomes available, the next read checks once", async () => {
+    const s = settings({
+      credential: credential({
+        state: "unavailable",
+        reason: "token_missing",
+        detail: "No Google account is connected.",
+        token: { present: false, opens: false },
+        account: null,
+        scopes: null,
+        writeScope: null,
+        connectedAt: null,
+      }),
+    });
+    const before = await s.read();
+    expect(
+      [before.checking, methods(s), s.cred.asked.tokens],
+      "GOOGLE_AUTO_CHECK_NOTHING_UNAVAILABLE",
+    ).toEqual([false, [], 0]);
+    // `brain google connect` completes from the host's shell.
+    s.cred.set({});
+    expect((await s.read()).checking, "GOOGLE_AUTO_CHECK_AFTER_CONNECT").toBe(true);
+    await settled(s);
+    expect((await s.read()).endpoints[0]!.state).toBe("answered");
+    await s.read();
+    expect(methods(s), "GOOGLE_AUTO_CHECK_ONCE_AFTER_CONNECT").toEqual(["tools/list"]);
+  });
+
+  test("an account that becomes available again is checked again, once: a reconnect may hold another grant", async () => {
+    const s = settings();
+    expect((await s.check()).status).toBe(200);
+    s.cred.set({ state: "unavailable", reason: "disconnected", account: null, scopes: null });
+    // The first read finds the endpoint checked already, and the account unavailable: nothing owed, nothing sent.
+    expect((await s.read()).checking).toBe(false);
+    s.cred.set({});
+    expect((await s.read()).checking, "GOOGLE_AUTO_CHECK_AVAILABLE_AGAIN").toBe(true);
+    await settled(s);
+    await s.read();
+    expect(methods(s), "GOOGLE_AUTO_CHECK_ONCE_PER_CHANGE").toEqual(["tools/list", "tools/list"]);
+  });
+
+  test("never while a check runs: a read during the owner's own check starts nothing, and owes nothing it covers", async () => {
+    const gate = Promise.withResolvers<void>();
+    const s = settings({ fake: mcp([{ wait: gate.promise }]) });
+    const pressed = s.check();
+    await until(() => s.fake.active === 1, "the pressed check on the wire");
+    // The first read in this process sees an endpoint no run has answered yet; the running check lists it.
+    expect((await s.read()).checking).toBe(true);
+    expect((await s.read()).checking).toBe(true);
+    gate.resolve();
+    expect((await pressed).status).toBe(200);
+    expect((await s.read()).checking, "GOOGLE_AUTO_CHECK_NOT_WHILE_RUNNING").toBe(false);
+    expect(methods(s), "GOOGLE_AUTO_CHECK_PAID_BY_RUNNING").toEqual(["tools/list"]);
+  });
+
+  test("a check that refuses is not tried again until the next change: never in a loop", async () => {
+    // A policy that names no account: the check refuses `account_missing` before it asks for anything.
+    writeFileSync(path, POLICY.replace("  account: odysseus@Example.COM\n", ""));
+    const s = settings();
+    expect((await s.read()).checking, "GOOGLE_AUTO_CHECK_STARTS_THEN_REFUSES").toBe(true);
+    await settled(s);
+    const reads: boolean[] = [];
+    for (let i = 0; i < 3; i++) reads.push((await s.read()).checking);
+    expect(reads, "GOOGLE_AUTO_CHECK_NO_LOOP").toEqual([false, false, false]);
+    expect({ requests: s.fake.requests.length, tokens: s.cred.asked.tokens }).toEqual({
+      requests: 0,
+      tokens: 0,
+    });
+  });
+
+  test("only the Google owner's read starts one, under that owner's authority: lost before the request leaves, nothing is sent or kept", async () => {
+    let owner = true;
+    const s = settings({ authorized: (id) => owner && id === "odysseus" });
+    s.as("eurymachus");
+    expect((await s.app.request("/api/google/status")).status).toBe(403);
+    s.as(null);
+    expect((await s.app.request("/api/google/status")).status).toBe(401);
+    expect(
+      [s.endpoints.checking(), s.cred.asked.status.length],
+      "GOOGLE_AUTO_CHECK_OWNER_ONLY",
+    ).toEqual([false, 0]);
+    s.as("odysseus");
+    const release = s.cred.holdToken();
+    expect((await s.read()).checking, "GOOGLE_AUTO_CHECK_UNDER_READER").toBe(true);
+    await until(() => s.cred.asked.tokens > 0, "the started check's token");
+    owner = false;
+    release();
+    await settled(s);
+    expect(
+      { tokens: s.cred.asked.tokens, requests: s.fake.requests.length },
+      "GOOGLE_AUTO_CHECK_AUTHORITY_AT_SEND",
+    ).toEqual({ tokens: 1, requests: 0 });
+    owner = true;
+    expect(
+      (await s.read()).endpoints[0]!.state,
+      "GOOGLE_AUTO_CHECK_LOST_AUTHORITY_KEEPS_NOTHING",
+    ).toBe("unchecked");
   });
 });
 

@@ -2581,6 +2581,8 @@ signatures (every public export and the types it is made of)
     export interface GoogleSettingsSectionProps {
         state: "ready" | "loading" | "failed";
         account?: GoogleAccountView | null;
+        enabled?: boolean;
+        setupGuide?: string;
         endpoints?: readonly GoogleEndpointView[];
         onCheckEndpoints?: () => unknown;
         checking?: boolean;
