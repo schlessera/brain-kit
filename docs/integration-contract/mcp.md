@@ -2540,9 +2540,11 @@ the message reads they are, when the same call's own listing (`get_thread`,
 approved it, on its card, under a session grant or by Google's Always. A
 read of a message the listing did not return, a read in another call, a read
 after the call ended, and every read after a listing that was declined,
-refused or withheld still go to the owner; so does a page read the host
-cannot record (no session storage). A page read so answered never uses the
-session grant, which counts the listing it answered.
+refused or withheld fall back to the usual rules: a session grant for
+`gmail.thread.get` answers them, and otherwise the owner gets a card; so
+does a page read the host cannot record (no session storage). A page read
+answered by its listing never uses the session grant, which counts the
+listing it answered.
 A Gmail write's own reads are answered the same way
 (#5517): its first preparation's reads need the owner's card or a grant, and
 afterwards the host answers `ALLOW_ONCE` for the write, in its re-preparation
