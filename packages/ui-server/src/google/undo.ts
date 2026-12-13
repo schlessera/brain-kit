@@ -90,7 +90,7 @@ import {
   type GoogleSetAsideReason,
   type GoogleUndoSettlement,
 } from "./state-writes.js";
-import { withholdConfirmation } from "./write-engine.js";
+import { GOOGLE_UNDO_LOCK_WAIT_MS, withholdConfirmation } from "./write-engine.js";
 
 /** Why an inverse offers no Undo now. */
 const GOOGLE_UNDO_REASONS = [
@@ -931,7 +931,10 @@ interface GoogleUndoOptions {
   ): Promise<() => void>;
   report(message: string): void;
   now(): number;
-  /** How long an undo waits for the account's lock. Default 30 s. */
+  /**
+   * How long an undo waits for the account's lock. Default {@link GOOGLE_UNDO_LOCK_WAIT_MS}, which a write's waits out
+   * of holds under that lock stay well below (`GOOGLE_HELD_UNDER_LOCK_MS`, `./write-engine.ts`, #6061).
+   */
   lockTimeoutMs?: number;
 }
 
@@ -1212,7 +1215,7 @@ export function createGoogleUndo(options: GoogleUndoOptions) {
       try {
         release = await options.accountLock(identity.value, {
           signal: controller.signal,
-          timeoutMs: options.lockTimeoutMs ?? 30_000,
+          timeoutMs: options.lockTimeoutMs ?? GOOGLE_UNDO_LOCK_WAIT_MS,
         });
       } catch {
         await free();

@@ -2521,6 +2521,21 @@ thread, message or draft read whose approval is denied, its own or its label
 pre-read's, answers `not_found` instead, as a missing target does; a search or
 label-list read still answers `approval_denied`.
 
+A plain read's approval (`brain_google_gmail_read`, `brain_google_gmail_search`)
+whose turn a transient hold stops (a journal observation, a scope pause or a
+sibling's pending evidence write, with the turn's authority standing) waits
+the hold out, rechecked, before it raises a card or answers, and after the
+owner answered one (#6061). Its waits share one bound per call, from the first
+hold the call's approvals meet (`AUTHORITY_HOLD_WAIT_MS`). An approval the
+hold keeps from an answer, past that bound or as the answer's request leaves,
+where it cannot wait, sends Google nothing, and the read refuses
+`unavailable/brain_busy`: "The brain was busy recording changes, so this read
+did not run. You may call again once." (`GOOGLE_READ_HELD`,
+`packages/ui-server/src/google/read-approvals.ts`), never
+`approval_denied/approval`. The call's audit records that approval's reason as
+`brain_busy`. While a label is hidden, a thread or message read declined so
+answers `not_found`, as any declined approval does.
+
 The card's session choice sends `ALLOW_ONCE` and keeps a session grant, scoped
 to the session, principal, brain, account identity and operation. It lasts at
 most 24 hours, never past the host process, and answers at most 100 later
@@ -3467,6 +3482,24 @@ inverse recorded before the fence stays as it was, for the purge.
   call's final admission answers `policy_denied/cancelled`, "The turn ended
   before dispatch; no further changes were made. Call again in a current
   turn."
+- **Holds waited out under the account's write lock** (#6061). A modify
+  whose messages already hold the change makes no request; a hold met at its
+  one live check is waited out there, under the account's write lock and
+  within the same bound, and the check runs again once it clears (`held`,
+  `packages/ui-server/src/google/write-engine.ts`). Within that bound, a
+  call's waits under the account's write lock, at a request's last check or
+  at that one check, end 20 seconds after its first such wait
+  (`GOOGLE_HELD_UNDER_LOCK_MS`), below the 30 seconds the owner's Undo waits
+  for that lock (`GOOGLE_UNDO_LOCK_WAIT_MS`), so a hold a write waits out
+  never makes an Undo answer `unavailable/account_busy`; past either bound
+  the call answers `unavailable/brain_busy`. A wait for the account's write
+  lock that meets no hold has no bound of its own: the turn's signal ends it,
+  answering `policy_denied/cancelled`, and the host's hard turn timeout
+  aborts that signal (`armTurnTimeout`,
+  `packages/ui-server/src/ws/session-run/admission.ts`). A bounded wait for
+  that lock, a write's after a hold or an Undo's, is never granted once its
+  bound passed, even when its timer has not run yet (`createKeyedLock`,
+  `packages/ui-sdk/src/server/keyed-lock.ts`).
 - **One request per admitted write** (#4657). Each write request the engine
   admits leaves once (a modify or trash makes one per message); when Google
   asks to confirm it, one answer follows. The transport never sends a write

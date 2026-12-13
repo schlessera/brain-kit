@@ -61,6 +61,16 @@ import type {
   GoogleInverseResult,
 } from "./state-writes.js";
 
+/** How long the owner's Undo waits for the account's write lock before it answers `account_busy` (`./undo.ts`). */
+export const GOOGLE_UNDO_LOCK_WAIT_MS = 30_000;
+/**
+ * How long one call may wait out holds with the account's write lock held, from its first such wait, at a request's
+ * last check or at the one check of a write that makes no request (#6043, #6061): well below
+ * {@link GOOGLE_UNDO_LOCK_WAIT_MS}, so a hold this call waits out never makes the owner's Undo answer busy. Past it the
+ * call refuses `brain_busy`, as past its hold bound (`AUTHORITY_HOLD_WAIT_MS`, `../brain/authority-hold.ts`).
+ */
+export const GOOGLE_HELD_UNDER_LOCK_MS = 20_000;
+
 /** A send that may have reached Google: its digest stays pending, so the same input is never sent again. */
 export const SEND_MAY_HAVE_GONE =
   "This send may have gone out. Check Gmail's Sent folder, or edit the draft to send new input. This input will not be sent again.";
@@ -141,7 +151,9 @@ export interface GoogleWriteTurn {
  * It may dispatch at most `dispatches` times (default once), each dispatch
  * acting on one item, which a card-less admission charges to the turn: a
  * modify makes one call per message it changes. A write that needs no call
- * (`dispatches: 0`) passes `hooks.check` once instead, and charges nothing.
+ * (`dispatches: 0`) passes `hooks.check` once instead, and charges nothing;
+ * when that check refuses for a hold, the engine waits the hold out and runs
+ * `execute` again (#6061), so it must make no request of its own.
  * A transport invokes this callback immediately before its request.
  * Google may ask to confirm a dispatched write: the transport asks `confirm`,
  * which allows it once only for this call's own approved, unedited card, and
@@ -199,9 +211,10 @@ interface GoogleWriteHooks {
   unsent(failure: GoogleError): void;
   /**
    * A request's last check (`finalAdmission`) refused it with `failure`, and nothing was sent (#6043). For a transient
-   * hold, waits it out under the account lock and the call's one bound, and answers null once it clears: the request is
-   * then checked again and made again, so nothing is ever sent while held. Otherwise, or once the bound passed or the
-   * turn ended, answers the refusal the call answers with.
+   * hold, waits it out under the account lock, within the call's one bound and its under-lock bound
+   * ({@link GOOGLE_HELD_UNDER_LOCK_MS}, #6061), and answers null once it clears: the request is then checked again and
+   * made again, so nothing is ever sent while held. Otherwise, or once either bound passed or the turn ended, answers
+   * the refusal the call answers with.
    */
   held(failure: GoogleError): Promise<GoogleError | null>;
 }
@@ -782,10 +795,16 @@ export function createGoogleWriteEngine(
      */
     let holdDeadline: number | undefined;
     /**
+     * The end of the call's waits under the account lock (#6061): {@link GOOGLE_HELD_UNDER_LOCK_MS} from the first, and
+     * shared by every later one, the card's and the training gate's time never among them, since none is under the lock.
+     */
+    let underLockDeadline: number | undefined;
+    /**
      * Takes the account lock again by `deadline`, the end of the call's one hold bound (#6043): not at all once it
-     * passed, never waiting past it, and let go at once when it is granted only at or after the deadline, since
-     * `createKeyedLock` grants a waiter whose timer has not run yet (review F1): a late lock never permits a dispatch.
-     * `held` says whether the lock is held after.
+     * passed, never waiting past it, and let go at once when it is granted only at or after the deadline (review F1):
+     * a late lock never permits a dispatch. `createKeyedLock` never grants a waiter whose own bound passed (#6061); the
+     * deadline is read again here all the same, since that bound starts a moment after it was computed. `held` says
+     * whether the lock is held after.
      */
     const relockBy = async (deadline: number): Promise<void> => {
       const remaining = deadline - Date.now();
@@ -1075,6 +1094,9 @@ export function createGoogleWriteEngine(
       if (!identity.ok) return await refused(identity.error);
       account = identity.value;
       resolved = true;
+      // A wait for the lock that meets no hold has no bound of its own (#6061): the turn's signal ends it, which the host's
+      // hard turn timeout aborts (`armTurnTimeout`, `packages/ui-server/src/ws/session-run/admission.ts`), whatever holds
+      // the lock meanwhile. So do the waits after the training gate and after the card.
       held = await lock.acquire(account, { signal: ctx.signal });
       releaseAlias();
       releaseAlias = undefined;
@@ -1547,15 +1569,18 @@ export function createGoogleWriteEngine(
               ? current()
               : error("missing_admission", "The prepared write did not reach final admission."),
         }),
-        // A hold met at a request's last check (#6043) is waited out where it is met, under the account lock: from the
-        // commit on, the prepared inverse stands for what the lock-held reads saw, so no other write may change those
-        // messages meanwhile. One bound for the call's holds, the one after its card included.
+        // A hold met at a request's last check (#6043), or at the one check of a write that makes no request (#6061), is
+        // waited out where it is met, under the account lock: from the commit on, the prepared inverse stands for what the
+        // lock-held reads saw, so no other write may change those messages meanwhile. One bound for the call's holds, the
+        // one after its card included, and the under-lock bound within it, so an Undo's wait for the lock outlasts it.
         held: async (failure) => {
           const hold = ctx.hold;
           if (failure !== brainBusy || settled || !hold) return failure;
           holdDeadline ??= Date.now() + hold.waitMs;
+          underLockDeadline ??= Date.now() + GOOGLE_HELD_UNDER_LOCK_MS;
+          const deadline = Math.min(holdDeadline, underLockDeadline);
           const cleared =
-            Date.now() < holdDeadline && (await waitForAuthority(hold, ctx.signal, holdDeadline));
+            Date.now() < deadline && (await waitForAuthority(hold, ctx.signal, deadline));
           // The turn read again: an ended turn, lost authority or any other cause answers for itself.
           const now = live();
           const answer = now && now !== authorityHeld ? now : cleared ? null : brainBusy;
@@ -1588,7 +1613,14 @@ export function createGoogleWriteEngine(
       let outcome: Awaited<ReturnType<PreparedGoogleWrite["execute"]>>;
       phase("execute");
       try {
-        outcome = await prepared.execute(finalAdmission, hooks);
+        for (;;) {
+          outcome = await prepared.execute(finalAdmission, hooks);
+          // A write that makes no request whose one check met a hold (#6061 item 2) waits it out as a request's last
+          // check does (`held`), and then runs again: it sends nothing, so running it again repeats only that check.
+          if (allowed !== 0 || checked || dispatches > 0 || finalError !== brainBusy) break;
+          if (await hooks.held(finalError)) break;
+          finalError = null;
+        }
       } finally {
         settled = true;
         phase("settled");
