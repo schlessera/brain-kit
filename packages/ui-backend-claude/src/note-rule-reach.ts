@@ -15,7 +15,8 @@
  * content at there: a strict worker's writable areas (`WORKER_AREA_ROOT`), its
  * data tree (`WORKER_DATA_ROOT`), its managed worktrees
  * (`WORKER_WORKTREE_ROOT`) and its shared reference views
- * (`WORKER_REFERENCE_ROOT`). Outside its `/tmp` a worker sees the host's root
+ * (`WORKER_REFERENCE_ROOT`), and the runtime's state directory (`WORKER_STATE`),
+ * whose memory notes outlive the turn. Outside its `/tmp` a worker sees the host's root
  * read-only, so nothing there is its own and a name may still lead into the
  * brain through a link it did not make (`/proc/self/cwd` is its working
  * directory, the brain); such a write is checked. So is a name that is
@@ -49,6 +50,7 @@ import {
   WORKER_AREA_ROOT,
   WORKER_DATA_ROOT,
   WORKER_REFERENCE_ROOT,
+  WORKER_STATE,
   WORKER_WORKTREE_ROOT,
 } from "@schlessera/brain-host-runtime/internal";
 
@@ -59,12 +61,18 @@ const NATIVE_WRITERS: Readonly<Record<string, string>> = {
   MultiEdit: "file_path",
   NotebookEdit: "notebook_path",
 };
-/** Where the launcher mounts host content in a worker's `/tmp`: none of it is the worker's own. */
+/**
+ * The places in a worker's `/tmp` that are not its scratch: where the launcher mounts host content, and the
+ * runtime's state directory (`WORKER_STATE`, its `CLAUDE_CONFIG_DIR`), whose memory notes the host keeps past the
+ * turn and loads into later chats (`persistClaudeMemory`, `packages/ui-server/src/brain/turn-journal.ts`), so a
+ * Gmail id written there would outlive the turn (#6062, D46).
+ */
 const WORKER_HOST_MOUNTS: readonly string[] = [
   WORKER_AREA_ROOT,
   WORKER_DATA_ROOT,
   WORKER_WORKTREE_ROOT,
   WORKER_REFERENCE_ROOT,
+  WORKER_STATE,
 ];
 /** The kernel's symlink budget for one lookup. */
 const LINK_HOPS = 40;

@@ -717,6 +717,17 @@ describe("a launched worker's own /tmp is beyond the rule (#6062, ruling O2)", (
     expect(seen, "CLAUDE_NOTE_REACH_REFERENCE_CHECKED").toEqual(every(seen, REFUSAL));
   });
 
+  test("the runtime's state directory, whose memory notes outlive the turn, is checked (D46)", async () => {
+    const seen = await answers(
+      [
+        write("/tmp/brain-worker-state/projects/odysseus/memory/suitors.md"),
+        write("/tmp/brain-worker-state/settings.json"),
+      ],
+      { plan: PLAN },
+    );
+    expect(seen, "CLAUDE_NOTE_REACH_WORKER_STATE_CHECKED").toEqual(every(seen, REFUSAL));
+  });
+
   test("a name holding `..` is checked, even one that reads as the worker's own", async () => {
     const seen = await answers([
       write("/tmp/odysseus-scratch/../odysseus-ids.md"),

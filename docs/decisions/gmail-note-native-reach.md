@@ -14,7 +14,9 @@ the brain; #6062's own options are numbered separately, so its O1 is not #6028's
   at, under nor above the brain root (the host's name for it and the plan's `brain`) or a place the launcher
   mounts host content at in `/tmp`: a strict worker's writable areas (`WORKER_AREA_ROOT`), its data tree
   (`WORKER_DATA_ROOT`), its managed worktrees (`WORKER_WORKTREE_ROOT`) and its reference views
-  (`WORKER_REFERENCE_ROOT`) (`function inWorkerOwnTmp`, `packages/ui-backend-claude/src/note-rule-reach.ts`).
+  (`WORKER_REFERENCE_ROOT`), or the runtime's state directory (`WORKER_STATE`), whose memory notes the host keeps
+  past the turn and loads into later chats (`persistClaudeMemory`, `packages/ui-server/src/brain/turn-journal.ts`)
+  (`function inWorkerOwnTmp`, `packages/ui-backend-claude/src/note-rule-reach.ts`).
 - **Decided from the name and the plan alone.** The host never stats or resolves a worker path for this: it
   cannot see the worker's mounts.
 - **Still checked:** a name that is relative (it resolves against the brain root), holds `..`, starts `~`, holds

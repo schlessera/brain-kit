@@ -2889,7 +2889,9 @@ tmpfs the host cannot see into, is decided from its name alone: it is not
 checked when the name is absolute, below `/tmp`, holds no `..`, and is
 neither at, under nor above the brain root or a place the launcher mounts
 host content at in `/tmp` (a strict worker's writable areas, its data tree,
-its managed worktrees and its reference views). A name outside `/tmp` is
+its managed worktrees and its reference views) or the runtime's state
+directory, whose memory notes the host keeps past the turn and loads into
+later chats. A name outside `/tmp` is
 checked: there the worker sees the host's root read-only, nothing is its own,
 and a name such as `/proc/self/cwd/…` leads into the brain. A target named
 under a directory the host names as shared with the worker is decided by the
