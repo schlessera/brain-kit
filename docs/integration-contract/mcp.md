@@ -3262,10 +3262,18 @@ inverse recorded before the fence stays as it was, for the purge.
   trash covers 3 messages; the policy's google.limits.items_per_call allows at
   most 2 per call. Split it. Nothing was changed.`, or `allows none.` with no
   split under a limit of 0. A thread target is counted as it is read: the
-  catalog's limit refuses at the first thread that passes it, before the rest
-  are read, and before the pre-reads the policy's counts each thread as one
-  message. Such a count is the fewest messages the call covers, which the
-  message gives as `at least 26 messages`.
+  lower of the two limits refuses at the first thread that passes it, before
+  the rest or any message are read, and names that limit, in the policy's
+  words when the policy's is the lower (#6053, `prepareGmailModify` and
+  `prepareGmailTrash`, `packages/common/src/google/mcp/writes.ts`). Under an
+  `items_per_call` of 10, threads of 12 and 18 messages first refuse as `This
+  modify covers at least 12 messages in its threads; the policy's
+  google.limits.items_per_call allows at most 10 per call. Split it. Nothing
+  was changed.`, never naming 25. Before the pre-reads the policy's limit
+  counts each thread as one message. Such a count is the fewest messages the
+  call covers, which the message gives as `at least 12 messages`. The
+  host's refusal envelope keeps an error's `count` and `limit` when they are
+  whole numbers (`refusal`, `packages/ui-server/src/google/host.ts`).
 - **Inverse lifetime and settlement (#5577).** No write is stored as
   resolved while its outcome is not. Host start, before writes are ready and
   before it prunes, settles as `unknown` every write a stopped host left: a

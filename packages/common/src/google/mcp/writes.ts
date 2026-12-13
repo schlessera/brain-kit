@@ -53,6 +53,15 @@ interface GmailWriteContext {
   signal: AbortSignal;
 }
 
+/**
+ * A modify's or a trash's context also carries the policy's
+ * `limits.items_per_call` (#6053): a thread target stops being read at the
+ * lower of it and the catalog's `GMAIL_LIMITS.idsPerCall` ({@link perCallLimit}).
+ */
+interface GmailIdsWriteContext extends GmailWriteContext {
+  itemsPerCall: number;
+}
+
 /** A draft field `update_draft` can overwrite. */
 type GmailDraftField = "to" | "cc" | "bcc" | "subject" | "body";
 
@@ -397,6 +406,19 @@ function reader(ctx: GmailWriteContext) {
 
 // ------------------------------------------------------------------ modify
 
+/**
+ * The limit a modify's or a trash's thread target meets first (#6053): the
+ * policy's `items_per_call` when it is below the catalog's ids per call, named
+ * in the policy's words, else the catalog's. Refusing at it, before the
+ * decision's step 7 would, names that limit in the first refusal and reads no
+ * thread past it.
+ */
+function perCallLimit(ctx: GmailIdsWriteContext): { limit: number; policy: boolean } {
+  return ctx.itemsPerCall < GMAIL_LIMITS.idsPerCall
+    ? { limit: ctx.itemsPerCall, policy: true }
+    : { limit: GMAIL_LIMITS.idsPerCall, policy: false };
+}
+
 const REVERSIBLE = new Set<string>(GMAIL_REVERSIBLE_SYSTEM_LABELS);
 
 /**
@@ -409,7 +431,7 @@ const REVERSIBLE = new Set<string>(GMAIL_REVERSIBLE_SYSTEM_LABELS);
  * call changed is recorded (`hooks.changed`) before the next call (#5520).
  */
 export async function prepareGmailModify(
-  ctx: GmailWriteContext,
+  ctx: GmailIdsWriteContext,
   input: GmailModifyInput,
 ): Promise<GmailPrepared<GmailModifyResult, GmailModifyResult>> {
   const read = reader(ctx);
@@ -433,18 +455,19 @@ export async function prepareGmailModify(
   let ids = [...(input.message_ids ?? [])];
   const threadLabels = new Map<string, string[]>();
   if (input.thread_ids) {
+    const { limit, policy } = perCallLimit(ctx);
     ids = [];
     for (const [index, id] of input.thread_ids.entries()) {
       const { thread, labels } = await read.thread(id);
       threadLabels.set(id, labels);
       ids = sorted([...ids, ...thread.messages.map((message) => message.id)]);
-      // Refused at the first thread past the limit: the rest are not read, so the count is then a floor.
-      if (ids.length > GMAIL_LIMITS.idsPerCall)
+      // Refused at the first thread past the lower limit: the rest are not read, so the count is then a floor.
+      if (ids.length > limit)
         throw new GooglePreparationError(
-          gmailItemsPerCallError("gmail.modify", ids.length, GMAIL_LIMITS.idsPerCall, {
+          gmailItemsPerCallError("gmail.modify", ids.length, limit, {
             threads: true,
             floor: index < input.thread_ids.length - 1,
-            policy: false,
+            policy,
           }),
         );
     }
@@ -1200,33 +1223,34 @@ export async function prepareGmailSend(
 
 /**
  * A trash (plan §4, #4214): the message ids (a thread resolved to its
- * messages, at most 25), each pre-read like a modify's, with the same
- * hidden-label and hidden-thread refusals, and one `trash_message` call per
- * message. Irreversible until an inverse is proven (#4214 scope 3), so it
- * records none. A failed call stops the rest: the messages already trashed
- * are reported changed, and the rest unchanged, or unknown when the failed
- * call may have run.
+ * messages, at most 25 and the policy's `items_per_call`, #6053), each
+ * pre-read like a modify's, with the same hidden-label and hidden-thread
+ * refusals, and one `trash_message` call per message. Irreversible until an
+ * inverse is proven (#4214 scope 3), so it records none. A failed call stops
+ * the rest: the messages already trashed are reported changed, and the rest
+ * unchanged, or unknown when the failed call may have run.
  */
 export async function prepareGmailTrash(
-  ctx: GmailWriteContext,
+  ctx: GmailIdsWriteContext,
   input: GmailTrashInput,
 ): Promise<GmailPreparedCall<{ message_ids: string[] }, { message_ids: string[] }>> {
   const read = reader(ctx);
   let ids = [...(input.message_ids ?? [])];
   const threadLabels = new Map<string, string[]>();
   if (input.thread_ids) {
+    const { limit, policy } = perCallLimit(ctx);
     ids = [];
     for (const [index, id] of input.thread_ids.entries()) {
       const { thread, labels } = await read.thread(id);
       threadLabels.set(id, labels);
       ids = sorted([...ids, ...thread.messages.map((message) => message.id)]);
-      // Refused at the first thread past the limit: the rest are not read, so the count is then a floor.
-      if (ids.length > GMAIL_LIMITS.idsPerCall)
+      // Refused at the first thread past the lower limit: the rest are not read, so the count is then a floor.
+      if (ids.length > limit)
         throw new GooglePreparationError(
-          gmailItemsPerCallError("gmail.trash", ids.length, GMAIL_LIMITS.idsPerCall, {
+          gmailItemsPerCallError("gmail.trash", ids.length, limit, {
             threads: true,
             floor: index < input.thread_ids.length - 1,
-            policy: false,
+            policy,
           }),
         );
     }

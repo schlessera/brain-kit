@@ -751,8 +751,15 @@ function carriesOutcome(answer: GoogleToolResult): boolean {
   );
 }
 
-/** A refusal in the result envelope, bounded. A real miss reads exactly as a hidden target does. */
-function refusal(tool: GmailToolName, error: GoogleError): GoogleToolResult {
+/** A whole number the result schema takes as a refusal's `count` or `limit`. */
+const whole = (value: number | undefined): value is number =>
+  Number.isSafeInteger(value) && (value as number) >= 0;
+
+/**
+ * A refusal in the result envelope, bounded. A real miss reads exactly as a hidden target does. A per-call limit's
+ * `count` and `limit` (#6029) stay, each only as a whole number the result schema takes (#6053).
+ */
+export function refusal(tool: GmailToolName, error: GoogleError): GoogleToolResult {
   if (error.code === "not_found") return { ok: false, tool, error: { ...NOT_FOUND } };
   return {
     ok: false,
@@ -761,6 +768,8 @@ function refusal(tool: GmailToolName, error: GoogleError): GoogleToolResult {
       code: error.code,
       reason: error.reason === null ? null : error.reason.slice(0, 64),
       message: error.message.slice(0, 500),
+      ...(whole(error.count) ? { count: error.count } : {}),
+      ...(whole(error.limit) ? { limit: error.limit } : {}),
     },
   };
 }
