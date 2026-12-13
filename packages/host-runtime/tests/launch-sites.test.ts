@@ -14,21 +14,22 @@ const ROOT = resolve(import.meta.dir, "../../..");
 const sources = [...new Bun.Glob("packages/*/src/**/*.ts").scanSync({ cwd: ROOT })].sort();
 const read = (path: string) => readFileSync(join(ROOT, path), "utf8");
 /** Calls, not declarations or comments. */
-const calls = (name: string) =>
-  sources.flatMap((path) =>
-    read(path)
-      .split("\n")
-      .flatMap((line, index) =>
-        new RegExp(`(?<![\\w.])${name}\\(`).test(line) &&
-        !/^\s*(\/\/|\*)/.test(line) &&
-        !new RegExp(`function\\*?\\s+${name}\\(`).test(line)
-          ? [`${path}:${enclosing(path, index)}`]
-          : [],
-      ),
-  );
+function calls(name: string) {
+  const call = new RegExp(`(?<![\\w.])${name}\\(`);
+  const declaration = new RegExp(`function\\*?\\s+${name}\\(`);
+  return sources.flatMap((path) => {
+    const text = read(path);
+    if (!text.includes(`${name}(`)) return [];
+    const lines = text.split("\n");
+    return lines.flatMap((line, index) =>
+      call.test(line) && !/^\s*(\/\/|\*)/.test(line) && !declaration.test(line)
+        ? [`${path}:${enclosing(lines, index)}`]
+        : [],
+    );
+  });
+}
 /** The nearest enclosing named function of a line. */
-function enclosing(path: string, line: number): string {
-  const lines = read(path).split("\n");
+function enclosing(lines: string[], line: number): string {
   for (let at = line; at >= 0; at--) {
     const match = /^(?:export )?(?:async )?function\*? ?(\w+)\(/.exec(lines[at]!);
     if (match) return match[1]!;
@@ -530,16 +531,16 @@ describe("launch sites (#4301 A6)", () => {
    * handoff that is only text does not count as one.
    */
   test("the agent launch pin finds a call however it is written, and no handoff that is only text", () => {
-    const files = sources.map((path) => ({ path, text: read(path) }));
-    const ithaca = "packages/ui-server/src/brain/ithaca.ts";
+    // The full checkout is classified above. Each syntax control supplies
+    // its own imports, so unrelated repository aliases cannot satisfy it.
+    const ithaca = VOYAGE;
     const added = (body: string, imported = "launchAgentWorkerAsync") =>
       agentLaunchCallers([
-        ...files,
         {
           path: ithaca,
           text: `import { ${imported} } from "@schlessera/brain-host-runtime/internal";\nimport * as runtime from "@schlessera/brain-host-runtime/internal";\nexport async function sailHome(input: never) {\n  ${body}\n}\n`,
         },
-      ]).filter((site) => site.startsWith(ithaca));
+      ]);
     expect(
       {
         plain: added("return launchAgentWorkerAsync(input);"),
@@ -607,21 +608,24 @@ describe("launch sites (#4301 A6)", () => {
       path: ithaca,
       text: `import { ${name} } from "${from}";\nexport async function sailHome(input: never) {\n  return ${name}(input);\n}\n`,
     });
-    const found = (...added: SourceText[]) =>
-      agentLaunchCallers([...files, ...added]).filter(
-        (site) => site.startsWith(ithaca) || site.startsWith(harbour) || site.startsWith(quay),
-      );
+    const found = (...added: SourceText[]) => agentLaunchCallers(added);
     const barrel = {
       path: harbour,
       text: 'export { launchAgentWorkerAsync as sailAway } from "@schlessera/brain-host-runtime/internal";\n',
     };
+    // Also prove a new caller is found among all real callers, with the
+    // re-export after its consumer in the input.
+    expect(
+      agentLaunchCallers([...files, caller("sailAway", "./ithaca-harbour.js"), barrel]),
+      "NEW_CALLER_AMONG_REAL_LAUNCH_SITES",
+    ).toEqual([...CLASSIFIED_AGENT_LAUNCH_CALLERS, `${ithaca}:sailHome`].sort());
     expect(
       {
         barrel: found(barrel, caller("sailAway", "./ithaca-harbour.js")),
         chained: found(
-          barrel,
-          { path: quay, text: 'export { sailAway as homeward } from "./ithaca-harbour.js";\n' },
           caller("homeward", "./ithaca-quay.js"),
+          { path: quay, text: 'export { sailAway as homeward } from "./ithaca-harbour.js";\n' },
+          barrel,
         ),
         importedAlias: found(
           {
@@ -770,7 +774,6 @@ describe("launch sites (#4301 A6)", () => {
     });
   });
   test("the agent launch pin anchors a handoff after a launch imported under an alias", () => {
-    const files = sources.map((path) => ({ path, text: read(path) }));
     const barrel = {
       path: "packages/ui-server/src/brain/ithaca-harbour.ts",
       text: 'export { launchAgentWorkerAsync as sailAway } from "@schlessera/brain-host-runtime/internal";\n',
@@ -786,7 +789,7 @@ describe("launch sites (#4301 A6)", () => {
           bothAnchors("HANDOFF;"),
           'import { sailAway } from "./ithaca-harbour.js";',
           "sailAway",
-          launchNames([...files, barrel]),
+          launchNames([barrel]),
         ),
         namespaced: voyage(
           bothAnchors("HANDOFF;"),
