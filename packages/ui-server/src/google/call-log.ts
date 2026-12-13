@@ -53,12 +53,49 @@ const TOOLS: ReadonlySet<string> = new Set([
 ]);
 const OPERATIONS: ReadonlySet<string> = new Set(GOOGLE_OPERATIONS);
 const CODES: ReadonlySet<string> = new Set(GOOGLE_ERROR_CODES);
-/** A machine reason or an error's class name: one identifier, never a sentence, an address or a query. */
-const TOKEN = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
+/**
+ * A host machine reason: lowercase words joined by underscores (`output_too_large`), no digits. Shape alone does not
+ * prove where a value came from, so a reason is held to the form every host reason takes: an id (`Label_12`, a hex
+ * message id with a digit), a cursor or a mixed-case word never matches (#6013 review F1).
+ */
+const MACHINE_REASON = /^[a-z]{1,32}(?:_[a-z]{1,32}){0,7}$/;
 const HTTP_REASON = /^http_([1-5][0-9]{2})$/;
+/**
+ * The error classes a line may name, from a fixed list: never an error's own `name`, which whoever threw it can set to
+ * any text (#6013 review F2). The platform's classes and the Google path's own.
+ */
+const FAILURE_CLASSES: ReadonlySet<string> = new Set([
+  "Error",
+  "TypeError",
+  "RangeError",
+  "ReferenceError",
+  "SyntaxError",
+  "AbortError",
+  "TimeoutError",
+  "SQLiteError",
+  "Failure",
+  "BodyTooLarge",
+  "GooglePreparationError",
+  "GoogleConnectError",
+  "GoogleTokenError",
+  "AdmissionRefusal",
+]);
 
 const token = (value: unknown): string =>
-  typeof value === "string" && TOKEN.test(value) ? value : "unlisted";
+  typeof value === "string" &&
+  (MACHINE_REASON.test(value) || HTTP_REASON.test(value) || FAILURE_CLASSES.has(value))
+    ? value
+    : "unlisted";
+
+/** A thrown value's class for a log line: a name from the fixed list, `unlisted` for any other error, else its type. */
+export function googleFailureClass(error: unknown): string {
+  try {
+    if (!(error instanceof Error)) return typeof error;
+    return typeof error.name === "string" && FAILURE_CLASSES.has(error.name) ? error.name : "unlisted";
+  } catch {
+    return "unlisted";
+  }
+}
 const counted = (value: unknown, min: number, max: number): number | undefined =>
   Number.isSafeInteger(value) && (value as number) >= min && (value as number) <= max
     ? (value as number)
@@ -86,7 +123,10 @@ export function googleFailureFields(cause: unknown): Pick<GoogleCallLine, "code"
       if (typeof code === "string" && CODES.has(code))
         return { code, reason: typeof reason === "string" ? reason : null };
     }
-    return { code: "upstream_error", reason: cause instanceof Error ? cause.name : "unknown" };
+    return {
+      code: "upstream_error",
+      reason: cause instanceof Error ? googleFailureClass(cause) : "unknown",
+    };
   } catch {
     return { code: "upstream_error", reason: "unknown" };
   }

@@ -27,7 +27,12 @@ import type { GoogleAvailabilityStatus } from "../src/google/credential.js";
 import { createGoogleDetailRoutes } from "../src/routes/google-details.js";
 import { createRecordingObservability } from "../src/observability/index.js";
 import type { CapturedLog } from "../src/observability/types.js";
-import { googleCallSeverity, logGoogleCall } from "../src/google/call-log.js";
+import {
+  googleCallSeverity,
+  googleFailureClass,
+  googleFailureFields,
+  logGoogleCall,
+} from "../src/google/call-log.js";
 import { GOOGLE_ERROR_CODES } from "@schlessera/brain-common/internal/google-operations";
 import { GOOGLE_SAFETY, googlePolicy } from "./helpers/google-write-fixture.js";
 import { fakeMcp } from "../../common/tests/support/google-mcp.js";
@@ -554,6 +559,30 @@ test("a field cast past its type is written as unlisted or dropped, never copied
     ],
   ]);
   expectNothingRecognisable(lines, "CALL_LOG_CAST_NAMES_NOTHING");
+  // An identifier-shaped value is no machine reason (review F1): a label id, a cursor, a mixed-case word, a message id.
+  observability.logs.clear();
+  for (const reason of ["Label_12", CURSOR, "TheLoom", "a19c3d2e4f50601b"])
+    logGoogleCall(observability.logger("brain"), {
+      tool: "brain_google_gmail_read",
+      operation: null,
+      code: "not_found",
+      reason,
+    });
+  expect(
+    observability.logs.records().map((line) => line.attributes?.["google.reason"]),
+    "CALL_LOG_ID_SHAPED_REASON_UNLISTED",
+  ).toEqual(["unlisted", "unlisted", "unlisted", "unlisted"]);
+  // An error's own name is never copied (review F2): only a class from the fixed list.
+  const named = new TypeError("The suitors");
+  named.name = "penelope@example.com The loom";
+  expect(googleFailureFields(named), "CALL_LOG_ERROR_NAME_NOT_COPIED").toEqual({
+    code: "upstream_error",
+    reason: "unlisted",
+  });
+  expect(
+    [new RangeError("x"), "thrown", named].map(googleFailureClass),
+    "CALL_LOG_FAILURE_CLASS_FIXED_LIST",
+  ).toEqual(["RangeError", "string", "unlisted"]);
   expect(
     () =>
       logGoogleCall(
