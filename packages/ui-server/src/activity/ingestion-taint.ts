@@ -375,6 +375,13 @@ interface SearchOutputContext {
   brainAliases?: readonly string[];
   /** Single host view resolver bound to the worker's stable checkpoint and `cwd` (G1-G3). */
   resolvePath?: (path: string) => WorkerPathResolution;
+  /**
+   * Real host path of the regular brain file a content `Grep` named, proven by
+   * the host for a chat without a worker view (`resolveHostGrepFile`). Ripgrep
+   * given one file reads only that file, so its filename-less numbered rows are
+   * attributed to it (#6024).
+   */
+  singleFile?: string;
 }
 // Installed SDK: GlobInput/GrepInput and GlobOutput/GrepOutput in
 // @anthropic-ai/claude-agent-sdk/sdk-tools.d.ts:905-983,3506-3545. Pi's shipped grep and text
@@ -895,12 +902,31 @@ export function outputTaintSignals(
           )
             unknown = true;
           if (value.content) {
-            const unverifiedSearchPath = Boolean(
-              context?.explicitPath && !context?.directoryVerified,
-            );
-            if (unverifiedSearchPath) unknown = true;
-            content(value.content, context?.lineNumbers !== false, !unverifiedSearchPath);
-            if (contentPaths.size === 0) unknown = true;
+            // One host-proven file: every row must be the single-file shape,
+            // numbered with no filename (context rows only when asked for).
+            const singleFile =
+              context?.singleFile !== undefined &&
+              context.lineNumbers === true &&
+              value.numFiles === 0 &&
+              value.filenames.length === 0 &&
+              value.content
+                .split("\n")
+                .every((row) =>
+                  context.contextRows
+                    ? row === "--" || /^[1-9][0-9]*[:-]/.test(row)
+                    : /^[1-9][0-9]*:/.test(row),
+                );
+            if (singleFile) {
+              contentPaths.add(context.singleFile!);
+              add(context.singleFile!);
+            } else {
+              const unverifiedSearchPath = Boolean(
+                context?.explicitPath && !context?.directoryVerified,
+              );
+              if (unverifiedSearchPath) unknown = true;
+              content(value.content, context?.lineNumbers !== false, !unverifiedSearchPath);
+              if (contentPaths.size === 0) unknown = true;
+            }
           }
         } else {
           let matches = 0;
