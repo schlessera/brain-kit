@@ -246,6 +246,10 @@ export function createTurnWrites(roots: readonly string[]) {
     begin(id: string, tool: string): void {
       if (!READ_ONLY.has(bare(tool))) inflight.add(id);
     },
+    /** A call proven never to have run (the backend's own denial) wrote nothing. */
+    settle(id: string): void {
+      inflight.delete(id);
+    },
     observe(
       id: string,
       tool: string,

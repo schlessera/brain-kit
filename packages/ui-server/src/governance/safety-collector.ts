@@ -1034,6 +1034,7 @@ export function createSafetyCollector(
             }
             op.refused = true;
             if (proves && !op.done && !op.resultStarted && !op.uncertain) {
+              turnWrites.settle(toolUseId);
               const sameFetch =
                 !turnLost &&
                 calls.get(toolUseId)?.tools.has(op.tool) &&

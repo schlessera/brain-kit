@@ -264,6 +264,21 @@ test("a write still in flight counts as writing every document until its result"
   );
 });
 
+test("a write the backend denied before it ran writes nothing", async () => {
+  const c = await chat();
+  c.collector.admitting?.("write_denied", "Write");
+  await c.collector.begin("write_denied", "Write", {
+    file_path: `${brain}/notes/sirens.md`,
+    content: "Calypso.\n",
+  });
+  await c.collector.refused?.("write_denied", true);
+  await c.fetch();
+  expect(
+    await c.run("mcp__brain__brain_search", grep, grepResult(["projects/active/raft/plan.md"])),
+    "DENIED_WRITE_LEAVES_CANONICAL_HITS_CLEAN",
+  ).toEqual([]);
+});
+
 test("the host's application result names what it wrote, and only that is linked", async () => {
   const c = await chat();
   await c.fetch();
