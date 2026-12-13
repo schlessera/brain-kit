@@ -98,25 +98,33 @@ export function createFingerprintMemo(): FingerprintMemo {
   };
 }
 
-/** A regular file's contents, read through aliases; anything else refuses. */
-function fileHash(path: string, cache?: Map<string, string>): string {
-  const hit = cache?.get(path);
-  if (hit !== undefined) return hit;
+function regularFile(path: string, lookup: typeof statSync) {
   let stat;
   try {
-    stat = statSync(path);
+    stat = lookup(path);
   } catch {
     return refuse(`missing ${path}`);
   }
   if (!stat.isFile()) refuse(`not a file: ${path}`);
-  let hashed: string;
+  return stat;
+}
+
+/** A regular file's contents, read through aliases; anything else refuses. */
+function fileHash(path: string, cache?: Map<string, string>): string {
+  const hit = cache?.get(path);
+  if (hit !== undefined) return hit;
+  regularFile(path, statSync);
+  const hashed = readHash(path);
+  cache?.set(path, hashed);
+  return hashed;
+}
+
+function readHash(path: string): string {
   try {
-    hashed = contentHash(readFileSync(path));
+    return contentHash(readFileSync(path));
   } catch {
     return refuse(`unreadable ${path}`);
   }
-  cache?.set(path, hashed);
-  return hashed;
 }
 
 /** Every file of a tree as `path mode hash` lines, sorted; a symlink or special file refuses. */
@@ -141,8 +149,10 @@ function treeLines(
       }
       if (!entry.isFile()) refuse(`not a regular file: ${path}`);
       if (filter && !filter(entry.name)) continue;
-      const bits = mode ? (lstatSync(path).mode & 0o111).toString(8) : "";
-      lines.push(`${relative(root, path)} ${bits} ${fileHash(path)}`);
+      // One lookup checks the file type and supplies the executable bits.
+      const stat = regularFile(path, lstatSync);
+      const bits = mode ? (stat.mode & 0o111).toString(8) : "";
+      lines.push(`${relative(root, path)} ${bits} ${readHash(path)}`);
     }
   };
   if (!existsSync(tree) || !lstatSync(tree).isDirectory()) refuse(`missing directory ${tree}`);
@@ -242,9 +252,10 @@ function compilerLines(root: string, dir: string, memo?: FingerprintMemo): strin
   return lines;
 }
 
-const digest = (lines: string[]) =>
-  hex(Bun.hash.xxHash3(lines.join("\n"))) +
-  hex(Bun.hash.xxHash3(lines.join("\n"), 0x9e3779b97f4a7c15n));
+function digest(lines: string[]): string {
+  const text = lines.join("\n");
+  return hex(Bun.hash.xxHash3(text)) + hex(Bun.hash.xxHash3(text, 0x9e3779b97f4a7c15n));
+}
 
 /** The checkout whose builder scripts are running. */
 const PRODUCER_ROOT = resolve(import.meta.dir, "..");

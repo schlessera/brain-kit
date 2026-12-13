@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import {
   cpSync,
+  existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -41,6 +42,7 @@ function fixture(owned: string[]) {
         target: "ES2019",
         module: "ESNext",
         moduleResolution: "Bundler",
+        lib: ["ES5"],
         types: [],
         skipLibCheck: true,
       },
@@ -268,7 +270,7 @@ test.concurrent(
         ).toBeUndefined();
         compiled(result, ["ithaca"], ["troy"]);
         expect(output(root)).toBe(warm);
-        expect(Bun.file(join(root, "packages/ithaca/dist/extra.js")).size).toBe(0);
+        expect(existsSync(join(root, "packages/ithaca/dist/extra.js")), label).toBe(false);
       }
       write(root, "packages/troy/src/index.ts", "export const cargo = 3;\n");
       compiled(await build(root), ["troy"], ["ithaca"]);
@@ -277,7 +279,9 @@ test.concurrent(
       );
       write(root, "packages/troy/src/new.ts", 'export const voyage = "Ithaca";\n');
       compiled(await build(root), ["troy"], ["ithaca"]);
-      expect(Bun.file(join(root, "packages/troy/dist/new.js")).size).toBeGreaterThan(0);
+      expect(readFileSync(join(root, "packages/troy/dist/new.js"), "utf8")).toContain(
+        'voyage = "Ithaca"',
+      );
       write(
         root,
         "packages/troy/package.json",

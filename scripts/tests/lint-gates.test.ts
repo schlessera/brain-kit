@@ -142,6 +142,7 @@ const SUPPORT: Record<string, string> = {
 
 let root = "";
 beforeAll(() => {
+  standaloneResults.clear();
   root = mkdtempSync(join(tmpdir(), "lint-gates-"));
   for (const [file, text] of Object.entries({
     ...SUPPORT,
@@ -158,7 +159,7 @@ afterAll(() => {
 });
 
 /** What the in-process runner prints for `lints`, split by stream, and whether it failed. */
-async function inProcess(lints: string[], load?: Parameters<typeof runLints>[2]) {
+async function inProcess(lints: string[], load?: Parameters<typeof runLints>[2], target = root) {
   const out: string[] = [],
     err: string[] = [];
   const log = console.log,
@@ -170,20 +171,26 @@ async function inProcess(lints: string[], load?: Parameters<typeof runLints>[2])
     err.push(parts.join(" "));
   };
   try {
-    return { failed: await runLints(root, lints, load), out, err };
+    return { failed: await runLints(target, lints, load), out, err };
   } finally {
     console.log = log;
     console.error = error;
   }
 }
 
+// Single-gate and combined runs compare against the same immutable fixture.
+const standaloneResults = new Map<string, { code: number; out: string; err: string }>();
 /** What `bun scripts/<gate> <root>` prints on its own. */
 function standalone(gate: string) {
+  const cached = standaloneResults.get(gate);
+  if (cached) return cached;
   const run = Bun.spawnSync([process.execPath, join(SCRIPTS, gate), root], {
     stdout: "pipe",
     stderr: "pipe",
   });
-  return { code: run.exitCode, out: run.stdout.toString(), err: run.stderr.toString() };
+  const result = { code: run.exitCode, out: run.stdout.toString(), err: run.stderr.toString() };
+  standaloneResults.set(gate, result);
+  return result;
 }
 
 test("every AST gate runs in process", () => {
@@ -282,10 +289,10 @@ describe("one listing and one parse per run (#5258)", () => {
 });
 
 test("gates in their own processes run beside the in-process ones and print whole, in list order (#5321)", () => {
-  // The in-process gate is held for two seconds, long enough for the spawned
-  // gates after it to finish, so output printed as it arrives lands out of order.
-  const gates = [
-    "checks/check-env-access.ts",
+  // The runner starts every child and enters load in the same synchronous turn.
+  // Count exit callbacks, so even a fast child cannot race this observation.
+  const first = "checks/check-env-access.ts";
+  const children = [
     "checks/check-leakage.ts",
     "checks/check-oxfmt.ts",
     "checks/check-ci-workflows.ts",
@@ -295,22 +302,39 @@ test("gates in their own processes run beside the in-process ones and print whol
       process.execPath,
       "-e",
       `const { runLints } = await import(${JSON.stringify(join(SCRIPTS, "lint.ts"))});
-     const held = async path => { await Bun.sleep(2_000); return import(path); };
-     process.exit(await runLints(${JSON.stringify(root)}, ${JSON.stringify(gates)}, held) ? 1 : 0);`,
+       const spawn = Bun.spawn, exits = [];
+       let completed = 0;
+       Bun.spawn = (...args) => {
+         const child = spawn(...args);
+         child.exited.then(() => completed++);
+         exits.push(child.exited);
+         return child;
+       };
+       const held = async () => {
+         console.log("at load", exits.length, completed);
+         const codes = await Promise.all(exits);
+         return { lintGate() {
+           console.log("completed", JSON.stringify(codes.sort()));
+           console.error("first gate");
+           return 0;
+         } };
+       };
+       process.exit(await runLints(${JSON.stringify(root)}, ${JSON.stringify([first, ...children])}, held) ? 1 : 0);`,
     ],
     { stdout: "pipe", stderr: "pipe" },
   );
-  const alone = gates.map(standalone);
+  const alone = children.map(standalone);
   expect(
     alone.map((gate) => gate.code),
     "STANDALONE_EXIT_CODES",
-  ).toEqual([1, 0, 1, 0]);
+  ).toEqual([0, 1, 0]);
   expect(run.exitCode, "SPAWNED_FAILURE_FAILS_THE_RUN").toBe(1);
-  expect(run.stdout.toString(), "STDOUT_IN_LIST_ORDER").toBe(
-    gates.map((gate, at) => `\n== ${gate}\n${alone[at]!.out}`).join(""),
+  expect(run.stdout.toString(), "CHILDREN_FINISHED_BEFORE_FIRST_GATE_REPORTED").toBe(
+    `\n== ${first}\nat load 3 0\ncompleted [0,0,1]\n` +
+      children.map((gate, at) => `\n== ${gate}\n${alone[at]!.out}`).join(""),
   );
   expect(run.stderr.toString(), "STDERR_IN_LIST_ORDER").toBe(
-    alone.map((gate) => gate.err).join(""),
+    "first gate\n" + alone.map((gate) => gate.err).join(""),
   );
 }, 60_000);
 
@@ -377,14 +401,14 @@ describe("one view of the tree for every gate but leakage (#4674)", () => {
     const { scanRepo } = await import("../checks/check-invisibles");
     expect(
       scanRepo(tree).map((f) => f.file),
-      "UNTRACKED_FILE_CHECKED_FOR_INVISIBLES",
+      "INVISIBLES_CHECKS_UNTRACKED_AND_SKIPS_DELETED",
     ).toEqual(["packages/core/src/untracked.ts"]);
     const { scanPackages } = await import("../checks/check-env-access");
     expect(
       scanPackages(tree).map((f) => f.file),
       "IGNORED_FILE_NOT_SCANNED_BY_ENV_ACCESS",
     ).toEqual([]);
-    const all = await inTree([...IN_PROCESS]);
+    const all = await inProcess([...IN_PROCESS], undefined, tree);
     expect(
       [...all.out, ...all.err].join("\n"),
       "IGNORED_FILE_NOT_SCANNED_BY_ANY_GATE",
@@ -392,9 +416,10 @@ describe("one view of the tree for every gate but leakage (#4674)", () => {
   });
 
   test("a tracked file deleted in the working tree is skipped without an error by every gate", async () => {
-    const { scanRepo } = await import("../checks/check-invisibles");
-    expect(() => scanRepo(tree), "INVISIBLES_SKIPS_DELETED").not.toThrow();
-    const all = await inTree([...IN_PROCESS]);
+    const all = await inProcess([...IN_PROCESS], undefined, tree);
+    expect(all.out.filter((line) => line.startsWith("\n== "))).toEqual(
+      [...IN_PROCESS].map((gate) => `\n== ${gate}`),
+    );
     expect([...all.out, ...all.err].join("\n"), "NO_GATE_NAMES_THE_DELETED_FILES").not.toMatch(
       /gone\.ts|threw|ENOENT/,
     );
@@ -415,26 +440,6 @@ describe("one view of the tree for every gate but leakage (#4674)", () => {
       "LEAKAGE_SCANS_IGNORED_FILES",
     ).toContain("packages/core/src/tmp/scratch.ts");
   });
-
-  async function inTree(lints: string[]) {
-    const out: string[] = [],
-      err: string[] = [];
-    const log = console.log,
-      error = console.error;
-    console.log = (...parts: unknown[]) => {
-      out.push(parts.join(" "));
-    };
-    console.error = (...parts: unknown[]) => {
-      err.push(parts.join(" "));
-    };
-    try {
-      await runLints(tree, lints);
-      return { out, err };
-    } finally {
-      console.log = log;
-      console.error = error;
-    }
-  }
 });
 
 describe("fast pre-filter and prefix-parse soundness", () => {
