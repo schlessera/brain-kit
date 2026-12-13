@@ -34,8 +34,31 @@ export interface OutwardPlan {
   pattern?: CompiledConfirmPattern;
 }
 const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const REGEX_CACHE_LIMIT = 512;
+const remoteRegexCache = new Map<string, RegExp>();
+const commandRegexCache = new Map<string, RegExp | null>();
+
+function compiledCommandRegex(pattern: string): RegExp | null {
+  let cached = commandRegexCache.get(pattern);
+  if (cached !== undefined) return cached;
+  try {
+    cached = new RegExp(pattern, "i");
+  } catch {
+    cached = null;
+  }
+  if (commandRegexCache.size >= REGEX_CACHE_LIMIT) commandRegexCache.clear();
+  commandRegexCache.set(pattern, cached);
+  return cached;
+}
+
 function remoteMatches(pattern: string, target: string): boolean {
-  return new RegExp(`^${pattern.split("*").map(escape).join(".*")}$`, "i").test(target);
+  let re = remoteRegexCache.get(pattern);
+  if (!re) {
+    re = new RegExp(`^${pattern.split("*").map(escape).join(".*")}$`, "i");
+    if (remoteRegexCache.size >= REGEX_CACHE_LIMIT) remoteRegexCache.clear();
+    remoteRegexCache.set(pattern, re);
+  }
+  return re.test(target);
 }
 /** Resolve only in the configuration view this running worker actually received. */
 function resolveOutwardGitRemote(
@@ -116,14 +139,12 @@ export function prepareOutwardPlan(options: {
     if (!action.target) return null;
     return (
       options.allow?.find((rule) => {
-        try {
-          return (
-            new RegExp(rule.command, "i").test(action.command) &&
-            rule.remotes.some((remote) => remoteMatches(remote, action.target!))
-          );
-        } catch {
-          return false;
-        }
+        const commandRe = compiledCommandRegex(rule.command);
+        return (
+          commandRe !== null &&
+          commandRe.test(action.command) &&
+          rule.remotes.some((remote) => remoteMatches(remote, action.target!))
+        );
       }) ?? null
     );
   });
