@@ -29,8 +29,11 @@ import {
   SafetyRecordingUnavailable,
   boundedCauseText,
   causeClass,
+  scopeOccurrenceIds,
+  unresolvedOccurrenceSources,
 } from "./safety-store.js";
 import { safetyQueue } from "./safety-queue.js";
+import { createTurnWrites, isLineSearchCall } from "./turn-write-hits.js";
 import type { ReferenceTools } from "../brain/reference-tools.js";
 
 /** The host's own fixed refusal texts for a backend result report: kept verbatim, since they carry no backend value (#5100). */
@@ -126,6 +129,39 @@ export function createSafetyCollector(
   })();
 
   const operations = new Map<string, Operation>();
+  // What this turn wrote, and the inputs it held each time (#6026).
+  const turnWrites = createTurnWrites(brainAliases);
+  /** Stands in for the held inputs of a write whose scope could not be read. */
+  const UNREAD_SCOPE = "\u0000unread";
+  const heldNow = () => {
+    try {
+      return scopeOccurrenceIds(db, options.turnId, options.sessionId());
+    } catch {
+      return [UNREAD_SCOPE];
+    }
+  };
+  const observeTurnWrite = (id: string, tool: string, input: unknown, output: string) =>
+    turnWrites.observe(id, tool, input, output, heldNow);
+  /** One input per source of the still-unresolved inputs held when the shown documents were written. */
+  const turnWriteSignals = (output: string): IngestionSignal[] => {
+    const held = turnWrites.heldFor(output, heldNow);
+    const sources = new Set<string>();
+    if (held.includes(UNREAD_SCOPE)) sources.add("legacy_unknown");
+    try {
+      for (const row of unresolvedOccurrenceSources(
+        db,
+        held.filter((id) => id !== UNREAD_SCOPE),
+      ))
+        sources.add(row.source ?? "legacy_unknown");
+    } catch {
+      if (held.length) sources.add("legacy_unknown");
+    }
+    return [...sources].sort().map((source) => ({
+      source: source as IngestionSignal["source"],
+      detector: "tool_search_output",
+      key: "turn_write",
+    }));
+  };
   // What the backend reported about each id: how many times the runtime asked
   // to admit a call under it, for each tool name it came under, and whether
   // the backend ever let one run. Kept in memory, apart from `operations` and
@@ -567,6 +603,8 @@ export function createSafetyCollector(
       const current = operations.get(toolUseId);
       if (current) current.generation = Symbol();
       const finishBegin = trackPending(toolUseId, "begin");
+      // A call that may write counts as writing anything until its result (#6026).
+      turnWrites.begin(toolUseId, tool);
       return serial(toolUseId, async () => {
         assertLive();
         // Refused: the runtime never runs it, and refusing again is no failure.
@@ -837,6 +875,10 @@ export function createSafetyCollector(
                     unverifiedNote: Boolean(resolvedNote),
                     ...(hostFile ? { singleFile: hostFile } : {}),
                   });
+              // A grep or semantic-grep hit in a document this turn wrote carries the
+              // review state of the inputs held when it wrote it (#6026).
+              if (isLineSearchCall(tool, op.inputs.at(-1)))
+                signals.push(...turnWriteSignals(output));
               for (const signal of signals) {
                 const item = observed(toolUseId, signal.detector, op.id);
                 await writes.firstTaint({
@@ -904,6 +946,7 @@ export function createSafetyCollector(
                 }
                 if (last && stored.discharged === true) op.owed = false;
               }
+              observeTurnWrite(toolUseId, tool, op.inputs.at(-1), output);
               op.done = true;
               op.outputHash = outputHash;
               if (conflicting) throw new Error("Conflicting safety result delivery");
@@ -991,6 +1034,7 @@ export function createSafetyCollector(
             }
             op.refused = true;
             if (proves && !op.done && !op.resultStarted && !op.uncertain) {
+              turnWrites.settle(toolUseId);
               const sameFetch =
                 !turnLost &&
                 calls.get(toolUseId)?.tools.has(op.tool) &&
