@@ -22,6 +22,7 @@ import {
   type GrepMatch,
   type Passage,
 } from "../src/lib/line-search";
+import { hybridSearch } from "../src/lib/search-engine";
 import type { EmbeddingProvider } from "../src/lib/seams";
 import { cleanup, makeTempBrain, runCli } from "./cli-harness";
 import { embedTempBrain, loadVec, vecAvailable } from "./vec-fixture";
@@ -360,6 +361,30 @@ describe.skipIf(!vecAvailable)("semantic-grep mode (staged vectors)", () => {
     expect(await run(false)).not.toContain("projects/archive/one-old-build.md");
     expect((await run(true))[0]).toBe("projects/archive/one-old-build.md");
     expect(await run(true, "identity")).not.toContain("projects/archive/one-old-build.md");
+  });
+
+  test("a vector query that fails degrades as vector does", async () => {
+    // Same model id, other width: the store refuses the query vector.
+    const narrow: EmbeddingProvider = {
+      id: `fake:${dimensions}`,
+      dimensions: 8,
+      embed: async (texts) => texts.map(() => new Float32Array(8)),
+      embedQuery: async () => new Float32Array(8).fill(1),
+    };
+    const vector = await hybridSearch(
+      db,
+      { query: "raft", mode: "vector", rerank: "none", limit: 3 },
+      { embeddings: narrow },
+    );
+    expect(vector.results).toEqual([]);
+    expect(vector.warnings).toHaveLength(1);
+    expect(vector.warnings[0]).toStartWith("vector search failed:");
+    const found = await lineSearch(
+      db,
+      { query: "raft", mode: "semantic-grep", limit: 3 },
+      { root, embeddings: narrow },
+    );
+    expect(found).toEqual({ mode: "semantic-grep", passages: [], warnings: vector.warnings });
   });
 
   test("the staged corpus passages match the golden", async () => {

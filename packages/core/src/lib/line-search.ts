@@ -449,31 +449,36 @@ async function passages(
   const knnWhere = knnClauses.length > 0 ? " AND " + knnClauses.join(" AND ") : "";
   let k = Math.min(Math.max(1, opts.limit * (postFilters ? 10 : 3)), 500);
   let rows: Array<ChunkRow & { score: number }>;
-  for (;;) {
-    let knn: { chunk_id: number; distance: number }[];
-    try {
-      knn = db
-        .prepare(
-          `SELECT chunk_id, distance FROM vec_chunks WHERE embedding MATCH ? AND k = ?${knnWhere}`,
-        )
-        .all(bytes, k, ...(knnParams as string[])) as typeof knn;
-    } catch {
-      // A vec table without the metadata columns, as the vector lane reads it.
-      knn = db
-        .prepare(`SELECT chunk_id, distance FROM vec_chunks WHERE embedding MATCH ? AND k = ?`)
-        .all(bytes, k) as typeof knn;
+  // A failed vector query degrades as the vector lane's does: no passages, `vector search failed: …`.
+  try {
+    for (;;) {
+      let knn: { chunk_id: number; distance: number }[];
+      try {
+        knn = db
+          .prepare(
+            `SELECT chunk_id, distance FROM vec_chunks WHERE embedding MATCH ? AND k = ?${knnWhere}`,
+          )
+          .all(bytes, k, ...(knnParams as string[])) as typeof knn;
+      } catch {
+        // A vec table without the metadata columns, as the vector lane reads it.
+        knn = db
+          .prepare(`SELECT chunk_id, distance FROM vec_chunks WHERE embedding MATCH ? AND k = ?`)
+          .all(bytes, k) as typeof knn;
+      }
+      const distance = new Map(knn.map((r) => [r.chunk_id, r.distance]));
+      rows =
+        knn.length === 0
+          ? []
+          : chunkRows(
+              db,
+              knn.map((r) => r.chunk_id),
+              opts,
+            ).map((row) => ({ ...row, score: 1 / (1 + (distance.get(row.chunk_id) ?? Infinity)) }));
+      if (rows.length >= opts.limit || knn.length < k || k === 500) break;
+      k = Math.min(k * 2, 500);
     }
-    const distance = new Map(knn.map((r) => [r.chunk_id, r.distance]));
-    rows =
-      knn.length === 0
-        ? []
-        : chunkRows(
-            db,
-            knn.map((r) => r.chunk_id),
-            opts,
-          ).map((row) => ({ ...row, score: 1 / (1 + (distance.get(row.chunk_id) ?? Infinity)) }));
-    if (rows.length >= opts.limit || knn.length < k || k === 500) break;
-    k = Math.min(k * 2, 500);
+  } catch (e) {
+    return { passages: [], warnings: [`vector search failed: ${(e as Error).message}`] };
   }
   rows.sort(
     (a, b) =>
