@@ -1,13 +1,27 @@
 /** Explicit offline broker for app contracts; copied test roots never qualify Btrfs behavior. */
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { ATTACHMENT_DIR } from "@schlessera/brain-ui-sdk/protocol";
 import {
   NATIVE_MANAGER_MAX_DELTA_BYTES,
   NATIVE_MANAGER_OPERATION_TIMEOUT_MS,
 } from "@schlessera/brain-host-runtime/internal";
 import { createNativeJournalFixture } from "./native-journal-fixture.js";
 import { replaceNativeStartupAcquisitionForFixture } from "./fixture-native-startup.js";
+
+/**
+ * For an app that boots over the copied startup view. That view is no atomic
+ * snapshot: a boot writer still running when a request copies the brain fails
+ * that request (#6044). The app's boot attachment reconciliation runs
+ * unawaited, and with no attachments its only write creates the attachment
+ * root. Create it first, as an earlier boot of the brain would have, so that
+ * reconciliation writes nothing. Hosts that boot no app do not call this.
+ */
+export function createAppAttachmentRoot(brainPath: string): void {
+  if (statSync(brainPath, { throwIfNoEntry: false })?.isDirectory())
+    mkdirSync(join(brainPath, ATTACHMENT_DIR), { recursive: true, mode: 0o755 });
+}
 
 export function createNativeAppFixture(brainPath: string) {
   const state = mkdtempSync(join(tmpdir(), "odysseus-native-app-")),
@@ -49,6 +63,7 @@ export async function createFixtureApp(options: import("../../src/app.js").Creat
   const { resolveServerConfig } = await import("../../src/config/env.js");
   const config = options.config ?? resolveServerConfig();
   if (config.nativeBrain && !generatedNative.has(config.nativeBrain)) return createApp(options);
+  createAppAttachmentRoot(config.brainPath);
   const native = createNativeAppFixture(config.brainPath);
   generatedNative.add(native.nativeBrain);
   try {
