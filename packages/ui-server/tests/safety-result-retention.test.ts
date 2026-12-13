@@ -144,8 +144,12 @@ async function voyageHome(
     brain = join(root, "brain"),
     home = join(root, "home");
   // A note: reading it records nothing before the tool runs, so only the
-  // search output's own record stands between it and a complete chat.
-  const area = interruption === "same-tool" ? "workspaces/voyage" : "notes";
+  // search output's own record stands between it and a complete chat. A
+  // canonical note searched by name raises nothing (#6024), so a search whose
+  // output must carry one record searches the brain (its cwd) and finds a
+  // workspace note.
+  const cwdSearch = interruption === "refused" || interruption === "cancelled";
+  const area = interruption === "same-tool" || cwdSearch ? "workspaces/voyage" : "notes";
   mkdirSync(join(brain, area), { recursive: true });
   mkdirSync(home);
   const path = join(brain, area, "sirens.md");
@@ -211,7 +215,7 @@ esac
         id: "toolu_sirens",
         input: {
           pattern: "sirens",
-          path: interruption === "same-tool" ? brain : path,
+          ...(cwdSearch ? {} : { path: interruption === "same-tool" ? brain : path }),
           output_mode: "content",
         },
       };
