@@ -1,4 +1,4 @@
-import { createNativeAppFixture } from "./native-app-fixture.js";
+import { createAppAttachmentRoot, createNativeAppFixture } from "./native-app-fixture.js";
 import { spyOn } from "bun:test";
 import { Hono } from "hono";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -94,6 +94,7 @@ else if (args[0] === "sync") console.log("Fixture sync complete");
 // A completed index publishes its database and prints its envelope (#5086).
 else if (args[0] === "index") ${FAKE_INDEX_SOURCE}`,
   });
+  createAppAttachmentRoot(brainPath);
   const native = createNativeAppFixture(brainPath);
   // Each independent app owns its existing state-path admission domain.
   const config = testServerConfig(

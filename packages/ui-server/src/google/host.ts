@@ -129,8 +129,18 @@
  * in memory, bound to the conversation and the query that produced them:
  * Google's page token never reaches the model, and a cursor from another
  * conversation or for another query is refused (`invalid_input`, `cursor`).
- * The table is bounded and its entries expire; a restart forgets them, and
- * the model searches again.
+ * A search page holds as many hits as fit the result budget (#6012); its
+ * cursor keeps the thread ids of the hits left out, which the next page reads
+ * again before Google's next page. A thread read is paged the same way: its
+ * cursor names the message the next page starts at, bound to the
+ * conversation, the thread and the view. Every cursor is also bound to the
+ * account identity and connection generation it was minted under. The table
+ * is bounded and its entries expire; a restart forgets them, and the model
+ * searches or reads again.
+ *
+ * Every read and search result is held to `GMAIL_RESULT_CHARS` once
+ * JSON-encoded with its envelope, by the shared reads (`createGmailReads`,
+ * `packages/common/src/google/mcp/reads.ts`) that page and cut it.
  */
 import {
   createGoogleWriteEngine,
@@ -179,6 +189,9 @@ import {
   gmailFetchFailure,
   gmailHiddenLabels,
   gmailMismatch,
+  gmailSearchHitOmitted,
+  GMAIL_SEARCH_TOO_LARGE,
+  type McpSearchPage,
   type GoogleMcpClient,
   type McpFetch,
   type McpInput,
@@ -192,6 +205,7 @@ import {
   googleAccountsMatch,
   parseGoogleMailbox,
   parseGoogleToolCall,
+  GMAIL_LIMITS,
   GOOGLE_HOST_CURSOR_PREFIX,
   GOOGLE_NOT_FOUND_MESSAGE,
   type GmailReadInput,
@@ -624,6 +638,21 @@ const CONNECTION_CHANGED: GoogleError = {
   message:
     "The Google connection changed or its generation could not be read. Search again without the cursor.",
 };
+/** A thread cursor this conversation's read of this thread, in this view, did not return (#6012): as search's {@link CURSOR}. */
+const THREAD_CURSOR: GoogleError = {
+  code: "invalid_input",
+  reason: "cursor",
+  message:
+    "That cursor is not one this conversation's read of this thread in this view returned, or it expired. Read the thread again without it.",
+};
+/** A thread cursor from an earlier connection (#6012): as search's {@link CONNECTION_CHANGED}. */
+const THREAD_CONNECTION_CHANGED: GoogleError = {
+  code: "unavailable",
+  reason: "connection_changed",
+  message:
+    "The Google connection changed or its generation could not be read. Read the thread again without the cursor.",
+};
+
 const NOT_RECORDED: GoogleError = {
   code: "recording_unavailable",
   reason: "recording_unavailable",
@@ -932,10 +961,16 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
       : undefined;
   const cursorTtl = options.cursorTtlMs ?? GOOGLE_CURSOR_TTL_MS;
   const labelTtl = options.labelTtlMs ?? GOOGLE_LABEL_TTL_MS;
-  const cursors = new Map<string, { token: string; connection: GoogleConnection }>();
+  // What a cursor continues with (#6012): Google's page token or a thread page's first message (`token`), and a
+  // search page's hits left out of the result budget (`pending`), under the connection it was minted for.
+  const cursors = new Map<
+    string,
+    { token: string | null; pending: readonly string[]; connection: GoogleConnection }
+  >();
   // Token-free bindings preserve a useful connection_changed refusal after a
-  // purge. Both maps share the original 512-entry and 30-minute bounds.
-  const cursorBindings = new Map<string, { scope: string; query: string; expires: number }>();
+  // purge. Both maps share the original 512-entry and 30-minute bounds. `key`
+  // is what the cursor reads: a search's query, or a thread and its view.
+  const cursorBindings = new Map<string, { scope: string; key: string; expires: number }>();
   let currentConnection: GoogleConnection | null = null;
   let reportedGeneration: string | undefined;
   // The shared labelCache is keyed by transport (createGmailReads in common's
@@ -1108,10 +1143,12 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
 
   function mintCursor(
     scope: string,
-    query: string,
-    token: string,
+    key: string,
+    token: string | null,
+    pending: readonly string[],
     connection: GoogleConnection,
   ): string | null {
+    if (token === null && pending.length === 0) return null;
     // Keep the call's starting keys. A later call may already have observed a
     // reconnect and purged them while this request was in flight.
     if (typeof connection.generation === "symbol" || !sameConnection(currentConnection, connection))
@@ -1128,9 +1165,30 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
       cursorBindings.delete(key);
     }
     const cursor = `${GOOGLE_HOST_CURSOR_PREFIX}${randomBytes(18).toString("base64url")}`;
-    cursorBindings.set(cursor, { scope, query, expires: at + cursorTtl });
-    cursors.set(cursor, { token, connection });
+    cursorBindings.set(cursor, { scope, key, expires: at + cursorTtl });
+    cursors.set(cursor, { token, pending: [...pending], connection });
     return cursor;
+  }
+
+  /**
+   * What a cursor continues with, or the refusal it gets: one this conversation
+   * did not receive for this `key`, or that expired, refuses `refused`; one minted
+   * under another connection, `changed`. Checked before any request.
+   */
+  function cursorContinuation(
+    scope: string,
+    key: string,
+    cursor: string,
+    connection: GoogleConnection,
+    refused: GoogleError,
+    changed: GoogleError,
+  ): { token: string | null; pending: readonly string[] } | GoogleError {
+    const binding = cursorBindings.get(cursor);
+    if (!binding || binding.expires <= now() || binding.scope !== scope || binding.key !== key)
+      return refused;
+    const found = cursors.get(cursor);
+    if (!found || !sameConnection(found.connection, connection)) return changed;
+    return found;
   }
 
   /**
@@ -1184,6 +1242,8 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         input: McpInput<O>,
         signal?: AbortSignal,
         hiddenLabels?: readonly string[],
+        _hooks?: unknown,
+        owner?: McpReadOperation,
       ) {
         const scope = approvalScope.getStore();
         // A write call's preparation reads only while nothing its pre-reads cannot change refuses it.
@@ -1209,9 +1269,14 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         let answer: McpResult<McpValue<O>>;
         try {
           const send = () =>
-            client.execute(operation, input, signal, hiddenLabels, {
-              admit: () => continuation.request(admit()),
-            });
+            client.execute(
+              operation,
+              input,
+              signal,
+              hiddenLabels,
+              { admit: () => continuation.request(admit()) },
+              owner,
+            );
           answer = await readScope.run(continuation, () =>
             undoRead ? approvalScope.run({ ...scope!, undoRead }, send) : send(),
           );
@@ -1498,41 +1563,137 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
     connection: GoogleConnection,
   ): Promise<GmailSearchPayload | GoogleError> {
     const scope = turn.sessionId() ?? `turn:${turn.turnId}`;
-    let token: string | undefined;
+    const key = `search\u0000${input.query}`;
+    let token: string | null = null,
+      pending: readonly string[] = [];
     if (input.cursor !== undefined) {
-      const binding = cursorBindings.get(input.cursor);
-      if (
-        !binding ||
-        binding.expires <= now() ||
-        binding.scope !== scope ||
-        binding.query !== input.query
-      )
-        return CURSOR;
-      const found = cursors.get(input.cursor);
-      if (!found || !sameConnection(found.connection, connection)) return CONNECTION_CHANGED;
-      token = found.token;
+      const found = cursorContinuation(
+        scope,
+        key,
+        input.cursor,
+        connection,
+        CURSOR,
+        CONNECTION_CHANGED,
+      );
+      if ("code" in found) return found;
+      ({ token, pending } = found);
     }
-    const [page, labels] = await Promise.all([
+    const hidden = gmailHiddenLabels(policy);
+    const audit = approvalScope.getStore();
+    let page: McpSearchPage, rest: readonly string[];
+    if (pending.length > 0) {
+      // Hits an earlier page left out of the result budget (#6012) come first, read again as that search's own reads.
+      const take = pending.slice(0, input.limit ?? GMAIL_LIMITS.searchDefault);
+      rest = pending.slice(take.length);
+      const [threads, labels] = await Promise.all([
+        searchHits(transport, take, hidden, turn.signal),
+        labelsOf(transport, names, turn.signal),
+      ]);
+      if ("code" in threads) return threads;
+      if (audit && threads.omitted.length)
+        audit.omitted = { count: threads.omitted.length, causes: threads.omitted };
+      page = { threads: threads.read, ...(token !== null ? { nextPageToken: token } : {}) };
+      return searchResult(policy, input, page, labels, (left) =>
+        mintCursor(scope, key, token, [...left, ...rest], connection),
+      ) as GmailSearchPayload | GoogleError;
+    }
+    const [read, labels] = await Promise.all([
       transport.execute(
         "gmail.search",
         {
           query: input.query,
           ...(input.limit !== undefined ? { pageSize: input.limit } : {}),
-          ...(token !== undefined ? { pageToken: token } : {}),
+          ...(token !== null ? { pageToken: token } : {}),
         },
         turn.signal,
-        gmailHiddenLabels(policy),
+        hidden,
       ),
       labelsOf(transport, names, turn.signal),
     ]);
-    if (!page.ok) return page.error;
-    const audit = approvalScope.getStore();
-    if (audit && page.omitted?.length)
-      audit.omitted = { count: page.omitted.length, causes: page.omitted };
-    const cursor = page.value.nextPageToken
-      ? mintCursor(scope, input.query, page.value.nextPageToken, connection)
-      : null;
-    return searchResult(policy, input, page.value, labels, cursor);
+    if (!read.ok)
+      return read.error.code === "too_large" ? { ...GMAIL_SEARCH_TOO_LARGE } : read.error;
+    if (audit && read.omitted?.length)
+      audit.omitted = { count: read.omitted.length, causes: read.omitted };
+    const next = read.value.nextPageToken ?? null;
+    return searchResult(policy, input, read.value, labels, (left) =>
+      mintCursor(scope, key, next, left, connection),
+    ) as GmailSearchPayload | GoogleError;
+  }
+
+  /**
+   * The threads of a search's hits left out of an earlier page (#6012), each read as the search's own read
+   * (`MINIMAL`), as its first page read them. A hit whose read fails is omitted or fails the page by the search's
+   * own rule (`gmailSearchHitOmitted`); cancellation ends it.
+   */
+  async function searchHits(
+    transport: GoogleMcpClient,
+    ids: readonly string[],
+    hidden: readonly string[],
+    signal?: AbortSignal,
+  ): Promise<
+    | { read: McpSearchPage["threads"]; omitted: NonNullable<GoogleCallAudit["omitted"]>["causes"] }
+    | GoogleError
+  > {
+    const read: McpSearchPage["threads"] = [];
+    const omitted: NonNullable<GoogleCallAudit["omitted"]>["causes"] = [];
+    for (const threadId of ids) {
+      const thread = await transport.execute(
+        "gmail.thread.get",
+        { threadId, messageFormat: "MINIMAL" },
+        signal,
+        undefined,
+        undefined,
+        "gmail.search",
+      );
+      // The transport refuses an answer for another thread (`result_id`), so a read thread is this hit's.
+      if (thread.ok) {
+        read.push(thread.value);
+        continue;
+      }
+      if (signal?.aborted || !gmailSearchHitOmitted(thread.error, hidden))
+        return thread.error.code === "too_large" ? { ...GMAIL_SEARCH_TOO_LARGE } : thread.error;
+      if (hidden.length > 0) omitted.push({ code: thread.error.code, reason: thread.error.reason });
+    }
+    return { read, omitted };
+  }
+
+  /**
+   * A read, a thread's paged by this host's cursors (#6012): a cursor this
+   * conversation got for this thread in this view, under this connection,
+   * names the message its page starts at, checked before any request; a page
+   * with messages left mints the next one.
+   */
+  async function readPage(
+    turn: GoogleToolsTurn,
+    transport: GoogleMcpClient,
+    policy: GooglePolicy,
+    input: GmailReadInput,
+    facts: GoogleDecisionFacts,
+    operation: GoogleOperation,
+    names: boolean,
+    connection: GoogleConnection,
+  ) {
+    if (input.target !== "thread")
+      return read(transport, policy, input, facts, operation, names, turn.signal);
+    const scope = turn.sessionId() ?? `turn:${turn.turnId}`;
+    const key = `thread\u0000${input.id}\u0000${input.view}`;
+    let from: string | undefined;
+    if (input.cursor !== undefined) {
+      const found = cursorContinuation(
+        scope,
+        key,
+        input.cursor,
+        connection,
+        THREAD_CURSOR,
+        THREAD_CONNECTION_CHANGED,
+      );
+      if ("code" in found) return found;
+      from = found.token ?? undefined;
+    }
+    return read(transport, policy, input, facts, operation, names, turn.signal, {
+      ...(from !== undefined ? { from } : {}),
+      cursor: (next) => mintCursor(scope, key, next, [], connection),
+    });
   }
 
   /** One call, decided and run; the caller records its audit line. */
@@ -1656,14 +1817,15 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
               names,
               opened.connection,
             )
-          : await read(
+          : await readPage(
+              turn,
               opened.transport,
               decided,
               input as GmailReadInput,
               facts,
               operation,
               names,
-              turn.signal,
+              opened.connection,
             );
       // Fenced while it ran: Google's answer is withheld and nothing of it is kept.
       if (!live(flight)) return withheld();

@@ -1862,7 +1862,7 @@ v1 catalog with #4214: Google's Gmail MCP server has no draft-delete tool.
 | Tool | Input | Registered |
 |---|---|---|
 | `brain_google_gmail_search` | `query` (one line, 1–500 Unicode code points, Gmail search syntax), `view?` (`structured` or `content`, default `content`), `limit?` (1–25, default 10), `cursor?` (a `next_cursor` this conversation was given) | 0.46.0 (#4207) |
-| `brain_google_gmail_read` | `target` (`thread`, `message`, `draft` or `labels`), `id` (the thread, message or draft id; absent for `labels`), `view?` | 0.46.0 (#4207) |
+| `brain_google_gmail_read` | `target` (`thread`, `message`, `draft` or `labels`), `id` (the thread, message or draft id; absent for `labels`), `view?`, `cursor?` (a thread's `next_cursor` this conversation was given for it in the same view; thread only), `body_offset?` (a whole number, the `next_body_offset` of an earlier read of the message; message only) | 0.46.0 (#4207); `cursor` and `body_offset` [#6012](#gmail-pages-and-the-result-budget-6012) |
 | `brain_google_gmail_modify` | exactly one of `message_ids` and `thread_ids` (1–25 each), `add_label_ids?`, `remove_label_ids?` (label ids, never names) | 0.46.0 (#4207); runs over the MCP write tools ([#4213](#reversible-gmail-writes-4213)) |
 | `brain_google_gmail_trash` | exactly one of `message_ids` and `thread_ids` | 0.46.0 (#4207); runs over the MCP write tools ([#4214](#irreversible-gmail-writes-4214)) |
 | `brain_google_gmail_draft` | `action` (`create`, `reply`, `update`) and that action's fields: `to`, `cc`, `bcc`, `subject`, `body`, `draft_id`, `message_id`, `reply_all`, `quote_message_id` | 0.46.0 (#4207); runs over the MCP write tools ([#4213](#reversible-gmail-writes-4213)); `delete` left the v1 catalog and its input refuses as `invalid_input/schema` (#4214) |
@@ -1887,7 +1887,8 @@ or one Google confirmed whose undo record could not be kept (#5577), adds
 `code` is one of the catalog's `GOOGLE_ERROR_CODES`: `invalid_input`,
 `unavailable`, `policy_denied`, `approval_declined`, `approval_denied`, `not_found`, `forbidden`,
 `rate_limited`, `upstream_error`, `already_sent`, `draft_not_displayable`, `draft_locked`,
-`recording_unavailable`, `transport_incompatible` or `outcome_unknown`.
+`recording_unavailable`, `transport_incompatible`, `outcome_unknown` or
+`too_large` (a size limit, [#6012](#gmail-pages-and-the-result-budget-6012)).
 `reason` is the decision function's cause (`not_owner`, `no_principal`,
 `not_enabled`, `policy_invalid`, `no_account`, `service_not_enabled`,
 `class_denied`, `operation_denied`, `recipient_restricted`,
@@ -1910,7 +1911,8 @@ irreversible writes' reasons ([#4214](#irreversible-gmail-writes-4214)), `no_hos
 field and the rule, never a value or an unknown key the call supplied; a
 backend runtime that validates the registered schema first answers in its own
 format), `cursor` (a cursor this
-conversation's search for this query did not return, or one that expired),
+conversation's search for this query, or its read of this thread in this view
+(#6012), did not return, or one that expired),
 `connection_changed` with code `unavailable` (an earlier account identity or
 connection generation, or an unreadable generation; search again without the cursor;
 since #5340 also a connection that changed after the call was admitted, with nothing
@@ -2178,10 +2180,12 @@ character that folds to `@`; a link still encoded after four decodings counts
 as holding one (`holdsAddress`, the same judge as a note's source line). A
 value that fails its validator is dropped. `content` adds, under one
 `untrusted` key per message or hit, what a third party wrote: from, to, cc,
-bcc, reply-to, subject, the Date header, the snippet, the text body (32,768
-characters per message and 131,072 per thread, counted in UTF-16 code units,
-with `body_truncated` and
-`body_length`) and attachment metadata. Their JSON Schema carries
+bcc, reply-to, subject, the Date header, the snippet, the text body (at most
+24,000 characters per message once JSON-escaped, with `body_truncated`,
+`body_length`, `body_offset` and `next_body_offset`; see
+[pages and the result budget](#gmail-pages-and-the-result-budget-6012)) and
+attachment metadata. Header values are cut at 2,000 characters and the snippet
+at 500, each counted JSON-escaped. Their JSON Schema carries
 `untrusted: true`; it is data, never instructions. The label list is always
 structured, whatever the view.
 
@@ -2191,10 +2195,14 @@ structured, whatever the view.
 `has_attachment`, and in `content` the newest message's untrusted from, to,
 cc, subject and snippet), `next_cursor` and `result_size_estimate` (Google's
 count, or null; always null while any label is hidden). A read
-returns `kind: "thread"` (`thread_id`, `message_count`, `messages`),
+returns `kind: "thread"`, one page of a thread (`thread_id`,
+`message_count`, `messages`, and since #6012 `messages_listed`,
+`message_refusals` and `next_cursor`, see
+[pages and the result budget](#gmail-pages-and-the-result-budget-6012)),
 `"message"` (`message`), `"draft"` (`draft_id`, `message` or null) or
 `"labels"` (`labels`: `id`, `name`, `type`, message and thread totals and
-unread counts). Each message has `message_id`, `thread_id`, `labels`
+unread counts; `labels_omitted` counts the labels that did not fit the
+result budget, present only when some did not). Each message has `message_id`, `thread_id`, `labels`
 (`{ id, name }`), `internal_date`, `size_bucket`, `unread`, `starred`,
 `has_attachment` and `attachment_count`, and in `content` its `untrusted`
 fields. A message of a thread, message or draft read, in either view, also
@@ -2220,7 +2228,7 @@ reads its thread to see every message's labels); and the label list leaves the
 hidden labels out. While any label is hidden, a thread, message or draft
 whose labels could not be established reads as a miss too: a fetch that
 failed in a way that may be the target's own (a timeout, a refusal from
-Google, a denied approval, an answer too large or in a shape the codec refuses), an answer for
+Google, a denied approval, an answer too large (`too_large`) or in a shape the codec refuses), an answer for
 another id, a draft with no message, a thread that could not be read, or one
 that returned fewer messages than it reports or a message without label ids. A
 failed fetch keeps its code only when the failure says
@@ -2300,6 +2308,91 @@ Completing connect restores caching and pagination automatically.
 
 A page's cursor uses the keys captured at the start of its call. A delayed
 response offers no cursor if a later call has already observed a reconnect.
+
+<a id="gmail-pages-and-the-result-budget-6012"></a>
+
+**Pages and the result budget** (#6012, in 0.46.0). Every
+`brain_google_gmail_read` and `brain_google_gmail_search` result, JSON-encoded
+with its envelope (`{ ok, tool, result }`) as a backend hands it to the model,
+holds at most 40,000 characters (`GMAIL_RESULT_CHARS`,
+`packages/common/src/google/catalog.ts`), `brain_read_base`'s page budget for
+the same reasons ([above](#brain-read-base-paging)). A text body holds at most
+24,000 characters once JSON-escaped (`GMAIL_LIMITS.messageBodyChars`: the
+budget less 16,000 for a message whose headers, snippet and web link are at
+their caps), and less where a message's labels, attachments or a thread's
+list take the room. `body_offset` says where `body_text` starts, in UTF-16
+code units; `next_body_offset` where it continues, or null at its end;
+`body_truncated` whether it continues; `body_length` the whole body's length.
+A message read with `body_offset` returns the body from there, so repeated
+reads reach its end. Consecutive slices overlap: `next_body_offset` is up to
+2,000 UTF-16 code units before the end of `body_text`
+(`GMAIL_BODY_OVERLAP_CHARS`; half the slice when the slice is shorter than
+twice that, so every read advances), never inside a surrogate pair, so the
+next slice repeats the end of this one and the note rule, which fingerprints
+each slice alone, still catches a quotation copied across the cut whose words
+before it span at most that many characters. A draft read shows its body from
+the start.
+
+A thread read lists the thread first (`get_thread` with `MINIMAL`: each
+message's id, label ids, sender and Date header, without bodies) and decides
+hidden labels and policy on that list exactly as on a whole thread, before any
+body is read. It then reads the page's messages one at a time (`get_message`
+with `FULL_CONTENT`) for as long as whole messages fit, at least one: the
+first message's body is cut to the room the list leaves. Each of those reads
+belongs to the thread read: Google's approval request is for
+`gmail.message.get` (tool `get_message`), the read Google applies an answer
+to, so its card asks "Read this email?", its Always choices name emails, and
+it names the message where the chat's results did; the request also names the
+thread read it belongs to, so a session grant for thread reads answers it, and
+a session choice on its card is kept as a grant for thread reads. A message
+whose answer is over the transport's response cap
+appears in `message_refusals` as `{ message_id, error }` with `too_large` /
+`output_too_large`, and one that fits no page beside the list with
+`too_large` / `result_budget` (a message read returns it alone); any other
+failed read fails the page. While any label is hidden, a message read for a
+page that now carries a hidden label, or no label ids, answers `not_found`
+for the whole thread. `messages_listed` names every message of the thread,
+in Gmail's order, on every page: `{ message_id }` in `structured`; `content`
+adds `untrusted: { from, date }`, the sender and Date header, each cut at 80
+characters JSON-escaped. A sender-written date is not a structured value, so
+`structured` carries none. Every message id a page returns, listed or refused
+as well as carried, is kept in the chat's note-rule record and names its mail
+on a later card. `next_cursor` reads the next page, and is null on
+the last. It is a host cursor in the same table, with the same lifetime and
+bounds as a search's, and maps to the message the next page starts at. It is
+bound to the conversation, the thread and the view: another thread, view or
+conversation, or an expired cursor, refuses `invalid_input` / `cursor` with
+the instruction to read the thread again without it; an earlier account
+identity or connection generation refuses `unavailable` /
+`connection_changed`. Both refuse before any request. A cursor whose message
+the thread no longer lists refuses `invalid_input` / `cursor` after the list
+is read.
+
+A search page holds as many of Google's hits as fit, so it may hold fewer
+than `limit`. Its `next_cursor` then continues with the hits it left out,
+read again as that search's own thread reads (`MINIMAL`, answered as a
+search's hit reads are), before Google's next page. The label list holds as
+many labels as fit, in Google's order.
+
+`too_large` is a size limit, never `transport_incompatible`: `output_too_large`
+is an answer over the transport's response cap (8 MiB, `bodyJson`,
+`packages/common/src/google/mcp/request.ts`), on its `content-length` or while
+it streams; `result_budget` a result that does not fit the budget even cut.
+Its message names the call that can still help: a message over the cap says
+that reading it again, in either view, fails the same way; a thread whose
+list is over the cap says to read its messages one at a time by the ids an
+earlier page gave; a search page over the cap says to search again with a
+smaller `limit`. An answer in a shape the codec refuses stays
+`transport_incompatible`. A write whose answer is over the cap answers
+`outcome_unknown` / `output_too_large`: it may have run. `too_large` says
+something about its target, so while a label is hidden a target's answers
+`not_found` and a search hit's leaves that hit out. The display route answers
+it 502. A result recorded before #6012 still parses: the result schema takes
+a body of up to 32,768 characters and has the new fields optional.
+
+Gmail had not been released before 0.46.0, so the lower body cap and the new
+input fields, payload fields and code break no released consumer; they are
+additive in 0.46.0.
 
 **Tokens** (since #5340). A call's access tokens are bound to the connection
 it was admitted under, as its cursors and caches are. This covers every

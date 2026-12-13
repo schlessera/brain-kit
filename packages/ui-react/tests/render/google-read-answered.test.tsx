@@ -23,13 +23,17 @@ import {
   render,
 } from "./smoke-harness.js";
 import { afterEach, describe, expect, test, vi } from "bun:test";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
 import { Hono } from "hono";
 import { clearTimeout as nodeClearTimeout, setTimeout as nodeSetTimeout } from "node:timers";
 import { watchdogMs } from "../../../../scripts/test-deadlines.js";
 import { resolveGooglePolicy } from "@schlessera/brain-common/internal/google-operations";
 import type { PermissionDecision, PermissionRequest } from "@schlessera/brain-ui-sdk/server";
-import type { GoogleReadAnswered } from "@schlessera/brain-ui-sdk/tool-contracts";
+import {
+  GOOGLE_READ_APPROVAL_SCHEMA,
+  type GoogleReadAnswered,
+} from "@schlessera/brain-ui-sdk/tool-contracts";
 import { fakeMcp, prompt } from "../../../common/tests/support/google-mcp.js";
 import type { AppEnv } from "../../../ui-server/src/app-env.js";
 import { createUiDb } from "../../../ui-server/src/db/client.js";
@@ -48,6 +52,7 @@ import {
   ithacaMail,
 } from "../../../ui-server/tests/fixtures/google-host-fixture.js";
 import { drawnText } from "../../../ui-kit/tests/_drawn-text.js";
+import { GoogleReadApprovalCard } from "@schlessera/brain-ui-kit";
 import { ChatPage } from "../../src/components/chat/chat-page.js";
 import { ConnectionGate } from "../../src/components/connectivity/connection-gate.js";
 import { GoogleReadGrantsPanel } from "../../src/components/chat/google-read-answered.js";
@@ -5267,14 +5272,27 @@ function googleHost(
   const fake = fakeMcp({
     respond: (name, args) => {
       if (name === "list_labels") return mail.list_labels;
-      const key = `${name}:${args.threadId ?? args.query}`;
+      const key = `${name}:${args.threadId ?? args.messageId ?? args.query}`;
       const n = asked.get(key) ?? 0;
       asked.set(key, n + 1);
       return n % 2 === 0
         ? { result: prompt(CHOICES, LABELS) }
-        : (mail[`${name} ${args.threadId}`] ?? mail[name]);
+        : (mail[`${name} ${args.threadId ?? args.messageId}`] ?? mail[name]);
     },
   });
+  // A thread read lists its thread, then reads each message of its page (#6012). Google asks about every
+  // get_message; here a thread read's own page reads are answered without a dialog, as on an account that always
+  // allows reading a message, so a thread read raises the one card its listing asks for.
+  const threadReads = new AsyncLocalStorage<true>();
+  const pageRead = (init: RequestInit) => {
+    if (!threadReads.getStore()) return;
+    const { params } = JSON.parse(String(init.body)) as {
+      params: { name?: string; arguments?: { messageId?: string }; requestState?: string };
+    };
+    if (params.name !== "get_message" || params.requestState !== undefined) return;
+    const key = `get_message:${params.arguments?.messageId}`;
+    asked.set(key, (asked.get(key) ?? 0) | 1);
+  };
   const storage: GoogleReadApprovalStorage = {
     store,
     brainId: "ithaca",
@@ -5290,6 +5308,7 @@ function googleHost(
   };
   // The fixture calls the global fetch: the host's calls take Bun's, not the page's happy-dom one.
   const hostFetch = (url: string, init: RequestInit) => {
+    pageRead(init);
     const page = globalThis.fetch;
     globalThis.fetch = nativeFetch;
     try {
@@ -5350,15 +5369,24 @@ function googleHost(
     },
   });
   const read = (turnId: string) =>
+    threadReads.run(true, () =>
+      tools.call(turn(turnId), {
+        tool: "brain_google_gmail_read",
+        input: { target: "thread", id: HALL, view: "structured" },
+      }),
+    );
+  const grants = () =>
+    (db.query("SELECT id FROM google_read_grants").all() as { id: string }[]).map((row) => row.id);
+  // The same read where Google also asks about each of the page's message reads (#6012 review F1).
+  const readAsked = (turnId: string) =>
     tools.call(turn(turnId), {
       tool: "brain_google_gmail_read",
       input: { target: "thread", id: HALL, view: "structured" },
     });
-  const grants = () =>
-    (db.query("SELECT id FROM google_read_grants").all() as { id: string }[]).map((row) => row.id);
   return {
     app,
     read,
+    readAsked,
     cards,
     grants,
     close: async () => {
@@ -5367,6 +5395,38 @@ function googleHost(
     },
   };
 }
+
+describe("a thread page's message read card against the host (#6012 review F1)", () => {
+  test("asks about reading the email, and its Always choice names emails, as Google applies it", async () => {
+    const host = googleHost(
+      () => {},
+      async () => ({ behavior: "allow", updatedInput: { choice: "ALLOW_ONCE" } }),
+    );
+    try {
+      expect(await host.readAsked("t1"), "PAGE_READ_CARD_READ").toMatchObject({ ok: true });
+      // The card as the page parses it off the frame.
+      const page = host.cards
+        .map((card) => GOOGLE_READ_APPROVAL_SCHEMA.parse(card.input))
+        .filter((card) => card.tool === "get_message");
+      expect(page, "PAGE_READ_CARD_RAISED").toHaveLength(2);
+      const view = render(<GoogleReadApprovalCard request={page[0]!} onAnswer={() => {}} />);
+      expect(
+        view.queryByRole("button", { name: "Always allow reading any email, Google account" }),
+        "PAGE_READ_CARD_ALWAYS_NAMES_EMAILS",
+      ).not.toBeNull();
+      expect(
+        view.queryByRole("group", { name: "Google asks: Read this email?" }),
+        "PAGE_READ_CARD_ASKS_ABOUT_THE_EMAIL",
+      ).not.toBeNull();
+      expect(
+        view.queryByRole("button", { name: "Always allow reading any thread, Google account" }),
+        "PAGE_READ_CARD_ALWAYS_NOT_THREADS",
+      ).toBeNull();
+    } finally {
+      await host.close();
+    }
+  });
+});
 
 describe("ending a read grant against the host (#5215, #4207)", () => {
   test("from a line and from the list: one end per press, and the next read raises the card again", async () => {

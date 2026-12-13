@@ -347,6 +347,7 @@ describe("detailErrorState", () => {
     recording_unavailable: "error",
     outcome_unknown: "error",
     already_sent: "error",
+    too_large: "error",
   };
 
   test("every route code has its state", () => {
@@ -392,6 +393,8 @@ describe("detailFailure (#6004)", () => {
     ["Gmail's tool error", "upstream_error", "tool_error", { by: "gmail" }],
     ["a failed Gmail read with no reason", "upstream_error", null, { by: "gmail" }],
     ["Gmail's own 403", "forbidden", "http_403", { by: "gmail", status: "forbidden" }],
+    // A message larger than Gmail's MCP server can return through the host is Gmail's side (#6012).
+    ["a message too large for Gmail's server", "too_large", "output_too_large", { by: "gmail" }],
     ["the route's owner check", "forbidden", "not_owner", { by: "host", status: "forbidden" }],
     ["a forbidden with no reason", "forbidden", null, { by: "host", status: "forbidden" }],
     [

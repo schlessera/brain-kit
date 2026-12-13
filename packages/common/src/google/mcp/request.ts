@@ -46,6 +46,7 @@ const messages = {
   invalid_input: "The call is outside the Google operation catalog or has invalid arguments.",
   outcome_unknown: "The write may have happened. Check before trying again.",
   rate_limited: "Google is rate limiting this account.",
+  too_large: "Gmail's MCP server answered with more than this host accepts in one response.",
   transport_incompatible: "The Google transport returned an incompatible shape.",
   unavailable: "The Google credential is unavailable.",
   upstream_error: "Google did not complete the request.",
@@ -70,6 +71,11 @@ export class AdmissionRefusal extends Error {
 }
 export const cancelled = () => new Failure("upstream_error", "cancelled");
 export const incompatible = (reason: string) => new Failure("transport_incompatible", reason);
+/**
+ * An answer over the response cap (#6012): a size limit, never a malformed answer. A read
+ * names the call that can still help in its own refusal (`createGmailReads`, `./reads.ts`).
+ */
+const tooLarge = () => new Failure("too_large", "output_too_large");
 export const denied = () => new Failure("approval_denied", "approval");
 
 /** Failures of the credential, endpoint or local call, never of an individual target. */
@@ -121,7 +127,7 @@ function invalidToken(challenge: string | null): boolean {
 }
 
 async function bodyJson(response: Response, cap: number) {
-  if (Number(response.headers.get("content-length")) > cap) throw incompatible("output_too_large");
+  if (Number(response.headers.get("content-length")) > cap) throw tooLarge();
   const reader = response.body?.getReader();
   if (!reader) throw incompatible("empty_body");
   const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -132,7 +138,7 @@ async function bodyJson(response: Response, cap: number) {
       const { done, value } = await reader.read();
       if (done) break;
       size += value.byteLength;
-      if (size > cap) throw incompatible("output_too_large");
+      if (size > cap) throw tooLarge();
       try {
         parts.push(decoder.decode(value, { stream: true }));
       } catch {
@@ -303,8 +309,13 @@ export function createRequester(connection: McpConnection) {
       // The 401 settled this call, even if asking the credential used up the deadline.
       if (verdict) throw verdict;
       if (error instanceof Failure && !controller.signal.aborted) {
-        // A write answered 2xx whose body cannot be read may have happened; a refused status did not.
-        if (effect === "write" && response?.ok && error.detail.code === "transport_incompatible")
+        // A write answered 2xx whose body cannot be read, or is too large to read, may have happened; a
+        // refused status did not.
+        if (
+          effect === "write" &&
+          response?.ok &&
+          (error.detail.code === "transport_incompatible" || error.detail.code === "too_large")
+        )
           throw new Failure("outcome_unknown", error.detail.reason!);
         throw error;
       }

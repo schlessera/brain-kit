@@ -329,7 +329,9 @@ Exit 0: valid result/fallback; 1: usage/input; 2: service/storage/renderer failu
                                                    Connect a Desktop OAuth client
   disconnect [--yes]                               Revoke the grant at Google and empty the home
   gmail search <query…> [--view V] [--limit N]
-  gmail read thread|message|draft <id> [--view V]
+  gmail read thread <id> [--view V] [--cursor C]
+  gmail read message <id> [--view V] [--body-offset N]
+  gmail read draft <id> [--view V]
   gmail labels
   gmail modify <message-id…> [--add LABELS] [--remove LABELS]
   gmail draft create|update|reply [id] [--to ADDR,…] [--cc ADDR,…]
@@ -361,7 +363,10 @@ modify scope, which every Gmail write needs, and a write on a connection
 without it refuses. Reads use the governance policy and structured or content
 views (default content). Google approvals use the controlling terminal and
 decline without one. Search returns one page; --cursor refuses because host
-cursors require a server conversation.
+cursors require a server conversation. A thread read returns its first page,
+which lists every message id (messages_listed); --cursor refuses for the same
+reason, so read the rest with read message. A message body cut to fit one
+result continues with --body-offset set to the result's next_body_offset.
 
 Disconnect revokes the grant at Google, then deletes the home's Google files,
 even when Google cannot be reached, and the account's undo records in

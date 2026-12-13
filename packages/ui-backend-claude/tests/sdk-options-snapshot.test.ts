@@ -66,6 +66,11 @@ afterEach(() => {
  * source line and that Gmail ids go only there. Everything else stays byte-identical.
  * #5126's review adds `MultiEdit` to the mutating PreToolUse hook's matcher in
  * every mode that registers it; nothing the provider is sent changes.
+ * #6012 re-records only the schema digest in the four interactive modes: the
+ * Gmail read tool takes `cursor` and `body_offset`, and the read and search
+ * descriptions say that a result comes in pages. Everything else stays byte-identical.
+ * #6012's review re-records only that digest again in the same four modes: the read
+ * description says consecutive body slices overlap. Everything else stays byte-identical.
  * Regenerate it only for a reviewed, intended change to
  * the roster, allowlist or system prompt, and say so in the PR.
  */

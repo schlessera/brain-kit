@@ -1,11 +1,15 @@
 import { describe, expect, test } from "bun:test";
+import * as GOOGLE_OPERATIONS from "@schlessera/brain-common/internal/google-operations";
 import {
   contentGmailDraft,
   contentGmailMessageResult,
   contentGmailSearch,
   contentGmailThread,
   escapeGmailLabelName,
+  gmailEscapedLength,
+  gmailThreadPage,
   GMAIL_LABEL_NAME_ESCAPED_MAX,
+  GMAIL_LIMITS,
   GMAIL_WEB_LINK_MAX,
   holdsAddress,
   isGmailWebLink,
@@ -35,6 +39,8 @@ const THREAD = "18f3a2b4c5d6e7f0";
 const DRAFT = "r-7350000000000000012";
 const CURSOR = "gc_AAAAAAAAAAAAAAAAAAAAAA";
 const DATE = "2026-07-12T09:30:00.000Z";
+/** How far a body's next slice reaches back into the one before (`GMAIL_BODY_OVERLAP_CHARS`, #6012 review F3). */
+const OVERLAP = 2_000;
 
 /**
  * Text a third party wrote, each piece carrying the marker. None of it may
@@ -172,14 +178,39 @@ describe("structured projections carry no third-party text", () => {
       "labels",
       "message_count",
       "message_id",
+      "message_refusals",
       "messages",
+      "messages_listed",
       "name",
+      "next_cursor",
       "size_bucket",
       "starred",
       "thread_id",
       "unread",
       "view",
     ]);
+  });
+
+  test("a thread page lists every message: its id only in structured, its sender and date untrusted in content", () => {
+    const record = {
+      id: THREAD,
+      messages: [
+        messageRecord(),
+        messageRecord({ id: SECOND, sender: `${CANARY.from}${"x".repeat(200)}` }),
+      ],
+    };
+    expect(
+      gmailThreadPage(record, "structured")?.messages_listed,
+      "GMAIL_LISTED_STRUCTURED_IDS_ONLY",
+    ).toEqual([{ message_id: MESSAGE }, { message_id: SECOND }]);
+    const listed = gmailThreadPage(record, "content")?.messages_listed;
+    expect(listed?.[0], "GMAIL_LISTED_CONTENT_UNTRUSTED").toEqual({
+      message_id: MESSAGE,
+      untrusted: { from: CANARY.from, date: CANARY.date },
+    });
+    expect(listed?.[1]?.untrusted?.from?.length, "GMAIL_LISTED_HEADER_CAP").toBe(
+      GMAIL_LIMITS.listedHeaderChars,
+    );
   });
 
   test("a structured draft carries no subject, name, address, snippet or body", () => {
@@ -458,6 +489,8 @@ describe("content projections add the untrusted text, apart", () => {
           body_text: CANARY.body,
           body_truncated: false,
           body_length: CANARY.body.length,
+          body_offset: 0,
+          next_body_offset: null,
           attachments: [{ filename: CANARY.filename, mime_type: CANARY.mime, size: null }],
         },
       },
@@ -518,40 +551,138 @@ describe("content projections add the untrusted text, apart", () => {
     ).not.toContain("CANARY");
   });
 
-  test("a body over 32 KiB characters is cut and says so", () => {
+  test("a body over the per-message cap is cut, says so and says where it goes on", () => {
     const body = "a".repeat(40_000);
     const result = contentGmailMessageResult(messageRecord({ plaintextBody: body }));
     expect([
       result?.message.untrusted.body_text?.length,
       result?.message.untrusted.body_truncated,
       result?.message.untrusted.body_length,
-    ]).toEqual([32_768, true, 40_000]);
+      result?.message.untrusted.next_body_offset,
+    ]).toEqual([
+      GMAIL_LIMITS.messageBodyChars,
+      true,
+      40_000,
+      GMAIL_LIMITS.messageBodyChars - OVERLAP,
+    ]);
+  });
+
+  // #6012 review F3: the note rule fingerprints each slice alone, so the next slice repeats the end of this one.
+  test("consecutive body slices overlap, a short slice still advances, never inside a surrogate pair, and the last ends with null", () => {
+    const body = Array.from({ length: 9_000 }, (_, n) => `w${n}`).join(" ");
+    const slice = (offset: number, chars?: number) =>
+      contentGmailMessageResult(messageRecord({ plaintextBody: body }), {}, { offset, chars })
+        ?.message.untrusted;
+    const first = slice(0)!;
+    const end = first.body_text!.length;
+    expect(first.next_body_offset, "GMAIL_BODY_SLICES_OVERLAP").toBe(end - OVERLAP);
+    const second = slice(first.next_body_offset!)!;
+    expect(body.slice(first.next_body_offset!, end), "GMAIL_BODY_NEXT_SLICE_REPEATS_THE_END").toBe(
+      second.body_text!.slice(0, OVERLAP),
+    );
+    // A slice shorter than twice the overlap steps back half its own length, so it still advances.
+    const short = slice(100, 1_000)!;
+    expect(
+      [short.body_text!.length, short.next_body_offset],
+      "GMAIL_BODY_SHORT_SLICE_ADVANCES",
+    ).toEqual([1_000, 600]);
+    expect(slice(100, 1)!.next_body_offset, "GMAIL_BODY_ONE_UNIT_SLICE_ADVANCES").toBe(101);
+    // Where the step back would part a surrogate pair, it reaches one unit further back.
+    const cap = GMAIL_LIMITS.messageBodyChars;
+    const pair = `${"a".repeat(cap - OVERLAP - 1)}\u{1F3DB}${"a".repeat(10_000)}`;
+    const paired = contentGmailMessageResult(messageRecord({ plaintextBody: pair }))?.message
+      .untrusted;
+    expect(
+      [paired?.body_text?.length, paired?.next_body_offset],
+      "GMAIL_BODY_OVERLAP_NOT_IN_A_PAIR",
+    ).toEqual([cap, cap - OVERLAP - 1]);
+    // Read to the end the way a model would: each slice from the last one's next_body_offset.
+    let offset: number | null = 0,
+      reads = 0,
+      last = first;
+    while (offset !== null) {
+      last = slice(offset)!;
+      if (last.next_body_offset !== null)
+        expect(last.next_body_offset, "GMAIL_BODY_SLICE_ADVANCES").toBeGreaterThan(offset);
+      offset = last.next_body_offset;
+      expect(++reads, "GMAIL_BODY_SLICES_END").toBeLessThan(20);
+    }
+    expect(
+      [last.body_offset + last.body_text!.length, last.body_truncated, last.next_body_offset],
+      "GMAIL_BODY_LAST_SLICE_ENDS_WITH_NULL",
+    ).toEqual([body.length, false, null]);
+    expect(GOOGLE_OPERATIONS.GMAIL_BODY_OVERLAP_CHARS, "GMAIL_BODY_OVERLAP_CONSTANT").toBe(OVERLAP);
   });
 
   test("a cut never splits a surrogate pair", () => {
-    const body = `${"a".repeat(32_767)}\u{1F3DB}tail`;
+    const cap = GMAIL_LIMITS.messageBodyChars;
+    const body = `${"a".repeat(cap - 1)}\u{1F3DB}tail`;
     const shown = contentGmailMessageResult(messageRecord({ plaintextBody: body }))?.message
       .untrusted.body_text;
-    expect([shown?.length, shown?.endsWith("a")]).toEqual([32_767, true]);
+    expect([shown?.length, shown?.endsWith("a")]).toEqual([cap - 1, true]);
   });
 
-  test("a thread's bodies share a 128 KiB-character budget in order", () => {
-    const messages = Array.from({ length: 5 }, (_, index) =>
-      messageRecord({ id: `18f3a2b4c5d6e7f${index}`, plaintextBody: "b".repeat(30_000) }),
-    );
-    const result = contentGmailThread({ id: THREAD, messages }, context);
+  test("a body window starts at its offset and counts what JSON escapes, to the body's end", () => {
+    // A quote escapes to two characters: the window holds half as many.
+    const body = '"'.repeat(30_000);
+    const window = (offset: number, chars?: number) =>
+      contentGmailMessageResult(messageRecord({ plaintextBody: body }), {}, { offset, chars })
+        ?.message.untrusted;
+    const first = window(0);
     expect(
-      result?.messages.map((message) => [
-        message.untrusted.body_text?.length,
-        message.untrusted.body_truncated,
-      ]),
+      [
+        first?.body_text?.length,
+        first?.body_offset,
+        first?.next_body_offset,
+        first?.body_truncated,
+      ],
+      "GMAIL_BODY_WINDOW_ESCAPED",
     ).toEqual([
-      [30_000, false],
-      [30_000, false],
-      [30_000, false],
-      [30_000, false],
-      [11_072, true],
+      GMAIL_LIMITS.messageBodyChars / 2,
+      0,
+      GMAIL_LIMITS.messageBodyChars / 2 - OVERLAP,
+      true,
     ]);
+    const half = GMAIL_LIMITS.messageBodyChars / 2;
+    const second = window(first!.next_body_offset!);
+    expect(
+      [second?.body_text?.length, second?.next_body_offset, second?.body_truncated],
+      "GMAIL_BODY_WINDOW_NEXT",
+    ).toEqual([half, 2 * (half - OVERLAP), true]);
+    const rest = window(second!.next_body_offset!);
+    expect(
+      [rest?.body_text?.length, rest?.next_body_offset, rest?.body_truncated],
+      "GMAIL_BODY_WINDOW_REST",
+    ).toEqual([30_000 - 2 * (half - OVERLAP), null, false]);
+    expect(window(0, 10)?.body_text, "GMAIL_BODY_WINDOW_CHARS").toBe('"'.repeat(5));
+    expect(
+      [window(40_000)?.body_text, window(40_000)?.next_body_offset, window(40_000)?.body_offset],
+      "GMAIL_BODY_WINDOW_PAST_END",
+    ).toEqual(["", null, 40_000]);
+  });
+
+  test("header values are cut to their cap once JSON-escaped, so escapes cannot grow a result", () => {
+    const hostile = '"\u0001\ud800'.repeat(1_000);
+    const untrusted = contentGmailMessageResult(
+      messageRecord({ sender: hostile, subject: hostile, snippet: hostile }),
+    )?.message.untrusted;
+    for (const [field, cap] of [
+      ["from", GMAIL_LIMITS.headerChars],
+      ["subject", GMAIL_LIMITS.headerChars],
+      ["snippet", GMAIL_LIMITS.snippetChars],
+    ] as const) {
+      const value = untrusted?.[field] ?? "";
+      expect(
+        JSON.stringify(value).length - 2,
+        `GMAIL_HEADER_ESCAPED_CAP ${field}`,
+      ).toBeLessThanOrEqual(cap);
+      expect(gmailEscapedLength(value), `GMAIL_ESCAPED_LENGTH_IS_JSON ${field}`).toBe(
+        JSON.stringify(value).length - 2,
+      );
+      expect(JSON.stringify(value).length - 2, `GMAIL_HEADER_CUT_FILLS ${field}`).toBeGreaterThan(
+        cap - 7,
+      );
+    }
   });
 });
 
