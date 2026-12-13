@@ -204,6 +204,9 @@ import {
   safetyHostReviewOfferSchema as rawSafetyHostReviewOfferSchema,
   safetyHostReviewReceiptSchema as rawSafetyHostReviewReceiptSchema,
   safetyHostReviewResponseSchema as rawSafetyHostReviewResponseSchema,
+  safetyGroupReviewBodySchema as rawSafetyGroupReviewBodySchema,
+  safetyGroupReviewReceiptSchema as rawSafetyGroupReviewReceiptSchema,
+  safetyGroupReviewResponseSchema as rawSafetyGroupReviewResponseSchema,
   safetyPageSchema as rawSafetyPageSchema,
   safetyProjectionSchema as rawSafetyProjectionSchema,
   safetyReviewBodySchema as rawSafetyReviewBodySchema,
@@ -228,6 +231,9 @@ import {
   type SafetyHostReviewOffer,
   type SafetyHostReviewReceipt,
   type SafetyHostReviewResponse,
+  type SafetyGroupReviewBody,
+  type SafetyGroupReviewReceipt,
+  type SafetyGroupReviewResponse,
   type SafetyPage,
   type SafetyReviewBody,
   type SafetyReviewReceipt,
@@ -281,6 +287,12 @@ export const safetyHostReviewReceiptSchema: z.ZodType<SafetyHostReviewReceipt> =
   rawSafetyHostReviewReceiptSchema;
 export const safetyHostReviewResponseSchema: z.ZodType<SafetyHostReviewResponse> =
   rawSafetyHostReviewResponseSchema;
+export const safetyGroupReviewBodySchema: z.ZodType<SafetyGroupReviewBody> =
+  rawSafetyGroupReviewBodySchema;
+export const safetyGroupReviewReceiptSchema: z.ZodType<SafetyGroupReviewReceipt> =
+  rawSafetyGroupReviewReceiptSchema;
+export const safetyGroupReviewResponseSchema: z.ZodType<SafetyGroupReviewResponse> =
+  rawSafetyGroupReviewResponseSchema;
 export const safetyHostFuturePrepareSchema: z.ZodType<SafetyHostFuturePrepare> =
   rawSafetyHostFuturePrepareSchema;
 export const safetyHostFuturePreparedSchema: z.ZodType<SafetyHostFuturePrepared> =

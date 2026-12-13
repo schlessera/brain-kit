@@ -1,5 +1,11 @@
 # One host's inputs are accepted as one decision
 
+> **2026-12-13 — Superseded for one source's inputs in one turn.** One
+> decision may also cover one (source, detector, turn) group's named inputs,
+> including inputs without verified host provenance:
+> [source-turn-safety-review.md](source-turn-safety-review.md). The rest of this
+> record still binds.
+
 **2026-12-12, maintainer ruling on [#5914](https://github.com/schlessera/brain-kit/issues/5914),
 question Q1, option O2 ([decision](https://github.com/schlessera/brain-kit/issues/5914#issuecomment-7647477567)),
 with its all-or-nothing reading confirmed as ruling 5 of the

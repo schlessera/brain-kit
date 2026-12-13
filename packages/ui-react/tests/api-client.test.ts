@@ -403,6 +403,92 @@ describe("per-host safety review (#5979)", () => {
   });
 });
 
+describe("source-turn group review (#6023)", () => {
+  const session = { sessionId: "ithaca", historyOwnerId: "voyage", historyGeneration: "1" };
+  const body = {
+    version: 1 as const,
+    session,
+    group: "source_turn" as const,
+    occurrenceIds: ["harbour-a", "harbour-b"],
+    expectedEvidenceRevision: "12",
+    verdict: "safe" as const,
+  };
+  const receipt = {
+    version: 1 as const,
+    requestId: "harbour-request",
+    operationId: "harbour-operation",
+    session,
+    group: "source_turn" as const,
+    occurrenceIds: body.occurrenceIds,
+    stage: "prepared" as const,
+    verdict: "unresolved" as const,
+    projection: null,
+    reason: null,
+  };
+  function client(response: unknown = { version: 1, receipt, currentProjection: null }) {
+    const urls: string[] = [];
+    const api = createBrainApi(
+      () => "/api",
+      async (url) => {
+        urls.push(url);
+        return new Response(JSON.stringify(response), { status: 200 });
+      },
+    );
+    return { api, urls };
+  }
+  const signal = new AbortController().signal;
+
+  test("a host that does not offer the group kind is never sent it", async () => {
+    const { api, urls } = client();
+    // No offer, an older host's per-host offer, and an offer of other kinds.
+    for (const offer of [
+      null,
+      undefined,
+      { version: 1 as const, maxInputs: 100 },
+      { version: 1 as const, maxInputs: 100, groupKinds: ["later_kind"] },
+    ]) {
+      await expect(api.safetyGroupPrepare(offer, body, signal)).rejects.toThrow(
+        "Group review unavailable",
+      );
+      await expect(api.safetyGroupCommit(offer, "harbour-request", body, signal)).rejects.toThrow(
+        "Group review unavailable",
+      );
+    }
+    expect(urls, "GROUP_REVIEW_CLIENT_NEEDS_OFFERED_KIND").toEqual([]);
+  });
+
+  test("more inputs than the host offered to take are never sent", async () => {
+    const { api, urls } = client();
+    await expect(
+      api.safetyGroupPrepare(
+        { version: 1, maxInputs: 1, groupKinds: ["source_turn"] },
+        body,
+        signal,
+      ),
+    ).rejects.toThrow("Too many inputs for one review");
+    expect(urls, "GROUP_REVIEW_CLIENT_RESPECTS_MAXIMUM").toEqual([]);
+  });
+
+  test("an offering host is sent prepare and commit and its response is validated", async () => {
+    const { api, urls } = client();
+    const offer = { version: 1 as const, maxInputs: 100, groupKinds: ["source_turn"] };
+    expect((await api.safetyGroupPrepare(offer, body, signal)).receipt).toEqual(receipt);
+    await api.safetyGroupCommit(offer, "harbour-request", body, signal);
+    expect(urls).toEqual([
+      "/api/sessions/ithaca/safety/reviews/group/prepare",
+      "/api/sessions/ithaca/safety/reviews/group/harbour-request/commit",
+    ]);
+    const hostReceipt = client({
+      version: 1,
+      receipt: { ...receipt, group: undefined, host: "ithaca.invalid" },
+      currentProjection: null,
+    });
+    await expect(hostReceipt.api.safetyGroupPrepare(offer, body, signal)).rejects.toThrow(
+      ApiRequestError,
+    );
+  });
+});
+
 describe("per-host Save rule (#5985)", () => {
   const session = { sessionId: "ithaca", historyOwnerId: "voyage", historyGeneration: "1" };
   const signal = new AbortController().signal;
