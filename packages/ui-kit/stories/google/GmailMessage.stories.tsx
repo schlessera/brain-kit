@@ -710,7 +710,7 @@ export const SliceChanged = meta.story({
       section.querySelector("[role='status']"),
       "GMAIL_SLICE_CHANGED_ANNOUNCED",
     ).toHaveTextContent(SLICE_CHANGED);
-    await expect(canvas.getByText(SLICE_CHANGED), "GMAIL_SLICE_CHANGED_WORDS").toBeVisible();
+    await expect(noticeOf(canvasElement), "GMAIL_SLICE_CHANGED_WORDS").toBe(SLICE_CHANGED);
     await expect(section.textContent, "GMAIL_SLICE_CHANGED_NOT_START").not.toContain(
       "no longer starts with",
     );
