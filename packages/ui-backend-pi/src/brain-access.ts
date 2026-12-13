@@ -45,10 +45,16 @@ type BrainQueriesModule = typeof import("@schlessera/brain/queries");
 
 let brainInternalPromise: Promise<BrainInternalModule> | undefined;
 let brainQueriesPromise: Promise<BrainQueriesModule> | undefined;
+// Keep the dynamic specifier opaque to Bun.build so non-splitting bundles do
+// not wrap @schlessera/brain/internal in an __esm() thunk, which drops external
+// `export *` namespace bindings (e.g. governance-policy) in Bun 1.4.x.
+const BRAIN_INTERNAL_SPECIFIER = ["@schlessera/brain", "internal"].join("/");
 
 /** Lazily load @schlessera/brain/internal on first brain tool execution. */
 export function loadBrainInternal(): Promise<BrainInternalModule> {
-  return (brainInternalPromise ??= import("@schlessera/brain/internal").catch((error) => {
+  return (brainInternalPromise ??= (
+    import(BRAIN_INTERNAL_SPECIFIER) as Promise<BrainInternalModule>
+  ).catch((error) => {
     brainInternalPromise = undefined;
     throw error;
   }));
