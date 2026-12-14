@@ -3321,11 +3321,12 @@ test("host send card whose lock cannot be released after its send left answers t
   ).toEqual([1, 1, 1, 1]);
   await retries.run();
   expect([locks(), releases.length], "UNRELEASED_SEND_LOCK_RETRIED").toEqual([0, 2]);
-  // The failed release is told to the host log once; the retry that lands adds nothing (#5604 item 71).
+  // The failed release is told to the host log once, by the error's class only (#6112); the retry that lands adds
+  // nothing (#5604 item 71).
   expect(
     f.reports.filter((message) => message.startsWith("Google card lock release")),
     "UNRELEASED_SEND_LOCK_REPORTED",
-  ).toEqual(["Google card lock release failed: Error: The send lock store is out of reach"]);
+  ).toEqual(["Google card lock release failed: Error"]);
 });
 
 test("host trash: always a card, one trash_message call per message, and no inverse recorded", async () => {

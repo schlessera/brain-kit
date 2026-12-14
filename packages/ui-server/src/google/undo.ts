@@ -91,7 +91,7 @@ import {
   type GoogleUndoSettlement,
 } from "./state-writes.js";
 import { GOOGLE_UNDO_LOCK_WAIT_MS, withholdConfirmation } from "./write-engine.js";
-import { googleFailureClass } from "./call-log.js";
+import { googleFailureClass, googleRefusalFrom } from "./call-log.js";
 
 /** Why an inverse offers no Undo now. */
 const GOOGLE_UNDO_REASONS = [
@@ -1045,13 +1045,21 @@ export function createGoogleUndo(options: GoogleUndoOptions) {
       return answered.length ? { reads: answered } : {};
     };
     // Each refusal is its own copy: the shared constants above never reach a caller that could change them.
+    /**
+     * The undo's refusal: `error`, made from `from` (#6112), the failure it answers for, so the route's line names what
+     * the HTTP answer of the undo's own request showed (`googleRefusalFrom`, `./call-log.ts`).
+     */
     const refuse = (
       error: GoogleError,
       extra: Pick<Extract<GoogleUndoResult, { ok: false }>, "partial" | "mayHaveChanged"> = {},
+      from: GoogleError = error,
     ): GoogleUndoResult => ({
       ok: false,
       inverseId,
-      error: { ...(signal?.aborted && !dispatching ? UNDO_DISCONNECTED : error) },
+      error:
+        signal?.aborted && !dispatching
+          ? { ...UNDO_DISCONNECTED }
+          : googleRefusalFrom({ ...error }, from),
       ...extra,
       ...answeredReads(),
     });
@@ -1349,7 +1357,7 @@ export function createGoogleUndo(options: GoogleUndoOptions) {
       }
       if (!outcome.ok && outcome.state === "unknown") {
         await unknownAfter(outcome.restored, outcome.unchanged, outcome.unknown);
-        return refuse(UNDO_UNKNOWN, { mayHaveChanged: mayHaveChanged() });
+        return refuse(UNDO_UNKNOWN, { mayHaveChanged: mayHaveChanged() }, outcome.error);
       }
       const partial = !outcome.ok;
       try {

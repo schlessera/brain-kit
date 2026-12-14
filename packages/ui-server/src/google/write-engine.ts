@@ -1,4 +1,3 @@
-import { redactCredentials } from "../activity/runtime-status.js";
 /** Google write sequencing: the MCP write factories (`./gmail-writes.ts`) and
  * offline test factories run through it. */
 import { createHash, randomUUID } from "node:crypto";
@@ -46,6 +45,7 @@ import {
 import { GooglePreparationError } from "@schlessera/brain-common/internal/google-operations";
 import { waitForAuthority, type AuthorityHold } from "../brain/authority-hold.js";
 import {
+  googleFailureClass,
   googleFailureFields,
   logGoogleCall,
   type GoogleCallLogger,
@@ -562,7 +562,7 @@ export function createGoogleWriteEngine(
       try {
         await work();
       } catch (cause) {
-        report(`${label} retry failed: ${String(cause)}`);
+        report(`${label} retry failed: ${googleFailureClass(cause)}`);
         retryCleanup(label, work, Math.min(30_000, delay * 2));
       }
     }, delay);
@@ -573,7 +573,7 @@ export function createGoogleWriteEngine(
     try {
       await work();
     } catch (cause) {
-      report(`${label} failed: ${String(cause)}`);
+      report(`${label} failed: ${googleFailureClass(cause)}`);
       retryCleanup(label, work);
     }
   };
@@ -727,8 +727,9 @@ export function createGoogleWriteEngine(
         !failures.some((item) => item.store === store && item.site === site)
       )
         failures.push(diagnostic);
+      // The error's class from the fixed list, never its text, which can name the call's ids (#6112).
       report(
-        `Google standing storage unavailable: ${JSON.stringify(diagnostic)}; ${redactCredentials(cause instanceof Error ? cause.message : String(cause))}`,
+        `Google standing storage unavailable: ${JSON.stringify({ ...diagnostic, errorClass: googleFailureClass(cause) })}`,
       );
     };
     const grants = (tainted: boolean) => {
@@ -992,7 +993,7 @@ export function createGoogleWriteEngine(
         audit.decisionEventId = receipt.eventId;
         return true;
       } catch (cause) {
-        report(`Google decision recording failed: ${String(cause)}`);
+        report(`Google decision recording failed: ${googleFailureClass(cause)}`);
         return false;
       }
     };
@@ -1625,7 +1626,7 @@ export function createGoogleWriteEngine(
             draft,
           );
         } catch (cause) {
-          report(`Google draft reservation failed: ${String(cause)}`);
+          report(`Google draft reservation failed: ${googleFailureClass(cause)}`);
           return await withdraw(stateUnavailable);
         }
         if (reservation !== "reserved")
@@ -1669,7 +1670,7 @@ export function createGoogleWriteEngine(
           } catch (cause) {
             // Not confirmed, so unknown, but with exactly what the modify earned and its own unknown set: the
             // record of every change Google confirmed survives, and no message never sent reads unknown (#5604 B item 3).
-            report(`Google partial inverse not kept: ${String(cause)}`);
+            report(`Google partial inverse not kept: ${googleFailureClass(cause)}`);
             await cleanup(
               "Google inverse unknown marking",
               unlessFenced(() => options.state.markInverseUnknown(sessionId, id, [], earned)),
@@ -1773,7 +1774,7 @@ export function createGoogleWriteEngine(
           // Google confirmed the change; only its undo record failed, which is no ambiguity about the write (#5577).
           // The record stays, never executable, with what Google confirmed: every changed message, the last one's
           // record included if that failed too (#5592), or the draft's id.
-          report(`Google inverse not confirmed: ${String(cause)}`);
+          report(`Google inverse not confirmed: ${googleFailureClass(cause)}`);
           const draftId =
             result.operation === "gmail.draft.save" ? result.result.draft_id : undefined;
           const changed = result.operation === "gmail.modify" ? result.result.message_ids : [];

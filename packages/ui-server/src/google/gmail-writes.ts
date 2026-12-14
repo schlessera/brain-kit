@@ -37,6 +37,7 @@ import {
   GOOGLE_APPROVAL_CARD_BYTES,
   GOOGLE_MAIL_APPROVAL_SCHEMA,
 } from "@schlessera/brain-ui-sdk/tool-contracts";
+import { googleRefusalFrom } from "./call-log.js";
 import {
   SEND_MAY_HAVE_GONE,
   type GoogleWriteFactories,
@@ -430,9 +431,13 @@ export function createGmailWriteFactories(options: {
               /* Without its cause the reservation stays pending, which never releases it either. */
             }
           }
+          // Made from the request's own refusal (#6112): the call's log line names what Google's answer to it showed.
           return {
             ok: false,
-            error: { code: "outcome_unknown", reason, message: SEND_MAY_HAVE_GONE },
+            error: googleRefusalFrom(
+              { code: "outcome_unknown", reason, message: SEND_MAY_HAVE_GONE },
+              answer.error,
+            ),
           };
         }
         // Pending already refuses a resend, including a crash here.

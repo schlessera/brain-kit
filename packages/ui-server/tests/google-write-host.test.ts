@@ -709,11 +709,11 @@ test("google failed card lock release retries automatically and leaves unrelated
     error: { reason: "declined" },
   });
   expect(f.db.query("SELECT COUNT(*) n FROM google_send_locks").get()).toEqual({ n: 1 });
-  // The failed release is told to the host log (#5604 item 71).
+  // The failed release is told to the host log (#5604 item 71), by the error's class only (#6112).
   expect(
     f.reports.filter((message) => message.startsWith("Google card lock release")),
     "GOOGLE_UNRELEASED_DECLINE_REPORTED",
-  ).toEqual(["Google card lock release failed: Error: injected release failure"]);
+  ).toEqual(["Google card lock release failed: Error"]);
   f.answer(async () => ({ behavior: "allow" }));
   expect(await f.call()).toMatchObject({ ok: true });
   const until = Date.now() + watchdogMs(5_000);
