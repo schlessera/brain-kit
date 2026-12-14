@@ -162,7 +162,10 @@ describe("brain eval --context", () => {
   test("without --context there is no context block; --budgets alone is a usage error", async () => {
     const set = writeSet("plain.jsonl", [KNEE]);
     const plain = await runCli(root, ["eval", "--mode", "fts", "--json", "--set", set]);
-    expect(Object.keys(JSON.parse(plain.stdout))).not.toContain("context");
+    expect(plain.code, plain.stderr).toBe(0);
+    const report = JSON.parse(plain.stdout);
+    expect(report.per_query).toMatchObject([{ id: KNEE.id, rank: 1 }]);
+    expect(report).not.toHaveProperty("context");
     const alone = await runCli(root, [
       "eval",
       "--mode",

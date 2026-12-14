@@ -245,7 +245,7 @@ describe("brain validate on supersedes", () => {
   test("an unresolved target is an error, and validate fails", async () => {
     const { code, errors } = await validateRun(brain('"[[no-such-plan]]"'));
     expect(errors).toEqual([`${NEW}: Unresolved supersedes target: [[no-such-plan]]`]);
-    expect(code).not.toBe(0);
+    expect(code).toBe(1);
   }, 60_000);
 
   test("a two-document cycle is an error on each document, and validate fails", async () => {
@@ -263,11 +263,11 @@ describe("brain validate on supersedes", () => {
       `${NEW}: supersedes cycle among ${NEW}, ${OLD}`,
       `${OLD}: supersedes cycle among ${NEW}, ${OLD}`,
     ]);
-    expect(code).not.toBe(0);
+    expect(code).toBe(1);
   }, 60_000);
 
   test("a valid supersedes is no error", async () => {
-    expect((await validateRun(brain())).errors).toEqual([]);
+    expect(await validateRun(brain())).toEqual({ code: 0, errors: [] });
   }, 60_000);
 });
 
