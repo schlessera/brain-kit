@@ -14,7 +14,8 @@ import { join } from "path";
 
 import { generateBriefing } from "../src/cli/commands/briefing";
 import { initContext } from "../src/lib/context";
-import { cleanup, makeTempBrain, runCli } from "./cli-harness";
+import { cleanup, makeTempBrain } from "./cli-harness";
+import { indexFixture } from "./index-fixture";
 
 const DAY = 86_400_000;
 const NOW = new Date("2026-07-01T12:00:00Z");
@@ -38,7 +39,7 @@ async function staleSection(config: string, files: Record<string, string>): Prom
     mkdirSync(join(root, rel, ".."), { recursive: true });
     writeFileSync(join(root, rel), text);
   }
-  expect((await runCli(root, ["index", "--json"])).code).toBe(0);
+  expect(await indexFixture(root)).toBe(Object.keys(files).length);
   const brain = await initContext({ root });
   setSystemTime(NOW);
   let stdout: string;
@@ -62,6 +63,7 @@ describe("with a configured 10-day type", () => {
   const files = {
     "logbook/eleven.md": doc("logbook", daysAgo(11)),
     "logbook/nine.md": doc("logbook", daysAgo(9)),
+    "logbook/ten.md": doc("logbook", daysAgo(10)),
     "logbook/thirty.md": doc("logbook", daysAgo(30)),
     "context/old.md": doc("context", daysAgo(45)),
     "context/shelved.md": doc("context", daysAgo(400), "archived"),
@@ -77,6 +79,7 @@ describe("with a configured 10-day type", () => {
 
   test("a doc inside its type's staleDays is not", () => {
     expect(paths(lines)).not.toContain("logbook/nine.md");
+    expect(paths(lines)).not.toContain("logbook/ten.md");
   });
 
   test("a context doc past the core 30 days still is", () => {
