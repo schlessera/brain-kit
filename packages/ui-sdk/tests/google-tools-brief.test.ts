@@ -96,7 +96,11 @@ test("the brief states the note rule up front, in the words its refusals use", (
     );
     expect(text, `GOOGLE_BRIEF_SHELL_REACH ${label}`).toContain(GOOGLE_NOTE_SHELL_GUIDANCE);
     expect(text, `GOOGLE_BRIEF_SHELL_REACH_WORDS ${label}`).toContain(
-      "A shell command that may write into the brain cannot carry a Gmail id or mail text; a read-only command can (only grep, rg, cat, head, tail, ls, wc or find, without redirection, variables or substitution).",
+      "A shell command that may write into the brain cannot carry a Gmail id or mail text; a read-only command can (only grep, rg, cat, head, tail, ls, wc or find, without redirection, variables or substitution, and tail without -f, -F or --follow).",
+    );
+    // #6077: a tail that follows its file never ends, so the rule checks it (#6055); the brief says so up front.
+    expect(GOOGLE_NOTE_SHELL_GUIDANCE, `GOOGLE_BRIEF_SHELL_TAIL_FOLLOW ${label}`).toContain(
+      "tail without -f, -F or --follow",
     );
   }
   // A session without the Gmail roster pays nothing for it.

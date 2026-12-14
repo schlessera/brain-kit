@@ -85,6 +85,8 @@ afterEach(() => {
  * four modes: the modify and trash descriptions route a longer thread through its message
  * ids, and both they and the bullet split an items_per_call refusal. Everything else stays
  * byte-identical.
+ * #6077 re-records only the Gmail bullet's shell reach in the same four modes: a tail that
+ * follows its file is not read-only. Everything else stays byte-identical.
  * Regenerate it only for a reviewed, intended change to
  * the roster, allowlist or system prompt, and say so in the PR.
  */
