@@ -69,9 +69,10 @@ export interface BodyDetail {
 }
 
 /**
- * What one answer shows: the rest only when the full body begins with exactly
- * the text the tool result carried (`restOfBody`). A full body that no longer
- * begins with it reads as changed in Gmail (`beginsWithRead`); one that is no
+ * What one answer shows: the rest only when the full body holds exactly the
+ * text the tool result carried where it carried it, at the body's start or at
+ * a slice's `body_offset` (`restOfBody`, #6057). A full body that no longer
+ * holds it there reads as changed in Gmail (`beginsWithRead`); one that is no
  * more than what Brain read reads as unavailable. Nothing is spliced. A
  * failure says who answered (`detailFailure`).
  */
@@ -82,9 +83,10 @@ function settled(message: GmailContentMessagePayload, answer: GmailBodyResult): 
     return { state: detailErrorState(code, reason), ...(failure ? { failure } : {}) };
   }
   const shown = message.untrusted.body_text;
-  const rest = restOfBody(shown, answer.body);
+  const offset = message.untrusted.body_offset ?? 0;
+  const rest = restOfBody(shown, answer.body, offset);
   if (rest) return { state: "loaded", rest: rest.rest, restTruncated: rest.truncated };
-  return { state: beginsWithRead(shown, answer.body) ? "unavailable" : "changed" };
+  return { state: beginsWithRead(shown, answer.body, offset) ? "unavailable" : "changed" };
 }
 
 /**
@@ -159,9 +161,9 @@ type BodyLoader = ReturnType<typeof createBodyLoader>;
  * The on-demand rest of each cut message in one card, keyed by message id.
  * Nothing is fetched until the reader presses Load; a retry repeats the
  * request. With no chat to scope the request to, a cut body offers no rest
- * at all. Neither does a slice that starts past the body's start (#6040):
- * the rest is checked against the body's start (`restOfBody`), which such a
- * slice does not hold. Unmounting the card cancels what is in flight.
+ * at all. A slice that starts past the body's start (#6040) offers what
+ * follows it, checked against the full body where the slice sits
+ * (`restOfBody`, #6057). Unmounting the card cancels what is in flight.
  *
  * The details belong to the root whose loader loaded them. A new root closes
  * the old loader, which drops its answers, so the card starts again from
@@ -192,7 +194,7 @@ function useBodyDetails(): (message: GmailContentMessagePayload) => GmailBodyDet
 
   return (message) => {
     const u = message.untrusted;
-    if (!u.body_truncated || (u.body_offset ?? 0) > 0 || !sessionId) return undefined;
+    if (!u.body_truncated || !sessionId) return undefined;
     const detail = details[message.message_id] ?? { state: "idle" };
     const load = () =>
       void loader.current?.load(message, (signal) =>

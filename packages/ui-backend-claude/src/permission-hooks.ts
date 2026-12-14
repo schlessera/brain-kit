@@ -18,7 +18,7 @@ import {
   type ObservedWorkerFile,
 } from "@schlessera/brain-host-runtime/internal";
 import type { HookCallback, Options, PermissionResult } from "@anthropic-ai/claude-agent-sdk";
-import { classifyOutwardCall, outwardAdmissionRefusal } from "@schlessera/brain-ui-sdk/internal";
+import { outwardAdmissionRefusal } from "@schlessera/brain-ui-sdk/internal";
 import {
   type CompiledWorkerCommandPolicy,
   compileWorkerCommandPolicy,
@@ -409,7 +409,10 @@ export function createPermissionContext(
   );
   const confirmPatterns = [...options.confirmPatterns, ...commandPolicy.confirm];
   const hasOutwardActions = (toolName: string, input: unknown): boolean =>
-    req.autonomous ? false : classifyOutwardCall(toolName, "Bash", input).actions.length > 0;
+    // With no allow rules this only classifies, without resolving a remote.
+    !req.autonomous &&
+    prepareOutwardPlan({ toolName, shellToolName: "Bash", input }).classification.actions.length >
+      0;
   // Per-turn memoization of untainted git_push remote resolutions keyed by exact
   // command, validated synchronously against live taint/safety and the exact bytes
   // of `.git/config` on every lookup. Approvals and taint decisions are NEVER cached.
@@ -1812,6 +1815,10 @@ export function createPermissionWiring(
             signal,
           });
           if (stale) throw new Error(stale);
+        } else {
+          // A standing plan rereads the live root above. Other calls must also
+          // fail closed if the root became unavailable while the hook ran.
+          options.configurationRoot?.();
         }
       }
       const refusal =

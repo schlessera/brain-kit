@@ -58,7 +58,9 @@ import {
  *   start at the body's start (`bodyOffset`) names the characters Brain
  *   read — "Brain read characters 22,001 to 46,000 of 49,152." — whether
  *   the body goes on after it or not, and its rest counts from where it
- *   ends.
+ *   ends (#6057): "Show the rest" offers what follows the slice, and a
+ *   message in Gmail that no longer has what Brain read in the same place
+ *   reads as `changed` in those words.
  * - **Focus**: a control that removes itself — "Show whole message", the
  *   rest's "Show the rest", "Try again" — would drop focus to the page. It
  *   moves to the message body instead (a labelled group, `tabIndex -1`), so
@@ -463,6 +465,7 @@ export function MessageBody({ message }: { message: GmailContentMessage }) {
           failure={detail.failure}
           lead="The rest"
           account="Google"
+          slice={offset > 0}
           grantNote={GMAIL_GRANT_NOTE}
           resetAt={detail.resetAt}
           resetIn={detail.resetIn}
