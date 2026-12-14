@@ -270,8 +270,12 @@ describe("DeepgramClient drainAndStop (#5143)", () => {
 
     await client.start();
     const ws = sockets[0]!;
+    ws.onopen?.();
+    expect(vi.getTimerCount(), "the handshake is complete").toBe(0);
     const drain = client.drainAndStop(500);
     vi.advanceTimersByTime(14);
+    // Let an early recorder timeout send its controls before the tail arrives.
+    await new Promise<void>((resolve) => setImmediate(resolve));
     expect(ws.sent).toEqual([]);
     vi.advanceTimersByTime(1);
     await closeStream;
@@ -301,12 +305,14 @@ describe("DeepgramClient drainAndStop (#5143)", () => {
 
     await client.start();
     const ws = sockets[0]!;
+    ws.onopen?.();
+    expect(vi.getTimerCount(), "the handshake is complete").toBe(0);
     const drain = client.drainAndStop(2000);
 
     await closeStream;
     expect(ws.sent).toContain(JSON.stringify({ type: "CloseStream" }));
     expect(ws.onclose, "the drain is still listening").toBeFunction();
-    expect(vi.getTimerCount(), "the fallback deadline is armed").toBeGreaterThan(0);
+    expect(vi.getTimerCount(), "the fallback deadline is armed").toBe(1);
     ws.triggerClose();
 
     // Observe completion without ever advancing the 2 s fallback deadline.

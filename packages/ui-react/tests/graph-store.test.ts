@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test, vi } from "bun:test";
 import { clearGraphSceneCache, useGraphStore } from "../src/stores/graph-store.js";
 
 /** Route-matching fetch mock; records calls for cache assertions. */
@@ -297,9 +297,18 @@ describe("graph-store", () => {
     expect(calls).toHaveLength(1);
     expect(useGraphStore.getState().subgraph?.nodes).toHaveLength(2);
     const before = calls.length;
-    useGraphStore.getState().setClustersSizeBy("pagerank");
-    useGraphStore.getState().setDiscoveryColorBy("folder");
-    useGraphStore.getState().setMaintenanceFilters({ orphans: false });
+    vi.useFakeTimers();
+    try {
+      useGraphStore.getState().setClustersSizeBy("pagerank");
+      useGraphStore.getState().setDiscoveryColorBy("folder");
+      useGraphStore.getState().setMaintenanceFilters({ orphans: false });
+      // Include deferred loads from the setters and from their queued callbacks.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      vi.runAllTimers();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    } finally {
+      vi.useRealTimers();
+    }
     expect(scenes, "display changes do not start a scene load").toHaveLength(0);
     expect(calls.length).toBe(before);
   });
