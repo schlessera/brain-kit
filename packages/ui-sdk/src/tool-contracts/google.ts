@@ -1160,11 +1160,12 @@ export const GOOGLE_NOTE_READ_ONLY_COMMANDS = Object.freeze([
 /**
  * The note rule's reach over the shell (#6028, ruling O1), in a shell refusal and in the brief (#6034).
  * It names no file outside the brain: a native write lands outside only in a directory the host names
- * as shared with the worker, and a launched worker's host names none (review F2).
+ * as shared with the worker, and a launched worker's host names none (review F2). A `tail` that
+ * follows its file never ends, so the rule checks it (#6055); the clause says so (#6077).
  */
 export const GOOGLE_NOTE_SHELL_GUIDANCE =
   "A shell command that may write into the brain cannot carry a Gmail id or mail text; " +
-  `a read-only command can (only ${GOOGLE_NOTE_READ_ONLY_COMMANDS.slice(0, -1).join(", ")} or ${GOOGLE_NOTE_READ_ONLY_COMMANDS.at(-1)}, without redirection, variables or substitution).`;
+  `a read-only command can (only ${GOOGLE_NOTE_READ_ONLY_COMMANDS.slice(0, -1).join(", ")} or ${GOOGLE_NOTE_READ_ONLY_COMMANDS.at(-1)}, without redirection, variables or substitution, and tail without -f, -F or --follow).`;
 
 /**
  * Bounds of the note card's own fields. The preview holds up to 32,768

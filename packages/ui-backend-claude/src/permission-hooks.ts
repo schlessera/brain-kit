@@ -1745,7 +1745,12 @@ export function createPermissionWiring(
   // PostToolUse, PostToolUseFailure or PermissionDenied: observed on the
   // runtime `MEASURED_RUNTIME` names), so an admission's entry goes when the
   // last of those hooks returns. A later admission under a reused id is
-  // another entry, so it never answers with an earlier call's reason.
+  // another entry, so it never answers with an earlier call's reason. A hook
+  // the runtime abandons counts as returned when it is abandoned (#6077): the
+  // SDK aborts each in-flight hook's own signal when the runtime cancels it
+  // and when the turn's query ends, so an admission whose other hooks never
+  // return holds nothing once the turn is over, and a late return of such a
+  // hook keeps nothing.
   const firstDenials = options.firstDenials ?? new Map<string, FirstDenial>();
   // Claude runs matching hooks in parallel. Every hook, including a read
   // observation or rewrite that finishes last, must fence its own final wait.
@@ -1763,6 +1768,19 @@ export function createPermissionWiring(
             nextAdmission(call.tool_use_id, call.tool_name, seen),
           ])
         : undefined;
+      // This run's part in its admission's entry ends once: when it returns, or when the runtime abandons it.
+      let counted = false;
+      const settle = () => {
+        if (!call || !admission || counted) return;
+        counted = true;
+        const held = firstDenials.get(admission) ?? { returned: 0 };
+        held.returned++;
+        if (held.returned >= preToolUseHooks(call.tool_name)) firstDenials.delete(admission);
+        else firstDenials.set(admission, held);
+      };
+      const abandoned = call ? args[2].signal : undefined;
+      if (abandoned?.aborted) settle();
+      else abandoned?.addEventListener("abort", settle, { once: true });
       try {
         if (call) admit(call.tool_use_id, call.tool_name, seen);
         let output = await fenced(hook, args);
@@ -1774,7 +1792,8 @@ export function createPermissionWiring(
           output.hookSpecificOutput.permissionDecision === "deny"
         ) {
           const held = firstDenials.get(admission) ?? { returned: 0 };
-          firstDenials.set(admission, held);
+          // An abandoned run's late deny starts no entry: nothing would ever release it.
+          if (!counted) firstDenials.set(admission, held);
           if (held.reason === undefined)
             held.reason = output.hookSpecificOutput.permissionDecisionReason ?? "Blocked by hook";
           else if (output.hookSpecificOutput.permissionDecisionReason === STALE_SAFETY_ADMISSION)
@@ -1790,12 +1809,8 @@ export function createPermissionWiring(
         return output;
       } finally {
         done?.();
-        if (call && admission) {
-          const held = firstDenials.get(admission) ?? { returned: 0 };
-          held.returned++;
-          if (held.returned >= preToolUseHooks(call.tool_name)) firstDenials.delete(admission);
-          else firstDenials.set(admission, held);
-        }
+        abandoned?.removeEventListener("abort", settle);
+        settle();
       }
     };
   };
