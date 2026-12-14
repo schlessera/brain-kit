@@ -349,6 +349,8 @@ describe("issue #6082: outward git remote resolution dedup with live taint & con
         childEnv: {},
         log: () => {},
         observeFile: () => undefined,
+        // A live worker that mounts nothing of the host's in its `/tmp` (#6064).
+        workerTmpMounts: () => [],
       });
       const mutating = wiring.hooks!.PreToolUse!.find(
         (group) => group.matcher === MUTATING_TOOL_MATCHER,

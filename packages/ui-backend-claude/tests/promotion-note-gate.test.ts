@@ -67,6 +67,48 @@ describe("the note rule's gate on promotion", () => {
     ]);
   });
 
+  test("it is shown at most 1 MiB of a file, and clears a larger one unread only where the rule judges nothing (#6064)", async () => {
+    const asked: { toolName: string; input: { file_path: string; content: string } }[] = [];
+    const logged: string[] = [];
+    const answers: (string | null | Error)[] = [null, REFUSAL, new TypeError("unreadable")];
+    const gate = promotionNoteGate(
+      async (write) => {
+        asked.push(write as never);
+        const answer = answers.shift() ?? null;
+        if (answer instanceof Error) throw answer;
+        return answer;
+      },
+      (_level, message) => logged.push(message),
+    )!;
+    expect(gate.maxBytes, "PROMOTION_NOTE_GATE_CAP").toBe(1024 * 1024);
+    const large = { source: FILE.source, destination: FILE.destination };
+    expect(await gate.checkUnread!(large), "PROMOTION_NOTE_GATE_UNREAD_NOTHING_IN_SCOPE").toBe(
+      true,
+    );
+    expect(await gate.checkUnread!(large), "PROMOTION_NOTE_GATE_UNREAD_IN_SCOPE").toBe(false);
+    expect(await gate.checkUnread!(large), "PROMOTION_NOTE_GATE_UNREAD_ERROR").toBe(false);
+    // The rule is asked a write it refuses wherever it judges one at all: two raw header lines, never a file's bytes.
+    expect(
+      asked.map(({ toolName, input }) => [toolName, input.file_path]),
+      "PROMOTION_NOTE_GATE_UNREAD_ASKS_AS_WRITE",
+    ).toEqual([
+      ["Write", FILE.destination],
+      ["Write", FILE.destination],
+      ["Write", FILE.destination],
+    ]);
+    expect(
+      asked.every(({ input }) => input.content === asked[0]!.input.content),
+      "PROMOTION_NOTE_GATE_UNREAD_SAME_PROBE",
+    ).toBe(true);
+    expect(
+      asked[0]!.input.content.split("\n").filter((line) => /^[A-Za-z-]+: /.test(line)).length,
+      "PROMOTION_NOTE_GATE_UNREAD_PROBE_TWO_HEADER_LINES",
+    ).toBe(2);
+    expect(logged, "PROMOTION_NOTE_GATE_UNREAD_ERROR_LOGGED").toEqual([
+      "The Gmail note rule could not check a file the answer links in turn temp (TypeError); it was not copied into the brain.",
+    ]);
+  });
+
   test("a host with no note rule has no gate", () => {
     expect(
       promotionNoteGate(undefined, () => {}),

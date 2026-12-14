@@ -79,6 +79,8 @@ afterEach(() => {
  * the note rule up front, in its refusals' words. Everything else stays byte-identical.
  * #6028's review re-records only that bullet's shell reach in the same four modes: it
  * names no file outside the brain. Everything else stays byte-identical.
+ * #6064 adds `MultiEdit` to the native file observation's PostToolUse and
+ * PostToolUseFailure matcher in the four interactive modes; nothing the provider is sent changes.
  * Regenerate it only for a reviewed, intended change to
  * the roster, allowlist or system prompt, and say so in the PR.
  */

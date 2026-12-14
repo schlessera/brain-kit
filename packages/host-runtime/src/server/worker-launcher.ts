@@ -1613,6 +1613,121 @@ function temporaryRuntimeMounts(
   }
   return [...bindings].flatMap(([path, real]) => ["--ro-bind", real, path]);
 }
+/**
+ * Each option bubblewrap 0.9 to 0.11 takes, with how many values follow it and,
+ * for one that mounts something of the host's (a bind, a file it is handed, a
+ * link, a fresh procfs, device tree or message queue, an overlay over host
+ * directories), which of them names the place. A tmpfs and a directory are the
+ * worker's own and name none.
+ */
+const BWRAP_OPTIONS: ReadonlyMap<string, { values: number; place?: number }> = new Map<
+  string,
+  { values: number; place?: number }
+>([
+  ...[
+    "--help",
+    "--version",
+    "--unshare-all",
+    "--share-net",
+    "--unshare-user",
+    "--unshare-user-try",
+    "--unshare-ipc",
+    "--unshare-pid",
+    "--unshare-net",
+    "--unshare-uts",
+    "--unshare-cgroup",
+    "--unshare-cgroup-try",
+    "--disable-userns",
+    "--assert-userns-disabled",
+    "--clearenv",
+    "--new-session",
+    "--die-with-parent",
+    "--as-pid-1",
+    "--level-prefix",
+  ].map((name) => [name, { values: 0 }] as const),
+  ...[
+    "--args",
+    "--argv0",
+    "--userns",
+    "--userns2",
+    "--pidns",
+    "--uid",
+    "--gid",
+    "--hostname",
+    "--chdir",
+    "--unsetenv",
+    "--lock-file",
+    "--sync-fd",
+    "--remount-ro",
+    "--exec-label",
+    "--file-label",
+    "--seccomp",
+    "--add-seccomp-fd",
+    "--block-fd",
+    "--userns-block-fd",
+    "--info-fd",
+    "--json-status-fd",
+    "--cap-add",
+    "--cap-drop",
+    "--perms",
+    "--size",
+    "--overlay-src",
+    "--tmpfs",
+    "--dir",
+  ].map((name) => [name, { values: 1 }] as const),
+  ...["--proc", "--dev", "--mqueue", "--tmp-overlay", "--ro-overlay"].map(
+    (name) => [name, { values: 1, place: 1 }] as const,
+  ),
+  ...["--setenv", "--chmod"].map((name) => [name, { values: 2 }] as const),
+  ...[
+    "--bind",
+    "--bind-try",
+    "--dev-bind",
+    "--dev-bind-try",
+    "--ro-bind",
+    "--ro-bind-try",
+    "--bind-fd",
+    "--ro-bind-fd",
+    "--file",
+    "--bind-data",
+    "--ro-bind-data",
+    "--symlink",
+  ].map((name) => [name, { values: 2, place: 2 }] as const),
+  ["--overlay", { values: 3, place: 3 }],
+]);
+
+/**
+ * Every place below `/tmp` a launch's bubblewrap command mounts something of
+ * the host's at (#6064): read from the command itself, so it holds each
+ * runtime path the launcher derived from the worker's command, at each name
+ * it binds it by, and every later mount too. A place in turn temp the launch
+ * made its own (a tmpfs, a directory) is not one. Undefined when the command
+ * cannot be read to its end: no bubblewrap in it, or an option this does not
+ * know, so no name in `/tmp` is then the worker's own
+ * (`nativeWriteOutsideBrain`, `packages/ui-backend-claude/src/note-rule-reach.ts`).
+ */
+export function workerTmpMounts(
+  argv: readonly string[],
+  bwrap: string | null = Bun.which("bwrap"),
+): string[] | undefined {
+  const start = bwrap ? argv.indexOf(bwrap) : -1;
+  if (start < 0) return undefined;
+  const places = new Set<string>();
+  for (let at = start + 1; at < argv.length;) {
+    const option = argv[at]!;
+    // The command starts after `--`, or at the first word that is no option.
+    if (option === "--" || !option.startsWith("--")) return [...places];
+    const known = BWRAP_OPTIONS.get(option);
+    if (!known || at + known.values >= argv.length) return undefined;
+    if (known.place) {
+      const place = normalize(argv[at + known.place]!);
+      if (place !== TURN_TEMP_ROOT && within(TURN_TEMP_ROOT, place)) places.add(place);
+    }
+    at += known.values + 1;
+  }
+  return undefined;
+}
+
 /** A narrow runtime bind cannot restore an operational secret beneath it. */
 function runtimeMaskOverlays(paths: readonly string[], masks: readonly string[]): string[] {
   const overlays = new Map<string, boolean>();
@@ -2017,6 +2132,8 @@ export function workerBootstrap(
   payload: WorkerLaunchPayload;
   /** The homes the view leaves unmasked behind a directory the separate worker identity could not search (#5612 item 59). */
   barriers: HomeBarrierReliance[];
+  /** Where below `/tmp` the launch mounts something of the host's (`workerTmpMounts`, #6064). */
+  tmpMounts: string[] | undefined;
 } {
   // Resolve using this package's source/build output, never the brain's module resolver.
   const entry = Bun.resolveSync("./worker-entry", import.meta.dir);
@@ -2026,6 +2143,7 @@ export function workerBootstrap(
     direct && status !== undefined && !gated(input) ? ([] as string[]) : undefined;
   const barriers: HomeBarrierReliance[] = [];
   let argv = workerCommand(input, environment, seal, barriers);
+  const tmpMounts = workerTmpMounts(argv);
   if (status !== undefined) {
     if (
       ![status.source, status.gateSource].every((source) =>
@@ -2083,6 +2201,7 @@ export function workerBootstrap(
     env: { BRAIN_WORKER_LAUNCH: JSON.stringify(payload) },
     payload,
     barriers,
+    tmpMounts,
   };
 }
 
@@ -2464,6 +2583,12 @@ export interface WorkerStateHandle {
 export type LaunchedWorker = ReturnType<ReturnType<typeof createWorkerPipes>["streams"]> & {
   /** Host-held configuration view used by this worker; valid until it exits. */
   readonly configurationRoot?: string;
+  /**
+   * Every place below `/tmp` this launch mounts something of the host's at
+   * (`workerTmpMounts`, #6064), runtime paths it derived from the command
+   * included; absent when its command could not be read to its end.
+   */
+  readonly tmpMounts?: readonly string[];
   /** Host-held actual file views, valid only while this worker runs. */
   observeFile?: (path: string) => ObservedWorkerFile | undefined;
   pid: number;
@@ -3171,6 +3296,7 @@ export function* launchAgentWorkerSteps(input: WorkerLaunch): WorkerSteps<Launch
     const launched = {
       ...streams,
       configurationRoot,
+      ...(boot.tmpMounts ? { tmpMounts: Object.freeze(boot.tmpMounts) } : {}),
       observeFile,
       pid: spawned.pid,
       exited,
