@@ -12,7 +12,8 @@ import { join } from "path";
 import { generateBriefing } from "../src/cli/commands/briefing";
 import { estimateTokens } from "../src/lib/context-assembler";
 import { initContext } from "../src/lib/context";
-import { cleanup, makeTempBrain, runCli } from "./cli-harness";
+import { cleanup, makeTempBrain } from "./cli-harness";
+import { indexFixture } from "./index-fixture";
 
 const NOW = new Date("2026-07-01T12:00:00Z");
 const FOCUS = "context/current-focus.md";
@@ -51,7 +52,7 @@ async function briefing(focus: string, opts: BriefingOptions = {}): Promise<stri
   // File times no later than any frontmatter `updated`, so no document reads
   // as silently modified and the whole output is deterministic.
   for (const rel of [at, ...Object.keys(extra)]) utimesSync(join(root, rel), MTIME, MTIME);
-  expect((await runCli(root, ["index", "--json"])).code).toBe(0);
+  expect(await indexFixture(root)).toBe(1 + Object.keys(extra).length);
   afterIndex?.(root);
   const brain = await initContext({ root });
   setSystemTime(NOW);
@@ -166,6 +167,7 @@ test("a focus document deleted after indexing gets no warning and no section", a
   const out = await briefing(focusDoc("next_review: 2026-06-19\n", current), {
     afterIndex: (root) => rmSync(join(root, FOCUS)),
   });
+  expect(out).toContain("## Upkeep");
   expect(out).not.toContain("Warning");
   expect(out).not.toContain("## Current Focus");
 });

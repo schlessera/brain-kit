@@ -56,6 +56,9 @@ for (const theme of ["dark", "light"]) {
             ),
           );
 
+          // Rendering starts the lazy tree import. Let the module load before
+          // measuring whether React has committed the seeded rows.
+          await import("../../../ui-react/src/components/files/file-tree.js");
           // A populated, actually open FilePanel is the positive control.
           expect(entries.length).toBeGreaterThan(0);
           await expect
