@@ -7,10 +7,10 @@ import { advanceOutputGeneration, ensureWorkspaceLease } from "./workspace-lease
 // it clears the root tsconfig's customConditions ["bun"] and reads its
 // siblings' emitted .d.ts through project references that mirror its
 // manifest (tests/build-references.test.ts). Each package builds with
-// `tsc -b`, which builds a referenced project first when it is out of date,
+// `tsrs -b`, which builds a referenced project first when it is out of date,
 // so a project the publish order puts later is still compiled once, before
 // its dependent. The root tsconfig.build.json is the solution config that
-// references every package, for `tsc -b` over the whole graph. What consumers
+// references every package, for `tsrs -b` over the whole graph. What consumers
 // get from dist is checked separately, after this script, by
 // scripts/checks/check-dist-types.ts. The packages come from their manifests, in the
 // same dependency-first order the release publishes them

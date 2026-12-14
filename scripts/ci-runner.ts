@@ -169,7 +169,7 @@ export async function runCommands(
             ...command.env,
           };
           if (command.compilerRuntime) {
-            // Same Bun-run binary lookup and env as tsc's Node shebang. A failed
+            // Observe Node and the TS6 API before the native strict check. A failed
             // observation never replaces the compiler command or its error.
             try {
               const probe = Bun.spawnSync(

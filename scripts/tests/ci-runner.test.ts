@@ -617,7 +617,7 @@ test("stop fallout spans from a command's stop receipt to its interrupted receip
   ]);
 });
 
-test("typecheck runtime diagnostic uses the compiler Node PATH and heap environment", async () => {
+test("typecheck distinguishes the Node environment and TypeScript API from the native compiler", async () => {
   for (const code of [0, 3]) {
     const dir = fixture();
     const lookup = Bun.spawnSync(["node", "-p", "process.execPath"], {
@@ -669,8 +669,9 @@ test("typecheck runtime diagnostic uses the compiler Node PATH and heap environm
     expect(runtime.runtime, "ACTUAL_NODE_NOT_BUN_COMPATIBILITY").toBe("node");
     expect(runtime.executable).toBe(actual.executable);
     expect(runtime.version).toBe(actual.version);
-    expect(runtime.heapLimitBytes, "COMPILER_ENV_EFFECTIVE_HEAP").toBe(actual.heapLimitBytes);
-    expect(runtime.typescript).toBe("0.0.0");
+    expect(runtime.nodeHeapLimitBytes, "NODE_PROBE_EFFECTIVE_HEAP").toBe(actual.heapLimitBytes);
+    expect(runtime.scope).toContain("excluding native compiler memory");
+    expect(runtime.typescriptApi).toBe("0.0.0");
     expect(runtime.capacity.scope).toBe("OS-visible memory; cgroup limit may be lower");
     expect(runtime.capacity.totalBytes).toBeGreaterThan(0);
     expect(actual.options).toBe("--max-old-space-size=6144");

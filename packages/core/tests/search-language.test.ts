@@ -5,7 +5,7 @@
  */
 import { afterAll, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { chmodSync, readFileSync, writeFileSync } from "fs";
+import { chmodSync, cpSync, readFileSync, writeFileSync } from "fs";
 import { join } from "path";
 
 import { cleanup, makeTempBrain, runCli } from "./cli-harness";
@@ -32,6 +32,21 @@ function brain(language?: "english" | "none"): string {
   roots.push(root);
   writeFileSync(join(root, "notes/himmel.md"), GERMAN);
   if (language) setLanguage(root, language);
+  return root;
+}
+
+// The CLI has exited before any copy. Each switch can change its own
+// tokenizer, triggers and permissions without writing the seed or a sibling.
+let englishIndex: string | undefined;
+async function indexedBrain(): Promise<string> {
+  if (!englishIndex) {
+    const seed = brain();
+    const indexed = await runCli(seed, ["index", "--json"]);
+    expect(indexed.code, indexed.stderr).toBe(0);
+    englishIndex = join(seed, ".brain-index");
+  }
+  const root = brain();
+  cpSync(englishIndex, join(root, ".brain-index"), { recursive: true });
   return root;
 }
 
@@ -94,8 +109,7 @@ describe("search.language", () => {
   test('with "none" an English stopword that is a content word elsewhere finds its document; the default does not', async () => {
     const none = brain("none");
     expect((await runCli(none, ["index", "--json"])).code).toBe(0);
-    const english = brain();
-    expect((await runCli(english, ["index", "--json"])).code).toBe(0);
+    const english = await indexedBrain();
 
     // "star guide" keeps both queries non-empty; "was" is the difference.
     const withNone = await paths(none, "was star guide");
@@ -106,8 +120,7 @@ describe("search.language", () => {
   }, 120_000);
 
   test("switching rebuilds the full-text table on the next index, keeps chunks, and --force reproduces it", async () => {
-    const root = brain();
-    await runCli(root, ["index", "--json"]);
+    const root = await indexedBrain();
     expect(tokenizer(root)).toBe("porter unicode61");
     const chunkIds = () => {
       const db = new Database(join(root, ".brain-index", "brain.db"), { readonly: true });
@@ -121,6 +134,7 @@ describe("search.language", () => {
       return { ids, counts };
     };
     const before = chunkIds();
+    expect(before.ids.length).toBeGreaterThan(0);
 
     setLanguage(root, "none");
     const doctorBefore = JSON.parse((await runCli(root, ["doctor", "--json"])).stdout).checks.find(
@@ -152,8 +166,7 @@ describe("search.language", () => {
   }, 180_000);
 
   test("the chunk full-text table follows the switch too, and stays whole", async () => {
-    const root = brain();
-    await runCli(root, ["index", "--json"]);
+    const root = await indexedBrain();
     const chunkTable = () => {
       const db = new Database(join(root, ".brain-index", "brain.db"), { readonly: true });
       const { sql } = db
@@ -178,8 +191,7 @@ describe("search.language", () => {
   }, 180_000);
 
   test("a switch that fails part-way leaves the old table, its rows and its metadata whole", async () => {
-    const root = brain();
-    expect((await runCli(root, ["index", "--json"])).code).toBe(0);
+    const root = await indexedBrain();
     const english = await state(root);
     expect(english).toMatchObject({ tokenizer: "porter unicode61", meta: "porter unicode61" });
     expect(english.fts).toBe(english.docs);
@@ -191,11 +203,12 @@ describe("search.language", () => {
   }, 180_000);
 
   test("the run after a failed switch completes it, every document back in the table", async () => {
-    const root = brain();
-    await runCli(root, ["index", "--json"]);
+    const root = await indexedBrain();
     setLanguage(root, "none");
     failWrites(root, true);
-    await runCli(root, ["index", "--json"]);
+    const failed = await runCli(root, ["index", "--json"]);
+    expect(failed.code).not.toBe(0);
+    expect(failed.stderr + failed.stdout).toContain("injected failure");
     failWrites(root, false);
 
     expect((await runCli(root, ["index", "--json"])).code).toBe(0);
@@ -211,8 +224,7 @@ describe("search.language", () => {
   test("a document the switching run cannot read stays searchable", async () => {
     // Root reads anything; the case only exists for a normal user.
     if (process.getuid?.() === 0) return;
-    const root = brain();
-    await runCli(root, ["index", "--json"]);
+    const root = await indexedBrain();
     setLanguage(root, "none");
     const note = join(root, "notes/himmel.md");
     chmodSync(note, 0o000);
@@ -230,8 +242,7 @@ describe("search.language", () => {
   test("an unreadable document keeps its aliases and tag order through a switch, and after it is readable again", async () => {
     // Root reads anything; the case only exists for a normal user.
     if (process.getuid?.() === 0) return;
-    const root = brain();
-    await runCli(root, ["index", "--json"]);
+    const root = await indexedBrain();
     const scope = "studies/star-bearings.md"; // aliases ["my bearings", "the Calypso guide", "the bearingbook"]
     const plan = "projects/active/raft/plan.md"; // tags [project, shipbuilding, raft, plan]
     const found = async () => ({

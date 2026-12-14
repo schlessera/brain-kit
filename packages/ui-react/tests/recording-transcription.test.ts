@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { until } from "../../../tests/helpers/until.js";
 import { createStore } from "zustand/vanilla";
 import {
   createRecordingStore,
@@ -13,7 +14,7 @@ const stores: RecordingStore[] = [];
 const oldNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
 afterEach(async () => {
   for (const s of stores.splice(0)) s.dispose();
-  await Bun.sleep(5);
+  await new Promise<void>((resolve) => setImmediate(resolve));
   if (oldNavigator) Object.defineProperty(globalThis, "navigator", oldNavigator);
   else Reflect.deleteProperty(globalThis, "navigator");
 });
@@ -96,12 +97,21 @@ function fixture() {
     writerGeneration: () => generation,
     subscribeSignOut: () => () => {},
   } as unknown as LocalPartitions;
+  // Startup and reconnect launch recovery without returning its promise.
+  // An overlapping call merely requests a later pass, so wait on the owner too.
+  const recovery: Promise<void>[] = [];
   const make = () => {
     const s = createRecordingStore({
       root,
       partitions,
       heldAccountKey: () => connection.getState().accountKey,
     });
+    const sync = s.syncTranscriptions.bind(s);
+    s.syncTranscriptions = () => {
+      const run = sync();
+      recovery.push(run);
+      return run;
+    };
     stores.push(s);
     return s;
   };
@@ -112,6 +122,12 @@ function fixture() {
     connection,
     root,
     make,
+    async settled() {
+      // The store starts recovery in a microtask after construction.
+      await new Promise<void>((resolve) => queueMicrotask(resolve));
+      expect(recovery.length, "recording recovery started").toBeGreaterThan(0);
+      while (recovery.length) await Promise.all(recovery.splice(0));
+    },
     id,
     blob,
     beforeTranscribingPut(fn: () => void) {
@@ -184,7 +200,7 @@ test("delayed status recovery cannot overwrite another tab's durable edit", asyn
   const a = f.make(),
     b = f.make();
   const pending = a.syncTranscriptions();
-  while (!queries) await Bun.sleep(5);
+  await until(() => Boolean(queries), "the held recording request to start");
   try {
     await b.syncTranscriptions();
     await b.saveTranscript("account:odysseus", f.id, "Penelope edited");
@@ -212,7 +228,7 @@ test("offline discard replays only its explicit DELETE after reconnect without a
   expect(methods).toEqual([]);
   expect(f.data.has(`recording:tombstone:${f.id}`)).toBe(true);
   f.connection.setState({ wsStatus: "connected" });
-  await Bun.sleep(30);
+  await f.settled();
   expect(methods, "reconnect flushes queued deletion without audio").toEqual(["DELETE"]);
   expect(f.data.has(`recording:tombstone:${f.id}`)).toBe(false);
 });
@@ -221,7 +237,7 @@ test("transcribing receipt holds service worker update reloads", async () => {
     done = await f.seed();
   f.root.request = async () => Response.json({ ...done, status: "transcribing", text: undefined });
   f.make();
-  await Bun.sleep(10);
+  await f.settled();
   expect(updateHeld(f.root), "a saved upload in progress holds update reload").toBe(true);
 });
 for (const initialProgress of [undefined, 0])
@@ -266,9 +282,9 @@ test("a lost PUT reply cannot invalidate a transcript edited after status recove
   };
   const a = f.make(),
     b = f.make();
-  await Bun.sleep(5);
+  await f.settled();
   const pending = a.transcribe("account:odysseus", f.id, () => {}).catch(() => {});
-  while (!uploaded) await Bun.sleep(1);
+  await until(() => Boolean(uploaded), "the held recording request to start");
   try {
     await b.syncTranscriptions();
     await b.saveTranscript("account:odysseus", f.id, "Penelope edited");
@@ -304,7 +320,7 @@ test("a delayed missing receipt cannot regress a newer transcript edit", async (
   const a = f.make(),
     b = f.make();
   const pending = a.syncTranscriptions();
-  while (!queries) await Bun.sleep(1);
+  await until(() => Boolean(queries), "the held recording request to start");
   try {
     await b.syncTranscriptions();
     await b.saveTranscript("account:odysseus", f.id, "Penelope edited");
@@ -342,7 +358,7 @@ test("a transcript edited during upload preflight cannot be replaced by provider
   const a = f.make(),
     b = f.make();
   const pending = a.transcribe("account:odysseus", f.id, () => {}).catch(() => {});
-  while (!preflight) await Bun.sleep(1);
+  await until(() => Boolean(preflight), "the held recording request to start");
   try {
     await b.saveTranscript("account:odysseus", f.id, "Penelope edited");
   } finally {
@@ -366,7 +382,7 @@ test("the update hold is active before upload even while inventory reads are del
     return new Response("{}", { status: 404 });
   };
   const s = f.make();
-  await Bun.sleep(5);
+  await f.settled();
   const release = f.blockInventory();
   try {
     await s.transcribe("account:odysseus", f.id, () => {});
@@ -394,12 +410,11 @@ test("a stale inventory read cannot release the update hold during provider work
     return new Response("{}", { status: 404 });
   };
   const s = f.make();
-  await Bun.sleep(5);
+  await f.settled();
   const release = f.holdOldInventory();
   const old = s.list("account:odysseus");
   const pending = s.transcribe("account:odysseus", f.id, () => {});
-  while (!started) await Bun.sleep(1);
-  await Bun.sleep(10);
+  await until(() => Boolean(started), "the held recording request to start");
   try {
     expect(updateHeld(f.root)).toBe(true);
     release();
@@ -436,9 +451,9 @@ test("status recovery during a partial upload cannot claim a subsequently proces
     return receipt ? Response.json(receipt) : new Response("{}", { status: 404 });
   };
   const s = f.make();
-  await Bun.sleep(5);
+  await f.settled();
   const pending = s.transcribe("account:odysseus", f.id, () => {}).catch(() => {});
-  while (!started) await Bun.sleep(1);
+  await until(() => Boolean(started), "the held recording request to start");
   try {
     await s.syncTranscriptions();
   } finally {
@@ -473,16 +488,17 @@ test("a deletion queued during status recovery is drained without another connec
     const method = init?.method ?? "GET";
     methods.push(method);
     if (method === "GET") {
+      if (!_url.includes(other)) return Response.json(done);
       started = true;
       await gate;
-      return Response.json({ ...done, recordingId: _url.includes(other) ? other : f.id });
+      // The host completed the recording while the local copy was discarded.
+      return Response.json({ ...done, recordingId: other });
     }
     return Response.json({ status: "consumed" });
   };
   const s = f.make();
-  await Bun.sleep(5);
-  const pending = s.syncTranscriptions();
-  while (!started) await Bun.sleep(1);
+  // Hold startup recovery itself so no extra sync can queue a second pass.
+  await until(() => Boolean(started), "the held recording request to start");
   try {
     f.connection.setState({ wsStatus: "disconnected" });
     await s.discard("account:odysseus", other);
@@ -491,8 +507,8 @@ test("a deletion queued during status recovery is drained without another connec
   } finally {
     release();
   }
-  await pending;
-  await Bun.sleep(20);
+  // Applying that late receipt fails. The queued deletion must still run in cleanup.
+  await expect(f.settled()).rejects.toThrow("The transcription does not match this recording");
   expect(methods, "queued deletion drains after the active recovery completes").toContain("DELETE");
   expect(f.data.has(`recording:tombstone:${other}`)).toBe(false);
 });
@@ -630,7 +646,7 @@ test("auth loss during the pending-marker commit recovers a known never-dispatch
   expect(uploads).toBe(0);
   f.connection.setState({ accountKey: "odysseus" });
   await s.syncTranscriptions();
-  await Bun.sleep(20);
+  await f.settled();
   const row = (await s.get("account:odysseus", f.id))!;
   expect(
     row.state,
@@ -660,7 +676,7 @@ for (const change of ["intent", "generation", "edit"] as const)
       f.data.set(key, { ...row, state: "transcript-ready", transcript: "Penelope edited" });
     f.connection.setState({ accountKey: "odysseus" });
     await s.syncTranscriptions();
-    await Bun.sleep(20);
+    await f.settled();
     const after = (await s.get("account:odysseus", f.id))!;
     expect(after.state, "old zero-dispatch proof must not regress newer work").toBe(
       change === "edit" ? "transcript-ready" : "transcribing",
@@ -688,7 +704,7 @@ test("prepared cancellation survives recreating the store after authentication r
   f.connection.setState({ accountKey: "odysseus" });
   const restored = f.make();
   await restored.syncTranscriptions();
-  await Bun.sleep(20);
+  await f.settled();
   expect(
     (await restored.get("account:odysseus", f.id))!.state,
     "durable preparation proves no upload was invoked before store recreation",
@@ -717,7 +733,7 @@ test("auth loss after clearing the prepared marker retains zero-dispatch proof f
   expect(writes).toBe(2);
   f.connection.setState({ accountKey: "odysseus" });
   await s.syncTranscriptions();
-  await Bun.sleep(20);
+  await f.settled();
   expect(
     (await s.get("account:odysseus", f.id))!.state,
     "known cancellation after the final marker is recovered without uploading",
@@ -780,7 +796,7 @@ test("a named upload sends Speech-Provider and skips the effective-provider prob
     return new Response("{}", { status: 404 });
   };
   const s = f.make();
-  await Bun.sleep(5);
+  await f.settled();
   seen.length = 0;
   await s.transcribe("account:odysseus", f.id, () => {}, undefined, "alpha");
   expect(
@@ -811,7 +827,7 @@ test("a refusal names its code, so the tray can learn a service is gone", async 
         )
       : new Response("{}", { status: 404 });
   const s = f.make();
-  await Bun.sleep(5);
+  await f.settled();
   const error = await s
     .transcribe("account:odysseus", f.id, () => {}, undefined, "gamma")
     .catch((e: unknown) => e);
@@ -844,7 +860,7 @@ test("a retry refused for naming another service keeps the recording and says wh
     return new Response("{}", { status: 404 });
   };
   const s = f.make();
-  await Bun.sleep(5);
+  await f.settled();
   await expect(s.transcribe("account:odysseus", f.id, () => {}, "first", "beta")).rejects.toThrow(
     PROVIDER_MISMATCH,
   );

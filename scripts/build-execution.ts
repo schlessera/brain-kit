@@ -3,6 +3,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } fr
 import { basename, dirname, resolve } from "node:path";
 import { buildReceipt } from "./build-receipt";
 import {
+  TSRS_MODE,
   createFingerprintMemo,
   forgetFingerprint,
   inputFingerprint,
@@ -33,10 +34,8 @@ export async function executeBuild(
     generation,
     packages: packages.map((pkg) => pkg.dir),
   });
-  // Invoke local workspace binaries via `bun run` rather than requiring a
-  // separate `bunx` symlink on PATH (#84, #5157): `bun run` resolves
-  // `node_modules/.bin/*` offline without network installs and stays compatible
-  // with `scripts/test-network-guard.ts`'s child preload wrapping.
+  // Tailwind still resolves offline through bun run. Invoke the compiler by
+  // its workspace path so a missing install cannot fall back to PATH.
   const bun = Bun.which("bun") ?? process.execPath;
   class PackageBuildFailure extends Error {
     constructor(
@@ -48,7 +47,7 @@ export async function executeBuild(
     }
   }
 
-  // An unreadable config reads as plain: tsc then reports it as before.
+  // An unreadable config reads as plain: tsrs then reports it as before.
   function buildConfig(dir: string): {
     compilerOptions?: { composite?: boolean };
     references?: { path: string }[];
@@ -94,14 +93,14 @@ export async function executeBuild(
     forgetFingerprint(root, packageName);
     if (!fresh) {
       // Its own inputs or outputs changed, or its record is missing: compile from a clean output. A
-      // composite project's build info sits beside its config, outside dist. Left behind, it tells tsc
+      // composite project's build info sits beside its config, outside dist. Left behind, it tells tsrs
       // the deleted outputs are current and nothing is emitted (#5255), so it goes with dist.
       rmSync(distDir, { recursive: true, force: true });
       rmSync(resolve(packageDir, "tsconfig.build.tsbuildinfo"), { force: true });
     }
-    // Otherwise only a reference was rebuilt: its verified outputs stay, and tsc -b updates them.
-    // tsc -b trusts a reference's build info; an unselected reference whose fingerprint does not
-    // match loses it, so tsc -b compiles that reference again first.
+    // Otherwise only a reference was rebuilt: its verified outputs stay, and tsrs -b updates them.
+    // tsrs -b trusts a reference's build info; an unselected reference whose fingerprint does not
+    // match loses it, so tsrs -b compiles that reference again first.
     for (const dir of references) {
       if (
         !selectedDirs.has(dir) &&
@@ -120,32 +119,41 @@ export async function executeBuild(
       // A composite config (every package since #5257) builds in build mode,
       // so its referenced projects build first even when publish order puts
       // them later, as it does for core's optional render-puppeteer peer.
-      // tests/build-references.test.ts keeps every package composite; `tsc -p`
+      // tests/build-references.test.ts keeps every package composite; `tsrs -p`
       // remains only for a plain config, which exits 2 on type errors.
       const mode = buildConfig(packageName).compilerOptions?.composite === true ? "-b" : "-p";
       subprocess = Bun.spawn(
-        [bun, "run", "tsc", mode, resolve(packageDir, "tsconfig.build.json")],
+        [
+          resolve(root, "node_modules/.bin/tsrs"),
+          mode,
+          resolve(packageDir, "tsconfig.build.json"),
+          ...TSRS_MODE,
+        ],
         {
           cwd: root,
+          // The launcher accepts overrides for both the binary and the compiler mode.
+          env: Object.fromEntries(
+            Object.entries(process.env).filter(([key]) => !key.startsWith("TSRS_")),
+          ),
           stdout: "inherit",
           stderr: "inherit",
         },
       );
     } catch (error) {
       console.error(
-        `Build failed: could not spawn \`bun run tsc\` for packages/${packageName}: ${(error as Error).message}`,
+        `Build failed: could not spawn \`tsrs\` for packages/${packageName}: ${(error as Error).message}`,
       );
       throw new PackageBuildFailure(packageName, 1, "could not spawn compiler");
     }
-    receipt.childStart(packageName, "tsc", subprocess.pid);
-    const tscDone = subprocess.exited.then((code) => {
-      receipt.childExit(packageName, "tsc", code);
+    receipt.childStart(packageName, "tsrs", subprocess.pid);
+    const compilerDone = subprocess.exited.then((code) => {
+      receipt.childExit(packageName, "tsrs", code);
       return code;
     });
 
     // For ui-kit and ui-react, tailwindcss reads only src/ (and ui-kit's
     // already-emitted dist/tokens.css) and writes dist/styles.css, so it can
-    // run alongside tsc while still draining both children before exiting.
+    // run alongside tsrs while still draining both children before exiting.
     let cssDone: Promise<number> | undefined;
     let cssSpawnError: unknown;
     if (hasStylesheet) {
@@ -170,7 +178,7 @@ export async function executeBuild(
       }
     }
 
-    const [exitCode, cssExit] = await Promise.all([tscDone, cssDone ?? Promise.resolve(0)]);
+    const [exitCode, cssExit] = await Promise.all([compilerDone, cssDone ?? Promise.resolve(0)]);
     if (exitCode !== 0)
       throw new PackageBuildFailure(packageName, exitCode, `compiler exited ${exitCode}`);
     if (cssSpawnError) {
@@ -217,7 +225,7 @@ export async function executeBuild(
       });
     }
 
-    // tsc writes the bin targets 0644; node_modules/.bin links straight to them.
+    // tsrs writes the bin targets 0644; node_modules/.bin links straight to them.
     try {
       markBinsExecutable(packageDir, manifest);
     } catch (error) {
@@ -250,7 +258,7 @@ export async function executeBuild(
 
   // --force rebuilds every selected package, so its build info, and that of
   // every project it references, is stale. Clear it before the first compile:
-  // a dependent's tsc -b builds a reference that publish order puts later, and
+  // a dependent's tsrs -b builds a reference that publish order puts later, and
   // must not trust that reference's previous run (#5255).
   if (force)
     for (const dir of new Set(packages.flatMap((pkg) => [pkg.dir, ...referencedDirs(pkg)]))) {

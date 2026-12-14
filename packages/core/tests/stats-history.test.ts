@@ -295,7 +295,7 @@ describe("the CLI", () => {
 
   test("brain index --force leaves the history intact", async () => {
     const root = tempBrain();
-    await runCli(root, ["index", "--json"]);
+    expect((await runCli(root, ["index", "--json"])).code).toBe(0);
     expect((await runCli(root, ["stats", "--record", "--json"])).code).toBe(0);
     const before = readFileSync(join(root, STATS_HISTORY_FILE), "utf8");
     expect(before).not.toBe("");
@@ -305,7 +305,7 @@ describe("the CLI", () => {
 
   test("recording preserves current figures; trend evidence reflects the history available before the write", async () => {
     const root = tempBrain();
-    await runCli(root, ["index", "--json"]);
+    expect((await runCli(root, ["index", "--json"])).code).toBe(0);
     // Free space is the one figure that moves between two runs on a shared disk.
     const pinned = (out: string) => {
       const value = JSON.parse(out);
@@ -335,16 +335,21 @@ describe("the CLI", () => {
 
   test("the history file is not indexed, validated or audited", async () => {
     const root = tempBrain();
-    await runCli(root, ["index", "--json"]);
-    const docs = JSON.parse((await runCli(root, ["stats", "--record", "--json"])).stdout).documents;
+    expect((await runCli(root, ["index", "--json"])).code).toBe(0);
+    const recorded = await runCli(root, ["stats", "--record", "--json"]);
+    expect(recorded.code, recorded.stderr).toBe(0);
+    const docs = JSON.parse(recorded.stdout).documents;
+    expect(docs).toBeGreaterThan(0);
     // A history line that would be a finding anywhere it was read as a document.
     writeFileSync(
       join(root, STATS_HISTORY_FILE),
       `${JSON.stringify({ date: "2026-01-01", note: "# Title [[nowhere]] #tag" })}\n` +
         readFileSync(join(root, STATS_HISTORY_FILE), "utf8"),
     );
-    await runCli(root, ["index", "--force", "--json"]);
-    expect(JSON.parse((await runCli(root, ["stats", "--json"])).stdout).documents).toBe(docs);
+    expect((await runCli(root, ["index", "--force", "--json"])).code).toBe(0);
+    const current = await runCli(root, ["stats", "--json"]);
+    expect(current.code, current.stderr).toBe(0);
+    expect(JSON.parse(current.stdout).documents).toBe(docs);
     for (const command of [
       ["validate", "--json"],
       ["audit", "--json"],
@@ -364,16 +369,21 @@ describe("the CLI", () => {
         .map((s) => JSON.stringify(s))
         .join("\n") + "\n",
     );
-    const all = JSON.parse((await runCli(root, ["stats", "--history", "--json"])).stdout);
+    // Independent views of the same immutable history. Wait for every
+    // process before any assertion can trigger fixture cleanup.
+    const [full, filtered, human] = await Promise.all([
+      runCli(root, ["stats", "--history", "--json"]),
+      runCli(root, ["stats", "--history", "--since", "2026-09-02", "--json"]),
+      runCli(root, ["stats", "--history", "--human"]),
+    ]);
+    for (const result of [full, filtered, human]) expect(result.code, result.stderr).toBe(0);
+    const all = JSON.parse(full.stdout);
     expect(all.dates).toEqual(["2026-09-01", "2026-09-02"]);
     expect(all.documents).toEqual([8, 9]);
     expect(all.health.orphans).toEqual([3, 3]);
-    const since = JSON.parse(
-      (await runCli(root, ["stats", "--history", "--since", "2026-09-02", "--json"])).stdout,
-    );
+    const since = JSON.parse(filtered.stdout);
     expect(since.dates).toEqual(["2026-09-02"]);
-
-    const human = await runCli(root, ["stats", "--history", "--human"]);
+    expect(since.documents).toEqual([9]);
     expect(human.stdout).toContain("Stats history (2 snapshots, 2026-09-01 – 2026-09-02)");
   });
 
@@ -388,15 +398,17 @@ describe("the CLI", () => {
   });
 
   test("usage errors: --since needs a real date and --history; --history and --record do not mix", async () => {
-    const root = tempBrain();
-    for (const args of [
+    const invalid = [
       ["stats", "--history", "--since", "2026-13-01"],
       ["stats", "--since", "2026-09-01"],
       ["stats", "--history", "--record"],
-    ]) {
-      const { code } = await runCli(root, [...args, "--json"]);
-      expect(code, args.join(" ")).toBe(1);
-    }
-    expect(existsSync(join(root, STATS_HISTORY_FILE))).toBe(false);
+    ].map((args) => ({ args, root: tempBrain() }));
+    const results = await Promise.all(
+      invalid.map(({ root, args }) => runCli(root, [...args, "--json"])),
+    );
+    invalid.forEach(({ args, root }, i) => {
+      expect(results[i]!.code, args.join(" ")).toBe(1);
+      expect(existsSync(join(root, STATS_HISTORY_FILE))).toBe(false);
+    });
   });
 });

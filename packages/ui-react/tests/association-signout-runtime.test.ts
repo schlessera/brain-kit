@@ -239,7 +239,8 @@ type Work = {
   assign(id: string): Promise<string>;
   move(from: string, to: string, keys: string[]): Promise<string>;
   refresh(): void;
-  quota(): void;
+  quota(id: string): Promise<void>;
+  quotaFailures(): number | undefined;
   restore(): void;
   clearFailure(): void;
   fullDiscard(id: string): Promise<string>;
@@ -676,10 +677,37 @@ runtimeTest(
       await signIn(page);
       await associationShown(page);
       const before = await work(page, (w) => w.read("unassigned"));
-      await association(page).getByRole("checkbox").first().check();
-      await work(page, (w) => w.quota());
+      expect(before.map(({ key }) => key).sort()).toEqual([
+        "recording:chunk:aeolus:00000000",
+        "recording:chunk:sirens:00000000",
+        "recording:index:aeolus",
+        "recording:index:sirens",
+      ]);
+      const selected = association(page).getByRole("checkbox", {
+        name: "Add recording from 09:00, 0 minutes 10 seconds",
+      });
+      await selected.check();
+      await work(page, (w) => w.quota("sirens"));
+      // An unrelated write on this origin cannot consume the recording fault.
+      const unrelated = await work(page, async (w) =>
+        w.extra("account:nestor").then(
+          () => "committed",
+          (error: Error) => error.name,
+        ),
+      );
+      expect(unrelated, "UNRELATED_WRITE_COMMITS").toBe("committed");
       await click(page, "Add selected to my account");
-      await association(page).getByRole("alert").waitFor();
+      // Associating successfully closes the dialog. Report a missed fault
+      // immediately instead of waiting for an alert that cannot appear.
+      await page.waitForFunction(
+        () =>
+          !document.querySelector("dialog") || !!document.querySelector('dialog [role="alert"]'),
+      );
+      expect(await work(page, (w) => w.quotaFailures()), "ASSOCIATION_MOVE_HIT_QUOTA").toBe(1);
+      const alert = association(page).getByRole("alert");
+      expect(await alert.isVisible()).toBe(true);
+      expect(await alert.innerText()).toContain("Couldn't add this recording");
+      expect(await selected.isChecked(), "the failed recording stays selected").toBe(true);
       await work(page, (w) => w.restore());
       expect(
         await work(page, (w) => w.read("unassigned")),
@@ -693,7 +721,9 @@ runtimeTest(
       await context.close();
     }
   },
-  30_000,
+  // Let Playwright report a stalled action and close its context before Bun
+  // would stop the browser shared by the remaining cases.
+  60_000,
 );
 
 runtimeTest(

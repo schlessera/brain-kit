@@ -24,7 +24,7 @@
  * vendor and GitHub faked on loopback), and the Pi web broker over its
  * offline fixture executor. The principal's browser approves every card.
  */
-import { expect, test } from "bun:test";
+import { expect, setSystemTime, test, vi } from "bun:test";
 import {
   existsSync,
   mkdirSync,
@@ -45,7 +45,7 @@ import {
 } from "@schlessera/brain-ui-sdk/server";
 import { watchdogMs } from "../../../scripts/test-deadlines";
 import type { ApplicationPlanner } from "../src/brain/application";
-import { EVIDENCE_HOLD_MS } from "../src/brain/authority-hold";
+import { AUTHORITY_RECHECK_MS, EVIDENCE_HOLD_MS } from "../src/brain/authority-hold";
 import { createGovernancePolicyReader } from "../src/brain/governance-policy";
 import { createPolicyProposals } from "../src/brain/policy-proposal";
 import type { TurnJournal } from "../src/brain/turn-journal";
@@ -56,13 +56,14 @@ import { createUiDb } from "../src/db/client";
 import { createPrincipal } from "../src/db/principals";
 import { openSqliteWriter } from "../src/db/write-worker";
 import { createGovernanceWrites } from "../src/governance/event-writes";
-import { retainSafetyLoss } from "../src/governance/safety-queue";
+import { notifySafetyChanged, retainSafetyLoss, safetyQueue } from "../src/governance/safety-queue";
 import { safetyCatalogCreated } from "../src/governance/safety-store";
 import { createInboxBridgeTools } from "../src/inbox/bridge-tools";
 import { createInboxIntake } from "../src/inbox/intake";
 import { createInboxResolver } from "../src/inbox/resolve";
 import { registerInboxWrites } from "../src/inbox/write-runtime";
 import { WsHost } from "../src/ws/host";
+import { createBridgeContext } from "../src/ws/bridge-capabilities/context";
 import { runSession } from "../src/ws/run-session";
 import { createSessionCatalog } from "../src/ws/session-catalog";
 import { handleClientMessage } from "../src/ws/dispatch";
@@ -262,6 +263,91 @@ async function harbour(backendId: "claude" | "pi") {
     };
   return { root, brain, db, writer, writes, principal, store, stream, own };
 }
+
+test("#6148 the sibling's commit wakes a held host tool before the recheck timer", async () => {
+  const { root, brain, db, writer, writes, principal, store, stream, own } = await harbour("pi");
+  const backend = makeFakeBackend({ id: "pi" });
+  const host = new WsHost({
+    brainPath: brain,
+    registry: createStaticBackendRegistry([backend], "pi"),
+    catalog: createSessionCatalog(() => db),
+    isPrincipalAuthorized: (id) => id === principal.id,
+    activity: { store, stream, governanceDb: db, governanceWrites: writes },
+  });
+  const turn = {
+    principalId: principal.id,
+    authorization: testAuthorization(principal.id),
+    sessionId: "ithaca",
+    turnId: "harbour",
+    draftId: null,
+    providerId: "pi",
+    outputSpeed: "standard" as const,
+    backend,
+    abortController: new AbortController(),
+    timeoutHandle: setTimeout(() => {}, 0),
+    queue: [],
+    pendingCancellationPrincipalIds: [],
+    cancelled: false,
+    lastResult: null,
+    startedAt: Date.now(),
+  };
+  clearTimeout(turn.timeoutHandle);
+  try {
+    await writes.safetyBegin({
+      turnId: turn.turnId,
+      sessionId: turn.sessionId,
+      bindingId: crypto.randomUUID(),
+      principalId: principal.id,
+      backendId: backend.id,
+      at: turn.startedAt,
+      restricted: false,
+    });
+    await writes.safetyReady(turn.turnId, backend.id, 1);
+    const ctx = createBridgeContext(host, turn, {
+      promptText: "Check the voyage",
+      backendId: "pi",
+    });
+    const release = await holdSiblingEvidence(
+      writer,
+      writes,
+      turn.turnId,
+      own().id,
+      turn.sessionId,
+    );
+    const listeners = safetyQueue(db).listeners.size;
+    vi.useFakeTimers({ now: Date.now() });
+    try {
+      let calls = 0;
+      const waiting = ctx.afterHolds(() => {
+        ctx.assertAuthority();
+        calls++;
+      });
+      // A hint cannot grant authority. Drain the bridge's continuations without running a timer.
+      notifySafetyChanged(db, turn.sessionId);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      const held = calls;
+      await release();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      const beforePoll = calls;
+      vi.advanceTimersByTime(AUTHORITY_RECHECK_MS);
+      await waiting;
+      expect([held, beforePoll, calls], "HOST_TOOL_WAKES_ONLY_ON_COMMIT_BEFORE_POLL").toEqual([
+        0, 1, 1,
+      ]);
+      expect(safetyQueue(db).listeners.size).toBe(listeners);
+    } finally {
+      vi.useRealTimers();
+      setSystemTime();
+    }
+  } finally {
+    turn.abortController.abort();
+    await host.close();
+    stream.close();
+    await writer.close();
+    db.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 async function voyage(route: Route, arm: Arm) {
   const spec = ROUTES[route];

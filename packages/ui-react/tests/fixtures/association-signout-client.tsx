@@ -310,7 +310,20 @@ Object.assign(window, { __work: {
   stage: () => { const d = root.stores.drafts.getState(); tracksFor(root, trackKey(null, d.fresh)).uploads.restore([{ path: "media/ithaca.gpx", name: "Ithaca approach", bytes: 100, mediaType: "application/gpx+xml" }]); },
   receipt: (partition: PartitionId) => raw(partition).put("recording:accepted:laertes", { accepted: true }),
   extra: (partition: PartitionId) => raw(partition).put("recording:orphan:ithaca", "orphan witness"),
-  quota: () => { fault = failIndexedDbWrites({ next: true }); },
+  quota: async (id: string) => {
+    await accountEffectsApplied();
+    await inventoryRecovered();
+    const account = root.stores.connection.getState().accountKey;
+    if (!account) throw new Error("Association needs a signed-in account");
+    // Only the move into this account can fail. The source index refresh
+    // and unrelated work on the same origin must be able to commit.
+    fault = failIndexedDbWrites({
+      next: true,
+      matches: (store, key) => store.name === "records" && Array.isArray(key) &&
+        key[0] === `account:${account}` && key[1] === `recording:index:${id}`,
+    });
+  },
+  quotaFailures: () => fault?.failures,
   fullDiscard: async (id: string) => {
     // The mounted tray recovers each readable partition under the same native
     // recording lock after sign-in (#1266). Like the other fixture mutations,

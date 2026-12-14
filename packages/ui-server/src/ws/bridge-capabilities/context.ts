@@ -243,10 +243,11 @@ export function createBridgeContext(
   const scopePaused = () => !!host.scope?.isPaused(turnId);
   const isAuthorized = () =>
     principalIsAuthorized() && recordingAvailable() && !host.journal?.isHeld() && !scopePaused();
-  // A pause ends with the user's answer, and a pending write with its commit,
-  // neither of which has an event here; the wait rechecks them.
+  // Evidence changes can wake a held effect before the next poll. The wait still checks the
+  // current state, including scope pauses and revocation, which have no event here.
   const holdOf = (held: () => boolean, evidence = true): AuthorityHold => ({
     waitMs: AUTHORITY_HOLD_WAIT_MS,
+    ...(evidence && safety ? { subscribe: safety.subscribe } : {}),
     active: () =>
       !signal.aborted && principalIsAuthorized() && (held() || (evidence && evidencePending())),
     settled: () => (host.journal?.isHeld() ? host.journal.idle() : new Promise(() => {})),

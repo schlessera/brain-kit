@@ -29,6 +29,11 @@ const markdown = unified().use(remarkParse).use(remarkGfm);
 
 /** `[start, end)` offsets of every code block and inline code span in `text`. */
 export function codeRanges(text: string): [number, number][] {
+  return codeRangesIn(markdown.parse(text) as MdNode);
+}
+
+/** Reuse a GFM tree when a caller also needs its top-level blocks. */
+export function codeRangesIn(root: MdNode): [number, number][] {
   const ranges: [number, number][] = [];
   const walk = (node: MdNode) => {
     if (node.type === "code" || node.type === "inlineCode") {
@@ -39,7 +44,7 @@ export function codeRanges(text: string): [number, number][] {
     }
     for (const child of node.children ?? []) walk(child);
   };
-  walk(markdown.parse(text) as MdNode);
+  walk(root);
   return ranges;
 }
 

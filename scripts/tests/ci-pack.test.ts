@@ -347,10 +347,11 @@ describe("ci-pack's React 18 children settle together (#5852)", () => {
     // The React 18 typecheck: it records its pid and fails at once.
     mkdirSync(join(root, "node_modules/.bin"), { recursive: true });
     writeFileSync(
-      join(root, "node_modules/.bin/tsc"),
+      join(root, "node_modules/.bin/tsrs"),
       `#!/bin/sh\n` +
         `echo $$ > ${JSON.stringify(`${typecheckPid}.tmp`)}\n` +
         `mv ${JSON.stringify(`${typecheckPid}.tmp`)} ${JSON.stringify(typecheckPid)}\n` +
+        `test "$*" = "-p tsconfig.json --pretty false --fast false" || exit 9\n` +
         `echo REACT18_TYPECHECK_FAILS_FIRST >&2\n` +
         `exit 2\n`,
       { mode: 0o755 },
