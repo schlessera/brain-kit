@@ -783,6 +783,12 @@ signatures (every public export and the types it is made of)
                     not_allowlisted: "not_allowlisted";
                     taint_allowlist: "taint_allowlist";
                 }>;
+                taintReason: z.ZodOptional<z.ZodEnum<{
+                    network_approval_expired: "network_approval_expired";
+                    network_approval_unconfirmed: "network_approval_unconfirmed";
+                    taint_not_allowed: "taint_not_allowed";
+                    taint_not_approved: "taint_not_approved";
+                }>>;
             }, z.core.$strict>;
             version: number;
         };

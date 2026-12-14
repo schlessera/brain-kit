@@ -219,4 +219,214 @@ describe("websocket backend routing", () => {
 
     expect(followUps).toEqual(["Live follow-up"]);
   });
+
+  test("resolveRunBilling reuses provider resolved by resolveTurnTarget without repeating listAllProviders (#6083)", async () => {
+    const { resolveRunBilling } = await import("../src/ws/session-run/billing.js");
+    const claude = makeFakeBackend({
+      id: "claude",
+      profiles: [{ id: "claude-sonnet", label: "Sonnet", model: "claude-sonnet-4" }],
+    });
+    setBackendsForTests([claude], "claude");
+    const registry = testRegistry();
+    let listCalls = 0;
+    const origList = registry.listAllProviders.bind(registry);
+    registry.listAllProviders = async (opts) => {
+      listCalls++;
+      return origList(opts);
+    };
+    const target = await resolveTurnTarget(registry, catalog, undefined, "claude-sonnet");
+    expect(listCalls, "ROUTING_LISTS_PROVIDERS_ONCE").toBe(1);
+    expect(target.provider?.id).toBe("claude-sonnet");
+
+    const billing = await resolveRunBilling(
+      registry,
+      target.backend.id,
+      target.profileId,
+      target.provider,
+    );
+    expect(listCalls, "BILLING_REUSES_ROUTED_PROVIDER_WITHOUT_RELIST").toBe(1);
+    expect(billing).toMatchObject({ profileId: "claude-sonnet", model: "claude-sonnet-4" });
+  });
+
+  test("resolveRunBilling returns undefined when profileBilling returns undefined even with resolvedProvider", async () => {
+    const { resolveRunBilling } = await import("../src/ws/session-run/billing.js");
+    const claude = makeFakeBackend({
+      id: "claude",
+      profiles: [{ id: "odysseus-sonnet", label: "Sonnet", model: "claude-sonnet-4" }],
+    });
+    setBackendsForTests([claude], "claude");
+    const registry = testRegistry();
+    const resolvedProvider = {
+      id: "odysseus-sonnet",
+      label: "Sonnet",
+      backendId: "claude",
+      model: "claude-sonnet-4",
+      billingMode: "api" as const,
+      pricingRoute: "direct" as const,
+    };
+    registry.profileBilling = async () => undefined;
+    expect(
+      await resolveRunBilling(registry, "claude", "odysseus-sonnet", resolvedProvider),
+      "PROFILE_BILLING_UNDEFINED_NOT_MASKED",
+    ).toBeUndefined();
+
+    // Existing profile with no billing classification returns {} (not undefined) and keeps provider metadata.
+    registry.profileBilling = async () => ({});
+    expect(
+      await resolveRunBilling(registry, "claude", "odysseus-sonnet", resolvedProvider),
+      "PROFILE_BILLING_EMPTY_OBJECT_KEEPS_PROVIDER",
+    ).toEqual({
+      profileId: "odysseus-sonnet",
+      model: "claude-sonnet-4",
+      pricingRoute: "direct",
+    });
+  });
+
+  test("queued follow-up turn refreshes provider metadata instead of reusing stale slot.resolvedProvider", async () => {
+    const { spyOn } = await import("bun:test");
+    const billingModule = await import("../src/ws/session-run/billing.js");
+    const { WsHost } = await import("../src/ws/host.js");
+    const { handleChatMessage } = await import("../src/ws/run-session.js");
+    const { createActivityStore } = await import("../src/activity/store.js");
+    const { createActivityStream } = await import("../src/activity/stream.js");
+    const { testAuthorization } = await import("./helpers/principal.js");
+    const observedBilling: Array<Awaited<ReturnType<typeof billingModule.resolveRunBilling>>> = [];
+    const origResolveRunBilling = billingModule.resolveRunBilling;
+    const billingSpy = spyOn(billingModule, "resolveRunBilling").mockImplementation(
+      async (...args) => {
+        const result = await origResolveRunBilling(...args);
+        observedBilling.push(result);
+        return result;
+      },
+    );
+    let currentModel = "claude-sonnet-4-5";
+    let currentRoute: "direct" | "openrouter" = "direct";
+    let currentBilling: "api" | "subscription" = "api";
+    let turn1Entered!: () => void;
+    const turn1Started = new Promise<void>((resolve) => {
+      turn1Entered = resolve;
+    });
+    let releaseTurn1!: () => void;
+    const turn1Gate = new Promise<void>((resolve) => {
+      releaseTurn1 = resolve;
+    });
+    let turns = 0;
+    const backend = makeFakeBackend({
+      id: "claude",
+      capabilities: { followUp: false },
+      profiles: [{ id: "odysseus-sonnet", label: "Sonnet", model: currentModel }],
+      async startTurn(req) {
+        turns++;
+        req.bridge.emit({
+          type: "session_info",
+          sessionId: "ithaca-queued",
+          isNew: turns === 1,
+          providerId: "odysseus-sonnet",
+        });
+        if (turns === 1) {
+          turn1Entered();
+          await turn1Gate;
+        }
+        req.bridge.emit({
+          type: "result",
+          sessionId: "ithaca-queued",
+          outcome: "success",
+          costUsd: 0,
+          durationMs: 1,
+          numTurns: 1,
+          isError: false,
+        });
+      },
+    });
+    setBackendsForTests([backend], "claude");
+    const baseRegistry = testRegistry();
+    let listCalls = 0;
+    const dynamicRegistry = {
+      ...baseRegistry,
+      async listAllProviders() {
+        listCalls++;
+        return [
+          {
+            id: "odysseus-sonnet",
+            label: "Sonnet",
+            backendId: "claude",
+            model: currentModel,
+            billingMode: currentBilling,
+            pricingRoute: currentRoute,
+          },
+        ];
+      },
+      async profileBilling() {
+        return { billingMode: currentBilling };
+      },
+    };
+    const store = createActivityStore(getDb());
+    const stream = createActivityStream(store);
+    const host = new WsHost({
+      registry: dynamicRegistry,
+      catalog,
+      activity: { store, stream },
+    });
+    const ws: WSContext = { send() {} };
+    const authorization = testAuthorization("odysseus");
+    try {
+      await handleChatMessage(host, ws, {
+        authorization,
+        text: "First voyage",
+        attachments: [],
+        providerId: "odysseus-sonnet",
+      });
+      await turn1Started;
+      // Queue follow-up on the same session & profile while turn 1 is running.
+      await handleChatMessage(host, ws, {
+        authorization,
+        sessionId: "ithaca-queued",
+        text: "Second voyage",
+        attachments: [],
+      });
+      // Simulate profile refresh (after PROFILE_MEMO_MS or invalidateProfiles) before turn 2 starts.
+      currentModel = "claude-sonnet-4-6";
+      currentRoute = "openrouter";
+      currentBilling = "subscription";
+      releaseTurn1();
+      await waitFor(() => turns === 2 && host.turnTasks.size === 0);
+      const rows = getDb()
+        .query(
+          "SELECT attrs FROM activity_spans WHERE parent_span_id IS NULL AND session_id = ? ORDER BY started_at ASC, rowid ASC",
+        )
+        .all("ithaca-queued") as Array<{ attrs: string | null }>;
+      const rootAttrs = rows.map((row) => {
+        const attrs = row.attrs ? (JSON.parse(row.attrs) as Record<string, unknown>) : {};
+        return {
+          route: attrs["brain.pricing_route"],
+          billing: attrs["brain.billing_mode"],
+        };
+      });
+      // Turn 1 reused routing's listAllProviders result; turn 2 refreshed via listAllProviders.
+      expect(listCalls, "QUEUED_FOLLOWUP_RELISTS_PROVIDERS").toBe(2);
+      expect(observedBilling, "QUEUED_FOLLOWUP_REFRESHES_RESOLVED_BILLING").toEqual([
+        {
+          profileId: "odysseus-sonnet",
+          model: "claude-sonnet-4-5",
+          billingMode: "api",
+          pricingRoute: "direct",
+        },
+        {
+          profileId: "odysseus-sonnet",
+          model: "claude-sonnet-4-6",
+          billingMode: "subscription",
+          pricingRoute: "openrouter",
+        },
+      ]);
+      expect(rootAttrs, "QUEUED_FOLLOWUP_REFRESHES_PROVIDER_METADATA").toEqual([
+        { route: "direct", billing: "api" },
+        { route: "openrouter", billing: "subscription" },
+      ]);
+    } finally {
+      billingSpy.mockRestore();
+      releaseTurn1();
+      host.close();
+      stream.close();
+    }
+  });
 });

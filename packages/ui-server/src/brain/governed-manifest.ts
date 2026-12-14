@@ -286,6 +286,22 @@ export function assertReconciled(results: readonly Reconciliation[]): void {
 export interface GovernedManifests {
   /** Records the manifest durably; settles once it has committed (#2850). Await it before the turn's worker launches. */
   begin(turnId: string, paths?: readonly string[]): Promise<TurnManifest>;
+  /**
+   * Captures the protected-path manifest on disk and returns its row payload so
+   * governed admission can commit it atomically alongside policy and exposure
+   * records (#6083).
+   */
+  prepare?(
+    turnId: string,
+    paths?: readonly string[],
+  ): {
+    readonly turnId: string;
+    readonly brain: string;
+    readonly pid: number;
+    readonly pidStart: string;
+    readonly manifest: string;
+    readonly at: number;
+  };
   /** Quarantines what the turn left and closes its record; settles once the record has committed. */
   end(turnId: string): Promise<Reconciliation>;
   /** At boot: every turn with a manifest, no end record and no live server is reconciled. */
@@ -378,6 +394,17 @@ export function createGovernedManifests(
     return result;
   };
   return {
+    prepare(turnId, paths) {
+      const manifest = takeManifest(root, paths);
+      return {
+        turnId,
+        brain: root,
+        pid: SELF.pid,
+        pidStart: SELF.start,
+        manifest: JSON.stringify(manifest),
+        at: now(),
+      };
+    },
     async begin(turnId, paths) {
       const manifest = takeManifest(root, paths);
       await call(

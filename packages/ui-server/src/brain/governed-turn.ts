@@ -59,6 +59,7 @@ import { ensureRetainedDirectories } from "./index-directory.js";
 import type { IndexBatch } from "./index-batch.js";
 import { nativeStartupReleases } from "./native-startup-releases.js";
 import { createTurnDataTree, type TurnDataTree } from "./turn-data-tree.js";
+import type { GovernedAdmissionRecords } from "./governed-turn-writes.js";
 
 export interface GovernedTurnHold {
   readonly sandbox: WorkerSandbox;
@@ -145,6 +146,11 @@ export function createGovernedTurns(options: {
     profile: "governed" | "strict",
     policy: TurnGovernancePolicy,
   ) => void | Promise<unknown>;
+  /**
+   * Commits policy, provider exposures/lineage, and governed manifest in one
+   * atomic `synchronous=FULL` transaction on the write worker (#6083).
+   */
+  admitRecords?: (batch: GovernedAdmissionRecords) => Promise<void>;
   /** The CLI argv that reads a restricted turn's taxonomy and builds its private index; default: the brain's packaged CLI. */
   privateIndexCommand?: readonly string[];
   /**
@@ -704,52 +710,137 @@ export function createGovernedTurns(options: {
           }
         }
       }
-      await step("record_policy", async () =>
-        options.recordPolicy?.(turnId, origin, governed ? "governed" : "strict", policy),
-      );
-      if (policy.errors.length)
-        options.report(
-          `Governance policy invalid; using ${policy.source}: ${policy.errors.join("; ")}`,
-        );
-      for (const warning of policy.warnings)
-        options.report(`Governance policy warning: ${warning}`);
-      // The final checkpoint may have replaced the first; it must be managed too.
-      assertManagedTurnStartupView(startupView);
-      if (governed) {
-        if (dataTree) indexView = startupView;
-        else {
-          if (!releaseSlot)
-            throw new Error("A governed startup handoff lacks its release reservation");
-          await step("startup_view_cleanup", async () => {
-            releaseSlot!.handoff(turnId, startupView!);
-            releaseSlot = undefined;
-          });
+      if (options.admitRecords) {
+        if (policy.errors.length)
+          options.report(
+            `Governance policy invalid; using ${policy.source}: ${policy.errors.join("; ")}`,
+          );
+        for (const warning of policy.warnings)
+          options.report(`Governance policy warning: ${warning}`);
+        // The final checkpoint may have replaced the first; it must be managed too.
+        assertManagedTurnStartupView(startupView);
+        if (governed) {
+          if (dataTree) indexView = startupView;
+          else {
+            if (!releaseSlot)
+              throw new Error("A governed startup handoff lacks its release reservation");
+            await step("startup_view_cleanup", async () => {
+              releaseSlot!.handoff(turnId, startupView!);
+              releaseSlot = undefined;
+            });
+          }
+          startupView = undefined;
         }
-        startupView = undefined;
-      }
-      // The view now belongs to a retaining consumer or its release owner.
-      qualification.release();
-      signal.throwIfAborted();
-      // Recorded before the turn can read anything; a new conversation's rows bind when it is named.
-      const shown: ProviderExposure | undefined = inferenceRecipient
-        ? { recipient: inferenceRecipient.name, visible: providerFolders, hidden: maskedFolders }
-        : undefined;
-      // Each commits before the turn goes on (#2850).
-      await step("exposure_records", async () => {
-        for (const exposure of [...inherited, ...(shown && exposedAnything(shown) ? [shown] : [])])
-          await options.exposures!.record(turnId, route?.sessionId ?? null, exposure);
-        // A turn that fails later in admission still narrows: that only refuses more.
-        if (lineage && route?.sessionId)
-          await options.exposures?.narrowMasked(turnId, route.sessionId, lineage);
-        else if (lineage) await options.exposures?.startMasked(turnId, lineage);
-      });
-      if (governed)
-        await step("manifest_begin", () =>
-          manifests.begin(
+        // The view now belongs to a retaining consumer or its release owner.
+        qualification.release();
+        signal.throwIfAborted();
+        const shown: ProviderExposure | undefined = inferenceRecipient
+          ? { recipient: inferenceRecipient.name, visible: providerFolders, hidden: maskedFolders }
+          : undefined;
+        const exposureRecords = [...inherited, ...(shown && exposedAnything(shown) ? [shown] : [])];
+        const manifestPayload =
+          governed && manifests.prepare
+            ? await step("manifest_begin", async () =>
+                manifests.prepare!(
+                  turnId,
+                  sandbox.protection!.paths.map((path) => path.rel),
+                ),
+              )
+            : undefined;
+        const now = Date.now();
+        const batch: GovernedAdmissionRecords = {
+          policy: {
             turnId,
-            sandbox.protection!.paths.map((path) => path.rel),
-          ),
+            origin,
+            profile: governed ? "governed" : "strict",
+            hash: policy.hash,
+            source: policy.source,
+            policy: JSON.stringify(policy.policy),
+            errors: JSON.stringify(policy.errors),
+            at: now,
+          },
+          ...(options.exposures && (exposureRecords.length > 0 || lineage)
+            ? {
+                exposures: {
+                  turnId,
+                  sessionId: route?.sessionId ?? null,
+                  records: exposureRecords,
+                  ...(lineage
+                    ? {
+                        lineage: route?.sessionId
+                          ? { kind: "narrow" as const, sessionId: route.sessionId, masked: lineage }
+                          : { kind: "start" as const, masked: lineage },
+                      }
+                    : {}),
+                  at: now,
+                },
+              }
+            : {}),
+          ...(manifestPayload ? { manifest: manifestPayload } : {}),
+        };
+        await step("record_policy", async () => {
+          const committed = options.admitRecords!(batch);
+          if (batch.exposures) options.exposures?.track?.(committed);
+          await committed;
+        });
+        if (governed && !manifestPayload)
+          await step("manifest_begin", () =>
+            manifests.begin(
+              turnId,
+              sandbox.protection!.paths.map((path) => path.rel),
+            ),
+          );
+      } else {
+        await step("record_policy", async () =>
+          options.recordPolicy?.(turnId, origin, governed ? "governed" : "strict", policy),
         );
+        if (policy.errors.length)
+          options.report(
+            `Governance policy invalid; using ${policy.source}: ${policy.errors.join("; ")}`,
+          );
+        for (const warning of policy.warnings)
+          options.report(`Governance policy warning: ${warning}`);
+        // The final checkpoint may have replaced the first; it must be managed too.
+        assertManagedTurnStartupView(startupView);
+        if (governed) {
+          if (dataTree) indexView = startupView;
+          else {
+            if (!releaseSlot)
+              throw new Error("A governed startup handoff lacks its release reservation");
+            await step("startup_view_cleanup", async () => {
+              releaseSlot!.handoff(turnId, startupView!);
+              releaseSlot = undefined;
+            });
+          }
+          startupView = undefined;
+        }
+        // The view now belongs to a retaining consumer or its release owner.
+        qualification.release();
+        signal.throwIfAborted();
+        // Recorded before the turn can read anything; a new conversation's rows bind when it is named.
+        const shown: ProviderExposure | undefined = inferenceRecipient
+          ? { recipient: inferenceRecipient.name, visible: providerFolders, hidden: maskedFolders }
+          : undefined;
+        // Each commits before the turn goes on (#2850).
+        await step("exposure_records", async () => {
+          for (const exposure of [
+            ...inherited,
+            ...(shown && exposedAnything(shown) ? [shown] : []),
+          ])
+            await options.exposures!.record(turnId, route?.sessionId ?? null, exposure);
+          // A turn that fails later in admission still narrows: that only refuses more.
+          if (lineage && route?.sessionId)
+            await options.exposures?.narrowMasked(turnId, route.sessionId, lineage);
+          else if (lineage) await options.exposures?.startMasked(turnId, lineage);
+        });
+        if (governed)
+          await step("manifest_begin", () =>
+            manifests.begin(
+              turnId,
+              sandbox.protection!.paths.map((path) => path.rel),
+            ),
+          );
+      }
       let ended = false;
       return {
         sandbox,

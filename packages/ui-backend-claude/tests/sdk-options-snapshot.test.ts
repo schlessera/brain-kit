@@ -79,6 +79,8 @@ afterEach(() => {
  * the note rule up front, in its refusals' words. Everything else stays byte-identical.
  * #6028's review re-records only that bullet's shell reach in the same four modes: it
  * names no file outside the brain. Everything else stays byte-identical.
+ * #6064 adds `MultiEdit` to the native file observation's PostToolUse and
+ * PostToolUseFailure matcher in the four interactive modes; nothing the provider is sent changes.
  * #6085 re-records only the schema digest and the Gmail bullet's refusal line in the same
  * four modes: the modify and trash descriptions route a longer thread through its message
  * ids, and both they and the bullet split an items_per_call refusal. Everything else stays

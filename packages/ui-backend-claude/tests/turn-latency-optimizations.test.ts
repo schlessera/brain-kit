@@ -104,7 +104,8 @@ describe("issue #6082: outward git remote resolution dedup with live taint & con
       log: () => {},
       admission: { signal: controller.signal },
     });
-    const prepSpy = spyOn(hostRuntime, "prepareOutwardPlan");
+    // Classification alone prepares a plan too. Observe the actual Git lookup.
+    const lookupSpy = spyOn(hostRuntime, "runMaintenanceWorkerSync");
     try {
       const wiring = createPermissionWiring({
         maintenance,
@@ -172,7 +173,10 @@ describe("issue #6082: outward git remote resolution dedup with live taint & con
       } as never);
       expect(allowed).toEqual({ behavior: "allow" });
       expect(requests.map((r) => r.kind)).toEqual(["tool"]);
-      expect(prepSpy.mock.calls.length, "OUTWARD_GIT_REMOTE_RESOLVED_ONCE").toBe(1);
+      expect(
+        lookupSpy.mock.calls.map(([request]) => request.command.slice(-5)),
+        "OUTWARD_GIT_REMOTE_RESOLVED_ONCE",
+      ).toEqual([["remote", "get-url", "--push", "--all", "origin"]]);
 
       // Live taint recorded after the cached untainted resolution MUST still refuse standing rule.
       turnLock.releaseForTool("push-1");
@@ -197,7 +201,7 @@ describe("issue #6082: outward git remote resolution dedup with live taint & con
       ).toEqual(["command"]);
       expect(requests[0]?.description).toContain("ingested untrusted input");
     } finally {
-      prepSpy.mockRestore();
+      lookupSpy.mockRestore();
       turnLock.close();
     }
   });
@@ -345,6 +349,8 @@ describe("issue #6082: outward git remote resolution dedup with live taint & con
         childEnv: {},
         log: () => {},
         observeFile: () => undefined,
+        // A live worker that mounts nothing of the host's in its `/tmp` (#6064).
+        workerTmpMounts: () => [],
       });
       const mutating = wiring.hooks!.PreToolUse!.find(
         (group) => group.matcher === MUTATING_TOOL_MATCHER,

@@ -1,13 +1,12 @@
 /** One privileged Markdown application boundary, owned by the server. */
 import { isWithin } from "@schlessera/brain-common/internal/safe-path";
 import { WORKSPACES_WRITE_REFUSAL } from "@schlessera/brain-common/internal/worker-areas";
+import * as fs from "node:fs";
 import {
   closeSync,
   constants,
   existsSync,
-  fchmodSync,
   fstatSync,
-  fsyncSync,
   linkSync,
   lstatSync,
   mkdirSync,
@@ -17,8 +16,8 @@ import {
   realpathSync,
   renameSync,
   unlinkSync,
-  writeFileSync,
 } from "node:fs";
+import { open } from "node:fs/promises";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import {
@@ -83,6 +82,8 @@ function refuse(code: string, message: string): never {
 const errno = (error: unknown) => (error as NodeJS.ErrnoException)?.code;
 const at = (dir: Directory, name: string) => `/proc/self/fd/${dir.fd}/${name}`;
 const directoryFlags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
+const syncFd = (fd: number): Promise<void> =>
+  new Promise((resolve, reject) => fs.fsync(fd, (error) => (error ? reject(error) : resolve())));
 
 function validatePath(path: string): void {
   const parts = path.split("/");
@@ -847,8 +848,9 @@ export function createBrainApplication(options: {
                   "payload_too_large",
                   "Proposed Markdown exceeds the application byte bound.",
                 );
-              // Prepare complete bytes privately. No awaited work occurs between
-              // final authority/topology/base validation and the commit burst.
+              // Prepare complete bytes privately off the event loop. No awaited
+              // work occurs between final authority/topology/base validation,
+              // the commit burst, and turnTree.commit (#1445, #5597).
               const prepared: { change: Change; target: Target; temp?: string }[] = [];
               // What the turn's data tree receives: each committed effect and the live base it replaced.
               const effects: {
@@ -864,18 +866,32 @@ export function createBrainApplication(options: {
                       from: change.from,
                     }
                   : { base: target.content };
+              const cleanupTemps = () => {
+                for (const entry of prepared) {
+                  if (!entry.temp) continue;
+                  const temp = entry.temp;
+                  entry.temp = undefined;
+                  try {
+                    unlinkSync(temp);
+                  } catch {
+                    /* Best-effort cleanup of private temporary bytes. */
+                  }
+                }
+              };
               try {
                 for (const change of changes) {
                   const target = targets.find((t) => t.path === change.path)!;
-                  let temp: string | undefined;
                   if (change.content !== null) {
-                    temp = at(target.chain.at(-1)!, `.brain-apply-${crypto.randomUUID()}.tmp`);
+                    const temp = at(
+                      target.chain.at(-1)!,
+                      `.brain-apply-${crypto.randomUUID()}.tmp`,
+                    );
                     const mode =
                       target.mode ??
                       (input.operation === "archive"
                         ? targets.find((t) => t.path === input.path)?.mode
                         : undefined);
-                    const fd = openSync(
+                    const handle = await open(
                       temp,
                       constants.O_CREAT |
                         constants.O_EXCL |
@@ -885,54 +901,58 @@ export function createBrainApplication(options: {
                     );
                     prepared.push({ change, target, temp });
                     try {
-                      writeFileSync(fd, change.content, "utf8");
-                      if (mode !== undefined) fchmodSync(fd, mode);
-                      fsyncSync(fd);
+                      await handle.writeFile(change.content, "utf8");
+                      if (mode !== undefined) await handle.chmod(mode);
+                      await handle.sync();
                     } finally {
-                      closeSync(fd);
+                      await handle.close();
                     }
                   } else prepared.push({ change, target });
                 }
-                options.beforeCommit?.();
-                authority(request);
-                membership();
-                for (const entry of prepared) {
-                  validateTarget(entry.change.path);
-                  verifyTarget(entry.target, entry.change.expectedBaseHash);
-                }
-                // Create destinations first so an archive never loses its source
-                // before no-clobber publication. Abort cannot interleave this burst.
-                for (const { change, target, temp } of prepared.filter(
-                  (p) => p.change.content !== null,
-                )) {
-                  if (change.expectedBaseHash === null) linkSync(temp!, target.at);
-                  else renameSync(temp!, target.at);
-                  committed.push({ path: change.path, contentHash: contentHash(change.content!) });
-                  effects.push({
-                    path: change.path,
-                    content: change.content,
-                    ...baseOf(change, target),
-                  });
-                }
-                for (const { change, target } of prepared.filter(
-                  (p) => p.change.content === null,
-                )) {
-                  unlinkSync(target.at);
-                  committed.push({ path: change.path, contentHash: null });
-                  effects.push({ path: change.path, content: null, base: target.content });
-                }
-                for (const target of targets) fsyncSync(target.chain.at(-1)!.fd);
-              } finally {
-                // Partial failures included: the tree follows exactly what committed.
-                options.turnTree?.commit(effects);
-                for (const { temp } of prepared)
-                  if (temp) {
-                    try {
-                      unlinkSync(temp);
-                    } catch {
-                      /* Best-effort cleanup of private temporary bytes. */
-                    }
+                // Synchronous commit burst (#1445): zero awaits between final
+                // validation, publication, and turnTree.commit.
+                try {
+                  options.beforeCommit?.();
+                  authority(request);
+                  membership();
+                  for (const entry of prepared) {
+                    validateTarget(entry.change.path);
+                    verifyTarget(entry.target, entry.change.expectedBaseHash);
                   }
+                  // Create destinations first so an archive never loses its source
+                  // before no-clobber publication. Abort cannot interleave this burst.
+                  for (const { change, target, temp } of prepared.filter(
+                    (p) => p.change.content !== null,
+                  )) {
+                    if (change.expectedBaseHash === null) linkSync(temp!, target.at);
+                    else renameSync(temp!, target.at);
+                    committed.push({
+                      path: change.path,
+                      contentHash: contentHash(change.content!),
+                    });
+                    effects.push({
+                      path: change.path,
+                      content: change.content,
+                      ...baseOf(change, target),
+                    });
+                  }
+                  for (const { change, target } of prepared.filter(
+                    (p) => p.change.content === null,
+                  )) {
+                    unlinkSync(target.at);
+                    committed.push({ path: change.path, contentHash: null });
+                    effects.push({ path: change.path, content: null, base: target.content });
+                  }
+                } finally {
+                  // Partial failures included: the tree follows exactly what committed.
+                  options.turnTree?.commit(effects);
+                  cleanupTemps();
+                }
+                // Flush committed target directories off the event loop while still
+                // holding the brain lock and pinned directory descriptors (#5597).
+                for (const target of targets) await syncFd(target.chain.at(-1)!.fd);
+              } finally {
+                cleanupTemps();
               }
             } finally {
               for (const target of targets) closeTarget(target);

@@ -9,6 +9,14 @@ const known = new Set<string>(Object.values(FIRST_PARTY_FAILURE_CLASSES));
 
 /** Inventory literals assigned to errorClass and shared-registry references. */
 function emittedClasses(file: string, source: string): string[] {
+  // Every match needs one of these names. TypeScript also decodes Unicode
+  // escapes in identifiers, so keep those files on the parser path.
+  if (
+    !source.includes("errorClass") &&
+    !source.includes("FIRST_PARTY_FAILURE_CLASSES") &&
+    !source.includes("\\u")
+  )
+    return [];
   const ast = ts.createSourceFile(
     file,
     source,
@@ -20,7 +28,9 @@ function emittedClasses(file: string, source: string): string[] {
   function visit(node: ts.Node) {
     if (
       (ts.isPropertyAssignment(node) || ts.isPropertyDeclaration(node)) &&
-      node.name.getText(ast).replace(/^["']|["']$/g, "") === "errorClass" &&
+      (ts.isIdentifier(node.name)
+        ? node.name.text
+        : node.name.getText(ast).replace(/^["']|["']$/g, "")) === "errorClass" &&
       node.initializer &&
       ts.isStringLiteralLike(node.initializer)
     ) {
@@ -71,6 +81,13 @@ describe("first-party failure-class inventory", () => {
       const b = FIRST_PARTY_FAILURE_CLASSES.worker_host_unsupported;`,
       ),
     ).toEqual(["new_class", "early_class", "assigned_class", "worker_host_unsupported"]);
+    // Each spelling must be discoverable without another match in the file.
+    expect(
+      emittedClasses("fixture.ts", String.raw`const a = { error\u0043lass: "escaped" };`),
+    ).toEqual(["escaped"]);
+    expect(
+      emittedClasses("fixture.ts", "FIRST_PARTY_FAILURE_CLASSES.worker_host_unsupported"),
+    ).toEqual(["worker_host_unsupported"]);
   });
 
   test("all installed Claude SDK classes forwarded by the adapter are registered", () => {

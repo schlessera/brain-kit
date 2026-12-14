@@ -628,10 +628,19 @@ export function noteWriteTexts(
 
 // ------------------------------------------------------------ a read-only shell command
 
-/** Options of a read-only command that run another program or write a file (#6028). */
+/**
+ * Options of a read-only command that run another program or write a file
+ * (#6028), or that never let it end (#6055): `tail` following its file, in
+ * every spelling GNU `tail` takes. That is `--follow` and any prefix of it
+ * down to `--f` (with or without `=name` or `=descriptor`), and any single-dash
+ * word holding `f` or `F`, which covers `-f` and `-F` bundled with other
+ * options (`-qf`, `-fn5`) and the old `-5f` form, and its `+5f` form. Words
+ * this refuses that would not follow (`-nf`) are only checked.
+ */
 const WRITING_OPTIONS: Readonly<Record<string, RegExp>> = {
   find: /^-(?:exec|execdir|ok|okdir|delete|fprint|fprint0|fprintf|fls)$/,
   rg: /^--(?:pre|pre-glob|hostname-bin)(?:=|$)/,
+  tail: /^(?:--f(?:o(?:l(?:l(?:o(?:w)?)?)?)?)?(?:=|$)|-(?!-)[\s\S]*[fF]|\+[\s\S]*[fF])/,
 };
 /** Commands whose options include one of those: a word a glob made could be one, so they take no unquoted glob. */
 const NO_GLOB = new Set(Object.keys(WRITING_OPTIONS));
@@ -738,8 +747,9 @@ function shellCommands(command: string): ShellWord[][] | null {
  * more simple commands, each a command of `GOOGLE_NOTE_READ_ONLY_COMMANDS`, or
  * the form the host's RTK rewrite gives one (`RTK_READ_ONLY`, review F3),
  * joined only by pipes, `;`, `&&`, `||` or line breaks, with none of the
- * options that run a program or write a file, and nothing else the shell reads
- * (`shellCommands`). Anything it cannot show this of may write into the brain.
+ * options that run a program, write a file or never end (`WRITING_OPTIONS`,
+ * #6055), and nothing else the shell reads (`shellCommands`). Anything it
+ * cannot show this of may write into the brain.
  */
 export function readOnlyShell(command: string): boolean {
   const commands = shellCommands(command);

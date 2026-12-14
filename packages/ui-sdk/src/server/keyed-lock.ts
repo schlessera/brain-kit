@@ -20,7 +20,9 @@
  * wait: on expiry the waiter is removed from the queue and the promise rejects
  * with {@link LockBusyError}, so a caller inside a PreToolUse hook can deny
  * the tool with an actionable "retry" reason instead of stalling into the
- * hook timeout, which refuses the call with a misleading message.
+ * hook timeout, which refuses the call with a misleading message. A release
+ * never grants a waiter whose bound has passed by the lock's clock, even when
+ * its timer has not run yet (#6061): it rejects the same way.
  *
  * In-process only, same as before: one backend instance per deployment covers
  * all its sessions; cross-process writers stay out of scope.
@@ -125,6 +127,34 @@ export function createKeyedLock(
     waiter.removeAbort = undefined;
   }
 
+  /**
+   * Whether a bounded wait is due by the lock's own clock (#6061): its timer may not have run yet, as on a stalled
+   * event loop, but its bound has passed all the same.
+   */
+  function overdue(waiter: Waiter): boolean {
+    const timeoutMs = waiter.opts.timeoutMs;
+    return timeoutMs !== undefined && timeoutMs > 0 && now() - waiter.queuedAt >= timeoutMs;
+  }
+
+  /**
+   * Hands the key to its next waiter. One whose bounded wait is due is never granted (#6061): it leaves the queue
+   * and rejects with {@link LockBusyError}, as its timer would have, and the waiter after it is considered instead.
+   */
+  function promote(key: string): void {
+    const queue = queues.get(key);
+    while (queue && queue.length > 0) {
+      const next = queue[0]!;
+      if (!overdue(next)) {
+        grant(key, next);
+        return;
+      }
+      queue.shift();
+      clean(next);
+      next.reject(new LockBusyError(key, next.opts.timeoutMs!));
+    }
+    queues.delete(key);
+  }
+
   function grant(key: string, waiter: Waiter): void {
     clean(waiter);
     let released = false;
@@ -134,8 +164,7 @@ export function createKeyedLock(
       const queue = queues.get(key);
       if (!queue || queue[0] !== waiter) return; // defensive: never dequeue someone else
       queue.shift();
-      if (queue.length === 0) queues.delete(key);
-      else grant(key, queue[0]!);
+      promote(key);
       refreshYield(key);
     });
     refreshYield(key);

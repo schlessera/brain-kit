@@ -6,11 +6,21 @@
  * on the server's application route instead, so the in-process gate leaves
  * them to it. The input that runs is the input checked (review F2): an
  * approval that edits the call is checked as edited.
+ *
+ * Every pi write into turn temp meets the rule when it is made, so pi's
+ * promotion takes no gate (#6064).
  */
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createKeyedLock } from "@schlessera/brain-ui-sdk/server";
+import { createBrainAccess } from "../src/brain-access.js";
+import { editFileTool, writeFileTool } from "../src/file-tools.js";
 import { createPermissionGate, decidePiToolPermission } from "../src/permission-gate.js";
+import { createBrainToolKit } from "../src/tool-kit.js";
 import { createTurnContext } from "../src/turn-context.js";
-import { DEFAULT_PI_ALLOWED_TOOLS } from "../src/tools.js";
+import { DEFAULT_PI_ALLOWED_TOOLS, toolLockFromKeyed } from "../src/tools.js";
 
 const REFUSAL =
   "This write repeats 64 words of a mail from this chat word for word. Nothing was written.";
@@ -130,5 +140,69 @@ describe("the pi gate asks the host's note rule", () => {
     });
     expect(answer, "PI_NOTE_RULE_ROUTED_NOT_BLOCKED").toBeUndefined();
     expect(asked, "PI_NOTE_RULE_NOT_FOR_ROUTED").toEqual([]);
+  });
+});
+
+// #6064 item 2: pi passes its promoter no note gate. A file in turn temp that a pi tool wrote met the rule when it
+// was written: pi's file tools write only inside the brain, and every other tool call, its shell included, is asked
+// with no exemption for /tmp. Only a shell command that names no Gmail id and copies no mail text by its own words
+// goes on, the shell's accepted risk.
+describe("pi's writes into turn temp met the rule when they were made (#6064)", () => {
+  const THREAD = "19a0c3d2e4f50601";
+
+  test("pi's own file tools reach only the brain, so nothing they write lands in turn temp", async () => {
+    const brain = mkdtempSync(join(tmpdir(), "odysseus-pi-turn-temp-"));
+    try {
+      const kit = createBrainToolKit({
+        brain: createBrainAccess(brain),
+        turn: createTurnContext(),
+        lock: toolLockFromKeyed(createKeyedLock()),
+      });
+      for (const path of [
+        "/tmp/brain-worker-scratch/ids.md",
+        "/tmp/ids.md",
+        "../../../../../../tmp/ids.md",
+      ])
+        for (const tool of [writeFileTool(kit), editFileTool(kit)]) {
+          const failure = await tool
+            .execute(
+              "toolu_raft",
+              { path, content: `Thread ${THREAD}.`, old_string: "a", new_string: THREAD } as never,
+              undefined,
+              undefined,
+              {} as never,
+            )
+            .then(
+              () => null,
+              (error: unknown) => error,
+            );
+          expect(String(failure), `PI_FILE_TOOL_BRAIN_ONLY ${tool.name} ${path}`).toContain(
+            "escapes the brain repository",
+          );
+        }
+    } finally {
+      rmSync(brain, { recursive: true, force: true });
+    }
+  });
+
+  test("every pi call that would write into turn temp is asked of the rule, with no exemption for /tmp", async () => {
+    for (const [tool, input] of [
+      ["bash", { command: `printf 'thread ${THREAD}\\n' > /tmp/brain-worker-scratch/ids.md` }],
+      ["bash", { command: `cp notes/voyage.md "$BRAIN_WORKER_SCRATCH/ids.md"` }],
+      ["write_file", { path: "/tmp/brain-worker-scratch/ids.md", content: `Thread ${THREAD}.` }],
+      [
+        "edit_file",
+        { path: "/tmp/brain-worker-scratch/ids.md", old_string: "plan", new_string: THREAD },
+      ],
+    ] as const) {
+      const { turn, asked } = turnWith(async () => REFUSAL);
+      expect(
+        await decidePiToolPermission(options(turn), tool, { ...input }, "toolu_raft"),
+        `PI_TURN_TEMP_WRITE_DENIED ${tool} ${JSON.stringify(input)}`,
+      ).toEqual({ behavior: "deny", message: REFUSAL });
+      expect(asked, `PI_TURN_TEMP_WRITE_ASKED ${tool} ${JSON.stringify(input)}`).toEqual([
+        { toolUseId: "toolu_raft", toolName: tool, input },
+      ]);
+    }
   });
 });

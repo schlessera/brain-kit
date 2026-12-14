@@ -220,3 +220,55 @@ test("a policy refusal keeps its class across the worker", async () => {
     await f.close();
   }
 });
+
+test("retainFolders skips no-op worker commits when already covered and still commits new or peer roots", async () => {
+  const f = fixture();
+  const workerCalls: string[] = [];
+  const countedWriter: typeof f.writer = {
+    ...f.writer,
+    channel(mod, opts, revive) {
+      const ch = f.writer.channel(mod, opts, revive);
+      return {
+        ...ch,
+        call: ((name: string, ...args: unknown[]) => {
+          workerCalls.push(name);
+          return (ch.call as (n: string, ...a: unknown[]) => Promise<unknown>)(name, ...args);
+        }) as typeof ch.call,
+      };
+    },
+  };
+  try {
+    const gate = createWriterGate(f.db, f.brain, { writer: countedWriter, pollMs: 5 });
+    const turn = await gate.acquire("shared", "turn:voyage", { turn: true });
+    workerCalls.length = 0;
+    // Empty retainFolders when no peers have additional roots skips the write-worker commit.
+    expect(await turn.retainFolders!([]), "GATE_NOOP_RETAIN_RETURNS_CURRENT_PLAN").toEqual([]);
+    expect(workerCalls, "GATE_NOOP_RETAIN_SKIPS_WORKER_COMMIT").toEqual([]);
+
+    // Adding a new folder root submits retain to the write worker.
+    expect(await turn.retainFolders!(["notes/private"]), "GATE_NEW_ROOT_RETAINED").toEqual([
+      "notes/private",
+    ]);
+    expect(workerCalls, "GATE_NEW_ROOT_COMMITS_ON_WORKER").toEqual(["retain"]);
+
+    // Retaining an already-held subset again skips the write-worker commit.
+    workerCalls.length = 0;
+    expect(await turn.retainFolders!(["notes/private"])).toEqual(["notes/private"]);
+    expect(workerCalls, "GATE_COVERED_SUBSET_SKIPS_WORKER_COMMIT").toEqual([]);
+
+    // If a concurrent peer adds a different root, retainFolders([]) sees it and commits the merge!
+    const peer = await gate.acquire("shared", "turn:peer", { turn: true });
+    await peer.retainFolders!(["notes/secret"]);
+    workerCalls.length = 0;
+    expect(await turn.retainFolders!([]), "GATE_CONCURRENT_PEER_MERGED").toEqual([
+      "notes/private",
+      "notes/secret",
+    ]);
+    expect(workerCalls, "GATE_CONCURRENT_PEER_COMMITS_MERGE").toEqual(["retain"]);
+
+    await peer.release();
+    await turn.release();
+  } finally {
+    await f.close();
+  }
+});

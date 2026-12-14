@@ -754,7 +754,7 @@ test.each(["empty", "receipt", "joined", "failed", "legacy"] as const)(
       ).toMatchObject({ startedAt: settledAt, endedAt: terminal, elapsedMs: 300 });
       expect(
         record.openSubPhases?.filter((s) => s.name === "journal_finish").map((s) => s.elapsedMs),
-      ).toEqual([300, 0]);
+      ).toEqual([300]);
       expect(record).toMatchObject({
         endedAt: terminal,
         recorderSettledAt: terminal,
@@ -993,5 +993,384 @@ test("inventory duration persists as an internal startup span", async () => {
     });
   } finally {
     db.close();
+  }
+});
+
+test("off-loop writeLifecycle coalesces in-flight non-terminal milestones while keeping acceptedAt and terminal durability", async () => {
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { openSqliteWriter } = await import("../src/db/write-worker.js");
+  const { createOffloopActivityStore } = await import("../src/activity/store-writes.js");
+  const root = mkdtempSync(join(tmpdir(), "odysseus-lifecycle-coalesce-"));
+  const db = createUiDb(join(root, "ui.db"));
+  const writer = openSqliteWriter(db);
+  const rawStore = createOffloopActivityStore(db, writer, { writer: "odysseus-server" });
+  let releaseFirst!: () => void;
+  const firstBlocked = new Promise<void>((resolve) => {
+    releaseFirst = resolve;
+  });
+  let writeCount = 0;
+  let onWriteCount = 0;
+  const store = Object.create(rawStore) as typeof rawStore;
+  Object.defineProperty(store, "writeLifecycle", {
+    enumerable: true,
+    value: async (
+      record: import("@schlessera/brain-ui-sdk/protocol").ActivityTurnLifecycle,
+      principalId?: string,
+    ) => {
+      const index = ++writeCount;
+      if (index === 1) await firstBlocked;
+      return rawStore.writeLifecycle(record, principalId);
+    },
+  });
+  try {
+    let now = 1000;
+    const lifecycle = createTurnLifecycle(
+      store,
+      "turn-coalesce",
+      null,
+      now,
+      () => {
+        onWriteCount++;
+      },
+      () => now,
+      "odysseus",
+    );
+    // acceptedAt is submitted immediately for orphan recovery.
+    expect(writeCount, "LIFECYCLE_ACCEPTED_AT_IMMEDIATE").toBe(1);
+    now = 1050;
+    lifecycle.mark("dequeuedAt");
+    now = 1100;
+    lifecycle.mark("governedStartedAt");
+    now = 1200;
+    lifecycle.mark("governedAcquiredAt");
+    now = 1250;
+    lifecycle.mark("budgetStartedAt");
+    now = 1300;
+    lifecycle.mark("budgetAdmittedAt");
+    now = 1350;
+    lifecycle.mark("journalStartedAt");
+    now = 1400;
+    lifecycle.mark("journalBeganAt");
+    now = 1450;
+    lifecycle.mark("backendInvokedAt");
+    now = 1500;
+    lifecycle.firstFrame(null);
+    lifecycle.bindSession("ithaca");
+    lifecycle.linkBackend("turn-coalesce");
+    now = 1550;
+    lifecycle.startupTiming.received();
+    // All 12 intermediate milestones arrived while write #1 was in flight: still only 1 submitted write.
+    expect(writeCount, "LIFECYCLE_INFLIGHT_MILESTONES_COALESCED").toBe(1);
+    releaseFirst();
+    await lifecycle.settled();
+    // Exactly 1 trailing write committed all 12 intermediate milestones.
+    expect(writeCount, "LIFECYCLE_TRAILING_WRITE_COUNT").toBe(2);
+    expect(onWriteCount, "LIFECYCLE_ONWRITE_PER_COMMIT").toBe(2);
+    expect(store.lifecycle("turn-coalesce")).toMatchObject({
+      acceptedAt: 1000,
+      dequeuedAt: 1050,
+      governedStartedAt: 1100,
+      governedAcquiredAt: 1200,
+      budgetStartedAt: 1250,
+      budgetAdmittedAt: 1300,
+      journalStartedAt: 1350,
+      journalBeganAt: 1400,
+      backendInvokedAt: 1450,
+      firstFrameAt: 1500,
+      firstRelayRequestAt: 1550,
+      sessionId: "ithaca",
+      backendRunId: "turn-coalesce",
+      endedAt: null,
+    });
+    // Terminal + trailing host receipts persist cleanly and durably.
+    now = 1800;
+    lifecycle.finish("success");
+    now = 1850;
+    lifecycle.mark("recorderSettledAt");
+    now = 1860;
+    lifecycle.mark("idleEmittedAt");
+    await lifecycle.settled();
+    expect(writeCount, "LIFECYCLE_TERMINAL_COALESCED_COUNT").toBeLessThanOrEqual(4);
+    expect(store.lifecycle("turn-coalesce")).toMatchObject({
+      outcome: "success",
+      endedAt: 1800,
+      recorderSettledAt: 1850,
+      idleEmittedAt: 1860,
+      totalElapsedMs: 800,
+      timeToFirstFrameMs: 500,
+    });
+  } finally {
+    releaseFirst();
+    await writer.close();
+    db.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("off-loop settled() flushes trailing recorderSettledAt that arrives while finish() is in flight", async () => {
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { openSqliteWriter } = await import("../src/db/write-worker.js");
+  const { createOffloopActivityStore } = await import("../src/activity/store-writes.js");
+  const root = mkdtempSync(join(tmpdir(), "odysseus-lifecycle-settled-trailing-"));
+  const db = createUiDb(join(root, "ui.db"));
+  const writer = openSqliteWriter(db);
+  const rawStore = createOffloopActivityStore(db, writer, { writer: "odysseus-server" });
+  let releaseFinish!: () => void;
+  const finishBlocked = new Promise<void>((resolve) => {
+    releaseFinish = resolve;
+  });
+  let writeCount = 0;
+  const store = Object.create(rawStore) as typeof rawStore;
+  Object.defineProperty(store, "writeLifecycle", {
+    enumerable: true,
+    value: async (
+      record: import("@schlessera/brain-ui-sdk/protocol").ActivityTurnLifecycle,
+      principalId?: string,
+    ) => {
+      const index = ++writeCount;
+      if (index === 2) await finishBlocked;
+      return rawStore.writeLifecycle(record, principalId);
+    },
+  });
+  try {
+    let now = 1000;
+    const lifecycle = createTurnLifecycle(
+      store,
+      "turn-settled-trailing",
+      "ithaca",
+      now,
+      () => {},
+      () => now,
+      "odysseus",
+    );
+    await lifecycle.settled();
+    expect(writeCount).toBe(1);
+    now = 1800;
+    lifecycle.finish("success");
+    expect(writeCount).toBe(2);
+    // Start awaiting settled() while finish() is in flight and pendingDirty is false.
+    const settling = lifecycle.settled();
+    // Trailing recorderSettledAt arrives before finish() completes.
+    now = 1850;
+    lifecycle.mark("recorderSettledAt");
+    releaseFinish();
+    await settling;
+    expect(writeCount, "LIFECYCLE_SETTLED_FLUSHED_TRAILING_WRITE").toBe(3);
+    expect(
+      store.lifecycle("turn-settled-trailing")?.recorderSettledAt,
+      "LIFECYCLE_SETTLED_DURABLE_RECORDER_SETTLED_AT",
+    ).toBe(1850);
+  } finally {
+    releaseFinish();
+    await writer.close();
+    db.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("off-loop runSession flushes recorderSettledAt even when idleEmittedAt is skipped", async () => {
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { openSqliteWriter } = await import("../src/db/write-worker.js");
+  const { createOffloopActivityStore } = await import("../src/activity/store-writes.js");
+  const { createActivityStream } = await import("../src/activity/stream.js");
+  const { WsHost } = await import("../src/ws/host.js");
+  const { runSession } = await import("../src/ws/run-session.js");
+  const { createSessionCatalog } = await import("../src/ws/session-catalog.js");
+  const { createStaticBackendRegistry } = await import("../src/agent/backend.js");
+  const { makeFakeBackend } = await import("./helpers/fake-backend.js");
+  const { testAuthorization } = await import("./helpers/principal.js");
+  const root = mkdtempSync(join(tmpdir(), "odysseus-lifecycle-no-idle-"));
+  const db = createUiDb(join(root, "ui.db"));
+  const writer = openSqliteWriter(db);
+  const store = createOffloopActivityStore(db, writer, { writer: "odysseus-server" });
+  const stream = createActivityStream(store);
+  try {
+    // (a) Failure before session_info: turn.sessionId is null so idleEmittedAt is skipped.
+    const failingBackend = makeFakeBackend({
+      id: "pi",
+      async startTurn() {
+        throw new Error("odysseus backend refused before session_info");
+      },
+    });
+    const hostA = new WsHost({
+      registry: createStaticBackendRegistry([failingBackend], "pi"),
+      catalog: createSessionCatalog(() => db),
+      activity: { store, stream },
+    });
+    try {
+      await runSession(hostA, {
+        authorization: testAuthorization("odysseus"),
+        text: "Sail before session_info",
+        attachments: [],
+      });
+      await writer.idle();
+      const record = store.lifecycles()[0]!;
+      expect(record.endedAt).not.toBeNull();
+      expect(record.idleEmittedAt).toBeNull();
+      expect(
+        record.recorderSettledAt,
+        "OFFLOOP_RECORDER_SETTLED_FLUSHED_WITHOUT_SESSION",
+      ).not.toBeNull();
+    } finally {
+      hostA.close();
+    }
+
+    // (b) Cancelled before backend entry: cancelledBeforeStart is true so idleEmittedAt is skipped.
+    const idleBackend = makeFakeBackend({
+      id: "pi",
+      async startTurn() {
+        throw new Error("must not enter backend");
+      },
+    });
+    db.query(
+      `INSERT INTO sessions (id, title, created_at, last_active_at, provider_id, backend_id)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    ).run("ithaca-cancel", "Ithaca", 1, 2, "pi", "pi");
+    const hostB = new WsHost({
+      registry: createStaticBackendRegistry([idleBackend], "pi"),
+      catalog: createSessionCatalog(() => db),
+      activity: { store, stream },
+      governedTurns: {
+        async begin(_turnId: string, _opts: { signal?: AbortSignal }) {
+          const running = hostB.coordinator.bySession.get("ithaca-cancel");
+          if (running) hostB.coordinator.cancelTurn(running, "cancelled during admission");
+          throw new Error("cancelled during admission");
+        },
+        refresh() {},
+      } as never,
+    });
+    try {
+      await runSession(hostB, {
+        authorization: testAuthorization("odysseus"),
+        sessionId: "ithaca-cancel",
+        text: "Cancel before start",
+        attachments: [],
+      });
+      await writer.idle();
+      const cancelled = store.lifecycles().find((row) => row.sessionId === "ithaca-cancel")!;
+      expect(cancelled.outcome).toBe("cancelled");
+      expect(cancelled.idleEmittedAt).toBeNull();
+      expect(
+        cancelled.recorderSettledAt,
+        "OFFLOOP_RECORDER_SETTLED_FLUSHED_ON_CANCELLED_BEFORE_START",
+      ).not.toBeNull();
+    } finally {
+      hostB.close();
+    }
+  } finally {
+    stream.close();
+    await writer.close();
+    db.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("off-loop runSession settles queued follow-up lifecycles cancelled while acceptedAt is in flight", async () => {
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { openSqliteWriter } = await import("../src/db/write-worker.js");
+  const { createOffloopActivityStore } = await import("../src/activity/store-writes.js");
+  const { createActivityStream } = await import("../src/activity/stream.js");
+  const { WsHost } = await import("../src/ws/host.js");
+  const { handleChatMessage, runSession } = await import("../src/ws/run-session.js");
+  const { createSessionCatalog } = await import("../src/ws/session-catalog.js");
+  const { createStaticBackendRegistry } = await import("../src/agent/backend.js");
+  const { makeFakeBackend } = await import("./helpers/fake-backend.js");
+  const { testAuthorization } = await import("./helpers/principal.js");
+  const root = mkdtempSync(join(tmpdir(), "odysseus-lifecycle-cancelled-queued-"));
+  const db = createUiDb(join(root, "ui.db"));
+  const writer = openSqliteWriter(db);
+  const rawStore = createOffloopActivityStore(db, writer, { writer: "odysseus-server" });
+  const stream = createActivityStream(rawStore);
+  let releaseQueuedAccept!: () => void;
+  const queuedAcceptBlocked = new Promise<void>((resolve) => {
+    releaseQueuedAccept = resolve;
+  });
+  let markQueuedCancelled!: () => void;
+  const queuedCancelled = new Promise<void>((resolve) => {
+    markQueuedCancelled = resolve;
+  });
+  let queuedTurnId: string | undefined;
+  let queuedWriteCount = 0;
+  const store = Object.create(rawStore) as typeof rawStore;
+  Object.defineProperty(store, "writeLifecycle", {
+    enumerable: true,
+    value: async (
+      record: import("@schlessera/brain-ui-sdk/protocol").ActivityTurnLifecycle,
+      principalId?: string,
+    ) => {
+      if (record.queuedAt !== undefined) {
+        queuedTurnId = record.turnId;
+        const count = ++queuedWriteCount;
+        if (count === 1) await queuedAcceptBlocked;
+      }
+      return rawStore.writeLifecycle(record, principalId);
+    },
+  });
+  db.query(
+    `INSERT INTO sessions (id, title, created_at, last_active_at, provider_id, backend_id)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+  ).run("ithaca-queued-cancel", "Ithaca", 1, 2, "pi", "pi");
+  const ws = { send() {}, close() {} } as unknown as import("hono/ws").WSContext;
+  const backend = makeFakeBackend({
+    id: "pi",
+    async startTurn(req) {
+      req.bridge.emit({ type: "session_info", sessionId: "ithaca-queued-cancel", isNew: false });
+      const running = host.coordinator.bySession.get("ithaca-queued-cancel")!;
+      // Enqueue a follow-up while turn 1 runs; its acceptedAt write blocks in-flight.
+      await handleChatMessage(host, ws, {
+        authorization: testAuthorization("odysseus"),
+        sessionId: "ithaca-queued-cancel",
+        text: "Queued follow-up cancelled mid-flight",
+        attachments: [],
+        requestId: "req-queued-cancel",
+      });
+      // Cancel splices the queued entry out of turn.queue and calls finish("cancelled")
+      // while acceptedAt is still inFlight on the off-loop store.
+      host.coordinator.cancelTurn(running, "cancelled while queued acceptedAt in flight");
+      markQueuedCancelled();
+    },
+  });
+  const host = new WsHost({
+    registry: createStaticBackendRegistry([backend], "pi"),
+    catalog: createSessionCatalog(() => db),
+    activity: { store, stream },
+  });
+  try {
+    let runSessionSettled = false;
+    const sessionPromise = runSession(host, {
+      authorization: testAuthorization("odysseus"),
+      sessionId: "ithaca-queued-cancel",
+      text: "First turn",
+      attachments: [],
+    }).then(() => {
+      runSessionSettled = true;
+    });
+    await queuedCancelled;
+    await writer.idle();
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(runSessionSettled, "RUN_SESSION_WAITS_FOR_CANCELLED_QUEUED_LIFECYCLE").toBe(false);
+    releaseQueuedAccept();
+    await sessionPromise;
+    expect(queuedTurnId, "QUEUED_FOLLOWUP_CREATED_LIFECYCLE").toBeDefined();
+    expect(queuedWriteCount, "CANCELLED_QUEUED_LIFECYCLE_FINISH_SUBMITTED").toBe(2);
+    expect(
+      store.lifecycle(queuedTurnId!)?.outcome,
+      "CANCELLED_QUEUED_LIFECYCLE_DURABLE_BEFORE_RUN_SESSION_RESOLVES",
+    ).toBe("cancelled");
+  } finally {
+    releaseQueuedAccept();
+    host.close();
+    stream.close();
+    await writer.close();
+    db.close();
+    rmSync(root, { recursive: true, force: true });
   }
 });

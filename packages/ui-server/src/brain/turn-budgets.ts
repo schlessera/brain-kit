@@ -209,6 +209,10 @@ export type BudgetObservationResult = {
   warnings: BudgetObservation[];
   blocked: BudgetObservation | undefined;
 };
+/** Admission receipt returned by `begin()`, carrying warning crossings computed in the same transaction (#6083). */
+export type TurnBudgetBeginResult = TurnBudgetReceipt & {
+  warnings: BudgetObservation[];
+};
 
 /**
  * The ledger's reads and transaction bodies, on whichever connection commits
@@ -395,11 +399,13 @@ export function budgetLedger(db: Database) {
     );
   };
   const warningCrossings = (id: string, result: TurnBudgetReceipt) => {
+    const candidates = result.scopes.filter((item) => item.warning);
+    if (!candidates.length) return [];
     const row = db.query("SELECT session_id FROM turn_budget_usage WHERE turn_id=?").get(id) as {
       session_id: string | null;
     };
-    return result.scopes
-      .filter((item) => item.warning && (item.scope !== "session" || row.session_id !== null))
+    return candidates
+      .filter((item) => item.scope !== "session" || row.session_id !== null)
       .filter((item) => {
         const identity =
           item.scope === "turn"
@@ -428,7 +434,7 @@ export function budgetLedger(db: Database) {
       policy: EffectiveGovernancePolicy,
       now: number,
       apify: ApifyReading = null,
-    ): TurnBudgetReceipt {
+    ): TurnBudgetBeginResult {
       return db
         .transaction(() => {
           db.query(
@@ -439,7 +445,9 @@ export function budgetLedger(db: Database) {
             JSON.stringify(result),
             id,
           );
-          return result;
+          const blocked = result.scopes.find((item) => item.blocked && item.scope !== "turn");
+          const warnings = blocked ? [] : warningCrossings(id, result);
+          return { ...result, warnings };
         })
         .immediate();
     },
@@ -736,14 +744,14 @@ export function createTurnBudgets(
     return ledger.receipt(id, turn.policy, now, apifyReading(id, now));
   };
   return {
-    /** Settles once the turn's admission row and receipt have committed; rejects with `BudgetExceeded` when a session or day scope is blocked. */
+    /** Settles once the turn's admission row, receipt and warning crossings have committed; rejects with `BudgetExceeded` when a session or day scope is blocked. */
     async begin(
       id: string,
       sessionId: string | undefined,
       policy: EffectiveGovernancePolicy,
       route?: PricingRoute,
       speed?: OutputSpeed,
-    ): Promise<TurnBudgetReceipt> {
+    ): Promise<TurnBudgetBeginResult> {
       // Rates are frozen per turn. A fast session's own usage is priced at its
       // fast rate, never a standard one; an independent relayed completion
       // runs at standard speed and keeps its standard rate (#4310).

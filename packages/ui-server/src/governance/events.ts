@@ -354,13 +354,31 @@ export const GOVERNANCE_EVENT_SCHEMAS = {
   /** A connection the egress proxy refused. */
   egress_denial: kind(
     1,
-    z.strictObject({
-      host: z.string().min(1).max(255),
-      port: z.number().int().min(1).max(65535),
-      method: z.string().min(1).max(20).nullable(),
-      reason: z.enum(["denied_host", "not_allowlisted", "byte_cap", "taint_allowlist"]),
-      bytes: count.nullable(),
-    }),
+    z
+      .strictObject({
+        host: z.string().min(1).max(255),
+        port: z.number().int().min(1).max(65535),
+        method: z.string().min(1).max(20).nullable(),
+        reason: z.enum(["denied_host", "not_allowlisted", "byte_cap", "taint_allowlist"]),
+        taintReason: z
+          .enum([
+            "taint_not_allowed",
+            "taint_not_approved",
+            "network_approval_expired",
+            "network_approval_unconfirmed",
+          ])
+          .optional(),
+        bytes: count.nullable(),
+      })
+      .superRefine((value, ctx) => {
+        if (value.taintReason !== undefined && value.reason !== "taint_allowlist") {
+          ctx.addIssue({
+            code: "custom",
+            path: ["taintReason"],
+            message: "taintReason is only valid when reason is taint_allowlist",
+          });
+        }
+      }),
   ),
   /** A turn that asked for `governed` and ran under `strict`, and why. */
   strict_fallback: kind(
