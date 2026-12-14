@@ -8,6 +8,7 @@ import { describe, expect, test } from "bun:test";
 import { until as waitFor } from "../../../tests/helpers/until.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { request } from "node:http";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -937,6 +938,107 @@ describe("network approval stability (#4966)", () => {
     } finally {
       holdAdmit();
       await Promise.allSettled([firstTaintCommit]);
+      island.stop(true);
+      await h.close();
+    }
+  });
+
+  test("#5685: a current-revision allow racing a new taint class settles promptly with 403 and raises no unlinked second card", async () => {
+    const h = await openHarness({ taintSources: ["web_fetch"] });
+    const island = Bun.serve({
+      hostname: "127.0.0.2",
+      port: 0,
+      fetch: () => new Response("Aeaea"),
+    });
+    const client = connect(h.egress.socketPath);
+    let wire = "";
+    let closed = false;
+    client.on("data", (data) => {
+      wire += data;
+      if (wire.startsWith("HTTP/1.1 200")) client.destroy();
+    });
+    client.on("close", () => {
+      closed = true;
+    });
+    try {
+      const target = island.url.host;
+      client.write(`CONNECT ${target} HTTP/1.1\r\nHost: ${target}\r\n\r\n`);
+      await waitFor(() => h.cards().length === 1, "initial card");
+      const first = h.cards()[0]!;
+
+      const started = performance.now();
+      const click = handleToolApproval(h.ctx(), {
+        type: "tool_approval",
+        channel: "card",
+        turnId: "turn-voyage",
+        toolUseId: first.toolUseId,
+        revision: first.revision,
+        networkScope: "origin",
+      });
+      await Promise.all([click, h.addTaint("staged_share")]);
+      await waitFor(() => closed, "prompt 403 refusal without waiting for 300s deadline", 2_000);
+      const elapsedMs = performance.now() - started;
+
+      expect(elapsedMs, "PROMPT_REFUSAL_BOUND").toBeLessThan(2_000);
+      expect(new Set(h.cards().map((c) => c.toolUseId)).size, "NO_UNLINKED_SECOND_CARD").toBe(1);
+      expect(wire, "PROMPT_REFUSAL_403_STATUS").toStartWith("HTTP/1.1 403 ");
+      expect(wire, "PROMPT_REFUSAL_BODY_NAMES_CAUSE_AND_RETRY").toContain("expired");
+      expect(wire, "PROMPT_REFUSAL_BODY_NAMES_RETRY").toContain("retry");
+      await h.writer.idle();
+      expect(
+        queryGovernanceEvents(h.db, { kinds: ["egress_denial"], limit: 10 }).map((e) => e.payload),
+        "PROMPT_REFUSAL_DENIAL_TAINT_REASON",
+      ).toMatchObject([{ reason: "taint_allowlist", taintReason: "network_approval_expired" }]);
+    } finally {
+      client.destroy();
+      island.stop(true);
+      await h.close();
+    }
+  });
+
+  test("#5685: authority withdrawal on a pending Network card settles promptly with 403 and records network_approval_expired", async () => {
+    const h = await openHarness({ taintSources: ["web_fetch"] });
+    const island = Bun.serve({
+      hostname: "127.0.0.2",
+      port: 0,
+      fetch: () => new Response("Aeaea"),
+    });
+    const client = connect(h.egress.socketPath);
+    let wire = "";
+    let closed = false;
+    client.on("data", (data) => {
+      wire += data;
+      if (wire.startsWith("HTTP/1.1 200")) client.destroy();
+    });
+    client.on("close", () => {
+      closed = true;
+    });
+    try {
+      const target = island.url.host;
+      client.write(`CONNECT ${target} HTTP/1.1\r\nHost: ${target}\r\n\r\n`);
+      await waitFor(() => h.cards().length === 1, "initial card");
+
+      const started = performance.now();
+      // Withdraw the card via real authority loss on the turn.
+      h.authorization.valid = false;
+      await h.addTaint("web_fetch", "authority-loss-poke");
+      await waitFor(() => closed, "prompt 403 refusal after withdrawal", 2_000);
+      const elapsedMs = performance.now() - started;
+
+      expect(elapsedMs, "WITHDRAWAL_PROMPT_REFUSAL_BOUND").toBeLessThan(2_000);
+      expect(
+        new Set(h.cards().map((c) => c.toolUseId)).size,
+        "WITHDRAWAL_NO_UNLINKED_SECOND_CARD",
+      ).toBe(1);
+      expect(wire, "WITHDRAWAL_403_STATUS").toStartWith("HTTP/1.1 403 ");
+      expect(wire, "WITHDRAWAL_403_BODY").toContain("expired");
+      await h.writer.idle();
+      expect(
+        queryGovernanceEvents(h.db, { kinds: ["egress_denial"], limit: 10 }).map((e) => e.payload),
+        "WITHDRAWAL_DENIAL_TAINT_REASON",
+      ).toMatchObject([{ reason: "taint_allowlist", taintReason: "network_approval_expired" }]);
+    } finally {
+      client.destroy();
       island.stop(true);
       await h.close();
     }

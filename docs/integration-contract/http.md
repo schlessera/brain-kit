@@ -1249,16 +1249,19 @@ is pending records the connection as `cancelled` with `turn_cancelled`, as any
 connection its turn stops. Voice turns refuse without a request, as before,
 with `reason: "taint_not_allowed"`.
 
-When new evidence withdraws a Network card while the connection is still
-waiting, the host can present a fresh request for the same destination with
-a new tool-use ID. It rechecks the current policy, scope, authority, trust
-revision and recording state before asking. Late replies to the withdrawn
-ID retain their expired outcome. A card that expires while the transport stays active records
-`network_approval_expired` (on `egress_connection.reason` and `egress_denial.taintReason`). A turn deadline closes the transport as `turn_cancelled` and retains “Turn timed out” on the expired card. A missing outcome records
-`network_approval_unconfirmed`. An explicit owner denial still records
-`taint_not_approved`. When `taintReason` is present, roadblock detail formats it
-as `egress taint_allowlist (<taintReason>)`; stored records without `taintReason`
-retain `egress taint_allowlist`.
+When a Network card expires as `safety_changed` (for example, a current-revision
+click racing a new taint class, or a recording or authority withdrawal; #5685),
+the host does not silently raise an unlinked replacement card; the waiting
+connection settles promptly with 403 `network_approval_expired` (naming the
+cause and that a retry can ask again). Late replies to the withdrawn ID retain
+their expired outcome. A card that expires while the transport stays active
+records `network_approval_expired` (on `egress_connection.reason` and
+`egress_denial.taintReason`). A turn deadline closes the transport as
+`turn_cancelled` and retains “Turn timed out” on the expired card. A missing
+outcome records `network_approval_unconfirmed`. An explicit owner denial still
+records `taint_not_approved`. When `taintReason` is present, roadblock detail
+formats it as `egress taint_allowlist (<taintReason>)`; stored records without
+`taintReason` retain `egress taint_allowlist`.
 
 The `outward_action` kind's `action` gains `compute_run` and the `taint`
 kind's `source` gains `compute_output` (both additive, #3108): a hosted

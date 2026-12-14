@@ -551,7 +551,7 @@ function describeRefusal(
       return {
         cause: "taint_allowlist",
         message:
-          "The destination approval expired before the owner answered. No connection was made.",
+          "The destination approval expired because the turn's safety or authority state changed before admission. No connection was made; you may retry once to ask again under the current state.",
       };
     case "network_approval_unconfirmed":
       return {
@@ -1157,6 +1157,7 @@ export async function startEgressProxy(options: EgressProxyOptions) {
           answer === "origin" ||
           answer === "session";
         if (!allowed) {
+          if (answer === "expired" && gapRefused()) return false;
           finish(
             stopped ? "cancelled" : "denied",
             answer === "expired"
