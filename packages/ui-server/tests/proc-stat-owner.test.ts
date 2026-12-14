@@ -6,7 +6,7 @@
  * the line itself again.
  */
 import { expect, test } from "bun:test";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -113,6 +113,9 @@ test("the owner entry is refused when it resolves inside the brain", () => {
     expect(procIdentityReader(join(elsewhere, "file", "brain")), "NOT_A_DIRECTORY_BRAIN").toBe(
       owner,
     );
+    // A link loop cannot be resolved either.
+    symlinkSync(join(elsewhere, "loop"), join(elsewhere, "loop"));
+    expect(procIdentityReader(join(elsewhere, "loop")), "LINK_LOOP_BRAIN").toBe(owner);
   } finally {
     rmSync(elsewhere, { recursive: true, force: true });
   }
@@ -141,13 +144,14 @@ test("a malformed stat line is unknown: processAlive keeps it, and only an unrea
 });
 
 test("reap never signals a worker whose stat line cannot be parsed, and refuses instead", () => {
-  const receipt = withOwnerAnswering(
-    {},
-    `const { createUiDb } = await import(${JSON.stringify(resolve(import.meta.dir, "../src/db/client.ts"))});
+  const root = mkdtempSync(join(tmpdir(), "ithaca-reap-"));
+  try {
+    const receipt = withOwnerAnswering(
+      {},
+      `const { createUiDb } = await import(${JSON.stringify(resolve(import.meta.dir, "../src/db/client.ts"))});
      const { createSharedStorageScan } = await import(${JSON.stringify(resolve(import.meta.dir, "../src/storage/shared-scan.ts"))});
-     const { mkdtempSync } = await import("node:fs");
      const { join } = await import("node:path");
-     const root = mkdtempSync("/tmp/ithaca-reap-");
+     const root = ${JSON.stringify(root)};
      const shared = createSharedStorageScan(createUiDb(join(root, "ops.sqlite")), root, join(root, "cache"), () => true);
      mock.module(${JSON.stringify(OWNER)}, () => ({
        ...owner,
@@ -162,13 +166,15 @@ test("reap never signals a worker whose stat line cannot be parsed, and refuses 
          inherited: [{ pid: process.pid, start: real.start }] });
      } catch (error) { refusal = error.message; }
      process.kill = kill;
-     (await import("node:fs")).rmSync(root, { recursive: true, force: true });
      console.log(JSON.stringify({ signals, refusal }));`,
-  );
-  expect(receipt, "REAP_NEVER_SIGNALS_AN_UNKNOWN_WORKER").toEqual({
-    signals: [],
-    refusal: "storage-scan-worker-reap-unavailable",
-  });
+    );
+    expect(receipt, "REAP_NEVER_SIGNALS_AN_UNKNOWN_WORKER").toEqual({
+      signals: [],
+      refusal: "storage-scan-worker-reap-unavailable",
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 /** Runs the storage reader child as `storageProcess` launches it, and how it ended. */
