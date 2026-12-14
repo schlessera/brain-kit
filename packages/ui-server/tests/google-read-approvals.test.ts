@@ -5263,6 +5263,28 @@ test("a read whose turn a hold stops while the owner's session choice is stored 
   expect(h.cards.length, "SESSION_CHOICE_HOLD_GRANT_ANSWERS_THE_NEXT_READ").toBe(1);
 });
 
+test("calendar audit failures and disconnects identify the affected service", async () => {
+  const h = harness({
+    calendar: true,
+    onAudit: () => {
+      throw new Error("audit unavailable");
+    },
+  });
+  const call = () =>
+    h.tools.call(h.turn(), {
+      tool: "brain_google_calendar_read",
+      input: { target: "calendars", view: "structured" },
+    });
+  // Gmail-only policy refuses this call. Logging that refusal can itself fail.
+  expect(await call()).toMatchObject({ ok: false, error: { reason: "service_not_enabled" } });
+  expect(h.reports, "CALENDAR_AUDIT_SERVICE").toContain("Calendar call audit not recorded: Error");
+  await h.tools.fence();
+  const result = await call();
+  expect(result).toMatchObject({ ok: false, error: { reason: "disconnected" } });
+  if (!result.ok) expect(result.error.message, "CALENDAR_RECONNECT_SERVICE").not.toContain("Gmail");
+  expect(h.fake.requests).toHaveLength(0);
+});
+
 test("calendar busy before and after a voice grant, expiry, and isolation from event content", async () => {
   const h = harness({
     calendar: true,

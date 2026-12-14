@@ -1530,3 +1530,36 @@ for (const combined of [true, false])
     expect(result?.missingTools).toEqual(calendarCatalog().map((tool) => tool.name));
     expect(loop.calls).toEqual([]);
   });
+
+test("Calendar Settings reports actual broader grants once and only flags uncovered access", async () => {
+  writeFileSync(path, POLICY.replace("[gmail]", "[calendar]"));
+  const prefix = "https://www.googleapis.com/auth/calendar";
+  const list = prefix + ".calendarlist.readonly";
+  const events = prefix + ".events.readonly";
+  const slots = prefix + ".events.freebusy";
+  const s = settings({
+    credential: credential({ scopes: ["openid", "email"], writeScope: false }),
+  });
+  async function rows(...grants: string[]) {
+    s.cred.set({ scopes: [...grants, "openid", "email"] });
+    return (await s.read()).account.scopes?.filter((row) => row.scope.startsWith(prefix));
+  }
+  const used = (scope: string) => ({ scope, granted: true, needed: true });
+  for (const grant of [prefix, prefix + ".readonly"])
+    expect(await rows(grant), "CALENDAR_ACTUAL_GRANT").toEqual([used(grant)]);
+  expect(await rows(prefix + ".events")).toEqual([
+    { scope: list, granted: false, needed: true },
+    used(prefix + ".events"),
+  ]);
+  expect(await rows(prefix + ".calendarlist", events, prefix + ".freebusy")).toEqual([
+    used(prefix + ".calendarlist"),
+    used(events),
+    used(prefix + ".freebusy"),
+  ]);
+  expect(await rows(prefix + ".readonly", list, events, slots)).toEqual([
+    used(list),
+    used(events),
+    used(slots),
+    { scope: prefix + ".readonly", granted: true, needed: false },
+  ]);
+});

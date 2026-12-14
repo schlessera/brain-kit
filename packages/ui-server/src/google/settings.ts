@@ -152,28 +152,33 @@ function googleScopeReads(
 ): GoogleScopeRead[] {
   const gmail = policy.enabled && policy.services.includes("gmail");
   const calendar = policy.enabled && policy.services.includes("calendar");
-  const needed =
-    gmail || calendar
-      ? [
-          ...(gmail ? [READ_SCOPE] : []),
-          ...(calendar ? Object.values(CALENDAR_READ_SCOPES) : []),
-          "openid",
-          "email",
-          ...(googlePolicyWrites(policy) ? [GOOGLE_GMAIL_WRITE_SCOPE] : []),
-        ]
-      : [];
   const held = new Map(granted.map((scope) => [scopeName(scope), scope]));
-  const reads: GoogleScopeRead[] = needed.map((scope) => ({
+  const needed = new Set<string>();
+  if (gmail) needed.add(READ_SCOPE);
+  if (calendar) {
+    // Prefer the exact grant. Where a broader grant covers several requirements,
+    // show it once under its actual name. Only an unmet need gets a missing row.
+    for (const kind of Object.keys(CALENDAR_READ_SCOPES) as CalendarScopeKind[]) {
+      const narrow = CALENDAR_READ_SCOPES[kind];
+      needed.add(
+        held.has(narrow)
+          ? narrow
+          : (granted.find((scope) => hasCalendarScope([scope], kind)) ?? narrow),
+      );
+    }
+  }
+  if (gmail || calendar) {
+    needed.add("openid");
+    needed.add("email");
+  }
+  if (googlePolicyWrites(policy)) needed.add(GOOGLE_GMAIL_WRITE_SCOPE);
+  const reads: GoogleScopeRead[] = [...needed].map((scope) => ({
     scope: held.get(scope) ?? scope,
-    granted:
-      held.has(scope) ||
-      (Object.keys(CALENDAR_READ_SCOPES) as CalendarScopeKind[]).some(
-        (kind) => CALENDAR_READ_SCOPES[kind] === scope && hasCalendarScope(granted, kind),
-      ),
+    granted: held.has(scope),
     needed: true,
   }));
   for (const [name, scope] of held)
-    if (!needed.includes(name)) reads.push({ scope, granted: true, needed: false });
+    if (!needed.has(name)) reads.push({ scope, granted: true, needed: false });
   return reads;
 }
 

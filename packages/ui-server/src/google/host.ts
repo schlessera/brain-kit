@@ -733,7 +733,7 @@ const DISCONNECTED: GoogleError = {
   code: "unavailable",
   reason: "disconnected",
   message:
-    "Google was disconnected on this host, so this call did nothing and nothing from it was kept. Connect the account again to use Gmail.",
+    "Google was disconnected on this host, so this call did nothing and nothing from it was kept. Reconnect the account to use Google tools.",
 };
 /**
  * A Gmail write whose model recipient changed after it was admitted (#5756): the transport sent none of its requests
@@ -1627,7 +1627,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         if (readGeneration === null)
           report(
             () =>
-              "Google connection generation is unreadable or invalid. A Gmail call admitted while it cannot be read refuses connection_changed and sends nothing. Run brain google connect to repair it.",
+              "Google connection generation is unreadable or invalid. A Google call admitted while it cannot be read refuses connection_changed and sends nothing. Run brain google connect to repair it.",
           );
       }
       const generation = readGeneration ?? Symbol("unknown generation");
@@ -2192,10 +2192,15 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
   ): Promise<void> {
     const generation: GovernanceWriterGeneration = { writer: auditWriter, epoch: flight.epoch };
     // Everything, the line's own fields included, is read inside the guard.
+    let service = "Google";
     try {
-      if (options.audit) await options.audit(scope(), event(), generation);
+      if (!options.audit) return;
+      const context = scope();
+      const line = event();
+      service = serviceName(line.tool);
+      await options.audit(context, line, generation);
     } catch (error) {
-      report(() => `Gmail call audit not recorded: ${googleFailureClass(error)}`);
+      report(() => `${service} call audit not recorded: ${googleFailureClass(error)}`);
     }
   }
 
@@ -2640,7 +2645,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         if (ended === "bound")
           report(
             () =>
-              `Google disconnect went on while ${running.filter((flight) => flights.has(flight)).length} cancelled Gmail call(s) still ran; their results are withheld.`,
+              `Google disconnect went on while ${running.filter((flight) => flights.has(flight)).length} cancelled Google call(s) still ran; their results are withheld.`,
           );
       } finally {
         cancel();

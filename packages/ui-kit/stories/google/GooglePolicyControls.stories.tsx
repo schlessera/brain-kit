@@ -14,7 +14,7 @@ import {
 } from "./_google-settings.js";
 
 /**
- * Settings › Google: what Brain may do in Gmail (#4218). The three class
+ * Settings › Google: what Brain may do in Google Workspace (#4218). The three class
  * modes, the per-operation overrides, who Brain may send to and the hidden
  * labels. Every control only proposes: the checked mode and the listed
  * entries stay the host's until the owner approves the review. No story's
@@ -51,12 +51,14 @@ export const Policy = meta.story({
     await holdsTogether(context, { controls: 17 });
     const root = drawn(context.canvasElement);
     const canvas = within(root);
-    await expect(canvas.getByRole("heading", { name: "What Brain may do in Gmail" })).toBeTruthy();
+    await expect(
+      canvas.getByRole("heading", { name: "What Brain may do in Google Workspace" }),
+    ).toBeTruthy();
     // Each class is a radio group named by its title and described by what falls in it.
     await expect(
-      canvas.getByRole("radiogroup", { name: "Reading mail" }),
+      canvas.getByRole("radiogroup", { name: "Gmail and Calendar reads" }),
     ).toHaveAccessibleDescription(
-      "Searching, reading and listing labels. A read has no card to ask with, so it is allowed or denied.",
+      "This default applies to enabled services unless you override an operation below. Google may still ask for approval.",
     );
     await expect(checkedIn(groupOf(root, "read"))).toEqual(["Allow"]);
     await expect(checkedIn(groupOf(root, "reversible"))).toEqual(["Ask"]);

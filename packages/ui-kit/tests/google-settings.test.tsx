@@ -266,6 +266,17 @@ async function openOperations() {
 }
 
 describe("GooglePolicyControls: modes", () => {
+  test("Calendar and Gmail share the default read control", async () => {
+    await render(<GooglePolicyControls {...policyProps()} />);
+    const words = $("[data-google-class='read']").textContent;
+    expect(words, "GOOGLE_POLICY_NAMES_BOTH_SERVICES").toContain("Gmail and Calendar");
+    expect(words).toContain("enabled services");
+    expect(words).toContain("Google may still ask for approval");
+    expect($("[data-google-policy]").textContent).toContain(
+      "What Brain may do in Google Workspace",
+    );
+  });
+
   test("each class offers only the modes its policy allows", async () => {
     await render(<GooglePolicyControls {...policyProps()} />);
     const words = (effect: string) => radios(group(effect)).map((radio) => radio.textContent);
@@ -2028,6 +2039,40 @@ describe("GoogleSettingsSection", () => {
     );
   });
 
+  test("Calendar grants never inherit Gmail's write status", async () => {
+    const calendar = {
+      service: "calendar",
+      url: "https://calendarmcp.googleapis.com/mcp/v1",
+      state: "answering" as const,
+    };
+    const scope = {
+      scope: "https://www.googleapis.com/auth/calendar",
+      granted: true,
+      needed: true,
+    };
+    await render(
+      <GoogleSettingsSection
+        state="ready"
+        account={{ ...fx.connected(), scopes: [scope], write: false, policyWrites: false }}
+        endpoints={[calendar]}
+      />,
+    );
+    expect($("[data-google-scope-name]").textContent).toContain("Manage calendars and events");
+    expect($$("[data-google-write]"), "CALENDAR_NO_GMAIL_WRITE_CLAIM").toHaveLength(0);
+    for (const account of [fx.readOnly(), fx.connected()]) {
+      await render(
+        <GoogleSettingsSection
+          state="ready"
+          account={{ ...account, scopes: [...account.scopes!, scope] }}
+          endpoints={[...fx.answering(), calendar]}
+        />,
+      );
+      expect($("[data-google-write]").textContent, "GMAIL_WRITE_ONLY").toContain(
+        account.write ? "Gmail write permission granted" : "Gmail is read only",
+      );
+    }
+  });
+
   test("the account row says whether the grant allows writes, against what the policy needs", async () => {
     await render(
       <GoogleSettingsSection state="ready" account={fx.readOnly()} endpoints={fx.answering()} />,
@@ -2077,10 +2122,10 @@ describe("GoogleSettingsSection", () => {
       await line({ ...fx.readOnly(), policyWrites: false }),
     ];
     expect(words, "SECTION_WRITE_NAMES_GRANT").toEqual([
-      "Write permission granted. Brain uses it only for the changes your policy allows.",
-      "Write permission granted. Your policy allows no changes, so Brain doesn't use it.",
-      "Read only. Without write permission, every change your policy allows is refused. Reconnect with brain google connect --write to grant it.",
-      "Read only. Your policy allows no changes, so nothing is missing.",
+      "Gmail write permission granted. Brain uses it only for the changes your policy allows.",
+      "Gmail write permission granted. Your policy allows no changes, so Brain doesn't use it.",
+      "Gmail is read only. Without write permission, every change your policy allows is refused. Reconnect with brain google connect --write to grant it.",
+      "Gmail is read only. Your policy allows no changes, so nothing is missing.",
     ]);
     // Google revoked the grant: nothing it held is claimed, the notice says what holds.
     await render(
@@ -2613,7 +2658,7 @@ describe("GoogleSettingsSection", () => {
       "SECTION_ON_ALLOWS_NO_CHANGES_STAYS",
     ).toEqual([
       0,
-      "Write permission granted. Your policy allows no changes, so Brain doesn't use it.",
+      "Gmail write permission granted. Your policy allows no changes, so Brain doesn't use it.",
     ]);
   });
 

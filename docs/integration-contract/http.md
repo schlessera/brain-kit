@@ -2835,7 +2835,11 @@ is 401, any other principal is 403, and a failure is a scoped 503
   with Calendar on, the identity scopes and `calendar.calendarlist.readonly`,
   `calendar.events.readonly` and `calendar.events.freebusy` under
   `https://www.googleapis.com/auth/`. A broader grant accepted by that
-  operation also satisfies its read requirement. Gmail independently needs
+  operation also satisfies its read requirement. Settings prefers an exact
+  grant. Otherwise it lists the first covering grant under its own name,
+  once even if it supplies several permissions, with `needed: true`.
+  Only an uncovered read requirement produces a missing scope row.
+  Gmail independently needs
   the mail read and identity scopes, and Gmail's write scope when
   some write operation's mode is not `deny` (`policyWrites`); `null` when the
   token could not be opened. `write` is whether the grant holds the write
