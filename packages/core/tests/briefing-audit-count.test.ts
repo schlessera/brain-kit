@@ -3,7 +3,8 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, writeFileSync } from "fs";
 import { join } from "path";
 import type { AuditIssue } from "../src/lib/types";
-import { cleanup, makeTempBrain, runCli } from "./cli-harness";
+import { cleanup, makeTempBrain } from "./cli-harness";
+import { indexFixture } from "./index-fixture";
 import { hygieneCliClock } from "./hygiene-clock";
 
 const roots: string[] = [];
@@ -39,7 +40,7 @@ async function indexed(files: Record<string, string>, fromCorpus = false): Promi
     mkdirSync(join(root, path, ".."), { recursive: true });
     writeFileSync(join(root, path), text);
   }
-  expect((await runCli(root, ["index", "--json"])).code).toBe(0);
+  await indexFixture(root);
   return root;
 }
 
@@ -82,6 +83,10 @@ describe("briefing audit count", () => {
         expect.arrayContaining(["todo", "verify"]),
       );
       expect(audited.mustFix).toBe(audited.errors + audited.warnings);
+      expect(audited.mustFix).toBe(
+        audited.issues.filter(({ severity }) => severity === "error" || severity === "warning")
+          .length,
+      );
       const briefing = await briefingOutput(root);
       expect(briefing).toContain(mustFixLine(audited.mustFix));
       expect(briefing.match(/must-fix audit finding\(s\)/g)).toHaveLength(1);

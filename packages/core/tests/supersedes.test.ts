@@ -21,6 +21,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
 import { BRAIN_BIN, cleanup, keylessEnv, makeTempBrain, runCli } from "./cli-harness";
+import { indexFixture } from "./index-fixture";
 import { loadVec } from "./vec-fixture";
 
 const roots: string[] = [];
@@ -79,7 +80,7 @@ async function withVectors(root: string): Promise<{ db: Database; provider: Embe
       "SELECT c.id, d.path FROM chunks c JOIN documents d ON d.id = c.document_id WHERE d.path IN (?, ?)",
     )
     .all(OLD, NEW) as { id: number; path: string }[];
-  expect(chunks.length).toBeGreaterThan(1);
+  expect(new Set(chunks.map(({ path }) => path))).toEqual(new Set([OLD, NEW]));
   for (const { id, path } of chunks) {
     const vector = new Float32Array([1, path === OLD ? 0 : 0.05]);
     db.run(
@@ -99,7 +100,7 @@ async function withVectors(root: string): Promise<{ db: Database; provider: Embe
 describe("supersedes", () => {
   test("the premise: without supersedes the old plan ranks first in every mode", async () => {
     const root = brain(null);
-    expect((await runCli(root, ["index", "--json"])).code).toBe(0);
+    await indexFixture(root);
     expect(order(await fts(root))).toEqual([OLD, NEW]);
     const { db, provider } = await withVectors(root);
     for (const mode of ["vector", "hybrid"] as const) {
@@ -115,7 +116,7 @@ describe("supersedes", () => {
 
   test("full-text: the superseding plan ranks first, and the old one stays, carrying supersededBy", async () => {
     const root = brain();
-    expect((await runCli(root, ["index", "--json"])).code).toBe(0);
+    await indexFixture(root);
     const hits = await fts(root);
     expect(order(hits)).toEqual([NEW, OLD]);
     expect(hits.find((h) => h.path === OLD)?.supersededBy).toBe(NEW);
@@ -124,7 +125,7 @@ describe("supersedes", () => {
 
   test("vector: the superseding plan ranks first", async () => {
     const root = brain();
-    await runCli(root, ["index", "--json"]);
+    await indexFixture(root);
     const { db, provider } = await withVectors(root);
     const { results } = await hybridSearch(
       db,
@@ -137,7 +138,7 @@ describe("supersedes", () => {
 
   test("hybrid: the superseding plan ranks first, reranked or not", async () => {
     const root = brain();
-    await runCli(root, ["index", "--json"]);
+    await indexFixture(root);
     const { db, provider } = await withVectors(root);
     for (const rerank of ["none", "heuristic"] as const) {
       const { results } = await hybridSearch(
@@ -152,7 +153,7 @@ describe("supersedes", () => {
 
   test("brain_search carries supersededBy too", async () => {
     const root = brain();
-    await runCli(root, ["index", "--json"]);
+    await indexFixture(root);
     const client = new Client({ name: "supersedes-test", version: "1.0.0" });
     await client.connect(
       new StdioClientTransport({ command: "bun", args: [BRAIN_BIN, "mcp"], env: keylessEnv(root) }),
@@ -173,12 +174,15 @@ describe("supersedes", () => {
 
   test("brain index --force rebuilds supersession from the markdown", async () => {
     const root = brain();
-    await runCli(root, ["index", "--json"]);
+    await indexFixture(root);
     // Lose the derived rows; the markdown stays.
     const db = new Database(join(root, ".brain-index", "brain.db"));
-    db.run("DELETE FROM supersedes");
+    const removed = db.run("DELETE FROM supersedes").changes;
     db.close();
-    expect((await fts(root)).find((h) => h.path === OLD)?.supersededBy).toBeUndefined(); // the precondition
+    expect(removed).toBeGreaterThan(0);
+    const before = await fts(root);
+    expect(order(before)).toEqual([OLD, NEW]);
+    expect(before.find((h) => h.path === OLD)).not.toHaveProperty("supersededBy");
     expect((await runCli(root, ["index", "--force", "--json"])).code).toBe(0);
     const hits = await fts(root);
     expect(hits.find((h) => h.path === OLD)?.supersededBy).toBe(NEW);
@@ -186,7 +190,7 @@ describe("supersedes", () => {
 
   test("a filter-only search carries supersededBy, in the CLI and in brain_search", async () => {
     const root = brain();
-    await runCli(root, ["index", "--json"]);
+    await indexFixture(root);
     const r = await runCli(root, ["search", "--type", "project", "--limit", "50", "--json"]);
     expect(r.code, r.stderr).toBe(0);
     const listed = JSON.parse(r.stdout).results as Hit[];
@@ -212,7 +216,7 @@ describe("supersedes", () => {
 
   test("an index from before schema 12 gains supersession on its next index run, without --force", async () => {
     const root = brain();
-    await runCli(root, ["index", "--json"]);
+    await indexFixture(root);
     const db = new Database(join(root, ".brain-index", "brain.db"));
     db.run("DROP TABLE supersedes");
     db.run("UPDATE index_metadata SET value = '11' WHERE key = 'schema_version'");
@@ -241,7 +245,7 @@ describe("brain validate on supersedes", () => {
   test("an unresolved target is an error, and validate fails", async () => {
     const { code, errors } = await validateRun(brain('"[[no-such-plan]]"'));
     expect(errors).toEqual([`${NEW}: Unresolved supersedes target: [[no-such-plan]]`]);
-    expect(code).not.toBe(0);
+    expect(code).toBe(1);
   }, 60_000);
 
   test("a two-document cycle is an error on each document, and validate fails", async () => {
@@ -259,11 +263,11 @@ describe("brain validate on supersedes", () => {
       `${NEW}: supersedes cycle among ${NEW}, ${OLD}`,
       `${OLD}: supersedes cycle among ${NEW}, ${OLD}`,
     ]);
-    expect(code).not.toBe(0);
+    expect(code).toBe(1);
   }, 60_000);
 
   test("a valid supersedes is no error", async () => {
-    expect((await validateRun(brain())).errors).toEqual([]);
+    expect(await validateRun(brain())).toEqual({ code: 0, errors: [] });
   }, 60_000);
 });
 
