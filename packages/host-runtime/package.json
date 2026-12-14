@@ -48,6 +48,11 @@
       "bun": "./src/server/egress-host.ts",
       "types": "./dist/server/egress-host.d.ts",
       "default": "./dist/server/egress-host.js"
+    },
+    "./internal/proc-identity": {
+      "bun": "./src/server/proc-identity.ts",
+      "types": "./dist/server/proc-identity.d.ts",
+      "default": "./dist/server/proc-identity.js"
     }
   },
   "files": [

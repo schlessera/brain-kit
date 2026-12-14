@@ -1,16 +1,20 @@
 /**
  * Process identity and liveness checks via `/proc/<pid>/stat`, kept in a
- * zero-dependency leaf so SQLite write workers do not pull in governance or
- * schema modules just to read `SELF` or check `processAlive`.
+ * leaf so SQLite write workers do not pull in governance or schema modules
+ * just to read `SELF` or check `processAlive`. The line itself is read by the
+ * host runtime's one stat reader (`readProcStat`, #4765, #5068), through its
+ * own narrow entry rather than the runtime's barrel.
  */
-import { readFileSync } from "node:fs";
+import { readProcStat } from "@schlessera/brain-host-runtime/internal/proc-identity";
 
-/** The `starttime` field of `/proc/<pid>/stat`, which tells a reused pid apart from the one that wrote a row. */
+/**
+ * The `starttime` field of `/proc/<pid>/stat`, which tells a reused pid apart
+ * from the one that wrote a row. `null` when it cannot be read: the process is
+ * gone, procfs is missing, or the line is malformed.
+ */
 export function processStart(pid: number): string | null {
   try {
-    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-    // The command name is parenthesised and may hold spaces; fields follow the last ")".
-    return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19] ?? null;
+    return readProcStat(pid)?.start ?? null;
   } catch {
     return null;
   }
