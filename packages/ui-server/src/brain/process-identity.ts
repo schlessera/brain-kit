@@ -22,11 +22,13 @@ export function processStart(pid: number): string | null {
 
 /**
  * Whether the process that wrote a row is still the one running under its
- * pid. A stat line the owner cannot parse is a different process: callers
- * reap or signal a match, so only a missing or unreadable procfs may stand in
- * for one.
+ * pid: `true` for a confirmed match, or a live pid with no readable procfs;
+ * `false` once it is gone or its start time differs; `null` when its stat line
+ * cannot be parsed. An unknown process is neither dead nor confirmed: it keeps
+ * every lease, gate and row, and is never signalled (#5068). It ends by
+ * itself, since a process that exits fails the probe.
  */
-export function processAlive(pid: number, start: string): boolean {
+export function processLiveness(pid: number, start: string): boolean | null {
   try {
     process.kill(pid, 0);
   } catch (error) {
@@ -37,11 +39,16 @@ export function processAlive(pid: number, start: string): boolean {
     now = readProcStat(pid)?.start ?? null;
   } catch (error) {
     // A read error carries its errno; a malformed line does not.
-    if (!(error as NodeJS.ErrnoException).code) return false;
+    if (!(error as NodeJS.ErrnoException).code) return null;
     now = null;
   }
   // Without procfs a live pid is the best evidence there is.
   return now === null || now === start;
+}
+
+/** Whether the process may still be the one that wrote a row: alive or unknown (`processLiveness`). */
+export function processAlive(pid: number, start: string): boolean {
+  return processLiveness(pid, start) !== false;
 }
 
 export const SELF = { pid: process.pid, start: processStart(process.pid) ?? "" };

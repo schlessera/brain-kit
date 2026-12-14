@@ -118,25 +118,56 @@ test("the owner entry is refused when it resolves inside the brain", () => {
   }
 });
 
-test("processAlive treats a malformed stat line as another process, and only an unreadable one as the same", () => {
+test("a malformed stat line is unknown: processAlive keeps it, and only an unreadable procfs reads as a match", () => {
   const receipt = withOwnerAnswering(
     {},
     `mock.module(${JSON.stringify(OWNER)}, () => ({
        ...owner,
        readProcStat() { throw new Error("Invalid process stat line"); },
      }));
-     const { processAlive } = await import(${JSON.stringify(resolve(import.meta.dir, "../src/brain/process-identity.ts"))});
-     const malformed = processAlive(process.pid, real.start);
+     const { processAlive, processLiveness } = await import(${JSON.stringify(resolve(import.meta.dir, "../src/brain/process-identity.ts"))});
+     const malformed = [processLiveness(process.pid, real.start), processAlive(process.pid, real.start)];
      mock.module(${JSON.stringify(OWNER)}, () => ({
        ...owner,
        readProcStat() { throw Object.assign(new Error("permission denied"), { code: "EACCES" }); },
      }));
-     const unreadable = processAlive(process.pid, real.start);
+     const unreadable = processLiveness(process.pid, real.start);
      console.log(JSON.stringify({ malformed, unreadable }));`,
   );
-  expect(receipt, "PROCESS_ALIVE_MALFORMED_IS_ANOTHER_PROCESS").toEqual({
-    malformed: false,
+  expect(receipt, "MALFORMED_STAT_IS_UNKNOWN_AND_KEPT").toEqual({
+    malformed: [null, true],
     unreadable: true,
+  });
+});
+
+test("reap never signals a worker whose stat line cannot be parsed, and refuses instead", () => {
+  const receipt = withOwnerAnswering(
+    {},
+    `const { createUiDb } = await import(${JSON.stringify(resolve(import.meta.dir, "../src/db/client.ts"))});
+     const { createSharedStorageScan } = await import(${JSON.stringify(resolve(import.meta.dir, "../src/storage/shared-scan.ts"))});
+     const { mkdtempSync } = await import("node:fs");
+     const { join } = await import("node:path");
+     const root = mkdtempSync("/tmp/ithaca-reap-");
+     const shared = createSharedStorageScan(createUiDb(join(root, "ops.sqlite")), root, join(root, "cache"), () => true);
+     mock.module(${JSON.stringify(OWNER)}, () => ({
+       ...owner,
+       readProcStat() { throw new Error("Invalid process stat line"); },
+     }));
+     const signals = [];
+     const kill = process.kill.bind(process);
+     process.kill = (pid, signal) => { if (signal !== 0) signals.push(signal); return kill(pid, signal === 0 ? 0 : 0); };
+     let refusal = null;
+     try {
+       await shared.reap({ id: "loom", principal: "odysseus-owner", scope: "s", source: 1, owner: true,
+         inherited: [{ pid: process.pid, start: real.start }] });
+     } catch (error) { refusal = error.message; }
+     process.kill = kill;
+     (await import("node:fs")).rmSync(root, { recursive: true, force: true });
+     console.log(JSON.stringify({ signals, refusal }));`,
+  );
+  expect(receipt, "REAP_NEVER_SIGNALS_AN_UNKNOWN_WORKER").toEqual({
+    signals: [],
+    refusal: "storage-scan-worker-reap-unavailable",
   });
 });
 
