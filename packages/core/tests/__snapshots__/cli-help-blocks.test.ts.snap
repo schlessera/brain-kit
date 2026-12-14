@@ -367,6 +367,8 @@ cursors require a server conversation. A thread read returns its first page,
 which lists every message id (messages_listed); --cursor refuses for the same
 reason, so read the rest with read message. A message body cut to fit one
 result continues with --body-offset set to the result's next_body_offset.
+Each read and search result is held to 40,000 characters as --json prints
+it, its line end included.
 
 Disconnect revokes the grant at Google, then deletes the home's Google files,
 even when Google cannot be reached, and the account's undo records in

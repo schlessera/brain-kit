@@ -154,6 +154,8 @@ async function host(options: { rewrite?: (command: string) => Promise<string> } 
       log() {},
       // This runtime runs without the launcher's private mounts: its scratch directory is the host's.
       sharedDirectories: [scratch],
+      // As a live worker whose launch mounted nothing of the host's below /tmp (#6064).
+      workerTmpMounts: () => [],
       ...(options.rewrite ? { rewriteRtk: options.rewrite } : {}),
     } as never);
     return { root, brain, scratch, own, home, controller, wiring, close };

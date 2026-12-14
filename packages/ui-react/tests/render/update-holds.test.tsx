@@ -577,3 +577,160 @@ test("with nothing busy an update takeover reloads once, and a first install nev
   takeOver();
   expect(firstInstallReloads, "a first install never reloads").toBe(0);
 });
+
+test("update already installed or waiting before register() resolves still holds while busy and reloads once when released (#4477)", async () => {
+  // Case 1: after a first install (so hadControllerOnMount is false), an updatefound
+  // worker is already "installed" before trackInstalling attaches its statechange listener.
+  {
+    const { root } = voiceRoot();
+    emptyComposer();
+    let held = true;
+    const listeners = new Set<() => void>();
+    const release = registerUpdateHold(root, {
+      busy: () => held,
+      subscribe: (onChange) => {
+        listeners.add(onChange);
+        return () => listeners.delete(onChange);
+      },
+    });
+    const container = new FakeServiceWorkerContainer();
+    const reg = Object.assign(new EventTarget(), {
+      installing: container.worker as unknown as ServiceWorker | null,
+      waiting: null as ServiceWorker | null,
+    });
+    container.register = async () => reg as unknown as ServiceWorkerRegistration;
+    Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: container });
+
+    let reloads = 0;
+    renderHook(() => useServiceWorkerUpdates({ isBusy: false, reload: () => reloads++ }), {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <BrainUiProvider root={root}>{children}</BrainUiProvider>
+      ),
+    });
+    await act(async () => Promise.resolve());
+
+    // First install establishes the controller without reloading.
+    act(() => {
+      container.worker.install();
+      container.takeControl();
+    });
+    expect(reloads, "SW_ALREADY_INSTALLED_FIRST_INSTALL_NO_RELOAD").toBe(0);
+
+    // Second worker is already "installed" when updatefound exposes it.
+    const nextWorker = new FakeServiceWorker();
+    nextWorker.state = "installed";
+    reg.installing = nextWorker as unknown as ServiceWorker;
+    act(() => {
+      reg.dispatchEvent(new Event("updatefound"));
+      container.controller = nextWorker as unknown as ServiceWorker;
+      container.dispatchEvent(new Event("controllerchange"));
+    });
+    expect(reloads, "SW_ALREADY_INSTALLED_HOLDS_WHILE_BUSY").toBe(0);
+
+    act(() => {
+      held = false;
+      for (const listener of listeners) listener();
+      release();
+    });
+    expect(reloads, "SW_ALREADY_INSTALLED_RELOADS_ONCE").toBe(1);
+    cleanup();
+  }
+
+  // Case 2: after a first install (so hadControllerOnMount is false), register()
+  // resolves when the next worker has already moved to registration.waiting.
+  {
+    const { root } = voiceRoot();
+    emptyComposer();
+    const release = registerUpdateHold(root, { busy: () => true, subscribe: () => () => {} });
+    const waitingContainer = new FakeServiceWorkerContainer();
+    let resolveRegister!: (reg: ServiceWorkerRegistration) => void;
+    waitingContainer.register = () =>
+      new Promise<ServiceWorkerRegistration>((resolve) => {
+        resolveRegister = resolve;
+      });
+    Object.defineProperty(navigator, "serviceWorker", {
+      configurable: true,
+      value: waitingContainer,
+    });
+
+    let reloads = 0;
+    renderHook(() => useServiceWorkerUpdates({ isBusy: false, reload: () => reloads++ }), {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <BrainUiProvider root={root}>{children}</BrainUiProvider>
+      ),
+    });
+
+    // First install sets controller before register() resolves; no reload.
+    act(() => {
+      waitingContainer.worker.install();
+      waitingContainer.takeControl();
+    });
+    expect(reloads, "SW_WAITING_FIRST_INSTALL_NO_RELOAD").toBe(0);
+
+    const nextWorker = new FakeServiceWorker();
+    nextWorker.state = "installed";
+    const reg = Object.assign(new EventTarget(), {
+      installing: null,
+      waiting: nextWorker as unknown as ServiceWorker,
+    });
+    await act(async () => {
+      resolveRegister(reg as unknown as ServiceWorkerRegistration);
+      await Promise.resolve();
+    });
+    act(() => {
+      waitingContainer.controller = nextWorker as unknown as ServiceWorker;
+      waitingContainer.dispatchEvent(new Event("controllerchange"));
+    });
+    expect(reloads, "SW_WAITING_HOLDS_WHILE_BUSY").toBe(0);
+    act(() => release());
+    expect(reloads, "SW_WAITING_RELOADS_ONCE").toBe(1);
+    cleanup();
+  }
+
+  // Case 3: controllerchange fires before register() resolves over an existing controller.
+  {
+    const { root } = voiceRoot();
+    emptyComposer();
+    const release = registerUpdateHold(root, { busy: () => true, subscribe: () => () => {} });
+    const early = new FakeServiceWorkerContainer();
+    early.controller = {} as ServiceWorker;
+    early.register = () => new Promise<ServiceWorkerRegistration>(() => {});
+    Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: early });
+
+    let reloads = 0;
+    renderHook(() => useServiceWorkerUpdates({ isBusy: false, reload: () => reloads++ }), {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <BrainUiProvider root={root}>{children}</BrainUiProvider>
+      ),
+    });
+    act(() => {
+      early.worker.install();
+      early.takeControl();
+    });
+    expect(reloads, "SW_EARLY_TAKEOVER_HOLDS_WHILE_BUSY").toBe(0);
+    act(() => release());
+    expect(reloads, "SW_EARLY_TAKEOVER_RELOADS_ONCE").toBe(1);
+    cleanup();
+  }
+
+  // Control: first install with controllerchange before register() resolves still never reloads.
+  {
+    const { root } = voiceRoot();
+    emptyComposer();
+    const firstInstall = new FakeServiceWorkerContainer();
+    firstInstall.register = () => new Promise<ServiceWorkerRegistration>(() => {});
+    Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: firstInstall });
+
+    let reloads = 0;
+    renderHook(() => useServiceWorkerUpdates({ isBusy: false, reload: () => reloads++ }), {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <BrainUiProvider root={root}>{children}</BrainUiProvider>
+      ),
+    });
+    act(() => {
+      firstInstall.worker.install();
+      firstInstall.takeControl();
+    });
+    expect(reloads, "SW_EARLY_FIRST_INSTALL_NEVER_RELOADS").toBe(0);
+  }
+});

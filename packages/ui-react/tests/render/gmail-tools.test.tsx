@@ -541,15 +541,74 @@ describe("a thread page and a body slice (#6040)", () => {
     expect(refusedLines(view)).toEqual([]);
   });
 
-  test("a later slice names the characters Brain read and offers no rest", () => {
+  // #6057 item 5: a slice that starts past the body's start offers what follows it, checked against the full body
+  // where the slice sits: the rest starts where the slice ends.
+  test("a later slice names the characters Brain read, and the rest it offers is the body after the slice", async () => {
+    answer = () => Response.json(raftBody());
     const { view } = output("read", sliceRead("later"));
     expect(
       view.container.querySelector("[data-brain-read]")?.textContent,
       "GMAIL_SLICE_LINE_DRAWN",
     ).toBe("Brain read characters 20,001 to 36,000 of 39,077.");
-    expect(detailState(view), "GMAIL_SLICE_NO_REST").toEqual([]);
-    expect(view.queryByRole("button", { name: /^Show the rest/ })).toBeNull();
-    expect(detailCalls()).toEqual([]);
+    expect(detailState(view), "GMAIL_SLICE_REST_OFFERED").toEqual(["idle"]);
+    expect(showTheRest(view).textContent, "GMAIL_SLICE_REST_COUNTED_FROM_ITS_END").toBe(
+      "Show the rest · 3,077 characters",
+    );
+    expect(detailCalls(), "no detail request before the reader acts").toEqual([]);
+    await press(view, showTheRest(view));
+    expect(detailCalls()).toEqual([
+      { url: `/api/sessions/${SESSION}/google/gmail/messages/${RAFT}/body`, method: "GET" },
+    ]);
+    expect(detailState(view), "GMAIL_SLICE_REST_LOADED").toEqual(["loaded"]);
+    expect(
+      view.container.querySelector("[data-gmail-rest]")?.textContent,
+      "GMAIL_SLICE_REST_IS_AFTER_THE_SLICE",
+    ).toBe(RAFT_FULL.slice(36_000));
+    expect(
+      view.container.querySelector("[data-brain-read]")?.textContent,
+      "GMAIL_SLICE_LINE_KEPT",
+    ).toBe("Brain read characters 20,001 to 36,000 of 39,077.");
+  });
+
+  const SLICE_CHANGED =
+    "The rest can't be shown: this message in Gmail no longer has what Brain read in the same place. What Brain read is still shown above.";
+  for (const [label, body] of [
+    [
+      "a full body whose text where the slice sits changed",
+      raftBody({ body_text: `${RAFT_FULL.slice(0, 20_000)}x${RAFT_FULL.slice(20_001)}` }),
+    ],
+    [
+      "a full body that moved the slice's text later",
+      raftBody({ body_text: `x${RAFT_FULL}`, body_length: RAFT_FULL.length + 1 }),
+    ],
+    [
+      "a full body that ends inside the slice",
+      raftBody({ body_text: RAFT_FULL.slice(0, 30_000), body_length: 30_000 }),
+    ],
+  ] as const) {
+    test(`${label} reads as changed in a slice's words, and nothing is spliced`, async () => {
+      answer = () => Response.json(body);
+      const { view } = output("read", sliceRead("later"));
+      await press(view, showTheRest(view));
+      expect(detailState(view), "GMAIL_SLICE_CHANGED_STATE").toEqual(["changed"]);
+      expect(view.container.querySelector("[data-gmail-rest]")).toBeNull();
+      const section = view.container.querySelector("[data-gmail-detail]")!;
+      expect(
+        section.querySelector("[role='status']")?.textContent,
+        "GMAIL_SLICE_CHANGED_WORDS",
+      ).toBe(SLICE_CHANGED);
+      expect(text(view), "GMAIL_SLICE_CHANGED_NOT_START").not.toContain("no longer starts with");
+    });
+  }
+
+  // A display body the route cut before the slice ends cannot say whether the slice changed: it is not called changed.
+  test("a display body cut before the slice ends reads as unavailable, not changed, and nothing is spliced", async () => {
+    answer = () =>
+      Response.json(raftBody({ body_text: RAFT_FULL.slice(0, 30_000), body_truncated: true }));
+    const { view } = output("read", sliceRead("later"));
+    await press(view, showTheRest(view));
+    expect(detailState(view), "GMAIL_SLICE_ROUTE_CUT_NOT_CHANGED").toEqual(["unavailable"]);
+    expect(view.container.querySelector("[data-gmail-rest]")).toBeNull();
   });
 
   test("the last slice names the characters Brain read, to the body's end", () => {

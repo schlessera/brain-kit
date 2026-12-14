@@ -1709,6 +1709,96 @@ describe("google", () => {
     }
   });
 
+  // #6057 item 4: a search page is held to the budget as the CLI prints it too. Each hit's subject and snippet are line
+  // separators, which a model's measure counts once and the printed form six times: measured as the model receives
+  // it, all ten hits would fit one result and print several times over the budget.
+  test("google CLI search pages print within the result budget when their snippets are escape-heavy", async () => {
+    googlePolicy(brain);
+    await writeGoogleTokenFile(home, GOOGLE_TEST_RECORD, GOOGLE_TEST_KEY);
+    const ids = Array.from({ length: 10 }, (_, i) => `19a0c3d2e4f5${(0x0a00 + i).toString(16)}`);
+    const fake = fakeMcp({
+      respond: (name) =>
+        name === "search_threads"
+          ? {
+              data: {
+                threads: ids.map((id, i) => ({
+                  id,
+                  messageCount: 1,
+                  messages: [
+                    {
+                      id: `${id.slice(0, 14)}0${i}`,
+                      threadId: id,
+                      labelIds: ["INBOX"],
+                      sender: "Penelope <penelope@example.com>",
+                      subject: "\u2028".repeat(2_000),
+                      snippet: "\u2028".repeat(500),
+                    },
+                  ],
+                })),
+              },
+            }
+          : undefined,
+    });
+    const saved = googleCommandDeps.create;
+    googleCommandDeps.create = (root) =>
+      createStandaloneGoogle({
+        terminal: null,
+        root,
+        env: {
+          BRAIN_GOOGLE_HOME: home,
+          BRAIN_GOOGLE_TOKEN_KEY: GOOGLE_TEST_KEY,
+          BRAIN_GOOGLE_ROOT_UID: ROOT_UID,
+        },
+        fetch: fake.fetch,
+        tokenFetch: fakeTokenFetch,
+      });
+    const search = (json = true) =>
+      runCliInProcess(brain, [
+        "google",
+        "gmail",
+        "search",
+        "from:penelope",
+        "--view",
+        "content",
+        ...(json ? ["--json"] : []),
+      ]);
+    try {
+      const result = await search();
+      expect(result.code, "GOOGLE_CLI_SEARCH_PRINTED_OK").toBe(0);
+      expect(result.stdout.length, "GOOGLE_CLI_SEARCH_PRINTED_WITHIN_BUDGET").toBeLessThanOrEqual(
+        40_000,
+      );
+      // Printed as JSON escapes, never as raw separators.
+      expect(result.stdout.includes("\u2028"), "GOOGLE_CLI_SEARCH_PRINTED_ESCAPED").toBe(false);
+      const threads = (
+        JSON.parse(result.stdout) as {
+          data: { threads: { thread_id: string; untrusted: { subject: string } }[] };
+        }
+      ).data.threads;
+      // The page holds the first hits, whole, in Google's order, and says on stderr how many it left out.
+      expect(threads.length, "GOOGLE_CLI_SEARCH_PRINTED_SHOWS_SOME").toBeGreaterThan(0);
+      expect(
+        threads.map((thread) => thread.thread_id),
+        "GOOGLE_CLI_SEARCH_PRINTED_FIRST_HITS",
+      ).toEqual(ids.slice(0, threads.length));
+      expect(
+        threads.map((thread) => thread.untrusted.subject.length),
+        "GOOGLE_CLI_SEARCH_PRINTED_WHOLE_HITS",
+      ).toEqual(threads.map(() => 2_000));
+      expect(result.stderr, "GOOGLE_CLI_SEARCH_PRINTED_LEFT_OUT").toBe(
+        `Gmail search left out ${ids.length - threads.length} hit${ids.length - threads.length === 1 ? "" : "s"} that did not fit one result; narrow the query or lower --limit.\n`,
+      );
+      const human = await search(false);
+      expect(
+        [human.code, human.stdout.length <= 40_000],
+        "GOOGLE_CLI_SEARCH_HUMAN_PRINTED_WITHIN_BUDGET",
+      ).toEqual([0, true]);
+    } finally {
+      googleCommandDeps.create = saved;
+      fake.stop();
+    }
+  });
+
   test("google status selects the host home and reports an unsafe standalone home", async () => {
     expect(
       JSON.parse((await google(["status"], { BRAIN_UI_GOOGLE_HOME: home })).stdout).data,

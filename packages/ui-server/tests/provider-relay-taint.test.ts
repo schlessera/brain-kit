@@ -230,6 +230,7 @@ test("provider first, then WebFetch: the provider request never taints, and WebF
         port: island.port,
         method: "CONNECT",
         reason: "taint_allowlist",
+        taintReason: "taint_not_approved",
         bytes: 0,
       },
       {
@@ -237,6 +238,7 @@ test("provider first, then WebFetch: the provider request never taints, and WebF
         port: provider.port,
         method: "CONNECT",
         reason: "taint_allowlist",
+        taintReason: "taint_not_approved",
         bytes: 0,
       },
       {
@@ -244,6 +246,7 @@ test("provider first, then WebFetch: the provider request never taints, and WebF
         port: provider.port,
         method: "POST",
         reason: "taint_allowlist",
+        taintReason: "taint_not_approved",
         bytes: 0,
       },
     ]);
