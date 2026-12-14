@@ -14,6 +14,14 @@
 // model asked for — and none of it depends on what a real model would have
 // chosen to ask. The credentials are bogus.
 //
+// The run is isolated (#6070, `claude-runtime-isolation.ts`): started by hand,
+// it relaunches itself under bubblewrap in a network namespace with only
+// loopback and a private `/etc`, so neither a route off the machine nor the
+// host's managed Claude Code settings reach a CLI process it starts. Without
+// bubblewrap it refuses before it starts any. A case one of whose turns the
+// loopback model never received a request for FAILS: that turn was answered
+// somewhere else, or not at all.
+//
 // Each case names the property it measures and carries the control that
 // property needs:
 //   - a BYPASS (the tool runs without `canUseTool`) is paired with the same
@@ -43,6 +51,7 @@ import type {
   SDKMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
+import { inIsolation } from "./claude-runtime-isolation.js";
 import { createMeasurementWorkerFixture } from "./measurement-worker-fixture.js";
 
 import {
@@ -69,6 +78,8 @@ interface PlannedCall {
 }
 
 interface ModelLog {
+  /** Every /v1/messages request the loopback received while this turn was planned. */
+  requests: number;
   /** Requests that offered the planned tool, i.e. the turn's main-loop calls. */
   mainRequests: number;
   /** The planned call went out to the CLI. */
@@ -172,7 +183,7 @@ export function scriptedModel(): {
   let call: PlannedCall | null = null;
   let log: ModelLog = freshLog();
   function freshLog(): ModelLog {
-    return { mainRequests: 0, callSent: false, auth: [], offered: [], deferred: [] };
+    return { requests: 0, mainRequests: 0, callSent: false, auth: [], offered: [], deferred: [] };
   }
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -180,6 +191,7 @@ export function scriptedModel(): {
     async fetch(req) {
       const path = new URL(req.url).pathname;
       if (path !== "/v1/messages") return Response.json({});
+      log.requests++;
       log.auth.push({
         xApiKey: req.headers.get("x-api-key"),
         authorization: req.headers.get("authorization"),
@@ -253,8 +265,10 @@ interface HookRecorder {
   start(input: PreToolUseHookInput): HookCall;
 }
 
-interface TurnObservation {
+export interface TurnObservation {
   planned: PlannedCall & { sent: boolean };
+  /** The /v1/messages requests the loopback model received during the turn. */
+  loopbackRequests: number;
   /** Scratch witnesses inspected before cleanup (only included with --observations). */
   files?: Record<string, boolean>;
   claudeCodeVersion: string | undefined;
@@ -393,6 +407,7 @@ async function runTurn(
   }
   return {
     planned: { ...setup.call, sent: log.callSent },
+    loopbackRequests: log.requests,
     claudeCodeVersion,
     toolUseSeen,
     callbackCalls,
@@ -522,6 +537,11 @@ function premises(o: TurnObservation, label: string): string | null {
 }
 
 type Check = [ok: boolean, detail: string];
+type Judge = (o: Record<string, TurnObservation>, s: Record<string, Scratch>) => Check[];
+type ExtraPremise = (
+  o: Record<string, TurnObservation>,
+  s: Record<string, Scratch>,
+) => string | null;
 
 /** `--only a,b`: the cases to run; every case when absent. */
 const ONLY = (() => {
@@ -529,14 +549,48 @@ const ONLY = (() => {
   return i >= 0 ? new Set(process.argv[i + 1]?.split(",")) : null;
 })();
 
+/**
+ * A case's verdict from its turns. A turn the loopback model received no
+ * request for FAILS the case before anything else is looked at (#6070): its
+ * CLI was answered somewhere else, or not at all, so nothing it did measures
+ * this runtime. Otherwise a missing premise makes the case INCONCLUSIVE, and a
+ * failed check makes it FAIL.
+ */
+export function caseVerdict(
+  observations: Record<string, TurnObservation>,
+  scratches: Record<string, Scratch>,
+  judge: Judge,
+  extraPremise?: ExtraPremise,
+): { verdict: Verdict; detail?: string } {
+  const unreached = Object.entries(observations)
+    .filter(([, o]) => !(o.loopbackRequests > 0))
+    .map(([label]) => label);
+  if (unreached.length > 0)
+    return {
+      verdict: "fail",
+      detail: `${unreached.join(", ")}: the loopback model received no request, so the turn was answered somewhere else or not at all`,
+    };
+  const missing =
+    Object.entries(observations)
+      .map(([label, o]) => premises(o, label))
+      .find((m) => m !== null) ??
+    extraPremise?.(observations, scratches) ??
+    null;
+  if (missing) return { verdict: "inconclusive", detail: missing };
+  const failed = judge(observations, scratches).filter(([ok]) => !ok);
+  return failed.length > 0
+    ? { verdict: "fail", detail: failed.map(([, d]) => d).join("; ") }
+    : { verdict: "pass" };
+}
+
 async function measure(
   model: ReturnType<typeof scriptedModel>,
   name: string,
   claim: string,
   sites: string[],
   turns: Record<string, (s: Scratch) => TurnSetup>,
-  judge: (o: Record<string, TurnObservation>, s: Record<string, Scratch>) => Check[],
-  extraPremise?: (o: Record<string, TurnObservation>, s: Record<string, Scratch>) => string | null,
+  judge: Judge,
+  extraPremise?: ExtraPremise,
 ): Promise<CaseResult | null> {
   if (ONLY && !ONLY.has(name)) return null;
   const observations: Record<string, TurnObservation> = {};
@@ -546,23 +600,13 @@ async function measure(
     scratches[label] = sc;
     observations[label] = await runTurn(model, sc.cwd, sc.home, make(sc));
   }
-  const missing =
-    Object.entries(observations)
-      .map(([label, o]) => premises(o, label))
-      .find((m) => m !== null) ??
-    extraPremise?.(observations, scratches) ??
-    null;
-  const result: CaseResult = { name, claim, sites, verdict: "pass", observations };
-  if (missing) {
-    result.verdict = "inconclusive";
-    result.detail = missing;
-  } else {
-    const failed = judge(observations, scratches).filter(([ok]) => !ok);
-    if (failed.length > 0) {
-      result.verdict = "fail";
-      result.detail = failed.map(([, d]) => d).join("; ");
-    }
-  }
+  const result: CaseResult = {
+    name,
+    claim,
+    sites,
+    ...caseVerdict(observations, scratches, judge, extraPremise),
+    observations,
+  };
   for (const [label, sc] of Object.entries(scratches)) {
     observations[label]!.files = Object.fromEntries(
       ["marker", "settings-hook-ran", "a", "b", "slow", "fast"].map((name) => [
@@ -1171,7 +1215,8 @@ function flag(name: string): string | undefined {
   return i >= 0 ? process.argv[i + 1] : undefined;
 }
 
-if (import.meta.main) {
+/** Runs every case and credential row, prints the report, and returns the exit status. */
+async function measureRuntime(): Promise<number> {
   const model = scriptedModel();
   try {
     const cases = await permissionCases(model);
@@ -1224,9 +1269,17 @@ if (import.meta.main) {
       });
     if (bad.length > 0) {
       console.error(`${bad.length} case(s) did not pass.`);
-      process.exitCode = 1;
+      return 1;
     }
+    return 0;
   } finally {
     model.stop();
   }
+}
+
+if (import.meta.main) {
+  process.exitCode = await inIsolation(
+    [process.execPath, ...process.execArgv, import.meta.path, ...process.argv.slice(2)],
+    measureRuntime,
+  );
 }
