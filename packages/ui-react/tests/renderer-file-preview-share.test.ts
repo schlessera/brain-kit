@@ -146,10 +146,22 @@ test("a module-rendered file's image share renders its pack's static entry in th
     "ithaca.diagram.yaml",
     false,
   );
+  // Every export that awaits a render is prepared first and shared on a live
+  // activation (#5861), so a slow render cannot cost the tap its share sheet.
+  for (const id of ["image", "pdf", "svg"]) {
+    const option = options.find((candidate) => candidate.id === id)!;
+    expect("prepare" in option && !("run" in option), `RENDERED_EXPORT_IS_PREPARED ${id}`).toBe(
+      true,
+    );
+  }
   const image = options.find((option) => option.id === "image")!;
-  // Sharing the rendered file needs a share sheet this process does not have;
-  // the render request is what this test reads.
-  await Promise.resolve(image.run?.()).catch(() => undefined);
+  if (!("prepare" in image)) throw Error("image share is not prepared");
+  const prepared = await image.prepare({
+    signal: new AbortController().signal,
+    onProgress: () => undefined,
+  });
+  expect(prepared.file.name).toBe("ithaca.png");
+  expect(prepared.file.type).toBe("image/png");
   expect(staticCalls, "SHARE_USES_PACK_STATIC_ENTRY").toEqual([
     { source: voyage, theme: "print", path: "voyages/ithaca.diagram.yaml" },
   ]);

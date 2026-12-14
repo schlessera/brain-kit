@@ -1,7 +1,7 @@
 import type { ContentRenderer } from "@schlessera/brain-ui-sdk/client";
 import type { BrainUiRoot } from "../../root.js";
 import { sizeSvgForExport } from "../../lib/mermaid.js";
-import { renderAndShare, shareFile, shareText } from "../../lib/share.js";
+import { renderToFile, shareFile, shareText, type PrepareControl } from "../../lib/share.js";
 import type { ShareMenuOption } from "../share/share-menu.js";
 
 /** Guard: the render route rejects a body over 512 KiB, so fail with a readable message. */
@@ -34,48 +34,51 @@ export function buildRendererFileShareOptions(
     if (html.length > MAX_CONTENT_CHARS) throw Error("Diagram is too large to share as an image");
     return html;
   };
+  // The render and the static entry take time, so each export is prepared
+  // first and shared on a live activation, as the viewer's other renders are
+  // (#5861).
+  const rendered = async (format: "png" | "pdf", { signal }: PrepareControl) => ({
+    file: await renderToFile(
+      root,
+      {
+        content: await page(format === "png"),
+        contentType: "html",
+        format,
+        title: root.config.shareTitle,
+      },
+      filename,
+      { signal },
+    ),
+    title: root.config.shareTitle,
+  });
   return [
     {
       id: "image",
       label: "Image (PNG)",
       hint: "Cropped to the diagram",
-      run: async () =>
-        renderAndShare(root, {
-          content: await page(true),
-          contentType: "html",
-          format: "png",
-          filename,
-          title: root.config.shareTitle,
-        }),
+      prepare: (control) => rendered("png", control),
     },
     {
       id: "pdf",
       label: "PDF",
       hint: "Vector PDF, A4",
-      run: async () =>
-        renderAndShare(root, {
-          content: await page(false),
-          contentType: "html",
-          format: "pdf",
-          filename,
-          title: root.config.shareTitle,
-        }),
+      prepare: (control) => rendered("pdf", control),
     },
     {
       id: "svg",
       label: "Vector (SVG)",
       hint: "Scales to any size",
-      run: async () => {
+      prepare: async () => {
         const html = await figure();
         const start = html.search(/<svg\b/i),
           end = html.toLowerCase().lastIndexOf("</svg>");
         if (start < 0 || end < start) throw Error("This file has no vector drawing to share");
-        return shareFile(
-          new File([html.slice(start, end + "</svg>".length)], `${filename}.svg`, {
+        return {
+          file: new File([html.slice(start, end + "</svg>".length)], `${filename}.svg`, {
             type: "image/svg+xml",
           }),
-          { title: root.config.shareTitle },
-        );
+          title: root.config.shareTitle,
+        };
       },
     },
     {
