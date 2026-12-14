@@ -54,25 +54,49 @@ ctypes.sizeof = lambda t: 4 if t is ctypes.c_void_p else size(t)`,
   });
 }
 
-test("the worker identity client forwards a bounded reply without loading json", async () => {
+// Simulate a Python without a compatible low-level API. Only intercept the
+// client's import, so the standard library can use its own implementation.
+const withoutSocketPrimitives = `import builtins
+original = builtins.__import__
+def wrapped(name, globals=None, *args, **kwargs):
+    if name == "_socket" and globals and globals.get("__name__") == "__main__":
+        raise ImportError("no client socket primitives")
+    return original(name, globals, *args, **kwargs)
+builtins.__import__ = wrapped
+`;
+
+test("the worker identity client forwards one bounded reply with either socket implementation", async () => {
   const broker = prepareWorkerIdentity("/usr/lib/odysseus/identity-helper", ["/bin/true"], []);
   const control = identityControl(broker, {
     replies: { status: { ok: true, code: 0 }, invalid: {}, large: { text: "x".repeat(65536) } },
   });
   try {
     await control.listening();
-    const request = (operation: string) =>
-      traceImports(WORKER_IDENTITY_CLIENT, control.socket, JSON.stringify({ operation }));
-    const result = request("status");
-    expect(result.code, result.stderr).toBe(0);
-    expect(result.stdout).toBe('{"ok": true, "code": 0}');
+    for (const setup of ["", withoutSocketPrimitives]) {
+      const request = (operation: string) =>
+        traceImports(setup + WORKER_IDENTITY_CLIENT, control.socket, JSON.stringify({ operation }));
+      const result = request("status");
+      expect(result.code, result.stderr).toBe(0);
+      expect(result.stdout).toBe('{"ok": true, "code": 0}');
+      const large = request("large");
+      expect(large.code).toBe(1);
+      expect(large.stderr).toContain("worker_identity_reply_exceeds_bound");
+      expect(large.stdout).toBe("");
+      expect(result.modules, "IDENTITY_CLIENT_IMPORTS").not.toContain("json");
+      if (setup) expect(result.modules).toContain("socket");
+      else {
+        expect(result.modules).toContain("_socket");
+        expect(result.modules, "IDENTITY_SOCKET_IMPORTS").not.toContain("socket");
+      }
+    }
     expect(() => broker.request("invalid")).toThrow("worker_identity_operation_failed");
-    const large = request("large");
-    expect(large.code).toBe(1);
-    expect(large.stderr).toContain("worker_identity_reply_exceeds_bound");
-    expect(large.stdout).toBe("");
-    expect(result.modules).toContain("socket");
-    expect(result.modules, "IDENTITY_CLIENT_IMPORTS").not.toContain("json");
+    expect(control.operations().filter((line) => !line.endsWith(":answered"))).toEqual([
+      "status",
+      "large",
+      "status",
+      "large",
+      "invalid",
+    ]);
   } finally {
     await control.stop();
     broker.discard();

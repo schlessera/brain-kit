@@ -1,7 +1,7 @@
 /** Owned process fixture only: exercises ledger admission, no worker or namespace launch. */
 import { writeSync, writeFileSync } from "node:fs";
+import { attachMaintenanceTemp } from "../src/server/maintenance-temp-ledger";
 import {
-  attachMaintenanceTemp,
   reserveMaintenanceTemp,
   type MaintenanceTempReservation,
 } from "../src/server/maintenance-temp-budget";
