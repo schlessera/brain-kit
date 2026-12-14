@@ -264,39 +264,39 @@ export function createBridgeContext(
    * starts. A hold that begins after
    * `idle()` resolves is waited out, bounded, rather than read as revoked
    * authority. Revocation or cancellation ends either wait at once; `effect`
-   * still makes its own final check. A hold whose recheck runs only once the
-   * bound passed refuses as one still held, whatever that recheck finds
-   * (#6074): `effect` never starts past its bound.
+   * still makes its own final check. Both waits share one bound: journal work
+   * still pending at it, or found finished only by a recheck past it (#6110),
+   * and a hold whose recheck runs only once it passed, whatever that recheck
+   * finds (#6074), refuse as a hold that outlasted it: `effect` never starts
+   * past its bound.
    */
   const afterHolds = async <T>(
     effect: () => T,
     holds: boolean | AuthorityHold = true,
   ): Promise<Awaited<T>> => {
     const deadline = Date.now() + hold.waitMs;
+    let inTime = true;
     if (host.journal && !isTurnJournalIdle(host.journal)) {
       let idle = false;
       const idled = host.journal.idle().then(() => {
         idle = true;
       });
-      await waitWhile(
+      inTime = await waitWhile(
         () => !idle && !signal.aborted && principalIsAuthorized(),
         () => idled,
         signal,
         deadline,
       );
     }
-    if (holds) {
-      const waited = holds === true ? hold : holds;
-      let inTime = true;
-      while (inTime && waited.active()) inTime = await waitForAuthority(waited, signal, deadline);
-      // Rechecked in this tick. A wait that ended past the bound, with the turn neither cancelled nor revoked, is a hold
-      // that outlasted it, even when its late recheck found it cleared (#6074); cancellation and revocation are left to
-      // `effect`'s own final check.
-      if (waited.active() || (!inTime && !signal.aborted && principalIsAuthorized()))
-        throw new Error(
-          "This turn's host effect stayed held by a journal observation or a scope pause past the wait bound; nothing was applied.",
-        );
-    }
+    const waited = holds === false ? undefined : holds === true ? hold : holds;
+    while (inTime && waited?.active()) inTime = await waitForAuthority(waited, signal, deadline);
+    // Rechecked in this tick. A wait that ended past the bound, with the turn neither cancelled nor revoked, is a hold
+    // that outlasted it, even when its late recheck found it cleared (#6074) or found the journal's work finished
+    // (#6110); cancellation and revocation are left to `effect`'s own final check.
+    if (waited?.active() || (!inTime && !signal.aborted && principalIsAuthorized()))
+      throw new Error(
+        "This turn's host effect stayed held by a journal observation or a scope pause past the wait bound; nothing was applied.",
+      );
     return await effect();
   };
   const maskGuard = providerMasks?.folders.length

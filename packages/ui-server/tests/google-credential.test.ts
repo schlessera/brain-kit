@@ -1403,7 +1403,6 @@ describe("google availability probe", () => {
     ).toEqual({
       ok: false,
       error: expect.objectContaining({ code: "unavailable", reason: "revoked" }),
-      facts: { httpStatus: 401 },
     });
     expect(await google.status(), "PROBE_REPORTS_REVOKED").toEqual({
       state: "unavailable",

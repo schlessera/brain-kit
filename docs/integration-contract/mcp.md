@@ -2537,8 +2537,10 @@ where it cannot wait, sends Google nothing, and the read refuses
 did not run. You may call again once." (`GOOGLE_READ_HELD`,
 `packages/ui-server/src/google/read-approvals.ts`), never
 `approval_denied/approval`. The call's audit records that approval's reason as
-`brain_busy`. While a label is hidden, a thread or message read declined so
-answers `not_found`, as any declined approval does.
+`brain_busy`. While a label is hidden, a thread, message or draft read whose
+approval, its own or its label pre-read's, the hold keeps from an answer
+refuses the same way, never `not_found`: a hold does not depend on the
+target, so answering it says nothing about a hidden label (#6110).
 
 A read another call owns, a search's hit read or a thread page's message read
 (#6039, #6038), whose approval that hold keeps from an answer the same way
@@ -2550,8 +2552,8 @@ page, the thread's listing), so the hold says nothing about the read's
 target. The approval answers the client with that error (`approve`,
 `packages/ui-server/src/google/read-approvals.ts`; `GoogleMcpOptions`,
 `packages/common/src/google/mcp/client.ts`), which ends the read with it and
-sends Google no answer. A thread or message read's own approval keeps the rule
-above. A hold that begins while an approval stores its answer (the answered
+sends Google no answer; a read's own approval answers the same way (#6110).
+A hold that begins while an approval stores its answer (the answered
 record, its selection, or the owner's session grant) is waited out within the
 same bound before the answer goes, and a session grant just stored stays
 (#6074).
@@ -3578,7 +3580,11 @@ inverse recorded before the fence stays as it was, for the purge.
   state, is checked again and sent once the hold clears (`McpWriteHooks`,
   `packages/common/src/google/mcp/client.ts`). The write's own request is
   never sent again, a send's digest stays reserved through the wait, and
-  nothing is sent while held. Past either bound the answer is never sent: the
+  nothing is sent while held. The bounds start where the hold is first met, as
+  Google asks or at the answer's last check, and the answer leaves only before
+  they end, its token wait included: one whose last check runs past them is
+  never sent, even when the hold cleared meanwhile, and the wait gets no fresh
+  budget (#6110). Past either bound the answer is never sent: the
   call answers `unavailable/brain_busy` (a modify or trash after a changed
   message says no further changes were made), a send releases its
   reservation, since Google ran nothing, and the call's audit records that

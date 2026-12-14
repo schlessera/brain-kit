@@ -10,7 +10,7 @@
  *
  * Keyless and offline.
  */
-import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -57,10 +57,12 @@ import {
 } from "../src/google/host.js";
 import { createGmailWriteFactories, gmailDraftProvenance } from "../src/google/gmail-writes.js";
 import {
+  GOOGLE_HELD_UNDER_LOCK_MS,
   googleWriteConfirmations,
   SEND_MAY_HAVE_GONE,
   type GoogleWriteFactories,
 } from "../src/google/write-engine.js";
+import { AUTHORITY_HOLD_WAIT_MS } from "../src/brain/authority-hold.js";
 import { createGoogleReadGrants } from "../src/google/read-grants.js";
 import type {
   GoogleReadAnswered,
@@ -3321,11 +3323,12 @@ test("host send card whose lock cannot be released after its send left answers t
   ).toEqual([1, 1, 1, 1]);
   await retries.run();
   expect([locks(), releases.length], "UNRELEASED_SEND_LOCK_RETRIED").toEqual([0, 2]);
-  // The failed release is told to the host log once; the retry that lands adds nothing (#5604 item 71).
+  // The failed release is told to the host log once, by the error's class only (#6112); the retry that lands adds
+  // nothing (#5604 item 71).
   expect(
     f.reports.filter((message) => message.startsWith("Google card lock release")),
     "UNRELEASED_SEND_LOCK_REPORTED",
-  ).toEqual(["Google card lock release failed: Error: The send lock store is out of reach"]);
+  ).toEqual(["Google card lock release failed: Error"]);
 });
 
 test("host trash: always a card, one trash_message call per message, and no inverse recorded", async () => {
@@ -6340,7 +6343,7 @@ for (const at of ["confirmation", "answer"] as const)
 
 for (const at of ["confirmation", "answer"] as const)
   test(`host send whose hold begins ${at === "confirmation" ? "as Google asks to confirm it" : "as its allowed answer waits to leave"} and outlasts the bound refuses brain_busy: the answer never leaves, nothing is sent again, its reservation is released, and approved again it sends once (#6074)`, async () => {
-    const f = heldAtConfirmation("send_message", at, { holdWaitMs: 200 });
+    const f = heldAtConfirmation("send_message", at, { holdWaitMs: 1000 });
     const draftId = f.mailbox.seedDraft(SEND_FIELDS);
     f.mailbox.script("send_message", { result: prompt() });
     expect(
@@ -6389,4 +6392,125 @@ for (const at of ["confirmation", "answer"] as const)
       admission: "card",
     });
     expect([f.cards.length, f.mailbox.sent.length]).toEqual([2, 1]);
+  });
+
+// ------------------------------------------------------------------ #6110 F1: a confirmation's hold bound starts where it is first met
+
+/**
+ * The bound a hold met as Google asks to confirm a write is waited out within (#6110 F1), on controlled time
+ * (`setSystemTime`): the turn's own hold bound (`hold.waitMs`) when it is the shorter, and the call's under-lock bound
+ * (`GOOGLE_HELD_UNDER_LOCK_MS`) when the turn's is the production one (`AUTHORITY_HOLD_WAIT_MS`).
+ */
+const CONFIRMATION_BOUNDS = [
+  ["its hold bound", 10_000, 10_000],
+  ["the under-lock bound", AUTHORITY_HOLD_WAIT_MS, GOOGLE_HELD_UNDER_LOCK_MS],
+] as const;
+/**
+ * A modify whose first `update_message_labels` request Google asks to confirm, with a hold that begins as Google asks
+ * (the host's confirmation meets it). The allowed answer's token then takes `tokenMs` of controlled time, the only time
+ * that passes on that clock, and the hold clears during that token wait when `clears` says so.
+ */
+function heldThroughConfirmationToken(
+  holdWaitMs: number,
+  tokenMs: number,
+  clears: boolean,
+): ReturnType<typeof fixture> {
+  let f: ReturnType<typeof fixture> | undefined,
+    asked = false,
+    moved = false;
+  f = fixture("ask", {
+    holdWaitMs,
+    onCall: (name) => {
+      if (name !== "update_message_labels" || asked) return;
+      asked = true;
+      f!.holdTurn();
+    },
+  });
+  f.beforeToken(() => {
+    if (!asked || moved) return;
+    moved = true;
+    setSystemTime(Date.now() + tokenMs);
+    if (clears) f!.releaseTurn();
+  });
+  f.mailbox.script(`update_message_labels ${HALL}`, { result: prompt() });
+  return f;
+}
+/** The one confirmation of a modify whose Allow once never left: withheld, as held. */
+const WITHHELD_AS_HELD: Array<GoogleCallAudit["confirmations"]> = [
+  [
+    {
+      tool: "update_message_labels",
+      choices: ["ALLOW_ONCE", "ALLOW_TOOL_ALWAYS", "DENY_ONCE"],
+      answeredBy: "card",
+      choice: null,
+      reason: "brain_busy",
+      withheld: true,
+    },
+  ],
+];
+
+for (const [bound, holdWaitMs, boundMs] of CONFIRMATION_BOUNDS)
+  for (const clears of [false, true])
+    test(`host modify whose hold Google's confirmation meets, and whose answer's token wait outlasts ${bound} ${clears ? "while the hold clears" : "with the hold still on"}, refuses brain_busy: no fresh wait, and the answer never leaves (#6110)`, async () => {
+      const f = heldThroughConfirmationToken(holdWaitMs, boundMs + 1, clears);
+      try {
+        const call = f.call(ARCHIVE_HALL);
+        // Unchanged code waits the hold out again with a fresh budget; released, the late answer would then leave.
+        if ((await waitedOrAnswered(f, call)) === "waiting") f.releaseTurn();
+        expect(
+          await call,
+          `CONFIRMATION_TOKEN_PAST_BOUND_BRAIN_BUSY ${bound} ${clears}`,
+        ).toMatchObject({
+          ok: false,
+          error: {
+            code: "unavailable",
+            reason: "brain_busy",
+            message:
+              "The brain was busy recording changes, so this change did not run; nothing was changed. You may call again once.",
+          },
+        });
+        expect(
+          f.turnWaits(),
+          `CONFIRMATION_TOKEN_PAST_BOUND_NO_FRESH_WAIT ${bound} ${clears}`,
+        ).toBe(0);
+        expect(
+          f.writes().map((request) => request.params.inputResponses ?? null),
+          `CONFIRMATION_TOKEN_PAST_BOUND_NO_ANSWER ${bound} ${clears}`,
+        ).toEqual([null]);
+        expect(
+          f.audits.map((audit) => audit.confirmations),
+          `CONFIRMATION_TOKEN_PAST_BOUND_WITHHELD ${bound} ${clears}`,
+        ).toEqual(WITHHELD_AS_HELD);
+        expect(
+          f.mailbox.messages.get(HALL)!.labelIds,
+          `CONFIRMATION_TOKEN_PAST_BOUND_UNCHANGED ${bound} ${clears}`,
+        ).toContain("INBOX");
+      } finally {
+        setSystemTime();
+      }
+    });
+
+for (const [bound, holdWaitMs, boundMs] of CONFIRMATION_BOUNDS)
+  test(`host modify whose hold Google's confirmation meets, and clears while its answer's token wait stays within ${bound}, sends that answer once (#6110)`, async () => {
+    const f = heldThroughConfirmationToken(holdWaitMs, boundMs / 2, true);
+    try {
+      expect(await f.call(ARCHIVE_HALL), `CONFIRMATION_TOKEN_IN_TIME_GOES ${bound}`).toMatchObject({
+        ok: true,
+        admission: "card",
+      });
+      expect(
+        f.writes().map((request) => request.params.inputResponses ?? null),
+        `CONFIRMATION_TOKEN_IN_TIME_ONE_ANSWER ${bound}`,
+      ).toEqual([null, ALLOW_ONCE_RESPONSE]);
+      expect(
+        f.audits.map((audit) => audit.confirmations?.map((item) => [item.answeredBy, item.choice])),
+        `CONFIRMATION_TOKEN_IN_TIME_ANSWERED ${bound}`,
+      ).toEqual([[["card", "ALLOW_ONCE"]]]);
+      expect(
+        f.mailbox.messages.get(HALL)!.labelIds,
+        `CONFIRMATION_TOKEN_IN_TIME_CHANGED ${bound}`,
+      ).not.toContain("INBOX");
+    } finally {
+      setSystemTime();
+    }
   });

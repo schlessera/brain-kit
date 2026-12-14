@@ -147,13 +147,8 @@ test.each(searchReadFailures)(
     const expected = omitted
       ? { ok: true, value: { threads: [] } }
       : { ok: false, error: { code, reason, message: messages[code] } };
-    // The facts beside a refusal are the host log line's (#6059), asserted on their own below.
-    const { facts: _facts, ...outcome } = (await client.execute(
-      "gmail.search",
-      { query: "loom" },
-      undefined,
-      [],
-    )) as { facts?: unknown };
+    // What a refused answer showed is told to the connection (#6073), never part of the outcome (#6112).
+    const outcome = await client.execute("gmail.search", { query: "loom" }, undefined, []);
     expect(JSON.stringify(outcome)).toBe(JSON.stringify(expected));
   },
 );
@@ -1093,9 +1088,10 @@ test("response byte cap refuses declared and streamed oversize without truncatio
   expect(fake.calls.length).toBe(2);
 });
 
-// #6059: a size refusal carries the bytes read when the cap stopped the stream, or the length the answer declared,
-// and a refused status carries Google's HTTP status, beside the refusal for the host's log line, never inside it.
-test("a size refusal carries its byte count and a refused status its HTTP status, beside the error, never in it", async () => {
+// #6059: a size refusal shows the bytes read when the cap stopped the stream, or the length the answer declared, and
+// a refused status Google's HTTP status. The connection is told them under the refusal (`answered`, #6073), for the
+// host's log line: they are no part of the read's result (#6112), let alone of its error.
+test("a size refusal's byte count and a refused status's HTTP status are told under the refusal, never in the result (#6112)", async () => {
   const fake = fakeMcp({
     respond: (name, args) =>
       name === "get_message" && args.messageId === "abc2"
@@ -1110,6 +1106,7 @@ test("a size refusal carries its byte count and a refused status its HTTP status
   });
   open.push(fake);
   const declared: number[] = [];
+  const told: [GoogleError, unknown][] = [];
   let streaming = false;
   const client = createGoogleMcpClient({
     server: "gmail",
@@ -1118,6 +1115,9 @@ test("a size refusal carries its byte count and a refused status its HTTP status
     onInvalidToken: () => true,
     // Above the fake's whole tools/list answer, which discovery reads under the same cap, and below each oversize.
     maxResponseBytes: 4_000,
+    answered: (refusal, facts) => {
+      told.push([refusal, facts]);
+    },
     fetch: async (url, init) => {
       // The streamed answer is built here, in-process, so its chunks reach the reader exactly as enqueued.
       if (new Headers(init.headers).get("mcp-name") === "get_message" && streaming) {
@@ -1139,20 +1139,29 @@ test("a size refusal carries its byte count and a refused status its HTTP status
     },
   });
   const read = (messageId: string) => client.execute("gmail.message.get", { messageId });
+  /** The facts told last, under the very refusal `result` fails with; the result itself carries none (#6112). */
+  const toldFor = (result: Awaited<ReturnType<typeof read>>) => {
+    const last = told.at(-1);
+    return [!result.ok && last?.[0] === result.error, last?.[1]];
+  };
   const declaredRead = await read("abc2");
   expect(declared.length, "GOOGLE_FACTS_FIXTURE_DECLARES_ITS_LENGTH").toBe(1);
-  expect(declaredRead, "GOOGLE_FACTS_DECLARED_BYTES").toEqual({
+  expect(declaredRead, "GOOGLE_FACTS_DECLARED_REFUSED").toEqual({
     ok: false,
     error: expect.objectContaining({ code: "too_large", reason: "output_too_large" }),
-    facts: { bytes: declared[0] },
   });
+  expect(toldFor(declaredRead), "GOOGLE_FACTS_DECLARED_BYTES").toEqual([
+    true,
+    { bytes: declared[0] },
+  ]);
   streaming = true;
   // The cap stopped the stream at its second chunk: the bytes read by then, never the whole answer.
-  expect(await read("abc3"), "GOOGLE_FACTS_STREAMED_BYTES").toEqual({
+  const streamed = await read("abc3");
+  expect(streamed, "GOOGLE_FACTS_STREAMED_REFUSED").toEqual({
     ok: false,
     error: expect.objectContaining({ code: "too_large", reason: "output_too_large" }),
-    facts: { bytes: 4_800 },
   });
+  expect(toldFor(streamed), "GOOGLE_FACTS_STREAMED_BYTES").toEqual([true, { bytes: 4_800 }]);
   streaming = false;
   for (const [id, status, code, reason] of [
     ["abc4", 503, "upstream_error", "transient_http"],
@@ -1160,22 +1169,27 @@ test("a size refusal carries its byte count and a refused status its HTTP status
     ["abc6", 403, "forbidden", "http_403"],
   ] as const) {
     const refused = await read(id);
-    expect(refused, `GOOGLE_FACTS_HTTP_STATUS ${status}`).toEqual({
+    expect(refused, `GOOGLE_FACTS_HTTP_STATUS_REFUSED ${status}`).toEqual({
       ok: false,
       error: expect.objectContaining({ code, reason }),
-      facts: { httpStatus: status },
     });
+    expect(toldFor(refused), `GOOGLE_FACTS_HTTP_STATUS ${status}`).toEqual([
+      true,
+      { httpStatus: status },
+    ]);
     // Never inside the error, which is what a model or the owner reads.
     expect(
       Object.keys((refused as { error: object }).error).sort(),
       `GOOGLE_FACTS_NOT_IN_ERROR ${status}`,
     ).toEqual(["code", "message", "reason"]);
   }
-  // A refusal no HTTP answer decided carries none.
+  // A refusal no HTTP answer decided is told nothing.
+  told.length = 0;
   expect(
     await client.execute("gmail.message.get", { messageId: "not an id" } as never),
     "GOOGLE_FACTS_NONE_WITHOUT_AN_ANSWER",
   ).toEqual({ ok: false, error: expect.objectContaining({ code: "invalid_input" }) });
+  expect(told, "GOOGLE_FACTS_NONE_TOLD_WITHOUT_AN_ANSWER").toEqual([]);
 });
 
 test("an answer in a shape the codec refuses stays transport_incompatible, never a size limit", async () => {
@@ -1469,7 +1483,6 @@ test("a refused answer's facts are told under the very refusal a read or a write
   ).toEqual({
     ok: false,
     error: expect.objectContaining({ code: "upstream_error", reason: "transient_http" }),
-    facts: { httpStatus: 503 },
   });
 });
 

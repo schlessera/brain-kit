@@ -1,4 +1,3 @@
-import { redactCredentials } from "../activity/runtime-status.js";
 /** Google write sequencing: the MCP write factories (`./gmail-writes.ts`) and
  * offline test factories run through it. */
 import { createHash, randomUUID } from "node:crypto";
@@ -46,6 +45,7 @@ import {
 import { GooglePreparationError } from "@schlessera/brain-common/internal/google-operations";
 import { waitForAuthority, type AuthorityHold } from "../brain/authority-hold.js";
 import {
+  googleFailureClass,
   googleFailureFields,
   logGoogleCall,
   type GoogleCallLogger,
@@ -70,7 +70,8 @@ import type {
 export const GOOGLE_UNDO_LOCK_WAIT_MS = 30_000;
 /**
  * How long one call may wait out holds with the account's write lock held, from its first such wait, at a request's
- * last check or at the one check of a write that makes no request (#6043, #6061): well below
+ * last check, where Google's confirmation of one meets a hold (#6110), or at the one check of a write that makes no
+ * request (#6043, #6061): well below
  * {@link GOOGLE_UNDO_LOCK_WAIT_MS}. It bounds this call's hold waits, not its whole time under the lock: an Undo that
  * queued while the call was already working, or behind other writes, can still answer busy. Past it the
  * call refuses `brain_busy`, as past its hold bound (`AUTHORITY_HOLD_WAIT_MS`, `../brain/authority-hold.ts`).
@@ -455,7 +456,12 @@ export function withholdConfirmation(
  * decision to the answer's last check, and one that check meets keeps the
  * Allow once decided while the transport waits it out (`held`), so it is
  * checked again and sent once the hold clears, and withheld, with the
- * refusal, only when the wait refuses (`unsent`).
+ * refusal, only when the wait refuses (`unsent`). The call's bounded wait for
+ * that hold starts where it is first met, as Google asks or at the answer's
+ * last check, and the answer leaves only before it ends (`heldUntil`, #6110):
+ * past it, that last check refuses `brain_busy` even when the hold cleared
+ * meanwhile, the answer's token wait included, and the transport's wait finds
+ * no budget left.
  */
 export function googleWriteConfirmations(options: {
   /** How the call was admitted and the owner's answer on its own card. */
@@ -463,8 +469,15 @@ export function googleWriteConfirmations(options: {
   /** The live re-check of a dispatched call, or why it has no admission. */
   current(): GoogleError | null;
   audit: Partial<GoogleCallAudit>;
+  /**
+   * When the call's bounded wait for a hold ends, started now if it has not started (#6110): the bound `held` waits
+   * within. Without it, nothing bounds the answer but its last check.
+   */
+  heldUntil?(): number;
 }): Pick<GoogleWriteHooks, "confirm" | "answer" | "unanswered" | "unsent"> {
   let pending: ConfirmationAudit | null = null;
+  /** The end of the bounded wait for a hold the pending answer met (#6110); null while it met none. */
+  let until: number | null = null;
   const entry = (request: Pick<McpWriteConfirmation, "tool" | "choices">): ConfirmationAudit => {
     const item: ConfirmationAudit = {
       tool: request.tool,
@@ -480,6 +493,7 @@ export function googleWriteConfirmations(options: {
   return {
     confirm: (request) => {
       pending = null;
+      until = null;
       const item = entry(request);
       const verdict = gmailWriteConfirmation(options.state());
       if (!verdict.allow) {
@@ -496,6 +510,8 @@ export function googleWriteConfirmations(options: {
         item.reason = failure.reason;
         return failure;
       }
+      // Its bounded wait starts here, where it is first met, never only once the answer's token arrived (#6110).
+      if (failure) until = options.heldUntil?.() ?? null;
       // Decided, not yet sent: the answer is recorded only once its last check passes.
       pending = item;
       return null;
@@ -508,9 +524,14 @@ export function googleWriteConfirmations(options: {
           "missing_confirmation",
           "No allowed confirmation is waiting for its answer; nothing was changed.",
         );
-      const failure = options.current();
+      // Past the bound of a hold it met, an answer this check would let go is late (#6110), the hold cleared meanwhile
+      // or not: as held, it goes to `held`, which finds no budget left and reads the turn again. Any other refusal
+      // answers for itself.
+      const now = options.current();
+      const failure = until !== null && Date.now() >= until && !now ? brainBusy : now;
       // A hold keeps the Allow once decided (#6074): the transport waits it out and asks again, or reports it unsent.
       if (failure === brainBusy) {
+        until ??= options.heldUntil?.() ?? null;
         pending = item;
         return failure;
       }
@@ -529,6 +550,7 @@ export function googleWriteConfirmations(options: {
     unsent: (failure) => {
       const item = pending;
       pending = null;
+      until = null;
       if (item) withholdConfirmation(item, "card", failure);
     },
   };
@@ -562,7 +584,7 @@ export function createGoogleWriteEngine(
       try {
         await work();
       } catch (cause) {
-        report(`${label} retry failed: ${String(cause)}`);
+        report(`${label} retry failed: ${googleFailureClass(cause)}`);
         retryCleanup(label, work, Math.min(30_000, delay * 2));
       }
     }, delay);
@@ -573,7 +595,7 @@ export function createGoogleWriteEngine(
     try {
       await work();
     } catch (cause) {
-      report(`${label} failed: ${String(cause)}`);
+      report(`${label} failed: ${googleFailureClass(cause)}`);
       retryCleanup(label, work);
     }
   };
@@ -727,8 +749,9 @@ export function createGoogleWriteEngine(
         !failures.some((item) => item.store === store && item.site === site)
       )
         failures.push(diagnostic);
+      // The error's class from the fixed list, never its text, which can name the call's ids (#6112).
       report(
-        `Google standing storage unavailable: ${JSON.stringify(diagnostic)}; ${redactCredentials(cause instanceof Error ? cause.message : String(cause))}`,
+        `Google standing storage unavailable: ${JSON.stringify({ ...diagnostic, errorClass: googleFailureClass(cause) })}`,
       );
     };
     const grants = (tainted: boolean) => {
@@ -992,7 +1015,7 @@ export function createGoogleWriteEngine(
         audit.decisionEventId = receipt.eventId;
         return true;
       } catch (cause) {
-        report(`Google decision recording failed: ${String(cause)}`);
+        report(`Google decision recording failed: ${googleFailureClass(cause)}`);
         return false;
       }
     };
@@ -1546,6 +1569,18 @@ export function createGoogleWriteEngine(
         // Synchronous with the admission it decides: nothing runs between this read and the request it lets go.
         return failure ?? draftHeld();
       };
+      /**
+       * The end of the call's waits for holds under the account lock (#6061): its one hold bound and the under-lock
+       * bound, each started by the first hold it covers and shared by every later one, a hold Google's confirmation
+       * meets included (#6110). A turn with no holds to wait has no time to wait them: the bound ended.
+       */
+      const heldUntil = (): number => {
+        const hold = ctx.hold;
+        if (!hold) return -Infinity;
+        holdDeadline ??= Date.now() + hold.waitMs;
+        underLockDeadline ??= Date.now() + GOOGLE_HELD_UNDER_LOCK_MS;
+        return Math.min(holdDeadline, underLockDeadline);
+      };
       const finalAdmission = (): GoogleError | null => {
         if (dispatches >= allowed)
           return error("already_dispatched", "This Google change already used its admission.");
@@ -1590,6 +1625,7 @@ export function createGoogleWriteEngine(
             dispatched
               ? current()
               : error("missing_admission", "The prepared write did not reach final admission."),
+          heldUntil,
         }),
         // A hold met at a request's last check (#6043), or at the one check of a write that makes no request (#6061), is
         // waited out where it is met, under the account lock: from the commit on, the prepared inverse stands for what the
@@ -1598,9 +1634,7 @@ export function createGoogleWriteEngine(
         held: async (failure) => {
           const hold = ctx.hold;
           if (failure !== brainBusy || settled || !hold) return failure;
-          holdDeadline ??= Date.now() + hold.waitMs;
-          underLockDeadline ??= Date.now() + GOOGLE_HELD_UNDER_LOCK_MS;
-          const deadline = Math.min(holdDeadline, underLockDeadline);
+          const deadline = heldUntil();
           const cleared =
             Date.now() < deadline && (await waitForAuthority(hold, ctx.signal, deadline));
           // The turn read again: an ended turn, lost authority or any other cause answers for itself.
@@ -1625,7 +1659,7 @@ export function createGoogleWriteEngine(
             draft,
           );
         } catch (cause) {
-          report(`Google draft reservation failed: ${String(cause)}`);
+          report(`Google draft reservation failed: ${googleFailureClass(cause)}`);
           return await withdraw(stateUnavailable);
         }
         if (reservation !== "reserved")
@@ -1669,7 +1703,7 @@ export function createGoogleWriteEngine(
           } catch (cause) {
             // Not confirmed, so unknown, but with exactly what the modify earned and its own unknown set: the
             // record of every change Google confirmed survives, and no message never sent reads unknown (#5604 B item 3).
-            report(`Google partial inverse not kept: ${String(cause)}`);
+            report(`Google partial inverse not kept: ${googleFailureClass(cause)}`);
             await cleanup(
               "Google inverse unknown marking",
               unlessFenced(() => options.state.markInverseUnknown(sessionId, id, [], earned)),
@@ -1773,7 +1807,7 @@ export function createGoogleWriteEngine(
           // Google confirmed the change; only its undo record failed, which is no ambiguity about the write (#5577).
           // The record stays, never executable, with what Google confirmed: every changed message, the last one's
           // record included if that failed too (#5592), or the draft's id.
-          report(`Google inverse not confirmed: ${String(cause)}`);
+          report(`Google inverse not confirmed: ${googleFailureClass(cause)}`);
           const draftId =
             result.operation === "gmail.draft.save" ? result.result.draft_id : undefined;
           const changed = result.operation === "gmail.modify" ? result.result.message_ids : [];

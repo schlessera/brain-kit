@@ -36,7 +36,7 @@ export interface McpConnection {
   /**
    * Told, synchronously, as a request ends in a refusal of Google's HTTP answer, what that answer showed (#6073):
    * the refusal, the very `GoogleError` object a call that fails with it fails with, and Google's status or the
-   * answer's bytes. A write's failure carries no facts of its own, so this is how its log line learns them; a host
+   * answer's bytes. No call's result carries them (#6112), so this is how its log line learns them; a host
    * keys them by that object, so each refusal names only its own answer's. For the host's log line only, never part of
    * a value a model or the owner reads; what it throws is ignored.
    */
@@ -65,7 +65,7 @@ const messages = {
  * the response cap, read when the cap stopped the stream or as its `content-length` declared. For the host's log line
  * only (`logGoogleCall`): never part of a `GoogleError`, so never in a result a model or the owner reads.
  */
-export interface McpFailureFacts {
+interface McpFailureFacts {
   httpStatus?: number;
   bytes?: number;
 }

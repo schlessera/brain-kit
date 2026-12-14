@@ -153,6 +153,14 @@ export interface TurnTempPromoterOptions {
   gate?: TurnTempPromotionGate;
   /** Test seam: runs once a source's size has been checked, before it is copied. */
   beforeCopy?: (source: string) => void;
+  /** Test seam: runs after each part of a source `check` reads for the gate, before it reads the next. */
+  duringCheck?: (source: string) => void;
+}
+
+/** What a read of a linked file for the gate took: the bytes it read, and whether they are the whole file. */
+interface Scan {
+  readonly consumed: number;
+  readonly whole: boolean;
 }
 
 class Refused extends Error {
@@ -339,65 +347,80 @@ export function createTurnTempPromoter(options: TurnTempPromoterOptions) {
 
   /**
    * Reads the whole linked file the way `promote` reads it, handing each part
-   * to `take`, and answers its length, or null when it cannot be read within
-   * `max` bytes: `promote` then refuses it for its own reason, or as not
-   * cleared.
+   * to `take`, never more than `max` bytes in all. Answers the bytes it read,
+   * on every path (#6106), and whether they are the whole file: one that is
+   * not, because it cannot be read within `max` bytes, `promote` refuses for
+   * its own reason, or as not cleared. A file from the retained root's reader
+   * (`recoveredWorkerFile`) arrives whole, within `max`, or not at all.
    */
   function scanWhole(
+    path: string,
     base: string,
     segments: string[],
     max: number,
     take: (part: Buffer) => void,
-  ): number | null {
+  ): Scan {
     let source: number;
     try {
       source = openSource(base, segments);
     } catch {
-      if (!hasIdentityReadRoot(base.endsWith("/.") ? base.slice(0, -2) : base)) return null;
+      if (!hasIdentityReadRoot(base.endsWith("/.") ? base.slice(0, -2) : base))
+        return { consumed: 0, whole: false };
       try {
         const recovered = recoveredWorkerFile(join(base, ...segments), max);
-        if (recovered === undefined) return null;
+        if (recovered === undefined) return { consumed: 0, whole: false };
         take(recovered);
-        return recovered.length;
+        return { consumed: recovered.length, whole: true };
       } catch {
-        return null;
+        return { consumed: 0, whole: false };
       }
     }
+    let consumed = 0;
     try {
-      if (fstatSync(source).size > max) return null;
-      let length = 0;
+      if (fstatSync(source).size > max) return { consumed, whole: false };
       for (;;) {
-        const chunk = Buffer.allocUnsafe(COPY_CHUNK);
+        const room = max - consumed;
+        // At the bound, nothing more is read: the file ends there, or it grew past it while it was read.
+        if (room <= 0) return { consumed, whole: fstatSync(source).size <= consumed };
+        const chunk = Buffer.allocUnsafe(Math.min(COPY_CHUNK, room));
         const read = readSync(source, chunk, 0, chunk.length, null);
-        if (read === 0) break;
-        length += read;
-        if (length > max) return null;
+        if (read === 0) return { consumed, whole: true };
+        consumed += read;
         take(chunk.subarray(0, read));
+        options.duringCheck?.(path);
       }
-      return length;
     } catch {
-      return null;
+      return { consumed, whole: false };
     } finally {
       closeSync(source);
     }
   }
 
-  /** The whole linked file, as `scanWhole` reads it, or null. */
-  function readWhole(base: string, segments: string[], max: number): Buffer | null {
-    const parts: Buffer[] = [];
-    const length = scanWhole(base, segments, max, (part) => parts.push(part));
-    return length === null ? null : Buffer.concat(parts, length);
-  }
-
-  /** The digest and length of the whole linked file, as `scanWhole` reads it, keeping none of it; or null. */
-  function digestWhole(
+  /** The whole linked file, as `scanWhole` reads it, or null; and the bytes read for it either way. */
+  function readWhole(
+    path: string,
     base: string,
     segments: string[],
     max: number,
-  ): { digest: string; length: number } | null {
+  ): { consumed: number; content: Buffer | null } {
+    const parts: Buffer[] = [];
+    const { consumed, whole } = scanWhole(path, base, segments, max, (part) => parts.push(part));
+    return { consumed, content: whole ? Buffer.concat(parts, consumed) : null };
+  }
+
+  /**
+   * The digest of the whole linked file, as `scanWhole` reads it, keeping none
+   * of it, or null; and the bytes read for it either way.
+   */
+  function digestWhole(
+    path: string,
+    base: string,
+    segments: string[],
+    max: number,
+  ): { consumed: number; digest: string | null } {
     const hash = createHash("sha256");
-    const length = scanWhole(base, segments, max, (part) => hash.update(part));
-    return length === null ? null : { digest: hash.digest("hex"), length };
+    const { consumed, whole } = scanWhole(path, base, segments, max, (part) => hash.update(part));
+    return { consumed, digest: whole ? hash.digest("hex") : null };
   }
 
   /** Copies the linked file, counting both bounds as it reads. Returns the destination, brain-relative. */
@@ -571,8 +594,9 @@ export function createTurnTempPromoter(options: TurnTempPromoterOptions) {
      * about, once, with the bytes a copy would hold (#6062 review F1). Never
      * throws: a file it cannot read, or one the gate rejects or fails on,
      * stays uncleared, and `rewrite` leaves it in turn temp. At most the
-     * turn's file count and byte bound are read, and at most the gate's
-     * `maxBytes` of one file: a file it cannot be shown whole is put to its
+     * turn's file count and byte bound are read, a read that stops short of a
+     * whole file counted too (#6106), and at most the gate's `maxBytes` of one
+     * file: a file it cannot be shown whole is put to its
      * `checkUnread`, unread (#6064). Such a file is digested first, never
      * kept, and copied only while it holds those bytes, so what is copied is
      * the file as it was before the gate was asked (#6077).
@@ -593,19 +617,28 @@ export function createTurnTempPromoter(options: TurnTempPromoterOptions) {
         asked.add(path);
         if (recoveryRefusals.has(path) || checkedFiles >= filesMax) continue;
         const destination = `${PROMOTED_SCRATCH_DIR}/${turnId}/${promotedName(path)}`;
-        const content = readWhole(
+        const shown = readWhole(
+          path,
           base,
           segments,
           Math.min(gate.maxBytes ?? Infinity, fileMax, turnMax - checkedBytes),
         );
+        // A read that stopped short is charged too (#6106): its bytes were read all the same.
+        checkedBytes += shown.consumed;
+        const content = shown.content;
         if (content === null) {
           // Never a prefix: a file not shown whole is cleared unread or not at all.
           if (!gate.checkUnread) continue;
           // Bound before the gate is asked (#6077): a write after this is not what it cleared.
-          const bound = digestWhole(base, segments, Math.min(fileMax, turnMax - checkedBytes));
-          if (bound === null) continue;
+          const bound = digestWhole(
+            path,
+            base,
+            segments,
+            Math.min(fileMax, turnMax - checkedBytes),
+          );
+          checkedBytes += bound.consumed;
+          if (bound.digest === null) continue;
           checkedFiles++;
-          checkedBytes += bound.length;
           let clear = false;
           try {
             clear = (await gate.checkUnread({ source: path, destination })) === true;
@@ -616,7 +649,6 @@ export function createTurnTempPromoter(options: TurnTempPromoterOptions) {
           continue;
         }
         checkedFiles++;
-        checkedBytes += content.length;
         let clear = false;
         try {
           clear = (await gate.check({ source: path, destination, content })) === true;
