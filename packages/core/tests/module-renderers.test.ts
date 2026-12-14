@@ -282,6 +282,25 @@ test("loadModules validates multi-renderer modules without reading discarded ver
         "reserved",
       );
       expect(invalidReads).toBe(1);
+
+      // Earlier entry's manifest/setup error must not be preempted by a later missing package key.
+      const brokenDir = join(root, "modules", "broken");
+      mkdirSync(brokenDir, { recursive: true });
+      writeFileSync(
+        join(brokenDir, "module.ts"),
+        `export default { name: "broken", setup: () => { throw new Error("earlier setup failure"); } };\n`,
+      );
+      await expect(
+        loadModules(
+          {
+            modules: {
+              "./modules/broken": {},
+              "@odysseus/nonexistent-later-package": {},
+            },
+          },
+          root,
+        ),
+      ).rejects.toThrow("earlier setup failure");
     } finally {
       invalidSpy.mockRestore();
     }

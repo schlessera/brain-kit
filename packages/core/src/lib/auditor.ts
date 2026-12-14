@@ -1141,8 +1141,20 @@ export async function auditWithModules(
   });
   // Missing modules cannot contribute their own hygiene checks. This concrete
   // built-in diagnostic reads data only and never imports an absent pack.
-  const mayHaveDiagramFence = (text: string): boolean =>
-    (text.includes("```") || text.includes("~~~")) && /diagram/i.test(text);
+  // CommonMark decodes backslash escapes and HTML/numeric character references
+  // in fence info strings (e.g. ```&#100;iagram or ```\diagram), so any fence
+  // line carrying "diagram", `&`, or `\` falls through to `markdownFences`.
+  const FENCE_INFO_RE = /(?:`{3,}|~{3,})[ \t]*([^\r\n]+)/g;
+  const mayHaveDiagramFence = (text: string): boolean => {
+    if (!text.includes("```") && !text.includes("~~~")) return false;
+    FENCE_INFO_RE.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = FENCE_INFO_RE.exec(text)) !== null) {
+      const info = match[1]!;
+      if (/diagram/i.test(info) || info.includes("&") || info.includes("\\")) return true;
+    }
+    return false;
+  };
   if (!brain.modules.some((mod) => mod.state !== "dormant" && mod.manifest.name === "diagrams")) {
     for (const doc of docs) {
       if (opts.exclude?.(doc.path) || doc.status === "archived") continue;

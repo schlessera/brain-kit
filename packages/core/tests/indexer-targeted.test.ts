@@ -520,5 +520,29 @@ describe("targeted index runs (#2835)", () => {
       }),
     ).toEqual([]);
     expect(partitions(snapshot(db))).toEqual(await fresh(root, "fresh-topology"));
+
+    // 3. Splitting/merging a multi-line alias keeps `aliases.join("\n")` identical yet must still re-resolve corpus links.
+    write(root, "notes/cove.md", note("Cove", "Hidden bay.", 'aliases: ["Phorcys\\nharbour"]\n'));
+    write(
+      root,
+      "notes/landing.md",
+      note("Landing", "Sailed into [[Phorcys\nharbour]] and [[harbour]]."),
+    );
+    await indexAll(db, options(root));
+    write(root, "notes/cove.md", note("Cove", "Hidden bay.", 'aliases: ["Phorcys", "harbour"]\n'));
+    expect(
+      await recordContentScans(async () => {
+        await indexAll(db, { ...options(root), paths: ["notes/cove.md"] });
+      }),
+    ).toEqual([]);
+    expect(partitions(snapshot(db))).toEqual(await fresh(root, "fresh-split-alias"));
+
+    write(root, "notes/cove.md", note("Cove", "Hidden bay.", 'aliases: ["Phorcys\\nharbour"]\n'));
+    expect(
+      await recordContentScans(async () => {
+        await indexAll(db, { ...options(root), paths: ["notes/cove.md"] });
+      }),
+    ).toEqual([]);
+    expect(partitions(snapshot(db))).toEqual(await fresh(root, "fresh-merge-alias"));
   });
 });

@@ -97,13 +97,18 @@ function cacheCurrent(db: Database, inputHash: string): boolean {
  * and moves nothing when the inputs changed: the caller then rebuilds.
  * Returns whether the tables are still current.
  */
-function refreshProvenance(db: Database, currentHash: () => string): boolean {
-  if (!provenanceBehind(db)) return true;
+function refreshProvenance(
+  db: Database,
+  currentHash: () => string,
+  requireCacheCheck = false,
+): boolean {
+  if (!requireCacheCheck && !provenanceBehind(db)) return true;
   return db
     .transaction(() => {
-      if (!provenanceBehind(db)) return true;
+      const behind = provenanceBehind(db);
+      if (!requireCacheCheck && !behind) return true;
       if (!cacheCurrent(db, currentHash())) return false;
-      setMeta(db, "graph_computed_at", new Date().toISOString());
+      if (behind) setMeta(db, "graph_computed_at", new Date().toISOString());
       return true;
     })
     .immediate();
@@ -208,9 +213,12 @@ function precompute(
     const priorHash = getMeta(db, "graph_input_hash");
     if (priorHash && getMeta(db, "graph_output_counts") === outputCounts(db)) {
       let computedHash: string | undefined;
+      // Always verify `cacheCurrent` inside the lock even if another writer
+      // moved `graph_computed_at` forward before we acquired it.
       const refreshed = refreshProvenance(
         db,
         () => (computedHash = graphInputHash(db, root, options)),
+        true,
       );
       if (refreshed) return null;
       inputHash = computedHash ?? graphInputHash(db, root, options);

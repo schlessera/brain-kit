@@ -211,7 +211,10 @@ interface CorpusRow {
  * happens to equal those lines joined; that costs one file read, never a
  * wrong key.
  */
-function mayHoldMultiLineAlias(lines: readonly string[], storedKeys: ReadonlySet<string>): boolean {
+export function mayHoldMultiLineAlias(
+  lines: readonly string[],
+  storedKeys: ReadonlySet<string>,
+): boolean {
   for (let first = 0; first < lines.length - 1; first++) {
     for (let last = first + 1; last < lines.length; last++) {
       if (storedKeys.has(nameKey(lines.slice(first, last + 1).join("\n")))) return true;

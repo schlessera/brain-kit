@@ -55,32 +55,64 @@ function makeVoyageCorpus(count: number): { root: string; ctx: BrainContext } {
   return { root, ctx };
 }
 
+function recordStatementExecutions(
+  db: ReturnType<typeof openDatabase>,
+  fn: () => void | Promise<void>,
+): Promise<string[]> {
+  const executed: string[] = [];
+  const origPrepare = db.prepare;
+  const origQuery = db.query;
+  const wrapped = new WeakSet<object>();
+  const instrument = <T extends object>(sql: string, stmt: T): T => {
+    if (wrapped.has(stmt)) return stmt;
+    wrapped.add(stmt);
+    for (const method of ["all", "get", "iterate", "values"] as const) {
+      const target = stmt as Record<string, unknown>;
+      const orig = target[method];
+      if (typeof orig !== "function") continue;
+      target[method] = function (this: unknown, ...args: unknown[]) {
+        executed.push(sql);
+        return (orig as (...a: unknown[]) => unknown).apply(this, args);
+      };
+    }
+    return stmt;
+  };
+  db.prepare = ((...args: Parameters<typeof origPrepare>) => {
+    const stmt = origPrepare.apply(db, args);
+    return typeof args[0] === "string" ? instrument(args[0], stmt) : stmt;
+  }) as typeof origPrepare;
+  db.query = ((...args: Parameters<typeof origQuery>) => {
+    const stmt = origQuery.apply(db, args);
+    return typeof args[0] === "string" ? instrument(args[0], stmt) : stmt;
+  }) as typeof origQuery;
+  return Promise.resolve(fn())
+    .then(() => executed)
+    .finally(() => {
+      db.prepare = origPrepare;
+      db.query = origQuery;
+    });
+}
+
 test("assembleContext batches chunk match lines, indexed chunks and neighbours (#6201)", async () => {
   const { root, ctx } = makeVoyageCorpus(20);
   const db = openDatabase(ctx.dbPath);
-  const prepare = db.prepare;
   try {
     await indexAll(db, { root, taxonomy: ctx.taxonomy, quiet: true, graph: false });
-    const sqls: string[] = [];
-    db.prepare = ((...args: Parameters<typeof prepare>) => {
-      if (typeof args[0] === "string") sqls.push(args[0]);
-      return prepare.apply(db, args);
-    }) as typeof prepare;
+    const sqls = await recordStatementExecutions(db, async () => {
+      const out = await assembleContext(db, ctx, { query: "Odysseus Ithaca", maxTokens: 8000 });
+      expect(out).toContain("Voyage Note");
+    });
 
-    const out = await assembleContext(db, ctx, { query: "Odysseus Ithaca", maxTokens: 8000 });
-    expect(out).toContain("Voyage Note");
-
-    const highlightCalls = sqls.filter((s) => s.includes("highlight(chunks_fts")).length;
-    const indexedChunkCalls = sqls.filter(
+    const highlightExecutions = sqls.filter((s) => s.includes("highlight(chunks_fts")).length;
+    const indexedChunkExecutions = sqls.filter(
       (s) => s.includes("FROM chunks c JOIN documents d") && s.includes("content_hash"),
     ).length;
-    const neighbourLinkCalls = sqls.filter((s) => s.includes("FROM links l")).length;
+    const neighbourLinkExecutions = sqls.filter((s) => s.includes("FROM links l")).length;
 
-    expect(highlightCalls, "BATCHED_HIGHLIGHT").toBeLessThanOrEqual(1);
-    expect(indexedChunkCalls, "BATCHED_INDEXED_CHUNKS").toBeLessThanOrEqual(1);
-    expect(neighbourLinkCalls, "BATCHED_NEIGHBOUR_LINKS").toBeLessThanOrEqual(1);
+    expect(highlightExecutions, "BATCHED_HIGHLIGHT").toBeLessThanOrEqual(1);
+    expect(indexedChunkExecutions, "BATCHED_INDEXED_CHUNKS").toBeLessThanOrEqual(1);
+    expect(neighbourLinkExecutions, "BATCHED_NEIGHBOUR_LINKS").toBeLessThanOrEqual(1);
   } finally {
-    db.prepare = prepare;
     db.close();
   }
 });
@@ -88,45 +120,29 @@ test("assembleContext batches chunk match lines, indexed chunks and neighbours (
 test("walkLinks and GraphReader.neighborhood batch BFS frontiers per hop (#6201)", async () => {
   const { root, ctx } = makeVoyageCorpus(25);
   const db = openDatabase(ctx.dbPath);
-  const query = db.query;
-  const prepare = db.prepare;
   try {
     await indexAll(db, { root, taxonomy: ctx.taxonomy, quiet: true, graph: false });
-    const countLinkQueries = (fn: () => void) => {
-      let count = 0;
-      db.query = ((...args: Parameters<typeof query>) => {
-        if (typeof args[0] === "string" && /\bFROM links\b/.test(args[0])) count++;
-        return query.apply(db, args);
-      }) as typeof query;
-      db.prepare = ((...args: Parameters<typeof prepare>) => {
-        if (typeof args[0] === "string" && /\bFROM links\b/.test(args[0])) count++;
-        return prepare.apply(db, args);
-      }) as typeof prepare;
-      try {
-        fn();
-      } finally {
-        db.query = query;
-        db.prepare = prepare;
-      }
-      return count;
-    };
 
-    const walkCalls = countLinkQueries(() => {
+    const walkSqls = await recordStatementExecutions(db, () => {
       const res = walkLinks(db, { path: "notes/n00.md", depth: 3, direction: "both" });
       expect(res.nodes.length).toBeGreaterThan(10);
     });
-    expect(walkCalls, "WALK_LINKS_HOP_BATCHED").toBeLessThanOrEqual(6);
+    expect(
+      walkSqls.filter((s) => /\bFROM links\b/.test(s)).length,
+      "WALK_LINKS_HOP_BATCHED",
+    ).toBeLessThanOrEqual(6);
 
     const reader = new GraphReader(db, CLI_GRAPH_PROFILE);
     const centerId = reader.lookup("notes/n00.md")!;
-    const neighborCalls = countLinkQueries(() => {
+    const neighborSqls = await recordStatementExecutions(db, () => {
       const walk = reader.neighborhood(centerId, 3, "both");
       expect(walk.distances.size).toBeGreaterThan(10);
     });
-    expect(neighborCalls, "GRAPH_READER_HOP_BATCHED").toBeLessThanOrEqual(6);
+    expect(
+      neighborSqls.filter((s) => /\bFROM links\b/.test(s)).length,
+      "GRAPH_READER_HOP_BATCHED",
+    ).toBeLessThanOrEqual(6);
   } finally {
-    db.query = query;
-    db.prepare = prepare;
     db.close();
   }
 });
@@ -188,15 +204,35 @@ test("auditWithModules skips markdownFences parsing for notes without diagram fe
     join(root, "notes/with-diagram.md"),
     `---\ntitle: Chart\ntype: note\nstatus: active\ncreated: 2026-07-12\nupdated: 2026-07-12\n---\n\n\`\`\`diagram\nA -> B\n\`\`\`\n`,
   );
+  // CommonMark decodes numeric character references in fence info strings.
+  writeFileSync(
+    join(root, "notes/with-entity-diagram.md"),
+    `---\ntitle: Entity Chart\ntype: note\nstatus: active\ncreated: 2026-07-12\nupdated: 2026-07-12\n---\n\n\`\`\`&#100;iagram\nA -> B\n\`\`\`\n`,
+  );
+  writeFileSync(
+    join(root, "notes/with-hex-tilde-diagram.md"),
+    `---\ntitle: Hex Tilde Chart\ntype: note\nstatus: active\ncreated: 2026-07-12\nupdated: 2026-07-12\n---\n\n~~~&#x64;iagram\nA -> B\n~~~\n`,
+  );
+  writeFileSync(
+    join(root, "notes/with-code-fence.md"),
+    `---\ntitle: Code Sample\ntype: note\nstatus: active\ncreated: 2026-07-12\nupdated: 2026-07-12\n---\n\n\`\`\`ts\nconst x = 1 & 2;\n\`\`\`\n`,
+  );
   const db = openDatabase(ctx.dbPath);
   const spy = spyOn(markdownCode, "markdownFences");
   try {
     await indexAll(db, { root, taxonomy: ctx.taxonomy, quiet: true, graph: false });
     const issues = await auditWithModules(db, ctx);
-    const diagramIssues = issues.filter((i) => i.category === "diagram-module");
-    expect(diagramIssues.map((i) => i.path)).toEqual(["notes/with-diagram.md"]);
-    // Only the one file containing a diagram fence candidate should be parsed by markdownFences.
-    expect(spy.mock.calls.length, "DIAGRAM_PREFILTER").toBe(1);
+    const diagramIssues = issues
+      .filter((i) => i.category === "diagram-module")
+      .map((i) => i.path)
+      .sort();
+    expect(diagramIssues).toEqual([
+      "notes/with-diagram.md",
+      "notes/with-entity-diagram.md",
+      "notes/with-hex-tilde-diagram.md",
+    ]);
+    // Only the 3 files carrying candidate diagram fences should be parsed by markdownFences (the ts fence is skipped).
+    expect(spy.mock.calls.length, "DIAGRAM_PREFILTER").toBe(3);
     // Index lag check still detects that notes/_index.md (2026-07-01) lags behind 2026-07-12 notes.
     expect(issues.some((i) => i.category === "index-lag" && i.path === "notes/_index.md")).toBe(
       true,

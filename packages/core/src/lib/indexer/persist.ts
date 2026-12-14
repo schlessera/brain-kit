@@ -20,7 +20,7 @@ import { nameKeys } from "../name-key.js";
 import { chunkContextKey } from "./caches.js";
 import { applyFtsTokenizer } from "./fts.js";
 import { extractWikiLinks, resolveAlias, createWikiLinkResolver } from "./links.js";
-import { loadExistingDocs } from "./scan.js";
+import { loadExistingDocs, mayHoldMultiLineAlias } from "./scan.js";
 import type { ExistingDoc, IndexRun, ParseResult } from "./types.js";
 
 /** Frontmatter values arrive as strings, Dates, or nothing at all. */
@@ -79,6 +79,7 @@ function prepareStatements(db: Database) {
     getDocId: db.prepare("SELECT id FROM documents WHERE path = ?"),
     getTitle: db.prepare("SELECT title FROM documents WHERE id = ?"),
     getAliases: db.prepare("SELECT aliases FROM documents_fts WHERE rowid = ?"),
+    getNameKeys: db.prepare("SELECT key FROM name_keys WHERE document_id = ?"),
     deleteFts: db.prepare("DELETE FROM documents_fts WHERE rowid = ?"),
     deleteChunks: db.prepare("DELETE FROM chunks WHERE document_id = ?"),
     deleteTags: db.prepare("DELETE FROM document_tags WHERE document_id = ?"),
@@ -154,6 +155,10 @@ function writeDocument(
     isChanged && !run.force && existing
       ? ((st.getAliases.get(existing.id) as { aliases: string | null } | null)?.aliases ?? "")
       : undefined;
+  const previousNameKeys =
+    previousAliases !== undefined && previousAliases.includes("\n") && existing
+      ? new Set((st.getNameKeys.all(existing.id) as { key: string }[]).map((row) => row.key))
+      : undefined;
 
   // An updated file's old rows go first, except its chunks, which are
   // matched below, and its links, which `rebuildLinks` brings up to date as
@@ -203,7 +208,15 @@ function writeDocument(
   // an exact alias can be read back whole.
   const aliases = Array.isArray(data.aliases) ? data.aliases.map(String) : [];
   const serializedAliases = aliases.join("\n");
-  const aliasesChanged = previousAliases === undefined || previousAliases !== serializedAliases;
+  // Splitting or merging a multi-line alias (`["a\nb"]` <-> `["a", "b"]`) keeps
+  // `aliases.join("\n")` identical, so treat any current multi-line alias or
+  // previously multi-line-capable alias block as changed.
+  const aliasesChanged =
+    previousAliases === undefined ||
+    previousAliases !== serializedAliases ||
+    aliases.some((alias) => alias.includes("\n")) ||
+    (previousNameKeys !== undefined &&
+      mayHoldMultiLineAlias(previousAliases.split("\n"), previousNameKeys));
   // A changed document's keys were written for its old title and aliases.
   st.deleteNameKeys.run(docRow.id);
   for (const key of nameKeys(String(data.title), aliases)) st.insertNameKey.run(key, docRow.id);

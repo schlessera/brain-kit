@@ -153,15 +153,24 @@ export async function loadModules(
   const seenNames = new Set<string>();
 
   const configRoot = configurationRoot(root);
-  // Resolve and containment-check every configured entry before executing any module import.
-  const targets = entries.map(([key]) => resolveManifestTarget(key, configRoot));
+  // Resolve and containment-check every configured entry before executing any module import,
+  // capturing per-entry errors so deterministic config order is preserved when throwing.
+  const targets = entries.map(([key]) => {
+    try {
+      return { ok: true as const, target: resolveManifestTarget(key, configRoot) };
+    } catch (error: unknown) {
+      return { ok: false as const, error };
+    }
+  });
   // Overlap independent manifest imports while preserving deterministic config order for validation and errors.
   const imported = await Promise.all(
-    targets.map((target, i) =>
-      importResolvedManifest(entries[i]![0], target).then(
-        (value) => ({ ok: true as const, value }),
-        (error: unknown) => ({ ok: false as const, error }),
-      ),
+    targets.map((entry, i) =>
+      entry.ok
+        ? importResolvedManifest(entries[i]![0], entry.target).then(
+            (value) => ({ ok: true as const, value }),
+            (error: unknown) => ({ ok: false as const, error }),
+          )
+        : Promise.resolve({ ok: false as const, error: entry.error }),
     ),
   );
 
