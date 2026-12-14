@@ -17,6 +17,7 @@ import {
   AUTHORITY_RECHECK_MS,
   AuthorityHeld,
   retryHeld,
+  waitForAuthority,
   waitWhile,
   type AuthorityHold,
 } from "../src/brain/authority-hold.js";
@@ -316,6 +317,52 @@ test("a wait subscribes to a stalled settlement once, however often it rechecks"
   );
   expect(subscriptions, "WAIT_SUBSCRIBES_ONCE_TO_A_STALLED_SETTLEMENT").toBe(1);
 });
+
+test.each(["released", "cancelled", "expired"] as const)(
+  "#6148 a wait drops its evidence listener and recheck timer when %s",
+  async (exit) => {
+    const now = Date.now();
+    vi.useFakeTimers({ now });
+    const controller = new AbortController();
+    try {
+      let held = true;
+      const listeners = new Set<() => void>();
+      let subscriptions = 0;
+      const waiting = waitForAuthority(
+        {
+          waitMs: AUTHORITY_HOLD_WAIT_MS,
+          active: () => held,
+          settled: () => new Promise(() => {}),
+          subscribe(wake) {
+            subscriptions++;
+            listeners.add(wake);
+            return () => listeners.delete(wake);
+          },
+        },
+        controller.signal,
+        now + AUTHORITY_RECHECK_MS * 2,
+      );
+      vi.advanceTimersByTime(AUTHORITY_RECHECK_MS);
+      await turns();
+      expect(subscriptions, "ONE_LISTENER_ACROSS_RECHECKS").toBe(1);
+      expect(listeners.size).toBe(1);
+      if (exit === "cancelled") controller.abort();
+      else {
+        held = false;
+        if (exit === "expired") setSystemTime(now + AUTHORITY_RECHECK_MS * 2);
+        for (const wake of listeners) wake();
+      }
+      await turns();
+      expect(listeners.size, "NO_LISTENERS_AFTER_WAIT").toBe(0);
+      expect(vi.getTimerCount(), "NO_RECHECK_AFTER_WAIT").toBe(0);
+      expect(await waiting).toBe(exit === "released");
+    } finally {
+      controller.abort();
+      vi.useRealTimers();
+      setSystemTime();
+    }
+  },
+);
 
 test("a settlement that is always due does not starve the timer that ends the wait", async () => {
   let pending = true;

@@ -1,13 +1,14 @@
 import { existsSync, readFileSync } from "fs";
-import { join, resolve } from "path";
+import { join, relative, resolve, sep } from "path";
 
 import { discoverSkills, lintSkills } from "../../lib/skills/index.js";
+import { moduleSkillInventory } from "../../lib/skills/discover.js";
 import type { LintFinding } from "../../lib/skills/index.js";
 import { CORE_COMMAND_NAMES } from "../core-command-names.js";
 import type { CoreCommand, CliContext } from "../types.js";
 import { emit, parseArgs, UsageError } from "../io.js";
-import { moduleContextTokens } from "../../lib/module-instructions.js";
-import { lintModuleTools } from "../../lib/module-tool-lint.js";
+import { estimateTokens } from "../../lib/estimate-tokens.js";
+import type { LoadedModule } from "../../lib/module-types.js";
 import { lintModuleRenderers } from "../../lib/module-renderers.js";
 import { ModuleToolNameError } from "../../lib/module-tool-names.js";
 
@@ -47,30 +48,54 @@ function declaredModulePackages(root: string): string[] {
   }
 }
 
-function moduleList(cli: CliContext): Record<string, unknown> {
-  const enabledKeys = new Set(cli.brain.modules.map((m) => m.key));
-  const enabled = cli.brain.modules.map((m) => ({
-    name: m.manifest.name,
-    key: m.key,
-    description: pkgInfo(m.dir).description ?? null,
-    version: pkgInfo(m.dir).version ?? null,
-    renderers: m.manifest.renderers ?? {},
-    types: Object.keys(m.manifest.taxonomy?.types ?? {}),
-    commands: Object.keys(m.manifest.commands ?? {}),
-    tools: Object.keys(m.manifest.tools ?? {}).map((local) => `${m.manifest.name}_${local}`),
-    cron: m.state === "dormant" ? [] : (m.manifest.cron ?? []),
-    repositories: [...(m.repositories ?? [])],
-    state: m.state ?? "active",
-    contextTokens: moduleContextTokens(cli.brain.root, cli.brain.modules, m),
-    settings: Boolean(m.declaration?.configSchema),
-    canBeDormant: m.manifest.canBeDormant ?? true,
-    dormancyReason: m.manifest.dormancyReason ?? null,
-  }));
+function enabledModuleRows(
+  modules: LoadedModule[],
+  skillsFor: ReturnType<typeof moduleSkillInventory>,
+) {
+  function contextTokens(mod: LoadedModule): number {
+    let tokens = estimateTokens(mod.manifest.instructions?.text ?? "");
+    if (!mod.manifest.skills) return tokens;
+    const dir = resolve(mod.dir, mod.manifest.skills);
+    for (const skill of skillsFor(mod)) {
+      if (skill.source !== "module" || skill.frontmatter["disable-model-invocation"] === true)
+        continue;
+      const inside = relative(dir, skill.dir);
+      if (inside !== ".." && !inside.startsWith(".." + sep))
+        tokens += estimateTokens(skill.description);
+    }
+    return tokens;
+  }
 
-  const available = declaredModulePackages(cli.brain.root)
+  return modules.map((m) => {
+    const pkg = pkgInfo(m.dir);
+    return {
+      name: m.manifest.name,
+      key: m.key,
+      description: pkg.description ?? null,
+      version: pkg.version ?? null,
+      renderers: m.manifest.renderers ?? {},
+      types: Object.keys(m.manifest.taxonomy?.types ?? {}),
+      commands: Object.keys(m.manifest.commands ?? {}),
+      tools: Object.keys(m.manifest.tools ?? {}).map((local) => `${m.manifest.name}_${local}`),
+      cron: m.state === "dormant" ? [] : (m.manifest.cron ?? []),
+      repositories: [...(m.repositories ?? [])],
+      state: m.state ?? "active",
+      contextTokens: contextTokens(m),
+      settings: Boolean(m.declaration?.configSchema),
+      canBeDormant: m.manifest.canBeDormant ?? true,
+      dormancyReason: m.manifest.dormancyReason ?? null,
+    };
+  });
+}
+
+function moduleList(cli: CliContext): Record<string, unknown> {
+  const { root, modules } = cli.brain;
+  const enabled = enabledModuleRows(modules, moduleSkillInventory(root, modules));
+  const enabledKeys = new Set(modules.map((m) => m.key));
+  const available = declaredModulePackages(root)
     .filter((key) => !enabledKeys.has(key))
     .map((key) => {
-      const dir = resolve(cli.brain.root, "node_modules", key);
+      const dir = resolve(root, "node_modules", key);
       return {
         key,
         description: existsSync(dir) ? (pkgInfo(dir).description ?? null) : null,
@@ -106,6 +131,7 @@ async function recoverConfiguredModules(cli: CliContext) {
     counts.set(declaration.name, (counts.get(declaration.name) ?? 0) + 1);
   const modules: typeof cli.brain.modules = [];
   const entries: Record<string, unknown>[] = [];
+  const skillsFor = moduleSkillInventory(cli.brain.root, "independent");
   for (const { key, config, name, error } of declarations) {
     try {
       if (error) throw new Error(error);
@@ -115,12 +141,7 @@ async function recoverConfiguredModules(cli: CliContext) {
         );
       const independent = await loadModules({ modules: { [key]: config } }, cli.brain.root);
       modules.push(...independent);
-      entries.push(
-        ...(moduleList({ ...cli, brain: { ...cli.brain, modules: independent } }).enabled as Record<
-          string,
-          unknown
-        >[]),
-      );
+      entries.push(...enabledModuleRows(independent, skillsFor));
     } catch (cause) {
       entries.push({
         name,
@@ -185,6 +206,7 @@ async function moduleLint(cli: CliContext, name: string): Promise<{ findings: Li
   const moduleSkills = skills.filter((s) => s.source === "module");
   findings.push(...lintSkills(moduleSkills));
   for (const w of warnings) add("error", "skill-frontmatter", w);
+  const { lintModuleTools } = await import("../../lib/module-tool-lint.js");
   findings.push(...(await lintModuleTools(mod)));
   findings.push(...(await lintModuleRenderers(mod)));
 
@@ -297,14 +319,10 @@ export const moduleCommand: CoreCommand = {
     }
 
     if (sub === "list") {
-      let result = moduleList(cli);
-      if (cli.configError) {
-        // A bad module must not turn Settings into an empty catalog or hide
-        // valid neighbors. Inspect each entry independently without running
-        // commands for a rejected config.
-        const { entries } = await recoverConfiguredModules(cli);
-        result = { enabled: entries, available: [] };
-      }
+      // Inspect valid neighbors independently without running commands for a rejected config.
+      const result = cli.configError
+        ? { enabled: (await recoverConfiguredModules(cli)).entries, available: [] }
+        : moduleList(cli);
       emit(cli.json, result, () => {
         const enabled = result.enabled as Array<{
           name: string;

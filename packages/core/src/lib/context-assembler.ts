@@ -15,8 +15,7 @@ import {
   leadingBlankLength,
   lineIndex,
 } from "./chunker.js";
-import { topLevelBlocks, type TopLevelBlock } from "./document-parts.js";
-import { codeRanges } from "./markdown-code.js";
+import { blocksWithCode, topLevelBlocks, type TopLevelBlock } from "./document-parts.js";
 import { chunkMatchLine, hybridSearch } from "./search-engine.js";
 import type { ChunkMatch, SearchResult } from "./types.js";
 
@@ -213,11 +212,12 @@ function truncateAtBoundary(
   marker: string,
   budget: number,
   cost: (text: string) => number = estimateTokens,
+  blocksOf = topLevelBlocks,
 ): string | null {
   const shell = `${heading}\n${marker}`;
   if (cost(shell) > budget) return null;
   let kept = "";
-  for (const block of topLevelBlocks(body)) {
+  for (const block of blocksOf(body)) {
     const text = body.slice(0, block.end).trimEnd();
     if (cost(`${heading}\n${text}\n\n${marker}`) > budget) break;
     kept = text;
@@ -309,16 +309,21 @@ function readMarkdownContent(root: string, relativePath: string): SourceDoc | nu
   }
 }
 
+function sectionHeadings(blocks: TopLevelBlock[]): TopLevelBlock[] {
+  return blocks.filter((block) => block.type === "heading" && block.depth === 2);
+}
+
 /**
  * Split a body into its lead (everything before its first top-level `##`
  * heading, setext included) and its sections (each such heading with the
  * source up to the next). Only parsed top-level headings count, so a `##`
  * line inside a fence, a list or a quote does not split.
  */
-function splitSections(body: string): { lead: string; sections: string[] } {
-  const starts = topLevelBlocks(body)
-    .filter((block) => block.type === "heading" && block.depth === 2)
-    .map((block) => block.start);
+function splitSections(
+  body: string,
+  headings = sectionHeadings(topLevelBlocks(body)),
+): { lead: string; sections: string[] } {
+  const starts = headings.map((block) => block.start);
   const bounds = [...starts, body.length];
   return {
     lead: body.slice(0, starts[0] ?? body.length).trimEnd(),
@@ -721,10 +726,10 @@ function headingBlockText(source: string): string {
  * parse decides what a heading is, so a `#` line in code or a quote is left
  * as it is.
  */
-function demoteHeadings(text: string): string {
+function demoteHeadings(text: string, blocks: TopLevelBlock[]): string {
   let out = "";
   let at = 0;
-  for (const block of topLevelBlocks(text)) {
+  for (const block of blocks) {
     if (block.type !== "heading") continue;
     const depth = Math.min(6, Math.max(5, (block.depth ?? 1) + 2));
     out += `${text.slice(at, block.start)}${"#".repeat(depth)} ${headingBlockText(text.slice(block.start, block.end))}`;
@@ -758,8 +763,8 @@ function openHtmlTerminator(source: string): string | null {
  * it would swallow every hit after it. Only the last top-level block can be
  * one; one inside a list or a quote ends with its container.
  */
-function closeOpenConstructs(text: string): string {
-  const last = topLevelBlocks(text).at(-1);
+function closeOpenConstructs(text: string, blocks: TopLevelBlock[]): string {
+  const last = blocks.at(-1);
   if (!last) return text;
   const source = text.slice(last.start, last.end);
   if (last.type === "code") {
@@ -801,13 +806,8 @@ interface SourceFind {
 }
 
 /** The `##` headings the chunker splits at: level two, with text (`headingText`). */
-function splitHeadings(text: string): TopLevelBlock[] {
-  return topLevelBlocks(text).filter(
-    (block) =>
-      block.type === "heading" &&
-      block.depth === 2 &&
-      chunkerHeadingText(text.slice(block.start, block.end)) !== "",
-  );
+function splitHeadings(text: string, headings: TopLevelBlock[]): TopLevelBlock[] {
+  return headings.filter((block) => chunkerHeadingText(text.slice(block.start, block.end)) !== "");
 }
 
 /**
@@ -868,11 +868,13 @@ function indexedChunk(db: Database, path: string, chunk: ChunkMatch): IndexedChu
 function recordedSpan(
   body: string,
   range: [number, number],
+  headings: TopLevelBlock[],
 ): {
   components: Array<{ name: string | null; heading: string | null; text: string }>;
   lines: [number, number];
 } | null {
-  const heads = splitHeadings(body);
+  const heads = splitHeadings(body, headings);
+  if (!heads.length) return null; // Only a lead, never a span of multiple parts.
   // The body's line breaks are found once, so placing every part is linear.
   const lineAt = lineIndex(body);
   // What follows a heading: the rest of its line and blank lines go, indentation stays.
@@ -942,6 +944,8 @@ function recordedSpan(
  */
 function sourcePart(
   body: string,
+  blocksOf: typeof topLevelBlocks,
+  codeOf: (text: string) => [number, number][],
   chunk: ChunkMatch,
   matchLine: string | null,
   range: [number, number] | null,
@@ -951,7 +955,10 @@ function sourcePart(
   const holds = (part: SourcePart) =>
     matchLine !== null &&
     (part.text.includes(matchLine) || (asHeading !== null && part.name === asHeading));
-  const span = range ? recordedSpan(body, range) : null;
+  // Both paths start with the same parsed headings. Only the chunker
+  // excludes empty ones, so the fallback needs the full list.
+  const headings = sectionHeadings(blocksOf(body));
+  const span = range ? recordedSpan(body, range, headings) : null;
   if (span) {
     if (matchLine !== null) {
       // A match line that is one of the chunker's own fold labels (a `##`
@@ -962,28 +969,30 @@ function sourcePart(
       // each component's own source lines outside fenced code, its heading as
       // written included; a component that only contains it inside a longer
       // line counts when none has it exactly.
-      const label = splitHeadings(chunk.content).some(
+      const label = splitHeadings(chunk.content, sectionHeadings(blocksOf(chunk.content))).some(
         (block) => chunk.content.slice(block.start, block.end).trim() === matchLine,
       );
-      const own = (c: (typeof span.components)[number]) => {
+      const owns = (c: (typeof span.components)[number]) => {
         // A line wholly inside code (a fence of any kind, an indented block)
         // is code, never a heading or a line that owns the match.
-        const code = codeRanges(c.text);
-        const lines: string[] = c.heading === null ? [] : c.heading.split("\n");
+        if (c.heading?.split("\n").some((line) => line.trim() === matchLine)) return true;
+        if (!c.text.includes(matchLine)) return false;
         let at = 0;
         for (const line of c.text.split("\n")) {
-          const end = at + line.trimEnd().length;
-          if (!code.some(([from, to]) => at >= from && end <= to)) lines.push(line);
+          if (line.trim() === matchLine) {
+            const end = at + line.trimEnd().length;
+            if (!codeOf(c.text).some(([from, to]) => at >= from && end <= to)) return true;
+          }
           at += line.length + 1;
         }
-        return lines;
+        return false;
       };
       const named = label ? chunkerHeadingText(matchLine) : null;
       const exact = label
         ? span.components.filter(
             (c) => c.heading !== null && chunkerHeadingText(c.heading) === named,
           )
-        : span.components.filter((c) => own(c).some((line) => line.trim() === matchLine));
+        : span.components.filter(owns);
       const holding =
         exact.length > 0 || label
           ? exact
@@ -996,11 +1005,15 @@ function sourcePart(
     }
     return { parts: span.components.map(({ name, text }) => ({ name, text })), lines: span.lines };
   }
-  const { lead, sections } = splitSections(body);
+  const { lead, sections } = splitSections(body, headings);
   const parts: SourcePart[] = [
     { name: null, text: lead },
     ...sections.map((section) => {
-      const heading = topLevelBlocks(section)[0]!;
+      // The parser already identified a level-two heading. For ATX use
+      // the slice's own first line: a leading BOM can shift document offsets.
+      // Setext headings may span several lines and still need a parse.
+      const atx = /^ {0,3}##(?=[ \t\r\n]|$)[^\r\n]*/.exec(section);
+      const heading = atx ? { start: 0, end: atx[0].length } : blocksOf(section)[0]!;
       const name = headingBlockText(section.slice(heading.start, heading.end));
       // What follows the heading: blank lines before it go, indentation stays.
       const rest = section
@@ -1020,11 +1033,7 @@ function sourcePart(
   // (a fold label, an empty `##` the source parse splits at, a `#`) cannot
   // be told by its line counts. A chunk without a recorded range never
   // expands past what this fallback allows.
-  if (
-    topLevelBlocks(chunk.content).some(
-      (block) => block.type === "heading" && (block.depth ?? 1) <= 2,
-    )
-  )
+  if (blocksOf(chunk.content).some((block) => block.type === "heading" && (block.depth ?? 1) <= 2))
     return null;
   const lines = chunkLines(chunk.content);
   if (lines.length === 0) return null;
@@ -1039,11 +1048,6 @@ function sourcePart(
     if (better) best = { part, found };
   }
   return best && best.found * 2 >= lines.length && best.found > 0 ? { parts: [best.part] } : null;
-}
-
-/** A part's text as a hit's section shows it: headings demoted, a construct left open at its end closed. */
-function sectionText(part: SourcePart): string {
-  return closeOpenConstructs(demoteHeadings(part.text));
 }
 
 /** A hit grown into its section or span, with the file lines a span covers. */
@@ -1088,8 +1092,35 @@ function hitSection(
   const range: [number, number] | null = indexed.range
     ? [indexed.range[0] - doc.dropped, indexed.range[1] - doc.dropped]
     : null;
-  const found = sourcePart(doc.body, best, matchLine, range);
+  // The checked body, chunk, section and text to truncate can be identical.
+  // Keep offsets only for this hit and always key them by the exact input.
+  const parsed = new Map<string, TopLevelBlock[]>();
+  const blocksOf = (text: string) => {
+    let blocks = parsed.get(text);
+    if (!blocks) {
+      blocks = topLevelBlocks(text);
+      parsed.set(text, blocks);
+    }
+    return blocks;
+  };
+  // Only an exact source line in a folded span needs a code check.
+  // Keep the blocks from that parse for rendering the selected part.
+  const ranges = new Map<string, [number, number][]>();
+  const codeOf = (text: string) => {
+    let code = ranges.get(text);
+    if (!code) {
+      const result = blocksWithCode(text);
+      parsed.set(text, result.blocks);
+      ranges.set(text, (code = result.code));
+    }
+    return code;
+  };
+  const found = sourcePart(doc.body, blocksOf, codeOf, best, matchLine, range);
   if (!found) return null;
+  const sectionText = ({ text }: SourcePart) => {
+    const demoted = demoteHeadings(text, blocksOf(text));
+    return closeOpenConstructs(demoted, blocksOf(demoted));
+  };
   if (found.lines) {
     if (!found.parts.some((part) => part.text)) return null;
     const shown = found.parts.map((part) => {
@@ -1113,11 +1144,11 @@ function hitSection(
   const whole = `${head}\n${text}`;
   if (estimateTokens(whole) <= cap) return { text: whole, cut: false };
   const marker = `(truncated — brain read ${result.path})`;
-  const cut = truncateAtBoundary(head, text, marker, cap);
+  const cut = truncateAtBoundary(head, text, marker, cap, estimateTokens, blocksOf);
   if (cut === null) return "budget";
   // A cut that keeps no block but headings says nothing the snippet does not.
   const kept = cut.slice(head.length + 1, cut.length - marker.length);
-  return topLevelBlocks(kept).some((block) => block.type !== "heading")
+  return blocksOf(kept).some((block) => block.type !== "heading")
     ? { text: cut, cut: true }
     : "budget";
 }
