@@ -23,8 +23,7 @@ function instrumentDb(db: Database) {
       if (prop === "transaction") {
         return <T extends (...args: never[]) => unknown>(fn: T) => {
           const tx = db.transaction(fn);
-          const wrappedTx = ((...args: Parameters<T>) =>
-            Reflect.apply(tx, db, args)) as typeof tx;
+          const wrappedTx = ((...args: Parameters<T>) => Reflect.apply(tx, db, args)) as typeof tx;
           wrappedTx.immediate = ((...args: Parameters<T>) => {
             immediateTx++;
             return Reflect.apply(tx.immediate, tx, args);
@@ -89,11 +88,7 @@ describe("safety collector batching and read-path deduplication (#6204)", () => 
 
       inst.reset();
       await collector.begin("call-multi", "WebFetch", {
-        urls: [
-          "https://ithaca.example/a",
-          "https://ithaca.example/b",
-          "https://ithaca.example/c",
-        ],
+        urls: ["https://ithaca.example/a", "https://ithaca.example/b", "https://ithaca.example/c"],
       });
       const beginTx = inst.counts().immediateTx;
       // 1 safetyReserveBatch + 1 safetyCommitBatch (which includes oblige in the same commit).
@@ -103,7 +98,9 @@ describe("safety collector batching and read-path deduplication (#6204)", () => 
       const afterBegin = {
         occurrences: (
           raw
-            .query("SELECT COUNT(*) n FROM safety_records WHERE collection_id=? AND kind='occurrence'")
+            .query(
+              "SELECT COUNT(*) n FROM safety_records WHERE collection_id=? AND kind='occurrence'",
+            )
             .get(bindingId) as { n: number }
         ).n,
         obligations: (
@@ -111,20 +108,15 @@ describe("safety collector batching and read-path deduplication (#6204)", () => 
             .query("SELECT COUNT(*) n FROM safety_obligations WHERE collection_id=?")
             .get(bindingId) as { n: number }
         ).n,
-        pending: (
-          raw.query("SELECT COUNT(*) n FROM safety_pending").get() as { n: number }
-        ).n,
+        pending: (raw.query("SELECT COUNT(*) n FROM safety_pending").get() as { n: number }).n,
       };
       expect(afterBegin).toEqual({ occurrences: 3, obligations: 1, pending: 0 });
 
       inst.reset();
-      await collector.result(
-        "call-multi",
-        "WebFetch",
-        "response text",
-        true,
-        ["segment-1", "segment-2"],
-      );
+      await collector.result("call-multi", "WebFetch", "response text", true, [
+        "segment-1",
+        "segment-2",
+      ]);
       const resultTx = inst.counts().immediateTx;
       // 3 extra segment occurrences + 6 taint_exposure transitions + 1 obligation discharge
       // must commit in 1 safetyReserveBatch + 1 safetyCommitBatch (<= 2 txns).
@@ -133,12 +125,16 @@ describe("safety collector batching and read-path deduplication (#6204)", () => 
       const afterResult = {
         occurrences: (
           raw
-            .query("SELECT COUNT(*) n FROM safety_records WHERE collection_id=? AND kind='occurrence'")
+            .query(
+              "SELECT COUNT(*) n FROM safety_records WHERE collection_id=? AND kind='occurrence'",
+            )
             .get(bindingId) as { n: number }
         ).n,
         exposures: (
           raw
-            .query("SELECT COUNT(*) n FROM safety_records WHERE collection_id=? AND kind='exposure' AND state='finalized'")
+            .query(
+              "SELECT COUNT(*) n FROM safety_records WHERE collection_id=? AND kind='exposure' AND state='finalized'",
+            )
             .get(bindingId) as { n: number }
         ).n,
         obligations: (
@@ -146,12 +142,12 @@ describe("safety collector batching and read-path deduplication (#6204)", () => 
             .query("SELECT COUNT(*) n FROM safety_obligations WHERE collection_id=?")
             .get(bindingId) as { n: number }
         ).n,
-        pending: (
-          raw.query("SELECT COUNT(*) n FROM safety_pending").get() as { n: number }
-        ).n,
+        pending: (raw.query("SELECT COUNT(*) n FROM safety_pending").get() as { n: number }).n,
         events: (
           raw
-            .query("SELECT COUNT(*) n FROM governance_events WHERE turn_id=? AND kind IN ('taint','taint_exposure')")
+            .query(
+              "SELECT COUNT(*) n FROM governance_events WHERE turn_id=? AND kind IN ('taint','taint_exposure')",
+            )
             .get(turnId) as { n: number }
         ).n,
       };

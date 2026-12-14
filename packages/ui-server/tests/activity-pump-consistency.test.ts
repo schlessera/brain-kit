@@ -307,10 +307,19 @@ describe("activity pump snapshot consistency (#4354) and keys-only pending floor
     try {
       const observed = withQueryObserver(db, () => {});
       const store = createActivityStore(observed.db);
-      const life = createTurnLifecycle(store, "turn-update", "ithaca", 1000, () => {}, () => 1005);
+      const life = createTurnLifecycle(
+        store,
+        "turn-update",
+        "ithaca",
+        1000,
+        () => {},
+        () => 1005,
+      );
       observed.sqls.length = 0;
       life.mark("dequeuedAt");
-      const clientJoins = observed.sqls.filter((sql) => sql.includes("LEFT JOIN activity_turn_clients"));
+      const clientJoins = observed.sqls.filter((sql) =>
+        sql.includes("LEFT JOIN activity_turn_clients"),
+      );
       const lifecycleReads = observed.sqls.filter(
         (sql) => sql.includes("SELECT") && sql.includes("FROM activity_turn_lifecycles"),
       );

@@ -321,7 +321,7 @@ export interface SessionCatalog {
     backendId: string,
   ): void;
   /**
-   * Batched `session_info` commit: session stub upsert, optional governance
+   * @internal Batched `session_info` commit: session stub upsert, optional governance
    * event/safety binding, and optional effective thinking level in one transaction (#6205).
    */
   commitSessionInfo?(input: {
@@ -337,7 +337,7 @@ export interface SessionCatalog {
     effectiveThinkingLevel?: ThinkingLevel;
   }): void;
   /**
-   * Batched terminal `result` commit: session accounting upsert, optional Claude
+   * @internal Batched terminal `result` commit: session accounting upsert, optional Claude
    * usage reconciliation, optional state room, and optional warning event in one
    * transaction (#6205). Returns priced main turn cost when `claudeUsage` is given.
    */

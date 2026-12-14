@@ -2894,7 +2894,6 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
         ),
       );
     },
-    state,
     summary,
     summaries,
     /**
@@ -3189,12 +3188,17 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
     journal,
     () => holds === 0 && pendingOperations.size === 0 && unserialized.size === 0,
   );
+  TURN_JOURNAL_STATE.set(journal, state);
   return journal;
 }
 
 export type TurnJournal = ReturnType<typeof createTurnJournal>;
 
 const TURN_JOURNAL_IDLE = new WeakMap<TurnJournal, () => boolean>();
+const TURN_JOURNAL_STATE = new WeakMap<
+  TurnJournal,
+  (turnId: string) => TurnJournalSummary["state"]
+>();
 
 /**
  * Internal synchronous idle check for `afterHolds` (#6083), kept off the public
@@ -3203,4 +3207,17 @@ const TURN_JOURNAL_IDLE = new WeakMap<TurnJournal, () => boolean>();
  */
 export function isTurnJournalIdle(journal: TurnJournal): boolean {
   return TURN_JOURNAL_IDLE.get(journal)?.() ?? false;
+}
+
+/**
+ * Internal lightweight state-only lookup on `turn_journal_turns` (#6205), kept
+ * off the public `TurnJournal` surface via a module-private WeakMap. Falls back
+ * to `journal.summary(turnId).state` for mock journals.
+ */
+export function turnJournalState(
+  journal: Pick<TurnJournal, "summary">,
+  turnId: string,
+): TurnJournalSummary["state"] {
+  const fast = TURN_JOURNAL_STATE.get(journal as TurnJournal);
+  return fast ? fast(turnId) : journal.summary(turnId).state;
 }

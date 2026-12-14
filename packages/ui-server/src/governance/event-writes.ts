@@ -292,7 +292,12 @@ export function setup(db: Database) {
     safetyCommitBatch: (
       items: readonly { row: GovernanceEventRow; id: string }[],
       discharge: string | null = null,
-      oblige: { turnId: string; obligationId: string; toolUseId: string; tool: string } | null = null,
+      oblige: {
+        turnId: string;
+        obligationId: string;
+        toolUseId: string;
+        tool: string;
+      } | null = null,
     ): {
       results: Array<{ id: number; recorded: boolean }>;
       discharged: boolean;
@@ -356,7 +361,12 @@ export function setup(db: Database) {
                 obligationError = encodeError(error);
               }
             }
-            return { results, discharged, obliged, ...(obligationError ? { obligationError } : {}) };
+            return {
+              results,
+              discharged,
+              obliged,
+              ...(obligationError ? { obligationError } : {}),
+            };
           })
           .immediate();
       } catch (error) {
@@ -910,8 +920,7 @@ export function createGovernanceWrites(
   const MAX_BATCH_CHUNK_ITEMS = 64;
   const MAX_BATCH_CHUNK_BYTES = 262144;
   const recordBatchChunk: NonNullable<GovernanceWrites["recordBatch"]> = (inputs, options = {}) => {
-    if (!inputs.length)
-      return Promise.resolve({ results: [], discharged: false, obliged: false });
+    if (!inputs.length) return Promise.resolve({ results: [], discharged: false, obliged: false });
     const rows = inputs.map((input) => governanceEventRow(input));
     const first = rows[0]!;
     const restricted = covered(first.turnId);
@@ -965,7 +974,10 @@ export function createGovernanceWrites(
         },
         pending: {
           id: reservationId,
-          occurrenceId: input.kind === "taint" ? (payload.occurrence?.id ?? null) : (payload.occurrenceId ?? null),
+          occurrenceId:
+            input.kind === "taint"
+              ? (payload.occurrence?.id ?? null)
+              : (payload.occurrenceId ?? null),
           turnId: row.turnId,
           sessionId: row.sessionId,
           source:
@@ -998,7 +1010,10 @@ export function createGovernanceWrites(
     scopedNotify(first.sessionId ?? undefined);
     let reserved = false;
     const reserveItems = items.map((item) => item.reservation);
-    const commitItems = items.map((item) => ({ row: item.reservation.row, id: item.reservation.id }));
+    const commitItems = items.map((item) => ({
+      row: item.reservation.row,
+      id: item.reservation.id,
+    }));
     const stored = call("safetyReserveBatch", reserveItems, !!options.beforeDelivery).then(() => {
       reserved = true;
       return call(
@@ -1093,7 +1108,7 @@ export function createGovernanceWrites(
     const allResults: Array<{ id: number; recorded: boolean }> = [];
     let discharged = false;
     let obliged = false;
-    let obligationError: unknown;
+    let obligationError: Error | undefined;
     for (let idx = 0; idx < chunks.length; idx++) {
       const chunk = chunks[idx]!;
       const isLast = idx === chunks.length - 1;

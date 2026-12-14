@@ -341,9 +341,7 @@ export function readSnapshot<T>(db: Database, fn: () => T): T {
     const toggle =
       outermost &&
       (query("PRAGMA query_only").get() as { query_only?: number } | null)?.query_only !== 1;
-    const before = outermost
-      ? (query("SELECT total_changes() AS n").get() as { n: number }).n
-      : 0;
+    const before = outermost ? (query("SELECT total_changes() AS n").get() as { n: number }).n : 0;
     if (toggle) exec("PRAGMA query_only = ON");
     readSnapshotDepth.set(db, depth + 1);
     if (openedReadTx) readSnapshotOpenedTx.add(db);

@@ -15,7 +15,7 @@ import type {
 } from "@schlessera/brain-ui-sdk/protocol";
 import { BRAIN_LOCK_KEY, type KeyedLock } from "@schlessera/brain-ui-sdk/server";
 import { GIT_LOCK_KEY } from "@schlessera/brain-ui-sdk/internal";
-import type { TurnJournal } from "./turn-journal.js";
+import { turnJournalState, type TurnJournal } from "./turn-journal.js";
 import { journalStatement } from "./journal-store.js";
 import type { WriterGate } from "./writer-gate.js";
 import { processAlive, SELF } from "./process-identity.js";
@@ -478,7 +478,7 @@ export function createTurnReverts(
           (path) =>
             ["conflict", "failed"].includes(path.state) ||
             (path.state === "excluded" && path.reason !== "metadata_only"),
-        ) || (journal.state?.(row.journal_turn_id) ?? journal.summary(row.journal_turn_id).state) !== "complete";
+        ) || turnJournalState(journal, row.journal_turn_id) !== "complete";
       await journal.writeOperation([
         journalStatement(
           "UPDATE turn_journal_revert_operations SET state=?,completed_at=?,error=trim(error) WHERE id=?",

@@ -12,6 +12,7 @@ import {
 import { createTurnRecorder, type TurnRecorder } from "../../activity/recorder.js";
 import { restrictFailedCheckouts } from "../../brain/checkout-restrictions.js";
 import { BudgetExceeded, BudgetUnavailable } from "../../brain/turn-budgets.js";
+import { turnJournalState } from "../../brain/turn-journal.js";
 import { withTurnScope } from "../frames.js";
 import type { WsHost } from "../host.js";
 import { turnLogAttributes } from "../limits.js";
@@ -373,7 +374,7 @@ export async function admitGovernedTurn(run: TurnRun): Promise<GovernedAdmission
     host.journal &&
     host.referenceWorktreeAccess &&
     host.referenceWorktrees &&
-    (host.journal.state?.(turn.turnId) ?? host.journal.summary(turn.turnId).state) === "recording"
+    turnJournalState(host.journal, turn.turnId) === "recording"
   ) {
     try {
       held.worktreeGeneration = await host.referenceWorktrees.openGeneration({

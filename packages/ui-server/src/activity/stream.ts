@@ -325,10 +325,7 @@ export function createActivityStream(store: AwaitableActivityStore, log?: Logger
       for (;;) {
         const changes: ActivityStreamChange[] = store.allChangesSince
           ? store.allChangesSince(cursor, 200)
-          : [
-              ...store.changesSince(cursor, 200),
-              ...store.lifecycleChangesSince(cursor, 200),
-            ]
+          : [...store.changesSince(cursor, 200), ...store.lifecycleChangesSince(cursor, 200)]
               .sort((a, b) => a.changeId - b.changeId)
               .slice(0, 200);
         if (changes.length === 0) break;

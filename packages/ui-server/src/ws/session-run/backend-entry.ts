@@ -51,6 +51,7 @@ import type { GoogleToolsTurn } from "../../google/host.js";
 import { heldProfile, isRelayed, type GovernedAdmission } from "./admission.js";
 import type { TurnBudget } from "./budget.js";
 import { relayPricedBilling, type RunBilling } from "./billing.js";
+import { turnJournalState } from "../../brain/turn-journal.js";
 import type { TurnRun } from "./types.js";
 import { stopTurnForHost } from "../host-stop.js";
 import { googleChatMarked } from "../../google/authority.js";
@@ -849,9 +850,7 @@ export function turnRequest(run: TurnRun, prompt: string, bridge: BackendBridge)
       : governedHold?.sandbox.commandPolicy;
   // Admission may have yielded. Take fresh readings once for this request.
   const recording = Boolean(
-    governedHold &&
-      (host.journal?.state?.(turn.turnId) ?? host.journal?.summary(turn.turnId).state) ===
-        "recording",
+    governedHold && host.journal && turnJournalState(host.journal, turn.turnId) === "recording",
   );
   const budget = governedHold && host.budgets?.receipt(turn.turnId);
   return {

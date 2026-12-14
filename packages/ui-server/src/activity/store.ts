@@ -527,12 +527,12 @@ export interface ActivityStore {
   findStuck(thresholdMs: number, now?: number): SpanRow[];
   changesSince(changeCursor: number, limit?: number): ActivityChange[];
   /**
-   * Span, event, and lifecycle changes past `changeCursor` from a single
+   * @internal Span, event, and lifecycle changes past `changeCursor` from a single
    * consistent SQLite read transaction (#4354).
    */
   allChangesSince?(changeCursor: number, limit?: number): ActivityStreamChange[];
   /**
-   * Keys-only minimum pending `seq` per run in `(afterCursor, throughCursor]`
+   * @internal Keys-only minimum pending `seq` per run in `(afterCursor, throughCursor]`
    * for the listed `runIds`, without joining span or event payloads (#4377).
    */
   pendingChangeFloors?(
@@ -1011,24 +1011,20 @@ export function createActivityStore(
       ChangeDbRow & SpanEventDbRow
     >;
     const changes: ActivityChange[] = [
-      ...spanRows.map(
-        (r): ActivityChange => ({
-          changeId: r.change_id,
-          runId: r.run_id,
-          seq: r.seq,
-          kind: "span",
-          span: rowToSpan(r),
-        }),
-      ),
-      ...eventRows.map(
-        (r): ActivityChange => ({
-          changeId: r.change_id,
-          runId: r.run_id,
-          seq: r.seq,
-          kind: "event",
-          event: rowToEvent(r),
-        }),
-      ),
+      ...spanRows.map((r): ActivityChange => ({
+        changeId: r.change_id,
+        runId: r.run_id,
+        seq: r.seq,
+        kind: "span",
+        span: rowToSpan(r),
+      })),
+      ...eventRows.map((r): ActivityChange => ({
+        changeId: r.change_id,
+        runId: r.run_id,
+        seq: r.seq,
+        kind: "event",
+        event: rowToEvent(r),
+      })),
     ];
     changes.sort((a, b) => a.changeId - b.changeId);
     return changes.length > limit ? changes.slice(0, limit) : changes;

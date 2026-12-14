@@ -1037,7 +1037,7 @@ export function createSafetyCollector(
                   nextHostInput = "demoted";
                 }
               }
-              const state =
+              const state: "finalized" | "interrupted_unknown" =
                 finalized && !op.uncertain && !["Bash", "bash"].includes(tool)
                   ? "finalized"
                   : "interrupted_unknown";

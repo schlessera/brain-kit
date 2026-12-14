@@ -101,12 +101,7 @@ export function createEffectiveSafety(
       precomputed?.key ??
       (cacheAllowed ? cacheKeyFor(sessionId, authority, trustRevision) : undefined);
     const queue = safetyQueue(db);
-    if (
-      cacheAllowed &&
-      key !== undefined &&
-      cached?.key === key &&
-      sameQueueState(cached, queue)
-    )
+    if (cacheAllowed && key !== undefined && cached?.key === key && sameQueueState(cached, queue))
       return cached.value;
     let projection: ReturnType<typeof safetyProjection>;
     let sequence: string;

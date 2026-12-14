@@ -99,13 +99,7 @@ export function createCausalAdmissionSafety(
     let pendingAll: { id: string }[];
     let independentUnresolved: boolean;
     if (consolidate) {
-      const bundled = readCausalAdmissionState(
-        db,
-        options.turnId,
-        session,
-        own.valid,
-        own.ids,
-      );
+      const bundled = readCausalAdmissionState(db, options.turnId, session, own.valid, own.ids);
       turns = bundled.turns;
       sequence = bundled.sequence;
       projection = bundled.projection;
@@ -122,11 +116,7 @@ export function createCausalAdmissionSafety(
           "SELECT p.id FROM safety_pending p JOIN safety_collections c ON c.id=p.collection_id WHERE c.turn_id IN (SELECT value FROM json_each(?)) ORDER BY p.id",
         )
         .all(JSON.stringify(turns)) as { id: string }[];
-      independentUnresolved = hasUnresolvedSafetyOccurrence(
-        db,
-        turns,
-        own.valid ? own.ids : [],
-      );
+      independentUnresolved = hasUnresolvedSafetyOccurrence(db, turns, own.valid ? own.ids : []);
     }
     // Unresolved totals/first occurrence/restriction can change solely because
     // of this call's own input. The immutable filtered sequence fences all

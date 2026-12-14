@@ -1525,16 +1525,12 @@ export function openSafetyObligationInTx(
     id,
   );
   if (prior) {
-    if (prior.collection_id !== c.id)
-      throw new SafetyUnavailable("Conflicting safety obligation");
+    if (prior.collection_id !== c.id) throw new SafetyUnavailable("Conflicting safety obligation");
     return;
   }
   if (
-    one<{ n: number }>(
-      db,
-      "SELECT COUNT(*) n FROM safety_obligations WHERE collection_id=?",
-      c.id,
-    ).n >= OBLIGATIONS
+    one<{ n: number }>(db, "SELECT COUNT(*) n FROM safety_obligations WHERE collection_id=?", c.id)
+      .n >= OBLIGATIONS
   )
     throw new SafetyCapacityExhausted("Safety obligation capacity exhausted", "turn");
   db.query(
@@ -2132,7 +2128,9 @@ export function safetyEvidenceSequence(
   const { cs, collectionIds } = readScopedCollections(db, turnId, sessionId);
   if (!cs.length) return "0";
   const hasRecords = !!db
-    .query("SELECT 1 FROM safety_records WHERE collection_id IN (SELECT value FROM json_each(?)) LIMIT 1")
+    .query(
+      "SELECT 1 FROM safety_records WHERE collection_id IN (SELECT value FROM json_each(?)) LIMIT 1",
+    )
     .get(collectionIds);
   const normalize = (value: string | readonly string[] | null): readonly string[] =>
     value === null ? [] : typeof value === "string" ? [value] : value;
@@ -2161,7 +2159,9 @@ function buildSafetyProjection(
   let pending = 0;
   if (cs.length > 0) {
     hasRecords = !!db
-      .query("SELECT 1 FROM safety_records WHERE collection_id IN (SELECT value FROM json_each(?)) LIMIT 1")
+      .query(
+        "SELECT 1 FROM safety_records WHERE collection_id IN (SELECT value FROM json_each(?)) LIMIT 1",
+      )
       .get(collectionIds);
     if (hasRecords) {
       // Match the allowance continuity view: JSON5/JSONB cannot establish a normal interval.
@@ -2175,12 +2175,13 @@ function buildSafetyProjection(
         ).n
       )
         throw new SafetyUnavailable("Safety evidence is unreadable");
-      unresolvedCount = one<{ n: number }>(
+      const aggregate = one<{ n: number }>(
         db,
         `SELECT COUNT(*) n FROM safety_records r
          WHERE r.collection_id IN (SELECT value FROM json_each(?)) AND ${unresolvedOccurrence}`,
         collectionIds,
-      ).n;
+      );
+      unresolvedCount = aggregate.n;
       if (unresolvedCount > 0) {
         earliestUnresolvedId =
           one<{ id: string } | null>(
@@ -2576,7 +2577,9 @@ export function reserveSafetyWriteBatch(
         if (
           !createdInBatch &&
           !db
-            .query("SELECT 1 FROM safety_records WHERE id=? AND collection_id=? AND kind='occurrence'")
+            .query(
+              "SELECT 1 FROM safety_records WHERE id=? AND collection_id=? AND kind='occurrence'",
+            )
             .get(item.terminalOccurrenceId!, c.id)
         )
           throw new SafetyUnavailable("Safety terminal reservation identity mismatch");
@@ -2591,7 +2594,8 @@ export function reserveSafetyWriteBatch(
         item.id,
       );
       if (prior) {
-        if (prior.bytes !== item.bytes) throw new SafetyUnavailable("Conflicting safety reservation");
+        if (prior.bytes !== item.bytes)
+          throw new SafetyUnavailable("Conflicting safety reservation");
         continue;
       }
       const rows = isTerminal ? 0 : 4;

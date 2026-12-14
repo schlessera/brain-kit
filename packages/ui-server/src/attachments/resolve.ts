@@ -56,9 +56,7 @@ export async function resolveAttachmentRefs(
   } catch {
     throw Error("An attached original is missing. Attach it again.");
   }
-  const checks = await Promise.all(
-    validated.map(({ row }) => verifyAttachmentFile(root, row)),
-  );
+  const checks = await Promise.all(validated.map(({ row }) => verifyAttachmentFile(root, row)));
   const result: MessageAttachment[] = [];
   for (let i = 0; i < validated.length; i++) {
     const check = checks[i]!;

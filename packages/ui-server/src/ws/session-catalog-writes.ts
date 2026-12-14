@@ -58,7 +58,11 @@ import {
 } from "./chat-lifecycle.js";
 import { cleanChatStore, type HostChatStore } from "./chat-store-cleanup.js";
 import { googleMarkUnreadable } from "../google/authority.js";
-import { bindTurnEvents, recordGovernanceEvent, type GovernanceEventInput } from "../governance/events.js";
+import {
+  bindTurnEvents,
+  recordGovernanceEvent,
+  type GovernanceEventInput,
+} from "../governance/events.js";
 import { principalAccount } from "../middleware/account-partition.js";
 import { pricingForSpeed } from "../pricing/fast-output.js";
 export const url = import.meta.url;

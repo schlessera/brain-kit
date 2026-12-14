@@ -631,7 +631,9 @@ export function createWriterGate(
                       canReturn = false;
                       break;
                     }
-                    if (requested.some((path) => !parsed.roots.some((root) => isWithin(path, root))))
+                    if (
+                      requested.some((path) => !parsed.roots.some((root) => isWithin(path, root)))
+                    )
                       unretained = true;
                   }
                   if (canReturn) return unretained;

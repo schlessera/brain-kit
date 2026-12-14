@@ -450,7 +450,7 @@ export function createTurnRecorder(
   // Read here, once the writers it records through exist.
   holdsGoogle();
 
-  let rootSessionId: string | null = null;
+  let rootSessionId: string | undefined;
   function ensureRoot(_includeSessionAttr = false) {
     if (rootStarted) return;
     turn.lifecycle?.firstFrame(null);

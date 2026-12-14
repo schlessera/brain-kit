@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ATTACHMENT_DIR } from "@schlessera/brain-ui-sdk/protocol";
+import { git } from "../../core/tests/git-fixture.js";
 import { createUiDb } from "../src/db/client.js";
 import { readSnapshot } from "../src/db/write-worker.js";
 import { REFERENCE_BLOB_PROGRAM, parseReferenceBlob } from "../src/brain/reference-blob.js";
@@ -19,39 +20,34 @@ describe("turn runtime overhead optimizations (#6206)", () => {
     try {
       const repo = join(root, "repo");
       mkdirSync(repo, { recursive: true });
-      const git = (args: string[]) => {
-        const res = Bun.spawnSync(["git", ...args], {
-          cwd: repo,
-          env: {
-            ...process.env,
-            GIT_AUTHOR_NAME: "Odysseus",
-            GIT_AUTHOR_EMAIL: "odysseus@ithaca.example",
-            GIT_COMMITTER_NAME: "Odysseus",
-            GIT_COMMITTER_EMAIL: "odysseus@ithaca.example",
-          },
-        });
-        if (res.exitCode !== 0) throw new Error(res.stderr.toString());
-        return res.stdout.toString().trim();
-      };
-      git(["init", "-q"]);
+      git(repo, "init", "-q");
       writeFileSync(join(repo, "log.md"), "Day 1: Left Troy with twelve ships.\n");
-      git(["add", "log.md"]);
-      git(["commit", "-q", "-m", "initial"]);
-      const commit = git(["rev-parse", "HEAD"]);
-      const tree = git(["rev-parse", "HEAD^{tree}"]);
+      git(repo, "add", "log.md");
+      git(repo, "commit", "-q", "-m", "initial");
+      const commit = git(repo, "rev-parse", "HEAD");
+      const tree = git(repo, "rev-parse", "HEAD^{tree}");
 
       // Wrap git to count spawns invoked by REFERENCE_BLOB_PROGRAM.
       const countFile = join(root, "git-count");
       const wrapper = join(root, "git-wrap");
       const realGit = Bun.which("git") ?? "/usr/bin/git";
-      writeFileSync(
-        wrapper,
-        `#!/bin/sh\necho x >> '${countFile}'\nexec '${realGit}' "$@"\n`,
-        { mode: 0o755 },
-      );
+      writeFileSync(wrapper, `#!/bin/sh\necho x >> '${countFile}'\nexec '${realGit}' "$@"\n`, {
+        mode: 0o755,
+      });
 
       const py = Bun.spawnSync(
-        ["python3", "-c", REFERENCE_BLOB_PROGRAM, wrapper, repo, commit, tree, "log.md", "0", "1024"],
+        [
+          "python3",
+          "-c",
+          REFERENCE_BLOB_PROGRAM,
+          wrapper,
+          repo,
+          commit,
+          tree,
+          "log.md",
+          "0",
+          "1024",
+        ],
         { stderr: "pipe" },
       );
       expect(py.exitCode, py.stderr.toString()).toBe(0);
@@ -70,15 +66,21 @@ describe("turn runtime overhead optimizations (#6206)", () => {
       expect(spawns, "REFERENCE_BLOB_USES_AT_MOST_TWO_GIT_SPAWNS").toBeLessThanOrEqual(2);
 
       // Verify readBlob omits the `/bin/sh -c umask 077 && exec "$@"` shell wrapper.
-      let seenCommand: string[] | undefined;
+      let seenCommand: readonly string[] | undefined;
       const transport = createReferenceTransport({
         brainPath: root,
         run: async (cmd) => {
           seenCommand = cmd.command;
-          return { exitCode: 0, stdout: py.stdout.toString(), stderr: "", timedOut: false };
+          return {
+            exitCode: 0,
+            stdout: py.stdout.toString(),
+            stderr: "",
+            timedOut: false,
+            killed: false,
+          };
         },
       });
-      await transport.readBlob({
+      await transport.readBlob!({
         root: repo,
         commit,
         tree,
@@ -115,12 +117,14 @@ describe("turn runtime overhead optimizations (#6206)", () => {
         sha256,
         media_type: "text/plain",
         kind: "text" as const,
-        reader: "direct" as const,
+        reader: "text" as const,
         state: "stored" as const,
         draft_id: "draft-1",
         created_at: 1000,
-        track_rejected: 0,
+        track_rejected: 0 as const,
         track_json: null,
+        ever_referenced: 1 as const,
+        unreferenced_since: null,
       };
       const verified = await readVerified(root, row);
       expect(verified.ok).toBe(true);
@@ -133,7 +137,7 @@ describe("turn runtime overhead optimizations (#6206)", () => {
           attachments: () => new Map([[fileId, row]]),
           attachmentRef: () => true,
         },
-        [{ fileId }],
+        [{ fileId, kind: "attachment" as const }],
         { draftId: "draft-1" },
       );
       expect(resolved).toHaveLength(1);
@@ -168,8 +172,10 @@ describe("turn runtime overhead optimizations (#6206)", () => {
                 immediateTx++;
                 return tx.immediate(...args);
               }) as typeof tx.immediate;
-              wrapped.deferred = ((...args: unknown[]) => tx.deferred(...args)) as typeof tx.deferred;
-              wrapped.exclusive = ((...args: unknown[]) => tx.exclusive(...args)) as typeof tx.exclusive;
+              wrapped.deferred = ((...args: unknown[]) =>
+                tx.deferred(...args)) as typeof tx.deferred;
+              wrapped.exclusive = ((...args: unknown[]) =>
+                tx.exclusive(...args)) as typeof tx.exclusive;
               return wrapped;
             };
           }
@@ -180,9 +186,9 @@ describe("turn runtime overhead optimizations (#6206)", () => {
       const gate = createWriterGate(db, root);
       const hold = await gate.acquire("shared", "turn");
       try {
-        await hold.retainFolders(["notes"]);
+        await hold.retainFolders!(["notes"]);
         immediateTx = 0;
-        await hold.assertPeerFolderPlans(["notes"]);
+        await hold.assertPeerFolderPlans!(["notes"]);
         expect(immediateTx, "CHECK_PEER_FOLDER_PLANS_READ_FAST_PATH_SKIPS_IMMEDIATE_TX").toBe(0);
       } finally {
         await hold.release();
@@ -234,7 +240,7 @@ describe("turn runtime overhead optimizations (#6206)", () => {
         "ithaca-session",
         undefined,
       );
-      expect(target.backend).toBe(fakeBackend);
+      expect(target.backend).toBe(fakeBackend as never);
       expect(listProfilesCalls, "ROUTING_RESUMED_NO_PIN_SKIPS_LIST_PROFILES").toBe(0);
     } finally {
       raw.close();

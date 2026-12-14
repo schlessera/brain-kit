@@ -7,11 +7,8 @@ import { join } from "node:path";
 import { createUiDb } from "../src/db/client.js";
 import { createJournalAccounting } from "../src/brain/journal-accounting.js";
 import { createJournalObjects } from "../src/brain/journal-objects.js";
-import {
-  journalStatement,
-  setup as setupJournalStore,
-} from "../src/brain/journal-store.js";
-import { createTurnJournal } from "../src/brain/turn-journal.js";
+import { journalStatement, setup as setupJournalStore } from "../src/brain/journal-store.js";
+import { createTurnJournal, turnJournalState } from "../src/brain/turn-journal.js";
 import { createTurnScope } from "../src/brain/turn-scope.js";
 import { createActivityStore } from "../src/activity/store.js";
 import { createTurnRecorder } from "../src/activity/recorder.js";
@@ -48,7 +45,8 @@ function instrumentDb(raw: Database) {
             return tx.immediate(...args);
           }) as typeof tx.immediate;
           wrapped.deferred = ((...args: unknown[]) => tx.deferred(...args)) as typeof tx.deferred;
-          wrapped.exclusive = ((...args: unknown[]) => tx.exclusive(...args)) as typeof tx.exclusive;
+          wrapped.exclusive = ((...args: unknown[]) =>
+            tx.exclusive(...args)) as typeof tx.exclusive;
           return wrapped;
         };
       }
@@ -68,9 +66,9 @@ function instrumentDb(raw: Database) {
 }
 
 function planDetails(db: Database, sql: string, ...args: unknown[]): string[] {
-  return (
-    db.query(`EXPLAIN QUERY PLAN ${sql}`).all(...(args as [])) as { detail: string }[]
-  ).map((row) => row.detail);
+  return (db.query(`EXPLAIN QUERY PLAN ${sql}`).all(...(args as [])) as { detail: string }[]).map(
+    (row) => row.detail,
+  );
 }
 
 describe("turn bookkeeping, SQLite indexes, and commit batching (#6205)", () => {
@@ -173,9 +171,10 @@ describe("turn bookkeeping, SQLite indexes, and commit batching (#6205)", () => 
         try {
           const h2 = await objects.putBytes(payload);
           expect(h2).toBe(h1);
-          expect(finishes.at(-1)?.alreadyPresent, "PUT_BYTES_DUPLICATE_REPORTS_ALREADY_PRESENT").toBe(
-            true,
-          );
+          expect(
+            finishes.at(-1)?.alreadyPresent,
+            "PUT_BYTES_DUPLICATE_REPORTS_ALREADY_PRESENT",
+          ).toBe(true);
 
           const srcFile = join(root, "note.md");
           writeFileSync(srcFile, payload);
@@ -249,6 +248,7 @@ describe("turn bookkeeping, SQLite indexes, and commit batching (#6205)", () => 
         steeringInventoried: true,
         unreadable: [],
         overlaps: [],
+        userPolicy: false,
         at: 1001,
       });
       inst.reset();
@@ -262,21 +262,19 @@ describe("turn bookkeeping, SQLite indexes, and commit batching (#6205)", () => 
         steeringInventoried: false,
         unreadable: [],
         overlaps: [],
+        userPolicy: false,
         at: 1002,
       });
       expect(inst.immediateTx(), "NOOP_OBSERVATION_SKIPS_ACCOUNTING_WRITE").toBe(0);
 
-      // TurnJournal.state() reads only turn_journal_turns (not turn_journal_changes / activity_run_rollups / turn_scope).
+      // turnJournalState() reads only turn_journal_turns (not turn_journal_changes / activity_run_rollups / turn_scope).
       const journal = createTurnJournal(inst.db, {
         brainPath: brain,
         dbPath,
         objectsRoot: join(root, "objects-2"),
-      });
-      expect(typeof (journal as { state?: unknown }).state, "JOURNAL_EXPOSES_STATE_METHOD").toBe(
-        "function",
-      );
+      } as never);
       inst.reset();
-      const st = (journal as { state: (id: string) => string }).state("turn-noop");
+      const st = turnJournalState(journal, "turn-noop");
       expect(st).toBe("recording");
       expect(
         inst.statements.filter(
@@ -321,10 +319,9 @@ describe("turn bookkeeping, SQLite indexes, and commit batching (#6205)", () => 
       });
 
       // commitSessionInfo must exist and combine session upsert + governance bind + effectiveThinkingLevel into 1 tx.
-      expect(
-        typeof catalog.commitSessionInfo,
-        "CATALOG_EXPOSES_COMMIT_SESSION_INFO",
-      ).toBe("function");
+      expect(typeof catalog.commitSessionInfo, "CATALOG_EXPOSES_COMMIT_SESSION_INFO").toBe(
+        "function",
+      );
       inst.reset();
       catalog.commitSessionInfo!({
         sessionId: "ithaca-session",
@@ -342,10 +339,9 @@ describe("turn bookkeeping, SQLite indexes, and commit batching (#6205)", () => 
       expect(catalog.hasSession!("ithaca-session")).toBe(true);
 
       // commitTurnResult must combine session upsert + claudeUsage + stateRoom into 1 tx.
-      expect(
-        typeof catalog.commitTurnResult,
-        "CATALOG_EXPOSES_COMMIT_TURN_RESULT",
-      ).toBe("function");
+      expect(typeof catalog.commitTurnResult, "CATALOG_EXPOSES_COMMIT_TURN_RESULT").toBe(
+        "function",
+      );
       inst.reset();
       catalog.commitTurnResult!({
         sessionId: "ithaca-session",
@@ -359,7 +355,6 @@ describe("turn bookkeeping, SQLite indexes, and commit batching (#6205)", () => 
           usedBytes: 1024,
           allowanceBytes: 1024 * 1024,
           observedAt: 2000,
-          scope: "session",
         },
       });
       await catalog.settled!();
@@ -380,7 +375,7 @@ describe("turn bookkeeping, SQLite indexes, and commit batching (#6205)", () => 
       const recorder = createTurnRecorder(
         { store: wrappedActStore },
         {
-          runId: "turn-resumed-1",
+          turnId: "turn-resumed-1",
           sessionId: "ithaca-session",
           principalId: owner.id,
         },
@@ -394,6 +389,7 @@ describe("turn bookkeeping, SQLite indexes, and commit batching (#6205)", () => 
         type: "session_info",
         sessionId: "ithaca-session",
         backendId: "claude",
+        isNew: false,
       });
       expect(patchCalls, "RECORDER_RESUMED_SESSION_INFO_SKIPS_PATCH_SPAN").toBe(0);
 
@@ -463,9 +459,7 @@ describe("turn bookkeeping, SQLite indexes, and commit batching (#6205)", () => 
       inst.reset();
       const finished = await scope.finish("turn-scope-1");
       expect(finished).toBe(true);
-      const scopeUpdates = inst.statements.filter((s) =>
-        s.includes("UPDATE turn_scope"),
-      );
+      const scopeUpdates = inst.statements.filter((s) => s.includes("UPDATE turn_scope"));
       expect(scopeUpdates.length, "TURN_SCOPE_FINISH_SINGLE_UPDATE").toBe(1);
       scope.close();
       raw.close();
@@ -515,6 +509,7 @@ describe("turn bookkeeping, SQLite indexes, and commit batching (#6205)", () => 
       type: "session_info",
       sessionId: "ithaca-session",
       backendId: "claude",
+      isNew: false,
       effectiveThinkingLevel: "high",
     });
     expect(thinkingCalls, "EMISSION_RECORDS_EFFECTIVE_THINKING_LEVEL_ONCE").toBe(1);
