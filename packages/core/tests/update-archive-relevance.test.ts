@@ -13,7 +13,8 @@ import { join } from "path";
 
 import { parseFrontmatter } from "@schlessera/brain-common/internal/frontmatter";
 
-import { BRAIN_BIN, cleanup, keylessEnv, makeTempBrain, runCli } from "./cli-harness";
+import { BRAIN_BIN, cleanup, keylessEnv, makeTempBrain } from "./cli-harness";
+import { indexFixture } from "./index-fixture";
 
 const doc = (relevance: string | null) =>
   [
@@ -37,7 +38,7 @@ beforeAll(async () => {
   writeFileSync(join(root, "brain.config.ts"), "export default {};\n");
   mkdirSync(join(root, "notes"), { recursive: true });
   writeFileSync(join(root, "notes/demo.md"), doc("primary"));
-  expect((await runCli(root, ["index", "--json"])).code).toBe(0);
+  await indexFixture(root);
   client = new Client({ name: "update-archive-relevance-test", version: "1.0.0" });
   await client.connect(
     new StdioClientTransport({ command: "bun", args: [BRAIN_BIN, "mcp"], env: keylessEnv(root) }),
@@ -58,22 +59,24 @@ async function update(relevance: string | null, args: Record<string, unknown>) {
   expect(res.isError).toBeFalsy();
   const text = (res.content as Array<{ text: string }>)[0].text;
   const data = parseFrontmatter(readFileSync(join(root, "notes/demo.md"), "utf8")).data;
+  expect(data.status).toBe(args.status);
   return {
     changes: JSON.parse(text).changes as string[],
     relevance: data.relevance,
-    status: data.status,
   };
 }
 
 test("archiving a primary document demotes it to historical and reports the change", async () => {
   const out = await update("primary", { status: "archived" });
-  expect(out.status).toBe("archived");
   expect(out.relevance).toBe("historical");
   expect(out.changes).toEqual(["status", "relevance"]);
 });
 
 test("archiving a document with no relevance sets historical", async () => {
-  expect((await update(null, { status: "archived" })).relevance).toBe("historical");
+  expect(await update(null, { status: "archived" })).toEqual({
+    relevance: "historical",
+    changes: ["status", "relevance"],
+  });
 });
 
 test("an explicit secondary survives archiving", async () => {
@@ -89,11 +92,15 @@ test("a primary passed in the same call is demoted too, reported once", async ()
 });
 
 test("a secondary passed in the same call is kept", async () => {
-  expect((await update("primary", { status: "archived", relevance: "secondary" })).relevance).toBe(
-    "secondary",
-  );
+  expect(await update("primary", { status: "archived", relevance: "secondary" })).toEqual({
+    relevance: "secondary",
+    changes: ["status", "relevance"],
+  });
 });
 
 test("a status other than archived leaves relevance alone", async () => {
-  expect((await update("primary", { status: "draft" })).relevance).toBe("primary");
+  expect(await update("primary", { status: "draft" })).toEqual({
+    relevance: "primary",
+    changes: ["status"],
+  });
 });

@@ -21,6 +21,7 @@ import { assembleContext } from "../src/lib/context-assembler";
 import { openDatabase } from "../src/lib/db";
 import { hybridSearch } from "../src/lib/search-engine";
 import { BRAIN_BIN, cleanup, keylessEnv, makeTempBrain, runCli } from "./cli-harness";
+import { indexFixture } from "./index-fixture";
 
 const LOGBOOK = "logbook/lantern.md";
 const NOTE = "notes/lantern.md";
@@ -46,8 +47,7 @@ beforeAll(async () => {
     NOTE,
     `---\ntype: note\ntitle: "Sailor lantern"\nupdated: 2020-01-01\nrelevance: secondary\n---\n\nThe lantern wick.\n`,
   );
-  const idx = await runCli(root, ["index", "--json"]);
-  expect(idx.code).toBe(0);
+  expect(await indexFixture(root)).toBe(2);
 });
 
 afterAll(() => cleanup(root));
@@ -94,8 +94,8 @@ describe("hybridSearch", () => {
         includeIdentity: false,
         includeCurrentFocus: false,
       });
-      expect(text.indexOf(`(${LOGBOOK})`)).toBeGreaterThanOrEqual(0);
-      expect(text.indexOf(`(${LOGBOOK})`)).toBeLessThan(text.indexOf(`(${NOTE})`));
+      const hits = Array.from(text.matchAll(/^### .*?\(([^)]+\.md)\)/gm), (match) => match[1]);
+      expect(hits).toEqual([LOGBOOK, NOTE]);
     } finally {
       db.close();
     }
@@ -127,6 +127,7 @@ describe("MCP server", () => {
       name: "brain_search",
       arguments: { query: "lantern", mode: "fts" },
     });
+    expect(res.isError).toBeFalsy();
     const sc = res.structuredContent as { results: { path: string }[] };
     expect(paths(sc.results)).toEqual([LOGBOOK, NOTE]);
   });
