@@ -1157,7 +1157,10 @@ export async function startEgressProxy(options: EgressProxyOptions) {
           answer === "origin" ||
           answer === "session";
         if (!allowed) {
-          if (answer === "expired" && gapRefused()) return false;
+          if (answer === "expired") {
+            if (gapRefused()) return false;
+            if (refuseSafety(readSafety(), snapshot, allowPending)) return false;
+          }
           finish(
             stopped ? "cancelled" : "denied",
             answer === "expired"
