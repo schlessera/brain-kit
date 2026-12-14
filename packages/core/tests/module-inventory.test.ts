@@ -1,5 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { moduleCommand } from "../src/cli/commands/module.js";
 import { initContext } from "../src/lib/context.js";
@@ -66,6 +67,62 @@ test("module list reads each active skill and package once and sees edits on the
           "ONE_ACTIVE_INVENTORY",
         ).toEqual([1, 1, 1, 1]);
       }
+    } finally {
+      reads.mockRestore();
+      log.mockRestore();
+    }
+  } finally {
+    cleanup(root);
+  }
+});
+
+test("recovery reads each package and local skill once but counts neighbors independently", async () => {
+  const root = fs.mkdtempSync(join(tmpdir(), "brain-inventory-"));
+  try {
+    const brain = await initContext({ root });
+    const keys = ["ithaca", "ogygia"].map((name) => {
+      const key = `@schlessera/brain-module-${name}`;
+      const dir = join(root, "node_modules", key);
+      skill(dir, "sail", "Raft");
+      skill(dir, "chart", "Map");
+      fs.writeFileSync(join(dir, "package.json"), JSON.stringify({ name: key, version: "1" }));
+      fs.writeFileSync(
+        join(dir, "module.ts"),
+        `export default { name: "${name}", setup: () => ({skills: "skills"}) };`,
+      );
+      return key;
+    });
+    const local = skill(join(root, ".agents"), "chart", "Odysseus");
+    fs.writeFileSync(
+      join(root, "package.json"),
+      JSON.stringify({ dependencies: Object.fromEntries(keys.map((key) => [key, "1"])) }),
+    );
+    fs.writeFileSync(
+      join(root, "brain.config.json"),
+      JSON.stringify({ modules: { [keys[0]]: {}, "./missing": {}, [keys[1]]: {} } }),
+    );
+    const reads = spyOn(fs, "readFileSync");
+    const log = spyOn(console, "log").mockImplementation(() => {});
+    try {
+      await moduleCommand.run(["list", "--json"], {
+        brain,
+        json: true,
+        configError: "missing module",
+      });
+      // Both neighbors keep sail when recovered separately. The local chart wins in both.
+      expect(JSON.parse(log.mock.calls.at(-1)![0])).toMatchObject({
+        enabled: [
+          { name: "ithaca", state: "active", contextTokens: 1 },
+          { name: "missing", state: "unavailable" },
+          { name: "ogygia", state: "active", contextTokens: 1 },
+        ],
+        available: [],
+      });
+      const files = [...keys.map((key) => join(root, "node_modules", key, "package.json")), local];
+      expect(
+        files.map((file) => reads.mock.calls.filter(([p]) => p === file).length),
+        "ONE_RECOVERY_INVENTORY",
+      ).toEqual([1, 1, 1]);
     } finally {
       reads.mockRestore();
       log.mockRestore();

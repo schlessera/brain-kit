@@ -48,9 +48,10 @@ function declaredModulePackages(root: string): string[] {
   }
 }
 
-function moduleList(cli: CliContext): Record<string, unknown> {
-  const { modules } = cli.brain;
-  const skillsFor = moduleSkillInventory(cli.brain);
+function enabledModuleRows(
+  modules: LoadedModule[],
+  skillsFor: ReturnType<typeof moduleSkillInventory>,
+) {
   function contextTokens(mod: LoadedModule): number {
     let tokens = estimateTokens(mod.manifest.instructions?.text ?? "");
     if (!mod.manifest.skills) return tokens;
@@ -65,8 +66,7 @@ function moduleList(cli: CliContext): Record<string, unknown> {
     return tokens;
   }
 
-  const enabledKeys = new Set(modules.map((m) => m.key));
-  const enabled = modules.map((m) => {
+  return modules.map((m) => {
     const pkg = pkgInfo(m.dir);
     return {
       name: m.manifest.name,
@@ -86,11 +86,16 @@ function moduleList(cli: CliContext): Record<string, unknown> {
       dormancyReason: m.manifest.dormancyReason ?? null,
     };
   });
+}
 
-  const available = declaredModulePackages(cli.brain.root)
+function moduleList(cli: CliContext): Record<string, unknown> {
+  const { root, modules } = cli.brain;
+  const enabled = enabledModuleRows(modules, moduleSkillInventory(root, modules));
+  const enabledKeys = new Set(modules.map((m) => m.key));
+  const available = declaredModulePackages(root)
     .filter((key) => !enabledKeys.has(key))
     .map((key) => {
-      const dir = resolve(cli.brain.root, "node_modules", key);
+      const dir = resolve(root, "node_modules", key);
       return {
         key,
         description: existsSync(dir) ? (pkgInfo(dir).description ?? null) : null,
@@ -126,6 +131,7 @@ async function recoverConfiguredModules(cli: CliContext) {
     counts.set(declaration.name, (counts.get(declaration.name) ?? 0) + 1);
   const modules: typeof cli.brain.modules = [];
   const entries: Record<string, unknown>[] = [];
+  const skillsFor = moduleSkillInventory(cli.brain.root, "independent");
   for (const { key, config, name, error } of declarations) {
     try {
       if (error) throw new Error(error);
@@ -135,12 +141,7 @@ async function recoverConfiguredModules(cli: CliContext) {
         );
       const independent = await loadModules({ modules: { [key]: config } }, cli.brain.root);
       modules.push(...independent);
-      entries.push(
-        ...(moduleList({ ...cli, brain: { ...cli.brain, modules: independent } }).enabled as Record<
-          string,
-          unknown
-        >[]),
-      );
+      entries.push(...enabledModuleRows(independent, skillsFor));
     } catch (cause) {
       entries.push({
         name,
@@ -318,14 +319,10 @@ export const moduleCommand: CoreCommand = {
     }
 
     if (sub === "list") {
-      let result = moduleList(cli);
-      if (cli.configError) {
-        // A bad module must not turn Settings into an empty catalog or hide
-        // valid neighbors. Inspect each entry independently without running
-        // commands for a rejected config.
-        const { entries } = await recoverConfiguredModules(cli);
-        result = { enabled: entries, available: [] };
-      }
+      // Inspect valid neighbors independently without running commands for a rejected config.
+      const result = cli.configError
+        ? { enabled: (await recoverConfiguredModules(cli)).entries, available: [] }
+        : moduleList(cli);
       emit(cli.json, result, () => {
         const enabled = result.enabled as Array<{
           name: string;

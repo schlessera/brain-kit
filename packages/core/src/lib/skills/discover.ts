@@ -57,9 +57,10 @@ export function discoverSkills(sources: SkillSources, opts: DiscoverOptions = {}
 /**
  * One module list estimates each dormant module as if activated alone.
  * Read each directory once and replay the same precedence over those reads.
+ * Recovery evaluates each valid neighbor independently, sharing only reads.
  * Core skills cannot shadow a module and never count towards its estimate.
  */
-export function moduleSkillInventory(sources: SkillSources) {
+export function moduleSkillInventory(root: string, modules: LoadedModule[] | "independent") {
   const directories = new Map<string, SkillManifest[]>();
   const read: typeof readSkillsDir = (dir, source, warnings) => {
     const key = source + ":" + dir;
@@ -70,13 +71,16 @@ export function moduleSkillInventory(sources: SkillSources) {
     }
     return skills;
   };
-  const select = (activate?: LoadedModule) => {
+  const select = (candidates: LoadedModule[], activate?: LoadedModule) => {
     const byName = new Map<string, SkillManifest>();
-    applyOverrides(sources, byName, [], read, activate);
+    applyOverrides({ root, modules: candidates }, byName, [], read, activate);
     return [...byName.values()];
   };
   let active: SkillManifest[] | undefined;
-  return (mod: LoadedModule) => (mod.state === "dormant" ? select(mod) : (active ??= select()));
+  return (mod: LoadedModule) => {
+    if (modules === "independent") return select([mod], mod);
+    return mod.state === "dormant" ? select(modules, mod) : (active ??= select(modules));
+  };
 }
 
 function applyOverrides(
