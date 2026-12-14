@@ -1157,6 +1157,19 @@ describe("New chat on the chat page (#93)", () => {
     }
   });
 
+  test("the transcript reading column does not draw horizontal dividers between entries", async () => {
+    const { view, done } = mountChat(true);
+    try {
+      await act(flushPromises);
+      const readingColumn = view.container.querySelector(`[${READING_COLUMN_ATTR}]`)!;
+      const classes = readingColumn.className.split(/\s+/);
+      expect(classes).not.toContain("divide-y");
+      expect(classes.some((name) => name.startsWith("divide-border"))).toBe(false);
+    } finally {
+      done();
+    }
+  });
+
   test("one activation starts a new chat, and with no conversation there is no button", async () => {
     const { root, view, done } = mountChat(true);
     try {

@@ -1,9 +1,10 @@
 /**
- * `brain eval` end to end: the real bin against a temp copy of the fixture
- * corpus, keyless, FTS lane. Scores, validity gates and exit codes.
+ * Keyless `brain eval` against the real corpus. Keep the bin for output,
+ * exit codes and file effects. Repeated scoring and argument variations
+ * can call the same CLI entry point without launching another process.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import {
   appendFileSync,
   chmodSync,
@@ -20,6 +21,8 @@ import { Database } from "bun:sqlite";
 import { basename, join } from "path";
 
 import { cleanup, makeTempBrain, runCli } from "./cli-harness";
+import { runCliInProcess } from "./cli-in-process-runner";
+import { indexFixture } from "./index-fixture";
 
 type Query = { id: string; q: string; class: string; expected: string[] };
 
@@ -34,20 +37,23 @@ let root: string;
 // A directory beside the brain, holding real files a path could escape to.
 let outside: string;
 
-function writeSet(name: string, lines: object[]): string {
-  const path = join(root, "evals", name);
-  writeFileSync(path, lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
+function writeSet(name: string, lines: object[], dir = root): string {
+  const path = join(dir, "evals", name);
+  writeFileSync(
+    path,
+    [{ now: "2026-07-12" }, ...lines].map((l) => JSON.stringify(l)).join("\n") + "\n",
+  );
   return path;
 }
 
-async function evalJson(args: string[]) {
-  const run = await runCli(root, ["eval", "--mode", "fts", "--json", ...args]);
+async function evalJson(args: string[], runCommand = runCli) {
+  const run = await runCommand(root, ["eval", "--mode", "fts", "--json", ...args]);
   return { ...run, out: run.code === 0 ? JSON.parse(run.stdout) : undefined };
 }
 
 beforeAll(async () => {
   root = makeTempBrain();
-  expect((await runCli(root, ["index", "--json"])).code).toBe(0);
+  await indexFixture(root);
   mkdirSync(join(root, "evals"), { recursive: true });
   outside = mkdtempSync(join(tmpdir(), "brain-eval-outside-"));
   writeFileSync(
@@ -66,8 +72,23 @@ describe("scores", () => {
     const set = writeSet("top1.jsonl", TOP1);
     const { code, out } = await evalJson(["--set", set]);
     expect(code).toBe(0);
-    expect(out.per_query).toHaveLength(3);
-    expect(out.per_query.map((o: { rank: number }) => o.rank)).toEqual([1, 1, 1]);
+    expect(out.meta).toMatchObject({
+      now: "2026-07-12T00:00:00.000Z",
+      modes: ["fts"],
+      k: [1, 3, 10],
+      queries: 3,
+    });
+    expect(out.per_query).toHaveLength(TOP1.length);
+    for (const [i, query] of TOP1.entries()) {
+      expect(out.per_query[i]).toMatchObject({
+        ...query,
+        mode: "fts",
+        rank: 1,
+        hit_at: { 1: true, 3: true, 10: true },
+        rr: 1,
+      });
+      expect(out.per_query[i].top[0]).toBe(query.expected[0]);
+    }
     const overall = out.rows.find((r: { class: string | null }) => r.class === null);
     expect(overall.n).toBe(3);
     expect(overall.hit_at["1"]).toBe(1);
@@ -80,7 +101,7 @@ describe("scores", () => {
       TOP1[1],
       { ...TOP1[2], expected: ["notes/quick-note-eagle.md"] },
     ]);
-    const { code, out } = await evalJson(["--set", set]);
+    const { code, out } = await evalJson(["--set", set], runCliInProcess);
     expect(code).toBe(0);
     expect(out.per_query).toHaveLength(3);
     const overall = out.rows.find((r: { class: string | null }) => r.class === null);
@@ -88,7 +109,16 @@ describe("scores", () => {
     expect(overall.hit_at["1"]).toBeCloseTo(2 / 3, 10);
     // The eagle note never came back for "sleep tracking": a recall miss, which
     // the oracle column separates from a ranking miss.
-    expect(out.per_query[2].rank).toBeNull();
+    const miss = out.per_query[2];
+    expect(miss).toMatchObject({
+      id: "sleep",
+      rank: null,
+      hit_at: { 1: false, 3: false, 10: false },
+      rr: 0,
+    });
+    expect(miss.top).toContain("health/sleep-tracking.md");
+    expect(miss.top).not.toContain("notes/quick-note-eagle.md");
+    expect(overall.mrr_at_10).toBeCloseTo(2 / 3, 10);
     expect(overall.oracle).toBeCloseTo(2 / 3, 10);
     const paraphrase = out.rows.find((r: { class: string | null }) => r.class === "paraphrase");
     expect(paraphrase.hit_at["1"]).toBe(0);
@@ -99,7 +129,7 @@ describe("scores", () => {
       TOP1[0],
       { id: "none", q: "star guide", class: "no-answer", expected: [] },
     ]);
-    const { code, out } = await evalJson(["--set", set]);
+    const { code, out } = await evalJson(["--set", set], runCliInProcess);
     expect(code).toBe(0);
     const overall = out.rows.find((r: { class: string | null }) => r.class === null);
     expect(overall.n).toBe(1);
@@ -110,6 +140,8 @@ describe("scores", () => {
     const query = out.per_query.find((o: { id: string }) => o.id === "none");
     expect(query).toMatchObject({ rank: null, hit_at: null, rr: null });
     expect(query.top1_score).toBeGreaterThan(0);
+    expect(query.top[0]).toBe("studies/star-bearings.md");
+    expect(noAnswer.top1_score_median).toBe(query.top1_score);
   });
 
   test("a relative --out is relative to the brain root", async () => {
@@ -127,10 +159,15 @@ describe("scores", () => {
     const { code, out } = await evalJson(["--set", set, "--out", outPath]);
     expect(code).toBe(0);
     expect(JSON.parse(readFileSync(outPath, "utf-8"))).toEqual(out);
+    expect(out.meta.set).toBe("evals/out.jsonl");
+    expect(out.meta.set_sha256).toBe(
+      new Bun.CryptoHasher("sha256").update(readFileSync(set)).digest("hex"),
+    );
   });
 
   test("the default set is evals/retrieval.jsonl under the brain root", async () => {
-    writeSet("retrieval.jsonl", TOP1.slice(0, 1));
+    // The default set also works without a date header.
+    writeFileSync(join(root, "evals", "retrieval.jsonl"), JSON.stringify(TOP1[0]) + "\n");
     const { code, out } = await evalJson([]);
     expect(code).toBe(0);
     expect(out.meta.set).toBe("evals/retrieval.jsonl");
@@ -164,46 +201,59 @@ describe("validity gates exit 2 with no score", () => {
   // directly; the freshness gate checks markdown only, so nothing else
   // would notice an asset that is now a directory.
   test("an indexed expected asset that is now a directory, or a link to one", async () => {
-    const db = new Database(join(root, ".brain-index", "brain.db"));
+    const assetRoot = makeTempBrain();
     try {
+      await indexFixture(assetRoot);
+      const db = new Database(join(assetRoot, ".brain-index", "brain.db"));
+      try {
+        for (const path of ["studies/star-chart.pdf", "studies/star-link.pdf"]) {
+          db.run(
+            "INSERT INTO documents(path,title,type,status,created,updated,content,asset_type,indexed_at) VALUES (?,?,?,?,?,?,?,?,?)",
+            [
+              path,
+              "Star chart",
+              "study",
+              "active",
+              "2026-07-01",
+              "2026-07-01",
+              "",
+              "application/pdf",
+              "2026-07-01",
+            ],
+          );
+        }
+      } finally {
+        db.close();
+      }
+      // The fixture's real PDF, replaced by a directory of the same name.
+      rmSync(join(assetRoot, "studies", "star-chart.pdf"));
+      mkdirSync(join(assetRoot, "studies", "star-chart.pdf"));
+      symlinkSync(
+        join(assetRoot, "studies", "navigation"),
+        join(assetRoot, "studies", "star-link.pdf"),
+      );
+
       for (const path of ["studies/star-chart.pdf", "studies/star-link.pdf"]) {
-        db.run(
-          "INSERT INTO documents(path,title,type,status,created,updated,content,asset_type,indexed_at) VALUES (?,?,?,?,?,?,?,?,?)",
-          [
-            path,
-            "Star chart",
-            "study",
-            "active",
-            "2026-07-01",
-            "2026-07-01",
-            "",
-            "application/pdf",
-            "2026-07-01",
-          ],
+        const set = writeSet(
+          "not-a-file.jsonl",
+          [TOP1[0], { ...TOP1[1], expected: [path] }],
+          assetRoot,
         );
+        const { code, stdout, stderr } = await runCli(assetRoot, [
+          "eval",
+          "--mode",
+          "fts",
+          "--json",
+          "--set",
+          set,
+        ]);
+        expect(stderr).toContain("are not regular files");
+        expect(stderr).toContain(`knee: ${path}`);
+        expect(code).toBe(2);
+        expect(stdout).toBe("");
       }
     } finally {
-      db.close();
-    }
-    // The fixture's real PDF, replaced by a directory of the same name.
-    rmSync(join(root, "studies", "star-chart.pdf"));
-    mkdirSync(join(root, "studies", "star-chart.pdf"));
-    symlinkSync(join(root, "studies", "navigation"), join(root, "studies", "star-link.pdf"));
-
-    for (const path of ["studies/star-chart.pdf", "studies/star-link.pdf"]) {
-      const set = writeSet("not-a-file.jsonl", [TOP1[0], { ...TOP1[1], expected: [path] }]);
-      const { code, stdout, stderr } = await runCli(root, [
-        "eval",
-        "--mode",
-        "fts",
-        "--json",
-        "--set",
-        set,
-      ]);
-      expect(stderr).toContain("are not regular files");
-      expect(stderr).toContain(`knee: ${path}`);
-      expect(code).toBe(2);
-      expect(stdout).toBe("");
+      cleanup(assetRoot);
     }
   });
 
@@ -229,22 +279,26 @@ describe("validity gates exit 2 with no score", () => {
 
   test("an expected path that escapes the brain root through a symlink", async () => {
     symlinkSync(join(outside, "outside.md"), join(root, "notes", "linked-out.md"));
-    const set = writeSet("escape-link.jsonl", [
-      TOP1[0],
-      { ...TOP1[1], expected: ["notes/linked-out.md"] },
-    ]);
-    const { code, stdout, stderr } = await runCli(root, [
-      "eval",
-      "--mode",
-      "fts",
-      "--json",
-      "--set",
-      set,
-    ]);
-    expect(code).toBe(2);
-    expect(stdout).toBe("");
-    expect(stderr).toContain("resolve outside the brain root");
-    expect(stderr).toContain("knee: notes/linked-out.md");
+    try {
+      const set = writeSet("escape-link.jsonl", [
+        TOP1[0],
+        { ...TOP1[1], expected: ["notes/linked-out.md"] },
+      ]);
+      const { code, stdout, stderr } = await runCli(root, [
+        "eval",
+        "--mode",
+        "fts",
+        "--json",
+        "--set",
+        set,
+      ]);
+      expect(code).toBe(2);
+      expect(stdout).toBe("");
+      expect(stderr).toContain("resolve outside the brain root");
+      expect(stderr).toContain("knee: notes/linked-out.md");
+    } finally {
+      rmSync(join(root, "notes", "linked-out.md"));
+    }
   });
 
   test("an expected path that exists but is not indexed", async () => {
@@ -260,6 +314,7 @@ describe("validity gates exit 2 with no score", () => {
     expect(code).toBe(2);
     expect(stdout).toBe("");
     expect(stderr).toContain("not in the index");
+    expect(stderr).toContain("scope: brain.config.ts");
   });
 
   test("--mode vector with no provider names the degradation and scores nothing", async () => {
@@ -290,7 +345,8 @@ describe("validity gates exit 2 with no score", () => {
     ]);
     expect(code).toBe(2);
     expect(stdout).toBe("");
-    expect(stderr).toContain("hybrid lane degraded");
+    expect(stderr).toContain('hybrid lane degraded on query "scope"');
+    expect(stderr).toContain("no embedding provider configured");
   });
 
   test("a missing set points at docs/evaluating-search.md", async () => {
@@ -304,7 +360,7 @@ describe("validity gates exit 2 with no score", () => {
     ]);
     expect(code).toBe(2);
     expect(stdout).toBe("");
-    expect(stderr).toContain("no query set");
+    expect(stderr).toContain("no query set at evals/nope.jsonl");
     expect(stderr).toContain("docs/evaluating-search.md");
   });
 
@@ -321,7 +377,7 @@ describe("validity gates exit 2 with no score", () => {
     ]);
     expect(code).toBe(2);
     expect(stdout).toBe("");
-    expect(stderr).toContain("has no queries");
+    expect(stderr).toContain("evals/empty.jsonl has no queries");
     expect(stderr).toContain("docs/evaluating-search.md");
   });
 });
@@ -329,14 +385,24 @@ describe("validity gates exit 2 with no score", () => {
 describe("--out stays inside the brain", () => {
   const refusedOut = async (out: string) => {
     const set = writeSet("out-escape.jsonl", TOP1);
-    return runCli(root, ["eval", "--mode", "fts", "--json", "--set", set, "--out", out]);
+    const result = await runCli(root, [
+      "eval",
+      "--mode",
+      "fts",
+      "--json",
+      "--set",
+      set,
+      "--out",
+      out,
+    ]);
+    expect(result.stdout).toBe("");
+    return result;
   };
 
   test("an absolute path outside the brain is refused before anything is written", async () => {
     const target = join(outside, "abs.json");
-    const { code, stdout, stderr } = await refusedOut(target);
+    const { code, stderr } = await refusedOut(target);
     expect(code).toBe(2);
-    expect(stdout).toBe("");
     expect(stderr).toContain("Output path is not inside the brain");
     expect(existsSync(target)).toBe(false);
   });
@@ -345,7 +411,7 @@ describe("--out stays inside the brain", () => {
   // the out-path check answers first, before any search runs.
   test("the out path is checked before the run, not only at the write", async () => {
     const set = writeSet("out-first.jsonl", TOP1);
-    const { code, stderr } = await runCli(root, [
+    const { code, stdout, stderr } = await runCli(root, [
       "eval",
       "--mode",
       "vector",
@@ -357,6 +423,8 @@ describe("--out stays inside the brain", () => {
     ]);
     expect(stderr).toContain("Output path is not inside the brain");
     expect(code).toBe(2);
+    expect(stdout).toBe("");
+    expect(existsSync(join(outside, "first.json"))).toBe(false);
   });
 
   test("a .. traversal out of the brain is refused", async () => {
@@ -418,16 +486,33 @@ describe("usage errors exit 2 under brain eval (1 is kept for a failed gate)", (
 
   test("an unknown --mode, including an inherited property name", async () => {
     for (const mode of ["semantic", "toString", "constructor", "__proto__"]) {
-      const { code, stderr } = await runCli(root, ["eval", "--mode", mode, "--json"]);
+      const { code, stdout, stderr } = await runCliInProcess(root, [
+        "eval",
+        "--mode",
+        mode,
+        "--json",
+      ]);
       expect(code).toBe(2);
-      expect(stderr).toContain("--mode must be one of");
+      expect(stdout).toBe("");
+      expect(stderr).toContain(`--mode must be one of fts, vector, hybrid, all (got "${mode}")`);
     }
   });
 
   test("a value option given no value is refused, not defaulted", async () => {
     const set = writeSet("bare.jsonl", TOP1);
-    for (const flag of ["--k", "--mode", "--rerank", "--out", "--set"]) {
-      const { code, stdout, stderr } = await runCli(root, [
+    for (const flag of [
+      "--k",
+      "--mode",
+      "--rerank",
+      "--out",
+      "--set",
+      "--now",
+      "--budgets",
+      "--baseline",
+      "--max-net-loss",
+      "--must-pass",
+    ]) {
+      const { code, stdout, stderr } = await runCliInProcess(root, [
         "eval",
         "--set",
         set,
@@ -444,8 +529,12 @@ describe("usage errors exit 2 under brain eval (1 is kept for a failed gate)", (
 
   test("a cutoff past the supported bound is refused before searching", async () => {
     const set = writeSet("big-k.jsonl", TOP1);
+    const limit = await evalJson(["--set", set, "--k", "1000"], runCliInProcess);
+    expect(limit.code, limit.stderr).toBe(0);
+    expect(limit.out.meta.k).toEqual([1000]);
+    expect(limit.out.rows[0].hit_at).toEqual({ 1000: 1 });
     for (const k of ["1001", "9007199254740993", "9".repeat(400)]) {
-      const { code, stdout, stderr } = await runCli(root, [
+      const { code, stdout, stderr } = await runCliInProcess(root, [
         "eval",
         "--set",
         set,
@@ -464,16 +553,12 @@ describe("usage errors exit 2 under brain eval (1 is kept for a failed gate)", (
 
 describe("a stale index", () => {
   let stale: string;
-  beforeAll(async () => {
+  beforeEach(async () => {
     stale = makeTempBrain();
-    expect((await runCli(stale, ["index", "--json"])).code).toBe(0);
-    mkdirSync(join(stale, "evals"), { recursive: true });
-    writeFileSync(
-      join(stale, "evals", "retrieval.jsonl"),
-      TOP1.map((q) => JSON.stringify(q)).join("\n"),
-    );
+    await indexFixture(stale);
+    writeSet("retrieval.jsonl", TOP1, stale);
   });
-  afterAll(() => cleanup(stale));
+  afterEach(() => cleanup(stale));
 
   test("an edit after the last index run is refused until the next one", async () => {
     const first = await runCli(stale, ["eval", "--mode", "fts", "--json"]);
@@ -486,7 +571,17 @@ describe("a stale index", () => {
     expect(refused.stderr).toContain("health/knee-injury.md: changed since it was indexed");
 
     expect((await runCli(stale, ["index", "--json"])).code).toBe(0);
-    expect((await runCli(stale, ["eval", "--mode", "fts", "--json"])).code).toBe(0);
+    const recovered = await runCli(stale, ["eval", "--mode", "fts", "--json"]);
+    expect(recovered.code, recovered.stderr).toBe(0);
+    const original = JSON.parse(first.stdout).per_query;
+    // The edit changes the index, but all three answers must still be found.
+    for (const result of [original, JSON.parse(recovered.stdout).per_query]) {
+      expect(result.map((row: { id: string; rank: number }) => [row.id, row.rank])).toEqual([
+        ["scope", 1],
+        ["knee", 1],
+        ["sleep", 1],
+      ]);
+    }
   });
 
   // Root reads through any mode, so the file cannot be made unreadable there.
