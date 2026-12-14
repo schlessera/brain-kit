@@ -109,7 +109,8 @@ on, links to or describes them.
 
 - Runtime: Bun (`bun:sqlite`, `Bun.spawn`, `Bun.Glob`). TypeScript throughout.
   Tests: `bun run test` (the script supplies `--timeout 30000`; bare `bun test`
-  fakes timeout failures). Typecheck: `tsc --noEmit`.
+  fakes timeout failures). Run `bun run typecheck` for the partitioned strict
+  check with workspace tsrs.
 - Monorepo: Bun workspaces under `packages/`; all `@schlessera/brain-*`
   packages version in lockstep.
 - Packages ship both `src/` and a built `dist/` behind conditional exports —

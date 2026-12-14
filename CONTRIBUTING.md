@@ -23,6 +23,8 @@ issue when you are not sure.
 - [Bun](https://bun.sh) ≥ 1.3.5 for consumers (`brain doctor` warns below 1.3.5,
   citing CVE-2026-24910); **Bun ≥ 1.4.0** to run this repository's test suite
   (CI pins `1.4.2`; see [#1043](https://github.com/schlessera/brain-kit/issues/1043)).
+- **Node** on `PATH` for the workspace tsrs launcher. Node 24 or newer also
+  covers the packed-consumer checks.
 - Optional local tooling for heavy proof categories (ordinary PRs do not need
   these locally — hosted CI runs them):
   - **Chrome / Chromium** for `packages/ui-render-puppeteer/tests/runtime.test.ts`
@@ -30,19 +32,25 @@ issue when you are not sure.
   - **Docker** for pinned offline Playwright browser, layout and endurance proof.
   - **Linux with `flock`, `bubblewrap`, `unshare`, `ip` and user/network
     namespaces** for coordinated builds and full runtime/sandbox proofs.
-  - **Node ≥ 24** for packed-consumer checks.
 
 ## Running the code
 
 ```sh
-bun install
+bun install --frozen-lockfile
 bun run test                      # all packages — NOT bare `bun test`
 bun run test packages/scrape      # narrow to specific paths; flags pass through
-bun run typecheck                 # partitioned strict tsc -b (under node_modules/.cache)
+bun run typecheck                 # strict tsrs checks with fresh package declarations
 bun run lint                      # oxlint, oxfmt, leakage, citations and repo AST gates
 bun run build                     # incremental package build (needed for node_modules/.bin/brain)
 bun run check:pr --base origin/main  # local preflight + affected fast tests
 ```
+
+The frozen install supplies both compilers. Package builds, strict checks and
+packed type probes run the workspace **tsrs** CLI in standard mode. Keep
+**TypeScript 6** installed for tools that import its JavaScript API, including
+lint, API reports and CI planning. See
+[compiler diagnosis and rollback](docs/process/ci-and-local-proof.md#compiler-diagnosis-and-rollback)
+if a compiler is missing, a check runs out of memory or output looks stale.
 
 Use `bun run test`, not bare `bun test`: the wrapper supplies `--timeout 30000`
 (the CLI tests spawn real `brain` processes and exceed Bun's 5s default) and

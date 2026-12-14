@@ -43,7 +43,7 @@ export const PARTITIONS = [
 /** Conservative minimum partition concurrency; scales up safely with host CPUs and RAM. */
 export const PARTITION_CONCURRENCY = 2;
 
-/** Maximum concurrent compilers; caps peak aggregate memory well below 16 GiB CI runners. */
+/** Maximum concurrent compilers. Native memory use depends on the projects being checked. */
 export const MAX_CONCURRENCY = 4;
 
 /** Memory budget per concurrent compiler (in bytes) used when scaling concurrency. */
