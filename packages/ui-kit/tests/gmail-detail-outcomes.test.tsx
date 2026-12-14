@@ -199,6 +199,38 @@ describe("each row of the owner copy table", () => {
   });
 });
 
+// #6057: a slice that starts past the body's start never began with what Brain read, so its `changed` says the message
+// no longer has it in the same place; a body read from its start keeps its own words.
+describe("changed, for a slice that starts past the body's start", () => {
+  const slice = (offset: number) => (
+    <GmailMessage
+      view="content"
+      message={{
+        ...herdsMessage,
+        untrusted: {
+          ...herdsMessage.untrusted,
+          body: herdsMessage.untrusted.body!.slice(0, 600),
+          bodyOffset: offset,
+        },
+        detail: { state: "changed" },
+      }}
+    />
+  );
+  test("says the message no longer has what Brain read in the same place, and offers nothing to press", () => {
+    const s = section(draw(slice(22_000)), "changed");
+    const words =
+      "The rest can't be shown: this message in Gmail no longer has what Brain read in the same place. What Brain read is still shown above.";
+    expect(s.notice, "GMAIL_DETAIL_SLICE_CHANGED_COPY").toBe(words);
+    expect(s.announced, "GMAIL_DETAIL_SLICE_CHANGED_ANNOUNCED").toBe(words);
+    expect(s.buttons, "GMAIL_DETAIL_SLICE_CHANGED_NO_ACTION").toEqual([]);
+  });
+  test("a body read from its start still says it no longer starts with what Brain read", () => {
+    expect(section(draw(slice(0)), "changed").notice, "GMAIL_DETAIL_START_CHANGED_COPY").toBe(
+      "The rest can't be shown: this message in Gmail no longer starts with what Brain read. What Brain read is still shown above.",
+    );
+  });
+});
+
 describe("GitHub's detail section is unchanged", () => {
   test("its error still says GitHub answered, or didn't, and keeps Try again", () => {
     const doc = draw(
