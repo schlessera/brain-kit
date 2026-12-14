@@ -340,6 +340,7 @@ export async function openPiWorkerSession(
     turnContext,
     nativeVersions,
     receipts,
+    snapshotBytes: admission.snapshotBytes,
     resumedIds,
     listeners,
     proof,

@@ -103,7 +103,15 @@ export function createNativeJournalCapture(
       const root = observer.currentRoot();
       return freezeNativeJournalPolicy(
         observer.ignoreEntries(),
-        (path, maximum) => readNativeJournalFile(root.path, path, maximum, context(root, signal)),
+        (path, maximum, deferPrivate) => {
+          const reader = context(root, signal);
+          return readNativeJournalFile(
+            root.path,
+            path,
+            maximum,
+            reader ? { ...reader, deferPrivate } : undefined,
+          );
+        },
         covered,
         { ordinaryWorkspaces: !rootScope.index, ...options, signal },
       );

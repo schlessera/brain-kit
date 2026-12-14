@@ -313,6 +313,7 @@ function OccurrenceStep(p: { tool: string; argument?: string }) {
  */
 export function PolicyHostDetail(p: PolicyHostDetailProps) {
   const reasonId = useId();
+  const acceptColumn = p.occurrences.some((o) => o.accept);
   const actions = [p.primary, p.secondary].filter((a): a is PolicyDetailAction => Boolean(a));
   return (
     <div data-policy-detail="" style={{ display: "grid", gap: 12, minWidth: 0 }}>
@@ -440,7 +441,7 @@ export function PolicyHostDetail(p: PolicyHostDetailProps) {
                     onClick={o.onShow}
                   />
                 ) : null}
-                {o.accept ? (
+                {o.accept && o.state !== "accepting" ? (
                   <TextButton
                     label="Accept"
                     data-occurrence-accept=""
@@ -448,6 +449,21 @@ export function PolicyHostDetail(p: PolicyHostDetailProps) {
                     disabled={o.accept.disabled}
                     onClick={o.accept.onPress}
                   />
+                ) : acceptColumn ? (
+                  <span aria-hidden="true" style={{ display: "grid", placeItems: "center" }}>
+                    {/* Reserve the button's natural size at the current font and zoom. */}
+                    <span
+                      className="bk-text-btn"
+                      style={{ gridArea: "1 / 1", visibility: "hidden" }}
+                    >
+                      Accept
+                    </span>
+                    {o.state === "accepting" ? (
+                      <span className="bk-action-spinner" style={{ gridArea: "1 / 1" }}>
+                        <Icon icon="loading" size={14} />
+                      </span>
+                    ) : null}
+                  </span>
                 ) : null}
               </span>
             </li>

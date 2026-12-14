@@ -6,6 +6,7 @@ import {
   INDEX_DIR,
   INDEX_FAMILY,
 } from "@schlessera/brain-common/internal/index-location";
+import { NativeJournalPrivateRead } from "./native-journal-read.js";
 
 /**
  * The exact journal-relative paths of the index database, its SQLite sidecars
@@ -42,8 +43,8 @@ export function journalMetadataOnlyPath(path: string): boolean {
 
 type Entry = { path: string; kind: "file" | "symlink" | "directory" | "other"; bytes: number };
 type Rule = { directory: string; matcher: Ignore };
-const prefix = (path: string, directory: string) =>
-  !directory || isWithin(directory, path, { includeRoot: false });
+const IGNORE_LIMIT = 1024 * 1024;
+const IGNORE_READ_BATCH = 8;
 
 /** Git internals are excluded except the existing raw HEAD/refs coverage. */
 export function journalPathScope(
@@ -72,55 +73,77 @@ export function journalPathScope(
 
 export async function freezeNativeJournalPolicy(
   entries: Iterable<Entry>,
-  read: (path: string, maximum: number) => Promise<Buffer>,
+  read: (path: string, maximum: number, deferPrivate: boolean) => Promise<Buffer>,
   covered: readonly string[] = [],
   options: { workspaces?: boolean; ordinaryWorkspaces?: boolean; signal?: AbortSignal } = {},
 ) {
   const receiptCoverage = new Set<string>();
   const excluded = (path: string) =>
     (options.workspaces === false && isWithin("workspaces", path)) ||
-    [...receiptCoverage].some((root) => isWithin(root, path));
-  const rules = new Map<string, Rule[]>();
+    (receiptCoverage.size > 0 && [...receiptCoverage].some((root) => isWithin(root, path)));
+  const rules = new Map<string, Map<string, Ignore>>();
   const admitted = new Set(covered);
   // Metadata is already indexed. Only ignore files are read here; no baseline
   // content, object hashes or per-turn content manifest is produced.
   const locationOf = (path: string) => journalPathScope(path, options.ordinaryWorkspaces);
+  const batch: { path: string; scope: string; directory: string }[] = [];
+  async function loadRules() {
+    // Limit both open files and buffers. All direct reads finish before
+    // starting a fixed-UID reader, which needs its own temporary reservation.
+    const results = await Promise.allSettled(
+      batch.map(async ({ path }) => read(path, IGNORE_LIMIT, true)),
+    );
+    for (const [index, result] of results.entries()) {
+      options.signal?.throwIfAborted();
+      const { path, scope, directory } = batch[index]!;
+      if (result.status === "rejected" && !(result.reason instanceof NativeJournalPrivateRead))
+        throw result.reason;
+      const bytes =
+        result.status === "fulfilled" ? result.value : await read(path, IGNORE_LIMIT, false);
+      const group = rules.get(scope) ?? new Map<string, Ignore>();
+      group.set(directory, ignore().add(bytes.toString("utf8")));
+      rules.set(scope, group);
+    }
+    batch.length = 0;
+  }
   for (const entry of entries) {
     options.signal?.throwIfAborted();
     if (excluded(entry.path)) continue;
     const location = locationOf(entry.path);
     if (!location || location.refs) continue;
     if (location.local.split("/").at(-1) !== ".gitignore") continue;
-    if (entry.kind !== "file" || entry.bytes > 1024 * 1024)
+    if (entry.kind !== "file" || entry.bytes > IGNORE_LIMIT)
       throw new Error("Native journal ignore rules require a bounded regular file.");
-    const group = rules.get(location.scope) ?? [];
-    group.push({
-      directory: location.local.includes("/")
-        ? location.local.slice(0, location.local.lastIndexOf("/"))
-        : "",
-      matcher: ignore().add((await read(entry.path, 1024 * 1024)).toString("utf8")),
+    batch.push({
+      path: entry.path,
+      scope: location.scope,
+      directory: location.local.slice(0, Math.max(0, location.local.lastIndexOf("/"))),
     });
-    rules.set(location.scope, group);
+    if (batch.length === IGNORE_READ_BATCH) await loadRules();
   }
+  if (batch.length) await loadRules();
   options.signal?.throwIfAborted();
-  for (const group of rules.values())
-    group.sort(
-      (a, b) =>
-        a.directory.split("/").length - b.directory.split("/").length ||
-        a.directory.localeCompare(b.directory),
-    );
   function ignored(path: string): boolean {
     const location = locationOf(path);
     if (!location) return true;
     if (location.refs || admitted.has(path)) return false;
+    const group = rules.get(location.scope);
+    if (!group) return false;
+    const active: Rule[] = [];
+    let directory = "";
     const components = location.local.split("/");
     // A directory ignored by its parent's rules cannot be resurrected by a
     // descendant .gitignore. Evaluate each ancestor before the final file.
     for (let count = 1; count <= components.length; count++) {
-      const candidate = components.slice(0, count).join("/");
+      // A file can only match rules from its own ancestors, root first.
+      const matcher = group.get(directory);
+      if (matcher) active.push({ directory, matcher });
+      const candidate = directory
+        ? directory + "/" + components[count - 1]
+        : components[count - 1]!;
+      directory = candidate;
       let excluded = false;
-      for (const rule of rules.get(location.scope) ?? []) {
-        if (!prefix(candidate, rule.directory)) continue;
+      for (const rule of active) {
         const relative = rule.directory ? candidate.slice(rule.directory.length + 1) : candidate;
         if (!relative) continue;
         const match = rule.matcher.test(relative + (count < components.length ? "/" : ""));
