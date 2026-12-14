@@ -1,3 +1,4 @@
+import { registerActivityBatchOps } from "./store-capabilities.js";
 import { pricingForSpeed } from "../pricing/fast-output.js";
 import { stoppedTime } from "./stopped-time.js";
 import {
@@ -744,6 +745,31 @@ export function createActivityStore(
     return true;
   }
 
+  function appendEventInTx(
+    spanId: string,
+    eventType: string,
+    payload: unknown,
+    ts?: number,
+    cap?: number,
+  ): SpanEventRow | null {
+    const span = db.query(ACTIVITY_SQL.spanRunById).get(spanId) as { run_id: string } | null;
+    if (!span) return null;
+    const next = db.query(ACTIVITY_SQL.nextEventIndex).get(spanId) as { idx: number };
+    const stored = capPayload(payload, cap);
+    const at = ts ?? Date.now();
+    db.query(ACTIVITY_SQL.insertEvent).run(spanId, next.idx, at, eventType, JSON.stringify(stored));
+    logChange(span.run_id, nextSeq(span.run_id), spanId, next.idx);
+    // Built from the values just written — no read-back needed.
+    return {
+      spanId,
+      eventIndex: next.idx,
+      ts: at,
+      eventType,
+      payload: stored.v,
+      truncated: stored.truncated === true,
+    };
+  }
+
   /** Close every open span of the run (children first) and roll it up. */
   function closeRunInTx(runId: string, outcome: SpanOutcome, reason: string): number {
     const open = db.query(ACTIVITY_SQL.openSpansByRun).all(runId) as Array<{ span_id: string }>;
@@ -951,7 +977,7 @@ export function createActivityStore(
     const kind = live?.kind ?? (kept?.principal_id === principalId ? kept.principal_kind : null);
     return isPrincipalKind(kind) ? kind : null;
   };
-  return {
+  const store: ActivityStore = {
     writer,
     previousSessionRoot(spanId, sessionId) {
       // The session is the root's column or, while that is NULL, its attribute: one indexed lookup each, newest wins.
@@ -1241,30 +1267,7 @@ export function createActivityStore(
     },
 
     appendEvent(spanId, eventType, payload, ts, cap) {
-      return inWrite(() => {
-        const span = db.query(ACTIVITY_SQL.spanRunById).get(spanId) as { run_id: string } | null;
-        if (!span) return null;
-        const next = db.query(ACTIVITY_SQL.nextEventIndex).get(spanId) as { idx: number };
-        const stored = capPayload(payload, cap);
-        const at = ts ?? Date.now();
-        db.query(ACTIVITY_SQL.insertEvent).run(
-          spanId,
-          next.idx,
-          at,
-          eventType,
-          JSON.stringify(stored),
-        );
-        logChange(span.run_id, nextSeq(span.run_id), spanId, next.idx);
-        // Built from the values just written — no read-back needed.
-        return {
-          spanId,
-          eventIndex: next.idx,
-          ts: at,
-          eventType,
-          payload: stored.v,
-          truncated: stored.truncated === true,
-        };
-      });
+      return inWrite(() => appendEventInTx(spanId, eventType, payload, ts, cap));
     },
 
     heartbeat(spanId, at) {
@@ -1573,6 +1576,36 @@ export function createActivityStore(
       });
     },
   };
+  registerActivityBatchOps(store, {
+    completeToolSpan(spanId, end, event) {
+      return inWrite(() => {
+        const ended = endSpanInTx(spanId, end);
+        const row = appendEventInTx(spanId, event.eventType, event.payload, event.ts, event.cap);
+        return { ended, event: row };
+      });
+    },
+    finishRun(runId, rootSpanId, end, cascade) {
+      getPricing(); // construct outside the write lock; rollup reuses it
+      return inWrite(() => {
+        const ended = endSpanInTx(rootSpanId, end);
+        const open = db.query(ACTIVITY_SQL.openSpansByRun).all(runId) as Array<{ span_id: string }>;
+        let cascaded = 0;
+        for (const { span_id } of open) {
+          if (
+            endSpanInTx(span_id, {
+              outcome: cascade.outcome,
+              reason: cascade.reason,
+              endedAt: end.endedAt,
+            })
+          )
+            cascaded++;
+        }
+        rollupRunInTx(runId);
+        return { ended, cascaded };
+      });
+    },
+  });
+  return store;
 }
 
 /** Per-model token counts, as priced; absent fields count as zero consumed. */

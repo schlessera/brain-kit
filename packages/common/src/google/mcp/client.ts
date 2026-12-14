@@ -12,7 +12,6 @@ import {
   untilAbort,
   isTargetIndependentFailure,
   type McpConnection,
-  type McpFailureFacts,
 } from "./request.js";
 import {
   catalogMissing,
@@ -66,10 +65,23 @@ export interface McpApproval {
 }
 export interface GoogleMcpOptions extends McpConnection {
   account: string;
-  /** Return an offered value to send it, or null to end the call locally. */
-  approve?: (request: McpApproval, signal: AbortSignal) => string | null | Promise<string | null>;
+  /**
+   * Return an offered value to send it, or null to end the call locally as Google's denial would
+   * (`approval_denied/approval`). A `GoogleError` is the caller's own refusal (#6074), such as a
+   * transient hold on its turn: the read ends with exactly that error, sends no answer, and is
+   * never taken for a denial of its target, so a search's hit read refused so fails its search
+   * rather than leaving the hit out.
+   */
+  approve?: (
+    request: McpApproval,
+    signal: AbortSignal,
+  ) => string | null | GoogleError | Promise<string | null | GoogleError>;
 }
 type McpOmission = Pick<GoogleError, "code" | "reason">;
+/**
+ * A call's answer. What a refused HTTP answer showed (#6059) is no part of it: the connection's `answered` tells a
+ * host, under the refusal object the call fails with (#6073), and the host's log line reads it from there (#6112).
+ */
 export type McpResult<T> =
   | {
       ok: true;
@@ -77,20 +89,7 @@ export type McpResult<T> =
       /** Owner-only search diagnostics, bounded by the page size; never part of a model-facing value. */
       omitted?: McpOmission[];
     }
-  | {
-      ok: false;
-      error: GoogleError;
-      /**
-       * What the HTTP answer that decided a read's refusal showed (`execute`, #6059): Google's status, or an
-       * oversized answer's bytes. For the host's log line only; never part of a model-facing value.
-       */
-      facts?: McpFailureFacts;
-    };
-/** A thrown failure's facts, when it carries any (#6059). */
-const factsOf = (error: unknown): { facts?: McpFailureFacts } =>
-  error instanceof Failure && Object.keys(error.facts).length > 0
-    ? { facts: { ...error.facts } }
-    : {};
+  | { ok: false; error: GoogleError };
 /**
  * Google's confirmation of one write (#4211 scope 6): the tool, the
  * arguments of the request Google asks about as this client sent them (#4217:
@@ -148,10 +147,20 @@ export interface McpWriteHooks {
   /**
    * The allowed answer never left: its request failed before it was sent
    * (the call was cancelled, or the credential failed while it waited for
-   * its token), before `answer` ran. Google executes nothing until it is
-   * answered, so the write did not run. Recording it never changes the call's answer.
+   * its token), before `answer` ran, or `answer` refused it and it is not
+   * made again (`held`, #6074). Google executes nothing until it is
+   * answered, so the write did not run. Recording it never changes the
+   * call's answer.
    */
   unsent(failure: GoogleError): void;
+  /**
+   * The allowed answer's last check (`answer`) refused it with `failure`, so it never left (#6074). For a
+   * transient hold, the caller waits it out and answers null once it clears: the same answer, with the same
+   * `requestState`, is then checked again and made again, so nothing is sent while held and the write's
+   * request is never sent twice. Otherwise, or once the wait ends, it answers the refusal the write answers
+   * with. Without it, a refusal at the answer stands. A refusal that stands is reported `unsent`.
+   */
+  held?(failure: GoogleError): Promise<GoogleError | null>;
 }
 /** A write's answer. `dispatched` is false only when Google cannot have executed it. */
 type McpWriteResult<T> =
@@ -229,8 +238,8 @@ const listPage = z.object({
   nextCursor: z.string().min(1).optional(),
 });
 
-/** `work`'s answer; with `facts`, a failure carries what its HTTP answer showed, for a host read's log line (#6059). */
-async function result<T>(work: () => Promise<T>, facts = false): Promise<McpResult<T>> {
+/** `work`'s answer. */
+async function result<T>(work: () => Promise<T>): Promise<McpResult<T>> {
   try {
     return { ok: true, value: await work() };
   } catch (error) {
@@ -241,7 +250,6 @@ async function result<T>(work: () => Promise<T>, facts = false): Promise<McpResu
         ? error
         : incompatible("unexpected_shape")
       ).detail,
-      ...(facts ? factsOf(error) : {}),
     };
   }
 }
@@ -398,7 +406,7 @@ export function createGoogleMcpClient(options: GoogleMcpOptions): GoogleMcpClien
       if (!form.success || !options.approve || reply.isError === true) throw denied();
       const { message, requestedSchema } = form.data.inputRequests.approval_choice.params;
       const { enum: choices, title, enumNames } = requestedSchema.properties.approval_choice;
-      let answer: string | null;
+      let answer: string | null | GoogleError;
       try {
         answer = await untilAbort(
           Promise.resolve(
@@ -422,6 +430,8 @@ export function createGoogleMcpClient(options: GoogleMcpOptions): GoogleMcpClien
         if (signal.aborted) throw cancelled();
         throw denied();
       }
+      // The caller's own refusal (#6074) ends the read with it: nothing is answered, and nothing reads as a denial.
+      if (answer !== null && typeof answer === "object") throw new AdmissionRefusal(answer);
       if (!answer || !choices.includes(answer)) throw denied();
       reply = await request(
         {
@@ -463,7 +473,8 @@ export function createGoogleMcpClient(options: GoogleMcpOptions): GoogleMcpClien
   /**
    * One write. Its final admission runs immediately before the request; a
    * confirmation Google asks for is answered `ALLOW_ONCE` only when the caller
-   * allows it, once more immediately before that answer goes. Anything a sent
+   * allows it, once more immediately before that answer goes, and a hold that
+   * check meets is the caller's to wait out (`held`, #6074). Anything a sent
    * write answers that this does not read may have happened: `outcome_unknown`.
    */
   async function writeCall<T extends McpWriteTool>(
@@ -498,6 +509,14 @@ export function createGoogleMcpClient(options: GoogleMcpOptions): GoogleMcpClien
         /* Metadata only. */
       }
     };
+    /** The caller's record of an allowed answer that never left; it never changes the answer. */
+    const unsent = (failure: GoogleError) => {
+      try {
+        hooks.unsent(failure);
+      } catch {
+        /* Metadata only. */
+      }
+    };
     const offered = (form: z.infer<typeof approvalForm>) => [
       ...form.inputRequests.approval_choice.params.requestedSchema.properties.approval_choice.enum,
     ];
@@ -516,41 +535,54 @@ export function createGoogleMcpClient(options: GoogleMcpOptions): GoogleMcpClien
       if (refusal || !choices.includes("ALLOW_ONCE"))
         throw new AdmissionRefusal(refusal ?? unreadable);
       let reached = false;
-      try {
-        reply = await request(
-          {
-            method: "tools/call",
-            headers,
-            admit: () => {
-              reached = true;
-              const late = hooks.answer();
-              state.dispatched = late === null;
-              return late;
-            },
-            params: {
-              ...params,
-              requestState: form.data.requestState,
-              inputResponses: {
-                approval_choice: { action: "accept", content: { approval_choice: "ALLOW_ONCE" } },
+      for (;;) {
+        try {
+          reply = await request(
+            {
+              method: "tools/call",
+              headers,
+              admit: () => {
+                reached = true;
+                const late = hooks.answer();
+                state.dispatched = late === null;
+                return late;
+              },
+              params: {
+                ...params,
+                requestState: form.data.requestState,
+                inputResponses: {
+                  approval_choice: { action: "accept", content: { approval_choice: "ALLOW_ONCE" } },
+                },
               },
             },
-          },
-          "write",
-          signal,
-          true,
-        );
-      } catch (error) {
-        // Failed before its last check, so before it was sent (cancelled, or the credential failed): the write did not run.
-        if (!reached) {
-          const failure =
-            error instanceof Failure ? error.detail : incompatible("unexpected_shape").detail;
-          try {
-            hooks.unsent(failure);
-          } catch {
-            /* Metadata only. */
+            "write",
+            signal,
+            true,
+          );
+          break;
+        } catch (error) {
+          // Failed before its last check, so before it was sent (cancelled, or the credential failed): the write did not run.
+          if (!reached) {
+            unsent(
+              error instanceof Failure ? error.detail : incompatible("unexpected_shape").detail,
+            );
+            throw error;
           }
+          if (!(error instanceof AdmissionRefusal)) throw error;
+          // Its last check refused it, so it never left (#6074): the caller waits out a transient hold, and the same
+          // answer, with the same request state, is checked again and made again once it clears. Nothing else is resent.
+          let failure: GoogleError | null = error.detail;
+          try {
+            if (hooks.held) failure = await hooks.held(error.detail);
+          } catch {
+            failure = error.detail;
+          }
+          if (failure) {
+            unsent(failure);
+            throw new AdmissionRefusal(failure);
+          }
+          reached = false;
         }
-        throw error;
       }
       // A second request after an allowed answer: the write may have run. It is never answered.
       if (reply.resultType === "input_required") {
@@ -638,27 +670,25 @@ export function createGoogleMcpClient(options: GoogleMcpOptions): GoogleMcpClien
       owner?: McpReadOperation,
     ) {
       const omitted: McpOmission[] = [];
-      const outcome = await result(
-        () =>
-          accountCall(options.account, "read", signal, async () => {
-            if (
-              options.server !== "gmail" ||
-              typeof operation !== "string" ||
-              !Object.hasOwn(operations, operation) ||
-              (owner !== undefined &&
-                (typeof owner !== "string" || !Object.hasOwn(operations, owner)))
-            )
-              throw new Failure("invalid_input", "unlisted_operation");
-            const tool = operations[operation];
-            const args = inputFor(tool).safeParse(input);
-            if (!args.success) throw new Failure("invalid_input", "arguments");
-            const value =
-              tool === "search_threads"
-                ? await search(args.data, signal, hiddenLabels, omitted, hooks)
-                : await call(operation, tool, args.data, signal, hooks, owner);
-            return value as McpValue<O>;
-          }),
-        true,
+      const outcome = await result(() =>
+        accountCall(options.account, "read", signal, async () => {
+          if (
+            options.server !== "gmail" ||
+            typeof operation !== "string" ||
+            !Object.hasOwn(operations, operation) ||
+            (owner !== undefined &&
+              (typeof owner !== "string" || !Object.hasOwn(operations, owner)))
+          )
+            throw new Failure("invalid_input", "unlisted_operation");
+          const tool = operations[operation];
+          const args = inputFor(tool).safeParse(input);
+          if (!args.success) throw new Failure("invalid_input", "arguments");
+          const value =
+            tool === "search_threads"
+              ? await search(args.data, signal, hiddenLabels, omitted, hooks)
+              : await call(operation, tool, args.data, signal, hooks, owner);
+          return value as McpValue<O>;
+        }),
       );
       return outcome.ok && omitted.length > 0 ? { ...outcome, omitted } : outcome;
     },

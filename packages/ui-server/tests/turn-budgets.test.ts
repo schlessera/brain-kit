@@ -206,11 +206,8 @@ test("retained warning evidence is disclosed once at admission, without inventin
         "INSERT INTO activity_run_rollups(run_id,origin,name,session_id,started_at,cost_usd,input_tokens) VALUES('retained','session','invoke_agent','ithaca',?,3,3)",
       )
       .run(Date.UTC(2026, 6, 12));
-    await f.budgets.begin("athena", "ithaca", policy());
-    expect((await f.budgets.warnings("athena")).map((item) => item.scope)).toEqual([
-      "session",
-      "day",
-    ]);
+    const begun = await f.budgets.begin("athena", "ithaca", policy());
+    expect(begun.warnings.map((item) => item.scope)).toEqual(["session", "day"]);
     expect(await f.budgets.warnings("athena")).toEqual([]);
     expect(f.budgets.saved("athena")?.listPriceCostUsd).toBeNull();
   } finally {
@@ -252,5 +249,52 @@ test("a failed session binding makes the turn's accounting unavailable", async (
     ).toThrow("Scylla took the binding");
   } finally {
     f.close();
+  }
+});
+
+test("begin computes and persists admission warnings in a single off-loop write-worker transaction", async () => {
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { openSqliteWriter } = await import("../src/db/write-worker.js");
+  const root = mkdtempSync(join(tmpdir(), "odysseus-budget-begin-warnings-"));
+  const db = createUiDb(join(root, "ui.db"));
+  const now = Date.UTC(2026, 6, 12, 12, 0);
+  db.query(
+    "INSERT INTO activity_run_rollups(run_id,origin,name,session_id,started_at,cost_usd,input_tokens) VALUES('retained','session','invoke_agent','ithaca',?,3,3)",
+  ).run(now);
+  const writer = openSqliteWriter(db);
+  const workerCalls: string[] = [];
+  const countedWriter: typeof writer = {
+    ...writer,
+    channel(mod, opts, revive) {
+      const ch = writer.channel(mod, opts, revive);
+      return {
+        ...ch,
+        call: ((name: string, ...args: unknown[]) => {
+          workerCalls.push(name);
+          return (ch.call as (n: string, ...a: unknown[]) => Promise<unknown>)(name, ...args);
+        }) as typeof ch.call,
+      };
+    },
+  };
+  const budgets = createTurnBudgets(db, { resolve: () => null }, () => now, countedWriter);
+  try {
+    const begun = (await budgets.begin("athena", "ithaca", policy())) as Awaited<
+      ReturnType<typeof budgets.begin>
+    > & { warnings?: Array<{ scope: string }> };
+    expect(workerCalls, "BUDGET_BEGIN_SINGLE_WORKER_COMMIT").toEqual(["begin"]);
+    expect(
+      begun.warnings?.map((item) => item.scope),
+      "BUDGET_BEGIN_RETURNS_ADMISSION_WARNINGS",
+    ).toEqual(["session", "day"]);
+    // Idempotent: a subsequent standalone warnings() call reports no duplicates.
+    expect(await budgets.warnings("athena"), "BUDGET_WARNINGS_IDEMPOTENT_AFTER_BEGIN").toEqual([]);
+    // Saved receipt does not carry transient warnings array.
+    expect(budgets.saved("athena")).not.toHaveProperty("warnings");
+  } finally {
+    await writer.close();
+    db.close();
+    rmSync(root, { recursive: true, force: true });
   }
 });

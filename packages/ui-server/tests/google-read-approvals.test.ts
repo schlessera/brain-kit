@@ -54,6 +54,8 @@ import { itemsOf, mailSeen } from "../src/google/read-items.js";
 import { createGoogleDisconnectStore } from "../src/google/disconnect-store.js";
 import { createGoogleHostLease } from "../src/google/host-lease.js";
 import { GOVERNANCE_EVENT_SCHEMAS } from "../src/governance/events.js";
+import type { AuthorityHold } from "../src/brain/authority-hold.js";
+import { watchdogMs } from "../../../scripts/test-deadlines.js";
 import {
   HALL,
   HALL_BOW,
@@ -4870,4 +4872,381 @@ test("a thread page's records walk each of its id fields on its own, each id onc
     listed.records.map((record) => record.id),
     "GMAIL_ITEMS_EACH_ID_ONCE",
   ).toEqual([HALL, HALL_FEAST, HALL, HALL_BOW]);
+});
+
+// ------------------------------------------------------------------ #6061 item 3: a plain read's approval and its turn's hold
+
+/**
+ * A transient hold on a plain read's turn, as the bridge's Google turn names it (`standing` and `hold` on its write
+ * surface, `packages/ui-server/src/ws/bridge.ts`): held from the start, the turn not current while it lasts, its
+ * authority standing. `release` clears it and settles the hold, as the journal's `idle()` does.
+ */
+function heldTurn(h: ReturnType<typeof harness>, waitMs = watchdogMs(10_000)) {
+  const state = { held: true, waits: 0 };
+  let wake: (() => void) | undefined;
+  const first = Promise.withResolvers<void>();
+  const hold: AuthorityHold = {
+    waitMs,
+    active: () => state.held,
+    settled: () => {
+      state.waits++;
+      first.resolve();
+      return new Promise<void>((resolve) => {
+        wake = resolve;
+      });
+    },
+  };
+  const turn: Partial<GoogleToolsTurn> = {
+    isCurrent: () => h.state.current && !state.held,
+    write: {
+      signal: new AbortController().signal,
+      standing: () => (state.held ? "held" : "current"),
+      hold,
+    } as unknown as GoogleToolsTurn["write"],
+  };
+  return {
+    state,
+    turn,
+    /** Resolves once the approval waits on the hold. */
+    waited: first.promise,
+    hold: () => {
+      state.held = true;
+    },
+    release: () => {
+      state.held = false;
+      wake?.();
+    },
+  };
+}
+/** The call's answer once the work already woken ran, or `pending`. */
+async function settledYet<T>(call: Promise<T>): Promise<T | "pending"> {
+  let answer: T | "pending" = "pending";
+  void call.then((result) => {
+    answer = result;
+  });
+  for (let turn = 0; turn < 10; turn++) await new Promise<void>((resolve) => setImmediate(resolve));
+  return answer;
+}
+/** A plain read's refusal for a hold it could not wait out: the write engine's `brain_busy`, said of a read. */
+const READ_BRAIN_BUSY = {
+  code: "unavailable",
+  reason: "brain_busy",
+  message:
+    "The brain was busy recording changes, so this read did not run. You may call again once.",
+};
+
+test("a plain read whose turn is held when Google asks for its approval waits the hold out, then raises its card and reads (#6061)", async () => {
+  const h = harness();
+  const held = heldTurn(h);
+  const read = h.read(held.turn);
+  await Promise.race([held.waited, read]);
+  expect(
+    [await settledYet(read), h.cards.length, h.answers().length],
+    "PLAIN_READ_HOLD_WAITS_WITHOUT_A_CARD",
+  ).toEqual(["pending", 0, 0]);
+  held.release();
+  expect(await read, "PLAIN_READ_HOLD_READS_ONCE_CLEARED").toMatchObject({ ok: true });
+  expect([h.cards.length, h.answers().length], "PLAIN_READ_HOLD_ONE_CARD_ONE_ANSWER").toEqual([
+    1, 1,
+  ]);
+});
+
+for (const tool of ["read", "search"] as const)
+  test(`a plain ${tool} whose turn stays held past the bound refuses brain_busy, never Google's denial, and sends no answer (#6061)`, async () => {
+    const BOUND = 200;
+    const h = harness();
+    const held = heldTurn(h, BOUND);
+    const started = Date.now();
+    const result = await h[tool](held.turn);
+    const waited = Date.now() - started;
+    expect(result, "PLAIN_READ_HOLD_PAST_THE_BOUND_BRAIN_BUSY").toMatchObject({
+      ok: false,
+      error: READ_BRAIN_BUSY,
+    });
+    // A product timing on measured time: the approval waits the whole bound, and refuses only then.
+    expect(waited, "PLAIN_READ_HOLD_NOT_BEFORE_THE_BOUND").toBeGreaterThanOrEqual(BOUND);
+    expect([h.cards.length, h.answers().length], "PLAIN_READ_HOLD_NOTHING_ASKED_OR_SENT").toEqual([
+      0, 0,
+    ]);
+    expect(h.audits.at(-1)?.approvals, "PLAIN_READ_HOLD_AUDITED_BRAIN_BUSY").toMatchObject([
+      { answeredBy: "none", choice: null, reason: "brain_busy" },
+    ]);
+    held.release();
+  });
+
+test("a plain read whose turn a hold stops while the owner's card is open waits it out after the answer, then sends that answer (#6061)", async () => {
+  const h = harness();
+  const held = heldTurn(h);
+  held.release();
+  h.decide(async () => {
+    held.hold();
+    setTimeout(() => held.release(), 20);
+    return { behavior: "allow", updatedInput: { choice: "ALLOW_ONCE" } };
+  });
+  expect(await h.read(held.turn), "PLAIN_READ_HOLD_AFTER_CARD_READS").toMatchObject({ ok: true });
+  expect(
+    [held.state.waits > 0, h.cards.length, h.answers().length],
+    "PLAIN_READ_HOLD_AFTER_CARD_WAITED_ONE_ANSWER",
+  ).toEqual([true, 1, 1]);
+});
+
+test("a plain read whose turn a hold stops as its answer's request leaves withholds the answer and refuses brain_busy (#6061)", async () => {
+  const h = harness();
+  const held = heldTurn(h);
+  held.release();
+  const seen = cardWithheld(h);
+  // Where the answer's request checks its turn, synchronously after its token, it cannot wait.
+  h.state.onToken = () => {
+    if (h.cards.length === 1) {
+      h.state.onToken = undefined;
+      held.hold();
+    }
+  };
+  expect(
+    await h.read({ ...held.turn, ...seen.turn }),
+    "PLAIN_READ_HOLD_AT_REQUEST_BRAIN_BUSY",
+  ).toMatchObject({ ok: false, error: READ_BRAIN_BUSY });
+  expect(h.answers(), "PLAIN_READ_HOLD_AT_REQUEST_NO_ANSWER").toEqual([]);
+  expect(seen.told, "PLAIN_READ_HOLD_AT_REQUEST_CARD_TOLD").toEqual([
+    { toolUseId: seen.card(), withheld: { reason: "brain_busy" } },
+  ]);
+  held.release();
+});
+
+test("a call's read approvals share one hold bound: once it passed, a later approval of the same call declines at once, as brain_busy (#6061)", async () => {
+  const BOUND = 200;
+  const h = harness();
+  const held = heldTurn(h, BOUND);
+  const approvals = createGoogleReadApprovals({
+    credential: { status: async () => structuredClone(h.state.status) },
+    principal: () => "owner",
+    now: () => h.state.now,
+  });
+  const turn = h.turn(held.turn);
+  const request = {
+    operation: "gmail.thread.get" as const,
+    tool: "get_thread" as const,
+    arguments: { threadId: HALL },
+    choices: ["ALLOW_ONCE", "DENY_ONCE"],
+  };
+  // One call's audit: its approvals share the bound from the first hold they meet.
+  const audit: Parameters<typeof approvals.approve>[2] = [];
+  const signal = new AbortController().signal;
+  const first = Date.now();
+  // A read's own approval answers the hold itself, never as Google's denial (#6110).
+  expect(await approvals.approve(request, turn, audit, signal), "READ_HOLD_BOUND_FIRST").toEqual(
+    READ_BRAIN_BUSY as GoogleError,
+  );
+  expect(Date.now() - first, "READ_HOLD_BOUND_FIRST_WAITED_IT").toBeGreaterThanOrEqual(BOUND);
+  const second = Date.now();
+  expect(await approvals.approve(request, turn, audit, signal), "READ_HOLD_BOUND_SECOND").toEqual(
+    READ_BRAIN_BUSY as GoogleError,
+  );
+  expect(Date.now() - second, "READ_HOLD_BOUND_SECOND_DECLINES_AT_ONCE").toBeLessThan(BOUND);
+  expect(audit, "READ_HOLD_BOUND_BOTH_BRAIN_BUSY").toMatchObject([
+    { answeredBy: "none", reason: "brain_busy" },
+    { answeredBy: "none", reason: "brain_busy" },
+  ]);
+  // Another call's approval has a bound of its own.
+  const other = Date.now();
+  await approvals.approve(request, turn, [], signal);
+  expect(Date.now() - other, "READ_HOLD_BOUND_ANOTHER_CALL_WAITS_ITS_OWN").toBeGreaterThanOrEqual(
+    BOUND,
+  );
+  held.release();
+});
+
+// ------------------------------------------------------------------ #6074 item 2: a read another call owns, declined for a hold
+
+test("a search whose hit read its turn's hold declines past the bound refuses brain_busy, never leaves the hit out, and reads no later hit (#6074)", async () => {
+  const BOUND = 200;
+  let held: ReturnType<typeof heldTurn> | undefined;
+  const h = harness({
+    // Two hits, neither listing its whole thread: each is read before the search shows it.
+    edit: (mail) => {
+      mail.search_threads = { data: { threads: [{ id: HALL }, { id: SWINE }] } };
+    },
+    // The hold begins as Google asks about the first hit's read, once the search itself was answered and ran.
+    dialog: (tool) => {
+      if (tool === "get_thread") held!.hold();
+      return undefined;
+    },
+  });
+  held = heldTurn(h, BOUND);
+  held.release();
+  expect(await h.search(held.turn), "SEARCH_HIT_HOLD_BRAIN_BUSY").toMatchObject({
+    ok: false,
+    error: READ_BRAIN_BUSY,
+  });
+  expect(
+    h.fake.requests
+      .filter((request) => request.params.name === "get_thread")
+      .map((request) => [request.params.arguments?.threadId, request.params.requestState ?? null]),
+    "SEARCH_HIT_HOLD_NO_ANSWER_NO_LATER_HIT",
+  ).toEqual([[HALL, null]]);
+  expect(h.audits.at(-1)?.approvals, "SEARCH_HIT_HOLD_AUDITED_BRAIN_BUSY").toMatchObject([
+    { answeredBy: "card", choice: "ALLOW_ONCE" },
+    { answeredBy: "none", choice: null, reason: "brain_busy" },
+  ]);
+  held.release();
+});
+
+for (const hidden of [false, true])
+  test(`a thread read whose page read its turn's hold declines past the bound refuses brain_busy${hidden ? ", also while a label is hidden" : ""} (#6074)`, async () => {
+    const BOUND = 200;
+    let held: ReturnType<typeof heldTurn> | undefined;
+    const h = harness({
+      // The hold begins as Google asks about the page's first message read, once the owner answered the listing.
+      dialog: (tool) => {
+        if (tool === "get_message") held!.hold();
+        return undefined;
+      },
+    });
+    // Google asks about the thread read's own page reads too.
+    h.state.pageCards = true;
+    held = heldTurn(h, BOUND);
+    held.release();
+    expect(
+      await h.read({ ...held.turn, ...(hidden ? { policy: () => HIDDEN_POLICY } : {}) }),
+      `PAGE_READ_HOLD_BRAIN_BUSY ${hidden}`,
+    ).toMatchObject({ ok: false, error: READ_BRAIN_BUSY });
+    // Only the listing's answer left: none for the held page read.
+    expect(
+      h.answers().map((params) => params.name),
+      `PAGE_READ_HOLD_NO_ANSWER ${hidden}`,
+    ).toEqual(["get_thread"]);
+    held.release();
+  });
+
+// ------------------------------------------------------------------ #6110 O2: a read's own approval, held while a label is hidden
+
+test("a thread read whose own approval its turn's hold declines past the bound refuses brain_busy while a label is hidden, never not_found, and sends no answer (#6110)", async () => {
+  const BOUND = 200;
+  const h = harness();
+  const held = heldTurn(h, BOUND);
+  expect(
+    await h.read({ ...held.turn, policy: () => HIDDEN_POLICY }),
+    "HIDDEN_OWN_READ_HOLD_BRAIN_BUSY",
+  ).toMatchObject({ ok: false, error: READ_BRAIN_BUSY });
+  expect(
+    [h.cards.length, h.answers().length],
+    "HIDDEN_OWN_READ_HOLD_NOTHING_ASKED_OR_SENT",
+  ).toEqual([0, 0]);
+  expect(h.audits.at(-1)?.approvals, "HIDDEN_OWN_READ_HOLD_AUDITED_BRAIN_BUSY").toMatchObject([
+    { answeredBy: "none", choice: null, reason: "brain_busy" },
+  ]);
+  held.release();
+});
+
+test("a message read whose label pre-read's approval its turn's hold declines past the bound refuses brain_busy while a label is hidden, never not_found (#6110)", async () => {
+  const BOUND = 200;
+  let held: ReturnType<typeof heldTurn> | undefined;
+  const h = harness({
+    // The hold begins as Google asks about the target's thread, read for its labels once the owner allowed the message.
+    dialog: (tool) => {
+      if (tool === "get_thread") held!.hold();
+      return undefined;
+    },
+  });
+  held = heldTurn(h, BOUND);
+  held.release();
+  expect(
+    await h.message({ ...held.turn, policy: () => HIDDEN_POLICY }),
+    "HIDDEN_PRE_READ_HOLD_BRAIN_BUSY",
+  ).toMatchObject({ ok: false, error: READ_BRAIN_BUSY });
+  // Only the message's own answer left: none for the held pre-read.
+  expect(
+    h.answers().map((params) => params.name),
+    "HIDDEN_PRE_READ_HOLD_NO_ANSWER",
+  ).toEqual(["get_message"]);
+  expect(h.audits.at(-1)?.approvals, "HIDDEN_PRE_READ_HOLD_AUDITED_BRAIN_BUSY").toMatchObject([
+    { tool: "get_message", answeredBy: "card", choice: "ALLOW_ONCE" },
+    { tool: "get_thread", answeredBy: "none", choice: null, reason: "brain_busy" },
+  ]);
+  held.release();
+});
+
+// ------------------------------------------------------------------ #6074 item 4: a hold that begins during an approval's own storage step
+
+/** The owner's "Allow for this session" on the harness's thread read: the chat's grant for thread reads. */
+async function grantThreads(h: ReturnType<typeof harness>, turn: Partial<GoogleToolsTurn>) {
+  h.decide(async () => ({
+    behavior: "allow",
+    updatedInput: { choice: "ALLOW_ONCE" },
+    forSession: true,
+  }));
+  expect(await h.read(turn), "the card granted thread reads").toMatchObject({ ok: true });
+  expect(h.rows(), "one grant kept").toHaveLength(1);
+  h.resetPrompts();
+}
+
+for (const step of ["recorded", "selected"] as const)
+  test(`a read its session grant answers, whose turn a hold stops while that answer is ${step}, waits it out and reads, and the grant stays (#6074)`, async () => {
+    const h = harness();
+    const held = heldTurn(h);
+    held.release();
+    await grantThreads(h, held.turn);
+    let armed = true;
+    const arm = () => {
+      if (!armed) return;
+      armed = false;
+      held.hold();
+    };
+    if (step === "recorded") {
+      const record = h.store.recordAnswer;
+      h.store.recordAnswer = async (...args) => {
+        await record(...args);
+        arm();
+      };
+    } else h.state.onSelect = arm;
+    const read = h.read(held.turn);
+    await Promise.race([held.waited, read]);
+    expect(await settledYet(read), `GRANT_ANSWER_HOLD_WAITS ${step}`).toBe("pending");
+    held.release();
+    expect(await read, `GRANT_ANSWER_HOLD_READS ${step}`).toMatchObject({ ok: true });
+    expect(
+      [h.cards.length, h.rows().length],
+      `GRANT_ANSWER_HOLD_NO_CARD_GRANT_KEPT ${step}`,
+    ).toEqual([1, 1]);
+    expect(
+      h.audits.at(-1)?.approvals?.[0],
+      `GRANT_ANSWER_HOLD_ANSWERED_BY_THE_GRANT ${step}`,
+    ).toMatchObject({
+      answeredBy: "grant",
+      choice: "ALLOW_ONCE",
+      reason: null,
+    });
+  });
+
+test("a read whose turn a hold stops while the owner's session choice is stored waits it out and reads, and the grant stays and answers the next read (#6074)", async () => {
+  const h = harness();
+  const held = heldTurn(h);
+  held.release();
+  h.decide(async () => ({
+    behavior: "allow",
+    updatedInput: { choice: "ALLOW_ONCE" },
+    forSession: true,
+  }));
+  const grant = h.store.grant;
+  let armed = true;
+  h.store.grant = async (...args) => {
+    const kept = await grant(...args);
+    if (armed) {
+      armed = false;
+      held.hold();
+    }
+    return kept;
+  };
+  const read = h.read(held.turn);
+  await Promise.race([held.waited, read]);
+  expect(await settledYet(read), "SESSION_CHOICE_HOLD_WAITS").toBe("pending");
+  held.release();
+  expect(await read, "SESSION_CHOICE_HOLD_READS").toMatchObject({ ok: true });
+  expect(
+    [h.answers().length, h.rows().length],
+    "SESSION_CHOICE_HOLD_ANSWER_SENT_GRANT_KEPT",
+  ).toEqual([1, 1]);
+  h.resetPrompts();
+  expect(await h.read(held.turn), "SESSION_CHOICE_HOLD_NEXT_READ").toMatchObject({ ok: true });
+  expect(h.cards.length, "SESSION_CHOICE_HOLD_GRANT_ANSWERS_THE_NEXT_READ").toBe(1);
 });

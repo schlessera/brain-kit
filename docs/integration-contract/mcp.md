@@ -2525,6 +2525,39 @@ thread, message or draft read whose approval is denied, its own or its label
 pre-read's, answers `not_found` instead, as a missing target does; a search or
 label-list read still answers `approval_denied`.
 
+A plain read's approval (`brain_google_gmail_read`, `brain_google_gmail_search`)
+whose turn a transient hold stops (a journal observation, a scope pause or a
+sibling's pending evidence write, with the turn's authority standing) waits
+the hold out, rechecked, before it raises a card or answers, and after the
+owner answered one (#6061). Its waits share one bound per call, from the first
+hold the call's approvals meet (`AUTHORITY_HOLD_WAIT_MS`). An approval the
+hold keeps from an answer, past that bound or as the answer's request leaves,
+where it cannot wait, sends Google nothing, and the read refuses
+`unavailable/brain_busy`: "The brain was busy recording changes, so this read
+did not run. You may call again once." (`GOOGLE_READ_HELD`,
+`packages/ui-server/src/google/read-approvals.ts`), never
+`approval_denied/approval`. The call's audit records that approval's reason as
+`brain_busy`. While a label is hidden, a thread, message or draft read whose
+approval, its own or its label pre-read's, the hold keeps from an answer
+refuses the same way, never `not_found`: a hold does not depend on the
+target, so answering it says nothing about a hidden label (#6110).
+
+A read another call owns, a search's hit read or a thread page's message read
+(#6039, #6038), whose approval that hold keeps from an answer the same way
+ends that call with `unavailable/brain_busy` (`GOOGLE_READ_HELD`) from the
+approval itself (#6074), also while a label is hidden: a search fails rather
+than leaving that hit out, and reads no later hit; a thread read is never
+answered `not_found` for it. The call it belongs to already ran (the search's
+page, the thread's listing), so the hold says nothing about the read's
+target. The approval answers the client with that error (`approve`,
+`packages/ui-server/src/google/read-approvals.ts`; `GoogleMcpOptions`,
+`packages/common/src/google/mcp/client.ts`), which ends the read with it and
+sends Google no answer; a read's own approval answers the same way (#6110).
+A hold that begins while an approval stores its answer (the answered
+record, its selection, or the owner's session grant) is waited out within the
+same bound before the answer goes, and a session grant just stored stays
+(#6074).
+
 The card's session choice sends `ALLOW_ONCE` and keeps a session grant, scoped
 to the session, principal, brain, account identity and operation. It lasts at
 most 24 hours, never past the host process, and answers at most 100 later
@@ -2768,7 +2801,8 @@ owner asks for it and approves its card; a note names its mail with one
 closing source line, `GOOGLE_NOTE_SOURCE_LINE`, the only place Gmail ids go
 (#5126); and when the tools answer
 `unavailable`, `policy_denied` or `approval_denied`, the model reports it and
-stops. A session retained before a change to this line keeps its earlier
+stops, except a `policy_denied` for `items_per_call`, which asks for a smaller
+call, and `brain_busy` alone may be called again, once (#6085). A session retained before a change to this line keeps its earlier
 append byte for byte, and lists the six tools from its next turn.
 
 The line states the note rule before the first write (additive, #6034), in
@@ -2779,7 +2813,8 @@ line's display name, subject and link hold no address); that copying
 `GOOGLE_NOTE_RUN_WORDS` (40) words or more needs the owner's note card, which
 only a file write tool can raise; that raw message headers and Gmail metadata
 (`GOOGLE_NOTE_METADATA`) never enter a note; the rule's reach over the shell
-(`GOOGLE_NOTE_SHELL_GUIDANCE`, #6028); and that a refusal that says
+(`GOOGLE_NOTE_SHELL_GUIDANCE`, #6028), which says that a `tail` with `-f`,
+`-F` or `--follow` is not read-only (#6077); and that a refusal that says
 `GOOGLE_NOTE_NOTHING_WRITTEN` and repeats these rules is final for that input,
 so the model changes the input instead of repeating the call. The line is
 still fixed text for a session's fixed roster, and a brief without the Gmail
@@ -2944,10 +2979,14 @@ the worker exits only after the rule, asked about it as a `Write` of its
 bytes to that destination, lets it, with a card where a native write would
 raise one (`promotionNoteGate`, `note-rule-reach.ts`). The rule is shown a
 file whole, up to 1 MiB (`PROMOTION_NOTE_GATE_MAX_BYTES`), never a part of it
-(#6064). A larger file, or one the turn's promotion read bound leaves no room
-for, is copied only where the rule refuses no write at all: a chat with no
-Google data, or one whose record covers it and holds no content result. The
-gate asks this with a fixed write of two raw header lines to the file's
+(#6064). A larger file is copied only where the rule refuses no write at
+all: a chat with no Google data, or one whose record covers it and holds no
+content result, and only as it was before the gate asked: its bytes are
+digested first, never shown, and a file whose bytes differ at the copy stays
+in turn temp (#6077). A file the turn's promotion read bound leaves no room to
+digest is not asked about and stays in turn temp, refused as
+`google_note_rule`, whatever the chat holds.
+The gate asks this with a fixed write of two raw header lines to the file's
 destination, which the rule refuses wherever it checks a write, before any
 card; it raises no card and is recorded nowhere as a write. A file the rule
 refuses, or one it cannot check, stays in turn temp and is recorded as a
@@ -2980,10 +3019,12 @@ hooks give the same call carries the first such deny's reason
 so a sibling hook that finishes after the note rule's refusal no longer
 replaces it with the stale-admission text. That first deny is kept per
 admission of the call, and only until the last of that admission's PreToolUse
-hooks returns (#6055): a later call under a reused tool-use id answers with
-its own reason, and nothing is kept for a call whose hooks have returned. Any
-other deny keeps its own reason, so which reason the runtime keeps never depends on which hook finished
-first. Every such deny stays a deny. A `canUseTool` deny is not covered.
+hooks returns (#6055), or the runtime abandons the ones that have not: the SDK
+raises a still-running hook's own signal when the runtime cancels it and when
+the turn's query ends (#6077). A later call under a reused tool-use id answers
+with its own reason, and nothing is kept for a call whose hooks have returned
+or been abandoned. Any other deny keeps its own reason, so which reason the
+runtime keeps never depends on which hook finished first. Every such deny stays a deny. A `canUseTool` deny is not covered.
 
 **The source line** (`GOOGLE_NOTE_SOURCE_LINE`), on its own line at the end
 of the note, one or more:
@@ -3256,30 +3297,45 @@ inverse recorded before the fence stays as it was, for the purge.
   covers at most 25 messages (`GMAIL_LIMITS.idsPerCall`), a thread counting
   every message in it, and at most the policy's `limits.items_per_call`. Both
   tools' descriptions say so before any call, built from the catalog's
-  constant: `At most 25 messages per call; a thread counts as all its
-  messages (message_count in search results).` More than 25 `message_ids`
+  constant, with the way through for a thread over the limit by itself, which
+  cannot be split as a thread (#6085): `At most 25 messages per call; a thread
+  counts as all its messages (message_count in search results). A longer
+  thread: its message ids from a read, only those the change applies
+  to.` Their refusal line, unlike the draft's and the send's, splits on this
+  refusal instead of stopping: `On an unavailable or policy_denied error, tell
+  the user and stop, except items_per_call: split the call; only brain_busy may
+  be called again, once.` More than 25 `message_ids`
   or `thread_ids` are refused earlier by the input schema, as
   `invalid_input/schema`. Past that, either limit refuses
   `policy_denied/items_per_call`, and the error adds `count`, the messages
   counted, and `limit`, the limit met, both whole numbers
   (`gmailItemsPerCallError`, `packages/common/src/google/decision.ts`). The
-  catalog's limit says `This modify covers 26 messages in its threads; at
-  most 25 per call. Split it. Nothing was changed.`; the policy's says `This
-  trash covers 3 messages; the policy's google.limits.items_per_call allows at
-  most 2 per call. Split it. Nothing was changed.`, or `allows none.` with no
-  split under a limit of 0. A thread target is counted as it is read: the
+  catalog's limit, met by two threads of 13 messages, says `This modify covers
+  26 messages in its threads; at most 25 per call. Split it. Nothing was
+  changed.`; the policy's says `This trash covers 3 messages; the policy's
+  google.limits.items_per_call allows at most 2 per call. Split it. Nothing
+  was changed.`, or `allows none.` with no split under a limit of 0. When the
+  thread target the count stopped at is over the limit by itself, the message
+  names its message ids instead of a split, with the same `count`, `limit`
+  and reason, whether or not the count is a floor (#6085): one thread of 26
+  messages says `This modify covers 26 messages in its threads; at most 25 per
+  call. One thread holds 26 messages; act on its messages by id from
+  a read, only those the change applies to. Nothing was changed.` A call
+  over the limit only because of several targets, none over it alone, keeps
+  `Split it.` A thread target is counted as it is read: the
   lower of the two limits refuses at the first thread that passes it, before
   the rest or any message are read, and names that limit, in the policy's
   words when the policy's is the lower (#6053, `prepareGmailModify` and
   `prepareGmailTrash`, `packages/common/src/google/mcp/writes.ts`). Under an
   `items_per_call` of 10, threads of 12 and 18 messages first refuse as `This
   modify covers at least 12 messages in its threads; the policy's
-  google.limits.items_per_call allows at most 10 per call. Split it. Nothing
-  was changed.`, never naming 25. Before the pre-reads the policy's limit
-  counts each thread as one message. Such a count is the fewest messages the
-  call covers, which the message gives as `at least 12 messages`. The
-  host's refusal envelope keeps an error's `count` and `limit` when they are
-  whole numbers (`refusal`, `packages/ui-server/src/google/host.ts`).
+  google.limits.items_per_call allows at most 10 per call. One thread holds 12
+  messages; act on its messages by id from a read, only those the change
+  applies to. Nothing was changed.`, never naming 25. Before the pre-reads the
+  policy's limit counts each thread as one message. Such a count is the fewest
+  messages the call covers, which the message gives as `at least 12 messages`.
+  The host's refusal envelope keeps an error's `count` and `limit` when they
+  are whole numbers (`refusal`, `packages/ui-server/src/google/host.ts`).
 - **Inverse lifetime and settlement (#5577).** No write is stored as
   resolved while its outcome is not. Host start, before writes are ready and
   before it prunes, settles as `unknown` every write a stopped host left: a
@@ -3496,6 +3552,44 @@ inverse recorded before the fence stays as it was, for the purge.
   call's final admission answers `policy_denied/cancelled`, "The turn ended
   before dispatch; no further changes were made. Call again in a current
   turn."
+- **Holds waited out under the account's write lock** (#6061). A modify
+  whose messages already hold the change makes no request; a hold met at its
+  one live check is waited out there, under the account's write lock and
+  within the same bound, and the check runs again once it clears (`held`,
+  `packages/ui-server/src/google/write-engine.ts`). Within that bound, a
+  call's waits under the account's write lock, at a request's last check or
+  at that one check, end 20 seconds after its first such wait
+  (`GOOGLE_HELD_UNDER_LOCK_MS`), below the 30 seconds the owner's Undo waits
+  for that lock (`GOOGLE_UNDO_LOCK_WAIT_MS`). This bounds the call's hold
+  waits only, not how long the call holds the lock: an Undo that queued while
+  the write was already working, or behind other writes, can still answer
+  `unavailable/account_busy`. Past either bound
+  the call answers `unavailable/brain_busy`. A wait for the account's write
+  lock that meets no hold has no bound of its own: the turn's signal ends it,
+  answering `policy_denied/cancelled`, and the host's hard turn timeout
+  aborts that signal (`armTurnTimeout`,
+  `packages/ui-server/src/ws/session-run/admission.ts`). A bounded wait for
+  that lock, a write's after a hold or an Undo's, is never granted once its
+  bound passed, even when its timer has not run yet (`createKeyedLock`,
+  `packages/ui-sdk/src/server/keyed-lock.ts`).
+- **A hold met at Google's confirmation** (#6074). Where Google asks to
+  confirm a write request that left, a hold met as Google asks, or at the
+  allowed answer's last check, is waited out there, under the account's write
+  lock and within the same bounds as at a request's last check (`held`): the
+  Allow once stays decided, and the same answer, with Google's same request
+  state, is checked again and sent once the hold clears (`McpWriteHooks`,
+  `packages/common/src/google/mcp/client.ts`). The write's own request is
+  never sent again, a send's digest stays reserved through the wait, and
+  nothing is sent while held. The bounds start where the hold is first met, as
+  Google asks or at the answer's last check, and the answer leaves only before
+  they end, its token wait included: one whose last check runs past them is
+  never sent, even when the hold cleared meanwhile, and the wait gets no fresh
+  budget (#6110). Past either bound the answer is never sent: the
+  call answers `unavailable/brain_busy` (a modify or trash after a changed
+  message says no further changes were made), a send releases its
+  reservation, since Google ran nothing, and the call's audit records that
+  confirmation `answeredBy: "card"`, `choice: null`, `reason: "brain_busy"`,
+  `withheld: true`.
 - **One request per admitted write** (#4657). Each write request the engine
   admits leaves once (a modify or trash makes one per message); when Google
   asks to confirm it, one answer follows. The transport never sends a write

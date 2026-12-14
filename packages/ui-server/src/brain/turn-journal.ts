@@ -1962,7 +1962,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       throw failure;
     }
   }
-  return {
+  const journal = {
     /**
      * @internal Host scope monitor consumes this same observation window.
      * `changedPaths` counts every changed path; `workspacePaths` counts paths
@@ -3174,6 +3174,22 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
       }
     },
   };
+  TURN_JOURNAL_IDLE.set(
+    journal,
+    () => holds === 0 && pendingOperations.size === 0 && unserialized.size === 0,
+  );
+  return journal;
 }
 
 export type TurnJournal = ReturnType<typeof createTurnJournal>;
+
+const TURN_JOURNAL_IDLE = new WeakMap<TurnJournal, () => boolean>();
+
+/**
+ * Internal synchronous idle check for `afterHolds` (#6083), kept off the public
+ * `TurnJournal` surface via a module-private WeakMap. Unknown/mock journals fail
+ * closed (`false`) so they always run the full `idle()` wait path.
+ */
+export function isTurnJournalIdle(journal: TurnJournal): boolean {
+  return TURN_JOURNAL_IDLE.get(journal)?.() ?? false;
+}

@@ -5,7 +5,10 @@
  *
  * The line is built from a fixed record and nothing else: the tool, the catalog operation, the refusal's code and
  * machine reason, Google's HTTP status when the transport saw one (#6059) or its reason names one, and a byte count
- * when one is known.
+ * when one is known. Status and bytes are those of the request the refusal is that request's own refusal of (#6073):
+ * a read's, a write's, the body route's or the undo route's, never another request's that failed beside it. A refusal
+ * made from that request's own (a send's `outcome_unknown`, an undo's answer) names them too (#6112). A thread page
+ * returned with a message Google answered over the size cap writes that message read's line (`gmail.message.get`).
  * A refusal's message, and anything else the call carried (an id, a subject, an address, a snippet, a body, a query,
  * a cursor, the account), has no field to travel in. Each field is checked again as it is written, so a value cast
  * past its type is dropped or written as `unlisted`, never copied.
@@ -114,11 +117,50 @@ export function googleCallSeverity(code: GoogleErrorCode): "INFO" | "WARN" {
 }
 
 /**
- * The code and reason of a failure a Google write threw (#6013 D3): the code and reason of the `GoogleError` it
- * carries (`GooglePreparationError.error`, the transport's `Failure.detail`); otherwise `upstream_error`, with the
- * error's class name as its reason. Its message is never read. Never throws.
+ * What the failed request a `GoogleError` is the refusal of showed (#6073): Google's HTTP status, or an oversized
+ * answer's bytes; undefined when it is no such refusal. Looked up by the very object, never by its code and reason.
  */
-export function googleFailureFields(cause: unknown): Pick<GoogleCallLine, "code" | "reason"> {
+export type GoogleFailureAnswered = (
+  refusal: GoogleError,
+) => Pick<GoogleCallLine, "httpStatus" | "bytes"> | undefined;
+
+/**
+ * The failure each refusal made from another stands for (#6112): a send's `outcome_unknown` made from its refused
+ * request's own refusal (`createGmailWriteFactories`, `./gmail-writes.ts`), or an undo's answer made from its own
+ * request's (`createGoogleUndo`, `./undo.ts`). What that request's HTTP answer showed is kept under the failure's own
+ * object (`McpConnection.answered`), so a line finds it through this, never by the answer's code or reason.
+ */
+const madeFrom = new WeakMap<GoogleError, GoogleError>();
+
+/** `refusal`, recorded as made from `failure`, or from what `failure` itself was made from (#6112). Never throws. */
+export function googleRefusalFrom<T extends GoogleError>(refusal: T, failure: GoogleError): T {
+  try {
+    if (refusal !== failure) madeFrom.set(refusal, madeFrom.get(failure) ?? failure);
+  } catch {
+    /* A value that is no object stands for itself; the answer is the same. */
+  }
+  return refusal;
+}
+
+/** The failure `refusal` was made from (`googleRefusalFrom`), else `refusal` itself (#6112). */
+export function googleRefusalOrigin(refusal: GoogleError): GoogleError {
+  try {
+    return madeFrom.get(refusal) ?? refusal;
+  } catch {
+    return refusal;
+  }
+}
+
+/**
+ * The code and reason of a failure a Google write threw (#6013 D3): the code and reason of the `GoogleError` it
+ * carries (`GooglePreparationError.error`, the transport's `Failure.detail`), with what `answered` says that refusal's
+ * HTTP answer showed (#6073); otherwise `upstream_error`, with the error's class name as its reason. Its message is
+ * never read. Never throws.
+ */
+export function googleFailureFields(
+  cause: unknown,
+  answered?: GoogleFailureAnswered,
+): Pick<GoogleCallLine, "code" | "reason" | "httpStatus" | "bytes"> {
   try {
     for (const key of ["error", "detail"] as const) {
       const carried =
@@ -127,8 +169,20 @@ export function googleFailureFields(cause: unknown): Pick<GoogleCallLine, "code"
           : undefined;
       if (carried === null || typeof carried !== "object") continue;
       const { code, reason } = carried as Partial<GoogleError>;
-      if (typeof code === "string" && CODES.has(code))
-        return { code, reason: typeof reason === "string" ? reason : null };
+      if (typeof code === "string" && CODES.has(code)) {
+        let facts: ReturnType<GoogleFailureAnswered>;
+        try {
+          facts = answered?.(carried as GoogleError);
+        } catch {
+          /* Without its facts the line still names the code and reason. */
+        }
+        return {
+          code,
+          reason: typeof reason === "string" ? reason : null,
+          ...(facts?.httpStatus !== undefined ? { httpStatus: facts.httpStatus } : {}),
+          ...(facts?.bytes !== undefined ? { bytes: facts.bytes } : {}),
+        };
+      }
     }
     return {
       code: "upstream_error",

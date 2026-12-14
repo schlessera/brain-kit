@@ -33,6 +33,14 @@ export interface McpConnection {
    * call `unavailable` with that reason; a throw refuses it the same way.
    */
   admitRequest?: () => string | null;
+  /**
+   * Told, synchronously, as a request ends in a refusal of Google's HTTP answer, what that answer showed (#6073):
+   * the refusal, the very `GoogleError` object a call that fails with it fails with, and Google's status or the
+   * answer's bytes. No call's result carries them (#6112), so this is how its log line learns them; a host
+   * keys them by that object, so each refusal names only its own answer's. For the host's log line only, never part of
+   * a value a model or the owner reads; what it throws is ignored.
+   */
+  answered?: (refusal: GoogleError, facts: McpFailureFacts) => void;
   fetch?: McpFetch;
   /** Deadline per request, including receiving its body. Defaults to 30 s for reads and 60 s for writes. */
   timeoutMs?: number;
@@ -57,7 +65,7 @@ const messages = {
  * the response cap, read when the cap stopped the stream or as its `content-length` declared. For the host's log line
  * only (`logGoogleCall`): never part of a `GoogleError`, so never in a result a model or the owner reads.
  */
-export interface McpFailureFacts {
+interface McpFailureFacts {
   httpStatus?: number;
   bytes?: number;
 }
@@ -207,7 +215,22 @@ export const GOOGLE_MCP_ENDPOINTS: Readonly<Record<McpServer, string>> = Object.
 export function createRequester(connection: McpConnection) {
   const endpoint = GOOGLE_MCP_ENDPOINTS[connection.server];
   let nextId = 0;
+  /** One request; a refusal of Google's answer tells the connection what that answer showed (#6073). */
   async function once(call: RpcRequest, effect: Effect, signal: AbortSignal) {
+    try {
+      return await attempt(call, effect, signal);
+    } catch (error) {
+      if (connection.answered && error instanceof Failure && Object.keys(error.facts).length > 0) {
+        try {
+          connection.answered(error.detail, { ...error.facts });
+        } catch {
+          /* A log's facts never change the call's answer. */
+        }
+      }
+      throw error;
+    }
+  }
+  async function attempt(call: RpcRequest, effect: Effect, signal: AbortSignal) {
     const id = ++nextId;
     const controller = new AbortController();
     const timeout = connection.timeoutMs ?? (effect === "read" ? 30_000 : 60_000);

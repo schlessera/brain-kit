@@ -965,11 +965,13 @@ describe("a host's gate on promotion (#6062 review F1)", () => {
       f: ReturnType<typeof createFixture>,
       unread?: (file: { source: string; destination: string }) => Promise<boolean>,
       maxBytes = 32,
+      extra: Partial<TurnTempPromoterOptions> = {},
     ) {
       seed(f);
       const seen: string[] = [];
       const asked: { source: string; destination: string }[] = [];
       const p = promoter(f, {
+        ...extra,
         gate: {
           reason: "google_note_rule",
           maxBytes,
@@ -1051,6 +1053,45 @@ describe("a host's gate on promotion (#6062 review F1)", () => {
         }
       }));
 
+    // #6077 item 3: a file cleared unread is copied only as it was when the gate was asked about it.
+    test("a file cleared unread whose bytes change after the gate was asked is not copied, and no partial copy stays", () =>
+      withFixture(async (f) => {
+        const source = inTmp(f.tmp, "brain-worker-scratch/ids.md");
+        // As long as the original: only the bytes, not the size, tell them apart.
+        const changed = `Thread ${THREAD} has the PLAN.\n`;
+        expect(changed.length, "PROMOTION_GATE_UNREAD_CHANGE_SAME_SIZE").toBe(38);
+        const { p } = capped(f, async () => true, 32, {
+          beforeCopy: (path) => {
+            if (path.endsWith("ids.md")) writeFileSync(source, changed);
+          },
+        });
+        await p.check(ANSWER);
+        p.rewrite(ANSWER);
+        expect(outcome(p.records), "PROMOTION_GATE_UNREAD_BINDS_BYTES").toEqual([
+          ["ids.md", "google_note_rule"],
+          ["report.pdf", "promoted"],
+        ]);
+        expect(tree(promotedDir(f.brain)), "PROMOTION_GATE_UNREAD_NO_PARTIAL_COPY").toEqual([
+          "report.pdf",
+        ]);
+      }));
+
+    test("a file cleared unread is bound to its bytes from before the gate is asked", () =>
+      withFixture(async (f) => {
+        const source = inTmp(f.tmp, "brain-worker-scratch/ids.md");
+        // A writer that changes the file while the gate is deciding: what it cleared is the file before it.
+        const { p } = capped(f, async () => {
+          writeFileSync(source, `Thread ${THREAD} has the PLAN.\n`);
+          return true;
+        });
+        await p.check(ANSWER);
+        p.rewrite(ANSWER);
+        expect(outcome(p.records), "PROMOTION_GATE_UNREAD_BOUND_BEFORE_ASKING").toEqual([
+          ["ids.md", "google_note_rule"],
+          ["report.pdf", "promoted"],
+        ]);
+      }));
+
     test("a file at the cap is judged whole", () =>
       withFixture(async (f) => {
         const { p, seen, asked } = capped(f, async () => true, 38);
@@ -1063,5 +1104,91 @@ describe("a host's gate on promotion (#6062 review F1)", () => {
           ["report.pdf", "promoted"],
         ]);
       }));
+  });
+
+  // #6106: a read for the gate that stops short of a whole file read those bytes all the same. They count against
+  // the turn's read bound, and no read goes past what that bound has left.
+  describe("a read for the gate that stops short is charged to the turn's read bound (#6106)", () => {
+    const LINKS =
+      "[raft](/tmp/brain-worker-scratch/raft.md) [chart](/tmp/brain-worker-scratch/chart.md) " +
+      "[list](/tmp/brain-worker-scratch/list.md)";
+    /** Within the 64-byte file bound until its first part is read for the gate; then it grows past it. */
+    const RAFT = "Odysseus lashes the raft at first light\n";
+    /** Exactly what the 100-byte turn bound leaves once the raft's 64 bytes are charged. */
+    const CHART = "The chart puts Calypso to the west.\n";
+    /** Room for it is left only if the raft's bytes are not charged. */
+    const LIST = "Ithaca lies east.\n";
+    const cases = [
+      {
+        name: "a file shown whole",
+        cap: undefined,
+        clearsUnread: false,
+        shown: ["chart.md:36"],
+        unread: [],
+      },
+      // Above the 32-byte cap, the raft and the chart are only digested, then cleared unread.
+      {
+        name: "a file cleared unread",
+        cap: 32,
+        clearsUnread: true,
+        shown: [],
+        unread: ["chart.md"],
+      },
+    ] as const;
+    for (const c of cases)
+      test(`${c.name}: a file that grows past the file bound while it is read is charged the bytes read, and a later file that fits only without them is refused`, () =>
+        withFixture(async (f) => {
+          expect(
+            [RAFT.length, CHART.length, LIST.length],
+            `PROMOTION_SHORT_READ_SIZES ${c.name}`,
+          ).toEqual([40, 36, 18]);
+          mkdirSync(inTmp(f.tmp, "brain-worker-scratch"));
+          const raft = inTmp(f.tmp, "brain-worker-scratch/raft.md");
+          writeFileSync(raft, RAFT);
+          writeFileSync(inTmp(f.tmp, "brain-worker-scratch/chart.md"), CHART);
+          writeFileSync(inTmp(f.tmp, "brain-worker-scratch/list.md"), LIST);
+          let grown = false;
+          const shown: string[] = [],
+            unread: string[] = [];
+          const p = promoter(f, {
+            limits: { fileBytes: 64, turnBytes: 100 },
+            duringCheck: (source) => {
+              if (grown || !source.endsWith("/raft.md")) return;
+              grown = true;
+              appendFileSync(raft, "y".repeat(64));
+            },
+            gate: {
+              reason: "google_note_rule",
+              ...(c.cap === undefined ? {} : { maxBytes: c.cap }),
+              async check(file) {
+                shown.push(`${file.source.split("/").pop()}:${file.content.length}`);
+                return true;
+              },
+              ...(c.clearsUnread
+                ? {
+                    async checkUnread(file: { source: string }) {
+                      unread.push(file.source.split("/").pop()!);
+                      return true;
+                    },
+                  }
+                : {}),
+            },
+          });
+          await p.check(LINKS);
+          p.rewrite(LINKS);
+          expect(grown, `PROMOTION_SHORT_READ_GREW_WHILE_READ ${c.name}`).toBe(true);
+          expect(outcome(p.records), `PROMOTION_SHORT_READ_CHARGED ${c.name}`).toEqual([
+            ["raft.md", "file_too_large"],
+            ["chart.md", "promoted"],
+            ["list.md", "google_note_rule"],
+          ]);
+          expect([shown, unread], `PROMOTION_SHORT_READ_GATE_ASKED ${c.name}`).toEqual([
+            [...c.shown],
+            [...c.unread],
+          ]);
+          expect(tree(promotedDir(f.brain)), `PROMOTION_SHORT_READ_COPIED ${c.name}`).toEqual([
+            "chart.md",
+          ]);
+        }));
   });
 });

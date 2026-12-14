@@ -3,7 +3,7 @@
 // for it, bounded, and runs after it; nothing commits while it holds; a
 // principal that really lost authority still refuses `authority_revoked`.
 import { installNativeHostFixtures } from "./helpers/native-host-fixture.js";
-import { expect, test } from "bun:test";
+import { expect, setSystemTime, test, vi } from "bun:test";
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -23,6 +23,7 @@ import { runSession } from "../src/ws/run-session.js";
 import { WsHost } from "../src/ws/host.js";
 import type { TurnJournal } from "../src/brain/turn-journal.js";
 import type { TurnScope } from "../src/brain/turn-scope.js";
+import type { AuthorityHold } from "../src/brain/authority-hold.js";
 import { makeFakeBackend } from "./helpers/fake-backend.js";
 import { until } from "../../../tests/helpers/until";
 
@@ -433,3 +434,400 @@ test.each(["journal", "scope"] as const)(
     expect(result?.ok).toBe(true);
   },
 );
+
+test("afterHolds skips timer and setImmediate when journal is synchronously idle, and still waits when held", async () => {
+  const { spyOn } = await import("bun:test");
+  const { createBridgeContext } = await import("../src/ws/bridge-capabilities/context.js");
+  const { createTurnJournal } = await import("../src/brain/turn-journal.js");
+  const { createNativeJournalFixture } = await import("./helpers/native-journal-fixture.js");
+  const { testAuthorization } = await import("./helpers/principal.js");
+  const { mkdirSync } = await import("node:fs");
+  const root = mkdtempSync(join(tmpdir(), "ws-afterholds-fastpath-"));
+  const brain = join(root, "brain");
+  mkdirSync(join(brain, "notes"), { recursive: true });
+  writeFileSync(join(brain, "notes/ithaca.md"), "Ithaca\n");
+  const dbPath = join(root, "ui.db");
+  const db = createUiDb(dbPath);
+  const native = createNativeJournalFixture(brain, root);
+  const journal = createTurnJournal(db, {
+    nativeManager: native.manager,
+    brainPath: brain,
+    dbPath,
+    objectsRoot: join(root, "objects"),
+  });
+  await journal.ready;
+  const host = new WsHost({
+    registry: createStaticBackendRegistry([makeFakeBackend({ id: "pi" })], "pi"),
+    catalog: createSessionCatalog(() => db),
+    journal,
+    isPrincipalAuthorized: () => true,
+  });
+  const abortController = new AbortController();
+  const authorization = testAuthorization("odysseus");
+  const turn = {
+    principalId: "odysseus",
+    authorization,
+    sessionId: "ithaca",
+    turnId: "turn-fastpath",
+    draftId: null,
+    providerId: "pi",
+    outputSpeed: "standard" as const,
+    backend: makeFakeBackend({ id: "pi" }),
+    abortController,
+    timeoutHandle: setTimeout(() => {}, 0),
+    queue: [],
+    pendingCancellationPrincipalIds: [],
+    cancelled: false,
+    lastResult: null,
+    startedAt: Date.now(),
+  };
+  clearTimeout(turn.timeoutHandle);
+  let releaseHold: (() => void) | undefined;
+  try {
+    const ctx = createBridgeContext(host, turn, { promptText: "Read", backendId: "pi" });
+    // 1. When journal is synchronously idle, afterHolds skips setTimeout and setImmediate completely.
+    const timeoutSpy = spyOn(globalThis, "setTimeout");
+    const immediateSpy = spyOn(globalThis, "setImmediate");
+    try {
+      const value = await ctx.afterHolds(() => "fast-result");
+      expect(value).toBe("fast-result");
+      expect(timeoutSpy, "AFTER_HOLDS_IDLE_SKIPS_TIMEOUT").not.toHaveBeenCalled();
+      expect(immediateSpy, "AFTER_HOLDS_IDLE_SKIPS_SET_IMMEDIATE").not.toHaveBeenCalled();
+    } finally {
+      timeoutSpy.mockRestore();
+      immediateSpy.mockRestore();
+    }
+
+    // 2. When a real journal hold is active, afterHolds waits until it clears before running effect.
+    let enteredHold!: () => void;
+    const holdActive = new Promise<void>((resolve) => {
+      enteredHold = resolve;
+    });
+    const holdTask = journal.observeSettingsPolicy("op-1", async () => {
+      enteredHold();
+      await new Promise<void>((resolve) => {
+        releaseHold = resolve;
+      });
+    });
+    await holdActive;
+    let effectRan = false;
+    // holds=false tests the journal isIdle() wait path directly without the separate AuthorityHold loop.
+    const waited = ctx.afterHolds(() => {
+      effectRan = true;
+      return "waited-result";
+    }, false);
+    await Bun.sleep(20);
+    expect(effectRan, "AFTER_HOLDS_WAITS_WHILE_JOURNAL_HELD").toBe(false);
+    releaseHold?.();
+    await holdTask;
+    expect(await waited, "AFTER_HOLDS_RUNS_AFTER_JOURNAL_RELEASE").toBe("waited-result");
+    expect(effectRan).toBe(true);
+  } finally {
+    releaseHold?.();
+    await host.close();
+    await journal.close();
+    await native.close();
+    db.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// #6074 item 3: `afterHolds`' bound is a product timing. A hold whose recheck runs only once the bound passed, as on a
+// stalled event loop, refuses even when that recheck finds it cleared: the effect never starts past its bound, as
+// `waitWhile` already answers (#6061 item 7). Controlled time: `Date.now` and the recheck timer are the test's.
+test("afterHolds never runs an effect whose hold cleared only once its bound passed, runs one whose hold cleared in time, and refuses one held throughout at its bound (#6074)", async () => {
+  const { createBridgeContext } = await import("../src/ws/bridge-capabilities/context.js");
+  const { AUTHORITY_HOLD_WAIT_MS, AUTHORITY_RECHECK_MS } =
+    await import("../src/brain/authority-hold.js");
+  const { testAuthorization } = await import("./helpers/principal.js");
+  const db = createUiDb(":memory:");
+  let authorized = true;
+  const host = new WsHost({
+    registry: createStaticBackendRegistry([makeFakeBackend({ id: "pi" })], "pi"),
+    catalog: createSessionCatalog(() => db),
+    isPrincipalAuthorized: () => authorized,
+  });
+  const turn = {
+    principalId: "odysseus",
+    authorization: testAuthorization("odysseus"),
+    sessionId: "ithaca",
+    turnId: "turn-afterholds-bound",
+    draftId: null,
+    providerId: "pi",
+    outputSpeed: "standard" as const,
+    backend: makeFakeBackend({ id: "pi" }),
+    abortController: new AbortController(),
+    timeoutHandle: setTimeout(() => {}, 0),
+    queue: [],
+    pendingCancellationPrincipalIds: [],
+    cancelled: false,
+    lastResult: null,
+    startedAt: Date.now(),
+  };
+  clearTimeout(turn.timeoutHandle);
+  const ctx = createBridgeContext(host, turn, { promptText: "Read", backendId: "pi" });
+  /** A fixed number of event-loop turns, which fake timers leave real. */
+  const turns = async () => {
+    for (let n = 0; n < 10; n++) await new Promise<void>((resolve) => setImmediate(resolve));
+  };
+  /**
+   * An effect gated by a hold the test clears, and what it answered so far: `refused` for the wait's own refusal, or
+   * the effect's own final check's message. The hold stands only while the principal's authority does, as the bridge's.
+   */
+  const gated = () => {
+    const state = { held: true, ran: 0, answer: "pending" as unknown };
+    const hold: AuthorityHold = {
+      waitMs: AUTHORITY_HOLD_WAIT_MS,
+      active: () => state.held && authorized,
+      settled: () => new Promise(() => {}),
+    };
+    void ctx
+      .afterHolds(() => {
+        state.ran++;
+        ctx.assertAuthority();
+        return "applied";
+      }, hold)
+      .then(
+        (value) => {
+          state.answer = value;
+        },
+        (error: Error) => {
+          state.answer = /past the wait bound/.test(error.message) ? "refused" : error.message;
+        },
+      );
+    return state;
+  };
+  const start = Date.now();
+  vi.useFakeTimers({ now: start });
+  try {
+    // The hold clears, but the event loop stalls past the bound before the recheck that would see it runs.
+    const late = gated();
+    await turns();
+    late.held = false;
+    setSystemTime(start + AUTHORITY_HOLD_WAIT_MS);
+    vi.advanceTimersByTime(AUTHORITY_RECHECK_MS);
+    await turns();
+    expect([late.answer, late.ran], "AFTER_HOLDS_LATE_RECHECK_REFUSES").toEqual(["refused", 0]);
+    // The hold clears and its recheck runs one interval later, well within the bound: the effect runs once.
+    const begun = Date.now();
+    const inTime = gated();
+    await turns();
+    inTime.held = false;
+    vi.advanceTimersByTime(AUTHORITY_RECHECK_MS);
+    await turns();
+    expect(Date.now(), "AFTER_HOLDS_RECHECK_RAN_BEFORE_THE_BOUND").toBeLessThan(
+      begun + AUTHORITY_HOLD_WAIT_MS,
+    );
+    expect([inTime.answer, inTime.ran], "AFTER_HOLDS_RECHECK_IN_TIME_RUNS").toEqual(["applied", 1]);
+    // Held throughout: still waiting a moment before the bound, refused at it.
+    const from = Date.now();
+    const held = gated();
+    await turns();
+    for (let left = AUTHORITY_HOLD_WAIT_MS - 1; left > 0; left -= AUTHORITY_RECHECK_MS) {
+      vi.advanceTimersByTime(Math.min(left, AUTHORITY_RECHECK_MS));
+      await turns();
+    }
+    expect(
+      [held.answer, held.ran, Date.now() - from],
+      "AFTER_HOLDS_HELD_STILL_WAITING_BEFORE_THE_BOUND",
+    ).toEqual(["pending", 0, AUTHORITY_HOLD_WAIT_MS - 1]);
+    vi.advanceTimersByTime(1);
+    await turns();
+    expect([held.answer, held.ran], "AFTER_HOLDS_HELD_REFUSED_AT_THE_BOUND").toEqual([
+      "refused",
+      0,
+    ]);
+    // Authority lost, found only by a recheck past the bound: the effect's own final check answers it, as revocation
+    // during any wait is answered.
+    const revokedAt = Date.now();
+    const revoked = gated();
+    await turns();
+    authorized = false;
+    setSystemTime(revokedAt + AUTHORITY_HOLD_WAIT_MS);
+    vi.advanceTimersByTime(AUTHORITY_RECHECK_MS);
+    await turns();
+    expect(
+      [revoked.answer, revoked.ran],
+      "AFTER_HOLDS_LATE_REVOCATION_ANSWERED_BY_THE_EFFECT",
+    ).toEqual(["This turn no longer has current principal authority.", 1]);
+  } finally {
+    vi.useRealTimers();
+    setSystemTime();
+    await host.close();
+    db.close();
+  }
+});
+
+// #6110 F2: the wait for earlier journal work shares `afterHolds`' bound, and that bound is a product timing too. Work
+// still pending at the bound, or found finished only by a recheck past it, refuses as a hold that outlasted the bound,
+// and the effect never runs; cancellation and revocation stay with the effect's own final check. Controlled time:
+// `Date.now` and the recheck timer are the test's.
+
+/**
+ * A bridge context whose host has earlier journal work in flight that holds nothing (`isHeld` is false throughout), on
+ * controlled time from `start`. `gated` starts an effect after that work, with the turn's holds (`holds`) or without,
+ * and records what it answered so far: `refused` for the wait's own refusal, or the effect's own final check's message.
+ * `finish` ends that call's journal work.
+ */
+async function journalBound() {
+  const { createBridgeContext } = await import("../src/ws/bridge-capabilities/context.js");
+  const { testAuthorization } = await import("./helpers/principal.js");
+  const db = createUiDb(":memory:");
+  const authority = { authorized: true };
+  let work = Promise.withResolvers<void>();
+  const journal = {
+    isHeld: () => false,
+    idle: () => work.promise,
+  } as unknown as TurnJournal;
+  const host = new WsHost({
+    registry: createStaticBackendRegistry([makeFakeBackend({ id: "pi" })], "pi"),
+    catalog: createSessionCatalog(() => db),
+    journal,
+    isPrincipalAuthorized: () => authority.authorized,
+  });
+  const turn = {
+    principalId: "odysseus",
+    authorization: testAuthorization("odysseus"),
+    sessionId: "ithaca",
+    turnId: "turn-afterholds-journal-bound",
+    draftId: null,
+    providerId: "pi",
+    outputSpeed: "standard" as const,
+    backend: makeFakeBackend({ id: "pi" }),
+    abortController: new AbortController(),
+    timeoutHandle: setTimeout(() => {}, 0),
+    queue: [],
+    pendingCancellationPrincipalIds: [],
+    cancelled: false,
+    lastResult: null,
+    startedAt: Date.now(),
+  };
+  clearTimeout(turn.timeoutHandle);
+  const ctx = createBridgeContext(host, turn, { promptText: "Read", backendId: "pi" });
+  const start = Date.now();
+  vi.useFakeTimers({ now: start });
+  const gated = (holds = true) => {
+    work = Promise.withResolvers<void>();
+    const state = { ran: 0, answer: "pending" as unknown, finish: work.resolve };
+    void ctx
+      .afterHolds(() => {
+        state.ran++;
+        ctx.assertAuthority();
+        return "applied";
+      }, holds)
+      .then(
+        (value) => {
+          state.answer = value;
+        },
+        (error: Error) => {
+          state.answer = /past the wait bound/.test(error.message) ? "refused" : error.message;
+        },
+      );
+    return state;
+  };
+  return {
+    start,
+    authority,
+    turn,
+    gated,
+    close: async () => {
+      vi.useRealTimers();
+      setSystemTime();
+      await host.close();
+      db.close();
+    },
+  };
+}
+/** A fixed number of event-loop turns, which fake timers leave real: the work already woken runs to its next wait. */
+async function loopTurns() {
+  for (let n = 0; n < 10; n++) await new Promise<void>((resolve) => setImmediate(resolve));
+}
+
+for (const holds of [true, false])
+  test(`afterHolds${holds ? "" : " without holds"} refuses an effect whose earlier journal work finishes 1 ms past its bound: the effect never runs (#6110)`, async () => {
+    const { AUTHORITY_HOLD_WAIT_MS, AUTHORITY_RECHECK_MS } =
+      await import("../src/brain/authority-hold.js");
+    const bound = await journalBound();
+    try {
+      const late = bound.gated(holds);
+      await loopTurns();
+      for (let left = AUTHORITY_HOLD_WAIT_MS - 1; left > 0; left -= AUTHORITY_RECHECK_MS) {
+        vi.advanceTimersByTime(Math.min(left, AUTHORITY_RECHECK_MS));
+        await loopTurns();
+      }
+      expect(
+        [late.answer, late.ran, Date.now() - bound.start],
+        `AFTER_HOLDS_JOURNAL_STILL_WAITING_BEFORE_THE_BOUND ${holds}`,
+      ).toEqual(["pending", 0, AUTHORITY_HOLD_WAIT_MS - 1]);
+      vi.advanceTimersByTime(2);
+      late.finish();
+      await loopTurns();
+      expect(
+        [late.answer, late.ran],
+        `AFTER_HOLDS_JOURNAL_IDLE_PAST_THE_BOUND_REFUSES ${holds}`,
+      ).toEqual(["refused", 0]);
+    } finally {
+      await bound.close();
+    }
+  });
+
+test("afterHolds refuses an effect whose earlier journal work finished, but whose recheck ran only once the bound passed (#6110)", async () => {
+  const { AUTHORITY_HOLD_WAIT_MS } = await import("../src/brain/authority-hold.js");
+  const bound = await journalBound();
+  try {
+    // The work finishes, but the event loop stalls past the bound before the recheck that would see it runs.
+    const stalled = bound.gated();
+    await loopTurns();
+    setSystemTime(bound.start + AUTHORITY_HOLD_WAIT_MS);
+    stalled.finish();
+    await loopTurns();
+    expect([stalled.answer, stalled.ran], "AFTER_HOLDS_JOURNAL_LATE_RECHECK_REFUSES").toEqual([
+      "refused",
+      0,
+    ]);
+  } finally {
+    await bound.close();
+  }
+});
+
+test("afterHolds runs an effect whose earlier journal work finished well within its bound, once (#6110)", async () => {
+  const { AUTHORITY_HOLD_WAIT_MS, AUTHORITY_RECHECK_MS } =
+    await import("../src/brain/authority-hold.js");
+  const bound = await journalBound();
+  try {
+    const inTime = bound.gated();
+    await loopTurns();
+    vi.advanceTimersByTime(AUTHORITY_RECHECK_MS);
+    inTime.finish();
+    await loopTurns();
+    expect(Date.now(), "AFTER_HOLDS_JOURNAL_FINISHED_BEFORE_THE_BOUND").toBeLessThan(
+      bound.start + AUTHORITY_HOLD_WAIT_MS,
+    );
+    expect([inTime.answer, inTime.ran], "AFTER_HOLDS_JOURNAL_IN_TIME_RUNS").toEqual(["applied", 1]);
+  } finally {
+    await bound.close();
+  }
+});
+
+for (const stop of ["revoked", "cancelled"] as const)
+  test(`afterHolds leaves a turn ${stop} during its journal wait, found only past the bound, to the effect's own final check (#6110)`, async () => {
+    const { AUTHORITY_HOLD_WAIT_MS, AUTHORITY_RECHECK_MS } =
+      await import("../src/brain/authority-hold.js");
+    const bound = await journalBound();
+    try {
+      const stopped = bound.gated();
+      await loopTurns();
+      if (stop === "revoked") bound.authority.authorized = false;
+      else bound.turn.abortController.abort();
+      setSystemTime(bound.start + AUTHORITY_HOLD_WAIT_MS);
+      vi.advanceTimersByTime(AUTHORITY_RECHECK_MS);
+      await loopTurns();
+      expect(
+        [stopped.answer, stopped.ran],
+        `AFTER_HOLDS_JOURNAL_LATE_${stop.toUpperCase()}_ANSWERED_BY_THE_EFFECT`,
+      ).toEqual(["This turn no longer has current principal authority.", 1]);
+      stopped.finish();
+    } finally {
+      await bound.close();
+    }
+  });

@@ -90,7 +90,8 @@ import {
   type GoogleSetAsideReason,
   type GoogleUndoSettlement,
 } from "./state-writes.js";
-import { withholdConfirmation } from "./write-engine.js";
+import { GOOGLE_UNDO_LOCK_WAIT_MS, withholdConfirmation } from "./write-engine.js";
+import { googleFailureClass, googleRefusalFrom } from "./call-log.js";
 
 /** Why an inverse offers no Undo now. */
 const GOOGLE_UNDO_REASONS = [
@@ -931,7 +932,10 @@ interface GoogleUndoOptions {
   ): Promise<() => void>;
   report(message: string): void;
   now(): number;
-  /** How long an undo waits for the account's lock. Default 30 s. */
+  /**
+   * How long an undo waits for the account's lock. Default {@link GOOGLE_UNDO_LOCK_WAIT_MS}, which a write's waits out
+   * of holds under that lock stay well below (`GOOGLE_HELD_UNDER_LOCK_MS`, `./write-engine.ts`, #6061).
+   */
   lockTimeoutMs?: number;
 }
 
@@ -940,6 +944,10 @@ export function createGoogleUndo(options: GoogleUndoOptions) {
   const controllers = new Set<AbortController>();
   const retries = new Set<ReturnType<typeof setTimeout>>();
   let closed = false;
+  /**
+   * A line names a failure by its class only (`googleFailureClass`, #6073), never its text, which can carry an id or
+   * an address; the route then writes its one fixed line for the undo's refusal.
+   */
   const report = (message: string) => {
     try {
       options.report(message);
@@ -966,7 +974,7 @@ export function createGoogleUndo(options: GoogleUndoOptions) {
         );
         return;
       }
-      report(`${label} failed: ${String(cause)}`);
+      report(`${label} failed: ${googleFailureClass(cause)}`);
       if (closed) return;
       const timer = setTimeout(() => {
         retries.delete(timer);
@@ -1037,13 +1045,21 @@ export function createGoogleUndo(options: GoogleUndoOptions) {
       return answered.length ? { reads: answered } : {};
     };
     // Each refusal is its own copy: the shared constants above never reach a caller that could change them.
+    /**
+     * The undo's refusal: `error`, made from `from` (#6112), the failure it answers for, so the route's line names what
+     * the HTTP answer of the undo's own request showed (`googleRefusalFrom`, `./call-log.ts`).
+     */
     const refuse = (
       error: GoogleError,
       extra: Pick<Extract<GoogleUndoResult, { ok: false }>, "partial" | "mayHaveChanged"> = {},
+      from: GoogleError = error,
     ): GoogleUndoResult => ({
       ok: false,
       inverseId,
-      error: { ...(signal?.aborted && !dispatching ? UNDO_DISCONNECTED : error) },
+      error:
+        signal?.aborted && !dispatching
+          ? { ...UNDO_DISCONNECTED }
+          : googleRefusalFrom({ ...error }, from),
       ...extra,
       ...answeredReads(),
     });
@@ -1078,7 +1094,7 @@ export function createGoogleUndo(options: GoogleUndoOptions) {
     try {
       claimed = await state.claimInverseUndo(sessionId, inverseId, callId);
     } catch (cause) {
-      report(`Google undo claim failed: ${String(cause)}`);
+      report(`Google undo claim failed: ${googleFailureClass(cause)}`);
       return refuse(STATE_UNAVAILABLE);
     }
     if (!claimed) {
@@ -1212,7 +1228,7 @@ export function createGoogleUndo(options: GoogleUndoOptions) {
       try {
         release = await options.accountLock(identity.value, {
           signal: controller.signal,
-          timeoutMs: options.lockTimeoutMs ?? 30_000,
+          timeoutMs: options.lockTimeoutMs ?? GOOGLE_UNDO_LOCK_WAIT_MS,
         });
       } catch {
         await free();
@@ -1283,7 +1299,7 @@ export function createGoogleUndo(options: GoogleUndoOptions) {
             lockedDraft,
           );
         } catch (cause) {
-          report(`Google undo draft reservation failed: ${String(cause)}`);
+          report(`Google undo draft reservation failed: ${googleFailureClass(cause)}`);
           await free();
           return refuse(STATE_UNAVAILABLE);
         }
@@ -1296,7 +1312,7 @@ export function createGoogleUndo(options: GoogleUndoOptions) {
       try {
         await state.markUndoDispatching(sessionId, inverseId, callId);
       } catch (cause) {
-        report(`Google undo dispatch marking failed: ${String(cause)}`);
+        report(`Google undo dispatch marking failed: ${googleFailureClass(cause)}`);
         await free();
         return refuse(STATE_UNAVAILABLE);
       }
@@ -1341,7 +1357,7 @@ export function createGoogleUndo(options: GoogleUndoOptions) {
       }
       if (!outcome.ok && outcome.state === "unknown") {
         await unknownAfter(outcome.restored, outcome.unchanged, outcome.unknown);
-        return refuse(UNDO_UNKNOWN, { mayHaveChanged: mayHaveChanged() });
+        return refuse(UNDO_UNKNOWN, { mayHaveChanged: mayHaveChanged() }, outcome.error);
       }
       const partial = !outcome.ok;
       try {
@@ -1354,7 +1370,7 @@ export function createGoogleUndo(options: GoogleUndoOptions) {
         });
       } catch (cause) {
         // Gmail confirmed it; only its record failed. It is kept unknown, never executable, never done.
-        report(`Google undo not recorded: ${String(cause)}`);
+        report(`Google undo not recorded: ${googleFailureClass(cause)}`);
         await unknownAfter(outcome.restored, outcome.ok ? [] : outcome.unchanged, []);
         return refuse(UNDO_UNRECORDED);
       }
@@ -1370,7 +1386,7 @@ export function createGoogleUndo(options: GoogleUndoOptions) {
         ...answeredReads(),
       };
     } catch (cause) {
-      report(`Google undo failed: ${String(cause)}`);
+      report(`Google undo failed: ${googleFailureClass(cause)}`);
       if (dispatching) {
         await unknownAfter([], [], []);
         return refuse(UNDO_UNKNOWN, { mayHaveChanged: mayHaveChanged() });

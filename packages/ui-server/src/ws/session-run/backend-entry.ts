@@ -838,6 +838,9 @@ export function turnRequest(run: TurnRun, prompt: string, bridge: BackendBridge)
   return {
     applicationAuthority: "server",
     startupTiming: run.lifecycle?.startupTiming,
+    ...(run.workerHostQualification
+      ? { workerHostQualification: run.workerHostQualification }
+      : {}),
     ...(host.journal && governedHold
       ? {
           persistClaudeMemory: (change, save) =>

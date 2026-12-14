@@ -35,7 +35,11 @@ import {
   workerPrivateHomeRefusal,
   type WorkerStartupView,
 } from "@schlessera/brain-host-runtime/internal";
-import { requireWorkerHostRecorded } from "../agent/worker-host.js";
+import type { WorkerHostQualificationHandoff } from "@schlessera/brain-host-runtime/internal";
+import {
+  requireWorkerHostRecorded,
+  requireWorkerHostRecordedForTurn,
+} from "../agent/worker-host.js";
 import type { InboxOperation } from "@schlessera/brain-ui-sdk/protocol";
 import {
   boundaryPlanner,
@@ -200,11 +204,28 @@ export async function runAutonomousTurn(
       "Autonomous turns under a provider folder rule need the host's private index masks; none are configured.",
     );
   // The restricted envelope must be establishable, not only the ordinary worker (#676).
+  let workerHostQualification: WorkerHostQualificationHandoff | undefined;
   try {
-    await requireWorkerHostRecorded(deps.brainPath ?? process.cwd(), "restricted", deps.runtime, {
+    const state = {
       dbPath: deps.db.filename,
       identitySentinelDirectory: deps.identitySentinelDirectory,
-    });
+    };
+    if (deps.backend.id === "claude") {
+      const qualified = await requireWorkerHostRecordedForTurn(
+        deps.brainPath ?? process.cwd(),
+        "restricted",
+        deps.runtime,
+        { turnId: input.turnId, signal: input.signal, state },
+      );
+      workerHostQualification = qualified.handoff;
+    } else {
+      await requireWorkerHostRecorded(
+        deps.brainPath ?? process.cwd(),
+        "restricted",
+        deps.runtime,
+        state,
+      );
+    }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     deps.emit?.({
@@ -218,28 +239,39 @@ export async function runAutonomousTurn(
     });
     throw error;
   }
-  // The bounded host probe may outlast a principal or an external revocation.
-  if (!usable())
-    throw new BackendRequestError("Autonomous principal is missing, expired or revoked.");
-  let lifetime: ReturnType<typeof acquireInboxRunLifetime>;
   try {
-    lifetime = acquireInboxRunLifetime(deps.db, input.turnId);
-  } catch (error) {
-    throw new BackendRequestError(
-      error instanceof Error ? error.message : "Autonomous attempt ownership failed.",
-    );
-  }
-  try {
+    // The bounded host probe may outlast a principal or an external revocation.
+    if (!usable())
+      throw new BackendRequestError("Autonomous principal is missing, expired or revoked.");
+    let lifetime: ReturnType<typeof acquireInboxRunLifetime>;
     try {
-      acquireInboxBudgetRun(deps.db, input.turnId, principalId);
+      lifetime = acquireInboxRunLifetime(deps.db, input.turnId);
     } catch (error) {
       throw new BackendRequestError(
-        error instanceof Error ? error.message : "Autonomous budget admission failed.",
+        error instanceof Error ? error.message : "Autonomous attempt ownership failed.",
       );
     }
-    return await executeAutonomousTurn(deps, input, usable, lifetime, policy);
+    try {
+      try {
+        acquireInboxBudgetRun(deps.db, input.turnId, principalId);
+      } catch (error) {
+        throw new BackendRequestError(
+          error instanceof Error ? error.message : "Autonomous budget admission failed.",
+        );
+      }
+      return await executeAutonomousTurn(
+        deps,
+        input,
+        usable,
+        lifetime,
+        policy,
+        workerHostQualification,
+      );
+    } finally {
+      lifetime.close();
+    }
   } finally {
-    lifetime.close();
+    workerHostQualification?.invalidate();
   }
 }
 
@@ -249,6 +281,7 @@ async function executeAutonomousTurn(
   usable: () => boolean,
   lifetime: ReturnType<typeof acquireInboxRunLifetime>,
   policy: TurnGovernancePolicy,
+  workerHostQualification?: WorkerHostQualificationHandoff,
 ): Promise<AutonomousTurnResult> {
   const principalId = input.principalId;
   const brainPath = deps.brainPath ?? process.cwd();
@@ -293,7 +326,12 @@ async function executeAutonomousTurn(
     },
   );
   const controller = new AbortController();
-  const abort = (): void => controller.abort();
+  const invalidateQualification = (): void => workerHostQualification?.invalidate();
+  const abort = (): void => {
+    invalidateQualification();
+    controller.abort();
+  };
+  controller.signal.addEventListener("abort", invalidateQualification, { once: true });
   if (input.signal.aborted) abort();
   else input.signal.addEventListener("abort", abort, { once: true });
   let closed = false;
@@ -759,6 +797,8 @@ async function executeAutonomousTurn(
       profileId: input.profileId,
       signal: controller.signal,
       bridge,
+      turnId: input.turnId,
+      ...(workerHostQualification ? { workerHostQualification } : {}),
       autonomous: modeFor(context.systemPromptAppend),
       enforceAllowedTools: true,
       noGrantSurface: true,
@@ -804,7 +844,9 @@ async function executeAutonomousTurn(
   } finally {
     closed = true;
     clearInterval(principalCheck);
+    controller.signal.removeEventListener("abort", invalidateQualification);
     input.signal.removeEventListener("abort", abort);
+    workerHostQualification?.invalidate();
     try {
       await intake.close();
       // Flushed after the backend returns, before the terminal record. A failed

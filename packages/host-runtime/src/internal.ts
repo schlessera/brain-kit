@@ -63,8 +63,24 @@ export type {
   LaunchedWorker,
   WorkerLaunch,
   WorkerHostProbe,
+  WorkerHostProbeOptions,
   WorkerStateHandle,
 } from "./server/worker-launcher.js";
+export {
+  WORKER_HOST_QUALIFICATION_TTL_MS,
+  qualifyWorkerHostForTurnAsync,
+  consumeWorkerHostQualification,
+  invalidateWorkerHostQualification,
+  recordWorkerHostLaunchProbeFailure,
+  invalidateWorkerHostOnLaunchFailure,
+} from "./server/worker-host-handoff.js";
+export type {
+  WorkerHostQualificationIssueOptions,
+  WorkerHostTurnQualificationResult,
+  WorkerHostQualificationConsumeExpectation,
+  WorkerHostLaunchFailureOptions,
+} from "./server/worker-host-handoff.js";
+export type { WorkerHostQualificationHandoff } from "@schlessera/brain-ui-sdk/internal";
 export {
   claudeMaskFilename,
   claudeReportedMaskPath,

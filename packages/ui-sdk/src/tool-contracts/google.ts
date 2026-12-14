@@ -559,8 +559,14 @@ const asks = "The host's policy decides each call and may ask the owner first.";
 /** A write may meet a busy brain (#6027): that refusal alone may be retried, once. */
 const writeRefusals =
   "On an unavailable or policy_denied error, tell the user and stop; only brain_busy may be called again, once.";
-/** The modify and trash limit, counted in messages, before the agent meets its refusal (#6029). */
-const perCall = `At most ${GMAIL_LIMITS.idsPerCall} messages per call; a thread counts as all its messages (message_count in search results).`;
+/** Only modify and trash meet `items_per_call`, which asks for a split, not a stop (#6085). */
+const idsWriteRefusals =
+  "On an unavailable or policy_denied error, tell the user and stop, except items_per_call: split the call; only brain_busy may be called again, once.";
+/**
+ * The modify and trash limit, counted in messages, before the agent meets its
+ * refusal (#6029), and the way through for a thread over it by itself (#6085).
+ */
+const perCall = `At most ${GMAIL_LIMITS.idsPerCall} messages per call; a thread counts as all its messages (message_count in search results). A longer thread: its message ids from a read, only those the change applies to.`;
 
 export const GMAIL_SEARCH_CONTRACT = defineToolContract({
   name: GMAIL_TOOL_NAMES.search,
@@ -581,14 +587,14 @@ export const GMAIL_READ_CONTRACT = defineToolContract({
 export const GMAIL_MODIFY_CONTRACT = defineToolContract({
   name: GMAIL_TOOL_NAMES.modify,
   input: GMAIL_MODIFY_INPUT,
-  description: `Archive or unarchive, mark read or unread, star or unstar, or label Gmail messages or threads, by id. ${perCall} ${asks} ${writeRefusals}`,
+  description: `Archive or unarchive, mark read or unread, star or unstar, or label Gmail messages or threads, by id. ${perCall} ${asks} ${idsWriteRefusals}`,
   brief: (name) => `- Archive, mark, star or label Gmail messages with \`${name}\`.`,
 });
 
 export const GMAIL_TRASH_CONTRACT = defineToolContract({
   name: GMAIL_TOOL_NAMES.trash,
   input: GMAIL_TRASH_INPUT,
-  description: `Move Gmail messages or threads to the trash, by id. ${perCall} The owner approves each call. ${writeRefusals}`,
+  description: `Move Gmail messages or threads to the trash, by id. ${perCall} The owner approves each call. ${idsWriteRefusals}`,
   brief: (name) =>
     `- Move Gmail messages to the trash with \`${name}\`; the owner approves each call.`,
 });
@@ -1154,11 +1160,12 @@ export const GOOGLE_NOTE_READ_ONLY_COMMANDS = Object.freeze([
 /**
  * The note rule's reach over the shell (#6028, ruling O1), in a shell refusal and in the brief (#6034).
  * It names no file outside the brain: a native write lands outside only in a directory the host names
- * as shared with the worker, and a launched worker's host names none (review F2).
+ * as shared with the worker, and a launched worker's host names none (review F2). A `tail` that
+ * follows its file never ends, so the rule checks it (#6055); the clause says so (#6077).
  */
 export const GOOGLE_NOTE_SHELL_GUIDANCE =
   "A shell command that may write into the brain cannot carry a Gmail id or mail text; " +
-  `a read-only command can (only ${GOOGLE_NOTE_READ_ONLY_COMMANDS.slice(0, -1).join(", ")} or ${GOOGLE_NOTE_READ_ONLY_COMMANDS.at(-1)}, without redirection, variables or substitution).`;
+  `a read-only command can (only ${GOOGLE_NOTE_READ_ONLY_COMMANDS.slice(0, -1).join(", ")} or ${GOOGLE_NOTE_READ_ONLY_COMMANDS.at(-1)}, without redirection, variables or substitution, and tail without -f, -F or --follow).`;
 
 /**
  * Bounds of the note card's own fields. The preview holds up to 32,768

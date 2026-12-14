@@ -13,7 +13,7 @@
  *
  * Keyless and offline.
  */
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -369,6 +369,63 @@ test("undo of an archive restores INBOX on exactly the changed messages, once, a
       GOVERNANCE_EVENT_SCHEMAS.google_call.payload.safeParse(audit).success,
       "UNDO_AUDIT_SCHEMA",
     ).toBe(true);
+});
+
+// #6061 item 6: the owner's Undo waits for the write engine's account lock (`accountLock`) at most 30 seconds
+// (`GOOGLE_UNDO_LOCK_WAIT_MS`). A lock that comes free once that wait is due, its timer not yet run (as a stalled event
+// loop leaves it), is never granted to it: the undo answers account_busy, sends nothing and stays offered.
+test("an owner's undo whose wait for the account's lock is due when the lock comes free refuses account_busy, sends nothing and stays offered (#6061)", async () => {
+  const f = fixture();
+  const id = await archive(f, [HALL]);
+  const entered = Promise.withResolvers<void>(),
+    gate = Promise.withResolvers<void>();
+  const respond = f.mailbox.respond;
+  f.mailbox.respond = (name, args) => {
+    const step = respond(name, args);
+    if (name !== "get_message" || args.messageId !== SWINE) return step;
+    entered.resolve();
+    return { ...step, wait: gate.promise };
+  };
+  // Another write on the account holds the account's lock while its pre-read waits for Google.
+  const other = f.call({
+    tool: "brain_google_gmail_modify",
+    input: { message_ids: [SWINE], remove_label_ids: ["INBOX"] },
+  });
+  await entered.promise;
+  const resolving = Promise.withResolvers<void>();
+  f.resolve(async () => {
+    resolving.resolve();
+    return { ok: true, value: ACCOUNT };
+  });
+  const before = f.writes().length;
+  const undo = f.run(id);
+  // The undo reads its account, then waits for the lock.
+  await resolving.promise;
+  for (let turn = 0; turn < 10; turn++) await new Promise<void>((done) => setImmediate(done));
+  setSystemTime(Date.now() + 30_000);
+  let answer: Awaited<typeof undo>;
+  try {
+    gate.resolve();
+    answer = await undo;
+  } finally {
+    setSystemTime();
+  }
+  expect(answer, "UNDO_OVERDUE_LOCK_WAIT_ACCOUNT_BUSY").toMatchObject({
+    ok: false,
+    error: { code: "unavailable", reason: "account_busy" },
+  });
+  expect(await other, "UNDO_OVERDUE_LOCK_WAIT_OTHER_WRITE_GOES").toMatchObject({ ok: true });
+  expect(
+    f
+      .writes()
+      .slice(before)
+      .map((request) => request.params.arguments?.messageId),
+    "UNDO_OVERDUE_LOCK_WAIT_SENDS_NOTHING",
+  ).toEqual([SWINE]);
+  expect(
+    f.list().inverses.find((item) => item.inverseId === id)?.undo,
+    "UNDO_OVERDUE_LOCK_WAIT_STILL_OFFERED",
+  ).toEqual({ available: true, reason: null });
 });
 
 test("undo of a label change adds back what it removed and removes what it added", async () => {
@@ -2309,7 +2366,7 @@ test("an undo whose settlement fails on its own record logs it once and is not r
     "UNDO_RECORD_FAILURE_LOGGED_ONCE",
   ).toEqual([
     "Google undo unknown marking failed: its record is unreadable, so it is not retried; host start sets it aside.",
-    "Google undo unknown marking failed: Error: database is locked",
+    "Google undo unknown marking failed: Error",
   ]);
   // Host start sets the unreadable one aside as an undo that may have run, its record as stored.
   const before = storedRows(f.db);
@@ -2663,11 +2720,7 @@ test("an undo settlement that keeps failing for another reason is retried on a b
         f.reports.filter((line) => line.startsWith("Google undo unknown marking failed")),
       ],
       "UNDO_RETRY_LANDS_AFTER_CAP",
-    ).toEqual([
-      true,
-      true,
-      Array(6).fill("Google undo unknown marking failed: Error: database is locked"),
-    ]);
+    ).toEqual([true, true, Array(6).fill("Google undo unknown marking failed: Error")]);
   } finally {
     clock.restore();
   }

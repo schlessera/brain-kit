@@ -24,7 +24,6 @@ import {
   type GmailDraftProvenance,
   type GmailWriteHooks,
   type GoogleMcpClient,
-  type McpWriteHooks,
 } from "@schlessera/brain-common/internal/google-mcp";
 import { storedRecord, type GoogleLedger } from "@schlessera/brain-common/internal/google-ledger";
 import {
@@ -38,6 +37,7 @@ import {
   GOOGLE_APPROVAL_CARD_BYTES,
   GOOGLE_MAIL_APPROVAL_SCHEMA,
 } from "@schlessera/brain-ui-sdk/tool-contracts";
+import { googleRefusalFrom } from "./call-log.js";
 import {
   SEND_MAY_HAVE_GONE,
   type GoogleWriteFactories,
@@ -73,19 +73,16 @@ const replay = (state: "pending" | "sent"): GoogleError =>
           "Exactly this input may already have been sent. Check Gmail's Sent folder, or edit the draft to send new input. This input will not be sent again.",
       };
 
-type EngineHooks = NonNullable<Parameters<PreparedGoogleWrite["execute"]>[1]>;
-/** The engine's wait for a hold met at a request's last check (`held`, #6043), by the client hooks made for its call. */
-const holdWaits = new WeakMap<McpWriteHooks, EngineHooks["held"]>();
-
 /**
  * The engine's hooks as the client's, declining what the engine does not admit when it gives none. A hold met at a
- * request's last check is the engine's to wait out (#6043): the account's client (`waiting`) asks it through these hooks.
+ * request's last check is the engine's to wait out (#6043): the account's client (`waiting`) asks it through `held`,
+ * as the client itself does for a hold met at Google's confirmation answer (#6074).
  */
 function clientHooks(
   finalAdmission: () => GoogleError | null,
   hooks: Parameters<PreparedGoogleWrite["execute"]>[1],
 ): GmailWriteHooks {
-  const made: GmailWriteHooks = {
+  return {
     admit: finalAdmission,
     check: () => (hooks ? hooks.check() : NOT_ADMITTED),
     // Without the engine there is no inverse to record a change in, so a modify stops before its next call.
@@ -97,22 +94,21 @@ function clientHooks(
     answer: () => (hooks ? hooks.answer() : GMAIL_CONFIRMATION_NOT_SHOWN),
     unanswered: (request) => hooks?.unanswered(request),
     unsent: (failure) => hooks?.unsent(failure),
+    ...(hooks ? { held: (failure: GoogleError) => hooks.held(failure) } : {}),
   };
-  if (hooks) holdWaits.set(made, hooks.held);
-  return made;
 }
 
 /**
  * The account's client as a write's preparation holds it (#6043). A write request its last synchronous check
  * (`admit`) refused, with nothing sent, asks the engine's hooks it was made with (`clientHooks`) whether a transient
- * hold refused it: the engine waits that out under the account lock and the call's one bound, and the request is then
- * made again, checked again before it leaves, so nothing is sent while held. Each per-message call of a modify or trash
- * waits so, and a single-call write's one request. Any other answer, a confirmation's included, and every read are the
- * client's own.
+ * hold refused it (`held`): the engine waits that out under the account lock and the call's one bound, and the request
+ * is then made again, checked again before it leaves, so nothing is sent while held. Each per-message call of a modify
+ * or trash waits so, and a single-call write's one request. A hold met at Google's confirmation answer is the client's
+ * to wait out, through the same `held` (#6074); any other answer, and every read, are the client's own.
  */
 function waiting(client: GoogleMcpClient): GoogleMcpClient {
   const write: GoogleMcpClient["write"] = async (tool, input, signal, hooks) => {
-    const held = holdWaits.get(hooks);
+    const held = hooks.held;
     if (!held) return client.write(tool, input, signal, hooks);
     for (;;) {
       const last: { refusal: GoogleError | null } = { refusal: null };
@@ -435,9 +431,13 @@ export function createGmailWriteFactories(options: {
               /* Without its cause the reservation stays pending, which never releases it either. */
             }
           }
+          // Made from the request's own refusal (#6112): the call's log line names what Google's answer to it showed.
           return {
             ok: false,
-            error: { code: "outcome_unknown", reason, message: SEND_MAY_HAVE_GONE },
+            error: googleRefusalFrom(
+              { code: "outcome_unknown", reason, message: SEND_MAY_HAVE_GONE },
+              answer.error,
+            ),
           };
         }
         // Pending already refuses a resend, including a crash here.

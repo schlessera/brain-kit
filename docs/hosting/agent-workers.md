@@ -22,8 +22,33 @@ The probe uses the real launcher, a disposable nonempty sentinel on the
 configured brain filesystem and a nonempty scratch write/read control. It
 observes the sentinel from the host, bounds launch execution to five seconds,
 and removes its sentinel directory on either outcome. The host must be able to
-create and remove that owned fixture. Checks are repeated, not cached from a
-version string or an earlier turn.
+create and remove that owned fixture. Checks are repeated on every turn, never
+cached from a version string or an earlier turn.
+
+For a hosted Claude turn, server admission (`requireWorkerHostRecordedForTurn`,
+`packages/ui-server/src/agent/worker-host.ts`) and Claude's default turn-runner
+check (`createClaudeTurnRunner`, `packages/ui-backend-claude/src/turn-runner.ts`)
+may share that turn's single fresh probe through an unforgeable, single-use,
+turn-bound private handoff (`qualifyWorkerHostForTurnAsync` and
+`consumeWorkerHostQualification`,
+`packages/host-runtime/src/server/worker-host-handoff.ts`), reducing matching
+hosted Claude turns from three probes to two (never one). The handoff applies
+only when canonical brain identity, turn identity, mode, identity
+helper/configuration, worker limits configuration and every applicable probe
+option provably match; standalone, mismatched, absent, expired, aborted or
+changed-config contexts and every later turn qualify afresh, and no unscoped
+success flag is accepted. Claude's launch probe (`createWorkerSpawn`,
+`packages/ui-backend-claude/src/worker-spawn.ts`) keeps running unchanged with
+the worker's own `restricted`, runtime-state, turn-temp and `profile`
+allowances. Refused probes, revocation or cancellation, and pre-payload launch
+failures never start the payload or leave a qualification or resource owner
+behind; a launch failure invalidates the handoff and records an immediate real
+re-probe without retrying the payload (`invalidateWorkerHostOnLaunchFailure`,
+`packages/host-runtime/src/server/worker-host-handoff.ts`). Qualification
+failures keep their original status and cause, recover automatically on the
+next real probe, and never latch unrelated sessions. Pi (`admitPiWorker`,
+`packages/ui-backend-pi/src/worker-launch.ts`) keeps its existing server
+admission probe and backend launch probe unchanged.
 
 The server also runs the probe at boot (#1632): the ordinary mode always, and
 the restricted mode while autonomous work is enabled. While the Claude backend

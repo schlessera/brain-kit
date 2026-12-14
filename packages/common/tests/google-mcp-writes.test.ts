@@ -1197,10 +1197,11 @@ test("a modify whose threads pass 25 messages names the messages it counted and 
     const id = `19a0c3d2e4f5${(0x1000 + i).toString(16)}`;
     s.mailbox.messages.set(id, { id, threadId: HALL, labelIds: ["INBOX"] });
   }
+  // The hall's thread is over the limit by itself, so the refusal names its message ids, not a split (#6085).
   const over = (covers: string, count: number) => ({
     code: "policy_denied",
     reason: "items_per_call",
-    message: `This modify covers ${covers} messages in its threads; at most 25 per call. Split it. Nothing was changed.`,
+    message: `This modify covers ${covers} messages in its threads; at most 25 per call. One thread holds 26 messages; act on its messages by id from a read, only those the change applies to. Nothing was changed.`,
     count,
     limit: 25,
   });
@@ -1231,10 +1232,11 @@ test("a modify under a policy limit below 25 stops reading threads at it and nam
   };
   grow(HALL, 0x1000, 11);
   grow(LOOM, 0x2000, 17);
-  const over = (covers: string, count: number, limit: number) => ({
+  // A thread over the limit by itself is named with its message ids; several together split (#6085).
+  const over = (covers: string, count: number, limit: number, thread?: number) => ({
     code: "policy_denied",
     reason: "items_per_call",
-    message: `This modify covers ${covers} messages in its threads; the policy's google.limits.items_per_call allows at most ${limit} per call. Split it. Nothing was changed.`,
+    message: `This modify covers ${covers} messages in its threads; the policy's google.limits.items_per_call allows at most ${limit} per call. ${thread === undefined ? "Split it." : `One thread holds ${thread} messages; act on its messages by id from a read, only those the change applies to.`} Nothing was changed.`,
     count,
     limit,
   });
@@ -1250,13 +1252,17 @@ test("a modify under a policy limit below 25 stops reading threads at it and nam
     s.fake.requests.filter((request) => request.params.name === name).length;
   // The first thread passes the policy's 10: refused there, naming 10, with the loom's thread and every message unread.
   expect(await archive(10, [HALL, LOOM]), "MODIFY_POLICY_LIMIT_FIRST").toEqual(
-    over("at least 12", 12, 10),
+    over("at least 12", 12, 10, 12),
   );
   expect([reads("get_thread"), reads("get_message")], "MODIFY_POLICY_LIMIT_STOPS_READS").toEqual([
     1, 0,
   ]);
   // One thread, every message counted: an exact count, under 25 yet over the policy's limit.
-  expect(await archive(10, [LOOM]), "MODIFY_POLICY_LIMIT_EXACT").toEqual(over("18", 18, 10));
+  expect(await archive(10, [LOOM]), "MODIFY_POLICY_LIMIT_EXACT").toEqual(over("18", 18, 10, 18));
+  // Neither thread is over 18 by itself, the loom's exactly at it: only together are they over, so the call splits.
+  expect(await archive(18, [HALL, LOOM]), "MODIFY_SEVERAL_THREADS_SPLIT").toEqual(
+    over("30", 30, 18),
+  );
   // At the policy's limit the thread still resolves.
   expect(await archive(12, [HALL]), "MODIFY_POLICY_LIMIT_AT_LIMIT").toBe(12);
   expect(s.writes()).toHaveLength(0);
@@ -1889,4 +1895,107 @@ test("an update whose undo would send back text update_draft refuses cannot be u
   ).toBe(
     "I am coming home.\n\nOn 2026-07-12, penelope@example.com wrote:\n| The suitors are still at the hall.",
   );
+});
+
+// ------------------------------------------------------------------ #6074: a hold met at Google's confirmation answer
+
+/** The caller's refusal of an allowed answer for a transient hold on its turn, as the host's write engine answers it. */
+const BRAIN_BUSY: GoogleError = {
+  code: "unavailable",
+  reason: "brain_busy",
+  message: "The brain was busy recording changes, so this change did not run.",
+};
+
+test("an allowed answer its last check refused is handed to held, and made again with the same request state once that answers null: Google receives one answer (#6074)", async () => {
+  const s = setup({ steps: { update_message_labels: [{ result: prompt() }] } });
+  let checks = 0;
+  const waited: [GoogleError, number][] = [];
+  const h = hooks({ confirm: () => null, answer: () => (++checks === 1 ? BRAIN_BUSY : null) });
+  const answer = await s.client.write(
+    "update_message_labels",
+    { messageId: HALL, removeLabelIds: ["INBOX"] },
+    new AbortController().signal,
+    {
+      ...h.value,
+      // The refusal it waits for, and the write requests Google had received by then.
+      held: async (failure) => {
+        waited.push([failure, s.writes().length]);
+        return null;
+      },
+    },
+  );
+  expect(answer, "CONFIRMATION_HELD_ANSWER_GOES_ONCE_CLEARED").toMatchObject({
+    ok: true,
+    value: { messageId: HALL },
+  });
+  expect(waited, "CONFIRMATION_HELD_WAITS_FOR_ITS_OWN_REFUSAL_NOTHING_SENT").toEqual([
+    [BRAIN_BUSY, 1],
+  ]);
+  expect(
+    s
+      .writes()
+      .map((request) => [
+        request.params.requestState ?? null,
+        request.params.inputResponses ?? null,
+      ]),
+    "CONFIRMATION_HELD_SAME_STATE_ONE_ANSWER",
+  ).toEqual([
+    [null, null],
+    [
+      " loom / 12 ",
+      { approval_choice: { action: "accept", content: { approval_choice: "ALLOW_ONCE" } } },
+    ],
+  ]);
+  // One final admission for the write, the answer checked again before it went, nothing withheld.
+  expect(
+    [h.seen.admits, h.seen.confirms.length, h.seen.answers, h.seen.unsent],
+    "CONFIRMATION_HELD_ONE_ADMISSION_ONE_CONFIRMATION",
+  ).toEqual([1, 1, 2, []]);
+  expect(s.mailbox.messages.get(HALL)!.labelIds).not.toContain("INBOX");
+});
+
+test("an allowed answer held refuses is never made again: it is reported unsent with held's refusal, and the write did not run (#6074)", async () => {
+  const s = setup({ steps: { update_message_labels: [{ result: prompt() }] } });
+  const h = hooks({ confirm: () => null, answer: () => BRAIN_BUSY });
+  const waited: GoogleError[] = [];
+  const answer = await s.client.write(
+    "update_message_labels",
+    { messageId: HALL, removeLabelIds: ["INBOX"] },
+    new AbortController().signal,
+    {
+      ...h.value,
+      held: async (failure) => {
+        waited.push(failure);
+        return failure;
+      },
+    },
+  );
+  expect(answer, "CONFIRMATION_HELD_PAST_ITS_WAIT_NOT_DISPATCHED").toEqual({
+    ok: false,
+    error: BRAIN_BUSY,
+    dispatched: false,
+  });
+  expect(
+    [waited, s.writes().length, h.seen.answers, h.seen.unsent],
+    "CONFIRMATION_HELD_PAST_ITS_WAIT_NOTHING_SENT_UNSENT",
+  ).toEqual([[BRAIN_BUSY], 1, 1, [BRAIN_BUSY]]);
+  expect(s.mailbox.messages.get(HALL)!.labelIds).toContain("INBOX");
+  // A held that throws leaves the refusal standing, reported unsent the same way.
+  const thrown = setup({ steps: { update_message_labels: [{ result: prompt() }] } });
+  const t = hooks({ confirm: () => null, answer: () => BRAIN_BUSY });
+  expect(
+    await thrown.client.write(
+      "update_message_labels",
+      { messageId: HALL, removeLabelIds: ["INBOX"] },
+      new AbortController().signal,
+      {
+        ...t.value,
+        held: async () => {
+          throw new Error("The loom snapped");
+        },
+      },
+    ),
+    "CONFIRMATION_HELD_THROWS_REFUSAL_STANDS",
+  ).toEqual({ ok: false, error: BRAIN_BUSY, dispatched: false });
+  expect([thrown.writes().length, t.seen.unsent]).toEqual([1, [BRAIN_BUSY]]);
 });

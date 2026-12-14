@@ -81,6 +81,12 @@ afterEach(() => {
  * names no file outside the brain. Everything else stays byte-identical.
  * #6064 adds `MultiEdit` to the native file observation's PostToolUse and
  * PostToolUseFailure matcher in the four interactive modes; nothing the provider is sent changes.
+ * #6085 re-records only the schema digest and the Gmail bullet's refusal line in the same
+ * four modes: the modify and trash descriptions route a longer thread through its message
+ * ids, and both they and the bullet split an items_per_call refusal. Everything else stays
+ * byte-identical.
+ * #6077 re-records only the Gmail bullet's shell reach in the same four modes: a tail that
+ * follows its file is not read-only. Everything else stays byte-identical.
  * Regenerate it only for a reviewed, intended change to
  * the roster, allowlist or system prompt, and say so in the PR.
  */

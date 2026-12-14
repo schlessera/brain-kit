@@ -98,6 +98,7 @@ export "./internal" (./src/internal.ts)
   WORKER_EGRESS_DIR
   WORKER_EGRESS_TRANSPORT_ENV
   WORKER_EMPTY_HOME
+  WORKER_HOST_QUALIFICATION_TTL_MS
   WORKER_INFERENCE_SOCKET
   WORKER_REFERENCE_ROOT
   WORKER_SCRATCH
@@ -110,7 +111,13 @@ export "./internal" (./src/internal.ts)
   type WorkerFilesystemReads
   type WorkerHomeSetting
   WorkerHostError
+  type WorkerHostLaunchFailureOptions
   type WorkerHostProbe
+  type WorkerHostProbeOptions
+  type WorkerHostQualificationConsumeExpectation
+  type WorkerHostQualificationHandoff
+  type WorkerHostQualificationIssueOptions
+  type WorkerHostTurnQualificationResult
   type WorkerLaunch
   type WorkerLimitReport
   type WorkerLimitsPlan
@@ -138,6 +145,7 @@ export "./internal" (./src/internal.ts)
   claudeReportedMaskPath
   combineRemovalOutcomes
   commitOutwardPlan
+  consumeWorkerHostQualification
   createCleanupReconciler
   createLimitTracker
   createNativeBrainManagerClient
@@ -159,6 +167,8 @@ export "./internal" (./src/internal.ts)
   hostMaintenanceTempLimits
   hostOutputStagingLimits
   inferenceRefusalText
+  invalidateWorkerHostOnLaunchFailure
+  invalidateWorkerHostQualification
   isManagedWorkerStartupView
   kernelEnforcesPermissions
   kernelRealpath
@@ -201,6 +211,8 @@ export "./internal" (./src/internal.ts)
   probeWorkerHost
   processCleanupReconciler
   processStateLedger
+  qualifyWorkerHostForTurnAsync
+  recordWorkerHostLaunchProbeFailure
   recoveredWorkerFile
   recoveredWorkerFiles
   registerWorkerPrivateHomes

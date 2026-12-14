@@ -483,23 +483,33 @@ const NO_RECIPIENT_ALLOWED =
  * counting every message in its threads, and the limit, in its message and as
  * `count` and `limit`, so the model can split the call without guessing. A
  * count taken before every thread was read (`floor`) is the fewest messages
- * the call covers, and the message says "at least". A limit of none cannot be
- * split under, so its message does not suggest it.
+ * the call covers, and the message says "at least". `thread` is the message
+ * count of the thread target the count stopped at, or null: a thread over the
+ * limit by itself cannot be split as a thread, so the message names the way
+ * through, its message ids from `gmail.read`, only those the change applies to
+ * (#6085). A limit of none cannot be split under, so its message suggests
+ * nothing.
  */
 export function gmailItemsPerCallError(
   operation: "gmail.modify" | "gmail.trash",
   count: number,
   limit: number,
-  counted: { threads: boolean; floor: boolean; policy: boolean },
+  counted: { threads: boolean; floor: boolean; policy: boolean; thread: number | null },
 ): GoogleError {
   const messages = `${counted.floor ? "at least " : ""}${count} message${count === 1 ? "" : "s"}${counted.threads ? " in its threads" : ""}`;
   const allowed = counted.policy
     ? `the policy's google.limits.items_per_call allows ${limit === 0 ? "none" : `at most ${limit} per call`}`
     : `at most ${limit} per call`;
+  const through =
+    limit === 0
+      ? ""
+      : counted.thread !== null && counted.thread > limit
+        ? ` One thread holds ${counted.thread} messages; act on its messages by id from a read, only those the change applies to.`
+        : " Split it.";
   return {
     code: "policy_denied",
     reason: "items_per_call",
-    message: `This ${operation === "gmail.trash" ? "trash" : "modify"} covers ${messages}; ${allowed}.${limit === 0 ? "" : " Split it."} Nothing was changed.`,
+    message: `This ${operation === "gmail.trash" ? "trash" : "modify"} covers ${messages}; ${allowed}.${through} Nothing was changed.`,
     count,
     limit,
   };
@@ -827,12 +837,15 @@ function decide(
   if (ID_OPERATIONS.has(operation)) {
     if (items === null) return refused("item_count_unknown", detail);
     if (items > policy.limits.items_per_call) {
-      const threads = (input as Pick<GmailModifyInput, "thread_ids">).thread_ids !== undefined;
+      const targets = (input as Pick<GmailModifyInput, "thread_ids">).thread_ids;
+      const threads = targets !== undefined;
+      // Only a lone thread target's count is its own; several are counted together.
+      const thread = targets?.length === 1 ? items : null;
       const over = gmailItemsPerCallError(
         operation as "gmail.modify" | "gmail.trash",
         items,
         policy.limits.items_per_call,
-        { threads, floor: threads && beforePreReads, policy: true },
+        { threads, floor: threads && beforePreReads, policy: true, thread },
       );
       return refused("items_per_call", detail, over.message, {
         count: over.count,

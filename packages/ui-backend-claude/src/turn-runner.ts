@@ -12,8 +12,11 @@ import {
   BackendRequestError,
 } from "@schlessera/brain-ui-sdk/server";
 import {
+  consumeWorkerHostQualification,
+  invalidateWorkerHostQualification,
   NativeFileVersions,
   requireWorkerHostAsync,
+  type WorkerHostQualificationHandoff,
 } from "@schlessera/brain-host-runtime/internal";
 
 import type { ClaudeBackendOptions, BackendLogFn } from "./options.js";
@@ -102,6 +105,8 @@ interface ClaimedTurn {
   abortController: AbortController;
   onHostAbort: () => void;
   workerHost: Awaited<ReturnType<typeof requireWorkerHostAsync>>;
+  /** Private single-turn handoff consumed by this turn, held only for launch-failure invalidation/re-probe (#4398). */
+  hostQualification: WorkerHostQualificationHandoff | undefined;
   profile: InferenceProfile;
   turnLock: TurnLockBinding;
   turnEnvironment: ReturnType<typeof turnEnv> | undefined;
@@ -189,6 +194,7 @@ async function startTurn(runner: TurnRunnerState, req: StartTurnRequest): Promis
   // Everything up to here preceded the claim before it moved forward; a
   // refusal anywhere in it takes the claim back.
   let workerHost: Awaited<ReturnType<typeof requireWorkerHostAsync>>;
+  let hostQualification: WorkerHostQualificationHandoff | undefined;
   let profile: InferenceProfile;
   let turnLock: TurnLockBinding | undefined;
   let turnEnvironment: ReturnType<typeof turnEnv> | undefined;
@@ -198,8 +204,26 @@ async function startTurn(runner: TurnRunnerState, req: StartTurnRequest): Promis
     // Claim resumed input synchronously, then await collection before any
     // worker or SDK work. A refusal releases the claim through this catch.
     await req.bridge.inputSafety?.ready("claude", 1);
+    const restricted = req.autonomous?.containment === "restricted";
+    const probeOptions = restricted ? { restricted: true } : undefined;
     const probed = req.startupTiming?.start("host_probe");
-    workerHost = await requireWorkerHostAsync(options.backend.brainPath);
+    const handedOff =
+      req.workerSandbox && req.workerSandbox.restricted !== restricted
+        ? undefined
+        : consumeWorkerHostQualification(req.workerHostQualification, {
+            brainPath: options.backend.brainPath,
+            turnId: req.turnId,
+            probeOptions,
+            signal: abortController.signal,
+            allowOutsideSentinelDirectory: true,
+          });
+    if (handedOff) {
+      workerHost = handedOff;
+      hostQualification = req.workerHostQualification;
+    } else {
+      invalidateWorkerHostQualification(req.workerHostQualification);
+      workerHost = await requireWorkerHostAsync(options.backend.brainPath, probeOptions);
+    }
     probed?.();
     profile = resolveProfile(options.resolveProfiles(), req.profileId);
     turnLock = createTurnLockBinding({
@@ -244,6 +268,7 @@ async function startTurn(runner: TurnRunnerState, req: StartTurnRequest): Promis
       fileVersionsBySession.set(turnKey, fileVersions);
     }
   } catch (error) {
+    invalidateWorkerHostQualification(req.workerHostQualification);
     req.signal.removeEventListener("abort", onHostAbort);
     input.close();
     turnLock?.close();
@@ -262,6 +287,7 @@ async function startTurn(runner: TurnRunnerState, req: StartTurnRequest): Promis
     abortController,
     onHostAbort,
     workerHost,
+    hostQualification,
     profile,
     turnLock,
     turnEnvironment,
@@ -614,6 +640,7 @@ async function buildSdkTurn(
     ...(workerHost?.identity === "separate_uid" && workerHost.workerUid !== undefined
       ? { identity: { kind: "separate_uid" as const, workerUid: workerHost.workerUid } }
       : {}),
+    ...(claim.hostQualification ? { hostQualification: claim.hostQualification } : {}),
     turnEnvironment: own?.turnEnvironment ?? claim.turnEnvironment,
     fileVersions: claim.fileVersions,
     req: turnReq,
@@ -722,6 +749,7 @@ function turnCleanup(
     () => {
       for (const release of claim.holds.splice(0)) release();
     },
+    () => invalidateWorkerHostQualification(req.workerHostQualification),
   ];
 }
 

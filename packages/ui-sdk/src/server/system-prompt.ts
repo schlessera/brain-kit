@@ -377,7 +377,8 @@ function googleToolsLine(tools: GoogleToolsBrief): string {
   A refusal that says "${GOOGLE_NOTE_NOTHING_WRITTEN}" and repeats these rules is final for that
   input: change the input, do not repeat the call.
   If these tools answer unavailable, policy_denied or approval_denied, report
-  what they said and stop.`;
+  what they said and stop, except a policy_denied for items_per_call, which asks for a
+  smaller call. brain_busy alone may be called again, once.`;
 }
 
 /**

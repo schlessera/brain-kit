@@ -1,3 +1,4 @@
+import type { ProviderInfo } from "@schlessera/brain-ui-sdk";
 import type {
   BillingMode,
   ChatImageAttachment,
@@ -9,7 +10,11 @@ import type {
   ThinkingLevel,
 } from "@schlessera/brain-ui-sdk/protocol";
 import type { AgentBackend } from "@schlessera/brain-ui-sdk/server";
-import type { ProviderRelay, WorkerNoteFacts } from "@schlessera/brain-host-runtime/internal";
+import type {
+  ProviderRelay,
+  WorkerHostQualificationHandoff,
+  WorkerNoteFacts,
+} from "@schlessera/brain-host-runtime/internal";
 import type { createTurnLifecycle } from "../../activity/turn-lifecycle.js";
 import type { TurnRecorder } from "../../activity/recorder.js";
 import type { prepareTurnEgress } from "../../brain/turn-egress.js";
@@ -82,6 +87,8 @@ export interface SessionSlot {
   readonly firstTurnId: string;
   /** The resolved profile, re-pinned by session_info between queued turns. */
   profileId: string | undefined;
+  /** Enriched provider entry fetched by routing for the slot's first turn; consumed once (#6083). */
+  resolvedProvider?: ProviderInfo;
   /** The session the next turn resumes, once one is known. */
   resumeId: string | undefined;
   /** Only the first turn of a new conversation carries the draft's exchanges. */
@@ -126,6 +133,11 @@ interface TurnHeld {
   };
   /** Index updates this turn's applications queued (#2835), flushed once its workers stop. */
   settleIndex?: () => Promise<void>;
+  /** Cleanup steps already completed cleanly in `executeTurn`, skipped by `teardownTurn` (#6083). */
+  indexSettled?: boolean;
+  egressSettled?: boolean;
+  worktreeGenerationRetired?: boolean;
+  journalFinished?: boolean;
   enteredBackend: boolean;
 }
 
@@ -147,6 +159,8 @@ export interface TurnRun {
   readonly failureRecording: FailureRecording;
   readonly recorder: TurnRecorder | undefined;
   readonly workerIdentity: WorkerNoteFacts["identity"] | undefined;
+  /** Private single-turn host-qualification handoff for Claude (#4398); always invalidated on teardown. */
+  readonly workerHostQualification?: WorkerHostQualificationHandoff;
   readonly origin: "voice" | "interactive";
   /**
    * The profile this turn runs, resolved once as it started (#5550): the

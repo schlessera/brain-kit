@@ -15,6 +15,7 @@ import {
   type GoogleReadApproval,
   type GoogleReadAnswered,
 } from "@schlessera/brain-ui-sdk/tool-contracts";
+import { waitForAuthority } from "../brain/authority-hold.js";
 import type { GoogleAvailabilityStatus, GoogleCredential } from "./credential.js";
 import type { GoogleToolsTurn } from "./host.js";
 import type { GoogleReadGrantContext, GoogleReadGrants } from "./read-grants.js";
@@ -22,7 +23,8 @@ import { errorClass, type GoogleItemGaps } from "./read-items.js";
 
 /**
  * What an approval needs of the read Google asks about: a turn's call, or the owner's message-body display route
- * (#5278), which has no turn, offers no card and so answers only with the chat's session grant.
+ * (#5278), which has no turn, offers no card and so answers only with the chat's session grant. `write`: the turn's
+ * write surface, whose `standing` and `hold` name a transient hold a plain read's approval waits out (#6061).
  */
 export type GoogleReadApprovalTurn = Pick<
   GoogleToolsTurn,
@@ -38,6 +40,7 @@ export type GoogleReadApprovalTurn = Pick<
   | "cardAnswerWithheld"
   | "isCurrent"
   | "toolName"
+  | "write"
 >;
 
 /**
@@ -273,6 +276,24 @@ export const GOOGLE_WRITE_READ_HELD: GoogleError = {
   message:
     "The brain was busy recording changes, so this read waits and is asked again once that ends.",
 };
+
+/**
+ * A plain read (`brain_google_gmail_read` or `brain_google_gmail_search`) whose Google approval met a transient hold on
+ * its turn that it could not wait out (#6061): one that outlasted the call's bound, or one met where the read cannot
+ * wait, as its answer's request leaves. The write engine's `brain_busy`, said of a read: the brain's own state was busy,
+ * and the read may simply be made again. The approval ends the read with it, never as Google's denial (`approve`,
+ * #6074, #6110), also while a label is hidden, and the host answers it.
+ */
+export const GOOGLE_READ_HELD: GoogleError = {
+  code: "unavailable",
+  reason: "brain_busy",
+  message:
+    "The brain was busy recording changes, so this read did not run. You may call again once.",
+};
+
+/** Whether a plain read's approvals declined or withheld one of its answers for a hold it could not wait out (#6061). */
+export const googleReadHeld = (audit: readonly GoogleReadApprovalAudit[]): boolean =>
+  audit.some((entry) => entry.reason === GOOGLE_READ_HELD.reason);
 
 /** A read the write engine could not check: refused, never sent. */
 const READ_UNCHECKED: GoogleError = {
@@ -553,6 +574,8 @@ export function createGoogleReadApprovals(options: {
   itemGaps?: Pick<GoogleItemGaps, "held" | "retry">;
 }) {
   const storage = options.storage;
+  /** One hold bound per call (#6061), from the first hold its approvals wait out: keyed by the call's own audit. */
+  const holdBounds = new WeakMap<GoogleReadApprovalAudit[], { deadline?: number }>();
   const report = (message: string) => {
     try {
       options.report?.(message);
@@ -666,6 +689,13 @@ export function createGoogleReadApprovals(options: {
    * `write`: the call's own reads when the call is a write (#5517). `continuation`: the read's requests (#5576), told of
    * each allowing answer, so one whose request never leaves is recorded withheld. `thread`: the call's own thread
    * listing when the call is a thread read (#6038).
+   *
+   * A plain read's approval declined for a hold it could not wait out answers that hold itself,
+   * {@link GOOGLE_READ_HELD}: the client ends the read, and the call it belongs to, with it, never as Google's denial.
+   * A read of another call (`request.owner`: a search's hit read, a thread page's message read, #6074) so fails its
+   * search rather than leaving the hit out, and a thread page is never hidden as a miss; a read's own approval, its
+   * label pre-read's included, answers `brain_busy` while a label is hidden too, never `not_found` (#6110). A hold
+   * does not depend on the target, so it says nothing about a hidden one.
    */
   async function approve(
     request: McpApproval,
@@ -675,7 +705,7 @@ export function createGoogleReadApprovals(options: {
     write?: GoogleWriteReads,
     continuation?: GoogleReadContinuation,
     thread?: GoogleThreadReads,
-  ): Promise<string | null> {
+  ): Promise<string | null | GoogleError> {
     const entry: GoogleReadApprovalAudit = {
       tool: request.tool,
       answeredBy: "none",
@@ -683,6 +713,23 @@ export function createGoogleReadApprovals(options: {
       reason: null,
     };
     audit.push(entry);
+    const answer = await decide(request, turn, entry, audit, signal, write, continuation, thread);
+    return answer === null && !write && entry.reason === GOOGLE_READ_HELD.reason
+      ? { ...GOOGLE_READ_HELD }
+      : answer;
+  }
+
+  /** {@link approve}'s decision for its audit `entry`: the answer to send, or null to decline. */
+  async function decide(
+    request: McpApproval,
+    turn: GoogleReadApprovalTurn | undefined,
+    entry: GoogleReadApprovalAudit,
+    audit: GoogleReadApprovalAudit[],
+    signal: AbortSignal,
+    write?: GoogleWriteReads,
+    continuation?: GoogleReadContinuation,
+    thread?: GoogleThreadReads,
+  ): Promise<string | null> {
     // The call the request belongs to (#6012 review F1): a thread page's message read is its thread read's, a
     // search's hit read its search's (#6039). What answers that call (its session grant, its search, its own
     // listing, #6038) answers the request, and the card names the call it raises for; the card's words, its item and
@@ -705,13 +752,16 @@ export function createGoogleReadApprovals(options: {
       }
     };
     /**
-     * Whether the last liveness check below failed only because a transient hold stops the write's turn (#6043): its
-     * decline or withheld answer then records `held`, never a reason that reads as lost authority.
+     * Whether the last liveness check below failed only because a transient hold stops the turn (#6043, #6061): its
+     * decline or withheld answer then records the hold, never a reason that reads as lost authority. A write's
+     * preparation read records `held`, which the engine waits out; a plain read records `brain_busy`
+     * ({@link GOOGLE_READ_HELD}), and the host answers that.
      */
     let onHold = false;
+    const heldAs = write ? GOOGLE_WRITE_READ_HELD : GOOGLE_READ_HELD;
     const decline = (reason: string) => {
       engineStop();
-      entry.reason = onHold ? GOOGLE_WRITE_READ_HELD.reason : reason;
+      entry.reason = onHold ? heldAs.reason : reason;
       return null;
     };
     /** The chosen answer never left (#5576): the audit says nothing was sent, and why. */
@@ -728,10 +778,47 @@ export function createGoogleReadApprovals(options: {
     const live = (asked: GoogleReadApprovalTurn): boolean => {
       onHold = false;
       if (current(asked, signal)) return true;
-      onHold = engineStop() === GOOGLE_WRITE_READ_HELD;
+      onHold = engineStop() === GOOGLE_WRITE_READ_HELD || plainHeld(asked);
       return false;
     };
-    if (!turn || !live(turn)) return decline("no_card");
+    /**
+     * Whether a plain read's turn is held (#6061): a journal observation, a scope pause or a sibling's pending evidence
+     * write stops it while its authority stands, as its write surface names it (`standing`). A write's own reads never
+     * are here: the engine waits those out (`engineStop`).
+     */
+    const plainHeld = (asked: GoogleReadApprovalTurn): boolean => {
+      if (write) return false;
+      try {
+        return asked.write?.standing?.() === "held" && asked.write.hold?.active() === true;
+      } catch {
+        return false;
+      }
+    };
+    /**
+     * A plain read's hold waited out where the approval can wait (#6061), as a write waits out its own (`retryHeld`,
+     * `../brain/authority-hold.ts`): rechecked until it clears, within one bound per call from the first hold the
+     * call's approvals meet (`hold.waitMs`), and ended with the read. True once it cleared in time; false when no hold
+     * alone failed the last check, past the bound, or once the read ended.
+     */
+    const heldOut = async (): Promise<boolean> => {
+      const hold = turn?.write?.hold;
+      if (!onHold || write || !hold) return false;
+      let bound = holdBounds.get(audit);
+      if (!bound) holdBounds.set(audit, (bound = {}));
+      bound.deadline ??= Date.now() + hold.waitMs;
+      const ended = turn?.signal ? AbortSignal.any([signal, turn.signal]) : signal;
+      return waitForAuthority(hold, ended, bound.deadline);
+    };
+    /** `check`, with a plain read's hold waited out each time a hold alone fails it (#6061). */
+    const settled = async (check: () => boolean | Promise<boolean>): Promise<boolean> => {
+      for (;;) {
+        onHold = false;
+        if (await check()) return true;
+        if (!(await heldOut())) return false;
+      }
+    };
+    if (!turn) return decline("no_card");
+    if (!(await settled(() => live(turn)))) return decline("no_card");
     const approval = payload(request, false);
     if (!approval) return decline("invalid_payload");
     // The owner's allowing card answer, held from the moment the host accepts it (#5604 item 55): an exit after that
@@ -759,7 +846,7 @@ export function createGoogleReadApprovals(options: {
         grantsUnknown = true;
         report("Google read grant storage failed; this read offers no session grant.");
       }
-      if (!live(turn)) return decline("stale_authority");
+      if (!(await settled(() => live(turn)))) return decline("stale_authority");
       // The host's current policy is compared even without a grant context: a card raised
       // for a turn whose policy was already edited still refuses a further edit while it waits.
       const hostHash = () => storage?.policyHash() ?? null;
@@ -827,7 +914,7 @@ export function createGoogleReadApprovals(options: {
             stable() && generation !== null && connectionGeneration(before) === generation
               ? null
               : onHold
-                ? GOOGLE_WRITE_READ_HELD
+                ? heldAs
                 : ANSWER_STALE,
           sent,
           withhold,
@@ -900,7 +987,7 @@ export function createGoogleReadApprovals(options: {
       /** A write's refusal as a decline names it. */
       const stopReason = (stop: GoogleError) => stop.reason ?? stop.code;
       if (answeredBy) {
-        if (!stable()) return decline("stale_authority");
+        if (!(await settled(stable))) return decline("stale_authority");
         const stop = await writeStopped();
         if (stop) return decline(stopReason(stop));
         // Without session storage there can be no honest answered chat item.
@@ -924,9 +1011,10 @@ export function createGoogleReadApprovals(options: {
         };
         // Recorded pending, and selected only once the credential's check passes (#5388): a failure before the
         // select leaves a row the owner is never shown, even when its delete fails too.
+        // A plain read's hold that begins during a storage step is waited out after it (#6074), as at every check above.
         try {
           await storage.store.recordAnswer(answer);
-          if (!(await credentialsCurrent())) {
+          if (!(await settled(credentialsCurrent))) {
             await storage.store.discardAnswer(answer.sessionId, answer.id);
             return decline("stale_authority");
           }
@@ -934,7 +1022,7 @@ export function createGoogleReadApprovals(options: {
           // delete fails, it stays withheld until the host restarts.
           await storage.store.selectAnswer(answer.sessionId, answer.id);
           // The credential may have been lost or replaced while the select waited; this check ends with `stable()`.
-          if (!(await credentialsCurrent())) {
+          if (!(await settled(credentialsCurrent))) {
             await storage.store.discardAnswer(answer.sessionId, answer.id);
             return decline("stale_authority");
           }
@@ -978,7 +1066,7 @@ export function createGoogleReadApprovals(options: {
         }).go();
         return "ALLOW_ONCE";
       }
-      if (!stable()) return decline("no_card");
+      if (!(await settled(stable))) return decline("no_card");
       // With the grants unreadable a card-less read cannot tell "no grant" from "a grant it could not check" (#5542).
       if (turn.posture !== "interactive" || !turn.requestPermission)
         return decline(grantsUnknown ? "grant_storage_failed" : "no_card");
@@ -1026,11 +1114,11 @@ export function createGoogleReadApprovals(options: {
           // A throw is the continuation's to swallow: the audit is already marked (`unsent`).
           turn.cardAnswerWithheld?.(toolUseId, { reason: withheldReason(cause) });
         });
-      // A hold alone withholds it as held (#6043).
+      // A hold alone withholds it as held (#6043), and a plain read's after waiting it out where it can (#6061).
       const refuse = (reason: string, cause = refusedAs(reason)) =>
-        held ? held.refuse(onHold ? GOOGLE_WRITE_READ_HELD : cause) : decline(reason);
-      if (!stable()) return refuse("stale_authority");
-      if (!(await credentialsCurrent())) return refuse("credential_changed");
+        held ? held.refuse(onHold ? heldAs : cause) : decline(reason);
+      if (!(await settled(stable))) return refuse("stale_authority");
+      if (!(await settled(credentialsCurrent))) return refuse("credential_changed");
       if (decision.behavior !== "deny") {
         const stop = await writeStopped();
         if (stop) return refuse(stopReason(stop), stop);
@@ -1061,9 +1149,10 @@ export function createGoogleReadApprovals(options: {
             return refuse("grant_storage_failed");
           }
           // A check that throws (a credential that cannot be read, or grants that cannot be voided) withdraws it too.
+          // A plain read's hold that began while the grant was stored is waited out first (#6074): the grant stays.
           let kept = false;
           try {
-            kept = await credentialsCurrent();
+            kept = await settled(credentialsCurrent);
           } finally {
             if (!kept) storage!.store.withdraw(grantId);
           }

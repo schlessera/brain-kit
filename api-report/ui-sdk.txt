@@ -1703,6 +1703,7 @@ export "./internal" (./src/internal.ts)
   type WorkerDataTree
   type WorkerEgress
   type WorkerHome
+  type WorkerHostQualificationHandoff
   type WorkerInferenceRecipient
   type WorkerLifecycleControl
   type WorkerMount

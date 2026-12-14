@@ -985,6 +985,14 @@ export interface StartTurnRequest {
   workerDataTree?: import("./host-types.js").WorkerDataTree;
   /** @internal The host's shared contention locks, including server applications. */
   workerLock?: import("./keyed-lock.js").KeyedLock;
+  /**
+   * @internal Private single-turn host-qualification handoff from admitting
+   * `ui-server` to Claude's default turn-runner check (#4398). Unforgeable,
+   * single-use, bound to canonical brain identity, turn, mode, helper/config
+   * and probe options; never a cache across turns, never accepted for launch
+   * probes, and never serialized to a worker or model provider.
+   */
+  workerHostQualification?: import("./host-types.js").WorkerHostQualificationHandoff;
   /** Server-only explicit mode. Absent preserves the ordinary session contract. */
   autonomous?: AutonomousTurnOptions;
   prompt: string;

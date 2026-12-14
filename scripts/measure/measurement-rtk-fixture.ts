@@ -1,6 +1,7 @@
 /** Private installed-native oracle for the production enforcement measurement. */
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { isolationEnvironment } from "./claude-runtime-isolation.js";
 
 /** Re-enter a disposable system view; never install an oracle on the host. */
 export async function enterMeasurementRtkView(): Promise<void> {
@@ -101,6 +102,8 @@ int main(int argc,char **argv) {
         "--setenv",
         "HOME",
         "/nonexistent",
+        // The view clears the environment; the re-entered script shows its isolation again.
+        ...isolationEnvironment().flatMap(([name, value]) => ["--setenv", name, value]),
         "--chdir",
         root,
         "--",

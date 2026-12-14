@@ -460,14 +460,17 @@ export async function prepareGmailModify(
     for (const [index, id] of input.thread_ids.entries()) {
       const { thread, labels } = await read.thread(id);
       threadLabels.set(id, labels);
-      ids = sorted([...ids, ...thread.messages.map((message) => message.id)]);
+      const own = sorted(thread.messages.map((message) => message.id));
+      ids = sorted([...ids, ...own]);
       // Refused at the first thread past the lower limit: the rest are not read, so the count is then a floor.
+      // Every thread before it fit, so only this one can be over the limit by itself (#6085).
       if (ids.length > limit)
         throw new GooglePreparationError(
           gmailItemsPerCallError("gmail.modify", ids.length, limit, {
             threads: true,
             floor: index < input.thread_ids.length - 1,
             policy,
+            thread: own.length,
           }),
         );
     }
@@ -1243,14 +1246,17 @@ export async function prepareGmailTrash(
     for (const [index, id] of input.thread_ids.entries()) {
       const { thread, labels } = await read.thread(id);
       threadLabels.set(id, labels);
-      ids = sorted([...ids, ...thread.messages.map((message) => message.id)]);
+      const own = sorted(thread.messages.map((message) => message.id));
+      ids = sorted([...ids, ...own]);
       // Refused at the first thread past the lower limit: the rest are not read, so the count is then a floor.
+      // Every thread before it fit, so only this one can be over the limit by itself (#6085).
       if (ids.length > limit)
         throw new GooglePreparationError(
           gmailItemsPerCallError("gmail.trash", ids.length, limit, {
             threads: true,
             floor: index < input.thread_ids.length - 1,
             policy,
+            thread: own.length,
           }),
         );
     }

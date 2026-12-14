@@ -1,0 +1,6 @@
+---
+"@schlessera/brain-ui-server": patch
+"@schlessera/brain-ui-sdk": patch
+---
+
+A Gmail modify whose messages already hold the change makes no request, and waits out a transient hold met at its one check within the same bound as any other write, answering once the hold clears (#6061). The waits a Gmail write spends under the account's write lock, at a request's last check or at that one check, end 20 seconds after its first, below the 30 seconds the owner's Undo waits for that lock (a bound on the hold waits, not on the write's whole time under the lock); past that the write refuses `unavailable/brain_busy`. A plain Gmail read or search whose Google read approval meets a transient hold waits it out, within one bound per call, before it raises a card or answers, and one it cannot wait out refuses `unavailable/brain_busy`, saying the read may be made again once, never Google's `approval_denied/approval`. `createKeyedLock` never grants a waiter whose bounded wait is due by its clock, even when its timer has not run yet: the waiter rejects with `LockBusyError`, as its timer would have, so a tool waiting for the Claude turn's write lock and the owner's Undo waiting for the account's lock never run once their wait has passed. A wait for a transient hold whose recheck runs only once its deadline passed answers that the bound passed, whatever that recheck finds.
