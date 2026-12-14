@@ -11,7 +11,11 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { rmSync, utimesSync, writeFileSync } from "fs";
 import { join } from "path";
 
+import { initContext } from "../src/lib/context";
+import { openDatabase } from "../src/lib/db";
+import { indexStaleness } from "../src/lib/ops/staleness";
 import { BRAIN_BIN, cleanup, keylessEnv, makeTempBrain, runCli } from "./cli-harness";
+import { indexFixture } from "./index-fixture";
 
 let root: string;
 
@@ -27,16 +31,31 @@ beforeAll(async () => {
       mcpServers: { brain: { command: "bun", args: ["node_modules/.bin/brain", "mcp"] } },
     }),
   );
-  const idx = await runCli(root, ["index", "--json"]);
-  expect(idx.code).toBe(0);
+  await indexFixture(root);
 
-  const future = new Date(Date.now() + 60 * 60 * 1000);
-  utimesSync(join(root, "notes/loose-idea.md"), future, future);
-  writeFileSync(
-    join(root, "notes/after-the-index.md"),
-    "---\ntitle: After the index\ntype: note\n---\n\nWritten later.\n",
-  );
-  rmSync(join(root, "health/sleep-tracking.md"));
+  const { dbPath, taxonomy } = await initContext({ root });
+  const db = openDatabase(dbPath, { readonly: true });
+  try {
+    const count = () => indexStaleness(db, root, taxonomy).stale;
+    expect(count()).toBe(0);
+    // Compare with the stored timestamp even if the host clock moves.
+    const edited = "notes/loose-idea.md";
+    const row = db.query("SELECT indexed_at FROM documents WHERE path = ?").get(edited) as {
+      indexed_at: string;
+    };
+    const later = new Date(Date.parse(row.indexed_at) + 60_000);
+    utimesSync(join(root, edited), later, later);
+    expect(count()).toBe(1);
+    writeFileSync(
+      join(root, "notes/after-the-index.md"),
+      "---\ntitle: After the index\ntype: note\n---\n\nWritten later.\n",
+    );
+    expect(count()).toBe(2);
+    rmSync(join(root, "health/sleep-tracking.md"));
+    expect(count()).toBe(EXPECTED_STALE);
+  } finally {
+    db.close();
+  }
 });
 
 afterAll(() => cleanup(root));
@@ -55,8 +74,11 @@ test("the MCP warning and doctor's db check report the same stale count", async 
       new StdioClientTransport({ command: "bun", args: [BRAIN_BIN, "mcp"], env: keylessEnv(root) }),
     );
     const result = await client.callTool({ name: "brain_list", arguments: {} });
+    expect(result.isError).toBeFalsy();
     const warnings = (result.structuredContent as { warnings: string[] }).warnings;
-    mcpCount = staleCount(warnings.find((w) => w.startsWith("index is stale")));
+    const stale = warnings.filter((w) => w.startsWith("index is stale"));
+    expect(stale).toHaveLength(1);
+    mcpCount = staleCount(stale[0]);
   } finally {
     await client.close();
   }

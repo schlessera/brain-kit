@@ -19,6 +19,7 @@ import { join } from "path";
 import { migrateVecSchema, openDatabase, SCHEMA_VERSION } from "../src/lib/db.js";
 import { listIndexDocuments, readGraphMeta } from "../src/queries/index.js";
 import { cleanup, makeTempBrain, runCli } from "./cli-harness.js";
+import { indexFixture } from "./index-fixture";
 
 /** The last schema without the index. Fixed, not SCHEMA_VERSION - 1: a later bump must not move it. */
 const PRE_INDEX_VERSION = 15;
@@ -184,14 +185,15 @@ describe("documents.indexed_at index", () => {
   test(`a v${PRE_INDEX_VERSION} index is still served read-only, with the same results and nothing migrated`, async () => {
     const root = makeTempBrain();
     dirs.push(root);
-    const indexed = await runCli(root, ["index", "--json"]);
-    expect(indexed.code, indexed.stderr).toBe(0);
+    const added = await indexFixture(root);
     const opts = { brainPath: root };
     const list = listIndexDocuments({ ...opts, limit: 100 });
     const meta = readGraphMeta(opts);
     expect(list.ok && meta.ok).toBe(true);
     if (!list.ok || !meta.ok) return;
-    expect(list.value.length).toBeGreaterThan(0);
+    expect(list.value.map((doc) => doc.path)).toContain("me/identity.md");
+    expect(meta.value.nodeCount).toBe(added);
+    expect(meta.value.schemaVersion).toBe(SCHEMA_VERSION);
     expect(list.snapshot.schemaVersion).toBe(SCHEMA_VERSION);
 
     const dbPath = join(root, ".brain-index", "brain.db");
@@ -231,8 +233,7 @@ describe("documents.indexed_at index", () => {
         mcpServers: { brain: { command: "bun", args: ["node_modules/.bin/brain", "mcp"] } },
       }),
     );
-    const indexed = await runCli(root, ["index", "--json"]);
-    expect(indexed.code, indexed.stderr).toBe(0);
+    await indexFixture(root);
     const dbPath = join(root, ".brain-index", "brain.db");
     downgradeToPreIndex(dbPath);
 
@@ -251,7 +252,10 @@ describe("documents.indexed_at index", () => {
     // Precondition: doctor does notice an old schema, so the assertion below
     // is not passing because the check is blind.
     const stale = await dbCheck();
-    expect(stale.detail).toContain(`schema_version ${PRE_INDEX_VERSION} <`);
+    expect(stale).toMatchObject({
+      status: "warn",
+      detail: `schema_version ${PRE_INDEX_VERSION} < ${SCHEMA_VERSION}`,
+    });
 
     openDatabase(dbPath).close();
 
