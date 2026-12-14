@@ -391,6 +391,79 @@ describe("brain image — GPT Image 2.6 defaults (#3782)", () => {
   });
 });
 
+describe("brain image — the default quality falls back a tier (#3984)", () => {
+  const usage = { output_tokens: 2000, input_tokens_details: { text_tokens: 20, image_tokens: 0 } };
+
+  /** OpenAI rejecting the quality `rejections` times, then answering with usage. */
+  function rejectQuality(rejections: number) {
+    globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      calls.push({ url: String(url), init: init ?? {} });
+      if (calls.length <= rejections) {
+        return new Response(
+          JSON.stringify({
+            error: {
+              message: "Unsupported quality tier",
+              type: "invalid_request_error",
+              param: "quality",
+            },
+          }),
+          { status: 400, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ data: [{ b64_json: PNG_B64 }], usage }), {
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as typeof fetch;
+  }
+
+  test("a fallback reports the usual envelope, the effective tier and the successful call's cost", async () => {
+    rejectQuality(1);
+    expect(await run(["x", "--aspect", "1:1", "--out", "a.png"])).toBe(0);
+    expect(calls.map((c) => JSON.parse(c.init.body as string).quality)).toEqual(["max", "xhigh"]);
+    const r = report();
+    expect(r).toMatchObject({
+      provider: "openai",
+      model: "gpt-image-2.6-sunburst",
+      costIsEstimate: true,
+    });
+    expect(r.note, "IMAGE_QUALITY_FALLBACK_NOTE").toBe(
+      "OpenAI rejected the default quality max; generated at xhigh",
+    );
+    // 20 text tokens at $5/M plus 2000 output tokens at $30/M.
+    expect(r.costUsd).toBeCloseTo(0.0601, 10);
+  });
+
+  test("a fallback without usage leaves the cost unknown", async () => {
+    globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      calls.push({ url: String(url), init: init ?? {} });
+      return calls.length === 1
+        ? new Response(JSON.stringify({ error: { message: "no", param: "quality" } }), {
+            status: 400,
+            headers: { "Content-Type": "application/json" },
+          })
+        : new Response(JSON.stringify({ data: [{ b64_json: PNG_B64 }] }), {
+            headers: { "Content-Type": "application/json" },
+          });
+    }) as typeof fetch;
+    expect(await run(["x", "--aspect", "1:1", "--out", "a.png"])).toBe(0);
+    expect(report()).toMatchObject({ costUsd: null });
+  });
+
+  test("an explicit quality is not stepped down and the command fails", async () => {
+    rejectQuality(1);
+    expect(await run(["x", "--quality", "max", "--out", "a.png"])).toBe(1);
+    expect(calls, "IMAGE_QUALITY_EXPLICIT_KEPT").toHaveLength(1);
+    expect(out.join("\n")).toContain("Unsupported quality tier");
+  });
+
+  test("a dry run still estimates the default max, without a request", async () => {
+    rejectQuality(3);
+    expect(await run(["x", "--dry-run", "--aspect", "1:1"])).toBe(0);
+    expect(calls).toHaveLength(0);
+    expect(report().estimatedCostUsd).toBeCloseTo(0.21072, 10);
+  });
+});
+
 describe("brain image — animated GIF on GPT Image 2.6 (#3783)", () => {
   const SUNBURST_25 = "gpt-image-2.5-sunburst";
 

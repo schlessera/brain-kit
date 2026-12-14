@@ -22,6 +22,7 @@ import {
   BudgetUnavailable,
   inferenceBudgetContext,
   inferenceBudgetLimits,
+  remainingTurnBudgetUsd,
 } from "../../brain/turn-budgets.js";
 import { createSafetyCollector } from "../../governance/safety-collector.js";
 import { sessionTaint } from "../../governance/session-taint.js";
@@ -835,6 +836,11 @@ export function turnRequest(run: TurnRun, prompt: string, bridge: BackendBridge)
               : sessionTaint(governanceDb, turn.turnId, turn.sessionId ?? null),
         }
       : governedHold?.sandbox.commandPolicy;
+  // Admission may have yielded. Take fresh readings once for this request.
+  const recording = Boolean(
+    governedHold && host.journal?.summary(turn.turnId).state === "recording",
+  );
+  const budget = governedHold && host.budgets?.receipt(turn.turnId);
   return {
     applicationAuthority: "server",
     startupTiming: run.lifecycle?.startupTiming,
@@ -876,15 +882,8 @@ export function turnRequest(run: TurnRun, prompt: string, bridge: BackendBridge)
               ...governedHold.sandbox.noteFacts,
               ...(workerIdentity ? { identity: workerIdentity } : {}),
               history: {
-                journal: Boolean(
-                  host.journal && host.journal.summary(turn.turnId).state === "recording",
-                ),
-                userRevert: Boolean(
-                  host.turnReverts &&
-                  host.journal &&
-                  host.journal.summary(turn.turnId).state === "recording" &&
-                  work?.posture !== "voice",
-                ),
+                journal: recording,
+                userRevert: Boolean(host.turnReverts && recording && work?.posture !== "voice"),
               },
             },
           },
@@ -892,11 +891,11 @@ export function turnRequest(run: TurnRun, prompt: string, bridge: BackendBridge)
         }
       : {}),
     prompt,
-    ...(host.budgets && governedHold
+    ...(budget
       ? {
-          maxBudgetUsd: host.budgets.remaining(turn.turnId),
-          sessionBudgetLimits: inferenceBudgetLimits(host.budgets.receipt(turn.turnId)),
-          budgetContext: inferenceBudgetContext(host.budgets.receipt(turn.turnId)),
+          maxBudgetUsd: remainingTurnBudgetUsd(budget),
+          sessionBudgetLimits: inferenceBudgetLimits(budget),
+          budgetContext: inferenceBudgetContext(budget),
         }
       : {}),
     attachments,

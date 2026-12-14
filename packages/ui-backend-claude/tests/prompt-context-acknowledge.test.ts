@@ -77,6 +77,36 @@ test("a damaged earlier line does not prevent acknowledging the owned entry", ()
   expect(acknowledged(), "DAMAGED_EARLIER_LINE_STILL_ACKNOWLEDGES").toBe(true);
 });
 
+test("a complete user record needs no trailing newline to be acknowledged", () => {
+  const { sent, transcript, user, run, acknowledged } = fixture();
+  writeFileSync(transcript, user(sent.id, sent.text));
+  run();
+  expect(acknowledged()).toBe(true);
+});
+
+test("acknowledging a recent prompt decodes only candidate transcript lines", () => {
+  const { sent, user, reply, write, run, acknowledged } = fixture();
+  const unrelated = "Odysseus sails for Ἰθάκη. ".repeat(10_000);
+  write([
+    user(crypto.randomUUID(), unrelated),
+    user(sent.id, sent.text),
+    reply(crypto.randomUUID(), sent.id),
+    user(crypto.randomUUID(), unrelated),
+    `{"uuid":"${sent.id}"`,
+  ]);
+  const decode = spyOn(Buffer.prototype, "toString");
+  try {
+    run();
+    const large = decode.mock.results.filter(
+      ({ value }) => typeof value === "string" && value.includes(unrelated),
+    );
+    expect(large.length, "CLAUDE_ACK_UNRELATED_LINES_NOT_DECODED").toBe(0);
+  } finally {
+    decode.mockRestore();
+  }
+  expect(acknowledged()).toBe(true);
+});
+
 test("only lines naming the owned id are parsed", () => {
   const { session, sent, user, reply, acknowledge, acknowledged } = fixture();
   const lines = Array.from({ length: 10_000 }, (_, index) =>
