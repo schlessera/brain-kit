@@ -579,7 +579,8 @@ test("with nothing busy an update takeover reloads once, and a first install nev
 });
 
 test("update already installed or waiting before register() resolves still holds while busy and reloads once when released (#4477)", async () => {
-  // Case 1: worker installs before deferred register() resolves (the #4477 controlled ordering).
+  // Case 1: after a first install (so hadControllerOnMount is false), an updatefound
+  // worker is already "installed" before trackInstalling attaches its statechange listener.
   {
     const { root } = voiceRoot();
     emptyComposer();
@@ -592,14 +593,13 @@ test("update already installed or waiting before register() resolves still holds
         return () => listeners.delete(onChange);
       },
     });
-    const deferred = new FakeServiceWorkerContainer();
-    deferred.controller = {} as ServiceWorker;
-    let resolveRegister!: (reg: ServiceWorkerRegistration) => void;
-    deferred.register = () =>
-      new Promise<ServiceWorkerRegistration>((resolve) => {
-        resolveRegister = resolve;
-      });
-    Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: deferred });
+    const container = new FakeServiceWorkerContainer();
+    const reg = Object.assign(new EventTarget(), {
+      installing: container.worker as unknown as ServiceWorker | null,
+      waiting: null as ServiceWorker | null,
+    });
+    container.register = async () => reg as unknown as ServiceWorkerRegistration;
+    Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: container });
 
     let reloads = 0;
     renderHook(() => useServiceWorkerUpdates({ isBusy: false, reload: () => reloads++ }), {
@@ -607,17 +607,23 @@ test("update already installed or waiting before register() resolves still holds
         <BrainUiProvider root={root}>{children}</BrainUiProvider>
       ),
     });
+    await act(async () => Promise.resolve());
 
-    // Worker finishes installing before register() resolves.
+    // First install establishes the controller without reloading.
     act(() => {
-      deferred.worker.install();
+      container.worker.install();
+      container.takeControl();
     });
-    await act(async () => {
-      resolveRegister(deferred.registration as unknown as ServiceWorkerRegistration);
-      await Promise.resolve();
-    });
+    expect(reloads, "SW_ALREADY_INSTALLED_FIRST_INSTALL_NO_RELOAD").toBe(0);
+
+    // Second worker is already "installed" when updatefound exposes it.
+    const nextWorker = new FakeServiceWorker();
+    nextWorker.state = "installed";
+    reg.installing = nextWorker as unknown as ServiceWorker;
     act(() => {
-      deferred.takeControl();
+      reg.dispatchEvent(new Event("updatefound"));
+      container.controller = nextWorker as unknown as ServiceWorker;
+      container.dispatchEvent(new Event("controllerchange"));
     });
     expect(reloads, "SW_ALREADY_INSTALLED_HOLDS_WHILE_BUSY").toBe(0);
 
@@ -630,19 +636,18 @@ test("update already installed or waiting before register() resolves still holds
     cleanup();
   }
 
-  // Case 2: worker already moved to registration.waiting before register() resolves.
+  // Case 2: after a first install (so hadControllerOnMount is false), register()
+  // resolves when the next worker has already moved to registration.waiting.
   {
     const { root } = voiceRoot();
     emptyComposer();
     const release = registerUpdateHold(root, { busy: () => true, subscribe: () => () => {} });
     const waitingContainer = new FakeServiceWorkerContainer();
-    waitingContainer.controller = {} as ServiceWorker;
-    waitingContainer.worker.state = "installed";
-    const reg = Object.assign(new EventTarget(), {
-      installing: null,
-      waiting: waitingContainer.worker as unknown as ServiceWorker,
-    });
-    waitingContainer.register = async () => reg as unknown as ServiceWorkerRegistration;
+    let resolveRegister!: (reg: ServiceWorkerRegistration) => void;
+    waitingContainer.register = () =>
+      new Promise<ServiceWorkerRegistration>((resolve) => {
+        resolveRegister = resolve;
+      });
     Object.defineProperty(navigator, "serviceWorker", {
       configurable: true,
       value: waitingContainer,
@@ -654,8 +659,28 @@ test("update already installed or waiting before register() resolves still holds
         <BrainUiProvider root={root}>{children}</BrainUiProvider>
       ),
     });
-    await act(async () => Promise.resolve());
-    act(() => waitingContainer.takeControl());
+
+    // First install sets controller before register() resolves; no reload.
+    act(() => {
+      waitingContainer.worker.install();
+      waitingContainer.takeControl();
+    });
+    expect(reloads, "SW_WAITING_FIRST_INSTALL_NO_RELOAD").toBe(0);
+
+    const nextWorker = new FakeServiceWorker();
+    nextWorker.state = "installed";
+    const reg = Object.assign(new EventTarget(), {
+      installing: null,
+      waiting: nextWorker as unknown as ServiceWorker,
+    });
+    await act(async () => {
+      resolveRegister(reg as unknown as ServiceWorkerRegistration);
+      await Promise.resolve();
+    });
+    act(() => {
+      waitingContainer.controller = nextWorker as unknown as ServiceWorker;
+      waitingContainer.dispatchEvent(new Event("controllerchange"));
+    });
     expect(reloads, "SW_WAITING_HOLDS_WHILE_BUSY").toBe(0);
     act(() => release());
     expect(reloads, "SW_WAITING_RELOADS_ONCE").toBe(1);
