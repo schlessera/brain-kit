@@ -6,7 +6,7 @@ import { AGENT_INFERENCE_CREDENTIAL_ENV } from "@schlessera/brain-ui-sdk/server"
 import { INFERENCE_PLACEHOLDER, WORKER_EGRESS_DIR } from "@schlessera/brain-host-runtime/internal";
 import { promptPrefixFingerprint } from "@schlessera/brain-ui-sdk/server";
 import { createClaudeTitleUsageCollector } from "./title-usage.js";
-import { toolAvailabilityRefusal } from "./tool-availability.js";
+import { NATIVE_WRITE_TOOLS, toolAvailabilityRefusal } from "./tool-availability.js";
 import { claudePromptContext, acknowledgeClaudeContext } from "./prompt-context.js";
 import { describeClient } from "@schlessera/brain-ui-sdk/server";
 import { autonomousSystemPrompt } from "./autonomous-prompt.js";
@@ -869,7 +869,7 @@ function assembleClaudeSdkTurn(
       ? ["mcp__brain__brain_add", "mcp__brain__brain_update", "mcp__brain__brain_archive"]
       : []),
     ...(hosted && req.autonomous && (sandbox.profile !== "governed" || req.posture === "voice")
-      ? ["Write", "Edit", "NotebookEdit"]
+      ? NATIVE_WRITE_TOOLS
       : []),
   ];
   const bridgeEligible =
@@ -981,6 +981,7 @@ function assembleClaudeSdkTurn(
       turnLock,
       childEnv,
       configurationRoot: () => worker.configurationRoot(),
+      workerTmpMounts: () => worker.tmpMounts(),
       maintenance: backend.maintenance,
       log,
     }),

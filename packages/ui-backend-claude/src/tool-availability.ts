@@ -6,6 +6,19 @@ import {
   type StartTurnRequest,
 } from "@schlessera/brain-ui-sdk/server";
 
+/**
+ * Claude's native file writers (#6064): every list of them reads this one, so
+ * none can miss a name `MUTATING_TOOLS` (`./tool-policy.ts`) locks as a native
+ * write. The pinned runtime offers no `MultiEdit`; a runtime that offers it
+ * again meets every refusal and observation the others do.
+ */
+export const NATIVE_WRITE_TOOLS: readonly string[] = Object.freeze([
+  "Write",
+  "Edit",
+  "MultiEdit",
+  "NotebookEdit",
+]);
+
 const handlers: Record<string, string> = {
   ask_user: "askUser",
   ask_user_list: "askUserList",
@@ -69,7 +82,7 @@ export function toolAvailabilityRefusal(
   if (req.autonomous) return undefined;
   const name = toolName.replace(/^mcp__brain-ui__/, "");
   if (
-    ["Write", "Edit", "NotebookEdit"].includes(name) &&
+    NATIVE_WRITE_TOOLS.includes(name) &&
     (req.posture === "voice" || req.workerSandbox?.profile !== "governed")
   )
     return "Native writes require a governed typed turn.";

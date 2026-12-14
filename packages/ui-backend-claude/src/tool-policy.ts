@@ -7,6 +7,7 @@ import { ASK_USER_TOOL_NAME } from "./ask-user-tool.js";
 import { GET_LOCATION_TOOL_NAME } from "./location-tool.js";
 import { SHOW_BLOCK_TOOL_NAME } from "./show-block-tool.js";
 import { TURN_TEMP_TOOL_NAME } from "./turn-temp-tool.js";
+import { NATIVE_WRITE_TOOLS } from "./tool-availability.js";
 
 /**
  * The brain repo registers the brain CLI's MCP server project-scoped in its
@@ -262,7 +263,7 @@ export function lockKeyForTool(toolName: string, input: unknown, brainPath: stri
   ) {
     return BRAIN_LOCK_KEY;
   }
-  if (toolName === "Edit" || toolName === "Write" || toolName === "NotebookEdit") {
+  if (NATIVE_WRITE_TOOLS.includes(toolName)) {
     const path = declaredPath(toolName, input);
     // A call without a usable path fails the tool's own validation anyway;
     // locking nothing beats locking a bogus key.

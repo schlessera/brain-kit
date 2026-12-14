@@ -551,7 +551,7 @@ function describeRefusal(
       return {
         cause: "taint_allowlist",
         message:
-          "The destination approval expired before the owner answered. No connection was made.",
+          "The destination approval expired because the turn's safety or authority state changed before admission. No connection was made; you may retry once to ask again under the current state.",
       };
     case "network_approval_unconfirmed":
       return {
@@ -1157,6 +1157,10 @@ export async function startEgressProxy(options: EgressProxyOptions) {
           answer === "origin" ||
           answer === "session";
         if (!allowed) {
+          if (answer === "expired") {
+            if (gapRefused()) return false;
+            if (refuseSafety(readSafety(), snapshot, allowPending)) return false;
+          }
           finish(
             stopped ? "cancelled" : "denied",
             answer === "expired"
@@ -1397,6 +1401,17 @@ export async function startEgressProxy(options: EgressProxyOptions) {
         }
         return true;
       });
+    const needsCardBeforeDispatch = (): boolean => {
+      if (!lifecycle.active() || lifecycle.dispatched() || inference || provider || outwardApproved)
+        return false;
+      if (!options.taint?.approve) return false;
+      if (
+        granted &&
+        options.taint?.grantCurrent?.(connectionId, recipient, approvalScope) === "new_class"
+      )
+        return true;
+      return narrowed(true);
+    };
     const recheckBeforeDispatch = async (): Promise<boolean> => {
       if (!lifecycle.active() || lifecycle.dispatched() || inference || provider || outwardApproved)
         return lifecycle.active();
@@ -1573,6 +1588,7 @@ export async function startEgressProxy(options: EgressProxyOptions) {
       receive,
       receiveHead,
       admit,
+      needsCardBeforeDispatch,
       recheckBeforeDispatch,
       prepare,
       dispatch,
@@ -1669,12 +1685,13 @@ export async function startEgressProxy(options: EgressProxyOptions) {
         refuseConnect();
         return;
       }
-      if (
-        client.destroyed ||
-        !(await op.recheckBeforeDispatch()) ||
-        client.destroyed ||
-        !op.prepare().ok
-      ) {
+      for (let attempt = 0; attempt < 8 && op.needsCardBeforeDispatch(); attempt++) {
+        if (client.destroyed || !(await op.recheckBeforeDispatch()) || client.destroyed) {
+          refuseConnect();
+          return;
+        }
+      }
+      if (client.destroyed || !op.prepare().ok) {
         refuseConnect();
         return;
       }
@@ -1826,7 +1843,13 @@ export async function startEgressProxy(options: EgressProxyOptions) {
         refuse();
         return;
       }
-      if (response.destroyed || !(await op.recheckBeforeDispatch()) || response.destroyed) {
+      for (let attempt = 0; attempt < 8 && op.needsCardBeforeDispatch(); attempt++) {
+        if (response.destroyed || !(await op.recheckBeforeDispatch()) || response.destroyed) {
+          refuse();
+          return;
+        }
+      }
+      if (response.destroyed) {
         refuse();
         return;
       }
@@ -1877,7 +1900,13 @@ export async function startEgressProxy(options: EgressProxyOptions) {
         refuse();
         return;
       }
-      if (response.destroyed || !(await op.recheckBeforeDispatch()) || response.destroyed) {
+      for (let attempt = 0; attempt < 8 && op.needsCardBeforeDispatch(); attempt++) {
+        if (response.destroyed || !(await op.recheckBeforeDispatch()) || response.destroyed) {
+          refuse();
+          return;
+        }
+      }
+      if (response.destroyed) {
         refuse();
         return;
       }

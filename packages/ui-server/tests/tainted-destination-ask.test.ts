@@ -118,6 +118,7 @@ const turn = (
     origin?: "interactive" | "voice";
     policy?: GovernancePolicyInput;
     controller?: AbortController;
+    networkRefusal?: (toolUseId: string) => "expired" | "unconfirmed" | "superseded" | false;
   } = {},
 ) =>
   prepareTurnEgress({
@@ -131,6 +132,7 @@ const turn = (
     bridge,
     record: (event) => recordGovernanceEvent(db, event),
     governanceDb: db,
+    ...(options.networkRefusal ? { networkRefusal: options.networkRefusal } : {}),
   });
 const events = (db: ReturnType<typeof createUiDb>, kind: "egress_connection" | "egress_denial") =>
   queryGovernanceEvents(db, { sessionId: "ithaca", kinds: [kind], limit: 20 }).map(
@@ -231,12 +233,20 @@ test("declining refuses with a reason the tool sees, records the denial and cont
     expect(calls).toBe(0);
     proxy.stop();
     expect(events(db, "egress_denial"), "TAINTED_ASK_DENY_RECORDED").toEqual([
-      { host: "127.0.0.2", port: island.port, method: "GET", reason: "taint_allowlist", bytes: 0 },
+      {
+        host: "127.0.0.2",
+        port: island.port,
+        method: "GET",
+        reason: "taint_allowlist",
+        taintReason: "taint_not_approved",
+        bytes: 0,
+      },
       {
         host: "127.0.0.2",
         port: island.port,
         method: "CONNECT",
         reason: "taint_allowlist",
+        taintReason: "taint_not_approved",
         bytes: 0,
       },
     ]);
@@ -459,6 +469,159 @@ test("cancelling the turn while the card is pending refuses the connection; a la
     ]);
   } finally {
     proxy.stop();
+    island.stop(true);
+    db.close();
+  }
+});
+
+test("egress_denial records the precise taintReason for each of the four taint refusal reasons (#5709)", async () => {
+  const island = Bun.serve({
+    hostname: "127.0.0.2",
+    port: 0,
+    fetch: () => new Response("Aeaea"),
+  });
+  try {
+    // 1. taint_not_allowed (voice turn refuses without asking)
+    {
+      const db = taintedSession();
+      const { bridge } = cards();
+      const proxy = await turn(db, bridge, { origin: "voice" });
+      try {
+        expect((await get(proxy.socketPath, island.url.href)).status).toBe(403);
+        proxy.stop();
+        expect(events(db, "egress_denial"), "EGRESS_DENIAL_TAINT_NOT_ALLOWED").toEqual([
+          {
+            host: "127.0.0.2",
+            port: island.port,
+            method: "GET",
+            reason: "taint_allowlist",
+            taintReason: "taint_not_allowed",
+            bytes: 0,
+          },
+        ]);
+      } finally {
+        proxy.stop();
+        db.close();
+      }
+    }
+    // 2. taint_not_approved (owner declines)
+    {
+      const db = taintedSession();
+      const { bridge, asks } = cards();
+      const proxy = await turn(db, bridge);
+      try {
+        const response = get(proxy.socketPath, island.url.href);
+        await raised(asks, response);
+        asks.answer({ behavior: "deny", message: "Penelope declines" });
+        expect((await response).status).toBe(403);
+        proxy.stop();
+        expect(events(db, "egress_denial"), "EGRESS_DENIAL_TAINT_NOT_APPROVED").toEqual([
+          {
+            host: "127.0.0.2",
+            port: island.port,
+            method: "GET",
+            reason: "taint_allowlist",
+            taintReason: "taint_not_approved",
+            bytes: 0,
+          },
+        ]);
+      } finally {
+        proxy.stop();
+        db.close();
+      }
+    }
+    // 3. network_approval_expired
+    {
+      const db = taintedSession();
+      const { bridge, asks } = cards();
+      const proxy = await turn(db, bridge, { networkRefusal: () => "expired" });
+      try {
+        const response = get(proxy.socketPath, island.url.href);
+        await raised(asks, response);
+        asks.answer({ behavior: "deny", message: "Expired" });
+        expect((await response).status).toBe(403);
+        proxy.stop();
+        expect(events(db, "egress_denial"), "EGRESS_DENIAL_NETWORK_APPROVAL_EXPIRED").toEqual([
+          {
+            host: "127.0.0.2",
+            port: island.port,
+            method: "GET",
+            reason: "taint_allowlist",
+            taintReason: "network_approval_expired",
+            bytes: 0,
+          },
+        ]);
+      } finally {
+        proxy.stop();
+        db.close();
+      }
+    }
+    // 4. network_approval_unconfirmed
+    {
+      const db = taintedSession();
+      const { bridge, asks } = cards();
+      const proxy = await turn(db, bridge, { networkRefusal: () => "unconfirmed" });
+      try {
+        const response = get(proxy.socketPath, island.url.href);
+        await raised(asks, response);
+        asks.answer({ behavior: "deny", message: "Unconfirmed" });
+        expect((await response).status).toBe(403);
+        proxy.stop();
+        expect(events(db, "egress_denial"), "EGRESS_DENIAL_NETWORK_APPROVAL_UNCONFIRMED").toEqual([
+          {
+            host: "127.0.0.2",
+            port: island.port,
+            method: "GET",
+            reason: "taint_allowlist",
+            taintReason: "network_approval_unconfirmed",
+            bytes: 0,
+          },
+        ]);
+      } finally {
+        proxy.stop();
+        db.close();
+      }
+    }
+  } finally {
+    island.stop(true);
+  }
+});
+
+test("non-taint egress_denial reasons carry no taintReason (#5709)", async () => {
+  const island = Bun.serve({
+    hostname: "127.0.0.2",
+    port: 0,
+    fetch: () => new Response("Aeaea"),
+  });
+  const db = createUiDb(":memory:");
+  db.query(
+    "INSERT INTO sessions (id,title,created_at,last_active_at) VALUES ('ithaca','Ithaca',0,0)",
+  ).run();
+  const { bridge } = cards();
+  try {
+    const policies: GovernancePolicyInput[] = [
+      { schema_version: 1, egress: { deny: ["127.0.0.2"] } },
+      { schema_version: 1, egress: { mode: "allowlist", allow: ["ithaca.invalid"] } },
+      { schema_version: 1, egress: { max_bytes_per_turn: 0 } },
+    ];
+    for (const policy of policies) {
+      const proxy = await turn(db, bridge, { policy });
+      try {
+        const res = await get(proxy.socketPath, island.url.href);
+        expect([403, 413]).toContain(res.status);
+      } finally {
+        proxy.stop();
+      }
+    }
+    const denials = events(db, "egress_denial");
+    expect(
+      denials.map((d) => d.reason),
+      "NON_TAINT_DENIAL_REASONS",
+    ).toEqual(["denied_host", "not_allowlisted", "byte_cap"]);
+    for (const denial of denials) {
+      expect("taintReason" in denial, "NON_TAINT_DENIAL_HAS_NO_TAINT_REASON").toBe(false);
+    }
+  } finally {
     island.stop(true);
     db.close();
   }

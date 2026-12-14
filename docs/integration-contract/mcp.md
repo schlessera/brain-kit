@@ -2525,6 +2525,21 @@ thread, message or draft read whose approval is denied, its own or its label
 pre-read's, answers `not_found` instead, as a missing target does; a search or
 label-list read still answers `approval_denied`.
 
+A plain read's approval (`brain_google_gmail_read`, `brain_google_gmail_search`)
+whose turn a transient hold stops (a journal observation, a scope pause or a
+sibling's pending evidence write, with the turn's authority standing) waits
+the hold out, rechecked, before it raises a card or answers, and after the
+owner answered one (#6061). Its waits share one bound per call, from the first
+hold the call's approvals meet (`AUTHORITY_HOLD_WAIT_MS`). An approval the
+hold keeps from an answer, past that bound or as the answer's request leaves,
+where it cannot wait, sends Google nothing, and the read refuses
+`unavailable/brain_busy`: "The brain was busy recording changes, so this read
+did not run. You may call again once." (`GOOGLE_READ_HELD`,
+`packages/ui-server/src/google/read-approvals.ts`), never
+`approval_denied/approval`. The call's audit records that approval's reason as
+`brain_busy`. While a label is hidden, a thread or message read declined so
+answers `not_found`, as any declined approval does.
+
 The card's session choice sends `ALLOW_ONCE` and keeps a session grant, scoped
 to the session, principal, brain, account identity and operation. It lasts at
 most 24 hours, never past the host process, and answers at most 100 later
@@ -2895,7 +2910,7 @@ it.
    refuse with the guidance.
 
 **Only writes into the brain** (additive, #6028, maintainer ruling O1; #6062,
-maintainer ruling O2). The
+maintainer ruling O2; #6055; #6064). The
 rule keeps mail out of notes, so it reaches only a write that may land in the
 brain. A shell command of either backend is not checked when a narrow
 recognizer reads it as read-only (`readOnlyShell`,
@@ -2904,10 +2919,13 @@ recognizer reads it as read-only (`readOnlyShell`,
 `wc`, `find`), or the forms the host's RTK rewrite gives them (`rtk grep`,
 `rtk rg`, `rtk read`, `rtk ls`, `rtk wc`, `rtk find`), joined only by pipes,
 `;`, `&&`, `||` or line breaks, with no `find` action that runs a program or
-writes a file, no `rg` preprocessor, no option of `rtk read` beyond those its
-help lists, and no unquoted glob after `find` or `rg` (`rtk grep` is screened
-as `rg`). It refuses whatever it cannot model, as may write: a redirection, a
-variable or `$`-quote, a command substitution, a subshell, group, background
+writes a file, no `rg` preprocessor, no `tail` follow mode, which never ends
+(`-f`, `-F` or `--follow`, in any spelling GNU `tail` takes: a prefix of
+`--follow` down to `--f`, either letter in a word of bundled single-dash
+options, and the old `-5f` and `+5f` forms; #6055), no option of `rtk read`
+beyond those its help lists, and no unquoted glob after `find`, `rg` or `tail`
+(`rtk grep` is screened as `rg`). It refuses whatever it cannot model, as may
+write: a redirection, a variable or `$`-quote, a command substitution, a subshell, group, background
 job or comment, any other command or `rtk` subcommand, and a backslash before
 a line break anywhere. Any other shell command is checked as before. Claude's
 `Write`, `Edit`, `MultiEdit` and `NotebookEdit` are not checked in two cases
@@ -2922,9 +2940,13 @@ directory, whose memory notes the host keeps past the turn and loads into
 later chats, a strict worker's writable areas, its data tree, its managed
 worktrees and its reference views), nor a runtime path the plan restores
 (`readPaths`), which the launcher binds read-only at its own name and at its
-real path in the host's view, either of which may sit in `/tmp`. A runtime
-path the launcher derives from the worker's command when the plan names none
-is not known to this check. A name outside `/tmp` is
+real path in the host's view, either of which may sit in `/tmp`, nor a place
+below `/tmp` where the live worker's launch mounts something of the host's
+(`workerTmpMounts`, `packages/host-runtime/src/server/worker-launcher.ts`,
+#6064). That list is read from the launch's own bubblewrap command, so it
+holds each runtime path the launcher derives from the worker's command at
+both names it binds. With no live worker, or one whose command cannot be read
+to its end, every name in `/tmp` is checked. A name outside `/tmp` is
 checked: there the worker sees the host's root read-only, nothing is its own,
 and a name such as `/proc/self/cwd/…` leads into the brain. A target named
 under a directory the host names as shared with the worker is decided by the
@@ -2935,7 +2957,14 @@ plan has only that case. What is free stays in turn temp: a file the answer
 links there is copied into the brain (`.brain/scratch/turns/<turnId>/`) once
 the worker exits only after the rule, asked about it as a `Write` of its
 bytes to that destination, lets it, with a card where a native write would
-raise one (`promotionNoteGate`, `note-rule-reach.ts`). A file the rule
+raise one (`promotionNoteGate`, `note-rule-reach.ts`). The rule is shown a
+file whole, up to 1 MiB (`PROMOTION_NOTE_GATE_MAX_BYTES`), never a part of it
+(#6064). A larger file, or one the turn's promotion read bound leaves no room
+for, is copied only where the rule refuses no write at all: a chat with no
+Google data, or one whose record covers it and holds no content result. The
+gate asks this with a fixed write of two raw header lines to the file's
+destination, which the rule refuses wherever it checks a write, before any
+card; it raises no card and is recorded nowhere as a write. A file the rule
 refuses, or one it cannot check, stays in turn temp and is recorded as a
 `promotion_refused` governance event with reason `google_note_rule`; the
 turn's other files are copied. Two risks are accepted
@@ -2964,8 +2993,11 @@ recording. A later stale-admission deny that the backend's fenced PreToolUse
 hooks give the same call carries the first such deny's reason
 (`createPermissionWiring`, `packages/ui-backend-claude/src/permission-hooks.ts`),
 so a sibling hook that finishes after the note rule's refusal no longer
-replaces it with the stale-admission text. Any other deny keeps its own
-reason, so which reason the runtime keeps never depends on which hook finished
+replaces it with the stale-admission text. That first deny is kept per
+admission of the call, and only until the last of that admission's PreToolUse
+hooks returns (#6055): a later call under a reused tool-use id answers with
+its own reason, and nothing is kept for a call whose hooks have returned. Any
+other deny keeps its own reason, so which reason the runtime keeps never depends on which hook finished
 first. Every such deny stays a deny. A `canUseTool` deny is not covered.
 
 **The source line** (`GOOGLE_NOTE_SOURCE_LINE`), on its own line at the end
@@ -3479,6 +3511,26 @@ inverse recorded before the fence stays as it was, for the purge.
   call's final admission answers `policy_denied/cancelled`, "The turn ended
   before dispatch; no further changes were made. Call again in a current
   turn."
+- **Holds waited out under the account's write lock** (#6061). A modify
+  whose messages already hold the change makes no request; a hold met at its
+  one live check is waited out there, under the account's write lock and
+  within the same bound, and the check runs again once it clears (`held`,
+  `packages/ui-server/src/google/write-engine.ts`). Within that bound, a
+  call's waits under the account's write lock, at a request's last check or
+  at that one check, end 20 seconds after its first such wait
+  (`GOOGLE_HELD_UNDER_LOCK_MS`), below the 30 seconds the owner's Undo waits
+  for that lock (`GOOGLE_UNDO_LOCK_WAIT_MS`). This bounds the call's hold
+  waits only, not how long the call holds the lock: an Undo that queued while
+  the write was already working, or behind other writes, can still answer
+  `unavailable/account_busy`. Past either bound
+  the call answers `unavailable/brain_busy`. A wait for the account's write
+  lock that meets no hold has no bound of its own: the turn's signal ends it,
+  answering `policy_denied/cancelled`, and the host's hard turn timeout
+  aborts that signal (`armTurnTimeout`,
+  `packages/ui-server/src/ws/session-run/admission.ts`). A bounded wait for
+  that lock, a write's after a hold or an Undo's, is never granted once its
+  bound passed, even when its timer has not run yet (`createKeyedLock`,
+  `packages/ui-sdk/src/server/keyed-lock.ts`).
 - **One request per admitted write** (#4657). Each write request the engine
   admits leaves once (a modify or trash makes one per message); when Google
   asks to confirm it, one answer follows. The transport never sends a write

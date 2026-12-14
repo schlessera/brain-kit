@@ -1399,7 +1399,7 @@ export class TurnCoordinator {
     else turn.pendingCancellationPrincipalIds.push(principalId);
   }
 
-  /** The terminal host receipt distinguishes a superseded card from an owner denial. */
+  /** The terminal host receipt distinguishes an expired card from an owner denial (#5685). */
   networkRefusal(
     turnId: string,
     toolUseId: string,
@@ -1409,7 +1409,7 @@ export class TurnCoordinator {
     if (record.outcome === "denied") return false;
     if (record.outcome !== "expired" || record.expiryCause === "grant_storage_failed")
       return "unconfirmed";
-    return record.expiryCause === "safety_changed" ? "superseded" : "expired";
+    return "expired";
   }
 
   /**

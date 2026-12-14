@@ -107,16 +107,22 @@ export function useServiceWorkerUpdates({
       if (reloadPendingRef.current) reloadWhenIdle();
     };
 
+    const hadControllerOnMount = serviceWorker.controller !== null;
     const onControllerChange = () => {
-      // A first install never reloads. Only a worker observed installing over
-      // an existing controller arms the update-takeover reload.
-      if (!updateReadyRef.current) return;
+      // A first install never reloads. Only an update over an existing
+      // controller (either already controlling at mount or observed installing
+      // over a controller) arms the update-takeover reload (#4477).
+      if (!updateReadyRef.current && !hadControllerOnMount) return;
       reloadWhenIdle();
     };
     serviceWorker.addEventListener("controllerchange", onControllerChange);
 
     const trackInstalling = (worker: ServiceWorker | null) => {
       if (!worker || trackedWorkers.has(worker)) return;
+      if (worker.state === "installed" && serviceWorker.controller) {
+        updateReadyRef.current = true;
+        return;
+      }
       trackedWorkers.add(worker);
       const onStateChange = () => {
         if (worker.state === "installed" && serviceWorker.controller) {
@@ -131,6 +137,9 @@ export function useServiceWorkerUpdates({
       .register("/service-worker.js")
       .then((registration) => {
         if (disposed) return;
+        if (registration.waiting && serviceWorker.controller) {
+          updateReadyRef.current = true;
+        }
         trackInstalling(registration.installing);
         const onUpdateFound = () => trackInstalling(registration.installing);
         registration.addEventListener("updatefound", onUpdateFound);

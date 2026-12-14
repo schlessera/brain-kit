@@ -171,7 +171,9 @@ import {
   createGoogleReadApprovals,
   googleCredentialKey,
   googleReadContinuation,
+  googleReadHeld,
   googleThreadReads,
+  GOOGLE_READ_HELD,
   googleWriteReads,
   noteThreadListing,
   settleThreadReads,
@@ -2113,6 +2115,16 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
           result.error.reason === "writes_unavailable"
         )
           return settled(result, operation(), callScope);
+        // A plain read whose Google approval its turn's hold kept from an answer it could not wait for (#6061) answers
+        // the hold, never Google's denial. While a label is hidden, a thread or message read declined so still reads as
+        // a miss (`not_found`), as any declined approval does.
+        if (
+          !result.ok &&
+          result.error.code === "approval_denied" &&
+          (result.tool === GMAIL_TOOL_NAMES.read || result.tool === GMAIL_TOOL_NAMES.search) &&
+          googleReadHeld(approvalAudit)
+        )
+          result = refusal(result.tool, GOOGLE_READ_HELD);
         // After each await on the way to the model, the admission is checked again (#5573): a recipient that
         // changed withholds the answer. A result becomes the training refusal. A refusal that carries Gmail ids keeps
         // its own error and drops them, whatever its reason (#5756 review F1); one that says what may have happened
