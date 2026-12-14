@@ -965,11 +965,13 @@ describe("a host's gate on promotion (#6062 review F1)", () => {
       f: ReturnType<typeof createFixture>,
       unread?: (file: { source: string; destination: string }) => Promise<boolean>,
       maxBytes = 32,
+      extra: Partial<TurnTempPromoterOptions> = {},
     ) {
       seed(f);
       const seen: string[] = [];
       const asked: { source: string; destination: string }[] = [];
       const p = promoter(f, {
+        ...extra,
         gate: {
           reason: "google_note_rule",
           maxBytes,
@@ -1049,6 +1051,45 @@ describe("a host's gate on promotion (#6062 review F1)", () => {
             ["report.pdf", "promoted"],
           ]);
         }
+      }));
+
+    // #6077 item 3: a file cleared unread is copied only as it was when the gate was asked about it.
+    test("a file cleared unread whose bytes change after the gate was asked is not copied, and no partial copy stays", () =>
+      withFixture(async (f) => {
+        const source = inTmp(f.tmp, "brain-worker-scratch/ids.md");
+        // As long as the original: only the bytes, not the size, tell them apart.
+        const changed = `Thread ${THREAD} has the PLAN.\n`;
+        expect(changed.length, "PROMOTION_GATE_UNREAD_CHANGE_SAME_SIZE").toBe(38);
+        const { p } = capped(f, async () => true, 32, {
+          beforeCopy: (path) => {
+            if (path.endsWith("ids.md")) writeFileSync(source, changed);
+          },
+        });
+        await p.check(ANSWER);
+        p.rewrite(ANSWER);
+        expect(outcome(p.records), "PROMOTION_GATE_UNREAD_BINDS_BYTES").toEqual([
+          ["ids.md", "google_note_rule"],
+          ["report.pdf", "promoted"],
+        ]);
+        expect(tree(promotedDir(f.brain)), "PROMOTION_GATE_UNREAD_NO_PARTIAL_COPY").toEqual([
+          "report.pdf",
+        ]);
+      }));
+
+    test("a file cleared unread is bound to its bytes from before the gate is asked", () =>
+      withFixture(async (f) => {
+        const source = inTmp(f.tmp, "brain-worker-scratch/ids.md");
+        // A writer that changes the file while the gate is deciding: what it cleared is the file before it.
+        const { p } = capped(f, async () => {
+          writeFileSync(source, `Thread ${THREAD} has the PLAN.\n`);
+          return true;
+        });
+        await p.check(ANSWER);
+        p.rewrite(ANSWER);
+        expect(outcome(p.records), "PROMOTION_GATE_UNREAD_BOUND_BEFORE_ASKING").toEqual([
+          ["ids.md", "google_note_rule"],
+          ["report.pdf", "promoted"],
+        ]);
       }));
 
     test("a file at the cap is judged whole", () =>

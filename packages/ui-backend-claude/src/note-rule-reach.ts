@@ -265,10 +265,11 @@ const NOTE_SCOPE_PROBE = "MIME-Version: 1.0\nContent-Type: text/plain; charset=U
  * the model names there itself. It is shown at most
  * `PROMOTION_NOTE_GATE_MAX_BYTES` of a file, and a file it is not shown whole is
  * copied only where the rule refuses no write at all, which `NOTE_SCOPE_PROBE`
- * asks (#6064). A file the rule refuses, or one it fails on, stays in turn
- * temp, refused as `google_note_rule`; the others are copied. None where no
- * Google host runs: the rule is absent there and every write goes on as
- * before.
+ * asks (#6064), and only as it was before the probe (`createTurnTempPromoter`
+ * binds its bytes, #6077). A file the rule refuses, or one it fails on, stays
+ * in turn temp, refused as `google_note_rule`; the others are copied. None
+ * where no Google host runs: the rule is absent there and every write goes on
+ * as before.
  */
 export function promotionNoteGate(
   rule: GoogleNoteRule | undefined,

@@ -10,14 +10,21 @@
  * again before it is allowed. `MultiEdit` is in the hook's matcher (review C3).
  *
  * The first deny of a call is kept per admission, only while that admission's
- * hooks run, so a reused id starts clean (#6055). A launched worker's own
+ * hooks run, so a reused id starts clean (#6055), or until the runtime
+ * abandons the hooks that have not returned (#6077). A launched worker's own
  * `/tmp` is free only while the worker is live, and never where it mounted
- * something of the host's (#6064).
+ * something of the host's (#6064); the assembled turn reads both from the
+ * worker it launched, and an exited worker's `/tmp` is checked again before
+ * its persistence (#6077).
  */
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
+import { spawn as spawnProcess } from "node:child_process";
+import { query } from "@anthropic-ai/claude-agent-sdk";
+import * as internal from "@schlessera/brain-host-runtime/internal";
 import { STALE_SAFETY_ADMISSION, type PermissionRequest } from "@schlessera/brain-ui-sdk/server";
 
 import {
@@ -31,6 +38,7 @@ import { MUTATING_TOOL_MATCHER } from "../src/tool-policy.js";
 import { registerBrainApplicationTools } from "../src/brain-application-tools.js";
 import { TOOL_USE_ID_META_KEY } from "../src/tool-use-id.js";
 import { landingPath, nativeWriteOutsideBrain } from "../src/note-rule-reach.js";
+import { createClaudeSdkTurn } from "../src/sdk-options.js";
 
 const REFUSAL =
   "This write repeats 64 words of a mail from this chat word for word. Nothing was written.";
@@ -952,11 +960,13 @@ describe("each admission of a call has its own first deny (#6055)", () => {
           (group) => group.matcher === undefined || new RegExp(group.matcher).test(toolName),
         )
         .flatMap((group) => group.hooks);
+    /** `hookSignal`: the abort signal the SDK hands this one hook, which it raises when it abandons the hook. */
     const run = (
       hook: ReturnType<typeof hooksFor>[number],
       tool: string,
       input: unknown,
       id: string,
+      hookSignal: AbortSignal = signal,
     ) =>
       hook(
         {
@@ -966,7 +976,7 @@ describe("each admission of a call has its own first deny (#6055)", () => {
           tool_use_id: id,
         } as never,
         id,
-        { signal },
+        { signal: hookSignal },
       );
     /** The hook of the group whose matcher names the tool, and the others: the mutating hook asks the rule. */
     const split = (toolName: string) => {
@@ -1063,5 +1073,315 @@ describe("each admission of a call has its own first deny (#6055)", () => {
         .map((hook) => s.run(hook, "Read", { file_path: "notes/a.md" }, "toolu_read")),
     );
     expect(held.size, "CLAUDE_ALLOWED_CALL_LEAVES_NOTHING").toBe(0);
+  });
+
+  // #6077 item 4: the SDK aborts each in-flight hook callback's signal when the runtime cancels it and when the turn's
+  // query ends (`Query.cleanup` in @anthropic-ai/claude-agent-sdk 0.3.293), so a hook that never returns is abandoned.
+  test("an admission whose sibling hooks never return holds nothing once the runtime abandons them at the turn's end", async () => {
+    const held = new Map<string, unknown>();
+    const wait: { wait?: Promise<void> } = {};
+    const s = staled(held, wait);
+    const { named, rest } = s.split("Write");
+    expect(reasons([await s.run(named[0]!, "Write", NOTE, "toolu_abandoned")])).toEqual([REFUSAL]);
+    // Its other hooks wait on a recording that never comes.
+    const turnEnd = new AbortController();
+    let late = () => {};
+    wait.wait = new Promise<void>((done) => (late = done));
+    const open = rest.map((hook) => s.run(hook, "Write", NOTE, "toolu_abandoned", turnEnd.signal));
+    delete wait.wait;
+    expect(held.size, "CLAUDE_ABANDONED_HELD_WHILE_OPEN").toBe(1);
+    turnEnd.abort();
+    expect(held.size, "CLAUDE_ABANDONED_RELEASED_AT_TURN_END").toBe(0);
+    // Should an abandoned hook still return later, it leaves nothing behind either.
+    late();
+    const answers = reasons(await Promise.all(open));
+    expect(answers.length, "CLAUDE_ABANDONED_LATE_HOOKS_DENY").toBe(rest.length);
+    expect(held.size, "CLAUDE_ABANDONED_LATE_RETURN_LEAVES_NOTHING").toBe(0);
+    // A hook handed a signal the runtime has already raised is abandoned from its start.
+    const before = new Map<string, unknown>();
+    const never: { wait?: Promise<void> } = {};
+    const t = staled(before, never);
+    const gone = t.split("Write");
+    expect(reasons([await t.run(gone.named[0]!, "Write", NOTE, "toolu_gone")])).toEqual([REFUSAL]);
+    never.wait = new Promise<void>(() => {});
+    gone.rest.forEach((hook) => void t.run(hook, "Write", NOTE, "toolu_gone", turnEnd.signal));
+    delete never.wait;
+    expect(before.size, "CLAUDE_ABANDONED_BEFORE_START_HOLDS_NOTHING").toBe(0);
+  });
+
+  // What the release above relies on, pinned on the installed SDK: a hook callback still running when the turn's
+  // query ends has its own signal raised. A keyless runtime asks for one PreToolUse hook, then ends the turn
+  // without waiting for its answer.
+  test("the installed SDK raises a still-running hook's signal when the turn's query ends", async () => {
+    const session = "77777777-7777-4777-8777-777777777777";
+    const runtime = `
+import { createInterface } from "node:readline";
+const send = (value) => process.stdout.write(JSON.stringify(value) + "\\n");
+setTimeout(() => { console.error("Keyless SDK fixture did not finish its protocol exchange"); process.exit(1); }, 20000);
+let callback;
+for await (const line of createInterface({ input: process.stdin })) {
+  const frame = JSON.parse(line);
+  if (frame.type === "control_request" && frame.request.subtype === "initialize") {
+    callback = frame.request.hooks.PreToolUse.at(-1).hookCallbackIds[0];
+    send({ type: "control_response", response: { subtype: "success", request_id: frame.request_id, response: { commands: [], models: [], account: { tokenSource: "none", apiProvider: "firstParty" } } } });
+  } else if (frame.type === "control_request") {
+    send({ type: "control_response", response: { subtype: "success", request_id: frame.request_id, response: { settings: {}, sources: [] } } });
+  } else if (frame.type === "user") {
+    send({ type: "system", subtype: "init", session_id: "${session}", model: "claude-sonnet-5-5", claude_code_version: "fixture-native", apiKeySource: "none" });
+    send({ type: "control_request", request_id: "odysseus-abandoned-hook", request: { subtype: "hook_callback", callback_id: callback, input: { hook_event_name: "PreToolUse", session_id: "${session}", cwd: process.cwd(), transcript_path: "", tool_name: "Write", tool_input: { file_path: "/tmp/odysseus-scratch.md", content: "The raft is ready." }, tool_use_id: "toolu_abandoned" } } });
+    send({ type: "result", subtype: "success", session_id: "${session}", uuid: "odysseus-result", is_error: false, duration_ms: 1, duration_api_ms: 1, num_turns: 1, result: "", total_cost_usd: 0, usage: { input_tokens: 1, output_tokens: 1, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 }, modelUsage: {}, permission_denials: [] });
+    process.exit(0);
+  }
+}
+`;
+    const root = mkdtempSync(join(tmpdir(), "odysseus-abandoned-hook-"));
+    const signals: AbortSignal[] = [];
+    try {
+      const turn = query({
+        prompt: "Odysseus checks the raft.",
+        options: {
+          cwd: root,
+          hooks: {
+            PreToolUse: [
+              {
+                hooks: [
+                  // Never answers: it waits on a recording that never comes.
+                  async (_input, _id, { signal }) => {
+                    signals.push(signal);
+                    return new Promise<never>(() => {});
+                  },
+                ],
+              },
+            ],
+          },
+          spawnClaudeCodeProcess: (spawn) =>
+            spawnProcess(process.execPath, ["-e", runtime], {
+              cwd: root,
+              env: {
+                PATH: "/usr/bin:/bin",
+                HOME: root,
+                CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+              },
+              stdio: ["pipe", "pipe", "inherit"],
+              signal: spawn.signal,
+            }),
+        },
+      });
+      const kinds: string[] = [];
+      for await (const message of turn) kinds.push(message.type);
+      expect(kinds, "SDK_FIXTURE_TURN_ENDED").toContain("result");
+      expect(signals.length, "SDK_HOOK_STARTED").toBe(1);
+      // The stream ends only once the query's cleanup has run.
+      expect(signals[0]!.aborted, "SDK_RAISES_ABANDONED_HOOK_SIGNAL_AT_QUERY_END").toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+// #6077 items 1-2: the gate the turn assembles reads the mounts of the worker that turn launched, and only while it
+// is live. Reach tests hand the gate their own callback, so only the assembled turn proves the two are joined.
+describe("the assembled turn reads the live worker's own /tmp (#6077)", () => {
+  const MiB = 1024 * 1024;
+  /** A place the worker's launch mounts something of the host's at, below /tmp, as the launcher reports it. */
+  const MOUNT = "/tmp/odysseus-bunx/bin/bun";
+  /** One governed typed turn assembled as the backend assembles it, whose worker launch is a fake the test ends. */
+  async function assembled() {
+    const repoTmp = join(import.meta.dir, "../../../tmp");
+    mkdirSync(repoTmp, { recursive: true });
+    const root = realpathSync(mkdtempSync(join(repoTmp, "odysseus-assembled-reach-")));
+    const brain = join(root, "brain"),
+      config = join(root, "config"),
+      home = join(root, "home");
+    for (const dir of [brain, config, home]) mkdirSync(dir);
+    writeFileSync(join(brain, "brain.config.json"), "{}");
+    writeFileSync(join(config, "settings.json"), "{}");
+    const asked: string[] = [];
+    const exit = Promise.withResolvers<number>();
+    void exit.promise.catch(() => {});
+    const stdin = new PassThrough(),
+      stdout = new PassThrough(),
+      stderr = new PassThrough();
+    const handle = (name: string) => {
+      const path = join(root, name);
+      mkdirSync(path, { recursive: true });
+      return {
+        root: path,
+        space: () => ({ total: MiB, free: MiB }),
+        close() {},
+        async closeAsync() {},
+      };
+    };
+    const state = handle("state");
+    const ended = () => {
+      stdout.end();
+      stderr.end();
+      exit.resolve(0);
+    };
+    const launched = {
+      pid: 0,
+      stdin,
+      stdout,
+      stderr,
+      exited: exit.promise,
+      state,
+      turnTemp: handle("worker-tmp"),
+      tmpMounts: Object.freeze([MOUNT]),
+      kill: ended,
+      async released() {},
+      limitReport: () => ({ hits: [], fatal: false }),
+    };
+    const launch = spyOn(internal, "launchAgentWorkerAsync").mockImplementation(
+      (async () => launched) as never,
+    );
+    const host = spyOn(internal, "requireWorkerHostAsync").mockImplementation((async () => ({
+      ok: true,
+    })) as never);
+    const started = Promise.withResolvers<void>();
+    /** Holds the worker's memory note while the test looks at the gate, as a host recording it off its loop would. */
+    const persisting = Promise.withResolvers<void>(),
+      release = Promise.withResolvers<void>();
+    const controller = new AbortController();
+    const turn = createClaudeSdkTurn({
+      backend: { brainPath: brain },
+      req: {
+        prompt: "Chart the course to Ithaca",
+        signal: controller.signal,
+        workerSandbox: {
+          brain,
+          profile: "governed",
+          restricted: false,
+          areas: [],
+          scratchAliasesRemoved: [],
+        },
+        workerStarted: () => started.resolve(),
+        persistClaudeMemory: async (_change: unknown, save: () => void) => {
+          persisting.resolve();
+          await release.promise;
+          save();
+        },
+        bridge: {
+          emit() {},
+          requestPermission: async () => ({ behavior: "allow" }),
+          googleNoteRule: async (write: { toolUseId: string }) => {
+            asked.push(write.toolUseId);
+            return REFUSAL;
+          },
+        },
+      } as never,
+      profile: {
+        id: "fixture",
+        label: "Fixture",
+        requiredEnvKeys: [],
+        buildEnv: () => ({}),
+      } as never,
+      turnEnvironment: { HOME: home },
+      abortController: controller,
+      allowedTools: ["Read", "Write"],
+      confirmPatterns: [],
+      turnLock: { acquireForTool: async () => ({ ok: true }), releaseForTool() {} } as never,
+      log() {},
+    });
+    let calls = 0;
+    /** Whether the gate the turn registered asks the rule about a native write to `file_path`. */
+    async function checked(file_path: string) {
+      const id = `toolu_assembled_${++calls}`;
+      await Promise.all(
+        turn.options
+          .hooks!.PreToolUse!.filter(
+            (group) => group.matcher === undefined || new RegExp(group.matcher).test("Write"),
+          )
+          .flatMap((group) => group.hooks)
+          .map((hook) =>
+            hook(
+              {
+                hook_event_name: "PreToolUse",
+                tool_name: "Write",
+                tool_input: { file_path, content: "Thread 19a0c3d2e4f50601 has the plan." },
+                tool_use_id: id,
+              } as never,
+              id,
+              { signal: new AbortController().signal },
+            ),
+          ),
+      );
+      return asked.includes(id);
+    }
+    return {
+      checked,
+      persisting: persisting.promise,
+      /** Launches the turn's worker through the runtime's spawn, as the SDK does, and waits until it is live. */
+      async start() {
+        const child = turn.options.spawnClaudeCodeProcess!({
+          command: "/bin/true",
+          args: [],
+          env: { ...turn.options.env, CLAUDE_CONFIG_DIR: config, HOME: home },
+          signal: controller.signal,
+        } as never);
+        child.on("error", () => {});
+        await started.promise;
+        expect(launch, "CLAUDE_ASSEMBLED_WORKER_LAUNCHED").toHaveBeenCalledTimes(1);
+      },
+      /** The worker exits holding one memory note, which the turn persists after it is gone. */
+      exit() {
+        const project = `projects/${brain.replace(/[^a-zA-Z0-9]/g, "-")}`;
+        mkdirSync(join(state.root, project, "memory"), { recursive: true });
+        writeFileSync(join(state.root, project, "memory", "suitors.md"), "The suitors wait.\n");
+        ended();
+      },
+      release: () => release.resolve(),
+      async close() {
+        release.resolve();
+        ended();
+        try {
+          await turn.finishWorker().catch(() => {});
+        } finally {
+          launch.mockRestore();
+          host.mockRestore();
+          rmSync(root, { recursive: true, force: true });
+        }
+      },
+    };
+  }
+
+  test("the gate frees the worker's own /tmp only while the worker the turn launched is live, and checks where it mounts the host's (#6077 item 1)", async () => {
+    const t = await assembled();
+    try {
+      expect(
+        await t.checked("/tmp/odysseus-scratch.md"),
+        "CLAUDE_ASSEMBLED_NO_WORKER_CHECKED",
+      ).toBe(true);
+      await t.start();
+      expect(
+        await t.checked("/tmp/odysseus-scratch.md"),
+        "CLAUDE_ASSEMBLED_LIVE_OWN_TMP_FREE",
+      ).toBe(false);
+      expect(
+        await t.checked(`${MOUNT}/notes-link/plan.md`),
+        "CLAUDE_ASSEMBLED_LIVE_MOUNT_CHECKED",
+      ).toBe(true);
+    } finally {
+      await t.close();
+    }
+  });
+
+  test("once the worker exits, every name in /tmp is checked again while its persistence is still running (#6077 item 2)", async () => {
+    const t = await assembled();
+    try {
+      await t.start();
+      expect(await t.checked("/tmp/odysseus-scratch.md"), "CLAUDE_EXITED_BEFORE_EXIT_FREE").toBe(
+        false,
+      );
+      t.exit();
+      // The turn is persisting the exited worker's memory note, held by the host.
+      await t.persisting;
+      expect(
+        await t.checked("/tmp/odysseus-scratch.md"),
+        "CLAUDE_EXITED_TMP_CHECKED_DURING_PERSISTENCE",
+      ).toBe(true);
+      t.release();
+    } finally {
+      await t.close();
+    }
   });
 });

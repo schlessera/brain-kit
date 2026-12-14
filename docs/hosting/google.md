@@ -413,9 +413,9 @@ is `available` once the server can use the account.
     into the brain (`.brain/scratch/turns/<turnId>/`). The rule is shown the
     file whole, up to 1 MiB (`PROMOTION_NOTE_GATE_MAX_BYTES`,
     `note-rule-reach.ts`), never a part of it: a larger file is copied only in
-    a chat that holds no Gmail content. A file the rule refuses stays in turn
-    temp, recorded as a `promotion_refused` event with reason
-    `google_note_rule`.
+    a chat that holds no Gmail content, and only as it was when the rule was
+    asked. A file the rule refuses stays in turn temp, recorded as a
+    `promotion_refused` event with reason `google_note_rule`.
 
   What the rule does not close:
 
