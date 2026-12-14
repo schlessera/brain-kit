@@ -1893,6 +1893,72 @@ WebFetch. When the tools answer `unavailable` or `policy_denied`, the model is
 to tell the user what they said and stop. A session retained before #3799
 keeps its earlier append. No wire shape changes.
 
+## Host Calendar tools (additive, 0.46.0, #4222)
+
+Both interactive backends register three more tools after the six Gmail tools.
+They use the same name prefix, admission, approval relay and strict
+`{ ok, tool, result }` or `{ ok: false, tool, error }` envelope as Gmail.
+A new session's brief names them. A retained system append keeps its bytes.
+The host checks the policy's Calendar service, the connected account and
+the scope for the selected read before sending a request. Missing scope
+refuses `unavailable/read_scope_missing`. All successful views mark the chat
+as holding that account's data. Only `content` records `google_result`.
+
+### Reading Calendar
+
+`brain_google_calendar_read` takes one strict variant. The default `view` is
+`structured`. The first four targets also accept `content`. A page takes
+optional `limit` (1–25, default 25) and `cursor`. Its `next_cursor` is
+nullable. Repeat the same query, range, calendar, limit and view in the
+same chat and connection. Google may ask for approval again.
+
+| Target | Inputs besides target and view | Result kind and data |
+| --- | --- | --- |
+| `calendars` | Page options | `calendars` with `calendars[]` |
+| `events` | `calendar`, `start`, `end`, page options | `events` with `events[]` |
+| `search` | `query`, page options, always on the primary calendar | `event_search` with `events[]` |
+| `event` | `calendar`, `event` | `event` with one `event` |
+| `freebusy` | `start`, `end`, `calendars` (1–25) | `busy` with `groups[]` in request order |
+| `freebusy` | `start`, `end`, `attendees` (1–50 bare addresses), optional `duration_minutes` (1–1440) | `suggestions` with `slots[]`, `omitted_count` and `truncated` |
+
+Ranges use RFC 3339 instants with offsets, end after start. Each calendar
+row has `calendar`, either `primary` or an opaque `cal_` handle. Events carry
+that calendar and an `ev_` handle. Both prefixes take 22 base64url characters.
+The host binds handles to chat, principal, brain and connection. It keeps
+up to 1,000 per chat, evicting the oldest first. A missing or mismatched
+handle refuses `not_found` locally. Chat deletion removes the chat's rows.
+Disconnect removes all handles, even for a kept chat.
+
+An event's remaining structured fields are optional `start`, `end` and
+`all_day` together (local dates with exclusive end for all-day events),
+nullable `status`, `availability`, `response` and `attendee_count`, and the
+flags `recurring` and `organizer`. Response and organizer refer to the
+connected account. Content adds `untrusted` with nullable title and
+description, a calendar's time zone (`time_zone`) or an event's location,
+organizer and attendees (nullable name and email per person), and
+`truncated`. The host bounds the serialized envelope to 40,000 characters.
+
+A busy group has `calendar`, optional `label` (only the host's
+`Primary calendar`), `intervals` (`start`, `end`, `all_day`) and `complete`.
+Use a numbered fallback when the label is absent. The host derives one
+page per calendar. Partial coverage, unresolved recurrences or times and
+unknown access never establish that gaps are free. Suggestions carry only
+`start`, `end` and `duration_minutes` per slot, at most 25 slots. A null
+omission count means Google did not report coverage. A positive count
+means at least one attendee was omitted. Neither proves availability for
+the whole group.
+
+### Reserved Calendar changes
+
+`brain_google_calendar_event` takes `action` (`create`, `update` or `delete`)
+and `calendar`. Create needs `title`, `start` and `end`. Update and delete
+need `event` and `scope` (`instance`, `following` or `series`). An update
+needs changes. The editable fields are title, description, location, a
+start/end pair, attendees and visibility. `brain_google_calendar_respond`
+takes `calendar`, `event`, `scope`, `response` (`accepted`, `declined` or
+`tentative`) and optional `comment`. Both accept optional `notification`
+(`none`, `external_only` or `all`). Both refuse `unavailable` in C1.
+
 ## Host Gmail tools (additive, 0.46.0, #4207)
 
 A hosted turn reaches the owner's Gmail through six fixed host tools, declared

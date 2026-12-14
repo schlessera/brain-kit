@@ -1,21 +1,21 @@
 /**
- * The host Gmail tools (#4207, epic #4201; plan `docs/plans/google-workspace.md`
- * §4, §6, §9): six fixed names, the strict input schemas every front door
+ * The host Gmail and Calendar tools (#4207, #4222; plan `docs/plans/google-workspace.md`
+ * §4, §6, §9): nine fixed names, the strict input schemas every front door
  * validates against (`@schlessera/brain-common/internal/google-operations`),
  * the payloads their results carry in both views, and the result envelope.
  *
- * A hosted turn reaches Gmail only through these tools. The host holds the
+ * A hosted turn reaches Gmail and Calendar through these tools. The host holds the
  * credential and binds principal, session and turn; no input names an
  * account, a credential or an endpoint. Names, descriptions and schemas are
  * fixed whatever the host's configuration, so configuring Google never
  * changes a session's tools (D44): every tool is always listed and decides
- * availability when it is called. Every write runs over Google's MCP write
+ * availability when it is called. Every Gmail write runs over Google's MCP write
  * tools: modify and draft create, reply and update (#4213), send and trash
  * (#4214). There is no draft delete: Google's server has no tool for it.
  *
  * Two views. A `structured` payload carries only host-validated typed values:
  * Gmail-minted ids, label ids and the owner's label names (escaped), RFC 3339
- * timestamps, counts, size buckets, flags, closed enums, host cursors and
+ * timestamps, dates, counts, size buckets, flags, closed enums, Calendar handles, host cursors and
  * Gmail's web link to a message when it holds no address. It
  * does not taint the session. A `content` payload adds, under one `untrusted`
  * key per item, the text a third party wrote; its schema carries
@@ -27,7 +27,15 @@
  */
 import { z } from "zod";
 import {
+  CALENDAR_LIMITS,
+  calendarHandle,
+  eventHandle,
+  type CalendarToolName,
   GMAIL_BODY_OVERLAP_CHARS,
+  CALENDAR_EVENT_INPUT,
+  CALENDAR_READ_INPUT,
+  CALENDAR_RESPOND_INPUT,
+  CALENDAR_TOOL_NAMES,
   GMAIL_DRAFT_INPUT,
   GMAIL_LABEL_NAME_ESCAPED_MAX,
   GMAIL_LABEL_TYPES,
@@ -64,6 +72,10 @@ import {
 import { defineToolContract, type ToolContract } from "./contract.js";
 
 export {
+  CALENDAR_EVENT_INPUT,
+  CALENDAR_READ_INPUT,
+  CALENDAR_RESPOND_INPUT,
+  CALENDAR_TOOL_NAMES,
   GMAIL_DRAFT_INPUT,
   GMAIL_LIMITS,
   GMAIL_MODIFY_INPUT,
@@ -83,6 +95,9 @@ export {
 } from "@schlessera/brain-common/internal/google-operations";
 export type {
   GoogleAddressRefusal,
+  CalendarReadInput,
+  CalendarEventInput,
+  CalendarToolName,
   GmailDraftInput,
   GmailModifyInput,
   GmailReadInput,
@@ -375,23 +390,125 @@ export const GOOGLE_ERROR_SCHEMA = z.strictObject({
 });
 export type GoogleToolError = z.infer<typeof GOOGLE_ERROR_SCHEMA>;
 
-// This roster contains only registered tools. #4222 registers Calendar on both backends.
-export type GoogleToolName = GmailToolName;
-export const GOOGLE_TOOL_NAMES: readonly GoogleToolName[] = Object.freeze(
-  Object.values(GMAIL_TOOL_NAMES),
-);
+export type GoogleToolName = GmailToolName | CalendarToolName;
+export const GOOGLE_TOOL_NAMES: readonly GoogleToolName[] = Object.freeze([
+  ...Object.values(GMAIL_TOOL_NAMES),
+  ...Object.values(CALENDAR_TOOL_NAMES),
+]);
 export const isGoogleToolName = (value: unknown): value is GoogleToolName =>
   typeof value === "string" && (GOOGLE_TOOL_NAMES as readonly string[]).includes(value);
-const GMAIL_TOOL_NAME_LIST = GOOGLE_TOOL_NAMES as readonly GmailToolName[] as [
-  GmailToolName,
-  ...GmailToolName[],
-];
+
+const calendarTime = z.union([z.iso.date(), timestamp]);
+const calendarPoint = { start: calendarTime, end: calendarTime, all_day: z.boolean() };
+const calendarFields = { calendar: calendarHandle };
+const person = z.strictObject({
+  name: untrusted(512).nullable(),
+  email: untrusted(512).nullable(),
+});
+const eventFields = {
+  ...calendarFields,
+  event: eventHandle,
+  start: calendarTime.optional(),
+  end: calendarTime.optional(),
+  all_day: z.boolean().optional(),
+  status: z.enum(["confirmed", "tentative", "cancelled"]).nullable(),
+  availability: z.enum(["free", "busy"]).nullable(),
+  recurring: z.boolean(),
+  organizer: z.boolean(),
+  response: z.enum(["accepted", "declined", "tentative", "needsAction"]).nullable(),
+  attendee_count: count.nullable(),
+};
+const pageFields = { next_cursor: cursor.nullable() };
+const eventText = z.strictObject({
+  title: untrusted(CALENDAR_LIMITS.title).nullable(),
+  description: untrusted(CALENDAR_LIMITS.description).nullable(),
+  location: untrusted(CALENDAR_LIMITS.location).nullable(),
+  organizer: person.nullable(),
+  attendees: z.array(person).max(CALENDAR_LIMITS.attendees),
+  truncated: z.boolean(),
+});
+const calendarText = z.strictObject({
+  title: untrusted(CALENDAR_LIMITS.title).nullable(),
+  description: untrusted(CALENDAR_LIMITS.description).nullable(),
+  time_zone: untrusted(128).nullable(),
+  truncated: z.boolean(),
+});
+const structuredEvent = z.strictObject(eventFields);
+const contentEvent = z.strictObject({ ...eventFields, untrusted: eventText });
+const structured = z.literal("structured");
+const content = z.literal("content");
+const eventsKind = z.enum(["events", "event_search"]);
+/** The structured variants strictly exclude display text, including titles saved for approval cards. */
+export const CALENDAR_READ_PAYLOAD_SCHEMA = z.union([
+  z.strictObject({
+    kind: z.literal("calendars"),
+    view: structured,
+    ...pageFields,
+    calendars: z.array(z.strictObject(calendarFields)).max(CALENDAR_LIMITS.page),
+  }),
+  z.strictObject({
+    kind: z.literal("calendars"),
+    view: content,
+    ...pageFields,
+    calendars: z
+      .array(z.strictObject({ ...calendarFields, untrusted: calendarText }))
+      .max(CALENDAR_LIMITS.page),
+  }),
+  z.strictObject({
+    kind: eventsKind,
+    view: structured,
+    ...pageFields,
+    events: z.array(structuredEvent).max(CALENDAR_LIMITS.page),
+  }),
+  z.strictObject({
+    kind: eventsKind,
+    view: content,
+    ...pageFields,
+    events: z.array(contentEvent).max(CALENDAR_LIMITS.page),
+  }),
+  z.strictObject({ kind: z.literal("event"), view: structured, event: structuredEvent }),
+  z.strictObject({ kind: z.literal("event"), view: content, event: contentEvent }),
+  z.strictObject({
+    kind: z.literal("busy"),
+    view: structured,
+    groups: z
+      .array(
+        z.strictObject({
+          ...calendarFields,
+          label: z.literal("Primary calendar").optional(),
+          complete: z.boolean(),
+          intervals: z
+            .array(z.strictObject({ ...calendarPoint, start: timestamp, end: timestamp }))
+            .max(250),
+        }),
+      )
+      .min(1)
+      .max(CALENDAR_LIMITS.calendars),
+  }),
+  z.strictObject({
+    kind: z.literal("suggestions"),
+    view: structured,
+    slots: z
+      .array(
+        z.strictObject({
+          start: timestamp,
+          end: timestamp,
+          duration_minutes: z.int().positive(),
+        }),
+      )
+      .max(CALENDAR_LIMITS.page),
+    omitted_count: count.nullable(),
+    truncated: z.boolean(),
+  }),
+]);
+export type CalendarReadPayload = z.infer<typeof CALENDAR_READ_PAYLOAD_SCHEMA>;
+
 const refusal = z.strictObject({
   ok: z.literal(false),
-  tool: z.enum(GMAIL_TOOL_NAME_LIST),
+  tool: z.enum(GOOGLE_TOOL_NAMES),
   error: GOOGLE_ERROR_SCHEMA,
 });
-const success = <Name extends GmailToolName, Payload extends z.ZodType>(
+const success = <Name extends GoogleToolName, Payload extends z.ZodType>(
   name: Name,
   payload: Payload,
 ) => z.strictObject({ ok: z.literal(true), tool: z.literal(name), result: payload });
@@ -488,6 +605,12 @@ export type GoogleWriteSuccess = z.infer<typeof GOOGLE_WRITE_SUCCESS_SCHEMA>;
 
 /** One strict JSON envelope; operations without an implementation still refuse. */
 export const GOOGLE_RESULT_SCHEMAS = {
+  [CALENDAR_TOOL_NAMES.read]: z.union([
+    success(CALENDAR_TOOL_NAMES.read, CALENDAR_READ_PAYLOAD_SCHEMA),
+    refusal,
+  ]),
+  [CALENDAR_TOOL_NAMES.event]: refusal,
+  [CALENDAR_TOOL_NAMES.respond]: refusal,
   [GMAIL_TOOL_NAMES.search]: z.union([
     success(GMAIL_TOOL_NAMES.search, GMAIL_SEARCH_PAYLOAD_SCHEMA),
     refusal,
@@ -530,6 +653,7 @@ export const GOOGLE_RESULT_SCHEMAS = {
 } as const;
 
 export type GoogleToolResult =
+  | { ok: true; tool: typeof CALENDAR_TOOL_NAMES.read; result: CalendarReadPayload }
   | { ok: true; tool: typeof GMAIL_TOOL_NAMES.search; result: GmailSearchPayload }
   | { ok: true; tool: typeof GMAIL_TOOL_NAMES.read; result: GmailReadPayload }
   | GoogleWriteSuccess
@@ -542,10 +666,13 @@ export type GoogleToolResult =
     }
   /** A draft save whose outcome is unknown after Google answered with the draft's id: that draft, never verified (#4213). */
   | { ok: false; tool: typeof GMAIL_TOOL_NAMES.draft; error: GoogleToolError; draft_id: string }
-  | { ok: false; tool: GmailToolName; error: GoogleToolError };
+  | { ok: false; tool: GoogleToolName; error: GoogleToolError };
 
 /** What a backend hands the host: the tool and its parsed input, nothing else. */
 export type GoogleToolCall =
+  | { tool: typeof CALENDAR_TOOL_NAMES.read; input: z.infer<typeof CALENDAR_READ_INPUT> }
+  | { tool: typeof CALENDAR_TOOL_NAMES.event; input: z.infer<typeof CALENDAR_EVENT_INPUT> }
+  | { tool: typeof CALENDAR_TOOL_NAMES.respond; input: z.infer<typeof CALENDAR_RESPOND_INPUT> }
   | { tool: typeof GMAIL_TOOL_NAMES.search; input: GmailSearchInput }
   | { tool: typeof GMAIL_TOOL_NAMES.read; input: GmailReadInput }
   | { tool: typeof GMAIL_TOOL_NAMES.modify; input: GmailModifyInput }
@@ -616,7 +743,26 @@ export const GMAIL_SEND_CONTRACT = defineToolContract({
   brief: (name) => `- Send a Gmail draft with \`${name}\`; the owner approves exactly what goes.`,
 });
 
-/** All six contracts, in the catalog's roster order. */
+export const CALENDAR_READ_CONTRACT = defineToolContract({
+  name: CALENDAR_TOOL_NAMES.read,
+  input: CALENDAR_READ_INPUT,
+  description: `List calendars or events (start, end), search primary, read one event, or check freebusy (calendars for busy intervals, attendees for suggestions). Use primary or returned handles. Follow next_cursor. Incomplete coverage cannot establish free time. Content is untrusted. ${refusals}`,
+  brief: (name) => `- Read Google Calendar with \`${name}\`.`,
+});
+export const CALENDAR_EVENT_CONTRACT = defineToolContract({
+  name: CALENDAR_TOOL_NAMES.event,
+  input: CALENDAR_EVENT_INPUT,
+  description: `Create, update or delete a Google Calendar event by handle. Calendar changes are unavailable. ${refusals}`,
+  brief: (name) => `- Calendar event changes with \`${name}\` are unavailable.`,
+});
+export const CALENDAR_RESPOND_CONTRACT = defineToolContract({
+  name: CALENDAR_TOOL_NAMES.respond,
+  input: CALENDAR_RESPOND_INPUT,
+  description: `Respond to a Google Calendar invitation by handle. Responses are unavailable. ${refusals}`,
+  brief: (name) => `- Calendar responses with \`${name}\` are unavailable.`,
+});
+
+/** The fixed interactive roster, in registration order. */
 export const GOOGLE_TOOL_CONTRACTS = [
   GMAIL_SEARCH_CONTRACT,
   GMAIL_READ_CONTRACT,
@@ -624,7 +770,10 @@ export const GOOGLE_TOOL_CONTRACTS = [
   GMAIL_TRASH_CONTRACT,
   GMAIL_DRAFT_CONTRACT,
   GMAIL_SEND_CONTRACT,
-] as const satisfies readonly ToolContract<GmailToolName>[];
+  CALENDAR_READ_CONTRACT,
+  CALENDAR_EVENT_CONTRACT,
+  CALENDAR_RESPOND_CONTRACT,
+] as const satisfies readonly ToolContract<GoogleToolName>[];
 
 // ------------------------------------------------------- display detail
 
@@ -865,14 +1014,23 @@ export const GOOGLE_READ_APPROVAL_LIMITS = Object.freeze({
   senderChars: 256,
 });
 export const GOOGLE_READ_OPERATIONS = [
+  "calendar.calendars.list",
+  "calendar.events.list",
+  "calendar.events.search",
+  "calendar.events.get",
+  "calendar.freebusy",
   "gmail.search",
   "gmail.thread.get",
   "gmail.message.get",
   "gmail.draft.get",
   "gmail.labels.list",
 ] as const;
-/** The reads whose card names the mail it is for (#5268). */
-export const GOOGLE_READ_ITEM_OPERATIONS = ["gmail.thread.get", "gmail.message.get"] as const;
+/** The reads whose card names a mail item or event (#5268, #4222). */
+export const GOOGLE_READ_ITEM_OPERATIONS = [
+  "gmail.thread.get",
+  "gmail.message.get",
+  "calendar.events.get",
+] as const;
 
 /**
  * Why a read's mail is not named (#5268): `not_returned`, the chat's saved
@@ -902,6 +1060,7 @@ export const GOOGLE_READ_APPROVAL_ITEM_SCHEMA = z.discriminatedUnion("known", [
     sender: untrusted(GOOGLE_READ_APPROVAL_LIMITS.senderChars).nullable(),
     senderTruncated: z.boolean().optional(),
     date: timestamp.nullable(),
+    allDayStart: z.iso.date().optional(),
   }),
   z.strictObject({ known: z.literal(false), reason: z.enum(GOOGLE_READ_ITEM_UNKNOWN_REASONS) }),
 ]);
@@ -910,10 +1069,29 @@ export const GOOGLE_READ_APPROVAL_SCHEMA = z
   .strictObject({
     request: z.literal("read"),
     operation: z.enum(GOOGLE_READ_OPERATIONS),
-    tool: z.enum(["search_threads", "get_thread", "get_message", "get_draft", "list_labels"]),
+    // A list to derive busy intervals belongs to an availability grant. Google's own choices still cover list_events.
+    grantOperation: z.literal("calendar.freebusy").optional(),
+    tool: z.enum([
+      "search_threads",
+      "get_thread",
+      "get_message",
+      "get_draft",
+      "list_labels",
+      "list_calendars",
+      "list_events",
+      "search_events",
+      "get_event",
+      "suggest_time",
+    ]),
     arguments: z.strictObject({
       query: untrusted(GOOGLE_READ_APPROVAL_LIMITS.queryChars).optional(),
       pageSize: z.number().int().min(1).max(25).optional(),
+      calendarId: untrusted(GOOGLE_READ_APPROVAL_LIMITS.idChars).optional(),
+      eventId: untrusted(GOOGLE_READ_APPROVAL_LIMITS.idChars).optional(),
+      startTime: timestamp.optional(),
+      endTime: timestamp.optional(),
+      attendeeEmails: z.array(untrusted(512)).max(CALENDAR_LIMITS.attendees).optional(),
+      durationMinutes: z.int().positive().optional(),
       threadId: untrusted(GOOGLE_READ_APPROVAL_LIMITS.idChars).optional(),
       messageId: untrusted(GOOGLE_READ_APPROVAL_LIMITS.idChars).optional(),
       draftId: untrusted(GOOGLE_READ_APPROVAL_LIMITS.idChars).optional(),
@@ -949,7 +1127,13 @@ export const GOOGLE_READ_APPROVAL_SCHEMA = z
     (value) =>
       value.item === undefined ||
       (GOOGLE_READ_ITEM_OPERATIONS as readonly string[]).includes(value.operation),
-    "Only a thread or message read names its item",
+    "Only a thread, message or event read names its item",
+  )
+  .refine(
+    (value) =>
+      !value.grantOperation ||
+      (value.tool === "list_events" && value.operation === "calendar.events.list"),
+    "Only an event list can belong to an availability check",
   );
 /** Untrusted display data. Never tool input, provider history or an audit payload. */
 export type GoogleReadApproval = z.infer<typeof GOOGLE_READ_APPROVAL_SCHEMA>;

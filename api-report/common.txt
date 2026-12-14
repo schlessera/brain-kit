@@ -125,12 +125,14 @@ export "./internal/google-operations" (./src/google/index.ts)
   CALENDAR_LIMITS
   CALENDAR_OPERATIONS
   CALENDAR_READ_INPUT
+  CALENDAR_READ_SCOPES
   CALENDAR_RESPOND_INPUT
   CALENDAR_TOOL_NAMES
   type CalendarEventFacts
   type CalendarEventInput
   type CalendarOperation
   type CalendarReadInput
+  type CalendarScopeKind
   type CalendarToolName
   GMAIL_BODY_OVERLAP_CHARS
   GMAIL_CURSOR_RESERVE
@@ -274,6 +276,7 @@ export "./internal/google-operations" (./src/google/index.ts)
   calendarHandle
   calendarQuery
   calendarReadOperations
+  calendarScopeFor
   classifyGoogleCall
   contentGmailDraft
   contentGmailMessage
@@ -299,6 +302,7 @@ export "./internal/google-operations" (./src/google/index.ts)
   gmailThreadPage
   googleAccountsMatch
   googleOperationOf
+  hasCalendarScope
   holdsAddress
   isGmailDraftId
   isGmailLabelId

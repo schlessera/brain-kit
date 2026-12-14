@@ -47,6 +47,7 @@ import {
   COMPUTE_TOOL_CONTRACTS,
   GITHUB_READ_TOOL_NAMES,
   GITHUB_TOOL_NAMES,
+  CALENDAR_TOOL_NAMES,
   GMAIL_TOOL_NAMES,
   GOOGLE_TOOL_NAMES,
   READ_ATTACHMENT_TOOL_NAME,
@@ -1441,6 +1442,11 @@ function buildAppend(
               trash: visibleToolName(GMAIL_TOOL_NAMES.trash, "claude"),
               draft: visibleToolName(GMAIL_TOOL_NAMES.draft, "claude"),
               send: visibleToolName(GMAIL_TOOL_NAMES.send, "claude"),
+              calendar: {
+                read: visibleToolName(CALENDAR_TOOL_NAMES.read, "claude"),
+                event: visibleToolName(CALENDAR_TOOL_NAMES.event, "claude"),
+                respond: visibleToolName(CALENDAR_TOOL_NAMES.respond, "claude"),
+              },
             },
           }
         : {}),

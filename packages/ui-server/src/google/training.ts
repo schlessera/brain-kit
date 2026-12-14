@@ -84,7 +84,7 @@ import {
   GOOGLE_TRAINING_VOICE_PROVIDERS,
   GOOGLE_TRAINING_WARNING_SCHEMA,
   googleTrainingRecipientKey,
-  type GmailToolName,
+  type GoogleToolName,
   type GoogleTrainingModelRecipient,
 } from "@schlessera/brain-ui-sdk/tool-contracts";
 import type { GovernanceEventInput } from "../governance/events.js";
@@ -140,7 +140,7 @@ export interface GoogleTrainingGate {
   admit(
     turn: GoogleToolsTurn,
     account: string,
-    tool: GmailToolName,
+    tool: GoogleToolName,
     live?: GoogleTrainingLive,
   ): Promise<GoogleTrainingAdmission>;
   /**

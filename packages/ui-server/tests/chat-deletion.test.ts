@@ -1153,16 +1153,9 @@ function seedGoogle(db: Database, sessionId: string, marker: string) {
     now + 60_000,
     25,
   );
-  db.query("INSERT INTO google_calendar_handles VALUES (?,?,?,?,?,?,?,?)").run(
-    sessionId,
-    "handle",
-    "odysseus",
-    "brain",
-    "resolved-ithaca",
-    marker,
-    marker,
-    now,
-  );
+  db.query(
+    "INSERT INTO google_calendar_handles (session_id,handle,principal_id,brain_id,account_identity,calendar_id,event_id,created_at) VALUES (?,?,?,?,?,?,?,?)",
+  ).run(sessionId, "handle", "odysseus", "brain", "resolved-ithaca", marker, marker, now);
 }
 
 test("google chat deletion removes all four tables and snapshot markers while retaining audit and control chat", async () => {

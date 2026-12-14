@@ -8,11 +8,11 @@ import {
 } from "@schlessera/brain-ui-sdk/server";
 
 /**
- * The host Gmail tools (#4207), forwarded to the host, which binds the turn,
+ * The host Gmail and Calendar tools (#4207, #4222), forwarded to the host, which binds the turn,
  * holds the Google credential, decides every call under the turn's frozen
  * policy and records the session's taint before a content view returns.
  * Registered as full strict objects (the SDK's raw-shape helper strips extra
- * keys), all six in the contract's fixed order and always loaded (D44). A
+ * keys), all nine in the contract's fixed order and always loaded (D44). A
  * missing host handler, credential, policy block or connected account is an
  * executable refusal, never a schema removal, so the roster stays fixed
  * whatever the host's configuration or the turn's posture.
@@ -43,7 +43,7 @@ export function registerGoogleTools(
           content: [
             {
               type: "text" as const,
-              text: error instanceof Error ? error.message : "The Gmail tool failed.",
+              text: error instanceof Error ? error.message : "The Google tool failed.",
             },
           ],
         };

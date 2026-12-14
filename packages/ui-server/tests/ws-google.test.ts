@@ -51,6 +51,7 @@ import { createPrincipal } from "../src/db/principals.js";
 import { GOVERNANCE_EVENT_SCHEMAS, queryGovernanceEvents } from "../src/governance/events.js";
 import { safetyProjection } from "../src/governance/safety-store.js";
 import {
+  calendarCatalog,
   HALL,
   HALL_TEXT,
   SWINE,
@@ -123,6 +124,7 @@ async function hostedTurn(
   script: (call: Call, bridge: BackendBridge) => Promise<void>,
   options: {
     scenario?: Record<string, Step | Step[]>;
+    calendarScopes?: string[];
     answer?: (frame: ServerMessage, resend: () => void) => ClientMessage | undefined;
     policy?: string;
     principal?: "owner" | "agent";
@@ -162,7 +164,11 @@ async function hostedTurn(
     resolve(brain, "context/policies/governance.md"),
     `---\nschema_version: 1\n${options.policy ?? ithacaPolicy()}\n---\nIthaca's Gmail rules.\n`,
   );
-  const fake = createIthacaMcp(options.scenario);
+  const fake = createIthacaMcp(
+    options.scenario,
+    undefined,
+    options.calendarScopes ? calendarCatalog() : undefined,
+  );
   cleanups.push(() => fake.stop());
   const names = ["BRAIN_UI_GOOGLE_HOME", "BRAIN_UI_GOOGLE_TOKEN_KEY"] as const;
   const previous = Object.fromEntries(names.map((name) => [name, process.env[name]]));
@@ -171,7 +177,7 @@ async function hostedTurn(
     BRAIN_UI_GOOGLE_HOME: googleHome(),
     BRAIN_UI_GOOGLE_TOKEN_KEY: GOOGLE_TEST_KEY,
   });
-  await seedGoogleToken(process.env.BRAIN_UI_GOOGLE_HOME!);
+  await seedGoogleToken(process.env.BRAIN_UI_GOOGLE_HOME!, options.calendarScopes);
   let finished = false,
     scriptError: unknown,
     sequence = 0;
@@ -1739,3 +1745,340 @@ for (const loss of ["reads unavailable", "reads as another account"] as const)
     expect(rows, "GOOGLE_WS_5450_ROW_LEFT").toEqual({ n: 1 });
     expect(listed, "GOOGLE_WS_5450_NOT_LISTED").toEqual([]);
   }, 60_000);
+
+const calendarScopes = [
+  "calendar.calendarlist.readonly",
+  "calendar.events.readonly",
+  "calendar.events.freebusy",
+].map((s) => "https://www.googleapis.com/auth/" + s);
+const calendarPolicy = ithacaPolicy().replace("[gmail]", "[calendar]");
+const calendarRead = "brain_google_calendar_read";
+const windowAtIthaca = { start: "2026-07-12T08:00:00Z", end: "2026-07-12T09:00:00Z" };
+const assembly = {
+  id: "assembly-event-id",
+  summary: "Ithaca assembly",
+  start: { dateTime: windowAtIthaca.start },
+  end: { dateTime: windowAtIthaca.end },
+};
+for (const backend of ["pi", "claude"] as const) {
+  test(`calendar ${backend} keeps event ids, card titles, raw page tokens and slot text out of structured results`, async () => {
+    const results: Result[] = [];
+    const cards: unknown[] = [];
+    const page = { events: [assembly], accessRole: "owner", nextPageToken: "raw-token" };
+    const outcome = await hostedTurn(
+      backend,
+      async (call) => {
+        const list = await call(calendarRead, {
+          target: "events",
+          calendar: "primary",
+          ...windowAtIthaca,
+        });
+        results.push(list);
+        if (!list.ok) return;
+        const event = (list.result!.events as { event: string }[])[0]!.event;
+        results.push(await call(calendarRead, { target: "event", calendar: "primary", event }));
+        results.push(
+          await call(calendarRead, {
+            target: "freebusy",
+            calendars: ["primary"],
+            ...windowAtIthaca,
+          }),
+        );
+        results.push(
+          await call(calendarRead, {
+            target: "freebusy",
+            attendees: ["odysseus@example.com"],
+            ...windowAtIthaca,
+          }),
+        );
+      },
+      {
+        calendarScopes,
+        policy: calendarPolicy,
+        scenario: {
+          list_events: { data: page },
+          get_event: [{ result: prompt() }, { data: assembly }],
+          suggest_time: {
+            data: {
+              timeSlots: [
+                {
+                  startTime: windowAtIthaca.start,
+                  endTime: windowAtIthaca.end,
+                  summary: assembly.summary,
+                },
+              ],
+            },
+          },
+        },
+        answer: (frame) => {
+          if (frame.type !== "tool_approval_request") return;
+          cards.push(frame.input);
+          return {
+            type: "tool_approval",
+            toolUseId: frame.toolUseId,
+            turnId: frame.turnId,
+            updatedInput: { choice: "ALLOW_ONCE" },
+            channel: "card",
+          };
+        },
+      },
+    );
+    expect(results[0], "CALENDAR_EVENTS_STRUCTURED").toMatchObject({
+      ok: true,
+      result: {
+        kind: "events",
+        view: "structured",
+        events: [{ event: expect.stringMatching(/^ev_/) }],
+        next_cursor: expect.stringMatching(/^gc_/),
+      },
+    });
+    expect(results[1]).toMatchObject({ ok: true, result: { kind: "event", view: "structured" } });
+    expect(cards).toMatchObject([
+      {
+        operation: "calendar.events.get",
+        item: { known: true, subject: assembly.summary, date: windowAtIthaca.start },
+      },
+    ]);
+    expect(results[2]).toMatchObject({
+      ok: true,
+      result: { kind: "busy", groups: [{ complete: false, intervals: [windowAtIthaca] }] },
+    });
+    expect(results[3]).toMatchObject({
+      ok: true,
+      result: {
+        kind: "suggestions",
+        slots: [{ ...windowAtIthaca, duration_minutes: 60 }],
+        omitted_count: null,
+      },
+    });
+    for (const text of [assembly.id, assembly.summary, "raw-token", "odysseus@example.com"])
+      expect(JSON.stringify(results)).not.toContain(text);
+    expect(outcome.taint).toEqual([]);
+  });
+}
+
+for (const backend of ["pi", "claude"] as const) {
+  test(`calendar ${backend} pages primary search under its own grant and taints only the content page before release`, async () => {
+    const results: Result[] = [],
+      cards: unknown[] = [];
+    const page = { data: { events: [assembly], nextPageToken: "search-page-two" } };
+    const input = { target: "search", query: "assembly", view: "content" };
+    let db: Awaited<ReturnType<typeof createApp>>["db"] | undefined;
+    let before = 0;
+    const outcome = await hostedTurn(
+      backend,
+      async (call) => {
+        const first = await call(calendarRead, input);
+        results.push(first);
+        before = googleTaints(db!).length;
+        const cursor = first.result?.next_cursor;
+        results.push(await call(calendarRead, { ...input, cursor, query: "loom" }));
+        results.push(await call(calendarRead, { ...input, cursor, view: "structured" }));
+        results.push(await call(calendarRead, { ...input, cursor }));
+        results.push(await call(calendarRead, { target: "calendars" }));
+      },
+      {
+        calendarScopes,
+        policy: calendarPolicy,
+        prepare: (app) => {
+          db = app.db;
+        },
+        scenario: {
+          search_events: [
+            { result: prompt() },
+            page,
+            { result: prompt() },
+            { data: { events: [] } },
+          ],
+          list_calendars: [{ result: prompt() }, { data: { calendars: [] } }],
+        },
+        answer: (frame) => {
+          if (frame.type !== "tool_approval_request") return;
+          cards.push(frame.input);
+          return cards.length === 1
+            ? {
+                type: "tool_approval",
+                toolUseId: frame.toolUseId,
+                turnId: frame.turnId,
+                updatedInput: { choice: "ALLOW_ONCE" },
+                forSession: true,
+                channel: "card",
+              }
+            : {
+                type: "tool_denial",
+                toolUseId: frame.toolUseId,
+                turnId: frame.turnId,
+                message: "Keep weaving",
+              };
+        },
+      },
+    );
+    expect(results[0]).toMatchObject({
+      ok: true,
+      result: {
+        kind: "event_search",
+        view: "content",
+        events: [{ untrusted: { title: assembly.summary } }],
+      },
+    });
+    expect(before, "CALENDAR_TAINT_BEFORE_CONTENT").toBe(1);
+    expect(results.slice(1, 3)).toEqual(
+      Array(2).fill(
+        expect.objectContaining({ error: expect.objectContaining({ reason: "cursor" }) }),
+      ),
+    );
+    expect(results[3]).toMatchObject({ ok: true, result: { events: [], next_cursor: null } });
+    expect(results[4]).toMatchObject({ ok: false, error: { code: "approval_denied" } });
+    expect(cards).toMatchObject([
+      { operation: "calendar.events.search", arguments: { query: "assembly" } },
+      { operation: "calendar.calendars.list" },
+    ]);
+    expect(outcome.fake.callsOf("search_events").map((r) => r.params.arguments)).toEqual(
+      [0, 0, 1, 1].map((n) => ({
+        query: "assembly",
+        pageSize: 25,
+        ...(n ? { pageToken: "search-page-two" } : {}),
+      })),
+    );
+    expect(
+      outcome.sent
+        .map((line) => JSON.parse(line))
+        .filter((frame) => frame.type === "google_read_answered"),
+    ).toHaveLength(1);
+    expect(JSON.stringify([...cards, ...outcome.audit])).not.toContain("search-page-two");
+  });
+  test(`calendar ${backend} refuses routed reads and both write slots without discovery`, async () => {
+    const results: Result[] = [];
+    const outcome = await hostedTurn(
+      backend,
+      async (call) => {
+        results.push(await call(calendarRead, { target: "calendars" }));
+        results.push(
+          await call("brain_google_calendar_event", {
+            calendar: "primary",
+            action: "create",
+            title: "Assembly",
+            ...windowAtIthaca,
+          }),
+        );
+        results.push(
+          await call("brain_google_calendar_respond", {
+            calendar: "primary",
+            event: "ev_" + "a".repeat(22),
+            response: "accepted",
+            scope: "instance",
+          }),
+        );
+      },
+      {
+        calendarScopes,
+        policy: ROUTED.replace("[gmail]", "[calendar]"),
+        exposure: { visible: '["journal"]', hidden: "[]" },
+      },
+    );
+    expect(results).toMatchObject([
+      { error: { reason: "recipient_restricted" } },
+      { error: { code: "unavailable" } },
+      { error: { code: "unavailable" } },
+    ]);
+    expect(outcome.fake.requests).toEqual([]);
+  });
+  test(`calendar ${backend} binds every returned handle to the chat, calendar and connection`, async () => {
+    const results: Result[] = [];
+    let active: Awaited<ReturnType<typeof createApp>>;
+
+    const outcome = await hostedTurn(
+      backend,
+      async (call) => {
+        const list = await call(calendarRead, { target: "calendars" });
+        results.push(list);
+        if (!list.ok || !list.result) throw new Error(JSON.stringify(list));
+        const calendar = (list.result.calendars as { calendar: string }[])[0]!.calendar;
+        const page = await call(calendarRead, { target: "events", calendar, ...windowAtIthaca });
+        results.push(page);
+        if (!page.ok || !page.result) throw new Error(JSON.stringify(page));
+        const event = (page.result.events as { event: string }[])[0]!.event;
+        results.push(await call(calendarRead, { target: "event", calendar: "primary", event }));
+        // A real handle stored for another chat must be as unknown here as a guess.
+
+        seedServingDb(active.db, (db) => {
+          db.run(
+            "INSERT INTO sessions(id,title,created_at,last_active_at) VALUES ('aeaea','The voyage',1,1)",
+          );
+          db.query("UPDATE google_calendar_handles SET session_id='aeaea' WHERE handle=?").run(
+            event,
+          );
+        });
+        results.push(await call(calendarRead, { target: "event", calendar, event }));
+        seedServingDb(active.db, (db) => {
+          db.query(
+            "UPDATE google_calendar_handles SET session_id=?,account_identity='other-connection' WHERE handle=?",
+          ).run(SESSION, event);
+        });
+        results.push(await call(calendarRead, { target: "event", calendar, event }));
+      },
+      {
+        calendarScopes,
+        policy: calendarPolicy,
+        prepare: (app) => {
+          active = app;
+        },
+        scenario: {
+          list_calendars: {
+            data: { calendars: [{ id: "penelope@example.com", summary: "The loom" }] },
+          },
+          list_events: { data: { events: [assembly] } },
+        },
+      },
+    );
+    expect(results[0]).toMatchObject({
+      ok: true,
+      result: { calendars: [{ calendar: expect.stringMatching(/^cal_/) }] },
+    });
+    expect(outcome.fake.callsOf("list_events")[0]?.params.arguments).toMatchObject({
+      calendarId: "penelope@example.com",
+    });
+    expect(JSON.stringify(results)).not.toContain("penelope@example.com");
+    expect(results.slice(2).map((result) => result.error?.code)).toEqual([
+      "not_found",
+      "not_found",
+      "not_found",
+    ]);
+    expect(outcome.fake.callsOf("get_event")).toHaveLength(0);
+  });
+}
+for (const [label, options, reason] of [
+  ["missing scope", { calendarScopes: [] }, "read_scope_missing"],
+  [
+    "Gmail only",
+    { calendarScopes: ["https://www.googleapis.com/auth/gmail.readonly"] },
+    "read_scope_missing",
+  ],
+  ["agent", { calendarScopes, principal: "agent" as const }, "not_owner"],
+  ["declined training", { calendarScopes, trained: false }, "training_declined"],
+] as const)
+  test(`calendar ${label} refuses before discovery`, async () => {
+    const results: Result[] = [];
+    const outcome = await hostedTurn(
+      "pi",
+      async (call) => {
+        results.push(await call(calendarRead, { target: "calendars" }));
+      },
+      {
+        ...options,
+        calendarScopes: [...options.calendarScopes],
+        policy: calendarPolicy,
+        answer: (frame) =>
+          frame.type === "tool_approval_request"
+            ? {
+                type: "tool_denial",
+                toolUseId: frame.toolUseId,
+                turnId: frame.turnId,
+                message: "Keep weaving",
+              }
+            : undefined,
+      },
+    );
+    expect(results[0]).toMatchObject({ ok: false, error: { reason } });
+    expect(outcome.fake.requests).toEqual([]);
+  });

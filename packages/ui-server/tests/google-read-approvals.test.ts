@@ -57,6 +57,7 @@ import { GOVERNANCE_EVENT_SCHEMAS } from "../src/governance/events.js";
 import type { AuthorityHold } from "../src/brain/authority-hold.js";
 import { watchdogMs } from "../../../scripts/test-deadlines.js";
 import {
+  calendarCatalog,
   HALL,
   HALL_BOW,
   HALL_FEAST,
@@ -114,6 +115,7 @@ function paged(
 function harness(
   options: {
     dialog?: Dialog | ((tool: string) => Dialog | undefined);
+    calendar?: boolean;
     incompleteSearch?: boolean;
     record?: boolean;
     edit?: (mail: Record<string, Step>) => void;
@@ -202,6 +204,7 @@ function harness(
   options.edit?.(mail);
   const counts = new Map<string, number>();
   const fake = fakeMcp({
+    tools: options.calendar ? calendarCatalog() : undefined,
     respond: (name, args) => {
       const response =
         mail[`${name} ${args.threadId ?? args.messageId ?? args.draftId}`] ?? mail[name];
@@ -5249,4 +5252,224 @@ test("a read whose turn a hold stops while the owner's session choice is stored 
   h.resetPrompts();
   expect(await h.read(held.turn), "SESSION_CHOICE_HOLD_NEXT_READ").toMatchObject({ ok: true });
   expect(h.cards.length, "SESSION_CHOICE_HOLD_GRANT_ANSWERS_THE_NEXT_READ").toBe(1);
+});
+
+test("calendar busy before and after a voice grant, expiry, and isolation from event content", async () => {
+  const h = harness({
+    calendar: true,
+    edit: (mail) => {
+      mail.list_events = { data: { events: [], accessRole: "owner" } };
+    },
+  });
+  h.state.status.scopes = ["https://www.googleapis.com/auth/calendar.events.readonly"];
+  h.decide(async () => ({
+    behavior: "allow",
+    updatedInput: { choice: "ALLOW_ONCE" },
+    forSession: true,
+  }));
+  const policy = resolveGooglePolicy({
+    enabled: true,
+    account: "odysseus@example.com",
+    services: ["calendar"],
+  });
+  const window = { start: "2026-07-12T08:00:00Z", end: "2026-07-12T09:00:00Z" };
+  const busy = (voice: boolean) =>
+    h.tools.call(h.turn({ policy: () => policy, posture: voice ? "voice" : "interactive" }), {
+      tool: "brain_google_calendar_read",
+      input: { target: "freebusy", calendars: ["primary"], ...window },
+    });
+  expect(await busy(false)).toMatchObject({ ok: true });
+  expect(h.cards[0]?.input).toMatchObject({
+    operation: "calendar.events.list",
+    tool: "list_events",
+    grantOperation: "calendar.freebusy",
+  });
+  expect(await busy(true)).toMatchObject({ ok: true });
+  expect(h.cards).toHaveLength(1);
+  expect(h.events).toMatchObject([
+    {
+      operation: "calendar.events.list",
+      approval: { grantOperation: "calendar.freebusy" },
+      tool: "list_events",
+      answeredBy: { kind: "grant" },
+    },
+  ]);
+  expect(h.store.answers(h.state.session)).toEqual(h.events);
+  const event = await h.tools.call(h.turn({ policy: () => policy, posture: "voice" }), {
+    tool: "brain_google_calendar_read",
+    input: { target: "events", calendar: "primary", view: "content", ...window },
+  });
+  expect(event).toMatchObject({ ok: false, error: { code: "approval_denied" } });
+  h.resetPrompts();
+  h.state.now += 24 * 60 * 60 * 1000;
+  expect(await busy(true)).toMatchObject({ ok: false, error: { code: "approval_denied" } });
+  expect(h.cards).toHaveLength(1);
+  expect(h.rows()).toEqual([]);
+});
+
+test("calendar event approvals use only this chat's saved title and start, never a lookup to name it", async () => {
+  const event = {
+    id: "assembly",
+    summary: "Ithaca assembly",
+    start: { date: "2026-07-12" },
+    end: { date: "2026-07-13" },
+  };
+  const h = harness({
+    calendar: true,
+    edit: (mail) => {
+      mail.list_events = { data: { events: [event] } };
+      mail.get_event = { data: event };
+    },
+  });
+  h.db
+    .query("INSERT INTO sessions(id,title,created_at,last_active_at) VALUES (?,?,?,?)")
+    .run(h.state.session, "Voyage", AT, AT);
+  h.state.status.scopes = ["https://www.googleapis.com/auth/calendar.events.readonly"];
+  const policy = resolveGooglePolicy({
+    enabled: true,
+    account: "odysseus@example.com",
+    services: ["calendar"],
+  });
+  const turn = h.turn({ policy: () => policy });
+  const tool = "brain_google_calendar_read";
+  const page = await h.tools.call(turn, {
+    tool,
+    input: {
+      target: "events",
+      calendar: "primary",
+      start: "2026-07-12T00:00:00Z",
+      end: "2026-07-13T00:00:00Z",
+    },
+  });
+  if (!page.ok || page.tool !== tool || page.result.kind !== "events")
+    throw new Error(JSON.stringify(page));
+  const handle = page.result.events[0]!.event;
+  const read = () =>
+    h.tools.call(turn, { tool, input: { target: "event", calendar: "primary", event: handle } });
+  h.decide(async () => ({ behavior: "allow", updatedInput: { choice: "ALLOW_OWNER_ALWAYS" } }));
+  expect(await read()).toMatchObject({ ok: true });
+  expect(h.cards.at(-1)?.input).toMatchObject({
+    item: { known: true, subject: event.summary, allDayStart: "2026-07-12", date: null },
+  });
+  // An older row without its display record can still identify the event to Google.
+  h.db.run("UPDATE google_calendar_handles SET item_json=NULL");
+  expect(await read()).toMatchObject({ ok: true });
+  expect(h.cards.at(-1)?.input).toMatchObject({ item: { known: false, reason: "not_returned" } });
+  expect(h.fake.calls).toEqual([
+    "list_events",
+    "list_events",
+    "get_event",
+    "get_event",
+    "get_event",
+    "get_event",
+  ]);
+  h.state.status.connectedAt = "2026-07-12T10:00:00Z";
+  expect(await read()).toMatchObject({ ok: false, error: { code: "not_found" } });
+  expect(h.fake.calls).toHaveLength(6);
+});
+
+test("calendar content is bounded after escaping and a failed handle write releases nothing", async () => {
+  const event = { id: "assembly", summary: "Ithaca assembly", description: "\u0001".repeat(24000) };
+  const h = harness({
+    calendar: true,
+    edit: (mail) => {
+      mail.search_events = { data: { events: [event, event] } };
+    },
+  });
+  h.db
+    .query("INSERT INTO sessions(id,title,created_at,last_active_at) VALUES (?,?,?,?)")
+    .run(h.state.session, "Voyage", AT, AT);
+  h.state.status.scopes = ["https://www.googleapis.com/auth/calendar.readonly"];
+  const policy = resolveGooglePolicy({
+    enabled: true,
+    account: "odysseus@example.com",
+    services: ["calendar"],
+  });
+  const search = () =>
+    h.tools.call(h.turn({ policy: () => policy }), {
+      tool: "brain_google_calendar_read",
+      input: { target: "search", query: "assembly", view: "content" },
+    });
+  const result = await search();
+  expect(result).toMatchObject({
+    ok: true,
+    result: { events: [{ untrusted: { truncated: true } }, { untrusted: { truncated: true } }] },
+  });
+  expect(JSON.stringify(result).length).toBeLessThanOrEqual(40000);
+  h.db.run(
+    "CREATE TRIGGER refused BEFORE INSERT ON google_calendar_handles BEGIN SELECT RAISE(ABORT,'Full'); END",
+  );
+  expect(await search()).toMatchObject({
+    ok: false,
+    error: { code: "recording_unavailable", reason: "calendar_handles" },
+  });
+});
+
+test("calendar busy asks for each calendar and never uses a remote group title or implies inaccessible time is free", async () => {
+  const h = harness({
+    calendar: true,
+    edit: (mail) => {
+      mail.list_calendars = {
+        data: {
+          calendars: [
+            { id: "odysseus@example.com" },
+            { id: "penelope@example.com", summary: "The loom" },
+          ],
+        },
+      };
+      mail.list_events = { data: { events: [], accessRole: "none" } };
+      mail.suggest_time = { data: { timeSlots: [], omittedAttendees: ["penelope@example.com"] } };
+    },
+  });
+  h.db
+    .query("INSERT INTO sessions(id,title,created_at,last_active_at) VALUES (?,?,?,?)")
+    .run(h.state.session, "Voyage", AT, AT);
+  h.state.status.scopes = [
+    "https://www.googleapis.com/auth/calendar.readonly",
+    "https://www.googleapis.com/auth/gmail.readonly",
+  ];
+  const policy = resolveGooglePolicy({
+    enabled: true,
+    account: "odysseus@example.com",
+    services: ["gmail", "calendar"],
+  });
+  const turn = h.turn({ policy: () => policy });
+  const tool = "brain_google_calendar_read";
+  const list = await h.tools.call(turn, { tool, input: { target: "calendars" } });
+  if (!list.ok || list.tool !== tool || list.result.kind !== "calendars")
+    throw new Error(JSON.stringify(list));
+  const calendars = list.result.calendars.map((c) => c.calendar);
+  const window = { start: "2026-07-12T08:00:00Z", end: "2026-07-12T09:00:00Z" };
+  const result = await h.tools.call(turn, {
+    tool,
+    input: { target: "freebusy", calendars, ...window },
+  });
+  expect(result).toEqual({
+    ok: true,
+    tool,
+    result: {
+      kind: "busy",
+      view: "structured",
+      groups: [
+        { calendar: "primary", label: "Primary calendar", complete: false, intervals: [] },
+        { calendar: calendars[1], complete: false, intervals: [] },
+      ],
+    },
+  });
+  const suggestions = await h.tools.call(turn, {
+    tool,
+    input: { target: "freebusy", attendees: ["penelope@example.com"], ...window },
+  });
+  expect(suggestions).toMatchObject({
+    ok: true,
+    result: { kind: "suggestions", slots: [], omitted_count: 1 },
+  });
+  expect(h.cards.map((card) => card.input.tool)).toEqual([
+    "list_calendars",
+    "list_events",
+    "list_events",
+    "suggest_time",
+  ]);
+  expect(JSON.stringify([list, result, suggestions])).not.toContain("penelope@example.com");
+  expect(JSON.stringify([list, result, suggestions])).not.toContain("The loom");
 });

@@ -487,6 +487,10 @@ signatures (every public export and the types it is made of)
     const CHAT_STORES: readonly ["native", "dialogue", "tasks", "projections", "drafts"];
   CalendarOperation (packages/common/src/google/calendar.ts)
     export type CalendarOperation = (typeof CALENDAR_OPERATIONS)[number];
+  CalendarRecord (packages/ui-server/src/google/read-grants.ts)
+    export type CalendarRecord = z.infer<typeof calendarRecord>;
+  CalendarScope (packages/ui-server/src/google/read-grants.ts)
+    export type CalendarScope = z.infer<typeof calendarScope>;
   CapturedLog (packages/ui-server/src/observability/types.ts)
     export interface CapturedLog {
         scope: string;
@@ -3101,6 +3105,34 @@ signatures (every public export and the types it is made of)
         sessionId: z.ZodNullable<z.ZodString>;
         turnId: z.ZodNullable<z.ZodString>;
     }, z.core.$strict>;
+  calendarRecord (packages/ui-server/src/google/read-grants.ts)
+    const calendarRecord: z.ZodObject<{
+        calendarId: z.ZodString;
+        eventId: z.ZodNullable<z.ZodString>;
+        handle: z.ZodString;
+        item: z.ZodNullable<z.ZodDiscriminatedUnion<[z.ZodObject<{
+            allDayStart: z.ZodOptional<z.ZodISODate>;
+            date: z.ZodNullable<z.ZodString & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>>;
+            known: z.ZodLiteral<true>;
+            sender: z.ZodNullable<z.ZodString>;
+            senderTruncated: z.ZodOptional<z.ZodBoolean>;
+            subject: z.ZodNullable<z.ZodString>;
+            subjectTruncated: z.ZodOptional<z.ZodBoolean>;
+        }, z.core.$strict>, z.ZodObject<{
+            known: z.ZodLiteral<false>;
+            reason: z.ZodEnum<{
+                not_returned: "not_returned";
+                unavailable: "unavailable";
+            }>;
+        }, z.core.$strict>], "known">>;
+    }, z.core.$strict>;
+  calendarScope (packages/ui-server/src/google/read-grants.ts)
+    const calendarScope: z.ZodObject<{
+        accountIdentity: z.ZodString;
+        brainId: z.ZodString;
+        principalId: z.ZodString;
+        sessionId: z.ZodString;
+    }, z.core.$strict>;
   contextSchema (packages/ui-server/src/google/read-grants.ts)
     const contextSchema: z.ZodObject<{
         accountIdentity: z.ZodString;
@@ -3133,6 +3165,7 @@ signatures (every public export and the types it is made of)
         hostEpoch?: string;
     }): {
         answers(sessionId: string): GoogleReadAnswered[];
+        calendarHandle(c: CalendarScope, handle: string): CalendarRecord | null;
         clearOldEpochs: (epoch: string, now?: number) => Promise<void>;
         close(): void;
         discardAnswer: (sessionId: string, answerId: string) => Promise<void>;
@@ -3146,7 +3179,7 @@ signatures (every public export and the types it is made of)
             grantedAt: number;
             id: string;
             limit: 100;
-            operation: "gmail.draft.get" | "gmail.labels.list" | "gmail.message.get" | "gmail.search" | "gmail.thread.get";
+            operation: "calendar.calendars.list" | "calendar.events.get" | "calendar.events.list" | "calendar.events.search" | "calendar.freebusy" | "gmail.draft.get" | "gmail.labels.list" | "gmail.message.get" | "gmail.search" | "gmail.thread.get";
         }[];
         markItemGap: (sessionId: string, since: number, cause: GoogleReadItemGapCause, detail: null | string) => Promise<void>;
         policyGeneration(brainId: string): number;
@@ -3154,6 +3187,7 @@ signatures (every public export and the types it is made of)
         recordAnswer: (answer: GoogleReadAnswered) => Promise<void>;
         recordItems: (sessionId: string, items: GoogleReadItemRecord[], at: number, cut?: number) => Promise<void>;
         reserve: (c: GoogleReadGrantContext, operation: Operation) => Promise<GrantRow | null>;
+        saveCalendarHandles: (c: CalendarScope, rows: CalendarRecord[], now: number) => Promise<void>;
         selectAnswer: (sessionId: string, answerId: string) => Promise<void>;
         serveAnswer(answerId: string): void;
         withdraw(grantId: string): void;
@@ -3362,6 +3396,7 @@ signatures (every public export and the types it is made of)
     const itemRecord: z.ZodObject<{
         id: z.ZodString;
         item: z.ZodObject<{
+            allDayStart: z.ZodOptional<z.ZodISODate>;
             date: z.ZodNullable<z.ZodString & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>>;
             known: z.ZodLiteral<true>;
             sender: z.ZodNullable<z.ZodString>;

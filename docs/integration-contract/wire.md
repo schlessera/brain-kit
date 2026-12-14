@@ -4909,12 +4909,23 @@ answer a Google card never depends on whether its input parses: a host built
 without `googleOwner` takes the turn's own principal as the owner for every
 Google card (#5479). For a read, `input` is
 `GoogleReadApproval` (`@schlessera/brain-ui-sdk/tool-contracts`), validated on
-receipt: `request: "read"`, `operation` (one of the five Gmail reads), `tool`
+receipt: `request: "read"`, `operation` (a Gmail or Calendar read), `tool`
 (the MCP tool), `arguments`, `choices` in Google's order, optional parallel
 `labels`, optional `message` and `question`, `sessionGrant: boolean`, and,
-for a thread or message read only, an optional `item` (below).
+for a thread, message or event read only, an optional `item` (below).
 Display arguments whitelist `query`, `pageSize`, `threadId`, `messageId`,
-`draftId` and `messageFormat`; Google's page token is never included.
+`draftId`, `messageFormat`, `calendarId`, `eventId`, `startTime`, `endTime`,
+`attendeeEmails` and `durationMinutes`. Google's page token is never included.
+
+Calendar (#4222) uses `list_calendars`, `list_events`, `search_events`,
+`get_event` and `suggest_time`. A `list_events` request for busy intervals
+keeps `operation: "calendar.events.list"` for Google's choices and carries
+`grantOperation: "calendar.freebusy"` for the session grant. That grant
+cannot approve an event content read.
+An event card takes its `item` only from the requesting chat's handle record.
+`subject` holds the title, `sender` is null, and `date` holds the start instant
+or is null. An all-day start uses `allDayStart` (ISO date). A missing or
+unreadable item is unknown. A missing handle stops before a Google request.
 
 A Google read card may include `sourceToolUseId` (#5288),
 the runtime-issued id of the tool call that caused the request. It is optional,
@@ -5060,7 +5071,7 @@ live grants in the read-grant list (`GoogleReadGrantList`,
 
 Ruling 7 (Nov 30 Q7: warn and confirm per combination). Google's terms forbid
 using the owner's mail for training, and the ban covers every recipient (U5).
-A Gmail call runs only once the owner has confirmed that the turn's model
+A Gmail call or Calendar read runs only once the owner has confirmed that the turn's model
 provider does not train on their data, for the policy's Google account. The
 host checks this after the policy admitted the call and the account's
 credential is available, before anything reaches Google. With no

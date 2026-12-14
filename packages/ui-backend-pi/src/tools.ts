@@ -214,6 +214,9 @@ export const TOOL_RISK: Record<string, RiskClass> = {
   brain_github_issue_create: "mutate",
   brain_github_issue_comment: "mutate",
   // Host Gmail reads (#4207): the host reads Gmail with its own credential.
+  brain_google_calendar_read: "read",
+  brain_google_calendar_event: "mutate",
+  brain_google_calendar_respond: "mutate",
   brain_google_gmail_search: "read",
   brain_google_gmail_read: "read",
   // Host Gmail writes (#4207, wired by #4211): the owner's mail, behind the host's policy and cards.

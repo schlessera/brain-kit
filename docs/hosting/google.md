@@ -4,10 +4,28 @@ A hosted turn reads and changes the owner's Gmail through six host tools:
 `brain_google_gmail_search`, `brain_google_gmail_read`,
 `brain_google_gmail_modify`, `brain_google_gmail_draft`,
 `brain_google_gmail_send` and `brain_google_gmail_trash`. The host holds the
-credential and calls Google's Gmail MCP server itself. Workers never get a
+credential and calls Google's Workspace MCP servers itself. Workers never get a
 Google credential, the token file or its key, so nothing a turn runs in its
-shell can act as you on Google. Calendar tools come later; this page covers
-Gmail.
+shell can act as you on Google. With `calendar` in `google.services`,
+`brain_google_calendar_read` can list calendars and events, search the primary
+calendar, read one event and check availability. The event and response
+tools refuse changes in C1. A Calendar read needs the same owner and model
+recipient confirmation as a mail read. Google may ask for approval on each
+page and for each calendar used to derive busy intervals.
+
+The Calendar endpoint is `https://calendarmcp.googleapis.com/mcp/v1`.
+Settings checks it independently of Gmail. The host requires
+`calendar.calendarlist.readonly` for the calendar list, `calendar.events.readonly`
+for lists, searches, event detail and busy intervals, and
+`calendar.events.freebusy` for suggested slots, or a grant Google accepts
+for the same read. A missing scope blocks that read before any request.
+
+Structured results use chat-specific handles. Only content views expose
+third-party text to the model. The host keeps the underlying identifiers
+and bounded event titles and start times in the UI database for the chat's
+approval cards. Deleting a chat clears its handles. Disconnect clears them
+even for chats you keep. Partial coverage cannot establish free time.
+See [Calendar tools](../integration-contract/mcp.md#host-calendar-tools-additive-0460-4222).
 
 The tools serve the brain's owner only: an owner login in `password` mode, or
 the host's single user in `tailscale` and `none` modes. A delegated agent, a
@@ -35,7 +53,7 @@ The exact behaviour is in the integration contract:
 
 You need:
 
-- one Google account whose Gmail the brain may use (one account per host);
+- one Google account whose enabled services the brain may use (one account per host);
 - a Google Cloud project you control;
 - a shell on the host, as the user the server runs as, with the `brain` CLI
   your content repo pins;
@@ -61,8 +79,7 @@ section shows only to the Google owner (`GoogleSection`,
      gmail.googleapis.com calendar-json.googleapis.com --project=PROJECT_ID
    ```
 
-   brain-kit calls only the Gmail server today. The Calendar services are
-   listed so that the Calendar tools need no change here when they ship.
+   Enable the services for the endpoints you use.
 3. **A Desktop OAuth client, flagged for an agent.** Create an OAuth client of
    type **Desktop app** and tick **Use this client for an AI-powered agent**.
    Without the flag, Google refuses the client's requests with a generic
@@ -312,11 +329,12 @@ Connect never asks for `gmail.settings.basic`, so the grant never reaches
 filters, forwarding or delegates.
 
 **What the host token can and cannot do.** The host calls ten tools of Google's
-Gmail MCP server and no other, each with a strict input schema (`readCatalog`,
+Gmail MCP server and five reads on the Calendar server, each with a strict input schema (`readCatalog`,
 `packages/common/src/google/mcp/tools.ts`): the reads `search_threads`,
 `get_thread`, `get_message`, `get_draft` and `list_labels`, and the writes
 `update_message_labels`, `create_draft`, `update_draft`, `send_message` and
-`trash_message`. The policy, Google's own approval requests and brain-kit's
+`trash_message`. Calendar uses `list_calendars`, `list_events`, `search_events`,
+`get_event` and `suggest_time`. The policy, Google's own approval requests and brain-kit's
 cards decide each call. The token itself is not limited to those tools: Google
 honours it for whatever the granted scopes allow. Whoever gets the token file
 and its key off the host can use the scopes directly, outside the policy and

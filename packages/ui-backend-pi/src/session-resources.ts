@@ -7,6 +7,7 @@ import {
 import {
   buildSystemPromptAppend,
   GITHUB_TOOL_NAMES,
+  CALENDAR_TOOL_NAMES,
   GMAIL_TOOL_NAMES,
 } from "@schlessera/brain-ui-sdk/server";
 import { existsSync, readFileSync } from "fs";
@@ -277,6 +278,7 @@ function buildAppend(
               trash: GMAIL_TOOL_NAMES.trash,
               draft: GMAIL_TOOL_NAMES.draft,
               send: GMAIL_TOOL_NAMES.send,
+              calendar: CALENDAR_TOOL_NAMES,
             },
           }
         : {}),

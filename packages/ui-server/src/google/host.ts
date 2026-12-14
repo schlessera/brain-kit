@@ -1,7 +1,7 @@
 /**
- * The host Gmail tools (#4207, epic #4201; plan
+ * The host Gmail and Calendar tools (#4207, #4222; plan
  * [`docs/plans/google-workspace.md`](../../../../docs/plans/google-workspace.md)
- * §6, §9). A hosted turn reaches Gmail only through these: the host holds the
+ * §6, §9). A hosted turn reaches Google through these tools: the host holds the
  * credential (`./credential.ts`), binds the turn, decides every call with
  * the pure decision function in common under the turn's frozen policy, runs
  * the read through the Workspace MCP transport, enforces `hidden_labels` on
@@ -187,7 +187,9 @@ import {
 import type { GoogleTrainingCause, GoogleTrainingGate } from "./training.js";
 import { createItemGaps, itemsOf, mailSeen, seeMail, type GoogleMailSeen } from "./read-items.js";
 import { notePrintsOf, writeNotePrintsOf, type GoogleNotePrints } from "./note-rule.js";
-import { randomBytes, randomUUID } from "node:crypto";
+import { readCalendar } from "./calendar-reads.js";
+import type { CalendarRecord, CalendarScope } from "./read-grants.js";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readGoogleGeneration } from "@schlessera/brain-common/internal/google-token";
 import {
   createGoogleMcpClient,
@@ -207,6 +209,10 @@ import {
   type McpValue,
 } from "@schlessera/brain-common/internal/google-mcp";
 import {
+  calendarScopeFor,
+  hasCalendarScope,
+  type CalendarReadInput,
+  type CalendarScopeKind,
   decideGoogleCall,
   googleAccountsMatch,
   parseGoogleMailbox,
@@ -230,7 +236,11 @@ import {
   type GmailReadPayload,
   type GmailReadToolName,
   type GmailSearchPayload,
-  type GmailToolName,
+  CALENDAR_TOOL_NAMES,
+  isGoogleToolName,
+  type GoogleToolName,
+  type CalendarReadPayload,
+  type GoogleReadApprovalItem,
   type GoogleToolCall,
   type GoogleToolResult,
   type GoogleTrainingModelRecipient,
@@ -352,7 +362,7 @@ interface GoogleToolsHostOptions {
    */
   untrusted: (
     turn: GoogleToolsTurn,
-    event: { tool: GmailReadToolName; detail: string },
+    event: { tool: GmailReadToolName | typeof CALENDAR_TOOL_NAMES.read; detail: string },
   ) => Promise<void>;
   /**
    * Marks the turn's chat as holding data from `account` (#5124, #5547): the
@@ -666,6 +676,8 @@ const SHAPE: GoogleError = {
   reason: "unexpected_shape",
   message: "The Google transport answered in a shape brain-kit does not read.",
 };
+const serviceName = (tool: string) =>
+  tool.startsWith("brain_google_calendar_") ? "Calendar" : "Gmail";
 const CURSOR: GoogleError = {
   code: "invalid_input",
   reason: "cursor",
@@ -787,8 +799,16 @@ const whole = (value: number | undefined): value is number =>
  * A refusal in the result envelope, bounded. A real miss reads exactly as a hidden target does. A per-call limit's
  * `count` and `limit` (#6029) stay, each only as a whole number the result schema takes (#6053).
  */
-export function refusal(tool: GmailToolName, error: GoogleError): GoogleToolResult {
-  if (error.code === "not_found") return { ok: false, tool, error: { ...NOT_FOUND } };
+export function refusal(tool: GoogleToolName, error: GoogleError): GoogleToolResult {
+  if (error.code === "not_found")
+    return {
+      ok: false,
+      tool,
+      error:
+        tool === CALENDAR_TOOL_NAMES.read
+          ? { ...NOT_FOUND, message: "No such Calendar item was found." }
+          : { ...NOT_FOUND },
+    };
   return {
     ok: false,
     tool,
@@ -911,6 +931,8 @@ type GoogleTrainingAdmitted = Extract<
   { ok: true }
 >;
 type GoogleCallContext = {
+  calendarItem?: GoogleReadApprovalItem;
+  calendarSession?: string | null;
   turn?: GoogleReadApprovalTurn;
   audit: GoogleReadApprovalAudit[];
   omitted?: GoogleCallAudit["omitted"];
@@ -1052,10 +1074,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
   // changes, so an older in-flight read cannot populate the new cache.
   // Replacing a token file by hand outside brain google connect is unsupported:
   // restart the server or wait for both the label and cursor lifetimes to pass.
-  const clients = new Map<
-    string,
-    { generation: GoogleConnection["generation"]; transport: GoogleMcpClient }
-  >();
+  const clients = new Map<string, { connection: GoogleConnection; transport: GoogleMcpClient }>();
   const { read, labelsOf, targetLabels, finalDecision, searchResult, failedRead } =
     createGmailReads(now, labelTtl);
   /**
@@ -1250,6 +1269,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
   }
 
   function observeConnection(connection: GoogleConnection | null): void {
+    if (!connection || !sameConnection(currentConnection, connection)) clients.clear();
     currentConnection = connection;
     for (const [cursor, entry] of cursors) {
       if (!connection || !sameConnection(entry.connection, connection)) cursors.delete(cursor);
@@ -1555,6 +1575,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
   /** Probe before using cached labels, and build the client with the policy's account. */
   async function transportFor(
     account: string,
+    calendarScope?: CalendarScopeKind,
   ): Promise<
     | { ok: true; transport: GoogleMcpClient; connection: GoogleConnection }
     | { ok: false; error: GoogleError }
@@ -1593,6 +1614,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         status.home.path,
         status.account!.email,
         status.account!.subject,
+        status.connectedAt,
       ]);
       const readGeneration = status.home.path ? readGoogleGeneration(status.home.path) : null;
       const generationState = JSON.stringify([identity, readGeneration]);
@@ -1607,22 +1629,53 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
       const generation = readGeneration ?? Symbol("unknown generation");
       const connection = { identity, generation };
       observeConnection(connection);
-      let cached = clients.get(identity);
-      if (!cached || cached.generation !== generation) {
+      const server = calendarScope ? "calendar" : "gmail";
+      // Calendar-only connections cannot serve mail. Older Gmail grants predate Calendar.
+      const scopes = status.scopes ?? [];
+      if (
+        calendarScope
+          ? !hasCalendarScope(scopes, calendarScope)
+          : scopes.some((s) => s.startsWith("https://www.googleapis.com/auth/calendar")) &&
+            !scopes.some((s) =>
+              [
+                "https://www.googleapis.com/auth/gmail.readonly",
+                "https://www.googleapis.com/auth/gmail.modify",
+                "https://mail.google.com/",
+              ].includes(s),
+            )
+      )
+        return {
+          ok: false,
+          error: {
+            code: "unavailable",
+            reason: "read_scope_missing",
+            message: "Connect Google with the required read scope for this service.",
+          },
+        };
+      let cached = clients.get(server);
+      if (!cached || !sameConnection(cached.connection, connection)) {
         // A client serves only the connection it was built for, the one every call that uses it was admitted under
         // (#5340): a token goes out only while the token file holds that identity and the home's marker that
         // generation, read again on each token load. An unknown generation (a symbol) equals no generation read, so a
         // call admitted under one gets no token.
         const home = status.home.path;
-        const admitted = (issued: { account: { email: string; subject: string | null } }) =>
+        const admitted = (issued: {
+          account: { email: string; subject: string | null };
+          connectedAt: string | null;
+        }) =>
           home !== null &&
-          JSON.stringify([home, issued.account.email, issued.account.subject]) === identity &&
+          JSON.stringify([
+            home,
+            issued.account.email,
+            issued.account.subject,
+            issued.connectedAt,
+          ]) === identity &&
           readGoogleGeneration(home) === generation;
         // One observing wrapper per client (#5268), so the label cache keyed by it still holds.
         const transport = observed(
           createGoogleMcpClient({
             account,
-            server: "gmail",
+            server,
             fetch: options.fetch,
             // Each token names the connection it was issued under, so a write binds its draft to the credential it used (#5563).
             accessToken: async (signal) => {
@@ -1658,13 +1711,13 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
                 scope?.write,
                 readScope.getStore(),
                 scope?.thread,
+                scope?.calendarItem,
               );
             },
           }),
         );
-        cached = { generation, transport };
-        clients.clear();
-        clients.set(identity, cached);
+        cached = { connection, transport };
+        clients.set(server, cached);
       }
       return { ok: true, transport: cached.transport, connection };
     } catch {
@@ -1832,15 +1885,15 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
     flight: GoogleFlight,
   ): Promise<GoogleToolResult> {
     if (!parsed.ok)
-      return refusal(isGmailToolName(name) ? name : GMAIL_TOOL_NAMES.search, parsed.error);
+      return refusal(isGoogleToolName(name) ? name : GMAIL_TOOL_NAMES.search, parsed.error);
     const tool = parsed.call.tool;
-    if (!isGmailToolName(tool))
-      return refusal(GMAIL_TOOL_NAMES.search, {
+    if (tool === CALENDAR_TOOL_NAMES.event || tool === CALENDAR_TOOL_NAMES.respond)
+      return refusal(tool, {
         code: "unavailable",
         reason: "service_unavailable",
         message: "This Google tool is unavailable.",
       });
-    if (!isGmailReadToolName(tool)) {
+    if (tool !== CALENDAR_TOOL_NAMES.read && !isGmailReadToolName(tool)) {
       if (!write) return refusal(tool, WRITES_UNAVAILABLE);
       // The call's own reads, kept with its approval scope: the engine moves them through its phases (#5517).
       const reads = googleWriteReads();
@@ -1919,7 +1972,12 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         });
       const decided = policy!;
       // The account's transport, checked against the credential: opening it sends Google nothing.
-      const opened = await transportFor(decided.account!);
+      const calendarInput =
+        tool === CALENDAR_TOOL_NAMES.read ? (input as CalendarReadInput) : undefined;
+      const opened = await transportFor(
+        decided.account!,
+        calendarInput ? calendarScopeFor(calendarInput) : undefined,
+      );
       if (!opened.ok) return refusal(tool, opened.error);
       // The training gate (#5127): the owner's confirmation for this provider and account, or nothing reaches Google.
       const training = await options.training.admit(turn, decided.account!, tool);
@@ -1933,6 +1991,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
       if (scope) scope.training = training;
       // Label names come from reading the label list, so only where the policy admits that read itself.
       const names =
+        !calendarInput &&
         decideGoogleCall(
           decided,
           { operation: "gmail.labels.list", input: { target: "labels" } },
@@ -1941,8 +2000,55 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
       // Immediately before the Google request: the recipient this call was admitted for still stands (#5550).
       const changed = training.recheck("dispatch");
       if (changed) return refusal(tool, changed);
-      const result =
-        tool === GMAIL_TOOL_NAMES.search
+      const records: CalendarRecord[] = [];
+      const storage = options.readApprovals;
+      let binding: CalendarScope | undefined;
+      const calendarRead = async (args: CalendarReadInput) => {
+        const { connection } = opened;
+        const sessionId = scope?.calendarSession;
+        if (!storage || !sessionId || turn.sessionId() !== sessionId) return NOT_MARKED;
+        if (typeof connection.generation !== "string") return CONNECTION_CHANGED;
+        const accountIdentity = createHash("sha256")
+          .update(JSON.stringify([connection.identity, connection.generation]))
+          .digest("hex");
+        const owner = {
+          sessionId,
+          principalId: turn.principalId,
+          brainId: storage.brainId,
+          accountIdentity,
+        };
+        binding = owner;
+        const key = JSON.stringify([
+          "calendar",
+          owner,
+          args.target,
+          args.query,
+          args.calendar,
+          args.start,
+          args.end,
+          args.limit,
+          args.view ?? "structured",
+        ]);
+        const continuation = args.cursor
+          ? cursorContinuation(sessionId, key, args.cursor, connection, CURSOR, CONNECTION_CHANGED)
+          : null;
+        if (continuation && "code" in continuation) return continuation;
+        return readCalendar(args, {
+          client: opened.transport,
+          account: decided.account!,
+          signal: turn.signal,
+          lookup: (handle) => storage.store.calendarHandle(owner, handle),
+          remember: (row) => records.push(row),
+          nameEvent: (item) => {
+            scope.calendarItem = item;
+          },
+          pageToken: continuation?.token ?? undefined,
+          cursor: (token) => mintCursor(sessionId, key, token, [], connection),
+        });
+      };
+      const result = calendarInput
+        ? await calendarRead(calendarInput)
+        : tool === GMAIL_TOOL_NAMES.search
           ? await search(
               turn,
               opened.transport,
@@ -1969,6 +2075,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         if (scope) scope.failed = failedWith(scope, result);
         return refusal(tool, training.recheck(scope?.sent ? "release" : "dispatch") ?? result);
       }
+      if (binding && turn.sessionId() !== binding.sessionId) return refusal(tool, NOT_MARKED);
       // The note rule's record covers the chat from its first result on (#5126): kept before the mark, so a marked chat without it is a gap.
       if (options.covered) {
         try {
@@ -1976,7 +2083,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         } catch (error) {
           report(
             () =>
-              `Gmail ${operation} result's chat not covered by the note rule, result withheld: ${googleFailureClass(error)}`,
+              `${serviceName(tool)} ${operation} result's chat not covered by the note rule, result withheld: ${googleFailureClass(error)}`,
           );
           return refusal(tool, NOT_NOTED);
         }
@@ -1997,7 +2104,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         } catch (error) {
           report(
             () =>
-              `Gmail ${operation} result not marked on its chat, result withheld: ${googleFailureClass(error)}`,
+              `${serviceName(tool)} ${operation} result not marked on its chat, result withheld: ${googleFailureClass(error)}`,
           );
           return refusal(tool, NOT_MARKED);
         }
@@ -2012,7 +2119,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         } catch (error) {
           report(
             () =>
-              `Gmail ${operation} taint not recorded, content withheld: ${googleFailureClass(error)}`,
+              `${serviceName(tool)} ${operation} taint not recorded, content withheld: ${googleFailureClass(error)}`,
           );
           return refusal(tool, NOT_RECORDED);
         }
@@ -2020,20 +2127,40 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
       }
       // Only now is it this session's successful result: what it named is kept for a later read's card.
       // A fence raised while it was kept stops its next write and withholds the result here, before anything else is consulted.
-      await remember(turn, result, flight);
+      if (tool === CALENDAR_TOOL_NAMES.read) {
+        const late = training.recheck("release");
+        if (late) return refusal(tool, late);
+        if (!storage || !binding || turn.sessionId() !== binding.sessionId)
+          return refusal(tool, NOT_MARKED);
+        if (!sameConnection(currentConnection, opened.connection))
+          return refusal(tool, CONNECTION_CHANGED);
+        if (records.length) {
+          try {
+            await storage.store.saveCalendarHandles(binding, records, now());
+          } catch {
+            return refusal(tool, {
+              code: "recording_unavailable",
+              reason: "calendar_handles",
+              message: "Calendar handles could not be recorded for this chat.",
+            });
+          }
+        }
+      } else await remember(turn, result as GmailReadPayload | GmailSearchPayload, flight);
       if (!live(flight)) return withheld();
       // Last, before the result reaches the model: a recipient that changed while Google answered withholds it (#5550).
       const late = training.recheck("release");
       if (late) return refusal(tool, late);
+      if (tool === CALENDAR_TOOL_NAMES.read)
+        return { ok: true, tool, result: result as CalendarReadPayload };
       return tool === GMAIL_TOOL_NAMES.search
         ? { ok: true, tool, result: result as GmailSearchPayload }
         : { ok: true, tool, result: result as GmailReadPayload };
     } catch (error) {
-      report(() => `Gmail tool ${tool} failed: ${googleFailureClass(error)}`);
+      report(() => `${serviceName(tool)} tool ${tool} failed: ${googleFailureClass(error)}`);
       return refusal(tool, {
         code: "upstream_error",
         reason: null,
-        message: "The Gmail read failed.",
+        message: `The ${serviceName(tool)} read failed.`,
       });
     }
   }
@@ -2133,6 +2260,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         }
         const approvalAudit: GoogleReadApprovalAudit[] = [];
         const callScope: GoogleCallContext = {
+          calendarSession: callSession,
           turn,
           audit: approvalAudit,
           seen: mailSeen(),
@@ -2164,11 +2292,14 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
             }
           }
         } catch (error) {
-          report(() => `Gmail tool ${String(tool)} failed: ${googleFailureClass(error)}`);
-          result = refusal(isGmailToolName(tool) ? tool : GMAIL_TOOL_NAMES.search, {
+          report(
+            () =>
+              `${serviceName(String(tool))} tool ${String(tool)} failed: ${googleFailureClass(error)}`,
+          );
+          result = refusal(isGoogleToolName(tool) ? tool : GMAIL_TOOL_NAMES.search, {
             code: "upstream_error",
             reason: null,
-            message: "The Gmail read failed.",
+            message: `The ${serviceName(String(tool))} read failed.`,
           });
         }
         const scope = () => ({ turnId: turn.turnId, sessionId: callSession, actor: turn.posture });
@@ -2183,7 +2314,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
          */
         const disconnected = async (): Promise<GoogleToolResult> => {
           const withheld = refusal(
-            isGmailToolName(tool) ? tool : GMAIL_TOOL_NAMES.search,
+            isGoogleToolName(tool) ? tool : GMAIL_TOOL_NAMES.search,
             flight.reached
               ? googleWriteOutcomeUnknown(operation() ?? "", "cancelled")
               : DISCONNECTED,
@@ -2228,7 +2359,9 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         if (
           !result.ok &&
           result.error.code === "approval_denied" &&
-          (result.tool === GMAIL_TOOL_NAMES.read || result.tool === GMAIL_TOOL_NAMES.search) &&
+          (result.tool === CALENDAR_TOOL_NAMES.read ||
+            result.tool === GMAIL_TOOL_NAMES.read ||
+            result.tool === GMAIL_TOOL_NAMES.search) &&
           googleReadHeld(approvalAudit)
         )
           result = refusal(result.tool, GOOGLE_READ_HELD);
@@ -2264,7 +2397,11 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         };
         // A read's result is recorded (#5126), and so is a Gmail write's answer in a chat its call marked (#5756): the
         // Gmail ids it returned, since it carries no mail text.
-        const read = result.ok && "kind" in result.result ? result.result : null;
+        const read =
+          result.ok &&
+          (result.tool === GMAIL_TOOL_NAMES.search || result.tool === GMAIL_TOOL_NAMES.read)
+            ? result.result
+            : null;
         const prints = read
           ? notePrintsOf(read)
           : callScope.provenance
@@ -2709,9 +2846,6 @@ const ungranted = (approvals: readonly GoogleReadApprovalAudit[]): boolean =>
     (entry) =>
       entry.tool === "get_message" && entry.answeredBy === "none" && entry.reason === "no_card",
   );
-
-const isGmailToolName = (name: string): name is GmailToolName =>
-  (Object.values(GMAIL_TOOL_NAMES) as string[]).includes(name);
 
 /** The full text body, bounded for display. */
 function messageBodyOf(record: McpMessage): GmailMessageBody {

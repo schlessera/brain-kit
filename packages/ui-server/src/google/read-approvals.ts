@@ -517,7 +517,15 @@ function payload(request: McpApproval, sessionGrant: boolean): GoogleReadApprova
     return null;
   const args: GoogleReadApproval["arguments"] = {};
   let argumentsTruncated = false;
-  for (const key of ["query", "threadId", "messageId", "draftId", "messageFormat"] as const) {
+  for (const key of [
+    "query",
+    "calendarId",
+    "eventId",
+    "threadId",
+    "messageId",
+    "draftId",
+    "messageFormat",
+  ] as const) {
     const value = request.arguments[key];
     if (typeof value !== "string") continue;
     const shown = cut(
@@ -532,6 +540,14 @@ function payload(request: McpApproval, sessionGrant: boolean): GoogleReadApprova
     argumentsTruncated ||= shown.length < value.length;
   }
   if (typeof request.arguments.pageSize === "number") args.pageSize = request.arguments.pageSize;
+  for (const key of ["startTime", "endTime"] as const) {
+    const value = request.arguments[key];
+    if (typeof value === "string") args[key] = value;
+  }
+  if (typeof request.arguments.durationMinutes === "number")
+    args.durationMinutes = request.arguments.durationMinutes;
+  if (Array.isArray(request.arguments.attendeeEmails))
+    args.attendeeEmails = request.arguments.attendeeEmails;
   const message =
     request.message === undefined ? undefined : cut(request.message, LIMITS.messageChars);
   const question =
@@ -540,6 +556,7 @@ function payload(request: McpApproval, sessionGrant: boolean): GoogleReadApprova
   const parsed = GOOGLE_READ_APPROVAL_SCHEMA.safeParse({
     request: "read",
     operation: request.operation,
+    ...(request.owner === "calendar.freebusy" ? { grantOperation: request.owner } : {}),
     tool: request.tool,
     arguments: args,
     ...(argumentsTruncated ? { argumentsTruncated: true } : {}),
@@ -705,6 +722,7 @@ export function createGoogleReadApprovals(options: {
     write?: GoogleWriteReads,
     continuation?: GoogleReadContinuation,
     thread?: GoogleThreadReads,
+    calendarItem?: GoogleReadApproval["item"],
   ): Promise<string | null | GoogleError> {
     const entry: GoogleReadApprovalAudit = {
       tool: request.tool,
@@ -713,7 +731,17 @@ export function createGoogleReadApprovals(options: {
       reason: null,
     };
     audit.push(entry);
-    const answer = await decide(request, turn, entry, audit, signal, write, continuation, thread);
+    const answer = await decide(
+      request,
+      turn,
+      entry,
+      audit,
+      signal,
+      write,
+      continuation,
+      thread,
+      calendarItem,
+    );
     return answer === null && !write && entry.reason === GOOGLE_READ_HELD.reason
       ? { ...GOOGLE_READ_HELD }
       : answer;
@@ -729,6 +757,7 @@ export function createGoogleReadApprovals(options: {
     write?: GoogleWriteReads,
     continuation?: GoogleReadContinuation,
     thread?: GoogleThreadReads,
+    calendarItem?: GoogleReadApproval["item"],
   ): Promise<string | null> {
     /**
      * The write engine's reading of why its turn may not act now (#6027, #6043), wherever the approval declines or
@@ -1075,20 +1104,27 @@ export function createGoogleReadApprovals(options: {
       if (turn.posture !== "interactive" || !turn.requestPermission)
         return decline(grantsUnknown ? "grant_storage_failed" : "no_card");
       approval.sessionGrant = !!c && !!storage && approval.choices.includes("ALLOW_ONCE");
-      const item = itemFor(request, turn);
+      const calendar = belongsTo.startsWith("calendar.");
+      const tool = calendar
+        ? "brain_google_calendar_read"
+        : belongsTo === "gmail.search"
+          ? "brain_google_gmail_search"
+          : "brain_google_gmail_read";
+      const item =
+        request.operation === "calendar.events.get"
+          ? (calendarItem ?? { known: false as const, reason: "not_returned" as const })
+          : itemFor(request, turn);
       if (item) approval.item = item;
       const toolUseId = `google-read-${randomUUID()}`;
       const decision = await turn.requestPermission({
         kind: "google",
         toolUseId,
         ...(turn.sourceToolUseId ? { sourceToolUseId: turn.sourceToolUseId } : {}),
-        toolName:
-          turn.toolName?.(
-            belongsTo === "gmail.search" ? "brain_google_gmail_search" : "brain_google_gmail_read",
-          ) ??
-          (belongsTo === "gmail.search" ? "brain_google_gmail_search" : "brain_google_gmail_read"),
+        toolName: turn.toolName?.(tool) ?? tool,
         input: approval,
-        description: "Allow Google to complete this mail read?",
+        description: calendar
+          ? "Allow Google to complete this Calendar read?"
+          : "Allow Google to complete this mail read?",
       });
       // The owner's answer, read before anything else is awaited (#5604 item 55). An allowing choice the card offered
       // is accepted here and held until its request carries it: every exit below that does not send it is withheld,

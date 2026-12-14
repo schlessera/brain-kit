@@ -2542,19 +2542,27 @@ signatures (every public export and the types it is made of)
         sender: string | null;
         senderTruncated?: boolean;
         date: GmailDate | null;
+        allDayStart?: string;
     } | {
         known: false;
         reason: "not_returned" | "unavailable";
     };
   GoogleReadOperation (packages/ui-kit/src/google/GoogleReadApprovalCard.tsx)
-    export type GoogleReadOperation = "gmail.search" | "gmail.thread.get" | "gmail.message.get" | "gmail.draft.get" | "gmail.labels.list";
+    export type GoogleReadOperation = "calendar.calendars.list" | "calendar.events.list" | "calendar.events.search" | "calendar.events.get" | "calendar.freebusy" | "gmail.search" | "gmail.thread.get" | "gmail.message.get" | "gmail.draft.get" | "gmail.labels.list";
   GoogleReadRequest (packages/ui-kit/src/google/GoogleReadApprovalCard.tsx)
     export interface GoogleReadRequest {
         operation: GoogleReadOperation;
+        grantOperation?: "calendar.freebusy";
         tool: string;
         arguments: {
             query?: string;
             pageSize?: number;
+            calendarId?: string;
+            eventId?: string;
+            startTime?: string;
+            endTime?: string;
+            attendeeEmails?: readonly string[];
+            durationMinutes?: number;
             threadId?: string;
             messageId?: string;
             draftId?: string;

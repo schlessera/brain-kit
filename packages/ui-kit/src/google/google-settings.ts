@@ -179,7 +179,7 @@ export interface GoogleDisconnectRecordView {
  * refused the request.
  */
 export interface GoogleEndpointView {
-  /** `gmail`, later `calendar`. */
+  /** `gmail` or `calendar`. */
   service: string;
   /** The endpoint's address. */
   url: string;
@@ -202,6 +202,9 @@ export interface GoogleEndpointView {
 }
 
 const SCOPE_WORDS: Record<string, string> = {
+  "https://www.googleapis.com/auth/calendar.calendarlist.readonly": "List your calendars",
+  "https://www.googleapis.com/auth/calendar.events.readonly": "Read calendar events",
+  "https://www.googleapis.com/auth/calendar.events.freebusy": "Check availability",
   "https://www.googleapis.com/auth/gmail.readonly": "Read your mail",
   "https://www.googleapis.com/auth/gmail.modify": "Change your mail",
   openid: "Sign in with Google",
@@ -396,6 +399,7 @@ const PURGE_WORDS: Record<string, string> = {
   google_read_grants: "Chats' read grants",
   google_read_answers: "Google's read requests and how they were answered",
   google_read_items: "Mail details kept to name read requests",
+  google_calendar_handles: "Calendar handles and event details for approvals",
   google_read_item_gaps: "Notes of where those details are incomplete",
   google_call_events: "The record of each Google call",
 };

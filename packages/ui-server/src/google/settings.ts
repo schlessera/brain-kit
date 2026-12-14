@@ -40,6 +40,9 @@ import {
 } from "@schlessera/brain-common/internal/governance-policy";
 import {
   GOOGLE_OPERATION_SPECS,
+  CALENDAR_READ_SCOPES,
+  hasCalendarScope,
+  type CalendarScopeKind,
   GOOGLE_OPERATIONS,
   parseGoogleMailbox,
   type GoogleError,
@@ -141,25 +144,32 @@ const scopeName = (scope: string) =>
  * Every scope the grant holds or the policy needs: the needed ones first, in
  * the order connect asks for them, then any other the grant holds. Gmail needs
  * the read and identity scopes, and a policy that lets Brain change mail
- * Gmail's write scope; a policy that turns Gmail off needs none.
+ * Gmail's write scope. Calendar has its own read grants and shares identity.
  */
 function googleScopeReads(
   granted: readonly string[],
   policy: Pick<GooglePolicy, "enabled" | "services" | "modes" | "operations">,
 ): GoogleScopeRead[] {
   const gmail = policy.enabled && policy.services.includes("gmail");
-  const needed = gmail
-    ? [
-        READ_SCOPE,
-        "openid",
-        "email",
-        ...(googlePolicyWrites(policy) ? [GOOGLE_GMAIL_WRITE_SCOPE] : []),
-      ]
-    : [];
+  const calendar = policy.enabled && policy.services.includes("calendar");
+  const needed =
+    gmail || calendar
+      ? [
+          ...(gmail ? [READ_SCOPE] : []),
+          ...(calendar ? Object.values(CALENDAR_READ_SCOPES) : []),
+          "openid",
+          "email",
+          ...(googlePolicyWrites(policy) ? [GOOGLE_GMAIL_WRITE_SCOPE] : []),
+        ]
+      : [];
   const held = new Map(granted.map((scope) => [scopeName(scope), scope]));
   const reads: GoogleScopeRead[] = needed.map((scope) => ({
     scope: held.get(scope) ?? scope,
-    granted: held.has(scope),
+    granted:
+      held.has(scope) ||
+      (Object.keys(CALENDAR_READ_SCOPES) as CalendarScopeKind[]).some(
+        (kind) => CALENDAR_READ_SCOPES[kind] === scope && hasCalendarScope(granted, kind),
+      ),
     needed: true,
   }));
   for (const [name, scope] of held)

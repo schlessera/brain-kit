@@ -53,6 +53,22 @@ const scope = (c: GoogleReadGrantContext) =>
 
 /** At most this many named items are kept per chat; the oldest go first (#5268). */
 export const GOOGLE_READ_ITEM_LIMITS = Object.freeze({ perSession: 1000 });
+const calendarScope = contextSchema.pick({
+  sessionId: true,
+  principalId: true,
+  brainId: true,
+  accountIdentity: true,
+});
+export type CalendarScope = z.infer<typeof calendarScope>;
+const calendarRecord = z
+  .strictObject({
+    handle: z.string().regex(/^(?:cal|ev)_[A-Za-z0-9_-]{22}$/),
+    calendarId: z.string().min(1).max(2048),
+    eventId: z.string().min(1).max(2048).nullable(),
+    item: GOOGLE_READ_APPROVAL_ITEM_SCHEMA.nullable(),
+  })
+  .refine((row) => row.handle.startsWith("ev_") === (row.eventId !== null));
+export type CalendarRecord = z.infer<typeof calendarRecord>;
 const namedItem = GOOGLE_READ_APPROVAL_ITEM_SCHEMA.options[0];
 export type GoogleReadNamedItem = z.infer<typeof namedItem>;
 const itemKind = z.enum(["thread", "message"]);
@@ -186,6 +202,32 @@ export function setup(db: Database) {
     return seen;
   }
   return {
+    saveCalendarHandles(c: CalendarScope, rows: CalendarRecord[], now: number) {
+      calendarScope.parse(c);
+      z.array(calendarRecord).max(25).parse(rows);
+      z.int().nonnegative().parse(now);
+      db.transaction(() => {
+        assertLive(db, [["session", c.sessionId]]);
+        const insert = db.query(
+          "INSERT INTO google_calendar_handles (session_id,principal_id,brain_id,account_identity,handle,calendar_id,event_id,item_json,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+        );
+        for (const row of rows)
+          insert.run(
+            c.sessionId,
+            c.principalId,
+            c.brainId,
+            c.accountIdentity,
+            row.handle,
+            row.calendarId,
+            row.eventId,
+            row.item ? JSON.stringify(row.item) : null,
+            now,
+          );
+        db.query(
+          "DELETE FROM google_calendar_handles WHERE rowid IN (SELECT rowid FROM google_calendar_handles WHERE session_id=? ORDER BY created_at DESC,rowid DESC LIMIT -1 OFFSET ?)",
+        ).run(c.sessionId, GOOGLE_READ_ITEM_LIMITS.perSession);
+      }).immediate();
+    },
     /**
      * Runs as the host starts, once it holds its lease (`initializeGoogleWrites`,
      * `packages/ui-server/src/google/startup.ts`). Another host's grants go only once its lease lapsed at `now`, or
@@ -554,6 +596,27 @@ export function createGoogleReadGrants(
     (retryTimer as { unref?: () => void }).unref?.();
   };
   return {
+    saveCalendarHandles: (c: CalendarScope, rows: CalendarRecord[], now: number) =>
+      call("saveCalendarHandles", c, rows, now),
+    calendarHandle(c: CalendarScope, handle: string): CalendarRecord | null {
+      calendarScope.parse(c);
+      assertLive(db, [["session", c.sessionId]]);
+      const row = db
+        .query<{ calendarId: string; eventId: string | null; item: string | null }, string[]>(
+          `SELECT calendar_id AS calendarId,event_id AS eventId,item_json AS item FROM google_calendar_handles WHERE ${where} AND handle=?`,
+        )
+        .get(c.sessionId, c.principalId, c.brainId, c.accountIdentity, handle);
+      if (!row) return null;
+      let item: GoogleReadApprovalItem | null = null;
+      if (row.item) {
+        try {
+          item = GOOGLE_READ_APPROVAL_ITEM_SCHEMA.parse(JSON.parse(row.item));
+        } catch {
+          item = { known: false, reason: "unavailable" };
+        }
+      }
+      return calendarRecord.parse({ ...row, handle, item });
+    },
     /** Stops writing held marks again; those still in memory are lost with the process (#5604 item 10). */
     close(): void {
       closed = true;

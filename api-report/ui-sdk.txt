@@ -746,6 +746,14 @@ export "./client" (./src/client/index.ts)
   type BridgeToolName
   type BudgetObservation
   type BudgetScope
+  CALENDAR_EVENT_CONTRACT
+  CALENDAR_EVENT_INPUT
+  CALENDAR_READ_CONTRACT
+  CALENDAR_READ_INPUT
+  CALENDAR_READ_PAYLOAD_SCHEMA
+  CALENDAR_RESPOND_CONTRACT
+  CALENDAR_RESPOND_INPUT
+  CALENDAR_TOOL_NAMES
   CHAT_DELETION_CAPABILITY
   COMPLETE_SHARE_CONTRACT
   COMPLETE_SHARE_INPUT_SCHEMA
@@ -769,6 +777,10 @@ export "./client" (./src/client/index.ts)
   COMPUTE_TOOL_CONTRACTS
   CONVERSATION_CAPABILITY_KEYS
   CONVERSATION_LIMITS
+  type CalendarEventInput
+  type CalendarReadInput
+  type CalendarReadPayload
+  type CalendarToolName
   type ChatAttachmentReference
   type ChatDeletionNotAdmitted
   type ChatDeletionOutcome
@@ -2959,6 +2971,14 @@ export "./server" (./src/server/index.ts)
   type BridgeToolName
   type BudgetObservation
   type BudgetScope
+  CALENDAR_EVENT_CONTRACT
+  CALENDAR_EVENT_INPUT
+  CALENDAR_READ_CONTRACT
+  CALENDAR_READ_INPUT
+  CALENDAR_READ_PAYLOAD_SCHEMA
+  CALENDAR_RESPOND_CONTRACT
+  CALENDAR_RESPOND_INPUT
+  CALENDAR_TOOL_NAMES
   CHAT_DELETION_CAPABILITY
   COMPLETE_SHARE_CONTRACT
   COMPLETE_SHARE_INPUT_SCHEMA
@@ -2982,6 +3002,10 @@ export "./server" (./src/server/index.ts)
   COMPUTE_TOOL_CONTRACTS
   CONVERSATION_CAPABILITY_KEYS
   CONVERSATION_LIMITS
+  type CalendarEventInput
+  type CalendarReadInput
+  type CalendarReadPayload
+  type CalendarToolName
   type ChatAttachmentReference
   type ChatDeletionNotAdmitted
   type ChatDeletionOutcome
@@ -4116,6 +4140,14 @@ export "./tool-contracts" (./src/tool-contracts/index.ts)
   type Block
   type BlockKind
   type BridgeToolName
+  CALENDAR_EVENT_CONTRACT
+  CALENDAR_EVENT_INPUT
+  CALENDAR_READ_CONTRACT
+  CALENDAR_READ_INPUT
+  CALENDAR_READ_PAYLOAD_SCHEMA
+  CALENDAR_RESPOND_CONTRACT
+  CALENDAR_RESPOND_INPUT
+  CALENDAR_TOOL_NAMES
   COMPLETE_SHARE_CONTRACT
   COMPLETE_SHARE_INPUT_SCHEMA
   COMPUTE_CANCEL_CONTRACT
@@ -4135,6 +4167,10 @@ export "./tool-contracts" (./src/tool-contracts/index.ts)
   COMPUTE_STATUS_CONTRACT
   COMPUTE_STATUS_TOOL_NAME
   COMPUTE_TOOL_CONTRACTS
+  type CalendarEventInput
+  type CalendarReadInput
+  type CalendarReadPayload
+  type CalendarToolName
   type CompleteShareInput
   type CompleteShareResult
   type ComputeHealthToolInput
@@ -7784,6 +7820,357 @@ signatures (every public export and the types it is made of)
     }
   BudgetScope (packages/ui-sdk/src/turn-budgets.ts)
     export type BudgetScope = "turn" | "session" | "day";
+  CALENDAR_EVENT_CONTRACT (packages/ui-sdk/src/tool-contracts/google.ts)
+    const CALENDAR_EVENT_CONTRACT: ToolContract<"brain_google_calendar_event", z.ZodObject<{
+        action: z.ZodEnum<{
+            create: "create";
+            delete: "delete";
+            update: "update";
+        }>;
+        attendees: z.ZodOptional<z.ZodArray<z.ZodString>>;
+        calendar: z.ZodUnion<readonly [z.ZodLiteral<"primary">, z.ZodString]>;
+        description: z.ZodOptional<z.ZodString>;
+        end: z.ZodOptional<z.ZodUnion<readonly [z.ZodISODate, z.ZodISODateTime & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>]>>;
+        event: z.ZodOptional<z.ZodString>;
+        location: z.ZodOptional<z.ZodString>;
+        notification: z.ZodOptional<z.ZodEnum<{
+            all: "all";
+            external_only: "external_only";
+            none: "none";
+        }>>;
+        scope: z.ZodOptional<z.ZodEnum<{
+            following: "following";
+            instance: "instance";
+            series: "series";
+        }>>;
+        start: z.ZodOptional<z.ZodUnion<readonly [z.ZodISODate, z.ZodISODateTime & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>]>>;
+        title: z.ZodOptional<z.ZodString>;
+        visibility: z.ZodOptional<z.ZodEnum<{
+            default: "default";
+            private: "private";
+            public: "public";
+        }>>;
+    }, z.core.$strict>>;
+  CALENDAR_EVENT_INPUT (packages/common/src/google/calendar.ts)
+    const CALENDAR_EVENT_INPUT: z.ZodObject<{
+        action: z.ZodEnum<{
+            create: "create";
+            delete: "delete";
+            update: "update";
+        }>;
+        attendees: z.ZodOptional<z.ZodArray<z.ZodString>>;
+        calendar: z.ZodUnion<readonly [z.ZodLiteral<"primary">, z.ZodString]>;
+        description: z.ZodOptional<z.ZodString>;
+        end: z.ZodOptional<z.ZodUnion<readonly [z.ZodISODate, z.ZodISODateTime & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>]>>;
+        event: z.ZodOptional<z.ZodString>;
+        location: z.ZodOptional<z.ZodString>;
+        notification: z.ZodOptional<z.ZodEnum<{
+            all: "all";
+            external_only: "external_only";
+            none: "none";
+        }>>;
+        scope: z.ZodOptional<z.ZodEnum<{
+            following: "following";
+            instance: "instance";
+            series: "series";
+        }>>;
+        start: z.ZodOptional<z.ZodUnion<readonly [z.ZodISODate, z.ZodISODateTime & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>]>>;
+        title: z.ZodOptional<z.ZodString>;
+        visibility: z.ZodOptional<z.ZodEnum<{
+            default: "default";
+            private: "private";
+            public: "public";
+        }>>;
+    }, z.core.$strict>;
+  CALENDAR_READ_CONTRACT (packages/ui-sdk/src/tool-contracts/google.ts)
+    const CALENDAR_READ_CONTRACT: ToolContract<"brain_google_calendar_read", z.ZodObject<{
+        attendees: z.ZodOptional<z.ZodArray<z.ZodString>>;
+        calendar: z.ZodOptional<z.ZodUnion<readonly [z.ZodLiteral<"primary">, z.ZodString]>>;
+        calendars: z.ZodOptional<z.ZodArray<z.ZodUnion<readonly [z.ZodLiteral<"primary">, z.ZodString]>>>;
+        cursor: z.ZodOptional<z.ZodString>;
+        duration_minutes: z.ZodOptional<z.ZodInt>;
+        end: z.ZodOptional<z.ZodISODateTime & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>>;
+        event: z.ZodOptional<z.ZodString>;
+        limit: z.ZodOptional<z.ZodInt>;
+        query: z.ZodOptional<z.ZodString>;
+        start: z.ZodOptional<z.ZodISODateTime & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>>;
+        target: z.ZodEnum<{
+            calendars: "calendars";
+            event: "event";
+            events: "events";
+            freebusy: "freebusy";
+            search: "search";
+        }>;
+        view: z.ZodOptional<z.ZodEnum<{
+            content: "content";
+            structured: "structured";
+        }>>;
+    }, z.core.$strict>>;
+  CALENDAR_READ_INPUT (packages/common/src/google/calendar.ts)
+    const CALENDAR_READ_INPUT: z.ZodObject<{
+        attendees: z.ZodOptional<z.ZodArray<z.ZodString>>;
+        calendar: z.ZodOptional<z.ZodUnion<readonly [z.ZodLiteral<"primary">, z.ZodString]>>;
+        calendars: z.ZodOptional<z.ZodArray<z.ZodUnion<readonly [z.ZodLiteral<"primary">, z.ZodString]>>>;
+        cursor: z.ZodOptional<z.ZodString>;
+        duration_minutes: z.ZodOptional<z.ZodInt>;
+        end: z.ZodOptional<z.ZodISODateTime & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>>;
+        event: z.ZodOptional<z.ZodString>;
+        limit: z.ZodOptional<z.ZodInt>;
+        query: z.ZodOptional<z.ZodString>;
+        start: z.ZodOptional<z.ZodISODateTime & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>>;
+        target: z.ZodEnum<{
+            calendars: "calendars";
+            event: "event";
+            events: "events";
+            freebusy: "freebusy";
+            search: "search";
+        }>;
+        view: z.ZodOptional<z.ZodEnum<{
+            content: "content";
+            structured: "structured";
+        }>>;
+    }, z.core.$strict>;
+  CALENDAR_READ_PAYLOAD_SCHEMA (packages/ui-sdk/src/tool-contracts/google.ts)
+    const CALENDAR_READ_PAYLOAD_SCHEMA: z.ZodUnion<readonly [z.ZodObject<{
+        calendars: z.ZodArray<z.ZodObject<{
+            calendar: z.ZodUnion<readonly [z.ZodLiteral<"primary">, z.ZodString]>;
+        }, z.core.$strict>>;
+        kind: z.ZodLiteral<"calendars">;
+        next_cursor: z.ZodNullable<z.ZodString>;
+        view: z.ZodLiteral<"structured">;
+    }, z.core.$strict>, z.ZodObject<{
+        calendars: z.ZodArray<z.ZodObject<{
+            calendar: z.ZodUnion<readonly [z.ZodLiteral<"primary">, z.ZodString]>;
+            untrusted: z.ZodObject<{
+                description: z.ZodNullable<z.ZodString>;
+                time_zone: z.ZodNullable<z.ZodString>;
+                title: z.ZodNullable<z.ZodString>;
+                truncated: z.ZodBoolean;
+            }, z.core.$strict>;
+        }, z.core.$strict>>;
+        kind: z.ZodLiteral<"calendars">;
+        next_cursor: z.ZodNullable<z.ZodString>;
+        view: z.ZodLiteral<"content">;
+    }, z.core.$strict>, z.ZodObject<{
+        events: z.ZodArray<z.ZodObject<{
+            all_day: z.ZodOptional<z.ZodBoolean>;
+            attendee_count: z.ZodNullable<z.ZodNumber>;
+            availability: z.ZodNullable<z.ZodEnum<{
+                busy: "busy";
+                free: "free";
+            }>>;
+            calendar: z.ZodUnion<readonly [z.ZodLiteral<"primary">, z.ZodString]>;
+            end: z.ZodOptional<z.ZodUnion<readonly [z.ZodISODate, z.ZodString & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>]>>;
+            event: z.ZodString;
+            organizer: z.ZodBoolean;
+            recurring: z.ZodBoolean;
+            response: z.ZodNullable<z.ZodEnum<{
+                accepted: "accepted";
+                declined: "declined";
+                needsAction: "needsAction";
+                tentative: "tentative";
+            }>>;
+            start: z.ZodOptional<z.ZodUnion<readonly [z.ZodISODate, z.ZodString & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>]>>;
+            status: z.ZodNullable<z.ZodEnum<{
+                cancelled: "cancelled";
+                confirmed: "confirmed";
+                tentative: "tentative";
+            }>>;
+        }, z.core.$strict>>;
+        kind: z.ZodEnum<{
+            event_search: "event_search";
+            events: "events";
+        }>;
+        next_cursor: z.ZodNullable<z.ZodString>;
+        view: z.ZodLiteral<"structured">;
+    }, z.core.$strict>, z.ZodObject<{
+        events: z.ZodArray<z.ZodObject<{
+            all_day: z.ZodOptional<z.ZodBoolean>;
+            attendee_count: z.ZodNullable<z.ZodNumber>;
+            availability: z.ZodNullable<z.ZodEnum<{
+                busy: "busy";
+                free: "free";
+            }>>;
+            calendar: z.ZodUnion<readonly [z.ZodLiteral<"primary">, z.ZodString]>;
+            end: z.ZodOptional<z.ZodUnion<readonly [z.ZodISODate, z.ZodString & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>]>>;
+            event: z.ZodString;
+            organizer: z.ZodBoolean;
+            recurring: z.ZodBoolean;
+            response: z.ZodNullable<z.ZodEnum<{
+                accepted: "accepted";
+                declined: "declined";
+                needsAction: "needsAction";
+                tentative: "tentative";
+            }>>;
+            start: z.ZodOptional<z.ZodUnion<readonly [z.ZodISODate, z.ZodString & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>]>>;
+            status: z.ZodNullable<z.ZodEnum<{
+                cancelled: "cancelled";
+                confirmed: "confirmed";
+                tentative: "tentative";
+            }>>;
+            untrusted: z.ZodObject<{
+                attendees: z.ZodArray<z.ZodObject<{
+                    email: z.ZodNullable<z.ZodString>;
+                    name: z.ZodNullable<z.ZodString>;
+                }, z.core.$strict>>;
+                description: z.ZodNullable<z.ZodString>;
+                location: z.ZodNullable<z.ZodString>;
+                organizer: z.ZodNullable<z.ZodObject<{
+                    email: z.ZodNullable<z.ZodString>;
+                    name: z.ZodNullable<z.ZodString>;
+                }, z.core.$strict>>;
+                title: z.ZodNullable<z.ZodString>;
+                truncated: z.ZodBoolean;
+            }, z.core.$strict>;
+        }, z.core.$strict>>;
+        kind: z.ZodEnum<{
+            event_search: "event_search";
+            events: "events";
+        }>;
+        next_cursor: z.ZodNullable<z.ZodString>;
+        view: z.ZodLiteral<"content">;
+    }, z.core.$strict>, z.ZodObject<{
+        event: z.ZodObject<{
+            all_day: z.ZodOptional<z.ZodBoolean>;
+            attendee_count: z.ZodNullable<z.ZodNumber>;
+            availability: z.ZodNullable<z.ZodEnum<{
+                busy: "busy";
+                free: "free";
+            }>>;
+            calendar: z.ZodUnion<readonly [z.ZodLiteral<"primary">, z.ZodString]>;
+            end: z.ZodOptional<z.ZodUnion<readonly [z.ZodISODate, z.ZodString & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>]>>;
+            event: z.ZodString;
+            organizer: z.ZodBoolean;
+            recurring: z.ZodBoolean;
+            response: z.ZodNullable<z.ZodEnum<{
+                accepted: "accepted";
+                declined: "declined";
+                needsAction: "needsAction";
+                tentative: "tentative";
+            }>>;
+            start: z.ZodOptional<z.ZodUnion<readonly [z.ZodISODate, z.ZodString & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>]>>;
+            status: z.ZodNullable<z.ZodEnum<{
+                cancelled: "cancelled";
+                confirmed: "confirmed";
+                tentative: "tentative";
+            }>>;
+        }, z.core.$strict>;
+        kind: z.ZodLiteral<"event">;
+        view: z.ZodLiteral<"structured">;
+    }, z.core.$strict>, z.ZodObject<{
+        event: z.ZodObject<{
+            all_day: z.ZodOptional<z.ZodBoolean>;
+            attendee_count: z.ZodNullable<z.ZodNumber>;
+            availability: z.ZodNullable<z.ZodEnum<{
+                busy: "busy";
+                free: "free";
+            }>>;
+            calendar: z.ZodUnion<readonly [z.ZodLiteral<"primary">, z.ZodString]>;
+            end: z.ZodOptional<z.ZodUnion<readonly [z.ZodISODate, z.ZodString & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>]>>;
+            event: z.ZodString;
+            organizer: z.ZodBoolean;
+            recurring: z.ZodBoolean;
+            response: z.ZodNullable<z.ZodEnum<{
+                accepted: "accepted";
+                declined: "declined";
+                needsAction: "needsAction";
+                tentative: "tentative";
+            }>>;
+            start: z.ZodOptional<z.ZodUnion<readonly [z.ZodISODate, z.ZodString & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>]>>;
+            status: z.ZodNullable<z.ZodEnum<{
+                cancelled: "cancelled";
+                confirmed: "confirmed";
+                tentative: "tentative";
+            }>>;
+            untrusted: z.ZodObject<{
+                attendees: z.ZodArray<z.ZodObject<{
+                    email: z.ZodNullable<z.ZodString>;
+                    name: z.ZodNullable<z.ZodString>;
+                }, z.core.$strict>>;
+                description: z.ZodNullable<z.ZodString>;
+                location: z.ZodNullable<z.ZodString>;
+                organizer: z.ZodNullable<z.ZodObject<{
+                    email: z.ZodNullable<z.ZodString>;
+                    name: z.ZodNullable<z.ZodString>;
+                }, z.core.$strict>>;
+                title: z.ZodNullable<z.ZodString>;
+                truncated: z.ZodBoolean;
+            }, z.core.$strict>;
+        }, z.core.$strict>;
+        kind: z.ZodLiteral<"event">;
+        view: z.ZodLiteral<"content">;
+    }, z.core.$strict>, z.ZodObject<{
+        groups: z.ZodArray<z.ZodObject<{
+            calendar: z.ZodUnion<readonly [z.ZodLiteral<"primary">, z.ZodString]>;
+            complete: z.ZodBoolean;
+            intervals: z.ZodArray<z.ZodObject<{
+                all_day: z.ZodBoolean;
+                end: z.ZodString & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>;
+                start: z.ZodString & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>;
+            }, z.core.$strict>>;
+            label: z.ZodOptional<z.ZodLiteral<"Primary calendar">>;
+        }, z.core.$strict>>;
+        kind: z.ZodLiteral<"busy">;
+        view: z.ZodLiteral<"structured">;
+    }, z.core.$strict>, z.ZodObject<{
+        kind: z.ZodLiteral<"suggestions">;
+        omitted_count: z.ZodNullable<z.ZodNumber>;
+        slots: z.ZodArray<z.ZodObject<{
+            duration_minutes: z.ZodInt;
+            end: z.ZodString & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>;
+            start: z.ZodString & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>;
+        }, z.core.$strict>>;
+        truncated: z.ZodBoolean;
+        view: z.ZodLiteral<"structured">;
+    }, z.core.$strict>]>;
+  CALENDAR_RESPOND_CONTRACT (packages/ui-sdk/src/tool-contracts/google.ts)
+    const CALENDAR_RESPOND_CONTRACT: ToolContract<"brain_google_calendar_respond", z.ZodObject<{
+        calendar: z.ZodUnion<readonly [z.ZodLiteral<"primary">, z.ZodString]>;
+        comment: z.ZodOptional<z.ZodString>;
+        event: z.ZodString;
+        notification: z.ZodOptional<z.ZodEnum<{
+            all: "all";
+            external_only: "external_only";
+            none: "none";
+        }>>;
+        response: z.ZodEnum<{
+            accepted: "accepted";
+            declined: "declined";
+            tentative: "tentative";
+        }>;
+        scope: z.ZodEnum<{
+            following: "following";
+            instance: "instance";
+            series: "series";
+        }>;
+    }, z.core.$strict>>;
+  CALENDAR_RESPOND_INPUT (packages/common/src/google/calendar.ts)
+    const CALENDAR_RESPOND_INPUT: z.ZodObject<{
+        calendar: z.ZodUnion<readonly [z.ZodLiteral<"primary">, z.ZodString]>;
+        comment: z.ZodOptional<z.ZodString>;
+        event: z.ZodString;
+        notification: z.ZodOptional<z.ZodEnum<{
+            all: "all";
+            external_only: "external_only";
+            none: "none";
+        }>>;
+        response: z.ZodEnum<{
+            accepted: "accepted";
+            declined: "declined";
+            tentative: "tentative";
+        }>;
+        scope: z.ZodEnum<{
+            following: "following";
+            instance: "instance";
+            series: "series";
+        }>;
+    }, z.core.$strict>;
+  CALENDAR_TOOL_NAMES (packages/common/src/google/calendar.ts)
+    const CALENDAR_TOOL_NAMES: Readonly<{
+        readonly event: "brain_google_calendar_event";
+        readonly read: "brain_google_calendar_read";
+        readonly respond: "brain_google_calendar_respond";
+    }>;
   CHAT_DELETION_CAPABILITY (packages/ui-sdk/src/protocol.ts)
     const CHAT_DELETION_CAPABILITY: "chatDeletion";
   COMPLETE_SHARE_CONTRACT (packages/ui-sdk/src/tool-contracts/inbox.ts)
@@ -7968,6 +8355,14 @@ signatures (every public export and the types it is made of)
         has(cacheName: string): Promise<boolean>;
         open(cacheName: string): Promise<CacheLike>;
     }
+  CalendarEventInput (packages/common/src/google/calendar.ts)
+    export type CalendarEventInput = z.infer<typeof CALENDAR_EVENT_INPUT>;
+  CalendarReadInput (packages/common/src/google/calendar.ts)
+    export type CalendarReadInput = z.infer<typeof CALENDAR_READ_INPUT>;
+  CalendarReadPayload (packages/ui-sdk/src/tool-contracts/google.ts)
+    export type CalendarReadPayload = z.infer<typeof CALENDAR_READ_PAYLOAD_SCHEMA>;
+  CalendarToolName (packages/common/src/google/calendar.ts)
+    export type CalendarToolName = (typeof CALENDAR_TOOL_NAMES)[keyof typeof CALENDAR_TOOL_NAMES];
   ChatAttachmentReference (packages/ui-sdk/src/protocol.ts)
     export interface ChatAttachmentReference {
         kind: "attachment";
@@ -12285,16 +12680,24 @@ signatures (every public export and the types it is made of)
   GOOGLE_PERMISSION_INPUT_SCHEMA (packages/ui-sdk/src/tool-contracts/google.ts)
     const GOOGLE_PERMISSION_INPUT_SCHEMA: z.ZodUnion<readonly [z.ZodObject<{
         arguments: z.ZodObject<{
+            attendeeEmails: z.ZodOptional<z.ZodArray<z.ZodString>>;
+            calendarId: z.ZodOptional<z.ZodString>;
             draftId: z.ZodOptional<z.ZodString>;
+            durationMinutes: z.ZodOptional<z.ZodInt>;
+            endTime: z.ZodOptional<z.ZodString & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>>;
+            eventId: z.ZodOptional<z.ZodString>;
             messageFormat: z.ZodOptional<z.ZodString>;
             messageId: z.ZodOptional<z.ZodString>;
             pageSize: z.ZodOptional<z.ZodNumber>;
             query: z.ZodOptional<z.ZodString>;
+            startTime: z.ZodOptional<z.ZodString & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>>;
             threadId: z.ZodOptional<z.ZodString>;
         }, z.core.$strict>;
         argumentsTruncated: z.ZodOptional<z.ZodBoolean>;
         choices: z.ZodArray<z.ZodString>;
+        grantOperation: z.ZodOptional<z.ZodLiteral<"calendar.freebusy">>;
         item: z.ZodOptional<z.ZodDiscriminatedUnion<[z.ZodObject<{
+            allDayStart: z.ZodOptional<z.ZodISODate>;
             date: z.ZodNullable<z.ZodString & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>>;
             known: z.ZodLiteral<true>;
             sender: z.ZodNullable<z.ZodString>;
@@ -12313,6 +12716,11 @@ signatures (every public export and the types it is made of)
         message: z.ZodOptional<z.ZodString>;
         messageTruncated: z.ZodOptional<z.ZodBoolean>;
         operation: z.ZodEnum<{
+            "calendar.calendars.list": "calendar.calendars.list";
+            "calendar.events.get": "calendar.events.get";
+            "calendar.events.list": "calendar.events.list";
+            "calendar.events.search": "calendar.events.search";
+            "calendar.freebusy": "calendar.freebusy";
             "gmail.draft.get": "gmail.draft.get";
             "gmail.labels.list": "gmail.labels.list";
             "gmail.message.get": "gmail.message.get";
@@ -12325,10 +12733,15 @@ signatures (every public export and the types it is made of)
         sessionGrant: z.ZodBoolean;
         tool: z.ZodEnum<{
             get_draft: "get_draft";
+            get_event: "get_event";
             get_message: "get_message";
             get_thread: "get_thread";
+            list_calendars: "list_calendars";
+            list_events: "list_events";
             list_labels: "list_labels";
+            search_events: "search_events";
             search_threads: "search_threads";
+            suggest_time: "suggest_time";
         }>;
     }, z.core.$strict>, z.ZodObject<{
         account: z.ZodString;
@@ -12431,16 +12844,24 @@ signatures (every public export and the types it is made of)
         }, z.core.$strict>], "kind">;
         approval: z.ZodObject<{
             arguments: z.ZodObject<{
+                attendeeEmails: z.ZodOptional<z.ZodArray<z.ZodString>>;
+                calendarId: z.ZodOptional<z.ZodString>;
                 draftId: z.ZodOptional<z.ZodString>;
+                durationMinutes: z.ZodOptional<z.ZodInt>;
+                endTime: z.ZodOptional<z.ZodString & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>>;
+                eventId: z.ZodOptional<z.ZodString>;
                 messageFormat: z.ZodOptional<z.ZodString>;
                 messageId: z.ZodOptional<z.ZodString>;
                 pageSize: z.ZodOptional<z.ZodNumber>;
                 query: z.ZodOptional<z.ZodString>;
+                startTime: z.ZodOptional<z.ZodString & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>>;
                 threadId: z.ZodOptional<z.ZodString>;
             }, z.core.$strict>;
             argumentsTruncated: z.ZodOptional<z.ZodBoolean>;
             choices: z.ZodArray<z.ZodString>;
+            grantOperation: z.ZodOptional<z.ZodLiteral<"calendar.freebusy">>;
             item: z.ZodOptional<z.ZodDiscriminatedUnion<[z.ZodObject<{
+                allDayStart: z.ZodOptional<z.ZodISODate>;
                 date: z.ZodNullable<z.ZodString & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>>;
                 known: z.ZodLiteral<true>;
                 sender: z.ZodNullable<z.ZodString>;
@@ -12459,6 +12880,11 @@ signatures (every public export and the types it is made of)
             message: z.ZodOptional<z.ZodString>;
             messageTruncated: z.ZodOptional<z.ZodBoolean>;
             operation: z.ZodEnum<{
+                "calendar.calendars.list": "calendar.calendars.list";
+                "calendar.events.get": "calendar.events.get";
+                "calendar.events.list": "calendar.events.list";
+                "calendar.events.search": "calendar.events.search";
+                "calendar.freebusy": "calendar.freebusy";
                 "gmail.draft.get": "gmail.draft.get";
                 "gmail.labels.list": "gmail.labels.list";
                 "gmail.message.get": "gmail.message.get";
@@ -12471,16 +12897,26 @@ signatures (every public export and the types it is made of)
             sessionGrant: z.ZodBoolean;
             tool: z.ZodEnum<{
                 get_draft: "get_draft";
+                get_event: "get_event";
                 get_message: "get_message";
                 get_thread: "get_thread";
+                list_calendars: "list_calendars";
+                list_events: "list_events";
                 list_labels: "list_labels";
+                search_events: "search_events";
                 search_threads: "search_threads";
+                suggest_time: "suggest_time";
             }>;
         }, z.core.$strict>;
         at: z.ZodNumber;
         choice: z.ZodLiteral<"ALLOW_ONCE">;
         id: z.ZodString;
         operation: z.ZodEnum<{
+            "calendar.calendars.list": "calendar.calendars.list";
+            "calendar.events.get": "calendar.events.get";
+            "calendar.events.list": "calendar.events.list";
+            "calendar.events.search": "calendar.events.search";
+            "calendar.freebusy": "calendar.freebusy";
             "gmail.draft.get": "gmail.draft.get";
             "gmail.labels.list": "gmail.labels.list";
             "gmail.message.get": "gmail.message.get";
@@ -12491,10 +12927,15 @@ signatures (every public export and the types it is made of)
         sourceToolUseId: z.ZodCatch<z.ZodOptional<z.ZodString>>;
         tool: z.ZodEnum<{
             get_draft: "get_draft";
+            get_event: "get_event";
             get_message: "get_message";
             get_thread: "get_thread";
+            list_calendars: "list_calendars";
+            list_events: "list_events";
             list_labels: "list_labels";
+            search_events: "search_events";
             search_threads: "search_threads";
+            suggest_time: "suggest_time";
         }>;
         turnId: z.ZodString;
         withheld: z.ZodOptional<z.ZodObject<{
@@ -12507,6 +12948,7 @@ signatures (every public export and the types it is made of)
     }, z.core.$strict>;
   GOOGLE_READ_APPROVAL_ITEM_SCHEMA (packages/ui-sdk/src/tool-contracts/google.ts)
     const GOOGLE_READ_APPROVAL_ITEM_SCHEMA: z.ZodDiscriminatedUnion<[z.ZodObject<{
+        allDayStart: z.ZodOptional<z.ZodISODate>;
         date: z.ZodNullable<z.ZodString & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>>;
         known: z.ZodLiteral<true>;
         sender: z.ZodNullable<z.ZodString>;
@@ -12536,16 +12978,24 @@ signatures (every public export and the types it is made of)
   GOOGLE_READ_APPROVAL_SCHEMA (packages/ui-sdk/src/tool-contracts/google.ts)
     const GOOGLE_READ_APPROVAL_SCHEMA: z.ZodObject<{
         arguments: z.ZodObject<{
+            attendeeEmails: z.ZodOptional<z.ZodArray<z.ZodString>>;
+            calendarId: z.ZodOptional<z.ZodString>;
             draftId: z.ZodOptional<z.ZodString>;
+            durationMinutes: z.ZodOptional<z.ZodInt>;
+            endTime: z.ZodOptional<z.ZodString & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>>;
+            eventId: z.ZodOptional<z.ZodString>;
             messageFormat: z.ZodOptional<z.ZodString>;
             messageId: z.ZodOptional<z.ZodString>;
             pageSize: z.ZodOptional<z.ZodNumber>;
             query: z.ZodOptional<z.ZodString>;
+            startTime: z.ZodOptional<z.ZodString & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>>;
             threadId: z.ZodOptional<z.ZodString>;
         }, z.core.$strict>;
         argumentsTruncated: z.ZodOptional<z.ZodBoolean>;
         choices: z.ZodArray<z.ZodString>;
+        grantOperation: z.ZodOptional<z.ZodLiteral<"calendar.freebusy">>;
         item: z.ZodOptional<z.ZodDiscriminatedUnion<[z.ZodObject<{
+            allDayStart: z.ZodOptional<z.ZodISODate>;
             date: z.ZodNullable<z.ZodString & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>>;
             known: z.ZodLiteral<true>;
             sender: z.ZodNullable<z.ZodString>;
@@ -12564,6 +13014,11 @@ signatures (every public export and the types it is made of)
         message: z.ZodOptional<z.ZodString>;
         messageTruncated: z.ZodOptional<z.ZodBoolean>;
         operation: z.ZodEnum<{
+            "calendar.calendars.list": "calendar.calendars.list";
+            "calendar.events.get": "calendar.events.get";
+            "calendar.events.list": "calendar.events.list";
+            "calendar.events.search": "calendar.events.search";
+            "calendar.freebusy": "calendar.freebusy";
             "gmail.draft.get": "gmail.draft.get";
             "gmail.labels.list": "gmail.labels.list";
             "gmail.message.get": "gmail.message.get";
@@ -12576,20 +13031,334 @@ signatures (every public export and the types it is made of)
         sessionGrant: z.ZodBoolean;
         tool: z.ZodEnum<{
             get_draft: "get_draft";
+            get_event: "get_event";
             get_message: "get_message";
             get_thread: "get_thread";
+            list_calendars: "list_calendars";
+            list_events: "list_events";
             list_labels: "list_labels";
+            search_events: "search_events";
             search_threads: "search_threads";
+            suggest_time: "suggest_time";
         }>;
     }, z.core.$strict>;
   GOOGLE_READ_ITEM_OPERATIONS (packages/ui-sdk/src/tool-contracts/google.ts)
-    const GOOGLE_READ_ITEM_OPERATIONS: readonly ["gmail.thread.get", "gmail.message.get"];
+    const GOOGLE_READ_ITEM_OPERATIONS: readonly ["gmail.thread.get", "gmail.message.get", "calendar.events.get"];
   GOOGLE_READ_ITEM_UNKNOWN_REASONS (packages/ui-sdk/src/tool-contracts/google.ts)
     const GOOGLE_READ_ITEM_UNKNOWN_REASONS: readonly ["not_returned", "unavailable"];
   GOOGLE_READ_OPERATIONS (packages/ui-sdk/src/tool-contracts/google.ts)
-    const GOOGLE_READ_OPERATIONS: readonly ["gmail.search", "gmail.thread.get", "gmail.message.get", "gmail.draft.get", "gmail.labels.list"];
+    const GOOGLE_READ_OPERATIONS: readonly ["calendar.calendars.list", "calendar.events.list", "calendar.events.search", "calendar.events.get", "calendar.freebusy", "gmail.search", "gmail.thread.get", "gmail.message.get", "gmail.draft.get", "gmail.labels.list"];
   GOOGLE_RESULT_SCHEMAS (packages/ui-sdk/src/tool-contracts/google.ts)
     const GOOGLE_RESULT_SCHEMAS: {
+        readonly brain_google_calendar_event: z.ZodObject<{
+            error: z.ZodObject<{
+                code: z.ZodEnum<{
+                    already_sent: "already_sent";
+                    approval_declined: "approval_declined";
+                    approval_denied: "approval_denied";
+                    draft_locked: "draft_locked";
+                    draft_not_displayable: "draft_not_displayable";
+                    forbidden: "forbidden";
+                    invalid_input: "invalid_input";
+                    not_found: "not_found";
+                    outcome_unknown: "outcome_unknown";
+                    policy_denied: "policy_denied";
+                    rate_limited: "rate_limited";
+                    recording_unavailable: "recording_unavailable";
+                    too_large: "too_large";
+                    transport_incompatible: "transport_incompatible";
+                    unavailable: "unavailable";
+                    upstream_error: "upstream_error";
+                }>;
+                count: z.ZodOptional<z.ZodNumber>;
+                limit: z.ZodOptional<z.ZodNumber>;
+                message: z.ZodString;
+                reason: z.ZodNullable<z.ZodString>;
+            }, z.core.$strict>;
+            ok: z.ZodLiteral<false>;
+            tool: z.ZodEnum<{
+                brain_google_calendar_event: "brain_google_calendar_event";
+                brain_google_calendar_read: "brain_google_calendar_read";
+                brain_google_calendar_respond: "brain_google_calendar_respond";
+                brain_google_gmail_draft: "brain_google_gmail_draft";
+                brain_google_gmail_modify: "brain_google_gmail_modify";
+                brain_google_gmail_read: "brain_google_gmail_read";
+                brain_google_gmail_search: "brain_google_gmail_search";
+                brain_google_gmail_send: "brain_google_gmail_send";
+                brain_google_gmail_trash: "brain_google_gmail_trash";
+            }>;
+        }, z.core.$strict>;
+        readonly brain_google_calendar_read: z.ZodUnion<readonly [z.ZodObject<{
+            ok: z.ZodLiteral<true>;
+            result: z.ZodUnion<readonly [z.ZodObject<{
+                calendars: z.ZodArray<z.ZodObject<{
+                    calendar: z.ZodUnion<readonly [z.ZodLiteral<"primary">, z.ZodString]>;
+                }, z.core.$strict>>;
+                kind: z.ZodLiteral<"calendars">;
+                next_cursor: z.ZodNullable<z.ZodString>;
+                view: z.ZodLiteral<"structured">;
+            }, z.core.$strict>, z.ZodObject<{
+                calendars: z.ZodArray<z.ZodObject<{
+                    calendar: z.ZodUnion<readonly [z.ZodLiteral<"primary">, z.ZodString]>;
+                    untrusted: z.ZodObject<{
+                        description: z.ZodNullable<z.ZodString>;
+                        time_zone: z.ZodNullable<z.ZodString>;
+                        title: z.ZodNullable<z.ZodString>;
+                        truncated: z.ZodBoolean;
+                    }, z.core.$strict>;
+                }, z.core.$strict>>;
+                kind: z.ZodLiteral<"calendars">;
+                next_cursor: z.ZodNullable<z.ZodString>;
+                view: z.ZodLiteral<"content">;
+            }, z.core.$strict>, z.ZodObject<{
+                events: z.ZodArray<z.ZodObject<{
+                    all_day: z.ZodOptional<z.ZodBoolean>;
+                    attendee_count: z.ZodNullable<z.ZodNumber>;
+                    availability: z.ZodNullable<z.ZodEnum<{
+                        busy: "busy";
+                        free: "free";
+                    }>>;
+                    calendar: z.ZodUnion<readonly [z.ZodLiteral<"primary">, z.ZodString]>;
+                    end: z.ZodOptional<z.ZodUnion<readonly [z.ZodISODate, z.ZodString & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>]>>;
+                    event: z.ZodString;
+                    organizer: z.ZodBoolean;
+                    recurring: z.ZodBoolean;
+                    response: z.ZodNullable<z.ZodEnum<{
+                        accepted: "accepted";
+                        declined: "declined";
+                        needsAction: "needsAction";
+                        tentative: "tentative";
+                    }>>;
+                    start: z.ZodOptional<z.ZodUnion<readonly [z.ZodISODate, z.ZodString & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>]>>;
+                    status: z.ZodNullable<z.ZodEnum<{
+                        cancelled: "cancelled";
+                        confirmed: "confirmed";
+                        tentative: "tentative";
+                    }>>;
+                }, z.core.$strict>>;
+                kind: z.ZodEnum<{
+                    event_search: "event_search";
+                    events: "events";
+                }>;
+                next_cursor: z.ZodNullable<z.ZodString>;
+                view: z.ZodLiteral<"structured">;
+            }, z.core.$strict>, z.ZodObject<{
+                events: z.ZodArray<z.ZodObject<{
+                    all_day: z.ZodOptional<z.ZodBoolean>;
+                    attendee_count: z.ZodNullable<z.ZodNumber>;
+                    availability: z.ZodNullable<z.ZodEnum<{
+                        busy: "busy";
+                        free: "free";
+                    }>>;
+                    calendar: z.ZodUnion<readonly [z.ZodLiteral<"primary">, z.ZodString]>;
+                    end: z.ZodOptional<z.ZodUnion<readonly [z.ZodISODate, z.ZodString & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>]>>;
+                    event: z.ZodString;
+                    organizer: z.ZodBoolean;
+                    recurring: z.ZodBoolean;
+                    response: z.ZodNullable<z.ZodEnum<{
+                        accepted: "accepted";
+                        declined: "declined";
+                        needsAction: "needsAction";
+                        tentative: "tentative";
+                    }>>;
+                    start: z.ZodOptional<z.ZodUnion<readonly [z.ZodISODate, z.ZodString & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>]>>;
+                    status: z.ZodNullable<z.ZodEnum<{
+                        cancelled: "cancelled";
+                        confirmed: "confirmed";
+                        tentative: "tentative";
+                    }>>;
+                    untrusted: z.ZodObject<{
+                        attendees: z.ZodArray<z.ZodObject<{
+                            email: z.ZodNullable<z.ZodString>;
+                            name: z.ZodNullable<z.ZodString>;
+                        }, z.core.$strict>>;
+                        description: z.ZodNullable<z.ZodString>;
+                        location: z.ZodNullable<z.ZodString>;
+                        organizer: z.ZodNullable<z.ZodObject<{
+                            email: z.ZodNullable<z.ZodString>;
+                            name: z.ZodNullable<z.ZodString>;
+                        }, z.core.$strict>>;
+                        title: z.ZodNullable<z.ZodString>;
+                        truncated: z.ZodBoolean;
+                    }, z.core.$strict>;
+                }, z.core.$strict>>;
+                kind: z.ZodEnum<{
+                    event_search: "event_search";
+                    events: "events";
+                }>;
+                next_cursor: z.ZodNullable<z.ZodString>;
+                view: z.ZodLiteral<"content">;
+            }, z.core.$strict>, z.ZodObject<{
+                event: z.ZodObject<{
+                    all_day: z.ZodOptional<z.ZodBoolean>;
+                    attendee_count: z.ZodNullable<z.ZodNumber>;
+                    availability: z.ZodNullable<z.ZodEnum<{
+                        busy: "busy";
+                        free: "free";
+                    }>>;
+                    calendar: z.ZodUnion<readonly [z.ZodLiteral<"primary">, z.ZodString]>;
+                    end: z.ZodOptional<z.ZodUnion<readonly [z.ZodISODate, z.ZodString & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>]>>;
+                    event: z.ZodString;
+                    organizer: z.ZodBoolean;
+                    recurring: z.ZodBoolean;
+                    response: z.ZodNullable<z.ZodEnum<{
+                        accepted: "accepted";
+                        declined: "declined";
+                        needsAction: "needsAction";
+                        tentative: "tentative";
+                    }>>;
+                    start: z.ZodOptional<z.ZodUnion<readonly [z.ZodISODate, z.ZodString & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>]>>;
+                    status: z.ZodNullable<z.ZodEnum<{
+                        cancelled: "cancelled";
+                        confirmed: "confirmed";
+                        tentative: "tentative";
+                    }>>;
+                }, z.core.$strict>;
+                kind: z.ZodLiteral<"event">;
+                view: z.ZodLiteral<"structured">;
+            }, z.core.$strict>, z.ZodObject<{
+                event: z.ZodObject<{
+                    all_day: z.ZodOptional<z.ZodBoolean>;
+                    attendee_count: z.ZodNullable<z.ZodNumber>;
+                    availability: z.ZodNullable<z.ZodEnum<{
+                        busy: "busy";
+                        free: "free";
+                    }>>;
+                    calendar: z.ZodUnion<readonly [z.ZodLiteral<"primary">, z.ZodString]>;
+                    end: z.ZodOptional<z.ZodUnion<readonly [z.ZodISODate, z.ZodString & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>]>>;
+                    event: z.ZodString;
+                    organizer: z.ZodBoolean;
+                    recurring: z.ZodBoolean;
+                    response: z.ZodNullable<z.ZodEnum<{
+                        accepted: "accepted";
+                        declined: "declined";
+                        needsAction: "needsAction";
+                        tentative: "tentative";
+                    }>>;
+                    start: z.ZodOptional<z.ZodUnion<readonly [z.ZodISODate, z.ZodString & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>]>>;
+                    status: z.ZodNullable<z.ZodEnum<{
+                        cancelled: "cancelled";
+                        confirmed: "confirmed";
+                        tentative: "tentative";
+                    }>>;
+                    untrusted: z.ZodObject<{
+                        attendees: z.ZodArray<z.ZodObject<{
+                            email: z.ZodNullable<z.ZodString>;
+                            name: z.ZodNullable<z.ZodString>;
+                        }, z.core.$strict>>;
+                        description: z.ZodNullable<z.ZodString>;
+                        location: z.ZodNullable<z.ZodString>;
+                        organizer: z.ZodNullable<z.ZodObject<{
+                            email: z.ZodNullable<z.ZodString>;
+                            name: z.ZodNullable<z.ZodString>;
+                        }, z.core.$strict>>;
+                        title: z.ZodNullable<z.ZodString>;
+                        truncated: z.ZodBoolean;
+                    }, z.core.$strict>;
+                }, z.core.$strict>;
+                kind: z.ZodLiteral<"event">;
+                view: z.ZodLiteral<"content">;
+            }, z.core.$strict>, z.ZodObject<{
+                groups: z.ZodArray<z.ZodObject<{
+                    calendar: z.ZodUnion<readonly [z.ZodLiteral<"primary">, z.ZodString]>;
+                    complete: z.ZodBoolean;
+                    intervals: z.ZodArray<z.ZodObject<{
+                        all_day: z.ZodBoolean;
+                        end: z.ZodString & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>;
+                        start: z.ZodString & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>;
+                    }, z.core.$strict>>;
+                    label: z.ZodOptional<z.ZodLiteral<"Primary calendar">>;
+                }, z.core.$strict>>;
+                kind: z.ZodLiteral<"busy">;
+                view: z.ZodLiteral<"structured">;
+            }, z.core.$strict>, z.ZodObject<{
+                kind: z.ZodLiteral<"suggestions">;
+                omitted_count: z.ZodNullable<z.ZodNumber>;
+                slots: z.ZodArray<z.ZodObject<{
+                    duration_minutes: z.ZodInt;
+                    end: z.ZodString & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>;
+                    start: z.ZodString & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>;
+                }, z.core.$strict>>;
+                truncated: z.ZodBoolean;
+                view: z.ZodLiteral<"structured">;
+            }, z.core.$strict>]>;
+            tool: z.ZodLiteral<"brain_google_calendar_read">;
+        }, z.core.$strict>, z.ZodObject<{
+            error: z.ZodObject<{
+                code: z.ZodEnum<{
+                    already_sent: "already_sent";
+                    approval_declined: "approval_declined";
+                    approval_denied: "approval_denied";
+                    draft_locked: "draft_locked";
+                    draft_not_displayable: "draft_not_displayable";
+                    forbidden: "forbidden";
+                    invalid_input: "invalid_input";
+                    not_found: "not_found";
+                    outcome_unknown: "outcome_unknown";
+                    policy_denied: "policy_denied";
+                    rate_limited: "rate_limited";
+                    recording_unavailable: "recording_unavailable";
+                    too_large: "too_large";
+                    transport_incompatible: "transport_incompatible";
+                    unavailable: "unavailable";
+                    upstream_error: "upstream_error";
+                }>;
+                count: z.ZodOptional<z.ZodNumber>;
+                limit: z.ZodOptional<z.ZodNumber>;
+                message: z.ZodString;
+                reason: z.ZodNullable<z.ZodString>;
+            }, z.core.$strict>;
+            ok: z.ZodLiteral<false>;
+            tool: z.ZodEnum<{
+                brain_google_calendar_event: "brain_google_calendar_event";
+                brain_google_calendar_read: "brain_google_calendar_read";
+                brain_google_calendar_respond: "brain_google_calendar_respond";
+                brain_google_gmail_draft: "brain_google_gmail_draft";
+                brain_google_gmail_modify: "brain_google_gmail_modify";
+                brain_google_gmail_read: "brain_google_gmail_read";
+                brain_google_gmail_search: "brain_google_gmail_search";
+                brain_google_gmail_send: "brain_google_gmail_send";
+                brain_google_gmail_trash: "brain_google_gmail_trash";
+            }>;
+        }, z.core.$strict>]>;
+        readonly brain_google_calendar_respond: z.ZodObject<{
+            error: z.ZodObject<{
+                code: z.ZodEnum<{
+                    already_sent: "already_sent";
+                    approval_declined: "approval_declined";
+                    approval_denied: "approval_denied";
+                    draft_locked: "draft_locked";
+                    draft_not_displayable: "draft_not_displayable";
+                    forbidden: "forbidden";
+                    invalid_input: "invalid_input";
+                    not_found: "not_found";
+                    outcome_unknown: "outcome_unknown";
+                    policy_denied: "policy_denied";
+                    rate_limited: "rate_limited";
+                    recording_unavailable: "recording_unavailable";
+                    too_large: "too_large";
+                    transport_incompatible: "transport_incompatible";
+                    unavailable: "unavailable";
+                    upstream_error: "upstream_error";
+                }>;
+                count: z.ZodOptional<z.ZodNumber>;
+                limit: z.ZodOptional<z.ZodNumber>;
+                message: z.ZodString;
+                reason: z.ZodNullable<z.ZodString>;
+            }, z.core.$strict>;
+            ok: z.ZodLiteral<false>;
+            tool: z.ZodEnum<{
+                brain_google_calendar_event: "brain_google_calendar_event";
+                brain_google_calendar_read: "brain_google_calendar_read";
+                brain_google_calendar_respond: "brain_google_calendar_respond";
+                brain_google_gmail_draft: "brain_google_gmail_draft";
+                brain_google_gmail_modify: "brain_google_gmail_modify";
+                brain_google_gmail_read: "brain_google_gmail_read";
+                brain_google_gmail_search: "brain_google_gmail_search";
+                brain_google_gmail_send: "brain_google_gmail_send";
+                brain_google_gmail_trash: "brain_google_gmail_trash";
+            }>;
+        }, z.core.$strict>;
         readonly brain_google_gmail_draft: z.ZodUnion<readonly [z.ZodObject<{
             admission: z.ZodEnum<{
                 card: "card";
@@ -12677,6 +13446,9 @@ signatures (every public export and the types it is made of)
             }, z.core.$strict>;
             ok: z.ZodLiteral<false>;
             tool: z.ZodEnum<{
+                brain_google_calendar_event: "brain_google_calendar_event";
+                brain_google_calendar_read: "brain_google_calendar_read";
+                brain_google_calendar_respond: "brain_google_calendar_respond";
                 brain_google_gmail_draft: "brain_google_gmail_draft";
                 brain_google_gmail_modify: "brain_google_gmail_modify";
                 brain_google_gmail_read: "brain_google_gmail_read";
@@ -12822,6 +13594,9 @@ signatures (every public export and the types it is made of)
             }, z.core.$strict>;
             ok: z.ZodLiteral<false>;
             tool: z.ZodEnum<{
+                brain_google_calendar_event: "brain_google_calendar_event";
+                brain_google_calendar_read: "brain_google_calendar_read";
+                brain_google_calendar_respond: "brain_google_calendar_respond";
                 brain_google_gmail_draft: "brain_google_gmail_draft";
                 brain_google_gmail_modify: "brain_google_gmail_modify";
                 brain_google_gmail_read: "brain_google_gmail_read";
@@ -13342,6 +14117,9 @@ signatures (every public export and the types it is made of)
             }, z.core.$strict>;
             ok: z.ZodLiteral<false>;
             tool: z.ZodEnum<{
+                brain_google_calendar_event: "brain_google_calendar_event";
+                brain_google_calendar_read: "brain_google_calendar_read";
+                brain_google_calendar_respond: "brain_google_calendar_respond";
                 brain_google_gmail_draft: "brain_google_gmail_draft";
                 brain_google_gmail_modify: "brain_google_gmail_modify";
                 brain_google_gmail_read: "brain_google_gmail_read";
@@ -13492,6 +14270,9 @@ signatures (every public export and the types it is made of)
             }, z.core.$strict>;
             ok: z.ZodLiteral<false>;
             tool: z.ZodEnum<{
+                brain_google_calendar_event: "brain_google_calendar_event";
+                brain_google_calendar_read: "brain_google_calendar_read";
+                brain_google_calendar_respond: "brain_google_calendar_respond";
                 brain_google_gmail_draft: "brain_google_gmail_draft";
                 brain_google_gmail_modify: "brain_google_gmail_modify";
                 brain_google_gmail_read: "brain_google_gmail_read";
@@ -13544,6 +14325,9 @@ signatures (every public export and the types it is made of)
             }, z.core.$strict>;
             ok: z.ZodLiteral<false>;
             tool: z.ZodEnum<{
+                brain_google_calendar_event: "brain_google_calendar_event";
+                brain_google_calendar_read: "brain_google_calendar_read";
+                brain_google_calendar_respond: "brain_google_calendar_respond";
                 brain_google_gmail_draft: "brain_google_gmail_draft";
                 brain_google_gmail_modify: "brain_google_gmail_modify";
                 brain_google_gmail_read: "brain_google_gmail_read";
@@ -13626,6 +14410,9 @@ signatures (every public export and the types it is made of)
             }, z.core.$strict>;
             ok: z.ZodLiteral<false>;
             tool: z.ZodEnum<{
+                brain_google_calendar_event: "brain_google_calendar_event";
+                brain_google_calendar_read: "brain_google_calendar_read";
+                brain_google_calendar_respond: "brain_google_calendar_respond";
                 brain_google_gmail_draft: "brain_google_gmail_draft";
                 brain_google_gmail_modify: "brain_google_gmail_modify";
                 brain_google_gmail_read: "brain_google_gmail_read";
@@ -13683,6 +14470,76 @@ signatures (every public export and the types it is made of)
         to: z.ZodOptional<z.ZodArray<z.ZodString>>;
     }, z.core.$strict>>, ToolContract<"brain_google_gmail_send", z.ZodObject<{
         draft_id: z.ZodString;
+    }, z.core.$strict>>, ToolContract<"brain_google_calendar_read", z.ZodObject<{
+        attendees: z.ZodOptional<z.ZodArray<z.ZodString>>;
+        calendar: z.ZodOptional<z.ZodUnion<readonly [z.ZodLiteral<"primary">, z.ZodString]>>;
+        calendars: z.ZodOptional<z.ZodArray<z.ZodUnion<readonly [z.ZodLiteral<"primary">, z.ZodString]>>>;
+        cursor: z.ZodOptional<z.ZodString>;
+        duration_minutes: z.ZodOptional<z.ZodInt>;
+        end: z.ZodOptional<z.ZodISODateTime & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>>;
+        event: z.ZodOptional<z.ZodString>;
+        limit: z.ZodOptional<z.ZodInt>;
+        query: z.ZodOptional<z.ZodString>;
+        start: z.ZodOptional<z.ZodISODateTime & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>>;
+        target: z.ZodEnum<{
+            calendars: "calendars";
+            event: "event";
+            events: "events";
+            freebusy: "freebusy";
+            search: "search";
+        }>;
+        view: z.ZodOptional<z.ZodEnum<{
+            content: "content";
+            structured: "structured";
+        }>>;
+    }, z.core.$strict>>, ToolContract<"brain_google_calendar_event", z.ZodObject<{
+        action: z.ZodEnum<{
+            create: "create";
+            delete: "delete";
+            update: "update";
+        }>;
+        attendees: z.ZodOptional<z.ZodArray<z.ZodString>>;
+        calendar: z.ZodUnion<readonly [z.ZodLiteral<"primary">, z.ZodString]>;
+        description: z.ZodOptional<z.ZodString>;
+        end: z.ZodOptional<z.ZodUnion<readonly [z.ZodISODate, z.ZodISODateTime & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>]>>;
+        event: z.ZodOptional<z.ZodString>;
+        location: z.ZodOptional<z.ZodString>;
+        notification: z.ZodOptional<z.ZodEnum<{
+            all: "all";
+            external_only: "external_only";
+            none: "none";
+        }>>;
+        scope: z.ZodOptional<z.ZodEnum<{
+            following: "following";
+            instance: "instance";
+            series: "series";
+        }>>;
+        start: z.ZodOptional<z.ZodUnion<readonly [z.ZodISODate, z.ZodISODateTime & z.ZodType<string, string, z.core.$ZodTypeInternals<string, string>>]>>;
+        title: z.ZodOptional<z.ZodString>;
+        visibility: z.ZodOptional<z.ZodEnum<{
+            default: "default";
+            private: "private";
+            public: "public";
+        }>>;
+    }, z.core.$strict>>, ToolContract<"brain_google_calendar_respond", z.ZodObject<{
+        calendar: z.ZodUnion<readonly [z.ZodLiteral<"primary">, z.ZodString]>;
+        comment: z.ZodOptional<z.ZodString>;
+        event: z.ZodString;
+        notification: z.ZodOptional<z.ZodEnum<{
+            all: "all";
+            external_only: "external_only";
+            none: "none";
+        }>>;
+        response: z.ZodEnum<{
+            accepted: "accepted";
+            declined: "declined";
+            tentative: "tentative";
+        }>;
+        scope: z.ZodEnum<{
+            following: "following";
+            instance: "instance";
+            series: "series";
+        }>;
     }, z.core.$strict>>];
   GOOGLE_TOOL_NAMES (packages/ui-sdk/src/tool-contracts/google.ts)
     const GOOGLE_TOOL_NAMES: readonly GoogleToolName[];
@@ -14324,6 +15181,15 @@ signatures (every public export and the types it is made of)
     }
   GoogleToolCall (packages/ui-sdk/src/tool-contracts/google.ts)
     export type GoogleToolCall = {
+        tool: typeof CALENDAR_TOOL_NAMES.read;
+        input: z.infer<typeof CALENDAR_READ_INPUT>;
+    } | {
+        tool: typeof CALENDAR_TOOL_NAMES.event;
+        input: z.infer<typeof CALENDAR_EVENT_INPUT>;
+    } | {
+        tool: typeof CALENDAR_TOOL_NAMES.respond;
+        input: z.infer<typeof CALENDAR_RESPOND_INPUT>;
+    } | {
         tool: typeof GMAIL_TOOL_NAMES.search;
         input: GmailSearchInput;
     } | {
@@ -14345,9 +15211,13 @@ signatures (every public export and the types it is made of)
   GoogleToolError (packages/ui-sdk/src/tool-contracts/google.ts)
     export type GoogleToolError = z.infer<typeof GOOGLE_ERROR_SCHEMA>;
   GoogleToolName (packages/ui-sdk/src/tool-contracts/google.ts)
-    export type GoogleToolName = GmailToolName;
+    export type GoogleToolName = GmailToolName | CalendarToolName;
   GoogleToolResult (packages/ui-sdk/src/tool-contracts/google.ts)
     export type GoogleToolResult = {
+        ok: true;
+        tool: typeof CALENDAR_TOOL_NAMES.read;
+        result: CalendarReadPayload;
+    } | {
         ok: true;
         tool: typeof GMAIL_TOOL_NAMES.search;
         result: GmailSearchPayload;
@@ -14367,7 +15237,7 @@ signatures (every public export and the types it is made of)
         draft_id: string;
     } | {
         ok: false;
-        tool: GmailToolName;
+        tool: GoogleToolName;
         error: GoogleToolError;
     };
   GoogleToolsBrief (packages/ui-sdk/src/server/system-prompt.ts)
@@ -14378,6 +15248,11 @@ signatures (every public export and the types it is made of)
         trash: string;
         draft: string;
         send: string;
+        calendar?: {
+            read: string;
+            event: string;
+            respond: string;
+        };
     }
   GoogleTrainingConfirmation (packages/ui-sdk/src/tool-contracts/google.ts)
     export type GoogleTrainingConfirmation = z.infer<typeof GOOGLE_TRAINING_CONFIRMATION_SCHEMA>;
@@ -20590,7 +21465,7 @@ signatures (every public export and the types it is made of)
         isError: boolean;
     }>;
   handleGoogleTool (packages/ui-sdk/src/server/bridge-tools/google.ts)
-    export function handleGoogleTool(name: GmailToolName, input: unknown, bridge: Pick<BackendBridge, "google">, sourceToolUseId?: string): Promise<{
+    export function handleGoogleTool(name: GoogleToolName, input: unknown, bridge: Pick<BackendBridge, "google">, sourceToolUseId?: string): Promise<{
         text: string;
         isError: boolean;
     }>;

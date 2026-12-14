@@ -12,6 +12,7 @@ import {
   GOOGLE_READ_ITEM_LIMITS,
   type GoogleReadGrantContext,
 } from "../src/google/read-grants.js";
+import { createGoogleDisconnectStore } from "../src/google/disconnect-store.js";
 import { createGoogleReadGrantRoutes } from "../src/routes/google-read-grants.js";
 import { createSessionCatalog } from "../src/ws/session-catalog.js";
 import { createChatDeletion } from "../src/ws/chat-deletion.js";
@@ -149,7 +150,7 @@ test("google read grant HTTP list and end are owner-only, session-owned and neve
   ).toBe(404);
 });
 
-test("google read grants and answered dialog are scrubbed by chat deletion, preserving other chats", async () => {
+test("google read grants, Calendar handles and answered dialog are scrubbed by chat deletion, preserving other chats", async () => {
   const h = fixture();
   for (const session of ["voyage", "aeaea"])
     h.catalog.persistSessionStub(session, "Penelope waits", null, "fake", h.owner.id);
@@ -158,6 +159,24 @@ test("google read grants and answered dialog are scrubbed by chat deletion, pres
   await h.store.recordAnswer(h.answer);
   await h.store.grant({ ...h.context, sessionId: "aeaea" }, "gmail.search", "grant-island");
   await h.store.recordAnswer({ ...h.answer, id: "answered-island", sessionId: "aeaea" });
+  const { sessionId, principalId, brainId, accountIdentity } = h.context;
+  const binding = { sessionId, principalId, brainId, accountIdentity };
+  const handle = "ev_" + "a".repeat(22);
+  const entry = {
+    handle,
+    calendarId: "primary",
+    eventId: "assembly",
+    item: { ...LOOM_ITEM.item, sender: null },
+  };
+  await h.store.saveCalendarHandles(binding, [entry], AT);
+  expect(createGoogleReadGrants(h.db).calendarHandle(binding, handle)).toEqual(entry);
+  for (const key of Object.keys(binding))
+    expect(
+      h.store.calendarHandle({ ...binding, [key]: "aeaea" }, handle),
+      `CALENDAR_ISOLATION_${key}`,
+    ).toBeNull();
+  const other = { ...binding, sessionId: "aeaea" };
+  await h.store.saveCalendarHandles(other, [entry], AT);
   await h.store.recordItems("voyage", [LOOM_ITEM], AT);
   await h.store.recordItems("aeaea", [LOOM_ITEM], AT);
   await h.store.markItemGap("voyage", AT, "record_failed", "SQLiteError");
@@ -190,6 +209,13 @@ test("google read grants and answered dialog are scrubbed by chat deletion, pres
     h.db.query("SELECT session_id FROM google_read_answers").all(),
     "GOOGLE_DIALOG_SCRUBBED",
   ).toEqual([{ session_id: "aeaea" }]);
+  expect(h.db.query("SELECT session_id FROM google_calendar_handles").all()).toEqual([
+    { session_id: "aeaea" },
+  ]);
+  expect(() => h.store.calendarHandle(binding, handle)).toThrow();
+  await expect(h.store.saveCalendarHandles(binding, [entry], AT + 1)).rejects.toThrow();
+  await createGoogleDisconnectStore(h.db).purge("google_calendar_handles", ["aeaea"]);
+  expect(h.store.calendarHandle(other, handle)).toBeNull();
   expect(items(h.db), "GOOGLE_ITEMS_SCRUBBED").toEqual([{ session_id: "aeaea" }]);
   expect(
     h.db.query("SELECT session_id FROM google_read_item_gaps").all(),

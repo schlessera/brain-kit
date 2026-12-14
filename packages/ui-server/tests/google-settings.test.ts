@@ -22,6 +22,7 @@ import type {
 import { GOOGLE_CLASS_MODES } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { parseGovernancePolicy } from "@schlessera/brain-common/internal/governance-policy";
 import { GOOGLE_MCP_ENDPOINTS } from "@schlessera/brain-common/internal/google-mcp";
+import { calendarCatalog } from "./fixtures/google-host-fixture.js";
 import { fakeMcp, fixture, type Listed, type Step } from "../../common/tests/support/google-mcp.js";
 import type { AppEnv } from "../src/app-env.js";
 import { createUiDb } from "../src/db/client.js";
@@ -1492,3 +1493,40 @@ describe("the voice training confirmation", () => {
     expect(answer.status).toBe(404);
   });
 });
+
+for (const combined of [true, false])
+  test(`calendar Settings checks ${combined ? "combined" : "Calendar-only"} scopes and the matching endpoint`, async () => {
+    writeFileSync(path, POLICY.replace("[gmail]", combined ? "[gmail, calendar]" : "[calendar]"));
+    const prefix = "https://www.googleapis.com/auth/calendar.";
+    const scopes = [
+      prefix + "calendarlist.readonly",
+      prefix + "events.readonly",
+      prefix + "events.freebusy",
+    ];
+    const loop = mcp();
+    const endpoints: string[] = [];
+    const fetch = loop.fetch;
+    loop.fetch = (url, init) => {
+      endpoints.push(url);
+      return fetch(url, init);
+    };
+    const s = settings({
+      fake: loop,
+      credential: credential({
+        scopes: [...(combined ? [READ, WRITE] : []), ...scopes.slice(0, 2), "openid", "email"],
+      }),
+    });
+    const read = await s.read();
+    expect(read.account.scopes?.filter((row) => row.scope.startsWith(prefix))).toEqual(
+      scopes.map((scope, index) => ({ scope, needed: true, granted: index < 2 })),
+    );
+    expect(read.account.scopes?.some((row) => row.scope === READ && row.needed)).toBe(combined);
+    await until(() => !s.endpoints.checking(), "Calendar endpoint discovery");
+    expect(endpoints).toEqual([
+      ...(combined ? [GOOGLE_MCP_ENDPOINTS.gmail] : []),
+      GOOGLE_MCP_ENDPOINTS.calendar,
+    ]);
+    const result = (await s.read()).endpoints.find((row) => row.service === "calendar");
+    expect(result?.missingTools).toEqual(calendarCatalog().map((tool) => tool.name));
+    expect(loop.calls).toEqual([]);
+  });
