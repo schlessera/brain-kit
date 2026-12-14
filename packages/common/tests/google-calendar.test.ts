@@ -724,3 +724,46 @@ test("calendar conference evidence includes all documented entry points without 
     }).conferenceData,
   ).toEqual({ sipEntryPoint: { uri: "sip:raft@example.com" } });
 });
+
+test("calendar read codecs reject inconsistent event intervals on every path", () => {
+  for (const [from, to] of [
+    [raw.end, raw.start],
+    [raw.start, raw.start],
+    [raw.start, { date: "2026-07-13" }],
+    [{ date: "2026-07-12" }, raw.end],
+    [{ date: "2026-07-13" }, { date: "2026-07-12" }],
+  ]) {
+    const invalid = { ...raw, start: from, end: to };
+    expect(outputs.get_event.safeParse(invalid).success).toBe(false);
+    for (const codec of [outputs.list_events, outputs.search_events]) {
+      expect(codec.safeParse({ events: [invalid] }).success).toBe(false);
+    }
+  }
+  expect(outputs.get_event.safeParse({ id: "raft", status: "cancelled" }).success).toBe(true);
+});
+
+test("calendar reads refuse malformed resolved invitation policy", () => {
+  const block = resolveGooglePolicy({
+    enabled: true,
+    account: "odysseus@example.com",
+    services: ["calendar"],
+  });
+  const call = {
+    operation: "calendar.events.list",
+    input: { target: "events", calendar: "primary", start, end },
+  };
+  expect(decideGoogleCall(block, call, principal).outcome).toBe("admitted");
+  for (const calendar of [
+    undefined,
+    null,
+    {},
+    { invite: 3 },
+    { invite: [false] },
+    { invite: ["*"] },
+  ]) {
+    expect(decideGoogleCall({ ...block, calendar } as never, call, principal)).toMatchObject({
+      outcome: "refused",
+      cause: "policy_invalid",
+    });
+  }
+});

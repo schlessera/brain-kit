@@ -1,4 +1,4 @@
-import { calendarSlotMinutes } from "../calendar-time.js";
+import { calendarRange, calendarSlotMinutes } from "../calendar-time.js";
 import { z } from "zod";
 import { isRfc3339Timestamp } from "../ids.js";
 
@@ -92,35 +92,43 @@ const person = z.object({
   responseStatus: text.optional(),
 });
 const conferenceEntry = z.object({ uri: text.optional() });
-const event = z.object({
-  id: text.min(1),
-  status: text.optional(),
-  summary: text.optional(),
-  description: text.optional(),
-  location: text.optional(),
-  start: point.optional(),
-  end: point.optional(),
-  organizer: person.optional(),
-  attendees: z.array(person).optional(),
-  recurrence: strings.optional(),
-  recurringEventId: text.optional(),
-  originalStartTime: point.optional(),
-  updated: text.optional(),
-  transparency: text.optional(),
-  availability: text.optional(),
-  visibility: text.optional(),
-  eventType: text.optional(),
-  conferenceUrl: text.optional(),
-  conferenceData: z
-    .object({
-      videoEntryPoint: conferenceEntry.optional(),
-      sipEntryPoint: conferenceEntry.optional(),
-      moreDetailsEntryPoint: conferenceEntry.optional(),
-      phoneEntryPoints: z.array(z.object({ phoneNumber: text.optional() })).optional(),
-    })
-    .optional(),
-  attachments: z.array(z.object({})).optional(),
-});
+const event = z
+  .object({
+    id: text.min(1),
+    status: text.optional(),
+    summary: text.optional(),
+    description: text.optional(),
+    location: text.optional(),
+    start: point.optional(),
+    end: point.optional(),
+    organizer: person.optional(),
+    attendees: z.array(person).optional(),
+    recurrence: strings.optional(),
+    recurringEventId: text.optional(),
+    originalStartTime: point.optional(),
+    updated: text.optional(),
+    transparency: text.optional(),
+    availability: text.optional(),
+    visibility: text.optional(),
+    eventType: text.optional(),
+    conferenceUrl: text.optional(),
+    conferenceData: z
+      .object({
+        videoEntryPoint: conferenceEntry.optional(),
+        sipEntryPoint: conferenceEntry.optional(),
+        moreDetailsEntryPoint: conferenceEntry.optional(),
+        phoneEntryPoints: z.array(z.object({ phoneNumber: text.optional() })).optional(),
+      })
+      .optional(),
+    attachments: z.array(z.object({})).optional(),
+  })
+  .refine(({ start, end }) => {
+    // A cancelled or redacted event can lack times. A supplied pair must
+    // describe one interval in the same representation.
+    if (!start || !end) return true;
+    if (start.date && end.date) return calendarRange(start.date, end.date);
+    return Boolean(start.dateTime && end.dateTime && calendarRange(start.dateTime, end.dateTime));
+  }, "Invalid Calendar event interval");
 const eventPage = z.object({
   events: z.array(event),
   nextPageToken: text.min(1).optional(),

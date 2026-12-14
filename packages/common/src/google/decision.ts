@@ -65,6 +65,7 @@ import {
   effectiveGoogleMode,
   GOOGLE_POLICY_BOUNDS,
   isGoogleAccountAddress,
+  GooglePolicySchema,
   type GoogleModeSource,
   type GooglePolicy,
   type GooglePolicyMode,
@@ -559,7 +560,8 @@ const oneOf = <T extends string>(values: readonly T[], value: unknown): value is
  */
 function readable(policy: unknown): policy is GooglePolicy {
   if (!isRecord(policy)) return false;
-  const { enabled, account, services, modes, operations, gmail, standalone, limits } = policy;
+  const { enabled, account, services, modes, operations, gmail, calendar, standalone, limits } =
+    policy;
   return (
     typeof enabled === "boolean" &&
     (account === null || isGoogleAccountAddress(account)) &&
@@ -568,6 +570,9 @@ function readable(policy: unknown): policy is GooglePolicy {
     isRecord(modes) &&
     isRecord(operations) &&
     Object.keys(operations).every(isGoogleOperation) &&
+    isRecord(calendar) &&
+    isStrings(calendar.invite) &&
+    GooglePolicySchema.shape.calendar.safeParse(calendar).success &&
     isRecord(gmail) &&
     isStrings(gmail.send_to) &&
     isCount(gmail.max_recipients, GOOGLE_POLICY_BOUNDS.maxRecipients) &&
@@ -833,7 +838,6 @@ function decide(
     if (
       !isStrings(guests) ||
       !calendarAttendees.safeParse(guests).success ||
-      !isStrings(policy.calendar?.invite) ||
       matchGoogleAllowList(
         [...new Set([...guests, ...(isStrings(input.attendees) ? input.attendees : [])])],
         policy.calendar.invite,
