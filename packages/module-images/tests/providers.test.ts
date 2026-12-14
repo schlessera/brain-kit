@@ -306,6 +306,152 @@ describe("openai provider — 2.6 quality and complexity defaults (#3782)", () =
   });
 });
 
+/** Fetch stub answering each call with the next scripted response. */
+function sequence(responses: { status: number; body: string }[]) {
+  const calls: { url: string; init: RequestInit }[] = [];
+  globalThis.fetch = (async (url: string | URL | Request, reqInit?: RequestInit) => {
+    calls.push({ url: String(url), init: reqInit ?? {} });
+    const next = responses[calls.length - 1];
+    if (!next) throw new Error(`unexpected request ${calls.length}`);
+    return new Response(next.body, {
+      status: next.status,
+      headers: { "Content-Type": "application/json" },
+    });
+  }) as typeof fetch;
+  return calls;
+}
+
+const QUALITY_REJECTED = {
+  status: 400,
+  body: JSON.stringify({
+    error: {
+      message: "Unsupported quality tier",
+      type: "invalid_request_error",
+      param: "quality",
+    },
+  }),
+};
+const IMAGE_OK = {
+  status: 200,
+  body: JSON.stringify({
+    data: [{ b64_json: PNG_B64 }],
+    usage: { output_tokens: 1000, input_tokens_details: { text_tokens: 10, image_tokens: 0 } },
+  }),
+};
+
+/** The quality each recorded call sent, from its JSON body or its multipart form. */
+function sentQualities(calls: { init: RequestInit }[]): unknown[] {
+  return calls.map((c) =>
+    c.init.body instanceof FormData
+      ? c.init.body.get("quality")
+      : JSON.parse(c.init.body as string).quality,
+  );
+}
+
+/** Everything a call sent except its quality, comparable across attempts. */
+async function sentWithoutQuality(call: { init: RequestInit }): Promise<unknown> {
+  const body = call.init.body;
+  if (!(body instanceof FormData)) {
+    const { quality: _quality, ...rest } = JSON.parse(body as string);
+    return rest;
+  }
+  const parts: [string, unknown][] = [];
+  for (const [key, value] of body.entries()) {
+    if (key === "quality") continue;
+    parts.push([
+      key,
+      typeof value === "string" ? value : [...new Uint8Array(await value.arrayBuffer())],
+    ]);
+  }
+  return parts;
+}
+
+describe("openai provider — default quality falls back a tier on a quality rejection (#3984)", () => {
+  const kinds: [string, ImageRequest][] = [
+    ["generation", { prompt: "x", size: "1024x1024" }],
+    ["edit", { prompt: "edit it", size: "1024x1024", references: [ref()], mask: ref() }],
+  ];
+
+  for (const [kind, req] of kinds) {
+    test(`${kind}: a first-attempt success sends max once and adds no note`, async () => {
+      const calls = sequence([IMAGE_OK]);
+      const result = await openaiProvider.generate(SUNBURST, req, "k");
+      expect(sentQualities(calls)).toEqual(["max"]);
+      expect(result.note).toBeUndefined();
+    });
+
+    test(`${kind}: a rejected max is retried at xhigh, with every other field unchanged`, async () => {
+      const calls = sequence([QUALITY_REJECTED, IMAGE_OK]);
+      const result = await openaiProvider.generate(SUNBURST, req, "k");
+      expect(sentQualities(calls)).toEqual(["max", "xhigh"]);
+      expect(calls.map((c) => c.url)).toEqual([calls[0].url, calls[0].url]);
+      expect(await sentWithoutQuality(calls[1])).toEqual(await sentWithoutQuality(calls[0]));
+      expect(result.note).toBe("OpenAI rejected the default quality max; generated at xhigh");
+      // The cost is the successful call's own usage.
+      expect(result.costUsd).toBe(openAiCostFromUsage(SUNBURST, JSON.parse(IMAGE_OK.body).usage));
+    });
+
+    test(`${kind}: rejected max and xhigh are retried at high`, async () => {
+      const calls = sequence([QUALITY_REJECTED, QUALITY_REJECTED, IMAGE_OK]);
+      const result = await openaiProvider.generate(SUNBURST, req, "k");
+      expect(sentQualities(calls)).toEqual(["max", "xhigh", "high"]);
+      expect(await sentWithoutQuality(calls[2])).toEqual(await sentWithoutQuality(calls[0]));
+      expect(result.note).toBe(
+        "OpenAI rejected the default quality max, then xhigh; generated at high",
+      );
+    });
+
+    test(`${kind}: a rejected high surfaces the error after three attempts`, async () => {
+      const calls = sequence([QUALITY_REJECTED, QUALITY_REJECTED, QUALITY_REJECTED, IMAGE_OK]);
+      await expect(openaiProvider.generate(SUNBURST, req, "k")).rejects.toThrow(
+        "OpenAI: Unsupported quality tier",
+      );
+      expect(sentQualities(calls)).toEqual(["max", "xhigh", "high"]);
+    });
+  }
+
+  test("the 2.5 pair falls back the same way", async () => {
+    for (const model of ["gpt-image-2.5-sunburst", "gpt-image-2.5-flare"]) {
+      const calls = sequence([QUALITY_REJECTED, IMAGE_OK]);
+      await openaiProvider.generate(model, { prompt: "x" }, "k");
+      expect(sentQualities(calls)).toEqual(["max", "xhigh"]);
+    }
+  });
+
+  for (const quality of ["low", "medium", "high", "xhigh", "max", "auto"] as const) {
+    test(`an explicit ${quality} is sent once and never changed by a quality rejection`, async () => {
+      const calls = sequence([QUALITY_REJECTED, IMAGE_OK]);
+      await expect(
+        openaiProvider.generate(SUNBURST, { prompt: "x", quality }, "k"),
+      ).rejects.toThrow("OpenAI: Unsupported quality tier");
+      expect(sentQualities(calls)).toEqual([quality]);
+    });
+  }
+
+  const notQualityRejections: [string, { status: number; body: string }][] = [
+    [
+      "another param",
+      { status: 400, body: JSON.stringify({ error: { message: "bad size", param: "size" } }) },
+    ],
+    ["a missing param", { status: 400, body: JSON.stringify({ error: { message: "bad" } }) }],
+    [
+      "another status",
+      { status: 422, body: JSON.stringify({ error: { message: "bad", param: "quality" } }) },
+    ],
+    ["a non-JSON body", { status: 400, body: "<html>quality</html>" }],
+    ["a malformed error", { status: 400, body: JSON.stringify({ error: "quality" }) }],
+  ];
+  for (const [what, response] of notQualityRejections) {
+    test(`${what} does not trigger a tier change`, async () => {
+      const calls = sequence([response, IMAGE_OK]);
+      await expect(openaiProvider.generate(SUNBURST, { prompt: "x" }, "k")).rejects.toThrow(
+        /^OpenAI: /,
+      );
+      expect(sentQualities(calls)).toEqual(["max"]);
+    });
+  }
+});
+
 describe("openai provider — animated GIF (#3783)", () => {
   test("only the 2.6 pair lists gif among its formats", () => {
     const gif = openaiProvider.models
