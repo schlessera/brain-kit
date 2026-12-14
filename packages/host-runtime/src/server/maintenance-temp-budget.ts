@@ -10,9 +10,7 @@ import {
   ledgerFile,
   sharedState,
   type Entry,
-  type MaintenanceTempReservation,
 } from "./maintenance-temp-ledger.js";
-export type { MaintenanceTempReservation } from "./maintenance-temp-ledger.js";
 import { WorkerStateError } from "./worker-state-budget.js";
 import { FIRST_PARTY_FAILURE_CLASSES } from "@schlessera/brain-ui-sdk/internal/failure-classes";
 import {
@@ -41,6 +39,15 @@ const kindLabel = (kind: string | null | undefined) =>
   kind && Object.hasOwn(KIND_LABELS, kind)
     ? KIND_LABELS[kind as MaintenanceTempKind]
     : "unlabelled";
+
+// Keep this consumer-facing type here. The ledger's database type is Bun-only.
+export interface MaintenanceTempReservation {
+  readonly id: string;
+  readonly directory: string;
+  readonly statePath?: string;
+  /** The bootstrap attaches its own PID before exec; no repository code has run. */
+  release(): void;
+}
 
 /**
  * The server keeps each validated ledger open, so a reservation or release

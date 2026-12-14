@@ -1,5 +1,6 @@
 /** Shared ledger and pre-exec attachment. Keep server admission dependencies out of the bootstrap. */
 import type { Database } from "bun:sqlite";
+import type { MaintenanceTempReservation } from "./maintenance-temp-budget.js";
 import { createRequire } from "node:module";
 import {
   accessSync,
@@ -33,13 +34,6 @@ export interface Entry {
   worker: string | null;
   released: number;
   kind?: string | null;
-}
-export interface MaintenanceTempReservation {
-  readonly id: string;
-  readonly directory: string;
-  readonly statePath?: string;
-  /** The bootstrap attaches its own PID before exec; no repository code has run. */
-  release(): void;
 }
 
 export const directory = () => `/tmp/brain-maintenance-budget-${process.getuid?.() ?? 0}`;
