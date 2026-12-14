@@ -47,7 +47,6 @@ declare module "vitest/browser" {
   interface BrowserCommands {
     startRequestLog: () => Promise<void>;
     requestLog: (options?: { settle: boolean }) => Promise<string[]>;
-    dictationMotion: (motion: "reduce" | "no-preference") => Promise<void>;
   }
 }
 

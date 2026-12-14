@@ -51,9 +51,9 @@ function start(root: string, args = ["owner.ts"]) {
 
 test("preparation waits for real delayed stdout and stderr EOF after builder exit", async () => {
   const { root, write } = fixture();
-  const compiler = readFileSync(join(root, "node_modules/.bin/tsc"), "utf8");
+  const compiler = readFileSync(join(root, "node_modules/.bin/tsrs"), "utf8");
   write(
-    "node_modules/.bin/tsc",
+    "node_modules/.bin/tsrs",
     compiler +
       `
 Bun.spawn([process.execPath,"hold.ts"],{stdout:"inherit",stderr:"inherit"});process.exit(process.exitCode||0);
@@ -93,7 +93,7 @@ Bun.spawn([process.execPath,"hold.ts"],{stdout:"inherit",stderr:"inherit"});proc
 test("cancellation during actual preparation prevents tests and cleans the owned compiler", async () => {
   const { root, write } = fixture();
   write(
-    "node_modules/.bin/tsc",
+    "node_modules/.bin/tsrs",
     `#!${process.execPath}\nimport {renameSync,writeFileSync} from "node:fs";writeFileSync("tmp/compiler-pid.tmp",String(process.pid));renameSync("tmp/compiler-pid.tmp","tmp/compiler-pid");await Bun.sleep(30000);process.exit(0);\n`,
   );
   write(
@@ -273,7 +273,7 @@ test("cancelling a nested preparation stops its compiler while the outer invocat
     "probe.ts",
     consumerProbe +
       `
-writeFileSync("node_modules/.bin/tsc",'#!'+process.execPath+'\\nimport {renameSync,writeFileSync} from "node:fs";writeFileSync("tmp/nested-compiler.tmp",String(process.pid));renameSync("tmp/nested-compiler.tmp","tmp/nested-compiler");await Bun.sleep(30000);');
+writeFileSync("node_modules/.bin/tsrs",'#!'+process.execPath+'\\nimport {renameSync,writeFileSync} from "node:fs";writeFileSync("tmp/nested-compiler.tmp",String(process.pid));renameSync("tmp/nested-compiler.tmp","tmp/nested-compiler");await Bun.sleep(30000);');
 const child=Bun.spawn([process.execPath,"run","test","--internal-full-preparation","nested.test.ts"],{stdout:"pipe",stderr:"pipe"});
 const output=Promise.all([new Response(child.stdout).text(),new Response(child.stderr).text()]);
 const end=Date.now()+10000;while(!require("fs").existsSync("tmp/nested-compiler")&&Date.now()<end)await Bun.sleep(10);
@@ -410,7 +410,7 @@ for (const phase of ["build", "tests"] as const)
           `
 import {existsSync} from "node:fs";
 import {processIdentity,workspaceLeaseIdentity} from "./scripts/workspace-lease.mjs";
-${phase === "build" ? `writeFileSync("node_modules/.bin/tsc",readFileSync("node_modules/.bin/tsc","utf8")+'\\nconst holder=Bun.spawn(["node","produce.cjs"],{stdout:"inherit",stderr:"inherit"});await holder.exited;process.exit(process.exitCode||0);'.replaceAll('\\\\n','\\n'));` : ""}
+${phase === "build" ? `writeFileSync("node_modules/.bin/tsrs",readFileSync("node_modules/.bin/tsrs","utf8")+'\\nconst holder=Bun.spawn(["node","produce.cjs"],{stdout:"inherit",stderr:"inherit"});await holder.exited;process.exit(process.exitCode||0);'.replaceAll('\\\\n','\\n'));` : ""}
 const lease=workspaceLeaseIdentity(root);
 const sibling=Bun.spawn(["node","-e","setInterval(()=>{},1000)"],{stdout:"ignore",stderr:"ignore"});
 const siblingStart=processIdentity(sibling.pid)?.start;

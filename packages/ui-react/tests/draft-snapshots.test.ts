@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test, vi } from "bun:test";
 import { until } from "../../../tests/helpers/until.js";
 import type { ClientMessage } from "@schlessera/brain-ui-sdk/protocol";
 import { createBrainUiRoot, type BrainUiRoot } from "../src/root.ts";
@@ -50,9 +50,26 @@ class FixtureSocket {
 const socketDescriptor = Object.getOwnPropertyDescriptor(globalThis, "WebSocket")!;
 const roots: BrainUiRoot[] = [];
 afterEach(() => {
-  for (const r of roots.splice(0)) r.dispose();
-  Object.defineProperty(globalThis, "WebSocket", socketDescriptor);
+  try {
+    for (const r of roots.splice(0)) r.dispose();
+  } finally {
+    if (vi.isFakeTimers()) vi.useRealTimers();
+    Object.defineProperty(globalThis, "WebSocket", socketDescriptor);
+  }
 });
+
+// Snapshot saves and restores answer through promises. Exercise pending
+// callbacks past the 800 ms save debounce without sleeping on the wall clock.
+const turn = () => new Promise<void>((resolve) => setImmediate(resolve));
+const clock = {
+  now: () => Bun.nanoseconds() / 1e6,
+  sleep: turn,
+};
+async function throughDebounce() {
+  await turn();
+  vi.advanceTimersByTime(1_000);
+  await turn();
+}
 
 const HELLO = {
   type: "server_hello",
@@ -232,6 +249,7 @@ describe("the draft client", () => {
   });
 
   test("an all-ready Send records a dispatched snapshot in the save that clears the composer, then sends once from that revision", async () => {
+    vi.useFakeTimers();
     const host = snapshotHost();
     const { drafts, socket, id } = boot(host);
     const draftId = id();
@@ -252,7 +270,7 @@ describe("the draft client", () => {
       }),
       "Read the crew list.",
     );
-    await until(() => socket.messages().length === 1, "the message is sent");
+    await until(() => socket.messages().length === 1, "the message is sent", undefined, { clock });
     const creating = host.saves.find((s) => s.body.snapshots?.length)!;
     expect(creating.body.text, "the same save clears the composer").toBe("");
     expect(creating.body.fileIds ?? [], "the files moved into the snapshot").toEqual([]);
@@ -273,7 +291,7 @@ describe("the draft client", () => {
     host.accept(frame);
     socket.deliver({ type: "session_info", sessionId: SESSION, isNew: false, requestId: "r1" });
     expect(drafts().drafts[draftId]?.snapshots ?? []).toEqual([]);
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await throughDebounce();
     expect(socket.messages(), "sent once").toHaveLength(1);
   });
 
@@ -435,6 +453,7 @@ describe("the draft client", () => {
   });
 
   test("a dispatched snapshot restored after reload reads as unconfirmed and never sends by itself", async () => {
+    vi.useFakeTimers();
     const host = snapshotHost();
     host.seed("draft-ithaca", [
       { snapshotId: "s1", requestId: "r1", text: "Did Penelope get my word?", state: "dispatched" },
@@ -443,9 +462,11 @@ describe("the draft client", () => {
     await until(
       () => drafts().sends.r1?.state === "unconfirmed",
       "the restored send is unconfirmed",
+      undefined,
+      { clock },
     );
     expect(drafts().sends.r1!.snapshotId).toBe("s1");
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await throughDebounce();
     expect(socket.messages()).toHaveLength(0);
     // Check: one recovery read, which proves acceptance.
     host.setRecovery({ revision: 4, latestRequestId: "r1" });
@@ -455,6 +476,7 @@ describe("the draft client", () => {
   });
 
   test("several dispatched snapshots restored together are each taken in once, never again by a change made while handling one (#5264)", async () => {
+    vi.useFakeTimers();
     const host = snapshotHost();
     host.seed("draft-ithaca", [
       { snapshotId: "s1", requestId: "r1", text: "Did Penelope get my word?", state: "dispatched" },
@@ -494,8 +516,10 @@ describe("the draft client", () => {
           (r) => ui.stores.drafts.getState().sends[r]?.state === "unconfirmed",
         ),
       "all three are unconfirmed",
+      undefined,
+      { clock },
     );
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await throughDebounce();
     expect(adopted, "each restored send is taken in once").toEqual({ r1: 1, r2: 1, r3: 1 });
     expect(socket.messages()).toHaveLength(0);
   });
@@ -515,6 +539,10 @@ describe("the draft client", () => {
     ids.forEach((id, i) => host.seed(id, [], null, `Note ${i + 1} from the voyage.`));
     let out = 0;
     let most = 0;
+    // Answer the parallel reads in reverse order. A client restoring in
+    // completion order must disagree with the host's listing.
+    const waiting: Array<() => void> = [];
+    const replies: string[] = [];
     const request = async (url: string, init: RequestInit = {}) => {
       // A read of one draft: the list is not one.
       if (
@@ -523,9 +551,17 @@ describe("the draft client", () => {
       )
         return host.request(url, init);
       most = Math.max(most, ++out);
-      await new Promise((resolve) => setTimeout(resolve, 5));
+      await new Promise<void>((resolve) => {
+        waiting.push(resolve);
+        if (waiting.length === 1)
+          queueMicrotask(() => {
+            for (const release of waiting.splice(0).reverse()) release();
+          });
+      });
       try {
-        return await host.request(url, init);
+        const response = await host.request(url, init);
+        replies.push(new URL(url, "http://fixture.invalid").pathname.split("/").at(-1)!);
+        return response;
       } finally {
         out--;
       }
@@ -544,6 +580,9 @@ describe("the draft client", () => {
       "every draft is restored",
     );
     expect(most, "four reads at a time, never one by one nor all at once").toBe(4);
+    expect(replies.slice(0, 4), "the first batch replies in reverse order").toEqual(
+      ids.slice(0, 4).reverse(),
+    );
     expect(restored, "taken in as the host listed them").toEqual(
       [...host.rows.keys()].filter((id) => ids.includes(id)),
     );

@@ -100,6 +100,8 @@ interface AttachmentRoutesDeps {
   store: AwaitableDraftStore;
   /** This server process, for reservations. */
   instanceId: string;
+  /** Settles after this instance's startup reconciliation and initial sweep. */
+  waitForBoot(): Promise<unknown>;
   /**
    * Whether `principalId` may read original `fileId` back (#5948): its uploader's account, or one that may act on a
    * chat whose sent message names it (`attachmentReadableBy`). False, and a read that throws, answer as an unknown id.
@@ -171,6 +173,9 @@ export function createAttachmentRoutes(deps: AttachmentRoutesDeps): Hono<AppEnv>
       const partialDir = () => join(root!, `.${fileId}.partial`);
       const finalDir = () => join(root!, fileId);
       try {
+        // Boot removes abandoned partials and compares disk with the store.
+        // Count waiting requests against the intake limit, but keep both untouched.
+        await deps.waitForBoot();
         ({ reservationId } = await store.reserveAttachment(principalId, draftId, {
           bytes: hasLength ? declared : ATTACHMENT_MAX_FILE_BYTES,
           instanceId: deps.instanceId,

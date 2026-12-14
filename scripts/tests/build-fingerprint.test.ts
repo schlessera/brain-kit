@@ -18,6 +18,7 @@ import {
   outputFingerprint,
   PRODUCER_FILES,
   recordFingerprint,
+  tsrsInputs,
 } from "../build-fingerprint";
 import { scriptClosure } from "../../tests/helpers/script-closure";
 
@@ -40,11 +41,18 @@ function workspace() {
   symlinkSync("../compiler.json", join(root, "tsconfig.json"));
   write(root, "bun.lock", "{}\n");
   for (const file of PRODUCER_FILES) write(root, file, `// ${file}\n`);
-  for (const file of ["package.json", "bin/tsc", "lib/tsc.js", "lib/_tsc.js"])
-    write(root, `node_modules/typescript/${file}`, `// typescript ${file}\n`);
+  for (const { name, files } of tsrsInputs(join(import.meta.dir, "../.."))) {
+    if (name === "launcher") continue;
+    for (const file of files) {
+      const path = `node_modules/${name}/${file}`;
+      write(root, path, file === "package.json" ? "{}" : `// ${file}\n`);
+      if (file === "tsrs" || file === "tsrs.exe") chmodSync(join(root, path), 0o755);
+    }
+  }
   for (const file of ["package.json", "dist/index.mjs"])
     write(root, `node_modules/@tailwindcss/cli/${file}`, `// tailwind ${file}\n`);
-  write(root, "node_modules/.bin/tsc", "#!/bin/sh\n");
+  write(root, "node_modules/.bin/tsrs", "#!/bin/sh\n");
+  chmodSync(join(root, "node_modules/.bin/tsrs"), 0o755);
   write(root, "node_modules/.bin/tailwindcss", "#!/bin/sh\n");
   const pkg = (dir: string, references: string[]) => {
     write(
@@ -145,10 +153,10 @@ test.each([
       ),
   ],
   ["LOCK", (root: string) => write(root, "bun.lock", '{"lockfileVersion":2}\n')],
-  ["TSC_LAUNCHER", (root: string) => write(root, "node_modules/.bin/tsc", "#!/bin/sh\nexit 0\n")],
+  ["TSRS_LAUNCHER", (root: string) => write(root, "node_modules/.bin/tsrs", "#!/bin/sh\nexit 0\n")],
   [
     "COMPILER_CONTENTS",
-    (root: string) => write(root, "node_modules/typescript/lib/_tsc.js", "// patched\n"),
+    (root: string) => write(root, "node_modules/tsrs/lib/getExePath.js", "// patched\n"),
   ],
   ...PRODUCER_FILES.map(
     (file) => [`PRODUCER:${file}`, (root: string) => write(root, file, "// changed\n")] as const,
@@ -231,7 +239,7 @@ test.each([
   ],
   [
     "UNRESOLVABLE_COMPILER",
-    (root: string) => rmSync(join(root, "node_modules/typescript"), { recursive: true }),
+    (root: string) => rmSync(join(root, "node_modules/tsrs"), { recursive: true }),
     "inputs",
   ],
   [
@@ -269,7 +277,7 @@ test.each([
   ["MALFORMED_RECORD", "{"],
   [
     "OTHER_FORMAT",
-    (record: string) => record.replace("brain-build-fingerprint/1", "brain-build-fingerprint/0"),
+    (record: string) => record.replace("brain-build-fingerprint/2", "brain-build-fingerprint/1"),
   ],
   [
     "MISSING_FIELD",

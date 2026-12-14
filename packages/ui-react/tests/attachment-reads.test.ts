@@ -4,6 +4,7 @@
  * kind or reader, and the reads client delivers those records per session.
  */
 import { afterEach, describe, expect, test } from "bun:test";
+import { withQueuedCallbacks } from "./queued-callbacks.js";
 import type { AttachmentFile, AttachmentReadEntry } from "@schlessera/brain-ui-sdk/protocol";
 import { attachmentRowProps, readCopy } from "../src/lib/track-attachment.js";
 import { createAttachmentReadStore } from "../src/stores/attachment-read-state.js";
@@ -165,22 +166,33 @@ describe("reads client", () => {
         protocolRev: 5,
         capabilities: attachmentReads_ ? { attachmentReads: true } : {},
       } as never);
-    return { chat, store: attachmentReads, client, asked, hello };
+    const loaded = (id: string) =>
+      new Promise<void>((resolve) => {
+        if (attachmentReads.getState().loaded[id] === true) return resolve();
+        const off = attachmentReads.subscribe((state) => {
+          if (state.loaded[id] === true) {
+            off();
+            resolve();
+          }
+        });
+        roots.push({ dispose: off });
+      });
+    return { chat, store: attachmentReads, client, asked, hello, loaded };
   }
   test("a host without the capability is never asked, and rows stay without a claim", async () => {
     const r = rig(async () => Response.json({}));
     r.chat.getState().setActiveSession(SESSION);
-    r.hello(false);
-    await Bun.sleep(0);
+    await withQueuedCallbacks(() => r.hello(false));
     expect(r.asked).toEqual([]);
     expect(r.store.getState().loaded[SESSION]).toBeUndefined();
   });
   test("the session in view is read once per hello; a frame adds a read once", async () => {
     const r = rig(async () => Response.json({ sessionId: SESSION, reads: [pdf("read", [1, 3])] }));
     r.chat.getState().setActiveSession(SESSION);
-    r.hello(true);
-    await Bun.sleep(0);
-    await Bun.sleep(0);
+    await withQueuedCallbacks(() => {
+      r.hello(true);
+      return r.loaded(SESSION);
+    });
     expect(r.asked).toEqual([`/api/sessions/${SESSION}/attachment-reads`]);
     expect(r.store.getState().loaded[SESSION]).toBe(true);
     const later = pdf("read", [4, 6]);
@@ -209,13 +221,14 @@ describe("reads client", () => {
       }
     });
     r.chat.getState().setActiveSession(SESSION);
-    r.hello(true);
-    r.hello(true);
+    await withQueuedCallbacks(() => {
+      r.hello(true);
+      r.hello(true);
+    });
     // The second hello's read waits for the first request: one at a time per session.
-    await Bun.sleep(0);
     expect(r.asked).toHaveLength(1);
     release();
-    for (let i = 0; i < 5; i++) await Bun.sleep(0);
+    await withQueuedCallbacks(() => r.loaded(SESSION));
     const url = `/api/sessions/${SESSION}/attachment-reads`;
     expect(r.asked).toEqual([url, url]);
     expect(most).toBe(1);
@@ -223,37 +236,54 @@ describe("reads client", () => {
     expect(r.store.getState().reads[SESSION]?.[PERMIT.fileId]).toEqual([fresh]);
   });
   test("after a stale answer only the session in view is asked again", async () => {
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    let n = 0;
-    const r = rig(async (url) => {
-      if (n++ === 0) await gate;
-      return Response.json({ sessionId: decodeURIComponent(url.split("/")[3]!), reads: [] });
-    });
-    r.chat.getState().setActiveSession(SESSION);
-    r.hello(true);
-    r.chat.getState().setActiveSession("odysseus-aeolus");
-    r.hello(true);
-    release();
-    for (let i = 0; i < 5; i++) await Bun.sleep(0);
-    expect(r.asked).toEqual([
-      `/api/sessions/${SESSION}/attachment-reads`,
-      "/api/sessions/odysseus-aeolus/attachment-reads",
-      "/api/sessions/odysseus-aeolus/attachment-reads",
-    ]);
-    expect(r.store.getState().loaded[SESSION]).toBeUndefined();
+    const active = "odysseus-aeolus";
+    const previousUrl = `/api/sessions/${SESSION}/attachment-reads`;
+    const activeUrl = `/api/sessions/${active}/attachment-reads`;
+    for (const staleFirst of [true, false]) {
+      const previous = Promise.withResolvers<void>();
+      const fresh = Promise.withResolvers<void>();
+      let activeReads = 0;
+      const r = rig(async (url) => {
+        if (url === previousUrl) await previous.promise;
+        else if (++activeReads === 2) await fresh.promise;
+        return Response.json({ sessionId: decodeURIComponent(url.split("/")[3]!), reads: [] });
+      });
+      r.chat.getState().setActiveSession(SESSION);
+      // The active session's old response triggers a retry on the new connection.
+      await withQueuedCallbacks(() => {
+        r.hello(true);
+        r.chat.getState().setActiveSession(active);
+        r.hello(true);
+      });
+      expect(r.asked).toEqual([previousUrl, activeUrl, activeUrl]);
+      expect(r.store.getState().loaded[active]).toBeUndefined();
+      if (!staleFirst) {
+        fresh.resolve();
+        await withQueuedCallbacks(() => r.loaded(active));
+      }
+      // A stale answer must never retry the previous session, even while the
+      // active session is still waiting for its own answer.
+      await withQueuedCallbacks(() => previous.resolve());
+      expect(r.asked).toEqual([previousUrl, activeUrl, activeUrl]);
+      expect(r.store.getState().loaded[SESSION]).toBeUndefined();
+      if (staleFirst) {
+        fresh.resolve();
+        await withQueuedCallbacks(() => r.loaded(active));
+      }
+      expect(r.store.getState().loaded[active]).toBe(true);
+      expect(r.asked).toEqual([previousUrl, activeUrl, activeUrl]);
+    }
   });
   test("a failed answer on the current connection is not asked again", async () => {
-    // Each answer takes a macrotask, so a retry loop shows as extra requests rather than a hang.
-    const r = rig(async () => {
-      await Bun.sleep(0);
-      return new Response("down", { status: 503 });
-    });
+    // A second request stays pending, so a retry bug cannot spin forever.
+    const first = Promise.withResolvers<Response>();
+    let calls = 0;
+    const r = rig(() => (++calls === 1 ? first.promise : new Promise<Response>(() => {})));
     r.chat.getState().setActiveSession(SESSION);
-    r.hello(true);
-    for (let i = 0; i < 5; i++) await Bun.sleep(0);
+    await withQueuedCallbacks(() => {
+      r.hello(true);
+      first.resolve(new Response("down", { status: 503 }));
+    });
     expect(r.asked).toEqual([`/api/sessions/${SESSION}/attachment-reads`]);
     expect(r.store.getState().loaded[SESSION]).toBeUndefined();
   });
@@ -270,11 +300,13 @@ describe("reads client", () => {
       return Response.json({ sessionId: decodeURIComponent(url.split("/")[3]!), reads: [] });
     });
     r.chat.getState().setActiveSession("constructor");
-    r.hello(true);
-    r.hello(true);
-    await Bun.sleep(0);
+    await withQueuedCallbacks(() => {
+      r.hello(true);
+      r.hello(true);
+    });
+    expect(r.asked).toHaveLength(1);
     release();
-    for (let i = 0; i < 5; i++) await Bun.sleep(0);
+    await withQueuedCallbacks(() => r.loaded("constructor"));
     expect(r.asked).toEqual([
       "/api/sessions/constructor/attachment-reads",
       "/api/sessions/constructor/attachment-reads",
@@ -286,9 +318,10 @@ describe("reads client", () => {
       Response.json({ sessionId: decodeURIComponent(url.split("/")[3]!), reads: [] }),
     );
     r.hello(true);
-    r.chat.getState().setActiveSession("toString");
-    await Bun.sleep(0);
-    await Bun.sleep(0);
+    await withQueuedCallbacks(() => {
+      r.chat.getState().setActiveSession("toString");
+      return r.loaded("toString");
+    });
     expect(r.asked).toEqual(["/api/sessions/toString/attachment-reads"]);
   });
   test("opening another session reads that one", async () => {
@@ -296,9 +329,10 @@ describe("reads client", () => {
       Response.json({ sessionId: decodeURIComponent(url.split("/")[3]!), reads: [] }),
     );
     r.hello(true);
-    r.chat.getState().setActiveSession("odysseus-aeolus");
-    await Bun.sleep(0);
-    await Bun.sleep(0);
+    await withQueuedCallbacks(() => {
+      r.chat.getState().setActiveSession("odysseus-aeolus");
+      return r.loaded("odysseus-aeolus");
+    });
     expect(r.asked).toEqual(["/api/sessions/odysseus-aeolus/attachment-reads"]);
     expect(r.store.getState().loaded["odysseus-aeolus"]).toBe(true);
   });

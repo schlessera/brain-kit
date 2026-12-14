@@ -14,7 +14,11 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { BUILD_INPUTS, copyScriptClosure } from "../../tests/helpers/script-closure";
-import { installFixtureTypescript } from "../../tests/helpers/test-invocation-fixture";
+import {
+  changeFixtureCompiler,
+  fixtureBinary,
+  installFixtureTsrs,
+} from "../../tests/helpers/test-invocation-fixture";
 
 const repo = join(import.meta.dir, "../..");
 function write(root: string, path: string, text: string) {
@@ -50,10 +54,8 @@ function fixture(owned: string[]) {
   );
   mkdirSync(join(root, "scripts"));
   copyScriptClosure(root, ["scripts/build.ts"], BUILD_INPUTS);
-  const compiler = installFixtureTypescript(repo, root);
-  expect(lstatSync(join(compiler, "lib/_tsc.js")).ino).not.toBe(
-    lstatSync(join(repo, "node_modules/typescript/lib/_tsc.js")).ino,
-  );
+  const compiler = installFixtureTsrs(repo, root);
+  expect(lstatSync(compiler).ino).not.toBe(lstatSync(fixtureBinary(repo)).ino);
   for (const name of ["ithaca", "troy"]) {
     write(
       root,
@@ -80,6 +82,7 @@ function fixture(owned: string[]) {
 async function build(root: string, ...args: string[]) {
   const child = Bun.spawn([process.execPath, "scripts/build.ts", ...args], {
     cwd: root,
+    env: { ...process.env, TSRS_FAST: "1", TSRS_BINARY: join(root, "missing-compiler") },
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
@@ -125,7 +128,7 @@ function compiled(
       .map((name) =>
         reused.includes(name)
           ? { name, state: "complete", reused: true, children: [] }
-          : { name, state: "complete", reused: false, children: ["tsc:0"] },
+          : { name, state: "complete", reused: false, children: ["tsrs:0"] },
       ),
   );
 }
@@ -203,6 +206,21 @@ test.concurrent(
   60_000,
 );
 
+test("the builder pins standard mode and ignores ambient tsrs overrides", () =>
+  withOwned(async (owned) => {
+    const { root } = fixture(owned);
+    const launcher = join(root, "node_modules/.bin/tsrs");
+    writeFileSync(
+      launcher,
+      readFileSync(launcher, "utf8") +
+        `
+if (process.env.TSRS_FAST || process.env.TSRS_BINARY || process.argv.slice(-2).join(" ") !== "--fast false") process.exit(1);
+`,
+    );
+    compiled(await build(root));
+    compiled(await build(root), [], ["ithaca", "troy"]);
+  }));
+
 test.concurrent(
   "effective installed compiler changes reach the ordinary built consumer",
   () =>
@@ -211,25 +229,16 @@ test.concurrent(
       compiled(await build(root));
       expect(consume(root)).toBe(1);
       const warm = output(root);
-      const entry = join(compiler, "lib/_tsc.js"),
-        original = readFileSync(entry, "utf8");
-      const anchor = "function emitNumericOrBigIntLiteral(node) {";
-      expect(original.split(anchor)).toHaveLength(2);
-      const version = readFileSync(join(compiler, "package.json"), "utf8");
+      const manifest = join(dirname(compiler), "package.json");
+      const version = readFileSync(manifest, "utf8");
+      const restore = changeFixtureCompiler(root);
       try {
-        writeFileSync(
-          entry,
-          original.replace(
-            anchor,
-            anchor + '\n    if (node.text === "1") { writeStringLiteral("2"); return; }',
-          ),
-        );
         const changed = await build(root);
         expect(consume(root), "INSTALLED_COMPILER_CHANGE_REACHES_REAL_CONSUMER").toBe(2);
         compiled(changed);
-        expect(readFileSync(join(compiler, "package.json"), "utf8")).toBe(version);
+        expect(readFileSync(manifest, "utf8")).toBe(version);
       } finally {
-        writeFileSync(entry, original);
+        restore();
       }
       compiled(await build(root));
       expect(consume(root)).toBe(1);

@@ -9,7 +9,8 @@
  * queues all of them, as it would against a real full disk; writes still
  * pending then end with `AbortError`.
  *
- * - `{ next: true }`: the next write fails, later ones succeed again.
+ * - `{ next: true }`: the next matching write fails, later ones succeed again.
+ *   Without a matcher, any write can trigger the fault.
  * - `{ afterBytes: n }`: writes succeed until the bytes committed since
  *   installing, plus those in transactions still open, would pass `n`; that
  *   write and every one after it fail, a smaller one too. A write that fails or
@@ -20,7 +21,10 @@
  * covered. Call `restore()` when the test ends.
  */
 
-export type QuotaFault = ({ next: true } | { afterBytes: number }) & {
+export type QuotaFault = (
+  | { next: true; matches?: (store: IDBObjectStore, key: IDBValidKey | undefined) => boolean }
+  | { afterBytes: number }
+) & {
   errorName?: "QuotaExceededError" | "DataError";
 };
 
@@ -107,7 +111,9 @@ export function failIndexedDbWrites(fault: QuotaFault): QuotaFaultHandle {
     ): IDBRequest<IDBValidKey> {
       const size = estimate(value);
       const fail =
-        "next" in fault ? armed : full || committed + reserved() + size > fault.afterBytes;
+        "next" in fault
+          ? armed && (fault.matches?.(this, key) ?? true)
+          : full || committed + reserved() + size > fault.afterBytes;
       // The native call validates first: a write it refuses (a missing key, an
       // inactive transaction) throws here and leaves the fault untouched.
       const req = original[kind].call(this, value, key);

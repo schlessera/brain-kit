@@ -134,12 +134,15 @@ test("a restart between mark and unlink finishes the deletion; boot reconciles d
   const { brain, clock, owner } = first;
   const doomed = storeOriginal(brain, first.store, owner, "draft-ithaca", "doomed.txt", "unbound");
   const gone = storeOriginal(brain, first.store, owner, "draft-ithaca", "gone.txt", "saved");
-  save(first.store, owner, 0, [gone.fileId]);
+  const kept = storeOriginal(brain, first.store, owner, "draft-ithaca", "kept.txt", "Ithaca");
+  save(first.store, owner, 0, [gone.fileId, kept.fileId]);
   clock.now += ATTACHMENT_UNBOUND_TTL_MS + 1;
   expect(first.store.sweepMark().map((m) => m.fileId)).toEqual([doomed.fileId]);
   // A reservation of the dying process, and a partial upload it left.
   first.store.reserveAttachment(owner, "draft-ithaca", { bytes: 999, instanceId: "old-instance" });
-  mkdirSync(join(brain, ".brain-ui/attachments", `.${crypto.randomUUID()}.partial`));
+  const partial = join(brain, ".brain-ui/attachments", `.${crypto.randomUUID()}.partial`);
+  mkdirSync(partial);
+  writeFileSync(join(partial, "upload"), "interrupted");
   first.db.close();
 
   const second = first.open();
@@ -156,6 +159,8 @@ test("a restart between mark and unlink finishes the deletion; boot reconciles d
   expect(
     (second.db.query("SELECT COUNT(*) AS n FROM attachment_reservations").get() as { n: number }).n,
   ).toBe(0);
+  expect(existsSync(partial)).toBe(false);
+  expect(exists(brain, kept.path)).toBe(true);
   const states = Object.fromEntries(
     (
       second.db
@@ -171,6 +176,7 @@ test("a restart between mark and unlink finishes the deletion; boot reconciles d
   expect(states).toEqual({
     [doomed.fileId]: ["deleting", 0, null],
     [gone.fileId]: ["missing", 1, null],
+    [kept.fileId]: ["stored", 1, null],
     [orphanId]: ["stored", 1, clock.now],
   });
   // The interrupted deletion completes; the adopted orphan waits its seven days.
@@ -268,4 +274,5 @@ test("concurrent uploads at the pool edge cannot multiply the cap: reservations 
       }
     ).b;
   expect(charged).toBe(80);
+  expect(reserved()).toEqual({ n: 0, b: 0 });
 });
