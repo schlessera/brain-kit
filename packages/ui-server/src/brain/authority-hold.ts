@@ -27,6 +27,8 @@ export interface AuthorityHold {
   active(): boolean;
   /** Settles when a hold may have cleared, such as the journal going idle. */
   settled(): Promise<unknown>;
+  /** Evidence changes are hints to recheck the hold. Unsubscribe when the wait ends. */
+  subscribe?(wake: () => void): () => void;
   /** The longest one wait lasts, from the first hold it meets. */
   readonly waitMs: number;
 }
@@ -53,38 +55,46 @@ export async function waitWhile(
   settled: () => Promise<unknown>,
   signal: AbortSignal,
   deadline: number,
+  subscribe?: AuthorityHold["subscribe"],
 ): Promise<boolean> {
   let subscribed = false,
     waited = false,
-    wake: (() => void) | undefined;
-  while (pending()) {
-    waited = true;
-    const remaining = deadline - Date.now();
-    if (signal.aborted || remaining <= 0) return false;
-    if (!subscribed) {
-      subscribed = true;
-      const done = () => {
-        subscribed = false;
-        wake?.();
-      };
-      void settled().then(done, done);
+    wake: (() => void) | undefined,
+    unsubscribe: (() => void) | undefined;
+  try {
+    while (pending()) {
+      waited = true;
+      const remaining = deadline - Date.now();
+      if (signal.aborted || remaining <= 0) return false;
+      // Keep one listener across rechecks. Neither a notification nor a poll restarts the deadline.
+      unsubscribe ??= subscribe?.(() => wake?.());
+      if (!subscribed) {
+        subscribed = true;
+        const done = () => {
+          subscribed = false;
+          wake?.();
+        };
+        void settled().then(done, done);
+      }
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await new Promise<void>((resolve) => {
+          wake = () => resolve();
+          timer = setTimeout(wake, Math.min(remaining, AUTHORITY_RECHECK_MS));
+          signal.addEventListener("abort", wake, { once: true });
+        });
+      } finally {
+        clearTimeout(timer);
+        if (wake) signal.removeEventListener("abort", wake);
+        wake = undefined;
+      }
+      // A settlement that is already due must not spin through microtasks.
+      if (!subscribed) await new Promise((resolve) => setImmediate(resolve));
     }
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      await new Promise<void>((resolve) => {
-        wake = () => resolve();
-        timer = setTimeout(wake, Math.min(remaining, AUTHORITY_RECHECK_MS));
-        signal.addEventListener("abort", wake, { once: true });
-      });
-    } finally {
-      clearTimeout(timer);
-      if (wake) signal.removeEventListener("abort", wake);
-      wake = undefined;
-    }
-    // A settlement that is already due must not spin through microtasks.
-    if (!subscribed) await new Promise((resolve) => setImmediate(resolve));
+    return !waited || Date.now() < deadline;
+  } finally {
+    unsubscribe?.();
   }
-  return !waited || Date.now() < deadline;
 }
 
 /**
@@ -102,6 +112,7 @@ export function waitForAuthority(
     () => hold.settled(),
     signal,
     deadline,
+    hold.subscribe,
   );
 }
 

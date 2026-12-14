@@ -2,18 +2,13 @@ import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
 
+import { estimateTokens } from "./estimate-tokens.js";
 import type { Chunk } from "./types.js";
+
+export { estimateTokens };
 
 const MIN_TOKENS = 100;
 const MAX_TOKENS = 1000;
-
-/**
- * Estimate token count from text length.
- * Rough heuristic: ~4 characters per token.
- */
-export function estimateTokens(text: string): number {
-  return Math.ceil(text.length / 4);
-}
 
 interface ChunkInput {
   title: string;

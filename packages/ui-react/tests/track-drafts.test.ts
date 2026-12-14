@@ -46,10 +46,20 @@ const gpx = (name: string) =>
   new File(['{"type":"LineString","coordinates":[[20.71,38.31],[20.72,38.31]]}'], name, {
     type: "application/octet-stream",
   });
-const flush = async () => {
-  for (let i = 0; i < 5; i++) await Promise.resolve();
-  await Bun.sleep(1);
-};
+function waitForUpload(
+  root: ReturnType<typeof createBrainUiRoot>,
+  key: string,
+  state: "ready" | "failed",
+) {
+  const queue = tracksFor(root, key).uploads;
+  return new Promise<void>((resolve) => {
+    const off = subscribeAllTracks(root, () => {
+      if (queue.files[0]?.state !== state) return;
+      off();
+      resolve();
+    });
+  });
+}
 
 describe("the root's track queues, as one", () => {
   test("every add, state change, removal and move is published, and the snapshot holds until one", async () => {
@@ -71,8 +81,9 @@ describe("the root's track queues, as one", () => {
       expect(anyStagedTracks(root)).toBe(true);
 
       const before = calls;
+      const settled = waitForUpload(root, trackKey(null, "d-ithaca"), "ready");
       uploads[0]!.resolve(Response.json({ files: [trackView().file] }));
-      await flush();
+      await settled;
       expect(calls, "the upload's state changes").toBeGreaterThan(before);
       expect(stagedTrackViews(root)).toMatchObject([
         { key: "draft:d-ithaca", count: 1, failed: 0, pending: 0 },
@@ -103,8 +114,9 @@ describe("the root's track queues, as one", () => {
     try {
       const queue = tracksFor(root, trackKey(null, "d-pylos")).uploads;
       queue.add([gpx("day-3.gpx"), gpx("day-4.gpx")]);
+      const settled = waitForUpload(root, trackKey(null, "d-pylos"), "failed");
       uploads[0]!.resolve(Response.json({ error: "unsupported_track" }, { status: 422 }));
-      await flush();
+      await settled;
       expect(stagedTrackViews(root)).toMatchObject([{ count: 2, failed: 1, pending: 1 }]);
       queue.setOnline(false);
       expect(stagedTrackViews(root), "waiting for a connection counts as under way").toMatchObject([
@@ -120,16 +132,22 @@ describe("the root's track queues, as one", () => {
     try {
       const queue = tracksFor(root, trackKey(null, "d-pylos")).uploads;
       queue.add([gpx("day-3.gpx")]);
+      const settled = waitForUpload(root, trackKey(null, "d-pylos"), "ready");
       uploads[0]!.resolve(Response.json({ files: [trackView().file] }));
-      await flush();
+      await settled;
       expect(queue.files[0]!.state).toBe("ready");
       const at = stagedTrackViews(root)[0]!.changedAt;
-      await Bun.sleep(5);
-      // What a composer does as it mounts on that view: reports the connection.
-      queue.setOnline(true);
-      expect(stagedTrackViews(root)[0]!.changedAt, "nothing changed").toBe(at);
-      queue.add([gpx("day-4.gpx")]);
-      expect(stagedTrackViews(root)[0]!.changedAt, "an add is a change").toBeGreaterThan(at);
+      const now = Object.getOwnPropertyDescriptor(Date, "now")!;
+      try {
+        Date.now = () => at + 1;
+        // What a composer does as it mounts on that view: reports the connection.
+        queue.setOnline(true);
+        expect(stagedTrackViews(root)[0]!.changedAt, "nothing changed").toBe(at);
+        queue.add([gpx("day-4.gpx")]);
+        expect(stagedTrackViews(root)[0]!.changedAt, "an add is a change").toBe(at + 1);
+      } finally {
+        Object.defineProperty(Date, "now", now);
+      }
     } finally {
       root.dispose();
     }

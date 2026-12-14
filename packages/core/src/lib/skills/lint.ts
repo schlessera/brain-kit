@@ -21,7 +21,7 @@ import { existsSync, readFileSync } from "fs";
 import { basename, join } from "path";
 import { parseFrontmatter } from "@schlessera/brain-common/internal/frontmatter";
 
-import { estimateTokens } from "../context-assembler.js";
+import { estimateTokens } from "../estimate-tokens.js";
 import type { SkillManifest } from "../seams.js";
 
 type LintSeverity = "error" | "warning" | "info";
