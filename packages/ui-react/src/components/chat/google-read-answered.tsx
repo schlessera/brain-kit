@@ -37,6 +37,7 @@ import {
   type GoogleReadAnswered,
 } from "@schlessera/brain-ui-sdk/tool-contracts";
 import { useBrainUiRoot, useRootStore } from "../../root-context.js";
+import { watchSignIn } from "../../lib/auth-lock.js";
 import type { BrainUiRoot } from "../../root.js";
 import type { ActivityState } from "../../stores/activity-store-types.js";
 import {
@@ -62,7 +63,10 @@ import { gmailDate } from "./renderers/gmail-mapping.js";
  * its answer (#5936). By then the lock may have dropped the account's
  * payloads: a mark would put a view of the earlier chat back into the reset
  * chat store, and a report would outlive the sign-in in the connection
- * store, which the lock keeps.
+ * store, which the lock keeps. Nor does it report anything once that sign-in
+ * has ended at all, which includes an End pressed while the lock saves the
+ * owner's work: the epoch has already moved on then and does not move again
+ * before the reset (`watchSignIn`, #5966).
  */
 async function endGoogleReadGrant(
   root: BrainUiRoot,
@@ -73,6 +77,7 @@ async function endGoogleReadGrant(
   const view = chat.getState().googleReadGrants[sessionId];
   if (view?.ending.includes(grantId) || view?.ended.some((row) => row.id === grantId)) return;
   const signIn = root.authLock.epoch();
+  const signedOut = watchSignIn(root.authLock);
   chat.getState().markGoogleReadGrant(sessionId, grantId, "ending");
   let refused: { reason: unknown } | null = null;
   try {
@@ -91,7 +96,7 @@ async function endGoogleReadGrant(
       chat.getState().markGoogleReadGrantsUnverified(sessionId);
     }
     chat.getState().markGoogleReadGrant(sessionId, grantId, "live");
-    reportEndFailure(root, failure);
+    if (!signedOut()) reportEndFailure(root, failure);
     if (lost) refreshGoogleReadGrants(root, sessionId);
     return;
   }
@@ -116,20 +121,46 @@ function turnedAway(reason: unknown): boolean {
   }
 }
 
-/** The latest read issued per root and session: only its answer may change the list. */
-const latestReads = new WeakMap<BrainUiRoot, Map<string, number>>();
-
 /**
- * The grants per root and session whose End lost its answer (#5439) or was
- * answered with a status other than a 4xx (#5454): the host may have ended
- * each one, or may still hold it. The next list applied decides. A grant it
- * still names is live; one it no longer names is ended.
+ * What the list keeps per root, for one sign-in. A sign-in loss (the auth
+ * lock's epoch moving on) starts all of it over, so nothing a read or an End
+ * left behind before the loss decides anything after a same-account restore
+ * (#5966).
  */
-const endsInDoubt = new WeakMap<BrainUiRoot, Map<string, Set<string>>>();
+interface SignInBooks {
+  epoch: number;
+  /** The latest read issued per session: only its answer may change the list. */
+  latestReads: Map<string, number>;
+  /**
+   * The grants per session whose End lost its answer (#5439) or was answered
+   * with a status other than a 4xx (#5454): the host may have ended each one,
+   * or may still hold it. The next list applied decides. A grant it still
+   * names is live; one it no longer names is ended.
+   */
+  endsInDoubt: Map<string, Set<string>>;
+  /** The failures already reported per session: each kind once, until a read for that session succeeds. */
+  reportedReadFailures: Map<string, Set<ReadFailure>>;
+}
+
+const books = new WeakMap<BrainUiRoot, SignInBooks>();
+
+/** The root's books for its current sign-in, begun afresh when the sign-in has changed. */
+function booksOf(root: BrainUiRoot): SignInBooks {
+  const epoch = root.authLock.epoch();
+  const current = books.get(root);
+  if (current?.epoch === epoch) return current;
+  const fresh: SignInBooks = {
+    epoch,
+    latestReads: new Map(),
+    endsInDoubt: new Map(),
+    reportedReadFailures: new Map(),
+  };
+  books.set(root, fresh);
+  return fresh;
+}
 
 function doubtedEnds(root: BrainUiRoot, sessionId: string): Set<string> {
-  const sessions = endsInDoubt.get(root) ?? new Map<string, Set<string>>();
-  endsInDoubt.set(root, sessions);
+  const sessions = booksOf(root).endsInDoubt;
   const doubted = sessions.get(sessionId) ?? new Set<string>();
   sessions.set(sessionId, doubted);
   return doubted;
@@ -145,9 +176,10 @@ function settleEndsInDoubt(
   sessionId: string,
   grants: readonly GoogleReadGrantRow[],
 ): void {
-  const doubted = endsInDoubt.get(root)?.get(sessionId);
+  const sessions = booksOf(root).endsInDoubt;
+  const doubted = sessions.get(sessionId);
   if (!doubted) return;
-  endsInDoubt.get(root)!.delete(sessionId);
+  sessions.delete(sessionId);
   for (const id of doubted)
     if (!grants.some((g) => g.id === id))
       root.stores.chat.getState().markGoogleReadGrant(sessionId, id, "ended");
@@ -180,12 +212,6 @@ const READ_FAILURE_REPORTS: Record<ReadFailure, { code: string; message: string 
 };
 
 /**
- * The failures already reported per root and session, beside `latestReads`:
- * each kind is reported once, until a read for that session succeeds.
- */
-const reportedReadFailures = new WeakMap<BrainUiRoot, Map<string, Set<ReadFailure>>>();
-
-/**
  * Sorts a rejected read or End. `requestResponse` (`lib/api-client.ts`) throws
  * `ApiRequestError` for an error status and lets a network failure through
  * as it is. A 2xx body that is not JSON fails in `Response.json()` with a
@@ -215,8 +241,7 @@ function readFailure(reason: unknown): ReadFailure {
  * or escape the handler. A report that threw still counts as made.
  */
 function reportReadFailure(root: BrainUiRoot, sessionId: string, failure: ReadFailure): void {
-  const sessions = reportedReadFailures.get(root) ?? new Map<string, Set<ReadFailure>>();
-  reportedReadFailures.set(root, sessions);
+  const sessions = booksOf(root).reportedReadFailures;
   const reported = sessions.get(sessionId) ?? new Set<ReadFailure>();
   sessions.set(sessionId, reported);
   if (reported.has(failure)) return;
@@ -254,7 +279,7 @@ const END_FAILURE_REPORTS: Record<ReadFailure, { code: string; message: string }
  * marked ending, and before any read of the list it starts, and is guarded: a
  * report that throws can never undo that, stop that read or escape the press.
  * The failure was sorted by `readFailure`, which is guarded too. It leaves the
- * list's own reports (`reportedReadFailures`) alone.
+ * list's own reports (`SignInBooks.reportedReadFailures`) alone.
  */
 function reportEndFailure(root: BrainUiRoot, failure: ReadFailure): void {
   const { code, message } = END_FAILURE_REPORTS[failure];
@@ -322,18 +347,20 @@ const GRANT_LIST = z.object({
  * A failed latest read also reports its kind once (#5401); a success lets
  * each kind report again. An older answer reports nothing and resets nothing,
  * and so does one whose sign-in ended while it was on its way (#5936), as an
- * End's does (`endGoogleReadGrant`).
+ * End's does (`endGoogleReadGrant`). A failed read reports nothing once its
+ * sign-in has ended at all, including a read started while the lock saves the
+ * owner's work (#5966).
  */
 function refreshGoogleReadGrants(root: BrainUiRoot, sessionId: string): void {
-  const reads = latestReads.get(root) ?? new Map<string, number>();
-  latestReads.set(root, reads);
+  const reads = booksOf(root).latestReads;
   const revision = (reads.get(sessionId) ?? 0) + 1;
   reads.set(sessionId, revision);
   const signIn = root.authLock.epoch();
+  const signedOut = watchSignIn(root.authLock);
   const latest = () => reads.get(sessionId) === revision && root.authLock.epoch() === signIn;
   const failed = (failure: ReadFailure) => {
     root.stores.chat.getState().markGoogleReadGrantsUnverified(sessionId);
-    reportReadFailure(root, sessionId, failure);
+    if (!signedOut()) reportReadFailure(root, sessionId, failure);
   };
   void root.api.listGoogleReadGrants(sessionId).then(
     (answer: unknown) => {
@@ -347,7 +374,7 @@ function refreshGoogleReadGrants(root: BrainUiRoot, sessionId: string): void {
         list = undefined;
       }
       if (list?.success) {
-        reportedReadFailures.get(root)?.delete(sessionId);
+        booksOf(root).reportedReadFailures.delete(sessionId);
         settleEndsInDoubt(root, sessionId, list.data.grants);
         root.stores.chat.getState().setGoogleReadGrants(sessionId, list.data.grants);
       } else failed("unreadable");

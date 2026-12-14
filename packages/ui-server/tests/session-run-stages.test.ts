@@ -3,7 +3,8 @@ import type { BudgetObservation, ServerMessage } from "@schlessera/brain-ui-sdk/
 import { BackendRequestError, type AgentBackend } from "@schlessera/brain-ui-sdk/server";
 
 import { createStaticBackendRegistry, type BackendRegistry } from "../src/agent/backend";
-import { BudgetExceeded, BudgetUnavailable } from "../src/brain/turn-budgets";
+import { BudgetExceeded, BudgetUnavailable, createTurnBudgets } from "../src/brain/turn-budgets";
+import { createUiDb } from "../src/db/client";
 import { createRecordingObservability } from "../src/observability/index";
 import { resolveTurnTarget } from "../src/ws/routing";
 import type { WSContext } from "../src/ws/clients";
@@ -59,6 +60,7 @@ import { runSlotTurn } from "../src/ws/session-run/turn";
 import type { SessionSlot, TurnRun } from "../src/ws/session-run/types";
 import { makeFakeBackend } from "./helpers/fake-backend";
 import { testAuthorization } from "./helpers/principal";
+import { budgetPolicy, READ_AT } from "./helpers/turn-budget-history";
 
 const AUTHORIZATION = testAuthorization();
 
@@ -555,14 +557,105 @@ describe("turn budget accounting", () => {
     return { run, sent, governance, stops, abortController, recorded };
   }
 
+  test("one fresh receipt and journal summary supply the governed request after admission", async () => {
+    const db = createUiDb(":memory:");
+    try {
+      let liability = 0,
+        reads = 0,
+        summaries = 0;
+      const budgets = createTurnBudgets(
+        db,
+        { resolve: () => null },
+        () => READ_AT,
+        undefined,
+        () => {
+          reads++;
+          return { turn_usd: liability, session_usd: liability, day_usd: liability };
+        },
+      );
+      const { run } = budgetRun(budgets);
+      Object.defineProperties(run.host, {
+        turnReverts: { value: {} },
+        journal: {
+          value: {
+            summary: () => {
+              summaries++;
+              return { state: "recording" };
+            },
+          },
+        },
+      });
+      await budgets.begin(run.turn.turnId, "session-1", budgetPolicy());
+      liability = 55;
+      reads = 0;
+      const request = turnRequest({ ...run, current: queued("Ithaca") }, "Ithaca", {} as never);
+      expect(request.maxBudgetUsd).toBe(45);
+      expect(request.sessionBudgetLimits).toContain("turn: warn $50; stop $100");
+      expect(request.budgetContext).toContain("turn warning threshold reached");
+      expect(request.workerSandbox?.noteFacts?.history).toEqual({
+        journal: true,
+        userRevert: true,
+      });
+      expect({ reads, summaries }).toEqual({ reads: 1, summaries: 1 });
+    } finally {
+      db.close();
+    }
+  });
+
+  test("one validation and pricing pass supplies both immediate and committed usage", async () => {
+    const db = createUiDb(":memory:");
+    try {
+      const budgets = createTurnBudgets(
+        db,
+        {
+          resolve: () => ({
+            input: 0.5,
+            output: 1,
+            cacheRead: 1,
+            cacheWrite: 1,
+            estimate: false,
+            source: "snapshot",
+          }),
+        },
+        () => READ_AT,
+      );
+      const { run, sent } = budgetRun(budgets);
+      await budgets.begin(run.turn.turnId, "session-1", budgetPolicy());
+      let reads = 0;
+      const usage = createTurnBudget(run).observeUsage({
+        inputTokens: 3,
+        perModel: {
+          athena: {
+            get inputTokens() {
+              reads++;
+              return 3;
+            },
+          },
+        },
+      });
+      const measuredReads = reads;
+      await settleBudgetWrites(run);
+      expect(usage?.costUsd).toBe(1.5);
+      expect(sent.find((msg) => msg.type === "usage")).toMatchObject({
+        usage: { costUsd: 1.5 },
+        budget: { listPriceCostUsd: 1.5 },
+      });
+      expect(measuredReads).toBeLessThanOrEqual(2);
+    } finally {
+      db.close();
+    }
+  });
+
   test("an observed block stops the turn after its write commits", async () => {
     const { run, sent, governance, stops, abortController, recorded } = budgetRun({
-      observe: async () => ({
-        warnings: [OBSERVATION],
-        blocked: { ...OBSERVATION, tokens: 20_000 },
-        receipt: { listPriceCostUsd: 1.5, observedAt: 7 },
-      }),
-      listPrice: () => 1.25,
+      observe: async (_id: string, _usage: unknown, onPrice: (price: number) => void) => {
+        onPrice(1.25);
+        return {
+          warnings: [OBSERVATION],
+          blocked: { ...OBSERVATION, tokens: 20_000 },
+          receipt: { listPriceCostUsd: 1.5, observedAt: 7 },
+        };
+      },
     });
     const budget = createTurnBudget(run);
     expect(budget.observeUsage({ inputTokens: 10, outputTokens: 5, costUsd: 9 } as never)).toEqual({
@@ -590,7 +683,6 @@ describe("turn budget accounting", () => {
   test("a failed write makes accounting unavailable", async () => {
     const { run, stops, abortController, recorded } = budgetRun({
       observe: () => Promise.reject(new Error("disk")),
-      listPrice: () => null,
     });
     createTurnBudget(run).observeUsage({ inputTokens: 1 } as never);
     await settleBudgetWrites(run);

@@ -145,32 +145,40 @@ function observation(
   compute: ComputeTotals = NO_COMPUTE_JOBS,
 ): BudgetObservation {
   const limits = policy.budgets[scope];
-  const knownCosts = selected.filter((row) => row.cost_lower_bound !== null),
-    knownTokens = selected.filter((row) => row.tokens !== null);
+  let cost = 0,
+    tokenCount = 0,
+    legacyRuns = 0,
+    unpriced = 0;
+  let hasCost = false,
+    hasTokens = false,
+    unpricedMeasured = provider.unpriced_measured > 0;
+  // Keep the original addition order, including for non-associative USD totals.
+  for (const row of selected) {
+    if (row.legacy) legacyRuns++;
+    if (row.cost_lower_bound !== null) {
+      hasCost = true;
+      cost += row.cost_lower_bound;
+    }
+    if (row.tokens !== null) {
+      hasTokens = true;
+      tokenCount += row.tokens;
+    }
+    if (row.cost_usd === null) {
+      unpriced++;
+      if (row.tokens !== null) unpricedMeasured = true;
+    }
+  }
   const total = selected.length + provider.attempts + compute.jobs;
   const costUsd =
-    total && !knownCosts.length && !provider.priced && !compute.priced && apifyUsd === undefined
+    total && !hasCost && !provider.priced && !compute.priced && apifyUsd === undefined
       ? null
-      : knownCosts.reduce((sum, row) => sum + row.cost_lower_bound!, 0) +
-        provider.cost +
-        compute.cost +
-        (apifyUsd ?? 0);
-  const tokens =
-    total && !knownTokens.length && !provider.measured
-      ? null
-      : knownTokens.reduce((sum, row) => sum + row.tokens!, 0) + provider.tokens;
+      : cost + provider.cost + compute.cost + (apifyUsd ?? 0);
+  const tokens = total && !hasTokens && !provider.measured ? null : tokenCount + provider.tokens;
   const unknownRuns =
-    selected.filter((row) => row.cost_usd === null).length +
-    provider.attempts -
-    provider.priced +
-    compute.jobs -
-    compute.priced;
-  const unpricedMeasured =
-    selected.some((row) => row.cost_usd === null && row.tokens !== null) ||
-    provider.unpriced_measured > 0;
+    unpriced + provider.attempts - provider.priced + compute.jobs - compute.priced;
   return {
     scope,
-    legacyRuns: selected.filter((row) => row.legacy).length,
+    legacyRuns,
     costUsd,
     ...(apifyUsd !== undefined ? { apifyUsd } : {}),
     tokens,
@@ -231,55 +239,35 @@ export function budgetLedger(db: Database) {
     ORDER BY rowid`)
       .all(id, sessionId, day, day + DAY, day) as Row[];
   const rows = (id: string, sessionId: string | null, day: number): Row[] => {
-    const merged = new Map(retained(id, sessionId, day).map((row) => [row.turn_id, row]));
+    const merged = new Map<string, Row>();
+    for (const row of retained(id, sessionId, day)) merged.set(row.turn_id, row);
     for (const live of db
       .query(`SELECT turn_id, session_id, started_at, cost_usd, cost_lower_bound, pricing_estimate, tokens FROM turn_budget_usage
       WHERE turn_id=? OR session_id=? OR (started_at>=? AND started_at<?) OR turn_id IN (SELECT turn_id FROM turn_budget_days WHERE day_start=?) ORDER BY rowid`)
       .all(id, sessionId, day, day + DAY, day) as Row[]) {
       const terminal = merged.get(live.turn_id);
       // Completed-message receipts are per-turn. Resumed SDK terminal totals can include history, so they never override a measured turn. Legacy Activity rows remain the historical source.
-      merged.set(live.turn_id, {
-        ...live,
-        legacy: false,
-        session_id: terminal?.session_id ?? live.session_id,
-        cost_usd: live.cost_usd,
-        cost_lower_bound: live.cost_lower_bound,
-        tokens: live.tokens,
-      });
+      live.session_id = terminal?.session_id ?? live.session_id;
+      merged.set(live.turn_id, live);
     }
     return [...merged.values()];
   };
   /** A day scope's rows: completed responses on their observation day, legacy residuals on their start day. */
   const daySelection = (all: Row[], day: number): Row[] => {
-    const dayRows = new Map(
-      (
-        db
-          .query(
-            "SELECT turn_id, cost_usd, cost_lower_bound, tokens FROM turn_budget_days WHERE day_start = ?",
-          )
-          .all(day) as Array<{
-          turn_id: string;
-          cost_usd: number | null;
-          cost_lower_bound: number | null;
-          tokens: number | null;
-        }>
-      ).map((row) => [row.turn_id, row]),
-    );
-    // Each turn's total over all its days, in one read: the primary key keeps every turn's rows in day order.
-    const totals = new Map(
-      dayRows.size
-        ? (
-            db
-              .query(`SELECT turn_id, SUM(cost_lower_bound) AS cost, SUM(tokens) AS tokens FROM turn_budget_days
-      WHERE turn_id IN (SELECT turn_id FROM turn_budget_days WHERE day_start = ?) GROUP BY turn_id`)
-              .all(day) as Array<{
-              turn_id: string;
-              cost: number | null;
-              tokens: number | null;
-            }>
-          ).map((row) => [row.turn_id, row])
-        : [],
-    );
+    // The day index finds one slice per turn. Its rowid groups that turn's
+    // slices, read in primary key order, without a second result set.
+    type Slice = Pick<Row, "turn_id" | "cost_lower_bound" | "tokens"> & {
+      total_cost: number | null;
+      total_tokens: number | null;
+    };
+    const dayRows = new Map<string, Slice>();
+    for (const slice of db
+      .query<Slice, [number]>(`SELECT d.turn_id, d.cost_lower_bound, d.tokens,
+        SUM(s.cost_lower_bound) AS total_cost, SUM(s.tokens) AS total_tokens
+        FROM turn_budget_days d JOIN turn_budget_days s ON s.turn_id = d.turn_id
+        WHERE d.day_start = ? GROUP BY d.rowid`)
+      .all(day))
+      dayRows.set(slice.turn_id, slice);
     return all
       .filter(
         (row) => (row.started_at >= day && row.started_at < day + DAY) || dayRows.has(row.turn_id),
@@ -288,23 +276,21 @@ export function budgetLedger(db: Database) {
         const slice = dayRows.get(row.turn_id);
         if (!slice) return row;
         // Completed responses use their observation's UTC day. Legacy/final residuals retain Activity's start-day attribution.
-        const slices = totals.get(row.turn_id)!;
+        const startedToday = utcBudgetDay(row.started_at) === day;
         return {
           ...row,
           cost_lower_bound:
             slice.cost_lower_bound === null
               ? null
               : slice.cost_lower_bound +
-                (utcBudgetDay(row.started_at) === day
-                  ? Math.max(0, (row.cost_lower_bound ?? 0) - (slices.cost ?? 0))
+                (startedToday
+                  ? Math.max(0, (row.cost_lower_bound ?? 0) - (slice.total_cost ?? 0))
                   : 0),
           tokens:
             slice.tokens === null
               ? null
               : slice.tokens +
-                (utcBudgetDay(row.started_at) === day
-                  ? Math.max(0, (row.tokens ?? 0) - (slices.tokens ?? 0))
-                  : 0),
+                (startedToday ? Math.max(0, (row.tokens ?? 0) - (slice.total_tokens ?? 0)) : 0),
         };
       });
   };
@@ -700,16 +686,14 @@ export function createTurnBudgets(
     usage: TurnUsage,
   ): MeasuredUsage => {
     const tokens = tokensOf(usage);
-    const priced =
-      usage.perModel && Object.keys(usage.perModel).length
-        ? priceUsage(usage.perModel, turn.pricing, turn.route)
-        : null;
-    const knownPrices = Object.entries(usage.perModel ?? {})
-      .filter(([, counts]) => tokensOf(counts) !== null && tokensOf(counts)! > 0)
-      .map(([model, counts]) => priceUsage({ [model]: counts }, turn.pricing, turn.route))
-      .filter((value) => value !== null);
-    const partialCost = knownPrices.length
-      ? knownPrices.reduce((sum, value) => sum + value.costUsd, 0)
+    const models = usage.perModel ?? {};
+    const counts = Object.values(models);
+    for (const model of counts) tokensOf(model);
+    let partialCost: number | null = null;
+    const priced = counts.length
+      ? priceUsage(models, turn.pricing, turn.route, (cost) => {
+          partialCost = (partialCost ?? 0) + cost;
+        })
       : null;
     return {
       tokens,
@@ -791,19 +775,20 @@ export function createTurnBudgets(
     },
     /**
      * One cumulative completed-response report, priced and validated now
-     * (an invalid one throws); settles with the receipt, any warning crossed
-     * and any block once it has committed.
+     * (an invalid one throws). The bridge takes the list price synchronously.
+     * The receipt, warnings and any block follow the commit.
      */
-    observe(id: string, usage: TurnUsage): Promise<BudgetObservationResult> | undefined {
+    observe(
+      id: string,
+      usage: TurnUsage,
+      onPrice?: (costUsd: number | null) => void,
+    ): Promise<BudgetObservationResult> | undefined {
       const turn = current(id);
       if (!turn) return undefined;
       const now = clock();
-      return call("observe", id, turn.policy, measure(turn, usage), now, apifyReading(id, now));
-    },
-    /** The list price the receipt of this report will carry, known before it commits. */
-    listPrice(id: string, usage: TurnUsage): number | null {
-      const turn = active.get(id);
-      return turn ? measure(turn, usage).cost : null;
+      const measured = measure(turn, usage);
+      onPrice?.(measured.cost);
+      return call("observe", id, turn.policy, measured, now, apifyReading(id, now));
     },
     receipt,
     warnings(id: string): Promise<BudgetObservation[]> {
@@ -971,10 +956,6 @@ export function createTurnBudgets(
       const [own, session, day] = ledger.receipt(scope.turn_id, turn.policy, clock(), null).scopes;
       return { turn_usd: own!.costUsd, session_usd: session!.costUsd, day_usd: day!.costUsd };
     }) satisfies ApifyInferenceSpend,
-    remaining(id: string) {
-      const own = receipt(id).scopes[0]!;
-      return Math.max(0, own.blockUsd - (own.costUsd ?? 0));
-    },
     /** Settles once every budget write submitted before it has committed. */
     settled,
     end(id: string) {
@@ -983,6 +964,11 @@ export function createTurnBudgets(
   };
 }
 export type TurnBudgets = ReturnType<typeof createTurnBudgets>;
+/** The SDK backstop uses the same turn scope as the limits and warning context. */
+export function remainingTurnBudgetUsd(receipt: TurnBudgetReceipt): number {
+  const own = receipt.scopes[0]!;
+  return Math.max(0, own.blockUsd - (own.costUsd ?? 0));
+}
 /** Configured limits only: no observation timestamp, reset time or running usage. */
 export function inferenceBudgetLimits(receipt: TurnBudgetReceipt): string {
   return `Host inference limits (list-price limits, not subscription invoices; ${receipt.coverage}): ${receipt.scopes.map((item) => `${item.scope}: warn $${item.warnUsd}; stop $${item.blockUsd}; unpriced token warn ${item.warnTokens ?? "unconfigured"}; stop ${item.blockTokens}`).join(". ")}. Stops preserve partial work for review.`;

@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { freezeNativeJournalPolicy, journalPathScope } from "../src/brain/native-journal-policy.js";
+import { NativeJournalPrivateRead } from "../src/brain/native-journal-read.js";
 
 const file = (path: string) => ({ path, kind: "file" as const, bytes: 20 });
 test("native admission reads only bounded ignore inputs and freezes them across later edits", async () => {
@@ -90,3 +91,72 @@ test("absent-area workspace names use ordinary root scope before Git exclusions"
     "ORDINARY_WORKSPACE_ROWS_USE_ROOT_SCOPE",
   ).toEqual({ scope: "", local: "workspaces/ithaca/source.md", refs: false });
 });
+
+test("ignore reads overlap within a bound and nested rules still win in directory order", async () => {
+  const rules = new Map([
+    ["notes/voyage/.gitignore", "!sail.tmp\n"],
+    [".gitignore", "*.tmp\n"],
+    ["notes/.gitignore", "!raft.tmp\n"],
+    ...Array.from({ length: 24 }, (_, i) => [`notes/island-${i}/.gitignore`, "*.md\n"] as const),
+  ]);
+  let active = 0,
+    peak = 0;
+  const policy = await freezeNativeJournalPolicy([...rules.keys()].map(file), async (path) => {
+    peak = Math.max(peak, ++active);
+    await Promise.resolve();
+    active--;
+    return Buffer.from(rules.get(path)!);
+  });
+  expect(policy.ignored("notes/voyage/sail.tmp")).toBe(false);
+  expect(policy.ignored("notes/voyage/raft.tmp")).toBe(false);
+  expect(policy.ignored("notes/voyage/ship.tmp")).toBe(true);
+  expect(policy.ignored("notes/island-1/ship.md")).toBe(true);
+  expect(policy.ignored("notes/island-100/ship.md")).toBe(false);
+  expect(peak, "IGNORE_INPUTS_OVERLAP").toBeGreaterThan(1);
+  expect(peak).toBeLessThanOrEqual(8);
+});
+
+test("private ignore copies run one at a time after the direct reads settle", async () => {
+  const paths = [".gitignore", "notes/.gitignore", "notes/voyage/.gitignore"];
+  const copies: string[] = [];
+  let active = 0;
+  const policy = await freezeNativeJournalPolicy(paths.map(file), async (path, _, defer) => {
+    if (defer && path !== paths[2]) throw new NativeJournalPrivateRead();
+    if (!defer) {
+      expect(active, "PRIVATE_READ_HAS_EXCLUSIVE_RESERVATION").toBe(0);
+      copies.push(path);
+    }
+    active++;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    active--;
+    return Buffer.from(path === paths[0] ? "*.tmp" : "!raft.tmp");
+  });
+  expect(copies).toEqual(paths.slice(0, 2));
+  expect(policy.ignored("notes/raft.tmp")).toBe(false);
+  expect(policy.ignored("notes/sail.tmp")).toBe(true);
+});
+
+for (const reason of ["abort", "read error"]) {
+  test(`an ignore ${reason} drains outstanding reads before releasing the checkpoint`, async () => {
+    const controller = new AbortController();
+    let settled = false;
+    const pending = freezeNativeJournalPolicy(
+      [file(".gitignore"), file("notes/.gitignore")],
+      async (path) => {
+        if (path === ".gitignore") {
+          await Promise.resolve();
+          if (reason === "abort") controller.abort(new Error(reason));
+          else throw new Error(reason);
+        } else {
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          settled = true;
+        }
+        return Buffer.alloc(0);
+      },
+      [],
+      { signal: controller.signal },
+    );
+    await expect(pending).rejects.toThrow(reason);
+    expect(settled, "IGNORE_BATCH_DRAINED_ON_FAILURE").toBe(true);
+  });
+}

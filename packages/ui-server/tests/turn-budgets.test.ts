@@ -170,6 +170,44 @@ test("the shared Activity calculator uses the admitted pricing route and frozen 
     db.close();
   }
 });
+test("a mixed report prices each model once and counts only fully priced models toward the floor", async () => {
+  const db = createUiDb(":memory:");
+  const budgets = createTurnBudgets(db, {
+    resolve: (model) =>
+      model === "unknown"
+        ? null
+        : {
+            input: 1,
+            output: 1,
+            cacheRead: model === "partial" ? null : 1,
+            cacheWrite: 1,
+            estimate: false,
+            source: "snapshot",
+          },
+  });
+  try {
+    await budgets.begin("athena", "ithaca", policy());
+    const reads = [0, 0, 0, 0];
+    const counts = (index: number) => ({
+      get inputTokens() {
+        reads[index]!++;
+        return 1;
+      },
+      cacheReadTokens: index === 1 ? 1 : 0,
+    });
+    const result = (await budgets.observe("athena", {
+      inputTokens: 4,
+      cacheReadTokens: 1,
+      perModel: { odysseus: counts(0), partial: counts(1), unknown: counts(2), athena: counts(3) },
+    }))!;
+    expect(result.receipt.listPriceCostUsd).toBeNull();
+    expect(result.blocked).toMatchObject({ scope: "turn", costUsd: 2, tokens: 5, unknownRuns: 1 });
+    // One validation and at most one price calculation, even before a missing rate.
+    expect(Math.max(...reads), "MIXED_USAGE_PRICED_ONCE").toBeLessThanOrEqual(2);
+  } finally {
+    db.close();
+  }
+});
 test("adding unpriced inference cannot erase a priced lower bound, warning or stop", async () => {
   const f = fixture();
   try {

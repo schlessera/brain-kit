@@ -86,18 +86,19 @@ export function acknowledgeClaudeContext(
   const project = `projects/${realpathSync(brainPath).replace(/[^a-zA-Z0-9]/g, "-")}`;
   const path = join(root, project, `${sessionId}.jsonl`);
   if (!existsSync(path)) return;
-  const lines = regular(path, 64 * 1024 * 1024)
-    .toString("utf8")
-    .split("\n");
-  // The owned entry was appended by this turn: walk back from the end and parse
-  // only lines naming its id. An unparsable candidate is skipped, not thrown:
-  // leaving the turn unacknowledged only repeats facts on the next prompt.
-  for (let index = lines.length - 1; index >= 0; index--) {
-    const line = lines[index]!;
-    if (!line.includes(owned.id)) continue;
+  const bytes = regular(path, 64 * 1024 * 1024);
+  const uuid = Buffer.from(owned.id);
+  // The owned entry is near the end. LF and UUIDs are ASCII, so find
+  // candidate lines before decoding any of the earlier conversation.
+  for (let end = bytes.length; end > 0;) {
+    const match = bytes.lastIndexOf(uuid, end - 1);
+    if (match < 0) return;
+    const start = bytes.lastIndexOf(10, match) + 1;
+    const newline = bytes.indexOf(10, match);
+    end = start - 1;
     let entry;
     try {
-      entry = JSON.parse(line);
+      entry = JSON.parse(bytes.toString("utf8", start, newline < 0 ? bytes.length : newline));
     } catch {
       continue;
     }

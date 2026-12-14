@@ -149,12 +149,18 @@ function matchKey(text: string): string {
 
 /** Offset in the body after the section opened by headings[i], or `end` when no later heading closes it. */
 function sectionEnd(headings: LocatedHeading[], i: number, end: number): number {
-  const next = headings.slice(i + 1).find((h) => h.level <= headings[i].level);
-  return next ? next.start : end;
+  for (let j = i + 1; j < headings.length; j++) {
+    if (headings[j].level <= headings[i].level) return headings[j].start;
+  }
+  return end;
 }
 
 export function readDocumentPart(text: string, opts: ReadPartOptions): string {
-  if (opts.section === undefined && opts.maxTokens === undefined) return text;
+  if (
+    opts.section === undefined &&
+    (opts.maxTokens === undefined || estimateTokens(text) <= opts.maxTokens)
+  )
+    return text;
 
   const frontmatter = text.slice(0, frontmatterLength(text));
   const body = text.slice(frontmatter.length);
@@ -222,39 +228,40 @@ export interface DocumentScope {
 }
 
 /**
- * The structured form of {@link readDocumentPart} without `maxTokens`: the
- * selected text plus its outline, for callers that budget the outline
- * themselves (`brain_read_many`, #3642). The section rule is the same one:
- * the same parser, the same heading match and the same extent. Throws
- * {@link SectionNotFoundError} for an unknown section; `available` on the
- * error lists every heading's visible text.
+ * Parse one snapshot for all its `brain_read_many` requests. Each lookup
+ * returns the text selected by {@link readDocumentPart} plus its outline,
+ * or throws {@link ScopeSectionNotFoundError} with the available headings.
  */
-export function documentScope(text: string, section?: string): DocumentScope {
+export function createDocumentScopeReader(text: string): (section?: string) => DocumentScope {
   const frontmatter = text.slice(0, frontmatterLength(text));
   const body = text.slice(frontmatter.length);
-  let headings = locateHeadings(body);
-  let range = { start: 0, end: body.length };
-  let content = text;
-  if (section !== undefined) {
-    const wanted = matchKey(section);
-    const i = headings.findIndex((h) => matchKey(h.text) === wanted);
-    if (i === -1) throw new ScopeSectionNotFoundError(headings.map((h) => h.text));
-    range = { start: headings[i].start, end: sectionEnd(headings, i, body.length) };
-    headings = headings.filter((h) => h.start >= range.start && h.start < range.end);
-    content = body.slice(range.start, range.end);
-  }
-  return {
-    content,
-    frontmatter,
-    headings: headings.map((h, i) => ({
-      level: h.level,
-      text: h.text,
-      tokens: estimateTokens(body.slice(h.start, sectionEnd(headings, i, range.end))),
-    })),
+  const all = locateHeadings(body);
+  return (section) => {
+    let headings = all;
+    let end = body.length;
+    let content = text;
+    if (section !== undefined) {
+      const wanted = matchKey(section);
+      const i = all.findIndex((h) => matchKey(h.text) === wanted);
+      if (i === -1) throw new ScopeSectionNotFoundError(all.map((h) => h.text));
+      end = sectionEnd(all, i, body.length);
+      const start = all[i].start;
+      headings = all.filter((h) => h.start >= start && h.start < end);
+      content = body.slice(start, end);
+    }
+    return {
+      content,
+      frontmatter,
+      headings: headings.map((h, i) => ({
+        level: h.level,
+        text: h.text,
+        tokens: estimateTokens(body.slice(h.start, sectionEnd(headings, i, end))),
+      })),
+    };
   };
 }
 
-/** An unknown section for {@link documentScope}, with the document's headings as data. */
+/** An unknown section for {@link createDocumentScopeReader}, with the document's headings as data. */
 export class ScopeSectionNotFoundError extends SectionNotFoundError {
   constructor(readonly available: string[]) {
     super("section not found");
