@@ -2764,7 +2764,8 @@ owner asks for it and approves its card; a note names its mail with one
 closing source line, `GOOGLE_NOTE_SOURCE_LINE`, the only place Gmail ids go
 (#5126); and when the tools answer
 `unavailable`, `policy_denied` or `approval_denied`, the model reports it and
-stops. A session retained before a change to this line keeps its earlier
+stops, except a `policy_denied` for `items_per_call`, which asks for a smaller
+call, and `brain_busy` alone may be called again, once (#6085). A session retained before a change to this line keeps its earlier
 append byte for byte, and lists the six tools from its next turn.
 
 The line states the note rule before the first write (additive, #6034), in
@@ -3258,7 +3259,7 @@ inverse recorded before the fence stays as it was, for the purge.
   and reason, whether or not the count is a floor (#6085): one thread of 26
   messages says `This modify covers 26 messages in its threads; at most 25 per
   call. One thread holds 26 messages; act on its messages by id from
-  gmail.read, only those the change applies to. Nothing was changed.` A call
+  a read, only those the change applies to. Nothing was changed.` A call
   over the limit only because of several targets, none over it alone, keeps
   `Split it.` A thread target is counted as it is read: the
   lower of the two limits refuses at the first thread that passes it, before
