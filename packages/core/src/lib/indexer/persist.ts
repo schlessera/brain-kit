@@ -78,6 +78,7 @@ function prepareStatements(db: Database) {
     ),
     getDocId: db.prepare("SELECT id FROM documents WHERE path = ?"),
     getTitle: db.prepare("SELECT title FROM documents WHERE id = ?"),
+    getAliases: db.prepare("SELECT aliases FROM documents_fts WHERE rowid = ?"),
     deleteFts: db.prepare("DELETE FROM documents_fts WHERE rowid = ?"),
     deleteChunks: db.prepare("DELETE FROM chunks WHERE document_id = ?"),
     deleteTags: db.prepare("DELETE FROM document_tags WHERE document_id = ?"),
@@ -136,19 +137,23 @@ function wipeMarkdownState(db: Database): void {
   db.run("DELETE FROM documents WHERE asset_type = 'markdown'");
 }
 
-/** Write one parsed file: document row, tags, FTS row, chunks. Returns its id. */
+/** Write one parsed file: document row, tags, FTS row, chunks. Returns its id and whether aliases changed. */
 function writeDocument(
   run: IndexRun,
   st: Statements,
   file: ParseResult["files"][number],
   existing: ExistingDoc | undefined,
-): number | null {
+): { docId: number; aliasesChanged: boolean } | null {
   const { path, data, content, hash, mtime, isChanged } = file;
   // The title the old chunks were embedded under, read before the upsert
   // overwrites it.
   const previousTitle = existing
     ? (st.getTitle.get(existing.id) as { title: string } | null)?.title
     : undefined;
+  const previousAliases =
+    isChanged && !run.force && existing
+      ? ((st.getAliases.get(existing.id) as { aliases: string | null } | null)?.aliases ?? "")
+      : undefined;
 
   // An updated file's old rows go first, except its chunks, which are
   // matched below, and its links, which `rebuildLinks` brings up to date as
@@ -197,6 +202,8 @@ function writeDocument(
   // Aliases have their own column, weighted like the title; one per line, so
   // an exact alias can be read back whole.
   const aliases = Array.isArray(data.aliases) ? data.aliases.map(String) : [];
+  const serializedAliases = aliases.join("\n");
+  const aliasesChanged = previousAliases === undefined || previousAliases !== serializedAliases;
   // A changed document's keys were written for its old title and aliases.
   st.deleteNameKeys.run(docRow.id);
   for (const key of nameKeys(String(data.title), aliases)) st.insertNameKey.run(key, docRow.id);
@@ -206,7 +213,7 @@ function writeDocument(
     data.summary ? String(data.summary) : "",
     content,
     tagNames.join(" "),
-    aliases.join("\n"),
+    serializedAliases,
   );
 
   const title = String(data.title);
@@ -259,7 +266,7 @@ function writeDocument(
   // `syncVectorFilters` after this phase.
   for (const ids of reusable.values()) for (const id of ids) st.deleteChunk.run(id);
 
-  return docRow.id;
+  return { docId: docRow.id, aliasesChanged };
 }
 
 /** Upsert this document's tags and return their names, in frontmatter order. */
@@ -398,6 +405,105 @@ function rebuildLinks(run: IndexRun, st: Statements, parsed: ParseResult): void 
   }
 }
 
+/**
+ * Incremental link rebuild for a targeted non-force run (#6200):
+ * - Never scans unchanged `documents.content` rows; extracts wiki-links only
+ *   from the in-memory content of documents written in this run.
+ * - When no document was added/deleted and no aliases changed (including
+ *   multi-line alias disk refreshes), unchanged documents' existing link and
+ *   supersedes resolutions cannot change, so only written sources are diffed.
+ * - When corpus link topology or aliases did change, re-resolves unchanged
+ *   rows directly from the stored `(source_id, target)` pairs in `links` and
+ *   `supersedes`, matching a fresh `--force` rebuild without re-parsing bodies.
+ */
+function rebuildLinksTargeted(
+  run: IndexRun,
+  st: Statements,
+  parsed: ParseResult,
+  written: ReadonlyMap<number, { path: string; content: string }>,
+  resolutionChanged: boolean,
+): void {
+  const idByPath = new Map<string, number>();
+  const pathById = new Map<number, string>();
+  const docs = run.db.prepare<{ id: number; path: string }, []>(
+    "SELECT id, path FROM documents WHERE asset_type = 'markdown'",
+  );
+  for (const doc of docs.iterate()) {
+    idByPath.set(doc.path, doc.id);
+    pathById.set(doc.id, doc.path);
+  }
+  const resolveLink = createWikiLinkResolver(parsed.fileMap, run.taxonomy.dirAnchors);
+  const idOf = (path: string | null) => (path === null ? null : (idByPath.get(path) ?? null));
+  const resolveTargetId = (target: string, sourcePath: string | undefined) =>
+    idOf(resolveLink(target, sourcePath) ?? resolveAlias(target, parsed.aliasMap, sourcePath));
+
+  const storedForSource = run.db.prepare<{ target: string; target_id: number | null }, [number]>(
+    "SELECT target, target_id FROM links WHERE source_id = ?",
+  );
+  const deleteLink = run.db.prepare("DELETE FROM links WHERE source_id = ? AND target = ?");
+  const updateLink = run.db.prepare(
+    "UPDATE links SET target_id = ? WHERE source_id = ? AND target = ?",
+  );
+
+  for (const [sourceId, doc] of written) {
+    const resolved = new Map<string, number | null>();
+    for (const link of extractWikiLinks(doc.content)) {
+      if (!resolved.has(link)) resolved.set(link, resolveTargetId(link, doc.path));
+    }
+    for (const row of storedForSource.all(sourceId)) {
+      if (!resolved.has(row.target)) {
+        deleteLink.run(sourceId, row.target);
+        continue;
+      }
+      const nextId = resolved.get(row.target)!;
+      resolved.delete(row.target);
+      if (nextId !== row.target_id) updateLink.run(nextId, sourceId, row.target);
+    }
+    for (const [target, targetId] of resolved) st.insertLink.run(sourceId, target, targetId);
+  }
+
+  if (resolutionChanged) {
+    const storedLinks = run.db
+      .prepare<{ source_id: number; target: string; target_id: number | null }, []>(
+        "SELECT source_id, target, target_id FROM links",
+      )
+      .all();
+    for (const row of storedLinks) {
+      if (written.has(row.source_id)) continue;
+      const nextId = resolveTargetId(row.target, pathById.get(row.source_id));
+      if (nextId !== row.target_id) updateLink.run(nextId, row.source_id, row.target);
+    }
+  }
+
+  const updateSupersedes = run.db.prepare(
+    "UPDATE supersedes SET target_id = ? WHERE source_id = ? AND target = ?",
+  );
+  if (resolutionChanged) {
+    const rows = run.db
+      .prepare(
+        "SELECT s.source_id, s.target, s.target_id, d.path FROM supersedes s JOIN documents d ON d.id = s.source_id",
+      )
+      .all() as { source_id: number; target: string; target_id: number | null; path: string }[];
+    for (const row of rows) {
+      const targetId = resolveTargetId(row.target, row.path);
+      const next = targetId === row.source_id ? null : targetId;
+      if (next !== row.target_id) updateSupersedes.run(next, row.source_id, row.target);
+    }
+  } else if (written.size > 0) {
+    const supersedesForSource = run.db.prepare<
+      { target: string; target_id: number | null },
+      [number]
+    >("SELECT target, target_id FROM supersedes WHERE source_id = ?");
+    for (const [sourceId, doc] of written) {
+      for (const row of supersedesForSource.all(sourceId)) {
+        const targetId = resolveTargetId(row.target, doc.path);
+        const next = targetId === sourceId ? null : targetId;
+        if (next !== row.target_id) updateSupersedes.run(next, sourceId, row.target);
+      }
+    }
+  }
+}
+
 /** Does the index hold exactly the rows a run planned from? */
 function sameRows(planned: Map<string, ExistingDoc>, current: Map<string, ExistingDoc>): boolean {
   if (planned.size !== current.size) return false;
@@ -445,15 +551,28 @@ export function persistMarkdown(
     applyFtsTokenizer(run);
     if (run.force) wipeMarkdownState(run.db);
 
+    const written = new Map<number, { path: string; content: string }>();
+    let aliasesChanged = false;
     for (const file of parsed.files) {
-      const docId = writeDocument(run, st, file, existingDocs.get(file.path));
-      if (docId === null) continue;
+      const res = writeDocument(run, st, file, existingDocs.get(file.path));
+      if (res === null) continue;
+      written.set(res.docId, { path: file.path, content: file.content });
+      if (res.aliasesChanged) aliasesChanged = true;
       if (file.isNew) run.stats.added++;
       else run.stats.updated++;
     }
 
     sweepDeletions(run, st, existingDocs, markdownOnDisk, assetsOnDisk, sweepOnly);
-    rebuildLinks(run, st, parsed);
+    if (sweepOnly && !run.force) {
+      const resolutionChanged =
+        run.stats.added > 0 ||
+        run.stats.deleted > 0 ||
+        aliasesChanged ||
+        Boolean(parsed.corpusAliasesFromDisk);
+      rebuildLinksTargeted(run, st, parsed, written, resolutionChanged);
+    } else {
+      rebuildLinks(run, st, parsed);
+    }
     return true;
   });
   return write.immediate();

@@ -395,6 +395,38 @@ describe("precompute", () => {
     }
   });
 
+  test("runGraphPrecomputeIfChanged hashes inputs once when provenance is behind (#6200)", async () => {
+    const root = makeCorpus(CORPUS);
+    const db = openDatabase(join(root, ".brain-index", "brain.db"));
+    const options = { root, taxonomy, quiet: true };
+    const prepare = db.prepare;
+    try {
+      await indexAll(db, options);
+      // Body-only edit makes provenanceBehind(db) true while graph inputs stay identical.
+      writeFileSync(
+        join(root, "notes/beta.md"),
+        md("Beta", "Links to [[gamma]].\n\nExtra body paragraph."),
+      );
+      await indexAll(db, { ...options, paths: ["notes/beta.md"], graph: false });
+
+      let hashScans = 0;
+      db.prepare = ((...args: Parameters<typeof prepare>) => {
+        if (args[0] === "SELECT source_id, target, target_id FROM links ORDER BY source_id, target") {
+          hashScans++;
+        }
+        return prepare.apply(db, args);
+      }) as typeof prepare;
+
+      expect(runGraphPrecomputeIfChanged(db, { root, taxonomy })).toBeNull();
+      expect(hashScans).toBe(1);
+      const meta = readGraphMeta({ brainPath: root });
+      expect(meta.ok && meta.value.stale).toBe(false);
+    } finally {
+      db.prepare = prepare;
+      db.close();
+    }
+  });
+
   test("indexAll rebuilds the graph tables", async () => {
     const { db } = await indexCorpus();
 
