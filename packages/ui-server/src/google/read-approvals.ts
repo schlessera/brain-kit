@@ -15,6 +15,7 @@ import {
   type GoogleReadApproval,
   type GoogleReadAnswered,
 } from "@schlessera/brain-ui-sdk/tool-contracts";
+import { bindCalendarCard } from "./calendar-card.js";
 import { waitForAuthority } from "../brain/authority-hold.js";
 import type { GoogleAvailabilityStatus, GoogleCredential } from "./credential.js";
 import type { GoogleToolsTurn } from "./host.js";
@@ -1140,11 +1141,22 @@ export function createGoogleReadApprovals(options: {
         : belongsTo === "gmail.search"
           ? "brain_google_gmail_search"
           : "brain_google_gmail_read";
-      const item =
-        request.operation === "calendar.events.get"
-          ? (calendarRead?.item?.() ?? { known: false as const, reason: "unavailable" as const })
-          : itemFor(request, turn);
-      if (item) approval.item = item;
+      const refresh = () => {
+        if (request.operation === "calendar.events.get")
+          approval.item = calendarRead?.item?.() ?? { known: false, reason: "unavailable" };
+      };
+      if (calendarRead?.sessionId) {
+        bindCalendarCard(approval, {
+          sessionId: calendarRead.sessionId,
+          current: () => calendarRead.current() && connectionGeneration(before) === generation,
+          refresh,
+        });
+      }
+      if (request.operation === "calendar.events.get") refresh();
+      else {
+        const item = itemFor(request, turn);
+        if (item) approval.item = item;
+      }
       const toolUseId = `google-read-${randomUUID()}`;
       const decision = await turn.requestPermission({
         kind: "google",

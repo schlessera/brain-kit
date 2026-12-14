@@ -1,3 +1,4 @@
+import { approvalSession, calendarCardCurrent } from "../google/calendar-card.js";
 import {
   googleWithheldCardMarks,
   type GoogleWithheldCardMarks,
@@ -134,8 +135,9 @@ export function resendPendingApprovals(
 ): void {
   const mine = audienceOf(host, principalId);
   for (const p of host.coordinator.pendingApprovals.values()) {
-    if (sessionId !== undefined && p.turn.sessionId !== sessionId) continue;
+    if (sessionId !== undefined && approvalSession(p.request, p.turn) !== sessionId) continue;
     if (!mine(p.turn.principalId)) continue;
+    if (!calendarCardCurrent(p.request, p.turn.sessionId, true)) continue;
     host.sendMessage(
       ws,
       withTurnScope(

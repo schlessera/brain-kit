@@ -31,6 +31,15 @@ import {
   openInbox,
 } from "../src/ws/bridge-capabilities/activity.js";
 import { ProviderRecordsRefusedError } from "../src/brain/provider-mask-refusal.js";
+import { resolveGooglePolicy } from "@schlessera/brain-common/internal/google-operations";
+import {
+  createGoogleReadApprovals,
+  googleConnectionIdentity,
+} from "../src/google/read-approvals.js";
+import type { GoogleAvailabilityStatus } from "../src/google/credential.js";
+import { resendPendingApprovals } from "../src/ws/resend.js";
+import { handleApprovalResend } from "../src/ws/handlers/tool-permission.js";
+import { testPrincipal } from "./helpers/principal.js";
 import { createPermissions } from "../src/ws/bridge-capabilities/permissions.js";
 import { createAsks } from "../src/ws/bridge-capabilities/asks.js";
 import {
@@ -227,6 +236,134 @@ test("permissions: an approval card parks, a duplicate id is denied, a policy ch
     f.cleanup();
   }
 });
+
+for (const stage of ["binding", "refresh", "reconnect", "resend", "offline"] as const)
+  test(`Calendar approval delivery stays in the original chat: ${stage}`, async () => {
+    const f = fixture({ clients: stage !== "offline" });
+    try {
+      const sessionId = "ithaca";
+      f.turn.sessionId = sessionId;
+      const wait = Promise.withResolvers<void>();
+      f.ctx.sessionBinding.pending = wait.promise;
+      const started = Promise.withResolvers<void>();
+      const bridge = createPermissions(f.ctx, () => ({}) as BackendBridge);
+      const account = "odysseus@example.com";
+      const status: GoogleAvailabilityStatus = {
+        state: "available",
+        reason: null,
+        detail: null,
+        home: { path: f.root, check: "ok" },
+        token: { present: true, opens: true },
+        account: { email: account, subject: "voyage" },
+        scopes: ["https://www.googleapis.com/auth/calendar.events.readonly"],
+        writeScope: false,
+        connectedAt: "2026-07-12T08:00:00Z",
+        revoked: false,
+      };
+      const approvals = createGoogleReadApprovals({
+        credential: { status: async () => status },
+        principal: () => "owner",
+        now: Date.now,
+      });
+      const policy = resolveGooglePolicy({ enabled: true, account, services: ["calendar"] });
+      let subject = "Ithaca assembly";
+      const answer = approvals.approve(
+        {
+          operation: "calendar.events.get",
+          tool: "get_event",
+          arguments: { eventId: "assembly" },
+          choices: ["ALLOW_ONCE", "DENY_ONCE"],
+        },
+        {
+          turnId: f.turn.turnId,
+          principalId: f.turn.principalId,
+          posture: "interactive",
+          sessionId: () => f.turn.sessionId,
+          isCurrent: () => true,
+          policy: () => policy,
+          requestPermission: (req) => {
+            started.resolve();
+            return bridge.requestPermission(req);
+          },
+        },
+        [],
+        f.ctx.signal,
+        undefined,
+        undefined,
+        undefined,
+        {
+          sessionId,
+          current: () => f.turn.sessionId === sessionId,
+          connection: { identity: googleConnectionIdentity(status), generation: "legacy" },
+          item: () => ({
+            known: true,
+            subject,
+            sender: null,
+            date: null,
+            allDayStart: "2026-07-12",
+          }),
+        },
+      );
+      await Promise.race([
+        started.promise,
+        answer.then(() => {
+          throw new Error("No card requested");
+        }),
+      ]);
+      expect(f.frames).toHaveLength(0);
+      if (stage === "binding") f.turn.sessionId = "aeaea";
+      if (stage === "refresh") subject = "Council at Ithaca";
+      delete f.ctx.sessionBinding.pending;
+      wait.resolve();
+      const state = await settled(answer);
+      const cards = () => f.frames.filter((frame) => frame.type === "tool_approval_request");
+      if (stage === "binding") {
+        expect(cards(), "CALENDAR_BRIDGE_REFUSES_REBIND").toHaveLength(0);
+        expect(state).toBe("resolved");
+        expect(await answer).toBeNull();
+        return;
+      }
+      expect(state).toBe("pending");
+      const ws = { send: (text: string) => f.frames.push(JSON.parse(text)) };
+      const resend = () =>
+        resendPendingApprovals(f.host, ws, f.turn.principalId, f.turn.sessionId!);
+      if (stage === "offline") {
+        expect(cards()).toHaveLength(0);
+        subject = "Council at Ithaca";
+        resend();
+      }
+      expect(cards()[0], "CALENDAR_BRIDGE_FIRST_DISPLAY").toMatchObject({
+        sessionId,
+        input: { item: { subject } },
+      });
+      const id = cards()[0]!.toolUseId;
+      const original = cards()[0];
+      subject = "Another council";
+      resend();
+      expect(cards()[1], "the same pending question replays intact").toEqual(original);
+      f.turn.sessionId = "aeaea";
+      if (stage === "resend") {
+        await handleApprovalResend(
+          {
+            host: f.host,
+            ws,
+            connection: {
+              principal: testPrincipal(f.turn.principalId),
+              authorization: f.turn.authorization,
+            },
+            requireEcho: true,
+          },
+          { type: "approval_resend", sessionId: "aeaea", toolUseId: id },
+        );
+      } else resend();
+      expect(cards(), "CALENDAR_BRIDGE_NO_REPLAY_AFTER_REBIND").toHaveLength(2);
+      f.host.coordinator.expireApproval(id, "Ended", "turn_ended");
+      expect(await answer).toBeNull();
+      expect(f.host.coordinator.resolvedApprovals.get(id)?.sessionId).toBe(sessionId);
+    } finally {
+      f.cleanup();
+    }
+  });
 
 test("asks: one id space across all four kinds; a collision rejects and sends nothing", async () => {
   const f = fixture();

@@ -248,6 +248,7 @@ import {
 } from "@schlessera/brain-ui-sdk/tool-contracts";
 import type { RecipientRoutingRefusal } from "../web-tools/routing.js";
 import type { GovernanceWriterGeneration } from "../governance/writer-fence.js";
+import { bindCalendarCard } from "./calendar-card.js";
 import type { GoogleCredential } from "./credential.js";
 import {
   googleFailureClass,
@@ -1201,11 +1202,17 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
     let signal: AbortSignal | undefined;
     const wrap =
       (ask: NonNullable<GoogleToolsTurn["requestPermission"]>) => (request: PermissionRequest) => {
-        if (!live(flight) || approvalScope.getStore()?.calendar?.current() === false)
+        const calendar = approvalScope.getStore()?.calendar;
+        if (!live(flight) || (calendar && !calendar.current()))
           return Promise.resolve({
             behavior: "deny",
             message: CARD_WITHDRAWN,
           } as PermissionDecision);
+        if (calendar?.sessionId && request.input.request === "training")
+          bindCalendarCard(request.input, {
+            sessionId: calendar.sessionId,
+            current: calendar.current,
+          });
         // The card waits for the owner or for the fence, whichever comes first; the fence withdraws it.
         return new Promise<PermissionDecision>((resolve, reject) => {
           let settled = false,

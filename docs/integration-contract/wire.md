@@ -4923,8 +4923,11 @@ keeps `operation: "calendar.events.list"` for Google's choices and carries
 `grantOperation: "calendar.freebusy"` for the session grant. That grant
 cannot approve an event content read.
 An event card reads its `item` from the requesting chat's handle record
-when the card is raised. The Calendar read stays bound to its original
-chat through approval, grant use, dispatch and final release after audit.
+when the bridge first sends the card, after any wait for chat binding
+or safety recording. If no client is present, the first delivery on
+reconnect reads the saved details. Subsequent replays show the same question.
+The Calendar read stays bound to its original chat through card delivery
+and replay, approval, grant use, dispatch and final release after audit.
 The card and grant must match the connection that started the read.
 A change of chat withholds the result.
 `subject` holds the title, `sender` is null, and `date` holds the start instant

@@ -1,3 +1,4 @@
+import { approvalSession, calendarCardCurrent } from "../../google/calendar-card.js";
 import {
   GOOGLE_MAIL_APPROVAL_SCHEMA,
   GOOGLE_NOTE_BODY_ANSWER_SCHEMA,
@@ -80,6 +81,7 @@ function redeliverCard(
     turnId: string;
   },
 ): void {
+  if (!calendarCardCurrent(pending.request, pending.turn.sessionId, true)) return;
   ctx.host.sendMessage(
     ctx.ws,
     withTurnScope(
@@ -402,7 +404,7 @@ export const handleApprovalResend: ClientMessageHandler<"approval_resend"> = (ct
   const pending = ctx.host.coordinator.pendingApprovals.get(msg.toolUseId);
   if (
     !pending ||
-    pending.turn.sessionId !== msg.sessionId ||
+    approvalSession(pending.request, pending.turn) !== msg.sessionId ||
     !inTurnAudience(ctx, pending.turn.principalId)
   )
     return;
