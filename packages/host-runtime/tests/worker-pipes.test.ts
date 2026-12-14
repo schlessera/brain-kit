@@ -12,6 +12,7 @@ import {
   closeSync,
   constants,
   existsSync,
+  fstatSync,
   mkdirSync,
   mkdtempSync,
   openSync,
@@ -30,7 +31,7 @@ import { runWorkerStepsAsync } from "../src/server/worker-steps";
 import { launchAgentWorkerAsync } from "../src/server/worker-launcher";
 import { runMaintenanceWorker } from "../src/server/maintenance-worker";
 import { createFixtureWorkerStartupView } from "./helpers/worker-startup-view-fixture.js";
-import { mkfifoShim } from "./helpers/mkfifo-shim.js";
+import { mkfifoShim, mkfifoSpawns } from "./helpers/mkfifo-shim.js";
 import { holdWorkPool } from "../../ui-sdk/tests/helpers/work-pool.js";
 
 const cleanups: (() => void)[] = [];
@@ -321,5 +322,27 @@ test("an abort that lands while a finished maintenance command's pipes close sti
     tmp.restore();
     startupView.cleanup();
     f.cleanup();
+  }
+});
+
+test("Linux FIFO creation uses native mkfifo(2) with exact 0600 mode and zero subprocess spawns", async () => {
+  const tmp = ownedTmp();
+  const spawns = mkfifoSpawns();
+  const pipes = await runWorkerStepsAsync(createWorkerPipesSteps());
+  const status = await runWorkerStepsAsync(createWorkerStatusPipeSteps());
+  try {
+    expect(spawns.counts(), "NATIVE_MKFIFO_ZERO_SUBPROCESSES").toEqual({ sync: 0, async: 0 });
+    for (const fd of [...pipes.child, ...pipes.parent]) {
+      const stat = fstatSync(fd);
+      expect(stat.isFIFO(), "NATIVE_FIFO_IS_FIFO").toBe(true);
+      expect(stat.mode & 0o777, "NATIVE_FIFO_MODE_0600").toBe(0o600);
+    }
+  } finally {
+    pipes.closeChild();
+    pipes.cleanup();
+    await status.close();
+    spawns.restore();
+    expect(tmp.remains(), "NATIVE_FIFO_NO_LEAKS").toEqual({ directories: [], descriptors: [] });
+    tmp.restore();
   }
 });

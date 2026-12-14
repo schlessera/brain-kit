@@ -12,6 +12,7 @@ import {
   untilAbort,
   isTargetIndependentFailure,
   type McpConnection,
+  type McpFailureFacts,
 } from "./request.js";
 import {
   catalogMissing,
@@ -76,7 +77,20 @@ export type McpResult<T> =
       /** Owner-only search diagnostics, bounded by the page size; never part of a model-facing value. */
       omitted?: McpOmission[];
     }
-  | { ok: false; error: GoogleError };
+  | {
+      ok: false;
+      error: GoogleError;
+      /**
+       * What the HTTP answer that decided a read's refusal showed (`execute`, #6059): Google's status, or an
+       * oversized answer's bytes. For the host's log line only; never part of a model-facing value.
+       */
+      facts?: McpFailureFacts;
+    };
+/** A thrown failure's facts, when it carries any (#6059). */
+const factsOf = (error: unknown): { facts?: McpFailureFacts } =>
+  error instanceof Failure && Object.keys(error.facts).length > 0
+    ? { facts: { ...error.facts } }
+    : {};
 /**
  * Google's confirmation of one write (#4211 scope 6): the tool, the
  * arguments of the request Google asks about as this client sent them (#4217:
@@ -215,7 +229,8 @@ const listPage = z.object({
   nextCursor: z.string().min(1).optional(),
 });
 
-async function result<T>(work: () => Promise<T>): Promise<McpResult<T>> {
+/** `work`'s answer; with `facts`, a failure carries what its HTTP answer showed, for a host read's log line (#6059). */
+async function result<T>(work: () => Promise<T>, facts = false): Promise<McpResult<T>> {
   try {
     return { ok: true, value: await work() };
   } catch (error) {
@@ -226,6 +241,7 @@ async function result<T>(work: () => Promise<T>): Promise<McpResult<T>> {
         ? error
         : incompatible("unexpected_shape")
       ).detail,
+      ...(facts ? factsOf(error) : {}),
     };
   }
 }
@@ -622,25 +638,27 @@ export function createGoogleMcpClient(options: GoogleMcpOptions): GoogleMcpClien
       owner?: McpReadOperation,
     ) {
       const omitted: McpOmission[] = [];
-      const outcome = await result(() =>
-        accountCall(options.account, "read", signal, async () => {
-          if (
-            options.server !== "gmail" ||
-            typeof operation !== "string" ||
-            !Object.hasOwn(operations, operation) ||
-            (owner !== undefined &&
-              (typeof owner !== "string" || !Object.hasOwn(operations, owner)))
-          )
-            throw new Failure("invalid_input", "unlisted_operation");
-          const tool = operations[operation];
-          const args = inputFor(tool).safeParse(input);
-          if (!args.success) throw new Failure("invalid_input", "arguments");
-          const value =
-            tool === "search_threads"
-              ? await search(args.data, signal, hiddenLabels, omitted, hooks)
-              : await call(operation, tool, args.data, signal, hooks, owner);
-          return value as McpValue<O>;
-        }),
+      const outcome = await result(
+        () =>
+          accountCall(options.account, "read", signal, async () => {
+            if (
+              options.server !== "gmail" ||
+              typeof operation !== "string" ||
+              !Object.hasOwn(operations, operation) ||
+              (owner !== undefined &&
+                (typeof owner !== "string" || !Object.hasOwn(operations, owner)))
+            )
+              throw new Failure("invalid_input", "unlisted_operation");
+            const tool = operations[operation];
+            const args = inputFor(tool).safeParse(input);
+            if (!args.success) throw new Failure("invalid_input", "arguments");
+            const value =
+              tool === "search_threads"
+                ? await search(args.data, signal, hiddenLabels, omitted, hooks)
+                : await call(operation, tool, args.data, signal, hooks, owner);
+            return value as McpValue<O>;
+          }),
+        true,
       );
       return outcome.ok && omitted.length > 0 ? { ...outcome, omitted } : outcome;
     },

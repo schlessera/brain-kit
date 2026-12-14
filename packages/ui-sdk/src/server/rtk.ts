@@ -56,6 +56,7 @@ export function rewriteInstalledRtk(command: string, binary: string): Promise<st
     { PATH: "/usr/bin:/bin", HOME: "/nonexistent", ...RTK_WORKER_ENV },
     binary,
     "/",
+    false,
   );
 }
 
@@ -66,15 +67,16 @@ export function rewriteInstalledRtk(command: string, binary: string): Promise<st
  * @experimental Backend toolkit (#1399); may change before 1.0.
  */
 export async function rtkRewriteCommand(command: string, env: NodeJS.ProcessEnv): Promise<string> {
-  return rewrite(command, env, "rtk");
+  return rewrite(command, env, "rtk", undefined, true);
 }
 async function rewrite(
   command: string,
   env: NodeJS.ProcessEnv,
   binary: string,
   cwd?: string,
+  checkVersion = true,
 ): Promise<string> {
-  if (!(await available(binary, env, cwd))) return command;
+  if (checkVersion && !(await available(binary, env, cwd))) return command;
   const payload = JSON.stringify({
     hook_event_name: "PreToolUse",
     tool_name: "Bash",

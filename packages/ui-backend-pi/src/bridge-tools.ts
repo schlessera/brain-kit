@@ -80,14 +80,20 @@ function textResult(text: string, details: unknown = null) {
   return { content: [{ type: "text" as const, text }], details };
 }
 
+const piParametersCache = new WeakMap<object, ToolDefinition["parameters"]>();
+
 /**
  * pi's parameter shape from a contract's input schema. The conversion itself
  * lives in the SDK (`toolInputJsonSchema`) so both backends advertise the same
- * JSON Schema for the same tool; this wrapper only narrows the return type to
- * pi's.
+ * JSON Schema for the same tool; static schemas are memoized per process so
+ * `z.toJSONSchema()` runs once per schema object (#6081).
  */
 export function toPiParameters(schema: z.ZodObject | ToolContract): ToolDefinition["parameters"] {
-  return toolInputJsonSchema(schema) as ToolDefinition["parameters"];
+  const cached = piParametersCache.get(schema);
+  if (cached) return cached;
+  const parameters = toolInputJsonSchema(schema) as ToolDefinition["parameters"];
+  piParametersCache.set(schema, parameters);
+  return parameters;
 }
 
 export function resolveLocationReverseGeocodeConfig(): ReverseGeocodeConfig {
@@ -129,6 +135,74 @@ export interface PiBridgeToolOptions {
   };
   reverseGeocodeConfig?: ReverseGeocodeConfig;
   reverseGeocode?: LocationHandlerOptions["reverseGeocode"];
+}
+
+/** Tool names registered by `createPiBridgeTools` for the given capabilities, without building tools or schemas. */
+export function piBridgeToolNames(capabilities?: PiBridgeToolOptions["capabilities"]): Set<string> {
+  const names = new Set<string>([
+    ASK_USER_TOOL_NAME,
+    ASK_USER_LIST_TOOL_NAME,
+    ASK_USER_RANK_TOOL_NAME,
+    ASK_USER_FORM_TOOL_NAME,
+    SHOW_BLOCK_TOOL_NAME,
+  ]);
+  if (capabilities?.policyChange) names.add(PROPOSE_POLICY_CHANGE_CONTRACT.name);
+  if (capabilities?.turnTemp) names.add(TURN_TEMP_TOOL_NAME);
+  if (capabilities?.location) names.add(GET_CURRENT_LOCATION_TOOL_NAME);
+  if (capabilities?.activity) names.add(QUERY_ACTIVITY_TOOL_NAME);
+  if (capabilities?.mask) names.add(REQUEST_IMAGE_MASK_TOOL_NAME);
+  if (capabilities?.markup) names.add(REQUEST_IMAGE_MARKUP_TOOL_NAME);
+  if (capabilities?.inbox) for (const contract of INBOX_TOOL_CONTRACTS) names.add(contract.name);
+  if (capabilities?.reference)
+    for (const contract of REFERENCE_TOOL_CONTRACTS) names.add(contract.name);
+  if (capabilities?.compute)
+    for (const contract of COMPUTE_TOOL_CONTRACTS) names.add(contract.name);
+  if (capabilities?.apify) for (const contract of APIFY_TOOL_CONTRACTS) names.add(contract.name);
+  if (capabilities?.attachments) names.add(READ_ATTACHMENT_CONTRACT.name);
+  if (capabilities?.web) for (const contract of WEB_TOOL_CONTRACTS) names.add(contract.name);
+  if (capabilities?.github) for (const contract of GITHUB_TOOL_CONTRACTS) names.add(contract.name);
+  if (capabilities?.google) for (const contract of GOOGLE_TOOL_CONTRACTS) names.add(contract.name);
+  return names;
+}
+
+/** Single `request_image_mask` tool bound to a turn context (also used by host RPC without rebuilding the full roster). */
+export function createRequestImageMaskTool(
+  options: Pick<PiBridgeToolOptions, "brainPath" | "turn">,
+): ToolDefinition {
+  const { brainPath, turn } = options;
+  return {
+    name: REQUEST_IMAGE_MASK_TOOL_NAME,
+    label: "Request image mask",
+    description: REQUEST_IMAGE_MASK_DESCRIPTION,
+    parameters: toPiParameters(REQUEST_IMAGE_MASK_INPUT_SCHEMA),
+    async execute(_id: string, input: unknown) {
+      if (!turn.bridge?.requestMask) {
+        throw new Error("The host does not support request_image_mask in this session.");
+      }
+      // The editor needs eyes, and this turn declared it has none: opening it
+      // would block on a region nobody will paint until the turn budget
+      // expires. Checked at execute time because the tool set is built once
+      // per session while the posture belongs to the turn.
+      if (turn.noGrantSurface) {
+        throw new Error(
+          "This turn has no way to show anyone an image, so request_image_mask cannot be used in it.",
+        );
+      }
+      const parsed = REQUEST_IMAGE_MASK_INPUT_SCHEMA.parse(input);
+      const payload = await handleRequestImageMask(parsed, turn.bridge, {
+        brainPath,
+        maskFilename: piMaskFilename,
+        reportMaskPath: piReportedMaskPath,
+      });
+      // JSON in `output`, the same convention ask_user and
+      // get_current_location follow, so one renderer can parse any payload
+      // tool's result. `details` keeps the pre-contract shape for hosts that
+      // read it; the pi adapter drops details on the wire either way.
+      return textResult(JSON.stringify(payload), {
+        maskPath: payload.maskPath,
+      });
+    },
+  } satisfies ToolDefinition;
 }
 
 export function createPiBridgeTools(options: PiBridgeToolOptions): ToolDefinition[] {
@@ -255,39 +329,9 @@ export function createPiBridgeTools(options: PiBridgeToolOptions): ToolDefinitio
     },
   } satisfies ToolDefinition;
 
-  const requestImageMask = {
-    name: REQUEST_IMAGE_MASK_TOOL_NAME,
-    label: "Request image mask",
-    description: REQUEST_IMAGE_MASK_DESCRIPTION,
-    parameters: toPiParameters(REQUEST_IMAGE_MASK_INPUT_SCHEMA),
-    async execute(_id: string, input: unknown) {
-      if (!turn.bridge?.requestMask) {
-        throw new Error("The host does not support request_image_mask in this session.");
-      }
-      // The editor needs eyes, and this turn declared it has none: opening it
-      // would block on a region nobody will paint until the turn budget
-      // expires. Checked at execute time because the tool set is built once
-      // per session while the posture belongs to the turn.
-      if (turn.noGrantSurface) {
-        throw new Error(
-          "This turn has no way to show anyone an image, so request_image_mask cannot be used in it.",
-        );
-      }
-      const parsed = REQUEST_IMAGE_MASK_INPUT_SCHEMA.parse(input);
-      const payload = await handleRequestImageMask(parsed, turn.bridge, {
-        brainPath,
-        maskFilename: piMaskFilename,
-        reportMaskPath: piReportedMaskPath,
-      });
-      // JSON in `output`, the same convention ask_user and
-      // get_current_location follow, so one renderer can parse any payload
-      // tool's result. `details` keeps the pre-contract shape for hosts that
-      // read it; the pi adapter drops details on the wire either way.
-      return textResult(JSON.stringify(payload), {
-        maskPath: payload.maskPath,
-      });
-    },
-  } satisfies ToolDefinition;
+  const requestImageMask = capabilities?.mask
+    ? createRequestImageMaskTool({ brainPath, turn })
+    : undefined;
 
   const requestImageMarkup = {
     name: REQUEST_IMAGE_MARKUP_TOOL_NAME,
@@ -371,7 +415,7 @@ export function createPiBridgeTools(options: PiBridgeToolOptions): ToolDefinitio
   if (capabilities?.turnTemp) tools.push(turnTemp);
   if (capabilities?.location) tools.push(getCurrentLocation);
   if (capabilities?.activity) tools.push(queryActivity);
-  if (capabilities?.mask) tools.push(requestImageMask);
+  if (capabilities?.mask && requestImageMask) tools.push(requestImageMask);
   if (capabilities?.markup) tools.push(requestImageMarkup);
   if (capabilities?.inbox)
     for (const contract of INBOX_TOOL_CONTRACTS)

@@ -52,12 +52,23 @@ const messages = {
   upstream_error: "Google did not complete the request.",
 } satisfies Partial<Record<GoogleErrorCode, string>>;
 
+/**
+ * What a refused or oversized HTTP answer showed (#6059): Google's numeric status, and the bytes of an answer over
+ * the response cap, read when the cap stopped the stream or as its `content-length` declared. For the host's log line
+ * only (`logGoogleCall`): never part of a `GoogleError`, so never in a result a model or the owner reads.
+ */
+export interface McpFailureFacts {
+  httpStatus?: number;
+  bytes?: number;
+}
+
 export class Failure extends Error {
   readonly detail: GoogleError;
   constructor(
     code: keyof typeof messages,
     reason: string,
     readonly transient = false,
+    readonly facts: McpFailureFacts = {},
   ) {
     super(messages[code]);
     this.detail = { code, reason, message: this.message };
@@ -70,12 +81,15 @@ export class AdmissionRefusal extends Error {
   }
 }
 export const cancelled = () => new Failure("upstream_error", "cancelled");
-export const incompatible = (reason: string) => new Failure("transport_incompatible", reason);
+export const incompatible = (reason: string, facts?: McpFailureFacts) =>
+  new Failure("transport_incompatible", reason, false, facts);
 /**
  * An answer over the response cap (#6012): a size limit, never a malformed answer. A read
  * names the call that can still help in its own refusal (`createGmailReads`, `./reads.ts`).
+ * `bytes` is what was read when the cap stopped it, or the length it declared (#6059).
  */
-const tooLarge = () => new Failure("too_large", "output_too_large");
+const tooLarge = (bytes: number) =>
+  new Failure("too_large", "output_too_large", false, Number.isSafeInteger(bytes) ? { bytes } : {});
 export const denied = () => new Failure("approval_denied", "approval");
 
 /** Failures of the credential, endpoint or local call, never of an individual target. */
@@ -127,7 +141,8 @@ function invalidToken(challenge: string | null): boolean {
 }
 
 async function bodyJson(response: Response, cap: number) {
-  if (Number(response.headers.get("content-length")) > cap) throw tooLarge();
+  const declared = Number(response.headers.get("content-length"));
+  if (declared > cap) throw tooLarge(declared);
   const reader = response.body?.getReader();
   if (!reader) throw incompatible("empty_body");
   const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -138,7 +153,7 @@ async function bodyJson(response: Response, cap: number) {
       const { done, value } = await reader.read();
       if (done) break;
       size += value.byteLength;
-      if (size > cap) throw tooLarge();
+      if (size > cap) throw tooLarge(size);
       try {
         parts.push(decoder.decode(value, { stream: true }));
       } catch {
@@ -258,6 +273,8 @@ export function createRequester(connection: McpConnection) {
         }),
       });
       const { status } = response;
+      // Google's status travels beside each refusal it decides, for the host's log line only (#6059).
+      const answered: McpFailureFacts = { httpStatus: status };
       if (status === 401 && invalidToken(response.headers.get("www-authenticate"))) {
         let revoked: boolean | undefined;
         try {
@@ -268,27 +285,28 @@ export function createRequester(connection: McpConnection) {
         } catch (error) {
           // The credential's own refusal settles the call with its reason, like the verdict below.
           if (error instanceof GoogleTokenError)
-            throw (verdict = new Failure("unavailable", error.reason));
+            throw (verdict = new Failure("unavailable", error.reason, false, answered));
           // Without the credential's answer this call fails, and nothing is retried.
         }
         verdict =
           revoked === true
-            ? new Failure("unavailable", "revoked")
-            : new Failure("unavailable", "token_rejected", revoked === false);
+            ? new Failure("unavailable", "revoked", false, answered)
+            : new Failure("unavailable", "token_rejected", revoked === false, answered);
         throw verdict;
       }
-      if (status === 401) throw new Failure("unavailable", "unauthenticated");
-      if (status === 403) throw new Failure("forbidden", "http_403");
+      if (status === 401) throw new Failure("unavailable", "unauthenticated", false, answered);
+      if (status === 403) throw new Failure("forbidden", "http_403", false, answered);
       // A stateless endpoint has no session to expire: a 404 means the endpoint itself is gone.
-      if (status === 404) throw incompatible("http_404");
-      if (status === 429) throw new Failure("rate_limited", "http_429");
+      if (status === 404) throw incompatible("http_404", answered);
+      if (status === 429) throw new Failure("rate_limited", "http_429", false, answered);
       if (status === 408 || status >= 500)
         throw new Failure(
           effect === "write" ? "outcome_unknown" : "upstream_error",
           "transient_http",
           true,
+          answered,
         );
-      if (!response.ok) throw incompatible("http_status");
+      if (!response.ok) throw incompatible("http_status", answered);
       const envelope = await bodyJson(response, cap);
       if (
         !object(envelope) ||
@@ -316,7 +334,7 @@ export function createRequester(connection: McpConnection) {
           response?.ok &&
           (error.detail.code === "transport_incompatible" || error.detail.code === "too_large")
         )
-          throw new Failure("outcome_unknown", error.detail.reason!);
+          throw new Failure("outcome_unknown", error.detail.reason!, false, error.facts);
         throw error;
       }
       if (error instanceof GoogleTokenError) throw new Failure("unavailable", error.reason);

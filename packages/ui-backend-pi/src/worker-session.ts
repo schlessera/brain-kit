@@ -20,10 +20,10 @@ import { piRelayOrigin } from "./host-inference.js";
 import type { CreatePiBackendOptions, PiSessionLike, SessionEnv } from "./backend-options.js";
 import { resolveModelSpec, toModel } from "./profiles.js";
 import { createTurnContext } from "./turn-context.js";
-import { createPiBridgeTools } from "./bridge-tools.js";
+import { createPiBridgeTools, piBridgeToolNames } from "./bridge-tools.js";
 import { DEFAULT_PI_ALLOWED_TOOLS } from "./tools.js";
 import { ambientExecConfig } from "./config/env.js";
-import { readPiSession, piSessionDirectory } from "./session-storage.js";
+import { readPiSession, readPiSessionWithBytes, piSessionDirectory } from "./session-storage.js";
 import { admitPiWorker, launchPiWorker, savedModel, superviseWorker } from "./worker-launch.js";
 import { readPiWorkerProtocol, type PiWorkerTurnState } from "./worker-reader.js";
 import { createPiWorkerReceipts } from "./worker-receipts.js";
@@ -108,6 +108,7 @@ export async function openPiWorkerSession(
   const exec = backend.exec ?? ambientExecConfig();
   const execHelpers = workerExecHelpers(exec);
   let entries: import("@earendil-works/pi-coding-agent").FileEntry[] | undefined;
+  let resumedBytes: number | undefined;
   if (resumeId) {
     // Current server-owned transcripts have fixed UUID names. Opening one must
     // not parse every unrelated conversation just to discover that known path.
@@ -115,7 +116,9 @@ export async function openPiWorkerSession(
       throw new BackendRequestError(`Cannot resume unknown session: ${resumeId}`);
     }
     try {
-      entries = readPiSession(join(sessionDir, `${resumeId}.jsonl`));
+      const loaded = readPiSessionWithBytes(join(sessionDir, `${resumeId}.jsonl`));
+      entries = loaded.entries;
+      resumedBytes = loaded.bytes;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       // Older SDK-managed filenames remain resumable; after the first turn the
@@ -156,11 +159,13 @@ export async function openPiWorkerSession(
     backend.confirmBashPatterns ?? DEFAULT_CONFIRM_BASH_PATTERNS,
     () => {},
   );
-  const bridgeTools = createPiBridgeTools({
-    brainPath: backend.brainPath,
-    turn: turnContext,
-    capabilities: env.caps,
-  });
+  let cachedBridgeTools: ReturnType<typeof createPiBridgeTools> | undefined;
+  const getBridgeTools = () =>
+    (cachedBridgeTools ??= createPiBridgeTools({
+      brainPath: backend.brainPath,
+      turn: turnContext,
+      capabilities: env.caps,
+    }));
   const grants = new Map<string, { name: string; input: string }>();
   const receipts = createPiWorkerReceipts({
     sessionDir,
@@ -168,6 +173,7 @@ export async function openPiWorkerSession(
     sessionId,
     autonomous: Boolean(env.autonomous),
     entries,
+    resumedBytes,
     resumedIds,
     turn: turnContext,
     backend,
@@ -227,6 +233,7 @@ export async function openPiWorkerSession(
     reportLimitHits,
     limitEnded,
     send,
+    sendLine,
     stdioReleased,
   } = superviseWorker({
     child,
@@ -288,7 +295,7 @@ export async function openPiWorkerSession(
       "write_file",
       "edit_file",
       "brain_read_base",
-      ...bridgeTools.map((tool) => tool.name),
+      ...piBridgeToolNames(env.caps),
     ]),
   );
   const dispatch = createPiWorkerRpcDispatcher({
@@ -311,7 +318,9 @@ export async function openPiWorkerSession(
     agentFiles,
     allowedTools,
     confirmPatterns,
-    bridgeTools,
+    get bridgeTools() {
+      return getBridgeTools();
+    },
     capabilities: env.caps,
     receipts,
   });
@@ -376,7 +385,10 @@ export async function openPiWorkerSession(
   workerSignal?.addEventListener("abort", abortInitialization, { once: true });
   try {
     workerSignal?.throwIfAborted();
-    send({ ...admission.init, sandboxNote });
+    sendLine(
+      `${admission.initJson.slice(0, -1)},"sandboxNote":${JSON.stringify(sandboxNote)}}\n`,
+      "init",
+    );
     const timeout = setTimeout(
       () => fail(new BackendRequestError("Pi worker initialization timed out")),
       30_000,

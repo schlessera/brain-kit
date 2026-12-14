@@ -78,7 +78,7 @@ import { configuredProfiles } from "./profiles.js";
 import type { TurnContext } from "./turn-context.js";
 import { subprocessEnv, operatorAdmittedEnvNames } from "./config/env.js";
 import { piSessionDirectory } from "./session-storage.js";
-import { checkSessionSize, PI_WORKER_STATE, sendPipe } from "./worker-protocol.js";
+import { checkSessionSize, PI_WORKER_STATE, sendPipe, sendPipeLine } from "./worker-protocol.js";
 
 /** The model a saved session last used: its latest model change, else its latest answer. */
 export function savedModel(entries: FileEntry[]): { provider: string; id: string } | undefined {
@@ -233,6 +233,8 @@ interface PiWorkerAdmission {
   cachedNpmModules: string | undefined;
   /** The worker's initialization message, without its sandbox note. */
   init: Record<string, unknown>;
+  /** Pre-serialized JSON of `init` from admission size checking, reused at launch (#6081). */
+  initJson: string;
   reservation: Reservation;
   admissionObservation: StateRoomObservation;
   identity: WorkerNoteFacts["identity"];
@@ -364,6 +366,7 @@ export async function admitPiWorker(request: PiWorkerAdmissionRequest): Promise<
   });
   let reservation: Reservation | undefined;
   let admissionObservation: StateRoomObservation;
+  let initJson: string;
   let identity: import("@schlessera/brain-host-runtime/internal").WorkerNoteFacts["identity"];
   try {
     if (egress && relayedModel) {
@@ -394,7 +397,9 @@ export async function admitPiWorker(request: PiWorkerAdmissionRequest): Promise<
         /* The host names no recipient. */
       }
     }
-    admissionObservation = checkSessionSize(init);
+    const serializedInit = checkSessionSize(init);
+    admissionObservation = serializedInit.observation;
+    initJson = serializedInit.json;
     const probed = startupTiming?.start("host_probe");
     const workerHost = await requireWorkerHostAsync(backend.brainPath, {
       restricted,
@@ -430,6 +435,7 @@ export async function admitPiWorker(request: PiWorkerAdmissionRequest): Promise<
     webModel,
     cachedNpmModules,
     init,
+    initJson,
     reservation,
     admissionObservation,
     identity,
@@ -823,6 +829,7 @@ interface PiWorkerSupervision {
   reportLimitHits(): void;
   limitEnded(): Promise<WorkerResourceLimitError | undefined>;
   send(value: unknown): void;
+  sendLine(line: string, type?: string): void;
   stdioReleased(): Promise<void>;
 }
 
@@ -988,6 +995,7 @@ export function superviseWorker(worker: {
       return new WorkerResourceLimitError(report.hits);
     })());
   const send = (value: unknown) => sendPipe(child.stdin, value);
+  const sendLine = (line: string, type?: string) => sendPipeLine(child.stdin, line, type);
   /**
    * Once the worker has exited, its stdio can still be open here (#2863): Bun
    * closes its own duplicates of the FIFO descriptors on its pool after their
@@ -1009,6 +1017,7 @@ export function superviseWorker(worker: {
     reportLimitHits,
     limitEnded,
     send,
+    sendLine,
     stdioReleased,
   };
 }
