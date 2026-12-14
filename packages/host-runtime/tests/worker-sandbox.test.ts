@@ -24,6 +24,7 @@ import { workerCommand } from "../src/server/worker-launcher";
 import {
   resolveScratchMount,
   resolveWorkspacesMount,
+  scanForOutsideLinks,
   WORKER_XDG_DIRS,
   workerSandboxNote,
   workerSandboxWarnings,
@@ -38,6 +39,32 @@ const prepareCodeChangesSandbox = (
 
 const GOLDEN = "Odysseus: only the server owns policy writes.\n";
 const ROOT = resolve(import.meta.dir, "../../..");
+
+test("the scratch walk takes one initial descriptor stamp and rechecks every directory by name", () => {
+  const f = fixture();
+  try {
+    const root = join(f.brain, ".brain/scratch");
+    const child = join(root, "raft");
+    mkdirSync(child, { recursive: true });
+    const raw = Buffer.from([0xff]);
+    linkSync(f.policy, Buffer.concat([Buffer.from(child + "/"), raw]));
+    const stat = spyOn(fs, "fstatSync");
+    const inspect = spyOn(fs, "lstatSync");
+    try {
+      const scan = scanForOutsideLinks(f.brain, root);
+      expect(scan.aliases.map((alias) => alias.segments)).toEqual([[Buffer.from("raft"), raw]]);
+      const rechecked = inspect.mock.calls.map(([path]) => String(path));
+      expect(rechecked).toContain(root);
+      expect(rechecked).toContain(child);
+      expect(stat.mock.calls.length, "ONE_STAMP_PER_DIRECTORY").toBe(2);
+    } finally {
+      inspect.mockRestore();
+      stat.mockRestore();
+    }
+  } finally {
+    f.cleanup();
+  }
+});
 
 function fixture({ workspaces = true }: { workspaces?: boolean } = {}) {
   mkdirSync(join(ROOT, "tmp"), { recursive: true });

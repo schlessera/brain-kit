@@ -6,12 +6,12 @@ const BTRFS_MAGIC = 0x9123683e;
 const REFUSAL = "BRAIN_BTRFS_FILTER_REFUSED: ";
 
 /** Fixed first-party bootstrap: no brain imports, inherited descriptor or user code. */
-export const WORKER_FILESYSTEM_FILTER_PROGRAM = String.raw`import os, platform, sys
+export const WORKER_FILESYSTEM_FILTER_PROGRAM = String.raw`import os, sys
 os.chdir("/")
 os.environ.clear()
 def main():
     import ctypes
-    if platform.machine() != "x86_64" or ctypes.sizeof(ctypes.c_void_p) != 8:
+    if os.uname().machine != "x86_64" or ctypes.sizeof(ctypes.c_void_p) != 8:
         raise RuntimeError("Btrfs worker filesystem filtering is qualified only on Linux x86_64 with 64-bit Python; qualify this architecture before enabling native managed storage")
     try:
         lib = ctypes.CDLL("libseccomp.so.2", use_errno=True)
