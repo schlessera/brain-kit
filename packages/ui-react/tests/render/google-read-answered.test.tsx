@@ -4963,9 +4963,12 @@ describe("the grant list's other answers from the host (#5384)", () => {
         );
         held.resolve({ grants: [] });
         await settle();
-        expect(grantsStore(root)?.grants, "THE_EARLIER_READ_CHANGES_NOTHING").toEqual([
-          "grant-threads",
-        ]);
+        expect(grantsStore(root), "THE_EARLIER_READ_CHANGES_NOTHING").toEqual({
+          verified: true,
+          grants: ["grant-threads"],
+          ending: [],
+          ended: [],
+        });
       } finally {
         held.resolve({ grants: [] });
         page.done();
