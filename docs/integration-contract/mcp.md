@@ -2911,11 +2911,13 @@ joins the words in result order. A quote can span a title and description.
 Structured Calendar results, handles, and details saved only to name a card
 contribute no fingerprints. The note record keeps no text.
 
-The chat is covered before it
-is first marked as holding Google data; a result's hashes are committed only
-once it is delivered, and a result the disconnect fence takes while they are
-kept takes back exactly the rows it alone added. The record survives a
-restart, is deleted with its chat, and disconnect purges it but a kept chat's.
+The host starts coverage before it marks a chat as holding Google data.
+It records the prints before the final audit and release checks. If several
+reads share a print, each withheld result releases its own share. The print
+stays if any read delivered it and disappears if all were withheld. A late
+rollback leaves inherited prints and replacements after a purge intact.
+The record survives a restart. Deleting the chat deletes its record, and
+disconnect purges the records of all chats except those the owner keeps.
 
 **A bounded record** (additive, #5612). A chat's record holds at most
 1,000 ids and 1,000 bodies across both services (`GOOGLE_NOTE_RECORD_LIMITS`), as many as

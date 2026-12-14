@@ -904,6 +904,7 @@ interface HostMode {
   untrusted?: "fail";
   release?: "refuse" | "after-noted" | "after-audit";
   fence?: boolean;
+  auditBarrier?: () => Promise<void>;
 }
 const RELEASE_REFUSED = {
   code: "unavailable" as const,
@@ -972,8 +973,9 @@ function host(
           stage === "release" && (mode.release === "refuse" || changed) ? RELEASE_REFUSED : null,
       }),
     },
-    audit: (_scope, event) => {
+    audit: async (_scope, event) => {
       audits.push(event.outcome);
+      if (event.outcome === "returned") await mode.auditBarrier?.();
       if (mode.release === "after-audit") changed = true;
     },
     untrusted: async () => {
@@ -1285,6 +1287,26 @@ for (const target of ["calendars", "events", "search", "event"] as const)
     expect(holding(h.db, QUOTED)).toEqual([]);
   });
 
+test("calendar overlapping reads withheld during audit leave no copied text in the chat", async () => {
+  const together = Promise.withResolvers<void>();
+  let waiting = 0;
+  const h = calendarNoteHost({
+    release: "after-audit",
+    auditBarrier: async () => {
+      if (++waiting === 2) together.resolve();
+      await together.promise;
+    },
+  });
+  const read = () => h.call("ogygia", calendarTool, { ...calendarRange, view: "content" });
+  const results = await Promise.all([read(), read()]);
+  for (const result of results)
+    expect(result).toMatchObject({ ok: false, error: { reason: "training_recipient_changed" } });
+  expect(waiting).toBe(2);
+  expect(h.rows("ogygia"), "CALENDAR_TWO_WITHHOLDS_DROP_ALL").toEqual([]);
+  expect(h.notes.state("ogygia").content).toBe(false);
+  expect(judgeNoteWrite([QUOTED], h.notes.load("ogygia"))).toEqual({ kind: "clean" });
+});
+
 for (const mode of [
   { noted: "fail" },
   { release: "after-noted" },
@@ -1541,9 +1563,9 @@ describe("only a delivered result keeps its record (review F5)", () => {
     const undoSecond = await store.record("ogygia", letter, RECORDED_AT);
     const both = rows();
     expect(both.length, "both commits hold the same three rows").toBe(3);
-    await undoFirst();
+    await Promise.all([undoFirst(), undoFirst()]);
     expect(rows(), "NOTE_SHARED_ROW_SURVIVES_UNDO").toEqual(both);
-    void undoSecond;
+
     // A row only one commit added goes with its undo.
     const undoSwine = await store.record(
       "ogygia",
@@ -1553,6 +1575,28 @@ describe("only a delivered result keeps its record (review F5)", () => {
     expect(rows().length, "the swine thread added its own row").toBe(4);
     await undoSwine();
     expect(rows(), "NOTE_UNDO_TAKES_ONLY_ITS_OWN").toEqual(both);
+    await undoSecond();
+    expect(rows(), "NOTE_LAST_WITHHELD_REMOVES_SHARED_ROWS").toEqual([]);
+  });
+
+  test("an old note rollback leaves a replacement after purge and a permanent handoff copy intact", async () => {
+    const db = createUiDb(":memory:");
+    cleanups.push(() => db.close());
+    const store = createGoogleNotePrints(db);
+    const letter = { content: true, ids: [idPrint(HALL)], bodies: [bodyPrints(LETTER)!] };
+    const first = await store.record("ogygia", letter, RECORDED_AT);
+    const second = await store.record("ogygia", letter, RECORDED_AT);
+    db.run("DELETE FROM google_note_prints WHERE session_id='ogygia' AND kind='body'");
+    const third = await store.record("ogygia", letter, RECORDED_AT);
+    db.run("UPDATE google_note_prints SET owner=NULL WHERE session_id='ogygia' AND kind='id'");
+    await second();
+    await first();
+    expect(store.load("ogygia").bodies).toHaveLength(1);
+    expect(store.state("ogygia").content).toBe(true);
+    await third();
+    expect(store.load("ogygia").bodies).toHaveLength(0);
+    expect(store.state("ogygia").content).toBe(false);
+    expect(store.load("ogygia").ids).toEqual(new Set(letter.ids));
   });
 
   // #5612 item 14: the take-back on a training withhold, after the record's commit and again after the audit line.

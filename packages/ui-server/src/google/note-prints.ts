@@ -39,10 +39,11 @@
  * the chat full for good (`record_full`, owned by none), as the gate's
  * `markGap` and a handoff's copy do.
  *
- * A result's rows are committed only once it is delivered (review F5), each
- * under the commit's own token (`owner`); a row another commit also holds
- * keeps no owner. Taking a commit back removes exactly the rows it alone
- * added, so an earlier result's record stays whole.
+ * A result can still be withheld during audit. Each print's owner names
+ * the first commit that added it and, when shared, a reference count.
+ * A rollback releases one reference and only removes the last one. NULL
+ * means permanent (a handoff or a shared row from an earlier version).
+ * The first commit's token distinguishes a new row after a purge.
  */
 import { randomUUID } from "node:crypto";
 import type { Database } from "bun:sqlite";
@@ -102,6 +103,9 @@ export const GOOGLE_NOTE_RECORD_LIMITS = Object.freeze({
  */
 export const GOOGLE_NOTE_FULL_HOLDERS = 32;
 
+/** The host keeps these only until it has decided whether to release a result. */
+type PrintClaim = { kind: "content" | "id" | "body"; key: string; first: string };
+
 export const url = import.meta.url;
 export function setup(db: Database) {
   const insert = (
@@ -117,6 +121,27 @@ export function setup(db: Database) {
         "INSERT INTO google_note_prints (session_id, kind, key, windows, recorded_at, owner) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
       )
       .run(chat, kind, key, windows, when, by);
+  const holder = db.query(
+    "SELECT owner FROM google_note_prints WHERE session_id = ? AND kind = ? AND key = ?",
+  );
+  const setOwner = db.query(
+    "UPDATE google_note_prints SET owner = ? WHERE session_id = ? AND kind = ? AND key = ?",
+  );
+  const remove = db.query(
+    "DELETE FROM google_note_prints WHERE session_id = ? AND kind = ? AND key = ?",
+  );
+  function readHolder(chat: string, kind: string, key: string) {
+    const row = holder.get(chat, kind, key) as { owner: string | null } | null;
+    if (!row) return null;
+    // A legacy UUID alone means one reference. Never remove a row with
+    // unknown ownership, including a permanent copy added by handoff.
+    if (!row.owner) return "permanent";
+    const [first, count = "1", extra] = row.owner.split(":");
+    const refs = Number(count);
+    if (!first || extra !== undefined || !Number.isSafeInteger(refs) || refs < 1)
+      return "permanent";
+    return { first, refs };
+  }
   return {
     /** The chat's record covers its results from here on; kept once, before the chat is marked. A retired chat refuses. */
     cover(chat: string, when: number): void {
@@ -128,27 +153,22 @@ export function setup(db: Database) {
       }).immediate();
     },
     /**
-     * Keeps one delivered result's prints, in one transaction, under the
-     * commit's `token`. A row another commit already holds is shared and
-     * keeps no owner from then on. A print the chat's record has no room for
+     * Records one result's prints before release, in one transaction, under the
+     * commit's `token`. Keep one claim on each non-permanent row, even
+     * when another result holds it too. A print the chat's record has no room for
      * (`GOOGLE_NOTE_RECORD_LIMITS`) is not kept, nothing already kept is
      * evicted, and the chat is marked full by this commit's own mark (#5612
      * item 36), or for good once {@link GOOGLE_NOTE_FULL_HOLDERS} commits hold
      * one. A retired chat refuses.
      */
-    record(chat: string, given: unknown, when: number, token: string): void {
+    record(chat: string, given: unknown, when: number, token: string): PrintClaim[] {
       sessionId.parse(chat);
       at.parse(when);
       owner.parse(token);
       const value = prints.parse(given);
-      const upsert =
-        db.query(`INSERT INTO google_note_prints (session_id, kind, key, windows, recorded_at, owner) VALUES (?, ?, ?, ?, ?, ?)
-        ON CONFLICT (session_id, kind, key) DO UPDATE SET owner = NULL`);
+      const claims: PrintClaim[] = [];
       const held = db.query(
         "SELECT COUNT(*) AS n FROM google_note_prints WHERE session_id = ? AND kind = ?",
-      );
-      const kept = db.query(
-        "SELECT 1 FROM google_note_prints WHERE session_id = ? AND kind = ? AND key = ?",
       );
       const fullForGood = db.query(
         "SELECT 1 FROM google_note_prints WHERE session_id = ? AND kind = 'gap' AND key = 'record_full' AND owner IS NULL",
@@ -169,17 +189,27 @@ export function setup(db: Database) {
           },
         };
         let full = false;
-        /** Keeps one print: one the record already holds is shared, a new one only while there is room. */
-        const keep = (kind: "id" | "body", key: string, windows: Uint8Array | null) => {
-          const room = rooms[kind];
-          if (kept.get(chat, kind, key)) upsert.run(chat, kind, key, windows, when, token);
-          else if (room.held < room.limit) {
-            upsert.run(chat, kind, key, windows, when, token);
+        const keep = (kind: PrintClaim["kind"], key: string, windows: Uint8Array | null) => {
+          const prior = readHolder(chat, kind, key);
+          if (prior) {
+            if (prior === "permanent") return;
+            setOwner.run(`${prior.first}:${prior.refs + 1}`, chat, kind, key);
+            claims.push({ kind, key, first: prior.first });
+            return;
+          }
+          if (kind !== "content") {
+            const room = rooms[kind];
+            if (room.held >= room.limit) {
+              full = true;
+              return;
+            }
             room.held++;
-          } else full = true;
+          }
+          insert(chat, kind, key, windows, when, token);
+          claims.push({ kind, key, first: token });
         };
-        if (value.content) upsert.run(chat, "content", "", null, when, token);
-        for (const id of value.ids) keep("id", id, null);
+        if (value.content) keep("content", "", null);
+        for (const id of new Set(value.ids)) keep("id", id, null);
         for (const body of value.bodies) {
           const windows = Buffer.from(body.windows, "base64");
           if (windows.length === 0 || windows.length % 8 !== 0)
@@ -192,23 +222,36 @@ export function setup(db: Database) {
         // already full for good, the chat is full for good.
         if (full && !fullForGood.get(chat)) {
           if ((fullHolders.get(chat) as { n: number }).n < GOOGLE_NOTE_FULL_HOLDERS)
-            upsert.run(chat, "gap", `${FULL_MARK}${token}`, null, when, token);
-          else upsert.run(chat, "gap", "record_full", null, when, null);
+            insert(chat, "gap", `${FULL_MARK}${token}`, null, when, token);
+          else
+            db.query(
+              "INSERT INTO google_note_prints (session_id, kind, key, recorded_at) VALUES (?, 'gap', 'record_full', ?) ON CONFLICT(session_id,kind,key) DO UPDATE SET owner = NULL",
+            ).run(chat, when);
         }
       }).immediate();
+      return claims;
     },
-    /**
-     * Takes back exactly the rows one commit alone added: its result was
-     * withheld after all. Its own full mark goes with them (#5612 item 36);
-     * another overflowing commit's stays.
-     */
-    forget(chat: string, token: string): void {
+    /** Never release a later replacement or a permanent copy inherited by handoff. */
+    forget(chat: string, token: string, claims: PrintClaim[] = []): void {
       sessionId.parse(chat);
       owner.parse(token);
-      db.query("DELETE FROM google_note_prints WHERE session_id = ? AND owner = ?").run(
-        chat,
-        token,
-      );
+      db.transaction(() => {
+        for (const { kind, key, first } of claims) {
+          const current = readHolder(chat, kind, key);
+          if (!current || current === "permanent" || current.first !== first) continue;
+          if (current.refs === 1) remove.run(chat, kind, key);
+          else
+            setOwner.run(
+              current.refs === 2 ? first : `${first}:${current.refs - 1}`,
+              chat,
+              kind,
+              key,
+            );
+        }
+        db.query(
+          "DELETE FROM google_note_prints WHERE session_id = ? AND kind = 'gap' AND owner = ?",
+        ).run(chat, token);
+      }).immediate();
     },
     /** Marks the chat's coverage unknown, once per cause. A retired chat refuses. */
     markGap(chat: string, cause: string, when: number): void {
@@ -311,14 +354,14 @@ export function createGoogleNotePrints(db: Database, writer?: SqliteWriter) {
   const call = procedureCaller(db, { url, setup }, undefined, writer);
   return {
     cover: (chat: string, when: number) => call("cover", chat, when),
-    /** Commits a delivered result's prints; resolves the undo that takes back what this commit alone added. */
+    /** Record a result and return an undo that releases only its share of each print. */
     record: async (
       chat: string,
       value: GoogleNotePrints,
       when: number,
     ): Promise<() => Promise<void>> => {
       const token = randomUUID();
-      await call(
+      const claims = await call(
         "record",
         chat,
         {
@@ -332,7 +375,9 @@ export function createGoogleNotePrints(db: Database, writer?: SqliteWriter) {
         when,
         token,
       );
-      return () => call("forget", chat, token);
+      // Even if the caller asks twice, this result can release only its own share.
+      let undo: Promise<void> | undefined;
+      return () => (undo ??= call("forget", chat, token, claims));
     },
     markGap: (chat: string, cause: GoogleNoteGapCause) => call("markGap", chat, cause, Date.now()),
     state: (chat: string) => googleNoteState(db, chat),

@@ -74,7 +74,8 @@
  *    committed through `noted` (#5126 review F5): a result withheld before
  *    then leaves no record, one whose record cannot be kept is withheld, and
  *    one the fence or a changed training recipient (#5573) takes after its
- *    record is kept takes back exactly the rows it alone added.
+ *    record is kept releases its share of each print. A shared print stays
+ *    until the last result that holds it is withheld.
  * 7. Names (#5268): a successful search or read records, with the chat's
  *    state, the subject, sender display name and date of each thread and
  *    message it returned, from what Google answered whatever the view

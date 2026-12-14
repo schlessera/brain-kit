@@ -1064,11 +1064,12 @@ chat full for good, even when that result is withheld (#5612).
   and a later write asks again. Declined or unanswered, voice, a turn no
   owner can see and a shell command (which a card cannot show) refuse with
   the guidance: facts, a summary, quotes under 40 words, and the source line.
-- **Only a delivered result counts.** A chat is covered by its record before
-  it is first marked as holding Google data, and a result's hashes are
-  committed once nothing can withhold it: a result withheld for its taint,
-  the training release or a disconnect keeps nothing, and earlier results'
-  hashes stay.
+- **Only a delivered result counts.** The host starts the record before it
+  marks a chat as holding Google data. It records hashes before the final
+  release checks and rolls back a withheld result's share. Overlapping reads
+  of the same text keep the hashes if any read delivered it. If all were
+  withheld, the hashes disappear. A rollback leaves inherited hashes and
+  new records created after a purge intact.
 - **Unknown coverage is never "no mail".** A marked chat whose record is
   missing, a record with a damaged row, a chat that held Google results
   before the record began (migration 110 marks these) and a chat whose record

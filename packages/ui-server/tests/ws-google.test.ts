@@ -119,6 +119,90 @@ function googleHome(): string {
   return home;
 }
 
+/**
+ * The turn script replaces the remote model. Calendar calls must still go
+ * through each backend's actual registration, argument handling and reply.
+ */
+async function registeredCalendarCalls(
+  backend: "pi" | "claude",
+  brainPath: string,
+  bridge: BackendBridge,
+) {
+  const sources = new Map<string, string>();
+  const forwarding: BackendBridge = {
+    ...bridge,
+    google: async (call, source) => {
+      if (source) sources.set(source, call.tool);
+      return bridge.google!(call, source);
+    },
+  };
+  type Invoke = (
+    name: string,
+    input: unknown,
+    id: string,
+  ) => Promise<{ text: string; isError: boolean }>;
+  let invoke: Invoke;
+  if (backend === "pi") {
+    const { createPiBridgeTools } = await import("../../ui-backend-pi/src/bridge-tools.js");
+    const { createTurnContext } = await import("../../ui-backend-pi/src/turn-context.js");
+    const turn = createTurnContext();
+    turn.bridge = forwarding;
+    const tools = createPiBridgeTools({
+      brainPath,
+      turn,
+      capabilities: { google: true, calendarTools: true },
+    });
+    invoke = async (name, input, id) => {
+      const tool = tools.find((t) => t.name === name);
+      if (!tool) throw new Error(`Missing registered Pi tool ${name}`);
+      try {
+        const answer = await tool.execute(
+          id,
+          input as Record<string, unknown>,
+          new AbortController().signal,
+          undefined,
+          undefined as never,
+        );
+        const first = answer.content[0];
+        if (first?.type !== "text") throw new Error("Missing Pi tool result");
+        return { text: first.text, isError: false };
+      } catch (error) {
+        if (!(error instanceof Error)) throw error;
+        return { text: error.message, isError: true };
+      }
+    };
+  } else {
+    const { createBrainUiMcpServer } = await import("../../ui-backend-claude/src/ask-user-tool.js");
+    const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+    const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
+    const server = createBrainUiMcpServer({
+      google: forwarding,
+      calendarTools: true,
+      stableRoster: true,
+      brainPath,
+    });
+    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "ithaca-calendar", version: "1" });
+    cleanups.push(() => client.close());
+    await (server.instance as { connect(t: unknown): Promise<void> }).connect(serverSide);
+    await client.connect(clientSide);
+    invoke = async (name, input, id) => {
+      const answer = (await client.callTool({
+        name,
+        arguments: input as Record<string, unknown>,
+        _meta: { "claudecode/toolUseId": id },
+      })) as { content: { text: string }[]; isError?: boolean };
+      return { text: answer.content[0]!.text, isError: !!answer.isError };
+    };
+  }
+  return async (name: string, input: unknown, id: string) => {
+    const answer = await invoke(name, input, id);
+    expect(sources.get(id), `CALENDAR_REGISTERED_FORWARD_${backend}`).toBe(name);
+    expect(answer.isError).toBe(!JSON.parse(answer.text).ok);
+    return answer;
+  };
+}
+
 async function hostedTurn(
   backendId: "pi" | "claude",
   script: (call: Call, bridge: BackendBridge) => Promise<void>,
@@ -189,6 +273,9 @@ async function hostedTurn(
       inferenceRelayOrigin?.(RECIPIENTS[backendId].origin, RECIPIENTS[backendId].billing);
       bridge.emit({ type: "session_info", sessionId: SESSION, isNew: true });
       try {
+        const calendar = options.calendarScopes
+          ? await registeredCalendarCalls(backendId, brain, bridge)
+          : null;
         // As a backend runs a tool: admitted and owed before it runs, its result recorded after.
         const call: Call = async (tool, input) => {
           const id = `toolu_ithaca_${sequence++}`,
@@ -197,16 +284,18 @@ async function hostedTurn(
           safety.admitting?.(id, visible);
           await safety.begin(id, visible, input as Readonly<Record<string, unknown>>);
           await safety.allowed?.(id);
-          const answer = handleGoogleTool
-            ? await handleGoogleTool(tool, input, bridge, id)
-            : {
-                isError: true,
-                text: JSON.stringify({
-                  ok: false,
-                  tool,
-                  error: { code: "unavailable", reason: "no_toolkit_handler", message: "" },
-                }),
-              };
+          const answer = calendar
+            ? await calendar(tool, input, id)
+            : handleGoogleTool
+              ? await handleGoogleTool(tool, input, bridge, id)
+              : {
+                  isError: true,
+                  text: JSON.stringify({
+                    ok: false,
+                    tool,
+                    error: { code: "unavailable", reason: "no_toolkit_handler", message: "" },
+                  }),
+                };
           await safety.result(id, visible, answer.text, true);
           return JSON.parse(answer.text) as Result;
         };
