@@ -20,14 +20,26 @@ export function processStart(pid: number): string | null {
   }
 }
 
-/** Whether the process that wrote a row is still the one running under its pid. */
+/**
+ * Whether the process that wrote a row is still the one running under its
+ * pid. A stat line the owner cannot parse is a different process: callers
+ * reap or signal a match, so only a missing or unreadable procfs may stand in
+ * for one.
+ */
 export function processAlive(pid: number, start: string): boolean {
   try {
     process.kill(pid, 0);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "EPERM") return false;
   }
-  const now = processStart(pid);
+  let now: string | null;
+  try {
+    now = readProcStat(pid)?.start ?? null;
+  } catch (error) {
+    // A read error carries its errno; a malformed line does not.
+    if (!(error as NodeJS.ErrnoException).code) return false;
+    now = null;
+  }
   // Without procfs a live pid is the best evidence there is.
   return now === null || now === start;
 }

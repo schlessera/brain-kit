@@ -6,11 +6,12 @@
  * the line itself again.
  */
 import { expect, test } from "bun:test";
-import { realpathSync } from "node:fs";
-import { resolve } from "node:path";
+import { mkdtempSync, realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { watchdogMs } from "../../../scripts/test-deadlines.js";
-import { storageProcess, storageReaderSource } from "../src/storage/process.js";
+import { procIdentityReader, storageReaderSource } from "../src/storage/process.js";
 import { processStart } from "../src/brain/process-identity.js";
 
 const OWNER = "@schlessera/brain-host-runtime/internal/proc-identity";
@@ -72,43 +73,84 @@ test("the storage reader child's guard imports the verified owner and parses no 
   expect(source, "STORAGE_GUARD_IMPORTS_THE_OWNER").toContain(
     `import {readProcStat as storageReadParent} from ${JSON.stringify(owner)};`,
   );
-  expect(source, "STORAGE_GUARD_HAS_NO_STAT_PARSE").not.toContain("/stat");
-  expect(source).not.toContain('lastIndexOf(")")');
+  // The import names an absolute path that may hold any segment, so only the program around it is checked.
+  const program = source.replace(JSON.stringify(owner), '"owner"');
+  expect(program, "STORAGE_GUARD_HAS_NO_STAT_PARSE").not.toContain('"/proc/"');
+  expect(program).not.toContain("lastIndexOf");
 });
 
-test("the storage reader child runs with the owner while its parent is the one it was started by", async () => {
-  const answer = await storageProcess(
-    [
-      process.execPath,
-      "--config=/dev/null",
-      "--no-env-file",
-      "-e",
-      storageReaderSource("console.log(JSON.stringify({ guarded: true }));"),
-    ],
-    { signal: AbortSignal.timeout(watchdogMs(30_000)) },
+test("the owner entry is refused when it resolves inside the brain", () => {
+  const owner = realpathSync(fileURLToPath(import.meta.resolve(OWNER)));
+  // The installed package's own directory stands in for a brain that holds it.
+  const brain = dirname(dirname(dirname(owner)));
+  expect(() => procIdentityReader(brain), "OWNER_INSIDE_THE_BRAIN_IS_REFUSED").toThrow(
+    "storage-reader-untrusted",
   );
-  expect(answer, "STORAGE_CHILD_LOADS_THE_OWNER").toEqual({ guarded: true });
+  expect(procIdentityReader(mkdtempSync(join(tmpdir(), "ithaca-brain-")))).toBe(owner);
+});
+
+test("processAlive treats a malformed stat line as another process, and only an unreadable one as the same", () => {
+  const receipt = withOwnerAnswering(
+    {},
+    `mock.module(${JSON.stringify(OWNER)}, () => ({
+       ...owner,
+       readProcStat() { throw new Error("Invalid process stat line"); },
+     }));
+     const { processAlive } = await import(${JSON.stringify(resolve(import.meta.dir, "../src/brain/process-identity.ts"))});
+     const malformed = processAlive(process.pid, real.start);
+     mock.module(${JSON.stringify(OWNER)}, () => ({
+       ...owner,
+       readProcStat() { throw Object.assign(new Error("permission denied"), { code: "EACCES" }); },
+     }));
+     const unreadable = processAlive(process.pid, real.start);
+     console.log(JSON.stringify({ malformed, unreadable }));`,
+  );
+  expect(receipt, "PROCESS_ALIVE_MALFORMED_IS_ANOTHER_PROCESS").toEqual({
+    malformed: false,
+    unreadable: true,
+  });
+});
+
+/** Runs the storage reader child as `storageProcess` launches it, and how it ended. */
+async function runGuarded(source: string) {
+  const child = Bun.spawn([process.execPath, "--config=/dev/null", "--no-env-file", "-e", source], {
+    cwd: "/",
+    env: { PATH: "/usr/bin:/bin" },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const timer = setTimeout(() => child.kill("SIGTERM"), watchdogMs(30_000));
+  try {
+    const [out, code] = await Promise.all([new Response(child.stdout).text(), child.exited]);
+    return { out: out.trim(), code, signal: child.signalCode };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// The guard checks every 250 ms; a child that outlives several checks shows a matching parent is left alone.
+const OUTLIVES_THE_GUARD =
+  "await new Promise((done) => setTimeout(done, 1_200)); console.log('done');";
+
+test("the storage reader child outlives several guard checks while its parent is the one it was started by", async () => {
+  const ended = await runGuarded(storageReaderSource(OUTLIVES_THE_GUARD));
+  expect(ended, "STORAGE_CHILD_KEEPS_A_MATCHING_PARENT").toEqual({
+    out: "done",
+    code: 0,
+    signal: null,
+  });
 });
 
 test("the storage reader child is killed when its parent's start time no longer matches", async () => {
   const start = processStart(process.pid);
   expect(start).not.toBeNull();
   // The same guard, told its parent started at another time: a recycled PID.
-  const source = storageReaderSource(
-    "await new Promise((done) => setTimeout(done, 10_000));",
-  ).replace(
+  const source = storageReaderSource(OUTLIVES_THE_GUARD).replace(
     JSON.stringify({ pid: process.pid, start }),
     JSON.stringify({ pid: process.pid, start: "1" }),
   );
   expect(source).toContain('"start":"1"');
-  const began = Date.now();
-  const outcome = await storageProcess(
-    [process.execPath, "--config=/dev/null", "--no-env-file", "-e", source],
-    { signal: AbortSignal.timeout(watchdogMs(30_000)) },
-  ).then(
-    () => "finished",
-    (error: unknown) => (error instanceof Error ? error.message : String(error)),
-  );
-  expect(outcome, "STORAGE_GUARD_KILLS_ON_A_RECYCLED_PARENT").not.toBe("finished");
-  expect(Date.now() - began).toBeLessThan(10_000);
+  const ended = await runGuarded(source);
+  expect(ended.signal, "STORAGE_GUARD_KILLS_ON_A_RECYCLED_PARENT").toBe("SIGKILL");
+  expect(ended.out).toBe("");
 });
