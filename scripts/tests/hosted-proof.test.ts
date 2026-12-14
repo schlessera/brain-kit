@@ -26,6 +26,7 @@ import {
   type Workspace,
 } from "../ci-plan";
 import { discoverTests } from "../test-shards";
+import hostedCosts from "../unit-hosted-costs.json";
 import {
   BROWSER_DETERMINISM_PARTITIONS,
   DETERMINISM_PARTITIONS,
@@ -296,6 +297,16 @@ test("wider matrices run every discovered file exactly once in each hosted caden
       sets.every((files) => files.length > 0),
       `NONEMPTY: ${cadence}`,
     ).toBe(true);
+    // With longest-first placement, removing the last (lightest) file from
+    // the heaviest partition cannot leave it heavier than the lightest one.
+    const costs: Readonly<Record<string, number>> = hostedCosts.seconds;
+    const loads = sets.map((files) => files.map((file) => costs[file] ?? 0.1));
+    const totals = loads.map((weights) => weights.reduce((sum, weight) => sum + weight, 0));
+    const max = Math.max(...totals);
+    const last = Math.min(...loads[totals.indexOf(max)]!);
+    expect(max - last, `HOSTED_BALANCE: ${cadence}`).toBeLessThanOrEqual(
+      Math.min(...totals) + 1e-6,
+    );
     // Sorted equality with the duplicate-free discovery refuses an omitted, repeated or foreign file.
     expect(sets.flat().sort(), `EXACTLY_ONCE: ${cadence}`).toEqual([...discovered].sort());
   }

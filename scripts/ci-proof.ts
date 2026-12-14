@@ -12,6 +12,7 @@ import { runCommands, type Command } from "./ci-runner";
 import { git } from "./lib/git";
 import type { CheckPlan } from "./ci-plan";
 import { balanceTests, discoverTests, TEST_ROOTS, TOOLING_ROOT } from "./test-shards";
+import hostedCosts from "./unit-hosted-costs.json";
 import {
   planPartitions,
   repetitionsFor,
@@ -172,7 +173,8 @@ export function unitFiles(plan: CheckPlan, root: string, shard = "1/1"): string[
     total = Number(match[2]);
   if (!Number.isSafeInteger(index) || !Number.isSafeInteger(total) || index > total)
     throw new Error("Invalid proof shard");
-  return balanceTests(files, total)[index - 1]!;
+  // Refresh placement independently of the weights that set repetition counts (#6195).
+  return balanceTests(files, total, hostedCosts.seconds)[index - 1]!;
 }
 
 /** The one native proof `runtime_host` job `shard` runs (#5808): `N/M` names entry N of the
