@@ -23,7 +23,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { spawn as spawnProcess } from "node:child_process";
-import { query } from "@anthropic-ai/claude-agent-sdk";
+import { query, type HookCallback } from "@anthropic-ai/claude-agent-sdk";
 import * as internal from "@schlessera/brain-host-runtime/internal";
 import { STALE_SAFETY_ADMISSION, type PermissionRequest } from "@schlessera/brain-ui-sdk/server";
 
@@ -1109,16 +1109,24 @@ describe("each admission of a call has its own first deny (#6055)", () => {
     expect(before.size, "CLAUDE_ABANDONED_BEFORE_START_HOLDS_NOTHING").toBe(0);
   });
 
-  // What the release above relies on, pinned on the installed SDK: a hook callback still running when the turn's
-  // query ends has its own signal raised. A keyless runtime asks for one PreToolUse hook, then ends the turn
-  // without waiting for its answer.
-  test("the installed SDK raises a still-running hook's signal when the turn's query ends", async () => {
-    const session = "77777777-7777-4777-8777-777777777777";
-    const runtime = `
+  const SESSION = "77777777-7777-4777-8777-777777777777";
+  /**
+   * A keyless runtime for the installed SDK's `query`, run as `process.execPath -e`: it answers the SDK's control
+   * requests and, on the user's message, runs `onUser`. In scope there and in `onResponse`, which runs on each
+   * control response the SDK writes back (`frame`): `send`, `hookRequest(requestId, toolUseId)`, which asks for the
+   * PreToolUse hook on a Write, and `endTurn()`, which sends the turn's result and exits.
+   */
+  function keylessRuntime(onUser: string, onResponse = ""): string {
+    return `
 import { createInterface } from "node:readline";
 const send = (value) => process.stdout.write(JSON.stringify(value) + "\\n");
 setTimeout(() => { console.error("Keyless SDK fixture did not finish its protocol exchange"); process.exit(1); }, 20000);
 let callback;
+const hookRequest = (requestId, toolUseId) => send({ type: "control_request", request_id: requestId, request: { subtype: "hook_callback", callback_id: callback, input: { hook_event_name: "PreToolUse", session_id: "${SESSION}", cwd: process.cwd(), transcript_path: "", tool_name: "Write", tool_input: { file_path: "/tmp/odysseus-scratch.md", content: "The raft is ready." }, tool_use_id: toolUseId } } });
+const endTurn = () => {
+  send({ type: "result", subtype: "success", session_id: "${SESSION}", uuid: "odysseus-result", is_error: false, duration_ms: 1, duration_api_ms: 1, num_turns: 1, result: "", total_cost_usd: 0, usage: { input_tokens: 1, output_tokens: 1, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 }, modelUsage: {}, permission_denials: [] });
+  process.exit(0);
+};
 for await (const line of createInterface({ input: process.stdin })) {
   const frame = JSON.parse(line);
   if (frame.type === "control_request" && frame.request.subtype === "initialize") {
@@ -1126,34 +1134,25 @@ for await (const line of createInterface({ input: process.stdin })) {
     send({ type: "control_response", response: { subtype: "success", request_id: frame.request_id, response: { commands: [], models: [], account: { tokenSource: "none", apiProvider: "firstParty" } } } });
   } else if (frame.type === "control_request") {
     send({ type: "control_response", response: { subtype: "success", request_id: frame.request_id, response: { settings: {}, sources: [] } } });
+  } else if (frame.type === "control_response") {
+    ${onResponse}
   } else if (frame.type === "user") {
-    send({ type: "system", subtype: "init", session_id: "${session}", model: "claude-sonnet-5-5", claude_code_version: "fixture-native", apiKeySource: "none" });
-    send({ type: "control_request", request_id: "odysseus-abandoned-hook", request: { subtype: "hook_callback", callback_id: callback, input: { hook_event_name: "PreToolUse", session_id: "${session}", cwd: process.cwd(), transcript_path: "", tool_name: "Write", tool_input: { file_path: "/tmp/odysseus-scratch.md", content: "The raft is ready." }, tool_use_id: "toolu_abandoned" } } });
-    send({ type: "result", subtype: "success", session_id: "${session}", uuid: "odysseus-result", is_error: false, duration_ms: 1, duration_api_ms: 1, num_turns: 1, result: "", total_cost_usd: 0, usage: { input_tokens: 1, output_tokens: 1, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 }, modelUsage: {}, permission_denials: [] });
-    process.exit(0);
+    send({ type: "system", subtype: "init", session_id: "${SESSION}", model: "claude-sonnet-5-5", claude_code_version: "fixture-native", apiKeySource: "none" });
+    ${onUser}
   }
 }
 `;
-    const root = mkdtempSync(join(tmpdir(), "odysseus-abandoned-hook-"));
-    const signals: AbortSignal[] = [];
+  }
+
+  /** One turn of the installed SDK's `query` against `runtime`, with `hook` its only PreToolUse hook: the kinds of message it streamed. */
+  async function keylessTurn(runtime: string, hook: HookCallback): Promise<string[]> {
+    const root = mkdtempSync(join(tmpdir(), "odysseus-keyless-hook-"));
     try {
       const turn = query({
         prompt: "Odysseus checks the raft.",
         options: {
           cwd: root,
-          hooks: {
-            PreToolUse: [
-              {
-                hooks: [
-                  // Never answers: it waits on a recording that never comes.
-                  async (_input, _id, { signal }) => {
-                    signals.push(signal);
-                    return new Promise<never>(() => {});
-                  },
-                ],
-              },
-            ],
-          },
+          hooks: { PreToolUse: [{ hooks: [hook] }] },
           spawnClaudeCodeProcess: (spawn) =>
             spawnProcess(process.execPath, ["-e", runtime], {
               cwd: root,
@@ -1169,13 +1168,60 @@ for await (const line of createInterface({ input: process.stdin })) {
       });
       const kinds: string[] = [];
       for await (const message of turn) kinds.push(message.type);
-      expect(kinds, "SDK_FIXTURE_TURN_ENDED").toContain("result");
-      expect(signals.length, "SDK_HOOK_STARTED").toBe(1);
-      // The stream ends only once the query's cleanup has run.
-      expect(signals[0]!.aborted, "SDK_RAISES_ABANDONED_HOOK_SIGNAL_AT_QUERY_END").toBe(true);
+      return kinds;
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  }
+
+  // What the release above relies on, pinned on the installed SDK: a hook callback still running when the turn's
+  // query ends has its own signal raised. A keyless runtime asks for one PreToolUse hook, then ends the turn
+  // without waiting for its answer.
+  test("the installed SDK raises a still-running hook's signal when the turn's query ends", async () => {
+    const signals: AbortSignal[] = [];
+    const kinds = await keylessTurn(
+      keylessRuntime(`hookRequest("odysseus-abandoned-hook", "toolu_abandoned");
+    endTurn();`),
+      // Never answers: it waits on a recording that never comes.
+      async (_input, _id, { signal }) => {
+        signals.push(signal);
+        return new Promise<never>(() => {});
+      },
+    );
+    expect(kinds, "SDK_FIXTURE_TURN_ENDED").toContain("result");
+    expect(signals.length, "SDK_HOOK_STARTED").toBe(1);
+    // The stream ends only once the query's cleanup has run.
+    expect(signals[0]!.aborted, "SDK_RAISES_ABANDONED_HOOK_SIGNAL_AT_QUERY_END").toBe(true);
+  });
+
+  // The other half (#6106): a hook callback the runtime cancels (`control_cancel_request`) has its own signal raised
+  // then, while the query is still open. The keyless runtime asks for one hook, cancels it and asks for a second.
+  // The SDK handles the runtime's frames in order, so the second sees whether the cancellation raised the first's
+  // signal; the turn ends only once the second has answered.
+  test("the installed SDK raises a hook's signal when the runtime cancels it while the query is open", async () => {
+    const signals = new Map<string, AbortSignal>();
+    let raisedWhenProbed: boolean | undefined;
+    const kinds = await keylessTurn(
+      keylessRuntime(
+        `hookRequest("odysseus-cancelled-hook", "toolu_cancelled");
+    send({ type: "control_cancel_request", request_id: "odysseus-cancelled-hook" });
+    hookRequest("odysseus-probe-hook", "toolu_probe");`,
+        `if (frame.response.request_id === "odysseus-probe-hook") endTurn();`,
+      ),
+      async (input, _id, { signal }) => {
+        const id = "tool_use_id" in input ? input.tool_use_id : "";
+        if (id === "toolu_probe") {
+          raisedWhenProbed = signals.get("toolu_cancelled")?.aborted;
+          return {};
+        }
+        signals.set(id, signal);
+        // Never answers: only the runtime's cancellation ends it.
+        return new Promise<never>(() => {});
+      },
+    );
+    expect(kinds, "SDK_CANCEL_FIXTURE_TURN_ENDED").toContain("result");
+    expect([...signals.keys()], "SDK_CANCELLED_HOOK_STARTED").toEqual(["toolu_cancelled"]);
+    expect(raisedWhenProbed, "SDK_RAISES_CANCELLED_HOOK_SIGNAL_WHILE_QUERY_OPEN").toBe(true);
   });
 });
 
