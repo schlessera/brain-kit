@@ -445,7 +445,12 @@ export function withholdConfirmation(
  * only once `answer` passed; `none`, with why, when it was declined. An Allow
  * once decided and never sent (its last check refused it, or the call failed
  * before it left) is withheld (#5599 item 49): `card`, `withheld: true`, no
- * choice, and why, the rule an approval's answer follows (#5576).
+ * choice, and why, the rule an approval's answer follows (#5576). A transient
+ * hold is no answer of its own (#6074): one met as Google asks leaves the
+ * decision to the answer's last check, and one that check meets keeps the
+ * Allow once decided while the transport waits it out (`held`), so it is
+ * checked again and sent once the hold clears, and withheld, with the
+ * refusal, only when the wait refuses (`unsent`).
  */
 export function googleWriteConfirmations(options: {
   /** How the call was admitted and the owner's answer on its own card. */
@@ -481,7 +486,8 @@ export function googleWriteConfirmations(options: {
         return GMAIL_CONFIRMATION_NOT_SHOWN;
       }
       const failure = options.current();
-      if (failure) {
+      // A hold here is the answer's to wait out (#6074): its last check, immediately before it leaves, meets it too.
+      if (failure && failure !== brainBusy) {
         item.reason = failure.reason;
         return failure;
       }
@@ -498,6 +504,11 @@ export function googleWriteConfirmations(options: {
           "No allowed confirmation is waiting for its answer; nothing was changed.",
         );
       const failure = options.current();
+      // A hold keeps the Allow once decided (#6074): the transport waits it out and asks again, or reports it unsent.
+      if (failure === brainBusy) {
+        pending = item;
+        return failure;
+      }
       if (failure) {
         withholdConfirmation(item, "card", failure);
         return failure;

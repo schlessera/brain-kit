@@ -1,0 +1,6 @@
+---
+"@schlessera/brain-common": patch
+"@schlessera/brain-ui-server": patch
+---
+
+A Gmail write whose request Google asks to confirm waits out a transient hold met as Google asks, or as its allowed answer is about to leave, under the account's write lock and within the same bounds as a hold at a request's last check, and sends that answer once the hold clears, with Google's same request state (#6074). The write's own request is never sent again and a send's digest stays reserved through the wait; past either bound the answer is never sent, the write refuses `unavailable/brain_busy`, a send releases its reservation, and the call's audit records that confirmation withheld as `brain_busy`. A Gmail search whose hit read, or a thread read whose page read, meets a hold its approval cannot wait out refuses `unavailable/brain_busy`, also while a label is hidden, rather than leaving the hit out or answering `not_found`, and a search reads no later hit. A Gmail read whose turn a hold stops while its approval stores its answer or the owner's session grant waits it out within the read's one bound, and keeps the grant. A host effect gated on its turn's holds (`afterHolds`) never starts once the recheck that found its hold cleared ran only after the bound.

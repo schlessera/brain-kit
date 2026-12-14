@@ -3,7 +3,7 @@
 // for it, bounded, and runs after it; nothing commits while it holds; a
 // principal that really lost authority still refuses `authority_revoked`.
 import { installNativeHostFixtures } from "./helpers/native-host-fixture.js";
-import { expect, test } from "bun:test";
+import { expect, setSystemTime, test, vi } from "bun:test";
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -23,6 +23,7 @@ import { runSession } from "../src/ws/run-session.js";
 import { WsHost } from "../src/ws/host.js";
 import type { TurnJournal } from "../src/brain/turn-journal.js";
 import type { TurnScope } from "../src/brain/turn-scope.js";
+import type { AuthorityHold } from "../src/brain/authority-hold.js";
 import { makeFakeBackend } from "./helpers/fake-backend.js";
 import { until } from "../../../tests/helpers/until";
 
@@ -528,5 +529,131 @@ test("afterHolds skips timer and setImmediate when journal is synchronously idle
     await native.close();
     db.close();
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// #6074 item 3: `afterHolds`' bound is a product timing. A hold whose recheck runs only once the bound passed, as on a
+// stalled event loop, refuses even when that recheck finds it cleared: the effect never starts past its bound, as
+// `waitWhile` already answers (#6061 item 7). Controlled time: `Date.now` and the recheck timer are the test's.
+test("afterHolds never runs an effect whose hold cleared only once its bound passed, runs one whose hold cleared in time, and refuses one held throughout at its bound (#6074)", async () => {
+  const { createBridgeContext } = await import("../src/ws/bridge-capabilities/context.js");
+  const { AUTHORITY_HOLD_WAIT_MS, AUTHORITY_RECHECK_MS } =
+    await import("../src/brain/authority-hold.js");
+  const { testAuthorization } = await import("./helpers/principal.js");
+  const db = createUiDb(":memory:");
+  let authorized = true;
+  const host = new WsHost({
+    registry: createStaticBackendRegistry([makeFakeBackend({ id: "pi" })], "pi"),
+    catalog: createSessionCatalog(() => db),
+    isPrincipalAuthorized: () => authorized,
+  });
+  const turn = {
+    principalId: "odysseus",
+    authorization: testAuthorization("odysseus"),
+    sessionId: "ithaca",
+    turnId: "turn-afterholds-bound",
+    draftId: null,
+    providerId: "pi",
+    outputSpeed: "standard" as const,
+    backend: makeFakeBackend({ id: "pi" }),
+    abortController: new AbortController(),
+    timeoutHandle: setTimeout(() => {}, 0),
+    queue: [],
+    pendingCancellationPrincipalIds: [],
+    cancelled: false,
+    lastResult: null,
+    startedAt: Date.now(),
+  };
+  clearTimeout(turn.timeoutHandle);
+  const ctx = createBridgeContext(host, turn, { promptText: "Read", backendId: "pi" });
+  /** A fixed number of event-loop turns, which fake timers leave real. */
+  const turns = async () => {
+    for (let n = 0; n < 10; n++) await new Promise<void>((resolve) => setImmediate(resolve));
+  };
+  /**
+   * An effect gated by a hold the test clears, and what it answered so far: `refused` for the wait's own refusal, or
+   * the effect's own final check's message. The hold stands only while the principal's authority does, as the bridge's.
+   */
+  const gated = () => {
+    const state = { held: true, ran: 0, answer: "pending" as unknown };
+    const hold: AuthorityHold = {
+      waitMs: AUTHORITY_HOLD_WAIT_MS,
+      active: () => state.held && authorized,
+      settled: () => new Promise(() => {}),
+    };
+    void ctx
+      .afterHolds(() => {
+        state.ran++;
+        ctx.assertAuthority();
+        return "applied";
+      }, hold)
+      .then(
+        (value) => {
+          state.answer = value;
+        },
+        (error: Error) => {
+          state.answer = /past the wait bound/.test(error.message) ? "refused" : error.message;
+        },
+      );
+    return state;
+  };
+  const start = Date.now();
+  vi.useFakeTimers({ now: start });
+  try {
+    // The hold clears, but the event loop stalls past the bound before the recheck that would see it runs.
+    const late = gated();
+    await turns();
+    late.held = false;
+    setSystemTime(start + AUTHORITY_HOLD_WAIT_MS);
+    vi.advanceTimersByTime(AUTHORITY_RECHECK_MS);
+    await turns();
+    expect([late.answer, late.ran], "AFTER_HOLDS_LATE_RECHECK_REFUSES").toEqual(["refused", 0]);
+    // The hold clears and its recheck runs one interval later, well within the bound: the effect runs once.
+    const begun = Date.now();
+    const inTime = gated();
+    await turns();
+    inTime.held = false;
+    vi.advanceTimersByTime(AUTHORITY_RECHECK_MS);
+    await turns();
+    expect(Date.now(), "AFTER_HOLDS_RECHECK_RAN_BEFORE_THE_BOUND").toBeLessThan(
+      begun + AUTHORITY_HOLD_WAIT_MS,
+    );
+    expect([inTime.answer, inTime.ran], "AFTER_HOLDS_RECHECK_IN_TIME_RUNS").toEqual(["applied", 1]);
+    // Held throughout: still waiting a moment before the bound, refused at it.
+    const from = Date.now();
+    const held = gated();
+    await turns();
+    for (let left = AUTHORITY_HOLD_WAIT_MS - 1; left > 0; left -= AUTHORITY_RECHECK_MS) {
+      vi.advanceTimersByTime(Math.min(left, AUTHORITY_RECHECK_MS));
+      await turns();
+    }
+    expect(
+      [held.answer, held.ran, Date.now() - from],
+      "AFTER_HOLDS_HELD_STILL_WAITING_BEFORE_THE_BOUND",
+    ).toEqual(["pending", 0, AUTHORITY_HOLD_WAIT_MS - 1]);
+    vi.advanceTimersByTime(1);
+    await turns();
+    expect([held.answer, held.ran], "AFTER_HOLDS_HELD_REFUSED_AT_THE_BOUND").toEqual([
+      "refused",
+      0,
+    ]);
+    // Authority lost, found only by a recheck past the bound: the effect's own final check answers it, as revocation
+    // during any wait is answered.
+    const revokedAt = Date.now();
+    const revoked = gated();
+    await turns();
+    authorized = false;
+    setSystemTime(revokedAt + AUTHORITY_HOLD_WAIT_MS);
+    vi.advanceTimersByTime(AUTHORITY_RECHECK_MS);
+    await turns();
+    expect(
+      [revoked.answer, revoked.ran],
+      "AFTER_HOLDS_LATE_REVOCATION_ANSWERED_BY_THE_EFFECT",
+    ).toEqual(["This turn no longer has current principal authority.", 1]);
+  } finally {
+    vi.useRealTimers();
+    setSystemTime();
+    await host.close();
+    db.close();
   }
 });

@@ -129,6 +129,8 @@ interface FixtureOptions {
   marked?: Parameters<typeof createGoogleToolsHost>[0]["marked"];
   /** Runs once each `google_call` audit line is recorded, before the call goes on. */
   audited?: (event: GoogleCallAudit) => void;
+  /** The turn's hold bound (`hold.waitMs`); a watchdog by default. */
+  holdWaitMs?: number;
 }
 /** The reads Google asks approval for in the `approvals` fixture. */
 const APPROVED_READS = new Set(["get_message", "get_thread", "get_draft"]);
@@ -265,7 +267,7 @@ function fixture(mode: "ask" | "allow" = "ask", options: FixtureOptions = {}) {
                 ? "unrecorded"
                 : "current",
       hold: {
-        waitMs: watchdogMs(10_000),
+        waitMs: options.holdWaitMs ?? watchdogMs(10_000),
         active: () => !controller.signal.aborted && current && !turnHold.revoked && turnHold.held,
         settled: () => {
           turnHold.waits++;
@@ -6252,3 +6254,139 @@ test("host write whose turn a hold stops as the training gate would ask raises n
     "TRAINING_HELD_BEFORE_WARNING_NONE_WHILE_HELD",
   ).toEqual([0, 1, 1]);
 });
+
+// ------------------------------------------------------------------ #6074: a hold met at Google's confirmation answer
+
+const ALLOW_ONCE_RESPONSE = {
+  approval_choice: { action: "accept", content: { approval_choice: "ALLOW_ONCE" } },
+};
+/**
+ * A fixture whose first `tool` request Google asks to confirm, with a hold that begins `at` one point of that: as Google
+ * holds the request (the host meets it as Google asks to confirm), or as the allowed answer waits for its token (its
+ * last check meets it). Once only: the answer made again after the wait meets no new hold.
+ */
+function heldAtConfirmation(
+  tool: string,
+  at: "confirmation" | "answer",
+  options: FixtureOptions = {},
+): ReturnType<typeof fixture> {
+  let f: ReturnType<typeof fixture> | undefined,
+    asked = false,
+    armed = true;
+  const arm = () => {
+    if (!armed) return;
+    armed = false;
+    f!.holdTurn();
+  };
+  f = fixture("ask", {
+    ...options,
+    onCall: (name) => {
+      if (name !== tool || asked) return;
+      asked = true;
+      if (at === "confirmation") arm();
+    },
+  });
+  f.beforeToken(() => {
+    if (asked && at === "answer") arm();
+  });
+  return f;
+}
+
+for (const at of ["confirmation", "answer"] as const)
+  test(`host modify whose hold begins ${at === "confirmation" ? "as Google asks to confirm it" : "as its allowed answer waits to leave"} waits it out under the account lock and sends that answer once the hold clears: one answer, one change (#6074)`, async () => {
+    const f = heldAtConfirmation("update_message_labels", at);
+    f.mailbox.script(`update_message_labels ${HALL}`, { result: prompt() });
+    const call = f.call(ARCHIVE_HALL);
+    expect(await waitedOrAnswered(f, call), `CONFIRMATION_HOLD_WAITED ${at}`).toBe("waiting");
+    expect(
+      f.writes().map((request) => request.params.inputResponses ?? null),
+      `CONFIRMATION_HOLD_NO_ANSWER_WHILE_HELD ${at}`,
+    ).toEqual([null]);
+    f.releaseTurn();
+    expect(await call, `CONFIRMATION_HOLD_ANSWER_GOES ${at}`).toMatchObject({
+      ok: true,
+      admission: "card",
+    });
+    expect(
+      f
+        .writes()
+        .map((request) => [
+          request.params.requestState ?? null,
+          request.params.inputResponses ?? null,
+        ]),
+      `CONFIRMATION_HOLD_ONE_ANSWER_SAME_STATE ${at}`,
+    ).toEqual([
+      [null, null],
+      [" loom / 12 ", ALLOW_ONCE_RESPONSE],
+    ]);
+    expect(
+      f.audits.map((audit) => audit.confirmations),
+      `CONFIRMATION_HOLD_AUDIT_ANSWERED ${at}`,
+    ).toEqual([
+      [
+        {
+          tool: "update_message_labels",
+          choices: ["ALLOW_ONCE", "ALLOW_TOOL_ALWAYS", "DENY_ONCE"],
+          answeredBy: "card",
+          choice: "ALLOW_ONCE",
+          reason: null,
+        },
+      ],
+    ]);
+    expect(f.mailbox.messages.get(HALL)!.labelIds, `CONFIRMATION_HOLD_CHANGED ${at}`).not.toContain(
+      "INBOX",
+    );
+  });
+
+for (const at of ["confirmation", "answer"] as const)
+  test(`host send whose hold begins ${at === "confirmation" ? "as Google asks to confirm it" : "as its allowed answer waits to leave"} and outlasts the bound refuses brain_busy: the answer never leaves, nothing is sent again, its reservation is released, and approved again it sends once (#6074)`, async () => {
+    const f = heldAtConfirmation("send_message", at, { holdWaitMs: 200 });
+    const draftId = f.mailbox.seedDraft(SEND_FIELDS);
+    f.mailbox.script("send_message", { result: prompt() });
+    expect(
+      await f.call(sendCall(draftId)),
+      `CONFIRMATION_HOLD_PAST_BOUND_BRAIN_BUSY ${at}`,
+    ).toMatchObject({
+      ok: false,
+      error: {
+        code: "unavailable",
+        reason: "brain_busy",
+        message:
+          "The brain was busy recording changes, so this change did not run; nothing was changed. You may call again once.",
+      },
+    });
+    expect(f.turnWaits(), `CONFIRMATION_HOLD_PAST_BOUND_WAITED ${at}`).toBeGreaterThan(0);
+    const digest = (f.cards[0]!.input as SendCardInput).payload.message.digest;
+    expect(
+      [
+        f.writes().map((request) => request.params.inputResponses ?? null),
+        f.mailbox.sent.length,
+        f.ledger.sentDigest(ACCOUNT, digest),
+      ],
+      `CONFIRMATION_HOLD_PAST_BOUND_NOTHING_SENT_RELEASED ${at}`,
+    ).toEqual([[null], 0, null]);
+    expect(
+      f.audits.map((audit) => audit.confirmations),
+      `CONFIRMATION_HOLD_PAST_BOUND_WITHHELD ${at}`,
+    ).toEqual([
+      [
+        {
+          tool: "send_message",
+          choices: ["ALLOW_ONCE", "ALLOW_TOOL_ALWAYS", "DENY_ONCE"],
+          answeredBy: "card",
+          choice: null,
+          reason: "brain_busy",
+          withheld: true,
+        },
+      ],
+    ]);
+    f.releaseTurn();
+    expect(
+      await f.call(sendCall(draftId)),
+      `CONFIRMATION_HOLD_SENDS_ONCE_AGAIN ${at}`,
+    ).toMatchObject({
+      ok: true,
+      admission: "card",
+    });
+    expect([f.cards.length, f.mailbox.sent.length]).toEqual([2, 1]);
+  });

@@ -1896,3 +1896,106 @@ test("an update whose undo would send back text update_draft refuses cannot be u
     "I am coming home.\n\nOn 2026-07-12, penelope@example.com wrote:\n| The suitors are still at the hall.",
   );
 });
+
+// ------------------------------------------------------------------ #6074: a hold met at Google's confirmation answer
+
+/** The caller's refusal of an allowed answer for a transient hold on its turn, as the host's write engine answers it. */
+const BRAIN_BUSY: GoogleError = {
+  code: "unavailable",
+  reason: "brain_busy",
+  message: "The brain was busy recording changes, so this change did not run.",
+};
+
+test("an allowed answer its last check refused is handed to held, and made again with the same request state once that answers null: Google receives one answer (#6074)", async () => {
+  const s = setup({ steps: { update_message_labels: [{ result: prompt() }] } });
+  let checks = 0;
+  const waited: [GoogleError, number][] = [];
+  const h = hooks({ confirm: () => null, answer: () => (++checks === 1 ? BRAIN_BUSY : null) });
+  const answer = await s.client.write(
+    "update_message_labels",
+    { messageId: HALL, removeLabelIds: ["INBOX"] },
+    new AbortController().signal,
+    {
+      ...h.value,
+      // The refusal it waits for, and the write requests Google had received by then.
+      held: async (failure) => {
+        waited.push([failure, s.writes().length]);
+        return null;
+      },
+    },
+  );
+  expect(answer, "CONFIRMATION_HELD_ANSWER_GOES_ONCE_CLEARED").toMatchObject({
+    ok: true,
+    value: { messageId: HALL },
+  });
+  expect(waited, "CONFIRMATION_HELD_WAITS_FOR_ITS_OWN_REFUSAL_NOTHING_SENT").toEqual([
+    [BRAIN_BUSY, 1],
+  ]);
+  expect(
+    s
+      .writes()
+      .map((request) => [
+        request.params.requestState ?? null,
+        request.params.inputResponses ?? null,
+      ]),
+    "CONFIRMATION_HELD_SAME_STATE_ONE_ANSWER",
+  ).toEqual([
+    [null, null],
+    [
+      " loom / 12 ",
+      { approval_choice: { action: "accept", content: { approval_choice: "ALLOW_ONCE" } } },
+    ],
+  ]);
+  // One final admission for the write, the answer checked again before it went, nothing withheld.
+  expect(
+    [h.seen.admits, h.seen.confirms.length, h.seen.answers, h.seen.unsent],
+    "CONFIRMATION_HELD_ONE_ADMISSION_ONE_CONFIRMATION",
+  ).toEqual([1, 1, 2, []]);
+  expect(s.mailbox.messages.get(HALL)!.labelIds).not.toContain("INBOX");
+});
+
+test("an allowed answer held refuses is never made again: it is reported unsent with held's refusal, and the write did not run (#6074)", async () => {
+  const s = setup({ steps: { update_message_labels: [{ result: prompt() }] } });
+  const h = hooks({ confirm: () => null, answer: () => BRAIN_BUSY });
+  const waited: GoogleError[] = [];
+  const answer = await s.client.write(
+    "update_message_labels",
+    { messageId: HALL, removeLabelIds: ["INBOX"] },
+    new AbortController().signal,
+    {
+      ...h.value,
+      held: async (failure) => {
+        waited.push(failure);
+        return failure;
+      },
+    },
+  );
+  expect(answer, "CONFIRMATION_HELD_PAST_ITS_WAIT_NOT_DISPATCHED").toEqual({
+    ok: false,
+    error: BRAIN_BUSY,
+    dispatched: false,
+  });
+  expect(
+    [waited, s.writes().length, h.seen.answers, h.seen.unsent],
+    "CONFIRMATION_HELD_PAST_ITS_WAIT_NOTHING_SENT_UNSENT",
+  ).toEqual([[BRAIN_BUSY], 1, 1, [BRAIN_BUSY]]);
+  expect(s.mailbox.messages.get(HALL)!.labelIds).toContain("INBOX");
+  // A held that throws leaves the refusal standing, reported unsent the same way.
+  const thrown = setup({ steps: { update_message_labels: [{ result: prompt() }] } });
+  const t = hooks({ confirm: () => null, answer: () => BRAIN_BUSY });
+  expect(
+    await thrown.client.write(
+      "update_message_labels",
+      { messageId: HALL, removeLabelIds: ["INBOX"] },
+      new AbortController().signal,
+      {
+        ...t.value,
+        held: async () => {
+          throw new Error("The loom snapped");
+        },
+      },
+    ),
+    "CONFIRMATION_HELD_THROWS_REFUSAL_STANDS",
+  ).toEqual({ ok: false, error: BRAIN_BUSY, dispatched: false });
+  expect([thrown.writes().length, t.seen.unsent]).toEqual([1, [BRAIN_BUSY]]);
+});

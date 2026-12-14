@@ -2540,6 +2540,22 @@ did not run. You may call again once." (`GOOGLE_READ_HELD`,
 `brain_busy`. While a label is hidden, a thread or message read declined so
 answers `not_found`, as any declined approval does.
 
+A read another call owns, a search's hit read or a thread page's message read
+(#6039, #6038), whose approval that hold keeps from an answer the same way
+ends that call with `unavailable/brain_busy` (`GOOGLE_READ_HELD`) from the
+approval itself (#6074), also while a label is hidden: a search fails rather
+than leaving that hit out, and reads no later hit; a thread read is never
+answered `not_found` for it. The call it belongs to already ran (the search's
+page, the thread's listing), so the hold says nothing about the read's
+target. The approval answers the client with that error (`approve`,
+`packages/ui-server/src/google/read-approvals.ts`; `GoogleMcpOptions`,
+`packages/common/src/google/mcp/client.ts`), which ends the read with it and
+sends Google no answer. A thread or message read's own approval keeps the rule
+above. A hold that begins while an approval stores its answer (the answered
+record, its selection, or the owner's session grant) is waited out within the
+same bound before the answer goes, and a session grant just stored stays
+(#6074).
+
 The card's session choice sends `ALLOW_ONCE` and keeps a session grant, scoped
 to the session, principal, brain, account identity and operation. It lasts at
 most 24 hours, never past the host process, and answers at most 100 later
@@ -3547,6 +3563,20 @@ inverse recorded before the fence stays as it was, for the purge.
   that lock, a write's after a hold or an Undo's, is never granted once its
   bound passed, even when its timer has not run yet (`createKeyedLock`,
   `packages/ui-sdk/src/server/keyed-lock.ts`).
+- **A hold met at Google's confirmation** (#6074). Where Google asks to
+  confirm a write request that left, a hold met as Google asks, or at the
+  allowed answer's last check, is waited out there, under the account's write
+  lock and within the same bounds as at a request's last check (`held`): the
+  Allow once stays decided, and the same answer, with Google's same request
+  state, is checked again and sent once the hold clears (`McpWriteHooks`,
+  `packages/common/src/google/mcp/client.ts`). The write's own request is
+  never sent again, a send's digest stays reserved through the wait, and
+  nothing is sent while held. Past either bound the answer is never sent: the
+  call answers `unavailable/brain_busy` (a modify or trash after a changed
+  message says no further changes were made), a send releases its
+  reservation, since Google ran nothing, and the call's audit records that
+  confirmation `answeredBy: "card"`, `choice: null`, `reason: "brain_busy"`,
+  `withheld: true`.
 - **One request per admitted write** (#4657). Each write request the engine
   admits leaves once (a modify or trash makes one per message); when Google
   asks to confirm it, one answer follows. The transport never sends a write

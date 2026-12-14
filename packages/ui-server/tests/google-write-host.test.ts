@@ -3046,3 +3046,96 @@ for (const where of ["first", "after its card"] as const)
     expect(await other!.call, "GOOGLE_LOCK_WAIT_OTHER_CALL_GOES").toMatchObject({ ok: true });
     expect(sent, "GOOGLE_LOCK_WAIT_ONLY_THE_OTHER_SENT").toBe(1);
   });
+
+// ------------------------------------------------------------------ #6074 item 1: a hold met at Google's confirmation answer
+
+/**
+ * A one-message modify whose request Google asks to confirm, as the host's client meets it (`writeCall`,
+ * `packages/common/src/google/mcp/client.ts`): the request passes its final admission, `asked` runs as Google asks to
+ * confirm it, and the allowed answer's last check (`answer`) runs before it leaves. One that check refuses is handed to
+ * `held` and checked again once that answers null; one `held` refuses is reported `unsent` and never made. `sent`
+ * counts the answers that left.
+ */
+function confirmingModify(
+  call: GoogleToolCall,
+  asked: () => void,
+  sent: () => void,
+): PreparedGoogleWrite {
+  const p = googleModifyPrepared(call);
+  p.execute = async (final, hooks) => {
+    const refusal = final();
+    if (refusal) return { ok: false, error: refusal, notDispatched: true };
+    asked();
+    const declined = hooks!.confirm({
+      tool: "update_message_labels",
+      arguments: { messageId: PAIR_IDS[0]!, removeLabelIds: ["INBOX"] },
+      choices: ["ALLOW_ONCE", "DENY_ONCE"],
+    });
+    if (declined) return { ok: false, error: declined, notDispatched: true };
+    for (let late = hooks!.answer(); late; late = hooks!.answer()) {
+      const failure = await hooks!.held(late);
+      if (failure) {
+        hooks!.unsent(failure);
+        return { ok: false, error: failure, notDispatched: true };
+      }
+    }
+    sent();
+    return { ok: true, result: structuredClone(GOOGLE_CARD.payload) };
+  };
+  return p;
+}
+
+// A product timing, on the test's clock: the wait at the confirmation's answer is a wait under the account lock, so it
+// ends at the under-lock bound (`GOOGLE_HELD_UNDER_LOCK_MS`), though the hold's own bound is longer.
+test("google a hold met as Google asks to confirm a write is waited out under the account lock only until the under-lock bound, then refuses brain_busy, and the answer never leaves (#6074)", async () => {
+  const clock = controlledClock();
+  const f = fixture();
+  const h = holdable(f, AUTHORITY_HOLD_WAIT_MS);
+  let sent = 0;
+  f.prepare(async (call) =>
+    confirmingModify(
+      call,
+      () => {
+        h.state.held = true;
+      },
+      () => sent++,
+    ),
+  );
+  const call = f.call();
+  await Promise.race([h.waited, call]);
+  await clock.advance(UNDER_LOCK_MS - 1);
+  expect(
+    [await settledYet(call), sent],
+    "GOOGLE_CONFIRMATION_HOLD_STILL_WAITING_BEFORE_ITS_BOUND",
+  ).toEqual(["pending", 0]);
+  await clock.advance(1);
+  expect(
+    { settled: await settledYet(call) },
+    "GOOGLE_CONFIRMATION_HOLD_BRAIN_BUSY_AT_ITS_BOUND",
+  ).toMatchObject({ settled: BRAIN_BUSY });
+  expect(sent, "GOOGLE_CONFIRMATION_HOLD_NO_ANSWER_LEFT").toBe(0);
+});
+
+test("google a hold met as Google asks to confirm a write is waited out, and the same answer goes once it clears (#6074)", async () => {
+  const f = fixture();
+  const h = holdable(f);
+  let sent = 0;
+  f.prepare(async (call) =>
+    confirmingModify(
+      call,
+      () => {
+        h.state.held = true;
+      },
+      () => sent++,
+    ),
+  );
+  const call = f.call();
+  await Promise.race([h.waited, call]);
+  expect([await settledYet(call), sent], "GOOGLE_CONFIRMATION_HOLD_WAITS").toEqual(["pending", 0]);
+  h.release();
+  expect(await call, "GOOGLE_CONFIRMATION_HOLD_ANSWER_GOES").toMatchObject({
+    ok: true,
+    admission: "card",
+  });
+  expect(sent, "GOOGLE_CONFIRMATION_HOLD_ONE_ANSWER").toBe(1);
+});
