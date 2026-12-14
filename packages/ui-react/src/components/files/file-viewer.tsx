@@ -7,8 +7,8 @@ import {
   useContentRendererDeclarations,
   ContentRendererSurface,
   ContentRendererView,
-  rendererForPath,
 } from "../content-renderer.js";
+import { fileHasRenderer, fileRendererFor } from "../../lib/file-renderers.js";
 import { FileViewerMarkdown } from "./file-viewer-markdown.js";
 import { FileViewerHtml } from "./file-viewer-html.js";
 import { SvgSource } from "./svg-source.js";
@@ -25,9 +25,8 @@ import {
 } from "../../lib/share.js";
 import { splitFrontmatter } from "../../lib/frontmatter.js";
 import { stripMarkdown } from "../../lib/strip-markdown.js";
-import { isMermaidPath } from "../../lib/mermaid.js";
 import { preRenderBrowserFences } from "../../lib/content-renderer-share.js";
-import { buildDiagramShareOptions } from "../chat/mermaid-share.js";
+import { buildRendererFileShareOptions } from "./renderer-file-share.js";
 import { buildImageShareOptions } from "../images/image-share.js";
 import {
   FILE_PREVIEW_LIMIT_BYTES,
@@ -90,13 +89,7 @@ function FileViewerContent() {
     (content?.kind === "markdown" ||
       content?.kind === "html" ||
       (content?.kind === "binary" && content.mime === "image/svg+xml") ||
-      (content?.kind === "text" &&
-        (rendererForPath(content.path) !== null ||
-          declarations.some((entry) =>
-            entry.extensions?.some((extension) =>
-              content.path.toLowerCase().endsWith(extension.toLowerCase()),
-            ),
-          ))));
+      (content?.kind === "text" && fileHasRenderer(content.path, declarations)));
 
   return (
     <div ref={viewer} className="flex h-full min-w-0 flex-col">
@@ -179,15 +172,7 @@ function ViewerBody({
       />
     );
   }
-  if (
-    viewMode === "preview" &&
-    (rendererForPath(content.path) ||
-      declarations.some((entry) =>
-        entry.extensions?.some((extension) =>
-          content.path.toLowerCase().endsWith(extension.toLowerCase()),
-        ),
-      ))
-  ) {
+  if (viewMode === "preview" && fileHasRenderer(content.path, declarations)) {
     return (
       <ContentRendererSurface.Provider value={{ mode: "file", path: content.path }}>
         <ContentRendererView
@@ -291,7 +276,7 @@ function rawFileUrl(root: BrainUiRoot, path: string): string {
   return `${root.apiBase()}/files/content?path=${encodeURIComponent(path)}&raw=1`;
 }
 
-function buildFileShareOptions(
+export function buildFileShareOptions(
   root: BrainUiRoot,
   content: FileContentResponse,
   fileName: string,
@@ -426,20 +411,16 @@ function buildFileShareOptions(
     ];
   }
 
-  // A standalone .mmd/.mermaid file is a diagram, so it shares like one — the
-  // same PNG/PDF/SVG/source set the in-chat diagram offers, plus its source file.
-  if (content.kind === "text" && isMermaidPath(content.path)) {
-    const source = content.content ?? "";
-    return [
-      ...buildDiagramShareOptions(root, source, { filename: baseName(fileName) }),
-      {
-        id: "mmd-file",
-        label: "Share source file",
-        hint: "Original .mmd source",
-        run: async () =>
-          shareFile(new File([source], fileName, { type: "text/plain" }), { title: fileName }),
-      },
-    ];
+  // A file a content renderer draws (built-in Mermaid or a module pack) shares
+  // its pack's print-theme static output, plus its source (#6191).
+  const drawn = content.kind === "text" ? fileRendererFor(content.path) : null;
+  if (drawn) {
+    return buildRendererFileShareOptions(root, drawn.renderer, {
+      path: content.path,
+      source: content.content ?? "",
+      fileName,
+      extension: drawn.extension,
+    });
   }
 
   // Raw text / unknown: no share for V1 (user limited to previewable types).
