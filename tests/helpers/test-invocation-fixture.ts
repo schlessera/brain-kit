@@ -124,6 +124,10 @@ export function invocationFixture(parent = tmpdir(), _options: { mutableCompiler
   ])
     write(file, readFileSync(join(source, file), "utf8"));
   installFixtureTsrs(source, root);
+  // unit-workers.ts records the TS6 API manifest inode to verify independent installs.
+  const manifest = "node_modules/typescript/package.json";
+  mkdirSync(dirname(join(root, manifest)), { recursive: true });
+  copyFileSync(join(source, manifest), join(root, manifest));
   for (const name of ["ithaca", "troy"]) {
     write(
       `packages/${name}/package.json`,
