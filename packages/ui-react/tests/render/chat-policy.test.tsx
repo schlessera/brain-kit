@@ -3348,6 +3348,22 @@ test("a group of one input names its step, as the transcript labels it", () => {
   ).toBe("suitors* knowledge/");
 });
 
+test("a lost review response keeps the other input's Accept visible and disabled until refresh", async () => {
+  searches();
+  commitLost = true;
+  const p = mount();
+  p.open();
+  p.openRow(WORKSPACE_SEARCH);
+  p.press(p.qa("[data-occurrence-accept]")[0]!);
+  await flush();
+  await flush();
+  expect(p.occurrences()).toEqual(["unknown", "review"]);
+  expect(p.q('[data-occurrence="review"] [data-occurrence-accept]')?.hasAttribute("disabled")).toBe(
+    true,
+  );
+  expect(p.enabled(p.action("Refresh"))).toBe(true);
+});
+
 test("focus waits for the read an input's accept asks for, then moves to the next input's Accept", async () => {
   searches();
   // As the safety client does: a refresh starts a read, which is loading until it completes.

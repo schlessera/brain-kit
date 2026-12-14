@@ -1582,7 +1582,7 @@ function HostDetail(p: {
   // Keep the action column through the decision and its follow-up read.
   // The read clears the session temporarily, so only acceptsOne can enable it.
   const refreshing = fixed && owner && (state.status === "loading" || state.status === "partial");
-  const showAccept = perInput && (acceptsOne || busy || refreshing);
+  const showAccept = perInput && (acceptsOne || busy || unsettled || refreshing);
   if (busy) primary = { label: "Accepting…", disabled: true, onPress: () => {} };
   else if (unsettled) {
     reason = {
