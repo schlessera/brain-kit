@@ -213,11 +213,12 @@ function truncateAtBoundary(
   marker: string,
   budget: number,
   cost: (text: string) => number = estimateTokens,
+  blocksOf = topLevelBlocks,
 ): string | null {
   const shell = `${heading}\n${marker}`;
   if (cost(shell) > budget) return null;
   let kept = "";
-  for (const block of topLevelBlocks(body)) {
+  for (const block of blocksOf(body)) {
     const text = body.slice(0, block.end).trimEnd();
     if (cost(`${heading}\n${text}\n\n${marker}`) > budget) break;
     kept = text;
@@ -806,10 +807,7 @@ interface SourceFind {
 }
 
 /** The `##` headings the chunker splits at: level two, with text (`headingText`). */
-function splitHeadings(
-  text: string,
-  headings = sectionHeadings(topLevelBlocks(text)),
-): TopLevelBlock[] {
+function splitHeadings(text: string, headings: TopLevelBlock[]): TopLevelBlock[] {
   return headings.filter((block) => chunkerHeadingText(text.slice(block.start, block.end)) !== "");
 }
 
@@ -947,7 +945,7 @@ function recordedSpan(
  */
 function sourcePart(
   body: string,
-  blocks: TopLevelBlock[],
+  blocksOf: typeof topLevelBlocks,
   chunk: ChunkMatch,
   matchLine: string | null,
   range: [number, number] | null,
@@ -959,7 +957,7 @@ function sourcePart(
     (part.text.includes(matchLine) || (asHeading !== null && part.name === asHeading));
   // Both paths start with the same parsed headings. Only the chunker
   // excludes empty ones, so the fallback needs the full list.
-  const headings = sectionHeadings(blocks);
+  const headings = sectionHeadings(blocksOf(body));
   const span = range ? recordedSpan(body, range, headings) : null;
   if (span) {
     if (matchLine !== null) {
@@ -971,7 +969,7 @@ function sourcePart(
       // each component's own source lines outside fenced code, its heading as
       // written included; a component that only contains it inside a longer
       // line counts when none has it exactly.
-      const label = splitHeadings(chunk.content).some(
+      const label = splitHeadings(chunk.content, sectionHeadings(blocksOf(chunk.content))).some(
         (block) => chunk.content.slice(block.start, block.end).trim() === matchLine,
       );
       const own = (c: (typeof span.components)[number]) => {
@@ -1009,13 +1007,12 @@ function sourcePart(
   const { lead, sections } = splitSections(body, headings);
   const parts: SourcePart[] = [
     { name: null, text: lead },
-    ...sections.map((section, i) => {
-      // An ATX heading starts a section on its own line. Translate its
-      // offsets to the slice. Keep parsing setext headings in isolation.
-      const source = headings[i]!;
-      const heading = /^ {0,3}##(?:[ \t\r\n]|$)/.test(section)
-        ? { start: 0, end: source.end - source.start }
-        : topLevelBlocks(section)[0]!;
+    ...sections.map((section) => {
+      // The parser already identified a level-two heading. For ATX use
+      // the slice's own first line: a leading BOM can shift document offsets.
+      // Setext headings may span several lines and still need a parse.
+      const atx = /^ {0,3}##(?=[ \t\r\n]|$)[^\r\n]*/.exec(section);
+      const heading = atx ? { start: 0, end: atx[0].length } : blocksOf(section)[0]!;
       const name = headingBlockText(section.slice(heading.start, heading.end));
       // What follows the heading: blank lines before it go, indentation stays.
       const rest = section
@@ -1035,11 +1032,7 @@ function sourcePart(
   // (a fold label, an empty `##` the source parse splits at, a `#`) cannot
   // be told by its line counts. A chunk without a recorded range never
   // expands past what this fallback allows.
-  if (
-    (chunk.content === body ? blocks : topLevelBlocks(chunk.content)).some(
-      (block) => block.type === "heading" && (block.depth ?? 1) <= 2,
-    )
-  )
+  if (blocksOf(chunk.content).some((block) => block.type === "heading" && (block.depth ?? 1) <= 2))
     return null;
   const lines = chunkLines(chunk.content);
   if (lines.length === 0) return null;
@@ -1098,15 +1091,22 @@ function hitSection(
   const range: [number, number] | null = indexed.range
     ? [indexed.range[0] - doc.dropped, indexed.range[1] - doc.dropped]
     : null;
-  const blocks = topLevelBlocks(doc.body);
-  const found = sourcePart(doc.body, blocks, best, matchLine, range);
+  // The checked body, chunk, section and text to truncate can be identical.
+  // Keep offsets only for this hit and always key them by the exact input.
+  const parsed = new Map<string, TopLevelBlock[]>();
+  const blocksOf = (text: string) => {
+    let blocks = parsed.get(text);
+    if (!blocks) {
+      blocks = topLevelBlocks(text);
+      parsed.set(text, blocks);
+    }
+    return blocks;
+  };
+  const found = sourcePart(doc.body, blocksOf, best, matchLine, range);
   if (!found) return null;
-  // A lead can be the whole body. Reuse offsets only on identical text:
-  // demoting a heading may move the closing fence or HTML block.
   const sectionText = ({ text }: SourcePart) => {
-    const original = text === doc.body ? blocks : topLevelBlocks(text);
-    const demoted = demoteHeadings(text, original);
-    return closeOpenConstructs(demoted, demoted === text ? original : topLevelBlocks(demoted));
+    const demoted = demoteHeadings(text, blocksOf(text));
+    return closeOpenConstructs(demoted, blocksOf(demoted));
   };
   if (found.lines) {
     if (!found.parts.some((part) => part.text)) return null;
@@ -1131,11 +1131,11 @@ function hitSection(
   const whole = `${head}\n${text}`;
   if (estimateTokens(whole) <= cap) return { text: whole, cut: false };
   const marker = `(truncated — brain read ${result.path})`;
-  const cut = truncateAtBoundary(head, text, marker, cap);
+  const cut = truncateAtBoundary(head, text, marker, cap, estimateTokens, blocksOf);
   if (cut === null) return "budget";
   // A cut that keeps no block but headings says nothing the snippet does not.
   const kept = cut.slice(head.length + 1, cut.length - marker.length);
-  return topLevelBlocks(kept).some((block) => block.type !== "heading")
+  return blocksOf(kept).some((block) => block.type !== "heading")
     ? { text: cut, cut: true }
     : "budget";
 }

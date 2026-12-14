@@ -1071,6 +1071,43 @@ describe("sections from chunks", () => {
   });
 
   test.each([
+    ["setext heading", "Harbour\n-------\n\nThe beacon is lit.", "beacon"],
+    ["heading match", "## Harbour\n\nThe beacon is lit.", "Harbour"],
+    ["truncated lead", para("Beacon", 128), "beacon"],
+  ])("a %s uses one parse per distinct input", async (scenario, body, query) => {
+    const path = "studies/harbour.md";
+    const { ctx, db } = await brainWith({ [path]: study("Signals", body) });
+    const parse = spyOn(Object.getPrototypeOf(unified()), "parse");
+    try {
+      const out = await assembleContext(db, ctx, {
+        query,
+        maxTokens: 500,
+        scope: { include: [path] },
+      });
+      if (scenario === "truncated lead") expect(out).toContain(`(truncated — brain read ${path})`);
+      else expect(out).toEndWith("#### Harbour\nThe beacon is lit.");
+      const inputs = parse.mock.calls.map(([text]) => text);
+      expect(inputs).toContain(body);
+      expect(inputs.length).toBe(new Set(inputs).size);
+    } finally {
+      parse.mockRestore();
+      db.close();
+    }
+  });
+
+  test("an indented ATX section after a leading byte order mark keeps its whole heading", async () => {
+    const path = "studies/harbour.md";
+    const body = `\uFEFF${"The ships are ready.\n\n".repeat(20)}  ## Charter\n\nThe beacon is lit.\n\n${"The ships are leaving.\n\n".repeat(20)}`;
+    const { ctx, db } = await brainWith({ [path]: study("Harbour", body) });
+    try {
+      const out = await assembleContext(db, ctx, { query: "beacon", scope: { include: [path] } });
+      expect(out).toContain("#### Charter\nThe beacon is lit.");
+    } finally {
+      db.close();
+    }
+  });
+
+  test.each([
     ["an open fence", "~~~\n## Signal", "\n~~~"],
     ["an open HTML comment", "<!-- beacon", "\n-->"],
     ["a closed HTML comment", "<!-- beacon -->", ""],
