@@ -121,6 +121,17 @@ export "./internal/google-mcp" (./src/google/mcp/index.ts)
   prepareGmailUndo
 
 export "./internal/google-operations" (./src/google/index.ts)
+  CALENDAR_EVENT_INPUT
+  CALENDAR_LIMITS
+  CALENDAR_OPERATIONS
+  CALENDAR_READ_INPUT
+  CALENDAR_RESPOND_INPUT
+  CALENDAR_TOOL_NAMES
+  type CalendarEventFacts
+  type CalendarEventInput
+  type CalendarOperation
+  type CalendarReadInput
+  type CalendarToolName
   GMAIL_BODY_OVERLAP_CHARS
   GMAIL_CURSOR_RESERVE
   GMAIL_DRAFT_ACTIONS
@@ -256,6 +267,12 @@ export "./internal/google-operations" (./src/google/index.ts)
   type GoogleToolName
   type GoogleView
   MCP_NOT_DISPATCHED
+  calendarAddress
+  calendarBusyIntervals
+  calendarEscalations
+  calendarHandle
+  calendarQuery
+  calendarReadOperations
   classifyGoogleCall
   contentGmailDraft
   contentGmailMessage
@@ -267,6 +284,7 @@ export "./internal/google-operations" (./src/google/index.ts)
   effectiveGoogleMode
   escalateGoogleEffect
   escapeGmailLabelName
+  eventHandle
   gmailEscapedEnd
   gmailEscapedLength
   gmailItemsPerCallError
@@ -303,6 +321,9 @@ export "./internal/google-operations" (./src/google/index.ts)
   parseGoogleMailboxList
   parseGoogleToolCall
   resolveGooglePolicy
+  structuredCalendar
+  structuredCalendarEvent
+  structuredCalendarSuggestions
   structuredGmailDraft
   structuredGmailLabels
   structuredGmailMessage

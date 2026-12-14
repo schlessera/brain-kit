@@ -730,11 +730,6 @@ export function createGoogleReadApprovals(options: {
     continuation?: GoogleReadContinuation,
     thread?: GoogleThreadReads,
   ): Promise<string | null> {
-    // The call the request belongs to (#6012 review F1): a thread page's message read is its thread read's, a
-    // search's hit read its search's (#6039). What answers that call (its session grant, its search, its own
-    // listing, #6038) answers the request, and the card names the call it raises for; the card's words, its item and
-    // the answered record name `request.operation`, what Google applies the answer to.
-    const belongsTo = request.owner ?? request.operation;
     /**
      * The write engine's reading of why its turn may not act now (#6027, #6043), wherever the approval declines or
      * withholds one of a write's preparation reads: kept as the preparation's stop, as the read's own check would have
@@ -821,6 +816,15 @@ export function createGoogleReadApprovals(options: {
     if (!(await settled(() => live(turn)))) return decline("no_card");
     const approval = payload(request, false);
     if (!approval) return decline("invalid_payload");
+    // The call the request belongs to (#6012 review F1): a thread page's message read is its thread read's, a
+    // search's hit read its search's (#6039). What answers that call (its session grant, its search, its own
+    // listing, #6038) answers the request, and the card names the call it raises for; the card's words, its item and
+    // the answered record name `request.operation`, what Google applies the answer to.
+    const owner = GOOGLE_READ_APPROVAL_SCHEMA.shape.operation.safeParse(
+      request.owner ?? approval.operation,
+    );
+    if (!owner.success) return decline("invalid_payload");
+    const belongsTo = owner.data;
     // The owner's allowing card answer, held from the moment the host accepts it (#5604 item 55): an exit after that
     // which does not send it refuses it through `held`, so it is withheld rather than declined.
     let held: GoogleReadAnswerHeld | null = null;
@@ -1002,8 +1006,8 @@ export function createGoogleReadApprovals(options: {
           sessionId: c.sessionId,
           turnId: turn.turnId,
           at: options.now(),
-          operation: request.operation,
-          tool: request.tool,
+          operation: approval.operation,
+          tool: approval.tool,
           choice: "ALLOW_ONCE",
           answeredBy,
           approval,

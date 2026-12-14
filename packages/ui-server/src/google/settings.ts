@@ -126,6 +126,7 @@ function googlePolicyWrites(
 ): boolean {
   if (!policy.enabled || !policy.services.includes("gmail")) return false;
   return GOOGLE_OPERATIONS.some((operation) => {
+    if (GOOGLE_OPERATION_SPECS[operation].service !== "gmail") return false;
     const base = GOOGLE_OPERATION_SPECS[operation].base;
     return base !== "read" && (policy.operations[operation] ?? policy.modes[base]) !== "deny";
   });

@@ -407,6 +407,7 @@ const GOOGLE_DEFAULTS: EffectiveGovernancePolicy["google"] = {
   services: [],
   modes: { read: "allow", reversible: "ask", irreversible: "ask" },
   operations: {},
+  calendar: { invite: [] },
   gmail: { send_to: [], max_recipients: 10, hidden_labels: [] },
   standalone: { reversible: "deny" },
   limits: { items_per_call: 25, reversible_per_turn: 25 },
@@ -444,6 +445,7 @@ test("a full google block resolves exactly as written (#4204)", () => {
     services: ["gmail"],
     modes: { read: "allow", reversible: "ask", irreversible: "ask" },
     operations: { "gmail.draft.send": "deny", "gmail.modify": "allow", "gmail.trash": "ask" },
+    calendar: { invite: [] },
     gmail: {
       send_to: ["self", "*@example.com", "penelope@example.com"],
       max_recipients: 5,
@@ -613,17 +615,29 @@ test("google limits and max_recipients are bounded whole numbers; items_per_call
   ).toBe(true);
 });
 
-test("google is strict at every depth; calendar keys and services wait for the Calendar operations (#4204)", () => {
+test("calendar policy resolves invites and keeps the Gmail service independent", () => {
+  const parsed = parse(
+    'google: { services: [gmail, calendar], calendar: { invite: ["*@example.com"] }, operations: { calendar.events.list: allow } }',
+  );
+  expect(parsed.ok).toBe(true);
+  expect(parsed.effective.google).toMatchObject({
+    services: ["gmail", "calendar"],
+    calendar: { invite: ["*@example.com"] },
+    operations: { "calendar.events.list": "allow" },
+  });
+});
+test("google is strict at every depth including calendar (#4221)", () => {
   for (const [yaml, path] of [
     ["google: { enabled: true, token: x }", "google"],
     ["google: { modes: { send: ask } }", "google.modes"],
     ["google: { gmail: { forward_to: [penelope@example.com] } }", "google.gmail"],
     ["google: { standalone: { irreversible: allow } }", "google.standalone"],
     ["google: { limits: { per_day: 5 } }", "google.limits"],
-    ['google: { calendar: { invite: ["*@example.com"] } }', "google"],
-    ["google: { services: [gmail, calendar] }", "google.services[1]"],
+    ['google: { calendar: { invite: ["*"] } }', "google.calendar.invite[0]"],
+    ["google: { calendar: { guests: [] } }", "google.calendar"],
+    ["google: { services: [gmail, drive] }", "google.services[1]"],
     ["google: { operations: { gmail.filters.create: deny } }", "google.operations"],
-    ["google: { operations: { calendar.events.list: allow } }", "google.operations"],
+    ["google: { operations: { calendar.events.unknown: allow } }", "google.operations"],
     ["google: { standalone: { reversible: ask } }", "google.standalone.reversible"],
     ["google: { enabled: yes-please }", "google.enabled"],
   ] as const) {

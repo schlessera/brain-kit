@@ -1834,6 +1834,12 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
     if (!parsed.ok)
       return refusal(isGmailToolName(name) ? name : GMAIL_TOOL_NAMES.search, parsed.error);
     const tool = parsed.call.tool;
+    if (!isGmailToolName(tool))
+      return refusal(GMAIL_TOOL_NAMES.search, {
+        code: "unavailable",
+        reason: "service_unavailable",
+        message: "This Google tool is unavailable.",
+      });
     if (!isGmailReadToolName(tool)) {
       if (!write) return refusal(tool, WRITES_UNAVAILABLE);
       // The call's own reads, kept with its approval scope: the engine moves them through its phases (#5517).

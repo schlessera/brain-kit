@@ -152,6 +152,7 @@ test("policy check reports a valid google block in effective.google (#4204)", as
     enabled: true,
     account: "odysseus@example.com",
     services: ["gmail"],
+    calendar: { invite: [] },
     modes: { read: "allow", reversible: "ask", irreversible: "ask" },
     operations: { "gmail.modify": "allow", "gmail.draft.send": "deny" },
     gmail: {
@@ -162,6 +163,21 @@ test("policy check reports a valid google block in effective.google (#4204)", as
     standalone: { reversible: "deny" },
     limits: { items_per_call: 20, reversible_per_turn: 25 },
   });
+});
+
+test("policy check reports the Calendar invitation list and rejects an invalid entry (#4221)", async () => {
+  const valid = await checkGoogle(
+    "google: { services: [calendar], calendar: { invite: [telemachus@example.com] } }",
+  );
+  expect(valid.code).toBe(0);
+  expect(valid.envelope.effective.google).toMatchObject({
+    services: ["calendar"],
+    calendar: { invite: ["telemachus@example.com"] },
+  });
+  const invalid = await checkGoogle('google: { calendar: { invite: ["*"] } }');
+  expect(invalid.code).toBe(1);
+  expect(invalid.envelope.errors.join(" ")).toContain("at google.calendar.invite[0]");
+  expect(invalid.envelope.effective.google.calendar).toEqual({ invite: [] });
 });
 
 test("policy check refuses google irreversible: allow, an unknown google key, account: auto, an alias and more than one address, naming each path (#4204)", async () => {

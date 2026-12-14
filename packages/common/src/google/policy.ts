@@ -33,8 +33,7 @@
  * - `limits` bounds ids per call (never above the catalog's own cap) and the
  *   card-less reversible items one turn may use before admission becomes ask.
  *
- * Calendar's `calendar.invite` and the `calendar` service arrive with the
- * Calendar operations (#4221); until then the strict schema refuses both.
+ * Calendar invitations use the same address rules. No entry permits no invitations.
  *
  * Pure, like the rest of the module: zod and its own files only.
  */
@@ -199,6 +198,9 @@ export const GooglePolicySchema = z.strictObject({
       hidden_labels: z.array(hiddenLabel).max(GOOGLE_POLICY_BOUNDS.hiddenLabels).optional(),
     })
     .optional(),
+  calendar: z
+    .strictObject({ invite: z.array(sendToEntry).max(GOOGLE_POLICY_BOUNDS.sendTo).optional() })
+    .optional(),
   standalone: z.strictObject({ reversible: z.enum(["deny", "allow"]).optional() }).optional(),
   limits: z
     .strictObject({
@@ -222,6 +224,7 @@ export interface GooglePolicy {
   };
   operations: Partial<Record<GoogleOperation, GooglePolicyMode>>;
   gmail: { send_to: string[]; max_recipients: number; hidden_labels: string[] };
+  calendar: { invite: string[] };
   standalone: { reversible: "deny" | "allow" };
   limits: { items_per_call: number; reversible_per_turn: number };
 }
@@ -239,6 +242,7 @@ export const GOOGLE_POLICY_DEFAULTS: Readonly<GooglePolicy> = Object.freeze({
   modes: { read: "allow", reversible: "ask", irreversible: "ask" },
   operations: {},
   gmail: { send_to: [], max_recipients: 10, hidden_labels: [] },
+  calendar: { invite: [] },
   standalone: { reversible: "deny" },
   limits: { items_per_call: GMAIL_LIMITS.idsPerCall, reversible_per_turn: 25 },
 } satisfies GooglePolicy);
@@ -257,6 +261,7 @@ export function resolveGooglePolicy(block?: GooglePolicyInput): GooglePolicy {
       max_recipients: block?.gmail?.max_recipients ?? defaults.gmail.max_recipients,
       hidden_labels: [...(block?.gmail?.hidden_labels ?? defaults.gmail.hidden_labels)],
     },
+    calendar: { invite: [...(block?.calendar?.invite ?? defaults.calendar.invite)] },
     standalone: { ...defaults.standalone, ...block?.standalone },
     limits: { ...defaults.limits, ...block?.limits },
   };

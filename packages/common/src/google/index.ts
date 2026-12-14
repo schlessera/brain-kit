@@ -18,6 +18,7 @@
  * so the browser can read the same definitions.
  */
 export * from "./catalog.js";
+export * from "./calendar.js";
 export * from "./ids.js";
 export * from "./classify.js";
 export * from "./address.js";

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isRfc3339Timestamp } from "../ids.js";
 
 // The public Gmail MCP read shapes. Object schemas strip undocumented fields at every level.
 // Fields populated only for some views, labels or messages must still have their declared type.
@@ -72,7 +73,100 @@ const label = z.object({
 // labels it now has, a draft write answers the Draft, a send answers the Message it sent, and a trash
 // answers an empty response. Live shapes are NOT-CHECKED.
 const labelUpdate = z.object({ messageId: text.min(1), labelIds: strings.optional() });
+// Calendar MCP uses structuredContent. Only the host sees the original ids,
+// addresses, page tokens and text. Approval snapshots require the full event
+// in C2, never a reconstruction from a structured projection.
+const stamp = z.iso.datetime({ offset: true }).refine(isRfc3339Timestamp);
+const point = z
+  .object({
+    date: z.iso.date().optional(),
+    dateTime: stamp.optional(),
+    timeZone: text.optional(),
+  })
+  .refine((p) => (p.date === undefined) !== (p.dateTime === undefined));
+const person = z.object({
+  email: text.optional(),
+  displayName: text.optional(),
+  self: z.boolean().optional(),
+  responseStatus: text.optional(),
+});
+const event = z.object({
+  id: text.min(1),
+  status: text.optional(),
+  summary: text.optional(),
+  description: text.optional(),
+  location: text.optional(),
+  start: point.optional(),
+  end: point.optional(),
+  organizer: person.optional(),
+  attendees: z.array(person).optional(),
+  recurrence: strings.optional(),
+  recurringEventId: text.optional(),
+  originalStartTime: point.optional(),
+  updated: text.optional(),
+  transparency: text.optional(),
+  availability: text.optional(),
+  visibility: text.optional(),
+  eventType: text.optional(),
+  conferenceUrl: text.optional(),
+  conferenceData: z.object({}).optional(),
+  attachments: z.array(z.object({})).optional(),
+});
+const eventPage = z.object({
+  events: z.array(event),
+  nextPageToken: text.min(1).optional(),
+  timeZone: text.optional(),
+  accessRole: text.optional(),
+});
+const calendarList = z.object({
+  calendars: z
+    .array(
+      z.object({
+        id: text.min(1),
+        summary: text.optional(),
+        description: text.optional(),
+        timeZone: text.optional(),
+      }),
+    )
+    .default([]),
+  nextPageToken: text.min(1).optional(),
+});
+const slot = z
+  .object({
+    start: point.optional(),
+    end: point.optional(),
+    startTime: stamp.optional(),
+    endTime: stamp.optional(),
+    durationMinutes: z.int().positive().optional(),
+  })
+  .transform((s, ctx) => {
+    const start = s.start ? s.start.dateTime : s.startTime;
+    const end = s.end ? s.end.dateTime : s.endTime;
+    const minutes = start && end ? (Date.parse(end) - Date.parse(start)) / 60000 : 0;
+    if (
+      !start ||
+      !end ||
+      !(minutes > 0) ||
+      !Number.isInteger(minutes) ||
+      Boolean(s.start) !== Boolean(s.end) ||
+      (s.startTime && Date.parse(s.startTime) !== Date.parse(start)) ||
+      (s.endTime && Date.parse(s.endTime) !== Date.parse(end)) ||
+      (s.durationMinutes !== undefined && s.durationMinutes !== minutes)
+    ) {
+      ctx.addIssue({ code: "custom", message: "Invalid Calendar slot" });
+      return z.NEVER;
+    }
+    return { start, end, duration_minutes: minutes };
+  });
 export const outputs = {
+  list_calendars: calendarList,
+  list_events: eventPage,
+  search_events: eventPage,
+  get_event: event,
+  suggest_time: z.object({
+    timeSlots: z.array(slot).default([]),
+    omittedAttendees: strings.optional(),
+  }),
   search_threads: search,
   get_thread: thread,
   get_message: message,

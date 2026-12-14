@@ -1,10 +1,11 @@
 import { z } from "zod";
+import { calendarAddress, calendarQuery, CALENDAR_LIMITS } from "../calendar.js";
 import { parseGoogleMailbox } from "../address.js";
 import {
   GMAIL_DRAFT_INPUT,
   GMAIL_LIMITS,
   GMAIL_SEARCH_INPUT,
-  type GmailOperation,
+  type GoogleOperation,
 } from "../catalog.js";
 import {
   GMAIL_DRAFT_ID_PATTERN,
@@ -102,7 +103,7 @@ function writeTools() {
 
 // The subset of public tool arguments that these catalog operations send. Raw MIME is unavailable.
 const format = z.enum(["METADATA_ONLY", "FULL_CONTENT", "PLAIN_TEXT", "MINIMAL"]).optional();
-const tools = {
+const gmailTools = {
   search_threads: z.strictObject({
     query: GMAIL_SEARCH_INPUT.shape.query,
     pageSize: z.int().min(1).max(GMAIL_LIMITS.searchMax).default(GMAIL_LIMITS.searchDefault),
@@ -126,13 +127,56 @@ const tools = {
   list_labels: z.strictObject({}),
   ...writeTools(),
 };
+const page = {
+  pageSize: z.int().min(1).max(250).optional(),
+  pageToken: z.string().min(1).optional(),
+};
+const calendarId = z.string().min(1).optional();
+const time = z.iso.datetime({ offset: true, local: true });
+const timeZone = z.string().min(1).max(128).optional();
+const calendarTools = {
+  list_calendars: z.strictObject(page),
+  list_events: z
+    .strictObject({
+      ...page,
+      calendarId,
+      startTime: time.optional(),
+      endTime: time.optional(),
+      timeZone,
+    })
+    .refine(
+      ({ startTime, endTime }) =>
+        !startTime || !endTime || Date.parse(startTime) < Date.parse(endTime),
+    ),
+  search_events: z.strictObject({
+    ...page,
+    pageSize: z.int().min(1).max(50).optional(),
+    query: calendarQuery,
+  }),
+  get_event: z.strictObject({ calendarId, eventId: z.string().min(1) }),
+  suggest_time: z
+    .strictObject({
+      attendeeEmails: z.array(calendarAddress).min(1).max(CALENDAR_LIMITS.attendees),
+      startTime: time,
+      endTime: time,
+      timeZone,
+      durationMinutes: z.int().min(1).max(1440).optional(),
+    })
+    .refine(({ startTime, endTime }) => Date.parse(startTime) < Date.parse(endTime)),
+};
+const tools = { ...gmailTools, ...calendarTools };
 export const operations = {
+  "calendar.calendars.list": "list_calendars",
+  "calendar.events.list": "list_events",
+  "calendar.events.search": "search_events",
+  "calendar.events.get": "get_event",
+  "calendar.freebusy": "suggest_time",
   "gmail.search": "search_threads",
   "gmail.thread.get": "get_thread",
   "gmail.message.get": "get_message",
   "gmail.draft.get": "get_draft",
   "gmail.labels.list": "list_labels",
-} as const satisfies Partial<Record<GmailOperation, keyof typeof tools>>;
+} as const satisfies Partial<Record<GoogleOperation, keyof typeof tools>>;
 export type McpReadOperation = keyof typeof operations;
 type Tool = keyof typeof tools;
 /** The read tools: what Google's read approval can name. */
@@ -311,16 +355,18 @@ function headersFor(name: Tool, schema: unknown): HeaderParameter[] | undefined 
 
 /**
  * The tools the host may call on `server`, in allow-list order: the only tools `readCatalog` keeps, and what an
- * operator's catalog check compares Google's live list with (#5604, `checkGoogleMcpCatalog`). None on Calendar yet.
+ * operator's catalog check compares Google's live list with (#5604, `checkGoogleMcpCatalog`).
  */
 export function mcpAllowedTools(server: "gmail" | "calendar"): readonly Tool[] {
-  return server === "gmail" ? (Object.keys(tools) as Tool[]) : [];
+  if (server === "gmail") return Object.keys(gmailTools) as Tool[];
+  if (server === "calendar") return Object.keys(calendarTools) as Tool[];
+  return [];
 }
 
 /**
  * The allow-listed tools a server's catalog lacks (#5599 item 33), in
  * allow-list order: absent from its `tools/list`, listed twice, or listed in a
- * shape `readCatalog` drops. Calendar has no allow-listed tool, so it lacks none.
+ * shape `readCatalog` drops.
  */
 export function catalogMissing(server: "gmail" | "calendar", catalog: Catalog): Tool[] {
   return mcpAllowedTools(server).filter((name) => !catalog.has(name));
@@ -329,13 +375,9 @@ export function catalogMissing(server: "gmail" | "calendar", catalog: Catalog): 
 export function readCatalog(server: "gmail" | "calendar", entries: unknown[]): Catalog {
   const catalog: Catalog = new Map();
   const seen = new Set<Tool>();
+  const allowed = mcpAllowedTools(server);
   for (const entry of entries) {
-    if (
-      server !== "gmail" ||
-      !object(entry) ||
-      typeof entry.name !== "string" ||
-      !Object.hasOwn(tools, entry.name)
-    )
+    if (!object(entry) || typeof entry.name !== "string" || !allowed.includes(entry.name as Tool))
       continue;
     const name = entry.name as Tool;
     const headers = headersFor(name, entry.inputSchema);
