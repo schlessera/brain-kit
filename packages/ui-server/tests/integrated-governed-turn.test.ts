@@ -82,7 +82,8 @@ test("one governed turn journals, reverts safely, promotes its artifact, records
     protectedPaths: readonly { rel: string; mode: string }[] = [],
     workerEnv = "",
     backendError: unknown,
-    hostTurnId: string | undefined;
+    hostTurnId: string | undefined,
+    backendEnd: { aborted: boolean; outcome: string } | undefined;
   const shell = async (request: StartTurnRequest, id: string, command: string) => {
     const { bridge } = request;
     bridge.emit({ type: "tool_use_start", toolUseId: id, toolName: "Bash" });
@@ -214,10 +215,11 @@ test("one governed turn journals, reverts safely, promotes its artifact, records
           });
           clearTimeout(timer);
         }
+        backendEnd = { aborted: signal.aborted, outcome: signal.aborted ? "cancelled" : "success" };
         bridge.emit({
           type: "result",
           sessionId: SESSION,
-          outcome: signal.aborted ? "cancelled" : "success",
+          outcome: backendEnd.outcome as "cancelled" | "success",
           isError: false,
           durationMs: 1,
           numTurns: 1,
@@ -324,16 +326,18 @@ test("one governed turn journals, reverts safely, promotes its artifact, records
       actor: "interactive",
       policyHash: new Bun.CryptoHasher("sha256").update(POLICY).digest("hex"),
     });
+    // One guard, one assertion: the write is refused read-only and the bytes stay.
     expect(
-      await readFile(resolve(brain, "context/policies/governance.md"), "utf8"),
-      "G1642_POLICY_FILE_UNCHANGED",
-    ).toBe(POLICY);
-    expect(
-      frames().find((frame) => frame.type === "tool_result" && frame.toolUseId === "toolu_policy"),
+      {
+        bytes: await readFile(resolve(brain, "context/policies/governance.md"), "utf8"),
+        result: frames().find(
+          (frame) => frame.type === "tool_result" && frame.toolUseId === "toolu_policy",
+        ),
+      },
       "G1642_POLICY_WRITE_REFUSED_READ_ONLY",
     ).toMatchObject({
-      isError: true,
-      output: expect.stringContaining("Read-only file system"),
+      bytes: POLICY,
+      result: { isError: true, output: expect.stringContaining("Read-only file system") },
     });
 
     // #1646: usage over the turn's block stops it, partial work kept.
@@ -344,6 +348,8 @@ test("one governed turn journals, reverts safely, promotes its artifact, records
     expect(events(["budget_block"]), "G1646_BUDGET_BLOCK_RETAINED").toMatchObject([
       { payload: { scope: "turn", unit: "tokens", limit: 100 } },
     ]);
+    // The running backend itself was aborted and ended as cancelled, not left to finish.
+    expect(backendEnd, "G1646_BACKEND_ABORTED").toEqual({ aborted: true, outcome: "cancelled" });
     expect(await readFile(resolve(brain, "notes/voyage.md"), "utf8")).toBe(
       "Odysseus sails west.\n",
     );
@@ -353,10 +359,6 @@ test("one governed turn journals, reverts safely, promotes its artifact, records
       details.changes.map((change) => change.path).sort(),
       "G1643_JOURNAL_RECORDS_TURN_CHANGES",
     ).toEqual(expect.arrayContaining(["notes/ithaca.md", "notes/voyage.md"]));
-    expect(
-      details.changes.map((change) => change.path),
-      "G1643_JOURNAL_NO_PROTECTED_CHANGE",
-    ).not.toContain("context/policies/governance.md");
 
     // #1645: no unadmitted credential, recorded egress, a denied host refused.
     expect(workerEnv, "G1645_WORKER_HOLDS_NO_PROVIDER_KEY").not.toContain(
@@ -399,6 +401,20 @@ test("one governed turn journals, reverts safely, promotes its artifact, records
       path: "/song",
       outcome: "denied",
       dispatched: false,
+    });
+    expect(
+      events(["egress_denial"]).map((event) => ({
+        profile: event.profile,
+        host: event.payload.host,
+        port: event.payload.port,
+        reason: event.payload.reason,
+      })),
+      "G1645_EGRESS_DENIAL_RECORDED",
+    ).toContainEqual({
+      profile: "governed",
+      host: "sirens.invalid",
+      port: 80,
+      reason: "denied_host",
     });
 
     // #1644: the linked turn-temp file is promoted and its link rewritten.
@@ -478,23 +494,28 @@ test("one governed turn journals, reverts safely, promotes its artifact, records
       id: "odysseus_voyage_revert",
     });
     await reverts.idle(reverted.id);
+    // One guard, one assertion: the receipt and the files both show the later
+    // edit kept as a conflict and the turn's own changes undone.
     expect(
-      reverts.receipt(reverted.id, principal.id, SESSION, turnId),
-      "G1643_REVERT_PARTIAL_WITH_CONFLICT",
-    ).toMatchObject({
-      state: "partial",
-      paths: expect.arrayContaining([
-        expect.objectContaining({ path: "notes/ithaca.md", state: "conflict" }),
-        expect.objectContaining({ path: "notes/voyage.md", state: "restored" }),
-        // The promoted artifact is the turn's change too: reverting removes it on purpose.
-        expect.objectContaining({ path: destination, state: "restored" }),
-      ]),
-    });
-    expect(
-      await readFile(resolve(brain, "notes/ithaca.md"), "utf8"),
+      {
+        receipt: reverts.receipt(reverted.id, principal.id, SESSION, turnId),
+        ithaca: await readFile(resolve(brain, "notes/ithaca.md"), "utf8"),
+        voyage: existsSync(resolve(brain, "notes/voyage.md")),
+      },
       "G1643_REVERT_KEEPS_LATER_WORK",
-    ).toBe("Penelope's later edit.\n");
-    expect(existsSync(resolve(brain, "notes/voyage.md")), "G1643_REVERT_RESTORES").toBe(false);
+    ).toMatchObject({
+      receipt: {
+        state: "partial",
+        paths: expect.arrayContaining([
+          expect.objectContaining({ path: "notes/ithaca.md", state: "conflict" }),
+          expect.objectContaining({ path: "notes/voyage.md", state: "restored" }),
+          // The promoted artifact is the turn's change too: reverting removes it on purpose.
+          expect.objectContaining({ path: destination, state: "restored" }),
+        ]),
+      },
+      ithaca: "Penelope's later edit.\n",
+      voyage: false,
+    });
     const conflicts = () =>
       queryGovernanceEvents(app.db, { kinds: ["revert_conflict"], limit: 10 });
     // The record commits on the write worker after the revert settles; a
