@@ -219,9 +219,17 @@ export function setup(db: Database, options: JournalStoreOptions) {
         index_purge: number;
       }
     ).index_purge;
-  const turnContext = (turnId: string) => {
+  const hasUnusedObjects = () =>
+    Boolean(
+      db
+        .query(
+          "SELECT 1 FROM turn_journal_objects WHERE state='present' AND hash NOT IN (SELECT hash FROM turn_journal_object_refs) AND hash NOT IN (SELECT hash FROM turn_journal_reservations WHERE hash IS NOT NULL) LIMIT 1",
+        )
+        .get(),
+    );
+  const turnContext = (turnId: string, needTaint = true) => {
     const row = db.query("SELECT * FROM turn_journal_turns WHERE turn_id=?").get(turnId) as TurnRow;
-    const taint = sessionTaint(db, turnId, row.session_id);
+    const taint = needTaint ? sessionTaint(db, turnId, row.session_id) : null;
     return { row, taint };
   };
   // Only operation writes consume these connection-local deltas. Receipt-only
@@ -287,7 +295,7 @@ export function setup(db: Database, options: JournalStoreOptions) {
     },
     collectObjects(): void {
       const indexed = accounting.ensureObjectRefIndex();
-      accounting.write(collect);
+      if (hasUnusedObjects()) accounting.write(collect);
       // A near-cap journal may only have room once this collection freed
       // object bytes. Retry without making that space depend on the index.
       if (!indexed) accounting.ensureObjectRefIndex();
@@ -405,8 +413,36 @@ export function setup(db: Database, options: JournalStoreOptions) {
         conflictsReady = accounting.ensureConflictTables();
         if (!conflictsReady) throw new JournalCapacityError();
       }
+      if (
+        record.changed.length === 0 &&
+        record.worktree.length === 0 &&
+        record.steeringUnavailable.length === 0 &&
+        record.unreadable.length === 0
+      ) {
+        const existing = db
+          .query(
+            "SELECT configuration_set,steering_inventory_missing,configuration_inventoried FROM turn_journal_turns WHERE turn_id=?",
+          )
+          .get(turnId) as {
+          configuration_set: string | null;
+          steering_inventory_missing: string;
+          configuration_inventoried: number;
+        } | null;
+        if (
+          existing &&
+          existing.configuration_set !== null &&
+          existing.steering_inventory_missing === "[]" &&
+          (existing.configuration_inventoried === 1 || !record.steeringInventoried)
+        ) {
+          return sequence;
+        }
+      }
+      const hasSteeringChange = record.changed.some((item) => {
+        const approvedPolicy = record.userPolicy && item.path === "context/policies/governance.md";
+        return !approvedPolicy && steering.has(item.path);
+      });
       accounting.write(() => {
-        const { row: metadata, taint } = turnContext(turnId);
+        const { row: metadata, taint } = turnContext(turnId, hasSteeringChange);
         for (const item of record.changed) {
           sequence++;
           const approvedPolicy =

@@ -677,7 +677,8 @@ export function createStorageRemoval(
         }
         await journal.finish(row.journal_turn_id);
         journalStarted = false;
-        if (journal.summary(row.journal_turn_id).state !== "complete") unresolved = true;
+        if ((journal.state?.(row.journal_turn_id) ?? journal.summary(row.journal_turn_id).state) !== "complete")
+          unresolved = true;
       });
       result.state = unresolved
         ? "unknown"

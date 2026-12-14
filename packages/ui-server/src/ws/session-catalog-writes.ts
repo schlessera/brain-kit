@@ -58,7 +58,7 @@ import {
 } from "./chat-lifecycle.js";
 import { cleanChatStore, type HostChatStore } from "./chat-store-cleanup.js";
 import { googleMarkUnreadable } from "../google/authority.js";
-import { recordGovernanceEvent } from "../governance/events.js";
+import { bindTurnEvents, recordGovernanceEvent, type GovernanceEventInput } from "../governance/events.js";
 import { principalAccount } from "../middleware/account-partition.js";
 import { pricingForSpeed } from "../pricing/fast-output.js";
 export const url = import.meta.url;
@@ -145,7 +145,7 @@ export function accountClaudeUsage(
   context?: ClaudeUsageContext,
 ): void {
   const pricing = pricingForSpeed(catalogPricing, context?.outputSpeed);
-  db.transaction(() => {
+  const run = () => {
     if (db.query("SELECT 1 FROM claude_usage_turns WHERE turn_id=?").get(turnId)) return;
     const row = db
       .query("SELECT state_json FROM claude_session_usage WHERE session_id=? AND backend_id=?")
@@ -269,7 +269,9 @@ export function accountClaudeUsage(
       "INSERT INTO claude_session_usage VALUES (?,?,?) ON CONFLICT(session_id,backend_id) DO UPDATE SET state_json=excluded.state_json",
     ).run(sessionId, backendId, JSON.stringify(result.state));
     db.query("INSERT INTO claude_usage_turns VALUES (?,?,?)").run(turnId, sessionId, backendId);
-  }).immediate();
+  };
+  if (db.inTransaction) run();
+  else db.transaction(run).immediate();
 }
 
 /** Worker side: every procedure is one of the catalog's synchronous writers, run on the write connection. */
@@ -300,6 +302,42 @@ export function setup(db: Database, options: SessionCatalogWriteOptions = {}) {
   // projection (#3228). Every write here runs serialized with the retirement,
   // so the check and its write cannot straddle it. Accounting and clearing stay open.
   const live = (sessionId: string) => assertLive(db, [["session", sessionId]]);
+  const upsertSessionRow = (row: SessionRow) => {
+    const owner = row.ownerPrincipalId;
+    if (!owner) {
+      db.query(UPSERT_SESSION_SQL).run(
+        row.id,
+        row.title,
+        row.at,
+        row.at,
+        row.costUsd,
+        row.turns,
+        row.providerId,
+        row.backendId,
+        row.outputSpeed ?? null,
+      );
+      return;
+    }
+    const created = !db.query("SELECT 1 FROM sessions WHERE id=?").get(row.id);
+    db.query(UPSERT_SESSION_SQL).run(
+      row.id,
+      row.title,
+      row.at,
+      row.at,
+      row.costUsd,
+      row.turns,
+      row.providerId,
+      row.backendId,
+      row.outputSpeed ?? null,
+    );
+    if (created) {
+      // Its durable account from the creator's own row (#4138), deletion evidence once the login is pruned.
+      db.query(
+        "INSERT OR IGNORE INTO chat_session_owners(session_id,principal_id,principal_account,created_at) VALUES(?,?,?,?)",
+      ).run(row.id, owner, principalAccount(db, owner), row.at);
+      safetyCatalogCreated(db, row.id, owner, row.creatorTurnId);
+    }
+  };
   return {
     saveRetryRequest(
       sessionId: string,
@@ -344,42 +382,102 @@ export function setup(db: Database, options: SessionCatalogWriteOptions = {}) {
     },
     upsertSession(row: SessionRow) {
       live(row.id);
-      const owner = row.ownerPrincipalId;
-      if (!owner) {
-        db.query(UPSERT_SESSION_SQL).run(
-          row.id,
-          row.title,
-          row.at,
-          row.at,
-          row.costUsd,
-          row.turns,
-          row.providerId,
-          row.backendId,
-          row.outputSpeed ?? null,
-        );
+      if (!row.ownerPrincipalId) {
+        upsertSessionRow(row);
         return;
       }
       db.transaction(() => {
-        const created = !db.query("SELECT 1 FROM sessions WHERE id=?").get(row.id);
-        db.query(UPSERT_SESSION_SQL).run(
-          row.id,
-          row.title,
-          row.at,
-          row.at,
-          row.costUsd,
-          row.turns,
-          row.providerId,
-          row.backendId,
-          row.outputSpeed ?? null,
-        );
-        if (created) {
-          // Its durable account from the creator's own row (#4138), deletion evidence once the login is pruned.
-          db.query(
-            "INSERT OR IGNORE INTO chat_session_owners(session_id,principal_id,principal_account,created_at) VALUES(?,?,?,?)",
-          ).run(row.id, owner, principalAccount(db, owner), row.at);
-          safetyCatalogCreated(db, row.id, owner, row.creatorTurnId);
-        }
+        upsertSessionRow(row);
       }).immediate();
+    },
+    /**
+     * Batches session_info persistence (session stub upsert, optional governance
+     * turn binding, and optional effective thinking level) into one immediate
+     * transaction (#6205).
+     */
+    commitSessionInfo(
+      row: SessionRow,
+      bindTurnId: string | null,
+      thinking: { turnId: string; level: ThinkingLevel } | null,
+    ): { bindError?: string } {
+      return db
+        .transaction(() => {
+          live(row.id);
+          upsertSessionRow(row);
+          let bindError: string | undefined;
+          if (bindTurnId) {
+            db.exec("SAVEPOINT session_info_bind");
+            try {
+              bindTurnEvents(db, bindTurnId, row.id);
+              db.exec("RELEASE SAVEPOINT session_info_bind");
+            } catch (error) {
+              db.exec("ROLLBACK TO SAVEPOINT session_info_bind");
+              db.exec("RELEASE SAVEPOINT session_info_bind");
+              bindError = error instanceof Error ? error.message : String(error);
+            }
+          }
+          if (thinking) {
+            saveEffectiveThinkingLevel(db, row.id, thinking.turnId, thinking.level);
+          }
+          return bindError ? { bindError } : {};
+        })
+        .immediate();
+    },
+    /**
+     * Batches terminal result persistence (session upsert, optional Claude usage
+     * reconciliation, optional state room, and optional warning event) into one
+     * immediate transaction (#6205).
+     */
+    commitTurnResult(
+      row: SessionRow,
+      claudeUsage: {
+        backendId: string;
+        turnId: string;
+        evidence: ClaudeUsageEvidence;
+        resumed: boolean;
+        context?: ClaudeUsageContext;
+      } | null,
+      stateRoom: StateRoomObservation | null,
+      stateRoomWarningEvent: GovernanceEventInput | null,
+    ): { warningError?: string } {
+      return db
+        .transaction(() => {
+          live(row.id);
+          upsertSessionRow(row);
+          if (claudeUsage) {
+            const { store, pricing } = account();
+            accountClaudeUsage(
+              db,
+              store,
+              pricing(),
+              row.id,
+              claudeUsage.backendId,
+              claudeUsage.turnId,
+              claudeUsage.evidence,
+              claudeUsage.resumed,
+              claudeUsage.context,
+            );
+          }
+          if (stateRoom) {
+            db.query(
+              "INSERT INTO session_state_room (session_id, observation) VALUES (?, ?) ON CONFLICT(session_id) DO UPDATE SET observation = excluded.observation",
+            ).run(row.id, JSON.stringify(stateRoom));
+          }
+          let warningError: string | undefined;
+          if (stateRoomWarningEvent) {
+            db.exec("SAVEPOINT state_room_warning");
+            try {
+              recordGovernanceEvent(db, stateRoomWarningEvent);
+              db.exec("RELEASE SAVEPOINT state_room_warning");
+            } catch (error) {
+              db.exec("ROLLBACK TO SAVEPOINT state_room_warning");
+              db.exec("RELEASE SAVEPOINT state_room_warning");
+              warningError = error instanceof Error ? error.message : String(error);
+            }
+          }
+          return warningError ? { warningError } : {};
+        })
+        .immediate();
     },
     claudeUsage(
       sessionId: string,

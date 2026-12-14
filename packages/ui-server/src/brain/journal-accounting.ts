@@ -129,19 +129,26 @@ export function createJournalAccounting(
    * pages it released and page 1. So the measurement is the file's extent,
    * read without walking anything.
    */
-  const scrubSchemaExists = () =>
-    Boolean(
+  // Never cache absence (another connection may admit the table at runtime),
+  // but once present the scrub quarantine table is permanent (#6205).
+  let scrubSchemaPresent = false;
+  const scrubSchemaExists = () => {
+    if (scrubSchemaPresent) return true;
+    const found = Boolean(
       db
         .query(`SELECT 1 FROM ${JOURNAL_SCHEMA}.sqlite_schema WHERE type='table' AND name=?`)
         .get(JOURNAL_SCRUB_QUARANTINE.name),
     );
-  function measure(additionalPages = 0) {
+    if (found) scrubSchemaPresent = true;
+    return found;
+  };
+  function measure(
+    additionalPages = 0,
+    cachedByteSums?: { objects: number; quarantined: number; pending: number },
+  ) {
     const logicalPages = (
       db.query(`PRAGMA ${JOURNAL_SCHEMA}.page_count`).get() as { page_count: number }
     ).page_count;
-    const free = (
-      db.query(`PRAGMA ${JOURNAL_SCHEMA}.freelist_count`).get() as { freelist_count: number }
-    ).freelist_count;
     const pages =
       (memory ? logicalPages : Math.max(logicalPages, Math.ceil(size(file) / pageSize))) +
       additionalPages;
@@ -153,29 +160,40 @@ export function createJournalAccounting(
       ? 0
       : 32 + (pages + Math.ceil(pages / (pageSize / 4 - 2))) * (pageSize + 24);
     const physical = memory ? 0 : pages * pageSize;
-    const objects = (
-      db
-        .query(
-          "SELECT coalesce(sum(bytes),0) AS bytes FROM turn_journal_objects WHERE state='present'",
-        )
-        .get() as { bytes: number }
-    ).bytes;
-    const quarantined = scrubSchemaExists()
-      ? (
-          db
-            .query("SELECT coalesce(sum(bytes),0) AS bytes FROM turn_journal_scrub_quarantine")
-            .get() as { bytes: number }
-        ).bytes
-      : 0;
-    const pending = (
-      db.query("SELECT coalesce(sum(bytes),0) AS bytes FROM turn_journal_reservations").get() as {
-        bytes: number;
-      }
-    ).bytes;
+    let objects: number;
+    let quarantined: number;
+    let pending: number;
+    if (cachedByteSums) {
+      objects = cachedByteSums.objects;
+      quarantined = cachedByteSums.quarantined;
+      pending = cachedByteSums.pending;
+    } else {
+      objects = (
+        db
+          .query(
+            "SELECT coalesce(sum(bytes),0) AS bytes FROM turn_journal_objects WHERE state='present'",
+          )
+          .get() as { bytes: number }
+      ).bytes;
+      quarantined = scrubSchemaExists()
+        ? (
+            db
+              .query("SELECT coalesce(sum(bytes),0) AS bytes FROM turn_journal_scrub_quarantine")
+              .get() as { bytes: number }
+          ).bytes
+        : 0;
+      pending = (
+        db.query("SELECT coalesce(sum(bytes),0) AS bytes FROM turn_journal_reservations").get() as {
+          bytes: number;
+        }
+      ).bytes;
+    }
     return {
       pages,
-      free,
       walCapacity,
+      objects,
+      quarantined,
+      pending,
       bytes: physical + walCapacity + objects + pending + quarantined,
     };
   }
@@ -206,12 +224,17 @@ export function createJournalAccounting(
         // writer that won between them is detected under this write lock;
         // roll back before any journal mutation and retry the checkpoint.
         if (fresh && (walBefore !== 0 || size(uiWal) !== 0)) throw new CheckpointRace();
-        const before = measure();
-        if (retryable && walBefore > 0 && before.bytes + walBefore > cap) throw new WalDebt();
+        if (retryable && walBefore > 0 && measure().bytes + walBefore > cap) throw new WalDebt();
         db.query("UPDATE turn_journal_allocation SET writing = 1 WHERE id = 1").run();
         const result = operation();
+        let byteSums: { objects: number; quarantined: number; pending: number } | undefined;
         for (let pass = 0; pass < 10; pass++) {
-          const measured = measure();
+          const measured = measure(0, byteSums);
+          byteSums ??= {
+            objects: measured.objects,
+            quarantined: measured.quarantined,
+            pending: measured.pending,
+          };
           if (measured.bytes + walBefore > cap)
             throw retryable && walBefore > 0 ? new WalDebt() : new JournalCapacityError();
           // The WAL after this commit stays within what it held plus this commit.

@@ -17,6 +17,11 @@ import * as writes from "./interactive-share-writes.js";
 
 export function createInteractiveShares(db: Database, root: string) {
   const call = procedureCaller(db, writes, { root }, inboxWriter(db));
+  const startedRuns = new Set<string>();
+  const hasShareRowForRun = (runId: string) =>
+    db.query("SELECT 1 FROM inbox_interactive_shares WHERE run_id = ?").get(runId) !== null;
+  const hasShareRowForSession = (sessionId: string) =>
+    db.query("SELECT 1 FROM inbox_interactive_shares WHERE session_id = ?").get(sessionId) !== null;
   const authorize = (current: () => boolean) => {
     if (!current()) throw new Error("Share principal or turn is no longer authorized");
   };
@@ -29,7 +34,14 @@ export function createInteractiveShares(db: Database, root: string) {
       current: () => boolean,
     ) {
       authorize(current);
-      return call("start", principalId, runId, sessionId, stagingId);
+      if (!stagingId && (!sessionId || !hasShareRowForSession(sessionId))) {
+        return Promise.resolve();
+      }
+      startedRuns.add(runId);
+      return call("start", principalId, runId, sessionId, stagingId).catch((error) => {
+        startedRuns.delete(runId);
+        throw error;
+      });
     },
     resolveSession(
       principalId: string,
@@ -40,8 +52,15 @@ export function createInteractiveShares(db: Database, root: string) {
       authorize(current);
       return call("resolveSession", principalId, stagingId, requested);
     },
-    bind: (runId: string, sessionId: string) => call("bind", runId, sessionId),
-    end: (runId: string) => call("end", runId),
+    bind: (runId: string, sessionId: string) => {
+      if (!startedRuns.has(runId) && !hasShareRowForRun(runId)) return Promise.resolve();
+      return call("bind", runId, sessionId);
+    },
+    end: (runId: string) => {
+      const wasStarted = startedRuns.delete(runId);
+      if (!wasStarted && !hasShareRowForRun(runId)) return Promise.resolve();
+      return call("end", runId);
+    },
     async apply(
       principalId: string,
       runId: string,
@@ -51,6 +70,13 @@ export function createInteractiveShares(db: Database, root: string) {
       apply: () => Promise<BrainApplicationResult>,
     ): Promise<BrainApplicationResult> {
       authorize(current);
+      if (
+        !startedRuns.has(runId) &&
+        !hasShareRowForRun(runId) &&
+        (!sessionId || !hasShareRowForSession(sessionId))
+      ) {
+        return apply();
+      }
       const reserved = await call("reserveApplication", principalId, runId, sessionId, input);
       if (reserved.kind === "replay") return reserved.result;
       authorize(current);

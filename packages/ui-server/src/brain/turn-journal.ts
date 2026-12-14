@@ -1308,6 +1308,16 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
   };
   const CHANGE_COUNTS = `count(DISTINCT path) AS changedFiles,count(DISTINCT CASE WHEN class='steering' THEN path END) AS steeringFiles,
       count(DISTINCT CASE WHEN ${KEPT_CHANGE} THEN path END) AS keptFiles,max(overlaps!='[]') AS sharedAttribution`;
+  function state(turnId: string): TurnJournalSummary["state"] {
+    const row = db
+      .query("SELECT state,failure FROM turn_journal_turns WHERE turn_id=?")
+      .get(turnId) as { state: TurnRow["state"]; failure: string } | null;
+    if (!row) return "unknown";
+    const partial =
+      row.state !== "expired" &&
+      (failures.has(turnId) || Boolean(row.failure.trim()) || row.state === "partial");
+    return partial ? "partial" : row.state;
+  }
   function summary(turnId: string): TurnJournalSummary {
     const row = db
       .query("SELECT * FROM turn_journal_turns WHERE turn_id=?")
@@ -2884,6 +2894,7 @@ export function createTurnJournal(db: Database, options: TurnJournalOptions) {
         ),
       );
     },
+    state,
     summary,
     summaries,
     /**

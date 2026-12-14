@@ -373,7 +373,7 @@ export async function admitGovernedTurn(run: TurnRun): Promise<GovernedAdmission
     host.journal &&
     host.referenceWorktreeAccess &&
     host.referenceWorktrees &&
-    host.journal.summary(turn.turnId).state === "recording"
+    (host.journal.state?.(turn.turnId) ?? host.journal.summary(turn.turnId).state) === "recording"
   ) {
     try {
       held.worktreeGeneration = await host.referenceWorktrees.openGeneration({

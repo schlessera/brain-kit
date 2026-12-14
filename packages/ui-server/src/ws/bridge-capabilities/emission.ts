@@ -146,7 +146,12 @@ function normalizeFrame(
       ...(requestId ? { requestId } : {}),
       ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
     };
-    if (thinkingLevel !== undefined && msg.effectiveThinkingLevel !== undefined && turn.sessionId) {
+    if (
+      msg.type === "status" &&
+      thinkingLevel !== undefined &&
+      msg.effectiveThinkingLevel !== undefined &&
+      turn.sessionId
+    ) {
       host.catalog.recordEffectiveThinkingLevel?.(
         turn.sessionId,
         turnId,
@@ -267,18 +272,38 @@ export function createEmission(
       host.isPrincipalAuthorized(principalId)
         ? principalId
         : undefined;
+    const effectiveLevel =
+      thinkingLevel !== undefined && msg.effectiveThinkingLevel !== undefined
+        ? msg.effectiveThinkingLevel
+        : undefined;
     // A new session's speed is stored with its row, in the same write; resumes read it back (#4310).
-    catalog.persistSessionStub(
-      msg.sessionId,
-      promptText,
-      turn.providerId,
-      backendId,
-      creator,
-      creator ? turnId : undefined,
-      !resumedSession && turn.outputSpeed ? turn.outputSpeed : undefined,
-    );
-    // Governance events recorded before the row existed join it now (#1651).
-    catalog.bindGovernanceEvents?.(turnId, msg.sessionId);
+    // Batch session stub + governance binding + effective thinking level into one commit when supported (#6205).
+    if (catalog.commitSessionInfo) {
+      catalog.commitSessionInfo({
+        sessionId: msg.sessionId,
+        promptText,
+        providerId: turn.providerId,
+        backendId,
+        turnId,
+        ownerPrincipalId: creator,
+        creatorTurnId: creator ? turnId : undefined,
+        outputSpeed: !resumedSession && turn.outputSpeed ? turn.outputSpeed : undefined,
+        bindGovernance: true,
+        effectiveThinkingLevel: effectiveLevel,
+      });
+    } else {
+      catalog.persistSessionStub(
+        msg.sessionId,
+        promptText,
+        turn.providerId,
+        backendId,
+        creator,
+        creator ? turnId : undefined,
+        !resumedSession && turn.outputSpeed ? turn.outputSpeed : undefined,
+      );
+      // Governance events recorded before the row existed join it now (#1651).
+      catalog.bindGovernanceEvents?.(turnId, msg.sessionId);
+    }
     // A backend can ask immediately after this synchronous announcement.
     // Its approval must snapshot the committed identity, not the provisional
     // identity that this announcement is still reconciling on the writer.
@@ -358,12 +383,8 @@ export function createEmission(
       pendingSessionNamed = undefined;
       named(msg.sessionId);
     }
-    if (thinkingLevel !== undefined && msg.effectiveThinkingLevel !== undefined) {
-      host.catalog.recordEffectiveThinkingLevel?.(
-        msg.sessionId,
-        turnId,
-        msg.effectiveThinkingLevel,
-      );
+    if (!catalog.commitSessionInfo && effectiveLevel !== undefined) {
+      host.catalog.recordEffectiveThinkingLevel?.(msg.sessionId, turnId, effectiveLevel);
     }
     return msg;
   };
@@ -371,47 +392,83 @@ export function createEmission(
   const onResult = (result: ResultFrame): ResultFrame => {
     let msg = result;
     const { claudeUsage } = transcript;
-    if (claudeUsage && turn.turnId === turnId) {
-      catalog.persistSessionStub(msg.sessionId, promptText, turn.providerId, backendId);
-      const costUsd = catalog.accountClaudeUsage?.(
-        msg.sessionId,
-        backendId,
-        turnId,
-        claudeUsage,
-        resumedSession,
-        { ...pricingContext, principalId },
-      );
-      const { costUsd: _sessionCost, usage: _reportedUsage, ...terminal } = msg;
-      msg = {
-        ...terminal,
-        ...(claudeUsage.completed ? { usage: claudeUsage.completed } : {}),
-        ...(costUsd !== undefined ? { costUsd } : {}),
-      };
-    }
-    catalog.persistSession(msg, promptText, turn.providerId, backendId);
-    if (
+    const recordStateRoom =
       turn.turnId === turnId &&
       msg.stateRoom &&
       msg.failure?.errorClass !== "session_too_large" &&
       msg.failure?.errorClass !== "worker_state_exceeded" &&
       msg.failure?.errorClass !== "worker_state_busy"
-    ) {
-      catalog.recordStateRoom?.(msg.sessionId, msg.stateRoom);
-      if (stateRoomWarning(msg.stateRoom))
-        catalog.recordGovernanceEvent?.({
-          kind: "state_room_warning",
-          sessionId: msg.sessionId,
+        ? msg.stateRoom
+        : undefined;
+    const warningEvent =
+      recordStateRoom && stateRoomWarning(recordStateRoom)
+        ? {
+            kind: "state_room_warning" as const,
+            sessionId: msg.sessionId,
+            turnId,
+            actor: (work?.posture === "voice" ? "voice" : "interactive") as "voice" | "interactive",
+            model: mainModel?.current() ?? null,
+            profile: null,
+            payload: {
+              usedBytes: recordStateRoom.usedBytes,
+              allowanceBytes: recordStateRoom.allowanceBytes,
+              observedAt: recordStateRoom.observedAt,
+            },
+            dedupeKey: `state-room:${backendId}:${msg.sessionId}:${recordStateRoom.allowanceBytes}`,
+          }
+        : undefined;
+    if (catalog.commitTurnResult) {
+      const costUsd = catalog.commitTurnResult({
+        sessionId: msg.sessionId,
+        promptText,
+        providerId: turn.providerId,
+        backendId,
+        turnId,
+        costUsd: msg.costUsd,
+        numTurns: msg.numTurns,
+        ...(claudeUsage && turn.turnId === turnId
+          ? {
+              claudeUsage: {
+                evidence: claudeUsage,
+                resumed: resumedSession,
+                context: { ...pricingContext, principalId },
+              },
+            }
+          : {}),
+        ...(recordStateRoom ? { stateRoom: recordStateRoom } : {}),
+        ...(warningEvent ? { stateRoomWarningEvent: warningEvent } : {}),
+      });
+      if (claudeUsage && turn.turnId === turnId) {
+        const { costUsd: _sessionCost, usage: _reportedUsage, ...terminal } = msg;
+        msg = {
+          ...terminal,
+          ...(claudeUsage.completed ? { usage: claudeUsage.completed } : {}),
+          ...(costUsd !== undefined ? { costUsd } : {}),
+        };
+      }
+    } else {
+      if (claudeUsage && turn.turnId === turnId) {
+        catalog.persistSessionStub(msg.sessionId, promptText, turn.providerId, backendId);
+        const costUsd = catalog.accountClaudeUsage?.(
+          msg.sessionId,
+          backendId,
           turnId,
-          actor: work?.posture === "voice" ? "voice" : "interactive",
-          model: mainModel?.current() ?? null,
-          profile: null,
-          payload: {
-            usedBytes: msg.stateRoom.usedBytes,
-            allowanceBytes: msg.stateRoom.allowanceBytes,
-            observedAt: msg.stateRoom.observedAt,
-          },
-          dedupeKey: `state-room:${backendId}:${msg.sessionId}:${msg.stateRoom.allowanceBytes}`,
-        });
+          claudeUsage,
+          resumedSession,
+          { ...pricingContext, principalId },
+        );
+        const { costUsd: _sessionCost, usage: _reportedUsage, ...terminal } = msg;
+        msg = {
+          ...terminal,
+          ...(claudeUsage.completed ? { usage: claudeUsage.completed } : {}),
+          ...(costUsd !== undefined ? { costUsd } : {}),
+        };
+      }
+      catalog.persistSession(msg, promptText, turn.providerId, backendId);
+      if (recordStateRoom) {
+        catalog.recordStateRoom?.(msg.sessionId, recordStateRoom);
+        if (warningEvent) catalog.recordGovernanceEvent?.(warningEvent);
+      }
     }
     if (
       turn.turnId === turnId &&

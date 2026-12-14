@@ -478,7 +478,7 @@ export function createTurnReverts(
           (path) =>
             ["conflict", "failed"].includes(path.state) ||
             (path.state === "excluded" && path.reason !== "metadata_only"),
-        ) || journal.summary(row.journal_turn_id).state !== "complete";
+        ) || (journal.state?.(row.journal_turn_id) ?? journal.summary(row.journal_turn_id).state) !== "complete";
       await journal.writeOperation([
         journalStatement(
           "UPDATE turn_journal_revert_operations SET state=?,completed_at=?,error=trim(error) WHERE id=?",

@@ -849,7 +849,9 @@ export function turnRequest(run: TurnRun, prompt: string, bridge: BackendBridge)
       : governedHold?.sandbox.commandPolicy;
   // Admission may have yielded. Take fresh readings once for this request.
   const recording = Boolean(
-    governedHold && host.journal?.summary(turn.turnId).state === "recording",
+    governedHold &&
+      (host.journal?.state?.(turn.turnId) ?? host.journal?.summary(turn.turnId).state) ===
+        "recording",
   );
   const budget = governedHold && host.budgets?.receipt(turn.turnId);
   return {

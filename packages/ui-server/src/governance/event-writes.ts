@@ -600,6 +600,7 @@ type GovernanceWriteOriginals = {
   safetyOblige: GovernanceWrites["safetyOblige"];
   safety: GovernanceWrites["safety"];
   recordingAvailable: GovernanceWrites["recordingAvailable"];
+  bind: GovernanceWrites["bind"];
 };
 const governanceWriteOriginals = new WeakMap<object, GovernanceWriteOriginals>();
 /** Returns the database backed by an unpatched `createGovernanceWrites` instance (#6204). */
@@ -1333,6 +1334,7 @@ export function createGovernanceWrites(
     safetyOblige: writes.safetyOblige,
     safety: writes.safety,
     recordingAvailable: writes.recordingAvailable,
+    bind: writes.bind,
   });
   return writes;
 }

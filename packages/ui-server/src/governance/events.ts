@@ -968,7 +968,7 @@ export function insertGovernanceEvent(
     // retention. Pruned after the insert, so the baseline an availability
     // event replaces goes with it rather than at the next insert (#5612 item 73).
     db.query(
-      "DELETE FROM governance_events WHERE session_id IS NULL AND kind NOT IN ('taint', 'taint_exposure') AND at < ? " +
+      "DELETE FROM governance_events INDEXED BY idx_governance_events_unbound WHERE session_id IS NULL AND kind NOT IN ('taint', 'taint_exposure') AND at < ? " +
         "AND id IS NOT (SELECT MAX(id) FROM governance_events WHERE kind = 'google_availability')",
     ).run(row.at - UNBOUND_GOVERNANCE_RETENTION_MS);
     if (stored) {
@@ -1021,36 +1021,38 @@ export function recordGovernanceEvent(
  * catalog row exists. Returns how many rows it bound.
  */
 export function bindTurnEvents(db: Database, turnId: string, sessionId: string): number {
-  return db
-    .transaction(() => {
-      assertLive(db, [["session", sessionId]]);
-      if (db.query("SELECT 1 FROM safety_retired_turns WHERE turn_id=?").get(turnId))
-        throw new GovernanceEventError("Safety turn retired");
-      if (!db.query("SELECT 1 FROM sessions WHERE id=?").get(sessionId)) return 0;
-      const previous = db
-        .query("SELECT session_id FROM governance_turn_bindings WHERE turn_id=?")
-        .get(turnId) as { session_id: string } | null;
-      if (previous && previous.session_id !== sessionId)
-        throw new GovernanceEventError("Conflicting turn binding");
-      if (
-        db
-          .query(
-            "SELECT 1 FROM governance_events WHERE turn_id=? AND session_id IS NOT NULL AND session_id<>?",
-          )
-          .get(turnId, sessionId)
-      ) {
-        throw new GovernanceEventError("Conflicting historical turn binding");
-      }
-      bindSafetyCollection(db, turnId, sessionId);
+  const run = () => {
+    assertLive(db, [["session", sessionId]]);
+    if (db.query("SELECT 1 FROM safety_retired_turns WHERE turn_id=?").get(turnId))
+      throw new GovernanceEventError("Safety turn retired");
+    if (!db.query("SELECT 1 FROM sessions WHERE id=?").get(sessionId)) return 0;
+    const previous = db
+      .query("SELECT session_id FROM governance_turn_bindings WHERE turn_id=?")
+      .get(turnId) as { session_id: string } | null;
+    if (previous && previous.session_id !== sessionId)
+      throw new GovernanceEventError("Conflicting turn binding");
+    if (
+      db
+        .query(
+          "SELECT 1 FROM governance_events WHERE turn_id=? AND session_id IS NOT NULL AND session_id<>?",
+        )
+        .get(turnId, sessionId)
+    ) {
+      throw new GovernanceEventError("Conflicting historical turn binding");
+    }
+    bindSafetyCollection(db, turnId, sessionId);
+    if (!previous) {
       db.query(
         "INSERT INTO governance_turn_bindings(turn_id,session_id) VALUES (?,?) ON CONFLICT DO NOTHING",
       ).run(turnId, sessionId);
-      return db
-        .query(`UPDATE governance_events SET session_id = ?1
+    }
+    return db
+      .query(`UPDATE governance_events SET session_id = ?1
       WHERE turn_id = ?2 AND session_id IS NULL`)
-        .run(sessionId, turnId).changes;
-    })
-    .immediate();
+      .run(sessionId, turnId).changes;
+  };
+  if (db.inTransaction) return run();
+  return db.transaction(run).immediate();
 }
 
 export interface GovernanceEventQuery {
