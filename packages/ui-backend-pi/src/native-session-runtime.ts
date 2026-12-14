@@ -80,15 +80,15 @@ export function createSessionRuntime(options: {
         (async () => {
           const runtime = await ModelRuntime.create({
             ...options.modelRuntimeOptions,
-            refreshOnCreate: false,
+            refreshOnCreate: declaredModel ? false : options.modelRuntimeOptions.refreshOnCreate,
             allowModelNetwork: false,
           });
-          if (options.modelRuntimeOptions.refreshOnCreate !== false) {
-            await runtime.refresh(
-              declaredModel
-                ? { allowNetwork: false, providers: [declaredModel.provider] }
-                : { allowNetwork: false },
-            );
+          if (declaredModel && options.modelRuntimeOptions.refreshOnCreate !== false) {
+            await runtime.refresh({
+              allowNetwork: false,
+              providers: [declaredModel.provider],
+              signal: options.modelRuntimeOptions.signal,
+            });
           }
           return runtime;
         })(),

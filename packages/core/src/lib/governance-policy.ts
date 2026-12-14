@@ -1,2 +1,32 @@
-/** Shared data-only policy input; core retains its existing internal facade. */
-export * from "@schlessera/brain-common/internal/governance-policy";
+// Name runtime exports explicitly. In a dynamically imported core bundle
+// Bun can emit an unbound namespace for a wildcard re-export of an external.
+export type * from "@schlessera/brain-common/internal/governance-policy";
+export {
+  APIFY_LIMIT_BOUNDS,
+  APIFY_MAX_ACTOR_GRANTS,
+  APIFY_MAX_RUN_USD,
+  BUILTIN_GOVERNANCE_POLICY,
+  GITHUB_WRITE_REPOSITORIES_MAX,
+  GOVERNANCE_POLICY_MAX_BYTES,
+  GOVERNANCE_POLICY_PATH,
+  GovernancePolicyReadError,
+  GovernancePolicySchema,
+  TRUST_LIMITS,
+  TRUST_RUNTIME_CAPABILITIES,
+  TrustProvenanceSchema,
+  TrustRuleSchema,
+  TrustSelectorSchema,
+  TrustedSourcesSchema,
+  canonicalTrustHost,
+  checkGovernancePolicy,
+  githubWriteAllowance,
+  matchTrustRules,
+  openGovernancePolicyAnchored,
+  parseGovernancePolicy,
+  parseTrustGithub,
+  parseTrustOrigin,
+  parseTrustTunnel,
+  providerAllows,
+  resolveGovernancePolicy,
+  verifyGovernancePolicyAnchored,
+} from "@schlessera/brain-common/internal/governance-policy";

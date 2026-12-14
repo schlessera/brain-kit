@@ -408,6 +408,11 @@ export function createPermissionContext(
     req.autonomous ? undefined : req.workerSandbox?.commandPolicy,
   );
   const confirmPatterns = [...options.confirmPatterns, ...commandPolicy.confirm];
+  const hasOutwardActions = (toolName: string, input: unknown): boolean =>
+    // With no allow rules this only classifies, without resolving a remote.
+    !req.autonomous &&
+    prepareOutwardPlan({ toolName, shellToolName: "Bash", input }).classification.actions.length >
+      0;
   // Per-turn memoization of untainted git_push remote resolutions keyed by exact
   // command, validated synchronously against live taint/safety and the exact bytes
   // of `.git/config` on every lookup. Approvals and taint decisions are NEVER cached.
@@ -454,7 +459,7 @@ export function createPermissionContext(
             return cloneOutwardPlan(cached.plan);
           }
         }
-      } else if (snapshotSource) {
+      } else if (snapshotSource && hasOutwardActions(toolName, input)) {
         beforeSnapshot = readGitConfigSnapshot(snapshotSource);
       }
     }
@@ -668,6 +673,7 @@ export function createPermissionContext(
     nativeRefusal,
     commandPolicy,
     confirmPatterns,
+    hasOutwardActions,
     outward,
     observe,
     shownOutward,
@@ -1542,7 +1548,7 @@ function createRewriteHooks(ctx: PermissionContext, options: PermissionWiringOpt
       // A confirmed command belongs to mutatingHook, which may apply an edit
       // of it; rtk proxying is opportunistic and gives way.
       leaveAlone: (input) =>
-        ctx.outward("Bash", input).classification.actions.length > 0 ||
+        ctx.hasOutwardActions("Bash", input) ||
         // Match without observing: mutatingHook owns the denial receipt.
         (typeof (input as { command?: unknown })?.command === "string" &&
           commandPolicy.deny.some((pattern) =>
@@ -1666,7 +1672,7 @@ export function createPermissionWiring(
                   approved: false,
                   signal,
                 })
-              : outward(toolName, effective).classification.actions.length > 0
+              : ctx.hasOutwardActions(toolName, effective)
                 ? outwardAdmissionRefusal(safety, before)
                 : null)
           );
@@ -1788,17 +1794,19 @@ export function createPermissionWiring(
           : undefined;
       const effectiveInput =
         args[0].hook_event_name === "PreToolUse" ? (outwardInput ?? args[0].tool_input) : undefined;
-      const finalOutward =
-        args[0].hook_event_name === "PreToolUse"
-          ? outward(args[0].tool_name, effectiveInput)
-          : undefined;
+      let hasOutward: boolean | undefined;
+      const isOutward = () =>
+        (hasOutward ??=
+          args[0].hook_event_name === "PreToolUse" &&
+          ctx.hasOutwardActions(args[0].tool_name, effectiveInput));
       if (!alreadyDenied && args[0].hook_event_name === "PreToolUse") {
         const admission = ctx.outwardAdmissions.get(args[0].tool_use_id);
         if (admission?.kind === "standing" && admission.toolName === args[0].tool_name) {
           const standingPlan =
             admission.input === JSON.stringify(effectiveInput)
-              ? finalOutward!
+              ? outward(args[0].tool_name, effectiveInput)
               : ctx.outward(admission.toolName, JSON.parse(admission.input), safety);
+          hasOutward = standingPlan.classification.actions.length > 0;
           const stale = commitOutwardPlan(standingPlan, {
             bridge: req.bridge,
             safety,
@@ -1807,6 +1815,10 @@ export function createPermissionWiring(
             signal,
           });
           if (stale) throw new Error(stale);
+        } else {
+          // A standing plan rereads the live root above. Other calls must also
+          // fail closed if the root became unavailable while the hook ran.
+          options.configurationRoot?.();
         }
       }
       const refusal =
@@ -1814,7 +1826,7 @@ export function createPermissionWiring(
         (args[0].hook_event_name === "PreToolUse" &&
         (ctx.shownOutward.has(args[0].tool_use_id) ||
           ctx.outwardAdmissions.has(args[0].tool_use_id)) &&
-        finalOutward?.classification.actions.length
+        isOutward()
           ? outwardAdmissionRefusal(safety, snapshot)
           : null) ??
         (req.signal.aborted || args[2].signal.aborted

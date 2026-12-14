@@ -179,11 +179,9 @@ export function preparePiOutwardPlan(
     (action, index) => action.historyRewrite || !rules[index],
   );
   const command =
-    options.input &&
-    typeof options.input === "object" &&
-    typeof (options.input as { command?: unknown }).command === "string"
-      ? (options.input as { command: string }).command
-      : null;
+    options.input && typeof options.input === "object"
+      ? (options.input as { command?: unknown }).command
+      : undefined;
   const reason = classification.actions
     .map(
       (action) =>
@@ -191,7 +189,7 @@ export function preparePiOutwardPlan(
     )
     .join("; ");
   const pattern =
-    needsApproval && command
+    needsApproval && typeof command === "string" && command.trim()
       ? Object.assign(new RegExp(`^${escapeRegex(command)}$`, "i"), {
           effect: `Outward action: ${reason}.`,
         })
