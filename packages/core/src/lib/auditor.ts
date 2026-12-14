@@ -797,20 +797,34 @@ export function audit(db: Database, taxonomy: Taxonomy, opts: AuditOptions = {})
     ...(registry?.problems.map((p) => p.path) ?? []),
   ]);
   const indexDocs = docs.filter((d) => d.path.endsWith("_index.md") && !generated.has(d.path));
+  const indexPrefixes = new Set(indexDocs.map((d) => d.path.slice(0, -"_index.md".length)));
+  const newestByPrefix = new Map<string, { path: string; updated: string }>();
+  if (indexPrefixes.size > 0) {
+    for (const doc of docs) {
+      // Nested _index.md files own their subtree — don't blame the parent
+      if (doc.path.endsWith("_index.md") || doc.status === "archived") continue;
+      // Walk ancestor directory prefixes from root ("") down to doc's directory.
+      if (indexPrefixes.has("")) {
+        const cur = newestByPrefix.get("");
+        if (!cur || doc.updated > cur.updated)
+          newestByPrefix.set("", { path: doc.path, updated: doc.updated });
+      }
+      let slash = doc.path.indexOf("/");
+      while (slash !== -1) {
+        const prefix = doc.path.slice(0, slash + 1);
+        if (indexPrefixes.has(prefix)) {
+          const cur = newestByPrefix.get(prefix);
+          if (!cur || doc.updated > cur.updated)
+            newestByPrefix.set(prefix, { path: doc.path, updated: doc.updated });
+        }
+        slash = doc.path.indexOf("/", slash + 1);
+      }
+    }
+  }
   for (const indexDoc of indexDocs) {
     const dirPrefix = indexDoc.path.slice(0, -"_index.md".length);
     const indexUpdated = new Date(indexDoc.updated).getTime();
-
-    let newestDetail: { path: string; updated: string } | null = null;
-    for (const doc of docs) {
-      if (doc.path === indexDoc.path || !doc.path.startsWith(dirPrefix)) continue;
-      // Nested _index.md files own their subtree — don't blame the parent
-      if (doc.path.endsWith("_index.md")) continue;
-      if (doc.status === "archived") continue;
-      if (!newestDetail || doc.updated > newestDetail.updated) {
-        newestDetail = { path: doc.path, updated: doc.updated };
-      }
-    }
+    const newestDetail = newestByPrefix.get(dirPrefix) ?? null;
 
     if (newestDetail) {
       const detailUpdated = new Date(newestDetail.updated).getTime();
@@ -1127,6 +1141,8 @@ export async function auditWithModules(
   });
   // Missing modules cannot contribute their own hygiene checks. This concrete
   // built-in diagnostic reads data only and never imports an absent pack.
+  const mayHaveDiagramFence = (text: string): boolean =>
+    (text.includes("```") || text.includes("~~~")) && /diagram/i.test(text);
   if (!brain.modules.some((mod) => mod.state !== "dormant" && mod.manifest.name === "diagrams")) {
     for (const doc of docs) {
       if (opts.exclude?.(doc.path) || doc.status === "archived") continue;
@@ -1148,7 +1164,10 @@ export async function auditWithModules(
         } finally {
           closeSync(fd);
         }
-        if (markdownFences(source).some((fence) => fence.language === "diagram"))
+        if (
+          mayHaveDiagramFence(source) &&
+          markdownFences(source).some((fence) => fence.language === "diagram")
+        )
           issues.push({
             path: doc.path,
             severity: "warning",
@@ -1160,7 +1179,11 @@ export async function auditWithModules(
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
         // Indexed text attributes a read failure only; readable source remains authoritative.
-        if (!markdownFences(doc.content).some((fence) => fence.language === "diagram")) continue;
+        if (
+          !mayHaveDiagramFence(doc.content) ||
+          !markdownFences(doc.content).some((fence) => fence.language === "diagram")
+        )
+          continue;
         opts.onCheckFailed?.("diagram-module");
         issues.push({
           path: doc.path,

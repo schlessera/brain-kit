@@ -284,12 +284,76 @@ export class GraphReader {
         ...ascending(structure.in.get(id)),
       ]);
     }
-    const out = this.db.query<{ id: number }, [number]>(this.outNeighborSql);
-    const inbound = this.db.query<{ id: number }, [number]>(this.inNeighborSql);
-    return breadthFirst(center, maxDepth, budget, (id) => [
-      ...(toward !== "in" ? out.all(id).map((row) => row.id) : []),
-      ...(toward !== "out" ? inbound.all(id).map((row) => row.id) : []),
-    ]);
+    const distances = new Map<number, number>([[center, 0]]);
+    let frontier = [center];
+    let currentDepth = 0;
+    let truncated = false;
+    while (frontier.length > 0 && currentDepth < maxDepth && !truncated) {
+      currentDepth++;
+      const outBySource =
+        toward !== "in" ? this.batchOutNeighbors(frontier) : new Map<number, number[]>();
+      const inByTarget =
+        toward !== "out" ? this.batchInNeighbors(frontier) : new Map<number, number[]>();
+      const next: number[] = [];
+      for (const id of frontier) {
+        for (const neighbor of outBySource.get(id) ?? []) {
+          if (distances.has(neighbor)) continue;
+          if (distances.size >= budget) {
+            truncated = true;
+            break;
+          }
+          distances.set(neighbor, currentDepth);
+          next.push(neighbor);
+        }
+        if (truncated) break;
+        for (const neighbor of inByTarget.get(id) ?? []) {
+          if (distances.has(neighbor)) continue;
+          if (distances.size >= budget) {
+            truncated = true;
+            break;
+          }
+          distances.set(neighbor, currentDepth);
+          next.push(neighbor);
+        }
+        if (truncated) break;
+      }
+      frontier = next;
+    }
+    return { distances, truncated };
+  }
+
+  private batchOutNeighbors(ids: readonly number[]): Map<number, number[]> {
+    const grouped = new Map<number, number[]>();
+    for (let i = 0; i < ids.length; i += 500) {
+      const chunk = ids.slice(i, i + 500);
+      const rows = this.db
+        .query<{ source: number; id: number }, number[]>(
+          `SELECT DISTINCT l.source_id AS source, l.target_id AS id
+  FROM links l JOIN documents t ON t.id = l.target_id
+   WHERE l.source_id IN (${chunk.map(() => "?").join(", ")}) AND l.target_id <> l.source_id AND ${this.profile.nodeScope("t")}
+   ORDER BY l.source_id, l.target_id`,
+        )
+        .all(...chunk);
+      for (const row of rows) push(grouped, row.source, row.id);
+    }
+    return grouped;
+  }
+
+  private batchInNeighbors(ids: readonly number[]): Map<number, number[]> {
+    const grouped = new Map<number, number[]>();
+    for (let i = 0; i < ids.length; i += 500) {
+      const chunk = ids.slice(i, i + 500);
+      const rows = this.db
+        .query<{ target: number; id: number }, number[]>(
+          `SELECT DISTINCT l.target_id AS target, l.source_id AS id
+  FROM links l JOIN documents s ON s.id = l.source_id
+   WHERE l.target_id IN (${chunk.map(() => "?").join(", ")}) AND l.source_id <> l.target_id AND ${this.profile.nodeScope("s")}
+   ORDER BY l.target_id, l.source_id`,
+        )
+        .all(...chunk);
+      for (const row of rows) push(grouped, row.target, row.id);
+    }
+    return grouped;
   }
 
   /** Whether `links` has the index `inNeighborSql` searches (schema 9 and later). */

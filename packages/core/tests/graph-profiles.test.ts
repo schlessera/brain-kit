@@ -891,7 +891,7 @@ describe("local graph and graph meta cost (#4789)", () => {
       const linkReads = statements.filter((sql) => /\b(FROM|JOIN) links\b/.test(sql));
       expect(linkReads.length).toBeGreaterThan(0);
       const unbounded = linkReads.filter(
-        (sql) => !/l\.source_id = \?|l\.target_id = \?|l\.source_id IN \(\?/.test(sql),
+        (sql) => !/l\.source_id = \?|l\.target_id = \?|l\.(?:source|target)_id IN \(\?/.test(sql),
       );
       expect(unbounded, direction).toEqual([]);
     }

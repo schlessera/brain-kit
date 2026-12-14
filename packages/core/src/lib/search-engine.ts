@@ -577,7 +577,7 @@ function ftsSearchInSnapshot(
   const ranked = [...best.values()]
     .sort((a, b) => b.score - a.score || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
     .slice(0, candidates);
-  chunkSnippets(db, match, ranked);
+  chunkSnippets(db, match, ranked, byChunk.length >= candidates);
 
   // A document whose terms all match only across its sections (an AND of
   // stopwords, a phrase over a chunk boundary), or that has no chunks, is
@@ -616,27 +616,55 @@ function chunkSnippets(
   db: Database,
   match: string,
   ranked: Array<FtsRow & { chunkId?: number }>,
+  chunksTruncated: boolean,
 ): void {
-  const needBest = ranked.filter((row) => row.chunkId === undefined).map((row) => row.path);
+  // When `byChunk` returned fewer than `candidates` documents, every document
+  // with any matching chunk is already present in `byChunk`, so a document
+  // without `chunkId` cannot match `chunks_fts` at all.
+  const needBest = chunksTruncated
+    ? ranked.filter((row) => row.chunkId === undefined).map((row) => row.path)
+    : [];
   if (needBest.length > 0) {
     const placeholders = needBest.map(() => "?").join(",");
-    const rows = db
+    const candidateChunks = db
       .prepare(
-        `WITH hits AS MATERIALIZED (
-           SELECT cf.rowid AS chunk_id, bm25(chunks_fts, 2.0, 1.0) AS rank
-           FROM chunks_fts cf WHERE chunks_fts MATCH ?
-         )
-         SELECT path, chunk_id FROM (
-           SELECT d.path AS path, hits.chunk_id,
-                  ROW_NUMBER() OVER (PARTITION BY d.id ORDER BY hits.rank, hits.chunk_id) AS nth
-           FROM hits JOIN chunks c ON c.id = hits.chunk_id JOIN documents d ON d.id = c.document_id
-           WHERE d.path IN (${placeholders})
-         ) WHERE nth = 1`,
+        `SELECT c.id AS chunk_id, d.path AS path
+         FROM chunks c JOIN documents d ON d.id = c.document_id
+         WHERE d.path IN (${placeholders})`,
       )
-      .all(match, ...needBest) as { path: string; chunk_id: number }[];
-    const byPath = new Map(rows.map((r) => [r.path, r.chunk_id]));
-    for (const row of ranked)
-      if (row.chunkId === undefined && byPath.has(row.path)) row.chunkId = byPath.get(row.path);
+      .all(...needBest) as { chunk_id: number; path: string }[];
+    if (candidateChunks.length > 0) {
+      const pathByChunk = new Map(candidateChunks.map((r) => [r.chunk_id, r.path]));
+      const bestByPath = new Map<string, { chunkId: number; rank: number }>();
+      for (let i = 0; i < candidateChunks.length; i += 500) {
+        const ids = candidateChunks.slice(i, i + 500).map((r) => r.chunk_id);
+        const hits = db
+          .prepare(
+            `SELECT rowid AS chunk_id, bm25(chunks_fts, 2.0, 1.0) AS rank
+             FROM chunks_fts
+             WHERE chunks_fts MATCH ? AND rowid IN (${ids.map(() => "?").join(",")})`,
+          )
+          .all(match, ...ids) as { chunk_id: number; rank: number }[];
+        for (const hit of hits) {
+          const path = pathByChunk.get(hit.chunk_id);
+          if (!path) continue;
+          const prev = bestByPath.get(path);
+          if (
+            !prev ||
+            hit.rank < prev.rank ||
+            (hit.rank === prev.rank && hit.chunk_id < prev.chunkId)
+          ) {
+            bestByPath.set(path, { chunkId: hit.chunk_id, rank: hit.rank });
+          }
+        }
+      }
+      for (const row of ranked) {
+        if (row.chunkId === undefined) {
+          const best = bestByPath.get(row.path);
+          if (best) row.chunkId = best.chunkId;
+        }
+      }
+    }
   }
   const ids = ranked.map((row) => row.chunkId).filter((id): id is number => id !== undefined);
   if (ids.length === 0) return;
@@ -1158,6 +1186,54 @@ function hasLexicalTerm(query: string): boolean {
   return /[\p{L}\p{N}]/u.test(query);
 }
 
+function extractFirstHighlightedLine(marked: string | null | undefined): string | null {
+  const at = marked?.indexOf("\u0001") ?? -1;
+  if (!marked || at === -1) return null;
+  const start = marked.lastIndexOf("\n", at) + 1;
+  const end = marked.indexOf("\n", at);
+  const line = marked
+    .slice(start, end === -1 ? marked.length : end)
+    .replace(/[\u0001\u0002]/g, "")
+    .trim();
+  return line || null;
+}
+
+/**
+ * Batched version of {@link chunkMatchLine} for already-resolved chunk rowids
+ * (#6201): runs a single `chunks_fts` highlight query bounded by `rowid IN (...)`
+ * instead of scanning `chunks_fts` once per hit.
+ */
+export function chunkMatchLinesByIds(
+  db: Database,
+  query: string,
+  chunkIds: readonly number[],
+): Map<number, string> {
+  const result = new Map<number, string>();
+  if (chunkIds.length === 0 || !hasLexicalTerm(query) || !indexShape(db).chunksFts) return result;
+  try {
+    db.transaction(() => {
+      const match = sanitizeFtsQuery(query, ftsIsEnglish(indexShape(db).ftsTokenizer));
+      for (let i = 0; i < chunkIds.length; i += 500) {
+        const batch = chunkIds.slice(i, i + 500);
+        const rows = db
+          .prepare(
+            `SELECT rowid AS id, highlight(chunks_fts, 1, char(1), char(2)) AS marked
+             FROM chunks_fts
+             WHERE chunks_fts MATCH ? AND rowid IN (${batch.map(() => "?").join(",")})`,
+          )
+          .all(match, ...batch) as Array<{ id: number; marked: string }>;
+        for (const row of rows) {
+          const line = extractFirstHighlightedLine(row.marked);
+          if (line) result.set(row.id, line);
+        }
+      }
+    })();
+  } catch {
+    return new Map();
+  }
+  return result;
+}
+
 /**
  * Where in one chunk the query first matches, as the full-text lane reads it:
  * the chunk's content line holding the first highlighted term, trimmed. Null
@@ -1186,16 +1262,7 @@ export function chunkMatchLine(
         )
         .get(match, path, chunkIndex) as { marked: string } | null;
     })();
-    const marked = row?.marked;
-    const at = marked?.indexOf("\u0001") ?? -1;
-    if (!marked || at === -1) return null;
-    const start = marked.lastIndexOf("\n", at) + 1;
-    const end = marked.indexOf("\n", at);
-    const line = marked
-      .slice(start, end === -1 ? marked.length : end)
-      .replace(/[\u0001\u0002]/g, "")
-      .trim();
-    return line || null;
+    return extractFirstHighlightedLine(row?.marked);
   } catch {
     return null;
   }

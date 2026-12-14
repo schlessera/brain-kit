@@ -63,11 +63,3 @@ export function overdueReviewRows(db: Database, today: string): OverdueReviewRow
     )
     .all(today) as OverdueReviewRow[];
 }
-
-/** The indexed frontmatter `updated` of `path`; null when it is not indexed or has none. */
-export function documentUpdated(db: Database, path: string): string | null {
-  const row = db.prepare("SELECT updated FROM documents WHERE path = ?").get(path) as {
-    updated: string | null;
-  } | null;
-  return row?.updated ?? null;
-}
