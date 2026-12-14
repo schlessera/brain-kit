@@ -276,7 +276,7 @@ finally:
 
 /** Separate trusted client has no inherited provider environment or mount handles. */
 export const WORKER_IDENTITY_CLIENT = String.raw`
-import json, socket, sys
+import socket, sys
 connection = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
 connection.settimeout(6)
 connection.connect(sys.argv[1])

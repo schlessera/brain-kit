@@ -9,6 +9,7 @@
  */
 import { isWithin } from "@schlessera/brain-common/internal/safe-path";
 import {
+  type BigIntStats,
   closeSync,
   constants,
   fstatSync,
@@ -27,16 +28,9 @@ import {
 import type { WorkerMount } from "@schlessera/brain-ui-sdk/internal";
 
 /**
- * The SDK's descriptor-anchored helpers (`at`, `openDirectory`,
- * `packages/ui-sdk/src/server/turn-temp-access.ts`), repeated here because
- * the SDK offers them only through its whole `/internal` barrel (#5307).
+ * The SDK offers `openDirectory` (`packages/ui-sdk/src/server/turn-temp-access.ts`)
+ * only through its whole `/internal` barrel (#5307).
  */
-function at(fd: number, name: Buffer | string): Buffer {
-  return Buffer.concat([
-    Buffer.from(`/proc/self/fd/${fd}/`),
-    typeof name === "string" ? Buffer.from(name) : name,
-  ]);
-}
 function openDirectory(path: string | Buffer): number {
   return openSync(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
 }
@@ -203,10 +197,9 @@ function scanOnce(brain: string, dir: string, limit: number): AliasScan {
   const files = new Map<string, { nlink: bigint; paths: Buffer[][] }>();
   const stamps: DirectoryStamp[] = [];
   let seen = 0;
-  const walk = (fd: number, segments: Buffer[]): void => {
+  const walk = (fd: number, segments: Buffer[], before: BigIntStats): void => {
     if (segments.length > SCAN_DEPTH_LIMIT)
       throw new Unverified(`${shownPath(segments)} is nested too deeply to verify`, false);
-    const before = fstatSync(fd, { bigint: true });
     stamps.push({
       segments,
       dev: before.dev,
@@ -214,24 +207,27 @@ function scanOnce(brain: string, dir: string, limit: number): AliasScan {
       mtimeNs: before.mtimeNs,
       ctimeNs: before.ctimeNs,
     });
+    const directory = `/proc/self/fd/${fd}/`;
     let names: Buffer[];
     try {
-      names = readdirSync(at(fd, "."), { encoding: "buffer" });
+      names = readdirSync(directory + ".", { encoding: "buffer" });
     } catch (error) {
       throw new Unverified(`${shownPath(segments)} cannot be listed (${code(error)})`, false);
     }
+    if (!names.length) return;
+    const prefix = Buffer.from(directory);
     for (const name of names) {
       if (++seen > limit) {
         result.overLimit = true;
         return;
       }
-      const child = [...segments, name];
+      const path = Buffer.concat([prefix, name]);
       let info;
       try {
-        info = lstatSync(at(fd, name), { bigint: true });
+        info = lstatSync(path, { bigint: true });
       } catch (error) {
         throw new Unverified(
-          `${shownPath(child)} cannot be inspected (${code(error)})`,
+          `${shownPath([...segments, name])} cannot be inspected (${code(error)})`,
           code(error) === "ENOENT",
         );
       }
@@ -240,9 +236,10 @@ function scanOnce(brain: string, dir: string, limit: number): AliasScan {
           result.brainInside = true;
           continue;
         }
+        const child = [...segments, name];
         let childFd: number;
         try {
-          childFd = openDirectory(at(fd, name));
+          childFd = openDirectory(path);
         } catch (error) {
           const retry = ["ENOENT", "ELOOP", "ENOTDIR"].includes(code(error));
           throw new Unverified(`${shownPath(child)} cannot be opened (${code(error)})`, retry);
@@ -251,7 +248,7 @@ function scanOnce(brain: string, dir: string, limit: number): AliasScan {
           const opened = fstatSync(childFd, { bigint: true });
           if (opened.dev !== info.dev || opened.ino !== info.ino)
             throw new Unverified(`${shownPath(child)} changed while it was walked`, true);
-          walk(childFd, child);
+          walk(childFd, child, opened);
         } finally {
           closeSync(childFd);
         }
@@ -259,7 +256,7 @@ function scanOnce(brain: string, dir: string, limit: number): AliasScan {
       } else if (info.isFile() && info.nlink > 1n) {
         const key = `${info.dev}:${info.ino}`;
         const entry = files.get(key) ?? { nlink: info.nlink, paths: [] };
-        entry.paths.push(child);
+        entry.paths.push([...segments, name]);
         files.set(key, entry);
       }
     }
@@ -271,7 +268,7 @@ function scanOnce(brain: string, dir: string, limit: number): AliasScan {
     throw new Unverified(`${base} cannot be opened (${code(error)})`, false);
   }
   try {
-    walk(fd, []);
+    walk(fd, [], fstatSync(fd, { bigint: true }));
   } finally {
     closeSync(fd);
   }
