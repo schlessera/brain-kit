@@ -77,6 +77,7 @@ function upstreamReport(clone: string, since: string): UpstreamReport {
     from,
     to,
     "--",
+    "skills/diagram-design/SKILL.md",
     "skills/diagram-design/references/",
     "skills/diagram-design/scripts/",
     "scripts/",
@@ -86,9 +87,11 @@ function upstreamReport(clone: string, since: string): UpstreamReport {
       name = basename(path);
     let group: Group;
     if (path.startsWith("scripts/") || path.startsWith("skills/diagram-design/scripts/")) {
-      if (!/^(verify-.*|self_check)\.py$/.test(name)) continue;
+      // Root checkers use hyphens; checkers packaged inside the skill use underscores.
+      if (!/^(verify[-_].*|self_check)\.py$/.test(name)) continue;
       group = "checkers";
-    } else if (/^type-.*\.md$/.test(name)) group = "typeGrammars";
+    } else if (path === "skills/diagram-design/SKILL.md") group = "primitivesAndRules";
+    else if (/^type-.*\.md$/.test(name)) group = "typeGrammars";
     else if (/^(semantic-|pattern-)/.test(name)) group = "semanticPatterns";
     else if (
       ["primitives-core.md", "layout-budget.md", "style-guide.md", "output-spec.md"].includes(name)
