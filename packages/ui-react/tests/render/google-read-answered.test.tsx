@@ -4824,6 +4824,155 @@ describe("the grant list's other answers from the host (#5384)", () => {
     });
   });
 
+  // A sign-in loss followed by a same-account restore starts the list's per-root bookkeeping over (#5966): nothing a
+  // read or an End left behind before the loss decides anything about the first reads after it.
+  describe("a sign-in loss and a same-account restore leave nothing of the list's earlier reads (#5966)", () => {
+    const ACCOUNT = "ithaca-owner-0001";
+
+    /**
+     * Sign-in lost and dropped, as the gate drops it, then restored for the same account. Local work that saves
+     * and resumes at once stands in for the root's only while the lock needs it: the page drew without any. The
+     * lock dropped the connection's context, so the page's socket is opened again, and the same chat with it.
+     * Returns what delivers an answered read on that socket, and what lets the connection go.
+     */
+    async function loseAndRestore(root: ReturnType<typeof createBrainUiRoot>) {
+      root.stores.connection.getState().setVpnStatus("connected", ACCOUNT);
+      root.localWork = {
+        snapshotNow: async () => {},
+        lock() {},
+        resume: async () => true,
+        dispose() {},
+      } as unknown as NonNullable<typeof root.localWork>;
+      try {
+        await act(async () => {
+          await root.authLock.expire();
+        });
+        act(() => root.authLock.dropContext());
+        expect(await root.authLock.signedIn(ACCOUNT), "RESTORED_FOR_THE_SAME_ACCOUNT").toBe(true);
+      } finally {
+        root.localWork = null;
+      }
+      expect(root.authLock.state.getState().phase).toBe("active");
+      act(() => {
+        const chat = root.stores.chat.getState();
+        chat.setMessages(SESSION, []);
+        chat.setActiveSession(SESSION);
+      });
+      const release = root.connection.connect();
+      const socket = PageSocket.instances.at(-1)!;
+      act(() => socket.open());
+      const deliver = (message: Record<string, unknown>) =>
+        act(() => {
+          socket.deliver({ sessionId: SESSION, ...message });
+          root.connection.flushChatDeltas();
+        });
+      return {
+        say: (turnId: string, text: string) => deliver({ type: "text_delta", text, turnId }),
+        answered: (answer: GoogleReadAnswered) =>
+          deliver({ type: "google_read_answered", turnId: answer.turnId, answer }),
+        release,
+      };
+    }
+
+    test("a failure reported before the loss does not suppress the same kind's first report after the restore", async () => {
+      const { root, reads } = throughAnInjectedApi(() => {
+        throw new TypeError("Failed to fetch");
+      });
+      const reports = reportsOf(root);
+      const page = openChat(root);
+      try {
+        page.say("t1", "Reading the loom thread.");
+        page.answered(record("a1", "t1", AT + 1, "The loom, again", GRANT));
+        await waitFor(() => expect(page.lines(), "the answered line is drawn").toHaveLength(1));
+        await settle();
+        expect(reports.seen, "BEFORE_THE_LOSS_REPORTS_ONCE").toEqual([REPORT.unreachable]);
+
+        const after = await loseAndRestore(root);
+        const before = reads();
+        after.say("t2", "Reading the loom thread again.");
+        after.answered(record("a2", "t2", AT + 2, "Wool for the shroud", GRANT));
+        await settle();
+        after.release();
+        expect(reads(), "AFTER_THE_RESTORE_THE_LIST_IS_READ").toBeGreaterThan(before);
+        expect(reports.seen, "RESTORE_REPORTS_THE_FIRST_FAILURE_AFTER_IT").toEqual([
+          REPORT.unreachable,
+          REPORT.unreachable,
+        ]);
+      } finally {
+        reports.stop();
+        page.done();
+      }
+    });
+
+    test("an End in doubt before the loss is not settled by the first list after the restore", async () => {
+      let next: "live" | "unreachable" | "empty" = "live";
+      const { root } = throughAnInjectedApi(
+        () => {
+          if (next === "unreachable") throw new TypeError("Failed to fetch");
+          return next === "live" ? { grants: [threads()] } : { grants: [] };
+        },
+        () => {
+          throw new TypeError("Failed to fetch");
+        },
+      );
+      const page = openChat(root);
+      try {
+        await answeredLive(page);
+        // The End loses its answer, and so does the read it starts: the grant stays in doubt.
+        next = "unreachable";
+        fireEvent.click(within(row(page, "grant-threads")!).getByRole("button", { name: END }));
+        await settle();
+        expect(grantsStore(root)?.verified, "THE_END_IS_IN_DOUBT").toBe(false);
+
+        next = "empty";
+        const after = await loseAndRestore(root);
+        after.say("t2", "Reading the loom thread again.");
+        after.answered(record("a2", "t2", AT + 2, "Wool for the shroud", GRANT));
+        await settle();
+        after.release();
+        expect(
+          grantsStore(root),
+          "THE_FIRST_LIST_AFTER_THE_RESTORE_ENDS_NOTHING_FROM_BEFORE",
+        ).toEqual({ verified: true, grants: [], ending: [], ended: [] });
+      } finally {
+        page.done();
+      }
+    });
+
+    test("an earlier read still on its way when sign-in is lost does not decide the first list after the restore", async () => {
+      const held = deferred<unknown>();
+      let call = 0;
+      const { root } = throughAnInjectedApi(() => {
+        call += 1;
+        return call === 3 ? held.promise : { grants: [threads()] };
+      });
+      const page = openChat(root);
+      try {
+        await answeredLive(page);
+        // A third read is held across the loss; after the restore the first read is the latest one.
+        page.answered(record("a2", "t1", AT + 2, "Wool for the shroud", GRANT));
+        await settle();
+        expect(call, "THE_HELD_READ_WAS_SENT").toBe(3);
+        const after = await loseAndRestore(root);
+        after.say("t2", "Reading the loom thread again.");
+        after.answered(record("a3", "t2", AT + 3, "The loom, unpicked", GRANT));
+        await settle();
+        after.release();
+        expect(grantsStore(root)?.verified, "THE_FIRST_LIST_AFTER_THE_RESTORE_IS_APPLIED").toBe(
+          true,
+        );
+        held.resolve({ grants: [] });
+        await settle();
+        expect(grantsStore(root)?.grants, "THE_EARLIER_READ_CHANGES_NOTHING").toEqual([
+          "grant-threads",
+        ]);
+      } finally {
+        held.resolve({ grants: [] });
+        page.done();
+      }
+    });
+  });
+
   // What the owner sees in the shell they use, the connection gate and its auth lock included, when an End fails
   // because sign-in is lost. The root's request wrapper (`createRoot`, `root.ts`) expires sign-in on a 401; while
   // the lock saves the owner's work (`saving`), the shell still draws the chat, and the wrapper refuses every
@@ -5250,6 +5399,40 @@ describe("the grant list's other answers from the host (#5384)", () => {
       } finally {
         reports.stop();
         // A save still held is let go, so the lock's transition does not wait past the test.
+        save.resolve();
+        page.done();
+      }
+    });
+
+    // A request that starts while the lock saves the owner's work has a sign-in that already ended, though the
+    // lock's epoch does not move again before the reset (#5966). Its failure reports nothing, so no report
+    // outlives the sign-in in the connection store, which the lock keeps.
+    test("an End pressed while the work is saved reports nothing, and nothing of it is left in the connection store after the reset (#5966)", async () => {
+      const { root } = shellRoot(() => Response.json({ grants: [threads()] }));
+      const save = heldSave(root);
+      const page = await openShell(root);
+      const reports = reportsOf(root);
+      try {
+        await answeredLive(page);
+        expect(standing(page, root), "SHELL_SAVING_REPORTS: the grant is listed live").toEqual(
+          THREADS_LIVE,
+        );
+        act(() => {
+          void root.authLock.expire();
+        });
+        expect(root.authLock.state.getState().phase, "SHELL_SAVING_REPORTS: saving").toBe("saving");
+        fireEvent.click(within(row(page, "grant-threads")!).getByRole("button", { name: END }));
+        await settle();
+        save.resolve();
+        await settle();
+        expect(root.authLock.state.getState().phase, "SHELL_SAVING_REPORTS_LOCKS").toBe("locked");
+        expect(reports.codes(), "SHELL_SAVING_REPORTS_NOTHING").toEqual([]);
+        expect(
+          root.stores.connection.getState().lastError?.code ?? "",
+          "SHELL_SAVING_LEAVES_NO_GOOGLE_READ_GRANT_REPORT",
+        ).not.toMatch(/^GOOGLE_READ_GRANT/);
+      } finally {
+        reports.stop();
         save.resolve();
         page.done();
       }
