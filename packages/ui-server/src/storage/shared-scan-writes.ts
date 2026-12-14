@@ -35,9 +35,10 @@ export interface SharedScan {
 export function alive(worker: Worker) {
   if (!processAlive(worker.pid, worker.start)) return false;
   try {
-    // A zombie has exited: only its parent's wait is left (`readProcStat`, #5068).
+    // A zombie has exited: only its parent's wait is left (`readProcStat`, #5068). The start is
+    // read again with it, so a PID recycled since `processAlive` is not the leased worker.
     const stat = readProcStat(worker.pid);
-    if (stat) return stat.state !== "Z";
+    if (stat) return stat.state !== "Z" && stat.start === worker.start;
   } catch {
     /* an unreadable or malformed stat line says nothing either way */
   }

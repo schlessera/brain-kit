@@ -42,7 +42,8 @@ export function procIdentityReader(brainPath?: string): string {
     try {
       brain = realpathSync(brainPath);
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT" && code !== "ENOTDIR") throw error;
     }
   }
   if (

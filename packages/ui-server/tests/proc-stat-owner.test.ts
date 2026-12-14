@@ -6,7 +6,7 @@
  * the line itself again.
  */
 import { expect, test } from "bun:test";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -67,6 +67,21 @@ test("a shared scan's alive reads a zombie's state through the owner", () => {
   expect(receipt.alive, "SHARED_SCAN_ALIVE_READS_THE_OWNER").toBe(false);
 });
 
+test("a shared scan's alive refuses a PID recycled between its two stat reads", () => {
+  const receipt = withOwnerAnswering(
+    {},
+    `let reads = 0;
+     mock.module(${JSON.stringify(OWNER)}, () => ({
+       ...owner,
+       readProcStat() { reads += 1; return reads === 1 ? real : { ...real, start: "1" }; },
+     }));
+     const { alive } = await import(${JSON.stringify(resolve(import.meta.dir, "../src/storage/shared-scan-writes.ts"))});
+     reads = 0; // importing reads the server's own stat once (\`SELF\`)
+     console.log(JSON.stringify({ alive: alive({ pid: process.pid, start: real.start }), reads }));`,
+  );
+  expect(receipt, "SHARED_SCAN_ALIVE_RECHECKS_THE_START").toEqual({ alive: false, reads: 2 });
+});
+
 test("the storage reader child's guard imports the verified owner and parses no stat line itself", () => {
   const source = storageReaderSource("");
   const owner = realpathSync(fileURLToPath(import.meta.resolve(OWNER)));
@@ -91,6 +106,11 @@ test("the owner entry is refused when it resolves inside the brain", () => {
     expect(procIdentityReader(elsewhere)).toBe(owner);
     // A brain directory that does not exist holds nothing: the server's own stores are still read.
     expect(procIdentityReader(join(elsewhere, "gone")), "MISSING_BRAIN_DOES_NOT_REFUSE").toBe(
+      owner,
+    );
+    // An ancestor that became a file: the brain cannot exist either.
+    writeFileSync(join(elsewhere, "file"), "");
+    expect(procIdentityReader(join(elsewhere, "file", "brain")), "NOT_A_DIRECTORY_BRAIN").toBe(
       owner,
     );
   } finally {
