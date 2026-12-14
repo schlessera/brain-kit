@@ -89,6 +89,8 @@ test("the owner entry is refused when it resolves inside the brain", () => {
   const elsewhere = mkdtempSync(join(tmpdir(), "ithaca-brain-"));
   try {
     expect(procIdentityReader(elsewhere)).toBe(owner);
+    // A brain directory that does not exist holds nothing: the server's own stores are still read.
+    expect(procIdentityReader(join(elsewhere, "gone")), "MISSING_BRAIN_DOES_NOT_REFUSE").toBe(owner);
   } finally {
     rmSync(elsewhere, { recursive: true, force: true });
   }

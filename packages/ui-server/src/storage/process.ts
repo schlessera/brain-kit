@@ -36,7 +36,15 @@ export function procIdentityReader(brainPath?: string): string {
   const entry = realpathSync(
     fileURLToPath(import.meta.resolve("@schlessera/brain-host-runtime/internal/proc-identity")),
   );
-  const brain = brainPath === undefined ? null : realpathSync(brainPath);
+  // A brain that does not exist holds nothing, so only one that resolves is checked.
+  let brain: string | null = null;
+  if (brainPath !== undefined) {
+    try {
+      brain = realpathSync(brainPath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+  }
   if (
     !inside(dirname(manifestPath), entry) ||
     (brain !== null && (inside(brain, manifestPath) || inside(brain, entry)))
