@@ -12,7 +12,7 @@
  * package — importing its entry and every subpath export — into a temp
  * project whose tsconfig has NO customConditions (moduleResolution "bundler",
  * strict, skipLibCheck OFF so errors inside the .d.ts graph count), resolving
- * through the workspace's own node_modules, and runs tsc over it. Any error
+ * through the workspace's own node_modules, and runs tsrs over it. Any error
  * is a broken consumer typecheck and fails the script (and the CI pack job,
  * which runs it right after the build).
  *
@@ -25,11 +25,10 @@
  * graphs fails here. The partition is asserted complete against packages/*,
  * so a new package cannot dodge the check.
  *
- * With skipLibCheck off, tsc also reports defects inside THIRD-PARTY .d.ts
+ * With skipLibCheck off, tsrs also reports defects inside THIRD-PARTY .d.ts
  * (e.g. @anthropic-ai/sdk's speculative ../../node_modules/undici-types
- * references). Those are not our surface and not ours to fix, so diagnostics
- * are filtered: only errors in the probes themselves or in our packages'
- * dist/ declarations fail the run.
+ * references). Ignore only those diagnostics. A compiler failure without
+ * recognizable dependency diagnostics still fails the check.
  *
  * Two resolution roots, because the default one has a blind spot:
  *
@@ -49,8 +48,8 @@
  */
 
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "fs";
-import { join, resolve } from "path";
-import { PACK_TABLE } from "../ci-pack";
+import { join, normalize, resolve } from "path";
+import { consumerTypecheckCommand, PACK_TABLE, run } from "../ci-pack";
 
 const ROOT = resolve(import.meta.dir, "../..");
 const PACKAGES_DIR = join(ROOT, "packages");
@@ -247,40 +246,29 @@ function writeProbeProject(
   return dir;
 }
 
-// The workspace compiler through `bun run`, which resolves node_modules/.bin
-// itself: a standalone `bunx` on PATH is not required (#5157, #5257).
-const bun = Bun.which("bun") ?? process.execPath;
-
 /**
- * Diagnostics that are OUR problem: in a probe file, or inside one of our
- * packages' emitted dist/ declarations. In the workspace run tsc prints the
- * symlinks' realpaths (packages/<dir>/dist/...); in an isolated --root run
- * the tarball installs are real directories, so the same declarations show
- * as .../node_modules/@schlessera/<name>/dist/... — both count. `--pretty
- * false` output is one diagnostic per `path(line,col): error TS...` line,
- * with indented elaboration lines following; a line with no path (a global
- * config error, e.g. an unresolvable `types` entry) always counts.
+ * With --pretty false, tsrs indents the details of a diagnostic. Require a
+ * declaration path in a dependency for every diagnostic, including the first.
+ * Packed first-party declarations also live under node_modules.
  */
-function ownDiagnostics(tscOutput: string): string[] {
-  const own: string[] = [];
-  let keepElaboration = false;
-  for (const line of tscOutput.split("\n")) {
-    if (/^\s/.test(line)) {
-      if (keepElaboration && line.trim()) own.push(line);
-      continue;
-    }
-    if (!/\berror TS\d+:/.test(line)) {
-      keepElaboration = false;
-      continue;
-    }
-    keepElaboration =
-      /^error TS\d+:/.test(line) ||
-      line.includes(".brainkit-dist-type-probes") ||
-      /(?:^|\/)packages\/[^(]*\/dist\//.test(line) ||
-      /node_modules\/@schlessera\/[^(]*\/dist\//.test(line);
-    if (keepElaboration) own.push(line);
+function dependencyDiagnosticsOnly(output: string): boolean {
+  let found = false;
+  for (const line of output.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    if (found && line.startsWith("  ") && !/\berror TS\d+:/.test(line)) continue;
+    const match = /^(.+\.d\.[cm]?ts)\(\d+,\d+\): error TS\d+: .+$/.exec(line);
+    if (!match) return false;
+    const file = normalize(match[1]!).replaceAll("\\", "/");
+    if (
+      !/(?:^|\/)node_modules\//.test(file) ||
+      file.includes(".brainkit-dist-type-probes/") ||
+      file.includes("node_modules/@schlessera/") ||
+      /(?:^|\/)packages\/[^/]+\/dist\//.test(file)
+    )
+      return false;
+    found = true;
   }
-  return own;
+  return found;
 }
 
 rmSync(PROBE_ROOT, { recursive: true, force: true });
@@ -291,54 +279,32 @@ const flavors = (["node-consumers", "bun-consumers"] as const).map((flavor) => {
   return { flavor, members, dir };
 });
 
-// The two consumer flavors write into disjoint probe directories and only read
-// node_modules, so running their tsc invocations concurrently preserves every
-// diagnostic while cutting wall time to the slower flavor.
+// Both projects are read-only and use separate probe directories.
 const results = await Promise.all(
   flavors.map(async ({ flavor, members, dir }) => {
-    const tsc = Bun.spawn([bun, "run", "tsc", "-p", dir, "--pretty", "false"], {
-      cwd: ROOT,
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    const [stdout, stderr, exitCode] = await Promise.all([
-      new Response(tsc.stdout).text(),
-      new Response(tsc.stderr).text(),
-      tsc.exited,
-    ]);
-    return {
-      flavor,
-      members,
-      exitCode,
-      own: exitCode === 0 ? [] : ownDiagnostics(stdout + stderr),
-    };
+    const result = await run(flavor, consumerTypecheckCommand(ROOT, dir), ROOT, true);
+    return { flavor, members, ...result };
   }),
 );
 
 let failed = false;
-for (const { flavor, members, exitCode, own } of results) {
+for (const { flavor, members, code, output, stderr } of results) {
   console.log(
-    `Typechecking dist for ${flavor} against ${RESOLVE_ROOT} ` +
+    `Typechecking dist for ${flavor} with tsrs against ${RESOLVE_ROOT} ` +
       `(${members.map((m) => m.dir).join(", ")})...`,
   );
-  if (exitCode === 0) continue;
-  if (own.length > 0) {
-    console.error(own.join("\n"));
-    failed = true;
-  } else {
-    console.log(
-      `  (tsc exited ${exitCode}, but every error is inside third-party .d.ts — ignored)`,
-    );
+  if (code === 0) continue;
+  // Exit 2 is the diagnostics status for these noEmit projects.
+  if (code === 2 && !stderr && dependencyDiagnosticsOnly(output)) {
+    console.log("  Ignored diagnostics confined to third-party declarations.");
+    continue;
   }
+  console.error(`tsrs exited ${code} for ${flavor}:\n${output.trim() || "No diagnostics."}`);
+  failed = true;
 }
 
 if (failed) {
-  console.error(
-    "\ncheck-dist-types failed: the published type surface breaks for consumers. " +
-      "Fix the declaration (usually a dependency missing from the offending " +
-      "package's manifest, or bun-only types leaking into a node-clean package) " +
-      "rather than loosening the probe.",
-  );
+  console.error("\ncheck-dist-types failed: could not verify the published type surface.");
   process.exit(1);
 }
 console.log("check-dist-types: all consumer type surfaces are clean.");
