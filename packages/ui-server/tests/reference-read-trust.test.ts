@@ -23,7 +23,9 @@ import { holdSafetyRecovery } from "./helpers/hold-safety-recovery";
 import { resolveGovernancePolicy } from "@schlessera/brain-common/internal/governance-policy";
 import { createEffectiveSafety } from "../src/governance/effective-safety";
 import { createReferenceTools } from "../src/brain/reference-tools";
-import { prepareRelayedEgress } from "../src/ws/session-run/backend-entry";
+import { openTurnBridge, prepareRelayedEgress } from "../src/ws/session-run/backend-entry";
+import * as bridgeModule from "../src/ws/bridge";
+import { spyOn } from "bun:test";
 import type { TurnRun } from "../src/ws/session-run/types";
 import { brain, ownerFixture, ownerRule, type Cleanup } from "./helpers/reference-owner-fixture";
 
@@ -548,4 +550,46 @@ test("the turn's relayed egress hands the collector's recorder to the read tool"
     run.held.turnEgress?.stop();
     await run.held.turnEgress?.settled();
   }
+});
+
+test("opening a turn's bridge keeps its own collector's input recorder for the read tool", async () => {
+  const f = await ownerFixture(cleanup, true);
+  const writes = createGovernanceWrites(f.db, f.writer);
+  holdSafetyRecovery(f.db);
+  // The bridge's own capabilities are out of scope: only the collector the
+  // turn installs on it, and the recorder it keeps, are under test.
+  const made = spyOn(bridgeModule, "makeBridge").mockImplementation(
+    async () => ({}) as Awaited<ReturnType<typeof bridgeModule.makeBridge>>,
+  );
+  cleanup.push(() => made.mockRestore());
+  const run = {
+    host: {
+      brainPath: f.root,
+      activity: { governanceWrites: writes, governanceDb: f.db },
+      catalog: {},
+    },
+    slot: {
+      initial: { historyOwnerId: "odysseus" },
+      firstTurnId: "voyage-turn",
+      draftExchanges: [],
+    },
+    turn: { turnId: "voyage-turn", principalId: f.other.id, requestId: "voyage-request" },
+    backend: { id: "claude" },
+    current: { text: "Chart the course", files: [], attachmentFiles: [] },
+    abortController: new AbortController(),
+    failureRecording: { observe() {}, resulted() {} },
+    stops: {},
+    origin: "interactive",
+    held: { referenceTurn: true },
+  } as unknown as TurnRun;
+  const { bridge } = await openTurnBridge(
+    run,
+    { preference: undefined } as unknown as Parameters<typeof openTurnBridge>[1],
+    undefined,
+  );
+  expect(bridge.inputSafety).toBeDefined();
+  expect(run.held.referenceInput, "OPENED_TURN_KEEPS_ITS_COLLECTORS_INPUT_RECORDER").toBe(
+    referenceInputRecorder(bridge.inputSafety),
+  );
+  expect(run.held.referenceInput).toBeDefined();
 });
