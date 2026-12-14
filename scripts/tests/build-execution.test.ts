@@ -367,7 +367,7 @@ process.exit(code);
     ]);
   });
 
-  test("every typecheck compiler is held to its heap cap, whatever the caller sets (#5257)", async () => {
+  test("the typecheck Node launcher is held to its heap cap, whatever the caller sets (#5257)", async () => {
     const { HEAP_MIB, typecheckNodeOptions } = await import("../typecheck");
     const options = typecheckNodeOptions("--max-old-space-size=6144");
     const node = Bun.which("node");

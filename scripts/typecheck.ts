@@ -6,21 +6,21 @@
  * (packages/<dir>/tsconfig.check.json) that emits declarations only, into
  * node_modules/.cache/brain-typecheck/, never into dist/. The partitions below
  * then check tests, stories, scripts, experiments and evals against those
- * declarations, each in its own `tsc -b` process, at most two at a time.
+ * declarations, each in its own `tsrs -b` process, at most four at a time.
  *
- * Every run checks everything, as the single program did. `tsc -b` judges a
+ * Every run checks everything, as the single program did. `tsrs -b` judges a
  * project up to date from its own files, so it misses a change to installed
  * declarations, to a sibling's package.json `exports`, or to a file outside a
  * partition's include patterns that the partition imports: the package
  * projects are rebuilt with `--force`, and the partitions keep no incremental
  * state. The cache holds the declarations between the steps of one run.
  *
- * Each compiler is capped at a 3 GiB heap, after any NODE_OPTIONS the caller
- * set, so a program that outgrows its partition fails instead of quietly
- * needing the old heap. Arguments reach every compiler (CI adds
+ * The 3 GiB Node heap cap applies only to the launcher. With extended
+ * diagnostics we report each child process's measured peak RSS separately.
+ * Arguments reach every compiler (CI adds
  * --extendedDiagnostics); build-mode flags skip the checkJs project.
  *
- *   bun scripts/typecheck.ts [tsc flags…]
+ *   bun scripts/typecheck.ts [tsrs flags…]
  */
 import { readFileSync, rmSync } from "node:fs";
 import { availableParallelism, totalmem } from "node:os";
@@ -52,7 +52,7 @@ const BYTES_PER_COMPILER = 3.5 * 1024 ** 3;
 /** Declaration cache shared between the package check waves and partitions of one run. */
 export const TYPECHECK_CACHE_DIR = "node_modules/.cache/brain-typecheck";
 
-/** The heap each compiler may use: the largest program peaks near 2.2 GiB. */
+/** V8 heap bound for the Node launcher only. */
 export const HEAP_MIB = 3072;
 
 const BUILD_ONLY = new Set([
@@ -109,13 +109,13 @@ export function readPackageCheckDag(root: string): PackageDagNode[] {
 }
 
 /**
- * Partitions a package DAG into sequential waves of concurrent `tsc -b` groups
+ * Partitions a package DAG into sequential waves of concurrent `tsrs -b` groups
  * whose unbuilt ancestor subgraphs are pairwise disjoint.
  *
  * Within each wave, every group can run concurrently without two compilers ever
  * building or writing the same package's declarations or `.tsbuildinfo`, while
  * minimizing process startups by letting each multi-package branch compile its
- * exclusive chain in one `tsc -b` invocation and batching single-package sinks.
+ * exclusive chain in one `tsrs -b` invocation and batching single-package sinks.
  */
 export function planPackageWaves(
   nodes: readonly PackageDagNode[],
@@ -225,21 +225,35 @@ export function typecheckRuns(flags: readonly string[]): { name: string; args: s
   ];
 }
 
-/** NODE_OPTIONS for every compiler: the caller's own options, then the heap cap, which therefore wins. */
+/** NODE_OPTIONS for the tsrs launcher: the caller's own options, then the heap cap, which therefore wins. */
 export function typecheckNodeOptions(caller: string | undefined): string {
   return `${caller ? `${caller} ` : ""}--max-old-space-size=${HEAP_MIB}`;
 }
 
 if (import.meta.main) {
   const root = resolve(import.meta.dir, "..");
-  const bun = Bun.which("bun") ?? process.execPath;
+  const compiler = join(root, "node_modules/.bin/tsrs");
   const flags = process.argv.slice(2);
-  // The cap comes last, so a caller's larger --max-old-space-size cannot lift it.
-  const env = { ...process.env, NODE_OPTIONS: typecheckNodeOptions(process.env.NODE_OPTIONS) };
+  // Ignore binary overrides and experimental checker settings inherited from a shell.
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) if (key.startsWith("TSRS_")) delete env[key];
+  env.NODE_OPTIONS = typecheckNodeOptions(process.env.NODE_OPTIONS);
+  const version = Bun.spawnSync([compiler, "--version"], {
+    cwd: root,
+    env,
+    stderr: "inherit",
+    timeout: 5000,
+  });
+  const identity = version.stdout.toString().trim();
+  if (version.exitCode !== 0 || !identity.includes("(tsrs "))
+    throw new Error(
+      "Cannot identify the workspace tsrs compiler. Run bun install --frozen-lockfile.",
+    );
+  console.log(`typecheck: tsrs (standard mode) ${identity}`);
   let failed = 0;
   /** One compiler; its output is printed whole when it exits, so concurrent partitions never interleave. */
   async function run({ name, args }: { name: string; args: string[] }): Promise<boolean> {
-    const child = Bun.spawn([bun, "run", "tsc", ...args], {
+    const child = Bun.spawn([compiler, ...args, "--fast", "false"], {
       cwd: root,
       env,
       stdout: "pipe",
@@ -251,6 +265,10 @@ if (import.meta.main) {
       new Response(child.stderr).text(),
     ]);
     process.stdout.write(`typecheck: ${name}\n${out}`);
+    if (flags.includes("--extendedDiagnostics")) {
+      const usage = child.resourceUsage();
+      console.log(`typecheck: ${name} child maxRSSBytes=${usage?.maxRSS ?? "unavailable"}`);
+    }
     if (err) process.stderr.write(err);
     if (code !== 0) {
       failed++;
@@ -273,7 +291,7 @@ if (import.meta.main) {
     packagesClean = await run(packages!);
   } else {
     // Wipe the declaration cache so every package compiles fresh (same guarantee as --force,
-    // without concurrent `tsc -b` groups overwriting upstream `.tsbuildinfo` files).
+    // without concurrent `tsrs -b` groups overwriting upstream `.tsbuildinfo` files).
     rmSync(join(root, TYPECHECK_CACHE_DIR), { recursive: true, force: true });
     const dag = readPackageCheckDag(root);
     const configByName = new Map(dag.map((node) => [node.name, node.config]));
