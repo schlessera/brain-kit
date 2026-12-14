@@ -1038,6 +1038,54 @@ describe("sections from chunks", () => {
       .split(/\n\n(?=### )/)
       .filter((part) => part.startsWith("### ") && !part.startsWith("### Related"));
 
+  test("one ordinary hit parses just its source and the selected ATX section body", async () => {
+    const path = "studies/harbour.md";
+    const selected = `The beacon is lit.\n\n${para("Watch", 8)}\n\n~~~\n## In the log\n~~~`;
+    const body = [
+      ...Array.from({ length: 8 }, (_, i) => `## Tide ${i}\n\n${para("Tide", 8)}`),
+      `  ## Signal ##\n\n${selected}`,
+      `## Soundings\n\n${para("Depth", 8)}`,
+    ].join("\n\n");
+    const { ctx, db } = await brainWith({ [path]: study("Harbour", body) });
+    const parse = spyOn(Object.getPrototypeOf(unified()), "parse");
+    const options = { query: "beacon", scope: { include: [path] } };
+    try {
+      const coverage = emptyContextCoverage();
+      const out = await assembleContext(db, ctx, { ...options, coverage });
+      expect(out).toEndWith(`#### Signal\n${selected}`);
+      expect(coverage.excerpts).toEqual([{ path, lane: "search", form: "section" }]);
+      expect(parse).toHaveBeenCalledTimes(2);
+      expect(parse).toHaveBeenNthCalledWith(1, body);
+      expect(parse).toHaveBeenNthCalledWith(2, selected);
+
+      writeFileSync(join(ctx.root, path), study("Harbour", "## Cargo\n\nA new beacon."));
+      const stale = emptyContextCoverage();
+      const next = await assembleContext(db, ctx, { ...options, coverage: stale });
+      expect(stale.excerpts).toEqual([{ path, lane: "search", form: "snippet" }]);
+      expect(next).not.toContain("#### Signal");
+      expect(next).not.toContain("A new beacon");
+    } finally {
+      parse.mockRestore();
+      db.close();
+    }
+  });
+
+  test.each([
+    ["an open fence", "~~~\n## Signal", "\n~~~"],
+    ["an open HTML comment", "<!-- beacon", "\n-->"],
+    ["a closed HTML comment", "<!-- beacon -->", ""],
+  ])("checking %s uses the offsets after heading demotion", async (_, tail, close) => {
+    const path = "studies/harbour.md";
+    const body = `Harbour\n-------\n\nThe beacon is lit.\n\n### Watch\n\n${tail}`;
+    const { ctx, db } = await brainWith({ [path]: study("Harbour", body) });
+    try {
+      const out = await assembleContext(db, ctx, { query: "beacon", scope: { include: [path] } });
+      expect(out).toEndWith(`#### Harbour\nThe beacon is lit.\n\n##### Watch\n\n${tail}${close}`);
+    } finally {
+      db.close();
+    }
+  });
+
   test("a short subsection's heading stays with its own text, before a long one", async () => {
     // The chunker folds a short North into the chunk it names after South;
     // the section is read from the file, so each heading keeps its text.
