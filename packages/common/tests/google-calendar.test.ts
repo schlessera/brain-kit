@@ -639,3 +639,42 @@ test("calendar size refusal names the endpoint that answered", async () => {
     await fake.stop();
   }
 });
+
+test("calendar one-sided bounds validate the supplied local time independently", () => {
+  const list = inputFor("list_events");
+  for (const bound of ["startTime", "endTime"]) {
+    for (const local of ["2026-03-29T02:30:00", "2026-10-25T02:30:00"]) {
+      expect(list.safeParse({ [bound]: local, timeZone: "Europe/Berlin" }).success).toBe(false);
+      expect(list.safeParse({ [bound]: local, timeZone: "UTC" }).success).toBe(true);
+    }
+    expect(list.safeParse({ [bound]: start }).success).toBe(true);
+  }
+  expect(list.safeParse({}).success).toBe(true);
+});
+
+test("calendar zones must be named zones on both wire input and all-day output", () => {
+  const events = [{ id: "raft", start: { date: "2026-07-12" }, end: { date: "2026-07-13" } }];
+  for (const timeZone of ["2026-07-12T10:00-17:00", "-17:00", "Ithaca/Raft", "", guest]) {
+    expect(calendarBusyIntervals({ events, timeZone, accessRole: "owner" })).toEqual({
+      complete: false,
+      intervals: [],
+    });
+    expect(inputFor("list_events").safeParse({ timeZone }).success).toBe(false);
+    expect(
+      inputFor("suggest_time").safeParse({
+        attendeeEmails: [guest],
+        startTime: start,
+        endTime: end,
+        timeZone,
+      }).success,
+    ).toBe(false);
+  }
+});
+
+test("calendar free series cannot establish availability without the occurrences", () => {
+  const page = outputs.list_events.parse({
+    accessRole: "owner",
+    events: [{ ...raw, availability: "AVAILABILITY_FREE", recurrence: ["RRULE:FREQ=DAILY"] }],
+  });
+  expect(calendarBusyIntervals(page)).toEqual({ complete: false, intervals: [] });
+});

@@ -145,10 +145,7 @@ const calendarTools = {
       endTime: time.optional(),
       timeZone,
     })
-    .refine(
-      ({ startTime, endTime, timeZone }) =>
-        !startTime || !endTime || calendarRange(startTime, endTime, timeZone),
-    ),
+    .refine(({ startTime, endTime, timeZone }) => calendarRange(startTime, endTime, timeZone)),
   search_events: z.strictObject({
     ...page,
     pageSize: z.int().min(1).max(50).optional(),

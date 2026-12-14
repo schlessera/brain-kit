@@ -1,4 +1,4 @@
-import { calendarRange, calendarSlotMinutes } from "./calendar-time.js";
+import { calendarRange, calendarSlotMinutes, calendarZone } from "./calendar-time.js";
 import type { McpValue } from "./mcp/tools.js";
 import { z } from "zod";
 import { googleAccountsMatch, parseGoogleAllowListEntry } from "./address.js";
@@ -244,7 +244,7 @@ export function structuredCalendarEvent(
 function busyInterval(record: EventRecord, zone?: string) {
   const times = interval(record.start, record.end);
   if (!times?.all_day) return times;
-  if (!zone) return null;
+  if (!zone || !calendarZone(zone)) return null;
   try {
     const midnight = (date: string) =>
       Temporal.PlainDate.from(date).toZonedDateTime(zone).toInstant();
@@ -267,15 +267,13 @@ export function calendarBusyIntervals(page: McpValue<"calendar.events.list">) {
     );
   const intervals = [];
   for (const item of page.events) {
-    if (item.status === "cancelled" || availability(item) === "free") continue;
+    // Exceptions may be busy even if the series itself is free.
+    if (item.recurrence?.length) complete = false;
+    if (item.status !== undefined && !status.safeParse(item.status).success) complete = false;
+    const state = availability(item);
+    if (item.status === "cancelled" || state === "free") continue;
     const times = busyInterval(item, page.timeZone);
-    if (
-      !times ||
-      (item.recurrence?.length && !item.recurringEventId) ||
-      availability(item) === null ||
-      (item.status !== undefined && !status.safeParse(item.status).success)
-    )
-      complete = false;
+    if (!times || state === null) complete = false;
     if (times) intervals.push(times);
   }
   return { intervals, complete };
