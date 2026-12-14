@@ -33,7 +33,10 @@ int main(int argc,char **argv) {
 }
 `,
     );
-    const build = Bun.spawnSync(["cc", "-static-pie", "-o", binary, source], {
+    // Ubuntu's cc points through /etc/alternatives, absent from the private
+    // /etc. The runtime job installs GCC directly with build-essential.
+    const compiler = Bun.which("cc") ?? "gcc";
+    const build = Bun.spawnSync([compiler, "-static-pie", "-o", binary, source], {
       stdout: "pipe",
       stderr: "pipe",
     });

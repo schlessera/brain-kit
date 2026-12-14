@@ -5,9 +5,10 @@
  * docs/decisions/bounded-multi-read.md; the surfaces have their own tests
  * (mcp-contract, cli-read-many, the pi brain-read-many tests).
  */
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "fs";
 import { dirname, join } from "path";
+import { unified } from "unified";
 
 import { readDocument } from "../src/lib/ops/read";
 import {
@@ -197,6 +198,46 @@ describe("caps", () => {
 });
 
 describe("item kinds", () => {
+  test("whole files that fit and plain pages skip Markdown parsing", async () => {
+    const parse = spyOn(Object.getPrototypeOf(unified()), "parse");
+    try {
+      const path = "notes/raft.md";
+      const r = await read({ requests: [{ path }, { path, offset: 1, column: 1 }] });
+      expect(r.items[0]).toMatchObject({ kind: "full", content: DOCS[path] });
+      expect(r.items[1]).toMatchObject({ kind: "partial", text: DOCS[path]!.slice(1) });
+      expect(parse).not.toHaveBeenCalled();
+      expect(kinds(await read({ requests: SCENARIOS.headings }))).toEqual(["outline"]);
+      expect(parse).toHaveBeenCalledTimes(1);
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
+  test("sections share one Markdown parse per snapshot, including through a link", async () => {
+    const path = "notes/raft.md";
+    const parse = spyOn(Object.getPrototypeOf(unified()), "parse");
+    try {
+      const r = await read({
+        requests: [
+          { path, section: "Build" },
+          { path: "notes/raft-alias.md", section: "Day 1" },
+          { path, section: "Day 3" },
+        ],
+      });
+      expect(kinds(r)).toEqual(["full", "full", "error:section_not_found"]);
+      expect(r.items[1]).toMatchObject({ content: "### Day 1\n\nCut.\n\n" });
+      expect(parse).toHaveBeenCalledTimes(1);
+
+      writeFileSync(join(root, path), DOCS[path]!.replace("Day 1", "Day 3"));
+      const next = await read({ requests: [{ path, section: "Day 3" }] });
+      expect(next.items[0]).toMatchObject({ kind: "full", content: "### Day 3\n\nCut.\n\n" });
+      expect(parse).toHaveBeenCalledTimes(2);
+    } finally {
+      parse.mockRestore();
+      writeFileSync(join(root, path), DOCS[path]!);
+    }
+  });
+
   test("full items are byte for byte what brain_read returns, sections included", async () => {
     const requests = [...SCENARIOS.small, ...SCENARIOS.sections, ...SCENARIOS.mixed];
     const r = await read({ requests, max_total_chars: 40_000, max_item_chars: 40_000 });

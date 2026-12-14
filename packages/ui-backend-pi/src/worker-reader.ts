@@ -67,6 +67,8 @@ export interface PiWorkerReader {
   turnContext: TurnContext;
   nativeVersions: NativeFileVersions;
   receipts: PiWorkerReceipts;
+  /** Canonical snapshot size computed by the host while admitting the resumed entries. */
+  snapshotBytes?: number;
   /** Entries saved before this turn. */
   resumedIds: ReadonlySet<unknown>;
   listeners: ReadonlySet<(event: AgentSessionEvent) => void>;
@@ -119,9 +121,9 @@ export async function readPiWorkerProtocol(reader: PiWorkerReader): Promise<void
   const startupPhases = new Set<string>();
   // The size a whole snapshot frame of the transcript held would have: the bound appends must keep (#4856).
   // Seeded from any pre-loaded resumed transcript so resumed first-frame appends stay bounded (#6081).
-  let transcriptBytes = receipts?.latestEntries?.length
-    ? snapshotFrameBytes(receipts.latestEntries)
-    : 0;
+  let transcriptBytes =
+    reader.snapshotBytes ??
+    (receipts?.latestEntries?.length ? snapshotFrameBytes(receipts.latestEntries) : 0);
   /** Binds the owned prompt to the first transcript entry, among those a frame added, that delivered it. */
   const acknowledgePrompt = (added: readonly Record<string, unknown>[]) => {
     if (!state.ownedPrompt) return;

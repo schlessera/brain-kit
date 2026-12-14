@@ -10,8 +10,9 @@
  * `fixtures/corpus/evals/line-goldens.json`; rerun with BRAIN_UPDATE_GOLDENS=1
  * to rewrite it and explain the diff in the PR.
  */
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import type { Database } from "bun:sqlite";
+import * as fs from "fs";
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "fs";
 import { dirname, join, resolve } from "path";
 
@@ -118,6 +119,57 @@ describe("grep mode", () => {
         after: lines.slice(at + 1, at + 3),
       },
     ]);
+  });
+
+  test("a literal miss skips splitting the document into lines", async () => {
+    const path = "notes/quick-note-water.md";
+    const text = readFileSync(join(root, path), "utf8");
+    const db = openDatabase(join(root, ".brain-index", "brain.db"));
+    const split = spyOn(String.prototype, "split");
+    try {
+      const found = await lineSearch(
+        db,
+        { query: MARKER, mode: "grep", limit: 1, paths: { allow: [path] } },
+        { root },
+      );
+      expect(found).toEqual({ mode: "grep", matches: [], warnings: [] });
+      expect(split.mock.contexts.map(String)).not.toContain(text);
+    } finally {
+      split.mockRestore();
+      db.close();
+    }
+  });
+
+  test("literal matches and their context come from one open of the indexed document", async () => {
+    const path = "notes/quick-note-water.md";
+    const file = fs.realpathSync(join(root, path));
+    const original = readFileSync(file, "utf8");
+    const db = openDatabase(join(root, ".brain-index", "brain.db"));
+    const query = "Ithaca[?] \u{1F989}";
+    const twice = `${query} and ${query}`;
+    const search = (query: string) =>
+      lineSearch(db, { query, mode: "grep", limit: 2, paths: { allow: [path] } }, { root });
+    const open = spyOn(fs, "openSync");
+    try {
+      writeFileSync(file, `Odysseus\r\n${twice}\r\n\r\nAthena\r\n${query}\r`);
+      open.mockClear();
+      expect(await search(query)).toEqual({
+        mode: "grep",
+        matches: [
+          { path, line: 2, text: twice, before: ["Odysseus"], after: ["", "Athena"] },
+          { path, line: 5, text: query, before: ["", "Athena"], after: [] },
+        ],
+        warnings: [],
+      });
+      expect(open.mock.calls.filter(([name]) => name === file)).toHaveLength(1);
+      for (const absent of ["\r", `Athena\r\n${query}`]) {
+        expect(await search(absent)).toEqual({ mode: "grep", matches: [], warnings: [] });
+      }
+    } finally {
+      open.mockRestore();
+      db.close();
+      writeFileSync(file, original);
+    }
   });
 
   test("reads the indexed file as it is now, frontmatter lines included", async () => {
