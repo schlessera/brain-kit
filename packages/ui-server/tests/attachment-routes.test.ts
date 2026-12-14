@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { lstatSync, readdirSync, readFileSync, statSync, writeFileSync, chmodSync } from "node:fs";
 import { join } from "node:path";
@@ -6,6 +6,9 @@ import { generateSignedCookie } from "hono/cookie";
 import { attachmentFileSchema, draftSchema } from "@schlessera/brain-ui-sdk/schemas";
 import type { AttachmentFile, Draft } from "@schlessera/brain-ui-sdk/protocol";
 
+import { until } from "../../../tests/helpers/until";
+import * as routes from "../src/attachments/routes";
+import * as sweep from "../src/attachments/sweep";
 import { createPrincipal } from "../src/db/principals";
 import { httpContractApp, type HttpContractApp } from "./helpers/http-contract-app";
 import { seedServingDb } from "./helpers/serving-seed.js";
@@ -91,6 +94,70 @@ async function boot(env: Record<string, string> = {}) {
 function onDisk(t: HttpContractApp, file: AttachmentFile): Buffer {
   return readFileSync(join(t.brainPath, file.path));
 }
+
+test("uploads wait for boot reconciliation before reserving or publishing originals", async () => {
+  const held = Promise.withResolvers<void>();
+  const reconcile = sweep.reconcileAttachments;
+  const scan = spyOn(sweep, "reconcileAttachments").mockImplementation(async (...args) => {
+    await held.promise;
+    return reconcile(...args);
+  });
+  cleanups.push(() => scan.mockRestore());
+  // Observe both sides of the wait without replacing the app's readiness promise.
+  let waiting = 0;
+  const mount = routes.createAttachmentRoutes;
+  const router = spyOn(routes, "createAttachmentRoutes").mockImplementation((deps) =>
+    mount({
+      ...deps,
+      waitForBoot() {
+        waiting++;
+        return deps.waitForBoot();
+      },
+    }),
+  );
+  cleanups.push(() => router.mockRestore());
+  const { t, call, upload } = await boot();
+  cleanups.push(held.resolve);
+  expect(scan).toHaveBeenCalledTimes(1);
+  const reserve = spyOn(router.mock.calls[0]![0].store, "reserveAttachment");
+  cleanups.push(() => reserve.mockRestore());
+  const uploads = Promise.all([
+    upload("draft-ithaca", "crew", "Eurylochus", "crew.txt"),
+    upload("draft-ithaca", "port", "Ithaca", "port.txt"),
+  ]);
+  let responses: Response[];
+  try {
+    await until(() => waiting === 2 || reserve.mock.calls.length > 0, "both upload handlers");
+    expect(reserve, "RESERVATION_BEFORE_BOOT_RECONCILIATION").not.toHaveBeenCalled();
+    expect(readdirSync(join(t.brainPath, ".brain-ui/attachments"))).toEqual([]);
+    expect((await call("/api/attachments/unknown")).status).toBe(404);
+  } finally {
+    held.resolve();
+    responses = await uploads;
+  }
+  expect(responses.map((response) => response.status)).toEqual([201, 201]);
+  const files = await Promise.all(
+    responses.map(async (response) => attachmentFileSchema.parse(await response.json())),
+  );
+  expect(files.map((file) => onDisk(t, file).toString())).toEqual(["Eurylochus", "Ithaca"]);
+  expect(t.app.db.query("SELECT state, ever_referenced FROM attachment_files").all()).toEqual([
+    { state: "stored", ever_referenced: 0 },
+    { state: "stored", ever_referenced: 0 },
+  ]);
+});
+
+test("a failed boot scan is logged and releases attachment intake", async () => {
+  const scan = spyOn(sweep, "reconcileAttachments").mockRejectedValue(
+    new Error("scan unavailable"),
+  );
+  cleanups.push(() => scan.mockRestore());
+  const { t, upload } = await boot();
+  const response = await upload("draft-ithaca", "port", "Ithaca", "port.txt");
+  expect(response.status).toBe(201);
+  expect(t.observability.logs.find({ severity: "ERROR" })).toContainEqual(
+    expect.objectContaining({ body: expect.stringContaining("attachment reconciliation failed") }),
+  );
+});
 
 test("a PDF the track route refuses is stored as a real, read-only original through the composer route", async () => {
   const { t, call, upload } = await boot();
