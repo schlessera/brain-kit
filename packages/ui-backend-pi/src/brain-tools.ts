@@ -440,18 +440,19 @@ export function brainReadTool(kit: BrainToolKit): ToolDefinition {
     }),
     async execute(_id: string, params: { path: string; section?: string; max_tokens?: number }) {
       const abs = resolveOrThrow(params.path);
-      // The same reader as the MCP tool and `brain read`; with neither option
-      // it returns the file untouched, so the default read is unchanged. The
-      // byte clip applies to what it selected, so a section past the clip
-      // point of the whole file is still reachable.
       const raw = readFileSync(abs, "utf-8");
       rememberBase(params.path, raw);
-      const { readDocumentPart } = await loadBrainInternal();
-      const text = readDocumentPart(raw, {
-        section: params.section,
-        maxTokens: params.max_tokens,
-        sectionHint: 'section: "<heading>"',
-      });
+      // Only a section or token threshold needs the core reader. Clip after
+      // selection so sections beyond the whole file's clip remain reachable.
+      let text = raw;
+      if (params.section !== undefined || params.max_tokens !== undefined) {
+        const { readDocumentPart } = await loadBrainInternal();
+        text = readDocumentPart(raw, {
+          section: params.section,
+          maxTokens: params.max_tokens,
+          sectionHint: 'section: "<heading>"',
+        });
+      }
       return textResult(clip(text, MAX_READ_BYTES), { path: params.path });
     },
   } satisfies ToolDefinition;
