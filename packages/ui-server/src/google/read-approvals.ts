@@ -281,7 +281,8 @@ export const GOOGLE_WRITE_READ_HELD: GoogleError = {
  * A plain read (`brain_google_gmail_read` or `brain_google_gmail_search`) whose Google approval met a transient hold on
  * its turn that it could not wait out (#6061): one that outlasted the call's bound, or one met where the read cannot
  * wait, as its answer's request leaves. The write engine's `brain_busy`, said of a read: the brain's own state was busy,
- * and the read may simply be made again. The host answers it in place of Google's denial (`host.ts`).
+ * and the read may simply be made again. The approval ends the read with it, never as Google's denial (`approve`,
+ * #6074, #6110), also while a label is hidden, and the host answers it.
  */
 export const GOOGLE_READ_HELD: GoogleError = {
   code: "unavailable",
@@ -689,12 +690,12 @@ export function createGoogleReadApprovals(options: {
    * each allowing answer, so one whose request never leaves is recorded withheld. `thread`: the call's own thread
    * listing when the call is a thread read (#6038).
    *
-   * A plain read's approval that a read of another call (`request.owner`: a search's hit read, a thread page's message
-   * read) declined or withheld for a hold it could not wait out answers that hold itself (#6074),
-   * {@link GOOGLE_READ_HELD}: the client ends the read, and the call it belongs to, with it, so a search fails rather
-   * than leaving the hit out, and a thread page is never hidden as a miss. The owning call already ran, so the hold
-   * says nothing about this read's target. A read's own approval still declines as before, and the host answers its
-   * hold (`host.ts`).
+   * A plain read's approval declined for a hold it could not wait out answers that hold itself,
+   * {@link GOOGLE_READ_HELD}: the client ends the read, and the call it belongs to, with it, never as Google's denial.
+   * A read of another call (`request.owner`: a search's hit read, a thread page's message read, #6074) so fails its
+   * search rather than leaving the hit out, and a thread page is never hidden as a miss; a read's own approval, its
+   * label pre-read's included, answers `brain_busy` while a label is hidden too, never `not_found` (#6110). A hold
+   * does not depend on the target, so it says nothing about a hidden one.
    */
   async function approve(
     request: McpApproval,
@@ -713,10 +714,7 @@ export function createGoogleReadApprovals(options: {
     };
     audit.push(entry);
     const answer = await decide(request, turn, entry, audit, signal, write, continuation, thread);
-    return answer === null &&
-      !write &&
-      request.owner !== undefined &&
-      entry.reason === GOOGLE_READ_HELD.reason
+    return answer === null && !write && entry.reason === GOOGLE_READ_HELD.reason
       ? { ...GOOGLE_READ_HELD }
       : answer;
   }

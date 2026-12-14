@@ -5033,11 +5033,14 @@ test("a call's read approvals share one hold bound: once it passed, a later appr
   const audit: Parameters<typeof approvals.approve>[2] = [];
   const signal = new AbortController().signal;
   const first = Date.now();
-  expect(await approvals.approve(request, turn, audit, signal), "READ_HOLD_BOUND_FIRST").toBe(null);
+  // A read's own approval answers the hold itself, never as Google's denial (#6110).
+  expect(await approvals.approve(request, turn, audit, signal), "READ_HOLD_BOUND_FIRST").toEqual(
+    READ_BRAIN_BUSY as GoogleError,
+  );
   expect(Date.now() - first, "READ_HOLD_BOUND_FIRST_WAITED_IT").toBeGreaterThanOrEqual(BOUND);
   const second = Date.now();
-  expect(await approvals.approve(request, turn, audit, signal), "READ_HOLD_BOUND_SECOND").toBe(
-    null,
+  expect(await approvals.approve(request, turn, audit, signal), "READ_HOLD_BOUND_SECOND").toEqual(
+    READ_BRAIN_BUSY as GoogleError,
   );
   expect(Date.now() - second, "READ_HOLD_BOUND_SECOND_DECLINES_AT_ONCE").toBeLessThan(BOUND);
   expect(audit, "READ_HOLD_BOUND_BOTH_BRAIN_BUSY").toMatchObject([
@@ -5114,6 +5117,54 @@ for (const hidden of [false, true])
     ).toEqual(["get_thread"]);
     held.release();
   });
+
+// ------------------------------------------------------------------ #6110 O2: a read's own approval, held while a label is hidden
+
+test("a thread read whose own approval its turn's hold declines past the bound refuses brain_busy while a label is hidden, never not_found, and sends no answer (#6110)", async () => {
+  const BOUND = 200;
+  const h = harness();
+  const held = heldTurn(h, BOUND);
+  expect(
+    await h.read({ ...held.turn, policy: () => HIDDEN_POLICY }),
+    "HIDDEN_OWN_READ_HOLD_BRAIN_BUSY",
+  ).toMatchObject({ ok: false, error: READ_BRAIN_BUSY });
+  expect(
+    [h.cards.length, h.answers().length],
+    "HIDDEN_OWN_READ_HOLD_NOTHING_ASKED_OR_SENT",
+  ).toEqual([0, 0]);
+  expect(h.audits.at(-1)?.approvals, "HIDDEN_OWN_READ_HOLD_AUDITED_BRAIN_BUSY").toMatchObject([
+    { answeredBy: "none", choice: null, reason: "brain_busy" },
+  ]);
+  held.release();
+});
+
+test("a message read whose label pre-read's approval its turn's hold declines past the bound refuses brain_busy while a label is hidden, never not_found (#6110)", async () => {
+  const BOUND = 200;
+  let held: ReturnType<typeof heldTurn> | undefined;
+  const h = harness({
+    // The hold begins as Google asks about the target's thread, read for its labels once the owner allowed the message.
+    dialog: (tool) => {
+      if (tool === "get_thread") held!.hold();
+      return undefined;
+    },
+  });
+  held = heldTurn(h, BOUND);
+  held.release();
+  expect(
+    await h.message({ ...held.turn, policy: () => HIDDEN_POLICY }),
+    "HIDDEN_PRE_READ_HOLD_BRAIN_BUSY",
+  ).toMatchObject({ ok: false, error: READ_BRAIN_BUSY });
+  // Only the message's own answer left: none for the held pre-read.
+  expect(
+    h.answers().map((params) => params.name),
+    "HIDDEN_PRE_READ_HOLD_NO_ANSWER",
+  ).toEqual(["get_message"]);
+  expect(h.audits.at(-1)?.approvals, "HIDDEN_PRE_READ_HOLD_AUDITED_BRAIN_BUSY").toMatchObject([
+    { tool: "get_message", answeredBy: "card", choice: "ALLOW_ONCE" },
+    { tool: "get_thread", answeredBy: "none", choice: null, reason: "brain_busy" },
+  ]);
+  held.release();
+});
 
 // ------------------------------------------------------------------ #6074 item 4: a hold that begins during an approval's own storage step
 

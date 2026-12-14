@@ -2184,9 +2184,9 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         )
           return settled(result, operation(), callScope);
         // A plain read whose Google approval its turn's hold kept from an answer it could not wait for (#6061) answers
-        // the hold, never Google's denial. While a label is hidden, a thread or message read whose own approval was
-        // declined so still reads as a miss (`not_found`), as any declined approval does; a search's hit read and a
-        // thread page's message read answer the hold from their approval itself (`approve`, `./read-approvals.ts`, #6074).
+        // the hold, never Google's denial: the approval ends the read with it itself (`approve`, `./read-approvals.ts`),
+        // also while a label is hidden, since a hold says nothing about the target (#6074, #6110). A read that still
+        // ended as Google's denial after one of its approvals was declined so answers the hold here.
         if (
           !result.ok &&
           result.error.code === "approval_denied" &&
