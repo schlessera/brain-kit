@@ -59,11 +59,17 @@ mock.module("../../src/native-session-runtime.js", () => ({
       sessionId: options.sessionId,
       subscribe(fn: typeof listener) { listener = fn; },
       async prompt(text: string) {
-        const prefix = mode === "resume" ? "second" : "first";
+        const prefix = mode === "resume" || mode === "resume-branch" ? "second" : "first";
         append(message(`${prefix}-u`, { content: text, role: "user", timestamp: 1 }));
         await tick();
         if (mode === "turn" || mode === "stream") for (let n = 1; n <= 10; n++) await round(prefix, n);
         if (mode === "resume") { for (let n = 1; n <= 3; n++) await round(prefix, n); await round(prefix, 4, false); }
+        if (mode === "resume-branch") {
+          await round(prefix, 1);
+          // Reorder earlier entries on a resumed session to simulate an upstream branch mutation.
+          list = [list[0]!, list[2]!, list[1]!, ...list.slice(3)];
+          await round(prefix, 2);
+        }
         if (mode === "branch") {
           for (let n = 1; n <= 2; n++) await round(prefix, n);
           // The same entry objects in another order, as upstream branching can leave them.

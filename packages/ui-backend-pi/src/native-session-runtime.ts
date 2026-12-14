@@ -54,6 +54,13 @@ export function createSessionRuntime(options: {
     return loaded;
   }
 
+  async function runParallel<T>(loadWork: Promise<T>, runtimeWork: Promise<ModelRuntime>) {
+    const [loadedResult, runtimeResult] = await Promise.allSettled([loadWork, runtimeWork]);
+    if (loadedResult.status === "rejected") throw loadedResult.reason;
+    if (runtimeResult.status === "rejected") throw runtimeResult.reason;
+    return [loadedResult.value, runtimeResult.value] as const;
+  }
+
   return {
     async newSession(profileId, env) {
       // A bad profile throws BackendRequestError before anything is emitted.
@@ -63,10 +70,29 @@ export function createSessionRuntime(options: {
       const declaredModel = toModel(spec);
       const sm = SessionManager.inMemory(brainPath, { id: options.sessionId }, options.entries);
       options.observeManager(sm);
-      const loaded = await load(toolkit, env);
       // Native discovery owns models/auth/cache paths and per-request auth.
       // Select from the SAME configured runtime that performs inference.
-      const modelRuntime = await ModelRuntime.create(options.modelRuntimeOptions);
+      // With a declared model, refresh only that provider offline so OAuth and
+      // subscription snapshot metadata (isUsingSubscription, hasConfiguredAuth)
+      // stays accurate without scanning all ~40 built-in providers.
+      const [loaded, modelRuntime] = await runParallel(
+        load(toolkit, env),
+        (async () => {
+          const runtime = await ModelRuntime.create({
+            ...options.modelRuntimeOptions,
+            refreshOnCreate: declaredModel ? false : options.modelRuntimeOptions.refreshOnCreate,
+            allowModelNetwork: false,
+          });
+          if (declaredModel && options.modelRuntimeOptions.refreshOnCreate !== false) {
+            await runtime.refresh({
+              allowNetwork: false,
+              providers: [declaredModel.provider],
+              signal: options.modelRuntimeOptions.signal,
+            });
+          }
+          return runtime;
+        })(),
+      );
       const model = declaredModel
         ? modelRuntime.getModel(declaredModel.provider, declaredModel.id)
         : undefined;
@@ -107,8 +133,30 @@ export function createSessionRuntime(options: {
       }
       const sm = SessionManager.inMemory(brainPath, { id: options.sessionId }, options.entries);
       options.observeManager(sm);
-      const loaded = await load(toolkit, env);
-      const modelRuntime = await ModelRuntime.create(options.modelRuntimeOptions);
+      const branch = sm.getBranch();
+      const savedProviders = resumedBranchProviders(branch);
+      const hasMessages = sm.buildSessionContext().messages.length > 0;
+      const [loaded, modelRuntime] = await runParallel(
+        load(toolkit, env),
+        (async () => {
+          const runtime = await ModelRuntime.create({
+            ...options.modelRuntimeOptions,
+            refreshOnCreate: false,
+            allowModelNetwork: false,
+          });
+          // createAgentSession restores a resumed session's saved model via
+          // modelRuntime.hasConfiguredAuth(provider); refresh only the saved
+          // provider(s) offline instead of probing all ~40 built-in providers.
+          if (options.modelRuntimeOptions.refreshOnCreate !== false) {
+            if (hasMessages && savedProviders.length > 0) {
+              await runtime.refresh({ allowNetwork: false, providers: savedProviders });
+            } else {
+              await runtime.refresh({ allowNetwork: false });
+            }
+          }
+          return runtime;
+        })(),
+      );
       const { session, modelFallbackMessage } = await createAgentSession({
         cwd: brainPath,
         noTools: "builtin",
@@ -166,4 +214,38 @@ export function loadedPiExtensions(loader: ResourceLoader, session?: AgentSessio
  * outside the collector. Failed extension loading is unknown coverage too. */
 function unqualifiedResources(loader: ResourceLoader, session?: AgentSession): boolean {
   return loadedPiExtensions(loader, session) > 0;
+}
+
+/**
+ * Provider(s) that `createAgentSession` can restore for a resumed branch
+ * (`getBranchSelection` in Pi's `virtual-models.js`): the latest `model_change`,
+ * or the latest assistant response plus any preceding `model_change`.
+ */
+function resumedBranchProviders(
+  branch: readonly import("@earendil-works/pi-coding-agent").SessionEntry[],
+): string[] {
+  const providers = new Set<string>();
+  for (let i = branch.length - 1; i >= 0; i--) {
+    const entry = branch[i] as Record<string, any>;
+    if (entry.type === "model_change" && typeof entry.provider === "string") {
+      providers.add(entry.provider);
+      break;
+    }
+    if (
+      entry.type === "message" &&
+      entry.message?.role === "assistant" &&
+      typeof entry.message.provider === "string"
+    ) {
+      providers.add(entry.message.provider);
+      for (let j = i - 1; j >= 0; j--) {
+        const earlier = branch[j] as Record<string, any>;
+        if (earlier.type === "model_change" && typeof earlier.provider === "string") {
+          providers.add(earlier.provider);
+          break;
+        }
+      }
+      break;
+    }
+  }
+  return [...providers];
 }

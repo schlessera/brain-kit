@@ -314,10 +314,24 @@ export function createWorkerCgroup(
       };
     },
     memoryCounters() {
-      return {
-        oom: counter(join(path, "memory.events"), "oom"),
-        oomKill: counter(join(path, "memory.events"), "oom_kill"),
-      };
+      let text = "";
+      try {
+        text = readFileSync(join(path, "memory.events"), "utf8");
+      } catch {
+        return { oom: 0, oomKill: 0 };
+      }
+      let oom = 0,
+        oomKill = 0;
+      for (const line of text.split("\n")) {
+        if (line.startsWith("oom ")) {
+          const n = Number(line.slice(4).trim());
+          if (Number.isFinite(n)) oom = n;
+        } else if (line.startsWith("oom_kill ")) {
+          const n = Number(line.slice(9).trim());
+          if (Number.isFinite(n)) oomKill = n;
+        }
+      }
+      return { oom, oomKill };
     },
     remove() {
       removeTree(path);

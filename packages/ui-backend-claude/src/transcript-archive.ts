@@ -319,6 +319,9 @@ export function restoreArchivedSession(id: string, options: ArchiveOptions): voi
   // Never overwrite a newer live version. Archiving only takes idle files, so
   // a live file that differs is the newer one: keep it in place, set the
   // archived copy aside under a conflict name, and never block the session.
+  // Decompress and verify each archived file once, retaining the verified bytes
+  // for the atomic publish pass below.
+  const verified: Array<{ path: string; bytes: Uint8Array }> = [];
   for (const file of record.files) {
     const target = join(live, file.path);
     if (existsSync(target)) {
@@ -328,14 +331,14 @@ export function restoreArchivedSession(id: string, options: ArchiveOptions): voi
         return;
       }
     }
-    archivedBytes(archive, id, file);
+    verified.push({ path: file.path, bytes: archivedBytes(archive, id, file) });
   }
   atomic(join(source, "restoring"), "1");
   const activity = new Date(record.session.lastActiveAt);
   const parents = new Set<string>();
-  for (const file of record.files) {
-    const target = join(live, file.path);
-    atomic(target, archivedBytes(archive, id, file));
+  for (const { path, bytes } of verified) {
+    const target = join(live, path);
+    atomic(target, bytes);
     utimesSync(target, activity, activity);
     for (let parent = dirname(target); parent !== live; parent = dirname(parent))
       parents.add(parent);

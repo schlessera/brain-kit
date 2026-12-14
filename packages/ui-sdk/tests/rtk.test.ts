@@ -3,7 +3,12 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs"
 import { tmpdir } from "os";
 import { join } from "path";
 
-import { rtkAvailable, rtkRewriteCommand, RTK_WORKER_ENV } from "../src/server/rtk.js";
+import {
+  rewriteInstalledRtk,
+  rtkAvailable,
+  rtkRewriteCommand,
+  RTK_WORKER_ENV,
+} from "../src/server/rtk.js";
 
 let directory: string | undefined;
 
@@ -145,4 +150,18 @@ test("a successful RTK probe cannot authorize another environment or a replaced 
   writeFileSync(binary, oracle.replace("then exit 0;", "then exit 1;"));
   expect(await rtkAvailable(env)).toBe(false);
   expect(await rtkRewriteCommand("git status", env)).toBe("git status");
+});
+
+test("rewriteInstalledRtk invokes hook claude directly without a preceding --version probe", async () => {
+  directory = mkdtempSync(join(tmpdir(), "ui-sdk-rtk-installed-"));
+  const tracePath = join(directory, "trace");
+  const binary = join(directory, "rtk");
+  writeFileSync(
+    binary,
+    `#!/bin/sh\nprintf '%s\\n' "$1" >> '${tracePath}'\ncat > /dev/null\nprintf '%s\\n' '{"hookSpecificOutput":{"updatedInput":{"command":"rtk git status"}}}'\n`,
+    "utf8",
+  );
+  chmodSync(binary, 0o755);
+  expect(await rewriteInstalledRtk("git status", binary)).toBe("rtk git status");
+  expect(readFileSync(tracePath, "utf8"), "INSTALLED_RTK_SINGLE_SPAWN").toBe("hook\n");
 });

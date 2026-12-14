@@ -26,7 +26,7 @@ import { createBrainAccess } from "./brain-access.js";
 import { createSessionResources } from "./session-resources.js";
 import { createSessionRuntime } from "./native-session-runtime.js";
 import { toolLockFromKeyed } from "./tools.js";
-import { createPiBridgeTools } from "./bridge-tools.js";
+import { piBridgeToolNames } from "./bridge-tools.js";
 import {
   PI_PIPE_MAX_BYTES,
   PI_WORKER_STATE,
@@ -36,6 +36,7 @@ import {
   pipeMessages,
   sendPipe,
   safetyResultInput,
+  snapshotFrameBytes,
   type PiWorkerMessage,
 } from "./worker-protocol.js";
 import type {
@@ -314,13 +315,7 @@ async function initialize(init: Init): Promise<void> {
   const buildToolkit = resources.buildToolkit;
   resources.buildToolkit = (caps) => {
     turn = buildToolkit(caps);
-    const bridgeNames = new Set(
-      createPiBridgeTools({
-        brainPath: init.backend.brainPath,
-        turn: turn.turnContext,
-        capabilities: caps,
-      }).map((t) => t.name),
-    );
+    const bridgeNames = piBridgeToolNames(caps);
     turn.tools = turn.tools.map((tool) =>
       bridgeNames.has(tool.name)
         ? {
@@ -379,6 +374,15 @@ async function initialize(init: Init): Promise<void> {
     };
     return turn;
   };
+  // Capture before SessionManager.inMemory runs so v1/v2 migrations (which
+  // mutate header.version to 3 in place) still emit a full snapshot (#6081).
+  const initialHeader = init.entries?.[0] as { type?: unknown; version?: unknown } | undefined;
+  const seedResumedTranscript =
+    init.resume &&
+    Boolean(init.entries?.length) &&
+    initialHeader?.type === "session" &&
+    typeof initialHeader.version === "number" &&
+    initialHeader.version >= 3;
   const runtime = createSessionRuntime({
     backend: init.backend,
     resources,
@@ -405,6 +409,17 @@ async function initialize(init: Init): Promise<void> {
     entries: init.entries,
     observeManager: (sm) => {
       manager = sm;
+      if (seedResumedTranscript && init.entries) {
+        const header = sm.getHeader();
+        const entries = sm.getEntries();
+        if (
+          header === init.entries[0] &&
+          entries.length === init.entries.length - 1 &&
+          entries.every((entry, index) => entry === init.entries![index + 1])
+        ) {
+          sent = { header, entries, bytes: snapshotFrameBytes(init.entries) };
+        }
+      }
     },
     modelRuntimeOptions: {
       authPath: join(state, "auth.json"),
