@@ -4408,7 +4408,22 @@ rules; otherwise it refuses with `enforcement_unavailable`. Its
 `review.coverage` names the literal domain and says that it covers every name
 under it.
 Only finalized proxy occurrences with host-attested web-origin or explicitly
-labelled tunnel provenance qualify. Repository choices remain unavailable.
+labelled tunnel provenance qualify for those scopes.
+Since 0.46.0 (#3615) `scope` also takes `"repository"` ("Trust this
+repository"): a finalized `tool_file_input` occurrence whose own record
+carries `github_read` provenance names the repository, and the host saves an
+incoming-only `github_repository` rule for it after verifying its identity
+again at review. `recipientWhileRestricted: true` refuses with
+`enforcement_unavailable`; any other input refuses with
+`provenance_unavailable`. The host offers the scope with the additive boolean
+`server_hello.capabilities.sessionSafetyRepositoryRules`, true only for a live
+owner on a host whose immutable reads enforce repository rules; it does not
+need `sessionSafetyFutureRules`. A prepared repository review sets
+`review.repositoryIdentity` to `{selector, ownerId, private}`, the identity
+verified at review; every other review keeps it null. Owner scope stays in
+Settings, so `includesFutureRepositories` is false here
+([repository rules](../decisions/repository-rules-immutable-reads.md)). The
+per-host "Save rule" keeps its origin scopes only.
 The response binds a request ID, exact session/occurrence, the proposed policy
 bytes/diff, review ID and SHA-256 reviewed-bytes hash. Clients must display this
 review before POSTing `/future/commit` with `{ version: 1, requestId, reviewId,

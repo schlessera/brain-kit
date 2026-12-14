@@ -35,15 +35,18 @@ export type Occurrence = {
 export async function collectedTrustFixture(
   cleanup: Cleanup,
   options: Parameters<typeof ownerFixture>[2] = {},
+  chat: { reader?: "owner" } = {},
 ) {
   const f = await ownerFixture(cleanup, true, options);
+  // The chat's reader: another login by default; the owner, who may review it, on request.
+  const reader = chat.reader === "owner" ? f.owner : f.other;
   const writes = createGovernanceWrites(f.db, f.writer),
     bindingId = crypto.randomUUID();
   holdSafetyRecovery(f.db);
   await writes.safetyBegin({
     turnId: "reading-turn",
     bindingId,
-    principalId: f.other.id,
+    principalId: reader.id,
     sessionId: null,
     backendId: "claude",
     at: 0,
@@ -57,8 +60,8 @@ export async function collectedTrustFixture(
     .query(
       "INSERT INTO chat_session_owners(session_id,principal_id,created_at) VALUES('voyage',?,0)",
     )
-    .run(f.other.id);
-  safetyCatalogCreated(f.db, "voyage", f.other.id, "reading-turn");
+    .run(reader.id);
+  safetyCatalogCreated(f.db, "voyage", reader.id, "reading-turn");
   await writes.bind("reading-turn", "voyage");
   const collector = createSafetyCollector(f.db, writes, {
     turnId: "reading-turn",
@@ -85,7 +88,7 @@ export async function collectedTrustFixture(
     await collector.begin(toolCallId, TOOL, input);
     let text: string;
     try {
-      const r = await f.read(f.other.id, {
+      const r = await f.read(reader.id, {
         toolCallId,
         path: options.path,
         recordInput: recorder.record,
@@ -117,5 +120,5 @@ export async function collectedTrustFixture(
       )
       .map((r) => (r.payload as { occurrence: Occurrence }).occurrence);
   const projection = () => safetyProjection(f.db, "reading-turn", "voyage");
-  return { ...f, writes, collector, recorder, readTool, readFile, projection };
+  return { ...f, reader, writes, collector, recorder, readTool, readFile, projection };
 }

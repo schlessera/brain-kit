@@ -20893,6 +20893,7 @@ signatures (every public export and the types it is made of)
                 domain: "domain";
                 exact: "exact";
                 host: "host";
+                repository: "repository";
             }>>;
         }, z.core.$strict>;
         occurrenceId: z.ZodString;
@@ -20966,7 +20967,17 @@ signatures (every public export and the types it is made of)
             expiresAt: z.ZodNumber;
             includesFutureRepositories: z.ZodBoolean;
             proposed: z.ZodString;
-            repositoryIdentity: z.ZodNull;
+            repositoryIdentity: z.ZodNullable<z.ZodObject<{
+                ownerId: z.ZodString;
+                private: z.ZodBoolean;
+                selector: z.ZodObject<{
+                    host: z.ZodLiteral<"github.com">;
+                    kind: z.ZodLiteral<"github_repository">;
+                    owner: z.ZodString;
+                    repository: z.ZodString;
+                    repositoryId: z.ZodString;
+                }, z.core.$strict>;
+            }, z.core.$strict>>;
             reviewId: z.ZodString;
             reviewedBytesHash: z.ZodString;
         }, z.core.$strict>;
@@ -21629,7 +21640,17 @@ signatures (every public export and the types it is made of)
             expiresAt: z.ZodNumber;
             includesFutureRepositories: z.ZodBoolean;
             proposed: z.ZodString;
-            repositoryIdentity: z.ZodNull;
+            repositoryIdentity: z.ZodNullable<z.ZodObject<{
+                ownerId: z.ZodString;
+                private: z.ZodBoolean;
+                selector: z.ZodObject<{
+                    host: z.ZodLiteral<"github.com">;
+                    kind: z.ZodLiteral<"github_repository">;
+                    owner: z.ZodString;
+                    repository: z.ZodString;
+                    repositoryId: z.ZodString;
+                }, z.core.$strict>;
+            }, z.core.$strict>>;
             reviewId: z.ZodString;
             reviewedBytesHash: z.ZodString;
         }, z.core.$strict>;

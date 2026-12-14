@@ -747,6 +747,9 @@ export function createTrustSettings(options: {
       capabilities.originRules &&
       capabilities.recipientRules &&
       capabilities.domainRules,
+    /** Whether this host can prepare a repository rule and enforce it on immutable reads (#3615). */
+    repositoryRulesAvailable: () =>
+      preparationAvailable() && capabilities.repositoryRules && capabilities.repositoryIdentity,
     /** The list a domain rule is computed from and re-checked against. */
     suffixList: suffixes,
     /** Stop the policy watch and the recovery retry timer; no later read starts either again. */

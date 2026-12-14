@@ -13,6 +13,8 @@ import { safetyRecords } from "../src/governance/safety-store";
 import { createReferenceGrant } from "../src/db/reference-grants";
 import { resolvePrincipal } from "../src/db/principals";
 import { SafetyHistory } from "../src/governance/safety-history";
+import { OwnerSafetyReviews } from "../src/governance/owner-safety-reviews";
+import { CombinedSafetyReviews } from "../src/governance/combined-safety-reviews";
 import { safetyPageSchema } from "@schlessera/brain-ui-sdk/internal/safety";
 import { untrustedMarkOperations } from "../src/files/untrusted-marks";
 import { holdSafetyRecovery } from "./helpers/hold-safety-recovery";
@@ -59,9 +61,10 @@ test("a trusted repository's immutable read records trusted-at-admission evidenc
 test("without a matching rule, the same read is an unresolved workspace input", async () => {
   const f = await trustFixture();
   const [occurrence] = await f.readTool();
+  // Still workspace input, naming the repository the host verified for review.
   expect(occurrence, "UNTRUSTED_READ_STAYS_WORKSPACE_INPUT").toMatchObject({
     detector: "tool_file_input",
-    provenance: null,
+    provenance: { kind: "github_read", repository: { owner: "odysseus", repository: "ithaca" } },
     admission: { trusted: false },
   });
   expect(f.projection().unresolvedCount).toBe(1);
@@ -490,4 +493,71 @@ test("opening a turn's bridge keeps its own collector's input recorder for the r
     referenceInputRecorder(bridge.inputSafety),
   );
   expect(run.held.referenceInput).toBeDefined();
+});
+
+test("Trust this repository: one verified read's review saves its repository rule and accepts only that read", async () => {
+  const f = await collectedTrustFixture(
+    cleanup,
+    { settings: { repositoryEnforcement: true } },
+    { reader: "owner" },
+  );
+  const reviews = new OwnerSafetyReviews(f.db, f.writes, "password", "ithacaBrainKey00000000");
+  reviews.enableFutureRules(f.settings);
+  const combined = new CombinedSafetyReviews(f.db, reviews, f.settings);
+  const principal = resolvePrincipal(f.db, f.owner.id)!;
+  expect(reviews.repositoryRules(principal), "REPOSITORY_RULE_OFFERED_TO_THE_LIVE_OWNER").toBe(
+    true,
+  );
+  const [read] = await f.readTool();
+  const [other] = await f.readFile("workspaces/ithaca/README.md");
+  // An untrusted read still names the repository the host verified.
+  expect(read, "UNTRUSTED_READ_KEEPS_ITS_VERIFIED_REPOSITORY").toMatchObject({
+    provenance: { kind: "github_read", repository: { owner: "odysseus", repository: "ithaca" } },
+    admission: { trusted: false },
+  });
+  const occurrenceId = (o: unknown) => (o as { id: string }).id;
+  const body = (id: string, scope: "repository" | "exact", recipientWhileRestricted = false) => ({
+    version: 1 as const,
+    session: f.projection().session!,
+    occurrenceId: id,
+    expectedEvidenceRevision: f.projection().evidenceRevision,
+    verdict: "safe" as const,
+    future: { incomingContent: true as const, recipientWhileRestricted, scope },
+  });
+  // A worktree or file read names no repository; a repository is never a recipient.
+  await expect(
+    combined.prepare(principal, body(occurrenceId(other), "repository")),
+    "FILE_READ_CANNOT_NAME_A_REPOSITORY",
+  ).rejects.toMatchObject({ code: "provenance_unavailable" });
+  await expect(
+    combined.prepare(principal, body(occurrenceId(read), "repository", true)),
+  ).rejects.toMatchObject({ code: "enforcement_unavailable" });
+  const prepared = await combined.prepare(principal, body(occurrenceId(read), "repository"));
+  expect(
+    prepared.review.repositoryIdentity,
+    "REPOSITORY_REVIEW_NAMES_THE_IDENTITY_VERIFIED_AT_REVIEW",
+  ).toMatchObject({
+    selector: {
+      kind: "github_repository",
+      owner: "odysseus",
+      repository: "ithaca",
+      repositoryId: "101",
+    },
+    ownerId: "201",
+  });
+  expect(prepared.review.includesFutureRepositories).toBe(false);
+  const done = await combined.commit(principal, {
+    version: 1,
+    requestId: prepared.requestId,
+    reviewId: prepared.review.reviewId,
+    reviewedBytesHash: prepared.review.reviewedBytesHash,
+  });
+  expect(done.stage, "REPOSITORY_RULE_SAVED_AND_THIS_READ_ACCEPTED").toBe("verdict_committed");
+  // The file read stays unresolved; the next read of the repository is trusted by the new rule.
+  expect(f.projection().unresolvedCount).toBe(1);
+  const [next] = await f.readTool();
+  expect(next?.admission, "SAVED_REPOSITORY_RULE_TRUSTS_LATER_READS").toMatchObject({
+    trusted: true,
+  });
+  expect(f.projection().unresolvedCount).toBe(1);
 });

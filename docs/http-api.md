@@ -2890,7 +2890,9 @@ password-mode owner, exact Origin, JSON and session-generation fences.
 reviewed policy bytes and the original single-verdict request; with
 `future.scope: "host"` the rule names that input's host on any port instead,
 and with `future.scope: "domain"` the domain the host computes for it from the
-shipped Public Suffix List. `commit` requires
+shipped Public Suffix List. With `future.scope: "repository"` it binds one
+finalized immutable repository read and saves an incoming-only rule for the
+repository its own verified record names (#3615). `commit` requires
 the request ID, review ID and reviewed-bytes hash; publication proof precedes
 any verdict. `status` is a read-only POST accepting version, session and
 occurrence ID, not a GET endpoint. It returns retained operation completion,

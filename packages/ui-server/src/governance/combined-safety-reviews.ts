@@ -52,6 +52,28 @@ function addressOf(db: Database, occurrenceId: string) {
       : address.host;
   return { provenance, host };
 }
+/**
+ * The repository of one immutable managed read, from that input's own
+ * record (#3615): host-verified provenance of a `reference_read`, never a
+ * request field, a remote string or a worktree path.
+ */
+function repositoryOf(db: Database, occurrenceId: string) {
+  const row = db
+    .query("SELECT payload,detector FROM safety_records WHERE id=? AND kind='occurrence'")
+    .get(occurrenceId) as { payload: string; detector: string } | null;
+  const payload = row ? JSON.parse(row.payload) : null,
+    provenance = payload?.occurrence?.provenance ?? payload?.provenance;
+  if (
+    row?.detector !== "tool_file_input" ||
+    provenance?.kind !== "github_read" ||
+    provenance.verifiedBy !== "managed_acquisition" ||
+    provenance.immutable !== true ||
+    provenance.repository?.kind !== "github_repository"
+  )
+    throw new TrustSettingsError("provenance_unavailable");
+  const { host, owner, repository, repositoryId } = provenance.repository;
+  return { kind: "github_repository" as const, host, owner, repository, repositoryId };
+}
 /** The domain a domain rule would save for this input: computed from its own
  * record and the shipped list, pinned with the list's version (#5976). */
 function domainOf(db: Database, occurrenceId: string, list: SuffixList) {
@@ -114,12 +136,20 @@ export class CombinedSafetyReviews {
     // never establish provenance, nor does a mutable repository name. The owner
     // picks the scope; the host or domain still comes from the input's own record.
     const { scope = "exact", ...permissions } = future;
-    const selector = selectorOf(this.db, body.occurrenceId, scope, this.list);
+    const repository = scope === "repository";
+    // A repository rule only trusts incoming content; it is never a recipient.
+    if (repository && permissions.recipientWhileRestricted)
+      throw new TrustSettingsError("enforcement_unavailable");
+    const selector = repository
+      ? repositoryOf(this.db, body.occurrenceId)
+      : selectorOf(this.db, body.occurrenceId, scope, this.list);
     if (!this.settings.preparationAvailable()) throw new TrustSettingsError("unavailable", 503);
     const policy = await this.settings.list(principal.id);
     this.check(principal, body);
     if (
-      !policy.capabilities.originRules ||
+      (repository
+        ? !policy.capabilities.repositoryRules || !policy.capabilities.repositoryIdentity
+        : !policy.capabilities.originRules) ||
       (scope === "host" && !policy.capabilities.hostRules) ||
       (scope === "domain" && !policy.capabilities.domainRules) ||
       (future.recipientWhileRestricted && !policy.capabilities.recipientRules)
@@ -134,7 +164,12 @@ export class CombinedSafetyReviews {
         expectedPolicyHash: policy.policyHash,
         change: {
           action: "create",
-          rule: { id: crypto.randomUUID(), label: "Reviewed source", selector, ...permissions },
+          rule: {
+            id: crypto.randomUUID(),
+            label: repository ? "Reviewed repository" : "Reviewed source",
+            selector,
+            ...permissions,
+          },
         },
       },
       signal,

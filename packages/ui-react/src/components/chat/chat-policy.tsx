@@ -46,7 +46,12 @@ import { turnToolIndex } from "./turn-tool-index.js";
 import { getToolLabel } from "./tool-views.js";
 import { registerBuiltinRenderers } from "./renderers/index.js";
 import type { ToolCall } from "../../stores/chat-store.js";
-import { RuleScreen, useHostRules, type HostRule } from "./chat-policy-rules.js";
+import {
+  RepositoryRuleScreen,
+  RuleScreen,
+  useHostRules,
+  type HostRule,
+} from "./chat-policy-rules.js";
 import {
   dayAndTime,
   groupMeta,
@@ -1198,6 +1203,20 @@ export function ChatPolicyControl(p: ChatPolicyControlProps) {
         onBack={() => setView({ kind: "detail", key: viewGroup.key })}
         live={liveIn === "view" ? live : null}
       />
+    ) : view?.kind === "rule" && viewGroup && repositoryReadOf(viewGroup) && view.ids[0] ? (
+      <RepositoryRuleScreen
+        key={`${scope}:rule:${viewGroup.key}`}
+        scope={scope}
+        occurrenceId={view.ids[0]}
+        repository={repositoryName(repositoryReadOf(viewGroup)!)}
+        others={Math.max(0, counts.review + counts.blocked - 1)}
+        outcome={outcomeMap[`rule:repository:${view.ids[0]}`] ?? null}
+        stays={!!facts.structural || facts.state === "unknown"}
+        report={reportRule}
+        backLabel={sourceOf(viewGroup.inputs[0]!.entry)}
+        onBack={() => setView({ kind: "detail", key: viewGroup.key })}
+        live={liveIn === "view" ? live : null}
+      />
     ) : view?.kind === "exact" ? (
       <PolicyInnerView backLabel="Chat policy" onBack={() => setView(null)}>
         {liveIn === "view" && live}
@@ -1297,11 +1316,21 @@ export function ChatPolicyControl(p: ChatPolicyControlProps) {
   );
 }
 
+type RepositoryRead = Extract<SafetyEvidence["occurrence"]["provenance"], { kind: "github_read" }>;
+/** The repository of one immutable read, as its verified record names it (#3615). */
+function repositoryName(p: RepositoryRead) {
+  return `github.com/${p.repository.owner}/${p.repository.repository}`;
+}
 /** One immutable repository read: its repository and the commit the host read (#3615). */
-function repositoryRead(
-  p: Extract<SafetyEvidence["occurrence"]["provenance"], { kind: "github_read" }>,
-) {
-  return `github.com/${p.repository.owner}/${p.repository.repository} @ ${p.commit.slice(0, 12)}`;
+function repositoryRead(p: RepositoryRead) {
+  return `${repositoryName(p)} @ ${p.commit.slice(0, 12)}`;
+}
+/** A row of one immutable repository read, by its own verified record (#3615). */
+function repositoryReadOf(group: PolicyGroup) {
+  const r = group.inputs.length === 1 && !group.host ? group.inputs[0]!.entry.occurrence : null;
+  return r?.detector === "tool_file_input" && r.provenance?.kind === "github_read"
+    ? r.provenance
+    : null;
 }
 /** A row's source in words; a search result says where its matches came from (#6025). */
 function sourceOf(entry: SafetyEvidence) {
@@ -1568,6 +1597,14 @@ function HostDetail(p: {
   // A host's own rule screen, where the host offers "Save rule" (#5987); any
   // other row, or a host without the offer, links to Trusted sources.
   const rules = !!group.host && state.capabilities?.hostFutureRules === true && owner && readable;
+  // One immutable repository read's own row: "Trust this repository" (#3615).
+  const repository = repositoryReadOf(group);
+  const repositoryRule =
+    !!repository &&
+    state.capabilities?.repositoryFutureRules === true &&
+    owner &&
+    readable &&
+    review.length === 1;
   const acceptable =
     review.length && !recording && !recordingFailed && review.length <= (offer?.maxInputs ?? 0)
       ? reviewIds
@@ -1575,10 +1612,10 @@ function HostDetail(p: {
   const always: PolicyDetailAction = {
     label: "Always allow…",
     look: "rule",
-    ariaLabel: `Always allow ${group.host}…`,
-    onPress: () => p.onRule(acceptable),
+    ariaLabel: `Always allow ${repository ? repositoryName(repository) : group.host}…`,
+    onPress: () => p.onRule(repositoryRule ? reviewIds : acceptable),
   };
-  const link = rules ? always : trusted;
+  const link = rules || repositoryRule ? always : trusted;
 
   let reason: PolicyDetailReason | undefined,
     primary: PolicyDetailAction | undefined,

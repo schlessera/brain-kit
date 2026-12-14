@@ -20,7 +20,12 @@ import {
 } from "./reference-owner-resolution.js";
 
 type GitHubReadProvenance = Extract<TrustProvenance, { kind: "github_read" }>;
-/** A trusted admission for one read's input occurrence. Absent means ordinary workspace input. */
+/**
+ * One prepared read's input: its host-verified provenance, and a trusted
+ * admission only when a rule matched. Null provenance is a read the host
+ * cannot attest; a null admission is ordinary workspace input, still with
+ * the repository identity a review can name ("Trust this repository").
+ */
 export interface ReferenceInputAdmission {
   provenance: GitHubReadProvenance;
   admission: {
@@ -29,12 +34,12 @@ export interface ReferenceInputAdmission {
     policyHash: string;
     trustRevision: string;
     collectionRevision: string;
-  };
+  } | null;
 }
 
 /**
- * Whether this turn's prepared read of `toolCallId` matches a current
- * repository rule. Every condition fails closed:
+ * The provenance of this turn's prepared read of `toolCallId`, and whether it
+ * matches a current repository rule. Every trust condition fails closed:
  *
  * - The writer's recorded resolution and a fresh one must both be available
  *   with `policyError === null`. Settings keeps the last valid rules for an
@@ -57,7 +62,6 @@ export function referenceReadAdmission(
   },
 ): ReferenceInputAdmission | null {
   const { policy } = input;
-  if (!policy?.policyHash) return null;
   try {
     const row = db
       .query(
@@ -74,22 +78,8 @@ export function referenceReadAdmission(
       identityObservation?: ReferenceIdentityObservation;
       ownerResolution?: ReferenceOwnerResolution;
     };
-    const recorded = evidence.ownerResolution,
-      observation = evidence.identityObservation;
-    // The consumer gate (#4403): retained last-valid bindings under an
-    // unhealthy policy are history, never source trust.
-    const healthy = (r: ReferenceOwnerResolution | undefined): r is ReferenceOwnerResolution =>
-      !!r &&
-      r.version === 1 &&
-      r.state === "available" &&
-      r.policyError === null &&
-      r.policyHash === policy.policyHash &&
-      r.trustRevision === policy.revision &&
-      r.bindings.length > 0;
-    if (!observation || !healthy(recorded)) return null;
-    const fresh = resolveReferenceOwners(db, input.ownerRoot, observation, policy);
-    if (!healthy(fresh) || JSON.stringify(fresh.bindings) !== JSON.stringify(recorded.bindings))
-      return null;
+    const observation = evidence.identityObservation;
+    if (!observation) return null;
     const acquired = JSON.parse(row.acquisition) as {
       acquisition_id?: unknown;
       ref?: unknown;
@@ -114,6 +104,22 @@ export function referenceReadAdmission(
     });
     if (!parsed.success || parsed.data.kind !== "github_read") return null;
     const provenance = parsed.data;
+    const recorded = evidence.ownerResolution;
+    // The consumer gate (#4403): retained last-valid bindings under an
+    // unhealthy policy are history, never source trust.
+    const healthy = (r: ReferenceOwnerResolution | undefined): r is ReferenceOwnerResolution =>
+      !!r &&
+      r.version === 1 &&
+      r.state === "available" &&
+      r.policyError === null &&
+      r.policyHash === policy?.policyHash &&
+      r.trustRevision === policy?.revision &&
+      r.bindings.length > 0;
+    const untrusted: ReferenceInputAdmission = { provenance, admission: null };
+    if (!policy?.policyHash || !healthy(recorded)) return untrusted;
+    const fresh = resolveReferenceOwners(db, input.ownerRoot, observation, policy);
+    if (!healthy(fresh) || JSON.stringify(fresh.bindings) !== JSON.stringify(recorded.bindings))
+      return untrusted;
     const match = matchTrustRules(
       policy.rules,
       provenance,
@@ -142,7 +148,7 @@ export function referenceReadAdmission(
           : { kind: "unknown" };
       },
     );
-    if (!match) return null;
+    if (!match) return untrusted;
     return {
       provenance,
       admission: {

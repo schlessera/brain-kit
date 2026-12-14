@@ -1278,7 +1278,7 @@ export function createSafetyCollector(
           const item = observed(toolUseId, "tool_file_input", op.id);
           if (decided) {
             item.provenance = decided.provenance;
-            item.admission = decided.admission;
+            if (decided.admission) item.admission = decided.admission;
           }
           await writes.firstTaint(
             {
@@ -1295,8 +1295,9 @@ export function createSafetyCollector(
           );
           op.inputOccurrences.push(item.id);
           op.occurrences.push(item.id);
-          op.hostInput = decided ? "trusted" : "untrusted";
-          return decided !== null;
+          const trusted = !!decided?.admission;
+          op.hostInput = trusted ? "trusted" : "untrusted";
+          return trusted;
         },
         false,
         (error) => Promise.reject(error),

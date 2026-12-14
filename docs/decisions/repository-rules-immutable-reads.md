@@ -53,6 +53,20 @@ Trust is admitted on the prepared bytes. A result that is not exactly those
 bytes (altered, mixed, unfinished or contradicted by a later report) records a
 new untrusted occurrence.
 
+## Trust this repository
+
+The design's Mark-as-safe chooser offers **Trust this repository** "only with
+host-verified repository identity", and keeps organization-wide trust in
+Settings ([reviewable-session-safety.md](https://github.com/schlessera/brain-kit/blob/801259f5d90fe8f2a13ca81484e013240da05639/docs/plans/reviewable-session-safety.md#mark-as-safe-resolve-one-event-optionally-trust-future-operations)).
+An untrusted immutable read therefore still records its `github_read`
+provenance, and its own row in the chat policy panel offers "Always allow…"
+for that repository. The combined review (`scope: "repository"`) takes the
+repository from that input's record, verifies its identity again at review,
+saves an incoming-only `github_repository` rule and accepts only that input
+(`repositoryOf`, `packages/ui-server/src/governance/combined-safety-reviews.ts`).
+No other input can name a repository, an owner rule is never offered there,
+and a repository rule is never a recipient.
+
 ## What stays independent
 
 A rule grants no private access: a private repository still needs the reader's

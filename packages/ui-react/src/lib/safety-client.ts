@@ -107,6 +107,10 @@ export function createSafetyClient(
               hostRules,
               domainRules,
               hostReview,
+              // A repository rule from one verified read, only with live owner review (#3615).
+              repositoryFutureRules:
+                msg.safetyCapabilities.review === true &&
+                msg.capabilities?.sessionSafetyRepositoryRules === true,
               // One host's "Save rule" binds the per-host decision: never without its offer (#5985).
               hostFutureRules:
                 future && !!hostReview && msg.capabilities?.sessionSafetyHostFutureRules === true,

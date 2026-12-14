@@ -235,6 +235,50 @@ beforeEach(() => {
           },
         });
       }
+      // One input's repository rule (#3615): the host verified the identity at review.
+      if (path.endsWith("/safety/reviews/future/prepare"))
+        return Response.json({
+          version: 1,
+          requestId: "req_repo",
+          session,
+          occurrenceId: body.occurrenceId,
+          review: {
+            reviewId: "review_repo",
+            base: null,
+            proposed: "{}",
+            diff: RULE_DIFF,
+            reviewedBytesHash: "e".repeat(64),
+            expiresAt: at + 600_000,
+            repositoryIdentity:
+              body.future.scope === "repository"
+                ? {
+                    selector: {
+                      kind: "github_repository",
+                      host: "github.com",
+                      owner: "odysseus",
+                      repository: "ithaca",
+                      repositoryId: "101",
+                    },
+                    ownerId: "201",
+                    private: false,
+                  }
+                : null,
+            includesFutureRepositories: false,
+          },
+          rule: { ...ruleReceipt("prepared", "not_published", "unknown"), requestId: "req_repo" },
+          currentProjection: null,
+        });
+      if (path.endsWith("/safety/reviews/future/commit"))
+        return Response.json({
+          version: 1,
+          requestId: "req_repo",
+          session,
+          occurrenceId: "occ_read",
+          stage: "verdict_committed",
+          rule: { ...ruleReceipt("committed", "proved", "present"), requestId: "req_repo" },
+          verdict: null,
+          currentProjection: projection(),
+        });
       if (path.endsWith("/safety/reviews/future/host/status"))
         return Response.json(
           typeof hostRuleStatus === "function" ? hostRuleStatus(body.host) : hostRuleStatus,
@@ -403,6 +447,7 @@ function evidence(
     hostRules?: boolean;
     domainRules?: boolean;
     hostFutureRules?: boolean;
+    repositoryFutureRules?: boolean;
     readOnlyReason?: "owner_required" | "review_unavailable" | null;
     revision?: string;
   } = {},
@@ -442,6 +487,7 @@ function evidence(
         hostRules: patch.hostRules ?? false,
         domainRules: patch.domainRules ?? false,
         hostFutureRules: patch.hostFutureRules ?? false,
+        repositoryFutureRules: patch.repositoryFutureRules ?? false,
         readOnlyReason: patch.readOnlyReason ?? null,
       },
       projection: projection(patch.projection),
@@ -3457,4 +3503,88 @@ test("the band's Review opens the largest group to review, not the first row", (
   p.press(p.q("[data-policy-action]"));
   expect(p.q("[data-policy-detail-label]")!.textContent, "THE_LARGEST_GROUP").toBe("Gmail content");
   expect(p.occurrences()).toEqual(["review", "review", "review"]);
+});
+
+/** One immutable repository read to review, with its verified repository (#3615). */
+function repositoryRead(repositoryFutureRules: boolean) {
+  evidence({
+    repositoryFutureRules,
+    records: {
+      occ_read: occurrence("occ_read", {
+        source: "workspace_read",
+        detector: "tool_file_input",
+        entry: { kind: "tool", toolUseId: "tool_read" },
+        provenance: {
+          kind: "github_read",
+          repository: {
+            kind: "github_repository",
+            host: "github.com",
+            owner: "odysseus",
+            repository: "ithaca",
+            repositoryId: "101",
+          },
+          ownerId: "201",
+          ref: "refs/heads/main",
+          commit: "c".repeat(40),
+          acquisitionId: "acquisition_1",
+          contentHash: "d".repeat(64),
+          immutable: true,
+          verifiedBy: "managed_acquisition",
+        },
+        admission: { trusted: false, policyHash: null, trustRevision: "3" },
+      }),
+    },
+    projection: { unresolvedCount: 1, earliestUnresolvedId: "occ_read" },
+  });
+}
+test("Trust this repository: a verified read's row saves an incoming-only rule for its repository and accepts only it", async () => {
+  repositoryRead(true);
+  const p = mount();
+  p.open();
+  p.openRow("Workspace read");
+  const always = p.action("Always allow…");
+  expect(always?.getAttribute("aria-label"), "REPOSITORY_ROW_OFFERS_ITS_REPOSITORY_RULE").toBe(
+    "Always allow github.com/odysseus/ithaca…",
+  );
+  p.press(always);
+  await flush();
+  await flush();
+  const prepares = requests.filter((r) => r.path.endsWith("/safety/reviews/future/prepare"));
+  expect(prepares.at(-1)?.body, "PREPARES_ONE_INPUT_FOR_ITS_REPOSITORY").toEqual({
+    version: 1,
+    session,
+    occurrenceId: "occ_read",
+    expectedEvidenceRevision: "7",
+    verdict: "safe",
+    future: { incomingContent: true, recipientWhileRestricted: false, scope: "repository" },
+  });
+  expect(p.qa("[data-policy-rule] [role=switch]").length, "NO_RECIPIENT_SWITCH").toBe(1);
+  expect(will(p), "REPOSITORY_RULE_IN_WORDS").toEqual([
+    "will: Accept this input in this chat",
+    "will: Trust github.com/odysseus/ithaca in every future chat: its immutable reads only, by its stable identity",
+    "will-not: Not trust its worktrees, forks, pull requests or owner",
+  ]);
+  p.press(save(p));
+  await flush();
+  await flush();
+  expect(
+    requests.filter((r) => r.path.endsWith("/safety/reviews/future/commit")).map((r) => r.body),
+    "SAVE_COMMITS_THE_REVIEWED_BYTES_ONCE",
+  ).toEqual([
+    {
+      version: 1,
+      requestId: "req_repo",
+      reviewId: "review_repo",
+      reviewedBytesHash: "e".repeat(64),
+    },
+  ]);
+});
+
+test("without the repository offer a verified read's row links to Trusted sources", () => {
+  repositoryRead(false);
+  const p = mount();
+  p.open();
+  p.openRow("Workspace read");
+  expect(p.action("Always allow…"), "NO_REPOSITORY_RULE_WITHOUT_THE_OFFER").toBeNull();
+  expect(p.action("Trusted sources")).not.toBeNull();
 });
