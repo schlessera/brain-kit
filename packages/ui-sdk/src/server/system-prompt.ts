@@ -374,7 +374,7 @@ function googleToolsLine(tools: GoogleToolsBrief): string {
     tools.calendar
       ? `
   Read Google Calendar with \`${tools.calendar.read}\`. Use structured for availability.
-  Incomplete coverage never proves free time. Changes via \`${tools.calendar.event}\`
+  Incomplete coverage never proves free time. The note rule also covers Calendar text. Changes via \`${tools.calendar.event}\`
   and replies via \`${tools.calendar.respond}\` are unavailable.`
       : ""
   }

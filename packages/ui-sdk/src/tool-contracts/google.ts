@@ -1368,16 +1368,16 @@ export const GOOGLE_NOTE_LIMITS = Object.freeze({
 });
 
 /**
- * What the note card asks about. `copy`: the write repeats a mail from this
+ * What the note card asks about. `copy`: the write repeats Google text from this
  * chat word for word, {@link GOOGLE_NOTE_RUN_WORDS} or more words in a row.
- * `unverified`: the chat holds Google data but its record of the mail it read
+ * `unverified`: the chat holds Google data but its record of its results
  * is missing or damaged, so a write of that many words cannot be checked.
  */
 export const GOOGLE_NOTE_CHECKS = ["copy", "unverified"] as const;
 
 /**
  * Why Brain cannot check an `unverified` write (#5612): the chat's record of
- * the mail it read is `incomplete` (missing, damaged, or begun after the chat
+ * its Google results is `incomplete` (missing, damaged, or begun after the chat
  * first held Google results), or `full`, holding as much as one chat's record
  * may and keeping no more.
  */
@@ -1386,11 +1386,11 @@ export const GOOGLE_NOTE_RECORD_STATES = ["incomplete", "full"] as const;
 /**
  * Brain's note card (#5126): a `google` permission request with
  * `request: "note_body"`. A write would put text into the brain that repeats
- * a mail from this chat word for word, at least {@link GOOGLE_NOTE_RUN_WORDS}
+ * Google text from this chat word for word, at least {@link GOOGLE_NOTE_RUN_WORDS}
  * words in a row (`check: "copy"`), or that Brain cannot check (`check:
  * "unverified"`), with `record` saying why (absent on a card raised before it
  * existed, which reads as `incomplete`). `path` is where it would go, when the
- * write names one; `words` is how many of its words repeat that mail, or,
+ * write names one; `words` is how many of its words repeat that result, or,
  * unverified, how many words it adds. `preview` is the write itself, field by
  * field as the tool names them and in the order they are written, as plain
  * text: what the owner allows is what the card shows. `omitted` counts the characters the

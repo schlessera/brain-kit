@@ -51,6 +51,7 @@ import { createUiDb } from "../src/db/client.js";
 import { openSqliteWriter } from "../src/db/write-worker.js";
 import { createGoogleToolsHost, type GoogleToolsTurn } from "../src/google/host.js";
 import { createGoogleNoteGuard, type GoogleNoteTurn } from "../src/google/note-guard.js";
+import { createGoogleReadGrants } from "../src/google/read-grants.js";
 import * as notePrints from "../src/google/note-prints.js";
 
 const { createGoogleNotePrints } = notePrints;
@@ -72,6 +73,7 @@ import {
   HALL_REPLY,
   MISSING,
   SWINE,
+  calendarCatalog,
   createIthacaMcp,
   ithacaMail,
   pagedHall,
@@ -911,10 +913,13 @@ const RELEASE_REFUSED = {
 const RECORDED_AT = Date.parse("2026-07-12T09:05:00Z");
 
 /**
- * The Gmail tools with the note rule's record on a file-backed write worker, as app.ts builds them. `mail` replaces
+ * The Google tools with the note rule's record on a file-backed write worker, as app.ts builds them. `mail` replaces
  * Google's answers for the items it names.
  */
-function host(options: { path?: string; mail?: Record<string, Step> } = {}, mode: HostMode = {}) {
+function host(
+  options: { calendar?: boolean; path?: string; mail?: Record<string, Step> } = {},
+  mode: HostMode = {},
+) {
   const home = googleHome();
   const path = options.path ?? join(home, "ui.db");
   const db = createUiDb(path),
@@ -932,11 +937,15 @@ function host(options: { path?: string; mail?: Record<string, Step> } = {}, mode
   const thread = mail[`get_thread ${HALL}`]!.data as { messages: { plaintextBody?: string }[] };
   thread.messages[1]!.plaintextBody = LETTER;
   // A thread read takes each message's body from its own read (#6012).
-  const fake = createIthacaMcp({
-    [`get_thread ${HALL}`]: { data: thread },
-    [`get_message ${HALL_REPLY}`]: { data: thread.messages[1] },
-    ...options.mail,
-  });
+  const fake = createIthacaMcp(
+    {
+      [`get_thread ${HALL}`]: { data: thread },
+      [`get_message ${HALL_REPLY}`]: { data: thread.messages[1] },
+      ...options.mail,
+    },
+    undefined,
+    options.calendar ? calendarCatalog() : undefined,
+  );
   cleanups.push(() => {
     void fake.stop();
   });
@@ -946,6 +955,15 @@ function host(options: { path?: string; mail?: Record<string, Step> } = {}, mode
   const audits: string[] = [];
   const tools = createGoogleToolsHost({
     fetch: fake.fetch,
+    readApprovals: options.calendar
+      ? {
+          store: createGoogleReadGrants(db, writer),
+          brainId: "ithaca",
+          hostEpoch: "ithaca-host",
+          policyHash: () => "ithaca-policy",
+          answered: () => {},
+        }
+      : undefined,
     principal: () => "owner",
     training: {
       admit: async () => ({
@@ -969,7 +987,7 @@ function host(options: { path?: string; mail?: Record<string, Step> } = {}, mode
         home: { path: home, check: "ok" },
         token: { present: true, opens: true },
         account: { email: "odysseus@example.com", subject: null },
-        scopes: [],
+        scopes: options.calendar ? ["https://www.googleapis.com/auth/calendar.readonly"] : [],
         connectedAt: "2026-07-12T09:00:00Z",
         revoked: false,
       }),
@@ -998,7 +1016,11 @@ function host(options: { path?: string; mail?: Record<string, Step> } = {}, mode
     sessionId: () => session,
     posture: "interactive",
     policy: () =>
-      resolveGooglePolicy({ enabled: true, account: "odysseus@example.com", services: ["gmail"] }),
+      resolveGooglePolicy({
+        enabled: true,
+        account: "odysseus@example.com",
+        services: options.calendar ? ["calendar"] : ["gmail"],
+      }),
     routing: async () => null,
     tainted: () => false,
   });
@@ -1142,6 +1164,151 @@ describe("the record each Google result keeps for its chat", () => {
   });
 });
 
+const calendarTool = "brain_google_calendar_read";
+const calendarRange = {
+  target: "events",
+  calendar: "primary",
+  start: "2026-07-12T00:00:00Z",
+  end: "2026-07-13T00:00:00Z",
+};
+function calendarNoteHost(mode: HostMode = {}) {
+  const event = {
+    id: "assembly",
+    summary: "Ithaca assembly",
+    description: QUOTED,
+    start: { date: "2026-07-12" },
+    end: { date: "2026-07-13" },
+  };
+  const h = host(
+    {
+      calendar: true,
+      mail: {
+        list_events: { data: { events: [event] } },
+        get_event: { data: event },
+        search_events: { data: { events: [event] } },
+        list_calendars: {
+          data: { calendars: [{ id: "primary", summary: "Ithaca", description: QUOTED }] },
+        },
+      },
+    },
+    mode,
+  );
+  h.db
+    .query("INSERT INTO sessions(id,title,created_at,last_active_at) VALUES (?,?,?,?)")
+    .run("ogygia", "Voyage", RECORDED_AT, RECORDED_AT);
+  return h;
+}
+
+test("calendar note fingerprints span fields and cover nested attendee text without hashing handles", () => {
+  const title = run(0, 20);
+  const description = run(20, 20);
+  const prints = notePrintsOf({
+    kind: "event",
+    view: "content",
+    event: {
+      event: "ev_" + "a".repeat(22),
+      calendar: "primary",
+      recurring: false,
+      organizer: true,
+      availability: null,
+      status: null,
+      attendee_count: 1,
+      response: null,
+      untrusted: {
+        title,
+        description,
+        location: run(40, 40),
+        organizer: { name: run(80, 40), email: null },
+        attendees: [{ name: QUOTED, email: null }],
+        truncated: false,
+      },
+    },
+  });
+  const result = { ids: new Set(prints.ids), bodies: prints.bodies.map((body) => body.windows) };
+  for (const copied of [run(0, 40), run(40, 40), run(80, 40), QUOTED]) {
+    expect(judgeNoteWrite([copied], result)).toMatchObject({ kind: "copy" });
+  }
+  expect(prints.ids).toEqual([]);
+  expect(prints.bodies).toHaveLength(1);
+});
+
+for (const target of ["calendars", "events", "search", "event"] as const)
+  test(`calendar note guard asks before copying a released ${target} description`, async () => {
+    const h = calendarNoteHost();
+    const read = (input: unknown) => h.call("ogygia", calendarTool, input);
+    const list = await read(calendarRange);
+    if (!list.ok || list.tool !== calendarTool || list.result.kind !== "events")
+      throw new Error(JSON.stringify(list));
+    expect(h.notes.state("ogygia")).toMatchObject({ covered: true, content: false });
+    expect(h.rows("ogygia")).toEqual([]);
+    const guard = createGoogleNoteGuard({ store: h.notes, principal: () => "owner" });
+    const cards: PermissionRequest[] = [];
+    const write = (
+      content: string,
+      turn = noteTurn("ogygia", {
+        decide: async (request) => {
+          cards.push(request);
+          return { behavior: "deny", message: "no", userDenied: true };
+        },
+      }),
+    ) =>
+      guard.check(turn, {
+        toolUseId: "toolu_raft",
+        toolName: "write_file",
+        input: { path: "notes/voyage.md", content },
+      });
+    expect(await write(QUOTED), "CALENDAR_STRUCTURED_NOT_COPIED").toBeNull();
+    const event = list.result.events[0]!.event;
+    const input =
+      target === "events"
+        ? calendarRange
+        : target === "event"
+          ? { target, event, calendar: "primary" }
+          : target === "search"
+            ? { target, query: "assembly" }
+            : { target };
+    const result = await read({ ...input, view: "content" });
+    expect(result).toMatchObject({ ok: true, result: { view: "content" } });
+    expect(JSON.stringify(result)).toContain(QUOTED);
+    expect(await write(noteWords(QUOTED).slice(0, 39).join(" "))).toBeNull();
+    expect((await write(QUOTED)) ?? "allowed", "CALENDAR_NOTE_COPY_REFUSED").toContain(
+      "The owner chose not to write it.",
+    );
+    expect(cards).toMatchObject([
+      { input: { request: "note_body", check: "copy", words: noteWords(QUOTED).length } },
+    ]);
+    expect(cards[0]!.description).not.toContain("mail");
+    expect(await write(QUOTED, noteTurn("ogygia", { posture: "voice" }))).toContain("voice cannot");
+    expect(await write(QUOTED, noteTurn("ogygia", { decide: async () => ALLOW }))).toBeNull();
+    expect(await write(QUOTED, noteTurn("voyage"))).toBeNull();
+    expect(h.notes.load("ogygia").ids.size).toBe(0);
+    expect(holding(h.db, QUOTED)).toEqual([]);
+  });
+
+for (const mode of [
+  { noted: "fail" },
+  { release: "after-noted" },
+  { release: "after-audit" },
+  { fence: true },
+] as const)
+  test(`calendar note guard withholds unrecorded content and drops withheld fingerprints ${JSON.stringify(mode)}`, async () => {
+    const h = calendarNoteHost({ ...mode });
+    const result = await h.call("ogygia", calendarTool, { ...calendarRange, view: "content" });
+    await h.fenced();
+    expect(result).toMatchObject({
+      ok: false,
+      error: {
+        reason:
+          "noted" in mode
+            ? "note_record_unavailable"
+            : "fence" in mode
+              ? "disconnected"
+              : "training_recipient_changed",
+      },
+    });
+    expect(h.rows("ogygia")).toEqual([]);
+  });
+
 // #5612 item 38: decoding two more escapes changes the words, so a body is kept under a new window version.
 describe("the window version (#5612 item 38)", () => {
   /** Penelope's paragraph as an HTML mail spells it: every `e` an unclosed reference, which the first version kept as written. */
@@ -1198,7 +1365,7 @@ describe("the window version (#5612 item 38)", () => {
     expect(keys.sort(), "NOTE_V1_RECORD_KEPT").toEqual(v1.map((print) => print.key).sort());
     const kept = store.load("ithaca");
     expect(kept.malformed, "NOTE_V1_RECORD_READS").toBe(false);
-    // What the first version matched, word for word: a whole mail, a copied run, a closed reference, its own spelling.
+    // What the first version matched, word for word: a copied text, a copied run, a closed reference, its own spelling.
     expect(judgeNoteWrite([LETTER], kept), "NOTE_V1_MATCHES_WHOLE_MAIL").toEqual({
       kind: "copy",
       words: WORDS.length,
@@ -2436,7 +2603,7 @@ describe("a chat's record is bounded, and a full one asks the owner (#5612)", ()
       input: { file_path: "notes/plans.md", content: OWN_WORDS },
     });
     expect(unseen ?? "", "NOTE_FULL_RECORD_SAYS_WHY").toContain(
-      "its record of the chat's Gmail results is full",
+      "its record of the chat's Google results is full",
     );
     expect(
       c.reports.filter((message) => message.includes("the record was full")),
@@ -2539,7 +2706,7 @@ describe("a chat's record is bounded, and a full one asks the owner (#5612)", ()
       input: { file_path: "notes/plans.md", content: OWN_WORDS },
     });
     expect(unseen ?? "", "NOTE_BOTH_GAPS_SAYS_FULL").toContain(
-      "its record of the chat's Gmail results is full",
+      "its record of the chat's Google results is full",
     );
     expect(c.store.state("ithaca").gaps, "NOTE_STATE_EVERY_GAP").toEqual([
       "predates_record",

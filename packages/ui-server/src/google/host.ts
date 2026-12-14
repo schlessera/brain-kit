@@ -384,9 +384,9 @@ interface GoogleToolsHostOptions {
   /**
    * Commits the note rule's content-free record of a result for the turn's
    * chat (#5126, `./note-rule.ts`): the hashes of every Gmail id it
-   * returned, of either view, and of every run of words in each message body
-   * a content result carried. Awaited last, once the result has passed every
-   * admission that could withhold it (review F5); when it throws, the result
+   * returned, of either view, and of every run of words in the message
+   * bodies or Calendar text a content result carried. Awaited last, once
+   * the result has passed every admission that could withhold it (review F5); when it throws, the result
    * is withheld, so a write is never checked against a record that lacks it.
    * It may resolve an undo: a fence that rose while the record was kept
    * withholds the result, and the undo takes back what this commit alone
@@ -2420,6 +2420,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         // The note rule's record of what the result returned (#5126 review F5): committed only for a result still
         // released, and taken back with the result whenever it is withheld after all (a fence, or a recipient
         // that changed while the record or the audit line was written).
+        const service = serviceName(tool);
         let takeBackNote: (() => Promise<void>) | void = undefined;
         const takeBack = async (why: string) => {
           const pending = takeBackNote;
@@ -2430,7 +2431,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
           } catch (error) {
             report(
               () =>
-                `Gmail result withheld by ${why}, but its note rule record could not be taken back: ${googleFailureClass(error)}`,
+                `${service} result withheld by ${why}, but its note rule record could not be taken back: ${googleFailureClass(error)}`,
             );
           }
         };
@@ -2440,7 +2441,11 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
           result.ok &&
           (result.tool === GMAIL_TOOL_NAMES.search || result.tool === GMAIL_TOOL_NAMES.read)
             ? result.result
-            : null;
+            : result.ok &&
+                result.tool === CALENDAR_TOOL_NAMES.read &&
+                result.result.view === "content"
+              ? result.result
+              : null;
         const prints = read
           ? notePrintsOf(read)
           : callScope.provenance
@@ -2453,7 +2458,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
           } catch (error) {
             report(
               () =>
-                `Gmail ${operation() ?? delivered.tool} result not recorded for the note rule, result withheld: ${googleFailureClass(error)}`,
+                `${service} ${operation() ?? delivered.tool} result not recorded for the note rule, result withheld: ${googleFailureClass(error)}`,
             );
             result = refusal(
               delivered.tool,

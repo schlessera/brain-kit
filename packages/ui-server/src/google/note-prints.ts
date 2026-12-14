@@ -61,7 +61,7 @@ const bodyKey = z.string().refine((key) => bodyKeyVersion(key) !== null);
 const prints = z.strictObject({
   content: z.boolean(),
   ids: z.array(hash).max(10_000),
-  // Base64 of whole 8-byte windows; a body's are bounded by the model's 32 KiB cap.
+  // Base64 of whole 8-byte windows from a bounded mail slice or Calendar result.
   bodies: z.array(z.strictObject({ key: bodyKey, windows: z.string().max(4_000_000) })).max(1_000),
 });
 
@@ -79,11 +79,11 @@ export const GOOGLE_NOTE_GAP_CAUSES = [
 export type GoogleNoteGapCause = (typeof GOOGLE_NOTE_GAP_CAUSES)[number];
 
 /**
- * The most Gmail ids and message bodies one chat's record holds (#5612): as
+ * The most Gmail ids and content fingerprints one chat's record holds (#5612): as
  * many as the chat's read-item record names Gmail items
  * (`GOOGLE_READ_ITEM_LIMITS.perSession`, 1,000). Past that, that record too
  * is no longer whole (its `evicted` gap), so a chat that read more is one
- * Brain no longer fully accounts for. A body's windows are bounded by the
+ * Brain no longer fully accounts for. A Calendar result uses one slot for its projected text. A mail's windows are bounded by the
  * 32,768 characters the model is given of it (`GMAIL_LIMITS.messageBodyChars`):
  * at most 16,345 windows, 128 KiB, and about 2.4 KiB for a mail of 300 words.
  */

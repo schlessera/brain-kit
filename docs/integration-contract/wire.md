@@ -5203,8 +5203,8 @@ approvals.
 
 ## Google note card (additive, #5126)
 
-Ruling 7 (Nov 30 Q12). A write that would put a mail from the chat into the
-brain word for word, 40 or more normalised words in a row
+Ruling 7 (Nov 30 Q12). A write that would copy Gmail or Calendar text from the
+chat into the brain, 40 or more normalised words in a row
 ([the note rule](mcp.md#the-note-rule-additive-5126)), raises a `google` card
 whose `input` is `GoogleNoteBody`:
 
@@ -5220,15 +5220,15 @@ whose `input` is `GoogleNoteBody`:
 }
 ```
 
-`check` is `copy` for a write that repeats a mail from the chat, and
-`unverified` for a write of 40 or more words in a chat whose record of its
-mail is missing or damaged, which the host cannot check. On an `unverified`
+`check` is `copy` for a write that repeats text from a Google result, and
+`unverified` for a write of 40 or more words in a chat whose record of Google
+results is missing or damaged, which the host cannot check. On an `unverified`
 card, `record` says why (#5612): `full` whenever the chat's record was full
 when a result came and keeps no more, beside any other cause, `incomplete`
 for any other cause; a card raised before the field existed has none, which a
 client reads as `incomplete`. `path` is where the
 write goes when it names a file (at most 1,024 characters, else null), and
-`words` how many of its words repeat the mail or, unverified, how many words
+`words` how many of its words repeat the result or, unverified, how many words
 it adds (at least `GOOGLE_NOTE_RUN_WORDS`). `preview` is the write itself, as
 plain text, field by field as the tool names them (`content`, `new_string`,
 `summary`, `tags`, `edits[0].new_string`, `files[1].content` and so on) and
@@ -5237,7 +5237,7 @@ characters, at most 32,768 characters in all. `omitted` counts the
 characters the preview leaves out past that bound; zero when it is whole. A
 client shows the preview as text, never as markup, and the owner reads what
 they allow. It holds what the write would put into the brain, which may be
-mail text already in the chat's transcript; it is a pending card's display
+Google text already in the chat's transcript; it is a pending card's display
 data, never provider history.
 
 The card's `sourceToolUseId` names the call that would write: a backend's own

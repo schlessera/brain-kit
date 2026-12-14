@@ -404,12 +404,12 @@ is `available` once the server can use the account.
   succeeds and checks only the names earlier listings gave and the name shape
   Claude gives a module tool. That failure stays in the host log: it does not
   reach `/api/status`. A write that would copy 40 or more words in a row from a
-  mail in the chat asks first, on a card that says the full text will be
+  Gmail body or Calendar result in the chat asks first, on a card that says the full text will be
   committed and pushed and that disconnect cannot remove it
   (`createGoogleNoteGuard`, `packages/ui-server/src/google/note-guard.ts`).
   The check covers every write that would put text into the brain, on both
   backends, a module's own tools included. Where the host cannot check,
-  because the chat has read more mail than its record holds or the record is
+  because the chat has read more Google text than its record holds or the record is
   missing or damaged, every write of 40 or more words asks.
 
   The rule reaches only writes that may land in the brain
@@ -686,7 +686,7 @@ place mail can end up.
 | Activity | No Google tool input or output, only a byte count and a marker; in a chat that holds Google data, no subagent transcript and no runtime failure text; the turn's lifecycle and the last auth failure `/api/status` reports keep none either. Other tools' input and output are kept, and a model can write mail into them | Google tool spans at most 30 days (`GOOGLE_SPAN_RETENTION_MS`, `packages/ui-server/src/activity/google-spans.ts`); everything else by your Activity retention | Nothing to purge: no Google tool record holds mail; other tools' records stay |
 | Governance log | Audit lines of each Google call, with no mail content; receipts of each Gmail write decision, which keep the operation and the Gmail message and draft ids it acted on, and a send's digest | Kept with the governance log; deleting a chat keeps them | The audit lines go, and so do the write receipts, except a kept chat's |
 | Answered reads and named mail | Google's approval dialog for each read the host answered without a card; the subject, sender and date of up to 1,000 mails per chat, so a later card can name them | The chat's life | Deleted, except a kept chat's |
-| The note rule's record | Hashes of the Gmail ids each result or write answer returned and of each run of 40 words in its bodies; no text. At most 1,000 ids and 1,000 bodies per chat (`GOOGLE_NOTE_RECORD_LIMITS`, `packages/ui-server/src/google/note-prints.ts`). A handoff copies its source's record to the new chat | The chat's life | Deleted, except a kept chat's |
+| The note rule's record | Hashes of the Gmail ids each result or write answer returned and of each run of 40 words in Gmail bodies and Calendar content results. It holds no text. At most 1,000 ids and 1,000 bodies per chat (`GOOGLE_NOTE_RECORD_LIMITS`, `packages/ui-server/src/google/note-prints.ts`). A handoff copies its source's record to the new chat | The chat's life | Deleted, except a kept chat's |
 | Session read grants and write allowances | What you allowed for the rest of a session | At most 24 hours and 100 uses, never past the host process | Deleted |
 | Undo records | How to undo each reversible write; a draft update's record holds the draft's previous text | Seven days, pruned every hour; a record whose outcome is unknown stays until disconnect, and one whose write or undo is still running until it settles | The account's deleted, a kept chat's included |
 | Send locks | The draft a send card is waiting on | From the card until its send settles or is refused | The account's deleted |

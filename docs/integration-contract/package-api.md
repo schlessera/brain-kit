@@ -1832,9 +1832,8 @@ Google data from an account the host did not record.
 [the note rule](mcp.md#the-note-rule-additive-5126) and its
 [card](wire.md#google-note-card-additive-5126):
 
-- `GOOGLE_NOTE_RUN_WORDS` (40): the longest verbatim run of normalised words a
-  write may share with one Google content result's body before the owner is
-  asked.
+- `GOOGLE_NOTE_RUN_WORDS` (40): the minimum run of consecutive normalised words
+  copied from a Gmail body or Calendar content result that requires approval.
 - `GOOGLE_NOTE_SOURCE_LINE`: the source line's format, as the fixed system
   brief states it.
 - `GOOGLE_NOTE_LIMITS` (`{ pathChars: 1024, previewChars: 32768,

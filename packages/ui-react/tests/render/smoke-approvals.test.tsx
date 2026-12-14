@@ -1914,7 +1914,7 @@ describe("a Google read card answers with exactly the chosen value (#5208)", () 
     const NOTE_ID = "google-note-loom";
     for (const [name, frame, line] of [
       [
-        "Write it once: this whole mail goes into the note",
+        "Write it once with the copied text",
         {
           type: "tool_approval",
           toolUseId: NOTE_ID,
@@ -1922,7 +1922,7 @@ describe("a Google read card answers with exactly the chosen value (#5208)", () 
           updatedInput: { choice: "WRITE_ONCE" },
           channel: "card",
         },
-        "Written · Whole mail · notes/voyage-to-pylos.md",
+        "Written · Copied text · notes/voyage-to-pylos.md",
       ],
       [
         "Don't write, nothing enters your brain",
@@ -1933,7 +1933,7 @@ describe("a Google read card answers with exactly the chosen value (#5208)", () 
           message: "Denied by user",
           channel: "card",
         },
-        "Not written · Whole mail · notes/voyage-to-pylos.md",
+        "Not written · Copied text · notes/voyage-to-pylos.md",
       ],
     ] as const)
       for (const location of ["main", "subagent"] as const) {

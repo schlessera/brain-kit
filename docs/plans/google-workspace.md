@@ -1027,7 +1027,10 @@ The note rule (#5126; `createGoogleNoteGuard`,
 `packages/ui-server/src/google/note-guard.ts`) holds a note to owner content.
 Each Gmail result keeps, for its chat in `ui.db`, the hashes of the Gmail ids
 it returned and, for a `content` result, a content mark and the hash of every
-run of 40 consecutive normalised words of each message body. No text is kept.
+run of 40 consecutive normalised words of each message body. Calendar
+content uses the same mark and hashes over the projected text in each
+result, including event and calendar descriptions. Structured Calendar
+reads contribute no text. The note record keeps no text.
 In a chat with a content mark, every write that would put text into the brain
 is checked on both backends: a native write, edit or notebook edit, a brain
 write tool, a server application, a tool a module contributes to the brain's

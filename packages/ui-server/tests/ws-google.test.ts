@@ -1865,10 +1865,12 @@ for (const backend of ["pi", "claude"] as const) {
     const input = { target: "search", query: "assembly", view: "content" };
     let db: Awaited<ReturnType<typeof createApp>>["db"] | undefined;
     let before = 0;
+    let noted = false;
     const outcome = await hostedTurn(
       backend,
       async (call) => {
         const first = await call(calendarRead, input);
+        noted = !!db!.query("SELECT 1 FROM google_note_prints WHERE kind = 'content'").get();
         results.push(first);
         before = googleTaints(db!).length;
         const cursor = first.result?.next_cursor;
@@ -1922,6 +1924,7 @@ for (const backend of ["pi", "claude"] as const) {
       },
     });
     expect(before, "CALENDAR_TAINT_BEFORE_CONTENT").toBe(1);
+    expect(noted, "CALENDAR_NOTE_BEFORE_CONTENT").toBe(true);
     expect(results.slice(1, 3)).toEqual(
       Array(2).fill(
         expect.objectContaining({ error: expect.objectContaining({ reason: "cursor" }) }),

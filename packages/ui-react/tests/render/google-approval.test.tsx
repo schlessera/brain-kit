@@ -2084,7 +2084,7 @@ const NOTE = {
   omitted: 0,
 };
 const TRAINING_CARD = "Brain asks: Send your Google results to Anthropic?";
-const NOTE_CARD = "Brain asks: Write a whole mail into your brain?";
+const NOTE_CARD = "Brain asks: Save copied Google text in your brain?";
 
 test.each([
   [
@@ -2597,17 +2597,17 @@ test.each([
   ],
   [
     "note",
-    "Write it once: this whole mail goes into the note",
+    "Write it once with the copied text",
     NOTE,
     NOTE_CARD,
-    "Brain's note card: written, whole mail",
+    "Brain's note card: written, copied text",
   ],
   [
     "note",
     "Don't write, nothing enters your brain",
     NOTE,
     NOTE_CARD,
-    "Brain's note card: not written, whole mail",
+    "Brain's note card: not written, copied text",
   ],
 ] as const)(
   "in the timeline, Brain's %s card is a group named as the card while it asks, and answered %p, by its outcome (#5579, #5588, #5604 item 13)",
@@ -2624,7 +2624,7 @@ test.each([
 
 test.each([
   ["training", TRAINING, "Brain's training warning: ended without an answer, Google to Anthropic"],
-  ["note", NOTE, "Brain's note card: ended without an answer, whole mail"],
+  ["note", NOTE, "Brain's note card: ended without an answer, copied text"],
 ] as const)(
   "Brain's %s card the host closed is a group named by how it closed, in the words its line draws (#5588, #5604 item 13)",
   async (kind, input, name) => {

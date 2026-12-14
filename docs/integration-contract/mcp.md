@@ -2871,7 +2871,8 @@ closing source line, `GOOGLE_NOTE_SOURCE_LINE`, the only place Gmail ids go
 `unavailable`, `policy_denied` or `approval_denied`, the model reports it and
 stops, except a `policy_denied` for `items_per_call`, which asks for a smaller
 call, and `brain_busy` alone may be called again, once (#6085). A session retained before a change to this line keeps its earlier
-append byte for byte, and lists the six tools from its next turn.
+append and roster byte for byte. The nine-tool brief explicitly applies the
+note rule to Calendar text as well as mail.
 
 The line states the note rule before the first write (additive, #6034), in
 the words its refusals use, so the two cannot drift apart: the guidance every
@@ -2892,7 +2893,7 @@ tools holds none of it.
 
 Ruling 7 (Nov 30 Q12 and Q15). A note holds the owner's content: facts, a
 summary, short quotes and an optional source line. Notes are committed and
-pushed, so a whole mail enters one only when the owner allows that one write
+pushed, so a long quotation from Gmail or Calendar needs approval for that write
 on a card. The rule is the host's (`createGoogleNoteGuard`,
 `packages/ui-server/src/google/note-guard.ts`); both backends ask it through
 the bridge's `googleNoteRule` before a write they run themselves, and again on
@@ -2903,14 +2904,21 @@ replaced it; the server application route asks it before anything else.
 `ui.db` (`google_note_prints`): the hash of every thread, message and draft id
 it returned, and, for a `content` result, a content mark and, per message
 body, the 8-byte hash of every run of `GOOGLE_NOTE_RUN_WORDS` (40)
-consecutive normalised words. No text is kept. The chat is covered before it
+consecutive normalised words. Calendar content results (#4222) use the
+same mark and hashes. Each result contributes at most one body. The host
+normalises each string in the delivered `untrusted` fields separately, then
+joins the words in result order. A quote can span a title and description.
+Structured Calendar results, handles, and details saved only to name a card
+contribute no fingerprints. The note record keeps no text.
+
+The chat is covered before it
 is first marked as holding Google data; a result's hashes are committed only
 once it is delivered, and a result the disconnect fence takes while they are
 kept takes back exactly the rows it alone added. The record survives a
 restart, is deleted with its chat, and disconnect purges it but a kept chat's.
 
 **A bounded record** (additive, #5612). A chat's record holds at most
-1,000 ids and 1,000 message bodies (`GOOGLE_NOTE_RECORD_LIMITS`), as many as
+1,000 ids and 1,000 bodies across both services (`GOOGLE_NOTE_RECORD_LIMITS`), as many as
 the chat's read-item record names Gmail items (`GOOGLE_READ_ITEM_LIMITS`).
 A full record evicts nothing: a later result's prints it has no room for are
 not kept, and the chat is marked full (`record_full`) in the same
@@ -2986,7 +2994,7 @@ it.
    line, and a line that starts `Source: Gmail` but is not a valid source
    line or is not at the end. The write is refused with the guidance; no card
    is raised and none can allow it.
-2. **A copied mail.** A write that repeats at least 40 consecutive normalised
+2. **Copied Google text.** A write that repeats at least 40 consecutive normalised
    words of one result's body raises the note card
    ([wire contract](wire.md#google-note-card-additive-5126)), which shows the
    write, on an interactive turn of the owner's while one of the owner's
@@ -2999,7 +3007,7 @@ it.
 
 **Only writes into the brain** (additive, #6028, maintainer ruling O1; #6062,
 maintainer ruling O2; #6055; #6064). The
-rule keeps mail out of notes, so it reaches only a write that may land in the
+rule checks copied Google text, so it reaches only a write that may land in the
 brain. A shell command of either backend is not checked when a narrow
 recognizer reads it as read-only (`readOnlyShell`,
 `packages/ui-server/src/google/note-rule.ts`): one or more commands of
