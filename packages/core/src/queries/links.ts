@@ -19,7 +19,7 @@ export function linkWalk(
   const edges: LinkWalk["edges"] = [];
   const visited = new Set<string>();
   let frontier = new Set<string>([opts.path]);
-  const outgoingSingle =
+  const outgoingStmt =
     opts.direction === "outgoing" || opts.direction === "both"
       ? db.query<
           { source: string; target: string; resolved: number },
@@ -29,9 +29,9 @@ export function linkWalk(
        FROM links l
        JOIN documents d ON d.id = l.source_id
        LEFT JOIN documents t ON t.id = l.target_id
-       WHERE d.path = ?`)
+       WHERE d.path IN (SELECT value FROM json_each(CASE WHEN json_valid(?1) AND json_type(?1) = 'array' THEN ?1 ELSE json_array(?1) END))`)
       : null;
-  const incomingSingle =
+  const incomingStmt =
     opts.direction === "incoming" || opts.direction === "both"
       ? db.query<
           { source: string; target: string },
@@ -40,14 +40,8 @@ export function linkWalk(
        FROM links l
        JOIN documents d ON d.id = l.target_id
        JOIN documents d2 ON d2.id = l.source_id
-       WHERE d.path = ?`)
+       WHERE d.path IN (SELECT value FROM json_each(CASE WHEN json_valid(?1) AND json_type(?1) = 'array' THEN ?1 ELSE json_array(?1) END))`)
       : null;
-  let outgoingBatch: ReturnType<
-    typeof db.query<{ source: string; target: string; resolved: number }, [string]>
-  > | null = null;
-  let incomingBatch: ReturnType<
-    typeof db.query<{ source: string; target: string }, [string]>
-  > | null = null;
 
   for (let hop = 0; hop < opts.depth; hop++) {
     const batch: string[] = [];
@@ -58,47 +52,25 @@ export function linkWalk(
     }
     if (batch.length === 0) break;
 
-    const single = batch.length === 1;
-    const param = single ? batch[0]! : JSON.stringify(batch);
+    const batchJson = JSON.stringify(batch);
     let outBySource: Map<
       string,
       Array<{ source: string; target: string; resolved: number }>
     > | null = null;
-    if (outgoingSingle) {
+    if (outgoingStmt) {
       outBySource = new Map();
-      const stmt = single
-        ? outgoingSingle
-        : (outgoingBatch ??= db.query<
-            { source: string; target: string; resolved: number },
-            [string]
-          >(`SELECT d.path AS source, COALESCE(t.path, l.target) AS target,
-          t.id IS NOT NULL AS resolved
-       FROM links l
-       JOIN documents d ON d.id = l.source_id
-       LEFT JOIN documents t ON t.id = l.target_id
-       WHERE d.path IN (SELECT value FROM json_each(?))`));
       // A target_id whose document is gone reads as unresolved, with
       // the raw link text as its target.
-      for (const row of stmt.all(param)) {
+      for (const row of outgoingStmt.all(batchJson)) {
         const list = outBySource.get(row.source);
         if (list) list.push(row);
         else outBySource.set(row.source, [row]);
       }
     }
     let inByTarget: Map<string, Array<{ source: string; target: string }>> | null = null;
-    if (incomingSingle) {
+    if (incomingStmt) {
       inByTarget = new Map();
-      const stmt = single
-        ? incomingSingle
-        : (incomingBatch ??= db.query<
-            { source: string; target: string },
-            [string]
-          >(`SELECT d2.path AS source, d.path AS target
-       FROM links l
-       JOIN documents d ON d.id = l.target_id
-       JOIN documents d2 ON d2.id = l.source_id
-       WHERE d.path IN (SELECT value FROM json_each(?))`));
-      for (const row of stmt.all(param)) {
+      for (const row of incomingStmt.all(batchJson)) {
         const list = inByTarget.get(row.target);
         if (list) list.push(row);
         else inByTarget.set(row.target, [row]);

@@ -17,7 +17,7 @@ function fixture(
     static: "@odyssey/figures/render",
   },
 ) {
-  const root = makeTempBrain({ empty: true });
+  const root = fs.realpathSync(makeTempBrain({ empty: true }));
   roots.push(root);
   const dir = join(root, "modules/figures");
   mkdirSync(dir, { recursive: true });
@@ -156,7 +156,7 @@ for (const claim of [{ fences: ["diagram"] }, { extensions: [".diagram.yaml"] }]
 }
 
 test("loadModules validates multi-renderer modules without reading discarded versions and collection shares one read per module (#6156)", async () => {
-  const root = makeTempBrain({ empty: true });
+  const root = fs.realpathSync(makeTempBrain({ empty: true }));
   roots.push(root);
   const dir = join(root, "modules/figures");
   mkdirSync(dir, { recursive: true });
