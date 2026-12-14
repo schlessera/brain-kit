@@ -72,6 +72,21 @@ function propertyKey(literal: ts.StringLiteralLike): boolean {
     (ts.isPropertyAssignment(owner) && owner.name === key && destructures(owner.parent))
   );
 }
+/** A declaration's name is not a read. Both kinds of shorthand read
+ * the named value, as do member access and destructuring assignments. */
+function identifierRead(node: ts.Identifier): boolean {
+  const parent = node.parent;
+  if ("label" in parent && parent.label === node) return false;
+  if (!("name" in parent) || parent.name !== node) return true;
+  return (
+    ts.isPropertyAccessExpression(parent) ||
+    ts.isShorthandPropertyAssignment(parent) ||
+    (ts.isBindingElement(parent) &&
+      !parent.propertyName &&
+      ts.isObjectBindingPattern(parent.parent)) ||
+    (ts.isPropertyAssignment(parent) && destructures(parent.parent))
+  );
+}
 /**
  * Each place in `file`'s code that names one of `names`, by its top-level
  * declaration (#5612 item 82): a call, whatever its spacing or line breaks,
@@ -86,9 +101,14 @@ function references(
   names: ReadonlySet<string>,
   within: ts.Node = file,
 ): ts.Node[] {
+  if (file.isDeclarationFile) return [];
   const watched = new Set(names);
   const imports = (node: ts.Node): void => {
-    if (ts.isImportSpecifier(node) && names.has((node.propertyName ?? node.name).text))
+    if (
+      ts.isImportSpecifier(node) &&
+      !ts.isTypeOnlyImportDeclaration(node) &&
+      names.has((node.propertyName ?? node.name).text)
+    )
       watched.add(node.name.text);
     ts.forEachChild(node, imports);
   };
@@ -97,14 +117,19 @@ function references(
   const visit = (node: ts.Node): void => {
     // A class's extends expression runs at definition time, even though
     // TypeScript also classifies its syntax as a TypeNode.
-    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node) || ts.isPartOfTypeNode(node))
+    if (
+      ts.isImportDeclaration(node) ||
+      ts.isExportDeclaration(node) ||
+      ts.isInterfaceDeclaration(node) ||
+      ts.isTypeAliasDeclaration(node) ||
+      ts.isTypeParameterDeclaration(node) ||
+      ts.isPartOfTypeNode(node) ||
+      (ts.canHaveModifiers(node) &&
+        ts.getModifiers(node)?.some((m) => m.kind === ts.SyntaxKind.DeclareKeyword))
+    )
       return;
     if (
-      (ts.isIdentifier(node) &&
-        watched.has(node.text) &&
-        (!ts.isPropertyAssignment(node.parent) ||
-          node.parent.name !== node ||
-          destructures(node.parent.parent))) ||
+      (ts.isIdentifier(node) && watched.has(node.text) && identifierRead(node)) ||
       (ts.isStringLiteralLike(node) && watched.has(node.text) && propertyKey(node))
     )
       found.push(node);
@@ -146,6 +171,7 @@ function launchNames(files: readonly SourceText[], initial = AGENT_LAUNCHES): Re
       const file = parse(path, text),
         local = new Set(names);
       const named = (node: ts.ImportSpecifier | ts.ExportSpecifier) =>
+        !ts.isTypeOnlyImportOrExportDeclaration(node) &&
         local.has((node.propertyName ?? node.name).text);
       const imports = (node: ts.Node): void => {
         if (ts.isImportSpecifier(node) && named(node)) local.add(node.name.text);
@@ -167,9 +193,7 @@ function callers(name: string, files: readonly SourceText[]) {
   const names = launchNames(files, new Set([name]));
   return files.flatMap(({ path, text }) =>
     namesAny(text, names)
-      ? references(parse(path, text), names)
-          .filter((node) => !ts.isFunctionDeclaration(node.parent) || node.parent.name !== node)
-          .map((node) => `${path}:${topLevel(node)}`)
+      ? references(parse(path, text), names).map((node) => `${path}:${topLevel(node)}`)
       : [],
   );
 }
@@ -487,6 +511,16 @@ describe("launch sites (#4301 A6)", () => {
         fixture("function land() { return workerBootstrap /* route */ (input); }"),
         fixture("class Voyage extends baseFor(workerBootstrap(input)) {}"),
         fixture("interface Chart extends workerBootstrap {}"),
+        fixture("interface Diagnostic { workerBootstrap: string }"),
+        fixture("type workerBootstrap = string;"),
+        fixture("declare class Chart { static [workerBootstrap]: string }"),
+        fixture("class Log { workerBootstrap = false; }"),
+        fixture("function chart<workerBootstrap>(input: workerBootstrap) { return input; }"),
+        fixture("class Crew { captain = workerBootstrap(input); }"),
+        fixture('export type { workerBootstrap as route } from "./chart";'),
+        fixture('import { route } from "./map"; route(input);'),
+        fixture('import type { workerBootstrap as draw } from "./chart"; log.draw(input);'),
+        fixture("function unpack() { const { workerBootstrap } = runtime; }"),
         fixture(
           'function row() { const { "workerBootstrap": start } = runtime; return start(input); }',
         ),
@@ -503,6 +537,8 @@ describe("launch sites (#4301 A6)", () => {
       "ithaca.ts:sail",
       "ithaca.ts:land",
       "ithaca.ts:Voyage",
+      "ithaca.ts:Crew",
+      "ithaca.ts:unpack",
       "ithaca.ts:row",
       "ithaca.ts:dock",
       "ithaca.ts:depart",
@@ -686,6 +722,14 @@ describe("launch sites (#4301 A6)", () => {
       },
       "TEXT_AND_TYPES_ARE_NO_CALLERS_CONTROL",
     ).toEqual({ commented: [], quoted: [], typed: [] });
+    expect(
+      voyage([
+        "worker = await LAUNCH(input);",
+        "try { interface State { LAUNCH: string } } catch (error) { HANDOFF; }",
+        ...exitHandler("HANDOFF;"),
+      ]),
+      "INTERFACE_DOES_NOT_ANCHOR_LAUNCH_CATCH",
+    ).toEqual(["exit"]);
     for (const key of ['"LAUNCH"', '["LAUNCH" as const]', "LAUNCH"]) {
       expect(
         voyage([
