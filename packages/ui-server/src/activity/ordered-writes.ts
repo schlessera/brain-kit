@@ -1,5 +1,11 @@
 /** The activity store's write methods and one caller's ordered write queue (#2814, #4818). */
 import type { ActivityWriteMethod, AwaitableActivityStore } from "./store.js";
+import {
+  getActivityBatchOps,
+  isActivityStoreOffloop,
+  markActivityStoreOffloop,
+  registerActivityBatchOps,
+} from "./store-capabilities.js";
 import { untilStable } from "../db/write-worker.js";
 
 export const ACTIVITY_WRITE_METHODS = [
@@ -63,6 +69,20 @@ export function orderedWrites<S extends Partial<AwaitableActivityStore>>(
       });
   };
   const view = Object.create(store) as S;
+  if (isActivityStoreOffloop(store)) markActivityStoreOffloop(view);
+  const batch = getActivityBatchOps(store);
+  if (batch) {
+    registerActivityBatchOps(view, {
+      completeToolSpan(spanId, end, event) {
+        after(() => batch.completeToolSpan(spanId, end, event));
+        return { ended: false, event: null };
+      },
+      finishRun(runId, rootSpanId, end, cascade) {
+        after(() => batch.finishRun(runId, rootSpanId, end, cascade));
+        return { ended: false, cascaded: 0 };
+      },
+    });
+  }
   for (const name of ACTIVITY_WRITE_METHODS) {
     if (typeof store[name] !== "function") continue;
     Object.defineProperty(view, name, {

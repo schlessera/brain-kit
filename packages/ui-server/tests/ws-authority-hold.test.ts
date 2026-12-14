@@ -433,3 +433,100 @@ test.each(["journal", "scope"] as const)(
     expect(result?.ok).toBe(true);
   },
 );
+
+test("afterHolds skips timer and setImmediate when journal is synchronously idle, and still waits when held", async () => {
+  const { spyOn } = await import("bun:test");
+  const { createBridgeContext } = await import("../src/ws/bridge-capabilities/context.js");
+  const { createTurnJournal } = await import("../src/brain/turn-journal.js");
+  const { createNativeJournalFixture } = await import("./helpers/native-journal-fixture.js");
+  const { testAuthorization } = await import("./helpers/principal.js");
+  const { mkdirSync } = await import("node:fs");
+  const root = mkdtempSync(join(tmpdir(), "ws-afterholds-fastpath-"));
+  const brain = join(root, "brain");
+  mkdirSync(join(brain, "notes"), { recursive: true });
+  writeFileSync(join(brain, "notes/ithaca.md"), "Ithaca\n");
+  const dbPath = join(root, "ui.db");
+  const db = createUiDb(dbPath);
+  const native = createNativeJournalFixture(brain, root);
+  const journal = createTurnJournal(db, {
+    nativeManager: native.manager,
+    brainPath: brain,
+    dbPath,
+    objectsRoot: join(root, "objects"),
+  });
+  await journal.ready;
+  const host = new WsHost({
+    registry: createStaticBackendRegistry([makeFakeBackend({ id: "pi" })], "pi"),
+    catalog: createSessionCatalog(() => db),
+    journal,
+    isPrincipalAuthorized: () => true,
+  });
+  const abortController = new AbortController();
+  const authorization = testAuthorization("odysseus");
+  const turn = {
+    principalId: "odysseus",
+    authorization,
+    sessionId: "ithaca",
+    turnId: "turn-fastpath",
+    draftId: null,
+    providerId: "pi",
+    outputSpeed: "standard" as const,
+    backend: makeFakeBackend({ id: "pi" }),
+    abortController,
+    timeoutHandle: setTimeout(() => {}, 0),
+    queue: [],
+    pendingCancellationPrincipalIds: [],
+    cancelled: false,
+    lastResult: null,
+    startedAt: Date.now(),
+  };
+  clearTimeout(turn.timeoutHandle);
+  let releaseHold: (() => void) | undefined;
+  try {
+    const ctx = createBridgeContext(host, turn, { promptText: "Read", backendId: "pi" });
+    // 1. When journal is synchronously idle, afterHolds skips setTimeout and setImmediate completely.
+    const timeoutSpy = spyOn(globalThis, "setTimeout");
+    const immediateSpy = spyOn(globalThis, "setImmediate");
+    try {
+      const value = await ctx.afterHolds(() => "fast-result");
+      expect(value).toBe("fast-result");
+      expect(timeoutSpy, "AFTER_HOLDS_IDLE_SKIPS_TIMEOUT").not.toHaveBeenCalled();
+      expect(immediateSpy, "AFTER_HOLDS_IDLE_SKIPS_SET_IMMEDIATE").not.toHaveBeenCalled();
+    } finally {
+      timeoutSpy.mockRestore();
+      immediateSpy.mockRestore();
+    }
+
+    // 2. When a real journal hold is active, afterHolds waits until it clears before running effect.
+    let enteredHold!: () => void;
+    const holdActive = new Promise<void>((resolve) => {
+      enteredHold = resolve;
+    });
+    const holdTask = journal.observeSettingsPolicy("op-1", async () => {
+      enteredHold();
+      await new Promise<void>((resolve) => {
+        releaseHold = resolve;
+      });
+    });
+    await holdActive;
+    let effectRan = false;
+    // holds=false tests the journal isIdle() wait path directly without the separate AuthorityHold loop.
+    const waited = ctx.afterHolds(() => {
+      effectRan = true;
+      return "waited-result";
+    }, false);
+    await Bun.sleep(20);
+    expect(effectRan, "AFTER_HOLDS_WAITS_WHILE_JOURNAL_HELD").toBe(false);
+    releaseHold?.();
+    await holdTask;
+    expect(await waited, "AFTER_HOLDS_RUNS_AFTER_JOURNAL_RELEASE").toBe("waited-result");
+    expect(effectRan).toBe(true);
+  } finally {
+    releaseHold?.();
+    await host.close();
+    await journal.close();
+    await native.close();
+    db.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

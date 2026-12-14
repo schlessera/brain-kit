@@ -55,7 +55,7 @@ function emitDeclarations(): Map<string, string> {
     if (fileName.endsWith(".d.ts")) emitted.set(fileName, text);
   });
   expect(result.emitSkipped).toBe(false);
-  expect(emitted.size).toBeGreaterThan(0);
+  expect(emitted.get(join(PKG, "dist/index.d.ts")), "PUBLIC_ENTRY_EMITTED").toContain("export");
   return emitted;
 }
 
@@ -89,12 +89,10 @@ describe("emitted declaration graph", () => {
           continue;
         }
         if (!entry.name.endsWith(".ts")) continue;
-        const source = ts.createSourceFile(
-          path,
-          readFileSync(path, "utf8"),
-          ts.ScriptTarget.ESNext,
-          true,
-        );
+        const text = readFileSync(path, "utf8");
+        // A string literal can spell the specifier with escapes or a line continuation.
+        if (!BACKEND_SPECIFIER.test(text) && !text.includes("\\")) continue;
+        const source = ts.createSourceFile(path, text, ts.ScriptTarget.ESNext, true);
         const visit = (node: ts.Node): void => {
           const specifier =
             ts.isImportDeclaration(node) || ts.isExportDeclaration(node)

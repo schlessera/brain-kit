@@ -171,7 +171,9 @@ import {
   createGoogleReadApprovals,
   googleCredentialKey,
   googleReadContinuation,
+  googleReadHeld,
   googleThreadReads,
+  GOOGLE_READ_HELD,
   googleWriteReads,
   noteThreadListing,
   settleThreadReads,
@@ -896,6 +898,13 @@ type GoogleCallContext = {
   sent?: number;
   /** The call's write engine already wrote its log line (#6013): `call` writes none of its own. */
   logged?: true;
+  /**
+   * The call's last failed read and what its HTTP answer showed (#6059): Google's status, or an oversized answer's
+   * bytes. Its log line names them when the call's refusal is that failure; its result never does.
+   */
+  failed?: Pick<GoogleError, "code" | "reason"> & {
+    facts?: Extract<McpResult<unknown>, { ok: false }>["facts"];
+  };
   /** A write call's own reads (#5517). */
   write?: GoogleWriteReads;
   /** A thread read call's own listing (#6038): it answers the page's message reads of the messages it returned. */
@@ -1316,6 +1325,13 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
           continuation.ended(ended);
         }
         if (undoRead && !answer.ok) unsentUndoRead(undoRead, answer.error);
+        // What the failed read's HTTP answer showed goes to the call's log line only (#6059).
+        if (!answer.ok && scope)
+          scope.failed = {
+            code: answer.error.code,
+            reason: answer.error.reason,
+            facts: answer.facts,
+          };
         // A write's pre-read that returned mail marks its chat, whatever the write does next (#5756). A draft's read-back,
         // after its write was sent, is no pre-read: the write itself reached Google.
         if (answer.ok && scope && (started === "prepare" || started === "reprepare"))
@@ -1955,20 +1971,28 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
 
   /**
    * The call's answer, with its one host log line (#6013) when it is a refusal, unless its write engine already wrote
-   * the call's line.
+   * the call's line. A refusal that is the call's last failed read names what that read's HTTP answer showed (#6059).
    */
   const settled = (
     answer: GoogleToolResult,
     operation: GoogleOperation | null,
     scope?: GoogleCallContext,
   ): GoogleToolResult => {
-    if (!answer.ok && !scope?.logged)
+    if (!answer.ok && !scope?.logged) {
+      const failed = scope?.failed;
+      const facts =
+        failed?.code === answer.error.code && failed.reason === answer.error.reason
+          ? failed.facts
+          : undefined;
       logGoogleCall(options.log, {
         tool: answer.tool,
         operation,
         code: answer.error.code,
         reason: answer.error.reason,
+        ...(facts?.httpStatus !== undefined ? { httpStatus: facts.httpStatus } : {}),
+        ...(facts?.bytes !== undefined ? { bytes: facts.bytes } : {}),
       });
+    }
     return answer;
   };
 
@@ -2091,6 +2115,16 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
           result.error.reason === "writes_unavailable"
         )
           return settled(result, operation(), callScope);
+        // A plain read whose Google approval its turn's hold kept from an answer it could not wait for (#6061) answers
+        // the hold, never Google's denial. While a label is hidden, a thread or message read declined so still reads as
+        // a miss (`not_found`), as any declined approval does.
+        if (
+          !result.ok &&
+          result.error.code === "approval_denied" &&
+          (result.tool === GMAIL_TOOL_NAMES.read || result.tool === GMAIL_TOOL_NAMES.search) &&
+          googleReadHeld(approvalAudit)
+        )
+          result = refusal(result.tool, GOOGLE_READ_HELD);
         // After each await on the way to the model, the admission is checked again (#5573): a recipient that
         // changed withholds the answer. A result becomes the training refusal. A refusal that carries Gmail ids keeps
         // its own error and drops them, whatever its reason (#5756 review F1); one that says what may have happened

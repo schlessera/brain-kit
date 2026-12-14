@@ -7,6 +7,7 @@ import type {
   ActivitySpanOutcome,
 } from "@schlessera/brain-ui-sdk/protocol";
 import type { AwaitableActivityStore } from "./store.js";
+import { isActivityStoreOffloop } from "./store-capabilities.js";
 import type { StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
 import { startAdmissionLoad } from "./admission-load.js";
 import { activityBackendMcpInitSchema } from "@schlessera/brain-ui-sdk/internal";
@@ -193,14 +194,155 @@ export function createTurnLifecycle(
   };
   // Observability, including fanout, must never fail the observed turn. Each
   // write carries the record as it is now and fans out once committed (#2814).
-  const writes = orderedWrites(store, () => {
-    /* best effort */
-  });
-  const persist = () => {
-    writes.store.writeLifecycle(structuredClone(record), principalId);
-    writes.after(onWrite);
-  };
-  persist();
+  // On off-loop write workers, coalesce intermediate non-terminal milestones
+  // into bounded flushes instead of queueing a separate synchronous=FULL commit
+  // per milestone (#6083). Creation (acceptedAt) commits immediately for orphan
+  // recovery, firstFrame coalesces its same-tick bindSession/linkBackend calls
+  // via a microtask, and terminal finish / idleEmittedAt / late closing ends
+  // flush immediately. Synchronous/in-memory stores keep immediate writes.
+  type PersistUrgency = "immediate" | "microtask" | "deferred" | "trailing";
+  const INTERMEDIATE_FLUSH_MS = 250;
+  const TRAILING_FLUSH_MS = 15;
+  let persist: (urgency?: PersistUrgency) => void;
+  let flush: () => void;
+  let settled: () => Promise<void>;
+  if (isActivityStoreOffloop(store)) {
+    let inFlight = false;
+    let pendingDirty = false;
+    let pendingUrgent = false;
+    let microtaskScheduled = false;
+    let microtaskToken = 0;
+    let settling = 0;
+    let flushTimer: ReturnType<typeof setTimeout> | undefined;
+    let tail: Promise<void> = Promise.resolve();
+    const clearTimer = () => {
+      if (flushTimer !== undefined) {
+        clearTimeout(flushTimer);
+        flushTimer = undefined;
+      }
+    };
+    const runOnWrite = () => {
+      try {
+        onWrite();
+      } catch {
+        /* best effort */
+      }
+    };
+    const scheduleTimer = (delayMs: number) => {
+      if (flushTimer !== undefined || microtaskScheduled) return;
+      flushTimer = setTimeout(() => {
+        flushTimer = undefined;
+        if (!pendingDirty) return;
+        if (!inFlight) submit();
+        else pendingUrgent = true;
+      }, delayMs);
+      flushTimer.unref?.();
+    };
+    const submit = () => {
+      clearTimer();
+      microtaskToken++;
+      microtaskScheduled = false;
+      inFlight = true;
+      pendingDirty = false;
+      pendingUrgent = false;
+      const snapshot = structuredClone(record);
+      const next = (async () => {
+        try {
+          await store.writeLifecycle(snapshot, principalId);
+        } catch {
+          /* best effort */
+        }
+        runOnWrite();
+      })().finally(() => {
+        if (pendingDirty && (pendingUrgent || settling > 0)) {
+          submit();
+        } else {
+          inFlight = false;
+          if (pendingDirty) {
+            scheduleTimer(record.endedAt !== null ? TRAILING_FLUSH_MS : INTERMEDIATE_FLUSH_MS);
+          }
+        }
+      });
+      tail = next;
+    };
+    persist = (urgency: PersistUrgency = "deferred") => {
+      pendingDirty = true;
+      if (urgency === "immediate") {
+        pendingUrgent = true;
+        clearTimer();
+        microtaskToken++;
+        microtaskScheduled = false;
+        if (!inFlight) submit();
+        return;
+      }
+      if (urgency === "microtask") {
+        pendingUrgent = true;
+        clearTimer();
+        if (!inFlight && !microtaskScheduled) {
+          const token = ++microtaskToken;
+          microtaskScheduled = true;
+          queueMicrotask(() => {
+            if (token !== microtaskToken) return;
+            microtaskScheduled = false;
+            if (!pendingDirty) return;
+            if (!inFlight) submit();
+            else pendingUrgent = true;
+          });
+        }
+        return;
+      }
+      if (!inFlight) {
+        if (urgency === "trailing") clearTimer();
+        scheduleTimer(urgency === "trailing" ? TRAILING_FLUSH_MS : INTERMEDIATE_FLUSH_MS);
+      }
+    };
+    flush = () => {
+      if (!pendingDirty) return;
+      pendingUrgent = true;
+      clearTimer();
+      microtaskToken++;
+      microtaskScheduled = false;
+      if (!inFlight) submit();
+    };
+    settled = async () => {
+      settling++;
+      try {
+        while (true) {
+          if (pendingDirty) {
+            pendingUrgent = true;
+            clearTimer();
+            microtaskToken++;
+            microtaskScheduled = false;
+            if (!inFlight) submit();
+          }
+          const current = tail;
+          await current;
+          if (
+            tail === current &&
+            !pendingDirty &&
+            !inFlight &&
+            flushTimer === undefined &&
+            !microtaskScheduled
+          ) {
+            return;
+          }
+        }
+      } finally {
+        settling--;
+      }
+    };
+  } else {
+    const writes = orderedWrites(store, () => {
+      /* best effort */
+    });
+    persist = () => {
+      writes.store.writeLifecycle(structuredClone(record), principalId);
+      writes.after(onWrite);
+    };
+    flush = () => {};
+    settled = writes.settled;
+  }
+  persist("immediate");
   const recordHostEvent = (
     kind: ActivityTurnLifecycle["hostEvents"][number]["kind"],
     principalId: string,
@@ -272,7 +414,7 @@ export function createTurnLifecycle(
         const at = observedClock();
         if (at === undefined) return;
         step.endedAt = at;
-        persist();
+        persist("immediate");
       };
       return Object.assign(end, {
         annotate(details: StepDetails) {
@@ -364,7 +506,8 @@ export function createTurnLifecycle(
     startAdmission,
     stopAdmission,
     recordHostEvent,
-    settled: writes.settled,
+    flush,
+    settled,
     recordCancellation(principalId: string, kind: "turn" | "ask_user" = "turn") {
       recordHostEvent(kind === "turn" ? "turn_cancelled" : "ask_user_cancelled", principalId);
     },
@@ -388,7 +531,13 @@ export function createTurnLifecycle(
       if (at === undefined) return;
       if (milestone === "dequeuedAt") startAdmission();
       record[milestone] = at;
-      persist();
+      persist(
+        milestone === "idleEmittedAt"
+          ? "immediate"
+          : milestone === "recorderSettledAt"
+            ? "trailing"
+            : "deferred",
+      );
     },
     hold(hold: import("@schlessera/brain-ui-sdk/protocol").ActivityTurnHold) {
       if (record.endedAt === null) (record.holds ??= []).push(hold);
@@ -435,7 +584,7 @@ export function createTurnLifecycle(
         });
       record.firstFrameAt = at;
       record.backendRunId = id;
-      persist();
+      persist("microtask");
     },
     finish(outcome: ActivitySpanOutcome, reason: string | null = null) {
       if (record.endedAt !== null) return;
@@ -445,7 +594,7 @@ export function createTurnLifecycle(
       record.endedAt = at;
       record.outcome = outcome;
       record.reason = reason;
-      persist();
+      persist("immediate");
     },
   };
 }

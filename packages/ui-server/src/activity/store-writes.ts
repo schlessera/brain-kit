@@ -18,6 +18,12 @@ import {
   type AwaitableActivityStore,
   type RollupPricing,
 } from "./store.js";
+import {
+  getActivityBatchOps,
+  markActivityStoreOffloop,
+  registerActivityBatchOps,
+  type ActivityBatchOps,
+} from "./store-capabilities.js";
 import { ACTIVITY_WRITE_METHODS } from "./ordered-writes.js";
 
 export const url = import.meta.url;
@@ -42,8 +48,18 @@ export interface ActivityWriteOptions {
  * replaces it, so a rollup prices from the table the app last published.
  */
 type WorkerProcedures = Pick<ActivityStore, (typeof ACTIVITY_WRITE_METHODS)[number]> & {
+  completeToolSpan: ActivityBatchOps["completeToolSpan"];
+  finishRun: ActivityBatchOps["finishRun"];
   sweepOwnOrphansWithLogs: () => { closed: number; records: LogRecord[] };
 };
+
+/** Only procedures whose transaction can invoke `rollupRunInTx` need pricing table stat checks (#6083). */
+const PRICING_METHODS = new Set<(typeof ACTIVITY_WRITE_METHODS)[number]>([
+  "rollupRun",
+  "cascadeClose",
+  "sweepOwnOrphans",
+  "sweepStale",
+]);
 
 export function setup(db: Database, options: ActivityWriteOptions): WorkerProcedures {
   const records: LogRecord[] = [];
@@ -53,12 +69,14 @@ export function setup(db: Database, options: ActivityWriteOptions): WorkerProced
     },
   } as unknown as Logger;
   const { store, pricing } = workerActivity(db, options, log);
+  const batch = getActivityBatchOps(store)!;
   const procedures: Partial<
     Record<(typeof ACTIVITY_WRITE_METHODS)[number], (...args: unknown[]) => unknown>
   > = {};
   for (const name of ACTIVITY_WRITE_METHODS) {
+    const needsPricing = PRICING_METHODS.has(name);
     procedures[name] = (...args: unknown[]) => {
-      pricing?.();
+      if (needsPricing) pricing?.();
       try {
         return Reflect.apply(store[name] as (...values: unknown[]) => unknown, store, args);
       } finally {
@@ -68,6 +86,21 @@ export function setup(db: Database, options: ActivityWriteOptions): WorkerProced
   }
   return {
     ...(procedures as Pick<ActivityStore, (typeof ACTIVITY_WRITE_METHODS)[number]>),
+    completeToolSpan: (spanId, end, event) => {
+      try {
+        return batch.completeToolSpan(spanId, end, event);
+      } finally {
+        records.length = 0;
+      }
+    },
+    finishRun: (runId, rootSpanId, end, cascade) => {
+      pricing?.();
+      try {
+        return batch.finishRun(runId, rootSpanId, end, cascade);
+      } finally {
+        records.length = 0;
+      }
+    },
     sweepOwnOrphansWithLogs: () => {
       pricing?.();
       records.length = 0;
@@ -188,7 +221,36 @@ export function createOffloopActivityStore(
       { ...(prune as object), now: (prune as { now?: number }).now ?? Date.now() },
     ],
   };
+  const localBatch = getActivityBatchOps(local)!;
   const store = Object.create(local) as AwaitableActivityStore;
+  if (writer.offloop) markActivityStoreOffloop(store);
+  registerActivityBatchOps(store, {
+    completeToolSpan(spanId, end, event) {
+      if (db.inTransaction) return localBatch.completeToolSpan(spanId, end, event);
+      const now = Date.now();
+      return channel.call(
+        "completeToolSpan",
+        spanId,
+        { ...end, endedAt: end.endedAt ?? now },
+        {
+          eventType: event.eventType,
+          payload: transferablePayload(event.payload, event.cap),
+          ts: event.ts ?? now,
+          cap: event.cap,
+        },
+      );
+    },
+    finishRun(runId, rootSpanId, end, cascade) {
+      if (db.inTransaction) return localBatch.finishRun(runId, rootSpanId, end, cascade);
+      return channel.call(
+        "finishRun",
+        runId,
+        rootSpanId,
+        { ...end, endedAt: end.endedAt ?? Date.now() },
+        cascade,
+      );
+    },
+  });
   for (const name of ACTIVITY_WRITE_METHODS) {
     Object.defineProperty(store, name, {
       enumerable: true,

@@ -7,13 +7,16 @@
  */
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
+import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
+import { createInterface } from "node:readline";
 import { PassThrough } from "node:stream";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { watchdogMs } from "../../../scripts/test-deadlines";
 import { releaseOnClose } from "../src/mcp-server";
 import { mcpCommand } from "../src/cli/commands/mcp";
 import { initContext } from "../src/lib/context";
@@ -82,7 +85,7 @@ test("brain mcp closes its brain.db handle when the client ends stdin", async ()
   const stdout = Object.getOwnPropertyDescriptor(process, "stdout")!;
   const input = new PassThrough();
   const output = new PassThrough();
-  output.resume();
+  const replies = createInterface({ input: output });
   const realClose = Database.prototype.close;
   const closed: string[] = [];
   const spy = spyOn(Database.prototype, "close").mockImplementation(function (
@@ -107,14 +110,36 @@ test("brain mcp closes its brain.db handle when the client ends stdin", async ()
     });
     const brain = await initContext({ root });
     const running = mcpCommand.run([], { brain, json: true });
-    // Let the server connect, then hang up as a client does.
-    await new Promise((resolve) => setTimeout(resolve, 500));
-    expect(
-      closed.filter((file) => file === brain.dbPath),
-      "DB_OPEN_WHILE_CONNECTED",
-    ).toEqual([]);
-    input.end();
-    await running;
+    let watchdog: ReturnType<typeof setTimeout>;
+    const stalled = new Promise<never>((_, reject) => {
+      watchdog = setTimeout(
+        () => reject(new Error("MCP stdio did not settle")),
+        watchdogMs(15_000),
+      );
+    });
+    try {
+      // Stdin buffers the request through startup. A complete reply proves the
+      // stdio transport is serving requests before the client hangs up.
+      const reply = once(replies, "line");
+      input.write('{"jsonrpc":"2.0","id":1,"method":"ping"}\n');
+      const first = await Promise.race([reply, running, stalled]);
+      if (!Array.isArray(first)) throw new Error("brain mcp exited before replying to ping");
+      expect(JSON.parse(first[0]), "STDIO_PING").toEqual({ jsonrpc: "2.0", id: 1, result: {} });
+      expect(
+        closed.filter((file) => file === brain.dbPath),
+        "DB_OPEN_WHILE_CONNECTED",
+      ).toEqual([]);
+    } finally {
+      // Even if startup never consumed the buffered ping, let stdin emit end.
+      // A stalled command must not prevent restoration of the process globals.
+      input.resume();
+      input.end();
+      try {
+        await Promise.race([running, stalled]);
+      } finally {
+        clearTimeout(watchdog!);
+      }
+    }
     expect(
       closed.filter((file) => file === brain.dbPath),
       "STDIO_END_CLOSES_DB",
@@ -122,6 +147,7 @@ test("brain mcp closes its brain.db handle when the client ends stdin", async ()
   } finally {
     Object.defineProperty(process, "stdin", stdin);
     Object.defineProperty(process, "stdout", stdout);
+    replies.close();
     spy.mockRestore();
     cleanup(root);
   }

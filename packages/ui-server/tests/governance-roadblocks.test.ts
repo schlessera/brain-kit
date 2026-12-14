@@ -1505,3 +1505,40 @@ test("google reversible refusals count as roadblocks while admissions and audits
     db.close();
   }
 });
+
+test("egress_denial roadblock detail includes taintReason when present and preserves legacy detail when absent (#5709)", () => {
+  const mk = (id: number, taintReason?: string): GovernanceEvent => ({
+    id,
+    sessionId: null,
+    turnId: "t",
+    at: T0 + 20,
+    kind: "egress_denial",
+    schemaVersion: 1,
+    actor: "interactive",
+    model: null,
+    profile: "governed",
+    payload: {
+      host: "sirens.example",
+      port: 443,
+      method: "CONNECT",
+      reason: "taint_allowlist",
+      ...(taintReason ? { taintReason } : {}),
+      bytes: 0,
+    },
+  });
+  for (const taintReason of [
+    "taint_not_allowed",
+    "taint_not_approved",
+    "network_approval_expired",
+    "network_approval_unconfirmed",
+  ]) {
+    const [episode] = classifyRoadblocks(trace([]), [mk(10, taintReason)]);
+    expect(episode?.signature, `ROADBLOCK_DETAIL_${taintReason}`).toBe(
+      `network|network|network_refused egress taint_allowlist (${taintReason})`,
+    );
+  }
+  const [legacy] = classifyRoadblocks(trace([]), [mk(11)]);
+  expect(legacy?.signature, "ROADBLOCK_DETAIL_LEGACY_ABSENT").toBe(
+    "network|network|network_refused egress taint_allowlist",
+  );
+});

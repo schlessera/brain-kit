@@ -7,12 +7,11 @@ test("every input-safety result wrapper forwards its typed argument tuple intact
   const root = fileURLToPath(new URL("../../../", import.meta.url)),
     found: string[] = [];
   for await (const path of new Bun.Glob("packages/*/src/**/*.ts").scan({ cwd: root })) {
-    const source = ts.createSourceFile(
-      path,
-      await Bun.file(`${root}/${path}`).text(),
-      ts.ScriptTarget.Latest,
-      true,
-    );
+    const text = await Bun.file(`${root}/${path}`).text();
+    // Both wrapper forms below require the literal source spelling "result".
+    // Do not filter on the signature or spread we are trying to verify.
+    if (!text.includes("result")) continue;
+    const source = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
     const visit = (node: ts.Node) => {
       const method =
         ts.isMethodDeclaration(node) && node.name.getText(source) === "result"

@@ -1,3 +1,4 @@
+import { isActivityStoreOffloop } from "../activity/store-capabilities.js";
 import { createTurnLifecycle } from "../activity/turn-lifecycle.js";
 import { withChatFiles } from "../attachments/context.js";
 import type {
@@ -116,15 +117,34 @@ export async function runSession(host: WsHost, initial: RunSessionInput): Promis
  * awaits runs in one synchronous step here: routing's end and the turn's
  * registration, and a turn's result and the next dequeue or the slot's close.
  */
+/**
+ * Lifecycles queued onto a starting or running slot (#6083). Recorded at
+ * enqueue time so cancelled, revoked, or evicted follow-ups whose `acceptedAt`
+ * write was still in flight off-loop are still awaited before `runSession()`
+ * resolves, even after `cancelAll` / `cancelTurn` / `revokePrincipals` removes
+ * them from `queue`.
+ */
+const SLOT_LIFECYCLES = new WeakMap<object, Set<TurnLifecycle>>();
+
 async function runRetainedSession(
   host: WsHost,
   initial: RunSessionInput,
   initialTurnId: string,
   initialLifecycle: TurnLifecycle | undefined,
 ): Promise<void> {
+  const lifecycles = new Set<TurnLifecycle>(initialLifecycle ? [initialLifecycle] : []);
+  const collectQueuedLifecycles = (entries: readonly (QueuedFollowUp | null | undefined)[]) => {
+    for (const entry of entries) if (entry?.lifecycle) lifecycles.add(entry.lifecycle);
+  };
+  const settleLifecycles = async () => {
+    if (!isActivityStoreOffloop(host.activity?.store)) return;
+    await Promise.all([...lifecycles].map((item) => item.settled()));
+  };
   const starting = beginSlotStart(host, initial);
-  let target: Awaited<ReturnType<typeof resolveTurnTarget>>;
+  SLOT_LIFECYCLES.set(starting, lifecycles);
+  let target: Awaited<ReturnType<typeof resolveTurnTarget>> | undefined;
   let storedOutputSpeed: import("@schlessera/brain-ui-sdk/protocol").OutputSpeed | null = null;
+  let routingFailed = false;
   try {
     target = await resolveTurnTarget(
       host.registry,
@@ -137,11 +157,17 @@ async function runRetainedSession(
     if (initial.sessionId)
       storedOutputSpeed = host.catalog.getStoredOutputSpeed?.(initial.sessionId) ?? null;
   } catch (err) {
+    routingFailed = true;
+    collectQueuedLifecycles(starting.queue);
     reportRoutingFailure(host, initial, starting, err, initialLifecycle);
-    return;
   } finally {
     host.coordinator.endStarting(initial.sessionId, starting);
   }
+  if (routingFailed || !target) {
+    await settleLifecycles();
+    return;
+  }
+  collectQueuedLifecycles(starting.queue);
   const slot = registerSessionSlot(
     host,
     initial,
@@ -150,19 +176,26 @@ async function runRetainedSession(
     initialTurnId,
     storedOutputSpeed,
   );
-  if (!slot) return;
+  if (!slot) {
+    initialLifecycle?.finish("cancelled", "The session ended before backend entry");
+    await settleLifecycles();
+    return;
+  }
   const { turn } = slot;
+  SLOT_LIFECYCLES.set(turn, lifecycles);
   let next: QueuedFollowUp | null = firstRequest(initial);
   let activeLifecycle = initialLifecycle;
   try {
     while (next && !turn.cancelled) {
       const current: QueuedFollowUp = next;
       const lifecycle = requestLifecycle(slot, current, initialLifecycle);
+      if (lifecycle) lifecycles.add(lifecycle);
       activeLifecycle = lifecycle;
       if (current.queuedAt !== undefined) lifecycle?.mark("dequeuedAt");
       else lifecycle?.startAdmission();
       slot.releaseActive = current.releaseAuthorization;
       if (bindRequest(slot, current, lifecycle) === "revoked") {
+        slot.resolvedProvider = undefined;
         dropHandedOver(slot, current, REVOKED_REASON);
         next = dequeueRequest(turn);
         continue;
@@ -190,6 +223,7 @@ async function runRetainedSession(
         result.outcome,
       );
       if (!result.outcome.cancelledBeforeStart && turn.sessionId) lifecycle?.mark("idleEmittedAt");
+      else lifecycle?.flush();
 
       // Subsequent (queued) turns resume the now-known session and keep its
       // pin. turn.providerId is the resolved profile (set from initial routing
@@ -197,6 +231,7 @@ async function runRetainedSession(
       // follow-up from silently dropping onto the default profile/model/billing.
       slot.resumeId = turn.sessionId ?? slot.resumeId;
       slot.profileId = turn.providerId ?? slot.profileId;
+      slot.resolvedProvider = undefined;
 
       // A live follow-up still being delivered may yet be refused and rejoin
       // the queue ahead of the messages sent after it: let it settle before
@@ -220,7 +255,9 @@ async function runRetainedSession(
     );
     throw error;
   } finally {
+    collectQueuedLifecycles([next, ...turn.queue]);
     closeSessionSlot(slot, next);
+    await settleLifecycles();
   }
 }
 
@@ -345,6 +382,7 @@ function queueFollowUp(
       release();
     };
   }
+  if (entry.lifecycle) SLOT_LIFECYCLES.get(slot)?.add(entry.lifecycle);
   if (later === -1) slot.queue.push(entry);
   else slot.queue.splice(later, 0, entry);
   const total = parked + incoming;

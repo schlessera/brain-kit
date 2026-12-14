@@ -2905,21 +2905,32 @@ for (const failure of ["configuration", "root"] as const)
           subscribe: view.subscribe,
         };
       };
-      expect(
-        await group.hooks[0]!(
+      const read = (id: string) =>
+        group.hooks[0]!(
           {
             hook_event_name: "PreToolUse",
             tool_name: "Read",
             tool_input: { file_path: "notes/loom.md" },
-            tool_use_id: "final-fence",
+            tool_use_id: id,
           } as never,
-          "final-fence",
+          id,
           { signal: f.controller.signal },
-        ),
-        "FINAL_FENCE_FAILURE_IS_AN_EXPLICIT_DENIAL",
-      ).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
+        );
+      expect(await read("final-fence"), "FINAL_FENCE_FAILURE_IS_AN_EXPLICIT_DENIAL").toMatchObject({
+        hookSpecificOutput: {
+          permissionDecision: "deny",
+          permissionDecisionReason: `Final ${failure} unavailable`,
+        },
+      });
       expect(released).toContain("final-fence");
       expect(refused).toContain("final-fence");
+
+      final = false;
+      f.collector.forAdmission = original;
+      expect(await read("recovered"), "FINAL_FENCE_REFUSAL_IS_CALL_SCOPED").toEqual({
+        continue: true,
+      });
+      expect(refused).not.toContain("recovered");
     } finally {
       await f.close();
     }

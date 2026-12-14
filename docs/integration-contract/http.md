@@ -960,7 +960,11 @@ the first 64 KiB, deferred outside the forwarding stack and never awaited; it
 reads only chunks already forwarded and never alters or delays a chunk. The
 record stores no stream text, and terminal observation never waits for parsing.
 Existing `egress_denial` remains named
-and versioned as before. Header values, query strings and bodies are excluded.
+and versioned as before (version 1); additively since #5709 it carries optional
+`taintReason` (`taint_not_allowed`, `taint_not_approved`,
+`network_approval_expired` or `network_approval_unconfirmed`) only when `reason`
+is `taint_allowlist`, leaving historical rows without the field valid and
+non-taint denials unchanged. Header values, query strings and bodies are excluded.
 
 The additive `provider_mask_refusal` kind (#2690) records a host bridge tool
 that refused a path the turn's provider folder masks hide: the tool as the
@@ -1237,21 +1241,29 @@ before it is refused: `toolName: "Network"`, `kind: "command"`, `input` of
 new card kind or variant is added. An allowed connection records
 `egress_connection` as any admitted one does; a declined one records
 `egress_connection` with `reason: "taint_not_approved"` and the existing
-`egress_denial` with `reason: "taint_allowlist"`. On a turn with a permanent
+`egress_denial` with `reason: "taint_allowlist"` and (additively since #5709,
+version 1 unchanged) `taintReason: "taint_not_approved"`. On a turn with a permanent
 recording gap no card is raised: the connection records `egress_connection`
 with `reason: "recording_gap"` (#4351). A turn stopped while the card
 is pending records the connection as `cancelled` with `turn_cancelled`, as any
 connection its turn stops. Voice turns refuse without a request, as before,
 with `reason: "taint_not_allowed"`.
 
-When new evidence withdraws a Network card while the connection is still
-waiting, the host can present a fresh request for the same destination with
-a new tool-use ID. It rechecks the current policy, scope, authority, trust
-revision and recording state before asking. Late replies to the withdrawn
-ID retain their expired outcome. A card that expires while the transport stays active records
-`network_approval_expired`. A turn deadline closes the transport as `turn_cancelled` and retains “Turn timed out” on the expired card. A missing outcome records
-`network_approval_unconfirmed`. An explicit owner denial still records
-`taint_not_approved`.
+When a Network card expires as `safety_changed` (#5685), the host does not
+silently raise an unlinked replacement card; the waiting connection settles
+promptly. A recording gap, recording unavailability, or authority withdrawal
+settles as 403 `recording_gap`, 503 `egress_unavailable`, or 403
+`safety_changed` respectively (with no `egress_denial` event). Otherwise (for
+example, a current-revision click racing a new taint class), the connection
+settles with 403 `network_approval_expired` (naming the cause and that a retry
+can ask again) and records `network_approval_expired` on
+`egress_connection.reason` and `egress_denial.taintReason`. Late replies to the
+withdrawn ID retain their expired outcome. A turn deadline closes the transport
+as `turn_cancelled` and retains “Turn timed out” on the expired card. A missing
+outcome records `network_approval_unconfirmed`. An explicit owner denial still
+records `taint_not_approved`. When `taintReason` is present, roadblock detail
+formats it as `egress taint_allowlist (<taintReason>)`; stored records without
+`taintReason` retain `egress taint_allowlist`.
 
 The `outward_action` kind's `action` gains `compute_run` and the `taint`
 kind's `source` gains `compute_output` (both additive, #3108): a hosted

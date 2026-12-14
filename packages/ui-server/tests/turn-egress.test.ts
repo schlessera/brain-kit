@@ -600,7 +600,14 @@ test("the first admitted connection taints the session before its bytes; later t
     ).toBe(403);
     second.stop();
     expect(events("egress_denial").map((event) => event.payload)).toEqual([
-      { host: "127.0.0.2", port: island.port, method: "GET", reason: "taint_allowlist", bytes: 0 },
+      {
+        host: "127.0.0.2",
+        port: island.port,
+        method: "GET",
+        reason: "taint_allowlist",
+        taintReason: "taint_not_approved",
+        bytes: 0,
+      },
     ]);
     const third = await turn("turn-allowed", {
       schema_version: 1,

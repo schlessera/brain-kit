@@ -142,6 +142,7 @@ export function registerSessionSlot(
     backend,
     firstTurnId: turn.turnId,
     profileId,
+    ...(target.provider ? { resolvedProvider: target.provider } : {}),
     resumeId: initial.sessionId,
     draftExchanges: initial.sessionId ? [] : (initial.localExchanges ?? []),
     releaseActive: undefined,

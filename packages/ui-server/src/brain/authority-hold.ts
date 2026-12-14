@@ -42,9 +42,11 @@ export class AuthorityHeld extends Error {
 /**
  * Waits while `pending()` holds, rechecking it whenever `settled()` settles
  * and at least every `AUTHORITY_RECHECK_MS`. True once it no longer holds;
- * false when `signal` aborts or `deadline` passes first. `settled()` is
- * subscribed to once at a time, so rechecks never pile reactions onto a
- * stalled journal.
+ * false when `signal` aborts or `deadline` passes first. A recheck after a
+ * wait that runs only once `deadline` passed answers false whatever it finds
+ * (#6061): a stalled event loop never lets the effect it gates start past its
+ * bound. `settled()` is subscribed to once at a time, so rechecks never pile
+ * reactions onto a stalled journal.
  */
 export async function waitWhile(
   pending: () => boolean,
@@ -53,8 +55,10 @@ export async function waitWhile(
   deadline: number,
 ): Promise<boolean> {
   let subscribed = false,
+    waited = false,
     wake: (() => void) | undefined;
   while (pending()) {
+    waited = true;
     const remaining = deadline - Date.now();
     if (signal.aborted || remaining <= 0) return false;
     if (!subscribed) {
@@ -80,7 +84,7 @@ export async function waitWhile(
     // A settlement that is already due must not spin through microtasks.
     if (!subscribed) await new Promise((resolve) => setImmediate(resolve));
   }
-  return true;
+  return !waited || Date.now() < deadline;
 }
 
 /**

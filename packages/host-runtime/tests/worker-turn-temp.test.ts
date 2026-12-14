@@ -13,13 +13,19 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statfsSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
-import { WORKER_SCRATCH, WORKER_STATE, workerCommand } from "../src/server/worker-launcher";
+import {
+  WORKER_SCRATCH,
+  WORKER_STATE,
+  workerCommand,
+  workerTmpMounts,
+} from "../src/server/worker-launcher";
 import { rewriteLinkDestinations } from "@schlessera/brain-ui-sdk/internal";
 import {
   createTurnTempPromoter,
@@ -650,6 +656,172 @@ describe("turn temp (#1655, #1703)", () => {
         ).toThrow("size-limited /tmp");
       }),
   );
+
+  // #6064 item 1: what a launch mounts below /tmp is read from its own bubblewrap command.
+  test("the places below /tmp a bubblewrap command mounts something of the host's at, and none it cannot read to its end", () => {
+    const BWRAP = "/usr/bin/bwrap";
+    const argv = [
+      "/usr/bin/python3",
+      "-I",
+      BWRAP,
+      "--unshare-user",
+      "--ro-bind",
+      "/",
+      "/",
+      "--size",
+      "8388608",
+      "--tmpfs",
+      "/tmp",
+      "--ro-bind",
+      "/opt/odysseus/bun",
+      "/tmp/odysseus-bunx/bin/bun",
+      "--ro-bind",
+      "/opt/odysseus/bun",
+      "/tmp/./odysseus-bunx//bin/bun",
+      "--dir",
+      "/tmp/brain-worker-scratch",
+      "--tmpfs",
+      "/tmp/brain-worker-empty-home",
+      "--remount-ro",
+      "/tmp/brain-worker-empty-home",
+      "--symlink",
+      "/srv/ithaca",
+      "/tmp/odysseus-link",
+      "--setenv",
+      "PATH",
+      "--bind",
+      "--chmod",
+      "0755",
+      "/tmp/brain-worker-scratch",
+      "--overlay",
+      "/srv/upper",
+      "/srv/work",
+      "/tmp/odysseus-overlay",
+      "--proc",
+      "/proc",
+      "--chdir",
+      "/srv/ithaca",
+      "--",
+      "/bin/sh",
+      "--ro-bind",
+      "/srv/ithaca",
+      "/tmp/payload-word",
+    ];
+    expect(workerTmpMounts(argv, BWRAP), "TMP_MOUNTS_FROM_COMMAND").toEqual([
+      "/tmp/odysseus-bunx/bin/bun",
+      "/tmp/odysseus-link",
+      "/tmp/odysseus-overlay",
+    ]);
+    // A command with no `--` ends at its first word that is no option.
+    expect(
+      workerTmpMounts(
+        [BWRAP, "--ro-bind", "/a", "/tmp/a", "/bin/true", "--bind", "/b", "/tmp/b"],
+        BWRAP,
+      ),
+      "TMP_MOUNTS_END_AT_COMMAND",
+    ).toEqual(["/tmp/a"]);
+    // What cannot be read to its end says nothing.
+    expect(
+      workerTmpMounts([BWRAP, "--odysseus", "/tmp/a", "--"], BWRAP),
+      "TMP_MOUNTS_UNKNOWN_OPTION",
+    ).toBe(undefined);
+    expect(workerTmpMounts([BWRAP, "--ro-bind", "/a"], BWRAP), "TMP_MOUNTS_TRUNCATED").toBe(
+      undefined,
+    );
+    expect(
+      workerTmpMounts([BWRAP, "--ro-bind", "/a", "/tmp/a"], BWRAP),
+      "TMP_MOUNTS_NO_COMMAND",
+    ).toBe(undefined);
+    expect(workerTmpMounts(["/bin/sh", "--", "/bin/true"], BWRAP), "TMP_MOUNTS_NO_BWRAP").toBe(
+      undefined,
+    );
+  });
+
+  test.skipIf(!LINUX)(
+    "a launch's command reads to its end, with each runtime path below /tmp at both names it binds and nothing of turn temp's own",
+    () =>
+      withFixture((f) => {
+        const install = realpathSync(mkdtempSync("/tmp/odysseus-bunx-"));
+        f.onCleanup(() => rmSync(install, { recursive: true, force: true }));
+        mkdirSync(join(install, "real"));
+        writeFileSync(join(install, "real/voyage.js"), "");
+        symlinkSync(join(install, "real"), join(install, "link"));
+        for (const profile of ["governed", "strict"] as const) {
+          const sandbox = prepareWorkerSandbox(f.brain);
+          const argv = workerCommand({
+            brainPath: f.brain,
+            command: [process.execPath, join(install, "link/voyage.js")],
+            env: { HOME: f.home },
+            sandbox: { ...sandbox, profile },
+            turnTempBytes: ALLOWANCE,
+            stateBytes: ALLOWANCE,
+          });
+          const mounts = workerTmpMounts(argv);
+          expect(mounts, `TMP_MOUNTS_LAUNCH_READS ${profile}`).toEqual(
+            expect.arrayContaining([
+              join(install, "link/voyage.js"),
+              join(install, "real/voyage.js"),
+            ]),
+          );
+          expect(
+            mounts!.filter((path) =>
+              [WORKER_SCRATCH, WORKER_STATE, "/tmp/brain-worker-home"].some(
+                (own) => path === own || path.startsWith(`${own}/`),
+              ),
+            ),
+            `TMP_MOUNTS_LAUNCH_NOT_OWN ${profile}`,
+          ).toEqual([]);
+        }
+      }),
+  );
+
+  // #6064 item 1: a runtime path the launcher derives from the command, which no plan names, can sit below /tmp.
+  test.skipIf(!LINUX)(
+    "a launched worker reports each place below /tmp it mounts something of the host's at, by both names, and none of its own",
+    () =>
+      withFixture(async (f) => {
+        const install = realpathSync(mkdtempSync("/tmp/odysseus-bunx-"));
+        f.onCleanup(() => rmSync(install, { recursive: true, force: true }));
+        mkdirSync(join(install, "real"));
+        writeFileSync(join(install, "real/voyage.js"), 'process.stdout.write("Ithaca");');
+        symlinkSync(join(install, "real"), join(install, "link"));
+        const script = join(install, "link/voyage.js");
+        const worker = launchAgentWorker({
+          brainPath: f.brain,
+          command: [process.execPath, script],
+          env: { HOME: f.home },
+          sandbox: prepareWorkerSandbox(f.brain),
+          turnTempBytes: ALLOWANCE,
+        });
+        f.onCleanup(() => {
+          worker.turnTemp?.close();
+          worker.state?.close();
+        });
+        worker.stdin.end();
+        const [code, output] = await Promise.all([
+          worker.exited,
+          new Response(worker.stdout as unknown as ReadableStream).text(),
+        ]);
+        expect(code, "LAUNCH_TMP_MOUNTS_WORKER_RAN").toBe(0);
+        expect(output, "LAUNCH_TMP_MOUNTS_WORKER_OUTPUT").toBe("Ithaca");
+        expect(worker.tmpMounts, "LAUNCH_TMP_MOUNTS_BOTH_NAMES").toEqual(
+          expect.arrayContaining([script, join(install, "real/voyage.js")]),
+        );
+        // Turn temp's own places are directories and tmpfs of the worker's, never the host's.
+        expect(
+          worker.tmpMounts!.filter((path) =>
+            [WORKER_SCRATCH, "/tmp/brain-worker-home"].some(
+              (own) => path === own || path.startsWith(`${own}/`),
+            ),
+          ),
+          "LAUNCH_TMP_MOUNTS_NOT_OWN",
+        ).toEqual([]);
+        expect(
+          worker.tmpMounts!.every((path) => path.startsWith("/tmp/")),
+          "LAUNCH_TMP_MOUNTS_BELOW_TMP",
+        ).toBe(true);
+      }),
+  );
 });
 
 describe("a host's gate on promotion (#6062 review F1)", () => {
@@ -785,4 +957,111 @@ describe("a host's gate on promotion (#6062 review F1)", () => {
       ).toEqual([["file_too_large", 32], "promoted"]);
       expect(seen.map((file) => file.source.split("/").pop())).toEqual(["report.pdf"]);
     }));
+
+  // #6064 item 3: the gate is shown a file whole or not at all, never a prefix of it.
+  describe("the gate's cap on what it is shown (#6064)", () => {
+    /** A gate that reads at most 32 bytes: ids.md (38) is above it, report.pdf (28) below. */
+    function capped(
+      f: ReturnType<typeof createFixture>,
+      unread?: (file: { source: string; destination: string }) => Promise<boolean>,
+      maxBytes = 32,
+    ) {
+      seed(f);
+      const seen: string[] = [];
+      const asked: { source: string; destination: string }[] = [];
+      const p = promoter(f, {
+        gate: {
+          reason: "google_note_rule",
+          maxBytes,
+          async check(file) {
+            seen.push(`${file.source.split("/").pop()}:${file.content.length}`);
+            return !file.content.toString("utf8").includes(THREAD);
+          },
+          ...(unread
+            ? {
+                async checkUnread(file: { source: string; destination: string }) {
+                  asked.push({ source: file.source, destination: file.destination });
+                  return unread(file);
+                },
+              }
+            : {}),
+        },
+      });
+      return { p, seen, asked };
+    }
+
+    test("a file above the cap is never shown, and is refused as the gate's reason when nothing clears it unread", () =>
+      withFixture(async (f) => {
+        const { p, seen } = capped(f);
+        await p.check(ANSWER);
+        p.rewrite(ANSWER);
+        expect(seen, "PROMOTION_GATE_CAP_SHOWS_ONLY_WHOLE_FILES").toEqual(["report.pdf:28"]);
+        expect(outcome(p.records), "PROMOTION_GATE_CAP_REFUSES_ABOVE").toEqual([
+          ["ids.md", "google_note_rule"],
+          ["report.pdf", "promoted"],
+        ]);
+        expect(tree(promotedDir(f.brain)), "PROMOTION_GATE_CAP_ONLY_CLEARED_COPIED").toEqual([
+          "report.pdf",
+        ]);
+      }));
+
+    test("a file above the cap is copied whole when the gate clears it unread, and refused when it does not", () =>
+      withFixture(async (f) => {
+        const cleared = capped(f, async () => true);
+        await cleared.p.check(ANSWER);
+        cleared.p.rewrite(ANSWER);
+        expect(cleared.seen, "PROMOTION_GATE_UNREAD_NOT_SHOWN").toEqual(["report.pdf:28"]);
+        expect(cleared.asked, "PROMOTION_GATE_UNREAD_ASKED").toEqual([
+          {
+            source: "/tmp/brain-worker-scratch/ids.md",
+            destination: `.brain/scratch/turns/${TURN}/ids.md`,
+          },
+        ]);
+        expect(outcome(cleared.p.records), "PROMOTION_GATE_UNREAD_CLEARED_COPIED").toEqual([
+          ["ids.md", "promoted"],
+          ["report.pdf", "promoted"],
+        ]);
+        expect(
+          readFileSync(join(promotedDir(f.brain), "ids.md"), "utf8"),
+          "PROMOTION_GATE_UNREAD_COPY_WHOLE",
+        ).toBe(`Thread ${THREAD} has the plan.\n`);
+      }));
+
+    test("an unread clearance that refuses or fails keeps the file in turn temp", () =>
+      withFixture(async (f) => {
+        for (const [kind, unread] of [
+          ["refuses", async () => false],
+          [
+            "fails",
+            async () => {
+              throw new Error("the record could not be read");
+            },
+          ],
+        ] as const) {
+          rmSync(f.tmp, { recursive: true, force: true });
+          mkdirSync(f.tmp);
+          rmSync(promotedDir(f.brain), { recursive: true, force: true });
+          const { p } = capped(f, unread);
+          await p.check(ANSWER);
+          p.rewrite(ANSWER);
+          expect(outcome(p.records), `PROMOTION_GATE_UNREAD_REFUSED ${kind}`).toEqual([
+            ["ids.md", "google_note_rule"],
+            ["report.pdf", "promoted"],
+          ]);
+        }
+      }));
+
+    test("a file at the cap is judged whole", () =>
+      withFixture(async (f) => {
+        const { p, seen, asked } = capped(f, async () => true, 38);
+        await p.check(ANSWER);
+        p.rewrite(ANSWER);
+        expect(seen, "PROMOTION_GATE_AT_CAP_SHOWN_WHOLE").toEqual(["ids.md:38", "report.pdf:28"]);
+        expect(asked, "PROMOTION_GATE_AT_CAP_NOT_UNREAD").toEqual([]);
+        expect(outcome(p.records), "PROMOTION_GATE_AT_CAP_JUDGED").toEqual([
+          ["ids.md", "google_note_rule"],
+          ["report.pdf", "promoted"],
+        ]);
+      }));
+  });
 });

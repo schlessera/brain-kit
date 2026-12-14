@@ -34,11 +34,17 @@ const observers = new Map<
   { before(signal: NodeJS.Signals): void; after(signal: NodeJS.Signals): void }
 >();
 const nativeRestores: (() => void)[] = [];
+// FIFO setup also opens libc. Only the pidfd binding belongs to this observer.
+let pidfdLoads = 0;
 const nativeDlopen = ffi.dlopen;
 const loader = spyOn(ffi, "dlopen").mockImplementation(((...args: unknown[]) => {
-  dlopenHook?.();
+  const pidfd = typeof args[1] === "object" && args[1] !== null && "pidfd_open" in args[1];
+  if (pidfd) {
+    pidfdLoads++;
+    dlopenHook?.();
+  }
   const library = Reflect.apply(nativeDlopen, ffi, args);
-  if (typeof args[1] === "object" && args[1] !== null && "pidfd_open" in args[1]) {
+  if (pidfd) {
     nativeLibrary = library as unknown as NativeLibrary;
     const original = nativeLibrary.symbols.pidfd_send_signal;
     const spy = spyOn(nativeLibrary.symbols, "pidfd_send_signal").mockImplementation(
@@ -701,12 +707,12 @@ beforeAll(async () => {
   try {
     bind(worker);
     expect(nativeLibrary, "REAL_PIDFD_LIBRARY_OBSERVER_READY").toBeDefined();
-    expect(loader.mock.calls.length, "REAL_PIDFD_LIBRARY_OBSERVER_READY").toBe(1);
+    expect(pidfdLoads, "REAL_PIDFD_LIBRARY_OBSERVER_READY").toBe(1);
     cancellation.killWorker(worker);
     await settled(f);
     await complete(worker);
     expect(signals, "REAL_PIDFD_LIBRARY_OBSERVER_READY").toEqual(["SIGSTOP", "SIGKILL"]);
-    receipt("real-pidfd-library-observer-ready", { loads: loader.mock.calls.length, signals });
+    receipt("real-pidfd-library-observer-ready", { loads: pidfdLoads, signals });
   } finally {
     try {
       await dispose(f.o);
