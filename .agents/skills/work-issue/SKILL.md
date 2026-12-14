@@ -306,15 +306,23 @@ endurance or complete unit categories), request hosted feedback with
 locally. A newer push or request cancels it, and its
 `draft heavy feedback` result is never `proof`. A ready PR synchronize event runs fast feedback with a deliberately
 nonpassing final gate. Before merging, run `bun scripts/github/collisions.ts --json --pr <pr>`
-and record its collisions (or none) with the PR head in the PR. Merge through
-the merge workflow ([reference](references/ci-and-merge.md#merging-through-the-merge-workflow)):
-a PR outside the core packages on its fast-lane evidence, a core-package PR
-with `-f confirm=true`, which waits for exact candidate confirmation in the
-merge queue and requests it when needed. Start confirmation by opening the
-PR ready so it can overlap independent review. The PR body must carry the
-`check:pr` receipt; skipped or timed-out local checks need exact-head hosted
-coverage. A PR that touches a core package also needs its
-[independent review](#independent-review) recorded first. A declared red-main fix may use `-f fixes_main_run=<run-id>`. Native stack candidates
+and record its collisions (or none) with the PR head in the PR. Open a draft with the
+`check:pr` receipt. Skipped or timed-out local checks need exact-head hosted
+coverage. Use the [merge workflow](references/ci-and-merge.md#merging-through-the-merge-workflow)
+once the required gates pass.
+
+- Outside the core packages, keep the PR draft through fast-lane dispatch.
+  Check the draft gates, including changed-test repetitions, contract and
+  any required off-main qualification. The workflow marks it ready before
+  squashing. A separate ready confirmation usually duplicates work.
+- For a core package, record the [independent review](#independent-review)
+  before requesting confirmation. After review, mark ready to overlap
+  confirmation with the dry run and queue wait. Dispatch with
+  `-f confirm=true` to wait for that exact head and base or request fresh
+  confirmation when needed. If a refresh is already necessary, let the
+  workflow request confirmation after the refresh.
+
+A declared red-main fix may use `-f fixes_main_run=<run-id>`. Native stack candidates
 are not supported by the workflow. Heavy
 runtime/browser/layout/capture/endurance proof runs on your squash's main run, and a red result there is
 yours to fix through the incident workflow ([hybrid ruling](../../../docs/decisions/ci-utility.md#hybrid-post-merge-heavy-proof)). After cheap gates independent categories run concurrently; per-PR
@@ -322,7 +330,7 @@ cancellation cannot cancel another PR. Measure queue/elapsed time and wasted
 cancellations before adding shards. Follow docs/decisions/ci-utility.md.
 
 Assess missing main commits before refreshing. Revalidate affected proof after
-code, dependency, harness or relevant base changes. Base advancement requires a new candidate-confirmation request, but not inherently a rebase; retain actual tested head/base
+code, dependency, harness or relevant base changes. For a core PR, base advancement requires a new candidate-confirmation request, but not inherently a rebase; retain actual tested head/base
 and the relevance assessment, satisfying existing branch rules. Never relabel
 older green evidence as a new combined-tree receipt.
 

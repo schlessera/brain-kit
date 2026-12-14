@@ -40,8 +40,9 @@ endurance/editorial and native runtime categories. Optional `--full` and `--all`
 retain complete local commands. Every selected hosted job must pass; missing
 runtimes, failures/cancellations and unexpected skips leave proof unfinished.
 Keep drafts cheap and batch pushes. Ready synchronize runs fast feedback and
-leaves `proof` nonpassing; convert to draft and mark ready after the final push
-to request candidate confirmation. Open/reopen ready events also request it.
+leaves `proof` nonpassing. For a core PR, record independent review after
+the final push and before marking ready to request confirmation. Opening
+or reopening a ready PR also requests confirmation.
 For heavy iteration on a draft, run `bun scripts/merge/request-heavy-feedback.ts
 <pr>` (`--json` prints the run identity). It dispatches the PR's affected heavy
 categories at its live head, and refuses a ready, closed, foreign or moved
@@ -51,7 +52,9 @@ admission). Its
 aggregate, `draft heavy feedback`, is feedback only: the merge gate never reads
 it, and exact-head ready confirmation remains the only `proof`. Use long local
 suites only to debug a specific failure.
-Draft runs report `draft gates`, not `proof`. A ready PR without a passing
+Draft runs report `draft gates`. For the fast lane, dispatch from draft once
+those gates, contract, local proof and any required qualification pass.
+For a core PR, a ready head without a passing
 `proof` from its confirmation run is unconfirmed, even if `draft gates` passed
 or failed because its live read found the PR ready; request confirmation again.
 The candidate gate checks actual merge parents/tree against the live head/base.
@@ -344,8 +347,8 @@ squashes, the workflow checks, from the same code `integrate.ts` used:
   and the newest contract run passed (`gh pr diff <pr> --name-only | bun
   scripts/merge/fast-lane.ts` prints the lane). A core-package PR needs exact-head
   ready confirmation. Add `-f confirm=true` to wait for the newest confirmation
-  of that head and base in the queue. Opening a ready PR starts that proof
-  before dispatch. The workflow requests it if absent or after a refresh. A
+  of that head and base in the queue. After recording independent review,
+  marking ready can start that proof before dispatch. The workflow requests it if absent or after a refresh. A
   body edit or a label change starts a fresh contract run; edit the body
   before pushing so one push does not start two racing contract runs (#3573).
 
@@ -416,7 +419,8 @@ changes.
 A head mismatch requires new inspection. A base mismatch requires assessment of
 the missing commits and new confirmation: request candidate confirmation for the new base; a rebase is needed only when the change requires it. Record unrelated advancement and retain the original tested base/tree;
 never report the earlier run as testing a different combined tree. Merge only the inspected,
-passing head, a ready PR and satisfied branch rules. A completed partial
+passing head with satisfied branch rules. The workflow marks a qualifying
+fast-lane draft ready just before the squash. A completed partial
 slice uses `Refs` and states remaining acceptance/verification work.
 
 ```sh
