@@ -29,7 +29,7 @@ const CORE_CONTAINMENT: ContainmentPolicy = {
  * an absolute path, and a segment that is `..` or holds `:` or `\\` (#3422).
  * A NUL is refused by the shared resolver.
  */
-function refusedRequest(relPath: string): boolean {
+export function refusedRequest(relPath: string): boolean {
   if (typeof relPath !== "string") return true;
   if (relPath.startsWith("/") || relPath.startsWith("\\")) return true;
   return relPath

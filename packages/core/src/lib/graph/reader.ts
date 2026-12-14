@@ -184,23 +184,27 @@ export class GraphReader {
   }
 
   /**
-   * The graph-node ends of one node's out-links, ascending by id: a search of
-   * the `links` primary key. The primary key orders by `target` text, so the
+   * The graph-node ends of a frontier's out-links, ascending by source then target id:
+   * a search of the `links` primary key. The primary key orders by `target` text, so the
    * order is explicit.
    */
-  get outNeighborSql(): string {
-    return `SELECT DISTINCT l.target_id AS id
+  outNeighborSql(count = 1): string {
+    const bound =
+      count <= 1 ? "l.source_id = ?" : `l.source_id IN (${Array(count).fill("?").join(", ")})`;
+    return `SELECT DISTINCT l.source_id AS source, l.target_id AS id
   FROM links l JOIN documents t ON t.id = l.target_id
-   WHERE l.source_id = ? AND l.target_id <> l.source_id AND ${this.profile.nodeScope("t")}
-   ORDER BY l.target_id`;
+   WHERE ${bound} AND l.target_id <> l.source_id AND ${this.profile.nodeScope("t")}
+   ORDER BY l.source_id, l.target_id`;
   }
 
-  /** The graph-node sources of one node's in-links, ascending by id, through `idx_links_target_id`. */
-  get inNeighborSql(): string {
-    return `SELECT DISTINCT l.source_id AS id
+  /** The graph-node sources of a frontier's in-links, ascending by target then source id, through `idx_links_target_id`. */
+  inNeighborSql(count = 1): string {
+    const bound =
+      count <= 1 ? "l.target_id = ?" : `l.target_id IN (${Array(count).fill("?").join(", ")})`;
+    return `SELECT DISTINCT l.target_id AS target, l.source_id AS id
   FROM links l JOIN documents s ON s.id = l.source_id
-   WHERE l.target_id = ? AND l.source_id <> l.target_id AND ${this.profile.nodeScope("s")}
-   ORDER BY l.source_id`;
+   WHERE ${bound} AND l.source_id <> l.target_id AND ${this.profile.nodeScope("s")}
+   ORDER BY l.target_id, l.source_id`;
   }
 
   /** Loaded once per reader, straight from `links`: no derived table needed. */
@@ -327,12 +331,7 @@ export class GraphReader {
     for (let i = 0; i < ids.length; i += 500) {
       const chunk = ids.slice(i, i + 500);
       const rows = this.db
-        .query<{ source: number; id: number }, number[]>(
-          `SELECT DISTINCT l.source_id AS source, l.target_id AS id
-  FROM links l JOIN documents t ON t.id = l.target_id
-   WHERE l.source_id IN (${chunk.map(() => "?").join(", ")}) AND l.target_id <> l.source_id AND ${this.profile.nodeScope("t")}
-   ORDER BY l.source_id, l.target_id`,
-        )
+        .query<{ source: number; id: number }, number[]>(this.outNeighborSql(chunk.length))
         .all(...chunk);
       for (const row of rows) push(grouped, row.source, row.id);
     }
@@ -344,12 +343,7 @@ export class GraphReader {
     for (let i = 0; i < ids.length; i += 500) {
       const chunk = ids.slice(i, i + 500);
       const rows = this.db
-        .query<{ target: number; id: number }, number[]>(
-          `SELECT DISTINCT l.target_id AS target, l.source_id AS id
-  FROM links l JOIN documents s ON s.id = l.source_id
-   WHERE l.target_id IN (${chunk.map(() => "?").join(", ")}) AND l.source_id <> l.target_id AND ${this.profile.nodeScope("s")}
-   ORDER BY l.target_id, l.source_id`,
-        )
+        .query<{ target: number; id: number }, number[]>(this.inNeighborSql(chunk.length))
         .all(...chunk);
       for (const row of rows) push(grouped, row.target, row.id);
     }

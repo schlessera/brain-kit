@@ -171,6 +171,27 @@ test("literal grep resolves files lazily and stops at limit+1 without statting e
       openSpy.mockRestore();
       statSpy.mockRestore();
     }
+
+    // Literal grep must still refuse ':' paths identically to safeResolve (#3422).
+    writeFileSync(
+      join(root, "notes/10:30.md"),
+      "---\ntitle: Colon Note\ntype: note\nstatus: active\ncreated: 2026-07-12\nupdated: 2026-07-12\n---\n\nCOLON_SECRET_MARKER\n",
+    );
+    db.prepare(
+      "INSERT INTO documents (path, title, type, status, relevance, created, updated, content, asset_type, indexed_at) VALUES (?, 'Colon Note', 'note', 'active', 'primary', '2026-07-12', '2026-07-12', 'COLON_SECRET_MARKER', 'markdown', '2026-07-12')",
+    ).run("notes/10:30.md");
+    const colonRes = await lineSearch(
+      db,
+      { query: "COLON_SECRET_MARKER", mode: "grep", limit: 10 },
+      { root },
+    );
+    expect(colonRes.mode).toBe("grep");
+    if (colonRes.mode === "grep") {
+      expect(colonRes.matches).toEqual([]);
+      expect(colonRes.warnings).toContain(
+        "grep skipped 1 indexed document(s) that could not be read at their indexed path",
+      );
+    }
   } finally {
     db.close();
   }

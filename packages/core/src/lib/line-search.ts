@@ -19,7 +19,7 @@ import { isWithin } from "@schlessera/brain-common/internal/safe-path";
 import { CHUNKER_VERSION, lineIndex } from "./chunker.js";
 import { hasDocumentsColumn } from "./db.js";
 import { GREP_CONTEXT_LINES, GREP_LINE_CHARS, PASSAGE_CHARS } from "./read-schemas.js";
-import { safeResolve } from "./safe-path.js";
+import { refusedRequest, safeResolve } from "./safe-path.js";
 import {
   buildFilters,
   embedSearchQuery,
@@ -348,19 +348,16 @@ async function grep(
     }
     readFile = (file) => readRegularFile(fs, file);
   } else {
-    // Literal grep resolves and validates each file lazily on open: `readRegularFile`
-    // enforces O_NOFOLLOW, O_NONBLOCK, fstat isFile(), and canonical `/proc/self/fd`
-    // equality against `join(canonicalRoot, path)`, avoiding upfront stat/realpath
-    // calls on files after the `limit + 1` cap is reached (#6201).
+    // Literal grep resolves and validates each file lazily on open: share
+    // `safeResolve`'s lexical refusal rule (`refusedRequest`, including `:` and
+    // `\\` from #3422) and rely on `readRegularFile` for O_NOFOLLOW, O_NONBLOCK,
+    // fstat isFile(), and canonical `/proc/self/fd` equality against
+    // `join(canonicalRoot, path)`, avoiding upfront stat/realpath calls on files
+    // after the `limit + 1` cap is reached (#6201).
     paths = indexed;
     files = indexed;
     readFile = (relPath) => {
-      if (
-        relPath.includes("\0") ||
-        relPath.includes("\\") ||
-        isAbsolute(relPath) ||
-        relPath.split("/").some((segment) => segment === "..")
-      ) {
+      if (relPath.includes("\0") || refusedRequest(relPath) || isAbsolute(relPath)) {
         return null;
       }
       const expected = join(canonicalRoot, relPath);
