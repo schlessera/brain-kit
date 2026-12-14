@@ -2961,11 +2961,13 @@ the worker exits only after the rule, asked about it as a `Write` of its
 bytes to that destination, lets it, with a card where a native write would
 raise one (`promotionNoteGate`, `note-rule-reach.ts`). The rule is shown a
 file whole, up to 1 MiB (`PROMOTION_NOTE_GATE_MAX_BYTES`), never a part of it
-(#6064). A larger file, or one the turn's promotion read bound leaves no room
-for, is copied only where the rule refuses no write at all: a chat with no
-Google data, or one whose record covers it and holds no content result, and
-only as it was before the gate asked: its bytes are digested first, never
-shown, and a file whose bytes differ at the copy stays in turn temp (#6077).
+(#6064). A larger file is copied only where the rule refuses no write at
+all: a chat with no Google data, or one whose record covers it and holds no
+content result, and only as it was before the gate asked: its bytes are
+digested first, never shown, and a file whose bytes differ at the copy stays
+in turn temp (#6077). A file the turn's promotion read bound leaves no room to
+digest is not asked about and stays in turn temp, refused as
+`google_note_rule`, whatever the chat holds.
 The gate asks this with a fixed write of two raw header lines to the file's
 destination, which the rule refuses wherever it checks a write, before any
 card; it raises no card and is recorded nowhere as a write. A file the rule
