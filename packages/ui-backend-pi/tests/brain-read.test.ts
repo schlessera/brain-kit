@@ -1,11 +1,11 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { readFileSync } from "fs";
 import { join } from "path";
 
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { createKeyedLock } from "@schlessera/brain-ui-sdk/server";
 
-import { createBrainAccess } from "../src/brain-access";
+import * as access from "../src/brain-access";
 import { createBrainTools, toolLockFromKeyed } from "../src/tools";
 import { createTurnContext } from "../src/turn-context";
 import { makeIndexedBrain, resultText, type TempBrain } from "./helpers";
@@ -29,7 +29,7 @@ afterAll(() => {
 
 function readTool(): ToolDefinition {
   const list = createBrainTools({
-    brain: createBrainAccess(brain.root),
+    brain: access.createBrainAccess(brain.root),
     turn: createTurnContext(),
     lock: toolLockFromKeyed(createKeyedLock()),
   });
@@ -40,8 +40,17 @@ const read = async (params: Record<string, unknown>) =>
   resultText(await readTool().execute("r", params as never, undefined, undefined, CTX));
 
 describe("brain_read wrapper", () => {
-  test("with only a path returns the file as it did before", async () => {
-    expect(await read({ path: "me/identity.md" })).toBe(IDENTITY);
+  test("only loads the core reader when the read needs it", async () => {
+    const load = spyOn(access, "loadBrainInternal");
+    try {
+      const path = "me/identity.md";
+      expect(await read({ path })).toBe(IDENTITY);
+      expect(load).not.toHaveBeenCalled();
+      expect(await read({ path, section: "Current Identity" })).toStartWith("## Current Identity");
+      expect(load).toHaveBeenCalledTimes(1);
+    } finally {
+      load.mockRestore();
+    }
   });
 
   test("section returns that section and not the one before it", async () => {
@@ -103,7 +112,7 @@ describe("brain_read wrapper on a document over the output limit", () => {
 
   const readBig = async (params: Record<string, unknown>) => {
     const list = createBrainTools({
-      brain: createBrainAccess(big.root),
+      brain: access.createBrainAccess(big.root),
       turn: createTurnContext(),
       lock: toolLockFromKeyed(createKeyedLock()),
     });

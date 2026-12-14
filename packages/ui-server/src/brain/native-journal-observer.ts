@@ -165,6 +165,8 @@ class MetadataIndex {
   }
 }
 
+const METADATA_BATCH = 16;
+
 /** Descriptors and metadata only; even a regular file is never opened/read. */
 class RootMetadataReader {
   readonly unreadable = new Map<string, NativeJournalUnreadable>();
@@ -268,6 +270,9 @@ class RootMetadataReader {
     this.signal.throwIfAborted();
     return metadata(path, info, target);
   }
+  // get() is serial. Only the last parent on this sealed root can be
+  // reused, even for a deep alias probe. Never hold an inventory of FDs.
+  private lastParent?: { path: string; handle: FileHandle };
   async get(path: string, aliasProbe = false): Promise<NativeJournalMetadata | null | undefined> {
     if (!aliasProbe && !this.workspaces && isWithin("workspaces", path)) return null;
     const parts = path.split("/");
@@ -286,17 +291,30 @@ class RootMetadataReader {
         );
       return this.privateStat(path, uid);
     }
-    // A single path probe retains only one parent descriptor, including deep
-    // excluded aliases. It never inventories a checkout directory.
+    const directory = parent(path);
+    if (this.lastParent && this.lastParent.path !== directory) {
+      const previous = this.lastParent;
+      this.lastParent = undefined;
+      await previous.handle.close();
+    }
     let cursor: FileHandle | undefined;
     try {
-      for (const name of parts.slice(0, -1)) {
-        this.signal.throwIfAborted();
-        const child = await open(at(cursor?.fd ?? this.root.fd, name), DIRECTORY);
-        await cursor?.close();
-        cursor = child;
+      if (directory && !this.lastParent) {
+        for (const name of parts.slice(0, -1)) {
+          this.signal.throwIfAborted();
+          const previous: FileHandle | undefined = cursor;
+          cursor = await open(at(previous?.fd ?? this.root.fd, name), DIRECTORY);
+          await previous?.close();
+        }
+        this.lastParent = { path: directory, handle: cursor! };
+        cursor = undefined;
       }
-      return await this.child(cursor?.fd ?? this.root.fd, parts.at(-1)!, path, !aliasProbe);
+      return await this.child(
+        this.lastParent?.handle.fd ?? this.root.fd,
+        parts.at(-1)!,
+        path,
+        !aliasProbe,
+      );
     } catch (error) {
       if (missing(error)) return null;
       const uid = nativeJournalPermissionDenied(error) ? this.workerUid?.() : undefined;
@@ -358,36 +376,48 @@ class RootMetadataReader {
       yield* this.walkPrivate(path, depth, uid, false);
       return;
     }
-    for (const bytes of names.sort(Buffer.compare)) {
-      const name = rawText(bytes);
-      if (!name || name.includes("/") || name.includes("\0") || name === "." || name === "..")
-        unavailable("Invalid native directory entry.");
-      const rel = path ? `${path}/${name}` : name;
-      if (!this.workspaces && isWithin("workspaces", rel)) continue;
-      let entry: NativeJournalMetadata;
-      try {
-        entry = await this.child(fd, name, rel);
-      } catch (error) {
-        const uid = nativeJournalPermissionDenied(error) ? this.workerUid?.() : undefined;
-        if (uid === undefined) throw error;
-        yield* this.walkPrivate(path, depth, uid, false);
-        return;
-      }
-      yield entry;
-      if (entry.kind === "directory") {
-        let child: FileHandle;
-        try {
-          child = await open(at(fd, name), DIRECTORY);
-        } catch (error) {
-          const uid = nativeJournalPermissionDenied(error) ? this.workerUid?.() : undefined;
-          if (uid === undefined) throw error;
-          yield* this.walkPrivate(rel, depth + 1, uid, true, entry);
-          continue;
+    names.sort(Buffer.compare);
+    // Only metadata probes overlap. Drain the whole batch before yielding,
+    // descending, falling back to the private reader or closing the parent.
+    for (let offset = 0; offset < names.length; offset += METADATA_BATCH) {
+      const batch = await Promise.allSettled(
+        names.slice(offset, offset + METADATA_BATCH).map(async (bytes) => {
+          const name = rawText(bytes);
+          if (!name || name.includes("/") || name.includes("\0") || name === "." || name === "..")
+            unavailable("Invalid native directory entry.");
+          const rel = path ? `${path}/${name}` : name;
+          if (!this.workspaces && isWithin("workspaces", rel)) return undefined;
+          return this.child(fd, name, rel);
+        }),
+      );
+      for (const result of batch) {
+        this.signal.throwIfAborted();
+        if (result.status === "rejected") {
+          const uid = nativeJournalPermissionDenied(result.reason) ? this.workerUid?.() : undefined;
+          if (uid === undefined) throw result.reason;
+          yield* this.walkPrivate(path, depth, uid, false);
+          return;
         }
-        try {
-          yield* this.walkDirectory(child.fd, rel, depth + 1);
-        } finally {
-          await child.close();
+        const entry = result.value;
+        if (!entry) continue;
+        yield entry;
+        if (entry.kind === "directory") {
+          const rel = entry.path,
+            name = rel.slice(path ? path.length + 1 : 0);
+          let child: FileHandle;
+          try {
+            child = await open(at(fd, name), DIRECTORY);
+          } catch (error) {
+            const uid = nativeJournalPermissionDenied(error) ? this.workerUid?.() : undefined;
+            if (uid === undefined) throw error;
+            yield* this.walkPrivate(rel, depth + 1, uid, true, entry);
+            continue;
+          }
+          try {
+            yield* this.walkDirectory(child.fd, rel, depth + 1);
+          } finally {
+            await child.close();
+          }
         }
       }
     }
@@ -426,8 +456,12 @@ class RootMetadataReader {
         yield* this.walkPrivate(entry.path, depth + 1, uid, true, entry);
     }
   }
-  close(): Promise<void> {
-    return this.root?.close() ?? Promise.resolve();
+  async close(): Promise<void> {
+    try {
+      await this.lastParent?.handle.close();
+    } finally {
+      await this.root?.close();
+    }
   }
 }
 
