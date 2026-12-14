@@ -1893,3 +1893,48 @@ describe("google availability record (#5612 item 60)", () => {
     ]);
   });
 });
+
+test("egress_denial accepts optional taintReason only when reason is taint_allowlist (#5709)", () => {
+  const schema = GOVERNANCE_EVENT_SCHEMAS.egress_denial.payload;
+  // Historical record without taintReason still validates.
+  expect(
+    schema.safeParse({
+      host: "sirens.example",
+      port: 443,
+      method: "GET",
+      reason: "taint_allowlist",
+      bytes: 0,
+    }).success,
+  ).toBe(true);
+  for (const taintReason of [
+    "taint_not_allowed",
+    "taint_not_approved",
+    "network_approval_expired",
+    "network_approval_unconfirmed",
+  ]) {
+    expect(
+      schema.safeParse({
+        host: "sirens.example",
+        port: 443,
+        method: "GET",
+        reason: "taint_allowlist",
+        taintReason,
+        bytes: 0,
+      }).success,
+      `EGRESS_DENIAL_SCHEMA_${taintReason}`,
+    ).toBe(true);
+  }
+  for (const reason of ["denied_host", "not_allowlisted", "byte_cap"] as const) {
+    expect(
+      schema.safeParse({
+        host: "sirens.example",
+        port: 443,
+        method: "GET",
+        reason,
+        taintReason: "taint_not_allowed",
+        bytes: 0,
+      }).success,
+      `EGRESS_DENIAL_SCHEMA_REJECTS_TAINT_REASON_ON_${reason}`,
+    ).toBe(false);
+  }
+});

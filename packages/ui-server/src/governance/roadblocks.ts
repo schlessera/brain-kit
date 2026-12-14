@@ -682,14 +682,19 @@ function governanceCause(
         family: toolFamily ?? "file_write",
         attach: true,
       };
-    case "egress_denial":
+    case "egress_denial": {
+      const detail =
+        typeof p.taintReason === "string" && p.taintReason.length > 0
+          ? `egress ${String(p.reason)} (${p.taintReason})`
+          : `egress ${String(p.reason)}`;
       return {
-        cause: { category: "network_refused", detail: `egress ${String(p.reason)}` },
+        cause: { category: "network_refused", detail },
         tool: null,
         family: "network",
         attach: true,
         host: String(p.host).toLowerCase(),
       };
+    }
     case "budget_block":
       return {
         cause: {

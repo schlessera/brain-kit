@@ -504,6 +504,13 @@ export async function prepareTurnEgress(options: {
           ? record.host.endsWith(normalized.slice(1)) && record.host !== normalized.slice(2)
           : record.host === normalized;
       });
+      const taintReason =
+        record.reason === "taint_not_allowed" ||
+        record.reason === "taint_not_approved" ||
+        record.reason === "network_approval_expired" ||
+        record.reason === "network_approval_unconfirmed"
+          ? record.reason
+          : undefined;
       const reason =
         record.reason === "destination_not_allowed"
           ? denied
@@ -511,12 +518,7 @@ export async function prepareTurnEgress(options: {
             : "not_allowlisted"
           : record.reason === "max_bytes_per_turn"
             ? "byte_cap"
-            : [
-                  "taint_not_allowed",
-                  "taint_not_approved",
-                  "network_approval_expired",
-                  "network_approval_unconfirmed",
-                ].includes(record.reason ?? "")
+            : taintReason
               ? "taint_allowlist"
               : undefined;
       if (reason)
@@ -529,6 +531,7 @@ export async function prepareTurnEgress(options: {
               port: record.port,
               method: record.method,
               reason,
+              ...(taintReason ? { taintReason } : {}),
               bytes: record.bytes,
             },
           }),
