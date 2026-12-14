@@ -3,11 +3,14 @@
  * recorded by `brain maintain` and `brain stats --record`, read back by
  * `brain stats --history` as one series per field.
  */
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { existsSync, readFileSync, writeFileSync } from "fs";
 import { join } from "path";
 
 import { cleanup, makeTempBrain, runCli } from "./cli-harness";
+import { runCliInProcess } from "./cli-in-process-runner";
+import { hygieneCliClock } from "./hygiene-clock";
+import { indexFixture } from "./index-fixture";
 import {
   DAILY_DAYS,
   historySeries,
@@ -75,27 +78,30 @@ function lines(root: string): string[] {
 describe("snapshotOf", () => {
   test("keeps the counts, health ratios and size totals, and drops the thresholds", () => {
     const s = snap("2026-09-29");
-    expect(s.date).toBe("2026-09-29");
-    expect(s.at).toBe("2026-09-29T03:00:00.000Z");
-    expect(s.version).toBe("0.40.0");
-    expect(s.byType).toEqual({ note: 6, project: 4 });
-    expect(s.health).toEqual({
-      brokenLinkRate: 0.05,
-      embeddingCoverage: 1,
-      stale: 2,
-      orphans: 3,
-      untagged: 1,
-    });
-    expect(s.health).not.toHaveProperty("thresholds");
-    expect(s.size).toEqual({
-      corpusBytes: 1000,
-      corpusFiles: 11,
-      dbBytes: 4096,
-      // documents + links + chunks: the tables reduced to their total
-      dbRows: 60,
-      vectorsLive: 30,
-      vectorsAllocated: 1024,
-      freeBytes: 999,
+    expect(s).toStrictEqual({
+      date: "2026-09-29",
+      at: "2026-09-29T03:00:00.000Z",
+      version: "0.40.0",
+      documents: 10,
+      byType: { note: 6, project: 4 },
+      byStatus: { active: 10 },
+      byRelevance: { primary: 10 },
+      tags: 5,
+      links: 20,
+      brokenLinks: 1,
+      chunks: 30,
+      embeddings: 30,
+      health: { brokenLinkRate: 0.05, embeddingCoverage: 1, stale: 2, orphans: 3, untagged: 1 },
+      size: {
+        corpusBytes: 1000,
+        corpusFiles: 11,
+        dbBytes: 4096,
+        // documents + links + chunks: the tables reduced to their total
+        dbRows: 60,
+        vectorsLive: 30,
+        vectorsAllocated: 1024,
+        freeBytes: 999,
+      },
     });
   });
 
@@ -115,8 +121,7 @@ describe("recordSnapshot", () => {
     expect(second).toEqual({ date: "2026-09-29", replaced: true, kept: 2, thinned: 0 });
 
     const stored = lines(root).map((l) => JSON.parse(l) as StatsSnapshot);
-    expect(stored.map((s) => s.date)).toEqual(["2026-09-28", "2026-09-29"]);
-    expect(stored[1].documents).toBe(12);
+    expect(stored).toEqual([snap("2026-09-28"), snap("2026-09-29", stats({ documents: 12 }))]);
   });
 
   test("the file is one line per day, sorted by date, whatever order they were recorded in", () => {
@@ -140,13 +145,21 @@ describe("recordSnapshot", () => {
     writeFileSync(path, conflicted);
     expect(() => recordSnapshot(root, snap("2026-09-29"))).toThrow(/line 1 is not JSON/);
     expect(readFileSync(path, "utf8")).toBe(conflicted);
+
+    // Valid JSON can still be an invalid snapshot. Preserve the good first line too.
+    const invalid = JSON.stringify(snap("2026-09-28")) + '\n{"date":"2026-02-29"}\n';
+    writeFileSync(path, invalid);
+    expect(() => recordSnapshot(root, snap("2026-09-29"))).toThrow("line 2 is not a snapshot");
+    expect(readFileSync(path, "utf8")).toBe(invalid);
   });
 });
 
 describe("retention", () => {
-  const days = (from: string, count: number) =>
+  const days = (from: string, count: number, step = 1) =>
     Array.from({ length: count }, (_, i) => ({
-      date: new Date(Date.parse(`${from}T00:00:00Z`) + i * 86_400_000).toISOString().slice(0, 10),
+      date: new Date(Date.parse(`${from}T00:00:00Z`) + i * step * 86_400_000)
+        .toISOString()
+        .slice(0, 10),
     }));
 
   test("keeps every day of the last 90, then the latest of each ISO week", () => {
@@ -155,17 +168,9 @@ describe("retention", () => {
     const today = "2026-09-27";
     const kept = thin(all, today).map((s) => s.date);
 
-    const cutoff = "2026-06-29"; // today - 90 days
-    const recent = kept.filter((d) => d >= cutoff);
-    expect(recent.length).toBe(91);
-    const older = kept.filter((d) => d < cutoff);
-    // Every older entry is a Sunday, the last day of its ISO week.
-    expect(older.length).toBeGreaterThan(0);
-    for (const d of older) expect(new Date(`${d}T00:00:00Z`).getUTCDay()).toBe(0);
-    // One per week: consecutive older entries are seven days apart.
-    for (let i = 1; i < older.length; i++) {
-      expect(Date.parse(older[i]) - Date.parse(older[i - 1])).toBe(7 * 86_400_000);
-    }
+    // 17 full weeks precede the inclusive cutoff on Monday 2026-06-29.
+    const sundays = days("2026-03-08", 17, 7);
+    expect(kept).toEqual([...sundays, ...days("2026-06-29", 91)].map((s) => s.date));
   });
 
   test("is idempotent as the window moves: nothing it kept is dropped later", () => {
@@ -180,7 +185,8 @@ describe("retention", () => {
       );
       expect(before.length).toBeGreaterThan(0);
       kept = thin([...kept, { date: today }], today);
-      for (const s of before) expect(kept.map((k) => k.date)).toContain(s.date);
+      expect(kept.slice(0, before.length)).toEqual(before);
+      expect(kept.at(-1)?.date).toBe(today);
     }
   });
 
@@ -212,6 +218,7 @@ describe("historySeries", () => {
       snap("2026-09-28", stats({ documents: 9 })),
     ]);
     expect(h.dates).toEqual(["2026-09-27", "2026-09-28"]);
+    expect(h.recordedAt).toEqual(["2026-09-27T03:00:00.000Z", "2026-09-28T03:00:00.000Z"]);
     expect(h.versions).toEqual(["0.40.0", "0.40.0"]);
     expect(h.documents).toEqual([8, 9]);
     expect(h.health.orphans).toEqual([3, 3]);
@@ -232,8 +239,7 @@ describe("historySeries", () => {
     const h = historySeries(
       parseHistory(`${JSON.stringify(old)}\n${JSON.stringify(snap("2026-09-02"))}\n`),
     );
-    // Guard against a vacuous pass: the newer snapshot carries every field.
-    expect(h.health.orphans[1]).toBe(3);
+    expect(h.versions).toEqual(["0.39.0", "0.40.0"]);
     expect(h.health.orphans).toEqual([null, 3]);
     expect(h.health.stale).toEqual([null, 2]);
     expect(h.size.freeBytes).toEqual([null, 999]);
@@ -249,9 +255,19 @@ describe("historySeries", () => {
   });
 
   test("--since keeps snapshots on and after the day", () => {
-    const all = [snap("2026-09-01"), snap("2026-09-02"), snap("2026-09-03")];
-    expect(historySeries(all, "2026-09-02").dates).toEqual(["2026-09-02", "2026-09-03"]);
-    expect(historySeries(all, "2026-10-01").dates).toEqual([]);
+    const all = [
+      snap("2026-09-01", stats({ byType: { study: 10 } })),
+      snap("2026-09-02"),
+      snap("2026-09-03", stats({ documents: 11, byType: { note: 11 } })),
+    ];
+    const filtered = historySeries(all, "2026-09-02");
+    expect(filtered.dates).toEqual(["2026-09-02", "2026-09-03"]);
+    expect(filtered.documents).toEqual([10, 11]);
+    expect(filtered.byType).toEqual({ note: [6, 11], project: [4, 0] });
+    const empty = historySeries(all, "2026-10-01");
+    expect(empty.dates).toEqual([]);
+    expect(empty.documents).toEqual([]);
+    expect(empty.byType).toEqual({});
   });
 
   test("two lines for one day (a merge of two clones) resolve to the later recording", () => {
@@ -267,7 +283,9 @@ describe("historySeries", () => {
       `${JSON.stringify(late)}\n${JSON.stringify(early)}\n`,
       `${JSON.stringify(early)}\n${JSON.stringify(late)}\n`,
     ]) {
-      expect(historySeries(parseHistory(text)).documents).toEqual([2]);
+      const parsed = parseHistory(text);
+      expect(parsed).toEqual([late]);
+      expect(historySeries(parsed).documents).toEqual([2]);
     }
   });
 });
@@ -275,79 +293,100 @@ describe("historySeries", () => {
 describe("the CLI", () => {
   test("brain maintain run twice on the same day leaves exactly one snapshot", async () => {
     const root = tempBrain();
-    for (let i = 0; i < 2; i++) {
-      const { stdout, code, stderr } = await runCli(root, ["maintain", "--no-git", "--json"]);
+    const run = hygieneCliClock(tempBrain({ empty: true }));
+    for (const [action, instant] of [
+      ["recorded", "2026-07-12T00:00:00.000Z"],
+      ["replaced", "2026-07-12T23:59:59.999Z"],
+    ]) {
+      const { stdout, code, stderr } = await run(root, ["maintain", "--no-git", "--json"], instant);
       expect(code, stderr).toBe(0);
-      const step = (JSON.parse(stdout) as { step: string; result: string }[]).find(
-        (s) => s.step === "stats",
-      );
-      expect(step?.result).toMatch(
-        i === 0
-          ? /^ok — recorded \d{4}-\d{2}-\d{2} in \.stats-history\.jsonl \(1 snapshot kept\)$/
-          : /^ok — replaced /,
-      );
+      const steps = JSON.parse(stdout).filter((s: { step: string }) => s.step === "stats");
+      expect(steps.map((s: { result: string }) => s.result)).toEqual([
+        `ok — ${action} 2026-07-12 in .stats-history.jsonl (1 snapshot kept)`,
+      ]);
+      const stored = lines(root);
+      expect(stored).toHaveLength(1);
+      expect(JSON.parse(stored[0])).toMatchObject({
+        date: "2026-07-12",
+        at: instant,
+        documents: 25,
+      });
     }
-    const stored = lines(root);
-    expect(stored.length).toBe(1);
-    expect(JSON.parse(stored[0]).documents).toBeGreaterThan(0);
     // Two full maintain runs: past the 30s default under a loaded suite.
   }, 120_000);
 
   test("brain index --force leaves the history intact", async () => {
     const root = tempBrain();
-    expect((await runCli(root, ["index", "--json"])).code).toBe(0);
-    expect((await runCli(root, ["stats", "--record", "--json"])).code).toBe(0);
+    const documents = await indexFixture(root);
+    const recorded = await runCliInProcess(root, ["stats", "--record", "--json"]);
+    expect(recorded.code, recorded.stderr).toBe(0);
     const before = readFileSync(join(root, STATS_HISTORY_FILE), "utf8");
-    expect(before).not.toBe("");
-    expect((await runCli(root, ["index", "--force", "--json"])).code).toBe(0);
+    expect(JSON.parse(before).documents).toBe(documents);
+    const rebuilt = await runCli(root, ["index", "--force", "--json"]);
+    expect(rebuilt.code, rebuilt.stderr).toBe(0);
+    expect(JSON.parse(rebuilt.stdout)).toMatchObject({ updated: documents, unchanged: 0 });
     expect(readFileSync(join(root, STATS_HISTORY_FILE), "utf8")).toBe(before);
   });
 
   test("recording preserves current figures; trend evidence reflects the history available before the write", async () => {
     const root = tempBrain();
-    expect((await runCli(root, ["index", "--json"])).code).toBe(0);
-    // Free space is the one figure that moves between two runs on a shared disk.
-    const pinned = (out: string) => {
-      const value = JSON.parse(out);
-      delete value.trends;
-      value.size.freeBytes = 0;
-      return value;
+    const documents = await indexFixture(root);
+    const instant = "2026-07-12T12:00:00.000Z";
+    const run = hygieneCliClock(tempBrain({ empty: true }));
+    const read = async () => {
+      setSystemTime(new Date(instant));
+      try {
+        const result = await runCliInProcess(root, ["stats", "--json"]);
+        expect(result.code, result.stderr).toBe(0);
+        return JSON.parse(result.stdout);
+      } finally {
+        setSystemTime();
+      }
     };
-    const plain = await runCli(root, ["stats", "--json"]);
+    const plain = await read();
     expect(existsSync(join(root, STATS_HISTORY_FILE))).toBe(false);
-    const recording = await runCli(root, ["stats", "--record", "--json"]);
-    expect(existsSync(join(root, STATS_HISTORY_FILE))).toBe(true);
-    const after = await runCli(root, ["stats", "--json"]);
-    expect(pinned(recording.stdout)).toEqual(pinned(plain.stdout));
-    expect(pinned(after.stdout)).toEqual(pinned(plain.stdout));
-    const beforeTrends = JSON.parse(plain.stdout).trends;
-    const recordedTrends = JSON.parse(recording.stdout).trends;
-    expect(beforeTrends.verdicts).toHaveLength(3);
-    expect(recordedTrends.verdicts).toEqual(beforeTrends.verdicts);
+    const recording = await run(root, ["stats", "--record", "--json"], instant);
+    expect(recording.code, recording.stderr).toBe(0);
+    const recorded = JSON.parse(recording.stdout);
+    const stored = readFileSync(join(root, STATS_HISTORY_FILE), "utf8");
+    expect(JSON.parse(stored)).toMatchObject({ at: instant, documents, links: 37, brokenLinks: 2 });
+    const after = await read();
+    expect(readFileSync(join(root, STATS_HISTORY_FILE), "utf8")).toBe(stored);
+
+    // Only the free space on the shared volume can move between measurements.
+    const figures = ({ trends: _trends, ...stats }: BrainStats) => ({
+      ...stats,
+      size: { ...stats.size, freeBytes: null },
+    });
+    expect(figures(recorded)).toEqual(figures(plain));
+    expect(figures(after)).toEqual(figures(plain));
+    expect(plain.trends.verdicts).toHaveLength(3);
+    expect(recorded.trends).toEqual(plain.trends);
     expect(
-      JSON.parse(after.stdout).trends.verdicts.find(
-        (v: { metric: string }) => v.metric === "orphans",
-      ).recent.samples,
-    ).toBe(1);
-    // The note goes to stderr, where it cannot corrupt the JSON.
-    expect(recording.stderr).toContain("History: recorded");
+      after.trends.verdicts.find((v: { metric: string }) => v.metric === "orphans").recent,
+    ).toMatchObject({ samples: 1, dates: ["2026-07-12"], median: 1 });
+    expect(recording.stderr.trim()).toBe(
+      "History: recorded 2026-07-12 in .stats-history.jsonl (1 snapshot kept)",
+    );
   });
 
   test("the history file is not indexed, validated or audited", async () => {
     const root = tempBrain();
-    expect((await runCli(root, ["index", "--json"])).code).toBe(0);
-    const recorded = await runCli(root, ["stats", "--record", "--json"]);
+    const indexed = await indexFixture(root);
+    const recorded = await runCliInProcess(root, ["stats", "--record", "--json"]);
     expect(recorded.code, recorded.stderr).toBe(0);
     const docs = JSON.parse(recorded.stdout).documents;
-    expect(docs).toBeGreaterThan(0);
+    expect(docs).toBe(indexed);
     // A history line that would be a finding anywhere it was read as a document.
     writeFileSync(
       join(root, STATS_HISTORY_FILE),
       `${JSON.stringify({ date: "2026-01-01", note: "# Title [[nowhere]] #tag" })}\n` +
         readFileSync(join(root, STATS_HISTORY_FILE), "utf8"),
     );
-    expect((await runCli(root, ["index", "--force", "--json"])).code).toBe(0);
-    const current = await runCli(root, ["stats", "--json"]);
+    const rebuilt = await runCli(root, ["index", "--force", "--json"]);
+    expect(rebuilt.code, rebuilt.stderr).toBe(0);
+    expect(JSON.parse(rebuilt.stdout)).toMatchObject({ updated: docs, unchanged: 0 });
+    const current = await runCliInProcess(root, ["stats", "--json"]);
     expect(current.code, current.stderr).toBe(0);
     expect(JSON.parse(current.stdout).documents).toBe(docs);
     for (const command of [
@@ -355,8 +394,17 @@ describe("the CLI", () => {
       ["audit", "--json"],
       ["list", "--json", "--limit", "100"],
     ]) {
-      const { stdout } = await runCli(root, command);
-      expect(stdout.length, command.join(" ")).toBeGreaterThan(0);
+      const { stdout, code, stderr } = await runCliInProcess(root, command);
+      expect(code, stderr).toBe(0);
+      const report = JSON.parse(stdout);
+      if (command[0] === "list") {
+        expect(report).toContainEqual(
+          expect.objectContaining({ path: "context/current-focus.md" }),
+        );
+      } else {
+        expect(report.errors).toBe(0);
+        expect(report.issues.length).toBeGreaterThan(0);
+      }
       expect(stdout, command.join(" ")).not.toContain("stats-history");
     }
   });
@@ -371,10 +419,16 @@ describe("the CLI", () => {
     );
     // Independent views of the same immutable history. Wait for every
     // process before any assertion can trigger fixture cleanup.
-    const [full, filtered, human] = await Promise.all([
+    const [full, human] = await Promise.all([
       runCli(root, ["stats", "--history", "--json"]),
-      runCli(root, ["stats", "--history", "--since", "2026-09-02", "--json"]),
       runCli(root, ["stats", "--history", "--human"]),
+    ]);
+    const filtered = await runCliInProcess(root, [
+      "stats",
+      "--history",
+      "--since",
+      "2026-09-02",
+      "--json",
     ]);
     for (const result of [full, filtered, human]) expect(result.code, result.stderr).toBe(0);
     const all = JSON.parse(full.stdout);
@@ -384,6 +438,18 @@ describe("the CLI", () => {
     const since = JSON.parse(filtered.stdout);
     expect(since.dates).toEqual(["2026-09-02"]);
     expect(since.documents).toEqual([9]);
+    expect(since.recordedAt).toEqual(["2026-09-02T03:00:00.000Z"]);
+    expect(
+      human.stdout
+        .trim()
+        .split("\n")
+        .slice(2, 5)
+        .map((line) => line.trim().split(/\s+/)),
+    ).toEqual([
+      ["date", "documents", "orphans", "stale", "coverage", "broken"],
+      ["2026-09-01", "8", "3", "2", "100.0%", "5.0%"],
+      ["2026-09-02", "9", "3", "2", "100.0%", "5.0%"],
+    ]);
     expect(human.stdout).toContain("Stats history (2 snapshots, 2026-09-01 – 2026-09-02)");
   });
 
@@ -395,20 +461,26 @@ describe("the CLI", () => {
     expect(h.dates).toEqual([]);
     expect(h.documents).toEqual([]);
     expect(readHistory(root)).toEqual([]);
+    expect(existsSync(join(root, STATS_HISTORY_FILE))).toBe(false);
   });
 
   test("usage errors: --since needs a real date and --history; --history and --record do not mix", async () => {
-    const invalid = [
-      ["stats", "--history", "--since", "2026-13-01"],
-      ["stats", "--since", "2026-09-01"],
-      ["stats", "--history", "--record"],
-    ].map((args) => ({ args, root: tempBrain() }));
-    const results = await Promise.all(
-      invalid.map(({ root, args }) => runCli(root, [...args, "--json"])),
-    );
-    invalid.forEach(({ args, root }, i) => {
-      expect(results[i]!.code, args.join(" ")).toBe(1);
+    const root = tempBrain();
+    for (const [args, reason] of [
+      [["--history", "--since", "2026-13-01"], "--since takes a date as YYYY-MM-DD"],
+      [["--history", "--since", "2026-02-29"], "--since takes a date as YYYY-MM-DD"],
+      [["--since", "2026-09-01"], "--since only applies with --history"],
+      [
+        ["--history", "--record"],
+        "--history reads the snapshots; it cannot be combined with --record",
+      ],
+    ] satisfies [string[], string][]) {
+      const run = args.includes("--record") ? runCli : runCliInProcess;
+      const result = await run(root, ["stats", ...args, "--json"]);
+      expect(result.code, args.join(" ")).toBe(1);
+      expect(result.stdout).toBe("");
+      expect(result.stderr).toContain(reason);
       expect(existsSync(join(root, STATS_HISTORY_FILE))).toBe(false);
-    });
+    }
   });
 });
