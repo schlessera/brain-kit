@@ -232,29 +232,42 @@ describe("reads client", () => {
     expect(r.store.getState().reads[SESSION]?.[PERMIT.fileId]).toEqual([fresh]);
   });
   test("after a stale answer only the session in view is asked again", async () => {
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    let n = 0;
-    const r = rig(async (url) => {
-      if (n++ === 0) await gate;
-      return Response.json({ sessionId: decodeURIComponent(url.split("/")[3]!), reads: [] });
-    });
-    r.chat.getState().setActiveSession(SESSION);
-    r.hello(true);
-    r.chat.getState().setActiveSession("odysseus-aeolus");
-    r.hello(true);
-    await r.loaded("odysseus-aeolus");
-    release();
-    // Let the held in-memory response finish its promise reactions before checking for retries.
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    expect(r.asked).toEqual([
-      `/api/sessions/${SESSION}/attachment-reads`,
-      "/api/sessions/odysseus-aeolus/attachment-reads",
-      "/api/sessions/odysseus-aeolus/attachment-reads",
-    ]);
-    expect(r.store.getState().loaded[SESSION]).toBeUndefined();
+    const active = "odysseus-aeolus";
+    const previousUrl = `/api/sessions/${SESSION}/attachment-reads`;
+    const activeUrl = `/api/sessions/${active}/attachment-reads`;
+    for (const staleFirst of [true, false]) {
+      const previous = Promise.withResolvers<void>();
+      const fresh = Promise.withResolvers<void>();
+      let activeReads = 0;
+      const r = rig(async (url) => {
+        if (url === previousUrl) await previous.promise;
+        else if (++activeReads === 2) await fresh.promise;
+        return Response.json({ sessionId: decodeURIComponent(url.split("/")[3]!), reads: [] });
+      });
+      r.chat.getState().setActiveSession(SESSION);
+      r.hello(true);
+      r.chat.getState().setActiveSession(active);
+      r.hello(true);
+      // The active session's old response triggers a retry on the new connection.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(r.asked).toEqual([previousUrl, activeUrl, activeUrl]);
+      expect(r.store.getState().loaded[active]).toBeUndefined();
+      if (!staleFirst) {
+        fresh.resolve();
+        await r.loaded(active);
+      }
+      // A stale answer must never retry the previous session, even while the
+      // active session is still waiting for its own answer.
+      previous.resolve();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(r.asked).toEqual([previousUrl, activeUrl, activeUrl]);
+      expect(r.store.getState().loaded[SESSION]).toBeUndefined();
+      if (staleFirst) {
+        fresh.resolve();
+        await r.loaded(active);
+      }
+      expect(r.store.getState().loaded[active]).toBe(true);
+    }
   });
   test("a failed answer on the current connection is not asked again", async () => {
     // A second request stays pending, so a retry bug cannot spin forever.

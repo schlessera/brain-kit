@@ -125,6 +125,16 @@ describe("DeepgramClient handshake", () => {
 describe("DeepgramClient drainAndStop (#5143)", () => {
   afterEach(() => vi.useRealTimers());
 
+  async function expectPendingDrain(drain: Promise<void>, closeStream: Promise<void>) {
+    await closeStream;
+    // Allow an incorrect early completion to run cleanup before the server replies.
+    const settled = await Promise.race([
+      drain.then(() => true),
+      new Promise<boolean>((resolve) => setImmediate(() => resolve(false))),
+    ]);
+    expect(settled, "drain must wait for metadata or socket close").toBe(false);
+  }
+
   function stubDrainBrowser(options: { asyncTailChunk?: Blob } = {}) {
     const closeStream = Promise.withResolvers<void>();
     originals = GLOBALS.map(
@@ -278,7 +288,7 @@ describe("DeepgramClient drainAndStop (#5143)", () => {
     await new Promise<void>((resolve) => setImmediate(resolve));
     expect(ws.sent).toEqual([]);
     vi.advanceTimersByTime(1);
-    await closeStream;
+    await expectPendingDrain(drain, closeStream);
     expect(ws.closed).toBe(false);
     ws.onmessage?.({ data: JSON.stringify({ type: "Metadata" }) });
     await drain;
@@ -309,7 +319,7 @@ describe("DeepgramClient drainAndStop (#5143)", () => {
     expect(vi.getTimerCount(), "the handshake is complete").toBe(0);
     const drain = client.drainAndStop(2000);
 
-    await closeStream;
+    await expectPendingDrain(drain, closeStream);
     expect(ws.sent).toContain(JSON.stringify({ type: "CloseStream" }));
     expect(ws.onclose, "the drain is still listening").toBeFunction();
     expect(vi.getTimerCount(), "the fallback deadline is armed").toBe(1);
