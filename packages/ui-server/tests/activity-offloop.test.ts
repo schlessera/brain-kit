@@ -298,3 +298,28 @@ test("activity write worker skips pricing statSync on non-rollup procedures", as
     rmSync(rootDir, { recursive: true, force: true });
   }
 });
+
+test("getActivityBatchOps does not inherit across Object.create wrappers", async () => {
+  const { getActivityBatchOps } = await import("../src/activity/store-capabilities.js");
+  const { orderedWrites } = await import("../src/activity/ordered-writes.js");
+  const { createActivityStore } = await import("../src/activity/store.js");
+  const rootDir = mkdtempSync(join(tmpdir(), "activity-batch-wrapper-"));
+  const db = createUiDb(join(rootDir, "ui.db"));
+  try {
+    const base = createActivityStore(db, { writer: "odysseus-direct" });
+    expect(getActivityBatchOps(base), "DIRECT_STORE_HAS_BATCH_OPS").toBeDefined();
+    expect(
+      getActivityBatchOps(orderedWrites(base, () => {}).store),
+      "ORDERED_VIEW_OF_DIRECT_STORE_HAS_BATCH_OPS",
+    ).toBeDefined();
+    const wrapped = Object.create(base) as typeof base;
+    expect(getActivityBatchOps(wrapped), "OBJECT_CREATE_WRAPPER_HAS_NO_BATCH_OPS").toBeUndefined();
+    expect(
+      getActivityBatchOps(orderedWrites(wrapped, () => {}).store),
+      "ORDERED_VIEW_OF_WRAPPER_HAS_NO_BATCH_OPS",
+    ).toBeUndefined();
+  } finally {
+    db.close();
+    rmSync(rootDir, { recursive: true, force: true });
+  }
+});

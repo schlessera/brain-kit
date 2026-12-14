@@ -39,10 +39,13 @@ export function registerActivityBatchOps(store: object, ops: ActivityBatchOps): 
   ACTIVITY_BATCH_OPS.set(store, ops);
 }
 
+/**
+ * Direct lookup only (no prototype walk): an `Object.create(store)` wrapper
+ * may override individual `ActivityStore` write methods (`endSpan`,
+ * `appendEvent`, `cascadeClose`, `rollupRun`), so it must not inherit the
+ * prototype's batched closures and bypass its own overrides.
+ */
 export function getActivityBatchOps(store: unknown): ActivityBatchOps | undefined {
-  for (let cur = store; cur && typeof cur === "object"; cur = Object.getPrototypeOf(cur)) {
-    const ops = ACTIVITY_BATCH_OPS.get(cur);
-    if (ops) return ops;
-  }
-  return undefined;
+  if (!store || typeof store !== "object") return undefined;
+  return ACTIVITY_BATCH_OPS.get(store);
 }
