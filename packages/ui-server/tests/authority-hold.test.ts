@@ -2,7 +2,7 @@
 // waited out, bounded and outside the lock, then the route commits. Nothing
 // commits while it holds; real revocation and cancellation still refuse.
 import { installNativeHostFixtures } from "./helpers/native-host-fixture.js";
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, setSystemTime, test, vi } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -336,6 +336,70 @@ test("a settlement that is always due does not starve the timer that ends the wa
     clearTimeout(timer);
   }
 });
+
+// #6061 item 7: the bound is a product timing, so a recheck the event loop runs only once the deadline passed answers
+// false, whatever it finds: the effect it gates never starts past its bound. Controlled time: `Date.now` and the
+// recheck timer are the test's, and the hold clears with the recheck that sees it run only after the deadline.
+test("a wait whose recheck runs only once its deadline passed answers false, even when that recheck finds the hold cleared (#6061)", async () => {
+  const start = Date.now();
+  vi.useFakeTimers({ now: start });
+  try {
+    let held = true;
+    const seen: { answer: boolean | "pending" } = { answer: "pending" };
+    void waitWhile(
+      () => held,
+      () => new Promise(() => {}),
+      new AbortController().signal,
+      start + AUTHORITY_RECHECK_MS * 2,
+    ).then((cleared) => {
+      seen.answer = cleared;
+    });
+    await turns();
+    // The hold clears, but the event loop stalls past the deadline before the recheck that would see it runs.
+    held = false;
+    setSystemTime(start + AUTHORITY_RECHECK_MS * 2);
+    vi.advanceTimersByTime(AUTHORITY_RECHECK_MS);
+    await turns();
+    expect(seen.answer, "WAIT_LATE_RECHECK_ANSWERS_FALSE").toBe(false);
+  } finally {
+    vi.useRealTimers();
+    setSystemTime();
+  }
+});
+
+test("a wait whose recheck finds the hold cleared before its deadline answers true (#6061)", async () => {
+  const start = Date.now();
+  vi.useFakeTimers({ now: start });
+  try {
+    let held = true;
+    const seen: { answer: boolean | "pending" } = { answer: "pending" };
+    void waitWhile(
+      () => held,
+      () => new Promise(() => {}),
+      new AbortController().signal,
+      start + AUTHORITY_RECHECK_MS * 2,
+    ).then((cleared) => {
+      seen.answer = cleared;
+    });
+    await turns();
+    // The hold clears; its recheck runs on time, one recheck interval before the deadline.
+    held = false;
+    vi.advanceTimersByTime(AUTHORITY_RECHECK_MS);
+    await turns();
+    expect(Date.now(), "WAIT_RECHECK_RAN_BEFORE_DEADLINE").toBeLessThan(
+      start + AUTHORITY_RECHECK_MS * 2,
+    );
+    expect(seen.answer, "WAIT_RECHECK_BEFORE_DEADLINE_ANSWERS_TRUE").toBe(true);
+  } finally {
+    vi.useRealTimers();
+    setSystemTime();
+  }
+});
+
+/** A fixed number of event-loop turns, which fake timers leave real: the work already woken runs to its next wait. */
+async function turns() {
+  for (let turn = 0; turn < 10; turn++) await new Promise<void>((resolve) => setImmediate(resolve));
+}
 
 describe("brain application", () => {
   let owner: ReturnType<typeof testOwner>;

@@ -13,28 +13,6 @@ import ts from "typescript";
 const ROOT = resolve(import.meta.dir, "../../..");
 const sources = [...new Bun.Glob("packages/*/src/**/*.ts").scanSync({ cwd: ROOT })].sort();
 const read = (path: string) => readFileSync(join(ROOT, path), "utf8");
-/** Calls, not declarations or comments. */
-const calls = (name: string) =>
-  sources.flatMap((path) =>
-    read(path)
-      .split("\n")
-      .flatMap((line, index) =>
-        new RegExp(`(?<![\\w.])${name}\\(`).test(line) &&
-        !/^\s*(\/\/|\*)/.test(line) &&
-        !new RegExp(`function\\*?\\s+${name}\\(`).test(line)
-          ? [`${path}:${enclosing(path, index)}`]
-          : [],
-      ),
-  );
-/** The nearest enclosing named function of a line. */
-function enclosing(path: string, line: number): string {
-  const lines = read(path).split("\n");
-  for (let at = line; at >= 0; at--) {
-    const match = /^(?:export )?(?:async )?function\*? ?(\w+)\(/.exec(lines[at]!);
-    if (match) return match[1]!;
-  }
-  return "<module>";
-}
 function body(path: string, name: string): string {
   const text = read(path),
     start = text.search(new RegExp(`^export function\\*? ${name}\\(`, "m"));
@@ -50,13 +28,64 @@ const AGENT_LAUNCHES: ReadonlySet<string> = new Set([
 ]);
 const parse = (path: string, text = read(path)) =>
   ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
-/** The top-level declaration a node lies in, by name, as `enclosing` names a line's. */
+/** The top-level declaration a node lies in, by name. */
 function topLevel(node: ts.Node): string {
   let at = node;
   while (!ts.isSourceFile(at.parent)) at = at.parent;
   if ((ts.isFunctionDeclaration(at) || ts.isClassDeclaration(at)) && at.name) return at.name.text;
   const declared = ts.isVariableStatement(at) ? at.declarationList.declarations[0] : undefined;
   return declared && ts.isIdentifier(declared.name) ? declared.name.text : "<module>";
+}
+/** Only destructuring reads the named property. An object constructed
+ * for a log message can use the same key without reading the launch. */
+function destructures(pattern: ts.ObjectLiteralExpression | ts.ArrayLiteralExpression): boolean {
+  const parent = pattern.parent;
+  if (ts.isPropertyAssignment(parent) && parent.initializer === pattern)
+    return destructures(parent.parent);
+  if (ts.isArrayLiteralExpression(parent)) return destructures(parent);
+  if (ts.isSpreadElement(parent) && ts.isArrayLiteralExpression(parent.parent))
+    return destructures(parent.parent);
+  if (ts.isForOfStatement(parent) || ts.isForInStatement(parent))
+    return parent.initializer === pattern;
+  return (
+    ts.isBinaryExpression(parent) &&
+    parent.left === pattern &&
+    parent.operatorToken.kind === ts.SyntaxKind.EqualsToken
+  );
+}
+/** A string used as a property key, including destructuring and erased
+ * TypeScript wrappers. A literal elsewhere is only data. */
+function propertyKey(literal: ts.StringLiteralLike): boolean {
+  let key: ts.Node = literal;
+  while (
+    ts.isParenthesizedExpression(key.parent) ||
+    ts.isAssertionExpression(key.parent) ||
+    ts.isNonNullExpression(key.parent) ||
+    ts.isSatisfiesExpression(key.parent)
+  )
+    key = key.parent;
+  if (ts.isComputedPropertyName(key.parent)) key = key.parent;
+  const owner = key.parent;
+  return (
+    (ts.isElementAccessExpression(owner) && owner.argumentExpression === key) ||
+    (ts.isBindingElement(owner) && owner.propertyName === key) ||
+    (ts.isPropertyAssignment(owner) && owner.name === key && destructures(owner.parent))
+  );
+}
+/** A declaration's name is not a read. Both kinds of shorthand read
+ * the named value, as do member access and destructuring assignments. */
+function identifierRead(node: ts.Identifier): boolean {
+  const parent = node.parent;
+  if ("label" in parent && parent.label === node) return false;
+  if (!("name" in parent) || parent.name !== node) return true;
+  return (
+    ts.isPropertyAccessExpression(parent) ||
+    ts.isShorthandPropertyAssignment(parent) ||
+    (ts.isBindingElement(parent) &&
+      !parent.propertyName &&
+      ts.isObjectBindingPattern(parent.parent)) ||
+    (ts.isPropertyAssignment(parent) && destructures(parent.parent))
+  );
 }
 /**
  * Each place in `file`'s code that names one of `names`, by its top-level
@@ -72,21 +101,36 @@ function references(
   names: ReadonlySet<string>,
   within: ts.Node = file,
 ): ts.Node[] {
+  if (file.isDeclarationFile) return [];
   const watched = new Set(names);
   const imports = (node: ts.Node): void => {
-    if (ts.isImportSpecifier(node) && names.has((node.propertyName ?? node.name).text))
+    if (
+      ts.isImportSpecifier(node) &&
+      !ts.isTypeOnlyImportDeclaration(node) &&
+      names.has((node.propertyName ?? node.name).text)
+    )
       watched.add(node.name.text);
     ts.forEachChild(node, imports);
   };
   imports(file);
   const found: ts.Node[] = [];
   const visit = (node: ts.Node): void => {
-    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node) || ts.isTypeNode(node)) return;
+    // A class's extends expression runs at definition time, even though
+    // TypeScript also classifies its syntax as a TypeNode.
     if (
-      (ts.isIdentifier(node) && watched.has(node.text)) ||
-      (ts.isElementAccessExpression(node) &&
-        ts.isStringLiteralLike(node.argumentExpression) &&
-        watched.has(node.argumentExpression.text))
+      ts.isImportDeclaration(node) ||
+      ts.isExportDeclaration(node) ||
+      ts.isInterfaceDeclaration(node) ||
+      ts.isTypeAliasDeclaration(node) ||
+      ts.isTypeParameterDeclaration(node) ||
+      ts.isPartOfTypeNode(node) ||
+      (ts.canHaveModifiers(node) &&
+        ts.getModifiers(node)?.some((m) => m.kind === ts.SyntaxKind.DeclareKeyword))
+    )
+      return;
+    if (
+      (ts.isIdentifier(node) && watched.has(node.text) && identifierRead(node)) ||
+      (ts.isStringLiteralLike(node) && watched.has(node.text) && propertyKey(node))
     )
       found.push(node);
     ts.forEachChild(node, visit);
@@ -95,19 +139,31 @@ function references(
   return found;
 }
 type SourceText = { path: string; text: string };
-/** Whether `text` names one of `names`: only such a file can reference one. */
-const namesAny = (text: string, names: ReadonlySet<string>) =>
-  [...names].some((name) => text.includes(name));
+/** Keep escaped identifiers and computed member strings on the parser path. */
+function namesAny(text: string, names: ReadonlySet<string>) {
+  for (const name of names) if (text.includes(name)) return true;
+  if (!text.includes("\\")) return false;
+  // Normalize possible spellings for discovery only. TypeScript decides
+  // whether the original text contains a reference. Leave braced escapes
+  // (variable length and possibly outside the BMP) entirely to the parser.
+  if (text.includes("\\u{")) return true;
+  const joined = text.replace(
+    /\\(?:u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|\r\n|[\r\n\u2028\u2029])?/g,
+    (_, unicode, hex) => (unicode || hex ? String.fromCharCode(parseInt(unicode ?? hex, 16)) : ""),
+  );
+  for (const name of names) if (joined.includes(name)) return true;
+  return false;
+}
 /**
- * The names an agent launch is exported under (#5612 item 85): its own, and
+ * The names a launch function is exported under (#5612 item 85): its own, and
  * each alias a file re-exports one as, a barrel's (`export {
  * launchAgentWorkerAsync as sail } from …`) or an imported alias's (`import
  * { launchAgentWorkerAsync as sail } …; export { sail as voyage }`), followed
  * from file to file until none adds another. A file that imports a launch by
  * such a name reaches it as surely as by its own.
  */
-function launchNames(files: readonly SourceText[]): ReadonlySet<string> {
-  const names = new Set(AGENT_LAUNCHES);
+function launchNames(files: readonly SourceText[], initial = AGENT_LAUNCHES): ReadonlySet<string> {
+  const names = new Set(initial);
   for (let known = 0; known !== names.size;) {
     known = names.size;
     for (const { path, text } of files) {
@@ -115,6 +171,7 @@ function launchNames(files: readonly SourceText[]): ReadonlySet<string> {
       const file = parse(path, text),
         local = new Set(names);
       const named = (node: ts.ImportSpecifier | ts.ExportSpecifier) =>
+        !ts.isTypeOnlyImportOrExportDeclaration(node) &&
         local.has((node.propertyName ?? node.name).text);
       const imports = (node: ts.Node): void => {
         if (ts.isImportSpecifier(node) && named(node)) local.add(node.name.text);
@@ -129,6 +186,16 @@ function launchNames(files: readonly SourceText[]): ReadonlySet<string> {
     }
   }
   return names;
+}
+/** Count each use, including a reference that passes a function on. A
+ * declaration names its own function without using it. */
+function callers(name: string, files: readonly SourceText[]) {
+  const names = launchNames(files, new Set([name]));
+  return files.flatMap(({ path, text }) =>
+    namesAny(text, names)
+      ? references(parse(path, text), names).map((node) => `${path}:${topLevel(node)}`)
+      : [],
+  );
 }
 /**
  * Every code reference to an agent launch outside the launcher, as
@@ -436,18 +503,58 @@ describe("launch sites (#4301 A6)", () => {
     ]);
   });
   test("workerCommand feeds only the bootstrap; the bootstrap has exactly the classified callers", () => {
-    expect(calls("workerCommand"), "WORKER_COMMAND_CALLERS").toEqual([
+    const files = sources.map((path) => ({ path, text: read(path) }));
+    const fixture = (text: string) => ({ path: "ithaca.ts", text });
+    expect(
+      callers("workerBootstrap", [
+        fixture("function sail() { return workerBoot\\u0073trap(input); }"),
+        fixture("function land() { return workerBootstrap /* route */ (input); }"),
+        fixture("class Voyage extends baseFor(workerBootstrap(input)) {}"),
+        fixture("interface Chart extends workerBootstrap {}"),
+        fixture("interface Diagnostic { workerBootstrap: string }"),
+        fixture("type workerBootstrap = string;"),
+        fixture("declare class Chart { static [workerBootstrap]: string }"),
+        fixture("class Log { workerBootstrap = false; }"),
+        fixture("function chart<workerBootstrap>(input: workerBootstrap) { return input; }"),
+        fixture("class Crew { captain = workerBootstrap(input); }"),
+        fixture('export type { workerBootstrap as route } from "./chart";'),
+        fixture('import { route } from "./map"; route(input);'),
+        fixture('import type { workerBootstrap as draw } from "./chart"; log.draw(input);'),
+        fixture("function unpack() { const { workerBootstrap } = runtime; }"),
+        fixture(
+          'function row() { const { "workerBootstrap": start } = runtime; return start(input); }',
+        ),
+        fixture('function dock() { return runtime[("workerBootstrap" as const)](input); }'),
+        fixture(
+          'import { workerBootstrap as start } from "./launcher"; function depart() { return start(input); }',
+        ),
+        fixture(
+          'function wait() { /* workerBootstrap(input) */ return "workerBootstrap(input)"; }',
+        ),
+      ]),
+      "BOOTSTRAP_CALLER_SYNTAX",
+    ).toEqual([
+      "ithaca.ts:sail",
+      "ithaca.ts:land",
+      "ithaca.ts:Voyage",
+      "ithaca.ts:Crew",
+      "ithaca.ts:unpack",
+      "ithaca.ts:row",
+      "ithaca.ts:dock",
+      "ithaca.ts:depart",
+    ]);
+    expect(callers("workerCommand", files), "WORKER_COMMAND_CALLERS").toEqual([
       "packages/host-runtime/src/server/worker-launcher.ts:workerBootstrap",
     ]);
-    expect(calls("workerBootstrap"), "WORKER_BOOTSTRAP_CALLERS").toEqual([
+    expect(callers("workerBootstrap", files).sort(), "WORKER_BOOTSTRAP_CALLERS").toEqual([
       // L3: synchronous maintenance on spawnSync, not qualified; it walks (#4301 path O5, #5026).
       "packages/host-runtime/src/server/maintenance-worker.ts:runMaintenanceWorkerSteps",
-      "packages/host-runtime/src/server/worker-launcher.ts:spawnQualifiedSteps",
       "packages/host-runtime/src/server/worker-launcher.ts:launchAgentWorkerSteps",
       "packages/host-runtime/src/server/worker-launcher.ts:probeWorkerHostSteps",
+      "packages/host-runtime/src/server/worker-launcher.ts:spawnQualifiedSteps",
     ]);
     expect(
-      calls("spawnQualifiedSteps")
+      callers("spawnQualifiedSteps", files)
         .map((site) => relative("packages", site))
         .sort(),
       "DIRECT_SPAWN_CALLERS",
@@ -530,34 +637,81 @@ describe("launch sites (#4301 A6)", () => {
    * handoff that is only text does not count as one.
    */
   test("the agent launch pin finds a call however it is written, and no handoff that is only text", () => {
-    const files = sources.map((path) => ({ path, text: read(path) }));
-    const ithaca = "packages/ui-server/src/brain/ithaca.ts";
+    // The full checkout is classified above. Each syntax control supplies
+    // its own imports, so unrelated repository aliases cannot satisfy it.
+    const ithaca = VOYAGE;
     const added = (body: string, imported = "launchAgentWorkerAsync") =>
       agentLaunchCallers([
-        ...files,
         {
           path: ithaca,
           text: `import { ${imported} } from "@schlessera/brain-host-runtime/internal";\nimport * as runtime from "@schlessera/brain-host-runtime/internal";\nexport async function sailHome(input: never) {\n  ${body}\n}\n`,
         },
-      ]).filter((site) => site.startsWith(ithaca));
+      ]);
+    // No named import to give the scanner the unescaped spelling.
+    for (const expression of [
+      String.raw`runtime.launchAgentW\u006frkerAsync`,
+      String.raw`runtime["launchAgentW\x6frkerAsync"]`,
+      String.raw`runtime.launchAgentW\u{6f}rkerAsync`,
+      String.raw`runtime["launchAgentW\orkerAsync"]`,
+    ]) {
+      expect(
+        agentLaunchCallers([
+          {
+            path: ithaca,
+            text: `import * as runtime from "@schlessera/brain-host-runtime/internal";\nexport function sailHome(input: never) { return ${expression}(input); }`,
+          },
+        ]),
+        "ESCAPED_NAMESPACE_CALLER",
+      ).toEqual([`${ithaca}:sailHome`]);
+    }
     expect(
       {
         plain: added("return launchAgentWorkerAsync(input);"),
+        heritage: added("class Voyage extends baseFor(launchAgentWorkerAsync(input)) {}"),
         spaced: added("return launchAgentWorkerAsync (input);"),
         broken: added("return launchAgentWorkerAsync\n    (input);"),
         aliased: added("return sail(input);", "launchAgentWorkerAsync as sail"),
         namespaced: added("return runtime.launchAgentWorkerAsync(input);"),
         computed: added('return runtime["launchAgentWorkerAsync"](input);'),
+        wrapped: added('return runtime[("launchAgentWorkerAsync" as const)](input);'),
+        binding: added('const { "launchAgentWorkerAsync": sail } = runtime; return sail(input);'),
+        computedBinding: added(
+          'const { ["launchAgentWorkerAsync" as const]: sail } = runtime; return sail(input);',
+        ),
+        assigned: added(
+          'let sail; ({ "launchAgentWorkerAsync": sail } = runtime); return sail(input);',
+        ),
+        nested: added(
+          'let sail; ([{ runtime: { ["launchAgentWorkerAsync"]: sail } }] = sources); return sail(input);',
+        ),
+        iterated: added(
+          'let sail; for ({ "launchAgentWorkerAsync": sail } of sources) return sail(input);',
+        ),
+        rest: added(
+          "let sail; ([...[{ launchAgentWorkerAsync: sail }]] = sources); return sail(input);",
+        ),
+        shorthand: added("return { launchAgentWorkerAsync };"),
+        value: added("return { sail: launchAgentWorkerAsync };"),
         handedOn: added("const sail = launchAgentWorkerAsync;\n  return sail(input);"),
       },
       "UNCLASSIFIED_CALLERS_FOUND_HOWEVER_WRITTEN",
     ).toEqual({
       plain: [`${ithaca}:sailHome`],
+      heritage: [`${ithaca}:sailHome`],
       spaced: [`${ithaca}:sailHome`],
       broken: [`${ithaca}:sailHome`],
       aliased: [`${ithaca}:sailHome`],
       namespaced: [`${ithaca}:sailHome`],
       computed: [`${ithaca}:sailHome`],
+      wrapped: [`${ithaca}:sailHome`],
+      binding: [`${ithaca}:sailHome`],
+      computedBinding: [`${ithaca}:sailHome`],
+      assigned: [`${ithaca}:sailHome`],
+      nested: [`${ithaca}:sailHome`],
+      iterated: [`${ithaca}:sailHome`],
+      rest: [`${ithaca}:sailHome`],
+      shorthand: [`${ithaca}:sailHome`],
+      value: [`${ithaca}:sailHome`],
       handedOn: [`${ithaca}:sailHome`],
     });
     expect(
@@ -568,6 +722,28 @@ describe("launch sites (#4301 A6)", () => {
       },
       "TEXT_AND_TYPES_ARE_NO_CALLERS_CONTROL",
     ).toEqual({ commented: [], quoted: [], typed: [] });
+    expect(
+      voyage([
+        "worker = await LAUNCH(input);",
+        "try { interface State { LAUNCH: string } } catch (error) { HANDOFF; }",
+        ...exitHandler("HANDOFF;"),
+      ]),
+      "INTERFACE_DOES_NOT_ANCHOR_LAUNCH_CATCH",
+    ).toEqual(["exit"]);
+    for (const key of ['"LAUNCH"', '["LAUNCH" as const]', "LAUNCH"]) {
+      expect(
+        voyage([
+          "worker = await LAUNCH(input);",
+          `try { log({ ${key}: false }); } catch (error) { HANDOFF; }`,
+          ...exitHandler("HANDOFF;"),
+        ]),
+        `DATA_KEY_DOES_NOT_ANCHOR_LAUNCH_CATCH ${key}`,
+      ).toEqual(["exit"]);
+      expect(
+        added(`return { ${key.replace("LAUNCH", "launchAgentWorkerAsync")}: false };`),
+        `DATA_KEY_IS_NOT_A_CALLER ${key}`,
+      ).toEqual([]);
+    }
     // A site whose handoffs are only a comment or a string hands nothing on.
     const [path, owner, callee, site] = UNHELD_HANDOFFS[1];
     const text = read(path);
@@ -607,21 +783,27 @@ describe("launch sites (#4301 A6)", () => {
       path: ithaca,
       text: `import { ${name} } from "${from}";\nexport async function sailHome(input: never) {\n  return ${name}(input);\n}\n`,
     });
-    const found = (...added: SourceText[]) =>
-      agentLaunchCallers([...files, ...added]).filter(
-        (site) => site.startsWith(ithaca) || site.startsWith(harbour) || site.startsWith(quay),
-      );
+    const found = (...added: SourceText[]) => agentLaunchCallers(added);
     const barrel = {
       path: harbour,
       text: 'export { launchAgentWorkerAsync as sailAway } from "@schlessera/brain-host-runtime/internal";\n',
     };
+    // Add a direct caller without changing which names the checkout
+    // exports. Fixture aliases such as sailAway stay local to the controls.
+    expect(
+      agentLaunchCallers([
+        ...files,
+        caller("launchAgentWorkerAsync", "@schlessera/brain-host-runtime/internal"),
+      ]),
+      "NEW_CALLER_AMONG_REAL_LAUNCH_SITES",
+    ).toEqual([...CLASSIFIED_AGENT_LAUNCH_CALLERS, `${ithaca}:sailHome`].sort());
     expect(
       {
         barrel: found(barrel, caller("sailAway", "./ithaca-harbour.js")),
         chained: found(
-          barrel,
-          { path: quay, text: 'export { sailAway as homeward } from "./ithaca-harbour.js";\n' },
           caller("homeward", "./ithaca-quay.js"),
+          { path: quay, text: 'export { sailAway as homeward } from "./ithaca-harbour.js";\n' },
+          barrel,
         ),
         importedAlias: found(
           {
@@ -770,7 +952,6 @@ describe("launch sites (#4301 A6)", () => {
     });
   });
   test("the agent launch pin anchors a handoff after a launch imported under an alias", () => {
-    const files = sources.map((path) => ({ path, text: read(path) }));
     const barrel = {
       path: "packages/ui-server/src/brain/ithaca-harbour.ts",
       text: 'export { launchAgentWorkerAsync as sailAway } from "@schlessera/brain-host-runtime/internal";\n',
@@ -786,7 +967,7 @@ describe("launch sites (#4301 A6)", () => {
           bothAnchors("HANDOFF;"),
           'import { sailAway } from "./ithaca-harbour.js";',
           "sailAway",
-          launchNames([...files, barrel]),
+          launchNames([barrel]),
         ),
         namespaced: voyage(
           bothAnchors("HANDOFF;"),
