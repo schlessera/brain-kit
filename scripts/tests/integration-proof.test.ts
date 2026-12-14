@@ -399,7 +399,13 @@ test("the merge path accepts a confirmation only with exactly its planned unit p
   expect(await confirmationOutcome(eight.slice(0, 4), eight), "RAN_MORE_THAN_PLANNED").toBe(
     differs,
   );
-  expect(await confirmationOutcome([...eight, 9], [...eight, 9]), "ABOVE_CONFIRMATION_CAP").toBe(
+  const full = Array.from({ length: 16 }, (_, i) => i + 1);
+  expect(await confirmationOutcome(full, full)).toBe(accepted);
+  expect(
+    await confirmationOutcome(full, full.slice(0, 12)),
+    "MAIN_CAP_TRUNCATES_CONFIRMATION",
+  ).toBe(differs);
+  expect(await confirmationOutcome([...full, 17], [...full, 17]), "ABOVE_CONFIRMATION_CAP").toBe(
     identity,
   );
   expect(await confirmationOutcome([1, 2, 4, 3, 5, 6, 7, 8], eight), "REORDERED_PLAN").toBe(
@@ -474,7 +480,7 @@ test("the merge path accepts a confirmation only with exactly its planned browse
     }),
     "FAILED_PARTITION",
   ).toContain("Incomplete or failed selected job inventory");
-  // Both repetition jobs at their widest, beside eight unit partitions: a complete run, inside the inventory bound.
+  // Both repetition jobs at their widest, beside a partial unit matrix: a complete run, inside the inventory bound.
   const widest = Array.from({ length: DETERMINISM_PARTITIONS.max }, (_, index) => index + 1);
   expect(
     MAX_UNIT_PARTITIONS + widest.length + limit.length + 2,

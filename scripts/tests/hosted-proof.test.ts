@@ -273,7 +273,7 @@ test("affected complete discovery admits new files and reverse dependencies with
   expect(() => unitFiles(plan, dir, "3/2")).toThrow("Invalid proof shard");
 });
 
-test("eight partitions run every discovered file exactly once, on ready confirmation, draft heavy feedback (#4108), main and exhaustive runs (#5808)", () => {
+test("wider matrices run every discovered file exactly once in each hosted cadence (#6195)", () => {
   const complete = planChecks(["package.json"], workspaces(ROOT));
   // Each hosted partition calls unitFiles with its own number over the matrix size.
   const partitions = (cadence: ProofCadence, plan = complete) => {
@@ -285,10 +285,10 @@ test("eight partitions run every discovered file exactly once, on ready confirma
   const discovered = discoverTests(ROOT, ["packages", "tests", "scripts/tests"]);
   expect(discovered.length).toBeGreaterThan(100);
   for (const [cadence, count] of [
-    ["confirmation", 8],
-    ["feedback-heavy", 8],
-    ["integrated", 8],
-    ["exhaustive", 8],
+    ["confirmation", 16],
+    ["feedback-heavy", 12],
+    ["integrated", 12],
+    ["exhaustive", 12],
   ] as const) {
     const sets = partitions(cadence);
     expect(sets, `PARTITION_COUNT: ${cadence}`).toHaveLength(count);

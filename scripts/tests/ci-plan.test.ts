@@ -45,6 +45,10 @@ const documentGuards = [
   "tests/public-docs.test.ts",
 ];
 
+function partitionOutput(count: number) {
+  return JSON.stringify(Array.from({ length: count }, (_, i) => i + 1));
+}
+
 const scratch: string[] = [];
 afterEach(() => {
   for (const dir of scratch.splice(0)) rmSync(dir, { recursive: true, force: true });
@@ -161,33 +165,33 @@ describe("affected CI checks", () => {
 
   test("small leaf inventories use nonempty bounded unit partitions", () => {
     const plan = planChecks(["package.json"], []);
-    expect(unitShards(plan)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
-    for (let count = 1; count <= 9; count++) {
+    expect(unitShards(plan)).toEqual(Array.from({ length: 12 }, (_, i) => i + 1));
+    for (let count = 1; count <= 13; count++) {
       plan.unitTests = Array.from({ length: count }, (_, i) => `tests/leaf-${i}.test.ts`);
       expect(unitShards(plan), "NONEMPTY_LEAF_PARTITIONS").toEqual(
-        Array.from({ length: Math.min(8, count) }, (_, i) => i + 1),
+        Array.from({ length: Math.min(12, count) }, (_, i) => i + 1),
       );
     }
     plan.unitTests = [];
     expect(() => unitShards(plan)).toThrow("Empty selected unit inventory");
   });
 
-  test("every cadence plans up to eight unit partitions: ready confirmation and draft heavy feedback (#4108), main and exhaustive runs (#5808)", () => {
+  test("only ready confirmation widens the unit matrix beyond the main cap (#6195)", () => {
     const numbers = (length: number) => Array.from({ length }, (_, i) => i + 1);
     for (const [cadence, cap] of [
-      ["confirmation", 8],
-      ["feedback-heavy", 8],
-      ["integrated", 8],
-      ["exhaustive", 8],
-      ["draft", 8],
-      ["feedback", 8],
-      [undefined, 8],
+      ["confirmation", 16],
+      ["feedback-heavy", 12],
+      ["integrated", 12],
+      ["exhaustive", 12],
+      ["draft", 12],
+      ["feedback", 12],
+      [undefined, 12],
     ] as const) {
       // Complete discovery names no inventory and takes the cadence's cap.
       const plan = { ...planChecks(["package.json"], []), cadence };
       expect(unitShards(plan), `COMPLETE_DISCOVERY_${cadence}`).toEqual(numbers(cap));
       // Fewer files than partitions: one partition per file, never an empty one.
-      for (let count = 1; count <= 10; count++) {
+      for (let count = 1; count <= cap + 1; count++) {
         plan.unitTests = Array.from({ length: count }, (_, i) => `tests/leaf-${i}.test.ts`);
         expect(unitShards(plan), `NONEMPTY_${cadence}_${count}`).toEqual(
           numbers(Math.min(cap, count)),
@@ -460,7 +464,7 @@ describe("affected CI checks", () => {
       expect(code, err).toBe(0);
       const expected = proofSelections(JSON.parse(readFileSync(plan, "utf8")), draft === "true");
       expect(readFileSync(output, "utf8")).toBe(
-        `unit_shards=[1,2,3,4,5,6,7,8]\ndeterminism_shards=[1]\nbrowser_determinism_shards=[1]\ncadence=${draft === "true" ? "draft" : "confirmation"}\nred_main_oid=\n` +
+        `unit_shards=${partitionOutput(draft === "true" ? 12 : 16)}\ndeterminism_shards=[1]\nbrowser_determinism_shards=[1]\ncadence=${draft === "true" ? "draft" : "confirmation"}\nred_main_oid=\n` +
           Object.entries(expected)
             .map(([name, value]) => `${name}=${value}\n`)
             .join(""),
@@ -472,7 +476,7 @@ describe("affected CI checks", () => {
     }
   });
 
-  test("the executable plans eight unit partitions for ready confirmation, draft heavy feedback (#4108), main and exhaustive runs (#5808)", async () => {
+  test("the executable publishes the unit matrix for each cadence (#6195)", async () => {
     const f = plannerFixture();
     for (const [label, name, event, extra, cadence, shards] of [
       [
@@ -481,7 +485,7 @@ describe("affected CI checks", () => {
         { action: "ready_for_review", pull_request: { draft: false } },
         { BASE_SHA: f.base },
         "confirmation",
-        "[1,2,3,4,5,6,7,8]",
+        partitionOutput(16),
       ],
       [
         "draft heavy feedback",
@@ -489,7 +493,7 @@ describe("affected CI checks", () => {
         { inputs: { pr: "7", head_sha: "a".repeat(40) } },
         { BASE_SHA: f.base, FEEDBACK_PR: "7" },
         "feedback-heavy",
-        "[1,2,3,4,5,6,7,8]",
+        partitionOutput(12),
       ],
       [
         "main push",
@@ -497,7 +501,7 @@ describe("affected CI checks", () => {
         { before: f.base },
         { BEFORE_SHA: f.base, RED_MAIN_OID: "none" },
         "integrated",
-        "[1,2,3,4,5,6,7,8]",
+        partitionOutput(12),
       ],
       [
         "manual exhaustive run",
@@ -505,7 +509,7 @@ describe("affected CI checks", () => {
         { inputs: null },
         {},
         "exhaustive",
-        "[1,2,3,4,5,6,7,8]",
+        partitionOutput(12),
       ],
       [
         "scheduled exhaustive run",
@@ -513,7 +517,7 @@ describe("affected CI checks", () => {
         { schedule: "17 3 * * *" },
         {},
         "exhaustive",
-        "[1,2,3,4,5,6,7,8]",
+        partitionOutput(12),
       ],
     ] as const) {
       const output = join(f.dir, `outputs-${label}`),
@@ -1240,7 +1244,7 @@ test("browser closure composition preserves exact consumer inventories and bound
         captures: closed,
       }),
     ),
-  ).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+  ).toEqual(Array.from({ length: 12 }, (_, i) => i + 1));
   expect(selected.local.runtime).toBe(plan.local.runtime);
 });
 
@@ -1995,15 +1999,15 @@ describe("hosted aggregate binds the published unit partitions to the plan (#410
           f.dir,
           ready,
           confirmation,
-          published("confirmation", confirmation, "[1,2,3,4,5,6,7,8]"),
+          published("confirmation", confirmation, partitionOutput(16)),
         ),
-      "PLANNED_EIGHT",
+      "PLANNED_SIXTEEN",
     ).not.toThrow();
     for (const [label, shards] of [
-      ["DROPPED_PARTITION", "[1,2,3,4,5,6,7]"],
-      ["FORMER_MAIN_COUNT", "[1,2,3,4]"],
-      ["EXTRA_PARTITION", "[1,2,3,4,5,6,7,8,9]"],
-      ["REORDERED", "[2,1,3,4,5,6,7,8]"],
+      ["DROPPED_PARTITION", partitionOutput(15)],
+      ["MAIN_COUNT", partitionOutput(12)],
+      ["EXTRA_PARTITION", partitionOutput(17)],
+      ["REORDERED", "[2,1,3,4,5,6,7,8,9,10,11,12,13,14,15,16]"],
       ["MISSING_OUTPUT", undefined],
     ] as const) {
       expect(
@@ -2017,7 +2021,7 @@ describe("hosted aggregate binds the published unit partitions to the plan (#410
         label,
       ).toThrow(refusal);
     }
-    // A main push of the same change plans eight too (#5808); its former four is refused there.
+    // Main keeps a smaller cap because the heavy proof jobs run alongside it.
     const push = {
         GITHUB_EVENT_NAME: "push",
         GITHUB_SHA: head,
@@ -2031,10 +2035,10 @@ describe("hosted aggregate binds the published unit partitions to the plan (#410
           f.dir,
           pushed,
           push,
-          published("integrated", push, "[1,2,3,4,5,6,7,8]"),
+          published("integrated", push, partitionOutput(12)),
           () => null,
         ),
-      "MAIN_PLANS_EIGHT",
+      "MAIN_PLANS_TWELVE",
     ).not.toThrow();
     expect(
       () =>
@@ -2042,10 +2046,10 @@ describe("hosted aggregate binds the published unit partitions to the plan (#410
           f.dir,
           pushed,
           push,
-          published("integrated", push, "[1,2,3,4]"),
+          published("integrated", push, "[1,2,3,4,5,6,7,8]"),
           () => null,
         ),
-      "MAIN_REFUSES_FORMER_FOUR",
+      "MAIN_REFUSES_FORMER_EIGHT",
     ).toThrow(refusal);
   });
 });
