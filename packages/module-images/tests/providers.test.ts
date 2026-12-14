@@ -360,7 +360,10 @@ async function sentWithoutQuality(call: { init: RequestInit }): Promise<unknown>
     if (key === "quality") continue;
     parts.push([
       key,
-      typeof value === "string" ? value : [...new Uint8Array(await value.arrayBuffer())],
+      // A file part is compared by its bytes; the DOM types name every entry a string here.
+      (value as unknown) instanceof Blob
+        ? [...new Uint8Array(await (value as unknown as Blob).arrayBuffer())]
+        : value,
     ]);
   }
   return parts;
