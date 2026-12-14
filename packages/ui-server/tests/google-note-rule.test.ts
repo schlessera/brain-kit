@@ -1362,6 +1362,100 @@ test("calendar prints expose exactly the shared rows when the second read releas
   expect(check(QUOTED)).toBe("copy");
 });
 
+test("calendar overlapping hosts keep pending prints private and retain the other host's delivery", async () => {
+  const path = join(googleHome(), "ui.db");
+  const a = createUiDb(path);
+  const b = createUiDb(path);
+  cleanups.push(() => {
+    a.close();
+    b.close();
+  });
+  const first = createGoogleNotePrints(a);
+  const second = createGoogleNotePrints(b);
+  const input = { content: true, ids: [], bodies: [bodyPrints(QUOTED)!] };
+  await first.cover("ithaca", RECORDED_AT);
+  const undoFirst = await first.stage("ithaca", input, RECORDED_AT);
+  const inherited = () =>
+    createSessionCatalog(() => b).handoffProvenance!("ithaca").prints.map((p) => p.kind);
+  expect(inherited(), "NOTE_FOREIGN_PENDING_HANDOFF").toEqual(["covered", "gap"]);
+  expect(second.state("ithaca").gaps).toEqual(["delivery_unknown"]);
+  expect(second.state("ithaca").content).toBe(false);
+  expect(second.load("ithaca").bodies).toHaveLength(0);
+  const other = await second.stage("ithaca", input, RECORDED_AT);
+  await other.publish();
+  await undoFirst();
+  for (const store of [first, second]) {
+    expect(store.state("ithaca").gaps).toEqual([]);
+    expect(store.state("ithaca").content, "NOTE_FOREIGN_DELIVERY_VISIBLE").toBe(true);
+    expect(judgeNoteWrite([QUOTED], store.load("ithaca")).kind).toBe("copy");
+  }
+  expect(inherited()).toEqual(["body", "content", "covered"]);
+});
+
+test("calendar remote uncertainty prompts an unchecked write, never a copy claim, and clears on rollback", async () => {
+  const path = join(googleHome(), "ui.db");
+  const a = createUiDb(path);
+  const b = createUiDb(path);
+  cleanups.push(() => {
+    a.close();
+    b.close();
+  });
+  const first = createGoogleNotePrints(a);
+  const second = createGoogleNotePrints(b);
+  await first.cover("ithaca", RECORDED_AT);
+  // A prior release means that the content mark alone says nothing about
+  // the new body's delivery. Test the body lookup independently.
+  const prior = await first.stage(
+    "ithaca",
+    { content: true, ids: [], bodies: [bodyPrints(PARAGRAPH)!] },
+    RECORDED_AT,
+  );
+  await prior.publish();
+  const withdraw = await first.stage(
+    "ithaca",
+    { content: true, ids: [], bodies: [bodyPrints(QUOTED)!] },
+    RECORDED_AT,
+  );
+  const cards: PermissionRequest[] = [];
+  const guard = createGoogleNoteGuard({ store: second, principal: () => "owner" });
+  const write = () =>
+    guard.check(
+      noteTurn("ithaca", {
+        decide: async (card) => {
+          cards.push(card);
+          return { behavior: "deny", message: "no", userDenied: true };
+        },
+      }),
+      {
+        toolUseId: "toolu_sail",
+        toolName: "write_file",
+        input: { path: "notes/voyage.md", content: QUOTED },
+      },
+    );
+  expect(await write()).toContain("The owner chose not to write it.");
+  expect(cards, "NOTE_FOREIGN_UNCHECKED").toMatchObject([{ input: { check: "unverified" } }]);
+  await withdraw();
+  expect(await write(), "NOTE_FOREIGN_RECOVERS").toBeNull();
+  expect(cards).toHaveLength(1);
+});
+
+test("calendar concurrent claims stay bounded even when earlier deliveries cannot be settled", async () => {
+  const db = createUiDb(":memory:");
+  cleanups.push(() => db.close());
+  const store = createGoogleNotePrints(db);
+  const input = { content: true, ids: [], bodies: [bodyPrints(QUOTED)!] };
+  const held = await Promise.all(
+    Array.from({ length: notePrints.GOOGLE_NOTE_FULL_HOLDERS }, () =>
+      store.stage("ithaca", input, RECORDED_AT),
+    ),
+  );
+  const extra = await store.stage("ithaca", input, RECORDED_AT);
+  expect(store.state("ithaca").gaps).toEqual([]);
+  await extra.publish();
+  await Promise.all(held.map((release) => release()));
+  expect(store.state("ithaca").gaps, "NOTE_BOUNDED_PENDING").toEqual(["record_full"]);
+});
+
 test("calendar overlapping reads withheld during audit leave no copied text in the chat", async () => {
   const together = Promise.withResolvers<void>();
   let waiting = 0;

@@ -2917,8 +2917,16 @@ note writes and chat handoffs cannot see a new print until the host releases
 the result. If several reads share a print, the first delivery makes it
 visible. Each withheld read releases its own share. The print disappears
 if all were withheld. A late rollback leaves inherited prints and replacements
-after a purge intact. If a restart interrupts delivery or rollback fails,
-durable prints remain covered because delivery is uncertain.
+after a purge intact.
+
+The host stages pending claims in the database shared by overlapping hosts.
+At release the local reader can use the prints immediately. Its worker
+confirms delivery for other hosts. A reader that cannot establish delivery
+(for example during a restart or while another host settles a result) treats
+coverage as incomplete (`delivery_unknown`). It never uses the uncertain
+hashes to assert a copy. A handoff at that point inherits a gap in place
+of those hashes. The source gap clears when the claims settle.
+
 The record survives a restart. Deleting the chat deletes its record, and
 disconnect purges the records of all chats except those the owner keeps.
 
@@ -2931,16 +2939,19 @@ transaction. Each result whose prints found no room holds its own mark
 (#5612): when that result is withheld after its commit, its take-back removes
 exactly its mark with its rows, so the chat stays full while any result that
 found no room is delivered, and is not full once every such result was
-withheld. At most 32 results hold a mark each
-(`GOOGLE_NOTE_FULL_HOLDERS`); a later one marks the chat full for good.
+withheld. Each print can hold 32 pending claims (`GOOGLE_NOTE_FULL_HOLDERS`).
+A read that cannot add another claim follows the same full-record rule.
+At most 32 results hold a full mark each. A later one marks the chat full
+for good.
 
 **Unknown coverage.** A chat marked as holding Google data whose record is
 missing, a record with a damaged row (no, empty or ragged windows, a key of
 the wrong shape), a chat that held Google results before the record began
 (marked by migration 110), and a chat whose record was full when a result
-came (#5612) have unknown coverage, never "no mail". Every cause a chat has
-is recorded on it for its life, but for a full mark whose overflowing results
-were all withheld, and logged once per cause. There every write that adds
+came (#5612) have unknown coverage, as does a chat with unresolved delivery.
+The host logs each cause once and records it for the life of the chat,
+except for a pending delivery that settles or a full mark whose overflowing
+results were all withheld. There every write that adds
 40 or more words raises the card (`check: "unverified"`, with `record:
 "full"` whenever the record is full, beside any other cause, else
 `"incomplete"`), what the record holds is still checked, and voice, a turn no

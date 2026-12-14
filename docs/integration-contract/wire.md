@@ -4929,7 +4929,9 @@ reconnect reads the saved details. Subsequent replays show the same question.
 The Calendar read stays bound to its original chat through card delivery
 and replay, approval, grant use, dispatch and final release after audit.
 The card and grant must match the connection that started the read.
-A change of chat withholds the result.
+A change of chat withholds the result. If the chat or connection has changed
+when the host tries to deliver the card again, reconnect and explicit resend
+both expire the original request with `operation_cancelled`.
 `subject` holds the title, `sender` is null, and `date` holds the start instant
 or is null. An all-day start uses `allDayStart` (ISO date). A saved handle
 with missing or unreadable display data has `known: false` and reason
@@ -5222,7 +5224,7 @@ whose `input` is `GoogleNoteBody`:
 
 `check` is `copy` for a write that repeats text from a Google result, and
 `unverified` for a write of 40 or more words in a chat whose record of Google
-results is missing or damaged, which the host cannot check. On an `unverified`
+results is missing, damaged or incomplete because delivery is uncertain. On an `unverified`
 card, `record` says why (#5612): `full` whenever the chat's record was full
 when a result came and keeps no more, beside any other cause, `incomplete`
 for any other cause; a card raised before the field existed has none, which a

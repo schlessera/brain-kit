@@ -1370,6 +1370,15 @@ describe("disconnect", () => {
       id: HALL,
       view: "content",
     });
+    // Capture the settled chat, including the read's asynchronous confirmation
+    // of delivery. Disconnect itself must still preserve every byte.
+    await f.writer.idle();
+    expect(
+      f.db
+        .query("SELECT owner FROM google_note_prints WHERE session_id='ogygia' AND kind='content'")
+        .get(),
+      "GOOGLE_KEPT_READ_DELIVERY_CONFIRMED",
+    ).toEqual({ owner: null });
     seedStores(f.db, "ogygia", f.owner);
     // Authority and audit go whatever is kept; the kept chat itself is every other row.
     const chatOnly = (table: string, row: Record<string, unknown>) =>

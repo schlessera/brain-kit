@@ -344,7 +344,7 @@ export interface GoogleToolsTurn {
   readonly chatMarked?: () => void;
 }
 
-type NoteRollback = (() => Promise<void>) & { publish?: () => void };
+type NoteRollback = (() => Promise<void>) & { publish?: () => Promise<void> };
 
 interface GoogleToolsHostOptions {
   /** Concrete host-owned state and live policy. */
@@ -2558,7 +2558,14 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         // rest synchronously at release, retaining coverage on an unexpected
         // exception just as we do for an uncertain commit after a restart.
         flight.end();
-        takeBackNote?.publish?.();
+        void takeBackNote
+          ?.publish?.()
+          .catch((error) =>
+            report(
+              () =>
+                `Google note delivery could not be confirmed, coverage is uncertain: ${googleFailureClass(error)}`,
+            ),
+          );
       }
     },
 

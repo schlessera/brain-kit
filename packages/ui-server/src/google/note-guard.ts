@@ -58,10 +58,9 @@ import {
   notePreview,
   noteWords,
   noteWriteTexts,
-  type NoteRecord,
 } from "./note-rule.js";
 import type { GoogleNoteModuleTools } from "./note-module-tools.js";
-import type { GoogleNoteGapCause, GoogleNoteState } from "./note-prints.js";
+import type { GoogleNoteGapCause, GoogleNoteState, GoogleNoteRecordRead } from "./note-prints.js";
 
 /** The turn a write belongs to, bound by the host. */
 export interface GoogleNoteTurn {
@@ -85,7 +84,7 @@ export interface GoogleNoteGuard {
 /** What the gate reads of a chat's record (`./note-prints.ts`). */
 interface GoogleNoteStore {
   state(chat: string): GoogleNoteState;
-  load(chat: string): NoteRecord & { malformed: boolean };
+  load(chat: string): GoogleNoteRecordRead;
   /** Records why the chat's coverage is unknown; rejects when it cannot. */
   markGap(chat: string, cause: GoogleNoteGapCause): Promise<void>;
 }
@@ -113,6 +112,7 @@ const GAP_WORDS: Record<GoogleNoteGapCause, string> = {
   predates_record: "the chat held Google results before the record began",
   record_missing: "the chat is marked as holding Google data but has no record",
   record_malformed: "a row of the record is damaged",
+  delivery_unknown: "delivery of a Google result could not be verified",
   record_full: "the record was full when a result came, and keeps no more",
 };
 
@@ -244,7 +244,7 @@ export function createGoogleNoteGuard(options: {
     // Not a module tool after all: it writes nothing the rule reads, whatever the record says.
     if (!what) return null;
     if (!state) return unreadable(stateError);
-    let record: NoteRecord & { malformed: boolean };
+    let record: GoogleNoteRecordRead;
     try {
       record = options.store.load(chat);
     } catch (error) {
@@ -256,7 +256,11 @@ export function createGoogleNoteGuard(options: {
     if (state.marked && !state.covered && !causes.has("predates_record"))
       causes.add("record_missing");
     if (record.malformed) causes.add("record_malformed");
-    for (const cause of causes) await gap(chat, cause, state.gaps.includes(cause));
+    if (record.deliveryUnknown) causes.add("delivery_unknown");
+    // A foreign commit already records uncertainty. Do not make a temporary
+    // gap permanent in the source while its writer is settling it.
+    for (const cause of causes)
+      await gap(chat, cause, cause === "delivery_unknown" || state.gaps.includes(cause));
     const unknown = causes.size > 0;
     const full = causes.has("record_full");
     const verdict = judgeNoteWrite(what.texts, record, what.alone, what.shell === true);

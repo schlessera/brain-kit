@@ -31,6 +31,7 @@ import {
   openInbox,
 } from "../src/ws/bridge-capabilities/activity.js";
 import { ProviderRecordsRefusedError } from "../src/brain/provider-mask-refusal.js";
+import { GOOGLE_GENERATION_FILE } from "@schlessera/brain-common/internal/google-token";
 import { resolveGooglePolicy } from "@schlessera/brain-common/internal/google-operations";
 import {
   createGoogleReadApprovals,
@@ -237,9 +238,17 @@ test("permissions: an approval card parks, a duplicate id is denied, a policy ch
   }
 });
 
-for (const stage of ["binding", "refresh", "reconnect", "resend", "offline"] as const)
+for (const stage of [
+  "binding",
+  "refresh",
+  "reconnect",
+  "resend",
+  "offline",
+  "changed-reconnect",
+  "changed-resend",
+] as const)
   test(`Calendar approval delivery stays in the original chat: ${stage}`, async () => {
-    const f = fixture({ clients: stage !== "offline" });
+    const f = fixture({ clients: stage !== "offline" && !stage.startsWith("changed-") });
     try {
       const sessionId = "ithaca";
       f.turn.sessionId = sessionId;
@@ -327,6 +336,35 @@ for (const stage of ["binding", "refresh", "reconnect", "resend", "offline"] as 
       const ws = { send: (text: string) => f.frames.push(JSON.parse(text)) };
       const resend = () =>
         resendPendingApprovals(f.host, ws, f.turn.principalId, f.turn.sessionId!);
+      if (stage === "changed-reconnect" || stage === "changed-resend") {
+        const [id] = f.host.coordinator.pendingApprovals.keys();
+        if (!id) throw new Error("Missing parked approval");
+        expect(cards()).toHaveLength(0);
+        writeFileSync(join(f.root, GOOGLE_GENERATION_FILE), "1".repeat(32) + "\n");
+        if (stage === "changed-reconnect") resend();
+        else
+          await handleApprovalResend(
+            {
+              host: f.host,
+              ws,
+              connection: {
+                principal: testPrincipal(f.turn.principalId),
+                authorization: f.turn.authorization,
+              },
+              requireEcho: true,
+            },
+            { type: "approval_resend", sessionId, toolUseId: id },
+          );
+        expect(cards()).toHaveLength(0);
+        expect(f.host.coordinator.pendingApprovals.has(id), "CALENDAR_EXPIRE_" + stage).toBe(false);
+        expect(await answer).toBeNull();
+        expect(f.host.coordinator.resolvedApprovals.get(id)).toMatchObject({
+          sessionId,
+          outcome: "expired",
+          expiryCause: "operation_cancelled",
+        });
+        return;
+      }
       if (stage === "offline") {
         expect(cards()).toHaveLength(0);
         subject = "Council at Ithaca";
