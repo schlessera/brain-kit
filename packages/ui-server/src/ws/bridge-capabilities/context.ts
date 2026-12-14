@@ -18,6 +18,7 @@ import {
   waitWhile,
   type AuthorityHold,
 } from "../../brain/authority-hold.js";
+import { isTurnJournalIdle } from "../../brain/turn-journal.js";
 import type { TurnRecorder } from "../../activity/recorder.js";
 import type { RunningTurn } from "../turns.js";
 import type { WsHost } from "../host.js";
@@ -270,16 +271,18 @@ export function createBridgeContext(
     holds: boolean | AuthorityHold = true,
   ): Promise<Awaited<T>> => {
     const deadline = Date.now() + hold.waitMs;
-    let idle = !host.journal;
-    const idled = host.journal?.idle().then(() => {
-      idle = true;
-    });
-    await waitWhile(
-      () => !idle && !signal.aborted && principalIsAuthorized(),
-      () => idled!,
-      signal,
-      deadline,
-    );
+    if (host.journal && !isTurnJournalIdle(host.journal)) {
+      let idle = false;
+      const idled = host.journal.idle().then(() => {
+        idle = true;
+      });
+      await waitWhile(
+        () => !idle && !signal.aborted && principalIsAuthorized(),
+        () => idled,
+        signal,
+        deadline,
+      );
+    }
     if (holds) {
       const waited = holds === true ? hold : holds;
       while (waited.active() && (await waitForAuthority(waited, signal, deadline))) {

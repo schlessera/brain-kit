@@ -1,3 +1,4 @@
+import type { ProviderInfo } from "@schlessera/brain-ui-sdk";
 import type {
   BillingMode,
   ChatImageAttachment,
@@ -82,6 +83,8 @@ export interface SessionSlot {
   readonly firstTurnId: string;
   /** The resolved profile, re-pinned by session_info between queued turns. */
   profileId: string | undefined;
+  /** Enriched provider entry fetched by routing for the slot's first turn; consumed once (#6083). */
+  resolvedProvider?: ProviderInfo;
   /** The session the next turn resumes, once one is known. */
   resumeId: string | undefined;
   /** Only the first turn of a new conversation carries the draft's exchanges. */
@@ -126,6 +129,11 @@ interface TurnHeld {
   };
   /** Index updates this turn's applications queued (#2835), flushed once its workers stop. */
   settleIndex?: () => Promise<void>;
+  /** Cleanup steps already completed cleanly in `executeTurn`, skipped by `teardownTurn` (#6083). */
+  indexSettled?: boolean;
+  egressSettled?: boolean;
+  worktreeGenerationRetired?: boolean;
+  journalFinished?: boolean;
   enteredBackend: boolean;
 }
 

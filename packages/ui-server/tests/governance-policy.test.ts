@@ -2112,3 +2112,187 @@ test("one governed worker turn reaches the owner timing summary with nested admi
     await f.turns.close();
   }
 });
+
+test("governed-turn admitRecords commits policy, exposures, lineage, and manifest in one FULL transaction and rolls back atomically on refusal (#6083)", async () => {
+  const root = mkdtempSync(join(tmpdir(), "odysseus-admit-batch-"));
+  cleanup.push(() => rmSync(root, { recursive: true, force: true }));
+  const brain = join(root, "brain");
+  mkdirSync(join(brain, "context/policies"), { recursive: true });
+  mkdirSync(join(brain, "me"), { recursive: true });
+  mkdirSync(join(brain, "private"), { recursive: true });
+  writeFileSync(
+    join(brain, "context/policies/governance.md"),
+    `---
+schema_version: 1
+profiles: { interactive: governed }
+providers:
+  - paths: [me/**]
+    allow: [anthropic]
+  - paths: [private/**]
+    allow: [openai]
+---
+Athena governs folders.
+`,
+  );
+  const dbPath = join(root, "state/ui.db");
+  mkdirSync(join(root, "state"));
+  const db = createUiDb(dbPath);
+  cleanup.push(() => db.close());
+  const writer = openSqliteWriter(db);
+  cleanup.push(() => {
+    void writer.close();
+  });
+  const workerCalls: string[] = [];
+  const countedWriter: typeof writer = {
+    ...writer,
+    channel(mod, opts, revive) {
+      const ch = writer.channel(mod, opts, revive);
+      return {
+        ...ch,
+        call: ((name: string, ...args: unknown[]) => {
+          workerCalls.push(
+            `${mod.url
+              .split("/")
+              .pop()
+              ?.replace(/\.[tj]s$/, "")}.${name}`,
+          );
+          return (ch.call as (n: string, ...a: unknown[]) => Promise<unknown>)(name, ...args);
+        }) as typeof ch.call,
+      };
+    },
+  };
+  const records = procedureCaller(db, governedTurnWrites, undefined, countedWriter);
+  const exposures = createProviderExposures(db, countedWriter);
+  const { createWriterGate } = await import("../src/brain/writer-gate.js");
+  const { createGovernedManifests } = await import("../src/brain/governed-manifest.js");
+  const sandboxModule = await import("@schlessera/brain-host-runtime/internal");
+  const gate = createWriterGate(db, brain, { writer: countedWriter, pollMs: 5 });
+  const manifests = createGovernedManifests(db, {
+    brainPath: brain,
+    quarantineDir: join(root, "quarantine"),
+    writer: countedWriter,
+  });
+  const execution = {
+    boundary: {
+      governed: () => ({ available: true as const }),
+      prepare: async () => ({ available: true as const }),
+      maintenance: {},
+    },
+    gate: () => gate,
+    manifests: () => manifests,
+  };
+  const sandboxSpy = spyOn(sandboxModule, "prepareWorkerSandboxAsync").mockResolvedValue({
+    profile: "governed",
+    areas: [],
+    protection: { paths: [{ rel: ".env" }] },
+  } as never);
+  const privateIndexModule = await import("../src/brain/private-index.js");
+  const indexSpy = spyOn(privateIndexModule, "buildPrivateIndex").mockResolvedValue({
+    ok: true,
+  } as never);
+  const turns = createGovernedTurns({
+    nativeManager: createNativeJournalFixture(brain, root).client,
+    brainPath: brain,
+    execution: execution as never,
+    profile: "governed",
+    maskPaths: [],
+    index: async () => {},
+    report: () => {},
+    peerFolderPlanWaitMs: 300,
+    exposures,
+    admitRecords: (batch) => records("admitRecords", batch),
+    turnIndexUpdate: async () => {},
+    turnPlan: async () => ({ ok: true, changes: [] }) as never,
+  });
+  try {
+    workerCalls.length = 0;
+    const hold = await turns.begin(
+      "ithaca-atomic",
+      new AbortController().signal,
+      "interactive",
+      undefined,
+      {
+        inferenceOrigin: "https://api.anthropic.com",
+      },
+    );
+    try {
+      const governedCalls = workerCalls.filter((name) => name.startsWith("governed-turn-writes."));
+      expect(governedCalls, "GOVERNED_ADMISSION_SINGLE_ATOMIC_COMMIT").toEqual([
+        "governed-turn-writes.admitRecords",
+      ]);
+      expect(
+        db
+          .query("SELECT profile FROM turn_governance_policy WHERE turn_id = ?")
+          .get("ithaca-atomic"),
+      ).toEqual({ profile: "governed" });
+      expect(
+        db
+          .query(
+            "SELECT recipient, visible, hidden FROM session_provider_exposure WHERE turn_id = ?",
+          )
+          .all("ithaca-atomic"),
+      ).toEqual([{ recipient: "anthropic", visible: '["me","private"]', hidden: '["private"]' }]);
+      expect(
+        db
+          .query("SELECT masked FROM session_masked_lineage WHERE turn_id = ?")
+          .get("ithaca-atomic"),
+      ).toEqual({ masked: '["private"]' });
+      expect(
+        db
+          .query("SELECT ended_at FROM governed_turn_manifests WHERE turn_id = ?")
+          .get("ithaca-atomic"),
+      ).toEqual({ ended_at: null });
+    } finally {
+      await hold.end();
+    }
+
+    // Atomic rollback check: duplicate turn_id in governed_turn_manifests rolls back policy & exposure too.
+    const direct = governedTurnWrites.setup(db);
+    expect(() =>
+      direct.admitRecords({
+        policy: {
+          turnId: "ithaca-rollback",
+          origin: "interactive",
+          profile: "governed",
+          hash: "h",
+          source: "policy",
+          policy: "{}",
+          errors: "[]",
+          at: 1,
+        },
+        exposures: {
+          turnId: "ithaca-rollback",
+          sessionId: null,
+          records: [{ recipient: "anthropic", visible: ["me"], hidden: ["private"] }],
+          lineage: { kind: "start", masked: ["private"] },
+          at: 1,
+        },
+        // Collides with existing primary key turn_id = "ithaca-atomic" in governed_turn_manifests!
+        manifest: {
+          turnId: "ithaca-atomic",
+          brain,
+          pid: process.pid,
+          pidStart: "0",
+          manifest: "{}",
+          at: 1,
+        },
+      }),
+    ).toThrow();
+    expect(
+      db.query("SELECT 1 FROM turn_governance_policy WHERE turn_id = ?").get("ithaca-rollback"),
+      "ADMIT_RECORDS_ROLLS_BACK_POLICY",
+    ).toBeNull();
+    expect(
+      db.query("SELECT 1 FROM session_provider_exposure WHERE turn_id = ?").get("ithaca-rollback"),
+      "ADMIT_RECORDS_ROLLS_BACK_EXPOSURE",
+    ).toBeNull();
+    expect(
+      db.query("SELECT 1 FROM session_masked_lineage WHERE turn_id = ?").get("ithaca-rollback"),
+      "ADMIT_RECORDS_ROLLS_BACK_LINEAGE",
+    ).toBeNull();
+  } finally {
+    sandboxSpy.mockRestore();
+    indexSpy.mockRestore();
+    await turns.close();
+  }
+});

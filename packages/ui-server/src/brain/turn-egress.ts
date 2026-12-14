@@ -1073,7 +1073,10 @@ export async function prepareTurnEgress(options: {
       }
       return decision.networkScope ?? "legacy";
     }
-    return options.networkRefusal?.(toolUseId) ?? false;
+    const refusal = options.networkRefusal?.(toolUseId) ?? false;
+    // Production networkCard paths settle expired cards promptly instead of entering
+    // the egress proxy's legacy "superseded" re-ask fallback (#5685).
+    return refusal === "superseded" ? "expired" : refusal;
   };
   // The extraction classifier (#4088), off unless the policy turns it on. It
   // needs the session's taint record, so a host that keeps none never runs it.

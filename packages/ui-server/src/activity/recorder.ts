@@ -58,6 +58,7 @@ import {
   providerUnavailablePayloads,
 } from "../governance/provider-unavailable.js";
 import type { AwaitableActivityStore, SpanOutcome, SpanUsage } from "./store.js";
+import { getActivityBatchOps } from "./store-capabilities.js";
 import { orderedWrites } from "./ordered-writes.js";
 import {
   GOOGLE_CHAT_RUN_ERROR_REASON,
@@ -449,7 +450,7 @@ export function createTurnRecorder(
   // Read here, once the writers it records through exist.
   holdsGoogle();
 
-  function ensureRoot() {
+  function ensureRoot(includeSessionAttr = false) {
     if (rootStarted) return;
     turn.lifecycle?.firstFrame(null);
     rootStarted = true;
@@ -469,6 +470,7 @@ export function createTurnRecorder(
       // from the environment.
       attrs: {
         "gen_ai.operation.name": SPAN_OP_INVOKE_AGENT,
+        ...(includeSessionAttr && sessionId ? { "session.id": sessionId } : {}),
         ...(turn.profileId ? { "brain.profile_id": turn.profileId } : {}),
         ...(turn.billingMode ? { "brain.billing_mode": turn.billingMode } : {}),
         ...(turn.pricingRoute ? { "brain.pricing_route": turn.pricingRoute } : {}),
@@ -526,13 +528,16 @@ export function createTurnRecorder(
             sessionId = msg.sessionId;
             holdsGoogle();
             turn.lifecycle?.bindSession(msg.sessionId);
-            ensureRoot();
+            const wasStarted = rootStarted;
+            ensureRoot(true);
             // The root may have been opened before the session had a name.
-            store.patchSpan(rootSpanId, {
-              sessionId: msg.sessionId,
-              attrs: { "session.id": msg.sessionId },
-            });
-            onWrite?.();
+            if (wasStarted) {
+              store.patchSpan(rootSpanId, {
+                sessionId: msg.sessionId,
+                attrs: { "session.id": msg.sessionId },
+              });
+              onWrite?.();
+            }
             break;
           }
           case "tool_use_start": {
@@ -766,7 +771,7 @@ export function createTurnRecorder(
             const interrupted = msg.isError ? deps.hostStop?.() : undefined;
             // A Google tool's output, error output included, is Google content (#5125).
             const google = googleCalls.has(msg.toolUseId);
-            store.endSpan(msg.toolUseId, {
+            const toolEnd = {
               outcome,
               // A tool the host cut short records the host's stop, not the
               // runtime's text, which reads as the user refusing it (#4565).
@@ -780,23 +785,34 @@ export function createTurnRecorder(
                         ? GOOGLE_CHAT_SUBAGENT_ERROR_REASON
                         : clip(msg.output, 500)
                   : undefined,
-            });
-            // Error output rides along too — a failed call's output is what
-            // the drill-in needs most. appendEvent no-ops on unknown spans.
-            // A tool the host cut short shows the host's account here too.
-            store.appendEvent(
-              msg.toolUseId,
-              "tool_output",
-              google
-                ? googleOutputRecord(msg.output)
-                : interrupted
-                  ? HOST_STOP_REASONS[interrupted]
-                  : withheldSubagent
-                    ? googleTextRecord(msg.output)
-                    : msg.output,
-              undefined,
-              PAYLOAD_EVENT_CAP,
-            );
+            };
+            const toolOutputPayload = google
+              ? googleOutputRecord(msg.output)
+              : interrupted
+                ? HOST_STOP_REASONS[interrupted]
+                : withheldSubagent
+                  ? googleTextRecord(msg.output)
+                  : msg.output;
+            // Commit span terminal and tool_output event atomically in one transaction (#6083).
+            const batch = getActivityBatchOps(store);
+            if (batch) {
+              batch.completeToolSpan(msg.toolUseId, toolEnd, {
+                eventType: "tool_output",
+                payload: toolOutputPayload,
+                cap: PAYLOAD_EVENT_CAP,
+              });
+            } else {
+              store.endSpan(msg.toolUseId, toolEnd);
+              // Error output rides along too — a failed call's output is what
+              // the drill-in needs most. appendEvent no-ops on unknown spans.
+              store.appendEvent(
+                msg.toolUseId,
+                "tool_output",
+                toolOutputPayload,
+                undefined,
+                PAYLOAD_EVENT_CAP,
+              );
+            }
             onWrite?.();
             break;
           }
@@ -1314,7 +1330,7 @@ export function createTurnRecorder(
           (resultFailureReason !== undefined && holdsGoogle()
             ? GOOGLE_CHAT_RUN_ERROR_REASON
             : resultFailureReason);
-        store.endSpan(rootSpanId, {
+        const rootEnd = {
           outcome,
           endedAt,
           usage: resultUsage,
@@ -1325,15 +1341,21 @@ export function createTurnRecorder(
           ...((outcome === "error" || outcome === "timeout") && failureReason !== undefined
             ? { reason: clip(failureReason, 500) }
             : {}),
-        });
-        // Anything still open died with the turn.
-        // A host-owned reason names why the turn's open work ended, too.
-        store.cascadeClose(
-          runId,
-          "cancelled",
-          reason !== undefined ? clip(reason, 500) : `turn ${outcome}`,
-        );
-        store.rollupRun(runId);
+        };
+        const cascadeReason = reason !== undefined ? clip(reason, 500) : `turn ${outcome}`;
+        // Close root, cascade-close any remaining open child spans, and upsert
+        // the run's rollup atomically in one transaction (#6083).
+        const batch = getActivityBatchOps(store);
+        if (batch) {
+          batch.finishRun(runId, rootSpanId, rootEnd, {
+            outcome: "cancelled",
+            reason: cascadeReason,
+          });
+        } else {
+          store.endSpan(rootSpanId, rootEnd);
+          store.cascadeClose(runId, "cancelled", cascadeReason);
+          store.rollupRun(runId);
+        }
         // Kept now, not only when the status is next read (#254).
         if (outcome === "success" && observedBilling === "subscription") {
           const committed = runtime?.subscriptionProven?.(endedAt);

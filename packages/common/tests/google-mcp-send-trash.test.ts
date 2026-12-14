@@ -704,12 +704,12 @@ test("a trash refuses a hidden target or a target in a hidden thread as missing,
     prepareGmailTrash(s.ctx, { thread_ids: [HALL] }),
     "TRASH_THREAD_LIMIT",
   ).rejects.toMatchObject({
-    // The refusal names the messages it counted and the limit (#6029).
+    // The refusal names the messages it counted and the limit (#6029), and one thread over it by itself names its message ids (#6085).
     error: {
       code: "policy_denied",
       reason: "items_per_call",
       message:
-        "This trash covers 26 messages in its threads; at most 25 per call. Split it. Nothing was changed.",
+        "This trash covers 26 messages in its threads; at most 25 per call. One thread holds 26 messages; act on its messages by id from a read, only those the change applies to. Nothing was changed.",
       count: 26,
       limit: 25,
     },
@@ -741,7 +741,7 @@ test("a trash under a policy limit below 25 stops reading threads at it and name
       code: "policy_denied",
       reason: "items_per_call",
       message:
-        "This trash covers at least 3 messages in its threads; the policy's google.limits.items_per_call allows at most 2 per call. Split it. Nothing was changed.",
+        "This trash covers at least 3 messages in its threads; the policy's google.limits.items_per_call allows at most 2 per call. One thread holds 3 messages; act on its messages by id from a read, only those the change applies to. Nothing was changed.",
       count: 3,
       limit: 2,
     },
@@ -752,6 +752,20 @@ test("a trash under a policy limit below 25 stops reading threads at it and name
     ),
     "TRASH_POLICY_LIMIT_STOPS_READS",
   ).toEqual([1, 0]);
+  // Under 25 the two threads are over only together, neither by itself: the call splits (#6085).
+  await expect(
+    prepareGmailTrash(s.ctx, { thread_ids: [HALL, LOOM] }),
+    "TRASH_SEVERAL_THREADS_SPLIT",
+  ).rejects.toMatchObject({
+    error: {
+      code: "policy_denied",
+      reason: "items_per_call",
+      message:
+        "This trash covers 27 messages in its threads; at most 25 per call. Split it. Nothing was changed.",
+      count: 27,
+      limit: 25,
+    },
+  });
   expect(s.writes()).toHaveLength(0);
 });
 

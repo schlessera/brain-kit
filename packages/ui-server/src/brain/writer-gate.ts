@@ -495,12 +495,14 @@ export function createWriterGate(
   const submit: ProcedureCall<ReturnType<typeof gateProcedures>> = (name, ...args) => {
     const done = call(name, ...args);
     pending.add(done);
-    void done
-      .then(
-        () => {},
-        () => {},
-      )
-      .then(() => pending.delete(done));
+    void done.then(
+      () => {
+        pending.delete(done);
+      },
+      () => {
+        pending.delete(done);
+      },
+    );
     return done;
   };
   // These deletes are idempotent. A failed commit retains its hold/waiter,
@@ -598,6 +600,54 @@ export function createWriterGate(
                   throw new Error("Writer folder plan was already released");
                 if (unpinnedHost)
                   throw new Error("An unpinned host writer cannot upgrade its folder plan");
+                const requested = mergeFolderPlans([], paths);
+                // When every requested root is already held and no local gate
+                // write is in flight, verify ownership and peer plans on the
+                // read connection so a no-op retain skips its worker commit (#6083).
+                if (pending.size === 0 && requested.every((root) => folderPaths.includes(root))) {
+                  const own = db
+                    .query(
+                      "SELECT id FROM writer_gate WHERE id = ? AND brain = ? AND pid = ? AND pid_start = ?",
+                    )
+                    .get(id, brain, SELF.pid, SELF.start);
+                  if (own) {
+                    const rows = db
+                      .query(
+                        "SELECT pid, pid_start, folder_topology FROM writer_gate WHERE brain = ?",
+                      )
+                      .all(brain) as {
+                      pid: number;
+                      pid_start: string;
+                      folder_topology: string | null;
+                    }[];
+                    let canSkip = true;
+                    for (const row of rows) {
+                      if (
+                        !(row.pid === SELF.pid && row.pid_start === SELF.start) &&
+                        !processAlive(row.pid, row.pid_start)
+                      ) {
+                        canSkip = false;
+                        break;
+                      }
+                      if (row.folder_topology === null) {
+                        canSkip = false;
+                        break;
+                      }
+                      let parsed: ReturnType<typeof folderPlan>;
+                      try {
+                        parsed = folderPlan(row.folder_topology);
+                      } catch {
+                        canSkip = false;
+                        break;
+                      }
+                      if (parsed.roots.some((root) => !folderPaths.includes(root))) {
+                        canSkip = false;
+                        break;
+                      }
+                    }
+                    if (canSkip) return folderPaths;
+                  }
+                }
                 folderPaths = await submit("retain", id, folderPaths, paths);
                 return folderPaths;
               },

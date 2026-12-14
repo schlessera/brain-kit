@@ -167,3 +167,159 @@ test("worker rollups price like the app's store and follow a republished table",
     await f.close();
   }
 });
+
+test("recorder batches session_info, tool_result, and finishRun into single off-loop commits", async () => {
+  const { createTurnRecorder } = await import("../src/activity/recorder.js");
+  const rootDir = mkdtempSync(join(tmpdir(), "activity-offloop-batch-"));
+  const brain = join(rootDir, "brain");
+  mkdirSync(brain);
+  const db = createUiDb(join(rootDir, "ui.db"));
+  const writer = openSqliteWriter(db);
+  const calls: string[] = [];
+  const countedWriter: typeof writer = {
+    ...writer,
+    channel(mod, opts, revive) {
+      const ch = writer.channel(mod, opts, revive);
+      return {
+        ...ch,
+        call: ((name: string, ...args: unknown[]) => {
+          calls.push(name);
+          return (ch.call as (n: string, ...a: unknown[]) => Promise<unknown>)(name, ...args);
+        }) as typeof ch.call,
+      };
+    },
+  };
+  const store = createOffloopActivityStore(db, countedWriter, {
+    writer: "odysseus-server",
+    pricingConfig: { brainPath: brain, enabled: true },
+  });
+  try {
+    const recorder = createTurnRecorder(
+      { store },
+      { turnId: "voyage-batch", sessionId: null, billingMode: "api" },
+    );
+    // session_info as first frame opens root with sessionId in 1 startSpan call (no patchSpan).
+    recorder.observeFrame({ type: "session_info", sessionId: "ithaca", isNew: true });
+    await recorder.settled();
+    expect(calls, "RECORDER_SESSION_INFO_SINGLE_START_SPAN").toEqual(["startSpan"]);
+    expect(store.getSpan("voyage-batch:turn")).toMatchObject({
+      sessionId: "ithaca",
+      attrs: expect.objectContaining({ "session.id": "ithaca" }),
+    });
+
+    // tool_use_start + tool_use_complete + tool_result: tool_result commits endSpan + tool_output in 1 call.
+    calls.length = 0;
+    recorder.observeFrame({ type: "tool_use_start", toolUseId: "tool-1", toolName: "Read" });
+    recorder.observeFrame({
+      type: "tool_use_complete",
+      toolUseId: "tool-1",
+      toolName: "Read",
+      input: { file_path: "notes/ithaca.md" },
+    });
+    recorder.observeFrame({
+      type: "tool_result",
+      toolUseId: "tool-1",
+      output: "Odysseus sailed home.",
+      isError: false,
+    });
+    // Also open a second tool that stays unclosed until finish() to verify cascadeClose inside finishRun.
+    recorder.observeFrame({ type: "tool_use_start", toolUseId: "tool-dangling", toolName: "Read" });
+    await recorder.settled();
+    expect(calls, "RECORDER_TOOL_RESULT_BATCHED_COMMIT").toEqual([
+      "startSpan",
+      "appendEvent",
+      "completeToolSpan",
+      "startSpan",
+    ]);
+
+    // finish() commits endSpan(root) + cascadeClose(runId) + rollupRun(runId) in 1 single worker call.
+    calls.length = 0;
+    recorder.observeFrame({
+      type: "result",
+      sessionId: "ithaca",
+      outcome: "success",
+      durationMs: 12,
+      numTurns: 1,
+      isError: false,
+      costUsd: 0.01,
+    });
+    recorder.finish("success");
+    await recorder.settled();
+    expect(calls, "RECORDER_FINISH_SINGLE_COMMIT").toEqual(["finishRun"]);
+
+    const snap = store.snapshotRun("voyage-batch")!;
+    expect(snap.spans.find((s) => s.spanId === "voyage-batch:turn")?.outcome).toBe("success");
+    expect(snap.spans.find((s) => s.spanId === "tool-1")?.outcome).toBe("success");
+    expect(snap.spans.find((s) => s.spanId === "tool-dangling")?.outcome).toBe("cancelled");
+    expect(
+      snap.events.find((e) => e.spanId === "tool-1" && e.eventType === "tool_output")?.payload,
+    ).toBe("Odysseus sailed home.");
+    expect(store.runRollup?.("voyage-batch")).toMatchObject({
+      runId: "voyage-batch",
+      outcome: "success",
+      spanCount: 3,
+      costUsd: 0.01,
+    });
+  } finally {
+    await writer.close();
+    db.close();
+    rmSync(rootDir, { recursive: true, force: true });
+  }
+});
+
+test("activity write worker skips pricing statSync on non-rollup procedures", async () => {
+  const fs = await import("node:fs");
+  const { spyOn } = await import("bun:test");
+  const { setup } = await import("../src/activity/store-writes.js");
+  const rootDir = mkdtempSync(join(tmpdir(), "activity-pricing-stat-"));
+  const brain = join(rootDir, "brain");
+  mkdirSync(brain);
+  const db = createUiDb(join(rootDir, "ui.db"));
+  const cachePath = pricingCachePath(brain);
+  const statSpy = spyOn(fs, "statSync");
+  try {
+    const procs = setup(db, {
+      writer: "odysseus-worker",
+      pricing: { brainPath: brain, enabled: true },
+    });
+    const pricingStatCalls = () =>
+      statSpy.mock.calls.filter(([path]) => String(path) === cachePath).length;
+    statSpy.mockClear();
+    procs.startSpan(root("no-stat"));
+    procs.patchSpan("no-stat:root", { attrs: { "session.id": "ithaca" } });
+    procs.appendEvent("no-stat:root", "note", { text: "Troy" });
+    procs.endSpan("no-stat:root", { outcome: "success" });
+    expect(pricingStatCalls(), "NON_ROLLUP_WRITES_SKIP_PRICING_STAT").toBe(0);
+    procs.rollupRun("no-stat");
+    expect(pricingStatCalls(), "ROLLUP_CHECKS_PRICING_STAT").toBeGreaterThan(0);
+  } finally {
+    statSpy.mockRestore();
+    db.close();
+    rmSync(rootDir, { recursive: true, force: true });
+  }
+});
+
+test("getActivityBatchOps does not inherit across Object.create wrappers", async () => {
+  const { getActivityBatchOps } = await import("../src/activity/store-capabilities.js");
+  const { orderedWrites } = await import("../src/activity/ordered-writes.js");
+  const { createActivityStore } = await import("../src/activity/store.js");
+  const rootDir = mkdtempSync(join(tmpdir(), "activity-batch-wrapper-"));
+  const db = createUiDb(join(rootDir, "ui.db"));
+  try {
+    const base = createActivityStore(db, { writer: "odysseus-direct" });
+    expect(getActivityBatchOps(base), "DIRECT_STORE_HAS_BATCH_OPS").toBeDefined();
+    expect(
+      getActivityBatchOps(orderedWrites(base, () => {}).store),
+      "ORDERED_VIEW_OF_DIRECT_STORE_HAS_BATCH_OPS",
+    ).toBeDefined();
+    const wrapped = Object.create(base) as typeof base;
+    expect(getActivityBatchOps(wrapped), "OBJECT_CREATE_WRAPPER_HAS_NO_BATCH_OPS").toBeUndefined();
+    expect(
+      getActivityBatchOps(orderedWrites(wrapped, () => {}).store),
+      "ORDERED_VIEW_OF_WRAPPER_HAS_NO_BATCH_OPS",
+    ).toBeUndefined();
+  } finally {
+    db.close();
+    rmSync(rootDir, { recursive: true, force: true });
+  }
+});

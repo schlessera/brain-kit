@@ -114,8 +114,10 @@ describe("names and inputs", () => {
       expect(contract.description, `GOOGLE_DESCRIPTION_REFUSAL ${contract.name}`).toContain(
         "tell the user and stop",
       );
+      // The modify and trash limit also says how a longer thread and its refusal go through (#6085).
+      const ids = ["brain_google_gmail_modify", "brain_google_gmail_trash"].includes(contract.name);
       expect(contract.description.length, `GOOGLE_DESCRIPTION_SHORT ${contract.name}`).toBeLessThan(
-        400,
+        ids ? 500 : 400,
       );
       // A write names the one refusal it may retry before it meets one (#6027); a read never meets it.
       expect(
@@ -134,6 +136,44 @@ describe("names and inputs", () => {
       );
       expect(contract?.description, `GOOGLE_DESCRIPTION_LIMIT ${name}`).toContain(sentence);
     }
+  });
+
+  test("the modify and trash descriptions route a thread over the limit through its message ids, and no other tool's does (#6085)", () => {
+    const route = "A longer thread: its message ids from a read, only those the change applies to.";
+    for (const contract of c.GOOGLE_TOOL_CONTRACTS ?? [])
+      expect(
+        contract.description.includes(route),
+        `GOOGLE_DESCRIPTION_THREAD_ROUTE ${contract.name}`,
+      ).toBe(["brain_google_gmail_modify", "brain_google_gmail_trash"].includes(contract.name));
+  });
+
+  test("the modify and trash refusal line splits an items_per_call refusal instead of stopping; draft and send keep theirs (#6085)", () => {
+    const stop =
+      "On an unavailable or policy_denied error, tell the user and stop; only brain_busy may be called again, once.";
+    const split =
+      "On an unavailable or policy_denied error, tell the user and stop, except items_per_call: split the call; only brain_busy may be called again, once.";
+    const line = (name: string) => {
+      const description: string =
+        (c.GOOGLE_TOOL_CONTRACTS ?? []).find(
+          (candidate: { name: string }) => candidate.name === name,
+        )?.description ?? "";
+      return [description.includes(split), description.includes(stop)];
+    };
+    expect(
+      ["brain_google_gmail_modify", "brain_google_gmail_trash"].map(line),
+      "GOOGLE_DESCRIPTION_SPLIT_NOT_STOP",
+    ).toEqual([
+      [true, false],
+      [true, false],
+    ]);
+    // Only the ids tools meet items_per_call: the draft and send lines stay as #6027 left them.
+    expect(
+      ["brain_google_gmail_draft", "brain_google_gmail_send"].map(line),
+      "GOOGLE_DESCRIPTION_STOP_UNCHANGED",
+    ).toEqual([
+      [false, true],
+      [false, true],
+    ]);
   });
 
   test("a refusal may carry the messages it counted and the limit, as whole numbers, in the envelope the renderers parse (#6029)", () => {

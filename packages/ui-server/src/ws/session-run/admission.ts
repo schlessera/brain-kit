@@ -268,16 +268,19 @@ export async function admitGovernedTurn(run: TurnRun): Promise<GovernedAdmission
   if (governedHold) lifecycle?.mark("governedAcquiredAt");
   if (!governedHold || !host.budgets) lifecycle?.skip("budget");
   if (!governedHold || !host.journal) lifecycle?.skip("journal");
+  let admissionWarnings: readonly import("@schlessera/brain-ui-sdk/protocol").BudgetObservation[] =
+    [];
   if (governedHold && host.budgets) {
     lifecycle?.mark("budgetStartedAt");
     try {
-      await host.budgets.begin(
+      const begun = await host.budgets.begin(
         turn.turnId,
         resumeId,
         governedHold.policy.policy,
         billing?.pricingRoute,
         turn.outputSpeed ?? undefined,
       );
+      admissionWarnings = begun?.warnings ?? [];
     } catch (error) {
       if (error instanceof BudgetExceeded) throw error;
       throw new BudgetUnavailable();
@@ -286,7 +289,7 @@ export async function admitGovernedTurn(run: TurnRun): Promise<GovernedAdmission
   if (governedHold && host.budgets) lifecycle?.mark("budgetAdmittedAt");
   try {
     if (governedHold && host.budgets)
-      for (const item of await host.budgets.warnings(turn.turnId))
+      for (const item of admissionWarnings)
         host.activity?.governance?.(budgetEvent("budget_warning", item, budgetAttribution(run)));
   } catch {
     throw new BudgetUnavailable();

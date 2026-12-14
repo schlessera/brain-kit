@@ -8,6 +8,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -850,3 +851,164 @@ test("#4351: a classifier card binds an IPv6 host in the proxy's form", async ()
     store.close();
   }
 });
+
+test("#5686: concurrent opaque call across every pre-dispatch microtask never causes a card-free taint_not_allowed refusal", async () => {
+  const island = Bun.serve({
+    hostname: "127.0.0.2",
+    port: 0,
+    fetch: () => new Response("Aeaea"),
+  });
+  const target = island.url.host;
+  try {
+    let sawAsked = false;
+    for (let delay = 0; delay <= 10; delay++) {
+      const store = db();
+      const f = fixture();
+      let bash: Promise<void> | undefined;
+      const proxy = await turn(store, f.bridge, {
+        policy: HEURISTICS,
+        record(event) {
+          const result = recordGovernanceEvent(store, event);
+          if (event.kind === "taint") {
+            let n = delay;
+            function tick() {
+              if (n-- > 0) return queueMicrotask(tick);
+              bash = safety(proxy).begin("script-1", "Bash", {
+                command: "python3 scripts/sync.py",
+              });
+            }
+            tick();
+          }
+          return result;
+        },
+      });
+      const client = connect(proxy.socketPath);
+      try {
+        await safety(proxy).begin("fetch-1", "WebFetch", {
+          url: `https://${target}/tides`,
+        });
+        void f.asked().then(() => f.answer({ behavior: "deny", message: "Penelope declines" }));
+        const response = await new Promise<string>((resolve, reject) => {
+          let text = "";
+          client.on("data", (data) => {
+            text += data;
+            if (text.startsWith("HTTP/1.1 200")) client.destroy();
+          });
+          client.on("error", reject);
+          client.on("close", () => resolve(text));
+          client.write(`CONNECT ${target} HTTP/1.1\r\nHost: ${target}\r\n\r\n`);
+        });
+        await bash;
+        proxy.stop();
+        const [row] = connections(store);
+        expect(row?.reason, `NO_CARD_FREE_TAINT_NOT_ALLOWED_DELAY_${delay}`).not.toBe(
+          "taint_not_allowed",
+        );
+        if (response.startsWith("HTTP/1.1 403 ")) {
+          sawAsked = true;
+          expect(
+            f.requests.map((r) => r.toolName),
+            `NETWORK_CARD_BEFORE_REFUSAL_DELAY_${delay}`,
+          ).toEqual(["Network"]);
+          expect(row).toMatchObject({ reason: "taint_not_approved", dispatched: false });
+          expect(
+            queryGovernanceEvents(store, { kinds: ["egress_denial"], limit: 10 }).map(
+              (e) => e.payload,
+            ),
+            `TAINT_REASON_ON_DENIAL_DELAY_${delay}`,
+          ).toMatchObject([{ reason: "taint_allowlist", taintReason: "taint_not_approved" }]);
+        } else {
+          expect(response, `ADMITTED_BEFORE_OPAQUE_CALL_DELAY_${delay}`).toStartWith(
+            "HTTP/1.1 200 ",
+          );
+        }
+      } finally {
+        f.answer({ behavior: "deny", message: "Fixture cleanup" });
+        client.destroy();
+        proxy.stop();
+        store.close();
+      }
+    }
+    expect(sawAsked, "SWEEP_EXERCISED_PRE_DISPATCH_ASK").toBe(true);
+  } finally {
+    island.stop(true);
+  }
+});
+
+for (const decision of ["deny", "allow"] as const) {
+  test(`#5686: allowance lost after admission raises one Network card and respects ${decision}`, async () => {
+    const store = db();
+    const f = fixture();
+    const island = Bun.serve({
+      hostname: "127.0.0.2",
+      port: 0,
+      fetch: () => new Response("Aeaea"),
+    });
+    const target = island.url.host;
+    let bash: Promise<void> | undefined;
+    const proxy = await turn(store, f.bridge, {
+      policy: HEURISTICS,
+      record(event) {
+        const result = recordGovernanceEvent(store, event);
+        if (event.kind === "taint") {
+          bash = safety(proxy).begin("script-1", "Bash", {
+            command: "python3 scripts/sync.py",
+          });
+        }
+        return result;
+      },
+    });
+    const client = connect(proxy.socketPath);
+    try {
+      await safety(proxy).begin("fetch-1", "WebFetch", {
+        url: `https://${target}/tides`,
+      });
+      void f
+        .asked()
+        .then(() =>
+          f.answer(
+            decision === "allow"
+              ? { behavior: "allow" }
+              : { behavior: "deny", message: "Penelope declines" },
+          ),
+        );
+      const response = await new Promise<string>((resolve, reject) => {
+        let text = "";
+        client.on("data", (data) => {
+          text += data;
+          if (text.startsWith("HTTP/1.1 200")) client.destroy();
+        });
+        client.on("error", reject);
+        client.on("close", () => resolve(text));
+        client.write(`CONNECT ${target} HTTP/1.1\r\nHost: ${target}\r\n\r\n`);
+      });
+      await bash;
+      proxy.stop();
+      expect(
+        f.requests.map((r) => r.toolName),
+        "NETWORK_CARD_BEFORE_REFUSAL",
+      ).toEqual(["Network"]);
+      if (decision === "allow") {
+        expect(response, "NETWORK_CARD_ALLOW_CONNECTS").toStartWith("HTTP/1.1 200 ");
+      } else {
+        expect(response, "NETWORK_CARD_DECLINE_REFUSES").toStartWith("HTTP/1.1 403 ");
+        expect(connections(store)[0]).toMatchObject({
+          reason: "taint_not_approved",
+          dispatched: false,
+        });
+        expect(
+          queryGovernanceEvents(store, { kinds: ["egress_denial"], limit: 10 }).map(
+            (e) => e.payload,
+          ),
+          "NETWORK_CARD_DECLINE_DENIAL_TAINT_REASON",
+        ).toMatchObject([{ reason: "taint_allowlist", taintReason: "taint_not_approved" }]);
+      }
+    } finally {
+      f.answer({ behavior: "deny", message: "Fixture cleanup" });
+      client.destroy();
+      proxy.stop();
+      island.stop(true);
+      store.close();
+    }
+  });
+}
