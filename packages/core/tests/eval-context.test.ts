@@ -14,6 +14,7 @@ import { assembleContext, emptyAssembleReport, estimateTokens } from "../src/lib
 import { initContext } from "../src/lib/context";
 import { parseBudgets, percentile } from "../src/lib/retrieval-eval";
 import { cleanup, makeTempBrain, runCli } from "./cli-harness";
+import { indexFixture } from "./index-fixture";
 
 const NOW = "2026-07-12";
 // "knee injury": health/knee-injury.md is the top full-text hit.
@@ -35,6 +36,12 @@ type ContextOutcome = {
   sections: Record<string, number>;
 };
 
+function outcome(rows: ContextOutcome[], id: string, budget: number): ContextOutcome {
+  const matches = rows.filter((row) => row.id === id && row.budget === budget);
+  expect(matches, `one outcome for ${id} at ${budget}`).toHaveLength(1);
+  return matches[0]!;
+}
+
 async function contextRun(set: string, ...flags: string[]) {
   const run = await runCli(root, [
     "eval",
@@ -49,14 +56,13 @@ async function contextRun(set: string, ...flags: string[]) {
   expect(run.stderr).toBe("");
   expect(run.code).toBe(0);
   const out = JSON.parse(run.stdout);
-  const at = (id: string, budget: number): ContextOutcome =>
-    out.context.per_query.find((o: ContextOutcome) => o.id === id && o.budget === budget);
+  const at = (id: string, budget: number) => outcome(out.context.per_query, id, budget);
   return { out, at };
 }
 
 beforeAll(async () => {
   root = makeTempBrain();
-  expect((await runCli(root, ["index", "--json"])).code).toBe(0);
+  await indexFixture(root);
 });
 
 afterAll(() => cleanup(root));
@@ -218,10 +224,10 @@ async function brainWith(change: (dir: string) => void): Promise<string> {
   const dir = makeTempBrain();
   extra.push(dir);
   change(dir);
-  expect((await runCli(dir, ["index", "--json"])).code).toBe(0);
+  await indexFixture(dir);
   return dir;
 }
-async function contextIn(dir: string, lines: object[], budgets: string) {
+async function contextIn(dir: string, lines: object[], budget: number) {
   const set = join(dir, "evals", "context.jsonl");
   writeFileSync(set, [{ now: NOW }, ...lines].map((l) => JSON.stringify(l)).join("\n"));
   const run = await runCli(dir, [
@@ -233,13 +239,13 @@ async function contextIn(dir: string, lines: object[], budgets: string) {
     set,
     "--context",
     "--budgets",
-    budgets,
+    String(budget),
   ]);
   expect(run.stderr).toBe("");
   expect(run.code).toBe(0);
   const out = JSON.parse(run.stdout);
-  return (id: string): ContextOutcome =>
-    out.context.per_query.find((o: ContextOutcome) => o.id === id);
+  expect(out.context.per_query).toHaveLength(lines.length);
+  return (id: string) => outcome(out.context.per_query, id, budget);
 }
 
 describe("what counts as the answer", () => {
@@ -273,7 +279,7 @@ describe("what counts as the answer", () => {
         },
         { id: "me", q: "tax return deadline", class: "x", expected: ["me/identity.md"] },
       ],
-      "4000",
+      4000,
     );
     expect(at("knee").answer_present).toBe(false);
     expect(at("focus").answer_present).toBe(false);
@@ -326,7 +332,7 @@ describe("what counts as the answer", () => {
         { id: "spaced", q: "zygomorphic", class: "x", expected: ["notes/knee rehab (left).md"] },
         { id: "titled", q: "zygomorphic", class: "x", expected: ["notes/other.md"] },
       ],
-      "4000",
+      4000,
     );
     expect(at("spaced").answer_present).toBe(true);
     expect(at("titled").answer_present).toBe(false);
