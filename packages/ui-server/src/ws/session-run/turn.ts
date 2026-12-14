@@ -182,7 +182,18 @@ export async function runSlotTurn(
   try {
     announceTurnStart(slot, current, run.startedAt);
   } catch (error) {
-    await teardownTurn(run, UNCLASSIFIED_OUTCOME);
+    const failed = classifyFailedTurn({
+      ...abortFacts(run),
+      lastResult: turn.lastResult,
+      stops: run.stops,
+      error,
+      egressFailure: undefined,
+      enteredBackend: false,
+      backendRejected: false,
+      googleChat: run.recorder?.holdsGoogleData() ?? false,
+    });
+    run.recorder?.finish(failed.recorder, failed.recorderReason);
+    await teardownTurn(run, failed);
     throw error;
   }
   return {

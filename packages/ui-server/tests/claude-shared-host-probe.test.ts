@@ -565,7 +565,7 @@ describe("hosted Claude single-turn shared worker-host probe (#4398)", () => {
     });
     cleanups.push(() => host.close());
 
-    const settled: string[] = [];
+    const settled: Array<{ outcome: string; reason: string | undefined }> = [];
     await expect(
       runSession(host, {
         authorization: f.authorization,
@@ -577,8 +577,8 @@ describe("hosted Claude single-turn shared worker-host probe (#4398)", () => {
             throw new Error("work.started exploded in announceTurnStart");
           },
           observe: () => {},
-          settle: (outcome) => {
-            settled.push(outcome);
+          settle: (outcome, detail) => {
+            settled.push({ outcome, reason: detail?.reason });
           },
         },
       }),
@@ -597,7 +597,20 @@ describe("hosted Claude single-turn shared worker-host probe (#4398)", () => {
     expect(removedAbortListeners, "ANNOUNCE_THROW_REMOVED_ABORT_LISTENER").toBe(
       addedAbortListeners,
     );
-    expect(settled, "ANNOUNCE_THROW_SETTLED_WORK_VIA_TEARDOWN").toContain("error");
+    expect(settled[0], "ANNOUNCE_THROW_SETTLED_WORK_WITH_ERROR_REASON").toEqual({
+      outcome: "error",
+      reason: "work.started exploded in announceTurnStart",
+    });
+    const lifecycleRow = f.db
+      .query("SELECT record FROM activity_turn_lifecycles WHERE turn_id = ?")
+      .get(mintedTurnId!) as { record: string } | null;
+    expect(
+      lifecycleRow ? JSON.parse(lifecycleRow.record) : null,
+      "ANNOUNCE_THROW_RECORDS_ERROR_REASON_ON_LIFECYCLE",
+    ).toMatchObject({
+      outcome: "error",
+      reason: "work.started exploded in announceTurnStart",
+    });
     expect(host.coordinator.running.size, "ANNOUNCE_THROW_RELEASED_SLOT").toBe(0);
   });
 

@@ -5,7 +5,7 @@ import {
   summarizeTurnWorkerHostProbes,
   type WorkerHostProbeBoundary,
   type WorkerHostProbeEvent,
-} from "./worker-host-probes.js";
+} from "../native-proof/worker-host-probes.js";
 
 test("instrumentWorkerHostProbes preserves async probeAsync without sync fallback and attributes active turns", async () => {
   let syncCalls = 0;
