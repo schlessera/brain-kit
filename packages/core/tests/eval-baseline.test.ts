@@ -1,8 +1,8 @@
 /**
  * `brain eval --baseline`: a run compared per query against a stored one,
  * the net-loss and must-pass gate, "not comparable" as its own exit code,
- * `--redact`, and the doctor reminder. The real bin on a temp copy of the
- * fixture corpus, keyless, FTS lane.
+ * `--redact`, and the doctor reminder. The bin covers each exit status,
+ * writes and output streams. Repeated comparisons use the same CLI in process.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
@@ -13,6 +13,8 @@ import { BaselineError, compareRuns, parseStoredRun, signTestP } from "../src/li
 import type { StoredRun } from "../src/lib/eval-baseline";
 import { packageVersion } from "../src/package-version";
 import { cleanup, makeTempBrain, runCli } from "./cli-harness";
+import { runCliInProcess } from "./cli-in-process-runner";
+import { indexFixture } from "./index-fixture";
 
 // Four queries, each a known top-1 full-text hit on the fixture.
 const SET = [
@@ -40,8 +42,8 @@ function writeSet(name: string, lines: object[]): string {
   return `evals/${name}`;
 }
 
-async function evalRun(...args: string[]) {
-  const run = await runCli(root, [
+async function evaluate(runCommand: typeof runCli, ...args: string[]) {
+  const run = await runCommand(root, [
     "eval",
     "--mode",
     "fts",
@@ -50,18 +52,15 @@ async function evalRun(...args: string[]) {
     "--json",
     ...args,
   ]);
-  let out;
-  try {
-    out = JSON.parse(run.stdout);
-  } catch {
-    out = undefined;
-  }
-  return { ...run, out };
+  return { ...run, out: run.stdout ? JSON.parse(run.stdout) : undefined };
 }
+
+const evalRun = (...args: string[]) => evaluate(runCli, ...args);
+const compareInProcess = (...args: string[]) => evaluate(runCliInProcess, ...args);
 
 beforeAll(async () => {
   root = makeTempBrain();
-  expect((await runCli(root, ["index", "--json"])).code).toBe(0);
+  await indexFixture(root);
   const stored = await evalRun("--set", writeSet("set.jsonl", SET), "--out", "evals/baseline.json");
   expect(stored.code).toBe(0);
   expect(stored.out.rows[0].hit_at["1"]).toBe(1);
@@ -80,12 +79,9 @@ describe("brain eval --baseline", () => {
     expect(code).toBe(0);
     expect(out.baseline.comparable).toBe(true);
     expect(out.baseline.modes).toHaveLength(1);
-    expect(out.baseline.modes[0].hit_at["1"]).toMatchObject({
-      lost: [],
-      gained: [],
-      unchanged: 4,
-      sign_test_p: 1,
-    });
+    const unchanged = { lost: [], gained: [], unchanged: 4, sign_test_p: 1 };
+    expect(out.baseline.modes[0].mode).toBe("fts");
+    expect(out.baseline.modes[0].hit_at).toEqual({ 1: unchanged, 3: unchanged, 10: unchanged });
     expect(out.baseline.gate).toMatchObject({ failed: false, reasons: [] });
   });
 
@@ -98,7 +94,9 @@ describe("brain eval --baseline", () => {
       "--allow-set-change",
     );
     expect(code).toBe(1);
-    expect(out.baseline.modes[0].hit_at["1"].lost.sort()).toEqual(["knee", "sleep"]);
+    expect(out.baseline.modes[0].hit_at["1"].lost.toSorted()).toEqual(["knee", "sleep"]);
+    expect(out.baseline.modes[0].hit_at["1"].unchanged).toBe(2);
+    expect(out.baseline.gate.failed).toBe(true);
     expect(out.baseline.modes[0].hit_at["1"].gained).toEqual([]);
     expect(out.baseline.modes[0].hit_at["1"].sign_test_p).toBe(0.5);
     expect(out.baseline.gate.reasons).toEqual([
@@ -111,7 +109,7 @@ describe("brain eval --baseline", () => {
       "one-lost.jsonl",
       SET.map((q) => (q.id === "dob" ? { ...q, expected: ["me/identity.md"] } : q)),
     );
-    const passes = await evalRun(
+    const passes = await compareInProcess(
       "--set",
       set,
       "--baseline",
@@ -119,6 +117,12 @@ describe("brain eval --baseline", () => {
       "--allow-set-change",
     );
     expect(passes.code).toBe(0);
+    expect(passes.out.baseline.gate).toEqual({
+      failed: false,
+      max_net_loss: 2,
+      must_pass: [],
+      reasons: [],
+    });
     expect(passes.out.baseline.modes[0].hit_at["1"].lost).toEqual(["dob"]);
     const fails = await evalRun(
       "--set",
@@ -130,10 +134,11 @@ describe("brain eval --baseline", () => {
       "alias",
     );
     expect(fails.code).toBe(1);
+    expect(fails.out.baseline.gate).toMatchObject({ failed: true, must_pass: ["alias"] });
     expect(fails.out.baseline.gate.reasons).toEqual([
       'fts: must-pass class "alias" lost dob on hit@1',
     ]);
-    const loose = await evalRun(
+    const strict = await compareInProcess(
       "--set",
       set,
       "--baseline",
@@ -142,7 +147,13 @@ describe("brain eval --baseline", () => {
       "--max-net-loss",
       "1",
     );
-    expect(loose.code).toBe(1);
+    expect(strict.code).toBe(1);
+    expect(strict.out.baseline.gate).toEqual({
+      failed: true,
+      max_net_loss: 1,
+      must_pass: [],
+      reasons: ["fts: net loss of 1 on hit@1 (lost 1, gained 0; limit 1)"],
+    });
   });
 
   test("a baseline written from a different set is not comparable: exit 3, not a pass", async () => {
@@ -157,6 +168,8 @@ describe("brain eval --baseline", () => {
     );
     expect(code).toBe(3);
     expect(out.baseline.comparable).toBe(false);
+    expect(out.baseline.modes).toEqual([]);
+    expect(out.baseline.gate).toMatchObject({ failed: false, reasons: [] });
     expect(out.baseline.not_comparable[0]).toContain("set_sha256 differs");
   });
 
@@ -170,10 +183,15 @@ describe("brain eval --baseline", () => {
       per_query: stored.per_query.map((q: object) => ({ ...q, mode: "hybrid" })),
     };
     writeFileSync(join(root, "evals", "other-mode.json"), JSON.stringify(hybrid));
-    expect(
-      (await evalRun("--set", "evals/set.jsonl", "--baseline", "evals/other-mode.json")).code,
-    ).toBe(3);
-    const k = await evalRun(
+    const mode = await compareInProcess(
+      "--set",
+      "evals/set.jsonl",
+      "--baseline",
+      "evals/other-mode.json",
+    );
+    expect(mode.code).toBe(3);
+    expect(mode.out.baseline.not_comparable).toEqual(["modes differ: baseline hybrid, run fts"]);
+    const k = await compareInProcess(
       "--set",
       "evals/set.jsonl",
       "--baseline",
@@ -186,7 +204,7 @@ describe("brain eval --baseline", () => {
   });
 
   test("with --allow-set-change, only the queries both runs have are compared", async () => {
-    const { code, out } = await evalRun(
+    const { code, out } = await compareInProcess(
       "--set",
       writeSet("fewer.jsonl", SET.slice(0, 3)),
       "--baseline",
@@ -195,7 +213,23 @@ describe("brain eval --baseline", () => {
     );
     expect(code).toBe(0);
     expect(out.baseline).toMatchObject({ only_in_baseline: ["dob"], only_in_run: [] });
-    expect(out.baseline.modes[0].hit_at["1"].unchanged).toBe(3);
+    expect(out.baseline.modes[0].hit_at["1"]).toMatchObject({ unchanged: 3, lost: [], gained: [] });
+
+    // A new hit is not a gain against a baseline that never scored it.
+    const extra = await compareInProcess(
+      "--set",
+      writeSet("extra.jsonl", [...SET, { ...SET[0], id: "extra" }]),
+      "--baseline",
+      "evals/baseline.json",
+      "--allow-set-change",
+    );
+    expect(extra.code, extra.stderr).toBe(0);
+    expect(extra.out.baseline).toMatchObject({ only_in_baseline: [], only_in_run: ["extra"] });
+    expect(extra.out.baseline.modes[0].hit_at["1"]).toMatchObject({
+      unchanged: 4,
+      lost: [],
+      gained: [],
+    });
   });
 
   test("a missing baseline is refused before scoring; gate flags need --baseline", async () => {
@@ -208,11 +242,12 @@ describe("brain eval --baseline", () => {
       ["--must-pass", "exact"],
       ["--allow-set-change"],
     ]) {
-      const run = await evalRun("--set", "evals/set.jsonl", ...flag);
+      const run = await compareInProcess("--set", "evals/set.jsonl", ...flag);
       expect(run.code).toBe(2);
+      expect(run.stdout).toBe("");
       expect(run.stderr).toContain(`${flag[0]} needs --baseline`);
     }
-    const noOne = await evalRun(
+    const noOne = await compareInProcess(
       "--set",
       "evals/set.jsonl",
       "--baseline",
@@ -221,6 +256,7 @@ describe("brain eval --baseline", () => {
       "3,10",
     );
     expect(noOne.code).toBe(2);
+    expect(noOne.stdout).toBe("");
     expect(noOne.stderr).toContain("--k must include 1");
   });
 });
@@ -229,7 +265,6 @@ describe("--redact", () => {
   test("leaves out every query text and every path from the set, in the output and in --out", async () => {
     const texts = SET.map((q) => q.q);
     const paths = [...new Set(SET.flatMap((q) => q.expected))];
-    expect(texts.every((t) => t.length > 0) && paths.length > 0).toBe(true);
 
     const { code, stdout, out } = await evalRun(
       "--set",
@@ -242,12 +277,16 @@ describe("--redact", () => {
     );
     expect(code).toBe(0);
     const written = readFileSync(join(root, "evals", "shared.json"), "utf-8");
+    expect(JSON.parse(written)).toEqual(out);
     for (const text of [stdout, written]) {
       for (const t of texts) expect(text).not.toContain(t);
       for (const p of paths) expect(text).not.toContain(p);
     }
-    expect(out.per_query.length).toBe(4);
-    for (const q of out.per_query) expect(Object.keys(q)).not.toContain("q");
+    for (const q of out.per_query) {
+      expect(q).not.toHaveProperty("q");
+      expect(q).not.toHaveProperty("expected");
+      expect(q).not.toHaveProperty("top");
+    }
     expect(out.per_query.map((q: { id: string }) => q.id)).toEqual([
       "scope",
       "knee",
@@ -268,6 +307,9 @@ describe("--redact", () => {
       "evals/redacted-baseline.json",
     );
     expect(written.code).toBe(0);
+    expect(JSON.parse(readFileSync(join(root, "evals/redacted-baseline.json"), "utf8"))).toEqual(
+      written.out,
+    );
     const { code, out } = await evalRun(
       "--set",
       "evals/set.jsonl",
@@ -280,31 +322,37 @@ describe("--redact", () => {
 });
 
 describe("brain doctor", () => {
-  async function evalBaselineCheck(version: string) {
+  async function evalBaselineCheck(brain: string, version: string) {
     const stored = JSON.parse(readFileSync(join(root, "evals", "baseline.json"), "utf-8"));
     stored.meta.version = version;
-    writeFileSync(join(root, "evals", "baseline.json"), JSON.stringify(stored));
+    writeFileSync(join(brain, "evals", "baseline.json"), JSON.stringify(stored));
     writeFileSync(
-      join(root, ".mcp.json"),
+      join(brain, ".mcp.json"),
       JSON.stringify({
         mcpServers: { brain: { command: "bun", args: ["node_modules/.bin/brain", "mcp"] } },
       }),
     );
-    const { stdout, code } = await runCli(root, ["doctor", "--json"]);
+    const { stdout, code } = await runCli(brain, ["doctor", "--json"]);
     expect(code).toBe(0);
     return JSON.parse(stdout).checks.find((c: { id: string }) => c.id === "eval-baseline");
   }
 
   test("reminds to re-run the baseline when it was recorded on another version, and not otherwise", async () => {
-    const other = await evalBaselineCheck("0.0.0");
-    expect(other).toMatchObject({
-      status: "warn",
-      fix: "run `brain eval --baseline evals/baseline.json`",
-    });
-    expect(other.detail).toContain("recorded with 0.0.0");
-    const same = await evalBaselineCheck(packageVersion());
-    expect(same.status).toBe("pass");
-    expect(same.fix).toBeUndefined();
+    const brain = makeTempBrain();
+    try {
+      await indexFixture(brain);
+      const other = await evalBaselineCheck(brain, "0.0.0");
+      expect(other).toMatchObject({
+        status: "warn",
+        fix: "run `brain eval --baseline evals/baseline.json`",
+      });
+      expect(other.detail).toContain("recorded with 0.0.0");
+      const same = await evalBaselineCheck(brain, packageVersion());
+      expect(same.status).toBe("pass");
+      expect(same.fix).toBeUndefined();
+    } finally {
+      cleanup(brain);
+    }
   });
 });
 
@@ -400,28 +448,34 @@ describe("an incomplete baseline is refused, never compared", () => {
       })),
     ),
   });
-  const refuse = (run: StoredRun) =>
-    expect(() => parseStoredRun(JSON.stringify(run))).toThrow(BaselineError);
+  function refuse(run: StoredRun, reason: string) {
+    const parse = () => parseStoredRun(JSON.stringify(run));
+    expect(parse).toThrow(BaselineError);
+    expect(parse).toThrow(reason);
+  }
 
   test("a complete run parses", () => {
-    expect(parseStoredRun(JSON.stringify(base())).per_query).toHaveLength(4);
+    const complete = base();
+    expect(parseStoredRun(JSON.stringify(complete))).toEqual(complete);
+    complete.per_query[0].hit_at = { 1: false, 10: true };
+    expect(parseStoredRun(JSON.stringify(complete))).toEqual(complete);
   });
 
   test("a hit_at without every k", () => {
     const run = base();
     run.per_query[0].hit_at = {};
-    refuse(run);
+    refuse(run, 'query "a" in mode fts has no hit at k 1, 10');
     run.per_query[0].hit_at = { "1": true };
-    refuse(run);
+    refuse(run, 'query "a" in mode fts has no hit at k 10');
   });
 
   test("a mode missing some queries, a duplicate, or a mode meta does not name", () => {
     const missing = base();
     missing.per_query = missing.per_query.filter((q) => !(q.mode === "fts" && q.id === "b"));
-    refuse(missing);
+    refuse(missing, "its modes do not all score the same queries");
     const duplicate = base();
     duplicate.per_query.push({ ...duplicate.per_query[0] });
-    refuse(duplicate);
+    refuse(duplicate, 'query "a" appears twice in mode fts');
     const stray = base();
     stray.per_query.push({
       mode: "vector",
@@ -429,26 +483,26 @@ describe("an incomplete baseline is refused, never compared", () => {
       class: "exact",
       hit_at: { "1": true, "10": true },
     });
-    refuse(stray);
+    refuse(stray, 'per_query has mode "vector", which meta.modes does not name');
   });
 
   test("null hits only for a no-answer query, and a query keeps its class in every mode", () => {
     const answerableNull = base();
     answerableNull.per_query[0].hit_at = null;
-    refuse(answerableNull);
+    refuse(answerableNull, 'query "a" in mode fts is answerable but has no hits');
     const noAnswerHits = base();
     for (const q of noAnswerHits.per_query) if (q.id === "b") q.class = "no-answer";
-    refuse(noAnswerHits);
+    refuse(noAnswerHits, 'query "b" in mode fts is no-answer but has hits');
     const classDrift = base();
     const drifted = classDrift.per_query.find((q) => q.id === "b" && q.mode === "hybrid")!;
     drifted.class = "no-answer";
     drifted.hit_at = null;
-    refuse(classDrift);
+    refuse(classDrift, 'query "b" is class exact in one mode and no-answer in another');
     // The legitimate shape still parses: a no-answer query, null in every mode.
     const noAnswer = base();
     for (const q of noAnswer.per_query)
       if (q.id === "b") Object.assign(q, { class: "no-answer", hit_at: null });
-    expect(parseStoredRun(JSON.stringify(noAnswer)).per_query).toHaveLength(4);
+    expect(parseStoredRun(JSON.stringify(noAnswer))).toEqual(noAnswer);
   });
 
   test("the CLI refuses answerable null hits with exit 2 instead of skipping them", async () => {
@@ -479,11 +533,13 @@ describe("an incomplete baseline is refused, never compared", () => {
     );
     expect(code).toBe(2);
     expect(stdout).toBe("");
-    expect(stderr).toContain("not a complete brain eval run");
+    expect(stderr).toContain(
+      'not a complete brain eval run: query "scope" in mode fts has no hit at k 1, 3, 10',
+    );
   });
 
   test("a gate flag out of range is a usage error: exit 2, never the gate's 1", async () => {
-    const { code, stderr } = await evalRun(
+    const { code, stdout, stderr } = await evalRun(
       "--set",
       "evals/set.jsonl",
       "--baseline",
@@ -492,6 +548,7 @@ describe("an incomplete baseline is refused, never compared", () => {
       "0",
     );
     expect(code).toBe(2);
+    expect(stdout).toBe("");
     expect(stderr).toContain("--max-net-loss takes a positive integer");
   });
 });
@@ -511,7 +568,7 @@ describe("--redact in the human output", () => {
       join(brain, "notes", "eval-notes.md"),
       `---\ntitle: Eval notes\ntype: note\ncreated: 2026-07-01\nupdated: 2026-07-01\n---\n\n${texts.join(", ")}\n`,
     );
-    expect((await runCli(brain, ["index", "--json"])).code).toBe(0);
+    await indexFixture(brain);
     const set = [SET[0], SET[1], MISSING, SET[3]];
     writeFileSync(
       join(brain, "evals", "set.jsonl"),
@@ -547,6 +604,7 @@ describe("--redact in the human output", () => {
       "evals/baseline.json",
     ];
     const plain = await runCli(brain, [...args, "--human"]);
+    expect(plain.code, plain.stderr).toBe(0);
     // Without --redact the leaks are real: the warning and the missed query name paths.
     expect(plain.stdout).toContain("notes/eval-notes.md");
     expect(plain.stdout).toContain("Missed at hit@1");
@@ -565,7 +623,9 @@ describe("--redact in the human output", () => {
     ]) {
       expect(redacted.stdout, leak).not.toContain(leak);
     }
-    const json = JSON.parse((await runCli(brain, [...args, "--json", "--redact"])).stdout);
+    const report = await runCli(brain, [...args, "--json", "--redact"]);
+    expect(report.code, report.stderr).toBe(0);
+    const json = JSON.parse(report.stdout);
     expect(json.meta).toMatchObject({ set: null, source: null });
     expect(json.warnings).toEqual(["1 warning(s) withheld by --redact"]);
   });
@@ -576,7 +636,7 @@ describe("--redact in the human output", () => {
       join(brain, "evals", "swapped.jsonl"),
       [{ now: "2026-07-12" }, ...swapped].map((l) => JSON.stringify(l)).join("\n"),
     );
-    const { stdout } = await runCli(brain, [
+    const { code, stdout, stderr } = await runCli(brain, [
       "eval",
       "--mode",
       "fts",
@@ -589,9 +649,9 @@ describe("--redact in the human output", () => {
       "evals/baseline.json",
       "--allow-set-change",
     ]);
+    expect(code, stderr).toBe(0);
     // The quoting note already outranks the knee note at hit@1 in this brain,
     // so the loss shows at hit@3, and per class under it.
-    expect(stdout).toContain("[fts] hit@3: lost 1 (knee), gained 0 (-), unchanged 3");
     expect(stdout).toContain(
       "[fts] hit@3: lost 1 (knee), gained 0 (-), unchanged 3, sign test p 1.00\n      exact: lost 1 (knee), gained 0 (-), unchanged 2\n      alias: lost 0 (-), gained 0 (-), unchanged 1",
     );
@@ -617,6 +677,7 @@ describe("--redact on a refused run", () => {
   async function refusedBothWays(args: string[], leaks: string[]) {
     const plain = await eval_(...args);
     expect(plain.code).toBe(2);
+    expect(plain.stdout).toBe("");
     for (const leak of leaks) expect(plain.stderr, leak).toContain(leak);
     const redacted = await eval_(...args, "--redact");
     expect(redacted.code).toBe(2);
@@ -632,7 +693,7 @@ describe("--redact on a refused run", () => {
       join(brain, "notes", "eval-notes.md"),
       `---\ntitle: Eval notes\ntype: note\ncreated: 2026-07-01\nupdated: 2026-07-01\n---\n\n${texts.join(", ")}\n`,
     );
-    expect((await runCli(brain, ["index", "--json"])).code).toBe(0);
+    await indexFixture(brain);
     set("set.jsonl", SET);
   });
   afterAll(() => cleanup(brain));
@@ -691,6 +752,7 @@ describe("--redact on a refused run", () => {
   test("an error about a path given on the command line still repeats it", async () => {
     const set_ = await eval_("--set", "evals/typed-by-hand.jsonl", "--redact");
     expect(set_.code).toBe(2);
+    expect(set_.stdout).toBe("");
     expect(set_.stderr).toContain("evals/typed-by-hand.jsonl");
     const baseline = await eval_(
       "--set",
@@ -700,6 +762,7 @@ describe("--redact on a refused run", () => {
       "--redact",
     );
     expect(baseline.code).toBe(2);
+    expect(baseline.stdout).toBe("");
     expect(baseline.stderr).toContain("evals/typed-baseline.json");
   });
 });
