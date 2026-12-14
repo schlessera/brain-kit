@@ -1,3 +1,4 @@
+import { registerActivityBatchOps } from "./store-capabilities.js";
 import { pricingForSpeed } from "../pricing/fast-output.js";
 import { stoppedTime } from "./stopped-time.js";
 import {
@@ -477,25 +478,6 @@ export interface ActivityStore {
    * terminal write); the store just enforces once-ness.
    */
   endSpan(spanId: string, input: EndSpanInput): boolean;
-  /**
-   * Atomically close a span (write-once) and append its output event in one
-   * transaction (#6083).
-   */
-  completeToolSpan(
-    spanId: string,
-    end: EndSpanInput,
-    event: { eventType: string; payload: unknown; ts?: number; cap?: number },
-  ): { ended: boolean; event: SpanEventRow | null };
-  /**
-   * Atomically close the root span, cascade-close any remaining open spans of
-   * the run, and upsert the run's rollup in one transaction (#6083).
-   */
-  finishRun(
-    runId: string,
-    rootSpanId: string,
-    end: EndSpanInput,
-    cascade: { outcome: SpanOutcome; reason: string },
-  ): { ended: boolean; cascaded: number };
   /** Non-terminal field updates (usage enrichment, wait boundary, attrs). */
   patchSpan(
     spanId: string,
@@ -566,8 +548,6 @@ export type ActivityWriteMethod =
   | "writeLifecycle"
   | "startSpan"
   | "endSpan"
-  | "completeToolSpan"
-  | "finishRun"
   | "patchSpan"
   | "appendEvent"
   | "heartbeat"
@@ -586,9 +566,6 @@ export type ActivityWriteMethod =
  * return.
  */
 export type AwaitableActivityStore = Omit<ActivityStore, ActivityWriteMethod> & {
-  /** True when standalone writes commit on an off-loop SQLite write worker (#6083). */
-  readonly offloop?: boolean;
-} & {
   [K in Exclude<ActivityWriteMethod, "writeClientReceipt">]: (
     ...args: Parameters<ActivityStore[K]>
   ) => Awaitable<ReturnType<ActivityStore[K]>>;
@@ -1000,7 +977,7 @@ export function createActivityStore(
     const kind = live?.kind ?? (kept?.principal_id === principalId ? kept.principal_kind : null);
     return isPrincipalKind(kind) ? kind : null;
   };
-  return {
+  const store: ActivityStore = {
     writer,
     previousSessionRoot(spanId, sessionId) {
       // The session is the root's column or, while that is NULL, its attribute: one indexed lookup each, newest wins.
@@ -1249,35 +1226,6 @@ export function createActivityStore(
 
     endSpan(spanId, input) {
       return inWrite(() => endSpanInTx(spanId, input));
-    },
-
-    completeToolSpan(spanId, end, event) {
-      return inWrite(() => {
-        const ended = endSpanInTx(spanId, end);
-        const row = appendEventInTx(spanId, event.eventType, event.payload, event.ts, event.cap);
-        return { ended, event: row };
-      });
-    },
-
-    finishRun(runId, rootSpanId, end, cascade) {
-      getPricing(); // construct outside the write lock; rollup reuses it
-      return inWrite(() => {
-        const ended = endSpanInTx(rootSpanId, end);
-        const open = db.query(ACTIVITY_SQL.openSpansByRun).all(runId) as Array<{ span_id: string }>;
-        let cascaded = 0;
-        for (const { span_id } of open) {
-          if (
-            endSpanInTx(span_id, {
-              outcome: cascade.outcome,
-              reason: cascade.reason,
-              endedAt: end.endedAt,
-            })
-          )
-            cascaded++;
-        }
-        rollupRunInTx(runId);
-        return { ended, cascaded };
-      });
     },
 
     patchSpan(spanId, patch) {
@@ -1628,6 +1576,36 @@ export function createActivityStore(
       });
     },
   };
+  registerActivityBatchOps(store, {
+    completeToolSpan(spanId, end, event) {
+      return inWrite(() => {
+        const ended = endSpanInTx(spanId, end);
+        const row = appendEventInTx(spanId, event.eventType, event.payload, event.ts, event.cap);
+        return { ended, event: row };
+      });
+    },
+    finishRun(runId, rootSpanId, end, cascade) {
+      getPricing(); // construct outside the write lock; rollup reuses it
+      return inWrite(() => {
+        const ended = endSpanInTx(rootSpanId, end);
+        const open = db.query(ACTIVITY_SQL.openSpansByRun).all(runId) as Array<{ span_id: string }>;
+        let cascaded = 0;
+        for (const { span_id } of open) {
+          if (
+            endSpanInTx(span_id, {
+              outcome: cascade.outcome,
+              reason: cascade.reason,
+              endedAt: end.endedAt,
+            })
+          )
+            cascaded++;
+        }
+        rollupRunInTx(runId);
+        return { ended, cascaded };
+      });
+    },
+  });
+  return store;
 }
 
 /** Per-model token counts, as priced; absent fields count as zero consumed. */

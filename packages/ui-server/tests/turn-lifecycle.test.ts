@@ -1270,3 +1270,107 @@ test("off-loop runSession flushes recorderSettledAt even when idleEmittedAt is s
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("off-loop runSession settles queued follow-up lifecycles cancelled while acceptedAt is in flight", async () => {
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { openSqliteWriter } = await import("../src/db/write-worker.js");
+  const { createOffloopActivityStore } = await import("../src/activity/store-writes.js");
+  const { createActivityStream } = await import("../src/activity/stream.js");
+  const { WsHost } = await import("../src/ws/host.js");
+  const { handleChatMessage, runSession } = await import("../src/ws/run-session.js");
+  const { createSessionCatalog } = await import("../src/ws/session-catalog.js");
+  const { createStaticBackendRegistry } = await import("../src/agent/backend.js");
+  const { makeFakeBackend } = await import("./helpers/fake-backend.js");
+  const { testAuthorization } = await import("./helpers/principal.js");
+  const root = mkdtempSync(join(tmpdir(), "odysseus-lifecycle-cancelled-queued-"));
+  const db = createUiDb(join(root, "ui.db"));
+  const writer = openSqliteWriter(db);
+  const rawStore = createOffloopActivityStore(db, writer, { writer: "odysseus-server" });
+  const stream = createActivityStream(rawStore);
+  let releaseQueuedAccept!: () => void;
+  const queuedAcceptBlocked = new Promise<void>((resolve) => {
+    releaseQueuedAccept = resolve;
+  });
+  let markQueuedCancelled!: () => void;
+  const queuedCancelled = new Promise<void>((resolve) => {
+    markQueuedCancelled = resolve;
+  });
+  let queuedTurnId: string | undefined;
+  let queuedWriteCount = 0;
+  const store = Object.create(rawStore) as typeof rawStore;
+  Object.defineProperty(store, "writeLifecycle", {
+    enumerable: true,
+    value: async (
+      record: import("@schlessera/brain-ui-sdk/protocol").ActivityTurnLifecycle,
+      principalId?: string,
+    ) => {
+      if (record.queuedAt !== undefined) {
+        queuedTurnId = record.turnId;
+        const count = ++queuedWriteCount;
+        if (count === 1) await queuedAcceptBlocked;
+      }
+      return rawStore.writeLifecycle(record, principalId);
+    },
+  });
+  db.query(
+    `INSERT INTO sessions (id, title, created_at, last_active_at, provider_id, backend_id)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+  ).run("ithaca-queued-cancel", "Ithaca", 1, 2, "pi", "pi");
+  const ws = { send() {}, close() {} } as unknown as import("hono/ws").WSContext;
+  const backend = makeFakeBackend({
+    id: "pi",
+    async startTurn(req) {
+      req.bridge.emit({ type: "session_info", sessionId: "ithaca-queued-cancel", isNew: false });
+      const running = host.coordinator.bySession.get("ithaca-queued-cancel")!;
+      // Enqueue a follow-up while turn 1 runs; its acceptedAt write blocks in-flight.
+      await handleChatMessage(host, ws, {
+        authorization: testAuthorization("odysseus"),
+        sessionId: "ithaca-queued-cancel",
+        text: "Queued follow-up cancelled mid-flight",
+        attachments: [],
+        requestId: "req-queued-cancel",
+      });
+      // Cancel splices the queued entry out of turn.queue and calls finish("cancelled")
+      // while acceptedAt is still inFlight on the off-loop store.
+      host.coordinator.cancelTurn(running, "cancelled while queued acceptedAt in flight");
+      markQueuedCancelled();
+    },
+  });
+  const host = new WsHost({
+    registry: createStaticBackendRegistry([backend], "pi"),
+    catalog: createSessionCatalog(() => db),
+    activity: { store, stream },
+  });
+  try {
+    let runSessionSettled = false;
+    const sessionPromise = runSession(host, {
+      authorization: testAuthorization("odysseus"),
+      sessionId: "ithaca-queued-cancel",
+      text: "First turn",
+      attachments: [],
+    }).then(() => {
+      runSessionSettled = true;
+    });
+    await queuedCancelled;
+    await writer.idle();
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(runSessionSettled, "RUN_SESSION_WAITS_FOR_CANCELLED_QUEUED_LIFECYCLE").toBe(false);
+    releaseQueuedAccept();
+    await sessionPromise;
+    expect(queuedTurnId, "QUEUED_FOLLOWUP_CREATED_LIFECYCLE").toBeDefined();
+    expect(queuedWriteCount, "CANCELLED_QUEUED_LIFECYCLE_FINISH_SUBMITTED").toBe(2);
+    expect(
+      store.lifecycle(queuedTurnId!)?.outcome,
+      "CANCELLED_QUEUED_LIFECYCLE_DURABLE_BEFORE_RUN_SESSION_RESOLVES",
+    ).toBe("cancelled");
+  } finally {
+    releaseQueuedAccept();
+    host.close();
+    stream.close();
+    await writer.close();
+    db.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

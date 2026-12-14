@@ -7,6 +7,7 @@ import type {
   ActivitySpanOutcome,
 } from "@schlessera/brain-ui-sdk/protocol";
 import type { AwaitableActivityStore } from "./store.js";
+import { isActivityStoreOffloop } from "./store-capabilities.js";
 import type { StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
 import { startAdmissionLoad } from "./admission-load.js";
 import { activityBackendMcpInitSchema } from "@schlessera/brain-ui-sdk/internal";
@@ -205,7 +206,7 @@ export function createTurnLifecycle(
   let persist: (urgency?: PersistUrgency) => void;
   let flush: () => void;
   let settled: () => Promise<void>;
-  if (store.offloop) {
+  if (isActivityStoreOffloop(store)) {
     let inFlight = false;
     let pendingDirty = false;
     let pendingUrgent = false;

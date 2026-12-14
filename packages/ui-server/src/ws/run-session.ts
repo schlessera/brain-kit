@@ -1,3 +1,4 @@
+import { isActivityStoreOffloop } from "../activity/store-capabilities.js";
 import { createTurnLifecycle } from "../activity/turn-lifecycle.js";
 import { withChatFiles } from "../attachments/context.js";
 import type {
@@ -116,6 +117,15 @@ export async function runSession(host: WsHost, initial: RunSessionInput): Promis
  * awaits runs in one synchronous step here: routing's end and the turn's
  * registration, and a turn's result and the next dequeue or the slot's close.
  */
+/**
+ * Lifecycles queued onto a starting or running slot (#6083). Recorded at
+ * enqueue time so cancelled, revoked, or evicted follow-ups whose `acceptedAt`
+ * write was still in flight off-loop are still awaited before `runSession()`
+ * resolves, even after `cancelAll` / `cancelTurn` / `revokePrincipals` removes
+ * them from `queue`.
+ */
+const SLOT_LIFECYCLES = new WeakMap<object, Set<TurnLifecycle>>();
+
 async function runRetainedSession(
   host: WsHost,
   initial: RunSessionInput,
@@ -127,10 +137,11 @@ async function runRetainedSession(
     for (const entry of entries) if (entry?.lifecycle) lifecycles.add(entry.lifecycle);
   };
   const settleLifecycles = async () => {
-    if (!host.activity?.store.offloop) return;
+    if (!isActivityStoreOffloop(host.activity?.store)) return;
     await Promise.all([...lifecycles].map((item) => item.settled()));
   };
   const starting = beginSlotStart(host, initial);
+  SLOT_LIFECYCLES.set(starting, lifecycles);
   let target: Awaited<ReturnType<typeof resolveTurnTarget>> | undefined;
   let storedOutputSpeed: import("@schlessera/brain-ui-sdk/protocol").OutputSpeed | null = null;
   let routingFailed = false;
@@ -171,6 +182,7 @@ async function runRetainedSession(
     return;
   }
   const { turn } = slot;
+  SLOT_LIFECYCLES.set(turn, lifecycles);
   let next: QueuedFollowUp | null = firstRequest(initial);
   let activeLifecycle = initialLifecycle;
   try {
@@ -370,6 +382,7 @@ function queueFollowUp(
       release();
     };
   }
+  if (entry.lifecycle) SLOT_LIFECYCLES.get(slot)?.add(entry.lifecycle);
   if (later === -1) slot.queue.push(entry);
   else slot.queue.splice(later, 0, entry);
   const total = parked + incoming;

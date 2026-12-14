@@ -144,22 +144,6 @@ signatures (every public export and the types it is made of)
         readonly writer: string;
         startSpan(input: StartSpanInput): SpanRow;
         endSpan(spanId: string, input: EndSpanInput): boolean;
-        completeToolSpan(spanId: string, end: EndSpanInput, event: {
-            eventType: string;
-            payload: unknown;
-            ts?: number;
-            cap?: number;
-        }): {
-            ended: boolean;
-            event: SpanEventRow | null;
-        };
-        finishRun(runId: string, rootSpanId: string, end: EndSpanInput, cascade: {
-            outcome: SpanOutcome;
-            reason: string;
-        }): {
-            ended: boolean;
-            cascaded: number;
-        };
         patchSpan(spanId: string, patch: {
             sessionId?: string;
             principalId?: string;
@@ -211,7 +195,7 @@ signatures (every public export and the types it is made of)
         sees(run: RunPrincipal): boolean;
     }
   ActivityWriteMethod (packages/ui-server/src/activity/store.ts)
-    export type ActivityWriteMethod = "writeClientReceipt" | "writeLifecycle" | "startSpan" | "endSpan" | "completeToolSpan" | "finishRun" | "patchSpan" | "appendEvent" | "heartbeat" | "cascadeClose" | "sweepOwnOrphans" | "sweepStale" | "rollupRun" | "prune";
+    export type ActivityWriteMethod = "writeClientReceipt" | "writeLifecycle" | "startSpan" | "endSpan" | "patchSpan" | "appendEvent" | "heartbeat" | "cascadeClose" | "sweepOwnOrphans" | "sweepStale" | "rollupRun" | "prune";
   AgentConfig (packages/ui-server/src/config/env.ts)
     export interface AgentConfig {
         backend: string | null;
@@ -278,8 +262,6 @@ signatures (every public export and the types it is made of)
     type Awaitable<T> = T | Promise<T>;
   AwaitableActivityStore (packages/ui-server/src/activity/store.ts)
     export type AwaitableActivityStore = Omit<ActivityStore, ActivityWriteMethod> & {
-        readonly offloop?: boolean;
-    } & {
         [K in Exclude<ActivityWriteMethod, "writeClientReceipt">]: (...args: Parameters<ActivityStore[K]>) => Awaitable<ReturnType<ActivityStore[K]>>;
     } & {
         writeClientReceipt?: (...args: Parameters<NonNullable<ActivityStore["writeClientReceipt"]>>) => Awaitable<ReturnType<NonNullable<ActivityStore["writeClientReceipt"]>>>;
@@ -3268,7 +3250,6 @@ signatures (every public export and the types it is made of)
         idle(): Promise<void>;
         inferenceInFlight(turnId: string): boolean | null;
         isHeld(): boolean;
-        isIdle(): boolean;
         maintain: () => Promise<void>;
         observe(cause?: {
             hold?: ActivityTurnHold;

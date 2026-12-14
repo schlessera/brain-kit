@@ -58,6 +58,7 @@ import {
   providerUnavailablePayloads,
 } from "../governance/provider-unavailable.js";
 import type { AwaitableActivityStore, SpanOutcome, SpanUsage } from "./store.js";
+import { getActivityBatchOps } from "./store-capabilities.js";
 import { orderedWrites } from "./ordered-writes.js";
 import {
   GOOGLE_CHAT_RUN_ERROR_REASON,
@@ -793,8 +794,9 @@ export function createTurnRecorder(
                   ? googleTextRecord(msg.output)
                   : msg.output;
             // Commit span terminal and tool_output event atomically in one transaction (#6083).
-            if (typeof store.completeToolSpan === "function") {
-              store.completeToolSpan(msg.toolUseId, toolEnd, {
+            const batch = getActivityBatchOps(store);
+            if (batch) {
+              batch.completeToolSpan(msg.toolUseId, toolEnd, {
                 eventType: "tool_output",
                 payload: toolOutputPayload,
                 cap: PAYLOAD_EVENT_CAP,
@@ -1343,8 +1345,9 @@ export function createTurnRecorder(
         const cascadeReason = reason !== undefined ? clip(reason, 500) : `turn ${outcome}`;
         // Close root, cascade-close any remaining open child spans, and upsert
         // the run's rollup atomically in one transaction (#6083).
-        if (typeof store.finishRun === "function") {
-          store.finishRun(runId, rootSpanId, rootEnd, {
+        const batch = getActivityBatchOps(store);
+        if (batch) {
+          batch.finishRun(runId, rootSpanId, rootEnd, {
             outcome: "cancelled",
             reason: cascadeReason,
           });
