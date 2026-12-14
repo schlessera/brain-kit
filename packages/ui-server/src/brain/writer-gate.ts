@@ -587,6 +587,56 @@ export function createWriterGate(
                 throw new Error("An unpinned host writer cannot qualify provider folder admission");
               if (requested.some((root) => !folderPaths.includes(root)))
                 throw new Error("Requested writer folder plan is not held");
+              // Read-connection fast-path mirroring retainFolders (#6083, #6206):
+              // when no local gate write is in flight, verify own row and live
+              // peers on the read connection to avoid a write-worker commit.
+              if (pending.size === 0) {
+                const own = db
+                  .query(
+                    "SELECT id FROM writer_gate WHERE id = ? AND brain = ? AND pid = ? AND pid_start = ?",
+                  )
+                  .get(id, brain, SELF.pid, SELF.start);
+                if (own) {
+                  const rows = db
+                    .query(
+                      "SELECT pid, pid_start, folder_topology FROM writer_gate WHERE brain = ? AND id <> ?",
+                    )
+                    .all(brain, id) as {
+                    pid: number;
+                    pid_start: string;
+                    folder_topology: string | null;
+                  }[];
+                  let canReturn = true;
+                  let unretained = false;
+                  for (const row of rows) {
+                    if (
+                      !(row.pid === SELF.pid && row.pid_start === SELF.start) &&
+                      !processAlive(row.pid, row.pid_start)
+                    ) {
+                      canReturn = false;
+                      break;
+                    }
+                    if (row.folder_topology === null) {
+                      canReturn = false;
+                      break;
+                    }
+                    let parsed: ReturnType<typeof folderPlan>;
+                    try {
+                      parsed = folderPlan(row.folder_topology);
+                    } catch {
+                      canReturn = false;
+                      break;
+                    }
+                    if (parsed.unpinnedHost) {
+                      canReturn = false;
+                      break;
+                    }
+                    if (requested.some((path) => !parsed.roots.some((root) => isWithin(path, root))))
+                      unretained = true;
+                  }
+                  if (canReturn) return unretained;
+                }
+              }
               return submit("peers", id, requested);
             };
             const hold: GateHold = {
