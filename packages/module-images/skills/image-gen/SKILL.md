@@ -128,7 +128,9 @@ OpenAI setting: stating one sends the request to an OpenAI model, and a
 Gemini pin with it is refused. The command sends it as given. **Without it, an
 OpenAI request is sent `max`**,
 the highest and most expensive tier, because the user wants the best result
-unless they say otherwise. Pass a lower quality only when the user asks for
+unless they say otherwise. If OpenAI rejects that default quality, the command
+retries at `xhigh` and then `high` and its `note` names the tier it used; tell
+the user when that happens. A stated quality is never stepped down. Pass a lower quality only when the user asks for
 cheaper or faster output; for a throwaway picture, `--draft` is the better
 choice.
 

@@ -72,6 +72,17 @@ const HOST_ETC_FILES: readonly string[] = [
   "resolv.conf",
 ];
 
+/**
+ * Host `/etc` directories the private `/etc` keeps: `alternatives` holds the
+ * links distribution tools resolve through (`/usr/bin/cc` points at
+ * `/etc/alternatives/cc`), so without it the enforcement fixture cannot build.
+ * Nothing of the host's managed CLI policy is in it.
+ */
+const HOST_ETC_DIRS: readonly string[] = ["alternatives"];
+
+/** Every host `/etc` entry the private `/etc` binds back, files first. */
+const HOST_ETC_KEPT: readonly string[] = [...HOST_ETC_FILES, ...HOST_ETC_DIRS];
+
 /** The WSL directory that holds the Windows-side managed policy directory. */
 export const WSL_PROGRAM_FILES = "/mnt/c/Program Files";
 
@@ -103,6 +114,7 @@ function stagePrivateEtc(scratch: string, nonce: string, launcherNetns: string):
   const etc = join(scratch, "etc");
   mkdirSync(join(etc, "claude-code"), { recursive: true });
   for (const name of HOST_ETC_FILES) writeFileSync(join(etc, name), "");
+  for (const name of HOST_ETC_DIRS) mkdirSync(join(etc, name));
   writeFileSync(join(etc, ISOLATION_MARKER), markerRecord(nonce, launcherNetns));
   return etc;
 }
@@ -130,7 +142,7 @@ export function isolatedArgv(
     "--ro-bind",
     etc,
     "/etc",
-    ...HOST_ETC_FILES.flatMap((name) => ["--ro-bind-try", `/etc/${name}`, `/etc/${name}`]),
+    ...HOST_ETC_KEPT.flatMap((name) => ["--ro-bind-try", `/etc/${name}`, `/etc/${name}`]),
     ...masks.flatMap((path) => ["--tmpfs", path]),
     "--proc",
     "/proc",
@@ -213,7 +225,7 @@ export function isolationArgvProblem(
         index > etc &&
         option === "--ro-bind-try" &&
         resolve(args[0]!) === destination &&
-        HOST_ETC_FILES.includes(destination.slice("/etc/".length));
+        HOST_ETC_KEPT.includes(destination.slice("/etc/".length));
       if (isEtc(destination) && !kept)
         return `its command mounts ${destination} other than through its private /etc`;
     }
