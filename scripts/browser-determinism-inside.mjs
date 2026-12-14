@@ -106,7 +106,10 @@ export function startBurners(count, lifetimeMs = BURNER_LIFETIME_MS) {
 
 const PROJECT = /^[A-Za-z0-9][A-Za-z0-9-]*$/,
   PATH = /^[A-Za-z0-9_@.-]+(?:\/[A-Za-z0-9_@.-]+)*$/;
-/** @type {(value: unknown) => value is string} */
+/**
+ * @param {unknown} value
+ * @returns {value is string}
+ */
 const repositoryPath = (value) =>
   typeof value === "string" &&
   PATH.test(value) &&
