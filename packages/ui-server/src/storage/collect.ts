@@ -280,6 +280,7 @@ export async function collectStorage(
       signal,
       Math.max(1, STORAGE_SERVER_LIMITS.entries - rawEntries.length),
       options.workerLease,
+      options.brainPath,
     );
     for (const error of measured.errors) fail(error.rootId, error.reason);
     omittedErrors += measured.omittedErrors;

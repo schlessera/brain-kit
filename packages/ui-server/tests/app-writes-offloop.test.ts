@@ -316,9 +316,11 @@ test("turn budget writes commit on the write worker at FULL, after earlier write
     await budgets.begin("voyage", undefined, policy);
     await budgets.bind("voyage", "ithaca");
     const usage = (n: number) => ({ inputTokens: n, perModel: { odysseus: { inputTokens: n } } });
-    expect(budgets.listPrice("voyage", usage(1)), "BUDGET_LIST_PRICE_BEFORE_COMMIT").toBe(1);
+    const prices: (number | null)[] = [];
+    const observed = budgets.observe("voyage", usage(1), (price) => prices.push(price))!;
+    expect(prices, "BUDGET_LIST_PRICE_BEFORE_COMMIT").toEqual([1]);
     expect(
-      (await budgets.observe("voyage", usage(1))!).warnings.map((item) => item.scope),
+      (await observed).warnings.map((item) => item.scope),
       "BUDGET_OBSERVE_COMMITS_ON_WORKER",
     ).toEqual(["turn"]);
     // A slow commit ahead of the report that blocks the turn: admission must not read past it.

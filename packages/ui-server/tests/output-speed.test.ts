@@ -380,12 +380,15 @@ test("a fast turn's usage is priced at the fast rate in every budget scope, and 
       perModel: { [opus]: { inputTokens: n } },
     });
     await budgets.begin("standard", "ithaca", policy);
-    expect(budgets.listPrice("standard", usage(1)), "STANDARD_TURN_PRICED").toBe(1);
+    expect(
+      (await budgets.observe("standard", usage(1)))!.receipt.listPriceCostUsd,
+      "STANDARD_TURN_PRICED",
+    ).toBe(1);
     await budgets.begin("fast", "ithaca-fast", policy, undefined, "fast");
-    expect(budgets.listPrice("fast", usage(1))!, "FAST_TURN_AT_FAST_RATE").toBeCloseTo(
-      fastInput,
-      15,
-    );
+    expect(
+      (await budgets.observe("fast", usage(1)))!.receipt.listPriceCostUsd!,
+      "FAST_TURN_AT_FAST_RATE",
+    ).toBeCloseTo(fastInput, 15);
     // 300,000 fast tokens at $8/M is $2.40: the turn's $2 dollar cap blocks it.
     const observed = (await budgets.observe("fast", usage(300_000)))!;
     expect(observed.receipt.listPriceCostUsd!, "FAST_RECEIPT_PRICED").toBeCloseTo(2.4, 9);

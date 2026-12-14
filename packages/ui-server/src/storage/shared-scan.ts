@@ -2,7 +2,7 @@ import type { Database } from "bun:sqlite";
 import { constants } from "node:fs";
 import { mkdir, open, readdir, rename, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { processStart, SELF } from "../brain/process-identity.js";
+import { processLiveness, processStart, SELF } from "../brain/process-identity.js";
 import type { Source } from "./history-model.js";
 import { storageBrainKey } from "./history-store.js";
 import { STORAGE_SERVER_LIMITS, type StorageCollection } from "./collect.js";
@@ -78,9 +78,12 @@ function sharedStorageScan(
     check: owned,
     async reap(scan: SharedScan) {
       // A dead coordinator's exact worker identities remain durable until their
-      // processes stop. Never signal a reused PID or a different owner.
+      // processes stop. Never signal a reused PID, a different owner, or a
+      // process whose identity cannot be confirmed (`processLiveness`).
+      const confirmed = (worker: SharedScan["inherited"][number]) =>
+        alive(worker) && processLiveness(worker.pid, worker.start) === true;
       for (const worker of scan.inherited) {
-        if (!alive(worker)) continue;
+        if (!confirmed(worker)) continue;
         try {
           process.kill(worker.pid, "SIGTERM");
         } catch {
@@ -90,7 +93,7 @@ function sharedStorageScan(
       const deadline = Date.now() + 1500;
       while (scan.inherited.some(alive) && Date.now() < deadline) await sleep(20);
       for (const worker of scan.inherited)
-        if (alive(worker)) {
+        if (confirmed(worker)) {
           try {
             process.kill(worker.pid, "SIGKILL");
           } catch {

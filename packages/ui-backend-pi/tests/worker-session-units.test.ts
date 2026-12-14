@@ -17,7 +17,7 @@ import type {
 } from "@schlessera/brain-host-runtime/internal";
 
 import type { SessionEnv } from "../src/backend-options";
-import { readPiSession } from "../src/session-storage";
+import { readPiSession, savePiSession } from "../src/session-storage";
 import { createTurnContext } from "../src/turn-context";
 import { superviseWorker } from "../src/worker-launch";
 import { PiInputSafetyUnavailableError, sendPipe } from "../src/worker-protocol";
@@ -85,6 +85,57 @@ test("persist recovers a committed call the runtime left unanswered with its own
     isError: false,
   });
   expect(store.answerText()).toBe("Sailing.");
+});
+
+test("receipt searches skip the saved prefix until a replacement snapshot arrives", () => {
+  const entries = [
+    header(),
+    { ...toolCall("c1"), id: "earlier-call" },
+    { type: "message", id: "earlier-result", message: { role: "toolResult", toolCallId: "c1" } },
+  ];
+  const resumedIds = new Set(entries.map((entry) => entry.id));
+  const store = createPiWorkerReceipts({
+    sessionDir,
+    brainPath: brain,
+    sessionId: SESSION,
+    autonomous: false,
+    entries: entries as never,
+    resumedBytes: savePiSession(sessionDir, SESSION, entries),
+    resumedIds,
+    turn: createTurnContext(),
+    backend: {},
+  });
+  store.applications.set("c1", {
+    name: "brain_add",
+    input: { content: "Ithaca" },
+    result: { ok: true } as never,
+  });
+  store.latestEntries.push(toolCall("c1"));
+  const lookup = spyOn(resumedIds, "has");
+  try {
+    store.persist();
+    store.persist(true);
+    const savedLookups = lookup.mock.calls.filter(([id]) =>
+      entries.some((entry) => entry.id === id),
+    );
+    expect(savedLookups.length, "PI_RECEIPT_DOES_NOT_RESCAN_SAVED_PREFIX").toBe(0);
+  } finally {
+    lookup.mockRestore();
+  }
+  const path = join(sessionDir, `${SESSION}.jsonl`);
+  expect(readPiSession(path).at(-1)).toMatchObject({
+    message: { role: "toolResult", toolCallId: "c1", toolName: "brain_add" },
+  });
+  expect(store.applications.get("c1")?.anchor).toBe("a1");
+
+  // Reordered history no longer has a trusted prefix. A new call can precede
+  // old entries and their reused call id still cannot answer it.
+  store.latestEntries = [header(), { ...toolCall("c1"), id: "moved" }, ...entries.slice(1)];
+  store.persist(true);
+  expect(sdkServer.sessionReplay(sessionDir, brain, SESSION).receipts()).toMatchObject([
+    { id: "c1", anchor: "moved" },
+  ]);
+  expect(readPiSession(path)).toHaveLength(5);
 });
 
 test("malformed assistant content anchors nothing and never throws (#5250)", () => {

@@ -51,6 +51,26 @@ test("every receipt and day observation matches the receipts captured before the
   }
 });
 
+test("one read returns each UTC day's slices and their all-day totals together", () => {
+  const db = createUiDb(":memory:");
+  try {
+    seedBudgetHistory(db);
+    const recorded = recordStatements(db);
+    // On the start day a later response must not be added as a residual.
+    const day = budgetLedger(recorded.db).dayObservation(budgetPolicy(), PREVIOUS_DAY, null);
+    expect(day).toMatchObject({ costUsd: 0.7, tokens: 700 });
+    const slices = recorded.statements.filter(
+      ({ sql }) =>
+        /FROM turn_budget_days\b/.test(sql) &&
+        !/FROM (activity_run_rollups|turn_budget_usage)\b/.test(sql),
+    );
+    expect(slices.map(({ rows }) => rows)).toEqual([1]);
+    expect(queryPlan(db, slices[0]!).filter((step) => step.startsWith("SCAN "))).toEqual([]);
+  } finally {
+    db.close();
+  }
+});
+
 test("every budget read of a receipt and a day observation searches an index, never scans a budget table (#4799)", () => {
   const db = createUiDb(":memory:");
   try {

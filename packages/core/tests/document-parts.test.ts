@@ -1,4 +1,5 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
+import { unified } from "unified";
 
 import { parseFrontmatter } from "@schlessera/brain-common/internal/frontmatter";
 
@@ -77,8 +78,20 @@ describe("readDocumentPart", () => {
     expect(out).not.toContain("body.");
   });
 
-  test("under the limit, returns the whole text", () => {
-    expect(readDocumentPart(DOC, { maxTokens: 10_000, sectionHint: hint })).toBe(DOC);
+  test("at or under the limit, returns the whole text without parsing Markdown", () => {
+    const parse = spyOn(Object.getPrototypeOf(unified()), "parse");
+    try {
+      const maxTokens = Math.ceil(DOC.length / 4);
+      expect(readDocumentPart(DOC, { maxTokens: 10_000, sectionHint: hint })).toBe(DOC);
+      expect(readDocumentPart(DOC, { maxTokens, sectionHint: hint })).toBe(DOC);
+      expect(parse).not.toHaveBeenCalled();
+      expect(readDocumentPart(DOC, { maxTokens: maxTokens - 1, sectionHint: hint })).toContain(
+        "Its outline follows",
+      );
+      expect(parse).toHaveBeenCalledTimes(1);
+    } finally {
+      parse.mockRestore();
+    }
   });
 
   test("a section over the limit is outlined by its own subheadings", () => {
