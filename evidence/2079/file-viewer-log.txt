@@ -1,0 +1,5 @@
+route.mmd: rendered-figure=true raw-pre=false
+route.mmd: share buttons=["",""]
+voyages.diagram.yaml: rendered-figure=false raw-pre=true
+voyages.diagram.yaml: share buttons=[]
+voyages.diagram.yaml after clicking Preview: rendered-figure=true

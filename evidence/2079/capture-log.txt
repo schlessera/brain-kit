@@ -1,0 +1,20 @@
+chromium toggle Paper: html[data-theme]=light svg background=rgb(248, 245, 239)
+chromium toggle Dark: html[data-theme]=dark svg background=rgb(20, 22, 25)
+chromium toggle Paper: html[data-theme]=light svg background=rgb(248, 245, 239)
+chromium toggle Dark: html[data-theme]=dark svg background=rgb(20, 22, 25)
+chromium print media (from dark): svg background=rgb(255, 255, 255) text fill=rgb(95, 88, 76)
+print-chromium-browser.pdf: written by page.pdf (browser print, background graphics on)
+share-chromium-diagram.pdf: status=200 type=application/pdf bytes=18878 request.format=pdf contentType=markdown mermaid-prerendered-svg=false diagram-fence-sent=true
+share-chromium-mermaid-and-diagram.pdf: status=200 type=application/pdf bytes=22067 request.format=pdf contentType=markdown mermaid-prerendered-svg=true diagram-fence-sent=true
+webkit toggle Paper: html[data-theme]=light svg background=rgb(248, 245, 239)
+webkit toggle Dark: html[data-theme]=dark svg background=rgb(20, 22, 25)
+webkit toggle Paper: html[data-theme]=light svg background=rgb(248, 245, 239)
+webkit toggle Dark: html[data-theme]=dark svg background=rgb(20, 22, 25)
+webkit print media (from dark): svg background=rgb(255, 255, 255) text fill=rgb(95, 88, 76)
+share-webkit-diagram.pdf: status=200 type=application/pdf bytes=18878 request.format=pdf contentType=markdown mermaid-prerendered-svg=false diagram-fence-sent=true
+share-webkit-mermaid-and-diagram.pdf: status=200 type=application/pdf bytes=21917 request.format=pdf contentType=markdown mermaid-prerendered-svg=true diagram-fence-sent=true
+print-chromium-browser.pdf: 2 page(s) rasterized with pdf.js
+share-chromium-diagram.pdf: 1 page(s) rasterized with pdf.js
+share-webkit-diagram.pdf: 1 page(s) rasterized with pdf.js
+share-chromium-mermaid-and-diagram.pdf: 1 page(s) rasterized with pdf.js
+share-webkit-mermaid-and-diagram.pdf: 1 page(s) rasterized with pdf.js
