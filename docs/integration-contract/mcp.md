@@ -2912,10 +2912,13 @@ Structured Calendar results, handles, and details saved only to name a card
 contribute no fingerprints. The note record keeps no text.
 
 The host starts coverage before it marks a chat as holding Google data.
-It records the prints before the final audit and release checks. If several
-reads share a print, each withheld result releases its own share. The print
-stays if any read delivered it and disappears if all were withheld. A late
-rollback leaves inherited prints and replacements after a purge intact.
+It stages the prints before the final audit and release checks. Concurrent
+note writes and chat handoffs cannot see a new print until the host releases
+the result. If several reads share a print, the first delivery makes it
+visible. Each withheld read releases its own share. The print disappears
+if all were withheld. A late rollback leaves inherited prints and replacements
+after a purge intact. If a restart interrupts delivery or rollback fails,
+durable prints remain covered because delivery is uncertain.
 The record survives a restart. Deleting the chat deletes its record, and
 disconnect purges the records of all chats except those the owner keeps.
 

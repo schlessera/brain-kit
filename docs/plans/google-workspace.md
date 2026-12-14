@@ -1065,8 +1065,10 @@ chat full for good, even when that result is withheld (#5612).
   owner can see and a shell command (which a card cannot show) refuse with
   the guidance: facts, a summary, quotes under 40 words, and the source line.
 - **Only a delivered result counts.** The host starts the record before it
-  marks a chat as holding Google data. It records hashes before the final
-  release checks and rolls back a withheld result's share. Overlapping reads
+  marks a chat as holding Google data. It stages hashes before the final
+  release checks and rolls back a withheld result's share. Note writes and
+  handoffs see new hashes only when the host releases the result. If a crash
+  leaves delivery uncertain, the host keeps the stored hashes. Overlapping reads
   of the same text keep the hashes if any read delivered it. If all were
   withheld, the hashes disappear. A rollback leaves inherited hashes and
   new records created after a purge intact.

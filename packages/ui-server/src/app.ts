@@ -1872,7 +1872,7 @@ export async function createApp(options: CreateAppOptions = {}): Promise<BrainUi
         const sessionId = turn.sessionId();
         if (!sessionId)
           throw new Error("The chat has no session to record for its note check yet.");
-        return googleNotePrints.record(sessionId, prints, Date.now());
+        return googleNotePrints.stage(sessionId, prints, Date.now());
       },
       untrusted: async (turn, event) => {
         const collection = db

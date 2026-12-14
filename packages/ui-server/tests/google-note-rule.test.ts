@@ -47,6 +47,7 @@ import {
   type GmailReadPayload,
   type GoogleToolCall,
 } from "@schlessera/brain-ui-sdk/tool-contracts";
+import { createSessionCatalog } from "../src/ws/session-catalog.js";
 import { createUiDb } from "../src/db/client.js";
 import { openSqliteWriter } from "../src/db/write-worker.js";
 import { createGoogleToolsHost, type GoogleToolsTurn } from "../src/google/host.js";
@@ -1001,7 +1002,7 @@ function host(
     },
     noted: async (turn, prints) => {
       if (mode.noted === "fail") throw new Error("the loom ledger is full");
-      const undo = await notes.record(turn.sessionId()!, prints, RECORDED_AT);
+      const undo = await notes.stage(turn.sessionId()!, prints, RECORDED_AT);
       // A disconnect that begins while the record is kept: the fence rises before the result returns.
       if (mode.fence) {
         mode.fence = false;
@@ -1286,6 +1287,80 @@ for (const target of ["calendars", "events", "search", "event"] as const)
     expect(h.notes.load("ogygia").ids.size).toBe(0);
     expect(holding(h.db, QUOTED)).toEqual([]);
   });
+
+for (const withheld of [true, false])
+  test(`calendar pending prints stay out of concurrent note writes and handoff until release (withheld ${withheld})`, async () => {
+    const auditing = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const h = calendarNoteHost({
+      ...(withheld ? { release: "after-audit" as const } : {}),
+      auditBarrier: () => {
+        auditing.resolve();
+        return finish.promise;
+      },
+    });
+    const guard = createGoogleNoteGuard({ store: h.notes, principal: () => "owner" });
+    const catalog = createSessionCatalog(() => h.db);
+    const inherited = () => catalog.handoffProvenance!("ogygia").prints.map((p) => p.kind);
+    const cards: PermissionRequest[] = [];
+    const write = () =>
+      guard.check(
+        noteTurn("ogygia", {
+          decide: async (card) => {
+            cards.push(card);
+            return { behavior: "deny", message: "no", userDenied: true };
+          },
+        }),
+        {
+          toolUseId: "toolu_raft",
+          toolName: "write_file",
+          input: { path: "notes/voyage.md", content: QUOTED },
+        },
+      );
+    expect(await write()).toBeNull();
+    const read = h.call("ogygia", calendarTool, { ...calendarRange, view: "content" });
+    await auditing.promise;
+    try {
+      expect(await write(), "CALENDAR_NO_PENDING_COPY_CARD").toBeNull();
+      expect(cards).toHaveLength(0);
+      expect(h.notes.state("ogygia").content).toBe(false);
+      expect(h.notes.load("ogygia").bodies).toHaveLength(0);
+      expect(inherited(), "CALENDAR_NO_PENDING_HANDOFF").toEqual(["covered"]);
+    } finally {
+      finish.resolve();
+      await read;
+    }
+    expect((await read).ok).toBe(!withheld);
+    expect(h.notes.state("ogygia").content).toBe(!withheld);
+    expect(inherited()).toEqual(withheld ? ["covered"] : ["body", "content", "covered"]);
+    if (withheld) expect(await write()).toBeNull();
+    else expect(await write()).toContain("The owner chose not to write it.");
+    expect(cards).toHaveLength(withheld ? 0 : 1);
+  });
+
+test("calendar prints expose exactly the shared rows when the second read releases first", async () => {
+  const db = createUiDb(":memory:");
+  cleanups.push(() => db.close());
+  const notes = createGoogleNotePrints(db);
+  const shared = { content: true, ids: [], bodies: [bodyPrints(QUOTED)!] };
+  const page = { ...shared, bodies: [...shared.bodies, bodyPrints(PARAGRAPH)!] };
+  const first = notes.stage("ithaca", page, RECORDED_AT);
+  // Inline SQLite commits synchronously. Its reply is still on the way.
+  expect(notes.load("ithaca").bodies, "NOTE_HIDDEN_BEFORE_WORKER_REPLY").toHaveLength(0);
+  const undoFirst = await first;
+  const second = await notes.stage("ithaca", shared, RECORDED_AT);
+  expect(notes.state("ithaca").content).toBe(false);
+  second.publish();
+  expect(notes.state("ithaca").content, "NOTE_SHARED_MARK_VISIBLE").toBe(true);
+  const check = (text: string) => judgeNoteWrite([text], notes.load("ithaca")).kind;
+  expect(check(QUOTED), "NOTE_SHARED_RELEASE_VISIBLE").toBe("copy");
+  expect(check(PARAGRAPH), "NOTE_UNRELEASED_SIBLING_HIDDEN").toBe("clean");
+  await undoFirst();
+  const next = await notes.stage("ithaca", shared, RECORDED_AT);
+  expect(check(QUOTED), "NOTE_DELIVERED_STAYS_VISIBLE").toBe("copy");
+  await next();
+  expect(check(QUOTED)).toBe("copy");
+});
 
 test("calendar overlapping reads withheld during audit leave no copied text in the chat", async () => {
   const together = Promise.withResolvers<void>();
@@ -2558,6 +2633,27 @@ describe("a chat's record is bounded, and a full one asks the owner (#5612)", ()
       RECORDED_AT,
     );
   }
+
+  test("a pending result's full mark reads as a gap only on delivery", async () => {
+    const c = chat("ithaca");
+    await c.store.record(
+      "ithaca",
+      {
+        content: true,
+        ids: [],
+        bodies: Array.from({ length: LIMIT }, (_, at) => bodyOf(at)),
+      },
+      RECORDED_AT,
+    );
+    const extra = { content: true, ids: [], bodies: [bodyOf(LIMIT)] };
+    const first = await c.store.stage("ithaca", extra, RECORDED_AT);
+    expect(c.gaps(), "NOTE_PENDING_GAP_HIDDEN").toEqual([]);
+    await first();
+    expect(c.gaps()).toEqual([]);
+    const second = await c.store.stage("ithaca", extra, RECORDED_AT);
+    second.publish();
+    expect(c.gaps()).toEqual(["record_full"]);
+  });
 
   test("a result the record has no room for keeps nothing new, evicts nothing, and marks the chat full", async () => {
     const c = chat("ithaca");

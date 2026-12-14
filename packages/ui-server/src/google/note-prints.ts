@@ -106,6 +106,25 @@ export const GOOGLE_NOTE_FULL_HOLDERS = 32;
 /** The host keeps these only until it has decided whether to release a result. */
 type PrintClaim = { kind: "content" | "id" | "body"; key: string; first: string };
 
+/**
+ * A worker commit can be visible on the reader before even its reply reaches
+ * the host. Hide new rows by their first token from submission until release.
+ * An overlap with an older, delivered row must never hide that row. A second
+ * read can release a shared row first, independently of the rest of the page.
+ * The guard and the handoff snapshot use the same reader. After a restart a
+ * durable print with uncertain delivery remains covered, as before.
+ */
+const pending = new WeakMap<Database, Map<string, Set<string>>>();
+export function googleNotePrintVisible(
+  db: Database,
+  kind: string,
+  key: unknown,
+  owner: string | null,
+) {
+  if (!owner || typeof key !== "string") return true;
+  return !pending.get(db)?.get(owner.split(":")[0]!)?.has(`${kind}:${key}`);
+}
+
 export const url = import.meta.url;
 export function setup(db: Database) {
   const insert = (
@@ -232,15 +251,21 @@ export function setup(db: Database) {
       return claims;
     },
     /** Never release a later replacement or a permanent copy inherited by handoff. */
-    forget(chat: string, token: string, claims: PrintClaim[] = []): void {
+    forget(chat: string, token: string, claims: PrintClaim[] = []): PrintClaim[] {
+      const gone: PrintClaim[] = [];
       sessionId.parse(chat);
       owner.parse(token);
       db.transaction(() => {
         for (const { kind, key, first } of claims) {
           const current = readHolder(chat, kind, key);
-          if (!current || current === "permanent" || current.first !== first) continue;
-          if (current.refs === 1) remove.run(chat, kind, key);
-          else
+          if (!current || current === "permanent" || current.first !== first) {
+            gone.push({ kind, key, first });
+            continue;
+          }
+          if (current.refs === 1) {
+            remove.run(chat, kind, key);
+            gone.push({ kind, key, first });
+          } else
             setOwner.run(
               current.refs === 2 ? first : `${first}:${current.refs - 1}`,
               chat,
@@ -252,6 +277,7 @@ export function setup(db: Database) {
           "DELETE FROM google_note_prints WHERE session_id = ? AND kind = 'gap' AND owner = ?",
         ).run(chat, token);
       }).immediate();
+      return gone;
     },
     /** Marks the chat's coverage unknown, once per cause. A retired chat refuses. */
     markGap(chat: string, cause: string, when: number): void {
@@ -282,18 +308,19 @@ export interface GoogleNoteState {
 export const GOOGLE_NOTE_STATE_SQL = `SELECT
   EXISTS (SELECT 1 FROM google_chat_markers WHERE session_id = ?1) AS marked,
   EXISTS (SELECT 1 FROM google_note_prints WHERE session_id = ?1 AND kind = 'covered' AND key = '') AS covered,
-  EXISTS (SELECT 1 FROM google_note_prints WHERE session_id = ?1 AND kind = 'content' AND key = '') AS content,
-  (SELECT json_group_array(key) FROM google_note_prints WHERE session_id = ?1 AND kind = 'gap') AS gaps`;
+  (SELECT coalesce(owner, '') FROM google_note_prints WHERE session_id = ?1 AND kind = 'content' AND key = '') AS content,
+  (SELECT json_group_array(json_array(key, owner)) FROM google_note_prints WHERE session_id = ?1 AND kind = 'gap') AS gaps`;
 
 export function googleNoteState(db: Database, chat: string): GoogleNoteState {
   const row = db.query(GOOGLE_NOTE_STATE_SQL).get(chat) as {
     marked: number;
     covered: number;
-    content: number;
+    content: string | null;
     gaps: string;
   };
   const gaps = new Set<GoogleNoteGapCause>();
-  for (const key of JSON.parse(row.gaps) as unknown[])
+  for (const [key, owner] of JSON.parse(row.gaps) as [unknown, string | null][]) {
+    if (!googleNotePrintVisible(db, "gap", key, owner)) continue;
     gaps.add(
       typeof key === "string" && (GOOGLE_NOTE_GAP_CAUSES as readonly string[]).includes(key)
         ? (key as GoogleNoteGapCause)
@@ -301,10 +328,11 @@ export function googleNoteState(db: Database, chat: string): GoogleNoteState {
           ? "record_full"
           : "record_malformed",
     );
+  }
   return {
     marked: row.marked === 1,
     covered: row.covered === 1,
-    content: row.content === 1,
+    content: row.content !== null && googleNotePrintVisible(db, "content", "", row.content),
     gaps: GOOGLE_NOTE_GAP_CAUSES.filter((cause) => gaps.has(cause)),
   };
 }
@@ -324,14 +352,15 @@ const ID_KEY = /^[0-9a-f]{32}$/;
 export function googleNoteRecord(db: Database, chat: string): GoogleNoteRecordRead {
   const rows = db
     .query(
-      "SELECT kind, key, windows FROM google_note_prints WHERE session_id = ? AND kind IN ('id', 'body')",
+      "SELECT kind, key, windows, owner FROM google_note_prints WHERE session_id = ? AND kind IN ('id', 'body')",
     )
-    .all(chat) as { kind: "id" | "body"; key: unknown; windows: unknown }[];
+    .all(chat) as { kind: "id" | "body"; key: unknown; windows: unknown; owner: string | null }[];
   const ids = new Set<string>(),
     bodies: Uint8Array[] = [],
     v1Bodies: Uint8Array[] = [];
   let malformed = false;
   for (const row of rows) {
+    if (!googleNotePrintVisible(db, row.kind, row.key, row.owner)) continue;
     if (row.kind === "id") {
       if (typeof row.key === "string" && ID_KEY.test(row.key)) ids.add(row.key);
       else malformed = true;
@@ -352,16 +381,25 @@ export function googleNoteRecord(db: Database, chat: string): GoogleNoteRecordRe
 
 export function createGoogleNotePrints(db: Database, writer?: SqliteWriter) {
   const call = procedureCaller(db, { url, setup }, undefined, writer);
-  return {
-    cover: (chat: string, when: number) => call("cover", chat, when),
-    /** Record a result and return an undo that releases only its share of each print. */
-    record: async (
-      chat: string,
-      value: GoogleNotePrints,
-      when: number,
-    ): Promise<() => Promise<void>> => {
-      const token = randomUUID();
-      const claims = await call(
+  const hidden = pending.get(db) ?? new Map<string, Set<string>>();
+  pending.set(db, hidden);
+  function reveal(first: string, key: string) {
+    const keys = hidden.get(first);
+    if (keys?.delete(key) && !keys.size) hidden.delete(first);
+  }
+  async function stage(chat: string, value: GoogleNotePrints, when: number) {
+    const token = randomUUID();
+    const gap = `gap:${FULL_MARK}${token}`;
+    const keys = new Set([
+      gap,
+      ...(value.content ? ["content:"] : []),
+      ...value.ids.map((id) => `id:${id}`),
+      ...value.bodies.map(({ key }) => `body:${key}`),
+    ]);
+    hidden.set(token, keys);
+    let claims: PrintClaim[];
+    try {
+      claims = await call(
         "record",
         chat,
         {
@@ -375,9 +413,36 @@ export function createGoogleNotePrints(db: Database, writer?: SqliteWriter) {
         when,
         token,
       );
-      // Even if the caller asks twice, this result can release only its own share.
-      let undo: Promise<void> | undefined;
-      return () => (undo ??= call("forget", chat, token, claims));
+    } catch (error) {
+      hidden.delete(token);
+      throw error;
+    }
+    // Discard candidates the worker found already present or could not fit.
+    const added = new Set(claims.filter((c) => c.first === token).map((c) => `${c.kind}:${c.key}`));
+    for (const key of keys) if (key !== gap && !added.has(key)) keys.delete(key);
+    const finish = (done: PrintClaim[]) => {
+      for (const { first, kind, key } of done) reveal(first, `${kind}:${key}`);
+      reveal(token, gap);
+    };
+    let undo: Promise<void> | undefined;
+    return Object.assign(
+      () =>
+        (undo ??= call("forget", chat, token, claims).then(finish, (error) => {
+          // Uncertain rollback keeps conservative coverage.
+          finish(claims);
+          throw error;
+        })),
+      { publish: () => finish(claims) },
+    );
+  }
+  return {
+    cover: (chat: string, when: number) => call("cover", chat, when),
+    stage,
+    /** Store a result already delivered, with no pending audit. */
+    record: async (chat: string, value: GoogleNotePrints, when: number) => {
+      const undo = await stage(chat, value, when);
+      undo.publish();
+      return undo;
     },
     markGap: (chat: string, cause: GoogleNoteGapCause) => call("markGap", chat, cause, Date.now()),
     state: (chat: string) => googleNoteState(db, chat),

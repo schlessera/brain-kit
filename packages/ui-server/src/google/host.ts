@@ -344,6 +344,8 @@ export interface GoogleToolsTurn {
   readonly chatMarked?: () => void;
 }
 
+type NoteRollback = (() => Promise<void>) & { publish?: () => void };
+
 interface GoogleToolsHostOptions {
   /** Concrete host-owned state and live policy. */
   writes?: GoogleWriteOptions;
@@ -386,17 +388,13 @@ interface GoogleToolsHostOptions {
    * Commits the note rule's content-free record of a result for the turn's
    * chat (#5126, `./note-rule.ts`): the hashes of every Gmail id it
    * returned, of either view, and of every run of words in the message
-   * bodies or Calendar text a content result carried. Awaited last, once
-   * the result has passed every admission that could withhold it (review F5); when it throws, the result
-   * is withheld, so a write is never checked against a record that lacks it.
-   * It may resolve an undo: a fence that rose while the record was kept
-   * withholds the result, and the undo takes back what this commit alone
-   * added. Without it nothing is kept.
+   * bodies or Calendar text a content result carried. Awaited before audit.
+   * Failure withholds the result so the record covers every delivery.
+   * A staged record returns an undo for withheld results and a synchronous
+   * publish step for delivery. Until then other writes and chat handoffs see
+   * only previously delivered prints. Without this hook nothing is kept.
    */
-  noted?: (
-    turn: GoogleToolsTurn,
-    prints: GoogleNotePrints,
-  ) => Promise<(() => Promise<void>) | void>;
+  noted?: (turn: GoogleToolsTurn, prints: GoogleNotePrints) => Promise<NoteRollback | void>;
   /**
    * Records one audit line per Google call except write availability refusals
    * and calls the disconnect fence refused or took (#5124) (plan §6 step 13):
@@ -2269,6 +2267,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         return settled(refusal(call.tool, WRITES_UNAVAILABLE), null);
       // Counted before anything is awaited: a fence raised from here on cancels this call and waits for it.
       const flight = enter();
+      let takeBackNote: NoteRollback | void = undefined;
       try {
         const turn = fenced(given, flight);
         // The chat the call started in, read once (#5604 item 75): every line of the call, each correction included, is
@@ -2422,7 +2421,6 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         // released, and taken back with the result whenever it is withheld after all (a fence, or a recipient
         // that changed while the record or the audit line was written).
         const service = serviceName(tool);
-        let takeBackNote: (() => Promise<void>) | void = undefined;
         const takeBack = async (why: string) => {
           const pending = takeBackNote;
           takeBackNote = undefined;
@@ -2556,7 +2554,11 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         if (final.ok) callScope.publishCalendarItems?.();
         return settled(final, operation(), callScope);
       } finally {
+        // Withheld results clear their rollback before undoing. Publish the
+        // rest synchronously at release, retaining coverage on an unexpected
+        // exception just as we do for an uncertain commit after a restart.
         flight.end();
+        takeBackNote?.publish?.();
       }
     },
 

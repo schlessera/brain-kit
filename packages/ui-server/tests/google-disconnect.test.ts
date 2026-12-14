@@ -509,7 +509,7 @@ async function fixture(options: FixtureOptions = {}) {
     covered: (turn) => notes.cover(turn.sessionId()!, Date.parse("2026-07-12T09:05:00Z")),
     noted: async (turn, prints) => {
       await options.noted?.();
-      return notes.record(turn.sessionId()!, prints, Date.parse("2026-07-12T09:05:00Z"));
+      return notes.stage(turn.sessionId()!, prints, Date.parse("2026-07-12T09:05:00Z"));
     },
     ...(marked === false
       ? {}
