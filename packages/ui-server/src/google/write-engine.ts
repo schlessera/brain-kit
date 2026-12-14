@@ -45,7 +45,12 @@ import {
 } from "@schlessera/brain-common/internal/google-mcp";
 import { GooglePreparationError } from "@schlessera/brain-common/internal/google-operations";
 import { waitForAuthority, type AuthorityHold } from "../brain/authority-hold.js";
-import { googleFailureFields, logGoogleCall, type GoogleCallLogger } from "./call-log.js";
+import {
+  googleFailureFields,
+  logGoogleCall,
+  type GoogleCallLogger,
+  type GoogleFailureAnswered,
+} from "./call-log.js";
 import type {
   createGoogleAllowances,
   GoogleAllowanceContext,
@@ -526,6 +531,11 @@ export function createGoogleWriteEngine(
   now: () => number,
   /** Where a write that threw writes its one line (#6013): its tool, operation, code and reason, never its message. */
   log?: GoogleCallLogger,
+  /**
+   * What the failed request a thrown `GoogleError` is the refusal of showed (#6073): Google's status, or an oversized
+   * answer's bytes, for that line only.
+   */
+  answered?: GoogleFailureAnswered,
 ) {
   const hostEpoch = options.hostEpoch,
     lock = createKeyedLock(),
@@ -1778,7 +1788,11 @@ export function createGoogleWriteEngine(
       return result;
     } catch (cause) {
       // The fixed line only (#6013): a thrown message can name an id, a subject or an address.
-      logGoogleCall(log, { tool: call.tool, operation, ...googleFailureFields(cause) }, "failed");
+      logGoogleCall(
+        log,
+        { tool: call.tool, operation, ...googleFailureFields(cause, answered) },
+        "failed",
+      );
       if (dispatched) {
         if (inverseId) {
           const id = inverseId;

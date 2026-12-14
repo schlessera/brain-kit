@@ -3,6 +3,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  createGmailReads,
   createGoogleMcpClient,
   type GoogleMcpOptions,
   type McpApproval,
@@ -1374,4 +1375,100 @@ test("four reads and one write per account across distinct clients", async () =>
     }
     expect(fake.calls.length).toBe(limit + 1);
   }
+});
+
+// #6073: the connection is told each refused answer's facts under the very refusal object a read or a write then fails
+// with, so a host keys them by that object and a refusal names only its own request's; a size refusal a read words
+// itself stands for that object. A write's result carries no facts of its own, so this is how its log line learns them.
+test("a refused answer's facts are told under the very refusal a read or a write fails with, and a size refusal stands for it (#6073)", async () => {
+  const told: [GoogleError, unknown][] = [];
+  let throwing = false;
+  const fake = fakeMcp({
+    respond: (name, args) =>
+      name === "get_message" && args.messageId === "abc4"
+        ? { status: 503 }
+        : name === "get_message" && args.messageId === "abc2"
+          ? { data: { ...fixture.message, plaintextBody: "I".repeat(12_000) } }
+          : name === "update_message_labels"
+            ? { status: 502 }
+            : undefined,
+  });
+  open.push(fake);
+  const client = createGoogleMcpClient({
+    server: "gmail",
+    account: "ithaca",
+    fetch: fake.fetch,
+    accessToken: () => "loom",
+    onInvalidToken: () => true,
+    // Above the fake's whole tools/list answer, which discovery reads under the same cap, and below the oversize.
+    maxResponseBytes: 4_000,
+    answered: (refusal, facts) => {
+      told.push([refusal, facts]);
+      if (throwing) throw new Error("The loom's log is unwritable.");
+    },
+  });
+
+  // A read answered 503, and its one retry: each refusal is told, and the read fails with the last one told.
+  const read = await client.execute("gmail.message.get", { messageId: "abc4" });
+  expect(
+    told.map(([, facts]) => facts),
+    "ANSWERED_READ_TOLD_EACH",
+  ).toEqual([{ httpStatus: 503 }, { httpStatus: 503 }]);
+  expect(!read.ok && read.error === told.at(-1)![0], "ANSWERED_READ_SAME_REFUSAL").toBe(true);
+
+  // A write answered 502: its result carries no facts, the told refusal is the one it fails with.
+  told.length = 0;
+  const write = await client.write(
+    "update_message_labels",
+    { messageId: "abc2", removeLabelIds: ["INBOX"] },
+    new AbortController().signal,
+    {
+      admit: () => null,
+      confirm: () => null,
+      answer: () => null,
+      unanswered: () => {},
+      unsent: () => {},
+    },
+  );
+  expect(write, "ANSWERED_WRITE_REFUSED").toMatchObject({
+    ok: false,
+    dispatched: true,
+    error: { code: "outcome_unknown", reason: "transient_http" },
+  });
+  expect("facts" in write, "ANSWERED_WRITE_RESULT_HAS_NO_FACTS").toBe(false);
+  expect(
+    told.map(([refusal, facts]) => [refusal === (!write.ok && write.error), facts]),
+    "ANSWERED_WRITE_SAME_REFUSAL",
+  ).toEqual([[true, { httpStatus: 502 }]]);
+
+  // A message read over the cap: the read's own refusal is a copy in its own words, standing for the told one.
+  told.length = 0;
+  const { read: readGmail, failedRead } = createGmailReads();
+  const sized = (await readGmail(
+    client,
+    {} as never,
+    { target: "message", id: "abc2", view: "content" },
+    {} as never,
+    "gmail.message.get",
+    false,
+  )) as GoogleError;
+  expect(
+    [sized.code, sized.reason, told.length, sized === told[0]?.[0]],
+    "ANSWERED_SIZE_COPY",
+  ).toEqual(["too_large", "output_too_large", 1, false]);
+  expect(failedRead(sized) === told[0]![0], "ANSWERED_SIZE_STANDS_FOR_TOLD").toBe(true);
+  // Any other refusal stands for itself.
+  const other: GoogleError = { code: "not_found", reason: null, message: "No such message." };
+  expect(failedRead(other) === other, "ANSWERED_OTHER_STANDS_FOR_ITSELF").toBe(true);
+
+  // A connection that throws while told changes nothing: the read fails as it would.
+  throwing = true;
+  expect(
+    await client.execute("gmail.message.get", { messageId: "abc4" }),
+    "ANSWERED_THROW_CHANGES_NOTHING",
+  ).toEqual({
+    ok: false,
+    error: expect.objectContaining({ code: "upstream_error", reason: "transient_http" }),
+    facts: { httpStatus: 503 },
+  });
 });

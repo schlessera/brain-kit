@@ -2366,7 +2366,7 @@ test("an undo whose settlement fails on its own record logs it once and is not r
     "UNDO_RECORD_FAILURE_LOGGED_ONCE",
   ).toEqual([
     "Google undo unknown marking failed: its record is unreadable, so it is not retried; host start sets it aside.",
-    "Google undo unknown marking failed: Error: database is locked",
+    "Google undo unknown marking failed: Error",
   ]);
   // Host start sets the unreadable one aside as an undo that may have run, its record as stored.
   const before = storedRows(f.db);
@@ -2720,11 +2720,7 @@ test("an undo settlement that keeps failing for another reason is retried on a b
         f.reports.filter((line) => line.startsWith("Google undo unknown marking failed")),
       ],
       "UNDO_RETRY_LANDS_AFTER_CAP",
-    ).toEqual([
-      true,
-      true,
-      Array(6).fill("Google undo unknown marking failed: Error: database is locked"),
-    ]);
+    ).toEqual([true, true, Array(6).fill("Google undo unknown marking failed: Error")]);
   } finally {
     clock.restore();
   }

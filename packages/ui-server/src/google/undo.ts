@@ -91,6 +91,7 @@ import {
   type GoogleUndoSettlement,
 } from "./state-writes.js";
 import { GOOGLE_UNDO_LOCK_WAIT_MS, withholdConfirmation } from "./write-engine.js";
+import { googleFailureClass } from "./call-log.js";
 
 /** Why an inverse offers no Undo now. */
 const GOOGLE_UNDO_REASONS = [
@@ -943,6 +944,10 @@ export function createGoogleUndo(options: GoogleUndoOptions) {
   const controllers = new Set<AbortController>();
   const retries = new Set<ReturnType<typeof setTimeout>>();
   let closed = false;
+  /**
+   * A line names a failure by its class only (`googleFailureClass`, #6073), never its text, which can carry an id or
+   * an address; the route then writes its one fixed line for the undo's refusal.
+   */
   const report = (message: string) => {
     try {
       options.report(message);
@@ -969,7 +974,7 @@ export function createGoogleUndo(options: GoogleUndoOptions) {
         );
         return;
       }
-      report(`${label} failed: ${String(cause)}`);
+      report(`${label} failed: ${googleFailureClass(cause)}`);
       if (closed) return;
       const timer = setTimeout(() => {
         retries.delete(timer);
@@ -1081,7 +1086,7 @@ export function createGoogleUndo(options: GoogleUndoOptions) {
     try {
       claimed = await state.claimInverseUndo(sessionId, inverseId, callId);
     } catch (cause) {
-      report(`Google undo claim failed: ${String(cause)}`);
+      report(`Google undo claim failed: ${googleFailureClass(cause)}`);
       return refuse(STATE_UNAVAILABLE);
     }
     if (!claimed) {
@@ -1286,7 +1291,7 @@ export function createGoogleUndo(options: GoogleUndoOptions) {
             lockedDraft,
           );
         } catch (cause) {
-          report(`Google undo draft reservation failed: ${String(cause)}`);
+          report(`Google undo draft reservation failed: ${googleFailureClass(cause)}`);
           await free();
           return refuse(STATE_UNAVAILABLE);
         }
@@ -1299,7 +1304,7 @@ export function createGoogleUndo(options: GoogleUndoOptions) {
       try {
         await state.markUndoDispatching(sessionId, inverseId, callId);
       } catch (cause) {
-        report(`Google undo dispatch marking failed: ${String(cause)}`);
+        report(`Google undo dispatch marking failed: ${googleFailureClass(cause)}`);
         await free();
         return refuse(STATE_UNAVAILABLE);
       }
@@ -1357,7 +1362,7 @@ export function createGoogleUndo(options: GoogleUndoOptions) {
         });
       } catch (cause) {
         // Gmail confirmed it; only its record failed. It is kept unknown, never executable, never done.
-        report(`Google undo not recorded: ${String(cause)}`);
+        report(`Google undo not recorded: ${googleFailureClass(cause)}`);
         await unknownAfter(outcome.restored, outcome.ok ? [] : outcome.unchanged, []);
         return refuse(UNDO_UNRECORDED);
       }
@@ -1373,7 +1378,7 @@ export function createGoogleUndo(options: GoogleUndoOptions) {
         ...answeredReads(),
       };
     } catch (cause) {
-      report(`Google undo failed: ${String(cause)}`);
+      report(`Google undo failed: ${googleFailureClass(cause)}`);
       if (dispatching) {
         await unknownAfter([], [], []);
         return refuse(UNDO_UNKNOWN, { mayHaveChanged: mayHaveChanged() });

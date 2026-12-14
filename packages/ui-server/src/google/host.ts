@@ -427,9 +427,23 @@ interface GoogleToolsHostOptions {
   fenceClock?: (pass: () => void, ms: number) => () => void;
 }
 
+/**
+ * What a refused or oversized HTTP answer showed (#6059): Google's status, or the answer's bytes. For a host log line
+ * only, never in a value a model or the owner reads.
+ */
+type GoogleFailureFacts = NonNullable<Extract<McpResult<unknown>, { ok: false }>["facts"]>;
+
 type GoogleMessageBodyResult =
   | { ok: true; body: GmailMessageBody }
-  | { ok: false; error: GoogleError };
+  | {
+      ok: false;
+      error: GoogleError;
+      /**
+       * What the HTTP answer the refusal is the body read's own refusal of showed (#6073), for the route's log line
+       * only: the route never answers it.
+       */
+      facts?: GoogleFailureFacts;
+    };
 
 /**
  * One confirmation Google asked for a write, and the host's answer: `card` for
@@ -899,12 +913,17 @@ type GoogleCallContext = {
   /** The call's write engine already wrote its log line (#6013): `call` writes none of its own. */
   logged?: true;
   /**
-   * The call's last failed read and what its HTTP answer showed (#6059): Google's status, or an oversized answer's
-   * bytes. Its log line names them when the call's refusal is that failure; its result never does.
+   * The failure the call's refusal stands for and what its HTTP answer showed (#6059): Google's status, or an
+   * oversized answer's bytes. A read call's is the read its refusal came from (`run`, #6073), never a read beside it;
+   * a write call's, whose write requests go one at a time, its last failed write request. Its log line names them when
+   * the call's refusal is that failure; its result never does.
    */
-  failed?: Pick<GoogleError, "code" | "reason"> & {
-    facts?: Extract<McpResult<unknown>, { ok: false }>["facts"];
-  };
+  failed?: Pick<GoogleError, "code" | "reason"> & { facts?: GoogleFailureFacts };
+  /**
+   * What each of the call's refused HTTP answers showed (#6073), keyed by the transport's own refusal object
+   * (`McpConnection.answered`), so a refusal finds only its own request's, whatever ran beside it.
+   */
+  failures?: WeakMap<GoogleError, GoogleFailureFacts>;
   /** A write call's own reads (#5517). */
   write?: GoogleWriteReads;
   /** A thread read call's own listing (#6038): it answers the page's message reads of the messages it returned. */
@@ -977,6 +996,8 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
             options.log?.emit(record);
           },
         },
+        // That line names what the failed request it carries showed (#6073), as a returned refusal's does.
+        (refusal) => factsOf(approvalScope.getStore(), refusal),
       )
     : undefined;
   // The owner's undo (#4217) opens the account's client exactly as the writes do, and holds their account lock.
@@ -1022,10 +1043,31 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
     string,
     { generation: GoogleConnection["generation"]; transport: GoogleMcpClient }
   >();
-  const { read, labelsOf, targetLabels, finalDecision, searchResult } = createGmailReads(
-    now,
-    labelTtl,
-  );
+  const { read, labelsOf, targetLabels, finalDecision, searchResult, failedRead } =
+    createGmailReads(now, labelTtl);
+  /** What the failed request `refusal` stands for showed, in this call (#6073): its own answer's, or nothing. */
+  const factsOf = (
+    scope: GoogleCallContext | undefined,
+    refusal: GoogleError,
+  ): GoogleFailureFacts | undefined => scope?.failures?.get(failedRead(refusal));
+  /** The call's refusal with the facts of the failure it stands for (#6073). */
+  const failedWith = (
+    scope: GoogleCallContext | undefined,
+    refusal: GoogleError,
+  ): NonNullable<GoogleCallContext["failed"]> => ({
+    code: refusal.code,
+    reason: refusal.reason,
+    facts: factsOf(scope, refusal),
+  });
+  /** A search's size refusal in its own words, standing for the read it copies (#6073). */
+  const searchTooLarge = (failure: GoogleError): GoogleError => {
+    if (failure.code !== "too_large") return failure;
+    const copy = { ...GMAIL_SEARCH_TOO_LARGE };
+    const failures = approvalScope.getStore()?.failures;
+    const facts = failures?.get(failedRead(failure));
+    if (facts) failures!.set(copy, facts);
+    return copy;
+  };
   // The admission fence (#5124): the calls running now, and the fence a disconnect raised.
   const flights = new Set<GoogleFlight>();
   let fence: GoogleFence | null = null;
@@ -1325,13 +1367,8 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
           continuation.ended(ended);
         }
         if (undoRead && !answer.ok) unsentUndoRead(undoRead, answer.error);
-        // What the failed read's HTTP answer showed goes to the call's log line only (#6059).
-        if (!answer.ok && scope)
-          scope.failed = {
-            code: answer.error.code,
-            reason: answer.error.reason,
-            facts: answer.facts,
-          };
+        // What a failed read's answer showed is kept by its refusal (`answered`, #6073): a read call's refusal names its
+        // own read's as `run` returns it, a write's preparation the one its thrown refusal carries.
         // A write's pre-read that returned mail marks its chat, whatever the write does next (#5756). A draft's read-back,
         // after its write was sent, is no pre-read: the write itself reached Google.
         if (answer.ok && scope && (started === "prepare" || started === "reprepare"))
@@ -1349,7 +1386,8 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         return answer;
       },
       async write(tool, input, signal, hooks) {
-        const reads = approvalScope.getStore()?.write;
+        const scope = approvalScope.getStore();
+        const reads = scope?.write;
         const draft = !!reads && (tool === "create_draft" || tool === "update_draft");
         // The credential the draft is written under: the one whose token the write request carried, as its final
         // admission passed (#5563). A token that named none binds nothing, so the owner answers the read-back.
@@ -1368,6 +1406,8 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
             }
           : hooks;
         const answer = await client.write(tool, input, signal, admitted);
+        // The write's refusal may stand for this request: Google's status for a 401, 408 or 5xx goes to its line (#6073).
+        if (!answer.ok && scope) scope.failed = failedWith(scope, answer.error);
         // The draft a write call's own request created or updated: its read-back is that call's to answer (#5517).
         if (draft && used.writer && answer.ok) {
           const id = (answer.value as { id?: unknown }).id;
@@ -1567,6 +1607,10 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
             onInvalidToken: (signal) =>
               options.credential.onInvalidToken(signal, account, admitted),
             admitRequest,
+            // What each refused answer showed, kept by its own refusal for the call's log line only (#6073).
+            answered: (refusal, facts) => {
+              approvalScope.getStore()?.failures?.set(refusal, facts);
+            },
             // Google's read approval (#4207): the owner's card, a session grant, or the search or thread read
             // (#6038) the read belongs to.
             approve: (request, signal) => {
@@ -1661,8 +1705,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
       ),
       labelsOf(transport, names, turn.signal),
     ]);
-    if (!read.ok)
-      return read.error.code === "too_large" ? { ...GMAIL_SEARCH_TOO_LARGE } : read.error;
+    if (!read.ok) return searchTooLarge(read.error);
     if (audit && read.omitted?.length)
       audit.omitted = { count: read.omitted.length, causes: read.omitted };
     const next = read.value.nextPageToken ?? null;
@@ -1702,7 +1745,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         continue;
       }
       if (signal?.aborted || !gmailSearchHitOmitted(thread.error, hidden))
-        return thread.error.code === "too_large" ? { ...GMAIL_SEARCH_TOO_LARGE } : thread.error;
+        return searchTooLarge(thread.error);
       if (hidden.length > 0) omitted.push({ code: thread.error.code, reason: thread.error.reason });
     }
     return { read, omitted };
@@ -1882,8 +1925,11 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
       // Fenced while it ran: Google's answer is withheld and nothing of it is kept.
       if (!live(flight)) return withheld();
       // A recipient that changed before any request left sent Google nothing; after one, the result is withheld.
-      if (!("kind" in result))
+      if (!("kind" in result)) {
+        // The refusal names what its own read's answer showed (#6073), never a label read's beside it.
+        if (scope) scope.failed = failedWith(scope, result);
         return refusal(tool, training.recheck(scope?.sent ? "release" : "dispatch") ?? result);
+      }
       // The note rule's record covers the chat from its first result on (#5126): kept before the mark, so a marked chat without it is a gap.
       if (options.covered) {
         try {
@@ -1971,13 +2017,34 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
 
   /**
    * The call's answer, with its one host log line (#6013) when it is a refusal, unless its write engine already wrote
-   * the call's line. A refusal that is the call's last failed read names what that read's HTTP answer showed (#6059).
+   * the call's line. A refusal that is the failure the call's refusal stands for names what that failure's HTTP answer
+   * showed (#6059, #6073). A thread page returned with a message Google answered over the size cap writes that
+   * message read's line, naming its bytes, which the page does not (#6073).
    */
   const settled = (
     answer: GoogleToolResult,
     operation: GoogleOperation | null,
     scope?: GoogleCallContext,
   ): GoogleToolResult => {
+    try {
+      if (answer.ok && "kind" in answer.result && answer.result.kind === "thread") {
+        for (const { error } of answer.result.message_refusals ?? []) {
+          // Only a refusal of Google's own answer: a message the page's budget left out is the host's decision.
+          if (failedRead(error) === error) continue;
+          const facts = factsOf(scope, error);
+          logGoogleCall(options.log, {
+            tool: answer.tool,
+            operation: "gmail.message.get",
+            code: error.code,
+            reason: error.reason,
+            ...(facts?.httpStatus !== undefined ? { httpStatus: facts.httpStatus } : {}),
+            ...(facts?.bytes !== undefined ? { bytes: facts.bytes } : {}),
+          });
+        }
+      }
+    } catch {
+      /* A failing log never changes the answer. */
+    }
     if (!answer.ok && !scope?.logged) {
       const failed = scope?.failed;
       const facts =
@@ -2032,6 +2099,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
           audit: approvalAudit,
           seen: mailSeen(),
           flight,
+          failures: new WeakMap(),
           // A read's own thread listing answers its page's message reads (#6038), until the call settles.
           ...(call.tool === GMAIL_TOOL_NAMES.read ? { thread: googleThreadReads() } : {}),
         };
@@ -2293,10 +2361,18 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
                 ...(request.signal ? { signal: request.signal } : {}),
               }
             : undefined;
-        const result = await approvalScope.run(
-          { audit: approvalAudit, flight, ...(turn ? { turn } : {}) },
-          () => body(principalId, policy, messageId, approvalAudit, flight.controller.signal),
+        const scope: GoogleCallContext = {
+          audit: approvalAudit,
+          flight,
+          failures: new WeakMap(),
+          ...(turn ? { turn } : {}),
+        };
+        const read = await approvalScope.run(scope, () =>
+          body(principalId, policy, messageId, approvalAudit, flight.controller.signal),
         );
+        // A refusal that is the body read's own names what Google's answer showed, on the route's line only (#6073).
+        const facts = read.ok ? undefined : factsOf(scope, read.error);
+        const result: GoogleMessageBodyResult = facts && !read.ok ? { ...read, facts } : read;
         // Fenced while it ran: the body is withheld, and no audit line is kept.
         if (!live(flight)) return { ok: false, error: DISCONNECTED };
         await audited(

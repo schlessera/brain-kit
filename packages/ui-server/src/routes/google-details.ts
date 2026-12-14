@@ -111,13 +111,22 @@ function googleSessionMessages(messages: readonly SessionHistoryMessage[]): Set<
  *   answer and the route refuses `approval_denied` (`no_session_grant`).
  */
 export function createGoogleDetailRoutes(deps: GoogleDetailRouteDeps): Hono<AppEnv> {
-  /** The route's Google refusal, with its one host log line (#6013). */
-  const refuse = (c: Context<AppEnv>, error: Pick<GoogleError, "code" | "reason" | "message">) => {
+  /**
+   * The route's Google refusal, with its one host log line (#6013). The host's refusal of the body read names what
+   * Google's answer showed (`facts`, #6073) on that line only, never in the route's answer.
+   */
+  const refuse = (
+    c: Context<AppEnv>,
+    error: Pick<GoogleError, "code" | "reason" | "message">,
+    facts?: { httpStatus?: number; bytes?: number },
+  ) => {
     logGoogleCall(deps.log, {
       tool: GOOGLE_MESSAGE_BODY_ROUTE,
       operation: "gmail.message.get",
       code: error.code,
       reason: error.reason,
+      ...(facts?.httpStatus !== undefined ? { httpStatus: facts.httpStatus } : {}),
+      ...(facts?.bytes !== undefined ? { bytes: facts.bytes } : {}),
     });
     return c.json(
       { error: { code: error.code, reason: error.reason, message: error.message } },
@@ -194,7 +203,7 @@ export function createGoogleDetailRoutes(deps: GoogleDetailRouteDeps): Hono<AppE
     });
     if (!deps.principalValid(principal))
       return c.json({ error: "Authentication required", authRequired: true }, 401);
-    if (!read.ok) return refuse(c, read.error);
+    if (!read.ok) return refuse(c, read.error, read.facts);
     return c.json(read.body);
   });
 }
