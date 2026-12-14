@@ -1472,3 +1472,62 @@ test("a refused answer's facts are told under the very refusal a read or a write
     facts: { httpStatus: 503 },
   });
 });
+
+// #6074 item 2: a read whose approval the caller refuses with an error of its own (a transient hold on its turn) ends
+// with that error, never Google's denial: a search hit's read fails its search instead of leaving the hit out, and no
+// later hit is read; Google receives no answer for it.
+test("a read whose approval the caller refuses with its own error ends with that error: a search hit's read fails the search, and no later hit is read (#6074)", async () => {
+  const busy: GoogleError = {
+    code: "unavailable",
+    reason: "brain_busy",
+    message: "The brain was busy recording changes, so this read did not run.",
+  };
+  for (const hidden of [[], ["Label_7"]]) {
+    const { client, fake } = setup(
+      {
+        steps: {
+          search_threads: [{ data: { threads: [{ id: "abc3" }, { id: "abc4" }] } }],
+          get_thread: [{ result: prompt() }, { result: prompt() }],
+        },
+      },
+      { approve: ({ owner }) => (owner === "gmail.search" ? busy : "ALLOW_ONCE") },
+    );
+    expect(
+      await client.execute("gmail.search", { query: "loom" }, undefined, hidden),
+      `GMAIL_HIT_READ_REFUSED_FAILS_THE_SEARCH ${hidden.length}`,
+    ).toEqual({ ok: false, error: busy });
+    expect(
+      fake.requests
+        .filter((request) => request.params.name === "get_thread")
+        .map((request) => [
+          request.params.arguments?.threadId,
+          request.params.requestState ?? null,
+        ]),
+      `GMAIL_HIT_READ_REFUSED_NO_ANSWER_NO_LATER_HIT ${hidden.length}`,
+    ).toEqual([["abc3", null]]);
+  }
+  // A read of its own whose approval the caller refuses so answers that error too, and sends no answer.
+  const own = setup({ steps: { get_message: [{ result: prompt() }] } }, { approve: () => busy });
+  expect(
+    await own.client.execute("gmail.message.get", { messageId: "abc2" }),
+    "GMAIL_READ_REFUSED_BY_ITS_APPROVAL_ANSWERS_ITS_ERROR",
+  ).toEqual({ ok: false, error: busy });
+  expect(
+    own.fake.requests.filter((request) => request.params.inputResponses),
+    "GMAIL_READ_REFUSED_BY_ITS_APPROVAL_NO_ANSWER",
+  ).toEqual([]);
+  // Control: a null answer is Google's denial, and a search still leaves that hit out.
+  const denied = setup(
+    {
+      steps: {
+        search_threads: [{ data: { threads: [{ id: "abc3" }] } }],
+        get_thread: [{ result: prompt() }],
+      },
+    },
+    { approve: () => null },
+  );
+  expect(
+    await denied.client.execute("gmail.search", { query: "loom" }),
+    "GMAIL_HIT_READ_DENIED_STILL_OMITTED",
+  ).toMatchObject({ ok: true, value: { threads: [] } });
+});

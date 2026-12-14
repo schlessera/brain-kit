@@ -688,6 +688,13 @@ export function createGoogleReadApprovals(options: {
    * `write`: the call's own reads when the call is a write (#5517). `continuation`: the read's requests (#5576), told of
    * each allowing answer, so one whose request never leaves is recorded withheld. `thread`: the call's own thread
    * listing when the call is a thread read (#6038).
+   *
+   * A plain read's approval that a read of another call (`request.owner`: a search's hit read, a thread page's message
+   * read) declined or withheld for a hold it could not wait out answers that hold itself (#6074),
+   * {@link GOOGLE_READ_HELD}: the client ends the read, and the call it belongs to, with it, so a search fails rather
+   * than leaving the hit out, and a thread page is never hidden as a miss. The owning call already ran, so the hold
+   * says nothing about this read's target. A read's own approval still declines as before, and the host answers its
+   * hold (`host.ts`).
    */
   async function approve(
     request: McpApproval,
@@ -697,7 +704,7 @@ export function createGoogleReadApprovals(options: {
     write?: GoogleWriteReads,
     continuation?: GoogleReadContinuation,
     thread?: GoogleThreadReads,
-  ): Promise<string | null> {
+  ): Promise<string | null | GoogleError> {
     const entry: GoogleReadApprovalAudit = {
       tool: request.tool,
       answeredBy: "none",
@@ -705,6 +712,26 @@ export function createGoogleReadApprovals(options: {
       reason: null,
     };
     audit.push(entry);
+    const answer = await decide(request, turn, entry, audit, signal, write, continuation, thread);
+    return answer === null &&
+      !write &&
+      request.owner !== undefined &&
+      entry.reason === GOOGLE_READ_HELD.reason
+      ? { ...GOOGLE_READ_HELD }
+      : answer;
+  }
+
+  /** {@link approve}'s decision for its audit `entry`: the answer to send, or null to decline. */
+  async function decide(
+    request: McpApproval,
+    turn: GoogleReadApprovalTurn | undefined,
+    entry: GoogleReadApprovalAudit,
+    audit: GoogleReadApprovalAudit[],
+    signal: AbortSignal,
+    write?: GoogleWriteReads,
+    continuation?: GoogleReadContinuation,
+    thread?: GoogleThreadReads,
+  ): Promise<string | null> {
     // The call the request belongs to (#6012 review F1): a thread page's message read is its thread read's, a
     // search's hit read its search's (#6039). What answers that call (its session grant, its search, its own
     // listing, #6038) answers the request, and the card names the call it raises for; the card's words, its item and
@@ -986,9 +1013,10 @@ export function createGoogleReadApprovals(options: {
         };
         // Recorded pending, and selected only once the credential's check passes (#5388): a failure before the
         // select leaves a row the owner is never shown, even when its delete fails too.
+        // A plain read's hold that begins during a storage step is waited out after it (#6074), as at every check above.
         try {
           await storage.store.recordAnswer(answer);
-          if (!(await credentialsCurrent())) {
+          if (!(await settled(credentialsCurrent))) {
             await storage.store.discardAnswer(answer.sessionId, answer.id);
             return decline("stale_authority");
           }
@@ -996,7 +1024,7 @@ export function createGoogleReadApprovals(options: {
           // delete fails, it stays withheld until the host restarts.
           await storage.store.selectAnswer(answer.sessionId, answer.id);
           // The credential may have been lost or replaced while the select waited; this check ends with `stable()`.
-          if (!(await credentialsCurrent())) {
+          if (!(await settled(credentialsCurrent))) {
             await storage.store.discardAnswer(answer.sessionId, answer.id);
             return decline("stale_authority");
           }
@@ -1123,9 +1151,10 @@ export function createGoogleReadApprovals(options: {
             return refuse("grant_storage_failed");
           }
           // A check that throws (a credential that cannot be read, or grants that cannot be voided) withdraws it too.
+          // A plain read's hold that began while the grant was stored is waited out first (#6074): the grant stays.
           let kept = false;
           try {
-            kept = await credentialsCurrent();
+            kept = await settled(credentialsCurrent);
           } finally {
             if (!kept) storage!.store.withdraw(grantId);
           }

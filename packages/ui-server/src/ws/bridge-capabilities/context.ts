@@ -264,7 +264,9 @@ export function createBridgeContext(
    * starts. A hold that begins after
    * `idle()` resolves is waited out, bounded, rather than read as revoked
    * authority. Revocation or cancellation ends either wait at once; `effect`
-   * still makes its own final check.
+   * still makes its own final check. A hold whose recheck runs only once the
+   * bound passed refuses as one still held, whatever that recheck finds
+   * (#6074): `effect` never starts past its bound.
    */
   const afterHolds = async <T>(
     effect: () => T,
@@ -285,10 +287,12 @@ export function createBridgeContext(
     }
     if (holds) {
       const waited = holds === true ? hold : holds;
-      while (waited.active() && (await waitForAuthority(waited, signal, deadline))) {
-        /* Recheck in this tick. */
-      }
-      if (waited.active())
+      let inTime = true;
+      while (inTime && waited.active()) inTime = await waitForAuthority(waited, signal, deadline);
+      // Rechecked in this tick. A wait that ended past the bound, with the turn neither cancelled nor revoked, is a hold
+      // that outlasted it, even when its late recheck found it cleared (#6074); cancellation and revocation are left to
+      // `effect`'s own final check.
+      if (waited.active() || (!inTime && !signal.aborted && principalIsAuthorized()))
         throw new Error(
           "This turn's host effect stayed held by a journal observation or a scope pause past the wait bound; nothing was applied.",
         );

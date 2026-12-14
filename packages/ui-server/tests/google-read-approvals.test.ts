@@ -5052,3 +5052,150 @@ test("a call's read approvals share one hold bound: once it passed, a later appr
   );
   held.release();
 });
+
+// ------------------------------------------------------------------ #6074 item 2: a read another call owns, declined for a hold
+
+test("a search whose hit read its turn's hold declines past the bound refuses brain_busy, never leaves the hit out, and reads no later hit (#6074)", async () => {
+  const BOUND = 200;
+  let held: ReturnType<typeof heldTurn> | undefined;
+  const h = harness({
+    // Two hits, neither listing its whole thread: each is read before the search shows it.
+    edit: (mail) => {
+      mail.search_threads = { data: { threads: [{ id: HALL }, { id: SWINE }] } };
+    },
+    // The hold begins as Google asks about the first hit's read, once the search itself was answered and ran.
+    dialog: (tool) => {
+      if (tool === "get_thread") held!.hold();
+      return undefined;
+    },
+  });
+  held = heldTurn(h, BOUND);
+  held.release();
+  expect(await h.search(held.turn), "SEARCH_HIT_HOLD_BRAIN_BUSY").toMatchObject({
+    ok: false,
+    error: READ_BRAIN_BUSY,
+  });
+  expect(
+    h.fake.requests
+      .filter((request) => request.params.name === "get_thread")
+      .map((request) => [request.params.arguments?.threadId, request.params.requestState ?? null]),
+    "SEARCH_HIT_HOLD_NO_ANSWER_NO_LATER_HIT",
+  ).toEqual([[HALL, null]]);
+  expect(h.audits.at(-1)?.approvals, "SEARCH_HIT_HOLD_AUDITED_BRAIN_BUSY").toMatchObject([
+    { answeredBy: "card", choice: "ALLOW_ONCE" },
+    { answeredBy: "none", choice: null, reason: "brain_busy" },
+  ]);
+  held.release();
+});
+
+for (const hidden of [false, true])
+  test(`a thread read whose page read its turn's hold declines past the bound refuses brain_busy${hidden ? ", also while a label is hidden" : ""} (#6074)`, async () => {
+    const BOUND = 200;
+    let held: ReturnType<typeof heldTurn> | undefined;
+    const h = harness({
+      // The hold begins as Google asks about the page's first message read, once the owner answered the listing.
+      dialog: (tool) => {
+        if (tool === "get_message") held!.hold();
+        return undefined;
+      },
+    });
+    // Google asks about the thread read's own page reads too.
+    h.state.pageCards = true;
+    held = heldTurn(h, BOUND);
+    held.release();
+    expect(
+      await h.read({ ...held.turn, ...(hidden ? { policy: () => HIDDEN_POLICY } : {}) }),
+      `PAGE_READ_HOLD_BRAIN_BUSY ${hidden}`,
+    ).toMatchObject({ ok: false, error: READ_BRAIN_BUSY });
+    // Only the listing's answer left: none for the held page read.
+    expect(
+      h.answers().map((params) => params.name),
+      `PAGE_READ_HOLD_NO_ANSWER ${hidden}`,
+    ).toEqual(["get_thread"]);
+    held.release();
+  });
+
+// ------------------------------------------------------------------ #6074 item 4: a hold that begins during an approval's own storage step
+
+/** The owner's "Allow for this session" on the harness's thread read: the chat's grant for thread reads. */
+async function grantThreads(h: ReturnType<typeof harness>, turn: Partial<GoogleToolsTurn>) {
+  h.decide(async () => ({
+    behavior: "allow",
+    updatedInput: { choice: "ALLOW_ONCE" },
+    forSession: true,
+  }));
+  expect(await h.read(turn), "the card granted thread reads").toMatchObject({ ok: true });
+  expect(h.rows(), "one grant kept").toHaveLength(1);
+  h.resetPrompts();
+}
+
+for (const step of ["recorded", "selected"] as const)
+  test(`a read its session grant answers, whose turn a hold stops while that answer is ${step}, waits it out and reads, and the grant stays (#6074)`, async () => {
+    const h = harness();
+    const held = heldTurn(h);
+    held.release();
+    await grantThreads(h, held.turn);
+    let armed = true;
+    const arm = () => {
+      if (!armed) return;
+      armed = false;
+      held.hold();
+    };
+    if (step === "recorded") {
+      const record = h.store.recordAnswer;
+      h.store.recordAnswer = async (...args) => {
+        await record(...args);
+        arm();
+      };
+    } else h.state.onSelect = arm;
+    const read = h.read(held.turn);
+    await Promise.race([held.waited, read]);
+    expect(await settledYet(read), `GRANT_ANSWER_HOLD_WAITS ${step}`).toBe("pending");
+    held.release();
+    expect(await read, `GRANT_ANSWER_HOLD_READS ${step}`).toMatchObject({ ok: true });
+    expect(
+      [h.cards.length, h.rows().length],
+      `GRANT_ANSWER_HOLD_NO_CARD_GRANT_KEPT ${step}`,
+    ).toEqual([1, 1]);
+    expect(
+      h.audits.at(-1)?.approvals?.[0],
+      `GRANT_ANSWER_HOLD_ANSWERED_BY_THE_GRANT ${step}`,
+    ).toMatchObject({
+      answeredBy: "grant",
+      choice: "ALLOW_ONCE",
+      reason: null,
+    });
+  });
+
+test("a read whose turn a hold stops while the owner's session choice is stored waits it out and reads, and the grant stays and answers the next read (#6074)", async () => {
+  const h = harness();
+  const held = heldTurn(h);
+  held.release();
+  h.decide(async () => ({
+    behavior: "allow",
+    updatedInput: { choice: "ALLOW_ONCE" },
+    forSession: true,
+  }));
+  const grant = h.store.grant;
+  let armed = true;
+  h.store.grant = async (...args) => {
+    const kept = await grant(...args);
+    if (armed) {
+      armed = false;
+      held.hold();
+    }
+    return kept;
+  };
+  const read = h.read(held.turn);
+  await Promise.race([held.waited, read]);
+  expect(await settledYet(read), "SESSION_CHOICE_HOLD_WAITS").toBe("pending");
+  held.release();
+  expect(await read, "SESSION_CHOICE_HOLD_READS").toMatchObject({ ok: true });
+  expect(
+    [h.answers().length, h.rows().length],
+    "SESSION_CHOICE_HOLD_ANSWER_SENT_GRANT_KEPT",
+  ).toEqual([1, 1]);
+  h.resetPrompts();
+  expect(await h.read(held.turn), "SESSION_CHOICE_HOLD_NEXT_READ").toMatchObject({ ok: true });
+  expect(h.cards.length, "SESSION_CHOICE_HOLD_GRANT_ANSWERS_THE_NEXT_READ").toBe(1);
+});
