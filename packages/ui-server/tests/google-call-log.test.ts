@@ -25,6 +25,7 @@ import { createGmailWriteFactories } from "../src/google/gmail-writes.js";
 import type { GoogleWriteFactories } from "../src/google/write-engine.js";
 import type { GoogleAvailabilityStatus } from "../src/google/credential.js";
 import { createGoogleDetailRoutes } from "../src/routes/google-details.js";
+import { createGoogleUndoRoutes } from "../src/routes/google-undo.js";
 import { createRecordingObservability } from "../src/observability/index.js";
 import type { CapturedLog } from "../src/observability/types.js";
 import {
@@ -85,6 +86,8 @@ function fixture(
     sessionId?: () => string;
     /** Wire the host's free-text `report` to the same logger, as the app does. */
     report?: boolean;
+    /** Wraps the fake's fetch, to observe what Google's answers declared (#6059). */
+    fetch?: (base: typeof fetch) => typeof fetch;
   } = {},
 ) {
   const db = createUiDb(":memory:");
@@ -152,7 +155,7 @@ function fixture(
   const production = createGmailWriteFactories({ db, brainId: "brain", ledger: () => ledger });
   const host = createGoogleToolsHost({
     training: TRAINING_CONFIRMED,
-    fetch: fake.fetch,
+    fetch: options.fetch ? options.fetch(fake.fetch as typeof fetch) : fake.fetch,
     log: observability.logger("brain"),
     ...(options.report
       ? {
@@ -215,13 +218,13 @@ test("a read over the size cap, a policy refusal and a refused write each log ex
   const f = fixture();
 
   // A read Google answers over the transport's response cap.
-  f.mailbox.script(`get_message ${BOW}`, {
-    stream: [
-      `{"jsonrpc":"2.0","id":0,"result":{"structuredContent":{"id":"${BOW}","subject":"The bow","snippet":"${SNIPPET}","plaintextBody":"`,
-      " ".repeat(CAP),
-      '"}}}',
-    ],
-  });
+  const stream = [
+    `{"jsonrpc":"2.0","id":0,"result":{"structuredContent":{"id":"${BOW}","subject":"The bow","snippet":"${SNIPPET}","plaintextBody":"`,
+    " ".repeat(CAP),
+    '"}}}',
+  ];
+  const streamed = stream.reduce((bytes, chunk) => bytes + Buffer.byteLength(chunk), 0);
+  f.mailbox.script(`get_message ${BOW}`, { stream });
   expect(
     await f.call({
       tool: "brain_google_gmail_read",
@@ -246,9 +249,14 @@ test("a read over the size cap, a policy refusal and a refused write each log ex
         "google.operation": "gmail.message.get",
         "google.code": "too_large",
         "google.reason": "output_too_large",
+        // The bytes read when the cap stopped the stream (#6059): past the cap, never more than Google sent. Where
+        // loopback splits the chunks decides the exact count; the in-process count is exact in `google-mcp.test.ts`.
+        "google.bytes": expect.any(Number),
       },
     },
   ]);
+  const bytes = sized[0]?.attributes?.["google.bytes"] as number;
+  expect([bytes > CAP, bytes <= streamed], "CALL_LOG_SIZE_BYTES_READ").toEqual([true, true]);
   expectNothingRecognisable(sized, "CALL_LOG_SIZE_NAMES_NOTHING");
 
   // A search the policy denies, with a query and a cursor.
@@ -325,6 +333,81 @@ test("a read over the size cap, a policy refusal and a refused write each log ex
   ).toMatchObject({ ok: true });
   expect(f.lines(), "CALL_LOG_RETURNED_LOGS_NOTHING").toEqual([]);
 });
+
+// #6059: the line names what the transport saw and the refusal does not carry: an oversized answer's bytes, and
+// Google's status for a 503 or a 401, which settle as `transient_http` and `revoked` and name no status themselves.
+test("a read over the size cap logs the bytes its answer declared, and nothing the call named (#6059)", async () => {
+  const declared: number[] = [];
+  const f = fixture({
+    fetch: (base) =>
+      (async (url: string, init: RequestInit) => {
+        const response = await base(url, init);
+        const length = Number(response.headers.get("content-length"));
+        if (length > CAP) declared.push(length);
+        return response;
+      }) as typeof fetch,
+  });
+  const read = (id: string) =>
+    f.call({ tool: "brain_google_gmail_read", input: { target: "message", id, view: "content" } });
+
+  // Google answers over the transport's response cap and declares its length.
+  f.mailbox.script(`get_message ${BOW}`, {
+    data: { id: BOW, threadId: BOW, subject: "The bow", plaintextBody: " ".repeat(CAP) },
+  });
+  expect(await read(BOW), "CALL_LOG_BYTES_REFUSED").toMatchObject({
+    ok: false,
+    error: { code: "too_large", reason: "output_too_large" },
+  });
+  expect(declared.length, "CALL_LOG_BYTES_FIXTURE_DECLARED").toBe(1);
+  const sized = f.lines();
+  expect(
+    sized.map((line) => line.attributes),
+    "CALL_LOG_BYTES_DECLARED",
+  ).toEqual([
+    {
+      "google.tool": "brain_google_gmail_read",
+      "google.operation": "gmail.message.get",
+      "google.code": "too_large",
+      "google.reason": "output_too_large",
+      "google.bytes": declared[0],
+    },
+  ]);
+  expectNothingRecognisable(sized, "CALL_LOG_BYTES_NAMES_NOTHING");
+});
+
+// A 503 to the read and its one retry settles as `upstream_error/transient_http`; a 401 whose grant the credential
+// confirms revoked settles as the credential's refusal. Neither reason names the status.
+test.each([
+  [503, LOOM, [{ status: 503 }, { status: 503 }]],
+  [401, HALL, [{ status: 401 }]],
+] as const)(
+  "a %d answer logs Google's HTTP status, which its refusal does not name, and nothing the call named (#6059)",
+  async (status, id, steps) => {
+    const f = fixture();
+    f.mailbox.script(`get_message ${id}`, ...steps);
+    const refused = await f.call({
+      tool: "brain_google_gmail_read",
+      input: { target: "message", id, view: "content" },
+    });
+    expect(refused, `CALL_LOG_${status}_REFUSED`).toMatchObject({ ok: false });
+    const { code, reason } = (refused as { error: { code: string; reason: string } }).error;
+    expect(reason, `CALL_LOG_${status}_REASON_NAMES_NO_STATUS`).not.toContain(String(status));
+    const lines = f.lines();
+    expect(
+      lines.map((line) => line.attributes),
+      `CALL_LOG_${status}_STATUS`,
+    ).toEqual([
+      {
+        "google.tool": "brain_google_gmail_read",
+        "google.operation": "gmail.message.get",
+        "google.code": code,
+        "google.reason": reason,
+        "google.http_status": status,
+      },
+    ]);
+    expectNothingRecognisable(lines, `CALL_LOG_${status}_NAMES_NOTHING`);
+  },
+);
 
 test("a write whose preparation throws logs the write engine's one line, with the code it carries or the error's class, never its message (#6013)", async () => {
   const thrown: { error?: Error } = {};
@@ -510,6 +593,148 @@ test("the message body route logs one line per Google refusal it answers, naming
   expectNothingRecognisable(lines, "ROUTE_LOG_NAMES_NOTHING");
   for (const entry of lines)
     expect(whole(entry).includes("ithaca"), "ROUTE_LOG_NAMES_NO_CHAT").toBe(false);
+});
+
+// The facts belong to the refusal their answer decided: a 503 that hidden labels turn into a miss is no refusal of
+// Google's status, so its line names none.
+test("a refusal that is not the failed read's own names no HTTP status (#6059)", async () => {
+  const f = fixture();
+  f.policy({ ...f.base, gmail: { ...f.base.gmail, hidden_labels: ["Label_12"] } });
+  f.mailbox.script(`get_message ${LOOM}`, { status: 503 }, { status: 503 });
+  expect(
+    await f.call({
+      tool: "brain_google_gmail_read",
+      input: { target: "message", id: LOOM, view: "content" },
+    }),
+    "CALL_LOG_HIDDEN_MISS_REFUSED",
+  ).toMatchObject({ ok: false, error: { code: "not_found", reason: null } });
+  expect(
+    f.lines().map((line) => line.attributes),
+    "CALL_LOG_HIDDEN_MISS_NO_STATUS",
+  ).toEqual([
+    {
+      "google.tool": "brain_google_gmail_read",
+      "google.operation": "gmail.message.get",
+      "google.code": "not_found",
+    },
+  ]);
+});
+
+// #6059 item 3: the owner's undo route answers each refusal with one fixed line of its code and reason, as the
+// message body route does (#6013): never the chat, the undo's id, the principal or the refusal's words.
+test("the undo route logs one fixed line per refusal it answers, naming neither the chat, the undo nor the owner (#6059)", async () => {
+  const observability = createRecordingObservability();
+  const SHROUD = "inv-shroud-unwoven-by-night";
+  let principal: { id: string } | null = null,
+    authorized = true,
+    owned = true,
+    available = true,
+    listing: () => unknown = () => ({ inverses: [] }),
+    outcome: unknown = { ok: true, inverseId: SHROUD, operation: "gmail.modify", restored: [HALL] };
+  const app = new Hono<AppEnv>();
+  app.use("*", async (c, next) => {
+    if (principal) c.set("principal", principal as never);
+    await next();
+  });
+  app.route(
+    "/api",
+    createGoogleUndoRoutes({
+      undo: () =>
+        available
+          ? ({
+              list: () => listing(),
+              run: async () => outcome,
+            } as never)
+          : undefined,
+      authorized: () => authorized,
+      owns: (_principal, session) => owned && session === "ithaca",
+      log: observability.logger("brain"),
+    }),
+  );
+  const list = () => app.request("/api/sessions/ithaca/google/inverses");
+  const undo = (body: string, type = "application/json") =>
+    app.request("/api/sessions/ithaca/google/inverses/undo", {
+      method: "POST",
+      headers: { "Content-Type": type },
+      body,
+    });
+  const valid = JSON.stringify({ inverseId: SHROUD });
+  const answered: number[] = [];
+  const lines = () => {
+    const records = observability.logs.records();
+    observability.logs.clear();
+    return records;
+  };
+
+  // No principal: the app's own authentication, not a refusal of Google's (D).
+  answered.push((await list()).status);
+  expect(lines(), "UNDO_LOG_UNAUTHENTICATED_NONE").toEqual([]);
+  principal = { id: "odysseus" };
+  // Each refusal the route answers, in turn.
+  authorized = false;
+  answered.push((await list()).status, (await undo(valid)).status);
+  authorized = true;
+  owned = false;
+  answered.push((await undo(valid)).status);
+  owned = true;
+  answered.push((await undo(JSON.stringify({ inverseId: SHROUD, by: "penelope" }))).status);
+  answered.push((await undo(valid, "text/plain")).status);
+  answered.push((await undo(JSON.stringify({ inverseId: "x".repeat(300_000) }))).status);
+  available = false;
+  answered.push((await list()).status, (await undo(valid)).status);
+  available = true;
+  listing = () => {
+    throw new Error(`The inverse store under ithaca for ${SHROUD} is locked.`);
+  };
+  answered.push((await list()).status);
+  // The host's own refusal of the undo, answered in the body.
+  outcome = {
+    ok: false,
+    inverseId: SHROUD,
+    error: {
+      code: "not_found",
+      reason: "no_such_undo",
+      message: `This chat has no such undo as ${SHROUD}. Nothing was changed.`,
+    },
+  };
+  const refused = await undo(valid);
+  answered.push(refused.status);
+  expect(await refused.json(), "UNDO_LOG_HOST_REFUSAL_ANSWER_UNCHANGED").toEqual(outcome);
+  expect(answered, "UNDO_LOG_STATUSES").toEqual([
+    401, 403, 403, 404, 400, 415, 413, 503, 503, 503, 200,
+  ]);
+  const logged = lines();
+  const line = (severity: string, code: string, reason: string): unknown[] => [
+    severity,
+    `Google call refused: gmail_undo ${code}/${reason}`,
+    { "google.tool": "gmail_undo", "google.code": code, "google.reason": reason },
+  ];
+  expect(
+    logged.map((entry): unknown[] => [entry.severity, entry.body, entry.attributes]),
+    "UNDO_LOG_ONE_LINE_PER_REFUSAL",
+  ).toEqual([
+    line("WARN", "forbidden", "not_owner"),
+    line("WARN", "forbidden", "not_owner"),
+    line("INFO", "not_found", "not_in_session"),
+    line("INFO", "invalid_input", "body"),
+    line("INFO", "invalid_input", "media_type"),
+    line("INFO", "invalid_input", "body_too_large"),
+    line("WARN", "unavailable", "undo_unavailable"),
+    line("WARN", "unavailable", "undo_unavailable"),
+    line("WARN", "unavailable", "state_unavailable"),
+    line("INFO", "not_found", "no_such_undo"),
+  ]);
+  expectNothingRecognisable(logged, "UNDO_LOG_NAMES_NOTHING");
+  for (const value of ["ithaca", "odysseus", SHROUD, "penelope", "Nothing was changed", "locked"])
+    for (const entry of logged)
+      expect(whole(entry).includes(value), `UNDO_LOG_NAMES_NO ${value}`).toBe(false);
+  // A listing and an undo that ran log nothing.
+  listing = () => ({ inverses: [] });
+  outcome = { ok: true, inverseId: SHROUD, operation: "gmail.modify", restored: [HALL] };
+  expect([(await list()).status, (await undo(valid)).status], "UNDO_LOG_SUCCESS_STATUSES").toEqual([
+    200, 200,
+  ]);
+  expect(lines(), "UNDO_LOG_SUCCESS_NONE").toEqual([]);
 });
 
 test("each code logs at the severity the issue names, and an unnamed code at WARN (#6013)", () => {

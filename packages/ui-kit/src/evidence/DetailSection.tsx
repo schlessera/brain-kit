@@ -24,7 +24,7 @@ import type { Tone } from "../types.js";
  * | `unavailable`   | the source can't be reached from this brain right now (Gmail's `unavailable`), or why, from `failure.reason` |
  * | `gone`          | the source no longer shows the object to this brain |
  * | `needs-grant`   | the source asked for approval and this chat holds no session grant to answer with: how to give one (`grantNote`), and Try again |
- * | `changed`       | the object at the source no longer starts with what Brain read, so the rest can't be shown; no action |
+ * | `changed`       | the object at the source no longer starts with what Brain read (for a `slice`, no longer has it in the same place), so the rest can't be shown; no action |
  *
  * Display-only honesty: what loads here is for the reader. The section says
  * so, and the "Brain read" line on the object never changes.
@@ -105,6 +105,11 @@ interface DetailSectionProps {
   grantNote?: string;
   /** How the loaded note names what loaded: "these" rows (the default) or "this" one text. */
   pronoun?: "these" | "this";
+  /**
+   * What Brain read is a slice that starts past the object's start (#6057): `changed` says the object no longer has
+   * it in the same place, since it never began with it.
+   */
+  slice?: boolean;
   /** Its buttons reach 44px under a coarse pointer (`Button`'s `reach`). Off by default, as GitHub's are. */
   reach?: boolean;
   /** The attribute that carries the state on the section, for the host's tests: `data-github-detail`. */
@@ -216,7 +221,7 @@ export function DetailSection(p: DetailSectionProps) {
       : reason === "restricted" || reason === "revoked"
         ? `${lead} can't load: ${account} access for this brain was revoked. What Brain read is still shown above.`
         : null;
-  const changed = `${lead} can't be shown: this ${p.object} in ${source} no longer starts with what Brain read. What Brain read is still shown above.`;
+  const changed = `${lead} can't be shown: this ${p.object} in ${source} ${p.slice ? "no longer has what Brain read in the same place" : "no longer starts with what Brain read"}. What Brain read is still shown above.`;
   const announcement =
     p.state === "error"
       ? (failed ??

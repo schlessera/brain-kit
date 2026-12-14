@@ -1,10 +1,11 @@
 /**
- * The host log line of a refused or failed Google call (#6013): one per host Gmail tool call or display-route
- * request that does not return a result, written to the same `brain` logger the credential's availability lines go
- * to (`tell`, `./credential.ts`).
+ * The host log line of a refused or failed Google call (#6013): one per host Gmail tool call, display-route request
+ * or owner's undo request (#6059) that does not return a result, written to the same `brain` logger the credential's
+ * availability lines go to (`tell`, `./credential.ts`).
  *
  * The line is built from a fixed record and nothing else: the tool, the catalog operation, the refusal's code and
- * machine reason, Google's HTTP status when the transport's reason names one, and a byte count when one is known.
+ * machine reason, Google's HTTP status when the transport saw one (#6059) or its reason names one, and a byte count
+ * when one is known.
  * A refusal's message, and anything else the call carried (an id, a subject, an address, a snippet, a body, a query,
  * a cursor, the account), has no field to travel in. Each field is checked again as it is written, so a value cast
  * past its type is dropped or written as `unlisted`, never copied.
@@ -22,8 +23,11 @@ import { GMAIL_TOOL_NAMES, type GmailToolName } from "@schlessera/brain-ui-sdk/t
 /** Where the line goes: the host's `brain` logger. */
 export type GoogleCallLogger = Pick<Logger, "emit">;
 
-/** The tool a line names: a Gmail tool, or the owner's message body display route, which is no model tool. */
-type GoogleCallLogTool = GmailToolName | "gmail_message_body";
+/**
+ * The tool a line names: a Gmail tool, or one of the owner's routes, which are no model tool: the message body display
+ * route, and the undo of a recorded inverse (`gmail_undo`, #6059), the tool its audit line names.
+ */
+type GoogleCallLogTool = GmailToolName | "gmail_message_body" | "gmail_undo";
 
 /** Everything a line may hold. */
 interface GoogleCallLine {
@@ -50,6 +54,7 @@ const INFO_CODES: ReadonlySet<GoogleErrorCode> = new Set([
 const TOOLS: ReadonlySet<string> = new Set([
   ...Object.values(GMAIL_TOOL_NAMES),
   "gmail_message_body",
+  "gmail_undo",
 ]);
 const OPERATIONS: ReadonlySet<string> = new Set(GOOGLE_OPERATIONS);
 const CODES: ReadonlySet<string> = new Set(GOOGLE_ERROR_CODES);

@@ -585,8 +585,8 @@ export const TruncatedNoneReadLengthUnknownNarrow = TruncatedNoneReadLengthUnkno
 /**
  * A later slice of a long body, read on from where the first one said the
  * body continues, the body going on after it: the line names the
- * characters Brain read. The chat offers no rest for a slice like this, so
- * none is drawn.
+ * characters Brain read. The host offers no rest here (a card with no chat
+ * to scope it to), so none is drawn.
  */
 export const SliceLater = meta.story({
   args: { view: "content", message: herdsLaterSlice },
@@ -624,6 +624,104 @@ export const SliceLast = meta.story({
   },
 });
 export const SliceLastNarrow = SliceLast.extend({ ...narrow });
+
+// ------------------------------------------- the rest after a slice (#6057)
+
+/** The rest of a later slice is counted from where the slice ends: 49,152 less 46,000. */
+const SLICE_REST = "Show the rest · 3,152 characters";
+
+/** The later slice, with the rest after it offered. Pressing it asks the host. */
+export const SliceIdle = meta.story({
+  args: {
+    view: "content",
+    message: { ...herdsLaterSlice, detail: { state: "idle", onLoad: fn(), onRetry: fn() } },
+  },
+  ...desktop,
+  play: async ({ args, canvas, canvasElement, userEvent, parameters }) => {
+    await holdsTogether(canvasElement, widthOf(parameters));
+    await expect(
+      canvas.getByText("Brain read characters 22,001 to 46,000 of 49,152."),
+      "GMAIL_SLICE_REST_LINE",
+    ).toBeVisible();
+    await expect(
+      canvas.getByText("Loads from Gmail when you ask. Brain won't see it."),
+    ).toBeVisible();
+    const load = canvas.getByRole("button", { name: SLICE_REST });
+    await expect(load, "GMAIL_SLICE_REST_OFFERED").toBeVisible();
+    load.focus();
+    await userEvent.keyboard("{Enter}");
+    await expect((args.message as GmailContentMessage).detail!.onLoad).toHaveBeenCalled();
+  },
+});
+export const SliceIdleNarrow = SliceIdle.extend({ ...narrow });
+
+/** The later slice cut to 600 characters, 22,001 to 22,600, so a state past idle, which shows all of it, stays one screen. */
+const SLICE_READ_LINE = "Brain read characters 22,001 to 22,600 of 49,152.";
+const sliceCut = (
+  state: GmailDetailState,
+  extra: Partial<GmailBodyDetail> = {},
+): GmailContentMessage => ({
+  ...herdsLaterSlice,
+  untrusted: {
+    ...herdsLaterSlice.untrusted,
+    body: herdsLaterSlice.untrusted.body!.slice(0, 600),
+  },
+  detail: { state, onLoad: fn(), onRetry: fn(), ...extra },
+});
+
+/** Loaded: what follows the slice, under its own rule, after the line naming the characters Brain read. */
+export const SliceLoaded = meta.story({
+  args: {
+    view: "content",
+    message: sliceCut("loaded", { rest: herdsLaterSlice.untrusted.body!.slice(600, 1_200) }),
+  },
+  ...desktop,
+  play: async ({ canvas, canvasElement, parameters }) => {
+    await holdsTogether(canvasElement, widthOf(parameters), { controls: 0 });
+    await expect(canvas.getByText(SLICE_READ_LINE), "GMAIL_SLICE_REST_LINE_KEPT").toBeVisible();
+    await expect(canvas.getByText("Loaded for you · Brain hasn't read this")).toBeVisible();
+    const line = canvasElement.querySelector("[data-brain-read]")!.getBoundingClientRect();
+    const rest = canvasElement.querySelector("[data-gmail-rest]")!;
+    await expect(rest.getBoundingClientRect().top, "GMAIL_SLICE_REST_AFTER_LINE").toBeGreaterThan(
+      line.bottom,
+    );
+    await expect(rest.textContent, "GMAIL_SLICE_REST_DRAWN").toContain(
+      herdsLaterSlice.untrusted.body!.slice(600, 640),
+    );
+  },
+});
+export const SliceLoadedNarrow = SliceLoaded.extend({ ...narrow });
+
+const SLICE_CHANGED =
+  "The rest can't be shown: this message in Gmail no longer has what Brain read in the same place. What Brain read is still shown above.";
+
+/**
+ * Changed: the message in Gmail no longer has what Brain read where Brain read it. A slice never began at the
+ * body's start, so the words never say it no longer starts with it. Nothing to press.
+ */
+export const SliceChanged = meta.story({
+  args: { view: "content", message: sliceCut("changed") },
+  ...desktop,
+  play: async ({ canvas, canvasElement, parameters }) => {
+    await holdsTogether(canvasElement, widthOf(parameters), { controls: 0 });
+    const section = canvasElement.querySelector("[data-gmail-detail='changed']")!;
+    await expect(section, "GMAIL_SLICE_CHANGED_STATE").not.toBeNull();
+    await expect(
+      section.querySelector("[role='status']"),
+      "GMAIL_SLICE_CHANGED_ANNOUNCED",
+    ).toHaveTextContent(SLICE_CHANGED);
+    await expect(noticeOf(canvasElement), "GMAIL_SLICE_CHANGED_WORDS").toBe(SLICE_CHANGED);
+    await expect(section.textContent, "GMAIL_SLICE_CHANGED_NOT_START").not.toContain(
+      "no longer starts with",
+    );
+    await expect(
+      canvasElement.querySelector("[data-brain-read]"),
+      "GMAIL_SLICE_CHANGED_LINE_KEPT",
+    ).toHaveTextContent(SLICE_READ_LINE);
+    await expect(canvas.queryByRole("button", { name: /Try again|Show the rest/ })).toBeNull();
+  },
+});
+export const SliceChangedNarrow = SliceChanged.extend({ ...narrow });
 
 /**
  * The longest unbroken strings the payload carries: a 2,250-character label

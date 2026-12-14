@@ -13,12 +13,13 @@ import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:
 import { join } from "node:path";
 import { GOOGLE_GENERATION_FILE } from "@schlessera/brain-common/internal/google-token";
 import {
+  contentGmailDraft,
   contentGmailMessageResult,
   gmailResultChars,
   resolveGooglePolicy,
   type GooglePolicy,
 } from "@schlessera/brain-common/internal/google-operations";
-import type { McpMessage } from "@schlessera/brain-common/internal/google-mcp";
+import type { McpDraft, McpMessage } from "@schlessera/brain-common/internal/google-mcp";
 import {
   GOOGLE_RESULT_SCHEMAS,
   type GoogleToolCall,
@@ -673,6 +674,90 @@ test("a message read with no room for any of its body refuses too_large, and nev
     "GMAIL_SOME_ROOM_ADVANCES",
   ).toEqual(["\u0001", 0, 1]);
   expect(chars(one), "GMAIL_SOME_ROOM_WITHIN_BUDGET").toBeLessThanOrEqual(BUDGET);
+});
+
+// #6057 item 1: a draft read whose headers and labels leave no room for one character of its body refuses as a
+// message read does (#6039). A draft read takes no body_offset, so an empty slice of it could never be continued.
+test("a draft read with no room for any of its body refuses too_large, and never answers an empty slice", async () => {
+  const base = voyage(VOYAGE, 1, 1_000).messages[0]!;
+  // Each body character escapes to six: a result with less than six characters to spare shows none of it.
+  const body = "\u0001".repeat(1_000);
+  const record = (draftId: string, labels: number, subject: number): McpDraft => ({
+    id: draftId,
+    messageId: base.id,
+    threadId: VOYAGE,
+    sender: "Odysseus <odysseus@example.com>",
+    toRecipients: ["penelope@example.com"],
+    subject: "a".repeat(subject),
+    plaintextBody: body,
+    labelIds: ["DRAFT", ...Array.from({ length: labels }, (_, i) => `Label_${1_000 + i}`)],
+  });
+  const SHROUD = "r-1207202600000000001";
+  const LOOM = "r-1207202600000000002";
+  // The result with an empty body, as the host measures it (`gmailResultChars`): the room left is the budget less it.
+  const bare = (labels: number, subject: number) =>
+    gmailResultChars("brain_google_gmail_read", {
+      kind: "draft",
+      ...contentGmailDraft(record(SHROUD, labels, subject), {}, { chars: 0 }),
+    });
+  // As many labels as leave a subject of at least six characters, then the subject that fills the rest.
+  let labels = 0;
+  while (bare(labels + 1, 6) <= BUDGET - 2) labels++;
+  const subject = BUDGET - 2 - bare(labels, 0);
+  const full = record(SHROUD, labels, subject);
+  expect(
+    [subject >= 6, subject <= 2_000, bare(labels, subject)],
+    "GMAIL_DRAFT_NO_ROOM_FIXTURE_LEAVES_TWO",
+  ).toEqual([true, true, BUDGET - 2]);
+  const roomy = record(LOOM, labels, subject - 6);
+  const drafts = new Map([
+    [SHROUD, full],
+    [LOOM, roomy],
+  ]);
+  const h = harness(
+    gmail([], (name, args) =>
+      name === "get_draft" ? { data: drafts.get(String(args.draftId)) } : undefined,
+    ),
+  );
+  const result = await h.read({ target: "draft", id: SHROUD });
+  const shown = (result as { result?: { message?: { untrusted?: Record<string, unknown> } } })
+    .result?.message?.untrusted;
+  expect(
+    shown !== undefined && shown.next_body_offset === shown.body_offset,
+    "GMAIL_DRAFT_NO_ROOM_NEVER_STANDS_STILL",
+  ).toBe(false);
+  expect(result, "GMAIL_DRAFT_NO_ROOM_REFUSES_TOO_LARGE").toMatchObject({
+    ok: false,
+    error: { code: "too_large", reason: "result_budget" },
+  });
+  const message = (result as { error: { message: string } }).error.message;
+  expect(message, "GMAIL_DRAFT_NO_ROOM_NAMES_THE_DRAFT").toContain("This draft's headers");
+  expect(message, "GMAIL_DRAFT_NO_ROOM_NAMES_THE_NARROWER_READ").toContain("view structured");
+  // The narrower read it names returns the draft.
+  const structured = await h.read({ target: "draft", id: SHROUD, view: "structured" });
+  expect(structured, "GMAIL_DRAFT_NO_ROOM_STRUCTURED_READS").toMatchObject({
+    ok: true,
+    result: { kind: "draft", view: "structured", draft_id: SHROUD },
+  });
+  expect(chars(structured), "GMAIL_DRAFT_NO_ROOM_STRUCTURED_WITHIN_BUDGET").toBeLessThanOrEqual(
+    BUDGET,
+  );
+  // Room for one body character: it shows, from the body's start, and the read says where the body goes on.
+  const one = await h.read({ target: "draft", id: LOOM });
+  const some = (
+    one as unknown as {
+      result: {
+        message: {
+          untrusted: { body_text: string; body_offset: number; next_body_offset: number };
+        };
+      };
+    }
+  ).result.message.untrusted;
+  expect(
+    [some.body_text, some.body_offset, some.next_body_offset],
+    "GMAIL_DRAFT_SOME_ROOM_SHOWS_ONE",
+  ).toEqual(["\u0001", 0, 1]);
+  expect(chars(one), "GMAIL_DRAFT_SOME_ROOM_WITHIN_BUDGET").toBeLessThanOrEqual(BUDGET);
 });
 
 test("a thread cursor whose message the thread no longer lists refuses, and says to read the thread again", async () => {
