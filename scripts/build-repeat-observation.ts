@@ -12,6 +12,7 @@ import {
   statSync,
 } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
+import { TSRS_MODE, tsrsInputs } from "./build-fingerprint";
 
 type Unknown = { state: "unknown" };
 type Inventory = { state: "known"; sha256: string; entries: number; bytes: number };
@@ -22,6 +23,14 @@ const MAX_ENTRIES = 32768,
 
 /** Reads real entries only: aliases, missing files and limits remain unknown. */
 export function observedInventory(root: string, paths: readonly string[]): Inventory | Unknown {
+  return inventory(root, paths);
+}
+
+function inventory(
+  root: string,
+  paths: readonly string[],
+  nativeBinary?: string,
+): Inventory | Unknown {
   try {
     const hash = createHash("sha256");
     let entries = 0,
@@ -57,7 +66,9 @@ export function observedInventory(root: string, paths: readonly string[]): Inven
         }
         for (const child of children.sort()) visit(join(path, child));
       } else {
-        if (!stat.isFile() || stat.size > MAX_FILE_BYTES || (bytes += stat.size) > MAX_BYTES)
+        // Only the pinned native compiler exceeds the ordinary per-file cap.
+        const limit = name === nativeBinary ? 64 * 1024 * 1024 : MAX_FILE_BYTES;
+        if (!stat.isFile() || stat.size > limit || (bytes += stat.size) > MAX_BYTES)
           throw Error("Unknown observed size");
         const descriptor = openSync(
           path,
@@ -182,6 +193,7 @@ export function observedBuildContext(root: string, packages: readonly string[]) 
       ...[
         "build.ts",
         "build-execution.ts",
+        "build-fingerprint.ts",
         "build-receipt.ts",
         "build-repeat-observation.ts",
         "bin-modes.ts",
@@ -195,16 +207,17 @@ export function observedBuildContext(root: string, packages: readonly string[]) 
       ]),
     ]);
     if (inputs.state !== "known") return unknown();
-    const tools = [
-      { name: "typescript", files: ["package.json", "bin/tsc", "lib/tsc.js", "lib/_tsc.js"] },
-    ];
+    const tools = tsrsInputs(root);
     if (packages.some((name) => name === "ui-react" || name === "ui-kit"))
-      tools.push({ name: "@tailwindcss/cli", files: ["package.json", "dist/index.mjs"] });
-    const compilerEntries = tools.map((tool) => {
-      const directory = resolve(Bun.resolveSync(`${tool.name}/package.json`, root), "..");
-      const inventory = observedInventory(directory, tool.files);
-      if (inventory.state !== "known") throw Error("Unknown compiler entry");
-      return { name: tool.name, ...inventory };
+      tools.push({
+        name: "@tailwindcss/cli",
+        directory: resolve(Bun.resolveSync("@tailwindcss/cli/package.json", root), ".."),
+        files: ["package.json", "dist/index.mjs"],
+      });
+    const compilerEntries = tools.map(({ name, directory, files, binary }) => {
+      const entry = inventory(directory, files, binary);
+      if (entry.state !== "known") throw Error("Unknown compiler entry");
+      return { name, ...entry };
     });
     const dependency = statSync(join(root, "node_modules"));
     const lock = observedInventory(root, ["bun.lock"]);
@@ -230,6 +243,7 @@ export function observedBuildContext(root: string, packages: readonly string[]) 
       git,
       inputs,
       compilerEntries,
+      compilerMode: TSRS_MODE,
       dependency: { dev: dependency.dev, ino: dependency.ino },
       runtime: { bun: Bun.version, revision: Bun.revision },
       launchers,

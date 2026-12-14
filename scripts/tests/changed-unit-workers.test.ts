@@ -418,7 +418,7 @@ test("${name} keeps copied output, source, lease and generation private",async()
  expect(native.exitCode,"NATIVE_CHILD_SEES_PRIVATE_PREPARED_OUTPUT: "+new TextDecoder().decode(native.stderr)).toBe(0);
  expect(new TextDecoder().decode(native.stdout)).toContain("cargo=${7 + index}");
  expect(record!.build.generation,"EACH_WORKER_REPLACES_THE_SOURCE_GENERATION").not.toBe(readFileSync(join(source,"tmp/workspace-operation/output.generation"),"utf8").trim());
- writeFileSync(join(${JSON.stringify(shared)},"${name}.json"),JSON.stringify({nonce:record!.nonce,lease:record!.lease.dev+":"+record!.lease.ino,generation:record!.build.generation,source,build:record!.build.id,dependency:statSync("node_modules/typescript/package.json").ino}));
+ writeFileSync(join(${JSON.stringify(shared)},"${name}.json"),JSON.stringify({nonce:record!.nonce,lease:record!.lease.dev+":"+record!.lease.ino,generation:record!.build.generation,source,build:record!.build.id,dependency:statSync("node_modules/tsrs/package.json").ino}));
  ${
    index === 0
      ? `writeFileSync(${JSON.stringify(produced)},"Odysseus keeps this diagnostic; byte control, not raster proof.\\n");

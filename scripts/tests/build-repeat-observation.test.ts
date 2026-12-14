@@ -20,6 +20,7 @@ import {
 } from "../build-repeat-observation";
 import { buildReceipt } from "../build-receipt";
 import { BUILD_INPUTS, copyScriptClosure } from "../../tests/helpers/script-closure";
+import { installFixtureTsrs } from "../../tests/helpers/test-invocation-fixture";
 import { git } from "../../packages/core/tests/git-fixture";
 
 const repo = resolve(import.meta.dir, "../..");
@@ -107,7 +108,10 @@ test("fixed workload context observes real source changes without executing Git 
     const original = observedBuildContext(root, ["raft"]);
     expect(original.state, "REAL_GIT_SOURCE_AND_COMPILER_ENTRY_CONTEXT_AVAILABLE").toBe("known");
     if (original.state !== "known") throw Error("Expected the owned fixture context");
+    expect(original.compilerMode).toEqual(["--fast", "false"]);
+    expect(original.compilerEntries.some((entry) => entry.name.startsWith("@tsrs/"))).toBe(true);
     expect(original.git.cleanWorktree).toBe("unknown");
+    expect(original.compilerEntries.map((entry) => entry.name)).toContain("tsrs");
     expect(observedBuildContext(root, ["raft"])).toEqual(original);
     write("packages/raft/src/index.ts", "export const cargo = 2;\n");
     expect(
@@ -139,6 +143,24 @@ test("fixed workload context observes real source changes without executing Git 
     expect(observedBuildContext(root, ["raft"])).toEqual(original);
     rmSync(join(root, "packages/raft/src/index.ts"));
     symlinkSync("../../../../tsconfig.json", join(root, "packages/raft/src/index.ts"));
+    expect(observedBuildContext(root, ["raft"])).toEqual({ state: "unknown" });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a same-version native binary change invalidates the observed compiler", () => {
+  const { root } = fixture();
+  try {
+    rmSync(join(root, "node_modules"));
+    const binary = installFixtureTsrs(repo, root);
+    const before = observedBuildContext(root, ["raft"]);
+    expect(before.state).toBe("known");
+    writeFileSync(binary, "changed native compiler");
+    const after = observedBuildContext(root, ["raft"]);
+    expect(after.state).toBe("known");
+    expect(after).not.toEqual(before);
+    rmSync(binary);
     expect(observedBuildContext(root, ["raft"])).toEqual({ state: "unknown" });
   } finally {
     rmSync(root, { recursive: true, force: true });

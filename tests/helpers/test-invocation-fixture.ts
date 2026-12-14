@@ -5,51 +5,67 @@ import {
   copyFileSync,
   mkdirSync,
   mkdtempSync,
-  readdirSync,
+  renameSync,
+  rmSync,
   readFileSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { BUILD_INPUTS, copyScriptClosure, TEST_RUNNER_INPUTS } from "./script-closure";
+import { tsrsInputs } from "../../scripts/build-fingerprint";
 const source = resolve(import.meta.dir, "../..");
 const NODE_BIN = Bun.which("node");
 
-/** Minimal runtime files `tsc` needs (omits typescript.js, *.d.ts APIs, DOM libs, and locales). */
-let cachedMinimalTypescriptFiles: string[] | undefined;
-function minimalTypescriptFiles(tsDir: string): string[] {
-  if (cachedMinimalTypescriptFiles) return cachedMinimalTypescriptFiles;
-  const files = ["package.json", "bin/tsc", "lib/tsc.js", "lib/_tsc.js"];
-  for (const name of readdirSync(join(tsDir, "lib"))) {
-    if (/^lib(?:\.(?:es[\w.]+|decorators(?:\.legacy)?))?\.d\.ts$/.test(name))
-      files.push(`lib/${name}`);
+/** Keep private copies so fixture mutations cannot touch installed or cached bytes. */
+export function installFixtureTsrs(sourceRoot: string, destRoot: string): string {
+  for (const { name, directory, files } of tsrsInputs(sourceRoot)) {
+    if (name === "launcher") continue;
+    for (const file of files) {
+      const dest = join(destRoot, "node_modules", name, file);
+      mkdirSync(dirname(dest), { recursive: true });
+      copyFileSync(join(directory, file), dest, constants.COPYFILE_FICLONE);
+    }
   }
-  return (cachedMinimalTypescriptFiles = files);
-}
-
-/**
- * Installs a private byte-owned copy of minimal `typescript` plus an executable
- * `node_modules/.bin/tsc` launcher backed by Node (V8) when available, avoiding
- * copying 35+ MB of unused compiler APIs/locales and avoiding running `tsc` under Bun JSC.
- */
-export function installFixtureTypescript(sourceRoot: string, destRoot: string): string {
-  const tsDir = join(sourceRoot, "node_modules/typescript");
-  const compiler = join(destRoot, "node_modules/typescript");
-  for (const rel of minimalTypescriptFiles(tsDir)) {
-    const dest = join(compiler, rel);
-    mkdirSync(dirname(dest), { recursive: true });
-    copyFileSync(join(tsDir, rel), dest, constants.COPYFILE_FICLONE);
-  }
-  chmodSync(join(compiler, "bin/tsc"), 0o755);
-  const binPath = join(destRoot, "node_modules/.bin/tsc");
+  const binPath = join(destRoot, "node_modules/.bin/tsrs");
   mkdirSync(dirname(binPath), { recursive: true });
   const runtime = NODE_BIN ?? process.execPath;
   writeFileSync(
     binPath,
-    `#!${process.execPath}\nconst child=Bun.spawn([${JSON.stringify(runtime)},new URL("../typescript/bin/tsc",import.meta.url).pathname,...process.argv.slice(2)],{stdout:"inherit",stderr:"inherit"});process.exitCode=await child.exited;\n`,
+    `#!${process.execPath}\nconst child=Bun.spawn([${JSON.stringify(runtime)},new URL("../tsrs/bin/tsrs",import.meta.url).pathname,...process.argv.slice(2)],{stdout:"inherit",stderr:"inherit"});process.exitCode=await child.exited;\n`,
   );
   chmodSync(binPath, 0o755);
-  return compiler;
+  return fixtureBinary(destRoot);
+}
+
+export function fixtureBinary(root: string) {
+  const native = tsrsInputs(root).find((tool) => tool.binary)!;
+  return join(native.directory, native.binary!);
+}
+
+/** Replace just the fixture native executable, keeping the real emitter and package version. */
+export function changeFixtureCompiler(root: string) {
+  const binary = fixtureBinary(root);
+  renameSync(binary, binary + ".original");
+  writeFileSync(
+    binary,
+    `#!${process.execPath}
+import {readFileSync,writeFileSync} from "node:fs";
+import {dirname,join} from "node:path";
+const args=process.argv.slice(2);
+const child=Bun.spawn([import.meta.path+".original",...args],{stdout:"inherit",stderr:"inherit"});
+process.exitCode=await child.exited;
+if (!process.exitCode) {
+  const output=join(dirname(args[args.indexOf("-p")+1]),"dist/index.js");
+  writeFileSync(output,readFileSync(output,"utf8").replace("cargo = 1","cargo = 2"));
+}
+`,
+    { mode: 0o755 },
+  );
+  return () => {
+    rmSync(binary);
+    renameSync(binary + ".original", binary);
+  };
 }
 
 export function invocationFixture(parent = tmpdir(), _options: { mutableCompiler?: boolean } = {}) {
@@ -107,7 +123,7 @@ export function invocationFixture(parent = tmpdir(), _options: { mutableCompiler
     "packages/ui-react/tests/fixtures/runtime-hook-phases.ts",
   ])
     write(file, readFileSync(join(source, file), "utf8"));
-  installFixtureTypescript(source, root);
+  installFixtureTsrs(source, root);
   for (const name of ["ithaca", "troy"]) {
     write(
       `packages/${name}/package.json`,
