@@ -12,8 +12,8 @@ import {
 } from "./config.js";
 import type { LoadedModule, ModuleContribution, ModuleManifest } from "./module-types.js";
 import {
-  collectModuleRenderers,
   moduleRendererSchema,
+  validateRendererDeclarations,
   validateRendererSpecifiers,
 } from "./module-renderers.js";
 import { safeResolve } from "./safe-path.js";
@@ -152,8 +152,24 @@ export async function loadModules(
   const loaded: LoadedModule[] = [];
   const seenNames = new Set<string>();
 
-  for (const [key, moduleConfig] of entries) {
-    const { manifest, dir } = await importManifest(key, root);
+  const configRoot = configurationRoot(root);
+  // Resolve and containment-check every configured entry before executing any module import.
+  const targets = entries.map(([key]) => resolveManifestTarget(key, configRoot));
+  // Overlap independent manifest imports while preserving deterministic config order for validation and errors.
+  const imported = await Promise.all(
+    targets.map((target, i) =>
+      importResolvedManifest(entries[i]![0], target).then(
+        (value) => ({ ok: true as const, value }),
+        (error: unknown) => ({ ok: false as const, error }),
+      ),
+    ),
+  );
+
+  for (let i = 0; i < entries.length; i++) {
+    const [key, moduleConfig] = entries[i]!;
+    const outcome = imported[i]!;
+    if (!outcome.ok) throw outcome.error;
+    const { manifest, dir } = outcome.value;
     validateSettingsMetadata(manifest.settings, manifest.name);
 
     if (seenNames.has(manifest.name)) {
@@ -264,43 +280,42 @@ export async function loadModules(
     });
   }
 
-  collectModuleRenderers(loaded);
+  validateRendererDeclarations(loaded);
   return loaded;
 }
 
-export async function importManifest(
+function resolveManifestTarget(
   key: string,
-  root: string,
-): Promise<{ manifest: ModuleManifest; dir: string }> {
-  root = configurationRoot(root);
-  let specifier: string;
-  let dir: string;
-
+  configRoot: string,
+): { resolvedEntry: string; dir: string } {
   if (key.startsWith("./")) {
     // `../` keys are rejected by the config schema, but that check is LEXICAL:
     // a symlink inside the root makes "./link" look clean while pointing
     // anywhere. This is the one config value that leads to import(), so
     // canonicalize it and refuse to execute code from outside the root.
-    const base = safeResolve(root, key.slice(2));
+    const base = safeResolve(configRoot, key.slice(2));
     if (!base) {
       throw new Error(
         `Module "${key}" resolves outside the brain root — refusing to load code from there`,
       );
     }
-    specifier = existsSync(join(base, "module.ts"))
+    const resolvedEntry = existsSync(join(base, "module.ts"))
       ? join(base, "module.ts")
       : join(base, "module.js");
-    dir = base;
-  } else {
-    // Package: import "<pkg>/module"; resolve dir from the package's entry.
-    specifier = `${key}/module`;
-    const entry = Bun.resolveSync(specifier, root);
-    dir = packageRootFrom(entry);
+    return { resolvedEntry, dir: base };
   }
+  // Package: import "<pkg>/module"; resolve dir from the package's entry once.
+  const resolvedEntry = Bun.resolveSync(`${key}/module`, configRoot);
+  return { resolvedEntry, dir: packageRootFrom(resolvedEntry) };
+}
 
+async function importResolvedManifest(
+  key: string,
+  target: { resolvedEntry: string; dir: string },
+): Promise<{ manifest: ModuleManifest; dir: string }> {
   let mod: { default?: ModuleManifest };
   try {
-    mod = await import(specifier.startsWith("/") ? specifier : Bun.resolveSync(specifier, root));
+    mod = await import(target.resolvedEntry);
   } catch (e) {
     throw new Error(`Cannot load module "${key}": ${(e as Error).message}`);
   }
@@ -324,7 +339,14 @@ export async function importManifest(
   ) {
     throw new Error(`Module "${manifest.name}" dormancyReason must be a non-empty string`);
   }
-  return { manifest, dir };
+  return { manifest, dir: target.dir };
+}
+
+export async function importManifest(
+  key: string,
+  root: string,
+): Promise<{ manifest: ModuleManifest; dir: string }> {
+  return importResolvedManifest(key, resolveManifestTarget(key, configurationRoot(root)));
 }
 
 /** Walk up from a module entry file to the directory containing package.json. */

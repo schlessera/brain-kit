@@ -1,4 +1,5 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
+import * as fs from "fs";
 import { mkdirSync, writeFileSync } from "fs";
 import { join } from "path";
 import { cleanup, makeTempBrain, runCli } from "./cli-harness";
@@ -153,3 +154,135 @@ for (const claim of [{ fences: ["diagram"] }, { extensions: [".diagram.yaml"] }]
     ).toEqual(["figures"]);
   });
 }
+
+test("loadModules validates multi-renderer modules without reading discarded versions and collection shares one read per module (#6156)", async () => {
+  const root = makeTempBrain({ empty: true });
+  roots.push(root);
+  const dir = join(root, "modules/figures");
+  mkdirSync(dir, { recursive: true });
+  const pkgPath = join(dir, "package.json");
+  writeFileSync(
+    pkgPath,
+    JSON.stringify({
+      name: "@odyssey/figures",
+      version: "1.0.0",
+      type: "module",
+      exports: { "./a": "./ui.ts", "./b": "./ui.ts", "./c": "./ui.ts" },
+    }),
+  );
+  writeFileSync(
+    join(dir, "module.ts"),
+    `export default {
+      name: "figures",
+      setup: () => ({
+        renderers: {
+          alpha: { fences: ["alpha"], client: "@odyssey/figures/a" },
+          beta: { fences: ["beta"], client: "@odyssey/figures/b" },
+          gamma: { extensions: [".gamma"], client: "@odyssey/figures/c" },
+        },
+      }),
+    }`,
+  );
+  writeFileSync(join(dir, "ui.ts"), "export const component = () => null;");
+
+  let pkgReads = 0;
+  const realRead = fs.readFileSync;
+  const readSpy = spyOn(fs, "readFileSync").mockImplementation(((
+    ...args: Parameters<typeof fs.readFileSync>
+  ) => {
+    if (String(args[0]) === pkgPath) pkgReads++;
+    return realRead(...args);
+  }) as typeof fs.readFileSync);
+
+  try {
+    // Active module: loadModules reads package.json once (for ownership), never for discarded versions.
+    pkgReads = 0;
+    const active = await loadModules({ modules: { "./modules/figures": {} } }, root);
+    expect(pkgReads).toBe(1);
+
+    // Package version changed between context init and subsequent collection must be seen live,
+    // and all 3 renderers share one package.json read.
+    writeFileSync(
+      pkgPath,
+      JSON.stringify({
+        name: "@odyssey/figures",
+        version: "1.1.0",
+        type: "module",
+        exports: { "./a": "./ui.ts", "./b": "./ui.ts", "./c": "./ui.ts" },
+      }),
+    );
+    pkgReads = 0;
+    const collected = collectModuleRenderers(active);
+    expect(pkgReads).toBe(1);
+    expect(collected.map((r) => [r.name, r.version])).toEqual([
+      ["alpha", "1.1.0"],
+      ["beta", "1.1.0"],
+      ["gamma", "1.1.0"],
+    ]);
+
+    // Missing version still produces version: null with one read.
+    writeFileSync(
+      pkgPath,
+      JSON.stringify({
+        name: "@odyssey/figures",
+        type: "module",
+        exports: { "./a": "./ui.ts", "./b": "./ui.ts", "./c": "./ui.ts" },
+      }),
+    );
+    pkgReads = 0;
+    expect(collectModuleRenderers(active).map((r) => r.version)).toEqual([null, null, null]);
+    expect(pkgReads).toBe(1);
+
+    // Dormant module: loadModules validates ownership once; collectModuleRenderers skips reading package.json.
+    pkgReads = 0;
+    const dormant = await loadModules({ modules: { "./modules/figures": { enabled: false } } }, root);
+    expect(pkgReads).toBe(1);
+    pkgReads = 0;
+    expect(collectModuleRenderers(dormant)).toEqual([]);
+    expect(pkgReads).toBe(0);
+
+    // Invalid declaration (reserved name on a second renderer): validates ownership once and rejects without reading versions.
+    const invalidDir = join(root, "modules/invalid");
+    mkdirSync(invalidDir, { recursive: true });
+    const invalidPkgPath = join(invalidDir, "package.json");
+    writeFileSync(
+      invalidPkgPath,
+      JSON.stringify({
+        name: "@odyssey/invalid",
+        version: "1.0.0",
+        type: "module",
+        exports: { "./a": "./ui.ts", "./b": "./ui.ts" },
+      }),
+    );
+    writeFileSync(
+      join(invalidDir, "module.ts"),
+      `export default {
+        name: "invalid",
+        setup: () => ({
+          renderers: {
+            first: { fences: ["chart"], client: "@odyssey/invalid/a" },
+            second: { fences: ["mermaid"], client: "@odyssey/invalid/b" },
+          },
+        }),
+      }`,
+    );
+    let invalidReads = 0;
+    readSpy.mockRestore();
+    const invalidSpy = spyOn(fs, "readFileSync").mockImplementation(((
+      ...args: Parameters<typeof fs.readFileSync>
+    ) => {
+      if (String(args[0]) === invalidPkgPath) invalidReads++;
+      return realRead(...args);
+    }) as typeof fs.readFileSync);
+    try {
+      await expect(
+        loadModules({ modules: { "./modules/invalid": {} } }, root),
+      ).rejects.toThrow("reserved");
+      expect(invalidReads).toBe(1);
+    } finally {
+      invalidSpy.mockRestore();
+    }
+  } finally {
+    readSpy.mockRestore();
+  }
+});
