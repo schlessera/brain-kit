@@ -15,7 +15,7 @@
  */
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "fs";
-import { join, relative, resolve } from "path";
+import { join, resolve } from "path";
 import ts from "typescript";
 
 const SRC = resolve(import.meta.dir, "../src");
@@ -32,8 +32,9 @@ function isConsoleCall(node: ts.Node): boolean {
   );
 }
 
-function consoleCallsIn(file: string): number[] {
-  const text = readFileSync(file, "utf8");
+function consoleCallsIn(file: string, text = readFileSync(file, "utf8")): number[] {
+  // Identifier.text also recognizes Unicode escapes.
+  if (!text.includes("console") && !text.includes("\\u")) return [];
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.ESNext, true);
   const lines: number[] = [];
   const visit = (node: ts.Node) => {
@@ -55,14 +56,8 @@ describe("console discipline", () => {
       console.warn("real call");
       logger.emit({ body: advice });
     `;
-    const source = ts.createSourceFile("f.ts", fixture, ts.ScriptTarget.ESNext, true);
-    let found = 0;
-    const visit = (n: ts.Node) => {
-      if (isConsoleCall(n)) found++;
-      ts.forEachChild(n, visit);
-    };
-    visit(source);
-    expect(found).toBe(1);
+    expect(consoleCallsIn("f.ts", fixture)).toEqual([3]);
+    expect(consoleCallsIn("f.ts", String.raw`cons\u006fle.warn("Ithaca");`)).toEqual([1]);
   });
 
   test("no module outside the console consumer calls console", () => {
@@ -86,7 +81,6 @@ describe("console discipline", () => {
   test("the exemption still exists, so the list cannot rot silently", () => {
     for (const rel of EXEMPT) {
       expect(consoleCallsIn(join(SRC, rel)).length).toBeGreaterThan(0);
-      void relative(SRC, join(SRC, rel));
     }
   });
 });

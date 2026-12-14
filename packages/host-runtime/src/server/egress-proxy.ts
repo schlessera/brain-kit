@@ -1401,6 +1401,17 @@ export async function startEgressProxy(options: EgressProxyOptions) {
         }
         return true;
       });
+    const needsCardBeforeDispatch = (): boolean => {
+      if (!lifecycle.active() || lifecycle.dispatched() || inference || provider || outwardApproved)
+        return false;
+      if (!options.taint?.approve) return false;
+      if (
+        granted &&
+        options.taint?.grantCurrent?.(connectionId, recipient, approvalScope) === "new_class"
+      )
+        return true;
+      return narrowed(true);
+    };
     const recheckBeforeDispatch = async (): Promise<boolean> => {
       if (!lifecycle.active() || lifecycle.dispatched() || inference || provider || outwardApproved)
         return lifecycle.active();
@@ -1577,6 +1588,7 @@ export async function startEgressProxy(options: EgressProxyOptions) {
       receive,
       receiveHead,
       admit,
+      needsCardBeforeDispatch,
       recheckBeforeDispatch,
       prepare,
       dispatch,
@@ -1673,12 +1685,13 @@ export async function startEgressProxy(options: EgressProxyOptions) {
         refuseConnect();
         return;
       }
-      if (
-        client.destroyed ||
-        !(await op.recheckBeforeDispatch()) ||
-        client.destroyed ||
-        !op.prepare().ok
-      ) {
+      for (let attempt = 0; attempt < 8 && op.needsCardBeforeDispatch(); attempt++) {
+        if (client.destroyed || !(await op.recheckBeforeDispatch()) || client.destroyed) {
+          refuseConnect();
+          return;
+        }
+      }
+      if (client.destroyed || !op.prepare().ok) {
         refuseConnect();
         return;
       }
@@ -1830,7 +1843,13 @@ export async function startEgressProxy(options: EgressProxyOptions) {
         refuse();
         return;
       }
-      if (response.destroyed || !(await op.recheckBeforeDispatch()) || response.destroyed) {
+      for (let attempt = 0; attempt < 8 && op.needsCardBeforeDispatch(); attempt++) {
+        if (response.destroyed || !(await op.recheckBeforeDispatch()) || response.destroyed) {
+          refuse();
+          return;
+        }
+      }
+      if (response.destroyed) {
         refuse();
         return;
       }
@@ -1881,7 +1900,13 @@ export async function startEgressProxy(options: EgressProxyOptions) {
         refuse();
         return;
       }
-      if (response.destroyed || !(await op.recheckBeforeDispatch()) || response.destroyed) {
+      for (let attempt = 0; attempt < 8 && op.needsCardBeforeDispatch(); attempt++) {
+        if (response.destroyed || !(await op.recheckBeforeDispatch()) || response.destroyed) {
+          refuse();
+          return;
+        }
+      }
+      if (response.destroyed) {
         refuse();
         return;
       }
