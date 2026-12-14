@@ -36,6 +36,23 @@ function topLevel(node: ts.Node): string {
   const declared = ts.isVariableStatement(at) ? at.declarationList.declarations[0] : undefined;
   return declared && ts.isIdentifier(declared.name) ? declared.name.text : "<module>";
 }
+/** Only destructuring reads the named property. An object constructed
+ * for a log message can use the same key without reading the launch. */
+function destructures(pattern: ts.ObjectLiteralExpression | ts.ArrayLiteralExpression): boolean {
+  const parent = pattern.parent;
+  if (ts.isPropertyAssignment(parent) && parent.initializer === pattern)
+    return destructures(parent.parent);
+  if (ts.isArrayLiteralExpression(parent)) return destructures(parent);
+  if (ts.isSpreadElement(parent) && ts.isArrayLiteralExpression(parent.parent))
+    return destructures(parent.parent);
+  if (ts.isForOfStatement(parent) || ts.isForInStatement(parent))
+    return parent.initializer === pattern;
+  return (
+    ts.isBinaryExpression(parent) &&
+    parent.left === pattern &&
+    parent.operatorToken.kind === ts.SyntaxKind.EqualsToken
+  );
+}
 /** A string used as a property key, including destructuring and erased
  * TypeScript wrappers. A literal elsewhere is only data. */
 function propertyKey(literal: ts.StringLiteralLike): boolean {
@@ -52,7 +69,7 @@ function propertyKey(literal: ts.StringLiteralLike): boolean {
   return (
     (ts.isElementAccessExpression(owner) && owner.argumentExpression === key) ||
     (ts.isBindingElement(owner) && owner.propertyName === key) ||
-    (ts.isPropertyAssignment(owner) && owner.name === key)
+    (ts.isPropertyAssignment(owner) && owner.name === key && destructures(owner.parent))
   );
 }
 /**
@@ -83,7 +100,11 @@ function references(
     if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node) || ts.isPartOfTypeNode(node))
       return;
     if (
-      (ts.isIdentifier(node) && watched.has(node.text)) ||
+      (ts.isIdentifier(node) &&
+        watched.has(node.text) &&
+        (!ts.isPropertyAssignment(node.parent) ||
+          node.parent.name !== node ||
+          destructures(node.parent.parent))) ||
       (ts.isStringLiteralLike(node) && watched.has(node.text) && propertyKey(node))
     )
       found.push(node);
@@ -621,6 +642,20 @@ describe("launch sites (#4301 A6)", () => {
         computedBinding: added(
           'const { ["launchAgentWorkerAsync" as const]: sail } = runtime; return sail(input);',
         ),
+        assigned: added(
+          'let sail; ({ "launchAgentWorkerAsync": sail } = runtime); return sail(input);',
+        ),
+        nested: added(
+          'let sail; ([{ runtime: { ["launchAgentWorkerAsync"]: sail } }] = sources); return sail(input);',
+        ),
+        iterated: added(
+          'let sail; for ({ "launchAgentWorkerAsync": sail } of sources) return sail(input);',
+        ),
+        rest: added(
+          "let sail; ([...[{ launchAgentWorkerAsync: sail }]] = sources); return sail(input);",
+        ),
+        shorthand: added("return { launchAgentWorkerAsync };"),
+        value: added("return { sail: launchAgentWorkerAsync };"),
         handedOn: added("const sail = launchAgentWorkerAsync;\n  return sail(input);"),
       },
       "UNCLASSIFIED_CALLERS_FOUND_HOWEVER_WRITTEN",
@@ -635,6 +670,12 @@ describe("launch sites (#4301 A6)", () => {
       wrapped: [`${ithaca}:sailHome`],
       binding: [`${ithaca}:sailHome`],
       computedBinding: [`${ithaca}:sailHome`],
+      assigned: [`${ithaca}:sailHome`],
+      nested: [`${ithaca}:sailHome`],
+      iterated: [`${ithaca}:sailHome`],
+      rest: [`${ithaca}:sailHome`],
+      shorthand: [`${ithaca}:sailHome`],
+      value: [`${ithaca}:sailHome`],
       handedOn: [`${ithaca}:sailHome`],
     });
     expect(
@@ -645,6 +686,20 @@ describe("launch sites (#4301 A6)", () => {
       },
       "TEXT_AND_TYPES_ARE_NO_CALLERS_CONTROL",
     ).toEqual({ commented: [], quoted: [], typed: [] });
+    for (const key of ['"LAUNCH"', '["LAUNCH" as const]', "LAUNCH"]) {
+      expect(
+        voyage([
+          "worker = await LAUNCH(input);",
+          `try { log({ ${key}: false }); } catch (error) { HANDOFF; }`,
+          ...exitHandler("HANDOFF;"),
+        ]),
+        `DATA_KEY_DOES_NOT_ANCHOR_LAUNCH_CATCH ${key}`,
+      ).toEqual(["exit"]);
+      expect(
+        added(`return { ${key.replace("LAUNCH", "launchAgentWorkerAsync")}: false };`),
+        `DATA_KEY_IS_NOT_A_CALLER ${key}`,
+      ).toEqual([]);
+    }
     // A site whose handoffs are only a comment or a string hands nothing on.
     const [path, owner, callee, site] = UNHELD_HANDOFFS[1];
     const text = read(path);
