@@ -102,6 +102,24 @@ const provenance = z.union([
     authority: z.strictObject({ host: text(253), port: z.number().int().min(1).max(65535) }),
     verifiedBy: z.literal("host_proxy"),
   }),
+  /** One immutable managed read (#3615). Sent only to a reader that asked for it. */
+  z.strictObject({
+    kind: z.literal("github_read"),
+    repository: z.strictObject({
+      kind: z.literal("github_repository"),
+      host: z.literal("github.com"),
+      owner: text(39),
+      repository: text(100),
+      repositoryId: z.string().regex(/^[1-9][0-9]{0,19}$/),
+    }),
+    ownerId: z.string().regex(/^[1-9][0-9]{0,19}$/),
+    ref: text(1024),
+    commit: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/),
+    acquisitionId: id,
+    contentHash: z.string().regex(/^[a-f0-9]{64}$/),
+    immutable: z.literal(true),
+    verifiedBy: z.literal("managed_acquisition"),
+  }),
 ]);
 export const safetyAdmissionSchema = z.discriminatedUnion("trusted", [
   z.strictObject({
@@ -120,12 +138,18 @@ export const safetyAdmissionSchema = z.discriminatedUnion("trusted", [
     collectionRevision: revision,
   }),
 ]);
-/** Shared recorder/history evidence. Trusted input is only verified proxy content. */
+/** Shared recorder/history evidence. Trusted input is only verified proxy content,
+ * or one immutable managed repository read (#3615). */
 export const safetyOccurrenceAdmissionSchema = z
   .object({ detector: id.nullable(), provenance, admission: safetyAdmissionSchema.optional() })
-  .refine((v) => !v.admission?.trusted || (v.detector === "proxy_input" && v.provenance !== null), {
-    message: "Trusted admission requires verified proxy provenance",
-  });
+  .refine(
+    (v) =>
+      !v.admission?.trusted ||
+      (v.detector === "proxy_input" &&
+        (v.provenance?.kind === "web_origin" || v.provenance?.kind === "tunnel_authority")) ||
+      (v.detector === "tool_file_input" && v.provenance?.kind === "github_read"),
+    { message: "Trusted admission requires verified host provenance" },
+  );
 const common = {
   id,
   sequence: revision,
@@ -394,6 +418,8 @@ export const clientSafetyReadSchema = z.strictObject({
   includeAdmissions: z.literal(true).optional(),
   includeNonDelivery: z.literal(true).optional(),
   includeAttribution: z.literal(true).optional(),
+  /** Asks for `github_read` provenance; needs `sessionSafetyRepositoryProvenance` (#3615). */
+  includeRepositoryProvenance: z.literal(true).optional(),
 });
 export const clientSafetySubscribeSchema = z.strictObject({
   type: z.literal("safety_subscribe"),

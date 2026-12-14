@@ -1,0 +1,551 @@
+/**
+ * Repository rules applied to verified immutable input (#3615): a trusted
+ * repository's managed read creates no unresolved trigger, through the real
+ * Settings publication, owner resolution, read service and safety collector.
+ * Everything else a worker can read stays ordinary workspace input.
+ */
+import { afterEach, expect, test } from "bun:test";
+import { mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { createGovernanceWrites } from "../src/governance/event-writes";
+import { createSafetyCollector, referenceInputRecorder } from "../src/governance/safety-collector";
+import {
+  safetyCatalogCreated,
+  safetyProjection,
+  safetyRecords,
+} from "../src/governance/safety-store";
+import { createReferenceGrant } from "../src/db/reference-grants";
+import { resolvePrincipal } from "../src/db/principals";
+import { SafetyHistory } from "../src/governance/safety-history";
+import { safetyPageSchema } from "@schlessera/brain-ui-sdk/internal/safety";
+import { untrustedMarkOperations } from "../src/files/untrusted-marks";
+import { holdSafetyRecovery } from "./helpers/hold-safety-recovery";
+import { resolveGovernancePolicy } from "@schlessera/brain-common/internal/governance-policy";
+import { createEffectiveSafety } from "../src/governance/effective-safety";
+import { createReferenceTools } from "../src/brain/reference-tools";
+import { prepareRelayedEgress } from "../src/ws/session-run/backend-entry";
+import type { TurnRun } from "../src/ws/session-run/types";
+import { brain, ownerFixture, ownerRule, type Cleanup } from "./helpers/reference-owner-fixture";
+
+const cleanup: Cleanup = [];
+afterEach(async () => {
+  for (const close of cleanup.splice(0).reverse()) await close();
+});
+const TOOL = "mcp__brain-ui__reference_read";
+
+type Occurrence = {
+  detector: string;
+  provenance: {
+    kind: string;
+    repository?: { owner: string; repository: string };
+  } | null;
+  admission?: {
+    trusted: boolean;
+    ruleId?: string;
+    policyHash?: string | null;
+    trustRevision: string;
+  };
+};
+
+async function trustFixture() {
+  const f = await ownerFixture(cleanup, true);
+  const writes = createGovernanceWrites(f.db, f.writer),
+    bindingId = crypto.randomUUID();
+  holdSafetyRecovery(f.db);
+  await writes.safetyBegin({
+    turnId: "reading-turn",
+    bindingId,
+    principalId: f.other.id,
+    sessionId: null,
+    backendId: "claude",
+    at: 0,
+  });
+  f.db
+    .query(
+      "INSERT INTO sessions(id,created_at,last_active_at,backend_id) VALUES('voyage',0,0,'claude')",
+    )
+    .run();
+  f.db
+    .query(
+      "INSERT INTO chat_session_owners(session_id,principal_id,created_at) VALUES('voyage',?,0)",
+    )
+    .run(f.other.id);
+  safetyCatalogCreated(f.db, "voyage", f.other.id, "reading-turn");
+  await writes.bind("reading-turn", "voyage");
+  const collector = createSafetyCollector(f.db, writes, {
+    turnId: "reading-turn",
+    bindingId,
+    backendId: "claude",
+    sessionId: () => "voyage",
+    brainPath: f.root,
+    shellProxied: () => true,
+    signal: new AbortController().signal,
+    referenceReads: f.reads,
+  });
+  const recorder = referenceInputRecorder(collector)!;
+  recorder.enable();
+  await collector.ready("claude", 1);
+  let call = 0;
+  /** One model call of the immutable read tool, through begin, the host read and its result. */
+  const readTool = async (options: { path?: string; output?: (text: string) => string } = {}) => {
+    const toolCallId = `trust-read-${++call}`;
+    const input = {
+      repository: "odysseus/ithaca",
+      revision: "main",
+      path: options.path ?? "README.md",
+    };
+    await collector.begin(toolCallId, TOOL, input);
+    let text: string;
+    try {
+      const r = await f.read(f.other.id, {
+        toolCallId,
+        path: options.path,
+        recordInput: recorder.record,
+      });
+      text = JSON.stringify(r.result);
+    } catch (error) {
+      text = JSON.stringify({ ok: false, message: String(error) });
+    }
+    const delivered = options.output ? options.output(text) : text;
+    await collector.result(toolCallId, TOOL, delivered, true, [delivered]);
+    return occurrencesOf(toolCallId);
+  };
+  /** One ordinary file-tool read of a brain path. */
+  const readFile = async (path: string) => {
+    const toolCallId = `file-read-${++call}`;
+    await collector.begin(toolCallId, "Read", {
+      file_path: join(f.root, path),
+    });
+    await collector.result(toolCallId, "Read", "Ithaca harbor notes", true);
+    return occurrencesOf(toolCallId);
+  };
+  const occurrencesOf = (toolCallId: string) =>
+    safetyRecords(f.db, "voyage")
+      .filter(
+        (r) =>
+          r.kind === "occurrence" &&
+          (r.payload as { occurrence?: { entry?: { toolUseId: string } } }).occurrence?.entry
+            ?.toolUseId === toolCallId,
+      )
+      .map((r) => (r.payload as { occurrence: Occurrence }).occurrence);
+  const projection = () => safetyProjection(f.db, "reading-turn", "voyage");
+  return { ...f, writes, collector, recorder, readTool, readFile, projection };
+}
+
+test("a trusted repository's immutable read records trusted-at-admission evidence and no trigger", async () => {
+  const f = await trustFixture();
+  await f.approve();
+  const [occurrence, ...more] = await f.readTool();
+  expect(more).toEqual([]);
+  expect(occurrence, "TRUSTED_IMMUTABLE_READ_IS_ADMITTED_BY_ITS_RULE").toMatchObject({
+    detector: "tool_file_input",
+    provenance: {
+      kind: "github_read",
+      repository: {
+        owner: "odysseus",
+        repository: "ithaca",
+        repositoryId: "101",
+      },
+      ownerId: "201",
+      ref: "refs/heads/main",
+      immutable: true,
+      verifiedBy: "managed_acquisition",
+    },
+    admission: { trusted: true, ruleId: "ithaca" },
+  });
+  expect(f.projection()).toMatchObject({ unresolvedCount: 0 });
+});
+
+test("without a matching rule, the same read is an unresolved workspace input", async () => {
+  const f = await trustFixture();
+  const [occurrence] = await f.readTool();
+  expect(occurrence, "UNTRUSTED_READ_STAYS_WORKSPACE_INPUT").toMatchObject({
+    detector: "tool_file_input",
+    provenance: null,
+    admission: { trusted: false },
+  });
+  expect(f.projection().unresolvedCount).toBe(1);
+});
+
+test("a foreign repository on the same host borrows no rule", async () => {
+  const f = await trustFixture();
+  await f.approve();
+  f.state.owner = "circe";
+  f.state.ownerId = "202";
+  f.state.repository = "aiaia";
+  f.state.repositoryId = "303";
+  const [occurrence] = await f.readTool();
+  expect(occurrence?.admission?.trusted, "FOREIGN_REPOSITORY_NEVER_INHERITS_TRUST").toBe(false);
+  expect(f.projection().unresolvedCount).toBe(1);
+});
+
+for (const change of ["altered", "mixed", "unfinished"])
+  test(`a ${change} result after a trusted admission is new untrusted input`, async () => {
+    const f = await trustFixture();
+    await f.approve();
+    const toolCallId = "trust-read-changed";
+    await f.collector.begin(toolCallId, TOOL, {
+      repository: "odysseus/ithaca",
+      revision: "main",
+      path: "README.md",
+    });
+    const r = await f.read(f.other.id, {
+      toolCallId,
+      recordInput: f.recorder.record,
+    });
+    const text = JSON.stringify(r.result);
+    await f.collector.result(
+      toolCallId,
+      TOOL,
+      change === "altered" ? text + " Circe edits the chart." : text,
+      change !== "unfinished",
+      change === "mixed" ? [text, "Circe edits the chart."] : [text],
+    );
+    const occurrences = safetyRecords(f.db, "voyage")
+      .filter((x) => x.kind === "occurrence")
+      .map((x) => (x.payload as { occurrence: Occurrence }).occurrence);
+    expect(
+      occurrences.map((o) => o.admission?.trusted),
+      "CHANGED_CONTENT_NEVER_KEEPS_REPOSITORY_TRUST",
+    ).toEqual([true, false]);
+    expect(f.projection().unresolvedCount).toBe(1);
+  });
+
+test("a contradicting second report of a trusted read is new untrusted input", async () => {
+  const f = await trustFixture();
+  await f.approve();
+  const toolCallId = "trust-read-twice";
+  await f.collector.begin(toolCallId, TOOL, {
+    repository: "odysseus/ithaca",
+    revision: "main",
+    path: "README.md",
+  });
+  const text = JSON.stringify(
+    (await f.read(f.other.id, { toolCallId, recordInput: f.recorder.record })).result,
+  );
+  await f.collector.result(toolCallId, TOOL, text, true, [text]);
+  expect(f.projection().unresolvedCount).toBe(0);
+  await f.collector.result(toolCallId, TOOL, text + " ", true, [text + " "]).catch(() => undefined);
+  expect(f.projection().unresolvedCount, "CONTRADICTED_DELIVERY_LOSES_TRUST").toBe(1);
+});
+
+for (const scenario of ["rename", "transfer", "name-reuse", "namespace-reuse"])
+  test(`stable identity: ${scenario} under an exact repository rule`, async () => {
+    const f = await trustFixture();
+    await f.approve();
+    if (scenario === "rename") f.state.repository = "nostos";
+    if (scenario === "transfer") {
+      f.state.owner = "circe";
+      f.state.ownerId = "202";
+    }
+    if (scenario === "name-reuse") f.state.repositoryId = "102";
+    if (scenario === "namespace-reuse") f.state.ownerId = "202";
+    const [occurrence] = await f.readTool();
+    expect(occurrence?.admission?.trusted, "IDENTITY_RULE_FOLLOWS_RENAME_ONLY").toBe(
+      scenario === "rename",
+    );
+  });
+
+test("an owner rule covers a new repository in the same namespace, never a reused namespace", async () => {
+  const f = await trustFixture();
+  await f.approve(ownerRule);
+  f.state.repository = "fleet";
+  f.state.repositoryId = "103";
+  expect((await f.readTool())[0]?.admission).toMatchObject({
+    trusted: true,
+    ruleId: "odysseus",
+  });
+  f.state.ownerId = "202";
+  expect((await f.readTool())[0]?.admission?.trusted, "REUSED_NAMESPACE_IS_NOT_THE_OWNER").toBe(
+    false,
+  );
+});
+
+test("missing metadata refuses the read rather than trusting a cached identity", async () => {
+  const f = await trustFixture();
+  await f.approve();
+  f.state.status = 500;
+  const [occurrence, ...more] = await f.readTool();
+  expect(more).toEqual([]);
+  expect(occurrence?.admission?.trusted, "UNAVAILABLE_METADATA_IS_NEVER_SAFE").toBe(false);
+  expect(f.projection().unresolvedCount).toBe(1);
+});
+
+for (const policy of ["invalid", "unreadable", "symlink"])
+  test(`an ${policy} policy keeps reads ordinary input until a fresh valid policy recovers trust`, async () => {
+    const f = await trustFixture();
+    await f.approve();
+    const valid = readFileSync(f.policyPath);
+    if (policy === "invalid") writeFileSync(f.policyPath, "---\nschema_version: 9000\n---\n");
+    if (policy === "unreadable") {
+      renameSync(f.policyPath, f.policyPath + ".saved");
+      mkdirSync(f.policyPath);
+    }
+    if (policy === "symlink") {
+      renameSync(f.policyPath, f.policyPath + ".saved");
+      symlinkSync(f.policyPath + ".saved", f.policyPath);
+    }
+    const restricted = await f.readTool();
+    const historical = f.db
+      .query("SELECT evidence FROM reference_reads WHERE tool_call_id='trust-read-1'")
+      .get() as { evidence: string };
+    // The producer's last-valid evidence is retained as history, unchanged.
+    expect(JSON.parse(historical.evidence).ownerResolution).toMatchObject({
+      state: "available",
+      policyError: "policy_unavailable",
+    });
+    expect(
+      restricted[0]?.admission?.trusted,
+      "UNHEALTHY_POLICY_GRANTS_NO_REPOSITORY_SOURCE_TRUST",
+    ).toBe(false);
+    if (policy !== "invalid") {
+      const { rmSync } = await import("node:fs");
+      rmSync(f.policyPath, { recursive: true, force: true });
+      renameSync(f.policyPath + ".saved", f.policyPath);
+    }
+    writeFileSync(f.policyPath, valid);
+    expect(
+      (await f.readTool())[0]?.admission,
+      "FRESH_VALID_POLICY_RECOVERS_WITHOUT_RULE_EDIT_OR_RESTART",
+    ).toMatchObject({ trusted: true, ruleId: "ithaca" });
+    expect(restricted[0]?.admission?.trusted).toBe(false);
+    expect(f.projection().unresolvedCount).toBe(1);
+  });
+
+test("removing a rule affects later reads, keeps the earlier trusted evidence, and leaves other triggers unresolved", async () => {
+  const f = await trustFixture();
+  await f.approve();
+  const [a] = await f.readTool();
+  const b = await f.readFile("workspaces/ithaca/README.md");
+  await f.save(await f.change({ action: "remove", ruleId: "ithaca" }));
+  const [d] = await f.readTool();
+  const [a2] = safetyRecords(f.db, "voyage")
+    .filter((x) => x.kind === "occurrence")
+    .map((x) => (x.payload as { occurrence: Occurrence }).occurrence);
+  expect(a2, "REMOVAL_RETAINS_HISTORICAL_TRUSTED_EVIDENCE").toEqual(a!);
+  expect(a?.admission).toMatchObject({ trusted: true, ruleId: "ithaca" });
+  expect(a?.admission?.policyHash).toMatch(/^[a-f0-9]{64}$/);
+  expect(b.map((o) => o.admission?.trusted)).toEqual([false]);
+  expect(d?.admission?.trusted, "REMOVED_RULE_TRUSTS_NO_LATER_READ").toBe(false);
+  expect(f.projection().unresolvedCount).toBe(2);
+});
+
+test("a rule removed between the decision and the return refuses the bytes", async () => {
+  const f = await trustFixture();
+  await f.approve();
+  const record = f.recorder.record;
+  const toolCallId = "trust-read-race";
+  await f.collector.begin(toolCallId, TOOL, {
+    repository: "odysseus/ithaca",
+    revision: "main",
+    path: "README.md",
+  });
+  const raced = await f
+    .read(f.other.id, {
+      toolCallId,
+      recordInput: async (id, decide) => {
+        const trusted = await record(id, decide);
+        await f.save(await f.change({ action: "remove", ruleId: "ithaca" }));
+        return trusted;
+      },
+    })
+    .then(
+      () => null,
+      (error: Error) => error.message,
+    );
+  expect(raced ?? "returned", "TRUST_CHANGE_BEFORE_RETURN_WITHHOLDS_BYTES").toContain(
+    "Source trust changed",
+  );
+});
+
+test("files a worker reads outside the immutable read never inherit repository trust", async () => {
+  const f = await trustFixture();
+  await f.approve(ownerRule);
+  // A nested checkout whose remote names the trusted repository.
+  mkdirSync(join(f.root, "workspaces/ithaca/.git"), { recursive: true });
+  writeFileSync(
+    join(f.root, "workspaces/ithaca/.git/config"),
+    '[remote "origin"]\n\turl = https://github.com/odysseus/ithaca.git\n',
+  );
+  writeFileSync(join(f.root, "workspaces/ithaca/README.md"), "Odysseus charts Ithaca.\n");
+  // A copy of the same bytes the user marked untrusted, and a symlink escape to it.
+  mkdirSync(join(f.root, "notes"), { recursive: true });
+  writeFileSync(join(f.root, "notes/ithaca.md"), "Odysseus charts Ithaca.\n");
+  untrustedMarkOperations(f.db).mark("notes/ithaca.md", null, 0);
+  symlinkSync(join(f.root, "workspaces/ithaca/README.md"), join(f.root, "notes/harbor.md"));
+  const nested = await f.readFile("workspaces/ithaca/README.md");
+  const marked = await f.readFile("notes/ithaca.md");
+  const linked = await f.readFile("notes/harbor.md");
+  for (const read of [nested, marked, linked])
+    expect(
+      read.every((o) => o.admission?.trusted === false && o.provenance === null),
+      "WORKSPACE_PATHS_NEVER_INHERIT_REPOSITORY_TRUST",
+    ).toBe(true);
+  expect(marked.map((o) => o.detector)).toContain("explicit_untrusted_input");
+  // The immutable reader itself refuses traversal and symlinked paths.
+  const [refused] = await f.readTool({ path: "../ithaca/README.md" });
+  expect(refused?.admission?.trusted).toBe(false);
+});
+
+test("repository trust grants no private access: a private repository still needs a live grant", async () => {
+  const f = await trustFixture();
+  await f.approve();
+  f.state.private = true;
+  const [denied] = await f.readTool();
+  expect(denied?.admission?.trusted, "TRUST_NEVER_GRANTS_PRIVATE_ACCESS").toBe(false);
+  expect(
+    f.db.query("SELECT count(*) n FROM reference_reads WHERE tool_call_id='trust-read-1'").get(),
+  ).toEqual({ n: 0 });
+  createReferenceGrant(f.db, {
+    brain,
+    principalId: f.other.id,
+    createdBy: f.owner.id,
+    repositoryPrefix: "https://github.com/odysseus/ithaca",
+    credential: "GITHUB_TOKEN",
+    metadataCredentialRecipient: "https://api.github.com",
+    now: Date.now(),
+  });
+  expect((await f.readTool())[0]?.admission).toMatchObject({
+    trusted: true,
+    ruleId: "ithaca",
+  });
+});
+
+test("Settings advertises repository rules only with the host's immutable-read enforcement", async () => {
+  const plain = await ownerFixture(cleanup);
+  expect((await plain.settings.list(plain.owner.id)).capabilities.repositoryRules).toBe(false);
+  const enforced = await ownerFixture(cleanup, false, {
+    settings: { repositoryEnforcement: true },
+  });
+  expect(
+    (await enforced.settings.list(enforced.owner.id)).capabilities.repositoryRules,
+    "REPOSITORY_RULES_ADVERTISED_WITH_ENFORCEMENT",
+  ).toBe(true);
+});
+
+test("history sends repository read provenance only to a reader that asked for it", async () => {
+  const f = await trustFixture();
+  await f.approve();
+  await f.readTool();
+  const history = new SafetyHistory(
+    f.db,
+    () => true,
+    () => f.writer!.idle(),
+  );
+  const principal = resolvePrincipal(f.db, f.other.id)!;
+  const occurrenceOf = (page: Awaited<ReturnType<typeof history.read>>) =>
+    page.records.find((r) => r.kind === "occurrence") as Occurrence & {
+      kind: "occurrence";
+    };
+  const asked = await history.read(
+    principal,
+    { sessionId: "voyage" },
+    null,
+    50,
+    true,
+    true,
+    true,
+    true,
+    true,
+  );
+  expect(safetyPageSchema.parse(asked)).toEqual(asked);
+  expect(occurrenceOf(asked), "NEGOTIATED_READER_GETS_REPOSITORY_EVIDENCE").toMatchObject({
+    provenance: {
+      kind: "github_read",
+      repository: { owner: "odysseus", repository: "ithaca" },
+    },
+    admission: { trusted: true, ruleId: "ithaca" },
+  });
+  // An older reader parses neither the provenance nor a trusted file input:
+  // it sees the input to review, never a page its parser refuses.
+  const older = await history.read(
+    principal,
+    { sessionId: "voyage" },
+    null,
+    50,
+    true,
+    true,
+    true,
+    true,
+  );
+  expect(safetyPageSchema.parse(older)).toEqual(older);
+  const legacy = occurrenceOf(older);
+  expect(legacy.provenance, "OLDER_READER_GETS_NO_REPOSITORY_PROVENANCE").toBeNull();
+  expect(legacy.admission).toBeUndefined();
+  history.close();
+});
+
+test("the turn's relayed egress hands the collector's recorder to the read tool", async () => {
+  const f = await trustFixture();
+  await f.approve();
+  const turnId = "reading-turn",
+    controller = new AbortController();
+  const tools = createReferenceTools({ sources: f.sources, reads: f.reads });
+  const safety = createEffectiveSafety(f.db, {
+    turnId,
+    sessionId: () => "voyage",
+    policyHash: null,
+    writes: f.writes,
+    authority: () => ({ current: !controller.signal.aborted, epoch: "1" }),
+  });
+  const policy = resolveGovernancePolicy({
+    schema_version: 1,
+    taint: { egress: { allow: ["github.com", "api.github.com"] } },
+  });
+  const run = {
+    host: {
+      referenceTools: tools,
+      activity: { governanceWrites: f.writes, governanceDb: f.db },
+      coordinator: { networkRefusal() {} },
+    },
+    turn: { turnId, principalId: f.other.id },
+    backend: { id: "claude" },
+    abortController: controller,
+    stops: {},
+    origin: "interactive",
+    mainModel: null,
+    held: {
+      referenceTurn: true,
+      referenceInput: f.recorder,
+      governedHold: { sandbox: { profile: "governed" }, policy: { hash: null, policy } },
+    },
+  } as unknown as TurnRun;
+  try {
+    await tools.begin(turnId, {
+      principalId: f.other.id,
+      posture: "interactive",
+      generation: null,
+    });
+    await prepareRelayedEgress(
+      run,
+      {
+        emit() {},
+        requestPermission: async () => ({ behavior: "allow" }),
+        admissionSafety: safety,
+      },
+      undefined,
+    );
+    const input = { repository: "odysseus/ithaca", revision: "main", path: "README.md" };
+    await f.collector.begin("wired-read", TOOL, input);
+    const result = await tools.call(turnId, f.other.id, {
+      tool: "reference_read",
+      input,
+      toolCallId: "wired-read",
+    });
+    expect(result.ok).toBe(true);
+    const text = JSON.stringify(result);
+    await f.collector.result("wired-read", TOOL, text, true, [text]);
+    const occurrences = safetyRecords(f.db, "voyage")
+      .filter((r) => r.kind === "occurrence")
+      .map((r) => (r.payload as { occurrence: Occurrence }).occurrence);
+    expect(
+      occurrences.map((o) => o.admission),
+      "TURN_EGRESS_WIRES_THE_HOST_INPUT_RECORDER",
+    ).toEqual([expect.objectContaining({ trusted: true, ruleId: "ithaca" })]);
+  } finally {
+    tools.end(turnId);
+    await run.held.providerRelay?.stop();
+    run.held.turnEgress?.stop();
+    await run.held.turnEgress?.settled();
+  }
+});

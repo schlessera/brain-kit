@@ -826,6 +826,58 @@ test("an open delivery trusted at admission is recording, though the host leaves
   );
 });
 
+test("an immutable repository read trusted at admission names its repository, commit and rule", () => {
+  evidence({
+    records: {
+      occ_read: occurrence("occ_read", {
+        source: "workspace_read",
+        detector: "tool_file_input",
+        provenance: {
+          kind: "github_read",
+          repository: {
+            kind: "github_repository",
+            host: "github.com",
+            owner: "odysseus",
+            repository: "ithaca",
+            repositoryId: "101",
+          },
+          ownerId: "201",
+          ref: "refs/heads/main",
+          commit: "c".repeat(40),
+          acquisitionId: "acquisition_1",
+          contentHash: "d".repeat(64),
+          immutable: true,
+          verifiedBy: "managed_acquisition",
+        },
+        admission: {
+          trusted: true,
+          ruleId: "ithaca",
+          policyHash: "a".repeat(64),
+          trustRevision: "3",
+          collectionRevision: "2",
+        },
+      }),
+    },
+    projection: {
+      unresolvedCount: 0,
+      earliestUnresolvedId: null,
+      restriction: "normal",
+      reasons: [],
+    },
+  });
+  act(() => root.stores.safety.setState({ normal: true }));
+  const p = mount();
+  p.open();
+  expect(p.labels("review"), "TRUSTED_REPOSITORY_READ_NEEDS_NO_REVIEW").toEqual([]);
+  p.openRow("Workspace read");
+  const text = p.detail()!.textContent ?? "";
+  expect(text, "REPOSITORY_READ_NAMES_ITS_VERIFIED_SOURCE").toContain(
+    "github.com/odysseus/ithaca @ cccccccccccc",
+  );
+  expect(text).toContain("Trusted at admission · source rule ithaca · trust revision 3");
+  expect(text).not.toContain("did not record a verified origin");
+});
+
 test("a refresh's first page does not bring an accepted input back to review", () => {
   const decided = {
     occ_fetch: occurrence("occ_fetch", {

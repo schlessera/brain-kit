@@ -20400,6 +20400,7 @@ signatures (every public export and the types it is made of)
         includeAttribution: z.ZodOptional<z.ZodLiteral<true>>;
         includeEntries: z.ZodOptional<z.ZodLiteral<true>>;
         includeNonDelivery: z.ZodOptional<z.ZodLiteral<true>>;
+        includeRepositoryProvenance: z.ZodOptional<z.ZodLiteral<true>>;
         limit: z.ZodOptional<z.ZodNumber>;
         requestId: z.ZodString;
         target: z.ZodUnion<readonly [z.ZodObject<{
@@ -22379,6 +22380,22 @@ signatures (every public export and the types it is made of)
                 }, z.core.$strict>;
                 kind: z.ZodLiteral<"tunnel_authority">;
                 verifiedBy: z.ZodLiteral<"host_proxy">;
+            }, z.core.$strict>, z.ZodObject<{
+                acquisitionId: z.ZodString;
+                commit: z.ZodString;
+                contentHash: z.ZodString;
+                immutable: z.ZodLiteral<true>;
+                kind: z.ZodLiteral<"github_read">;
+                ownerId: z.ZodString;
+                ref: z.ZodString;
+                repository: z.ZodObject<{
+                    host: z.ZodLiteral<"github.com">;
+                    kind: z.ZodLiteral<"github_repository">;
+                    owner: z.ZodString;
+                    repository: z.ZodString;
+                    repositoryId: z.ZodString;
+                }, z.core.$strict>;
+                verifiedBy: z.ZodLiteral<"managed_acquisition">;
             }, z.core.$strict>]>;
             sequence: z.ZodString;
             signalId: z.ZodNullable<z.ZodString>;
@@ -22546,6 +22563,22 @@ signatures (every public export and the types it is made of)
             }, z.core.$strict>;
             kind: z.ZodLiteral<"tunnel_authority">;
             verifiedBy: z.ZodLiteral<"host_proxy">;
+        }, z.core.$strict>, z.ZodObject<{
+            acquisitionId: z.ZodString;
+            commit: z.ZodString;
+            contentHash: z.ZodString;
+            immutable: z.ZodLiteral<true>;
+            kind: z.ZodLiteral<"github_read">;
+            ownerId: z.ZodString;
+            ref: z.ZodString;
+            repository: z.ZodObject<{
+                host: z.ZodLiteral<"github.com">;
+                kind: z.ZodLiteral<"github_repository">;
+                owner: z.ZodString;
+                repository: z.ZodString;
+                repositoryId: z.ZodString;
+            }, z.core.$strict>;
+            verifiedBy: z.ZodLiteral<"managed_acquisition">;
         }, z.core.$strict>]>;
         sequence: z.ZodString;
         signalId: z.ZodNullable<z.ZodString>;
@@ -23088,6 +23121,22 @@ signatures (every public export and the types it is made of)
                 }, z.core.$strict>;
                 kind: z.ZodLiteral<"tunnel_authority">;
                 verifiedBy: z.ZodLiteral<"host_proxy">;
+            }, z.core.$strict>, z.ZodObject<{
+                acquisitionId: z.ZodString;
+                commit: z.ZodString;
+                contentHash: z.ZodString;
+                immutable: z.ZodLiteral<true>;
+                kind: z.ZodLiteral<"github_read">;
+                ownerId: z.ZodString;
+                ref: z.ZodString;
+                repository: z.ZodObject<{
+                    host: z.ZodLiteral<"github.com">;
+                    kind: z.ZodLiteral<"github_repository">;
+                    owner: z.ZodString;
+                    repository: z.ZodString;
+                    repositoryId: z.ZodString;
+                }, z.core.$strict>;
+                verifiedBy: z.ZodLiteral<"managed_acquisition">;
             }, z.core.$strict>]>;
             sequence: z.ZodString;
             signalId: z.ZodNullable<z.ZodString>;
@@ -23333,6 +23382,22 @@ signatures (every public export and the types it is made of)
                     }, z.core.$strict>;
                     kind: z.ZodLiteral<"tunnel_authority">;
                     verifiedBy: z.ZodLiteral<"host_proxy">;
+                }, z.core.$strict>, z.ZodObject<{
+                    acquisitionId: z.ZodString;
+                    commit: z.ZodString;
+                    contentHash: z.ZodString;
+                    immutable: z.ZodLiteral<true>;
+                    kind: z.ZodLiteral<"github_read">;
+                    ownerId: z.ZodString;
+                    ref: z.ZodString;
+                    repository: z.ZodObject<{
+                        host: z.ZodLiteral<"github.com">;
+                        kind: z.ZodLiteral<"github_repository">;
+                        owner: z.ZodString;
+                        repository: z.ZodString;
+                        repositoryId: z.ZodString;
+                    }, z.core.$strict>;
+                    verifiedBy: z.ZodLiteral<"managed_acquisition">;
                 }, z.core.$strict>]>;
                 sequence: z.ZodString;
                 signalId: z.ZodNullable<z.ZodString>;
@@ -23524,6 +23589,22 @@ signatures (every public export and the types it is made of)
                     }, z.core.$strict>;
                     kind: z.ZodLiteral<"tunnel_authority">;
                     verifiedBy: z.ZodLiteral<"host_proxy">;
+                }, z.core.$strict>, z.ZodObject<{
+                    acquisitionId: z.ZodString;
+                    commit: z.ZodString;
+                    contentHash: z.ZodString;
+                    immutable: z.ZodLiteral<true>;
+                    kind: z.ZodLiteral<"github_read">;
+                    ownerId: z.ZodString;
+                    ref: z.ZodString;
+                    repository: z.ZodObject<{
+                        host: z.ZodLiteral<"github.com">;
+                        kind: z.ZodLiteral<"github_repository">;
+                        owner: z.ZodString;
+                        repository: z.ZodString;
+                        repositoryId: z.ZodString;
+                    }, z.core.$strict>;
+                    verifiedBy: z.ZodLiteral<"managed_acquisition">;
                 }, z.core.$strict>]>;
                 sequence: z.ZodString;
                 signalId: z.ZodNullable<z.ZodString>;

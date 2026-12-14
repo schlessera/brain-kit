@@ -4271,7 +4271,8 @@ resynchronize; a same-revision normal frame cannot loosen that state.
 Records are tagged `occurrence`, `exposure` or `safe_decision`, with immutable
 host record ID, original sequence/time, turn, binding and occurrence ID.
 Occurrences retain their exact host operation/signal/exposure IDs where
-available, source, detector, exposure state and allowlisted transport provenance.
+available, source, detector, exposure state and allowlisted transport
+provenance, or an opted-in immutable repository read's provenance.
 The source inventory includes every durable taint source, including
 `apify_result` from supported host discovery, inspection and Actor results,
 `github_result` from the host GitHub read tools (#3797), and `google_result`
@@ -4354,6 +4355,20 @@ pins this choice alongside entry correlation; changing it requires a fresh
 snapshot. Older readers retain their strict record shape and conservative
 interpretation. New clients omit the field when the server capability is absent.
 HTTP readers explicitly opt in with `admissions=1`; repeated/invalid query values are refused. This affects host UI sidecars only; it never changes provider history.
+
+A server advertising `sessionSafetyRepositoryProvenance:true` accepts
+`includeRepositoryProvenance:true` on `safety_read` (HTTP: `repositories=1`),
+pinned like the other opt-ins for the snapshot, its pages and its
+subscription. Only then may an occurrence carry the `github_read` provenance
+of one immutable `reference_read`: `{kind:"github_read", repository:{kind:
+"github_repository", host:"github.com", owner, repository, repositoryId},
+ownerId, ref, commit, acquisitionId, contentHash, immutable:true,
+verifiedBy:"managed_acquisition"}`, and with it a trusted admission on a
+`tool_file_input` occurrence. A trusted admission otherwise still requires a
+`proxy_input` occurrence with web-origin or tunnel provenance. Any other reader
+receives null provenance and no admission for such a record, so an older client
+shows that input for review rather than refusing the page. The aggregate is the
+same for every reader ([repository rules](../decisions/repository-rules-immutable-reads.md)).
 
 ### Combined single-trigger and future-source review (#3611)
 

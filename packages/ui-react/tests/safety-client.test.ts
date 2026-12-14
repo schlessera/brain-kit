@@ -107,6 +107,8 @@ test("an old host receives no safety read or unsubscribe frames and remains expl
 test("entry correlation is requested only after the independent host capability", () => {
   for (const entries of [false, true])
     for (const admissions of [false, true]) {
+      // Repository read provenance follows its own host offer (#3615).
+      const repositories = admissions && !entries;
       const chat = createStore<{ activeSessionId: string | null }>(() => ({
           activeSessionId: "ithaca",
         })),
@@ -125,6 +127,7 @@ test("entry correlation is requested only after the independent host capability"
             sessionSafetyHistory: true,
             ...(entries ? { sessionSafetyEntryCorrelation: true } : {}),
             ...(admissions ? { sessionSafetyAdmissionEvidence: true } : {}),
+            ...(repositories ? { sessionSafetyRepositoryProvenance: true } : {}),
           },
           safetyCapabilities: {
             version: 1,
@@ -154,6 +157,11 @@ test("entry correlation is requested only after the independent host capability"
         else
           expect(read, "OLD_HOST_NEVER_RECEIVES_ADMISSION_FIELD").not.toHaveProperty(
             "includeAdmissions",
+          );
+        if (repositories) expect(read).toHaveProperty("includeRepositoryProvenance", true);
+        else
+          expect(read, "OLD_HOST_NEVER_RECEIVES_REPOSITORY_PROVENANCE_FIELD").not.toHaveProperty(
+            "includeRepositoryProvenance",
           );
         expect(safety.getState().capabilities?.review).toBe(false);
         safety.getState().refresh();

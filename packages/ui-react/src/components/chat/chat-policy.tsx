@@ -1297,6 +1297,12 @@ export function ChatPolicyControl(p: ChatPolicyControlProps) {
   );
 }
 
+/** One immutable repository read: its repository and the commit the host read (#3615). */
+function repositoryRead(
+  p: Extract<SafetyEvidence["occurrence"]["provenance"], { kind: "github_read" }>,
+) {
+  return `github.com/${p.repository.owner}/${p.repository.repository} @ ${p.commit.slice(0, 12)}`;
+}
 /** A row's source in words; a search result says where its matches came from (#6025). */
 function sourceOf(entry: SafetyEvidence) {
   const r = entry.occurrence;
@@ -1312,7 +1318,9 @@ function describe(entry: SafetyEvidence, toolName: string | null | undefined) {
       ? `${r.provenance.origin.scheme}://${formatAuthority(r.provenance.origin)}`
       : r.provenance?.kind === "tunnel_authority"
         ? formatAuthority(r.provenance.authority)
-        : null;
+        : r.provenance?.kind === "github_read"
+          ? repositoryRead(r.provenance)
+          : null;
   const action = toolName
     ? ["Grep", "grep", "Glob"].includes(toolName)
       ? `Local search (${toolName})`

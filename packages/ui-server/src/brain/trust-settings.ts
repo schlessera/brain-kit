@@ -220,6 +220,9 @@ export function createTrustSettings(options: {
   ownerRoot?: Readonly<ReferenceOwnerRoot>;
   /** The composed host has installed the origin admission and stream fences. */
   originEnforcement?: true;
+  /** The composed host's immutable reads record their input with repository
+   * rules applied (#3615). Without it, repository rules are not enforced. */
+  repositoryEnforcement?: true;
   github?: ReturnType<typeof createTrustGitHubIdentity>;
   now?: () => number;
   /** Host-only: the background recovery's lock wait bound. */
@@ -241,6 +244,8 @@ export function createTrustSettings(options: {
   const capabilities = {
     ...TRUST_RUNTIME_CAPABILITIES,
     repositoryIdentity: !!options.github,
+    /** Saved repository and owner rules apply to immutable reads (#3615). */
+    repositoryRules: options.repositoryEnforcement === true && !!options.github,
     originRules: options.originEnforcement === true,
     /** The origin admission enforces host-on-any-port rules too (#5980). */
     hostRules: options.originEnforcement === true,

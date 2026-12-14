@@ -1488,9 +1488,14 @@ and live authority across waits, and records range/digest evidence before
 returning content. A separately awaited final-result hook can observe the
 exact result; prepared, missing, altered, mixed or unfinished output is not
 proof of that observation. These host records never enter provider history.
-This tool remains workspace input, with no source-trust, private-access,
-recipient or Git execution exemption. Ordinary marked-file signals remain
-independent and unchanged.
+The host records the read's input occurrence before it returns a byte. It is
+workspace input unless a saved GitHub repository or owner rule matches the
+read's fresh stable identity under a healthy policy; then the occurrence is
+trusted at admission and records no trigger
+([repository rules](../decisions/repository-rules-immutable-reads.md)). A
+result that is not exactly the prepared bytes is new untrusted input. No rule
+grants private access, recipient permission or Git execution. Ordinary
+marked-file signals remain independent and unchanged.
 
 ## Reference source and managed worktree tools (additive, 0.44.0, #2432)
 

@@ -71,7 +71,11 @@ export function inputHost(entry: SafetyEvidence): string | null {
   const r = entry.occurrence;
   if (r.detector !== "proxy_input" || !r.provenance) return null;
   const address =
-    r.provenance.kind === "web_origin" ? r.provenance.origin.host : r.provenance.authority.host;
+    r.provenance.kind === "web_origin"
+      ? r.provenance.origin.host
+      : r.provenance.kind === "tunnel_authority"
+        ? r.provenance.authority.host
+        : "";
   const bracketed = address.includes(":") && !address.startsWith("[") ? `[${address}]` : address;
   if (!address || /[\s/@?#%\\*]/u.test(bracketed.replace(/^\[[0-9a-fA-F:.]+\]$/u, "ipv6")))
     return null;
