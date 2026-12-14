@@ -4414,8 +4414,11 @@ repository"): a finalized `tool_file_input` occurrence whose own record
 carries `github_read` provenance names the repository, and the host saves an
 incoming-only `github_repository` rule for it after verifying its identity
 again at review. `recipientWhileRestricted: true` refuses with
-`enforcement_unavailable`; any other input refuses with
-`provenance_unavailable`. The host offers the scope with the additive boolean
+`enforcement_unavailable`; any other input, and a read whose final result
+the host did not observe as exactly the bytes it read, refuses with
+`provenance_unavailable`. A repository whose fresh identity names another
+stable owner than the one the read came from refuses with
+`repository_identity_changed` before anything is prepared. The host offers the scope with the additive boolean
 `server_hello.capabilities.sessionSafetyRepositoryRules`, true only for a live
 owner on a host whose immutable reads enforce repository rules; it does not
 need `sessionSafetyFutureRules`. A prepared repository review sets

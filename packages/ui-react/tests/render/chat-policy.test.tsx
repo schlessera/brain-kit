@@ -3506,35 +3506,39 @@ test("the band's Review opens the largest group to review, not the first row", (
 });
 
 /** One immutable repository read to review, with its verified repository (#3615). */
-function repositoryRead(repositoryFutureRules: boolean) {
+function repositoryRead(repositoryFutureRules: boolean, reads = 1) {
+  const read = (id: string, at: number) =>
+    occurrence(id, {
+      observedAt: at,
+      source: "workspace_read",
+      detector: "tool_file_input",
+      entry: { kind: "tool", toolUseId: `tool_${id}` },
+      provenance: {
+        kind: "github_read",
+        repository: {
+          kind: "github_repository",
+          host: "github.com",
+          owner: "odysseus",
+          repository: "ithaca",
+          repositoryId: "101",
+        },
+        ownerId: "201",
+        ref: "refs/heads/main",
+        commit: "c".repeat(40),
+        acquisitionId: "acquisition_1",
+        contentHash: "d".repeat(64),
+        immutable: true,
+        verifiedBy: "managed_acquisition",
+      },
+      admission: { trusted: false, policyHash: null, trustRevision: "3" },
+    });
   evidence({
     repositoryFutureRules,
     records: {
-      occ_read: occurrence("occ_read", {
-        source: "workspace_read",
-        detector: "tool_file_input",
-        entry: { kind: "tool", toolUseId: "tool_read" },
-        provenance: {
-          kind: "github_read",
-          repository: {
-            kind: "github_repository",
-            host: "github.com",
-            owner: "odysseus",
-            repository: "ithaca",
-            repositoryId: "101",
-          },
-          ownerId: "201",
-          ref: "refs/heads/main",
-          commit: "c".repeat(40),
-          acquisitionId: "acquisition_1",
-          contentHash: "d".repeat(64),
-          immutable: true,
-          verifiedBy: "managed_acquisition",
-        },
-        admission: { trusted: false, policyHash: null, trustRevision: "3" },
-      }),
+      occ_read: read("occ_read", at + 2000),
+      ...(reads > 1 ? { occ_read_two: read("occ_read_two", at + 1000) } : {}),
     },
-    projection: { unresolvedCount: 1, earliestUnresolvedId: "occ_read" },
+    projection: { unresolvedCount: reads, earliestUnresolvedId: "occ_read" },
   });
 }
 test("Trust this repository: a verified read's row saves an incoming-only rule for its repository and accepts only it", async () => {
@@ -3567,6 +3571,13 @@ test("Trust this repository: a verified read's row saves an incoming-only rule f
   p.press(save(p));
   await flush();
   await flush();
+  // The save is the repository's own: it never reads a host's rule status, and
+  // its screen closes once committed.
+  expect(
+    requests.filter((r) => r.path.endsWith("/future/host/status")),
+    "REPOSITORY_SAVE_NEVER_READS_A_HOST_RULE",
+  ).toEqual([]);
+  expect(ruleScreen(p), "COMMITTED_REPOSITORY_RULE_SCREEN_CLOSES").toBeNull();
   expect(
     requests.filter((r) => r.path.endsWith("/safety/reviews/future/commit")).map((r) => r.body),
     "SAVE_COMMITS_THE_REVIEWED_BYTES_ONCE",
@@ -3587,4 +3598,20 @@ test("without the repository offer a verified read's row links to Trusted source
   p.openRow("Workspace read");
   expect(p.action("Always allow…"), "NO_REPOSITORY_RULE_WITHOUT_THE_OFFER").toBeNull();
   expect(p.action("Trusted sources")).not.toBeNull();
+});
+
+test("Trust this repository stays on a verified read grouped with another read of its turn", async () => {
+  repositoryRead(true, 2);
+  const p = mount();
+  p.open();
+  p.openRow("Workspace read");
+  const always = p.action("Always allow…");
+  expect(always?.getAttribute("aria-label"), "GROUPED_READ_KEEPS_ITS_REPOSITORY_RULE").toBe(
+    "Always allow github.com/odysseus/ithaca…",
+  );
+  p.press(always);
+  await flush();
+  await flush();
+  const prepares = requests.filter((r) => r.path.endsWith("/safety/reviews/future/prepare"));
+  expect(prepares.at(-1)?.body).toMatchObject({ occurrenceId: "occ_read" });
 });

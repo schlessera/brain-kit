@@ -2864,7 +2864,8 @@ boundaries derive from this operation's durable publication proof and are not
 inferred from matching policy bytes. Owner-scope review explicitly covers
 future repositories currently in that namespace. `capabilities.repositoryRules`
 is true only on a host whose immutable reads apply saved repository and owner
-rules ([repository rules](decisions/repository-rules-immutable-reads.md));
+rules and whose native owner root is qualified; there, a published repository
+or owner rule's receipt reports `committed` and `enforced` ([repository rules](decisions/repository-rules-immutable-reads.md));
 origin/tunnel capabilities are independently advertised.
 Removal/readback remain available for existing rules. Revision exhaustion refuses
 before protected publication. No historical trigger is resolved by these routes.

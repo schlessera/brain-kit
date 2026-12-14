@@ -25,7 +25,13 @@ import { openTurnBridge, prepareRelayedEgress } from "../src/ws/session-run/back
 import * as bridgeModule from "../src/ws/bridge";
 import { spyOn } from "bun:test";
 import type { TurnRun } from "../src/ws/session-run/types";
-import { brain, ownerFixture, ownerRule, type Cleanup } from "./helpers/reference-owner-fixture";
+import {
+  brain,
+  ownerFixture,
+  ownerRule,
+  repositoryRule,
+  type Cleanup,
+} from "./helpers/reference-owner-fixture";
 import { collectedTrustFixture, TOOL, type Occurrence } from "./helpers/reference-trust-fixture";
 
 const cleanup: Cleanup = [];
@@ -271,23 +277,28 @@ test("files a worker reads outside the immutable read never inherit repository t
     '[remote "origin"]\n\turl = https://github.com/odysseus/ithaca.git\n',
   );
   writeFileSync(join(f.root, "workspaces/ithaca/README.md"), "Odysseus charts Ithaca.\n");
-  // A copy of the same bytes the user marked untrusted, and a symlink escape to it.
+  // A copy of the same bytes the user marked untrusted, and a workspace link to it.
   mkdirSync(join(f.root, "notes"), { recursive: true });
   writeFileSync(join(f.root, "notes/ithaca.md"), "Odysseus charts Ithaca.\n");
   untrustedMarkOperations(f.db).mark("notes/ithaca.md", null, 0);
-  symlinkSync(join(f.root, "workspaces/ithaca/README.md"), join(f.root, "notes/harbor.md"));
+  symlinkSync(join(f.root, "notes/ithaca.md"), join(f.root, "workspaces/harbor.md"));
   const nested = await f.readFile("workspaces/ithaca/README.md");
   const marked = await f.readFile("notes/ithaca.md");
-  const linked = await f.readFile("notes/harbor.md");
-  for (const read of [nested, marked, linked])
-    expect(
-      read.every((o) => o.admission?.trusted === false && o.provenance === null),
-      "WORKSPACE_PATHS_NEVER_INHERIT_REPOSITORY_TRUST",
-    ).toBe(true);
+  const linked = await f.readFile("workspaces/harbor.md");
+  for (const read of [nested, marked, linked]) {
+    // Each read is recorded, restricted, and names no repository.
+    expect(read.length, "EACH_WORKER_READ_IS_RECORDED").toBeGreaterThan(0);
+    for (const o of read)
+      expect(o, "WORKSPACE_PATHS_NEVER_INHERIT_REPOSITORY_TRUST").toMatchObject({
+        provenance: null,
+        admission: { trusted: false },
+      });
+  }
   expect(marked.map((o) => o.detector)).toContain("explicit_untrusted_input");
-  // The immutable reader itself refuses traversal and symlinked paths.
-  const [refused] = await f.readTool({ path: "../ithaca/README.md" });
-  expect(refused?.admission?.trusted).toBe(false);
+  // The immutable reader itself refuses traversal: still recorded, never trusted.
+  const refused = await f.readTool({ path: "../ithaca/README.md" });
+  expect(refused.length, "REFUSED_IMMUTABLE_READ_IS_RECORDED").toBe(1);
+  expect(refused[0]).toMatchObject({ provenance: null, admission: { trusted: false } });
 });
 
 test("repository trust grants no private access: a private repository still needs a live grant", async () => {
@@ -560,4 +571,107 @@ test("Trust this repository: one verified read's review saves its repository rul
     trusted: true,
   });
   expect(f.projection().unresolvedCount).toBe(1);
+});
+
+/** The owner's chat with live owner review and the combined review service (#3615). */
+async function reviewFixture(options: Parameters<typeof collectedTrustFixture>[1] = {}) {
+  const f = await collectedTrustFixture(
+    cleanup,
+    { settings: { repositoryEnforcement: true }, ...options },
+    { reader: "owner" },
+  );
+  const reviews = new OwnerSafetyReviews(f.db, f.writes, "password", "ithacaBrainKey00000000");
+  reviews.enableFutureRules(f.settings);
+  const combined = new CombinedSafetyReviews(f.db, reviews, f.settings);
+  const principal = resolvePrincipal(f.db, f.owner.id)!;
+  const repositoryReview = (id: string) =>
+    combined.prepare(principal, {
+      version: 1 as const,
+      session: f.projection().session!,
+      occurrenceId: id,
+      expectedEvidenceRevision: f.projection().evidenceRevision,
+      verdict: "safe" as const,
+      future: {
+        incomingContent: true as const,
+        recipientWhileRestricted: false,
+        scope: "repository" as const,
+      },
+    });
+  return { ...f, reviews, combined, principal, repositoryReview };
+}
+const idOf = (o: unknown) => (o as { id: string }).id;
+
+for (const change of ["altered"])
+  test(`Trust this repository refuses a read whose ${change} delivery was never verified`, async () => {
+    const f = await reviewFixture();
+    const toolCallId = "repo-changed";
+    await f.collector.begin(toolCallId, TOOL, {
+      repository: "odysseus/ithaca",
+      revision: "main",
+      path: "README.md",
+    });
+    const text = JSON.stringify(
+      (await f.read(f.owner.id, { toolCallId, recordInput: f.recorder.record })).result,
+    );
+    const delivered = change === "altered" ? `${text} Circe edits the chart.` : text;
+    await f.collector.result(toolCallId, TOOL, delivered, change !== "unfinished", [delivered]);
+    const [read] = safetyRecords(f.db, "voyage")
+      .filter((r) => r.kind === "occurrence")
+      .map((r) => (r.payload as { occurrence: Occurrence }).occurrence);
+    expect(read?.provenance?.kind).toBe("github_read");
+    const refused = await f.repositoryReview(idOf(read)).then(
+      () => null,
+      (error: { code?: string }) => error.code,
+    );
+    expect(refused, "UNVERIFIED_DELIVERY_NAMES_NO_REPOSITORY").toBe("provenance_unavailable");
+  });
+
+test("Trust this repository binds the owner the read came from, never the login's current holder", async () => {
+  const f = await reviewFixture();
+  const [read] = await f.readTool();
+  // The read came from another stable owner than the one metadata names now
+  // for the same login and repository ID (a transfer under a reused login).
+  f.db
+    .query(
+      "UPDATE safety_records SET payload=json_set(payload,'$.occurrence.provenance.ownerId','202') WHERE id=?",
+    )
+    .run(idOf(read));
+  const refused = await f.repositoryReview(idOf(read)).then(
+    () => null,
+    (error: { code?: string }) => error.code,
+  );
+  expect(refused, "REPOSITORY_RULE_REFUSES_ANOTHER_OWNER").toBe("repository_identity_changed");
+  expect(f.db.query("SELECT count(*) n FROM safety_review_requests").get()).toEqual({ n: 0 });
+});
+
+test("a published repository or owner rule commits as enforced where immutable reads apply it", async () => {
+  for (const enforced of [true, false]) {
+    const f = await ownerFixture(
+      cleanup,
+      false,
+      enforced ? { settings: { repositoryEnforcement: true } } : {},
+    );
+    for (const rule of [repositoryRule, ownerRule]) {
+      const saved = await f.approve(rule);
+      expect(saved.receipt, `REPOSITORY_RULE_RECEIPT_ENFORCED=${enforced}`).toMatchObject(
+        enforced
+          ? { stage: "committed", enforcement: "enforced", reason: null }
+          : {
+              stage: "partial",
+              enforcement: "unavailable",
+              reason: "policy_saved_runtime_enforcement_unavailable",
+            },
+      );
+    }
+  }
+});
+
+test("repository rules are not advertised without a qualified owner root", async () => {
+  const f = await ownerFixture(cleanup, false, {
+    settings: { repositoryEnforcement: true, ownerRoot: undefined },
+  });
+  expect(
+    (await f.settings.list(f.owner.id)).capabilities.repositoryRules,
+    "NO_OWNER_ROOT_NO_REPOSITORY_RULES",
+  ).toBe(false);
 });

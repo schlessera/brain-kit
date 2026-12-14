@@ -149,7 +149,7 @@ export async function ownerFixture(
   cleanup: Cleanup,
   worker = false,
   options: {
-    settings?: { repositoryEnforcement?: true };
+    settings?: { repositoryEnforcement?: true; ownerRoot?: undefined };
     /** Serve `https://github.com/<owner>/<repo>.git` from bare repositories under
      * this directory through the installed `git http-backend`, and read them with
      * the production transport: no transport or blob-reader stand-in (#3615). */

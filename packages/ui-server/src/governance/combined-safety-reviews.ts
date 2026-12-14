@@ -59,20 +59,36 @@ function addressOf(db: Database, occurrenceId: string) {
  */
 function repositoryOf(db: Database, occurrenceId: string) {
   const row = db
-    .query("SELECT payload,detector FROM safety_records WHERE id=? AND kind='occurrence'")
-    .get(occurrenceId) as { payload: string; detector: string } | null;
+    .query(
+      "SELECT r.payload,r.detector,c.turn_id FROM safety_records r JOIN safety_collections c ON c.id=r.collection_id WHERE r.id=? AND r.kind='occurrence'",
+    )
+    .get(occurrenceId) as { payload: string; detector: string; turn_id: string } | null;
   const payload = row ? JSON.parse(row.payload) : null,
-    provenance = payload?.occurrence?.provenance ?? payload?.provenance;
+    provenance = payload?.occurrence?.provenance ?? payload?.provenance,
+    toolUseId = payload?.occurrence?.entry?.toolUseId;
   if (
     row?.detector !== "tool_file_input" ||
     provenance?.kind !== "github_read" ||
     provenance.verifiedBy !== "managed_acquisition" ||
     provenance.immutable !== true ||
-    provenance.repository?.kind !== "github_repository"
+    provenance.repository?.kind !== "github_repository" ||
+    typeof toolUseId !== "string"
   )
     throw new TrustSettingsError("provenance_unavailable");
+  // Only bytes the model was observed to receive exactly as read: a changed,
+  // mixed, unfinished or unknown delivery names no repository.
+  const read = db
+    .query(
+      "SELECT evidence FROM reference_reads WHERE turn_id=? AND tool_call_id=? AND delivery='observed'",
+    )
+    .get(row.turn_id, toolUseId) as { evidence: string } | null;
+  if (!read || JSON.parse(read.evidence).digest !== provenance.contentHash)
+    throw new TrustSettingsError("provenance_unavailable");
   const { host, owner, repository, repositoryId } = provenance.repository;
-  return { kind: "github_repository" as const, host, owner, repository, repositoryId };
+  return {
+    selector: { kind: "github_repository" as const, host, owner, repository, repositoryId },
+    ownerId: provenance.ownerId as string,
+  };
 }
 /** The domain a domain rule would save for this input: computed from its own
  * record and the shipped list, pinned with the list's version (#5976). */
@@ -140,9 +156,11 @@ export class CombinedSafetyReviews {
     // A repository rule only trusts incoming content; it is never a recipient.
     if (repository && permissions.recipientWhileRestricted)
       throw new TrustSettingsError("enforcement_unavailable");
-    const selector = repository
-      ? repositoryOf(this.db, body.occurrenceId)
-      : selectorOf(this.db, body.occurrenceId, scope, this.list);
+    const read = repository ? repositoryOf(this.db, body.occurrenceId) : null;
+    const selector =
+      scope === "repository"
+        ? read!.selector
+        : selectorOf(this.db, body.occurrenceId, scope, this.list);
     if (!this.settings.preparationAvailable()) throw new TrustSettingsError("unavailable", 503);
     const policy = await this.settings.list(principal.id);
     this.check(principal, body);
@@ -180,6 +198,8 @@ export class CombinedSafetyReviews {
           throw new TrustSettingsError(verdict.receipt.reason ?? "unavailable");
         return { body, requestId: verdict.receipt.requestId };
       },
+      // The rule binds the owner the selected read came from, not the login's current holder.
+      read ? { githubOwnerId: read.ownerId } : undefined,
     );
     const currentProjection = this.reviews.delivery(principal, body);
     const { expired: _expired, ...review } = prepared.review;

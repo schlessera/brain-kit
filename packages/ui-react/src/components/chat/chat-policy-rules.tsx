@@ -489,7 +489,8 @@ export function RepositoryRuleScreen(p: {
   const [committed, setCommitted] = useState(false);
   const [retry, setRetry] = useState(0);
   const reviewer = useRef<ReturnType<typeof createSafetyReviewer> | null>(null);
-  const key = `rule:repository:${p.occurrenceId}`;
+  // Never under `rule:`, which names a host's rule (#3615).
+  const key = `repository-rule:${p.occurrenceId}`;
   const { report, scope: reportScope } = p;
   useEffect(() => {
     let unmounted = false,
