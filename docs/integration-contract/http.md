@@ -1249,15 +1249,17 @@ is pending records the connection as `cancelled` with `turn_cancelled`, as any
 connection its turn stops. Voice turns refuse without a request, as before,
 with `reason: "taint_not_allowed"`.
 
-When a Network card expires as `safety_changed` (for example, a current-revision
-click racing a new taint class, or a recording or authority withdrawal; #5685),
-the host does not silently raise an unlinked replacement card; the waiting
-connection settles promptly with 403 `network_approval_expired` (naming the
-cause and that a retry can ask again). Late replies to the withdrawn ID retain
-their expired outcome. A card that expires while the transport stays active
-records `network_approval_expired` (on `egress_connection.reason` and
-`egress_denial.taintReason`). A turn deadline closes the transport as
-`turn_cancelled` and retains “Turn timed out” on the expired card. A missing
+When a Network card expires as `safety_changed` (#5685), the host does not
+silently raise an unlinked replacement card; the waiting connection settles
+promptly. A recording gap, recording unavailability, or authority withdrawal
+settles as 403 `recording_gap`, 503 `egress_unavailable`, or 403
+`safety_changed` respectively (with no `egress_denial` event). Otherwise (for
+example, a current-revision click racing a new taint class), the connection
+settles with 403 `network_approval_expired` (naming the cause and that a retry
+can ask again) and records `network_approval_expired` on
+`egress_connection.reason` and `egress_denial.taintReason`. Late replies to the
+withdrawn ID retain their expired outcome. A turn deadline closes the transport
+as `turn_cancelled` and retains “Turn timed out” on the expired card. A missing
 outcome records `network_approval_unconfirmed`. An explicit owner denial still
 records `taint_not_approved`. When `taintReason` is present, roadblock detail
 formats it as `egress taint_allowlist (<taintReason>)`; stored records without
