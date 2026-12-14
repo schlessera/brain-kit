@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, test, vi } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { withQueuedCallbacks } from "./queued-callbacks.js";
 import { clearGraphSceneCache, useGraphStore } from "../src/stores/graph-store.js";
 
 /** Route-matching fetch mock; records calls for cache assertions. */
@@ -117,7 +118,7 @@ describe("graph-store", () => {
 
   test("local mode without a center fetches nothing", async () => {
     const calls = mockFetch({ "/graph/neighborhood": { body: SUBGRAPH } });
-    await useGraphStore.getState().fetchScene();
+    await withQueuedCallbacks(() => useGraphStore.getState().fetchScene());
     expect(calls).toHaveLength(0);
     expect(useGraphStore.getState().dataState).toBe("idle");
   });
@@ -200,7 +201,7 @@ describe("graph-store", () => {
     expect(useGraphStore.getState().subgraph?.nodes).toHaveLength(2);
     const first = calls.length;
     // Same params again — served from cache, no second request.
-    await useGraphStore.getState().fetchScene();
+    await withQueuedCallbacks(() => useGraphStore.getState().fetchScene());
     expect(calls.length).toBe(first);
   });
 
@@ -297,18 +298,11 @@ describe("graph-store", () => {
     expect(calls).toHaveLength(1);
     expect(useGraphStore.getState().subgraph?.nodes).toHaveLength(2);
     const before = calls.length;
-    vi.useFakeTimers();
-    try {
+    await withQueuedCallbacks(() => {
       useGraphStore.getState().setClustersSizeBy("pagerank");
       useGraphStore.getState().setDiscoveryColorBy("folder");
       useGraphStore.getState().setMaintenanceFilters({ orphans: false });
-      // Include deferred loads from the setters and from their queued callbacks.
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      vi.runAllTimers();
-      await new Promise<void>((resolve) => setImmediate(resolve));
-    } finally {
-      vi.useRealTimers();
-    }
+    });
     expect(scenes, "display changes do not start a scene load").toHaveLength(0);
     expect(calls.length).toBe(before);
   });

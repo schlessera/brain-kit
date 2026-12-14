@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { withQueuedCallbacks } from "./queued-callbacks.js";
 import { until } from "../../../tests/helpers/until.js";
 import { createTrackUploads, TRACK_MAX_BYTES } from "../src/lib/track-uploads.js";
 import { trackView } from "./track-fixtures.js";
@@ -77,16 +78,15 @@ test("offline pauses and resumes automatically, removal aborts and ignores late 
     queue.remove(id);
     expect(signal!.aborted).toBe(true);
     let parsed = false;
-    late.resolve({
-      ok: true,
-      json: async () => {
-        parsed = true;
-        return { files: [trackView().file] };
-      },
-    } as Response);
-    // The response and its body are both in memory. Drain their promise
-    // reactions before observing the removed row, with no elapsed-time budget.
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await withQueuedCallbacks(() => {
+      late.resolve({
+        ok: true,
+        json: async () => {
+          parsed = true;
+          return { files: [trackView().file] };
+        },
+      } as Response);
+    });
     expect(parsed, "a removed upload ignores the late body").toBe(false);
     expect(queue.files).toEqual([]);
     queue.add([original()]);
@@ -144,7 +144,7 @@ test("an answer the page cannot read is still the host's answer: a drop does not
     queue.add([original()]);
     await settle(() => queue.files[0]?.state === "failed");
     queue.setOnline(false);
-    queue.setOnline(true);
+    await withQueuedCallbacks(() => queue.setOnline(true));
     // A real new upload must run on this reconnect. Its refusal is the
     // observation point for proving the previous refusal was not retried.
     expect(queue.files[0]!.state).toBe("failed");
