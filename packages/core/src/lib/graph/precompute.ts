@@ -54,11 +54,16 @@ function readPreviousLayout(db: Database): Map<number, Position> {
 }
 
 function outputCounts(db: Database): string {
-  return JSON.stringify(
-    ["graph_metrics", "graph_communities", "graph_root_distances", "graph_layouts"].map(
-      (table) => (db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n,
-    ),
-  );
+  const counts = db
+    .prepare(
+      `SELECT
+         (SELECT COUNT(*) FROM graph_metrics) AS m,
+         (SELECT COUNT(*) FROM graph_communities) AS c,
+         (SELECT COUNT(*) FROM graph_root_distances) AS d,
+         (SELECT COUNT(*) FROM graph_layouts) AS l`,
+    )
+    .get() as { m: number; c: number; d: number; l: number };
+  return `[${counts.m},${counts.c},${counts.d},${counts.l}]`;
 }
 
 /** A document was indexed after the tables were computed. */
@@ -92,13 +97,18 @@ function cacheCurrent(db: Database, inputHash: string): boolean {
  * and moves nothing when the inputs changed: the caller then rebuilds.
  * Returns whether the tables are still current.
  */
-function refreshProvenance(db: Database, currentHash: () => string): boolean {
-  if (!provenanceBehind(db)) return true;
+function refreshProvenance(
+  db: Database,
+  currentHash: () => string,
+  requireCacheCheck = false,
+): boolean {
+  if (!requireCacheCheck && !provenanceBehind(db)) return true;
   return db
     .transaction(() => {
-      if (!provenanceBehind(db)) return true;
+      const behind = provenanceBehind(db);
+      if (!requireCacheCheck && !behind) return true;
       if (!cacheCurrent(db, currentHash())) return false;
-      setMeta(db, "graph_computed_at", new Date().toISOString());
+      if (behind) setMeta(db, "graph_computed_at", new Date().toISOString());
       return true;
     })
     .immediate();
@@ -155,13 +165,32 @@ function graphInputHash(
       cap: LAYOUT_NODE_CAP,
     }),
   );
-  for (const sql of [
+  const hashRows = <T>(sql: string, format: (row: T) => string): void => {
+    let chunk = "";
+    let count = 0;
+    for (const row of db.prepare(sql).iterate() as IterableIterator<T>) {
+      chunk += format(row);
+      if (++count === 64) {
+        hash.update(chunk);
+        chunk = "";
+        count = 0;
+      }
+    }
+    if (chunk) hash.update(chunk);
+  };
+  hashRows<{ id: number; path: string; title: string }>(
     "SELECT id, path, title FROM documents WHERE asset_type = 'markdown' ORDER BY id",
+    (r) => `{"id":${r.id},"path":${JSON.stringify(r.path)},"title":${JSON.stringify(r.title)}}\n`,
+  );
+  hashRows<{ source_id: number; target: string; target_id: number | null }>(
     "SELECT source_id, target, target_id FROM links ORDER BY source_id, target",
+    (r) =>
+      `{"source_id":${r.source_id},"target":${JSON.stringify(r.target)},"target_id":${r.target_id}}\n`,
+  );
+  hashRows<{ document_id: number; name: string }>(
     "SELECT dt.document_id, t.name FROM document_tags dt JOIN tags t ON t.id = dt.tag_id ORDER BY dt.document_id, t.name",
-  ]) {
-    for (const row of db.prepare(sql).iterate()) hash.update(JSON.stringify(row) + "\n");
-  }
+    (r) => `{"document_id":${r.document_id},"name":${JSON.stringify(r.name)}}\n`,
+  );
   return hash.digest("hex");
 }
 
@@ -177,14 +206,35 @@ function precompute(
     taxonomy: options.taxonomy,
     override: options.rootOverride,
   });
-  let inputHash = graphInputHash(db, root, options);
-  // A rebuild after a failed recheck records the inputs that recheck read.
-  if (
-    reuse &&
-    cacheCurrent(db, inputHash) &&
-    refreshProvenance(db, () => (inputHash = graphInputHash(db, root, options)))
-  )
-    return null;
+  let inputHash: string;
+  if (reuse && provenanceBehind(db)) {
+    // Read stored metadata before entering the write transaction so a missing
+    // cache skips BEGIN IMMEDIATE altogether, then hash once under the lock.
+    const priorHash = getMeta(db, "graph_input_hash");
+    if (priorHash && getMeta(db, "graph_output_counts") === outputCounts(db)) {
+      let computedHash: string | undefined;
+      // Always verify `cacheCurrent` inside the lock even if another writer
+      // moved `graph_computed_at` forward before we acquired it.
+      const refreshed = refreshProvenance(
+        db,
+        () => (computedHash = graphInputHash(db, root, options)),
+        true,
+      );
+      if (refreshed) return null;
+      inputHash = computedHash ?? graphInputHash(db, root, options);
+    } else {
+      inputHash = graphInputHash(db, root, options);
+    }
+  } else {
+    inputHash = graphInputHash(db, root, options);
+    // A rebuild after a failed recheck records the inputs that recheck read.
+    if (
+      reuse &&
+      cacheCurrent(db, inputHash) &&
+      refreshProvenance(db, () => (inputHash = graphInputHash(db, root, options)))
+    )
+      return null;
+  }
 
   const { graph, nodes, edges, brokenLinks } = loadLinkGraph(db);
   const metrics = computeMetrics(graph);

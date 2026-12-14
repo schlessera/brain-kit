@@ -204,6 +204,10 @@ export function hasDocumentsColumn(db: Database, name: string): boolean {
  * Apply schema and run migrations.
  */
 function applySchema(db: Database, options?: SchemaOptions): void {
+  // Fast path: an already-migrated index needs no DDL or BEGIN IMMEDIATE write lock.
+  // If index_metadata is absent, getSchemaVersion returns 0 and falls through below.
+  if (getSchemaVersion(db) >= SCHEMA_VERSION) return;
+
   // index_metadata first — needed for version tracking
   db.run(`CREATE TABLE IF NOT EXISTS index_metadata (
     key TEXT PRIMARY KEY,

@@ -85,6 +85,9 @@ function resolveEntryFileLinks(
     return null;
   }
 
+  const links = extractWikiLinks(content);
+  if (links.length === 0) return [];
+
   const rows = db
     .prepare("SELECT id, path, title FROM documents WHERE asset_type = 'markdown' ORDER BY id")
     .all() as { id: number; path: string; title: string }[];
@@ -99,7 +102,7 @@ function resolveEntryFileLinks(
   const resolveLink = createWikiLinkResolver(fileMap, options.taxonomy.dirAnchors);
   const seedIds: number[] = [];
   const seen = new Set<number>();
-  for (const link of extractWikiLinks(content)) {
+  for (const link of links) {
     const targetPath = resolveLink(link, candidate);
     if (!targetPath) continue;
     const id = idByPath.get(targetPath);

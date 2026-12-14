@@ -10,8 +10,9 @@ import {
   DOCUMENT_PAGE_MAX_BYTES,
   listLimitSchema,
   MAX_LIST_LIMIT,
+  READ_MANY_DESCRIPTION,
+  readManyInputShape,
 } from "./lib/read-schemas.js";
-import { READ_MANY_DESCRIPTION, readManyInputShape } from "./lib/ops/read-many.js";
 export const MAX_SEARCH_LIMIT = 50;
 export const MAX_GRAPH_DEPTH = 5;
 const isoDate = z

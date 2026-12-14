@@ -18,6 +18,7 @@ test("a local two-commit clone produces the pinned grouped report without runnin
     put("scripts/verify-geometry.py", "raise RuntimeError('upstream checker executed')\n");
     put("skills/diagram-design/scripts/self_check.py", "# baseline\n");
     put(REFERENCES + "type-old.md", "Old grammar\n");
+    put("skills/diagram-design/SKILL.md", "Universal rules: nine nodes\n");
     put("CHANGELOG.md", "# Changes\n\n## 1.0\nOld entry\n");
     git(root, "add", ".");
     git(root, "commit", "-m", "Odysseus baseline");
@@ -29,6 +30,13 @@ test("a local two-commit clone produces the pinned grouped report without runnin
       "skills/diagram-design/scripts/self_check.py",
       "raise RuntimeError('nested checker executed')\n",
     );
+    // The universal rules live in SKILL.md, and checkers packaged in the skill use underscores.
+    put("skills/diagram-design/SKILL.md", "Universal rules: nine nodes, no hidden facts\n");
+    put(
+      "skills/diagram-design/scripts/verify_geometry.py",
+      "raise RuntimeError('packaged checker executed')\n",
+    );
+    put("skills/diagram-design/scripts/export_pdf.py", "raise RuntimeError('tooling executed')\n");
     put("scripts/unrelated.py", "raise RuntimeError('unrelated tooling executed')\n");
     put("CHANGELOG.md", "# Changes\n\n## 1.1\nRelay rule\n\n## 1.0\nOld entry\n");
     git(root, "add", ".");
@@ -60,10 +68,11 @@ test("a local two-commit clone produces the pinned grouped report without runnin
           { path: REFERENCES + "type-relay.md", status: "added" },
         ],
         semanticPatterns: [],
-        primitivesAndRules: [],
+        primitivesAndRules: [{ path: "skills/diagram-design/SKILL.md", status: "changed" }],
         checkers: [
           { path: "scripts/verify-geometry.py", status: "changed" },
           { path: "skills/diagram-design/scripts/self_check.py", status: "changed" },
+          { path: "skills/diagram-design/scripts/verify_geometry.py", status: "added" },
         ],
         otherReferences: [],
       },
@@ -72,7 +81,7 @@ test("a local two-commit clone produces the pinned grouped report without runnin
     const human = run(false);
     expect(human.exitCode).toBe(0);
     expect(human.stdout.toString()).toBe(
-      `${from} → ${to}\n\ntypeGrammars\nremoved ${REFERENCES}type-old.md\nadded ${REFERENCES}type-relay.md\n\nsemanticPatterns\n\nprimitivesAndRules\n\ncheckers\nchanged scripts/verify-geometry.py\nchanged skills/diagram-design/scripts/self_check.py\n\notherReferences\n\nCHANGELOG additions\n## 1.1\nRelay rule\n`,
+      `${from} → ${to}\n\ntypeGrammars\nremoved ${REFERENCES}type-old.md\nadded ${REFERENCES}type-relay.md\n\nsemanticPatterns\n\nprimitivesAndRules\nchanged skills/diagram-design/SKILL.md\n\ncheckers\nchanged scripts/verify-geometry.py\nchanged skills/diagram-design/scripts/self_check.py\nadded skills/diagram-design/scripts/verify_geometry.py\n\notherReferences\n\nCHANGELOG additions\n## 1.1\nRelay rule\n`,
     );
     expect(existsSync(marker), "UPSTREAM_CODE_NEVER_EXECUTED").toBe(false);
     // Missing promisor objects must refuse rather than start a remote helper.

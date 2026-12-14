@@ -16,7 +16,7 @@ import {
   lineIndex,
 } from "./chunker.js";
 import { blocksWithCode, topLevelBlocks, type TopLevelBlock } from "./document-parts.js";
-import { chunkMatchLine, hybridSearch } from "./search-engine.js";
+import { chunkMatchLinesByIds, hybridSearch } from "./search-engine.js";
 import type { ChunkMatch, SearchResult } from "./types.js";
 
 export interface AssembleOptions {
@@ -574,9 +574,22 @@ export async function assembleContext(
         omit(result.path, "budget");
       }
     }
+    const hitsWithChunks = placedHits.filter((entry) => entry.result.chunks?.[0] !== undefined);
+    const chunkMeta = indexedChunks(
+      db,
+      hitsWithChunks.map(({ result }) => ({ path: result.path, chunk: result.chunks![0]! })),
+    );
+    const matchLines = chunkMatchLinesByIds(
+      db,
+      opts.query,
+      [...chunkMeta.values()]
+        .filter((entry) => entry.indexed.hash !== null)
+        .map((entry) => entry.chunkId),
+    );
     for (const { result, index } of placedHits) {
       const best = result.chunks?.[0];
       if (!best) continue;
+      const meta = chunkMeta.get(result.path);
       const cost = (text: string) => estimateTokens(index > 0 ? SEPARATOR + text : text);
       const current = parts[index]!;
       // Within the cap and what is left, with this hit's snippet given back.
@@ -587,10 +600,10 @@ export async function assembleContext(
       const section = hitSection(
         result,
         best,
-        chunkMatchLine(db, opts.query, result.path, best.chunk_index),
+        meta ? (matchLines.get(meta.chunkId) ?? null) : null,
         read,
         room,
-        indexedChunk(db, result.path, best),
+        meta?.indexed ?? null,
       );
       if (section === null) continue;
       // A hit left as its snippet for want of room is budget left short (#3683).
@@ -825,33 +838,66 @@ interface IndexedChunk {
 }
 
 /** The index's snapshot of a hit's chunk (`IndexedChunk`); a failed read is no answer, never a pass. */
-function indexedChunk(db: Database, path: string, chunk: ChunkMatch): IndexedChunk | null {
-  const where =
-    "FROM chunks c JOIN documents d ON d.id = c.document_id WHERE d.path = ? AND c.chunk_index = ? AND c.heading = ? AND c.content = ?";
-  const args = [path, chunk.chunk_index, chunk.heading, chunk.content] as const;
+function indexedChunks(
+  db: Database,
+  targets: ReadonlyArray<{ path: string; chunk: ChunkMatch }>,
+): Map<string, { indexed: IndexedChunk; chunkId: number }> {
+  const result = new Map<string, { indexed: IndexedChunk; chunkId: number }>();
+  if (targets.length === 0) return result;
+  const byPath = new Map(targets.map((t) => [t.path, t.chunk]));
+  const paths = [...byPath.keys()];
   type Row = {
+    chunk_id: number;
+    path: string;
+    chunk_index: number;
+    heading: string;
+    content: string;
     content_hash: string | null;
     start_line?: number | null;
     end_line?: number | null;
     chunker_version?: number | null;
   };
-  let row: Row | null;
+  const placeholders = paths.map(() => "?").join(",");
+  const fromWhere = `FROM chunks c JOIN documents d ON d.id = c.document_id WHERE d.path IN (${placeholders})`;
+  let rows: Row[];
   try {
-    row = db
-      .prepare(`SELECT d.content_hash, c.start_line, c.end_line, d.chunker_version ${where}`)
-      .get(...args) as Row | null;
+    rows = db
+      .prepare(
+        `SELECT c.id AS chunk_id, d.path, c.chunk_index, c.heading, c.content,
+                d.content_hash, c.start_line, c.end_line, d.chunker_version ${fromWhere}`,
+      )
+      .all(...paths) as Row[];
   } catch {
     // An older schema has no line columns: the same snapshot, without lines.
     try {
-      row = db.prepare(`SELECT d.content_hash ${where}`).get(...args) as Row | null;
+      rows = db
+        .prepare(
+          `SELECT c.id AS chunk_id, d.path, c.chunk_index, c.heading, c.content,
+                  d.content_hash ${fromWhere}`,
+        )
+        .all(...paths) as Row[];
     } catch {
-      return null;
+      return result;
     }
   }
-  if (!row) return null;
-  const lined =
-    row.start_line != null && row.end_line != null && row.chunker_version === CHUNKER_VERSION;
-  return { hash: row.content_hash, range: lined ? [row.start_line!, row.end_line!] : null };
+  for (const row of rows) {
+    const wanted = byPath.get(row.path);
+    if (
+      !wanted ||
+      row.chunk_index !== wanted.chunk_index ||
+      row.heading !== wanted.heading ||
+      row.content !== wanted.content
+    ) {
+      continue;
+    }
+    const lined =
+      row.start_line != null && row.end_line != null && row.chunker_version === CHUNKER_VERSION;
+    result.set(row.path, {
+      chunkId: row.chunk_id,
+      indexed: { hash: row.content_hash, range: lined ? [row.start_line!, row.end_line!] : null },
+    });
+  }
+  return result;
 }
 
 /**
@@ -1084,11 +1130,11 @@ function hitSection(
   cap: number,
   indexed: IndexedChunk | null,
 ): HitSection | "budget" | null {
+  // The index no longer holding the chunk the search matched keeps the hit's
+  // snippet without touching disk (#3683, #6201).
+  if (!indexed || indexed.hash === null) return null;
   const doc = read(result.path);
-  // The index no longer holding the chunk the search matched, or a file
-  // changed since that index snapshot, keeps the hit's snippet, and nothing
-  // of the file is read for it (#3683).
-  if (!doc || !indexed || indexed.hash === null || indexed.hash !== doc.hash) return null;
+  if (!doc || indexed.hash !== doc.hash) return null;
   const range: [number, number] | null = indexed.range
     ? [indexed.range[0] - doc.dropped, indexed.range[1] - doc.dropped]
     : null;
@@ -1184,16 +1230,7 @@ function neighbours(
   exclude: Set<string>,
   admit: (path: string) => boolean = () => true,
 ): NeighbourDoc[] {
-  const byPath = db.prepare("SELECT path, title, summary, status FROM documents WHERE path = ?");
-  const linked = db.prepare(
-    `SELECT d.path, d.title, d.summary, d.status FROM links l
-       JOIN documents d ON d.id = l.target_id
-       WHERE l.source_id = (SELECT id FROM documents WHERE path = ?1)
-     UNION
-     SELECT d.path, d.title, d.summary, d.status FROM links l
-       JOIN documents d ON d.id = l.source_id
-       WHERE l.target_id = (SELECT id FROM documents WHERE path = ?1)`,
-  );
+  if (hits.length === 0) return [];
   const seen = new Set(exclude);
   const offered: NeighbourDoc[] = [];
   const offer = (doc: NeighbourDoc | null | undefined): boolean => {
@@ -1203,12 +1240,33 @@ function neighbours(
     return true;
   };
 
+  // Batch all ancestor `_index.md` candidates across hits in one query.
+  const ancestorCandidates = new Set<string>();
+  const hitAncestors: string[][] = [];
   for (const hit of hits) {
     const dirs = hit.split("/").slice(0, -1);
+    const list: string[] = [];
     for (let depth = dirs.length; depth >= 0; depth--) {
       const index = [...dirs.slice(0, depth), "_index.md"].join("/");
       if (index === hit) continue;
-      const doc = byPath.get(index) as NeighbourDoc | null;
+      list.push(index);
+      ancestorCandidates.add(index);
+    }
+    hitAncestors.push(list);
+  }
+  const indexDocs = new Map<string, NeighbourDoc>();
+  if (ancestorCandidates.size > 0) {
+    const candidates = [...ancestorCandidates];
+    const rows = db
+      .prepare(
+        `SELECT path, title, summary, status FROM documents WHERE path IN (${candidates.map(() => "?").join(",")})`,
+      )
+      .all(...candidates) as NeighbourDoc[];
+    for (const row of rows) indexDocs.set(row.path, row);
+  }
+  for (const list of hitAncestors) {
+    for (const index of list) {
+      const doc = indexDocs.get(index);
       if (!doc) continue;
       // An index out of scope is passed over for the next one up.
       if (!admit(doc.path)) continue;
@@ -1217,13 +1275,36 @@ function neighbours(
     }
   }
 
+  // Batch 1-hop links for all hits in one query; UNION deduplicates (hit, neighbour)
+  // pairs so each hit contributes at most +1 to a neighbour's count, identical to per-hit UNION.
+  const hitPlaceholders = hits.map(() => "?").join(",");
+  const linkedRows = db
+    .prepare(
+      `SELECT src.path AS hit_path, d.path, d.title, d.summary, d.status
+         FROM links l
+         JOIN documents src ON src.id = l.source_id
+         JOIN documents d ON d.id = l.target_id
+         WHERE src.path IN (${hitPlaceholders})
+       UNION
+       SELECT dst.path AS hit_path, d.path, d.title, d.summary, d.status
+         FROM links l
+         JOIN documents dst ON dst.id = l.target_id
+         JOIN documents d ON d.id = l.source_id
+         WHERE dst.path IN (${hitPlaceholders})`,
+    )
+    .all(...hits, ...hits) as Array<NeighbourDoc & { hit_path: string }>;
+
   const counts = new Map<string, { doc: NeighbourDoc; hits: number }>();
-  for (const hit of hits) {
-    for (const doc of linked.all(hit) as NeighbourDoc[]) {
-      const entry = counts.get(doc.path);
-      if (entry) entry.hits++;
-      else counts.set(doc.path, { doc, hits: 1 });
-    }
+  for (const row of linkedRows) {
+    const doc: NeighbourDoc = {
+      path: row.path,
+      title: row.title,
+      summary: row.summary,
+      status: row.status,
+    };
+    const entry = counts.get(doc.path);
+    if (entry) entry.hits++;
+    else counts.set(doc.path, { doc, hits: 1 });
   }
   const ranked = [...counts.values()].sort(
     (a, b) => b.hits - a.hits || (a.doc.path < b.doc.path ? -1 : a.doc.path > b.doc.path ? 1 : 0),

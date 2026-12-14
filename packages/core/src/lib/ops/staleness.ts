@@ -7,7 +7,7 @@ import type { Database } from "bun:sqlite";
 import { statSync } from "fs";
 import { resolve } from "path";
 
-import { getMarkdownFiles } from "../indexer.js";
+import { getMarkdownFiles } from "../indexer/scan.js";
 import type { Taxonomy } from "../taxonomy.js";
 
 interface IndexStaleness {

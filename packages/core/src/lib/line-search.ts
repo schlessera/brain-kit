@@ -13,12 +13,13 @@
  */
 import type { Database } from "bun:sqlite";
 import * as fs from "fs";
-import { join } from "path";
+import { isAbsolute, join, sep } from "path";
+import { isWithin } from "@schlessera/brain-common/internal/safe-path";
 
 import { CHUNKER_VERSION, lineIndex } from "./chunker.js";
 import { hasDocumentsColumn } from "./db.js";
 import { GREP_CONTEXT_LINES, GREP_LINE_CHARS, PASSAGE_CHARS } from "./read-schemas.js";
-import { safeResolve } from "./safe-path.js";
+import { refusedRequest, safeResolve } from "./safe-path.js";
 import {
   buildFilters,
   embedSearchQuery,
@@ -159,6 +160,7 @@ function readRegularFile(fs: typeof import("fs"), file: string): string | null {
     try {
       where = fs.realpathSync(`/proc/self/fd/${fd}`);
     } catch {
+      if (fs.lstatSync(file).isSymbolicLink()) return null;
       where = fs.realpathSync(file);
     }
     return where === file ? fs.readFileSync(fd, "utf8") : null;
@@ -328,16 +330,42 @@ async function grep(
   }
   const canonicalRoot = safeResolve(root, ".");
   if (!canonicalRoot) throw new Error("the brain root does not exist");
-  const paths: string[] = [];
-  const files: string[] = [];
+  const indexed = indexedDocuments(db, opts);
+  let paths: string[];
+  let files: string[];
   let unread = 0;
-  for (const path of indexedDocuments(db, opts)) {
-    const file = indexedFile(root, canonicalRoot, path);
-    if (file === null) unread++;
-    else {
-      paths.push(path);
-      files.push(file);
+  let readFile: (file: string) => string | null;
+  if (regex) {
+    paths = [];
+    files = [];
+    for (const path of indexed) {
+      const file = indexedFile(root, canonicalRoot, path);
+      if (file === null) unread++;
+      else {
+        paths.push(path);
+        files.push(file);
+      }
     }
+    readFile = (file) => readRegularFile(fs, file);
+  } else {
+    // Literal grep resolves and validates each file lazily on open: share
+    // `safeResolve`'s lexical refusal rule (`refusedRequest`, including `:` and
+    // `\\` from #3422) and rely on `readRegularFile` for O_NOFOLLOW, O_NONBLOCK,
+    // fstat isFile(), and canonical `/proc/self/fd` equality against
+    // `join(canonicalRoot, path)`, avoiding upfront stat/realpath calls on files
+    // after the `limit + 1` cap is reached (#6201).
+    paths = indexed;
+    files = indexed;
+    readFile = (relPath) => {
+      if (relPath.includes("\0") || refusedRequest(relPath) || isAbsolute(relPath)) {
+        return null;
+      }
+      const expected = join(canonicalRoot, relPath);
+      if (!isWithin(canonicalRoot, expected, { separator: sep, includeRoot: false })) {
+        return null;
+      }
+      return readRegularFile(fs, expected);
+    };
   }
   const matches: GrepMatch[] = [];
   const collect = ([file, line, at, length]: ScanHit, text: string[]) => {
@@ -354,9 +382,7 @@ async function grep(
     matches.push(structuredClone(match));
   };
   const input = { files, query: opts.query, regex, limit: opts.limit };
-  const scan = regex
-    ? await scanInWorker(input, timeoutMs)
-    : scanFiles(input, (file) => readRegularFile(fs, file), collect);
+  const scan = regex ? await scanInWorker(input, timeoutMs) : scanFiles(input, readFile, collect);
   unread += scan.unread.length;
   const more = scan.hits.length > opts.limit;
   if (regex) {
@@ -512,16 +538,24 @@ async function passages(
   rows = rows.slice(0, opts.limit);
 
   const canonicalRoot = safeResolve(deps.root, ".");
+  const uniquePaths = [...new Set(rows.map((r) => r.path))];
+  const contentByPath = new Map<string, string>();
+  if (uniquePaths.length > 0) {
+    const docRows = db
+      .prepare(
+        `SELECT path, content FROM documents WHERE path IN (${uniquePaths.map(() => "?").join(",")})`,
+      )
+      .all(...uniquePaths) as Array<{ path: string; content: string }>;
+    for (const docRow of docRows) contentByPath.set(docRow.path, docRow.content);
+  }
   const bodies = new Map<string, { body: string; offset: number | null }>();
   const placed = (path: string) => {
     let known = bodies.get(path);
     if (!known) {
-      const row = db.prepare("SELECT content FROM documents WHERE path = ?").get(path) as {
-        content: string;
-      } | null;
-      const body = row?.content ?? "";
+      const hasRow = contentByPath.has(path);
+      const body = contentByPath.get(path) ?? "";
       const file = canonicalRoot ? readIndexed(deps.root, canonicalRoot, path) : null;
-      known = { body, offset: row ? bodyOffset(file, body) : null };
+      known = { body, offset: hasRow ? bodyOffset(file, body) : null };
       bodies.set(path, known);
     }
     return known;
