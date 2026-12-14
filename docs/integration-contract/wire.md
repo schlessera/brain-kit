@@ -4364,7 +4364,10 @@ of one immutable `reference_read`: `{kind:"github_read", repository:{kind:
 "github_repository", host:"github.com", owner, repository, repositoryId},
 ownerId, ref, commit, acquisitionId, contentHash, immutable:true,
 verifiedBy:"managed_acquisition"}`, and with it a trusted admission on a
-`tool_file_input` occurrence. A trusted admission otherwise still requires a
+`tool_file_input` occurrence. An untrusted read carries that provenance only
+once the host observed its final result as exactly the bytes it read; until
+then, and for a changed, mixed or unfinished result, it is null. A trusted
+admission otherwise still requires a
 `proxy_input` occurrence with web-origin or tunnel provenance. Any other reader
 receives null provenance and no admission for such a record, so an older client
 shows that input for review rather than refusing the page. The aggregate is the

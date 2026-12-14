@@ -383,6 +383,13 @@ export class SafetyHistory {
       // A reader that cannot parse a repository read's provenance gets none,
       // and no trusted admission without it: it shows the input to review (#3615).
       const hidden = !repositories && recorded?.kind === "github_read";
+      // An untrusted read names its repository only once the host observed the
+      // model receive exactly the bytes it read: a changed, mixed, unfinished
+      // or not yet reported result names none (#3615).
+      const unverified =
+        recorded?.kind === "github_read" &&
+        recordedAdmission?.trusted !== true &&
+        !this.observedRead(r.turn_id, o?.entry?.toolUseId, recorded.contentHash);
       // Allowlisted metadata only. No raw commands, URLs, paths, credentials,
       // model text, prompt or page body cross this read boundary.
       return {
@@ -399,11 +406,25 @@ export class SafetyHistory {
           r.source === "egress_connection"
             ? "Network input; operation attribution unavailable"
             : "Recorded input exposure",
-        provenance: hidden ? null : recorded,
+        provenance: hidden || unverified ? null : recorded,
         ...(admissions && recordedAdmission && !hidden ? { admission: recordedAdmission } : {}),
         ...(entries && (o?.entry ?? p.entry) ? { entry: o?.entry ?? p.entry } : {}),
       } as SafetyRecord;
     });
+  }
+  /** Whether the host observed this read's final result as exactly the bytes it read. */
+  private observedRead(turnId: string, toolUseId: unknown, contentHash: unknown): boolean {
+    if (typeof toolUseId !== "string") return false;
+    try {
+      const row = this.db
+        .query(
+          "SELECT evidence FROM reference_reads WHERE turn_id=? AND tool_call_id=? AND delivery='observed'",
+        )
+        .get(turnId, toolUseId) as { evidence: string } | null;
+      return !!row && JSON.parse(row.evidence).digest === contentHash;
+    } catch {
+      return false;
+    }
   }
   private drop(id: string): void {
     const snapshot = this.snapshots.get(id);

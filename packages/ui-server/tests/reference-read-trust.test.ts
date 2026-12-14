@@ -675,3 +675,37 @@ test("repository rules are not advertised without a qualified owner root", async
     "NO_OWNER_ROOT_NO_REPOSITORY_RULES",
   ).toBe(false);
 });
+
+test("history names a repository only for an untrusted read the host observed delivered exactly", async () => {
+  const f = await trustFixture();
+  await f.readTool();
+  await f.readTool({ output: (text) => `${text} Circe edits the chart.` });
+  const history = new SafetyHistory(
+    f.db,
+    () => true,
+    () => f.writer!.idle(),
+  );
+  const principal = resolvePrincipal(f.db, f.other.id)!;
+  const page = await history.read(
+    principal,
+    { sessionId: "voyage" },
+    null,
+    50,
+    true,
+    true,
+    true,
+    true,
+    true,
+  );
+  const byCall = (id: string) =>
+    page.records.find(
+      (r) =>
+        r.kind === "occurrence" && (r as { entry?: { toolUseId: string } }).entry?.toolUseId === id,
+    ) as Occurrence | undefined;
+  expect(byCall("trust-read-1")?.provenance?.kind).toBe("github_read");
+  expect(
+    byCall("trust-read-2")?.provenance,
+    "CHANGED_DELIVERY_NAMES_NO_REPOSITORY_IN_HISTORY",
+  ).toBeNull();
+  history.close();
+});
