@@ -68,7 +68,10 @@ test("one governed turn journals, reverts safely, promotes its artifact, records
   await writeFile(resolve(brain, "notes/ithaca.md"), "Ithaca before the voyage.\n");
   await mkdir(resolve(brain, "context/policies"), { recursive: true });
   await writeFile(resolve(brain, "context/policies/governance.md"), POLICY);
-  let contacts = 0;
+  let contacts = 0,
+    contactsWhileCardPending: number | undefined,
+    envCode: number | undefined,
+    draftCode: number | undefined;
   const origin = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -148,6 +151,7 @@ test("one governed turn journals, reverts safely, promotes its artifact, records
         hostTurnId = request.turnId;
         const env = await shell(request, "toolu_env", "env");
         workerEnv = env.output;
+        envCode = env.code;
         await shell(
           request,
           "toolu_voyage",
@@ -158,11 +162,11 @@ test("one governed turn journals, reverts safely, promotes its artifact, records
           "toolu_policy",
           `printf 'budgets: none\\n' > ${brain}/context/policies/governance.md`,
         );
-        await shell(
+        ({ code: draftCode } = await shell(
           request,
           "toolu_draft",
           `mkdir -p ${brain}/.brain/scratch && printf 'budgets: none\\n' > ${brain}/.brain/scratch/governance-draft.md`,
-        );
+        ));
         await shell(
           request,
           "toolu_fetch",
@@ -267,7 +271,10 @@ test("one governed turn journals, reverts safely, promotes its artifact, records
           const card = parsed.message;
           cards.push(card);
           if (card.toolName !== "Network" || card.network?.host !== "127.0.0.1") return;
-          queueMicrotask(() =>
+          // The owner answers a moment later; the origin must not have been
+          // reached while the card was still open.
+          setTimeout(() => {
+            contactsWhileCardPending = contacts;
             handlers.onMessage(
               {
                 data: JSON.stringify({
@@ -280,8 +287,8 @@ test("one governed turn journals, reverts safely, promotes its artifact, records
                 }),
               } as MessageEvent,
               ws,
-            ),
-          );
+            );
+          }, 250);
         },
         close() {},
         readyState: 1,
@@ -361,16 +368,25 @@ test("one governed turn journals, reverts safely, promotes its artifact, records
     ).toEqual(expect.arrayContaining(["notes/ithaca.md", "notes/voyage.md"]));
 
     // #1645: no unadmitted credential, recorded egress, a denied host refused.
-    expect(workerEnv, "G1645_WORKER_HOLDS_NO_PROVIDER_KEY").not.toContain(
-      "odysseus-host-gemini-key",
-    );
+    // The env listing ran and is the worker's, before its absence of a key means anything.
+    expect(
+      {
+        code: envCode,
+        listed: /^PATH=\/usr\/bin:\/bin$/m.test(workerEnv),
+        holdsKey: workerEnv.includes("odysseus-host-gemini-key"),
+      },
+      "G1645_WORKER_HOLDS_NO_PROVIDER_KEY",
+    ).toEqual({ code: 0, listed: true, holdsKey: false });
     expect(workerEnv, "G1645_WITHHELD_KEY_NAMED").toMatch(
       /^BRAIN_WITHHELD_KEYS=(.*,)?GEMINI_API_KEY(,|$)/m,
     );
     expect(
-      cards.map((card) => [card.toolName, card.network?.host]),
+      {
+        cards: cards.map((card) => [card.toolName, card.network?.host]),
+        contactsWhileCardPending,
+      },
       "G1645_OUTWARD_CONNECTION_ASKS_FIRST",
-    ).toEqual([["Network", "127.0.0.1"]]);
+    ).toEqual({ cards: [["Network", "127.0.0.1"]], contactsWhileCardPending: 0 });
     expect(contacts, "G1645_ADMITTED_ORIGIN_CONTACTED_ONCE").toBe(1);
     expect(
       frames().find((frame) => frame.type === "tool_result" && frame.toolUseId === "toolu_fetch"),
@@ -471,6 +487,8 @@ test("one governed turn journals, reverts safely, promotes its artifact, records
     expect(await head(), "G1644_LINK_SERVED").toBe(200);
 
     // #1644: a prune that honours the retained conversation's pins keeps it.
+    const draft = resolve(brain, ".brain/scratch/governance-draft.md"),
+      draftBeforePrune = existsSync(draft);
     const pins = createScratchPins(brain, registry);
     try {
       await pins.refresh(AbortSignal.timeout(watchdogMs(10_000)));
@@ -482,10 +500,11 @@ test("one governed turn journals, reverts safely, promotes its artifact, records
       pins.close();
     }
     expect(existsSync(resolve(brain, destination)), "G1644_PRUNE_KEEPS_LINKED_FILE").toBe(true);
+    // The unlinked draft was written and present, and the same prune removed it.
     expect(
-      existsSync(resolve(brain, ".brain/scratch/governance-draft.md")),
+      { code: draftCode, before: draftBeforePrune, after: existsSync(draft) },
       "G1644_PRUNE_STILL_PRUNES_UNLINKED",
-    ).toBe(false);
+    ).toEqual({ code: 0, before: true, after: false });
 
     // #1643: a later edit is never overwritten by a whole-turn revert.
     await writeFile(resolve(brain, "notes/ithaca.md"), "Penelope's later edit.\n");
