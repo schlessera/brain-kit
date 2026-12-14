@@ -94,6 +94,11 @@ export const ACTIVITY_SQL = {
            GROUP BY s.span_id
            ORDER BY change_id LIMIT ?`,
   latestChangeCursor: "SELECT COALESCE(MAX(change_id), 0) AS hi FROM activity_changes",
+  pendingChangeFloors: `SELECT run_id, MIN(seq) AS min_seq
+           FROM activity_changes
+           WHERE change_id > ? AND change_id <= ?
+             AND run_id IN (SELECT value FROM json_each(?))
+           GROUP BY run_id`,
   eventsByRun: `SELECT e.* FROM activity_events e
                JOIN activity_spans s ON s.span_id = e.span_id
                WHERE s.run_id = ? ORDER BY e.ts, e.event_index`,

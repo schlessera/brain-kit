@@ -43,7 +43,7 @@ import {
   type RunPrincipal,
 } from "./audience.js";
 import type {
-  ActivityChange,
+  ActivityStreamChange,
   AwaitableActivityStore,
   RunRollupRow,
   SpanEventRow,
@@ -281,10 +281,7 @@ export function createActivityStream(store: AwaitableActivityStore, log?: Logger
     }
   }
 
-  type StreamChange =
-    | ActivityChange
-    | ReturnType<AwaitableActivityStore["lifecycleChangesSince"]>[number];
-  function deltaFrame(change: StreamChange): ServerActivityDelta {
+  function deltaFrame(change: ActivityStreamChange): ServerActivityDelta {
     if (change.kind === "lifecycle")
       return {
         type: "activity_delta",
@@ -326,12 +323,14 @@ export function createActivityStream(store: AwaitableActivityStore, log?: Logger
         return;
       }
       for (;;) {
-        const changes = [
-          ...store.changesSince(cursor, 200),
-          ...store.lifecycleChangesSince(cursor, 200),
-        ]
-          .sort((a, b) => a.changeId - b.changeId)
-          .slice(0, 200);
+        const changes: ActivityStreamChange[] = store.allChangesSince
+          ? store.allChangesSince(cursor, 200)
+          : [
+              ...store.changesSince(cursor, 200),
+              ...store.lifecycleChangesSince(cursor, 200),
+            ]
+              .sort((a, b) => a.changeId - b.changeId)
+              .slice(0, 200);
         if (changes.length === 0) break;
         for (const change of changes) {
           cursor = change.changeId;
@@ -423,23 +422,40 @@ export function createActivityStream(store: AwaitableActivityStore, log?: Logger
       // Snapshot roots can cover changes already passed by the shared pump.
       // Only its pending tail needs a lower floor, so cached live deltas do
       // not make a reconnect reject the current root. Read after the roots
-      // to include writes that raced with their consistent snapshots.
-      const through = store.latestChangeCursor();
-      let after = cursor;
-      const pending = new Map<string, number>();
-      while (after < through) {
-        const changes = store.changesSince(after, 200);
-        if (!changes.length) break;
-        for (const change of changes) {
-          after = change.changeId;
-          if (change.changeId <= through)
-            pending.set(change.runId, Math.min(pending.get(change.runId) ?? Infinity, change.seq));
+      // to include writes that raced with their consistent snapshots. Skip
+      // entirely when there are no open roots in the snapshot (#4377).
+      const openRunIds = Object.keys(highWater);
+      if (openRunIds.length > 0) {
+        const through = store.latestChangeCursor();
+        if (cursor < through) {
+          if (store.pendingChangeFloors) {
+            const floors = store.pendingChangeFloors(cursor, through, openRunIds);
+            for (const [runId, seq] of Object.entries(floors)) {
+              if (Object.hasOwn(highWater, runId))
+                highWater[runId] = Math.min(highWater[runId]!, seq - 1);
+            }
+          } else {
+            let after = cursor;
+            const pending = new Map<string, number>();
+            while (after < through) {
+              const changes = store.changesSince(after, 200);
+              if (!changes.length) break;
+              for (const change of changes) {
+                after = change.changeId;
+                if (change.changeId <= through)
+                  pending.set(
+                    change.runId,
+                    Math.min(pending.get(change.runId) ?? Infinity, change.seq),
+                  );
+              }
+              if (changes.length < 200) break;
+            }
+            for (const [runId, seq] of pending) {
+              if (Object.hasOwn(highWater, runId))
+                highWater[runId] = Math.min(highWater[runId]!, seq - 1);
+            }
+          }
         }
-        if (changes.length < 200) break;
-      }
-      for (const [runId, seq] of pending) {
-        if (Object.hasOwn(highWater, runId))
-          highWater[runId] = Math.min(highWater[runId]!, seq - 1);
       }
     }
     for (const span of spans) noteSpan(span);

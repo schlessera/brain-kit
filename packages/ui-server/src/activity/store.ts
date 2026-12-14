@@ -330,6 +330,18 @@ export type ActivityChange =
   | { changeId: number; runId: string; seq: number; kind: "span"; span: SpanRow }
   | { changeId: number; runId: string; seq: number; kind: "event"; event: SpanEventRow };
 
+/** One committed lifecycle write, as the delta stream sees it. */
+type ActivityLifecycleChange = {
+  changeId: number;
+  runId: string;
+  seq: number;
+  kind: "lifecycle";
+  lifecycle: ActivityTurnLifecycle;
+};
+
+/** One committed span, event, or lifecycle change from a single snapshot (#4354). */
+export type ActivityStreamChange = ActivityChange | ActivityLifecycleChange;
+
 export interface StartSpanInput {
   spanId: string;
   runId: string;
@@ -514,6 +526,20 @@ export interface ActivityStore {
   /** Open root spans running longer than the threshold — the watchdog signal. */
   findStuck(thresholdMs: number, now?: number): SpanRow[];
   changesSince(changeCursor: number, limit?: number): ActivityChange[];
+  /**
+   * Span, event, and lifecycle changes past `changeCursor` from a single
+   * consistent SQLite read transaction (#4354).
+   */
+  allChangesSince?(changeCursor: number, limit?: number): ActivityStreamChange[];
+  /**
+   * Keys-only minimum pending `seq` per run in `(afterCursor, throughCursor]`
+   * for the listed `runIds`, without joining span or event payloads (#4377).
+   */
+  pendingChangeFloors?(
+    afterCursor: number,
+    throughCursor: number,
+    runIds: readonly string[],
+  ): Record<string, number>;
   /**
    * Changes past the cursor whose span is a TERMINAL ROOT — the notifier's
    * detection query, filtered and joined SQL-side. One row per span (the
@@ -977,6 +1003,52 @@ export function createActivityStore(
     const kind = live?.kind ?? (kept?.principal_id === principalId ? kept.principal_kind : null);
     return isPrincipalKind(kind) ? kind : null;
   };
+  const readSpanAndEventChanges = (changeCursor: number, limit: number): ActivityChange[] => {
+    const spanRows = db.query(ACTIVITY_SQL.spanChanges).all(changeCursor, limit) as Array<
+      ChangeDbRow & SpanDbRow
+    >;
+    const eventRows = db.query(ACTIVITY_SQL.eventChanges).all(changeCursor, limit) as Array<
+      ChangeDbRow & SpanEventDbRow
+    >;
+    const changes: ActivityChange[] = [
+      ...spanRows.map(
+        (r): ActivityChange => ({
+          changeId: r.change_id,
+          runId: r.run_id,
+          seq: r.seq,
+          kind: "span",
+          span: rowToSpan(r),
+        }),
+      ),
+      ...eventRows.map(
+        (r): ActivityChange => ({
+          changeId: r.change_id,
+          runId: r.run_id,
+          seq: r.seq,
+          kind: "event",
+          event: rowToEvent(r),
+        }),
+      ),
+    ];
+    changes.sort((a, b) => a.changeId - b.changeId);
+    return changes.length > limit ? changes.slice(0, limit) : changes;
+  };
+  const readLifecycleChanges = (cursor: number, limit: number): ActivityLifecycleChange[] => {
+    const rows = db
+      .query(`SELECT c.change_id,c.run_id,c.seq,l.record,${CLIENT_RECEIPT} FROM activity_changes c
+          JOIN activity_turn_lifecycles l ON l.turn_id = substr(c.run_id, 11) AND c.span_id = c.run_id
+          LEFT JOIN activity_turn_clients k ON k.turn_id = l.turn_id
+          WHERE c.change_id > ? AND c.event_index IS NULL AND substr(c.run_id, 1, 10) = 'lifecycle:'
+          ORDER BY c.change_id LIMIT ?`)
+      .all(RECEIPT_CAP, cursor, limit) as Array<ChangeDbRow & JoinedRow>;
+    return rows.map((r) => ({
+      changeId: r.change_id,
+      runId: r.run_id,
+      seq: r.seq,
+      kind: "lifecycle" as const,
+      lifecycle: withClient(JSON.parse(r.record), r),
+    }));
+  };
   const store: ActivityStore = {
     writer,
     previousSessionRoot(spanId, sessionId) {
@@ -1072,6 +1144,7 @@ export function createActivityStore(
             )
           : lifecycles(scope.sessionId, scope.limit, scope.visible);
         // Every returned run's high water in one grouped read; a run with no change row stays 0, as `nextSeq` reads it.
+        if (records.length === 0) return { lifecycles: records, highWaterSeq: {} };
         const highWater = new Map(
           (
             db
@@ -1093,21 +1166,7 @@ export function createActivityStore(
       });
     },
     lifecycleChangesSince(cursor, limit = 500) {
-      return readSnapshot(() => {
-        const rows = db
-          .query(`SELECT c.change_id,c.run_id,c.seq,l.record,${CLIENT_RECEIPT} FROM activity_changes c
-          JOIN activity_turn_lifecycles l ON l.turn_id = substr(c.run_id, 11) AND c.span_id = c.run_id
-          LEFT JOIN activity_turn_clients k ON k.turn_id = l.turn_id
-          WHERE c.change_id > ? ORDER BY c.change_id LIMIT ?`)
-          .all(RECEIPT_CAP, cursor, limit) as Array<ChangeDbRow & JoinedRow>;
-        return rows.map((r) => ({
-          changeId: r.change_id,
-          runId: r.run_id,
-          seq: r.seq,
-          kind: "lifecycle" as const,
-          lifecycle: withClient(JSON.parse(r.record), r),
-        }));
-      });
+      return readSnapshot(() => readLifecycleChanges(cursor, limit));
     },
     writeClientReceipt(turnId, principalId, timing) {
       // Strict projection at the storage boundary too: callers cannot smuggle
@@ -1129,15 +1188,21 @@ export function createActivityStore(
     writeLifecycle(record, principalId) {
       inWrite(() => {
         const existing = db
-          .query("SELECT ended_at FROM activity_turn_lifecycles WHERE turn_id = ?")
-          .get(record.turnId) as { ended_at: number | null } | null;
+          .query("SELECT ended_at, record FROM activity_turn_lifecycles WHERE turn_id = ?")
+          .get(record.turnId) as { ended_at: number | null; record: string } | null;
         const previous = (() => {
           if (!existing) return null;
           try {
-            const parsed = lifecycle(record.turnId);
+            const raw: unknown = JSON.parse(existing.record);
+            if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+              throw new Error("Malformed activity lifecycle JSON object");
+            }
+            const parsed = raw as ActivityTurnLifecycle;
             // If SQLite says the row is still open, a corrupt JSON payload claiming endedAt != null must not block closing/quarantine (#5132).
-            if (existing.ended_at === null && parsed?.endedAt != null) return null;
-            return parsed;
+            if (existing.ended_at === null) {
+              return parsed.endedAt != null ? null : parsed;
+            }
+            return lifecycleTiming(parsed);
           } catch {
             // Allow quarantine to close an unparseable open row; never silently overwrite a terminal one (#5132).
             if (existing.ended_at === null) return null;
@@ -1429,33 +1494,42 @@ export function createActivityStore(
     },
 
     changesSince(changeCursor, limit = 500) {
-      // Set-based: one join per change kind instead of a lookup per row. A
-      // change whose span/event row was pruned drops out via the join, same
-      // as the old per-row miss.
-      const spanRows = db.query(ACTIVITY_SQL.spanChanges).all(changeCursor, limit) as Array<
-        ChangeDbRow & SpanDbRow
-      >;
-      const eventRows = db.query(ACTIVITY_SQL.eventChanges).all(changeCursor, limit) as Array<
-        ChangeDbRow & SpanEventDbRow
-      >;
-      const changes: ActivityChange[] = [
-        ...spanRows.map((r): ActivityChange => ({
-          changeId: r.change_id,
-          runId: r.run_id,
-          seq: r.seq,
-          kind: "span",
-          span: rowToSpan(r),
-        })),
-        ...eventRows.map((r): ActivityChange => ({
-          changeId: r.change_id,
-          runId: r.run_id,
-          seq: r.seq,
-          kind: "event",
-          event: rowToEvent(r),
-        })),
-      ];
-      changes.sort((a, b) => a.changeId - b.changeId);
-      return changes.length > limit ? changes.slice(0, limit) : changes;
+      // Single WAL snapshot across span and event reads (#4354), with an
+      // O(log N) max-rowid short-circuit when the cursor is already at head.
+      return readSnapshot(() => {
+        const head = db.query(ACTIVITY_SQL.latestChangeCursor).get() as { hi: number };
+        if (head.hi <= changeCursor) return [];
+        return readSpanAndEventChanges(changeCursor, limit);
+      });
+    },
+
+    allChangesSince(changeCursor, limit = 500) {
+      // Single WAL snapshot across span, event, and lifecycle reads (#4354)
+      // so the pump never advances its cursor past a change committed between
+      // queries on another connection.
+      return readSnapshot(() => {
+        const head = db.query(ACTIVITY_SQL.latestChangeCursor).get() as { hi: number };
+        if (head.hi <= changeCursor) return [];
+        const changes: ActivityStreamChange[] = [
+          ...readSpanAndEventChanges(changeCursor, limit),
+          ...readLifecycleChanges(changeCursor, limit),
+        ];
+        changes.sort((a, b) => a.changeId - b.changeId);
+        return changes.length > limit ? changes.slice(0, limit) : changes;
+      });
+    },
+
+    pendingChangeFloors(afterCursor, throughCursor, runIds) {
+      if (afterCursor >= throughCursor || runIds.length === 0) return Object.create(null);
+      const rows = db
+        .query(ACTIVITY_SQL.pendingChangeFloors)
+        .all(afterCursor, throughCursor, JSON.stringify(runIds)) as Array<{
+        run_id: string;
+        min_seq: number;
+      }>;
+      const floors: Record<string, number> = Object.create(null);
+      for (const row of rows) floors[row.run_id] = row.min_seq;
+      return floors;
     },
 
     terminalRootChangesSince(changeCursor, limit = 500) {
