@@ -66,6 +66,17 @@ builtins.__import__ = wrapped
 `;
 
 test("the worker identity client forwards one bounded reply with either socket implementation", async () => {
+  // Check the installed wrapper independently. Other interpreters may need it.
+  const api = traceImports(`import socket, sys
+if sys.implementation.name == "cpython":
+    try:
+        import _socket
+        print(_socket.AF_UNIX == socket.AF_UNIX and _socket.SOCK_SEQPACKET == socket.SOCK_SEQPACKET
+              and all(getattr(socket.socket, m) is getattr(_socket.socket, m)
+                      for m in ("settimeout", "connect", "send", "recv")))
+    except (ImportError, AttributeError):
+        pass`);
+  expect(api.code, api.stderr).toBe(0);
   const broker = prepareWorkerIdentity("/usr/lib/odysseus/identity-helper", ["/bin/true"], []);
   const control = identityControl(broker, {
     replies: { status: { ok: true, code: 0 }, invalid: {}, large: { text: "x".repeat(65536) } },
@@ -83,7 +94,7 @@ test("the worker identity client forwards one bounded reply with either socket i
       expect(large.stderr).toContain("worker_identity_reply_exceeds_bound");
       expect(large.stdout).toBe("");
       expect(result.modules, "IDENTITY_CLIENT_IMPORTS").not.toContain("json");
-      if (setup) expect(result.modules).toContain("socket");
+      if (setup || api.stdout.trim() !== "True") expect(result.modules).toContain("socket");
       else {
         expect(result.modules).toContain("_socket");
         expect(result.modules, "IDENTITY_SOCKET_IMPORTS").not.toContain("socket");
