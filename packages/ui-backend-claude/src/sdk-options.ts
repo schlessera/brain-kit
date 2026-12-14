@@ -6,7 +6,7 @@ import { AGENT_INFERENCE_CREDENTIAL_ENV } from "@schlessera/brain-ui-sdk/server"
 import { INFERENCE_PLACEHOLDER, WORKER_EGRESS_DIR } from "@schlessera/brain-host-runtime/internal";
 import { promptPrefixFingerprint } from "@schlessera/brain-ui-sdk/server";
 import { createClaudeTitleUsageCollector } from "./title-usage.js";
-import { toolAvailabilityRefusal } from "./tool-availability.js";
+import { NATIVE_WRITE_TOOLS, toolAvailabilityRefusal } from "./tool-availability.js";
 import { claudePromptContext, acknowledgeClaudeContext } from "./prompt-context.js";
 import { describeClient } from "@schlessera/brain-ui-sdk/server";
 import { autonomousSystemPrompt } from "./autonomous-prompt.js";
@@ -731,69 +731,71 @@ export function assemblePromptContext(
     queryActivity,
     turnTempTool,
   } = roster;
-  const brief =
-    req.autonomous?.systemPromptAppend ??
-    buildAppend(
-      backend,
-      req.client,
-      {
-        policyChange: Boolean(proposePolicyChange),
-        askUser: Boolean(askUser),
-        askUserList: Boolean(askUserList),
-        askUserRank: Boolean(askUserRank),
-        askUserForm: Boolean(askUserForm),
-        location: Boolean(getLocation),
-        mask: Boolean(requestMask),
-        markup: Boolean(requestImageMarkup),
-        activity: Boolean(queryActivity),
-        inbox: Boolean(req.bridge.inboxList),
-        block: true,
-        turnTemp: turnTempTool,
-        reference: Boolean(req.bridge.referenceAccess),
-        compute: Boolean(req.bridge.compute),
-        github: Boolean(req.bridge.github),
-        google: Boolean(req.bridge.google),
-      },
-      req.turnBudgetMs,
-    );
-  const candidate = brief ? `${brief}\n\n${sandboxNote}` : sandboxNote;
   const contextId = req.sessionId ?? crypto.randomUUID();
   const context = req.autonomous
     ? undefined
     : claudePromptContext(backend.brainPath, contextId, undefined, req.sessionId !== undefined);
-  const append = context
-    ? context.retainAppend(
-        [
-          buildAppend(
-            backend,
-            undefined,
-            {
-              policyChange: true,
-              askUser: true,
-              askUserList: true,
-              askUserRank: true,
-              askUserForm: true,
-              location: true,
-              mask: true,
-              markup: true,
-              activity: true,
-              inbox: true,
-              block: true,
-              turnTemp: true,
-              reference: true,
-              compute: true,
-              github: true,
-              google: true,
-            },
-            undefined,
-          ),
-          req.sessionBudgetLimits,
-        ]
-          .filter(Boolean)
-          .join("\n\n"),
-        req.sessionBudgetLimits ? { limits: req.sessionBudgetLimits } : {},
-      )
-    : candidate;
+  let append: string;
+  if (context) {
+    append = context.retainAppend(
+      [
+        buildAppend(
+          backend,
+          undefined,
+          {
+            policyChange: true,
+            askUser: true,
+            askUserList: true,
+            askUserRank: true,
+            askUserForm: true,
+            location: true,
+            mask: true,
+            markup: true,
+            activity: true,
+            inbox: true,
+            block: true,
+            turnTemp: true,
+            reference: true,
+            compute: true,
+            github: true,
+            google: true,
+          },
+          undefined,
+        ),
+        req.sessionBudgetLimits,
+      ]
+        .filter(Boolean)
+        .join("\n\n"),
+      req.sessionBudgetLimits ? { limits: req.sessionBudgetLimits } : {},
+    );
+  } else {
+    const brief =
+      req.autonomous?.systemPromptAppend ??
+      buildAppend(
+        backend,
+        req.client,
+        {
+          policyChange: Boolean(proposePolicyChange),
+          askUser: Boolean(askUser),
+          askUserList: Boolean(askUserList),
+          askUserRank: Boolean(askUserRank),
+          askUserForm: Boolean(askUserForm),
+          location: Boolean(getLocation),
+          mask: Boolean(requestMask),
+          markup: Boolean(requestImageMarkup),
+          activity: Boolean(queryActivity),
+          inbox: Boolean(req.bridge.inboxList),
+          block: true,
+          turnTemp: turnTempTool,
+          reference: Boolean(req.bridge.referenceAccess),
+          compute: Boolean(req.bridge.compute),
+          github: Boolean(req.bridge.github),
+          google: Boolean(req.bridge.google),
+        },
+        req.turnBudgetMs,
+      );
+    append = brief ? `${brief}\n\n${sandboxNote}` : sandboxNote;
+  }
   if (context) sandboxNote = beforePrepare?.(contextId) ?? sandboxNote;
   const available = (name: string) =>
     toolAvailabilityRefusal({ ...req, workerSandbox: sandbox }, name) === undefined;
@@ -867,7 +869,7 @@ function assembleClaudeSdkTurn(
       ? ["mcp__brain__brain_add", "mcp__brain__brain_update", "mcp__brain__brain_archive"]
       : []),
     ...(hosted && req.autonomous && (sandbox.profile !== "governed" || req.posture === "voice")
-      ? ["Write", "Edit", "NotebookEdit"]
+      ? NATIVE_WRITE_TOOLS
       : []),
   ];
   const bridgeEligible =
@@ -979,6 +981,7 @@ function assembleClaudeSdkTurn(
       turnLock,
       childEnv,
       configurationRoot: () => worker.configurationRoot(),
+      workerTmpMounts: () => worker.tmpMounts(),
       maintenance: backend.maintenance,
       log,
     }),
@@ -1140,21 +1143,22 @@ function assembleClaudeSdkTurn(
     finishWorker: envelope
       ? () => worker.finish().finally(() => envelope.relay.stop())
       : async () => {
-          // A forwarder cleanup failure never withholds the acknowledgement of a
-          // transcript the runtime saved: the next turn would resend its facts (#4325 F26).
-          let forwarder: { error: unknown } | undefined;
+          // Run forwarder teardown and worker completion concurrently while
+          // preserving #4325 F26: a forwarder cleanup failure never withholds
+          // the acknowledgement of a transcript the runtime saved.
+          let forwarderResult: PromiseSettledResult<void>;
+          let workerResult: PromiseSettledResult<void>;
           try {
-            await brainTools?.close();
-          } catch (error) {
-            forwarder = { error };
-          }
-          try {
-            await worker.finish();
+            [forwarderResult, workerResult] = await Promise.allSettled([
+              brainTools ? Promise.resolve().then(() => brainTools.close()) : Promise.resolve(),
+              Promise.resolve().then(() => worker.finish()),
+            ]);
           } finally {
             bridgeReservation?.close();
           }
+          if (workerResult.status === "rejected") throw workerResult.reason;
           if (owned) acknowledgeClaudeContext(backend.brainPath, contextId, owned, childEnv);
-          if (forwarder) throw forwarder.error;
+          if (forwarderResult.status === "rejected") throw forwarderResult.reason;
         },
     workerLimits: brainTools
       ? {

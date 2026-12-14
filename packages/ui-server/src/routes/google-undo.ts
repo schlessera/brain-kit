@@ -4,54 +4,106 @@
  * owner routes; an undo is the owner's own action on screen, so it raises no
  * approval card and nothing it reads returns to a model.
  */
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { z } from "zod";
+import type { GoogleError } from "@schlessera/brain-common/internal/google-operations";
 import type { AppEnv } from "../app-env.js";
+import { logGoogleCall, type GoogleCallLogger } from "../google/call-log.js";
 import type { GoogleToolsHost } from "../google/host.js";
 import { readJsonBody } from "../middleware/body-limit.js";
 import { requireJson } from "../middleware/origin.js";
 
 const body = z.strictObject({ inverseId: z.string().min(1).max(128) });
 
+/** The tool an undo's lines name, as its `google_call` audit line does (`GOOGLE_UNDO_ROUTE`, `../google/host.ts`). */
+const UNDO_TOOL = "gmail_undo";
+
 export function createGoogleUndoRoutes(deps: {
   undo: () => GoogleToolsHost["undo"];
   authorized(principalId: string): boolean;
   owns(principalId: string, sessionId: string): boolean;
+  /**
+   * The host's `brain` logger (#6059): each refusal the route answers writes one line of its code and reason
+   * (`logGoogleCall`, `../google/call-log.ts`), never the chat, the undo or the principal it named. A request with no
+   * principal is the app's authentication answering, not a refusal of the undo, and writes none.
+   */
+  log?: GoogleCallLogger;
 }): Hono<AppEnv> {
   const routes = new Hono<AppEnv>();
   const path = "/sessions/:id/google/inverses";
+  /** One fixed line for a refusal the route answers (#6059). */
+  const note = (error: Pick<GoogleError, "code" | "reason">) =>
+    logGoogleCall(deps.log, {
+      tool: UNDO_TOOL,
+      operation: null,
+      code: error.code,
+      reason: error.reason,
+    });
+  /** The route's own refusal, in its plain words, with its one line. */
+  const refuse = (
+    c: Context<AppEnv>,
+    status: 400 | 403 | 404 | 503,
+    words: string,
+    error: Pick<GoogleError, "code" | "reason">,
+  ) => {
+    note(error);
+    return c.json({ error: words }, status);
+  };
+  const NOT_OWNER = { code: "forbidden", reason: "not_owner" } as const;
+  const NOT_IN_SESSION = { code: "not_found", reason: "not_in_session" } as const;
+  const UNAVAILABLE = { code: "unavailable", reason: "undo_unavailable" } as const;
   routes.use(`${path}*`, async (c, next) => {
     c.header("Cache-Control", "private, no-store");
     const principal = c.get("principal");
     if (!principal) return c.json({ error: "Authentication required." }, 401);
     if (!deps.authorized(principal.id))
-      return c.json({ error: "Google undo requires owner access." }, 403);
+      return refuse(c, 403, "Google undo requires owner access.", NOT_OWNER);
     if (!deps.owns(principal.id, c.req.param("id")!))
-      return c.json({ error: "Session unavailable." }, 404);
+      return refuse(c, 404, "Session unavailable.", NOT_IN_SESSION);
     await next();
   });
   routes.onError((_error, c) =>
-    c.json({ error: "Google undo storage is temporarily unavailable." }, 503),
+    refuse(c, 503, "Google undo storage is temporarily unavailable.", {
+      code: "unavailable",
+      reason: "state_unavailable",
+    }),
   );
   routes.get(path, (c) => {
     const undo = deps.undo();
-    if (!undo) return c.json({ error: "Gmail undo is not available on this host." }, 503);
+    if (!undo) return refuse(c, 503, "Gmail undo is not available on this host.", UNAVAILABLE);
     return c.json(undo.list(c.req.param("id")));
   });
-  routes.post(`${path}/undo`, requireJson(), async (c) => {
-    const raw = await readJsonBody(c).catch(() => null);
-    if (raw instanceof Response) return raw;
-    const parsed = body.safeParse(raw);
-    if (!parsed.success) return c.json({ error: "Expected { inverseId }." }, 400);
-    const undo = deps.undo();
-    if (!undo) return c.json({ error: "Gmail undo is not available on this host." }, 503);
-    const principalId = c.get("principal")!.id,
-      sessionId = c.req.param("id");
-    // Authority is read again after the body: a principal that lost it while sending runs nothing.
-    if (!deps.authorized(principalId))
-      return c.json({ error: "Google undo requires owner access." }, 403);
-    if (!deps.owns(principalId, sessionId)) return c.json({ error: "Session unavailable." }, 404);
-    return c.json(await undo.run(principalId, sessionId, parsed.data.inverseId));
-  });
+  const json = requireJson();
+  routes.post(
+    `${path}/undo`,
+    async (c, next) => {
+      const refused = await json(c, next);
+      if (refused) note({ code: "invalid_input", reason: "media_type" });
+      return refused;
+    },
+    async (c) => {
+      const raw = await readJsonBody(c).catch(() => null);
+      if (raw instanceof Response) {
+        note({ code: "invalid_input", reason: "body_too_large" });
+        return raw;
+      }
+      const parsed = body.safeParse(raw);
+      if (!parsed.success)
+        return refuse(c, 400, "Expected { inverseId }.", { code: "invalid_input", reason: "body" });
+      const undo = deps.undo();
+      if (!undo) return refuse(c, 503, "Gmail undo is not available on this host.", UNAVAILABLE);
+      const principalId = c.get("principal")!.id,
+        sessionId = c.req.param("id");
+      // Authority is read again after the body: a principal that lost it while sending runs nothing.
+      if (!deps.authorized(principalId))
+        return refuse(c, 403, "Google undo requires owner access.", NOT_OWNER);
+      if (!deps.owns(principalId, sessionId))
+        return refuse(c, 404, "Session unavailable.", NOT_IN_SESSION);
+      const result = await undo.run(principalId, sessionId, parsed.data.inverseId);
+      // The host's refusal is answered in the body, as it always was, and logged as the route's own are.
+      if (!result.ok) note(result.error);
+      return c.json(result);
+    },
+  );
   return routes;
 }

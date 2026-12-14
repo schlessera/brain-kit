@@ -2397,7 +2397,11 @@ labels and attachment list leave no room for any of the body it has left
 refuses `too_large` / `result_budget` rather than answer a `next_body_offset`
 equal to its `body_offset` (#6039); its message names `view: "structured"`,
 which returns the message without its headers and body, when that read fits.
-A draft read shows its body from the start.
+A draft read shows its body from the start and takes no `body_offset`. One
+whose headers and labels leave no room for any of its body refuses
+`too_large` / `result_budget` the same way rather than answer an empty slice
+that nothing could continue (#6057); its message names `view: "structured"`,
+which returns the draft without its headers and body, when that read fits.
 
 A thread read lists the thread first (`get_thread` with `MINIMAL`: each
 message's id, label ids, sender and Date header, without bodies) and decides
@@ -2906,7 +2910,7 @@ it.
    refuse with the guidance.
 
 **Only writes into the brain** (additive, #6028, maintainer ruling O1; #6062,
-maintainer ruling O2). The
+maintainer ruling O2; #6055; #6064). The
 rule keeps mail out of notes, so it reaches only a write that may land in the
 brain. A shell command of either backend is not checked when a narrow
 recognizer reads it as read-only (`readOnlyShell`,
@@ -2915,10 +2919,13 @@ recognizer reads it as read-only (`readOnlyShell`,
 `wc`, `find`), or the forms the host's RTK rewrite gives them (`rtk grep`,
 `rtk rg`, `rtk read`, `rtk ls`, `rtk wc`, `rtk find`), joined only by pipes,
 `;`, `&&`, `||` or line breaks, with no `find` action that runs a program or
-writes a file, no `rg` preprocessor, no option of `rtk read` beyond those its
-help lists, and no unquoted glob after `find` or `rg` (`rtk grep` is screened
-as `rg`). It refuses whatever it cannot model, as may write: a redirection, a
-variable or `$`-quote, a command substitution, a subshell, group, background
+writes a file, no `rg` preprocessor, no `tail` follow mode, which never ends
+(`-f`, `-F` or `--follow`, in any spelling GNU `tail` takes: a prefix of
+`--follow` down to `--f`, either letter in a word of bundled single-dash
+options, and the old `-5f` and `+5f` forms; #6055), no option of `rtk read`
+beyond those its help lists, and no unquoted glob after `find`, `rg` or `tail`
+(`rtk grep` is screened as `rg`). It refuses whatever it cannot model, as may
+write: a redirection, a variable or `$`-quote, a command substitution, a subshell, group, background
 job or comment, any other command or `rtk` subcommand, and a backslash before
 a line break anywhere. Any other shell command is checked as before. Claude's
 `Write`, `Edit`, `MultiEdit` and `NotebookEdit` are not checked in two cases
@@ -2933,9 +2940,13 @@ directory, whose memory notes the host keeps past the turn and loads into
 later chats, a strict worker's writable areas, its data tree, its managed
 worktrees and its reference views), nor a runtime path the plan restores
 (`readPaths`), which the launcher binds read-only at its own name and at its
-real path in the host's view, either of which may sit in `/tmp`. A runtime
-path the launcher derives from the worker's command when the plan names none
-is not known to this check. A name outside `/tmp` is
+real path in the host's view, either of which may sit in `/tmp`, nor a place
+below `/tmp` where the live worker's launch mounts something of the host's
+(`workerTmpMounts`, `packages/host-runtime/src/server/worker-launcher.ts`,
+#6064). That list is read from the launch's own bubblewrap command, so it
+holds each runtime path the launcher derives from the worker's command at
+both names it binds. With no live worker, or one whose command cannot be read
+to its end, every name in `/tmp` is checked. A name outside `/tmp` is
 checked: there the worker sees the host's root read-only, nothing is its own,
 and a name such as `/proc/self/cwd/…` leads into the brain. A target named
 under a directory the host names as shared with the worker is decided by the
@@ -2946,7 +2957,14 @@ plan has only that case. What is free stays in turn temp: a file the answer
 links there is copied into the brain (`.brain/scratch/turns/<turnId>/`) once
 the worker exits only after the rule, asked about it as a `Write` of its
 bytes to that destination, lets it, with a card where a native write would
-raise one (`promotionNoteGate`, `note-rule-reach.ts`). A file the rule
+raise one (`promotionNoteGate`, `note-rule-reach.ts`). The rule is shown a
+file whole, up to 1 MiB (`PROMOTION_NOTE_GATE_MAX_BYTES`), never a part of it
+(#6064). A larger file, or one the turn's promotion read bound leaves no room
+for, is copied only where the rule refuses no write at all: a chat with no
+Google data, or one whose record covers it and holds no content result. The
+gate asks this with a fixed write of two raw header lines to the file's
+destination, which the rule refuses wherever it checks a write, before any
+card; it raises no card and is recorded nowhere as a write. A file the rule
 refuses, or one it cannot check, stays in turn temp and is recorded as a
 `promotion_refused` governance event with reason `google_note_rule`; the
 turn's other files are copied. Two risks are accepted
@@ -2975,8 +2993,11 @@ recording. A later stale-admission deny that the backend's fenced PreToolUse
 hooks give the same call carries the first such deny's reason
 (`createPermissionWiring`, `packages/ui-backend-claude/src/permission-hooks.ts`),
 so a sibling hook that finishes after the note rule's refusal no longer
-replaces it with the stale-admission text. Any other deny keeps its own
-reason, so which reason the runtime keeps never depends on which hook finished
+replaces it with the stale-admission text. That first deny is kept per
+admission of the call, and only until the last of that admission's PreToolUse
+hooks returns (#6055): a later call under a reused tool-use id answers with
+its own reason, and nothing is kept for a call whose hooks have returned. Any
+other deny keeps its own reason, so which reason the runtime keeps never depends on which hook finished
 first. Every such deny stays a deny. A `canUseTool` deny is not covered.
 
 **The source line** (`GOOGLE_NOTE_SOURCE_LINE`), on its own line at the end

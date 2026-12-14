@@ -22,7 +22,7 @@ import { tmpdir } from "node:os";
 import { PassThrough } from "node:stream";
 import type { LaunchedWorker, NativeFileVersions } from "@schlessera/brain-host-runtime/internal";
 
-import { readPiSession } from "../src/session-storage";
+import { readPiSession, readPiSessionWithBytes } from "../src/session-storage";
 import { createTurnContext } from "../src/turn-context";
 import {
   PI_PIPE_MAX_BYTES,
@@ -53,8 +53,8 @@ const serialized = (entries: readonly unknown[]) =>
 const transcriptFrames = (frames: Frame[]) =>
   frames.filter((frame) => frame.type === "snapshot" || frame.type === "transcript_append");
 /** The list a receiver holds after each transcript frame. */
-function lists(frames: Frame[]): Entry[][] {
-  let held: Entry[] = [];
+function lists(frames: Frame[], initial: Entry[] = []): Entry[][] {
+  let held: Entry[] = [...initial];
   return transcriptFrames(frames).map((frame) => {
     held = frame.type === "snapshot" ? [...frame.entries!] : [...held, ...frame.entries!];
     return held;
@@ -187,13 +187,14 @@ async function readOnHost(
   return files;
 }
 
-const receiptsFor = (entries?: Entry[]) =>
+const receiptsFor = (entries?: Entry[], resumedBytes?: number) =>
   createPiWorkerReceipts({
     sessionDir,
     brainPath: brain,
     sessionId: SESSION,
     autonomous: false,
     entries: entries as never,
+    ...(resumedBytes !== undefined ? { resumedBytes } : {}),
     resumedIds: new Set(entries?.map((entry) => entry.id)),
     turn: createTurnContext(),
     backend: {},
@@ -274,17 +275,18 @@ test("the session file holds a whole rewrite's bytes after every frame of two tu
     firstReceipts.persist();
     expect(opensOfTranscript(), "PI_PERSIST_WITHOUT_A_NEW_ENTRY_WRITES_NOTHING").toBe(opened);
 
-    const resumed = readPiSession(path) as Entry[];
+    const { entries: resumedRaw, bytes: resumedBytes } = readPiSessionWithBytes(path);
+    const resumed = resumedRaw as Entry[];
     const second = await runWorker("resume", { resume: true, entries: resumed });
     truncate.mockClear();
-    const secondReceipts = receiptsFor(resumed.slice(1));
+    const secondReceipts = receiptsFor(resumed, resumedBytes);
     const secondFiles = await readOnHost(
       second.frames,
       secondReceipts,
       new Set(resumed.map((entry) => entry.id)),
     );
-    expect(truncate.mock.calls.length).toBeLessThanOrEqual(1);
-    lists(second.frames).forEach((list, index) =>
+    expect(truncate.mock.calls.length, "PI_RESUMED_TURN_TRUNCATES_ZERO_TIMES").toBe(0);
+    lists(second.frames, resumed).forEach((list, index) =>
       expect(secondFiles[index], `PI_RESUMED_FILE_AFTER_FRAME_${index}`).toBe(serialized(list)),
     );
     // The runtime left the last call unanswered; its committed effect is recovered once.

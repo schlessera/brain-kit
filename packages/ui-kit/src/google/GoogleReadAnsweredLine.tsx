@@ -115,7 +115,10 @@ export interface GoogleReadAnsweredLineProps {
   onEndGrant?: () => void;
 }
 
-/** Google's tool to the operation it reads: a search's own thread reads carry the search's operation and `get_thread`. */
+/**
+ * Google's tool to the operation it reads. A search's own thread reads carry `get_thread` and the operation
+ * `gmail.thread.get`, with the search as their owner (`gmail.search`, #6039), so they read as thread reads.
+ */
 const BY_TOOL: Record<string, GoogleReadOperation> = {
   search_threads: "gmail.search",
   get_thread: "gmail.thread.get",

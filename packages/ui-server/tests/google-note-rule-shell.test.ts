@@ -144,6 +144,52 @@ describe("a read-only shell command", () => {
       ).toBe(false);
   });
 
+  test("a tail that follows its file never ends, so it is not read-only, in any spelling the shell hands it (#6055)", () => {
+    for (const command of [
+      "tail -f notes/voyage.md",
+      "tail -F notes/voyage.md",
+      "tail --follow notes/voyage.md",
+      "tail --follow=name notes/voyage.md",
+      "tail --follow=descriptor notes/voyage.md",
+      // GNU getopt takes any unambiguous prefix of a long option: `--f` is `--follow` for tail.
+      "tail --f notes/voyage.md",
+      "tail --fol=name notes/voyage.md",
+      // Bundled with other options, before or after a count, and in tail's old `-NUMf` form.
+      "tail -qf notes/voyage.md",
+      "tail -fn 5 notes/voyage.md",
+      "tail -n 5 -f notes/voyage.md",
+      "tail -5f notes/voyage.md",
+      "tail +5f notes/voyage.md",
+      // Quote removal is done before the words are read.
+      "tail '-f' notes/voyage.md",
+      'tail -"f" notes/voyage.md',
+      "tail \\-f notes/voyage.md",
+      `grep -rn ${THREAD} notes | tail -f`,
+      "cat notes/voyage.md && tail -F journal/today.md",
+      // A word a glob made could be `-f`: tail takes no unquoted glob.
+      "tail -n 5 *",
+      "tail notes/*.md",
+    ])
+      expect(
+        readOnlyShell(command),
+        `NOTE_SHELL_TAIL_FOLLOW_MAY_WRITE ${JSON.stringify(command)}`,
+      ).toBe(false);
+    // What ends stays read-only: a count, and another command's follow option, which means a link.
+    for (const command of [
+      "tail -n 5 notes/voyage.md",
+      "tail -c 200 notes/voyage.md",
+      "tail notes/voyage.md",
+      "tail -- notes/voyage.md",
+      `rg --follow ${THREAD} notes`,
+      "find -L notes -name '*.md'",
+      `rtk read drafts/${THREAD}.md --tail-lines 20`,
+    ])
+      expect(
+        readOnlyShell(command),
+        `NOTE_SHELL_TAIL_ENDS_READ_ONLY ${JSON.stringify(command)}`,
+      ).toBe(true);
+  });
+
   test("a read-only command writes nothing the rule reads, on either backend", () => {
     for (const shell of ["Bash", "bash"])
       expect(

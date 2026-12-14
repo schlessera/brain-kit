@@ -11,7 +11,7 @@
  * checker cannot resolve (an `any` handle) counts too.
  */
 
-import { describe, expect, test } from "bun:test";
+import { beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join, relative, resolve, sep } from "path";
@@ -42,8 +42,7 @@ function fromBunSqlite(declaration: ts.Declaration): boolean {
   return false;
 }
 
-/** Every `file:line: receiver.method(` call on a bun:sqlite handle in `files`. */
-export function findDatabaseCalls(files: string[]): string[] {
+function commandProgram(files: string[]): ts.Program {
   const config = ts.readConfigFile(join(ROOT, "tsconfig.json"), ts.sys.readFile);
   const { options } = ts.parseJsonConfigFileContent(
     config.config,
@@ -52,7 +51,11 @@ export function findDatabaseCalls(files: string[]): string[] {
     undefined,
     join(ROOT, "tsconfig.json"),
   );
-  const program = ts.createProgram(files, { ...options, noEmit: true });
+  return ts.createProgram(files, { ...options, noEmit: true });
+}
+
+/** Every `file:line: receiver.method(` call on a bun:sqlite handle in `files`. */
+function findDatabaseCalls(program: ts.Program, files: string[]): string[] {
   const checker = program.getTypeChecker();
   const found: string[] = [];
   for (const file of files) {
@@ -84,13 +87,11 @@ export function findDatabaseCalls(files: string[]): string[] {
 }
 
 describe("CLI commands hold no SQL", () => {
-  test("no file under src/cli/commands/ prepares, queries or runs a statement on a database", () => {
-    const files = sourceFiles(COMMANDS);
-    expect(files.length).toBeGreaterThan(0);
-    expect(findDatabaseCalls(files)).toEqual([]);
-  });
+  const files = sourceFiles(COMMANDS);
+  let commands: string[];
+  let controls: string[];
 
-  test("the detector finds database calls and leaves other .run( calls alone", () => {
+  beforeAll(() => {
     const dir = mkdtempSync(join(tmpdir(), "cli-no-sql-"));
     try {
       const probe = join(dir, "probe.ts");
@@ -110,19 +111,35 @@ describe("CLI commands hold no SQL", () => {
           "const loose: any = db;",
           'loose.query("SELECT 5");',
           "loose.run();",
+          "function open() { return db; }",
+          'open().exec("SELECT 6");',
           "",
         ].join("\n"),
       );
-      expect(findDatabaseCalls([probe]).map((hit) => hit.slice(hit.indexOf(":") + 1))).toEqual([
-        "3: db.prepare(",
-        "4: db.query(",
-        "5: db.run(",
-        "7: alias.prepare(",
-        "8: statement.run(",
-        "12: loose.query(",
-      ]);
+      // Resolve the control module and the commands with the same checker.
+      // Retain only the diagnostics after this scan.
+      const program = commandProgram([...files, probe]);
+      commands = findDatabaseCalls(program, files);
+      controls = findDatabaseCalls(program, [probe]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  test("no file under src/cli/commands/ prepares, queries or runs a statement on a database", () => {
+    expect(files.length).toBeGreaterThan(0);
+    expect(commands).toEqual([]);
+  });
+
+  test("the detector finds database calls and leaves other .run( calls alone", () => {
+    expect(controls.map((hit) => hit.slice(hit.indexOf(":") + 1))).toEqual([
+      "3: db.prepare(",
+      "4: db.query(",
+      "5: db.run(",
+      "7: alias.prepare(",
+      "8: statement.run(",
+      "12: loose.query(",
+      "15: open().exec(",
+    ]);
   });
 });

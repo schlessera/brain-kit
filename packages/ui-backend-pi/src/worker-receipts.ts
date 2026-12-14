@@ -57,6 +57,8 @@ interface PiWorkerReceiptOptions {
   autonomous: boolean;
   /** The resumed transcript, if any. */
   entries: FileEntry[] | undefined;
+  /** Exact byte size of `<sessionId>.jsonl` when loaded from the canonical file, enabling append-only persistence (#6081). */
+  resumedBytes?: number;
   /** Entries saved before this turn: only their own turn owns their display mappings. */
   resumedIds: Set<unknown>;
   turn: TurnContext;
@@ -96,13 +98,18 @@ export function createPiWorkerReceipts(options: PiWorkerReceiptOptions): PiWorke
     sessionId,
     autonomous,
     entries,
+    resumedBytes,
     resumedIds,
     turn: turnContext,
   } = options;
   const replayTurnId = randomUUID();
   const display = sessionReplay(sessionDir, brainPath, sessionId);
   const applications = new Map<string, PiApplicationReceipt>();
-  let latestEntries: Record<string, unknown>[] = [];
+  const seeded =
+    entries && entries.length > 0 && entries[0]?.type === "session"
+      ? [...(entries as unknown as Record<string, unknown>[])]
+      : undefined;
+  let latestEntries: Record<string, unknown>[] = seeded ? [...seeded] : [];
   /** What each receipt last retained, so an unchanged one is not written again (#4855). */
   const retained = new Map<
     string,
@@ -115,10 +122,13 @@ export function createPiWorkerReceipts(options: PiWorkerReceiptOptions): PiWorke
   >();
   /**
    * What the session file holds after this turn's last save, by identity, and
-   * its size (#4856). It can differ from `latestEntries`: it includes a
-   * recovered result. Undefined until the first save, and after a failed one.
+   * its size (#4856). Seeded from the loaded canonical resumed transcript so
+   * the first new message appends instead of rewriting the whole file (#6081).
+   * It can differ from `latestEntries`: it includes a recovered result.
+   * Undefined until the first save (when not seeded), and after a failed one.
    */
-  let saved: { entries: readonly unknown[]; bytes: number } | undefined;
+  let saved: { entries: readonly unknown[]; bytes: number } | undefined =
+    seeded && resumedBytes !== undefined ? { entries: seeded, bytes: resumedBytes } : undefined;
   /** Recovered results by call id: a later recovery reuses the same entry. */
   const recovered = new Map<string, Record<string, unknown>>();
   function persist(recoverMissing = false): void {
@@ -213,6 +223,15 @@ export function createPiWorkerReceipts(options: PiWorkerReceiptOptions): PiWorke
         saved = { entries: next, bytes };
         return;
       }
+    } else if (
+      !held &&
+      seeded &&
+      next.length === seeded.length &&
+      seeded.every((entry, index) => next[index] === entry)
+    ) {
+      // Nothing was added or recovered beyond the seeded resumed entries (e.g.
+      // a legacy filename before any new turn message arrived).
+      return;
     }
     saved = undefined; // A failed rewrite leaves the file unknown: the next save rewrites it.
     saved = { entries: next, bytes: savePiSession(sessionDir, sessionId, next) };
@@ -231,6 +250,13 @@ export function createPiWorkerReceipts(options: PiWorkerReceiptOptions): PiWorke
     try {
       persist(true);
       if (!turnTemp || autonomous) return;
+      // No Google note gate (#6064): every pi write into turn temp met the
+      // note rule when it was made. pi's file tools write only inside the
+      // brain (`resolveOrThrow`, `./tool-kit.ts`), and every other call, its
+      // shell included, is asked of the rule with no exemption for `/tmp`
+      // (`decidePiToolPermission`, `./permission-gate.ts`). A shell command
+      // that names no Gmail id and copies no mail text by its own words goes
+      // on, the shell's accepted risk (`docs/decisions/gmail-note-native-reach.md`).
       const promoter = createTurnTempPromoter({
         brain: sandbox.brain,
         tmp: turnTemp.root,

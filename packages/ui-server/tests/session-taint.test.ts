@@ -260,7 +260,14 @@ test("a WebFetch taints the session: outward asks, a non-listed host asks and, d
       events(sessionId, "egress_denial").map((event) => event.payload),
       "G6_TAINT_DENIAL_RECORDED",
     ).toEqual([
-      { host: "127.0.0.1", port: origin.port, method: "GET", reason: "taint_allowlist", bytes: 0 },
+      {
+        host: "127.0.0.1",
+        port: origin.port,
+        method: "GET",
+        reason: "taint_allowlist",
+        taintReason: "taint_not_approved",
+        bytes: 0,
+      },
     ]);
     const skill = app.wsHost
       .journal!.details(sessionId, turnId)!

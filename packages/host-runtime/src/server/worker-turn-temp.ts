@@ -22,7 +22,9 @@
  *
  * A copy puts the worker's bytes into the brain. A host may require each file
  * to pass its own check first (`TurnTempPromotionGate`, #6062 review F1); with
- * one, a file is copied only when the check cleared exactly the bytes copied.
+ * one, a file is copied only when the check cleared exactly the bytes copied,
+ * or, too large to show the check whole, when the gate cleared it unread
+ * (#6064).
  */
 import {
   hasIdentityReadRoot,
@@ -109,7 +111,19 @@ export interface TurnTempPromotionCandidate {
  */
 export interface TurnTempPromotionGate {
   readonly reason: TurnTempPromotionRefusal;
+  /**
+   * The most bytes of one file `check` is shown (#6064). A larger file, or one
+   * the turn's read bound leaves no room for, is not read for the gate and
+   * never shown in part: only `checkUnread` can let it be copied.
+   */
+  readonly maxBytes?: number;
   check(file: TurnTempPromotionCandidate): Promise<boolean>;
+  /**
+   * Whether a linked file `check` cannot be shown whole may be copied without
+   * being read for the gate, resolving true for yes (#6064). Absent, such a
+   * file stays in turn temp, refused as `reason`.
+   */
+  checkUnread?(file: Omit<TurnTempPromotionCandidate, "content">): Promise<boolean>;
 }
 
 export interface TurnTempPromoterOptions {
@@ -161,6 +175,8 @@ function promotedName(source: string, n = 1): string {
 }
 
 const digest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+/** A file the gate cleared without being shown it (`TurnTempPromotionGate.checkUnread`, #6064). */
+const UNREAD = Symbol("cleared unread");
 
 /**
  * Promotes the files an answer links in turn temp. `rewrite` copies each
@@ -185,8 +201,8 @@ export function createTurnTempPromoter(options: TurnTempPromoterOptions) {
   let total = 0,
     promoted = 0;
   const recoveryRefusals = new Map<string, Refused>();
-  /** Each linked file the gate cleared, with the digest of the bytes it was shown. */
-  const cleared = new Map<string, string>();
+  /** Each linked file the gate cleared, with the digest of the bytes it was shown, or `UNREAD`. */
+  const cleared = new Map<string, string | typeof UNREAD>();
   /** Linked files already put to the gate, cleared or not. */
   const asked = new Set<string>();
   let checkedFiles = 0,
@@ -414,7 +430,8 @@ export function createTurnTempPromoter(options: TurnTempPromoterOptions) {
           }
         }
       }
-      if (gate && hash!.digest("hex") !== approved) throw new Refused(gate.reason, copied);
+      if (gate && approved !== UNREAD && hash!.digest("hex") !== approved)
+        throw new Refused(gate.reason, copied);
       complete = true;
       total += copied;
       promoted++;
@@ -525,7 +542,9 @@ export function createTurnTempPromoter(options: TurnTempPromoterOptions) {
      * about, once, with the bytes a copy would hold (#6062 review F1). Never
      * throws: a file it cannot read, or one the gate rejects or fails on,
      * stays uncleared, and `rewrite` leaves it in turn temp. At most the
-     * turn's file count and byte bound are read.
+     * turn's file count and byte bound are read, and at most the gate's
+     * `maxBytes` of one file: a file it cannot be shown whole is put to its
+     * `checkUnread`, unread (#6064).
      */
     async check(text: string): Promise<void> {
       const gate = options.gate;
@@ -542,18 +561,30 @@ export function createTurnTempPromoter(options: TurnTempPromoterOptions) {
       for (const [path, { base, segments }] of paths) {
         asked.add(path);
         if (recoveryRefusals.has(path) || checkedFiles >= filesMax) continue;
-        const content = readWhole(base, segments, Math.min(fileMax, turnMax - checkedBytes));
-        if (content === null) continue;
+        const destination = `${PROMOTED_SCRATCH_DIR}/${turnId}/${promotedName(path)}`;
+        const content = readWhole(
+          base,
+          segments,
+          Math.min(gate.maxBytes ?? Infinity, fileMax, turnMax - checkedBytes),
+        );
+        if (content === null) {
+          // Never a prefix: a file not shown whole is cleared unread or not at all.
+          if (!gate.checkUnread) continue;
+          checkedFiles++;
+          let clear = false;
+          try {
+            clear = (await gate.checkUnread({ source: path, destination })) === true;
+          } catch {
+            clear = false;
+          }
+          if (clear) cleared.set(path, UNREAD);
+          continue;
+        }
         checkedFiles++;
         checkedBytes += content.length;
         let clear = false;
         try {
-          clear =
-            (await gate.check({
-              source: path,
-              destination: `${PROMOTED_SCRATCH_DIR}/${turnId}/${promotedName(path)}`,
-              content,
-            })) === true;
+          clear = (await gate.check({ source: path, destination, content })) === true;
         } catch {
           clear = false;
         }

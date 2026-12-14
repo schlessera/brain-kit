@@ -2,11 +2,13 @@ import { spyOn } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
+import * as workerFifo from "../../src/server/worker-fifo.js";
 
 /**
- * `Bun.which("mkfifo")` answered by a shell shim in front of the real one.
- * Bun reads PATH once at startup, so a changed `process.env.PATH` would not
- * reach the worker pipes' lookup.
+ * `Bun.which("mkfifo")` answered by a shell shim in front of the real one,
+ * exercising the `/usr/bin/mkfifo` fallback path when native FFI `mkfifo(2)`
+ * is unavailable. Bun reads PATH once at startup, so a changed
+ * `process.env.PATH` would not reach the worker pipes' lookup.
  */
 export function mkfifoShim(script: (real: string) => string) {
   const real = Bun.which("mkfifo");
@@ -15,6 +17,7 @@ export function mkfifoShim(script: (real: string) => string) {
   const shim = join(dir, "mkfifo");
   writeFileSync(shim, `#!/bin/sh\n${script(real)}\n`, { mode: 0o755 });
   const which = Bun.which;
+  const nativeSpy = spyOn(workerFifo, "createNativeFifos").mockReturnValue(false);
   const spy = spyOn(Bun, "which").mockImplementation(((
     command: string,
     options?: Parameters<typeof Bun.which>[1],
@@ -23,6 +26,7 @@ export function mkfifoShim(script: (real: string) => string) {
     shim,
     restore: () => {
       spy.mockRestore();
+      nativeSpy.mockRestore();
       rmSync(dir, { recursive: true, force: true });
     },
   };

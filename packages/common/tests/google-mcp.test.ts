@@ -146,9 +146,14 @@ test.each(searchReadFailures)(
     const expected = omitted
       ? { ok: true, value: { threads: [] } }
       : { ok: false, error: { code, reason, message: messages[code] } };
-    expect(
-      JSON.stringify(await client.execute("gmail.search", { query: "loom" }, undefined, [])),
-    ).toBe(JSON.stringify(expected));
+    // The facts beside a refusal are the host log line's (#6059), asserted on their own below.
+    const { facts: _facts, ...outcome } = (await client.execute(
+      "gmail.search",
+      { query: "loom" },
+      undefined,
+      [],
+    )) as { facts?: unknown };
+    expect(JSON.stringify(outcome)).toBe(JSON.stringify(expected));
   },
 );
 
@@ -1085,6 +1090,91 @@ test("response byte cap refuses declared and streamed oversize without truncatio
       error: { code: "too_large", reason: "output_too_large" },
     });
   expect(fake.calls.length).toBe(2);
+});
+
+// #6059: a size refusal carries the bytes read when the cap stopped the stream, or the length the answer declared,
+// and a refused status carries Google's HTTP status, beside the refusal for the host's log line, never inside it.
+test("a size refusal carries its byte count and a refused status its HTTP status, beside the error, never in it", async () => {
+  const fake = fakeMcp({
+    respond: (name, args) =>
+      name === "get_message" && args.messageId === "abc2"
+        ? { data: { ...fixture.message, plaintextBody: "I".repeat(12_000) } }
+        : name === "get_message" && args.messageId === "abc4"
+          ? { status: 503 }
+          : name === "get_message" && args.messageId === "abc5"
+            ? { status: 401 }
+            : name === "get_message" && args.messageId === "abc6"
+              ? { status: 403 }
+              : undefined,
+  });
+  open.push(fake);
+  const declared: number[] = [];
+  let streaming = false;
+  const client = createGoogleMcpClient({
+    server: "gmail",
+    account: "ithaca",
+    accessToken: () => "loom",
+    onInvalidToken: () => true,
+    // Above the fake's whole tools/list answer, which discovery reads under the same cap, and below each oversize.
+    maxResponseBytes: 4_000,
+    fetch: async (url, init) => {
+      // The streamed answer is built here, in-process, so its chunks reach the reader exactly as enqueued.
+      if (new Headers(init.headers).get("mcp-name") === "get_message" && streaming) {
+        const chunks = [" ".repeat(2_400), " ".repeat(2_400), " ".repeat(2_400)];
+        return new Response(
+          new ReadableStream({
+            pull(controller) {
+              const chunk = chunks.shift();
+              if (chunk === undefined) controller.close();
+              else controller.enqueue(new TextEncoder().encode(chunk));
+            },
+          }),
+        );
+      }
+      const response = await fake.fetch(url, init);
+      const length = Number(response.headers.get("content-length"));
+      if (length > 4_000) declared.push(length);
+      return response;
+    },
+  });
+  const read = (messageId: string) => client.execute("gmail.message.get", { messageId });
+  const declaredRead = await read("abc2");
+  expect(declared.length, "GOOGLE_FACTS_FIXTURE_DECLARES_ITS_LENGTH").toBe(1);
+  expect(declaredRead, "GOOGLE_FACTS_DECLARED_BYTES").toEqual({
+    ok: false,
+    error: expect.objectContaining({ code: "too_large", reason: "output_too_large" }),
+    facts: { bytes: declared[0] },
+  });
+  streaming = true;
+  // The cap stopped the stream at its second chunk: the bytes read by then, never the whole answer.
+  expect(await read("abc3"), "GOOGLE_FACTS_STREAMED_BYTES").toEqual({
+    ok: false,
+    error: expect.objectContaining({ code: "too_large", reason: "output_too_large" }),
+    facts: { bytes: 4_800 },
+  });
+  streaming = false;
+  for (const [id, status, code, reason] of [
+    ["abc4", 503, "upstream_error", "transient_http"],
+    ["abc5", 401, "unavailable", "revoked"],
+    ["abc6", 403, "forbidden", "http_403"],
+  ] as const) {
+    const refused = await read(id);
+    expect(refused, `GOOGLE_FACTS_HTTP_STATUS ${status}`).toEqual({
+      ok: false,
+      error: expect.objectContaining({ code, reason }),
+      facts: { httpStatus: status },
+    });
+    // Never inside the error, which is what a model or the owner reads.
+    expect(
+      Object.keys((refused as { error: object }).error).sort(),
+      `GOOGLE_FACTS_NOT_IN_ERROR ${status}`,
+    ).toEqual(["code", "message", "reason"]);
+  }
+  // A refusal no HTTP answer decided carries none.
+  expect(
+    await client.execute("gmail.message.get", { messageId: "not an id" } as never),
+    "GOOGLE_FACTS_NONE_WITHOUT_AN_ANSWER",
+  ).toEqual({ ok: false, error: expect.objectContaining({ code: "invalid_input" }) });
 });
 
 test("an answer in a shape the codec refuses stays transport_incompatible, never a size limit", async () => {

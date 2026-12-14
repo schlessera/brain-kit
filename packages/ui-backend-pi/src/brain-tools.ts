@@ -9,28 +9,9 @@ import { readFileSync } from "fs";
 
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { BRAIN_LOCK_KEY } from "@schlessera/brain-ui-sdk/server";
-import {
-  coverageNote,
-  emptyContextCoverage,
-  isIsoDate,
-  LINE_SEARCH_MODES,
-  LineSearchInputError,
-  type LineSearchMode,
-  MAX_SCOPE_ENTRIES,
-  MAX_SCOPE_ENTRY_LENGTH,
-  READ_MANY_DESCRIPTION,
-  READ_MANY_MAX_PATH_CHARS,
-  READ_MANY_MAX_REQUESTS,
-  READ_MANY_MAX_SECTION_CHARS,
-  READ_MANY_MAX_TOTAL_CHARS,
-  READ_MANY_MIN_ITEM_CHARS,
-  READ_MANY_MIN_TOTAL_CHARS,
-  readDocumentPart,
-  readMany,
-  SEARCH_SORTS,
-  type SearchOptions,
-} from "@schlessera/brain/internal";
+import type { LineSearchMode, SearchOptions } from "@schlessera/brain/internal";
 
+import { loadBrainInternal } from "./brain-access.js";
 import {
   clip,
   MAX_OUTPUT_BYTES,
@@ -39,6 +20,30 @@ import {
   textResult,
   type BrainToolKit,
 } from "./tool-kit.js";
+
+// Static schema bounds mirrored from `@schlessera/brain/internal` so worker boot
+// registers brain tool definitions without eagerly importing `@schlessera/brain`.
+// Verified against `@schlessera/brain/internal` by `tool-roster-snapshot.test.ts`
+// and `turn-latency-optimizations.test.ts`.
+const SEARCH_SORTS = ["score", "updated", "deadline"] as const;
+const LINE_SEARCH_MODES: readonly LineSearchMode[] = ["grep", "semantic-grep"];
+const MAX_SCOPE_ENTRIES = 64;
+const MAX_SCOPE_ENTRY_LENGTH = 512;
+const READ_MANY_DESCRIPTION =
+  "Read up to 20 documents or sections by path in one bounded JSON result. " +
+  "The whole result stays within max_total_chars (default 24000, 2000-40000) " +
+  "and each item within max_item_chars (default 8000), counted as JSON characters " +
+  "with metadata and escaping. Items keep request order; each is full (the text " +
+  "brain_read returns), outline (frontmatter if it fits, headings with estimated " +
+  "tokens), partial (a page; continue with next.offset and next.column), duplicate " +
+  "(of an earlier item) or error (a code). Pass an item's sha256 as expected_sha256 " +
+  "when continuing, so a changed file is reported instead of mixed.";
+const READ_MANY_MAX_PATH_CHARS = 1024;
+const READ_MANY_MAX_REQUESTS = 20;
+const READ_MANY_MAX_SECTION_CHARS = 512;
+const READ_MANY_MAX_TOTAL_CHARS = 40_000;
+const READ_MANY_MIN_ITEM_CHARS = 512;
+const READ_MANY_MIN_TOTAL_CHARS = 2_000;
 
 /** The input `brain_search` accepts, in the names the model sends. */
 interface BrainSearchParams {
@@ -242,6 +247,7 @@ export function brainSearchTool(kit: BrainToolKit): ToolDefinition {
       ),
     }),
     async execute(_id: string, params: BrainSearchParams) {
+      const { isIsoDate } = await loadBrainInternal();
       // Core also refuses a bad date or sort; checking the dates here names the
       // input the model sent (deadline_from, not deadlineFrom).
       for (const key of [
@@ -306,6 +312,7 @@ async function lineSearchResult(
   params: BrainSearchParams,
   mode: LineSearchMode,
 ) {
+  const { LineSearchInputError } = await loadBrainInternal();
   let response;
   try {
     response = await kit.brain.lineSearch({
@@ -387,6 +394,7 @@ export function brainContextTool(kit: BrainToolKit): ToolDefinition {
         return textResult(block || "No relevant context found.", { query: params.query });
       }
       // A scoped block says what it covers, after the block and outside its budget.
+      const { coverageNote, emptyContextCoverage } = await loadBrainInternal();
       const coverage = emptyContextCoverage();
       const block = await brain.context(params.query, params.maxTokens ?? 4000, {
         include: params.include,
@@ -438,6 +446,7 @@ export function brainReadTool(kit: BrainToolKit): ToolDefinition {
       // point of the whole file is still reachable.
       const raw = readFileSync(abs, "utf-8");
       rememberBase(params.path, raw);
+      const { readDocumentPart } = await loadBrainInternal();
       const text = readDocumentPart(raw, {
         section: params.section,
         maxTokens: params.max_tokens,
@@ -512,6 +521,7 @@ export function brainReadManyTool(kit: BrainToolKit): ToolDefinition {
         signal && turn.signal
           ? AbortSignal.any([signal, turn.signal])
           : (signal ?? turn.signal ?? undefined);
+      const { readMany } = await loadBrainInternal();
       const result = await readMany(brain.root, params, {
         signal: aborted,
         resolve: (path) => brain.resolveInRepo(path),

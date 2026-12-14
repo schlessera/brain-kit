@@ -1,6 +1,51 @@
 /** Cross-process exclusion for host credential reads/refresh and credentialed maintenance. */
 import { constants, closeSync, fstatSync, mkdirSync, openSync, realpathSync } from "node:fs";
+import { createRequire } from "node:module";
+import { constants as osConstants } from "node:os";
 import { join, resolve } from "node:path";
+
+const LOCK_EX = 2;
+const LOCK_NB = 4;
+
+interface NativeFlock {
+  tryLock(fd: number): "acquired" | "busy" | "unavailable";
+}
+
+let nativeFlock: NativeFlock | null | undefined;
+
+/** Node consumers can import the package without evaluating bun:ffi or dlopen. */
+function loadNativeFlock(): NativeFlock | undefined {
+  if (nativeFlock !== undefined) return nativeFlock ?? undefined;
+  nativeFlock = null;
+  if (process.platform !== "linux" || !process.versions.bun) return undefined;
+  try {
+    const { dlopen, read } = createRequire(import.meta.url)("bun:ffi") as typeof import("bun:ffi");
+    const api = dlopen("libc.so.6", {
+      flock: { args: ["i32", "i32"], returns: "i32" },
+      __errno_location: { args: [], returns: "ptr" },
+    });
+    if (!api.symbols.__errno_location()) {
+      api.close();
+      return undefined;
+    }
+    const { EAGAIN, EWOULDBLOCK, EINTR } = osConstants.errno;
+    nativeFlock = {
+      tryLock(fd: number) {
+        for (;;) {
+          if (api.symbols.flock(fd, LOCK_EX | LOCK_NB) === 0) return "acquired";
+          const errnoPtr = api.symbols.__errno_location();
+          const code = errnoPtr ? read.i32(errnoPtr, 0) || -1 : -1;
+          if (code === EINTR) continue;
+          if (code === EAGAIN || code === EWOULDBLOCK) return "busy";
+          return "unavailable";
+        }
+      },
+    };
+  } catch {
+    /* Unavailable libc/FFI falls back to the `flock` binary. */
+  }
+  return nativeFlock ?? undefined;
+}
 
 export interface HostCredentialDomain {
   /** Trusted operational state, outside repository input. Tests supply their own private domain. */
@@ -66,18 +111,26 @@ export async function acquireHostCredentialExclusion(
     ) {
       throw new HostCredentialExclusionError("unavailable");
     }
-    const flock = Bun.which("flock", { PATH: "/usr/bin:/bin" });
-    if (!flock) throw new HostCredentialExclusionError("unavailable");
+    const native = loadNativeFlock();
+    const flock = native ? undefined : Bun.which("flock", { PATH: "/usr/bin:/bin" });
+    if (!native && !flock) throw new HostCredentialExclusionError("unavailable");
     const started = performance.now();
     for (;;) {
       check(options.signal);
-      const result = Bun.spawnSync([flock, "--exclusive", "--nonblock", "3"], {
-        cwd: "/",
-        env: { PATH: "/usr/bin:/bin", LANG: "C" },
-        stdio: ["ignore", "pipe", "pipe", fd],
-        timeout: 5_000,
-      });
-      if (result.exitCode === 0) {
+      let status: "acquired" | "busy" | "unavailable";
+      if (native) {
+        status = native.tryLock(fd);
+      } else {
+        const result = Bun.spawnSync([flock!, "--exclusive", "--nonblock", "3"], {
+          cwd: "/",
+          env: { PATH: "/usr/bin:/bin", LANG: "C" },
+          stdio: ["ignore", "pipe", "pipe", fd],
+          timeout: 5_000,
+        });
+        status =
+          result.exitCode === 0 ? "acquired" : result.exitCode === 1 ? "busy" : "unavailable";
+      }
+      if (status === "acquired") {
         check(options.signal);
         const held = fd;
         fd = undefined;
@@ -91,7 +144,7 @@ export async function acquireHostCredentialExclusion(
           },
         };
       }
-      if (result.exitCode !== 1) throw new HostCredentialExclusionError("unavailable");
+      if (status !== "busy") throw new HostCredentialExclusionError("unavailable");
       const left = timeout - (performance.now() - started);
       if (left <= 0) throw new HostCredentialExclusionError("busy");
       await new Promise<void>((done, reject) => {

@@ -391,6 +391,45 @@ is `available` once the server can use the account.
   backends, a module's own tools included. Where the host cannot check,
   because the chat has read more mail than its record holds or the record is
   missing or damaged, every write of 40 or more words asks.
+
+  The rule reaches only writes that may land in the brain
+  ([the contract](../integration-contract/mcp.md#the-note-rule-additive-5126)):
+
+  - A read-only shell command is not checked: `grep`, `rg`, `cat`, `head`,
+    `tail`, `ls`, `wc` or `find`, joined only by pipes, `;`, `&&` or `||`, with
+    no option that runs a program or writes a file. A `tail` that follows its
+    file (`tail -f journal/voyage.md`, `-F`, `--follow`) never ends, so it is
+    checked, as is every command the host cannot read as read-only
+    (`readOnlyShell`, `packages/ui-server/src/google/note-rule.ts`).
+  - Claude's file writes into a launched worker's own `/tmp`, its private
+    scratch, are not checked. A write there is still checked at the brain, at
+    the fixed places the launcher mounts there, and at every place that
+    worker's launch mounts something of the host's, such as a Bun or Claude
+    runtime installed below `/tmp` (`nativeWriteOutsideBrain`,
+    `packages/ui-backend-claude/src/note-rule-reach.ts`). Every other file
+    write a launched worker makes is checked, and while no worker runs, or when
+    the host cannot read what its launch mounted, so is every name in `/tmp`.
+  - A file the answer links in turn temp meets the rule before it is copied
+    into the brain (`.brain/scratch/turns/<turnId>/`). The rule is shown the
+    file whole, up to 1 MiB (`PROMOTION_NOTE_GATE_MAX_BYTES`,
+    `note-rule-reach.ts`), never a part of it: a larger file is copied only in
+    a chat that holds no Gmail content. A file the rule refuses stays in turn
+    temp, recorded as a `promotion_refused` event with reason
+    `google_note_rule`.
+
+  What the rule does not close:
+
+  - A link the worker makes in its own `/tmp` that leads into the brain: a
+    write named through it lands in the brain unchecked.
+  - A later shell `cp` or `mv` of a scratch file into the brain: the shell
+    check reads only the command's words, not the file it copies.
+  - Shell state an earlier command leaves behind: the read-only check reads one
+    command's words, and cannot see a function or alias named like a read-only
+    command, or a variable such a command reads.
+  - The check-to-write race in a directory the host names as shared with the
+    worker: the host checks where a name lands before the write, and a link
+    made there in between can still lead the write into the brain. The Claude
+    backend names no shared directory for the workers it launches.
 - **Who receives the results**: the turn's model provider, after a warning the
   owner confirms ([below](#who-receives-google-data)).
 

@@ -109,6 +109,15 @@ const BODY_WITHOUT_ROOM = tooLarge(
   "result_budget",
   "This message's headers, labels and attachment list fill one result, leaving no room for any of its body, so its body cannot be read through this host. A read with view structured returns the message without its headers and body.",
 );
+/**
+ * A draft whose headers and labels leave a result no room for one character of its body (#6057), while the structured
+ * view, which carries none of its text, still fits: a draft read takes no `body_offset`, so an empty slice of it could
+ * never be continued. It names the narrower read, as a message's refusal does (#6039).
+ */
+const DRAFT_BODY_WITHOUT_ROOM = tooLarge(
+  "result_budget",
+  "This draft's headers and labels fill one result, leaving no room for any of its body, so its body cannot be read through this host. A read with view structured returns the draft without its headers and body.",
+);
 /** A message or draft whose labels and attachment list alone fill a result. */
 const MESSAGE_OVER_BUDGET = tooLarge(
   "result_budget",
@@ -553,11 +562,15 @@ export function createGmailReads(
       return projected ? { kind: "draft" as const, ...projected } : null;
     };
     if (!build(0)) return SHAPE;
-    return (
-      (fitted(tool, build, GMAIL_RESULT_CHARS, measure) as GmailReadResult | null) ?? {
-        ...MESSAGE_OVER_BUDGET,
-      }
-    );
+    const shown = fitted(tool, build, GMAIL_RESULT_CHARS, measure);
+    // Room for none of a body it has (#6057): a size limit, never an empty slice that nothing continues.
+    const body = shown?.message?.untrusted;
+    if (shown && (!body || body.next_body_offset !== body.body_offset))
+      return shown as GmailReadResult;
+    const narrower = structuredGmailDraft(record, context);
+    return narrower && within(tool, { kind: "draft" as const, ...narrower })
+      ? { ...DRAFT_BODY_WITHOUT_ROOM }
+      : { ...MESSAGE_OVER_BUDGET };
   }
 
   /**

@@ -16,28 +16,27 @@
  * (`WORKER_TMP_MOUNT_ROOTS`, `packages/host-runtime/src/server/worker-sandbox.ts`:
  * the runtime's state directory, whose memory notes outlive the turn, a strict
  * worker's writable areas, its data tree, its managed worktrees and its
- * reference views) and every runtime path the plan restores
+ * reference views), every runtime path the plan restores
  * (`readPaths`), at its own name and at its real path in the host's view,
  * where the launcher binds it read-only: a link of the host's inside one may
- * lead into the brain. Outside its `/tmp` a worker sees the host's root
+ * lead into the brain, and every place the live worker's launch mounts
+ * something of the host's at there (`LaunchedWorker.tmpMounts`, #6064), which
+ * holds the runtime paths the launcher derived from the worker's command. With
+ * no live worker, or none the check can see, no name in `/tmp` is the
+ * worker's own. Outside its `/tmp` a worker sees the host's root
  * read-only, so nothing there is its own and a name may still lead into the
  * brain through a link it did not make (`/proc/self/cwd` is its working
  * directory, the brain); such a write is checked. So is a name that is
  * relative (it resolves against the brain), holds `..`, starts `~`, holds NUL
  * or is empty.
  *
- * Runtime paths a plan does not name, which the launcher derives from the
- * worker's command when it starts it, are not known here: a write below one in
- * `/tmp` reads as the worker's own (`docs/decisions/gmail-note-native-reach.md`,
- * "Not covered").
- *
  * What the worker keeps in its `/tmp` does not reach the brain on its own: a
  * file its answer links is copied into `.brain/scratch/turns/<turnId>/` once
  * it exits (`createTurnTempPromoter`,
  * `packages/host-runtime/src/server/worker-turn-temp.ts`), and the host's rule
  * is asked about each such file first, as a `Write` of its bytes there
- * (`promotionNoteGate`). A file the rule refuses or cannot check stays in turn
- * temp.
+ * (`promotionNoteGate`), shown whole up to the gate's cap or not at all. A
+ * file the rule refuses or cannot check stays in turn temp.
  *
  * Accepted risks (ruling O2, `docs/decisions/gmail-note-native-reach.md`): a
  * link the worker makes in its own `/tmp` that leads into the brain, so a
@@ -67,14 +66,12 @@ import {
   WORKER_TMP_MOUNT_ROOTS,
   type TurnTempPromotionGate,
 } from "@schlessera/brain-host-runtime/internal";
+import { NATIVE_WRITE_TOOLS } from "./tool-availability.js";
 
 /** Claude's native writers and the input key naming the file each writes. */
-const NATIVE_WRITERS: Readonly<Record<string, string>> = {
-  Write: "file_path",
-  Edit: "file_path",
-  MultiEdit: "file_path",
-  NotebookEdit: "notebook_path",
-};
+const NATIVE_WRITERS: Readonly<Record<string, string>> = Object.fromEntries(
+  NATIVE_WRITE_TOOLS.map((name) => [name, name === "NotebookEdit" ? "notebook_path" : "file_path"]),
+);
 /** The kernel's symlink budget for one lookup. */
 const LINK_HOPS = 40;
 /** Codes that mean the component is not there (yet): the walk goes up a level. Any other is a failure. */
@@ -160,6 +157,15 @@ function runtimeMounts(requested: unknown): string[] {
 }
 
 /**
+ * Resolves a turn's immutable `readPaths` into the host mount points the
+ * launcher binds read-only (`runtimeMounts`), so callers can cache them once
+ * per turn instead of running `realpathSync` on every native write.
+ */
+export function resolvePlanReadPaths(readPaths: readonly string[] | undefined): readonly string[] {
+  return Array.isArray(readPaths) ? readPaths.flatMap(runtimeMounts) : [];
+}
+
+/**
  * Whether `named`, as a launched worker reads it, is a place in its own `/tmp`:
  * absolute, below `/tmp`, and neither at, under nor above a brain root, a fixed
  * mount (`WORKER_TMP_MOUNT_ROOTS`) or a runtime path the launcher binds there.
@@ -177,19 +183,28 @@ function inWorkerOwnTmp(named: string, mounted: readonly string[]): boolean {
  * Whether a native writer's call is beyond the note rule. A target named under
  * one of `shared`, the directories the host names as shared with the worker,
  * is when it lands exactly where it is named and outside the brain at
- * `brainPath`. Any other target is only under the turn's sandbox `plan`, when
- * it names a place in the worker's own `/tmp` outside the brain root (the
- * host's `brainPath` and the plan's `brain`), the fixed mounts there and every
- * runtime path the plan restores (`readPaths`). False for any other tool, a call that
- * names no file, a name that is relative, holds `..`, starts `~` or holds NUL,
- * and a target or brain whose landing place cannot be told.
+ * `brainPath`. Any other target is only under the turn's sandbox `plan`, with
+ * the live worker's `tmpMounts` known, when it names a place in the worker's
+ * own `/tmp` outside the brain root (the host's `brainPath` and the plan's
+ * `brain`), the fixed mounts there, every runtime path the plan restores
+ * (`readPaths`) and every place the live worker mounts something of the
+ * host's at (`tmpMounts`, `LaunchedWorker.tmpMounts`, #6064). False for any
+ * other tool, a call that names no file, a name that is relative, holds `..`,
+ * starts `~` or holds NUL, a target or brain whose landing place cannot be
+ * told, and, with no live worker's mounts, any name in `/tmp`.
  */
 export function nativeWriteOutsideBrain(
   toolName: string,
   input: unknown,
   brainPath: string,
   shared: readonly string[],
-  plan?: { readonly brain?: string; readonly readPaths?: readonly string[] },
+  plan?: {
+    readonly brain?: string;
+    readonly readPaths?: readonly string[];
+    /** Lazy per-turn resolver for `readPaths` mounts (`resolvePlanReadPaths`). */
+    readonly resolvedReadPaths?: () => readonly string[];
+  },
+  tmpMounts?: readonly string[],
 ): boolean {
   const key = NATIVE_WRITERS[toolName];
   if (!key || !input || typeof input !== "object") return false;
@@ -205,12 +220,16 @@ export function nativeWriteOutsideBrain(
   const target = resolve(brainPath, named);
   if (shared.some((directory) => isAbsolute(directory) && isWithin(resolve(directory), target)))
     return landsInShared(target, brainPath, shared);
-  if (!plan) return false;
+  // Without the live worker's own mounts, a place in its `/tmp` cannot be told from one it holds of the host's.
+  if (!plan || !Array.isArray(tmpMounts) || !isAbsolute(named)) return false;
+  const resolvedNamed = resolve(named);
+  if (resolvedNamed === TURN_TEMP_ROOT || !under(TURN_TEMP_ROOT, resolvedNamed)) return false;
   const brains = [brainPath, plan.brain]
     .filter((root): root is string => typeof root === "string" && isAbsolute(root))
     .map((root) => resolve(root));
-  const runtime = Array.isArray(plan.readPaths) ? plan.readPaths.flatMap(runtimeMounts) : [];
-  return brains.length > 0 && inWorkerOwnTmp(named, [...brains, ...runtime]);
+  if (brains.length === 0) return false;
+  const runtime = plan.resolvedReadPaths?.() ?? resolvePlanReadPaths(plan.readPaths);
+  return inWorkerOwnTmp(named, [...brains, ...runtime, ...tmpMounts.flatMap(runtimeMounts)]);
 }
 
 /** The host's Google note rule, as the bridge offers it (`BackendBridge.googleNoteRule`). */
@@ -221,41 +240,63 @@ export type GoogleNoteRule = (write: {
 }) => Promise<string | null>;
 
 /**
+ * The most of a linked file the promotion gate shows the note rule (#6064): far
+ * more than a note a model writes in one call, far less than the 128 MiB a
+ * promotion may copy. The rule reads the whole of what it is shown; a larger
+ * file is shown nothing rather than a prefix it would misjudge.
+ */
+const PROMOTION_NOTE_GATE_MAX_BYTES = 1024 * 1024;
+
+/**
+ * What the gate asks the rule in place of a file too large to show it (#6064):
+ * two raw header lines, which never enter a note, so the rule refuses this
+ * wherever it judges a write at all. It lets it go only where it judges none,
+ * a chat that holds no Gmail content, and there it would let any bytes go.
+ */
+const NOTE_SCOPE_PROBE = "MIME-Version: 1.0\nContent-Type: text/plain; charset=UTF-8\n";
+
+/**
  * The note rule's gate on promotion (#6062 review F1). A file the answer links
  * in turn temp is copied into the brain once the worker exits
  * (`createTurnTempPromoter`, `packages/host-runtime/src/server/worker-turn-temp.ts`).
  * Before it is, the host's rule is asked about it as a native `Write` of its
  * bytes, decoded as UTF-8, to its destination below
  * `.brain/scratch/turns/<turnId>/`: the same check, card included, as a write
- * the model names there itself. A file the rule refuses, or one it fails on,
- * stays in turn temp, refused as `google_note_rule`; the others are copied.
- * None where no Google host runs: the rule is absent there and every write
- * goes on as before.
+ * the model names there itself. It is shown at most
+ * `PROMOTION_NOTE_GATE_MAX_BYTES` of a file, and a file it is not shown whole is
+ * copied only where the rule refuses no write at all, which `NOTE_SCOPE_PROBE`
+ * asks (#6064). A file the rule refuses, or one it fails on, stays in turn
+ * temp, refused as `google_note_rule`; the others are copied. None where no
+ * Google host runs: the rule is absent there and every write goes on as
+ * before.
  */
 export function promotionNoteGate(
   rule: GoogleNoteRule | undefined,
   log: (level: "warn", message: string) => void,
 ): TurnTempPromotionGate | undefined {
   if (!rule) return undefined;
+  const clears = async (destination: string, content: string) => {
+    try {
+      return (
+        (await rule({
+          toolUseId: `promotion-${randomUUID()}`,
+          // A native write's name: the rule reads its path and its content, and may ask the owner on a card.
+          toolName: "Write",
+          input: { file_path: destination, content },
+        })) === null
+      );
+    } catch (error) {
+      log(
+        "warn",
+        `The Gmail note rule could not check a file the answer links in turn temp (${error instanceof Error ? error.name : typeof error}); it was not copied into the brain.`,
+      );
+      return false;
+    }
+  };
   return {
     reason: "google_note_rule",
-    async check({ destination, content }) {
-      try {
-        return (
-          (await rule({
-            toolUseId: `promotion-${randomUUID()}`,
-            // A native write's name: the rule reads its path and its content, and may ask the owner on a card.
-            toolName: "Write",
-            input: { file_path: destination, content: content.toString("utf8") },
-          })) === null
-        );
-      } catch (error) {
-        log(
-          "warn",
-          `The Gmail note rule could not check a file the answer links in turn temp (${error instanceof Error ? error.name : typeof error}); it was not copied into the brain.`,
-        );
-        return false;
-      }
-    },
+    maxBytes: PROMOTION_NOTE_GATE_MAX_BYTES,
+    check: ({ destination, content }) => clears(destination, content.toString("utf8")),
+    checkUnread: ({ destination }) => clears(destination, NOTE_SCOPE_PROBE),
   };
 }

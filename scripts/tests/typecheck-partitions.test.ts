@@ -48,6 +48,7 @@ test("a partition run twice still reports an error in an imported file outside i
       strict: true,
       noEmit: true,
       skipLibCheck: true,
+      lib: ["ES5"],
       types: [],
     },
   };
@@ -100,6 +101,7 @@ test("a partition run twice still reports an error in an imported file outside i
     );
   const clean = tsc();
   expect(clean.exitCode, new TextDecoder().decode(clean.stdout)).toBe(0);
+  expect(readFileSync(join(root, ".cache/raft/index.d.ts"), "utf8")).toContain("oars = 12");
   write(root, "scripts/voyage.ts", "const ALLOWED = ['Ithaca'];\nexport { ALLOWED as Allowed };\n");
   const broken = tsc();
   expect(new TextDecoder().decode(broken.stdout), "IMPORTED_FILE_CHANGE_RECHECKED").toContain(

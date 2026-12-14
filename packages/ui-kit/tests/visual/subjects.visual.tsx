@@ -768,6 +768,12 @@ const GMAIL: [story: unknown, name: string, width: 320 | 760 | 1280, height: num
   [gmThread.RefusedMessageNarrow, "gmail-thread-refused-phone", 320, 760],
   [gmMessage.SliceLater, "gmail-message-slice", 760, 520],
   [gmMessage.SliceLaterNarrow, "gmail-message-slice-phone", 320, 760],
+  // #6057: a slice that starts past the body's start offers the rest after it, and says in its own words when the
+  // message in Gmail no longer has what Brain read in the same place.
+  [gmMessage.SliceIdle, "gmail-message-slice-rest", 760, 640],
+  [gmMessage.SliceIdleNarrow, "gmail-message-slice-rest-phone", 320, 900],
+  [gmMessage.SliceChanged, "gmail-detail-slice-changed", 1280, 560],
+  [gmMessage.SliceChangedNarrow, "gmail-detail-slice-changed-phone", 320, 800],
 ];
 
 // Gmail drafts, an account's labels and the rest of a cut body by what was

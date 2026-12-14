@@ -334,12 +334,7 @@ function plan(
   ): void | Promise<void> => {
     const target = join(saved, name);
     directory(dirname(target));
-    const before = existsSync(target) ? regular(target, allowance) : null;
-    const present = before ? hash(before) : undefined;
-    const commit = () => {
-      const current = existsSync(target) ? hash(regular(target, allowance)) : undefined;
-      if (present !== initial.get(name) || current !== present)
-        throw new WorkerHostError(`saved ${what} changed concurrently; refusing overwrite`);
+    const replace = () => {
       const temp = `${target}.${crypto.randomUUID()}.tmp`;
       try {
         writeFileSync(temp, bytes, { flag: "wx", mode: 0o600 });
@@ -350,7 +345,9 @@ function plan(
       }
     };
     // The host may retain the note off its event loop: its record commits before `commit` runs.
-    if (what === "memory" && memory)
+    if (what === "memory" && memory) {
+      const before = existsSync(target) ? regular(target, allowance) : null;
+      const present = before ? hash(before) : undefined;
       return memory(
         {
           directory: dirname(target),
@@ -359,9 +356,18 @@ function plan(
           beforeMode: before ? lstatSync(target).mode & 0o7777 : 0o600,
           after: bytes,
         },
-        commit,
+        () => {
+          const current = existsSync(target) ? hash(regular(target, allowance)) : undefined;
+          if (present !== initial.get(name) || current !== present)
+            throw new WorkerHostError(`saved ${what} changed concurrently; refusing overwrite`);
+          replace();
+        },
       );
-    commit();
+    }
+    const current = existsSync(target) ? hash(regular(target, allowance)) : undefined;
+    if (current !== initial.get(name))
+      throw new WorkerHostError(`saved ${what} changed concurrently; refusing overwrite`);
+    replace();
   };
   let observation: StateRoomObservation | undefined;
   return {
@@ -445,7 +451,12 @@ function plan(
             total += bytes.length;
             if (total > allowance)
               throw new WorkerHostError("runtime transcripts and memory exceed their byte bound");
-            if (initial.get(name) !== hash(bytes)) notes.push([name, bytes]);
+            if (!(
+              initial.has(name) &&
+              bytes.length === initialLength.get(name) &&
+              initial.get(name) === hash(bytes)
+            ))
+              notes.push([name, bytes]);
             continue;
           }
           if (!file.endsWith(".jsonl")) continue;
@@ -470,7 +481,12 @@ function plan(
             }
           }
           const bytes = read;
-          if (initial.get(name) === hash(bytes)) continue;
+          if (
+            initial.has(name) &&
+            bytes.length === initialLength.get(name) &&
+            initial.get(name) === hash(bytes)
+          )
+            continue;
           write(name, bytes, "transcript");
         }
       } catch (error) {
