@@ -343,8 +343,9 @@ squashes, the workflow checks, from the same code `integrate.ts` used:
   the newest exact-head CI run has no failed or cancelled job except `proof`,
   and the newest contract run passed (`gh pr diff <pr> --name-only | bun
   scripts/merge/fast-lane.ts` prints the lane). A core-package PR needs exact-head
-  ready confirmation; add `-f confirm=true` and the workflow requests it and
-  waits for it inside the queue, so no other merge moves main meanwhile. A
+  ready confirmation. Add `-f confirm=true` to wait for the newest confirmation
+  of that head and base in the queue. Opening a ready PR starts that proof
+  before dispatch. The workflow requests it if absent or after a refresh. A
   body edit or a label change starts a fresh contract run; edit the body
   before pushing so one push does not start two racing contract runs (#3573).
 

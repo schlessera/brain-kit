@@ -236,6 +236,24 @@ function inventoryDiagnostic(inventory: any, run: any, head: string): string {
   });
 }
 
+/** The changeset and aggregate jobs both record the event and exact pair.
+ * Only the aggregate with the complete job inventory can authorize a merge. */
+export function candidateReceipt(line: string, candidate: Candidate) {
+  const receipt = JSON.parse(line.split("BRAIN_CANDIDATE_RECEIPT ")[1]!) as {
+    event: string;
+    head: string;
+    base: string;
+    checkout: Checkout;
+  };
+  if (
+    !["opened", "reopened", "ready_for_review"].includes(receipt.event) ||
+    receipt.head !== candidate.head ||
+    receipt.base !== candidate.base
+  )
+    return undefined;
+  return receipt;
+}
+
 export async function verifyIntegrationProof(
   root: string,
   repository: string,
@@ -363,18 +381,8 @@ export async function verifyIntegrationProof(
     JSON.stringify(expected.sort())
   )
     throw new Error("Actual selected job inventory differs from the validated selection");
-  const receipt = JSON.parse(receipts[0]!.split("BRAIN_CANDIDATE_RECEIPT ")[1]!) as {
-    event: string;
-    head: string;
-    base: string;
-    checkout: Checkout;
-  };
-  if (
-    !["opened", "reopened", "ready_for_review"].includes(receipt.event) ||
-    receipt.head !== candidate.head ||
-    receipt.base !== candidate.base
-  )
-    throw new Error("Proof does not bind this requested candidate");
+  const receipt = candidateReceipt(receipts[0]!, candidate);
+  if (!receipt) throw new Error("Proof does not bind this requested candidate");
   for (const job of jobs.filter((job) => job.conclusion === "success")) {
     if (
       checkoutFromJob(job.id === proofs[0].id ? proofLog : await api.log(job.id)) !==

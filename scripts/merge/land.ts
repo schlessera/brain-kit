@@ -25,6 +25,7 @@
 import {
   verifyIntegrationProof as provedIntegration,
   contractReadiness,
+  candidateReceipt,
   latestIntegrationRun,
 } from "./integration-proof";
 import {
@@ -77,6 +78,9 @@ export const CLOSE_WAIT = { attempts: 6, ms: 10_000 };
 const CONTRACT_WAIT_MS = 10 * 60_000;
 /** How often a waiting merge reads its evidence again. */
 const POLL_MS = 60_000;
+// Ordinary checks read the PR, main and one workflow each time. At 20 s
+// that is at most 540 reads/hour. Expedited probes keep the longer interval.
+const PROOF_POLL_MS = 20_000;
 
 export interface LandIO {
   env: Record<string, string | undefined>;
@@ -769,7 +773,7 @@ async function waitForContract(
     }
     if (readiness.state === "refused" || elapsed >= CONTRACT_WAIT_MS)
       throw new Error(readiness.message);
-    await io.sleep(POLL_MS);
+    await io.sleep(PROOF_POLL_MS);
   }
 }
 
@@ -798,7 +802,7 @@ async function waitForFastLaneCI(
       throw new Error(
         `Fast-lane CI run ${run.id} for refreshed head ${desired.head} did not complete within ${FAST_CI_WAIT_MS / 60_000} minutes`,
       );
-    await io.sleep(POLL_MS);
+    await io.sleep(PROOF_POLL_MS);
   }
 }
 
@@ -897,6 +901,35 @@ async function mergeExactHead(
   return merged.merge_commit_sha;
 }
 
+/** Avoid cancelling a ready run just to request it again (#6195). Its changeset
+ * receipt decides only whether to wait. verifyIntegrationProof still has to
+ * check the newest aggregate, contract, every job and the live candidate. */
+async function currentConfirmation(
+  io: LandIO,
+  api: API,
+  desired: Candidate,
+  live: () => Promise<Candidate>,
+  initial: { id: number; run_attempt: number; status: string },
+) {
+  for (const start = io.now(); ; await io.sleep(PROOF_POLL_MS)) {
+    const inventory = await api.json(
+      `actions/runs/${initial.id}/attempts/${initial.run_attempt}/jobs?per_page=100`,
+    );
+    const job = inventory.jobs.find((job: { name: string }) => job.name === "changeset");
+    if (job?.status === "completed" && job.conclusion !== "skipped") {
+      const lines = (await api.log(job.id))
+        .split("\n")
+        .filter((line) => line.includes("BRAIN_CANDIDATE_RECEIPT "));
+      return lines.length === 1 && !!candidateReceipt(lines[0]!, desired);
+    }
+    if (initial.status === "completed" || job?.conclusion === "skipped") return false;
+    if (io.now() - start >= RUN_APPEAR_WAIT_MS)
+      throw new Error("Candidate metadata did not complete in time");
+    if (!sameCandidate(await live(), desired))
+      throw new Error("Candidate changed during admission");
+  }
+}
+
 /**
  * Requests ready confirmation for a full-lane candidate and waits for that run, inside the merge
  * group, so no other workflow merge can move main meanwhile. A failed run refuses without retry.
@@ -911,20 +944,37 @@ async function requestConfirmation(
   await waitForContract(io, api, desired, live, newlyRefreshed);
   const previous = await latestIntegrationRun(api, "ci.yml", desired);
   const repository = desired.repository.replace("https://github.com/", "");
-  if (!(await api.json(`pulls/${desired.pr}`)).draft)
-    await io.ghWrite("pr", "ready", String(desired.pr), "--repo", repository, "--undo");
-  await io.ghWrite("pr", "ready", String(desired.pr), "--repo", repository);
-  for (const started = io.now(); io.now() - started < CONFIRM_WAIT_MS; await io.sleep(POLL_MS)) {
+  const draft = (await api.json(`pulls/${desired.pr}`)).draft;
+  const keep =
+    !newlyRefreshed &&
+    !draft &&
+    previous &&
+    (await currentConfirmation(io, api, desired, live, previous));
+  if (!keep) {
+    if (!sameCandidate(await live(), desired))
+      throw new Error("Candidate changed before confirmation");
+    if (!draft) await io.ghWrite("pr", "ready", String(desired.pr), "--repo", repository, "--undo");
+    await io.ghWrite("pr", "ready", String(desired.pr), "--repo", repository);
+  }
+  for (
+    const started = io.now();
+    io.now() - started < CONFIRM_WAIT_MS;
+    await io.sleep(PROOF_POLL_MS)
+  ) {
     if (!sameCandidate(await live(), desired))
       throw new Error("Candidate changed while its confirmation ran");
     const run = await latestIntegrationRun(api, "ci.yml", desired);
-    if (!(run?.id > (previous?.id ?? 0) && run.status === "completed")) continue;
-    const jobs = await api.json(
-      `actions/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=100`,
-    );
-    const metadata = jobs.jobs?.find((job: { name: string }) => job.name === "changeset");
-    if (/"cadence":\s*"(?:draft|feedback)"/.test(metadata ? await api.log(metadata.id) : ""))
-      continue;
+    if (keep && (run?.id !== previous.id || run.run_attempt !== previous.run_attempt))
+      throw new Error("Candidate confirmation was superseded");
+    if (run?.status !== "completed" || (!keep && run.id <= (previous?.id ?? 0))) continue;
+    if (!keep) {
+      const jobs = await api.json(
+        `actions/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=100`,
+      );
+      const metadata = jobs.jobs?.find((job: { name: string }) => job.name === "changeset");
+      if (/"cadence":\s*"(?:draft|feedback)"/.test(metadata ? await api.log(metadata.id) : ""))
+        continue;
+    }
     if (run.conclusion !== "success")
       throw new Error(`Candidate proof ${run.conclusion} in run ${run.id}; no retry`);
     return;

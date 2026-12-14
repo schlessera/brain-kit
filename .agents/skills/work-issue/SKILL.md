@@ -309,8 +309,9 @@ nonpassing final gate. Before merging, run `bun scripts/github/collisions.ts --j
 and record its collisions (or none) with the PR head in the PR. Merge through
 the merge workflow ([reference](references/ci-and-merge.md#merging-through-the-merge-workflow)):
 a PR outside the core packages on its fast-lane evidence, a core-package PR
-with `-f confirm=true`, which requests candidate confirmation of the fast
-categories and waits for it in the merge queue. The PR body must carry the
+with `-f confirm=true`, which waits for exact candidate confirmation in the
+merge queue and requests it when needed. Start confirmation by opening the
+PR ready so it can overlap independent review. The PR body must carry the
 `check:pr` receipt; skipped or timed-out local checks need exact-head hosted
 coverage. A PR that touches a core package also needs its
 [independent review](#independent-review) recorded first. A declared red-main fix may use `-f fixes_main_run=<run-id>`. Native stack candidates
