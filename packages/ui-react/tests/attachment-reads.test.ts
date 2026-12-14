@@ -165,13 +165,24 @@ describe("reads client", () => {
         protocolRev: 5,
         capabilities: attachmentReads_ ? { attachmentReads: true } : {},
       } as never);
-    return { chat, store: attachmentReads, client, asked, hello };
+    const loaded = (id: string) =>
+      new Promise<void>((resolve) => {
+        if (attachmentReads.getState().loaded[id] === true) return resolve();
+        const off = attachmentReads.subscribe((state) => {
+          if (state.loaded[id] === true) {
+            off();
+            resolve();
+          }
+        });
+        roots.push({ dispose: off });
+      });
+    return { chat, store: attachmentReads, client, asked, hello, loaded };
   }
   test("a host without the capability is never asked, and rows stay without a claim", async () => {
     const r = rig(async () => Response.json({}));
     r.chat.getState().setActiveSession(SESSION);
     r.hello(false);
-    await Bun.sleep(0);
+    await new Promise<void>((resolve) => setImmediate(resolve));
     expect(r.asked).toEqual([]);
     expect(r.store.getState().loaded[SESSION]).toBeUndefined();
   });
@@ -179,8 +190,7 @@ describe("reads client", () => {
     const r = rig(async () => Response.json({ sessionId: SESSION, reads: [pdf("read", [1, 3])] }));
     r.chat.getState().setActiveSession(SESSION);
     r.hello(true);
-    await Bun.sleep(0);
-    await Bun.sleep(0);
+    await r.loaded(SESSION);
     expect(r.asked).toEqual([`/api/sessions/${SESSION}/attachment-reads`]);
     expect(r.store.getState().loaded[SESSION]).toBe(true);
     const later = pdf("read", [4, 6]);
@@ -212,10 +222,9 @@ describe("reads client", () => {
     r.hello(true);
     r.hello(true);
     // The second hello's read waits for the first request: one at a time per session.
-    await Bun.sleep(0);
     expect(r.asked).toHaveLength(1);
     release();
-    for (let i = 0; i < 5; i++) await Bun.sleep(0);
+    await r.loaded(SESSION);
     const url = `/api/sessions/${SESSION}/attachment-reads`;
     expect(r.asked).toEqual([url, url]);
     expect(most).toBe(1);
@@ -236,8 +245,10 @@ describe("reads client", () => {
     r.hello(true);
     r.chat.getState().setActiveSession("odysseus-aeolus");
     r.hello(true);
+    await r.loaded("odysseus-aeolus");
     release();
-    for (let i = 0; i < 5; i++) await Bun.sleep(0);
+    // Let the held in-memory response finish its promise reactions before checking for retries.
+    await new Promise<void>((resolve) => setImmediate(resolve));
     expect(r.asked).toEqual([
       `/api/sessions/${SESSION}/attachment-reads`,
       "/api/sessions/odysseus-aeolus/attachment-reads",
@@ -246,14 +257,15 @@ describe("reads client", () => {
     expect(r.store.getState().loaded[SESSION]).toBeUndefined();
   });
   test("a failed answer on the current connection is not asked again", async () => {
-    // Each answer takes a macrotask, so a retry loop shows as extra requests rather than a hang.
-    const r = rig(async () => {
-      await Bun.sleep(0);
-      return new Response("down", { status: 503 });
-    });
+    // A second request stays pending, so a retry bug cannot spin forever.
+    const first = Promise.withResolvers<Response>();
+    let calls = 0;
+    const r = rig(() => (++calls === 1 ? first.promise : new Promise<Response>(() => {})));
     r.chat.getState().setActiveSession(SESSION);
     r.hello(true);
-    for (let i = 0; i < 5; i++) await Bun.sleep(0);
+    first.resolve(new Response("down", { status: 503 }));
+    // The client handles an unsuccessful status entirely in promise reactions.
+    await new Promise<void>((resolve) => setImmediate(resolve));
     expect(r.asked).toEqual([`/api/sessions/${SESSION}/attachment-reads`]);
     expect(r.store.getState().loaded[SESSION]).toBeUndefined();
   });
@@ -272,9 +284,9 @@ describe("reads client", () => {
     r.chat.getState().setActiveSession("constructor");
     r.hello(true);
     r.hello(true);
-    await Bun.sleep(0);
+    expect(r.asked).toHaveLength(1);
     release();
-    for (let i = 0; i < 5; i++) await Bun.sleep(0);
+    await r.loaded("constructor");
     expect(r.asked).toEqual([
       "/api/sessions/constructor/attachment-reads",
       "/api/sessions/constructor/attachment-reads",
@@ -287,8 +299,7 @@ describe("reads client", () => {
     );
     r.hello(true);
     r.chat.getState().setActiveSession("toString");
-    await Bun.sleep(0);
-    await Bun.sleep(0);
+    await r.loaded("toString");
     expect(r.asked).toEqual(["/api/sessions/toString/attachment-reads"]);
   });
   test("opening another session reads that one", async () => {
@@ -297,8 +308,7 @@ describe("reads client", () => {
     );
     r.hello(true);
     r.chat.getState().setActiveSession("odysseus-aeolus");
-    await Bun.sleep(0);
-    await Bun.sleep(0);
+    await r.loaded("odysseus-aeolus");
     expect(r.asked).toEqual(["/api/sessions/odysseus-aeolus/attachment-reads"]);
     expect(r.store.getState().loaded["odysseus-aeolus"]).toBe(true);
   });

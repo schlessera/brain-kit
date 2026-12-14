@@ -1,4 +1,4 @@
-import { describe, test, expect, afterEach } from "bun:test";
+import { describe, test, expect, afterEach, vi } from "bun:test";
 import { DeepgramClient } from "../src/voice/asr-deepgram";
 
 /**
@@ -123,7 +123,10 @@ describe("DeepgramClient handshake", () => {
 });
 
 describe("DeepgramClient drainAndStop (#5143)", () => {
+  afterEach(() => vi.useRealTimers());
+
   function stubDrainBrowser(options: { asyncTailChunk?: Blob } = {}) {
+    const closeStream = Promise.withResolvers<void>();
     originals = GLOBALS.map(
       (key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const,
     );
@@ -169,6 +172,7 @@ describe("DeepgramClient drainAndStop (#5143)", () => {
       }
       send(data: unknown) {
         this.sent.push(data);
+        if (data === JSON.stringify({ type: "CloseStream" })) closeStream.resolve();
       }
       close() {
         this.closed = true;
@@ -247,12 +251,17 @@ describe("DeepgramClient drainAndStop (#5143)", () => {
       },
     });
 
-    return { sockets: sockets as Array<FakeWebSocket>, recorders };
+    return {
+      sockets: sockets as Array<FakeWebSocket>,
+      recorders,
+      closeStream: closeStream.promise,
+    };
   }
 
   test("flushes MediaRecorder's async final audio chunk before Finalize and CloseStream", async () => {
     const tailChunk = new Blob(["tail-audio-ithaca"], { type: "audio/webm" });
-    const { sockets } = stubDrainBrowser({ asyncTailChunk: tailChunk });
+    vi.useFakeTimers();
+    const { sockets, closeStream } = stubDrainBrowser({ asyncTailChunk: tailChunk });
     const client = new DeepgramClient({
       url: "wss://api.deepgram.com/v1/listen?model=nova-3",
       token: "minted-grant-token",
@@ -262,15 +271,15 @@ describe("DeepgramClient drainAndStop (#5143)", () => {
     await client.start();
     const ws = sockets[0]!;
     const drain = client.drainAndStop(500);
-    // Reply with Deepgram Metadata once CloseStream arrives so drain finishes cleanly.
-    const poll = setInterval(() => {
-      if (ws.sent.some((m) => m === JSON.stringify({ type: "CloseStream" }))) {
-        clearInterval(poll);
-        ws.onmessage?.({ data: JSON.stringify({ type: "Metadata" }) });
-      }
-    }, 5);
+    vi.advanceTimersByTime(14);
+    expect(ws.sent).toEqual([]);
+    vi.advanceTimersByTime(1);
+    await closeStream;
+    expect(ws.closed).toBe(false);
+    ws.onmessage?.({ data: JSON.stringify({ type: "Metadata" }) });
     await drain;
-    clearInterval(poll);
+    expect(ws.closed).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
 
     const tailIndex = ws.sent.indexOf(tailChunk);
     const finalizeIndex = ws.sent.indexOf(JSON.stringify({ type: "Finalize" }));
@@ -282,7 +291,8 @@ describe("DeepgramClient drainAndStop (#5143)", () => {
   });
 
   test("resolves drainAndStop immediately when the WebSocket closes mid-drain instead of waiting maxWaitMs", async () => {
-    const { sockets } = stubDrainBrowser();
+    vi.useFakeTimers();
+    const { sockets, closeStream } = stubDrainBrowser();
     const client = new DeepgramClient({
       url: "wss://api.deepgram.com/v1/listen?model=nova-3",
       token: "minted-grant-token",
@@ -291,18 +301,17 @@ describe("DeepgramClient drainAndStop (#5143)", () => {
 
     await client.start();
     const ws = sockets[0]!;
-    const startedAt = Date.now();
     const drain = client.drainAndStop(2000);
 
-    // Wait a tick until Finalize/CloseStream have been sent and drain is awaiting Metadata,
-    // then close the socket without ever sending Metadata.
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await closeStream;
     expect(ws.sent).toContain(JSON.stringify({ type: "CloseStream" }));
+    expect(ws.onclose, "the drain is still listening").toBeFunction();
+    expect(vi.getTimerCount(), "the fallback deadline is armed").toBeGreaterThan(0);
     ws.triggerClose();
 
+    // Observe completion without ever advancing the 2 s fallback deadline.
     await drain;
-    const elapsedMs = Date.now() - startedAt;
-    expect(elapsedMs, "DRAIN_SETTLED_ON_SOCKET_CLOSE_WITHOUT_WAITING_MAX_WAIT").toBeLessThan(500);
+    expect(vi.getTimerCount(), "socket close cancels the drain deadline").toBe(0);
   });
 });
 
