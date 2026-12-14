@@ -8,12 +8,17 @@
  * The input that runs is the input checked (review F2): a permission answer
  * that replaces the input, or a rewrite hook's `updatedInput`, is checked
  * again before it is allowed. `MultiEdit` is in the hook's matcher (review C3).
+ *
+ * The first deny of a call is kept per admission, only while that admission's
+ * hooks run, so a reused id starts clean (#6055). A launched worker's own
+ * `/tmp` is free only while the worker is live, and never where it mounted
+ * something of the host's (#6064).
  */
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { PermissionRequest } from "@schlessera/brain-ui-sdk/server";
+import { STALE_SAFETY_ADMISSION, type PermissionRequest } from "@schlessera/brain-ui-sdk/server";
 
 import {
   createNativeFileGuards,
@@ -46,6 +51,8 @@ function hook(
     shared?: string[];
     /** The turn's sandbox plan; null for a worker whose view is the host's own. */
     plan?: Record<string, unknown> | null;
+    /** The live worker's own mounts below `/tmp`, as the launcher reports them; undefined with no live worker (#6064). */
+    tmpMounts?: () => readonly string[] | undefined;
   } = {},
 ) {
   const asked: { toolUseId: string; toolName: string; input: unknown }[] = [];
@@ -94,6 +101,7 @@ function hook(
     log: () => {},
     observeFile: () => undefined,
     ...(options.shared ? { sharedDirectories: options.shared } : {}),
+    ...(options.tmpMounts ? { workerTmpMounts: options.tmpMounts } : {}),
   };
   const { nativeRefusal } = createNativeFileGuards(wiring);
   const run = mutatingHookFor(createPermissionContext(wiring, nativeRefusal));
@@ -590,10 +598,17 @@ describe("a launched worker's own /tmp is beyond the rule (#6062, ruling O2)", (
     "Write",
     { file_path, content: `Thread ${THREAD} has the plan.` },
   ];
-  /** What each call met at the gate: the rule's refusal when the hook asked the rule, else "not asked". */
+  /**
+   * What each call met at the gate: the rule's refusal when the hook asked the rule, else "not asked". The
+   * worker is live and mounted nothing of its own below `/tmp` unless `tmpMounts` says otherwise (#6064).
+   */
   async function answers(
     calls: readonly Call[],
-    options: { brainPath?: string; plan?: Record<string, unknown> } = {},
+    options: {
+      brainPath?: string;
+      plan?: Record<string, unknown>;
+      tmpMounts?: () => readonly string[] | undefined;
+    } = {},
   ) {
     const seen: Record<string, string> = {};
     for (const [tool, input] of calls) {
@@ -601,6 +616,7 @@ describe("a launched worker's own /tmp is beyond the rule (#6062, ruling O2)", (
         rule: async () => REFUSAL,
         brainPath: options.brainPath ?? BRAIN,
         plan: options.plan ?? PLAN,
+        tmpMounts: options.tmpMounts ?? (() => []),
       });
       const output = await h.call(tool, input);
       seen[`${tool} ${JSON.stringify(input.file_path ?? input.notebook_path)}`] =
@@ -681,6 +697,7 @@ describe("a launched worker's own /tmp is beyond the rule (#6062, ruling O2)", (
         BRAIN,
         [],
         strict,
+        [],
       ),
       "CLAUDE_NOTE_REACH_STRICT_AREA_ALIAS_CHECKED",
     ).toBe(false);
@@ -809,7 +826,14 @@ describe("a launched worker's own /tmp is beyond the rule (#6062, ruling O2)", (
 
   test("the plan is what frees the worker's /tmp: without one only a shared directory is beyond the rule", () => {
     expect(
-      nativeWriteOutsideBrain("Write", { file_path: "/tmp/odysseus-scratch.md" }, BRAIN, [], PLAN),
+      nativeWriteOutsideBrain(
+        "Write",
+        { file_path: "/tmp/odysseus-scratch.md" },
+        BRAIN,
+        [],
+        PLAN,
+        [],
+      ),
       "CLAUDE_NOTE_REACH_PLAN_OWN_TMP",
     ).toBe(true);
     expect(
@@ -826,5 +850,218 @@ describe("a launched worker's own /tmp is beyond the rule (#6062, ruling O2)", (
       ),
       "CLAUDE_NOTE_REACH_PLAN_ONLY_NATIVE_WRITERS",
     ).toBe(false);
+  });
+
+  // #6064 item 1: a runtime path the launcher derived from the worker's command, which the plan does not name.
+  test("a place the live worker mounts below /tmp is checked, at, under and above it, and the rest of /tmp stays free (#6064)", async () => {
+    const tmpMounts = () => ["/tmp/odysseus-bunx/bin/bun", "/tmp/odysseus-bunx-real/bun"];
+    const seen = await answers(
+      [
+        write("/tmp/odysseus-bunx/bin/bun"),
+        write("/tmp/odysseus-bunx/bin/bun/notes-link/plan.md"),
+        write("/tmp/odysseus-bunx"),
+        write("/tmp/odysseus-bunx-real/bun/notes-link/plan.md"),
+      ],
+      { tmpMounts },
+    );
+    expect(seen, "CLAUDE_NOTE_REACH_LIVE_MOUNT_CHECKED").toEqual(every(seen, REFUSAL));
+    expect(
+      await answers([write("/tmp/odysseus-scratch.md"), write("/tmp/odysseus-bunx-cache.md")], {
+        tmpMounts,
+      }),
+      "CLAUDE_NOTE_REACH_LIVE_MOUNT_LEAVES_OWN_TMP",
+    ).toEqual({
+      'Write "/tmp/odysseus-scratch.md"': "not asked",
+      'Write "/tmp/odysseus-bunx-cache.md"': "not asked",
+    });
+  });
+
+  test("with no live worker, or a wiring that cannot see one, every name in /tmp is checked (#6064)", async () => {
+    const calls = [write("/tmp/odysseus-scratch.md"), write("/tmp/brain-worker-scratch/ids.md")];
+    const seen = {
+      ...(await answers(calls, { tmpMounts: () => undefined })),
+      ...Object.fromEntries(
+        await Promise.all(
+          calls.map(async ([tool, input]) => {
+            const h = hook({ rule: async () => REFUSAL, brainPath: BRAIN, plan: PLAN });
+            const output = await h.call(tool, input);
+            return [
+              `unseen ${JSON.stringify(input.file_path)}`,
+              h.asked.length === 1
+                ? (decision(output).permissionDecisionReason ?? "asked, let go")
+                : "not asked",
+            ];
+          }),
+        ),
+      ),
+    };
+    expect(seen, "CLAUDE_NOTE_REACH_NO_LIVE_WORKER_CHECKED").toEqual(every(seen, REFUSAL));
+    expect(
+      nativeWriteOutsideBrain("Write", { file_path: "/tmp/odysseus-scratch.md" }, BRAIN, [], PLAN),
+      "CLAUDE_NOTE_REACH_UNKNOWN_MOUNTS_CHECKED",
+    ).toBe(false);
+  });
+});
+
+// #6055 items 1-2: the first deny of a call is kept per admission, and only while that admission's hooks run.
+describe("each admission of a call has its own first deny (#6055)", () => {
+  /**
+   * A typed turn whose admission view can be taken out of recording mid-test. While `held` names a wait, every
+   * hook that starts waits on it for the view's recording, as the host's collector makes it.
+   */
+  function staled(firstDenials?: Map<string, unknown>, held?: { wait?: Promise<void> }) {
+    let snapshot = {
+      evidenceRevision: "1",
+      trustRevision: "1",
+      authorityEpoch: "1",
+      scope: "ithaca",
+      policyHash: null,
+      restricted: false,
+      recordingAvailable: true,
+      authorityCurrent: true,
+    };
+    const signal = new AbortController().signal;
+    const wiring = createPermissionWiring({
+      req: {
+        prompt: "Save the voyage plan",
+        signal,
+        workerSandbox: { profile: "governed", areas: [], maskPaths: [] },
+        bridge: {
+          emit: () => {},
+          requestPermission: async () => ({ behavior: "allow" }),
+          admissionSafety: {
+            read: () => snapshot,
+            subscribe: () => () => {},
+            pendingRecording: () => (held?.wait ? [held.wait] : []),
+          },
+          googleNoteRule: async () => REFUSAL,
+        },
+      } as never,
+      allowedTools: ["Read", "Write", "Bash"],
+      confirmPatterns: [],
+      brainPath: "/srv/odysseus-brain",
+      turnLock: { acquireForTool: async () => ({ ok: true }), releaseForTool() {} } as never,
+      childEnv: {},
+      log: () => {},
+      observeFile: () => undefined,
+      ...(firstDenials ? { firstDenials } : {}),
+    } as PermissionWiringOptions);
+    const hooksFor = (toolName: string) =>
+      wiring
+        .hooks!.PreToolUse!.filter(
+          (group) => group.matcher === undefined || new RegExp(group.matcher).test(toolName),
+        )
+        .flatMap((group) => group.hooks);
+    const run = (
+      hook: ReturnType<typeof hooksFor>[number],
+      tool: string,
+      input: unknown,
+      id: string,
+    ) =>
+      hook(
+        {
+          hook_event_name: "PreToolUse",
+          tool_name: tool,
+          tool_input: input,
+          tool_use_id: id,
+        } as never,
+        id,
+        { signal },
+      );
+    /** The hook of the group whose matcher names the tool, and the others: the mutating hook asks the rule. */
+    const split = (toolName: string) => {
+      const groups = wiring.hooks!.PreToolUse!.filter(
+        (group) => group.matcher === undefined || new RegExp(group.matcher).test(toolName),
+      );
+      const named = groups.filter((group) => group.matcher !== undefined);
+      return {
+        named: named.flatMap((group) => group.hooks),
+        rest: groups.filter((group) => group.matcher === undefined).flatMap((group) => group.hooks),
+      };
+    };
+    return {
+      hooksFor,
+      split,
+      run,
+      stale() {
+        snapshot = { ...snapshot, recordingAvailable: false };
+      },
+    };
+  }
+  const reasons = (outputs: unknown[]) =>
+    outputs
+      .map((output) => decision(output as never))
+      .filter((answer) => answer.permissionDecision === "deny")
+      .map((answer) => answer.permissionDecisionReason);
+  const NOTE = { file_path: "/srv/odysseus-brain/notes/voyage.md", content: LETTER };
+
+  test("a reused tool-use id's deny carries its own reason, not the earlier call's", async () => {
+    for (const reuse of ["Write", "Bash"] as const) {
+      const s = staled();
+      const first = await Promise.all(
+        s.hooksFor("Write").map((hook) => s.run(hook, "Write", NOTE, "toolu_reused")),
+      );
+      expect(reasons(first), `CLAUDE_FIRST_DENY_IS_THE_RULES ${reuse}`).toEqual([REFUSAL]);
+      // The runtime admits a later call under the same id, after a safety change: every hook refuses it as stale.
+      s.stale();
+      const input = reuse === "Write" ? NOTE : { command: "ls notes" };
+      const later = await Promise.all(
+        s.hooksFor(reuse).map((hook) => s.run(hook, reuse, input, "toolu_reused")),
+      );
+      expect(reasons(later).length, `CLAUDE_REUSED_ID_DENIED ${reuse}`).toBeGreaterThan(0);
+      expect(reasons(later), `CLAUDE_REUSED_ID_OWN_REASON ${reuse}`).toEqual(
+        reasons(later).map(() => STALE_SAFETY_ADMISSION),
+      );
+    }
+  });
+
+  test("a later admission under an id whose earlier admission is still open keeps its own reason", async () => {
+    const held = new Map<string, unknown>();
+    const wait: { wait?: Promise<void> } = {};
+    const s = staled(held, wait);
+    const { named, rest } = s.split("Write");
+    expect([named.length, rest.length > 0], "CLAUDE_OPEN_ADMISSION_HOOKS").toEqual([1, true]);
+    // The first admission: the rule refuses it; its other hooks are still waiting on the view's recording.
+    const first = [await s.run(named[0]!, "Write", NOTE, "toolu_open")];
+    let release = () => {};
+    wait.wait = new Promise<void>((done) => (release = done));
+    const open = rest.map((hook) => s.run(hook, "Write", NOTE, "toolu_open"));
+    delete wait.wait;
+    expect(reasons(first), "CLAUDE_OPEN_FIRST_DENY_IS_THE_RULES").toEqual([REFUSAL]);
+    expect(held.size, "CLAUDE_OPEN_ADMISSION_HELD").toBe(1);
+    // A second admission under the same id, after a safety change, while the first is still open.
+    s.stale();
+    const later = await Promise.all(
+      s.hooksFor("Write").map((hook) => s.run(hook, "Write", NOTE, "toolu_open")),
+    );
+    expect(reasons(later).length, "CLAUDE_OPEN_LATER_DENIED").toBeGreaterThan(0);
+    expect(reasons(later), "CLAUDE_OPEN_LATER_OWN_REASON").toEqual(
+      reasons(later).map(() => STALE_SAFETY_ADMISSION),
+    );
+    release();
+    expect(reasons(await Promise.all(open)), "CLAUDE_OPEN_FIRST_KEEPS_THE_RULES_REASON").toEqual(
+      rest.map(() => REFUSAL),
+    );
+    expect(held.size, "CLAUDE_OPEN_ADMISSIONS_RELEASED").toBe(0);
+  });
+
+  test("a call's first deny is held while its hooks run, and released once the last of them returns", async () => {
+    const held = new Map<string, unknown>();
+    const s = staled(held);
+    const hooks = s.hooksFor("Write");
+    expect(hooks.length, "CLAUDE_WRITE_HAS_SIBLING_HOOKS").toBeGreaterThan(1);
+    const outputs = [await s.run(hooks[0]!, "Write", NOTE, "toolu_settled")];
+    expect(reasons(outputs), "CLAUDE_FIRST_HOOK_DENIES").toEqual([REFUSAL]);
+    expect(held.size, "CLAUDE_FIRST_DENY_HELD_WHILE_SIBLINGS_RUN").toBe(1);
+    for (const hook of hooks.slice(1))
+      outputs.push(await s.run(hook, "Write", NOTE, "toolu_settled"));
+    expect(held.size, "CLAUDE_FIRST_DENY_RELEASED_ON_SETTLE").toBe(0);
+    // A call none of whose hooks denies leaves nothing behind either.
+    await Promise.all(
+      s
+        .hooksFor("Read")
+        .map((hook) => s.run(hook, "Read", { file_path: "notes/a.md" }, "toolu_read")),
+    );
+    expect(held.size, "CLAUDE_ALLOWED_CALL_LEAVES_NOTHING").toBe(0);
   });
 });

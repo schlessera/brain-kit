@@ -1,5 +1,5 @@
 import { workspaceWriteRefusal } from "@schlessera/brain-host-runtime";
-import { toolAvailabilityRefusal } from "./tool-availability.js";
+import { NATIVE_WRITE_TOOLS, toolAvailabilityRefusal } from "./tool-availability.js";
 import { createHash } from "node:crypto";
 import {
   closeSync,
@@ -164,6 +164,24 @@ export interface PermissionWiringOptions {
    * under the turn's sandbox plan (#6062, ruling O2).
    */
   sharedDirectories?: readonly string[];
+  /**
+   * The places below `/tmp` the live worker mounts something of the host's at
+   * (`LaunchedWorker.tmpMounts`, #6064), read at each check; undefined while no
+   * worker is live or they are not known. Only with them is a name in the
+   * worker's own `/tmp` beyond the Google note rule (`nativeWriteOutsideBrain`).
+   */
+  workerTmpMounts?: () => readonly string[] | undefined;
+  /**
+   * Test seam: where the first deny of each admission of a call is held while
+   * that admission's PreToolUse hooks run (#6055). A fresh map by default.
+   */
+  firstDenials?: Map<string, FirstDenial>;
+}
+
+/** The first deny one admission of a call got, and how many of its PreToolUse hooks have returned (#6055). */
+export interface FirstDenial {
+  reason?: string;
+  returned: number;
 }
 
 /**
@@ -280,7 +298,7 @@ export function createNativeFileGuards(options: PermissionWiringOptions) {
     return key !== undefined ? { key, version: { status: "unavailable" } } : undefined;
   };
   const nativeRefusal = async (toolName: string, input: unknown): Promise<string | null> => {
-    if (req.autonomous || !["Write", "Edit", "NotebookEdit"].includes(toolName)) return null;
+    if (req.autonomous || !NATIVE_WRITE_TOOLS.includes(toolName)) return null;
     const path = filePath(toolName, input),
       current = path ? observation(path) : undefined;
     if (!current) return null;
@@ -345,7 +363,7 @@ export function createNativeFileGuards(options: PermissionWiringOptions) {
     } else if (
       path &&
       hookInput.hook_event_name === "PostToolUse" &&
-      ["Write", "Edit", "NotebookEdit"].includes(hookInput.tool_name)
+      NATIVE_WRITE_TOOLS.includes(hookInput.tool_name)
     ) {
       const response = hookInput.tool_response as {
         content?: unknown;
@@ -401,7 +419,7 @@ export function createPermissionContext(
 ) {
   const { req, allowedTools, brainPath, turnLock, log } = options;
   const nativeAuthorityRefusal = (name: string): string | undefined =>
-    options.denyNativeWrites && ["Write", "Edit", "NotebookEdit"].includes(name)
+    options.denyNativeWrites && NATIVE_WRITE_TOOLS.includes(name)
       ? "Native file writes are unavailable in this turn's profile or voice posture. Use the permitted server application tools instead."
       : undefined;
   const commandPolicy: CompiledWorkerCommandPolicy = compileWorkerCommandPolicy(
@@ -624,6 +642,7 @@ export function createPermissionContext(
       brainPath,
       options.sharedDirectories ?? [],
       noteRulePlan(),
+      options.workerTmpMounts?.(),
     )
       ? null
       : ((await rule(write)) ?? null);
@@ -1598,9 +1617,12 @@ export function createPermissionWiring(
   // input from several hooks, and a later admission can be denied before its
   // begin() (#3812).
   const admissions = new Map<string, number>();
+  /** Which admission under `toolUseId`, for `toolName`, a hook counting in `seen` is about to take part in. */
+  const nextAdmission = (toolUseId: string, toolName: string, seen: Map<string, number>) =>
+    (seen.get(JSON.stringify([toolName, toolUseId])) ?? 0) + 1;
   const admit = (toolUseId: string, toolName: string, seen: Map<string, number>) => {
     const key = JSON.stringify([toolName, toolUseId]);
-    const count = (seen.get(key) ?? 0) + 1;
+    const count = nextAdmission(toolUseId, toolName, seen);
     seen.set(key, count);
     if (count > (admissions.get(key) ?? 0)) {
       admissions.set(key, count);
@@ -1704,53 +1726,76 @@ export function createPermissionWiring(
   };
   const mutatingHook = mutatingHookFor(ctx);
   const { agentHook, rtkHook } = createRewriteHooks(ctx, options);
-  // The reason of the first deny this backend gave each call (#6028). The
-  // runtime keeps the reason of the LAST deny it receives for a call, and the
-  // first deny refuses the call at the collector, which takes the call's own
-  // admission view out of recording: a sibling hook finishing after it would
-  // read that refusal as a safety change and answer the stale-admission text,
-  // hiding why the call was refused. Only that misdiagnosis is replaced: a
-  // later stale-admission deny of an already refused call carries the first
-  // deny's reason. Any other deny keeps its own reason, so which reason the
-  // runtime keeps never depends on which hook finished first. Only the text
-  // changes; every deny stays a deny.
-  const refusals = new Map<string, string>();
+  // The reason of the first deny this backend gave each admission of a call
+  // (#6028). The runtime keeps the reason of the LAST deny it receives for a
+  // call (the note next to `MEASURED_RUNTIME`, `measured-runtime.ts`, names
+  // the test that pins it), and the first deny refuses the call at the
+  // collector, which takes the call's own admission view out of recording: a
+  // sibling hook finishing after it would read that refusal as a safety
+  // change and answer the stale-admission text, hiding why the call was
+  // refused. Only that misdiagnosis is replaced: a later stale-admission deny
+  // of an already refused admission carries the first deny's reason. Any
+  // other deny keeps its own reason, so which reason the runtime keeps never
+  // depends on which hook finished first. Only the text changes; every deny
+  // stays a deny.
+  //
+  // Kept per admission and only while it is open (#6055). The runtime decides
+  // a call once every PreToolUse hook whose matcher takes its name has
+  // returned, and runs no later hook for a call a PreToolUse hook denied (no
+  // PostToolUse, PostToolUseFailure or PermissionDenied: observed on the
+  // runtime `MEASURED_RUNTIME` names), so an admission's entry goes when the
+  // last of those hooks returns. A later admission under a reused id is
+  // another entry, so it never answers with an earlier call's reason.
+  const firstDenials = options.firstDenials ?? new Map<string, FirstDenial>();
   // Claude runs matching hooks in parallel. Every hook, including a read
   // observation or rewrite that finishes last, must fence its own final wait.
   // Outward gates still recompute standing/per-use authority in their bodies.
   const fence: (hook: HookCallback) => HookCallback = (hook) => {
     const seen = new Map<string, number>();
     return async (...args) => {
-      const done =
-        args[0].hook_event_name === "PreToolUse"
-          ? req.bridge.inputSafety?.trackHook?.(args[0].tool_use_id)
-          : undefined;
+      const call = args[0].hook_event_name === "PreToolUse" ? args[0] : undefined;
+      const done = call ? req.bridge.inputSafety?.trackHook?.(call.tool_use_id) : undefined;
+      // The admission of the call this run of the hook belongs to (#6055).
+      const admission = call
+        ? JSON.stringify([
+            call.tool_name,
+            call.tool_use_id,
+            nextAdmission(call.tool_use_id, call.tool_name, seen),
+          ])
+        : undefined;
       try {
-        if (args[0].hook_event_name === "PreToolUse")
-          admit(args[0].tool_use_id, args[0].tool_name, seen);
+        if (call) admit(call.tool_use_id, call.tool_name, seen);
         let output = await fenced(hook, args);
         if (
-          args[0].hook_event_name === "PreToolUse" &&
+          call &&
+          admission &&
           "hookSpecificOutput" in output &&
           output.hookSpecificOutput?.hookEventName === "PreToolUse" &&
           output.hookSpecificOutput.permissionDecision === "deny"
         ) {
-          const first = refusals.get(args[0].tool_use_id);
-          if (first === undefined)
-            refusals.set(
-              args[0].tool_use_id,
-              output.hookSpecificOutput.permissionDecisionReason ?? "Blocked by hook",
-            );
+          const held = firstDenials.get(admission) ?? { returned: 0 };
+          firstDenials.set(admission, held);
+          if (held.reason === undefined)
+            held.reason = output.hookSpecificOutput.permissionDecisionReason ?? "Blocked by hook";
           else if (output.hookSpecificOutput.permissionDecisionReason === STALE_SAFETY_ADMISSION)
             output = {
               ...output,
-              hookSpecificOutput: { ...output.hookSpecificOutput, permissionDecisionReason: first },
+              hookSpecificOutput: {
+                ...output.hookSpecificOutput,
+                permissionDecisionReason: held.reason,
+              },
             };
-          await refuse(args[0].tool_use_id);
+          await refuse(call.tool_use_id);
         }
         return output;
       } finally {
         done?.();
+        if (call && admission) {
+          const held = firstDenials.get(admission) ?? { returned: 0 };
+          held.returned++;
+          if (held.returned >= preToolUseHooks(call.tool_name)) firstDenials.delete(admission);
+          else firstDenials.set(admission, held);
+        }
       }
     };
   };
@@ -1925,25 +1970,40 @@ export function createPermissionWiring(
       : { continue: true };
   };
 
+  const preToolUse: { matcher?: string; hooks: HookCallback[] }[] = [
+    // First, and over every tool (no matcher): nothing the runtime would
+    // otherwise wave through gets to skip the decision, including a
+    // subagent's own tool calls, which surface here under their own names.
+    // First rather than last because that is the order the merge was
+    // measured in. Note that tests index this array positionally, so a
+    // test for an enforced turn must match on the matcher, not the index.
+    ...(enforced ? [{ hooks: [fence(enforcementHook)] }] : []),
+    { matcher: MUTATING_TOOL_MATCHER, hooks: [fence(mutatingHook)] },
+    { matcher: "^Agent$", hooks: [fence(agentHook)] },
+    { matcher: "^Bash$", hooks: [fence(rtkHook)] },
+    ...(!req.autonomous ? [{ matcher: "^Read$", hooks: [fence(beginNativeRead)] }] : []),
+    ...(!enforced && (!req.autonomous || req.bridge.inputSafety)
+      ? [{ hooks: [fence(enforcementHook)] }]
+      : []),
+  ];
+  const matchers = preToolUse.map((group) => ({
+    takes: group.matcher === undefined ? null : new RegExp(group.matcher),
+    hooks: group.hooks.length,
+  }));
+  /** How many PreToolUse hooks the runtime runs for one admission of `toolName`: each whose matcher takes it. */
+  const preToolUseHooks = (toolName: string) =>
+    matchers.reduce(
+      (count, group) =>
+        count + (group.takes === null || group.takes.test(toolName) ? group.hooks : 0),
+      0,
+    );
+  /** The native file observation's matcher, over every native writer (#6064). */
+  const nativeFiles = `^(Read|${NATIVE_WRITE_TOOLS.join("|")})$`;
+
   return {
     canUseTool,
     hooks: {
-      PreToolUse: [
-        // First, and over every tool (no matcher): nothing the runtime would
-        // otherwise wave through gets to skip the decision, including a
-        // subagent's own tool calls, which surface here under their own names.
-        // First rather than last because that is the order the merge was
-        // measured in. Note that tests index this array positionally, so a
-        // test for an enforced turn must match on the matcher, not the index.
-        ...(enforced ? [{ hooks: [fence(enforcementHook)] }] : []),
-        { matcher: MUTATING_TOOL_MATCHER, hooks: [fence(mutatingHook)] },
-        { matcher: "^Agent$", hooks: [fence(agentHook)] },
-        { matcher: "^Bash$", hooks: [fence(rtkHook)] },
-        ...(!req.autonomous ? [{ matcher: "^Read$", hooks: [fence(beginNativeRead)] }] : []),
-        ...(!enforced && (!req.autonomous || req.bridge.inputSafety)
-          ? [{ hooks: [fence(enforcementHook)] }]
-          : []),
-      ],
+      PreToolUse: preToolUse,
       ...(!req.autonomous ||
       req.bridge.inputSafety ||
       (req.autonomous.allowedTools.length > 0 &&
@@ -1952,15 +2012,11 @@ export function createPermissionWiring(
         ))
         ? {
             PostToolUse: [
-              ...(!req.autonomous
-                ? [{ matcher: "^(Read|Write|Edit|NotebookEdit)$", hooks: [finishNativeFile] }]
-                : []),
+              ...(!req.autonomous ? [{ matcher: nativeFiles, hooks: [finishNativeFile] }] : []),
               { hooks: [safetyResult] },
             ],
             PostToolUseFailure: [
-              ...(!req.autonomous
-                ? [{ matcher: "^(Read|Write|Edit|NotebookEdit)$", hooks: [finishNativeFile] }]
-                : []),
+              ...(!req.autonomous ? [{ matcher: nativeFiles, hooks: [finishNativeFile] }] : []),
               { hooks: [safetyResult] },
             ],
           }
