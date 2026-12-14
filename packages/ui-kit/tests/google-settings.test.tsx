@@ -735,7 +735,7 @@ const WITHDRAW = {
 const GEMINI_CONFIRM = "Confirm: Gemini Live does not train on my data";
 
 describe("GoogleTrainingConfirmations", () => {
-  test("each row names the recipient as the warning does, how it receives the mail, the account and the date", async () => {
+  test("each row names the recipient as the warning does, how it receives the data, the account and the date", async () => {
     await render(
       <GoogleTrainingConfirmations
         {...trainingProps({ confirmations: [...fx.confirmations(), fx.geminiLive] })}
@@ -937,7 +937,10 @@ describe("GoogleTrainingConfirmations", () => {
     await click(opener);
     expect(calls(onGiveVoice), "TRAINING_VOICE_NEEDS_QUESTION").toHaveLength(0);
     const question = $("[data-google-voice-question]");
-    expect(question.textContent).toBe("Send your Gmail results to GPT-Live?");
+    expect(question.closest('[role="group"]')?.textContent, "VOICE_COVERS_CALENDAR").toContain(
+      "Gmail and Calendar",
+    );
+    expect(question.textContent).toBe("Send your Google results to GPT-Live?");
     expect(who(document.activeElement), "the question takes focus").toBe(who(question));
     expect(
       named(`Confirm Gemini Live for ${fx.ODYSSEUS}…`).getAttribute("aria-disabled"),
@@ -1276,7 +1279,7 @@ describe("GoogleTrainingConfirmations", () => {
   test("empty, loading and failed", async () => {
     await render(<GoogleTrainingConfirmations {...trainingProps({ confirmations: [] })} />);
     expect(document.body.textContent).toContain(
-      "None yet. Brain asks the first time a Gmail result would reach a model provider.",
+      "None yet. Brain asks the first time a Google result would reach a model provider.",
     );
     await render(<GoogleTrainingConfirmations {...trainingProps({ state: "loading" })} />);
     expect(

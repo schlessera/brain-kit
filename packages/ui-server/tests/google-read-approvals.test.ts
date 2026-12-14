@@ -116,6 +116,7 @@ function harness(
   options: {
     dialog?: Dialog | ((tool: string) => Dialog | undefined);
     calendar?: boolean;
+    beforeEventPrompt?: () => Promise<void>;
     training?: Pick<typeof TRAINING_CONFIRMED, "admit">;
     onAudit?: (event: GoogleCallAudit) => void;
     incompleteSearch?: boolean;
@@ -241,6 +242,11 @@ function harness(
             : null;
       if (asked && params.requestState === undefined)
         counts.set(asked, (counts.get(asked) ?? 0) | 1);
+    }
+    if (options.beforeEventPrompt) {
+      const { params } = JSON.parse(String(init.body));
+      if (params?.name === "get_event" && params.requestState === undefined)
+        return options.beforeEventPrompt().then(() => fake.fetch(url, init));
     }
     return fake.fetch(url, init);
   };
@@ -5379,6 +5385,97 @@ test("calendar event approvals use only this chat's saved title and start, never
   expect(await read()).toMatchObject({ ok: false, error: { code: "not_found" } });
   expect(h.fake.calls).toHaveLength(8);
 });
+
+for (const stage of ["reschedule", "before prompt", "reconnect", "during audit"] as const)
+  test(`calendar binds a pending read to its original chat and latest released details: ${stage}`, async () => {
+    const event = {
+      id: "assembly",
+      summary: "Ithaca assembly",
+      start: { date: "2026-07-12" },
+      end: { date: "2026-07-13" },
+    };
+    let pending = false;
+    let refreshed = false;
+    const h = harness({
+      calendar: true,
+      edit: (mail) => {
+        mail.list_events = { data: { events: [event] } };
+        mail.get_event = { data: event };
+      },
+      beforeEventPrompt: async () => {
+        if (stage === "before prompt") h.state.session = "aeaea";
+        if (stage === "reconnect") h.state.status.connectedAt = "2026-07-12T10:00:00Z";
+        if (stage !== "reschedule") return;
+        event.summary = "The council";
+        event.start.date = "2026-07-14";
+        event.end.date = "2026-07-15";
+        refreshed = (await list()).ok;
+      },
+      onAudit: () => {
+        if (pending && stage === "during audit") h.state.session = "aeaea";
+      },
+    });
+    for (const id of [h.state.session, "aeaea"])
+      h.db
+        .query("INSERT INTO sessions(id,title,created_at,last_active_at) VALUES (?,?,?,?)")
+        .run(id, "Voyage", AT, AT);
+    h.state.status.scopes = ["https://www.googleapis.com/auth/calendar.events.readonly"];
+    const policy = resolveGooglePolicy({
+      enabled: true,
+      account: "odysseus@example.com",
+      services: ["calendar"],
+    });
+    const turn = h.turn({ policy: () => policy });
+    const tool = "brain_google_calendar_read";
+    const list = () =>
+      h.tools.call(turn, {
+        tool,
+        input: {
+          target: "events",
+          calendar: "primary",
+          start: "2026-07-12T00:00:00Z",
+          end: "2026-07-16T00:00:00Z",
+        },
+      });
+    const page = await list();
+    if (!page.ok || page.tool !== tool || page.result.kind !== "events")
+      throw new Error(JSON.stringify(page));
+    const handle = page.result.events[0]!.event;
+    h.decide(async () => ({
+      behavior: "allow",
+      updatedInput: { choice: "ALLOW_ONCE" },
+      forSession: stage === "before prompt" || stage === "reconnect",
+    }));
+    pending = true;
+    const result = await h.tools.call(turn, {
+      tool,
+      input: { target: "event", calendar: "primary", event: handle },
+    });
+    if (stage === "reschedule") {
+      expect(refreshed).toBe(true);
+      expect(result.ok).toBe(true);
+      expect(h.cards.at(-1)?.input, "CALENDAR_CURRENT_DETAILS").toMatchObject({
+        item: { known: true, subject: "The council", allDayStart: "2026-07-14" },
+      });
+    } else if (stage === "reconnect") {
+      expect(h.cards, "CALENDAR_NO_RECONNECTED_CARD").toHaveLength(1);
+      expect(h.rows()).toEqual([]);
+      expect(result.ok).toBe(false);
+    } else {
+      expect(h.state.session).toBe("aeaea");
+      if (stage === "before prompt") {
+        expect(h.cards, "CALENDAR_NO_FOREIGN_CARD").toHaveLength(1);
+        expect(h.rows()).toEqual([]);
+        expect(h.fake.calls.filter((name) => name === "get_event")).toHaveLength(1);
+      } else {
+        expect(h.audits.at(-1)?.outcome, "CALENDAR_CORRECTED_AUDIT").toBe("withheld");
+      }
+      expect(result, "CALENDAR_CHAT_BOUND_RELEASE").toMatchObject({
+        ok: false,
+        error: { reason: "chat_not_marked" },
+      });
+    }
+  });
 
 for (const stage of ["save", "audit"] as const)
   test(`calendar withholds event details when the recipient changes during ${stage}`, async () => {

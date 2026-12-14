@@ -1827,7 +1827,7 @@ describe("a Google read card answers with exactly the chosen value (#5208)", () 
           updatedInput: { choice: "PROCEED" },
           channel: "card",
         },
-        "Confirmed · Gmail to Anthropic · odysseus@example.com",
+        "Confirmed · Google to Anthropic · odysseus@example.com",
       ],
       [
         "Don't send, nothing reaches Google",
@@ -1838,7 +1838,7 @@ describe("a Google read card answers with exactly the chosen value (#5208)", () 
           message: "Denied by user",
           channel: "card",
         },
-        "Not sent · Gmail to Anthropic · odysseus@example.com",
+        "Not sent · Google to Anthropic · odysseus@example.com",
       ],
     ] as const)
       for (const location of ["main", "subagent"] as const) {

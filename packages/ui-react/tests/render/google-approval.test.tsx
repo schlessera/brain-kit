@@ -2083,7 +2083,7 @@ const NOTE = {
   ],
   omitted: 0,
 };
-const TRAINING_CARD = "Brain asks: Send your Gmail results to Anthropic?";
+const TRAINING_CARD = "Brain asks: Send your Google results to Anthropic?";
 const NOTE_CARD = "Brain asks: Write a whole mail into your brain?";
 
 test.each([
@@ -2586,14 +2586,14 @@ test.each([
     "Proceed: Anthropic does not train on my data",
     TRAINING,
     TRAINING_CARD,
-    "Brain's training warning: confirmed, Gmail to Anthropic",
+    "Brain's training warning: confirmed, Google to Anthropic",
   ],
   [
     "training",
     "Don't send, nothing reaches Google",
     TRAINING,
     TRAINING_CARD,
-    "Brain's training warning: not sent, Gmail to Anthropic",
+    "Brain's training warning: not sent, Google to Anthropic",
   ],
   [
     "note",
@@ -2623,7 +2623,7 @@ test.each([
 );
 
 test.each([
-  ["training", TRAINING, "Brain's training warning: ended without an answer, Gmail to Anthropic"],
+  ["training", TRAINING, "Brain's training warning: ended without an answer, Google to Anthropic"],
   ["note", NOTE, "Brain's note card: ended without an answer, whole mail"],
 ] as const)(
   "Brain's %s card the host closed is a group named by how it closed, in the words its line draws (#5588, #5604 item 13)",

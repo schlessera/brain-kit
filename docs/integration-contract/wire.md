@@ -4922,7 +4922,11 @@ Calendar (#4222) uses `list_calendars`, `list_events`, `search_events`,
 keeps `operation: "calendar.events.list"` for Google's choices and carries
 `grantOperation: "calendar.freebusy"` for the session grant. That grant
 cannot approve an event content read.
-An event card takes its `item` only from the requesting chat's handle record.
+An event card reads its `item` from the requesting chat's handle record
+when the card is raised. The Calendar read stays bound to its original
+chat through approval, grant use, dispatch and final release after audit.
+The card and grant must match the connection that started the read.
+A change of chat withholds the result.
 `subject` holds the title, `sender` is null, and `date` holds the start instant
 or is null. An all-day start uses `allDayStart` (ISO date). A saved handle
 with missing or unreadable display data has `known: false` and reason
@@ -5075,7 +5079,9 @@ live grants in the read-grant list (`GoogleReadGrantList`,
 ## Google training warning (additive, #5127)
 
 Ruling 7 (Nov 30 Q7: warn and confirm per combination). Google's terms forbid
-using the owner's mail for training, and the ban covers every recipient (U5).
+using the owner's Google data for training, and the ban covers every recipient (U5).
+Both the chat warning and the voice confirmation name Gmail and Calendar.
+A confirmation covers the recipient and account across enabled services.
 A Gmail call or Calendar read runs only once the owner has confirmed that the turn's model
 provider does not train on their data, for the policy's Google account. The
 host checks this after the policy admitted the call and the account's

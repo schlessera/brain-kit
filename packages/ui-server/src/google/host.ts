@@ -169,6 +169,7 @@ import {
   admitGoogleWriteRead,
   admitGoogleWriteRequest,
   createGoogleReadApprovals,
+  googleConnectionIdentity,
   googleCredentialKey,
   googleReadContinuation,
   googleReadHeld,
@@ -177,6 +178,7 @@ import {
   googleWriteReads,
   noteThreadListing,
   settleThreadReads,
+  type CalendarReadApproval,
   type GoogleReadApprovalAudit,
   type GoogleReadApprovalStorage,
   type GoogleReadApprovalTurn,
@@ -240,7 +242,6 @@ import {
   isGoogleToolName,
   type GoogleToolName,
   type CalendarReadPayload,
-  type GoogleReadApprovalItem,
   type GoogleToolCall,
   type GoogleToolResult,
   type GoogleTrainingModelRecipient,
@@ -931,8 +932,7 @@ type GoogleTrainingAdmitted = Extract<
   { ok: true }
 >;
 type GoogleCallContext = {
-  calendarItem?: GoogleReadApprovalItem;
-  calendarSession?: string | null;
+  calendar?: CalendarReadApproval;
   publishCalendarItems?: () => void;
   turn?: GoogleReadApprovalTurn;
   audit: GoogleReadApprovalAudit[];
@@ -1201,7 +1201,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
     let signal: AbortSignal | undefined;
     const wrap =
       (ask: NonNullable<GoogleToolsTurn["requestPermission"]>) => (request: PermissionRequest) => {
-        if (!live(flight))
+        if (!live(flight) || approvalScope.getStore()?.calendar?.current() === false)
           return Promise.resolve({
             behavior: "deny",
             message: CARD_WITHDRAWN,
@@ -1567,6 +1567,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
    */
   function admitRequest(): string | null {
     const scope = approvalScope.getStore();
+    if (scope?.calendar && !scope.calendar.current()) return NOT_MARKED.reason;
     const changed = scope?.training?.recheck("dispatch");
     if (changed) return changed.reason ?? "training_recipient_unknown";
     if (scope) scope.sent = (scope.sent ?? 0) + 1;
@@ -1611,12 +1612,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         };
       }
       // status reads the current token's stored identity, never the access token.
-      const identity = JSON.stringify([
-        status.home.path,
-        status.account!.email,
-        status.account!.subject,
-        status.connectedAt,
-      ]);
+      const identity = googleConnectionIdentity(status);
       const readGeneration = status.home.path ? readGoogleGeneration(status.home.path) : null;
       const generationState = JSON.stringify([identity, readGeneration]);
       if (generationState !== reportedGeneration) {
@@ -1712,7 +1708,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
                 scope?.write,
                 readScope.getStore(),
                 scope?.thread,
-                scope?.calendarItem,
+                scope?.calendar,
               );
             },
           }),
@@ -2006,8 +2002,9 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
       let binding: CalendarScope | undefined;
       const calendarRead = async (args: CalendarReadInput) => {
         const { connection } = opened;
-        const sessionId = scope?.calendarSession;
-        if (!storage || !sessionId || turn.sessionId() !== sessionId) return NOT_MARKED;
+        const calendar = scope?.calendar;
+        const sessionId = calendar?.sessionId;
+        if (!storage || !sessionId || !calendar.current()) return NOT_MARKED;
         if (typeof connection.generation !== "string") return CONNECTION_CHANGED;
         const accountIdentity = createHash("sha256")
           .update(JSON.stringify([connection.identity, connection.generation]))
@@ -2019,6 +2016,10 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
           accountIdentity,
         };
         binding = owner;
+        calendar.connection = connection;
+        // A concurrent page can refresh this event while Google or the grant store is answering.
+        if (args.target === "event")
+          calendar.item = () => storage.store.calendarHandle(owner, args.event!)?.item;
         const key = JSON.stringify([
           "calendar",
           owner,
@@ -2040,9 +2041,6 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
           signal: turn.signal,
           lookup: (handle) => storage.store.calendarHandle(owner, handle),
           remember: (row) => records.push(row),
-          nameEvent: (item) => {
-            scope.calendarItem = item;
-          },
           pageToken: continuation?.token ?? undefined,
           cursor: (token) => mintCursor(sessionId, key, token, [], connection),
         });
@@ -2076,7 +2074,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         if (scope) scope.failed = failedWith(scope, result);
         return refusal(tool, training.recheck(scope?.sent ? "release" : "dispatch") ?? result);
       }
-      if (binding && turn.sessionId() !== binding.sessionId) return refusal(tool, NOT_MARKED);
+      if (scope?.calendar && !scope.calendar.current()) return refusal(tool, NOT_MARKED);
       // The note rule's record covers the chat from its first result on (#5126): kept before the mark, so a marked chat without it is a gap.
       if (options.covered) {
         try {
@@ -2090,6 +2088,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         }
         if (!live(flight)) return withheld();
       }
+      if (scope?.calendar && !scope.calendar.current()) return refusal(tool, NOT_MARKED);
       // The chat holds this account's data from here on (#5124, #5547): marked before anything returns, or nothing
       // returns. The address is the one the training gate admitted the call for.
       if (options.marked) {
@@ -2112,6 +2111,7 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         // A mark written while the fence went up names a chat the owner did not review: disconnect reports it, and this result is withheld.
         if (!live(flight)) return withheld();
       }
+      if (scope?.calendar && !scope.calendar.current()) return refusal(tool, NOT_MARKED);
       // Provenance before return: a content view taints first, and an unrecorded taint withholds it.
       if (result.view === "content") {
         const target = tool === GMAIL_TOOL_NAMES.read ? ` ${(input as GmailReadInput).target}` : "";
@@ -2131,11 +2131,10 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
       if (tool === CALENDAR_TOOL_NAMES.read) {
         const late = training.recheck("release");
         if (late) return refusal(tool, late);
-        if (!storage || !binding || turn.sessionId() !== binding.sessionId)
-          return refusal(tool, NOT_MARKED);
+        if (!storage || !binding || !scope?.calendar?.current()) return refusal(tool, NOT_MARKED);
         if (!sameConnection(currentConnection, opened.connection))
           return refusal(tool, CONNECTION_CHANGED);
-        if (records.length && scope) {
+        if (records.length) {
           // Commit new, unguessable mappings before releasing their handles. No title or
           // start, including on an older alias, may come from a result withheld later.
           const owner = binding;
@@ -2269,7 +2268,6 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         }
         const approvalAudit: GoogleReadApprovalAudit[] = [];
         const callScope: GoogleCallContext = {
-          calendarSession: callSession,
           turn,
           audit: approvalAudit,
           seen: mailSeen(),
@@ -2287,6 +2285,18 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         // Always an answer: nothing a call brings, or any step throws, escapes as a rejection.
         try {
           tool = call.tool;
+          if (tool === CALENDAR_TOOL_NAMES.read) {
+            callScope.calendar = {
+              sessionId: callSession,
+              current() {
+                try {
+                  return !!callSession && turn.sessionId() === callSession;
+                } catch {
+                  return false;
+                }
+              },
+            };
+          }
           // The fence first (#5124): a disconnected host sends Google nothing and keeps nothing for the call, its audit line included.
           if (!(await admitted(flight))) flight.withheld = true;
           else {
@@ -2380,6 +2390,14 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
         // at Google keeps its own error too (#5604 item 25), since it holds nothing to withhold; any other becomes
         // the training refusal, unless it already refuses for that reason.
         const released = (answer: GoogleToolResult): GoogleToolResult => {
+          if (callScope.calendar?.sessionId && !callScope.calendar.current())
+            return refusal(answer.tool, NOT_MARKED);
+          if (
+            answer.ok &&
+            callScope.calendar?.connection &&
+            !sameConnection(currentConnection, callScope.calendar.connection)
+          )
+            return refusal(answer.tool, CONNECTION_CHANGED);
           const late = callScope.training?.recheck("release");
           if (!late) return answer;
           if (answer.ok) return refusal(answer.tool, late);

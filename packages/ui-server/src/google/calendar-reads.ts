@@ -98,7 +98,6 @@ interface CalendarReadContext {
   signal?: AbortSignal;
   lookup(handle: string): CalendarRecord | null;
   remember(record: CalendarRecord): void;
-  nameEvent(item: GoogleReadApprovalItem): void;
   pageToken?: string;
   cursor(token: string): string | null;
 }
@@ -216,7 +215,6 @@ export async function readCalendar(
   if (input.target === "event") {
     const record = ctx.lookup(input.event!);
     if (!record?.eventId || record.calendarId !== id) return missing;
-    ctx.nameEvent(record.item ?? { known: false, reason: "unavailable" });
     const response = await client.execute(
       "calendar.events.get",
       { ...target(id), eventId: record.eventId },
