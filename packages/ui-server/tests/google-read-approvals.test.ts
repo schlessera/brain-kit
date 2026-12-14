@@ -116,6 +116,8 @@ function harness(
   options: {
     dialog?: Dialog | ((tool: string) => Dialog | undefined);
     calendar?: boolean;
+    training?: Pick<typeof TRAINING_CONFIRMED, "admit">;
+    onAudit?: (event: GoogleCallAudit) => void;
     incompleteSearch?: boolean;
     record?: boolean;
     edit?: (mail: Record<string, Step>) => void;
@@ -249,7 +251,7 @@ function harness(
   const host = () =>
     paged(
       createGoogleToolsHost({
-        training: TRAINING_CONFIRMED,
+        training: options.training ?? TRAINING_CONFIRMED,
         credential: {
           status,
           accessToken: async () => {
@@ -264,6 +266,7 @@ function harness(
         audit: (scope, event) => {
           audits.push(event);
           auditChats.push(scope.sessionId);
+          options.onAudit?.(event);
         },
         report: (message) => {
           reports.push(message);
@@ -5357,7 +5360,7 @@ test("calendar event approvals use only this chat's saved title and start, never
   // An older row without its display record can still identify the event to Google.
   h.db.run("UPDATE google_calendar_handles SET item_json=NULL");
   expect(await read()).toMatchObject({ ok: true });
-  expect(h.cards.at(-1)?.input).toMatchObject({ item: { known: false, reason: "not_returned" } });
+  expect(h.cards.at(-1)?.input).toMatchObject({ item: { known: false, reason: "unavailable" } });
   expect(await read()).toMatchObject({ ok: true });
   expect(h.cards.at(-1)?.input, "CALENDAR_REFETCH_REFRESHES_ITEM").toMatchObject({
     item: { known: true, subject: event.summary, allDayStart: "2026-07-14", date: null },
@@ -5376,6 +5379,95 @@ test("calendar event approvals use only this chat's saved title and start, never
   expect(await read()).toMatchObject({ ok: false, error: { code: "not_found" } });
   expect(h.fake.calls).toHaveLength(8);
 });
+
+for (const stage of ["save", "audit"] as const)
+  test(`calendar withholds event details when the recipient changes during ${stage}`, async () => {
+    const event = {
+      id: "assembly",
+      summary: "Ithaca assembly",
+      start: { date: "2026-07-12" },
+      end: { date: "2026-07-13" },
+    };
+    let changed = false;
+    let pending = false;
+    const h = harness({
+      calendar: true,
+      edit: (mail) => {
+        mail.list_events = { data: { events: [event] } };
+        mail.get_event = { data: event };
+      },
+      training: {
+        admit: async () => ({
+          ok: true,
+          recheck: () =>
+            changed
+              ? {
+                  code: "policy_denied",
+                  reason: "training_recipient_unknown",
+                  message: "Recipient changed.",
+                }
+              : null,
+        }),
+      },
+      onAudit: () => {
+        if (pending && stage === "audit") changed = true;
+      },
+    });
+    h.db
+      .query("INSERT INTO sessions(id,title,created_at,last_active_at) VALUES (?,?,?,?)")
+      .run(h.state.session, "Voyage", AT, AT);
+    h.state.status.scopes = ["https://www.googleapis.com/auth/calendar.events.readonly"];
+    const policy = resolveGooglePolicy({
+      enabled: true,
+      account: "odysseus@example.com",
+      services: ["calendar"],
+    });
+    const turn = h.turn({ policy: () => policy });
+    const tool = "brain_google_calendar_read";
+    const list = () =>
+      h.tools.call(turn, {
+        tool,
+        input: {
+          target: "events",
+          calendar: "primary",
+          start: "2026-07-12T00:00:00Z",
+          end: "2026-07-13T00:00:00Z",
+        },
+      });
+    const page = await list();
+    if (!page.ok || page.tool !== tool || page.result.kind !== "events")
+      throw new Error(JSON.stringify(page));
+    const handle = page.result.events[0]!.event;
+    const read = () =>
+      h.tools.call(turn, {
+        tool,
+        input: {
+          target: "event",
+          calendar: "primary",
+          event: handle,
+        },
+      });
+    const save = h.store.saveCalendarHandles.bind(h.store);
+    const recording = spyOn(h.store, "saveCalendarHandles").mockImplementation(async (...args) => {
+      await save(...args);
+      if (pending && stage === "save") changed = true;
+    });
+    event.summary = "Withheld council";
+    pending = true;
+    try {
+      expect(await (stage === "save" ? list() : read())).toMatchObject({
+        ok: false,
+        error: { reason: "training_recipient_unknown" },
+      });
+    } finally {
+      recording.mockRestore();
+    }
+    pending = changed = false;
+    expect(await read()).toMatchObject({ ok: true });
+    expect(h.cards.at(-1)?.input, "CALENDAR_WITHHELD_TITLE").toMatchObject({
+      item: { known: true, subject: "Ithaca assembly", allDayStart: "2026-07-12" },
+    });
+  });
 
 test("calendar content is bounded after escaping and a failed handle write releases nothing", async () => {
   const event = { id: "assembly", summary: "Ithaca assembly", description: "\u0001".repeat(24000) };

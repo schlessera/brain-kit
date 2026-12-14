@@ -216,7 +216,7 @@ export async function readCalendar(
   if (input.target === "event") {
     const record = ctx.lookup(input.event!);
     if (!record?.eventId || record.calendarId !== id) return missing;
-    ctx.nameEvent(record.item ?? { known: false, reason: "not_returned" });
+    ctx.nameEvent(record.item ?? { known: false, reason: "unavailable" });
     const response = await client.execute(
       "calendar.events.get",
       { ...target(id), eventId: record.eventId },

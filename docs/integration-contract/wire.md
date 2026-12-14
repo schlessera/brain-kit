@@ -4924,8 +4924,13 @@ keeps `operation: "calendar.events.list"` for Google's choices and carries
 cannot approve an event content read.
 An event card takes its `item` only from the requesting chat's handle record.
 `subject` holds the title, `sender` is null, and `date` holds the start instant
-or is null. An all-day start uses `allDayStart` (ISO date). A missing or
-unreadable item is unknown. A missing handle stops before a Google request.
+or is null. An all-day start uses `allDayStart` (ISO date). A saved handle
+with missing or unreadable display data has `known: false` and reason
+`unavailable`. A missing handle stops before a Google request. The host
+publishes the title and start to this chat’s event handles only on release
+after the last recipient check. A withheld read cannot rename an event.
+A failed display update is logged. A later card can use the last saved
+details or report them unavailable until another released read refreshes them.
 
 A Google read card may include `sourceToolUseId` (#5288),
 the runtime-issued id of the tool call that caused the request. It is optional,
@@ -4966,7 +4971,7 @@ residual: when the host can save neither a result's names nor its gap
 marker, it holds the gap in memory and retries on the chat's next call or
 card, and a restart before that retry loses it, so a later card may say
 `not_returned` for mail that result returned. That card names nothing; it
-never names the wrong mail. Only `gmail.thread.get` and
+never names the wrong mail. For Gmail, only `gmail.thread.get` and
 `gmail.message.get` payloads carry it (`GOOGLE_READ_ITEM_OPERATIONS`); an
 absent `item` means the host keeps no record for the turn. The host never asks
 Google, or any other source, to name an item. The record behind it is display

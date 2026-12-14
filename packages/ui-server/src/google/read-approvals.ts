@@ -1112,7 +1112,7 @@ export function createGoogleReadApprovals(options: {
           : "brain_google_gmail_read";
       const item =
         request.operation === "calendar.events.get"
-          ? (calendarItem ?? { known: false as const, reason: "not_returned" as const })
+          ? (calendarItem ?? { known: false as const, reason: "unavailable" as const })
           : itemFor(request, turn);
       if (item) approval.item = item;
       const toolUseId = `google-read-${randomUUID()}`;

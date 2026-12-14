@@ -150,6 +150,39 @@ test("google read grant HTTP list and end are owner-only, session-owned and neve
   ).toBe(404);
 });
 
+test("Calendar pending display updates follow live aliases in one scope and retire on failure", async () => {
+  const h = fixture();
+  const { sessionId, principalId, brainId, accountIdentity } = h.context;
+  h.catalog.persistSessionStub(sessionId, "Voyage", null, "fake", principalId);
+  await h.catalog.settled!();
+  const owner = { sessionId, principalId, brainId, accountIdentity };
+  const other = { ...owner, accountIdentity: "island-account" };
+  const reports: string[] = [];
+  const store = createGoogleReadGrants(h.db, undefined, (message) => reports.push(message));
+  const entry = {
+    handle: "ev_" + "a".repeat(22),
+    calendarId: "primary",
+    eventId: "assembly",
+    item: null,
+  };
+  const alias = { ...entry, handle: "ev_" + "b".repeat(22) };
+  const island = { ...entry, handle: "ev_" + "c".repeat(22) };
+  await store.saveCalendarHandles(owner, [entry, alias], AT);
+  await store.saveCalendarHandles(other, [island], AT);
+  h.db.run(
+    "CREATE TRIGGER refused BEFORE UPDATE ON google_calendar_handles BEGIN SELECT RAISE(ABORT,'Full'); END",
+  );
+  const item = { ...LOOM_ITEM.item, sender: null };
+  store.publishCalendarItems(owner, [{ ...entry, item }], AT + 1);
+  expect(store.calendarHandle(owner, alias.handle)?.item, "CALENDAR_PENDING_ALIAS").toEqual(item);
+  expect(store.calendarHandle(other, island.handle)).toEqual(island);
+  h.db.query("DELETE FROM google_calendar_handles WHERE handle=?").run(entry.handle);
+  expect(store.calendarHandle(owner, entry.handle)).toBeNull();
+  await until(() => reports.length > 0 && store.calendarHandle(owner, alias.handle)?.item === null);
+  expect(reports[0]).toContain("Calendar approval details could not be refreshed");
+  expect(reports[0]).not.toContain(item.subject);
+});
+
 test("google read grants, Calendar handles and answered dialog are scrubbed by chat deletion, preserving other chats", async () => {
   const h = fixture();
   for (const session of ["voyage", "aeaea"])

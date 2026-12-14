@@ -933,6 +933,7 @@ type GoogleTrainingAdmitted = Extract<
 type GoogleCallContext = {
   calendarItem?: GoogleReadApprovalItem;
   calendarSession?: string | null;
+  publishCalendarItems?: () => void;
   turn?: GoogleReadApprovalTurn;
   audit: GoogleReadApprovalAudit[];
   omitted?: GoogleCallAudit["omitted"];
@@ -2134,9 +2135,17 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
           return refusal(tool, NOT_MARKED);
         if (!sameConnection(currentConnection, opened.connection))
           return refusal(tool, CONNECTION_CHANGED);
-        if (records.length) {
+        if (records.length && scope) {
+          // Commit new, unguessable mappings before releasing their handles. No title or
+          // start, including on an older alias, may come from a result withheld later.
+          const owner = binding;
+          const at = now();
+          const fresh = records
+            .filter((row) => !row.refresh)
+            .map((row) => ({ ...row, item: null }));
+          scope.publishCalendarItems = () => storage.store.publishCalendarItems(owner, records, at);
           try {
-            await storage.store.saveCalendarHandles(binding, records, now());
+            if (fresh.length) await storage.store.saveCalendarHandles(owner, fresh, at);
           } catch {
             return refusal(tool, {
               code: "recording_unavailable",
@@ -2506,6 +2515,9 @@ export function createGoogleToolsHost(options: GoogleToolsHostOptions): GoogleTo
           // Fenced while it was taken back or its correction written: the fence's answer, and nothing more.
           if (!live(flight)) return await disconnected();
         }
+        // The audit can outlive the recipient. Publish display data only after the final
+        // admission check, with no await between publishing and returning the answer.
+        if (final.ok) callScope.publishCalendarItems?.();
         return settled(final, operation(), callScope);
       } finally {
         flight.end();

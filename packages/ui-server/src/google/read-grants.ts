@@ -12,7 +12,7 @@ import {
   type GoogleReadAnswered,
   type GoogleReadApprovalItem,
 } from "@schlessera/brain-ui-sdk/tool-contracts";
-import { procedureCaller, type SqliteWriter } from "../db/write-worker.js";
+import { procedureCaller, trackPendingEffect, type SqliteWriter } from "../db/write-worker.js";
 import { assertLive } from "../ws/chat-lifecycle.js";
 import { leaseLapsed } from "./host-lease.js";
 
@@ -220,9 +220,8 @@ export function setup(db: Database) {
         const owner = [c.sessionId, c.principalId, c.brainId, c.accountIdentity] as const;
         for (const row of rows) {
           const item = row.item ? JSON.stringify(row.item) : null;
-          if (row.eventId) refresh.run(item, ...owner, row.calendarId, row.eventId);
-          if (!row.refresh)
-            insert.run(...owner, row.handle, row.calendarId, row.eventId, item, now);
+          if (row.refresh) refresh.run(item, ...owner, row.calendarId, row.eventId);
+          else insert.run(...owner, row.handle, row.calendarId, row.eventId, item, now);
         }
         db.query(
           "DELETE FROM google_calendar_handles WHERE rowid IN (SELECT rowid FROM google_calendar_handles WHERE session_id=? ORDER BY created_at DESC,rowid DESC LIMIT -1 OFFSET ?)",
@@ -480,6 +479,9 @@ export function createGoogleReadGrants(
 ) {
   const call = procedureCaller(db, { url, setup }, undefined, writer);
   const host = options.hostEpoch ?? null;
+  // Only released results enter this queue. A concurrent card can see the latest display
+  // record while the writer commits it, but only through a still-live handle in its own scope.
+  const publishing = new Map<string, { owner: CalendarScope; rows: CalendarRecord[] }[]>();
   /**
    * Answers this host has selected, or is selecting, but has not served (#5388). An id stays here from just
    * before its select until `serveAnswer`, or until a delete of its row succeeds. A select refused as not
@@ -599,6 +601,22 @@ export function createGoogleReadGrants(
   return {
     saveCalendarHandles: (c: CalendarScope, rows: CalendarRecord[], now: number) =>
       call("saveCalendarHandles", c, rows, now),
+    publishCalendarItems(owner: CalendarScope, rows: CalendarRecord[], now: number) {
+      const events = rows
+        .filter((row) => row.eventId !== null)
+        .map((row) => ({ ...row, refresh: true as const }));
+      if (!events.length) return;
+      const failed = (error: unknown) =>
+        tell(`Calendar approval details could not be refreshed: ${failureClass(error)}.`);
+      try {
+        const done = call("saveCalendarHandles", owner, events, now);
+        void trackPendingEffect(publishing, owner.sessionId, { owner, rows: events }, done).catch(
+          failed,
+        );
+      } catch (error) {
+        failed(error);
+      }
+    },
     calendarHandle(c: CalendarScope, handle: string): CalendarRecord | null {
       calendarScope.parse(c);
       assertLive(db, [["session", c.sessionId]]);
@@ -615,6 +633,17 @@ export function createGoogleReadGrants(
         } catch {
           item = { known: false, reason: "unavailable" };
         }
+      }
+      for (const { owner, rows } of publishing.get(c.sessionId) ?? []) {
+        if (
+          owner.principalId !== c.principalId ||
+          owner.brainId !== c.brainId ||
+          owner.accountIdentity !== c.accountIdentity
+        )
+          continue;
+        for (const record of rows)
+          if (record.calendarId === row.calendarId && record.eventId === row.eventId)
+            item = record.item;
       }
       return calendarRecord.parse({ ...row, handle, item });
     },
