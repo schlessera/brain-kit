@@ -1070,6 +1070,28 @@ describe("sections from chunks", () => {
     }
   });
 
+  test("a folded hit checks code only for exact lines and reuses the selected parse", async () => {
+    const path = "studies/harbour.md";
+    const body = [
+      "## Signal\n\nBeacon",
+      "## Log\n\n~~~\nBeacon\n~~~",
+      ...Array.from({ length: 5 }, (_, i) => `## Tide ${i}\n\nThe Beacon is lit.`),
+    ].join("\n\n");
+    const { ctx, db } = await brainWith({ [path]: study("Signals", body) });
+    const parse = spyOn(Object.getPrototypeOf(unified()), "parse");
+    try {
+      const out = await assembleContext(db, ctx, { query: "beacon", scope: { include: [path] } });
+      expect(out).toEndWith("#### Signal\nBeacon");
+      const inputs = parse.mock.calls.map(([text]) => text);
+      expect(inputs).toContain("~~~\nBeacon\n~~~");
+      expect(inputs).not.toContain("The Beacon is lit.");
+      expect(inputs.filter((text) => text === "Beacon")).toHaveLength(1);
+    } finally {
+      parse.mockRestore();
+      db.close();
+    }
+  });
+
   test.each([
     ["setext heading", "Harbour\n-------\n\nThe beacon is lit.", "beacon"],
     ["heading match", "## Harbour\n\nThe beacon is lit.", "Harbour"],

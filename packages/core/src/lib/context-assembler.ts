@@ -15,8 +15,7 @@ import {
   leadingBlankLength,
   lineIndex,
 } from "./chunker.js";
-import { topLevelBlocks, type TopLevelBlock } from "./document-parts.js";
-import { codeRanges } from "./markdown-code.js";
+import { blocksWithCode, topLevelBlocks, type TopLevelBlock } from "./document-parts.js";
 import { chunkMatchLine, hybridSearch } from "./search-engine.js";
 import type { ChunkMatch, SearchResult } from "./types.js";
 
@@ -946,6 +945,7 @@ function recordedSpan(
 function sourcePart(
   body: string,
   blocksOf: typeof topLevelBlocks,
+  codeOf: (text: string) => [number, number][],
   chunk: ChunkMatch,
   matchLine: string | null,
   range: [number, number] | null,
@@ -972,26 +972,27 @@ function sourcePart(
       const label = splitHeadings(chunk.content, sectionHeadings(blocksOf(chunk.content))).some(
         (block) => chunk.content.slice(block.start, block.end).trim() === matchLine,
       );
-      const own = (c: (typeof span.components)[number]) => {
+      const owns = (c: (typeof span.components)[number]) => {
         // A line wholly inside code (a fence of any kind, an indented block)
         // is code, never a heading or a line that owns the match.
-        const lines: string[] = c.heading === null ? [] : c.heading.split("\n");
-        if (!c.text.includes(matchLine)) return lines;
-        const code = codeRanges(c.text);
+        if (c.heading?.split("\n").some((line) => line.trim() === matchLine)) return true;
+        if (!c.text.includes(matchLine)) return false;
         let at = 0;
         for (const line of c.text.split("\n")) {
-          const end = at + line.trimEnd().length;
-          if (!code.some(([from, to]) => at >= from && end <= to)) lines.push(line);
+          if (line.trim() === matchLine) {
+            const end = at + line.trimEnd().length;
+            if (!codeOf(c.text).some(([from, to]) => at >= from && end <= to)) return true;
+          }
           at += line.length + 1;
         }
-        return lines;
+        return false;
       };
       const named = label ? chunkerHeadingText(matchLine) : null;
       const exact = label
         ? span.components.filter(
             (c) => c.heading !== null && chunkerHeadingText(c.heading) === named,
           )
-        : span.components.filter((c) => own(c).some((line) => line.trim() === matchLine));
+        : span.components.filter(owns);
       const holding =
         exact.length > 0 || label
           ? exact
@@ -1102,7 +1103,19 @@ function hitSection(
     }
     return blocks;
   };
-  const found = sourcePart(doc.body, blocksOf, best, matchLine, range);
+  // Only an exact source line in a folded span needs a code check.
+  // Keep the blocks from that parse for rendering the selected part.
+  const ranges = new Map<string, [number, number][]>();
+  const codeOf = (text: string) => {
+    let code = ranges.get(text);
+    if (!code) {
+      const result = blocksWithCode(text);
+      parsed.set(text, result.blocks);
+      ranges.set(text, (code = result.code));
+    }
+    return code;
+  };
+  const found = sourcePart(doc.body, blocksOf, codeOf, best, matchLine, range);
   if (!found) return null;
   const sectionText = ({ text }: SourcePart) => {
     const demoted = demoteHeadings(text, blocksOf(text));
