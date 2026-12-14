@@ -5,6 +5,7 @@
 
 import { describe, expect, test } from "bun:test";
 
+import { watchdogMs } from "../../../scripts/test-deadlines";
 import { call, JSON_BODY_MAX_BYTES } from "../src/client";
 
 const BOUND = 64 * 1024;
@@ -54,6 +55,7 @@ describe("error bodies", () => {
 
 describe("successful answers are bounded too (#5252)", () => {
   const MIB = 1024 * 1024;
+  const jsonLimit = 16 * MIB;
   /** A held body ends by itself after this long, so an unbounded reader resolves instead of hanging. */
   const RELEASE_MS = 3_000;
   const deps = { now: Date.now, sleep: async () => {} };
@@ -65,11 +67,7 @@ describe("successful answers are bounded too (#5252)", () => {
   } as const;
 
   type Served = { bytes: number; cancelled: boolean; finished: boolean; settled: Promise<void> };
-  function body(
-    chunks: Uint8Array[],
-    holdAfterFirst: boolean,
-    served: Served[],
-  ): ReadableStream<Uint8Array> {
+  function body(chunks: Uint8Array[], served: Served[], holdAfter = 1): ReadableStream<Uint8Array> {
     let settle!: () => void;
     const record: Served = {
       bytes: 0,
@@ -87,7 +85,7 @@ describe("successful answers are bounded too (#5252)", () => {
     let index = 0;
     return new ReadableStream<Uint8Array>({
       async pull(controller) {
-        if (holdAfterFirst && index === 1) await Promise.race([cancelled, Bun.sleep(RELEASE_MS)]);
+        if (index === holdAfter) await Promise.race([cancelled, Bun.sleep(watchdogMs(RELEASE_MS))]);
         if (record.cancelled) return;
         const next = chunks[index++];
         if (!next) {
@@ -121,19 +119,18 @@ describe("successful answers are bounded too (#5252)", () => {
 
   test("a 2xx answer past the JSON bound is a failed read on a loopback server, cancelled before its end", async () => {
     const served: Served[] = [];
-    const chunk = new TextEncoder().encode("a".repeat(MIB));
+    // The server can queue more bytes than the client has read. Stop the
+    // producer exactly one byte over the limit and withhold the remaining
+    // chunk until cancellation, so reading even once more cannot go unnoticed.
+    const chunk = new Uint8Array(MIB).fill(0x20);
+    const chunks = [...Array<Uint8Array>(jsonLimit / MIB).fill(chunk), chunk.subarray(0, 1), chunk];
     const server = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
       fetch: () =>
-        new Response(
-          body(
-            Array.from({ length: 64 }, () => chunk),
-            false,
-            served,
-          ),
-          { headers: { "content-type": "application/json" } },
-        ),
+        new Response(body(chunks, served, chunks.length - 1), {
+          headers: { "content-type": "application/json" },
+        }),
     });
     try {
       const loopback = ((url: string, init: RequestInit) =>
@@ -152,9 +149,7 @@ describe("successful answers are bounded too (#5252)", () => {
         { cancelled: served[0]!.cancelled, finished: served[0]!.finished },
         "OVERSIZED_SUCCESS_CANCELLED",
       ).toEqual({ cancelled: true, finished: false });
-      expect(served[0]!.bytes, "OVERSIZED_SUCCESS_STOPS_NEAR_THE_BOUND").toBeLessThan(
-        JSON_BODY_MAX_BYTES + 8 * MIB,
-      );
+      expect(served[0]!.bytes, "OVERSIZED_SUCCESS_STOPS_NEAR_THE_BOUND").toBe(jsonLimit + 1);
     } finally {
       server.stop(true);
     }
@@ -169,7 +164,6 @@ describe("successful answers are bounded too (#5252)", () => {
         new Response(
           body(
             [new TextEncoder().encode('{"id":'), new TextEncoder().encode('"sbx-ithaca"}')],
-            true,
             served,
           ),
         ),
@@ -207,7 +201,6 @@ describe("successful answers are bounded too (#5252)", () => {
       new Response(
         body(
           [new TextEncoder().encode('{"id":'), new TextEncoder().encode('"sbx-ithaca"}')],
-          true,
           served,
         ),
       )) as unknown as typeof fetch;
@@ -228,9 +221,11 @@ describe("successful answers are bounded too (#5252)", () => {
     ).toEqual({ cancelled: true, finished: false });
   });
 
-  test("a 2xx answer within the bound is parsed as before", async () => {
+  test.each(["within", "exactly at"])("a 2xx answer %s the JSON bound is parsed", async (size) => {
+    const json = '{"id":"sbx-ithaca"}';
+    const payload = size === "within" ? json : json.padEnd(jsonLimit);
     const r = await call(
-      context((async () => new Response('{"id":"sbx-ithaca"}')) as unknown as typeof fetch),
+      context((async () => new Response(payload)) as unknown as typeof fetch),
       spec,
       createRedactor(KEY),
       deps,

@@ -1,7 +1,16 @@
 import { workspaceWriteRefusal } from "@schlessera/brain-host-runtime";
 import { NATIVE_WRITE_TOOLS, toolAvailabilityRefusal } from "./tool-availability.js";
 import { createHash } from "node:crypto";
-import { relative, resolve } from "node:path";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+} from "node:fs";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import {
   createWorkerFileObserver,
   NativeFileVersions,
@@ -9,7 +18,7 @@ import {
   type ObservedWorkerFile,
 } from "@schlessera/brain-host-runtime/internal";
 import type { HookCallback, Options, PermissionResult } from "@anthropic-ai/claude-agent-sdk";
-import { outwardAdmissionRefusal } from "@schlessera/brain-ui-sdk/internal";
+import { classifyOutwardCall, outwardAdmissionRefusal } from "@schlessera/brain-ui-sdk/internal";
 import {
   type CompiledWorkerCommandPolicy,
   compileWorkerCommandPolicy,
@@ -27,6 +36,7 @@ import {
   commitOutwardPlan,
   observeOutwardPlan,
   OUTWARD_VOICE_REFUSAL,
+  type OutwardPlan,
 } from "@schlessera/brain-host-runtime/internal";
 import type { StartTurnRequest } from "@schlessera/brain-ui-sdk/server";
 import {
@@ -40,13 +50,73 @@ import {
 } from "@schlessera/brain-ui-sdk/server";
 
 import { BRAIN_UPDATE_TOOL, lockKeyForTool, MUTATING_TOOL_MATCHER } from "./tool-policy.js";
-import { nativeWriteOutsideBrain } from "./note-rule-reach.js";
+import { nativeWriteOutsideBrain, resolvePlanReadPaths } from "./note-rule-reach.js";
 import { STALE_SAFETY_ADMISSION } from "@schlessera/brain-ui-sdk/server";
 import type { TurnLockBinding } from "./turn-lock.js";
 import { createAgentHook, createRtkHook } from "./input-rewrite-hooks.js";
 import type { BackendLogFn } from "./options.js";
 
 const NO_ALLOWED_TOOLS: ReadonlySet<string> = new Set();
+const MUTATING_TOOL_RE = new RegExp(MUTATING_TOOL_MATCHER);
+const GIT_CONFIG_INCLUDE_RE = /\[\s*include(?:if)?\b|\bworktreeconfig\b/i;
+const GIT_CONFIG_CACHE_MAX_BYTES = 64 * 1024;
+const OUTWARD_CACHE_MAX_ENTRIES = 64;
+
+/**
+ * Reads the exact bytes of `<root>/.git/config` when `.git` is a real directory
+ * and `.git/config` is a small self-contained regular file (no includes or
+ * worktree config). Returns null when uncertain so callers fail closed and
+ * re-run live git remote resolution.
+ */
+function readGitConfigSnapshot(configRoot: string): { root: string; config: Buffer } | null {
+  let root: string;
+  try {
+    root = realpathSync(configRoot);
+  } catch {
+    return null;
+  }
+  const gitDir = join(root, ".git");
+  try {
+    if (!lstatSync(gitDir).isDirectory()) return null;
+  } catch {
+    return null;
+  }
+  const configPath = join(gitDir, "config");
+  let fd: number | undefined;
+  try {
+    fd = openSync(configPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const info = fstatSync(fd);
+    if (!info.isFile() || info.size > GIT_CONFIG_CACHE_MAX_BYTES) return null;
+    const config = readFileSync(fd);
+    if (config.length > GIT_CONFIG_CACHE_MAX_BYTES) return null;
+    if (GIT_CONFIG_INCLUDE_RE.test(config.toString("utf8"))) return null;
+    return { root, config };
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+/** Deep-enough copy so `commitOutwardPlan` mutations never bleed across callers. */
+function cloneOutwardPlan(plan: OutwardPlan): OutwardPlan {
+  return {
+    ...plan,
+    classification: {
+      ...plan.classification,
+      actions: plan.classification.actions.map((action) => ({ ...action })),
+    },
+    rules: [...plan.rules],
+    ...(plan.pattern
+      ? {
+          pattern: Object.assign(
+            new RegExp(plan.pattern.source, plan.pattern.flags),
+            plan.pattern.effect !== undefined ? { effect: plan.pattern.effect } : {},
+          ),
+        }
+      : {}),
+  };
+}
 
 /** Structural translation of a bridge PermissionDecision into the SDK's PermissionResult. */
 function toPermissionResult(
@@ -197,26 +267,42 @@ export function createNativeFileGuards(options: PermissionWiringOptions) {
     const path = toolName === "NotebookEdit" ? value.notebook_path : value.file_path;
     return typeof path === "string" ? path : undefined;
   };
-  const observation = (path: string): ObservedWorkerFile | undefined => {
-    const result = (options.observeFile ?? legacyObserve)?.(path);
-    if (result) return result;
-    const absolute = resolve(brainPath, path),
-      rel = relative(brainPath, absolute);
-    if (rel && rel !== ".." && !rel.startsWith("../"))
-      return { key: rel, version: { status: "unavailable" } };
+  const observedKeys = new Map<string, string>();
+  let realBrain: string | undefined;
+  try {
+    realBrain = realpathSync(brainPath);
+  } catch {
+    realBrain = undefined;
+  }
+  const resolveKey = (path: string): string | undefined => {
+    const remembered = observedKeys.get(path);
+    if (remembered !== undefined) return remembered;
+    const absolute = resolve(brainPath, path);
+    const roots = realBrain && realBrain !== brainPath ? [brainPath, realBrain] : [brainPath];
+    for (const root of roots) {
+      const rel = relative(root, absolute);
+      if (rel && rel !== ".." && !rel.startsWith("../") && !isAbsolute(rel)) return rel;
+    }
     for (const area of req.workerSandbox?.areas ?? []) {
       const alias = resolve(WORKER_AREA_ROOT, area.name),
         suffix = relative(alias, absolute);
-      if (suffix && suffix !== ".." && !suffix.startsWith("../"))
-        return { key: `${area.rel}/${suffix}`, version: { status: "unavailable" } };
+      if (suffix && suffix !== ".." && !suffix.startsWith("../") && !isAbsolute(suffix))
+        return `${area.rel}/${suffix}`;
     }
     return undefined;
+  };
+  const observation = (path: string): ObservedWorkerFile | undefined => {
+    const result = (options.observeFile ?? legacyObserve)?.(path);
+    if (result) return result;
+    const key = resolveKey(path);
+    return key !== undefined ? { key, version: { status: "unavailable" } } : undefined;
   };
   const nativeRefusal = async (toolName: string, input: unknown): Promise<string | null> => {
     if (req.autonomous || !NATIVE_WRITE_TOOLS.includes(toolName)) return null;
     const path = filePath(toolName, input),
       current = path ? observation(path) : undefined;
     if (!current) return null;
+    if (path) observedKeys.set(path, current.key);
     const refusal = fileVersions.check(current.key, current.version);
     if (refusal) return refusal;
     try {
@@ -237,6 +323,7 @@ export function createNativeFileGuards(options: PermissionWiringOptions) {
     const path = filePath(hookInput.tool_name, hookInput.tool_input),
       current = path ? observation(path) : undefined;
     if (current) {
+      if (path) observedKeys.set(path, current.key);
       try {
         await fileVersions.beginRead(hookInput.tool_use_id, current.key, current.version);
       } catch {
@@ -259,20 +346,22 @@ export function createNativeFileGuards(options: PermissionWiringOptions) {
         hookInput.hook_event_name !== "PostToolUseFailure")
     )
       return { continue: true };
-    const path = filePath(hookInput.tool_name, hookInput.tool_input),
-      current = path ? observation(path) : undefined;
+    const path = filePath(hookInput.tool_name, hookInput.tool_input);
     if (hookInput.tool_name === "Read") {
+      const succeeded =
+        hookInput.hook_event_name === "PostToolUse" &&
+        !req.signal.aborted &&
+        ["text", "image", "notebook", "pdf", "parts"].includes(
+          (hookInput.tool_response as { type?: string } | null)?.type ?? "",
+        );
+      const current = succeeded && path ? observation(path) : undefined;
       await fileVersions.finishRead(
         hookInput.tool_use_id,
         current?.version ?? { status: "unavailable" },
-        hookInput.hook_event_name === "PostToolUse" &&
-          !req.signal.aborted &&
-          ["text", "image", "notebook", "pdf", "parts"].includes(
-            (hookInput.tool_response as { type?: string } | null)?.type ?? "",
-          ),
+        succeeded,
       );
     } else if (
-      current &&
+      path &&
       hookInput.hook_event_name === "PostToolUse" &&
       NATIVE_WRITE_TOOLS.includes(hookInput.tool_name)
     ) {
@@ -304,12 +393,17 @@ export function createNativeFileGuards(options: PermissionWiringOptions) {
             ? response.originalFile.replaceAll(response.oldString, () => newString)
             : response.originalFile.replace(response.oldString, () => newString);
       }
-      if (written !== undefined)
-        await fileVersions.remember(
-          current.key,
-          createHash("sha256").update(written, "utf8").digest("hex"),
-        );
-      else await fileVersions.finishWrite(current.key, current.version);
+      if (written !== undefined) {
+        const key = resolveKey(path);
+        if (key !== undefined)
+          await fileVersions.remember(
+            key,
+            createHash("sha256").update(written, "utf8").digest("hex"),
+          );
+      } else {
+        const current = observation(path);
+        if (current) await fileVersions.finishWrite(current.key, current.version);
+      }
     }
     return { continue: true };
   };
@@ -332,26 +426,101 @@ export function createPermissionContext(
     req.autonomous ? undefined : req.workerSandbox?.commandPolicy,
   );
   const confirmPatterns = [...options.confirmPatterns, ...commandPolicy.confirm];
+  const hasOutwardActions = (toolName: string, input: unknown): boolean =>
+    req.autonomous ? false : classifyOutwardCall(toolName, "Bash", input).actions.length > 0;
+  // Per-turn memoization of untainted git_push remote resolutions keyed by exact
+  // command, validated synchronously against live taint/safety and the exact bytes
+  // of `.git/config` on every lookup. Approvals and taint decisions are NEVER cached.
+  const outwardCache = new Map<
+    string,
+    { configRoot: string; snapshotRoot: string; config: Buffer; plan: OutwardPlan }
+  >();
   const outward = (
     toolName: string,
     input: unknown,
     safety: AdmissionSafety | undefined = req.bridge.admissionSafety,
-  ) =>
-    prepareOutwardPlan({
+  ): OutwardPlan => {
+    const configRoot =
+      options.configurationRoot?.() ??
+      (req.workerSandbox?.profile === "governed" ? brainPath : undefined);
+    const allow = req.workerSandbox?.commandPolicy?.outwardAllow;
+    const taint = req.workerSandbox?.commandPolicy?.taint;
+    const command =
+      toolName === "Bash" &&
+      !req.autonomous &&
+      req.posture !== "voice" &&
+      allow?.length &&
+      configRoot &&
+      input &&
+      typeof input === "object" &&
+      typeof (input as { command?: unknown }).command === "string"
+        ? (input as { command: string }).command
+        : undefined;
+    const snapshotSource = options.maintenance?.startupView?.root ?? configRoot;
+    let beforeSnapshot: { root: string; config: Buffer } | null | undefined;
+    if (command !== undefined) {
+      const cached = outwardCache.get(command);
+      if (cached) {
+        // Always re-read live taint/safety synchronously before reusing any plan.
+        const tainted = safety ? safety.read().restricted : taint?.() != null;
+        if (!tainted && snapshotSource) {
+          beforeSnapshot = readGitConfigSnapshot(snapshotSource);
+          if (
+            beforeSnapshot &&
+            cached.configRoot === configRoot &&
+            cached.snapshotRoot === beforeSnapshot.root &&
+            cached.config.equals(beforeSnapshot.config)
+          ) {
+            return cloneOutwardPlan(cached.plan);
+          }
+        }
+      } else if (snapshotSource && hasOutwardActions(toolName, input)) {
+        beforeSnapshot = readGitConfigSnapshot(snapshotSource);
+      }
+    }
+    const plan = prepareOutwardPlan({
       toolName,
       shellToolName: "Bash",
       input,
-      allow: req.workerSandbox?.commandPolicy?.outwardAllow,
-      taint: req.workerSandbox?.commandPolicy?.taint,
+      allow,
+      taint,
       safety,
       autonomous: Boolean(req.autonomous),
       voice: req.posture === "voice",
-      configurationRoot:
-        options.configurationRoot?.() ??
-        (req.workerSandbox?.profile === "governed" ? brainPath : undefined),
+      configurationRoot: configRoot,
       maskPaths: req.workerSandbox?.maskPaths,
       maintenance: options.maintenance,
     });
+    if (
+      command !== undefined &&
+      configRoot &&
+      snapshotSource &&
+      beforeSnapshot &&
+      !plan.tainted &&
+      !plan.classification.opaque &&
+      plan.classification.actions.some(
+        (action) => action.action === "git_push" && action.remote && !action.historyRewrite,
+      ) &&
+      plan.classification.actions.every((action) => !action.gitOptions?.length)
+    ) {
+      // Only populate when `.git/config` stayed identical across the maintenance spawn.
+      const afterSnapshot = readGitConfigSnapshot(snapshotSource);
+      if (
+        afterSnapshot &&
+        afterSnapshot.root === beforeSnapshot.root &&
+        afterSnapshot.config.equals(beforeSnapshot.config)
+      ) {
+        if (outwardCache.size >= OUTWARD_CACHE_MAX_ENTRIES) outwardCache.clear();
+        outwardCache.set(command, {
+          configRoot,
+          snapshotRoot: beforeSnapshot.root,
+          config: beforeSnapshot.config,
+          plan: cloneOutwardPlan(plan),
+        });
+      }
+    }
+    return plan;
+  };
   const observe = (
     plan: ReturnType<typeof outward>,
     toolName: string,
@@ -440,21 +609,41 @@ export function createPermissionContext(
    * A file the answer links there is asked about before it is copied into
    * the brain (`turnPromotion`, `./worker-spawn.ts`).
    */
+  let cachedReadPaths: readonly string[] | undefined;
+  let cachedReadPathsSource: readonly string[] | undefined;
+  const noteRulePlan = () => {
+    const sandbox = req.workerSandbox;
+    if (!sandbox) return undefined;
+    return {
+      brain: sandbox.brain,
+      readPaths: sandbox.readPaths,
+      resolvedReadPaths: () => {
+        if (cachedReadPaths === undefined || cachedReadPathsSource !== sandbox.readPaths) {
+          cachedReadPathsSource = sandbox.readPaths;
+          cachedReadPaths = resolvePlanReadPaths(sandbox.readPaths);
+        }
+        return cachedReadPaths;
+      },
+    };
+  };
   const googleNoteRule = async (write: {
     toolUseId: string;
     toolName: string;
     input: unknown;
-  }): Promise<string | null> =>
-    nativeWriteOutsideBrain(
+  }): Promise<string | null> => {
+    const rule = req.bridge.googleNoteRule;
+    if (!rule) return null;
+    return nativeWriteOutsideBrain(
       write.toolName,
       write.input,
       brainPath,
       options.sharedDirectories ?? [],
-      req.workerSandbox,
+      noteRulePlan(),
       options.workerTmpMounts?.(),
     )
       ? null
-      : ((await req.bridge.googleNoteRule?.(write)) ?? null);
+      : ((await rule(write)) ?? null);
+  };
 
   /** Re-run the shared policy on an approval's edited input (#145). */
   const recheckEdit = (
@@ -500,6 +689,7 @@ export function createPermissionContext(
     nativeRefusal,
     commandPolicy,
     confirmPatterns,
+    hasOutwardActions,
     outward,
     observe,
     shownOutward,
@@ -591,7 +781,7 @@ export function enforcementHookFor(ctx: PermissionContext): HookCallback {
     const mutating =
       hookInput.hook_event_name === "PreToolUse" &&
       !ctx.routed(hookInput.tool_name) &&
-      new RegExp(MUTATING_TOOL_MATCHER).test(hookInput.tool_name);
+      MUTATING_TOOL_RE.test(hookInput.tool_name);
     if (hookInput.hook_event_name === "PreToolUse" && !mutating && req.bridge.awaitIndex) {
       try {
         await req.bridge.awaitIndex(
@@ -1374,7 +1564,7 @@ function createRewriteHooks(ctx: PermissionContext, options: PermissionWiringOpt
       // A confirmed command belongs to mutatingHook, which may apply an edit
       // of it; rtk proxying is opportunistic and gives way.
       leaveAlone: (input) =>
-        outward("Bash", input).classification.actions.length > 0 ||
+        ctx.hasOutwardActions("Bash", input) ||
         // Match without observing: mutatingHook owns the denial receipt.
         (typeof (input as { command?: unknown })?.command === "string" &&
           commandPolicy.deny.some((pattern) =>
@@ -1491,18 +1681,17 @@ export function createPermissionWiring(
         const validate = () => {
           req.signal.throwIfAborted();
           opts.signal?.throwIfAborted();
-          const finalPlan = outward(toolName, effective);
           return (
             safetyAdmissionRefusal(safety, before) ??
             (standingAdmitted
-              ? commitOutwardPlan(finalPlan, {
+              ? commitOutwardPlan(outward(toolName, effective), {
                   bridge: req.bridge,
                   safety,
                   before,
                   approved: false,
                   signal,
                 })
-              : finalPlan.classification.actions.length
+              : ctx.hasOutwardActions(toolName, effective)
                 ? outwardAdmissionRefusal(safety, before)
                 : null)
           );
@@ -1647,17 +1836,19 @@ export function createPermissionWiring(
           : undefined;
       const effectiveInput =
         args[0].hook_event_name === "PreToolUse" ? (outwardInput ?? args[0].tool_input) : undefined;
-      const finalOutward =
-        args[0].hook_event_name === "PreToolUse"
-          ? outward(args[0].tool_name, effectiveInput)
-          : undefined;
+      let hasOutward: boolean | undefined;
+      const isOutward = () =>
+        (hasOutward ??=
+          args[0].hook_event_name === "PreToolUse" &&
+          ctx.hasOutwardActions(args[0].tool_name, effectiveInput));
       if (!alreadyDenied && args[0].hook_event_name === "PreToolUse") {
         const admission = ctx.outwardAdmissions.get(args[0].tool_use_id);
         if (admission?.kind === "standing" && admission.toolName === args[0].tool_name) {
           const standingPlan =
             admission.input === JSON.stringify(effectiveInput)
-              ? finalOutward!
+              ? outward(args[0].tool_name, effectiveInput)
               : ctx.outward(admission.toolName, JSON.parse(admission.input), safety);
+          hasOutward = standingPlan.classification.actions.length > 0;
           const stale = commitOutwardPlan(standingPlan, {
             bridge: req.bridge,
             safety,
@@ -1673,7 +1864,7 @@ export function createPermissionWiring(
         (args[0].hook_event_name === "PreToolUse" &&
         (ctx.shownOutward.has(args[0].tool_use_id) ||
           ctx.outwardAdmissions.has(args[0].tool_use_id)) &&
-        finalOutward?.classification.actions.length
+        isOutward()
           ? outwardAdmissionRefusal(safety, snapshot)
           : null) ??
         (req.signal.aborted || args[2].signal.aborted

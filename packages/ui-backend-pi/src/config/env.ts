@@ -11,7 +11,7 @@
  * env documentation.
  */
 
-import { existsSync, readFileSync } from "fs";
+import { readFileSync, statSync, type BigIntStats } from "fs";
 
 // The descriptor contract and readEnvVar are shared across every chokepoint
 // via @schlessera/brain-common/internal/env.
@@ -217,29 +217,69 @@ export function resolveWebSearchEnv(
   return Object.fromEntries(names.map((name) => [name, env[name]]));
 }
 
+let enabledWebSearchNamesCache:
+  | {
+      path: string;
+      mtimeNs: bigint;
+      ctimeNs: bigint;
+      size: bigint;
+      ino: bigint;
+      names: readonly string[];
+    }
+  | undefined;
+
 /**
  * Environment names for the providers selected by the active web-search
  * config. A malformed or absent file has no explicit enabled set.
+ * Cached by file path and stat identity so repeated `grep`/`bash` tool calls
+ * do not re-read and re-parse an unchanged `web-search.json` (#6081).
  */
 export function resolveEnabledWebSearchEnvNames(): string[] {
   try {
-    const env = resolveWebSearchEnv();
-    const path = resolveWebSearchConfigPath(env);
-    if (!existsSync(path)) return [];
+    const path = resolveWebSearchConfigPath(process.env);
+    let stat: BigIntStats;
+    try {
+      stat = statSync(path, { bigint: true });
+    } catch {
+      return [];
+    }
+    if (
+      enabledWebSearchNamesCache &&
+      enabledWebSearchNamesCache.path === path &&
+      enabledWebSearchNamesCache.mtimeNs === stat.mtimeNs &&
+      enabledWebSearchNamesCache.ctimeNs === stat.ctimeNs &&
+      enabledWebSearchNamesCache.size === stat.size &&
+      enabledWebSearchNamesCache.ino === stat.ino
+    ) {
+      return [...enabledWebSearchNamesCache.names];
+    }
     const parsed = JSON.parse(readFileSync(path, "utf-8")) as unknown;
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return [];
-    const config = parsed as Record<string, unknown>;
-    const override = readWebSearchOverride(config);
-    const ids = override
-      ? override.split(",").map((id) => id.trim())
-      : readWebSearchRouting(config);
-    return [
-      ...new Set(
-        ids
-          .map((id) => webSearchProvider(id)?.envVar)
-          .filter((name): name is string => Boolean(name)),
-      ),
-    ];
+    let names: string[];
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      names = [];
+    } else {
+      const config = parsed as Record<string, unknown>;
+      const override = readWebSearchOverride(config);
+      const ids = override
+        ? override.split(",").map((id) => id.trim())
+        : readWebSearchRouting(config);
+      names = [
+        ...new Set(
+          ids
+            .map((id) => webSearchProvider(id)?.envVar)
+            .filter((name): name is string => Boolean(name)),
+        ),
+      ];
+    }
+    enabledWebSearchNamesCache = {
+      path,
+      mtimeNs: stat.mtimeNs,
+      ctimeNs: stat.ctimeNs,
+      size: stat.size,
+      ino: stat.ino,
+      names,
+    };
+    return [...names];
   } catch {
     return [];
   }

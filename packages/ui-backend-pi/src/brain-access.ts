@@ -16,47 +16,74 @@ import { existsSync, readFileSync, writeFileSync } from "fs";
 
 import { readEnvVar } from "./config/env.js";
 import { indexDbPath } from "@schlessera/brain-common/internal/index-location";
+import {
+  resolveContainedSync,
+  type ContainmentPolicy,
+} from "@schlessera/brain-common/internal/safe-path";
 
 // Native-handle search/context and writes remain first-party internals (#534).
-import {
-  archiveDocument,
-  assembleContext,
-  hybridSearch,
-  indexAll,
-  ingest,
-  lineSearch,
-  loadVecSupport,
-  openDatabase,
-  type LineSearchOptions,
-  type LineSearchResponse,
+// Loaded lazily on first brain tool execution so worker boot does not pay for
+// @schlessera/brain until a brain tool actually runs (#6081).
+import type { EmbeddingProvider } from "@schlessera/brain";
+import type {
+  ArchiveResult,
+  BrainContext,
+  ContextCoverage,
+  ContextScopeInput,
+  FrontmatterValue,
+  IngestInput,
+  IngestOutcome,
+  LineSearchOptions,
+  LineSearchResponse,
+  SearchOptions,
+  SearchResponse,
 } from "@schlessera/brain/internal";
-import {
-  listIndexDocuments,
-  pageIndexDocuments,
-  readLinkWalk,
-  type DocumentPage,
-  type QueryCode,
-  type QueryResult,
-} from "@schlessera/brain/queries";
-import { type EmbeddingProvider } from "@schlessera/brain";
-import {
-  estimateTokens,
-  type ContextCoverage,
-  type ContextScopeInput,
-  initContext,
-  relevanceOnArchive,
-  resolveEmbeddingProvider,
-  rerankSetup,
-  safeResolve,
-  updateDocument,
-  type ArchiveResult,
-  type BrainContext,
-  type FrontmatterValue,
-  type SearchOptions,
-  type SearchResponse,
-  type IngestInput,
-  type IngestOutcome,
-} from "@schlessera/brain/internal";
+import type { DocumentPage, QueryCode, QueryResult } from "@schlessera/brain/queries";
+
+type BrainInternalModule = typeof import("@schlessera/brain/internal");
+type BrainQueriesModule = typeof import("@schlessera/brain/queries");
+
+let brainInternalPromise: Promise<BrainInternalModule> | undefined;
+let brainQueriesPromise: Promise<BrainQueriesModule> | undefined;
+
+/** Lazily load @schlessera/brain/internal on first brain tool execution. */
+export function loadBrainInternal(): Promise<BrainInternalModule> {
+  return (brainInternalPromise ??= import("@schlessera/brain/internal").catch((error) => {
+    brainInternalPromise = undefined;
+    throw error;
+  }));
+}
+
+function loadBrainQueries(): Promise<BrainQueriesModule> {
+  return (brainQueriesPromise ??= import("@schlessera/brain/queries").catch((error) => {
+    brainQueriesPromise = undefined;
+    throw error;
+  }));
+}
+
+const CORE_CONTAINMENT: ContainmentPolicy = {
+  missingRoot: "refuse",
+  danglingLinks: "refuse",
+  components: "every",
+};
+
+function refusedRepoRequest(relPath: string): boolean {
+  if (typeof relPath !== "string") return true;
+  if (relPath.startsWith("/") || relPath.startsWith("\\")) return true;
+  return relPath
+    .split("/")
+    .some((segment) => segment === ".." || segment.includes(":") || segment.includes("\\"));
+}
+
+/**
+ * Synchronous repo-contained path resolution matching core's `safeResolve`
+ * (`packages/core/src/lib/safe-path.ts`) without eagerly importing `@schlessera/brain`.
+ */
+export function safeResolveInRepo(root: string, relPath: string): string | null {
+  if (refusedRepoRequest(relPath)) return null;
+  const contained = resolveContainedSync(root, relPath, CORE_CONTAINMENT);
+  return contained.ok ? contained.canonical : null;
+}
 
 export interface BrainAccess {
   readonly root: string;
@@ -181,43 +208,51 @@ function queryValue<T>(result: QueryResult<T>): T {
 
 export function createBrainAccess(brainPath: string): BrainAccess {
   let ctx: BrainContext | undefined;
+  let ctxPromise: Promise<BrainContext> | undefined;
   let embeddings: EmbeddingProvider | undefined;
   let resolved = false;
 
   async function ensureContext(): Promise<BrainContext> {
     if (ctx) return ctx;
-    // KNOWN LIMIT, and the one place the exec wrapper does not reach.
-    //
-    // `initContext` `await import`s the repository's `brain.config.ts`, which
-    // is executable TypeScript owned by the brain, evaluated IN THIS PROCESS.
-    // Every other subprocess in the three packages can be routed through
-    // BRAIN_UI_EXEC_WRAPPER and run as somebody else; this one cannot, because
-    // it is not a subprocess at all. A host that drops privileges for the
-    // agent's children still evaluates this file as the server user.
-    //
-    // What it costs: the wrapper bounds what the agent's TOOLS can do, not
-    // what the brain's own config can do. Anyone who can write
-    // `brain.config.ts` in the repository already has the server's privileges,
-    // wrapper or not.
-    //
-    // Why it is still here: closing it means search and context assembly
-    // going out through the CLI as a subprocess, which is a different design
-    // for this package rather than a
-    // patch to it. Tracked separately; see the exec-wrapper section of the
-    // README.
-    ctx = await initContext({ root: brainPath });
-    if (!resolved) {
-      embeddings = resolveEmbeddings(ctx);
-      resolved = true;
-    }
-    return ctx;
+    return (ctxPromise ??= (async () => {
+      // KNOWN LIMIT, and the one place the exec wrapper does not reach.
+      //
+      // `initContext` `await import`s the repository's `brain.config.ts`, which
+      // is executable TypeScript owned by the brain, evaluated IN THIS PROCESS.
+      // Every other subprocess in the three packages can be routed through
+      // BRAIN_UI_EXEC_WRAPPER and run as somebody else; this one cannot, because
+      // it is not a subprocess at all. A host that drops privileges for the
+      // agent's children still evaluates this file as the server user.
+      //
+      // What it costs: the wrapper bounds what the agent's TOOLS can do, not
+      // what the brain's own config can do. Anyone who can write
+      // `brain.config.ts` in the repository already has the server's privileges,
+      // wrapper or not.
+      //
+      // Why it is still here: closing it means search and context assembly
+      // going out through the CLI as a subprocess, which is a different design
+      // for this package rather than a
+      // patch to it. Tracked separately; see the exec-wrapper section of the
+      // README.
+      const brainInternal = await loadBrainInternal();
+      const loaded = await brainInternal.initContext({ root: brainPath });
+      if (!resolved) {
+        embeddings = resolveEmbeddings(brainInternal, loaded);
+        resolved = true;
+      }
+      ctx = loaded;
+      return loaded;
+    })().catch((error) => {
+      ctxPromise = undefined;
+      throw error;
+    }));
   }
 
-  function openRead(dbPath: string): Database {
+  function openRead(brainInternal: BrainInternalModule, dbPath: string): Database {
     if (!existsSync(dbPath)) {
       throw new Error("Brain database not found — run `brain index` first.");
     }
-    const db = openDatabase(dbPath, { readonly: true });
+    const db = brainInternal.openDatabase(dbPath, { readonly: true });
     return db;
   }
 
@@ -230,21 +265,21 @@ export function createBrainAccess(brainPath: string): BrainAccess {
     },
 
     resolveInRepo(relPath: string): string | null {
-      return safeResolve(brainPath, relPath);
+      return safeResolveInRepo(brainPath, relPath);
     },
 
     async search(opts: SearchOptions): Promise<SearchResponse> {
-      const c = await ensureContext();
-      const db = openRead(c.dbPath);
+      const [c, brainInternal] = await Promise.all([ensureContext(), loadBrainInternal()]);
+      const db = openRead(brainInternal, c.dbPath);
       try {
         // Read path: load the extension so stored vectors are queryable on
         // this connection. Without an embedding provider we stay FTS-only
         // (hybridSearch degrades + warns).
-        await loadVecSupport(db);
+        await brainInternal.loadVecSupport(db);
         // The brain's reranker as `brain search` selects it (config,
         // BRAIN_RERANK_MODE, key availability); a caller's explicit mode wins.
-        const setup = rerankSetup(c.config?.reranker, opts.rerank);
-        const response = await hybridSearch(
+        const setup = brainInternal.rerankSetup(c.config?.reranker, opts.rerank);
+        const response = await brainInternal.hybridSearch(
           db,
           { ...opts, rerank: setup.rerank },
           { embeddings, taxonomy: c.taxonomy, ...setup.deps },
@@ -257,44 +292,44 @@ export function createBrainAccess(brainPath: string): BrainAccess {
     },
 
     async lineSearch(opts: LineSearchOptions): Promise<LineSearchResponse> {
-      const c = await ensureContext();
-      const db = openRead(c.dbPath);
+      const [c, brainInternal] = await Promise.all([ensureContext(), loadBrainInternal()]);
+      const db = openRead(brainInternal, c.dbPath);
       try {
-        if (opts.mode === "semantic-grep") await loadVecSupport(db);
-        return await lineSearch(db, opts, { root: c.root, embeddings });
+        if (opts.mode === "semantic-grep") await brainInternal.loadVecSupport(db);
+        return await brainInternal.lineSearch(db, opts, { root: c.root, embeddings });
       } finally {
         db.close();
       }
     },
 
     async context(query: string, maxTokens = 4000, options: ContextOptions = {}): Promise<string> {
-      const c = await ensureContext();
-      const db = openRead(c.dbPath);
+      const [c, brainInternal] = await Promise.all([ensureContext(), loadBrainInternal()]);
+      const db = openRead(brainInternal, c.dbPath);
       try {
-        await loadVecSupport(db);
+        await brainInternal.loadVecSupport(db);
         // Identity / current-focus are intentionally NOT included here: the pi
         // session already loads AGENTS.md / CLAUDE.md (and the Layer-1 contract)
         // into its system context via the resource loader, so repeating them in
         // every brain_context call would only burn budget. Everything else is
         // core's assembler, so pi's hits read exactly like `brain context`'s.
         const warnings: string[] = [];
-        const block = await assembleContext(db, c, {
+        const block = await brainInternal.assembleContext(db, c, {
           query,
           maxTokens,
           includeIdentity: false,
           includeCurrentFocus: false,
           embeddings,
-          rerank: rerankSetup(c.config?.reranker),
+          rerank: brainInternal.rerankSetup(c.config?.reranker),
           warnings,
           scope: { include: options.include, exclude: options.exclude },
           coverage: options.coverage,
         });
         // Warnings lead the block, in whatever budget the block left over.
-        let budget = maxTokens - (block ? estimateTokens(block) : 0);
+        let budget = maxTokens - (block ? brainInternal.estimateTokens(block) : 0);
         const lines: string[] = [];
         for (const w of warnings) {
           const line = `> ${w.replace(/\s+/g, " ")}`;
-          const cost = estimateTokens(`${line}\n\n`);
+          const cost = brainInternal.estimateTokens(`${line}\n\n`);
           if (cost > budget) break;
           lines.push(line);
           budget -= cost;
@@ -306,22 +341,24 @@ export function createBrainAccess(brainPath: string): BrainAccess {
     },
 
     async add(input: IngestInput): Promise<IngestOutcome> {
-      const c = await ensureContext();
+      const [c, brainInternal] = await Promise.all([ensureContext(), loadBrainInternal()]);
       // Writable handle; ingest() reindexes internally (incremental, no
       // embeddings) via its injected reindex → indexAll hook.
-      const db = openDatabase(c.dbPath);
+      const db = brainInternal.openDatabase(c.dbPath);
       try {
-        return await ingest(input, db, { root: c.root, taxonomy: c.taxonomy });
+        return await brainInternal.ingest(input, db, { root: c.root, taxonomy: c.taxonomy });
       } finally {
         db.close();
       }
     },
 
     async list(opts: ListOptions): Promise<ListedDocument[]> {
+      const { listIndexDocuments } = await loadBrainQueries();
       return queryValue(listIndexDocuments({ ...opts, brainPath }));
     },
 
     async page(opts: PageOptions): Promise<DocumentPage> {
+      const { pageIndexDocuments } = await loadBrainQueries();
       const result = pageIndexDocuments({ ...opts, brainPath });
       // The query reports only a code; name the inputs that can cause it.
       if (!result.ok && result.error.code === "invalid_input") {
@@ -334,6 +371,7 @@ export function createBrainAccess(brainPath: string): BrainAccess {
     },
 
     async graph(opts: GraphOptions): Promise<GraphResult> {
+      const { readLinkWalk } = await loadBrainQueries();
       const result = readLinkWalk({ ...opts, brainPath });
       // brain_graph has always returned an empty walk for an absent path.
       if (!result.ok && result.error.code === "not_found") return { edges: [], nodes: [] };
@@ -341,8 +379,8 @@ export function createBrainAccess(brainPath: string): BrainAccess {
     },
 
     async update(input: UpdateInput): Promise<UpdateOutcome> {
-      const c = await ensureContext();
-      const fullPath = safeResolve(c.root, input.path);
+      const [c, brainInternal] = await Promise.all([ensureContext(), loadBrainInternal()]);
+      const fullPath = brainInternal.safeResolve(c.root, input.path);
       if (!fullPath) throw new Error("Path escapes the brain root directory.");
       if (!existsSync(fullPath) || !fullPath.endsWith(".md")) {
         throw new Error(`Not an existing markdown document: ${input.path}`);
@@ -380,7 +418,7 @@ export function createBrainAccess(brainPath: string): BrainAccess {
       // Archiving by a status edit applies brain_archive's relevance rule
       // (#450) to the effective relevance, including one set in this call.
       if (input.status === "archived") {
-        const relevance = relevanceOnArchive(raw, input.relevance);
+        const relevance = brainInternal.relevanceOnArchive(raw, input.relevance);
         if (relevance) {
           updates.relevance = relevance;
           if (!changes.includes("relevance")) changes.push("relevance");
@@ -394,13 +432,18 @@ export function createBrainAccess(brainPath: string): BrainAccess {
       // Only these keys change; the rest of the frontmatter keeps its bytes (#449).
       writeFileSync(
         fullPath,
-        updateDocument(raw, updates, input.appendContent || undefined),
+        brainInternal.updateDocument(raw, updates, input.appendContent || undefined),
         "utf-8",
       );
 
-      const db = openDatabase(c.dbPath);
+      const db = brainInternal.openDatabase(c.dbPath);
       try {
-        await indexAll(db, { root: c.root, taxonomy: c.taxonomy, force: false, quiet: true });
+        await brainInternal.indexAll(db, {
+          root: c.root,
+          taxonomy: c.taxonomy,
+          force: false,
+          quiet: true,
+        });
       } finally {
         db.close();
       }
@@ -408,15 +451,21 @@ export function createBrainAccess(brainPath: string): BrainAccess {
     },
 
     async archive(relPath: string, dryRun = false): Promise<ArchiveResult> {
-      const c = await ensureContext();
-      const db = openDatabase(c.dbPath);
+      const [c, brainInternal] = await Promise.all([ensureContext(), loadBrainInternal()]);
+      const db = brainInternal.openDatabase(c.dbPath);
       try {
-        return await archiveDocument(c.root, relPath, {
+        return await brainInternal.archiveDocument(c.root, relPath, {
           dryRun,
           db,
           reindex: dryRun
             ? undefined
-            : (d) => indexAll(d, { root: c.root, taxonomy: c.taxonomy, force: false, quiet: true }),
+            : (d) =>
+                brainInternal.indexAll(d, {
+                  root: c.root,
+                  taxonomy: c.taxonomy,
+                  force: false,
+                  quiet: true,
+                }),
         });
       } finally {
         db.close();
@@ -430,15 +479,18 @@ export function createBrainAccess(brainPath: string): BrainAccess {
  * is present in the environment. Any resolution error (bad built-in name,
  * missing key) degrades to undefined → FTS-only search, never a throw.
  */
-function resolveEmbeddings(ctx: BrainContext): EmbeddingProvider | undefined {
+function resolveEmbeddings(
+  brainInternal: BrainInternalModule,
+  ctx: BrainContext,
+): EmbeddingProvider | undefined {
   const embCfg = ctx.config?.embeddings;
   try {
     if (embCfg && typeof embCfg.provider !== "string") {
       // Custom provider value — used as-is, no key gating.
-      return resolveEmbeddingProvider(embCfg);
+      return brainInternal.resolveEmbeddingProvider(embCfg);
     }
     const keyEnv = embCfg?.apiKeyEnv ?? "GEMINI_API_KEY";
-    if (readEnvVar(keyEnv)) return resolveEmbeddingProvider(embCfg);
+    if (readEnvVar(keyEnv)) return brainInternal.resolveEmbeddingProvider(embCfg);
   } catch {
     /* degrade to FTS-only */
   }
