@@ -20,7 +20,6 @@ import {
   isolationArgvProblem,
   isolationEnvironment,
   isolationFault,
-  LAUNCHER_NETNS_ENV,
   netDevLinks,
   REFUSED,
   WSL_PROGRAM_FILES,
@@ -38,6 +37,13 @@ const ARGS = ["--only", "classifier-bypass"];
 const LAUNCHER_NETNS = "net:[4026531840]";
 const OWN_NETNS = "net:[4026532613]";
 const PID = 4242;
+/**
+ * The variable that once carried the launcher's namespace. Nothing may read it
+ * (#6107 review F6): the namespace is recorded in the private /etc instead.
+ */
+const ENV_LAUNCHER_NETNS = "BRAIN_MEASURE_CLAUDE_LAUNCHER_NETNS";
+/** The private /etc's marker record: the run's nonce, then its launcher's namespace. */
+const record = (nonce: string, launcherNetns: string) => `${nonce}\n${launcherNetns}\n`;
 
 const roots: string[] = [];
 afterEach(() => {
@@ -222,11 +228,14 @@ test("a run started outside the isolation relaunches inside bwrap and ends with 
   ]);
   expect(relaunch!.managedEntries, "PRIVATE_ETC_HAS_NO_MANAGED_SETTINGS").toEqual([]);
   expect(relaunch!.env.PATH, "RELAUNCH_KEEPS_THE_ENVIRONMENT").toBe("/usr/bin:/bin");
-  expect(relaunch!.env[ISOLATION_ENV], "RELAUNCH_NONCE_IS_THE_MARKER").toBe(relaunch!.marker);
-  expect(relaunch!.marker.length, "RELAUNCH_NONCE_IS_NOT_EMPTY").toBeGreaterThan(0);
-  expect(relaunch!.env[LAUNCHER_NETNS_ENV], "RELAUNCH_CARRIES_THE_LAUNCHER_NAMESPACE").toBe(
-    LAUNCHER_NETNS,
-  );
+  const [nonce, launcher] = relaunch!.marker.split("\n");
+  expect(relaunch!.env[ISOLATION_ENV], "RELAUNCH_NONCE_IS_THE_MARKER").toBe(nonce);
+  expect(nonce!.length, "RELAUNCH_NONCE_IS_NOT_EMPTY").toBeGreaterThan(0);
+  expect(launcher, "PRIVATE_ETC_RECORDS_THE_LAUNCHER_NAMESPACE").toBe(LAUNCHER_NETNS);
+  expect(
+    relaunch!.env[ENV_LAUNCHER_NETNS],
+    "LAUNCHER_NAMESPACE_NEVER_TRAVELS_IN_THE_ENVIRONMENT",
+  ).toBeUndefined();
   expect(relaunch!.cwd, "RELAUNCH_RUNS_IN_THE_CALLER_CWD").toBe("/srv/ithaca");
   expect(status, "HAND_RUN_ENDS_WITH_THE_ISOLATED_STATUS").toBe(3);
   expect(existsSync(relaunch!.etc), "PRIVATE_ETC_REMOVED_AFTER_THE_RUN").toBe(false);
@@ -278,6 +287,9 @@ test("a launcher that cannot read its own network namespace refuses before it sp
 test("under WSL the Windows-side policy directory's parent is masked inside, and nothing else is asked", async () => {
   const wsl = host({ programFiles: true });
   await wsl.enter();
+  // The relaunch's guard requires the mask it asked for (#6107 review F8).
+  expect(wsl.logs, "WSL_RELAUNCH_REFUSES_NOTHING").toEqual([]);
+  expect(wsl.spawned, "WSL_RUN_SPAWNS_ONE_RELAUNCH").toHaveLength(1);
   expect(wsl.spawned[0]!.argv, "WSL_POLICY_PARENT_IS_MASKED").toEqual(
     isolation(wsl.spawned[0]!.etc, [WSL_PROGRAM_FILES]),
   );
@@ -323,6 +335,9 @@ const BUILT = isolation("/tmp/measure-claude-isolation-x/etc");
 const PROC = BUILT.indexOf("--proc");
 /** BUILT with `extra` options inserted after the kept host files. */
 const after = (...extra: string[]) => [...BUILT.slice(0, PROC), ...extra, ...BUILT.slice(PROC)];
+/** BUILT with the WSL mask, then `extra` options. */
+const masked = (...extra: string[]) => after("--tmpfs", WSL_PROGRAM_FILES, ...extra);
+const POLICY = `${WSL_PROGRAM_FILES}/ClaudeCode`;
 test.each([
   ["the built argv", BUILT, null],
   ["the built argv with the WSL mask", after("--tmpfs", WSL_PROGRAM_FILES), null],
@@ -417,8 +432,65 @@ test.each([
     [...BUILT.slice(0, BUILT.indexOf("--chdir") + 1), ...BUILT.slice(BUILT.indexOf("--"))],
     "its command ends --chdir without its arguments",
   ],
+  // #6107 review F8: once laid, the WSL mask stays in effect.
+  [
+    "the masked directory bound back over its mask",
+    masked("--ro-bind", WSL_PROGRAM_FILES, WSL_PROGRAM_FILES),
+    `its command mounts ${WSL_PROGRAM_FILES} after masking ${WSL_PROGRAM_FILES}`,
+  ],
+  [
+    "the policy directory bound back under the mask",
+    masked("--ro-bind-try", POLICY, POLICY),
+    `its command mounts ${POLICY} after masking ${WSL_PROGRAM_FILES}`,
+  ],
+  [
+    "the Windows drive bound back over the mask",
+    masked("--bind", "/mnt/c", "/mnt/c"),
+    `its command mounts /mnt/c after masking ${WSL_PROGRAM_FILES}`,
+  ],
+  [
+    "every mount point bound back over the mask",
+    masked("--bind", "/mnt", "/mnt"),
+    `its command mounts /mnt after masking ${WSL_PROGRAM_FILES}`,
+  ],
+  [
+    "a tmpfs over the mask's parent",
+    masked("--tmpfs", "/mnt/c"),
+    `its command mounts /mnt/c after masking ${WSL_PROGRAM_FILES}`,
+  ],
+  [
+    "a mount point that resolves onto the mask",
+    masked("--bind", "/srv/ithaca", "/mnt/c/Windows/../Program Files"),
+    `its command mounts ${WSL_PROGRAM_FILES} after masking ${WSL_PROGRAM_FILES}`,
+  ],
+  [
+    "the mask laid before the root it should hide",
+    ["/usr/bin/bwrap", "--unshare-net", "--tmpfs", WSL_PROGRAM_FILES, ...BUILT.slice(2)],
+    `its command mounts / after masking ${WSL_PROGRAM_FILES}`,
+  ],
+  [
+    "a remount of the mask",
+    masked("--remount-ro", WSL_PROGRAM_FILES),
+    "its command passes bwrap an option the isolation does not use (--remount-ro)",
+  ],
+  [
+    "a sibling whose name starts like the mask",
+    masked("--tmpfs", `${WSL_PROGRAM_FILES} (x86)`),
+    null,
+  ],
 ] as const)("the relaunch guard on %s", (_name, argv, problem) => {
   expect(isolationArgvProblem(argv), "RELAUNCH_GUARD").toBe(problem);
+});
+
+test("a relaunch that must mask the Windows side is refused without its mask", () => {
+  expect(isolationArgvProblem(BUILT, [WSL_PROGRAM_FILES]), "MISSING_MASK_REFUSED").toBe(
+    `its command does not mask ${WSL_PROGRAM_FILES}`,
+  );
+  expect(
+    isolationArgvProblem(after("--bind", "/srv/ithaca", WSL_PROGRAM_FILES), [WSL_PROGRAM_FILES]),
+    "ONLY_AN_EMPTY_TMPFS_MASKS",
+  ).toBe(`its command does not mask ${WSL_PROGRAM_FILES}`);
+  expect(isolationArgvProblem(masked(), [WSL_PROGRAM_FILES]), "LAID_MASK_PASSES").toBeNull();
 });
 
 test("the built argv ends its options with -- so the command is never read as one", () => {
@@ -428,9 +500,10 @@ test("the built argv ends its options with -- so the command is never read as on
 });
 
 const NONCE = "penelope-weaves-7";
-const INSIDE = { [ISOLATION_ENV]: NONCE, [LAUNCHER_NETNS_ENV]: LAUNCHER_NETNS };
+const INSIDE = { [ISOLATION_ENV]: NONCE };
+const MARKED = record(NONCE, LAUNCHER_NETNS);
 test.each([
-  ["no nonce", {}, NONCE, OWN_NETNS, ["lo"], "this process was not started inside its isolation"],
+  ["no nonce", {}, MARKED, OWN_NETNS, ["lo"], "this process was not started inside its isolation"],
   [
     "no private /etc",
     INSIDE,
@@ -442,7 +515,7 @@ test.each([
   [
     "another run's private /etc",
     INSIDE,
-    "suitors-feast-3",
+    record("suitors-feast-3", LAUNCHER_NETNS),
     OWN_NETNS,
     ["lo"],
     "its private /etc is not in place, so this host's managed Claude Code settings could apply",
@@ -450,7 +523,7 @@ test.each([
   [
     "its launcher's network namespace",
     INSIDE,
-    NONCE,
+    MARKED,
     LAUNCHER_NETNS,
     ["lo"],
     "it shares its launcher's network namespace",
@@ -458,33 +531,50 @@ test.each([
   [
     "an unreadable network namespace",
     INSIDE,
-    NONCE,
+    MARKED,
     null,
     ["lo"],
     "its network namespace cannot be told apart from its launcher's",
   ],
   [
     "no launcher namespace to compare",
-    { [ISOLATION_ENV]: NONCE },
-    NONCE,
+    INSIDE,
+    `${NONCE}\n`,
     OWN_NETNS,
     ["lo"],
     "its network namespace cannot be told apart from its launcher's",
   ],
   [
     "an empty launcher namespace",
-    { [ISOLATION_ENV]: NONCE, [LAUNCHER_NETNS_ENV]: "" },
+    INSIDE,
+    record(NONCE, ""),
+    OWN_NETNS,
+    ["lo"],
+    "its network namespace cannot be told apart from its launcher's",
+  ],
+  // #6107 review F6: the launcher's namespace is read from the private /etc, never the environment.
+  [
+    "a launcher namespace only its environment names",
+    { ...INSIDE, [ENV_LAUNCHER_NETNS]: LAUNCHER_NETNS },
     NONCE,
     OWN_NETNS,
     ["lo"],
     "its network namespace cannot be told apart from its launcher's",
   ],
-  ["no network links", INSIDE, NONCE, OWN_NETNS, [], "its network links cannot be read"],
-  ["unreadable network links", INSIDE, NONCE, OWN_NETNS, null, "its network links cannot be read"],
+  [
+    "an environment naming another launcher than its private /etc does",
+    { ...INSIDE, [ENV_LAUNCHER_NETNS]: LAUNCHER_NETNS },
+    record(NONCE, OWN_NETNS),
+    OWN_NETNS,
+    ["lo"],
+    "it shares its launcher's network namespace",
+  ],
+  ["no network links", INSIDE, MARKED, OWN_NETNS, [], "its network links cannot be read"],
+  ["unreadable network links", INSIDE, MARKED, OWN_NETNS, null, "its network links cannot be read"],
   [
     "a network besides loopback",
     INSIDE,
-    NONCE,
+    MARKED,
     OWN_NETNS,
     ["lo", "eth0"],
     "it has a network other than loopback (eth0)",
@@ -492,12 +582,21 @@ test.each([
   [
     "a link with no address",
     INSIDE,
-    NONCE,
+    MARKED,
     OWN_NETNS,
     ["lo", "tailscale0"],
     "it has a network other than loopback (tailscale0)",
   ],
-  ["the isolation", INSIDE, NONCE, OWN_NETNS, ["lo"], null],
+  // #6107 review F7: exactly one link, and it is loopback.
+  [
+    "loopback listed twice",
+    INSIDE,
+    MARKED,
+    OWN_NETNS,
+    ["lo", "lo"],
+    "it lists its loopback link more than once",
+  ],
+  ["the isolation", INSIDE, MARKED, OWN_NETNS, ["lo"], null],
 ] as const)("the isolation check with %s", (_name, env, marker, netns, links, fault) => {
   expect(
     isolationFault({
@@ -510,18 +609,52 @@ test.each([
   ).toBe(fault);
 });
 
+/** The two header lines the kernel prints above `/proc/<pid>/net/dev`'s device rows. */
+const NET_DEV_HEADERS = [
+  "Inter-|   Receive                                                |  Transmit",
+  " face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed",
+];
+const LO_ROW =
+  "    lo:  418024    5121    0    0    0     0          0         0   418024    5121    0    0    0     0       0          0";
+const ETH0_ROW =
+  "  eth0:     512       4    0    0    0     0          0         0      512       4    0    0    0     0       0          0";
+/** A device table as the kernel prints it: one line each, ending in a newline. */
+const table = (...lines: string[]) => [...lines, ""].join("\n");
+
 test("links are read from every row of the namespace's device table, addressed or not", () => {
-  const table = [
-    "Inter-|   Receive                                                |  Transmit",
-    " face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets",
-    "    lo:       0       0    0    0    0     0          0         0        0       0",
-    "  eth0:     512       4    0    0    0     0          0         0      512       4",
-    "",
-  ].join("\n");
-  expect(netDevLinks(table), "EVERY_DEVICE_ROW_IS_A_LINK").toEqual(["lo", "eth0"]);
-  expect(netDevLinks(table.split("\n").slice(0, 2).join("\n")), "NO_DEVICE_ROWS_NO_LINKS").toEqual(
-    [],
-  );
+  expect(
+    netDevLinks(table(...NET_DEV_HEADERS, LO_ROW, ETH0_ROW)),
+    "EVERY_DEVICE_ROW_IS_A_LINK",
+  ).toEqual(["lo", "eth0"]);
+  expect(netDevLinks(table(...NET_DEV_HEADERS)), "NO_DEVICE_ROWS_NO_LINKS").toEqual([]);
+  expect(
+    netDevLinks([...NET_DEV_HEADERS, LO_ROW].join("\n")),
+    "LAST_ROW_WITHOUT_A_NEWLINE_IS_READ",
+  ).toEqual(["lo"]);
+});
+
+// #6107 review F7: a table that is not the kernel's shape is unread, never a list of links.
+test.each([
+  ["no header lines", table(LO_ROW, ETH0_ROW)],
+  [
+    "a first header that is not the device table's",
+    table(NET_DEV_HEADERS[0]!.replace("Inter-", "Ithaca"), NET_DEV_HEADERS[1]!, LO_ROW),
+  ],
+  [
+    "a second header with other columns",
+    table(NET_DEV_HEADERS[0]!, NET_DEV_HEADERS[1]!.replace(" multicast", ""), LO_ROW),
+  ],
+  ["a bare lo line, without a colon or counters", table(...NET_DEV_HEADERS, "lo")],
+  ["a device row without counters", table(...NET_DEV_HEADERS, "    lo:")],
+  [
+    "a device row cut short",
+    table(...NET_DEV_HEADERS, "    lo:  418024    5121    0    0    0     0          0         0"),
+  ],
+  ["a counter that is not a number", table(...NET_DEV_HEADERS, LO_ROW.replace("5121", "51x1"))],
+  ["a blank line between device rows", table(...NET_DEV_HEADERS, LO_ROW, "", ETH0_ROW)],
+  ["a device name with a space in it", table(...NET_DEV_HEADERS, LO_ROW.replace("  lo:", "l o:"))],
+] as const)("a device table with %s is unread", (_name, text) => {
+  expect(netDevLinks(text), "MALFORMED_TABLE_IS_UNREAD").toBeNull();
 });
 
 test("a process that claims the isolation but cannot show it refuses and does not measure", async () => {
@@ -535,7 +668,7 @@ test("a process that claims the isolation but cannot show it refuses and does no
 });
 
 test("a process inside the isolation goes on to measure, without relaunching", async () => {
-  const run = host({ env: INSIDE, marker: NONCE, netns: OWN_NETNS, links: ["lo"] });
+  const run = host({ env: INSIDE, marker: MARKED, netns: OWN_NETNS, links: ["lo"] });
   expect(await run.enter(), "INSIDE_GOES_ON").toBe("inside");
   expect(run.spawned, "INSIDE_DOES_NOT_RELAUNCH").toEqual([]);
   expect(run.logs, "INSIDE_REFUSES_NOTHING").toEqual([]);
@@ -543,12 +676,14 @@ test("a process inside the isolation goes on to measure, without relaunching", a
 
 test("a child started with a cleared environment is handed exactly the isolation's variables", () => {
   expect(
-    isolationEnvironment({ ...INSIDE, PATH: "/usr/bin", ANTHROPIC_BASE_URL: "x" }),
+    isolationEnvironment({
+      ...INSIDE,
+      [ENV_LAUNCHER_NETNS]: LAUNCHER_NETNS,
+      PATH: "/usr/bin",
+      ANTHROPIC_BASE_URL: "x",
+    }),
     "ISOLATION_VARIABLES_HANDED_ON",
-  ).toEqual([
-    [ISOLATION_ENV, NONCE],
-    [LAUNCHER_NETNS_ENV, LAUNCHER_NETNS],
-  ]);
+  ).toEqual([[ISOLATION_ENV, NONCE]]);
   expect(isolationEnvironment({ PATH: "/usr/bin" }), "NOTHING_HANDED_ON_OUTSIDE").toEqual([]);
 });
 

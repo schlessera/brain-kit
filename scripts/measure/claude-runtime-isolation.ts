@@ -45,13 +45,17 @@ import { basename, join, resolve } from "node:path";
 export const ISOLATION_ENV = "BRAIN_MEASURE_CLAUDE_ISOLATION";
 
 /**
- * Carries the launcher's network namespace, which a relaunched process must
- * show it does not share.
+ * The file, present only in the private `/etc`, that holds its record: the
+ * nonce, then the launcher's network namespace, which a relaunched process
+ * must show it does not share. The namespace is read only from here, never
+ * from the environment, which anything can set.
  */
-export const LAUNCHER_NETNS_ENV = "BRAIN_MEASURE_CLAUDE_LAUNCHER_NETNS";
-
-/** The file, present only in the private `/etc`, that holds the nonce. */
 export const ISOLATION_MARKER = "brain-measure-claude-isolation";
+
+/** The marker's record: the run's nonce, then its launcher's network namespace, one per line. */
+function markerRecord(nonce: string, launcherNetns: string): string {
+  return `${nonce}\n${launcherNetns}\n`;
+}
 
 /**
  * Basic OS and account resolution files the private `/etc` keeps from the
@@ -92,14 +96,14 @@ function isolationRefusal(script: string, cause: string): string {
 
 /**
  * Stages a private `/etc` in `scratch`: an empty `claude-code` directory, an
- * empty bind target for each kept host file, and the marker holding `nonce`.
- * Returns its path.
+ * empty bind target for each kept host file, and the marker recording `nonce`
+ * and the launcher's network namespace. Returns its path.
  */
-function stagePrivateEtc(scratch: string, nonce: string): string {
+function stagePrivateEtc(scratch: string, nonce: string, launcherNetns: string): string {
   const etc = join(scratch, "etc");
   mkdirSync(join(etc, "claude-code"), { recursive: true });
   for (const name of HOST_ETC_FILES) writeFileSync(join(etc, name), "");
-  writeFileSync(join(etc, ISOLATION_MARKER), nonce);
+  writeFileSync(join(etc, ISOLATION_MARKER), markerRecord(nonce, launcherNetns));
   return etc;
 }
 
@@ -157,15 +161,24 @@ const MOUNTS = new Set(["--bind", "--ro-bind", "--ro-bind-try", "--tmpfs", "--pr
 
 const isEtc = (path: string) => path === "/etc" || path.startsWith("/etc/");
 
+/** Whether `path` is `root` or lies under it. */
+const within = (path: string, root: string) =>
+  path === root || path.startsWith(root === "/" ? "/" : `${root}/`);
+
 /**
  * Why `argv` would not start the isolation, or null when it would. The
  * relaunch spawns nothing this refuses. It reads every sandbox option up to
  * the explicit `--` that starts the command: bwrap must unshare the network
  * first and never share it again, and lay a private directory over `/etc`
  * that nothing after it mounts over again, except each kept host file bound
- * back onto itself. Any option the isolation does not use is refused too.
+ * back onto itself. Each of `masks` must be laid as an empty tmpfs, and no
+ * mount after a tmpfs may land on it, above it or under it, which would undo
+ * it. Any option the isolation does not use is refused too.
  */
-export function isolationArgvProblem(argv: readonly string[]): string | null {
+export function isolationArgvProblem(
+  argv: readonly string[],
+  masks: readonly string[] = [],
+): string | null {
   if (basename(argv[0] ?? "") !== "bwrap") return "its command does not start bwrap";
   if (argv[1] !== "--unshare-net") return "its command does not unshare the network";
   const boundary = argv.indexOf("--", 1);
@@ -190,28 +203,33 @@ export function isolationArgvProblem(argv: readonly string[]): string | null {
   const etc = mounts.findIndex((m) => m.option === "--ro-bind" && resolve(m.args[1]!) === "/etc");
   if (etc < 0 || isEtc(resolve(mounts[etc]!.args[0]!)))
     return "its command does not hide this host's /etc";
+  const laid: string[] = [];
   for (const [index, { option, args }] of mounts.entries()) {
-    if (index === etc) continue;
     const destination = resolve(args.at(-1)!);
-    if (destination === "/") {
-      if (index > etc) return "its command mounts over / after its private /etc";
-      continue;
+    if (index !== etc) {
+      if (destination === "/" && index > etc)
+        return "its command mounts over / after its private /etc";
+      const kept =
+        index > etc &&
+        option === "--ro-bind-try" &&
+        resolve(args[0]!) === destination &&
+        HOST_ETC_FILES.includes(destination.slice("/etc/".length));
+      if (isEtc(destination) && !kept)
+        return `its command mounts ${destination} other than through its private /etc`;
     }
-    if (!isEtc(destination)) continue;
-    const kept =
-      index > etc &&
-      option === "--ro-bind-try" &&
-      resolve(args[0]!) === destination &&
-      HOST_ETC_FILES.includes(destination.slice("/etc/".length));
-    if (!kept) return `its command mounts ${destination} other than through its private /etc`;
+    const undone = laid.find((mask) => within(destination, mask) || within(mask, destination));
+    if (undone) return `its command mounts ${destination} after masking ${undone}`;
+    if (option === "--tmpfs") laid.push(destination);
   }
+  const missing = masks.find((mask) => !laid.includes(resolve(mask)));
+  if (missing !== undefined) return `its command does not mask ${missing}`;
   return null;
 }
 
 /** What a process can see of its own isolation. */
 export interface IsolationView {
   env: Record<string, string | undefined>;
-  /** The marker in this process's `/etc`, or null when there is none. */
+  /** The marker's record in this process's `/etc`, or null when there is none. */
   marker(): string | null;
   /** This process's network namespace (`/proc/self/ns/net`), or null when unreadable. */
   netns(): string | null;
@@ -224,30 +242,49 @@ export interface IsolationView {
   links(): string[] | null;
 }
 
-/** The link names in a `/proc/<pid>/net/dev` table. */
-export function netDevLinks(table: string): string[] {
-  return table
-    .split("\n")
-    .slice(2)
-    .map((row) => row.split(":")[0]!.trim())
-    .filter(Boolean);
+/** The first header line of a `/proc/<pid>/net/dev` table. */
+const NET_DEV_TITLES = /^Inter-\|\s*Receive\s*\|\s*Transmit\s*$/;
+/** The second header line: the interface column, then eight receive and eight transmit counters. */
+const NET_DEV_COLUMNS =
+  /^\s*face\s*\|bytes\s+packets\s+errs\s+drop\s+fifo\s+frame\s+compressed\s+multicast\|bytes\s+packets\s+errs\s+drop\s+fifo\s+colls\s+carrier\s+compressed\s*$/;
+/** A device row: a name the kernel allows (no space, colon or slash), a colon, then sixteen counters. */
+const NET_DEV_ROW = /^\s*([^\s:/]+):\s*\d+(?:\s+\d+){15}\s*$/;
+
+/**
+ * The link names in a `/proc/<pid>/net/dev` table, one per device row, or
+ * null when the table is not the kernel's shape: both header lines as it
+ * prints them, then only rows of a name, a colon and sixteen counters.
+ */
+export function netDevLinks(table: string): string[] | null {
+  const lines = table.split("\n");
+  if (lines.at(-1) === "") lines.pop();
+  const [titles, columns, ...rows] = lines;
+  if (!NET_DEV_TITLES.test(titles ?? "") || !NET_DEV_COLUMNS.test(columns ?? "")) return null;
+  const names: string[] = [];
+  for (const row of rows) {
+    const device = NET_DEV_ROW.exec(row);
+    if (!device) return null;
+    names.push(device[1]!);
+  }
+  return names;
 }
 
 const NAMESPACE = /^net:\[\d+\]$/;
 
 /**
  * Why this process is not inside the isolation, or null when it is: it was
- * relaunched with a nonce, its `/etc` holds the marker with that same nonce
- * (only the private `/etc` has one), its network namespace is a readable one
- * other than its launcher's, and that namespace has exactly one link,
- * loopback. An observation it cannot read refuses.
+ * relaunched with a nonce, its `/etc` holds the marker recording that same
+ * nonce (only the private `/etc` has one), its network namespace is a
+ * readable one other than the launcher's the marker records, and that
+ * namespace has exactly one link, loopback. An observation it cannot read
+ * refuses.
  */
 export function isolationFault(view: IsolationView): string | null {
   const nonce = view.env[ISOLATION_ENV];
   if (!nonce) return "this process was not started inside its isolation";
-  if (view.marker() !== nonce)
+  const [marked, launcher = ""] = (view.marker() ?? "").split("\n");
+  if (marked !== nonce)
     return "its private /etc is not in place, so this host's managed Claude Code settings could apply";
-  const launcher = view.env[LAUNCHER_NETNS_ENV] ?? "";
   const own = view.netns() ?? "";
   if (!NAMESPACE.test(launcher) || !NAMESPACE.test(own))
     return "its network namespace cannot be told apart from its launcher's";
@@ -256,21 +293,21 @@ export function isolationFault(view: IsolationView): string | null {
   if (!links || links.length === 0) return "its network links cannot be read";
   const open = links.filter((name) => name !== "lo");
   if (open.length > 0) return `it has a network other than loopback (${open.join(", ")})`;
+  if (links.length !== 1) return "it lists its loopback link more than once";
   return null;
 }
 
 /**
- * The isolation's own variables in `env`, for a process inside it to hand on
+ * The isolation's own variable in `env`, for a process inside it to hand on
  * to a child it starts with a cleared environment, so the child can show it
- * is inside too.
+ * is inside too. The rest of the proof is in the private `/etc`, which the
+ * child must see as well.
  */
 export function isolationEnvironment(
   env: Record<string, string | undefined> = process.env,
 ): Array<[string, string]> {
-  return [ISOLATION_ENV, LAUNCHER_NETNS_ENV].flatMap((name) => {
-    const value = env[name];
-    return value === undefined ? [] : [[name, value] as [string, string]];
-  });
+  const nonce = env[ISOLATION_ENV];
+  return nonce === undefined ? [] : [[ISOLATION_ENV, nonce]];
 }
 
 /** The relaunched process, as its launcher handles it. */
@@ -422,16 +459,14 @@ export async function relaunchIsolated(
     const nonce = randomUUID();
     const cwd = deps.cwd();
     const masks = deps.exists(WSL_PROGRAM_FILES) ? [WSL_PROGRAM_FILES] : [];
-    const argv = isolatedArgv(bwrap, stagePrivateEtc(scratch, nonce), cwd, command, masks);
-    const problem = isolationArgvProblem(argv);
+    const etc = stagePrivateEtc(scratch, nonce, launcherNetns);
+    const argv = isolatedArgv(bwrap, etc, cwd, command, masks);
+    const problem = isolationArgvProblem(argv, masks);
     if (problem) {
       deps.log(isolationRefusal(script, problem));
       return REFUSED;
     }
-    child = deps.spawn(argv, {
-      cwd,
-      env: { ...deps.view.env, [ISOLATION_ENV]: nonce, [LAUNCHER_NETNS_ENV]: launcherNetns },
-    });
+    child = deps.spawn(argv, { cwd, env: { ...deps.view.env, [ISOLATION_ENV]: nonce } });
     return await child.exited;
   } finally {
     stopForwarding();

@@ -3,7 +3,9 @@
  * credential is used. Run in an explicitly offline namespace when testing.
  * Its entry is isolated (`claude-runtime-isolation.ts`): started by hand it
  * relaunches itself in a loopback-only network namespace with a private /etc,
- * and without bubblewrap it refuses before it starts anything.
+ * and without bubblewrap it refuses before it starts anything. With
+ * `--token-count` it captures the surface `measure-turn-surface-tokens.ts`
+ * counts, which starts it as its child for exactly that reason.
  */
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -336,14 +338,38 @@ export async function captureSurface(
   }
 }
 
+/** Selects the capture the token-count instrument counts. */
+export const TOKEN_COUNT_FLAG = "--token-count";
+
+/** The capture the token-count instrument counts: the corpus fixture, one baseline turn, unrouted. */
+export function tokenCountControl() {
+  return {
+    corpus: true,
+    decision: Promise.resolve<SurfaceDecision>({
+      arm: "baseline",
+      routed: false,
+      tools: [],
+      skills: [],
+    }),
+  };
+}
+
+/** The entry's arguments, `[--token-count] --out <file>`; anything else is a usage error. */
+export function surfaceCaptureArgs(args: readonly string[]): { out: string; tokenCount: boolean } {
+  const tokenCount = args[0] === TOKEN_COUNT_FLAG;
+  const [flag, out, ...rest] = tokenCount ? args.slice(1) : args;
+  if (flag !== "--out" || !out || rest.length > 0)
+    throw new Error(`usage: capture-turn-surface.ts [${TOKEN_COUNT_FLAG}] --out request.json`);
+  return { out, tokenCount };
+}
+
 if (import.meta.main) {
   await enterIsolation(import.meta.path);
-  const args = process.argv.slice(2);
-  if (args.length !== 2 || args[0] !== "--out")
-    throw new Error("usage: capture-turn-surface.ts --out request.json");
+  const { out, tokenCount } = surfaceCaptureArgs(process.argv.slice(2));
+  const capture = await captureSurface(tokenCount ? tokenCountControl() : undefined);
   // Await the file write: exiting after a large console.log can lose the
   // trailing bytes when stdout is a pipe.
-  await Bun.write(args[1], JSON.stringify(await captureSurface(), null, 2) + "\n");
+  await Bun.write(out, JSON.stringify(capture, null, 2) + "\n");
 }
 
 /** The production turn streams one owned user message; the overlapped claim takes its text. */
